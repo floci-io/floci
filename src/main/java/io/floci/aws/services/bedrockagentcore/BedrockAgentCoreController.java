@@ -2,6 +2,7 @@ package io.floci.aws.services.bedrockagentcore;
 
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.AwsErrorResponse;
+import io.floci.aws.core.common.MediaTypes;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.services.bedrockagentcorecontrol.BedrockAgentCoreControlService;
 import jakarta.inject.Inject;
@@ -56,7 +57,7 @@ public class BedrockAgentCoreController {
     @POST
     @Path("/runtimes/{agentRuntimeArn:.+}/invocations")
     @Consumes(MediaType.WILDCARD)
-    @Produces(MediaType.APPLICATION_JSON)
+    @Produces(MediaTypes.APPLICATION_JSON_UTF8)
     public Response invokeAgentRuntime(@Context HttpHeaders headers,
                                        @PathParam("agentRuntimeArn") String agentRuntimeArn,
                                        @QueryParam("qualifier") String qualifier,

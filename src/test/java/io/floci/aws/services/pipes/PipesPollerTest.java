@@ -1,10 +1,8 @@
 package io.floci.aws.services.pipes;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ObjectNode;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.kafka.KafkaHeaderDto;
 import io.floci.aws.core.common.kafka.KafkaOffsetDto;
@@ -18,14 +16,20 @@ import io.floci.aws.services.pipes.model.DesiredState;
 import io.floci.aws.services.pipes.model.Pipe;
 import io.floci.aws.services.sqs.SqsService;
 import io.floci.aws.services.sqs.model.Message;
+import io.floci.aws.testing.ParallelLocks;
 import io.vertx.core.Handler;
 import io.vertx.core.Vertx;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
+import org.junit.jupiter.api.parallel.ResourceAccessMode;
+import org.junit.jupiter.api.parallel.ResourceLock;
 import org.mockito.ArgumentCaptor;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.nio.charset.StandardCharsets;
 import java.time.Instant;
@@ -66,9 +70,10 @@ import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 @ExtendWith(MockitoExtension.class)
+@ResourceLock(value = ParallelLocks.PORTS, mode = ResourceAccessMode.READ)
 class PipesPollerTest {
 
-    private static final ObjectMapper MAPPER = new ObjectMapper();
+    private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
     private static final String STREAM_ARN =
             "arn:aws:dynamodb:us-east-1:000000000000:table/orders/stream/2026-09-01T00:00:00.000";
     private static final String SHARD_ID = "shardId-0000000001-00000000001";
@@ -169,7 +174,7 @@ class PipesPollerTest {
         JsonNode node = MAPPER.readTree(wrapped);
         assertTrue(node.isArray());
         assertEquals(1, node.size());
-        assertEquals("S1", node.get(0).path("systemId").asText());
+        assertEquals("S1", node.get(0).path("systemId").asString());
     }
 
     @Test
@@ -187,7 +192,7 @@ class PipesPollerTest {
         JsonNode node = MAPPER.readTree(out);
         assertTrue(node.isArray());
         assertEquals(1, node.size());
-        assertEquals("not-json", node.get(0).asText());
+        assertEquals("not-json", node.get(0).asString());
     }
 
     @Test
@@ -211,12 +216,12 @@ class PipesPollerTest {
 
         JsonNode record = deliveredSqsRecord(message);
 
-        assertEquals("27", record.at("/attributes/SequenceNumber").asText());
-        assertEquals("orders", record.at("/attributes/MessageGroupId").asText());
-        assertEquals("order-42", record.at("/attributes/MessageDeduplicationId").asText());
-        assertEquals("fifo-body", record.path("body").asText());
-        assertEquals("aws:sqs", record.path("eventSource").asText());
-        assertEquals("us-east-1", record.path("awsRegion").asText());
+        assertEquals("27", record.at("/attributes/SequenceNumber").asString());
+        assertEquals("orders", record.at("/attributes/MessageGroupId").asString());
+        assertEquals("order-42", record.at("/attributes/MessageDeduplicationId").asString());
+        assertEquals("fifo-body", record.path("body").asString());
+        assertEquals("aws:sqs", record.path("eventSource").asString());
+        assertEquals("us-east-1", record.path("awsRegion").asString());
     }
 
     @Test
@@ -243,9 +248,9 @@ class PipesPollerTest {
         ArgumentCaptor<String> payload = ArgumentCaptor.forClass(String.class);
         verify(targetInvoker, times(2)).invoke(eq(pipe), payload.capture(), eq("us-east-1"));
         assertEquals("1000", MAPPER.readTree(payload.getAllValues().get(0))
-                .at("/Records/0/attributes/ApproximateFirstReceiveTimestamp").asText());
+                .at("/Records/0/attributes/ApproximateFirstReceiveTimestamp").asString());
         assertEquals("1010", MAPPER.readTree(payload.getAllValues().get(1))
-                .at("/Records/0/attributes/ApproximateFirstReceiveTimestamp").asText());
+                .at("/Records/0/attributes/ApproximateFirstReceiveTimestamp").asString());
         assertNull(message.getFirstReceiveTimestamp());
     }
 
@@ -259,7 +264,7 @@ class PipesPollerTest {
 
         JsonNode record = deliveredSqsRecord(message);
 
-        assertEquals("7", record.at("/attributes/ApproximateFirstReceiveTimestamp").asText());
+        assertEquals("7", record.at("/attributes/ApproximateFirstReceiveTimestamp").asString());
         assertEquals(Instant.ofEpochMilli(7), message.getFirstReceiveTimestamp());
     }
 
@@ -306,7 +311,7 @@ class PipesPollerTest {
         JsonNode delivered = MAPPER.readTree(payload.getValue());
         assertFalse(delivered.isArray(),
                 "non-Lambda target must receive the raw enrichment response, not a batch array");
-        assertEquals("S1", delivered.path("systemId").asText());
+        assertEquals("S1", delivered.path("systemId").asString());
     }
 
     @Test
@@ -334,7 +339,7 @@ class PipesPollerTest {
         JsonNode delivered = MAPPER.readTree(payload.getValue());
         assertTrue(delivered.isArray(), "Lambda target must receive the batch array shape");
         assertEquals(1, delivered.size());
-        assertEquals("S1", delivered.get(0).path("systemId").asText());
+        assertEquals("S1", delivered.get(0).path("systemId").asString());
     }
 
     @Test
@@ -408,16 +413,16 @@ class PipesPollerTest {
         verify(kafkaConsumerManager).commit(eq(pipe), anyList());
 
         JsonNode delivered = MAPPER.readTree(payloadCaptor.getValue());
-        assertEquals("orders", delivered.path("topic").asText());
+        assertEquals("orders", delivered.path("topic").asString());
         assertTrue(delivered.path("partition").isInt());
-        assertEquals("broker-1:9092", delivered.path("bootstrapServers").asText());
-        assertEquals("Y3VzdG9tZXItMTIz", delivered.path("key").asText());
-        assertEquals("eyJzdGF0dXMiOiJhY3RpdmUiLCJpZCI6Im9yZGVyLTEifQ==", delivered.path("value").asText());
+        assertEquals("broker-1:9092", delivered.path("bootstrapServers").asString());
+        assertEquals("Y3VzdG9tZXItMTIz", delivered.path("key").asString());
+        assertEquals("eyJzdGF0dXMiOiJhY3RpdmUiLCJpZCI6Im9yZGVyLTEifQ==", delivered.path("value").asString());
         assertTrue(delivered.path("headers").get(0).path("traceId").isArray());
         assertEquals(List.of(97, 98, 99, 49, 50, 51),
                 MAPPER.convertValue(delivered.path("headers").get(0).path("traceId"), List.class));
         assertFalse(delivered.has("eventSourceKey"));
-        assertTrue(delivered.path("value").isTextual());
+        assertTrue(delivered.path("value").isString());
     }
 
     @Test
@@ -708,7 +713,7 @@ class PipesPollerTest {
 
         ArgumentCaptor<String> payload = ArgumentCaptor.forClass(String.class);
         verify(targetInvoker).invoke(eq(pipe), payload.capture(), eq("us-east-1"));
-        ObjectNode expected = original.deepCopy();
+        ObjectNode expected = (ObjectNode) original.deepCopy();
         expected.put("eventSourceARN", STREAM_ARN);
         ObjectNode event = MAPPER.createObjectNode();
         event.putArray("Records").add(expected);
@@ -811,12 +816,12 @@ class PipesPollerTest {
         assertTrue(events.isArray(), "the enrichment takes a bare array");
         assertEquals(2, events.size());
         for (JsonNode event : events) {
-            assertEquals("INSERT", event.path("eventName").asText());
-            assertEquals("order-1", event.at("/dynamodb/Keys/pk/S").asText());
-            assertEquals(STREAM_ARN, event.path("eventSourceARN").asText());
+            assertEquals("INSERT", event.path("eventName").asString());
+            assertEquals("order-1", event.at("/dynamodb/Keys/pk/S").asString());
+            assertEquals(STREAM_ARN, event.path("eventSourceARN").asString());
         }
-        assertEquals("001", events.get(0).at("/dynamodb/SequenceNumber").asText());
-        assertEquals("003", events.get(1).at("/dynamodb/SequenceNumber").asText());
+        assertEquals("001", events.get(0).at("/dynamodb/SequenceNumber").asString());
+        assertEquals("003", events.get(1).at("/dynamodb/SequenceNumber").asString());
         assertEquals(List.of("{\"n\":1}"), targetPayloads(pipe));
     }
 
@@ -1050,7 +1055,7 @@ class PipesPollerTest {
         for (String payload : payloads.getAllValues()) {
             List<String> batch = new ArrayList<>();
             for (JsonNode record : MAPPER.readTree(payload).path("Records")) {
-                batch.add(record.path("dynamodb").path("SequenceNumber").asText());
+                batch.add(record.path("dynamodb").path("SequenceNumber").asString());
             }
             batches.add(batch);
         }
@@ -1143,20 +1148,20 @@ class PipesPollerTest {
         List<ObjectNode> nodes = poller.buildKinesisRecordNodes(List.of(kr), pipe, "us-east-1");
         assertEquals(1, nodes.size());
         ObjectNode node = nodes.get(0);
-        assertEquals("aws:kinesis", node.get("eventSource").asText());
-        assertEquals("1.0", node.get("eventVersion").asText());
+        assertEquals("aws:kinesis", node.get("eventSource").asString());
+        assertEquals("1.0", node.get("eventVersion").asString());
         assertEquals("shardId-000000000000:49545115243490985018280067714973144582180062593244413954",
-                node.get("eventID").asText());
-        assertEquals("aws:kinesis:record", node.get("eventName").asText());
-        assertEquals("arn:aws:iam::000000000000:role/pipe-role", node.get("invokeIdentityArn").asText());
-        assertEquals("us-east-1", node.get("awsRegion").asText());
-        assertEquals("arn:aws:kinesis:us-east-1:000000000000:stream/orders", node.get("eventSourceARN").asText());
-        assertEquals("1.0", node.get("kinesisSchemaVersion").asText());
-        assertEquals("partition-1", node.get("partitionKey").asText());
+                node.get("eventID").asString());
+        assertEquals("aws:kinesis:record", node.get("eventName").asString());
+        assertEquals("arn:aws:iam::000000000000:role/pipe-role", node.get("invokeIdentityArn").asString());
+        assertEquals("us-east-1", node.get("awsRegion").asString());
+        assertEquals("arn:aws:kinesis:us-east-1:000000000000:stream/orders", node.get("eventSourceARN").asString());
+        assertEquals("1.0", node.get("kinesisSchemaVersion").asString());
+        assertEquals("partition-1", node.get("partitionKey").asString());
         assertEquals("49545115243490985018280067714973144582180062593244413954",
-                node.get("sequenceNumber").asText());
+                node.get("sequenceNumber").asString());
         assertEquals(Base64.getEncoder().encodeToString("hello".getBytes(StandardCharsets.UTF_8)),
-                node.get("data").asText());
+                node.get("data").asString());
     }
 
 }

@@ -1,8 +1,8 @@
 package io.floci.aws.services.controltower.model;
 
 import com.fasterxml.jackson.annotation.JsonInclude;
-import com.fasterxml.jackson.databind.JsonNode;
 import io.quarkus.runtime.annotations.RegisterForReflection;
+import tools.jackson.databind.JsonNode;
 
 import java.util.List;
 import java.util.Map;

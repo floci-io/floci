@@ -1,11 +1,15 @@
 package io.floci.aws.services.athena;
 
+import io.floci.aws.testing.GlueRequests;
+import io.floci.aws.testing.PartitionCleanup;
 import io.floci.aws.testing.RestAssuredJsonUtils;
 import io.quarkus.test.junit.QuarkusTest;
 import org.junit.jupiter.api.*;
+import org.junit.jupiter.api.extension.RegisterExtension;
 
 import java.util.Map;
 
+import static io.floci.aws.testing.EnforcementFixtures.auth;
 import static io.restassured.RestAssured.given;
 import static org.hamcrest.Matchers.*;
 
@@ -16,6 +20,9 @@ class AthenaIntegrationTest {
     private static final String CONTENT_TYPE = "application/x-amz-json-1.1";
 
     private static String queryExecutionId;
+
+    @RegisterExtension
+    final PartitionCleanup cleanup = new PartitionCleanup();
 
     @BeforeAll
     static void configureRestAssured() {
@@ -102,7 +109,8 @@ class AthenaIntegrationTest {
             .post("/")
         .then()
             .statusCode(400)
-            .body("__type", equalTo("InvalidRequestException"));
+            .body("__type", equalTo("InvalidRequestException"))
+            .body("message", equalTo("QueryExecution nonexistent-id was not found"));
     }
 
     @Test
@@ -143,6 +151,9 @@ class AthenaIntegrationTest {
         .then()
             .statusCode(200);
 
+        cleanup.register(() -> GlueRequests.call("DeleteDatabase", "000000000000", "us-east-1",
+                "{\"Name\":\"analytics_test\"}").statusCode(200));
+
         given()
             .header("X-Amz-Target", "AWSGlue.CreateTable")
             .contentType(CONTENT_TYPE)
@@ -166,6 +177,9 @@ class AthenaIntegrationTest {
             .post("/")
         .then()
             .statusCode(200);
+
+        cleanup.register(() -> GlueRequests.call("DeleteTable", "000000000000", "us-east-1",
+                "{\"DatabaseName\":\"analytics_test\",\"Name\":\"orders\"}").statusCode(200));
 
         given()
             .header("X-Amz-Target", "AmazonAthena.ListDatabases")
@@ -204,6 +218,9 @@ class AthenaIntegrationTest {
                 .then()
                 .statusCode(200);
 
+        cleanup.register(() -> GlueRequests.call("DeleteDatabase", "000000000000", "us-east-1",
+                "{\"Name\":\"analytics_test2\"}").statusCode(200));
+
         given()
                 .header("X-Amz-Target", "AWSGlue.CreateTable")
                 .contentType(CONTENT_TYPE)
@@ -230,6 +247,9 @@ class AthenaIntegrationTest {
                 .post("/")
                 .then()
                 .statusCode(200);
+
+        cleanup.register(() -> GlueRequests.call("DeleteTable", "000000000000", "us-east-1",
+                "{\"DatabaseName\":\"analytics_test2\",\"Name\":\"orders\"}").statusCode(200));
 
         given()
                 .header("X-Amz-Target", "AmazonAthena.ListDatabases")
@@ -346,6 +366,9 @@ class AthenaIntegrationTest {
                 .then()
                 .statusCode(200);
 
+        cleanup.register(() -> GlueRequests.call("DeleteDatabase", "000000000000", "us-east-1",
+                "{\"Name\":\"ts-format-test\"}").statusCode(200));
+
         given()
                 .header("X-Amz-Target", "AWSGlue.CreateTable")
                 .contentType(CONTENT_TYPE)
@@ -366,6 +389,9 @@ class AthenaIntegrationTest {
                 .post("/")
                 .then()
                 .statusCode(200);
+
+        cleanup.register(() -> GlueRequests.call("DeleteTable", "000000000000", "us-east-1",
+                "{\"DatabaseName\":\"ts-format-test\",\"Name\":\"events\"}").statusCode(200));
 
         given()
                 .header("X-Amz-Target", "AmazonAthena.GetTableMetadata")
@@ -442,6 +468,9 @@ class AthenaIntegrationTest {
             .body("QueryExecution.StatementType", equalTo("DDL"))
             .body("QueryExecution.ResultConfiguration", nullValue());
 
+        cleanup.register(() -> GlueRequests.call("DeleteDatabase", "000000000000", "us-east-1",
+                "{\"Name\":\"workspace_dev_test\"}").statusCode(200));
+
         given()
             .header("X-Amz-Target", "AWSGlue.GetDatabase")
             .contentType(CONTENT_TYPE)
@@ -515,6 +544,17 @@ class AthenaIntegrationTest {
             .body("QueryExecution.Status.StateChangeReason", equalTo("Invalid database properties"))
             .body("QueryExecution.StatementType", equalTo("DDL"))
             .body("QueryExecution.ResultConfiguration", nullValue());
+
+        given()
+            .header("X-Amz-Target", "AmazonAthena.GetQueryResults")
+            .contentType(CONTENT_TYPE)
+            .body("{ \"QueryExecutionId\": \"" + id + "\" }")
+        .when()
+            .post("/")
+        .then()
+            .statusCode(400)
+            .body("__type", equalTo("InvalidRequestException"))
+            .body("message", equalTo("Query did not finish successfully. Final query state: FAILED"));
     }
 
     @Test
@@ -617,5 +657,53 @@ class AthenaIntegrationTest {
             .body("__type", equalTo("InvalidRequestException"))
             .body("message", equalTo("Only one sql statement is allowed. Got: SELECT 1; -- done"))
             .body("AthenaErrorCode", equalTo("MALFORMED_QUERY"));
+    }
+
+    @Test
+    @Order(20)
+    void aQueryExecutionIsAnsweredOnlyInTheRegionItWasStartedIn() {
+        String id = given()
+            .header("X-Amz-Target", "AmazonAthena.StartQueryExecution")
+            .contentType(CONTENT_TYPE)
+            .body("{ \"QueryString\": \"SELECT 1\" }")
+        .when()
+            .post("/")
+        .then()
+            .statusCode(200)
+            .extract().path("QueryExecutionId");
+        String elsewhere = auth("test", "eu-west-1", "athena");
+
+        given()
+            .header("Authorization", elsewhere)
+            .header("X-Amz-Target", "AmazonAthena.GetQueryExecution")
+            .contentType(CONTENT_TYPE)
+            .body("{ \"QueryExecutionId\": \"" + id + "\" }")
+        .when()
+            .post("/")
+        .then()
+            .statusCode(400)
+            .body("__type", equalTo("InvalidRequestException"))
+            .body("message", equalTo("QueryExecution " + id + " was not found"));
+
+        given()
+            .header("Authorization", elsewhere)
+            .header("X-Amz-Target", "AmazonAthena.ListQueryExecutions")
+            .contentType(CONTENT_TYPE)
+            .body("{}")
+        .when()
+            .post("/")
+        .then()
+            .statusCode(200)
+            .body("QueryExecutionIds", not(hasItem(id)));
+
+        given()
+            .header("X-Amz-Target", "AmazonAthena.GetQueryExecution")
+            .contentType(CONTENT_TYPE)
+            .body("{ \"QueryExecutionId\": \"" + id + "\" }")
+        .when()
+            .post("/")
+        .then()
+            .statusCode(200)
+            .body("QueryExecution.QueryExecutionId", equalTo(id));
     }
 }

@@ -51,6 +51,7 @@ import software.amazon.awssdk.services.databasemigration.DatabaseMigrationClient
 import software.amazon.awssdk.services.datasync.DataSyncClient;
 import software.amazon.awssdk.services.detective.DetectiveClient;
 import software.amazon.awssdk.services.dlm.DlmClient;
+import software.amazon.awssdk.services.docdb.DocDbClient;
 import software.amazon.awssdk.services.dsql.DsqlClient;
 import software.amazon.awssdk.services.dynamodb.DynamoDbClient;
 import software.amazon.awssdk.services.dynamodb.streams.DynamoDbStreamsClient;
@@ -85,6 +86,7 @@ import software.amazon.awssdk.services.kafka.KafkaClient;
 import software.amazon.awssdk.services.kinesis.KinesisAsyncClient;
 import software.amazon.awssdk.services.kinesis.KinesisClient;
 import software.amazon.awssdk.services.kinesisanalyticsv2.KinesisAnalyticsV2Client;
+import software.amazon.awssdk.services.kinesisvideo.KinesisVideoClient;
 import software.amazon.awssdk.services.kms.KmsClient;
 import software.amazon.awssdk.services.lambda.LambdaAsyncClient;
 import software.amazon.awssdk.services.lambda.LambdaClient;
@@ -107,7 +109,9 @@ import software.amazon.awssdk.services.marketplacemetering.MarketplaceMeteringCl
 import software.amazon.awssdk.services.marketplacereporting.MarketplaceReportingClient;
 import software.amazon.awssdk.services.mq.MqClient;
 import software.amazon.awssdk.services.neptune.NeptuneClient;
+import software.amazon.awssdk.services.networkfirewall.NetworkFirewallClient;
 import software.amazon.awssdk.services.oam.OamClient;
+import software.amazon.awssdk.services.observabilityadmin.ObservabilityAdminClient;
 import software.amazon.awssdk.services.opensearch.OpenSearchClient;
 import software.amazon.awssdk.services.organizations.OrganizationsClient;
 import software.amazon.awssdk.services.paymentcryptography.PaymentCryptographyClient;
@@ -116,6 +120,7 @@ import software.amazon.awssdk.services.pipes.PipesClient;
 import software.amazon.awssdk.services.quicksight.QuickSightClient;
 import software.amazon.awssdk.services.ram.RamClient;
 import software.amazon.awssdk.services.rds.RdsClient;
+import software.amazon.awssdk.services.rds.model.DescribeDbInstancesRequest;
 import software.amazon.awssdk.services.redshift.RedshiftClient;
 import software.amazon.awssdk.services.redshiftdata.RedshiftDataClient;
 import software.amazon.awssdk.services.redshiftserverless.RedshiftServerlessClient;
@@ -666,6 +671,14 @@ public final class TestFixtures {
                 .build();
     }
 
+    public static NetworkFirewallClient networkFirewallClient() {
+        return NetworkFirewallClient.builder()
+                .endpointOverride(ENDPOINT)
+                .region(REGION)
+                .credentialsProvider(CREDENTIALS)
+                .build();
+    }
+
     public static ServiceQuotasClient serviceQuotasClient() {
         return ServiceQuotasClient.builder()
                 .endpointOverride(ENDPOINT)
@@ -996,6 +1009,14 @@ public final class TestFixtures {
                 .build();
     }
 
+    public static StsClient stsClient(String accountId) {
+        return StsClient.builder()
+                .endpointOverride(ENDPOINT)
+                .region(REGION)
+                .credentialsProvider(StaticCredentialsProvider.create(AwsBasicCredentials.create(accountId, "test")))
+                .build();
+    }
+
     public static KafkaClient kafkaClient() {
         return KafkaClient.builder()
                 .endpointOverride(ENDPOINT)
@@ -1188,6 +1209,22 @@ public final class TestFixtures {
 
     public static KinesisClient kinesisClient() {
         return KinesisClient.builder()
+                .endpointOverride(ENDPOINT)
+                .region(REGION)
+                .credentialsProvider(CREDENTIALS)
+                .build();
+    }
+
+    public static KinesisVideoClient kinesisVideoClient() {
+        return KinesisVideoClient.builder()
+                .endpointOverride(ENDPOINT)
+                .region(REGION)
+                .credentialsProvider(CREDENTIALS)
+                .build();
+    }
+
+    public static ObservabilityAdminClient observabilityAdminClient() {
+        return ObservabilityAdminClient.builder()
                 .endpointOverride(ENDPOINT)
                 .region(REGION)
                 .credentialsProvider(CREDENTIALS)
@@ -1459,6 +1496,13 @@ public final class TestFixtures {
                 .build();
     }
 
+    public static void waitForAvailableDbInstance(RdsClient client, String id) {
+        Duration timeout = Duration.ofMinutes(isRealAws() ? 30 : 2);
+        DescribeDbInstancesRequest request = DescribeDbInstancesRequest.builder().dbInstanceIdentifier(id).build();
+        client.waiter().waitUntilDBInstanceAvailable(request, waiterOverride(timeout))
+                .matched().response().orElseThrow();
+    }
+
     public static DatabaseMigrationClient databaseMigrationClient() {
         return DatabaseMigrationClient.builder()
                 .endpointOverride(ENDPOINT)
@@ -1509,6 +1553,14 @@ public final class TestFixtures {
 
     public static CodeartifactClient codeArtifactClient() {
         return CodeartifactClient.builder()
+                .endpointOverride(ENDPOINT)
+                .region(REGION)
+                .credentialsProvider(CREDENTIALS)
+                .build();
+    }
+
+    public static DocDbClient docDbClient() {
+        return DocDbClient.builder()
                 .endpointOverride(ENDPOINT)
                 .region(REGION)
                 .credentialsProvider(CREDENTIALS)

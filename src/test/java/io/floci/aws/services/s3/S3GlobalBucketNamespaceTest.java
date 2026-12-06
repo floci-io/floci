@@ -5,13 +5,13 @@ import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.RequestContext;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
-import io.floci.aws.core.storage.InMemoryStorage;
-import io.floci.aws.core.storage.StorageBackend;
 import io.floci.aws.services.redshift.RedshiftZeroEtlEndpoints;
 import io.floci.aws.services.s3.model.Bucket;
 import io.floci.aws.services.s3.model.MultipartUpload;
 import io.floci.aws.services.s3.model.PutObjectOptions;
 import io.floci.aws.services.s3.model.S3Object;
+import io.floci.core.storage.InMemoryStorage;
+import io.floci.core.storage.StorageBackend;
 import jakarta.enterprise.inject.Instance;
 import org.junit.jupiter.api.Test;
 
@@ -117,7 +117,7 @@ class S3GlobalBucketNamespaceTest {
         service.putObjectRetention("legacy-retention-bucket", "object.txt", version,
                 "GOVERNANCE", Instant.parse("2035-01-01T00:00:00Z"), true);
         String currentKey = "legacy-retention-bucket/object.txt";
-        String versionKey = currentKey + "#v#" + version;
+        String versionKey = S3Service.versionedKey("legacy-retention-bucket", "object.txt", version);
         for (String key : List.of(currentKey, versionKey)) {
             rawObjects.put(key, objects.getForAccount(DEFAULT_ACCT, key).orElseThrow());
             rawObjects.delete(DEFAULT_ACCT + "/" + key);
@@ -529,7 +529,7 @@ class S3GlobalBucketNamespaceTest {
         assertTrue(globalNs.getObjectTagging("shared-metadata-bucket", "object.txt").isEmpty());
 
         String currentKey = "shared-metadata-bucket/object.txt";
-        String versionKey = currentKey + "#v#" + versionId;
+        String versionKey = S3Service.versionedKey("shared-metadata-bucket", "object.txt", versionId);
         S3Object ownerVersion = objects.getForAccount(ACCOUNT_A, versionKey)
                 .orElseThrow(() -> new AssertionError("version vanished from owner partition"));
         assertEquals(retainUntil, ownerVersion.getRetainUntilDate());
@@ -564,7 +564,7 @@ class S3GlobalBucketNamespaceTest {
                 upload.getUploadId(), List.of(1), null, null).getVersionId();
 
         String currentKey = "shared-multipart-bucket/object.bin";
-        String versionKey = currentKey + "#v#" + versionId;
+        String versionKey = S3Service.versionedKey("shared-multipart-bucket", "object.bin", versionId);
         assertTrue(objects.getForAccount(ACCOUNT_A, currentKey).isPresent());
         assertTrue(objects.getForAccount(ACCOUNT_A, versionKey).isPresent());
         assertTrue(objects.getForAccount(ACCOUNT_B, currentKey).isEmpty(),

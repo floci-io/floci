@@ -1,10 +1,11 @@
 package io.floci.aws.services.glue;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.testing.RestAssuredJsonUtils;
 import io.quarkus.test.junit.QuarkusTest;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
+import tools.jackson.databind.ObjectMapper;
 
 import java.util.List;
 import java.util.UUID;
@@ -27,7 +28,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 @QuarkusTest
 class GlueDataQualityRulesetIntegrationTest {
 
-    private static final ObjectMapper MAPPER = new ObjectMapper();
+    private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
     private static final String REGION = "us-east-1";
     private static final String RULESET = "Rules = [ RowCount > 0, IsComplete \"id\", "
             + "(ColumnValues \"age\" > 0) and (ColumnValues \"age\" < 150) ]";

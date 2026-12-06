@@ -1,15 +1,17 @@
 package io.floci.aws.services.cloudformation.provisioners;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ObjectNode;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JacksonConfig;
+import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.services.cloudformation.CloudFormationTemplateEngine;
 import io.floci.aws.services.cloudformation.model.StackResource;
 import io.floci.aws.services.ssm.SsmService;
 import io.floci.aws.services.ssm.model.Parameter;
 import org.junit.jupiter.api.Test;
 import org.mockito.InOrder;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.util.HashMap;
 import java.util.List;
@@ -51,14 +53,14 @@ class SsmCfnProvisionerTest {
 
     private final SsmService ssm = mock(SsmService.class);
     private final SsmCfnProvisioner provisioner = new SsmCfnProvisioner(ssm);
-    private final ObjectMapper mapper = new ObjectMapper();
+    private final ObjectMapper mapper = JacksonConfig.jsonMapper();
 
     private ProvisionContext ctx() {
         // Scalar properties and a flat tag map only, so a passthrough engine keeps this isolated.
         CloudFormationTemplateEngine engine = mock(CloudFormationTemplateEngine.class);
         when(engine.resolve(any())).thenAnswer(inv -> {
             JsonNode node = inv.getArgument(0);
-            return node == null || node.isMissingNode() ? null : node.asText();
+            return node == null || node.isMissingNode() ? null : JsonNodes.asText(node);
         });
         when(engine.resolveNode(any())).thenAnswer(inv -> inv.getArgument(0));
         return new ProvisionContext(engine, REGION, "000000000000", "my-stack");
@@ -230,6 +232,7 @@ class SsmCfnProvisionerTest {
         order.verify(ssm).putParameter(NAME, "v", "String", null, true, REGION);
         assertTrue(provisioner.retainsFailedUpdateState(r));
         assertFalse(provisioner.hasReplacementUpdate(r));
+        assertEquals(NAME, r.getPhysicalId());
         assertEquals(Map.of("Name", NAME, "Type", "String", "Value", "v", "Arn", ARN), visibleAttributes(r));
     }
 
@@ -425,6 +428,25 @@ class SsmCfnProvisionerTest {
         verify(ssm).deleteParameter(NAME, REGION);
         assertFalse(provisioner.hasReplacementUpdate(r));
         assertNull(provisioner.updateCleanupPhysicalId(r));
+    }
+
+    @Test
+    void aReplacingUpdateCannotKeepThePriorParameterName() {
+        StackResource r = parameter(NAME, null);
+        ProvisionContext current = updateCtx();
+        ProvisionContext update = new ProvisionContext(current.engine(), REGION, current.accountId(),
+                current.stackName(), NAME, event -> {}, props().put("Name", RENAMED).put("Value", "old"));
+
+        AwsException error = assertThrows(AwsException.class, () -> provisioner.provision(r, props(), update));
+
+        assertEquals("ValidationError", error.getErrorCode());
+        assertEquals("CloudFormation cannot update a stack when a custom-named resource requires replacing. "
+                + "Rename " + NAME + " and update the stack again.", error.getMessage());
+        assertEquals(NAME, r.getPhysicalId());
+        verify(ssm, never()).putParameter(anyString(), anyString(), anyString(), any(), anyBoolean(), anyString());
+        verify(ssm, never()).putParameter(anyString(), anyString(), anyString(), any(), anyBoolean(), anyMap(),
+                anyString());
+        verify(ssm, never()).deleteParameter(anyString(), anyString());
     }
 
     @Test

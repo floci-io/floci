@@ -1,9 +1,9 @@
 name: Release
 
 # Triggered when a version tag (e.g. 1.2.3) is pushed.
-# Builds native (amd64 + arm64) Docker images and pushes them to Docker Hub
-# and Amazon ECR Public, and publishes standalone floci-aws binaries for Linux,
-# macOS and Windows as GitHub Release assets.
+# Builds native (amd64 + arm64) Docker images, pushes them to Docker Hub and
+# copies them to Amazon ECR Public by digest, and publishes standalone floci-aws
+# binaries for Linux, macOS and Windows as GitHub Release assets.
 #
 # Published tags:
 #   Native:  floci/floci:1.2.3        floci/floci:latest
@@ -14,11 +14,59 @@ name: Release
 #            public.ecr.aws/floci/floci:1.2.3-compat public.ecr.aws/floci/floci:latest-compat
 #
 # Required secrets: DOCKERHUB_USERNAME, DOCKERHUB_TOKEN, AWS_ROLE_ARN
+#
+# Run by hand from main (Actions > Release > Run workflow) it backfills an existing release: it
+# builds the standalone binaries the release lacks (or the ones named), from the tag's source, and
+# attaches them signed and attested exactly as a tag run does, with sha256sums.txt rewritten to
+# cover every binary. A backfill never builds or pushes images and never creates a release.
+#   gh workflow run release.yml --ref main -f tag=2.5.0                    # what is missing
+#   gh workflow run release.yml --ref main -f tag=2.5.0 -f platforms=darwin-amd64 -f replace=true
+# .github/scripts/release-binaries-plan.sh decides what to build; run it locally for a dry run.
+#
+# With images=true the dispatch also repairs the release's images without rebuilding them: given the
+# three digests the release's own run pushed (its log names each), it checks Docker Hub still serves
+# them, copies them to public ECR by digest (moving a latest tag only when Docker Hub's already
+# points at that release) and signs them. platforms=none skips the binaries:
+#   gh workflow run release.yml --ref main -f tag=2.6.0 -f platforms=none -f images=true \
+#     -f native_digest=sha256:... -f baseline_digest=sha256:... -f compat_digest=sha256:...
 
 on:
   push:
     tags:
       - '[0-9]+.[0-9]+.[0-9]+'
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Existing release to attach binaries to (x.y.z)
+        required: true
+        type: string
+      platforms:
+        description: missing, all, none, or a comma list of linux-amd64, linux-arm64, linux-arm64-baseline, darwin-arm64, darwin-amd64, windows-amd64
+        required: false
+        type: string
+        default: missing
+      replace:
+        description: Rebuild and overwrite binaries the release already has (only with all or a list)
+        required: false
+        type: boolean
+        default: false
+      images:
+        description: Copy the release's images to public ECR and sign them, without rebuilding (pair with platforms=none for images only; needs the three digests below)
+        required: false
+        type: boolean
+        default: false
+      native_digest:
+        description: With images, the sha256 digest the release run pushed for x.y.z (its log, `pushing manifest for docker.io/floci/floci:x.y.z@sha256:...`)
+        required: false
+        type: string
+      baseline_digest:
+        description: With images, the sha256 digest the release run pushed for x.y.z-baseline
+        required: false
+        type: string
+      compat_digest:
+        description: With images, the sha256 digest the release run pushed for x.y.z-compat
+        required: false
+        type: string
 
 # Only the jobs that need an OIDC token request one: push-native (assume the
 # AWS role for ECR Public) and sign-images (that, plus a Fulcio certificate).
@@ -29,14 +77,51 @@ permissions:
 # minutes apart) resolve to different ${{ github.ref }} values, so they run
 # in parallel rather than cancelling each other. Re-runs of the same tag
 # supersede in-flight builds of that tag.
+# A backfill shares its tag's group, so it never uploads alongside that tag's own run, and it
+# waits rather than cancelling one.
 concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: true
+  group: ${{ github.workflow }}-${{ inputs.tag || github.ref_name }}
+  cancel-in-progress: ${{ github.event_name == 'push' }}
+
+# The version the binaries are built from and smoke-tested against: the pushed tag, or the
+# release a backfill targets.
+env:
+  RELEASE_TAG: ${{ inputs.tag || github.ref_name }}
 
 jobs:
+  # ── Decide what to build ─────────────────────────────────────────────────
+  # A tag push builds everything. A backfill builds what the release lacks, or what was named.
+  plan:
+    name: Plan the standalone binaries
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    outputs:
+      linux_amd64: ${{ steps.plan.outputs.linux_amd64 }}
+      linux_arm64: ${{ steps.plan.outputs.linux_arm64 }}
+      linux_arm64_baseline: ${{ steps.plan.outputs.linux_arm64_baseline }}
+      standalone: ${{ steps.plan.outputs.standalone }}
+      any: ${{ steps.plan.outputs.any }}
+
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Resolve the binaries to build
+        id: plan
+        env:
+          EVENT: ${{ github.event_name }}
+          TAG: ${{ inputs.tag }}
+          PLATFORMS: ${{ inputs.platforms }}
+          REPLACE: ${{ inputs.replace }}
+          REF: ${{ github.ref }}
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
+        run: .github/scripts/release-binaries-plan.sh
+
   # ── Build native artifact — amd64 ────────────────────────────────────────
   build-native-amd64:
     name: Build native artifact (amd64)
+    needs: plan
+    if: needs.plan.outputs.linux_amd64 == 'true'
     # Pinned, like the arm64 jobs. Built on ubuntu-26.04 the binary asks glibc for x86-64-v3
     # whatever -march says, and no longer starts on x86-64-v2 CPUs.
     runs-on: ubuntu-24.04
@@ -44,8 +129,10 @@ jobs:
 
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ env.RELEASE_TAG }}
 
-      - uses: graalvm/setup-graalvm@27b360dbb857524eaf0b4c4cef364d38e5b4f173 # v1
+      - uses: graalvm/setup-graalvm@60e76998d25690099182b796e99b8804da582d90 # v1
         with:
           java-version: '25'
           distribution: 'mandrel'
@@ -85,7 +172,7 @@ jobs:
       - name: Smoke-test the standalone binary
         # The same binary is published as a release asset (publish-binaries), so it is checked
         # the way a user runs it: on the host, no Docker image around it.
-        run: .github/scripts/smoke-binary.sh "$(ls target/*-runner)" "$GITHUB_REF_NAME"
+        run: .github/scripts/smoke-binary.sh "$(ls target/*-runner)" "$RELEASE_TAG"
 
       - name: Check the glibc floor of the standalone binary
         # The release asset links glibc dynamically and must run on 2.34 (RHEL 9, Debian 12,
@@ -107,13 +194,17 @@ jobs:
   # ── Build native artifact — arm64 ────────────────────────────────────────
   build-native-arm64:
     name: Build native artifact (arm64)
+    needs: plan
+    if: needs.plan.outputs.linux_arm64 == 'true'
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 45
 
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ env.RELEASE_TAG }}
 
-      - uses: graalvm/setup-graalvm@27b360dbb857524eaf0b4c4cef364d38e5b4f173 # v1
+      - uses: graalvm/setup-graalvm@60e76998d25690099182b796e99b8804da582d90 # v1
         with:
           java-version: '25'
           distribution: 'mandrel'
@@ -147,7 +238,7 @@ jobs:
       - name: Smoke-test the standalone binary
         # The same binary is published as a release asset (publish-binaries), so it is checked
         # the way a user runs it: on the host, no Docker image around it.
-        run: .github/scripts/smoke-binary.sh "$(ls target/*-runner)" "$GITHUB_REF_NAME"
+        run: .github/scripts/smoke-binary.sh "$(ls target/*-runner)" "$RELEASE_TAG"
 
       - name: Check the glibc floor of the standalone binary
         run: .github/scripts/check-glibc-floor.sh "$(ls target/*-runner)"
@@ -166,13 +257,17 @@ jobs:
   # ── Build baseline native artifact — arm64 only ─────────────────────────
   build-native-arm64-baseline:
     name: Build baseline native artifact (arm64)
+    needs: plan
+    if: needs.plan.outputs.linux_arm64_baseline == 'true'
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 45
 
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ env.RELEASE_TAG }}
 
-      - uses: graalvm/setup-graalvm@27b360dbb857524eaf0b4c4cef364d38e5b4f173 # v1
+      - uses: graalvm/setup-graalvm@60e76998d25690099182b796e99b8804da582d90 # v1
         with:
           java-version: '25'
           distribution: 'mandrel'
@@ -204,7 +299,7 @@ jobs:
       - name: Smoke-test the standalone binary
         # The same binary is published as a release asset (publish-binaries), so it is checked
         # the way a user runs it: on the host, no Docker image around it.
-        run: .github/scripts/smoke-binary.sh "$(ls target/*-runner)" "$GITHUB_REF_NAME"
+        run: .github/scripts/smoke-binary.sh "$(ls target/*-runner)" "$RELEASE_TAG"
 
       - name: Check the glibc floor of the standalone binary
         run: .github/scripts/check-glibc-floor.sh "$(ls target/*-runner)"
@@ -224,20 +319,23 @@ jobs:
   # The Linux release binaries are the native-amd64, native-arm64 and native-arm64-baseline
   # artifacts above, which also go into the images. macOS and Windows are built only for the
   # release assets, by standalone-binaries.yml, which can also be run by hand to try a change.
-  # darwin-arm64 is left out: it cannot build on a free runner, and Apple Silicon Macs run the
-  # darwin-amd64 binary under Rosetta 2 instead.
   standalone-binaries:
     name: Standalone binaries
+    needs: plan
+    if: needs.plan.outputs.standalone != ''
     uses: ./.github/workflows/standalone-binaries.yml
     with:
-      platforms: darwin-amd64,windows-amd64
-      version: ${{ github.ref_name }}
+      platforms: ${{ needs.plan.outputs.standalone }}
+      version: ${{ inputs.tag || github.ref_name }}
+      ref: ${{ inputs.tag || github.ref }}
 
   # ── Publish standalone binaries to the GitHub Release ────────────────────
   # semantic-release pushes this tag and then creates the release (notes only); the upload step
   # waits for the release to exist. This job adds
   # one raw executable per platform, sha256sums.txt, a keyless cosign bundle per file, and a
   # GitHub build-provenance attestation. It is the only job that writes to the release.
+  # A backfill adds only the binaries it built: it downloads the ones already attached, checks them
+  # against the release's sha256sums.txt, and replaces that file with one covering every binary.
   # Verify a download with:
   #   sha256sum --ignore-missing -c sha256sums.txt
   #   cosign verify-blob floci-aws-linux-amd64 --bundle floci-aws-linux-amd64.sigstore.json \
@@ -247,18 +345,21 @@ jobs:
   publish-binaries:
     name: Publish standalone binaries
     needs:
+      - plan
       - build-native-amd64
       - build-native-arm64
       - build-native-arm64-baseline
       - standalone-binaries
-    # The Linux binaries are required. A macOS or Windows build that failed or timed out leaves
-    # its binary out instead of holding back the others (2.4.0 and 2.5.0 published none at all
-    # because the macOS builds timed out); Stage the release assets warns about each one missing.
+    # Every Linux binary the plan selected is required (a tag run selects all three). A macOS or
+    # Windows build that failed or timed out leaves its binary out instead of holding back the
+    # others (2.4.0 and 2.5.0 published none at all because the macOS builds timed out); Stage the
+    # release assets warns about each one missing.
     if: >-
       ${{ always() &&
-      needs.build-native-amd64.result == 'success' &&
-      needs.build-native-arm64.result == 'success' &&
-      needs.build-native-arm64-baseline.result == 'success' }}
+      needs.plan.result == 'success' && needs.plan.outputs.any == 'true' &&
+      (needs.plan.outputs.linux_amd64 != 'true' || needs.build-native-amd64.result == 'success') &&
+      (needs.plan.outputs.linux_arm64 != 'true' || needs.build-native-arm64.result == 'success') &&
+      (needs.plan.outputs.linux_arm64_baseline != 'true' || needs.build-native-arm64-baseline.result == 'success') }}
     runs-on: ubuntu-latest
     timeout-minutes: 20
 
@@ -268,11 +369,18 @@ jobs:
       attestations: write
 
     steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           path: artifacts
 
       - name: Stage the release assets
+        env:
+          LINUX_AMD64: ${{ needs.plan.outputs.linux_amd64 }}
+          LINUX_ARM64: ${{ needs.plan.outputs.linux_arm64 }}
+          LINUX_ARM64_BASELINE: ${{ needs.plan.outputs.linux_arm64_baseline }}
+          STANDALONE: ${{ needs.plan.outputs.standalone }}
         run: |
           set -euo pipefail
           mkdir dist
@@ -285,18 +393,48 @@ jobs:
               echo "- \`$2\` was not built and is not attached to the release." >> "$GITHUB_STEP_SUMMARY"
             fi
           }
-          stage native-amd64 floci-aws-linux-amd64
-          stage native-arm64 floci-aws-linux-arm64
-          stage native-arm64-baseline floci-aws-linux-arm64-baseline
-          optional binary-darwin-amd64 floci-aws-darwin-amd64
-          optional binary-windows-amd64 floci-aws-windows-amd64.exe
-          (cd dist && sha256sum floci-aws-* > sha256sums.txt)
+          selected() { [[ ",$STANDALONE," == *",$1,"* ]]; }
+          [ "$LINUX_AMD64" = true ] && stage native-amd64 floci-aws-linux-amd64
+          [ "$LINUX_ARM64" = true ] && stage native-arm64 floci-aws-linux-arm64
+          [ "$LINUX_ARM64_BASELINE" = true ] && stage native-arm64-baseline floci-aws-linux-arm64-baseline
+          selected darwin-arm64 && optional binary-darwin-arm64 floci-aws-darwin-arm64
+          selected darwin-amd64 && optional binary-darwin-amd64 floci-aws-darwin-amd64
+          selected windows-amd64 && optional binary-windows-amd64 floci-aws-windows-amd64.exe
+          compgen -G "dist/floci-aws-*" > /dev/null || { echo "::error::nothing was built to publish"; exit 1; }
           ls -l dist
 
+      - name: Wait for the GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
+        # The tag starts this workflow before semantic-release creates the GitHub Release, so wait
+        # for it (up to 10 minutes) instead of failing the upload.
+        run: |
+          for _ in $(seq 1 30); do
+            gh release view "$RELEASE_TAG" > /dev/null 2>&1 && break
+            echo "waiting for the $RELEASE_TAG release to exist"; sleep 20
+          done
+          gh release view "$RELEASE_TAG" > /dev/null || { echo "::error::release $RELEASE_TAG not found after 10 minutes"; exit 1; }
+
       - name: Install Cosign
-        uses: sigstore/cosign-installer@6f9f17788090df1f26f669e9d70d6ae9567deba6 # v4.1.2
+        uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
         with:
           cosign-release: 'v3.1.3'
+
+      - name: Write sha256sums.txt
+        # A tag run lists what it built. A backfill keeps the lines of the binaries the release
+        # already has, after verifying its sums file against its cosign bundle and those binaries
+        # against that file, and adds the new ones.
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          mkdir existing
+          if [ "$GITHUB_EVENT_NAME" = workflow_dispatch ]; then
+            .github/scripts/release-binaries-existing.sh "$RELEASE_TAG" existing
+          fi
+          .github/scripts/release-binaries-sums.sh existing dist
 
       - name: Sign the release assets
         working-directory: dist
@@ -314,29 +452,25 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           GH_REPO: ${{ github.repository }}
-        # The tag starts this workflow before semantic-release creates the GitHub Release, so wait
-        # for it (up to 10 minutes) instead of failing the upload. --clobber makes a re-run idempotent.
-        run: |
-          for _ in $(seq 1 30); do
-            gh release view "$GITHUB_REF_NAME" > /dev/null 2>&1 && break
-            echo "waiting for the $GITHUB_REF_NAME release to exist"; sleep 20
-          done
-          gh release view "$GITHUB_REF_NAME" > /dev/null || { echo "::error::release $GITHUB_REF_NAME not found after 10 minutes"; exit 1; }
-          gh release upload "$GITHUB_REF_NAME" dist/* --clobber
+        # --clobber makes a re-run idempotent. A backfill only reaches here with binaries the plan
+        # allowed: missing ones, or attached ones it was told to replace.
+        run: gh release upload "$RELEASE_TAG" dist/* --clobber
 
   # ── Push native + compat Docker images ───────────────────────────────────
   push-native:
     name: Push native and compat Docker images
     needs: [build-native-amd64, build-native-arm64, build-native-arm64-baseline]
+    # Images are published by tag runs only; a backfill that rebuilds the Linux binaries leaves
+    # them alone.
+    if: github.event_name == 'push'
     runs-on: ubuntu-latest
     timeout-minutes: 30
 
     permissions:
       contents: read
-      id-token: write
 
-    # Consumed by sign-images. Each is the digest of the pushed manifest index,
-    # which is what cosign signs; the tags above are mutable, the digests are not.
+    # Consumed by mirror-ecr and sign-images. Each is the digest of the pushed manifest index, which
+    # is what both copy and sign: the tags are mutable, the digests are not.
     outputs:
       native-digest: ${{ steps.native.outputs.digest }}
       baseline-digest: ${{ steps.baseline.outputs.digest }}
@@ -351,7 +485,8 @@ jobs:
 
       - name: Set created timestamp
         id: created
-        run: echo "created=$(date -u +'%Y-%m-%dT%H:%M:%SZ')" >> "$GITHUB_OUTPUT"
+        # The release commit's time, not the clock, so rebuilding a tag reproduces its labels.
+        run: echo "created=$(TZ=UTC git log -1 --date=format-local:'%Y-%m-%dT%H:%M:%SZ' --format=%cd)" >> "$GITHUB_OUTPUT"
 
       - name: Set SOURCE_DATE_EPOCH
         id: source_date
@@ -380,22 +515,12 @@ jobs:
 
       - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
 
-      - uses: docker/login-action@81c6f93d4bc991e510b342a00b419b3bb4efc5c6 # v4.7.0
+      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
         with:
           username: ${{ secrets.DOCKERHUB_USERNAME }}
           password: ${{ secrets.DOCKERHUB_TOKEN }}
 
-      - name: Configure AWS credentials
-        uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd # v6.3.0
-        with:
-          role-to-assume: ${{ secrets.AWS_ROLE_ARN }}
-          aws-region: us-east-1
-
-      - name: Login to Amazon ECR Public
-        uses: aws-actions/amazon-ecr-login@03f1aad4c6c7ffd436567f42f9384779290529bd # v2.1.7
-        with:
-          registry-type: public
-
+      # Docker Hub only: mirror-ecr copies each image to public ECR by digest afterwards.
       - name: Build and push native multi-arch image
         id: native
         uses: ./.github/actions/push-zstd-image
@@ -408,8 +533,6 @@ jobs:
           tags: |
             floci/floci:${{ steps.version.outputs.version }}
             floci/floci:latest
-            public.ecr.aws/floci/floci:${{ steps.version.outputs.version }}
-            public.ecr.aws/floci/floci:latest
           build-args: |
             VERSION=${{ steps.version.outputs.version }}
           labels: |
@@ -445,8 +568,6 @@ jobs:
           tags: |
             floci/floci:${{ steps.version.outputs.version }}-baseline
             floci/floci:latest-baseline
-            public.ecr.aws/floci/floci:${{ steps.version.outputs.version }}-baseline
-            public.ecr.aws/floci/floci:latest-baseline
           build-args: |
             VERSION=${{ steps.version.outputs.version }}
           labels: |
@@ -469,8 +590,6 @@ jobs:
           tags: |
             floci/floci:${{ steps.version.outputs.version }}-compat
             floci/floci:latest-compat
-            public.ecr.aws/floci/floci:${{ steps.version.outputs.version }}-compat
-            public.ecr.aws/floci/floci:latest-compat
           build-args: |
             VERSION=${{ steps.version.outputs.version }}
           labels: |
@@ -481,33 +600,88 @@ jobs:
             build-date=${{ steps.created.outputs.created }}
             vcs-ref=${{ github.sha }}
 
-  # ── Sign the published images ────────────────────────────────────────────
-  # Kept out of push-native on purpose: a Fulcio or Rekor outage mid-push would
-  # otherwise leave `latest` updated while -baseline and -compat never publish,
-  # and recovery would mean rebuilding everything. Signing only reads digests
-  # that are already in the registries, so this job can be rerun on its own.
-  sign-images:
-    name: Sign published images
-    needs: push-native
+  # ── Check the images on Docker Hub ───────────────────────────────────────
+  # The digests always come from a release run: push-native's outputs on a tag run, the three
+  # dispatch inputs (copied from the release run's log) on a repair. Docker Hub tags are mutable,
+  # so this refuses unless each one still points at exactly its digest; sign-images and mirror-ecr
+  # both wait for it. Needs no AWS access and joins no queue, so an AWS failure or a busy release
+  # never holds back signing the Docker Hub images.
+  verify-images:
+    name: Check the release's images on Docker Hub
+    needs: [plan, push-native]
+    if: >-
+      ${{ always() &&
+      ((github.event_name == 'push' && needs.push-native.result == 'success') ||
+      (github.event_name == 'workflow_dispatch' && inputs.images && needs.plan.result == 'success')) }}
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 10
+
+    permissions:
+      contents: read
+
+    outputs:
+      verified: ${{ steps.verify.outputs.verified }}
+
+    env:
+      VERSION: ${{ inputs.tag || github.ref_name }}
+      NATIVE_DIGEST: ${{ github.event_name == 'push' && needs.push-native.outputs.native-digest || inputs.native_digest }}
+      BASELINE_DIGEST: ${{ github.event_name == 'push' && needs.push-native.outputs.baseline-digest || inputs.baseline_digest }}
+      COMPAT_DIGEST: ${{ github.event_name == 'push' && needs.push-native.outputs.compat-digest || inputs.compat_digest }}
+
+    steps:
+      # The signing identity docs/configuration/docker-images.md verifies is release.yml at a tag or
+      # at main, so only main's copy of this workflow may repair a release.
+      - name: Refuse a dispatch from another branch
+        if: github.event_name == 'workflow_dispatch' && github.ref != 'refs/heads/main'
+        run: |
+          echo "::error::an images dispatch runs from main only, not ${GITHUB_REF}"
+          exit 1
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+
+      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          username: ${{ secrets.DOCKERHUB_USERNAME }}
+          password: ${{ secrets.DOCKERHUB_TOKEN }}
+
+      - name: Check Docker Hub serves the digests the release run built
+        id: verify
+        run: .github/scripts/release-images-mirror.sh verify
+
+  # ── Copy the images to public ECR ────────────────────────────────────────
+  # push-native pushes to Docker Hub only; this copies each verified digest to public ECR, so both
+  # registries serve the same digest and a failed copy is rerun without rebuilding anything. Public
+  # ECR dropped a blob upload mid-push on 2.6.0, so the script retries each copy. A dispatch with
+  # images=true runs this job (and sign-images) for an existing release.
+  # No concurrency group across releases: GitHub keeps one pending job per group and cancels an
+  # older pending one, which would silently drop a release's copy. The latest tags stay safe
+  # without one: the script reads Docker Hub's latest right before each move, and an older
+  # release's digest is not there once a newer release has pushed.
+  mirror-ecr:
+    name: Copy images to public ECR
+    needs: [push-native, verify-images]
+    if: ${{ always() && needs.verify-images.outputs.verified == 'true' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
 
     permissions:
       contents: read
       id-token: write
 
-    steps:
-      - name: Install Cosign
-        # Keyless signing: the job's GitHub Actions OIDC token exchanges for a
-        # short-lived Fulcio certificate and the signature is recorded in Rekor's
-        # transparency log. No signing key to generate, store, or rotate.
-        uses: sigstore/cosign-installer@6f9f17788090df1f26f669e9d70d6ae9567deba6 # v4.1.2
-        with:
-          cosign-release: 'v3.1.3'
+    env:
+      VERSION: ${{ inputs.tag || github.ref_name }}
+      NATIVE_DIGEST: ${{ github.event_name == 'push' && needs.push-native.outputs.native-digest || inputs.native_digest }}
+      BASELINE_DIGEST: ${{ github.event_name == 'push' && needs.push-native.outputs.baseline-digest || inputs.baseline_digest }}
+      COMPAT_DIGEST: ${{ github.event_name == 'push' && needs.push-native.outputs.compat-digest || inputs.compat_digest }}
 
-      # cosign writes each signature back to the registry beside the image it
-      # signs, so both destinations need a logged-in session here as well.
-      - uses: docker/login-action@81c6f93d4bc991e510b342a00b419b3bb4efc5c6 # v4.7.0
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+
+      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
         with:
           username: ${{ secrets.DOCKERHUB_USERNAME }}
           password: ${{ secrets.DOCKERHUB_TOKEN }}
@@ -519,25 +693,87 @@ jobs:
           aws-region: us-east-1
 
       - name: Login to Amazon ECR Public
-        uses: aws-actions/amazon-ecr-login@03f1aad4c6c7ffd436567f42f9384779290529bd # v2.1.7
+        uses: aws-actions/amazon-ecr-login@7290e214a610b32bc0eef81748948b6d466a8783 # v2.2.0
         with:
           registry-type: public
 
-      - name: Sign images and their provenance/SBOM attestations
-        # --recursive signs the pushed index and every manifest it references,
-        # which includes the provenance/sbom attestation manifests BuildKit
-        # attaches, not just the per-platform images. Those attestations are
-        # unsigned in-toto JSON rather than cosign's own DSSE envelope, so a
-        # consumer verifies them with `cosign verify` against the attestation
-        # manifest's own digest (found via `docker buildx imagetools inspect`),
-        # not `cosign verify-attestation`.
-        env:
-          DIGESTS: >-
-            ${{ needs.push-native.outputs.native-digest }}
-            ${{ needs.push-native.outputs.baseline-digest }}
-            ${{ needs.push-native.outputs.compat-digest }}
+      - name: Copy the images by digest
+        run: .github/scripts/release-images-mirror.sh copy
+
+  # ── Sign the published images ────────────────────────────────────────────
+  # Kept out of push-native on purpose: a Fulcio or Rekor outage mid-push would
+  # otherwise leave `latest` updated while -baseline and -compat never publish,
+  # and recovery would mean rebuilding everything. Signing only reads digests
+  # that are already in the registries, so this job can be rerun on its own.
+  sign-images:
+    name: Sign published images
+    needs: [push-native, verify-images, mirror-ecr]
+    # The Docker Hub images are signed once verify-images checked their digests, whatever happened
+    # to the copies; the public ECR copies only when every copy succeeded (a signature lands in the
+    # registry beside its image, so a missing copy cannot carry one).
+    if: ${{ always() && needs.verify-images.outputs.verified == 'true' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+
+    permissions:
+      contents: read
+      id-token: write
+
+    # The digests verify-images checked: push-native's for a tag run, the dispatch inputs for a repair.
+    env:
+      DIGESTS: >-
+        ${{ github.event_name == 'push' && needs.push-native.outputs.native-digest || inputs.native_digest }}
+        ${{ github.event_name == 'push' && needs.push-native.outputs.baseline-digest || inputs.baseline_digest }}
+        ${{ github.event_name == 'push' && needs.push-native.outputs.compat-digest || inputs.compat_digest }}
+
+    steps:
+      - name: Install Cosign
+        # Keyless signing: the job's GitHub Actions OIDC token exchanges for a
+        # short-lived Fulcio certificate and the signature is recorded in Rekor's
+        # transparency log. No signing key to generate, store, or rotate.
+        uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
+        with:
+          cosign-release: 'v3.1.3'
+
+      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          username: ${{ secrets.DOCKERHUB_USERNAME }}
+          password: ${{ secrets.DOCKERHUB_TOKEN }}
+
+      # --recursive signs the pushed index and every manifest it references,
+      # which includes the provenance/sbom attestation manifests BuildKit
+      # attaches, not just the per-platform images. Those attestations are
+      # unsigned in-toto JSON rather than cosign's own DSSE envelope, so a
+      # consumer verifies them with `cosign verify` against the attestation
+      # manifest's own digest (found via `docker buildx imagetools inspect`),
+      # not `cosign verify-attestation`. cosign writes each signature back to
+      # the registry beside the image it signs.
+      - name: Sign the Docker Hub images and their provenance/SBOM attestations
         run: |
           for digest in $DIGESTS; do
             cosign sign --yes --recursive "floci/floci@${digest}"
+          done
+
+      - name: Configure AWS credentials
+        if: needs.mirror-ecr.result == 'success'
+        uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd # v6.3.0
+        with:
+          role-to-assume: ${{ secrets.AWS_ROLE_ARN }}
+          aws-region: us-east-1
+
+      - name: Login to Amazon ECR Public
+        if: needs.mirror-ecr.result == 'success'
+        uses: aws-actions/amazon-ecr-login@7290e214a610b32bc0eef81748948b6d466a8783 # v2.2.0
+        with:
+          registry-type: public
+
+      - name: Sign the public ECR copies
+        if: needs.mirror-ecr.result == 'success'
+        run: |
+          for digest in $DIGESTS; do
             cosign sign --yes --recursive "public.ecr.aws/floci/floci@${digest}"
           done
+
+      - name: Report unsigned public ECR copies
+        if: needs.mirror-ecr.result != 'success'
+        run: echo "::warning::the public ECR copies are unsigned because a copy failed; rerun this release with an images=true dispatch"

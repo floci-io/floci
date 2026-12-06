@@ -75,7 +75,7 @@ images:
     name: ubuntu/images/hvm-ssd/ubuntu-focal-20.04-amd64-server-20230324
     description: Canonical, Ubuntu, 20.04 LTS
     ownerId: "099720109477"
-    imageOwnerAlias: canonical
+    imageOwnerAlias: amazon
     architecture: x86_64
     creationDate: "2023-03-24T00:00:00.000Z"
 
@@ -87,7 +87,7 @@ images:
     name: ubuntu/images/hvm-ssd/ubuntu-jammy-22.04-amd64-server-20230420
     description: Canonical, Ubuntu, 22.04 LTS
     ownerId: "099720109477"
-    imageOwnerAlias: canonical
+    imageOwnerAlias: amazon
     architecture: x86_64
     creationDate: "2023-04-20T00:00:00.000Z"
 
@@ -102,7 +102,7 @@ images:
     rootVolumeType: gp3
     description: Canonical, Ubuntu, 24.04 LTS
     ownerId: "099720109477"
-    imageOwnerAlias: canonical
+    imageOwnerAlias: amazon
     architecture: arm64
     creationDate: "2026-05-15T00:00:00.000Z"
 
@@ -115,9 +115,35 @@ images:
     rootVolumeType: gp3
     description: Canonical, Ubuntu, 24.04 LTS
     ownerId: "099720109477"
-    imageOwnerAlias: canonical
+    imageOwnerAlias: amazon
     architecture: x86_64
     creationDate: "2026-05-15T00:00:00.000Z"
+
+  - imageId: ami-ubuntu2604-arm64
+    publicParameterNames:
+      - /aws/service/canonical/ubuntu/server/26.04/stable/current/arm64/hvm/ebs-gp3/ami-id
+      - /aws/service/canonical/ubuntu/server/resolute/stable/current/arm64/hvm/ebs-gp3/ami-id
+    dockerImage: public.ecr.aws/docker/library/ubuntu:26.04
+    name: ubuntu/images/hvm-ssd-gp3/ubuntu-resolute-26.04-arm64-server-20260604
+    rootVolumeType: gp3
+    description: Canonical, Ubuntu, 26.04 LTS
+    ownerId: "099720109477"
+    imageOwnerAlias: amazon
+    architecture: arm64
+    creationDate: "2026-06-04T00:00:00.000Z"
+
+  - imageId: ami-ubuntu2604-amd64
+    publicParameterNames:
+      - /aws/service/canonical/ubuntu/server/26.04/stable/current/amd64/hvm/ebs-gp3/ami-id
+      - /aws/service/canonical/ubuntu/server/resolute/stable/current/amd64/hvm/ebs-gp3/ami-id
+    dockerImage: public.ecr.aws/docker/library/ubuntu:26.04
+    name: ubuntu/images/hvm-ssd-gp3/ubuntu-resolute-26.04-amd64-server-20260604
+    rootVolumeType: gp3
+    description: Canonical, Ubuntu, 26.04 LTS
+    ownerId: "099720109477"
+    imageOwnerAlias: amazon
+    architecture: x86_64
+    creationDate: "2026-06-04T00:00:00.000Z"
 
   - imageId: ami-ubuntu2404-cloud-arm64
     aliases:
@@ -127,7 +153,7 @@ images:
     rootVolumeType: gp3
     description: Canonical, Ubuntu, 24.04 LTS cloud image
     ownerId: "099720109477"
-    imageOwnerAlias: canonical
+    imageOwnerAlias: amazon
     architecture: arm64
     rootDeviceType: ebs
     virtualizationType: hvm
@@ -325,6 +351,7 @@ images:
     name: RHEL-8.10.0_HVM-20260101-x86_64-0-Hourly2-GP3
     description: Provided by Red Hat, Inc.
     ownerId: "309956199498"
+    imageOwnerAlias: amazon
     architecture: x86_64
     creationDate: "2026-01-01T00:00:00.000Z"
 
@@ -333,5 +360,6 @@ images:
     name: RHEL-9.5.0_HVM-20260101-x86_64-0-Hourly2-GP3
     description: Provided by Red Hat, Inc.
     ownerId: "309956199498"
+    imageOwnerAlias: amazon
     architecture: x86_64
     creationDate: "2026-01-01T00:00:00.000Z"

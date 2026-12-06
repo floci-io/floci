@@ -1,12 +1,14 @@
 package io.floci.aws.services.emrcontainers;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ObjectNode;
 import io.floci.aws.core.common.AwsArnUtils;
+import io.floci.aws.core.common.JacksonConfig;
+import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.services.emrserverless.EmrServerlessJobRunService;
 import io.floci.aws.services.emrserverless.EmrServerlessSparkRunner;
 import io.floci.aws.services.emrserverless.SparkJobRunner;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.time.Duration;
 import java.util.ArrayList;
@@ -21,7 +23,8 @@ import java.util.regex.Pattern;
  * {@code spark-submit}, or its {@code sparkSqlJobDriver}'s {@code spark-sql}, in a container of its release's EMR on
  * EKS base image, with the {@code spark-defaults} of its {@code configurationOverrides} and its execution role's
  * credentials. Its driver runs in that container, its executors with it in Spark's local mode, where EMR on EKS runs
- * each in a pod of its own.
+ * each in a pod of its own. Its driver's output goes where its {@code monitoringConfiguration} sends a driver's logs,
+ * in S3 and CloudWatch Logs.
  */
 final class EmrContainersSparkJobs {
 
@@ -33,7 +36,7 @@ final class EmrContainersSparkJobs {
     static final String DEFAULT_IMAGE_TEMPLATE =
             "public.ecr.aws/emr-on-eks/spark/%s"; // partition-literal: ECR Public, where AWS publishes the base images
 
-    private static final ObjectMapper JSON = new ObjectMapper();
+    private static final ObjectMapper JSON = JacksonConfig.jsonMapper();
     private static final String SPARK_DEFAULTS = "spark-defaults";
     // "You can use spark.kubernetes.driver.container.image and spark.kubernetes.executor.container.image to specify a
     // different image for driver and executor pods."
@@ -41,12 +44,14 @@ final class EmrContainersSparkJobs {
     private static final String DRIVER_CONTAINER_IMAGE = "spark.kubernetes.driver.container.image";
     private static final String DRIVER_ENV_PREFIX = "spark.kubernetes.driverEnv.";
     // The base image's spark-defaults.conf runs a driver in Kubernetes' cluster mode, which local mode refuses.
-    private static final String DEPLOY_MODE = "spark.submit.deployMode";
-    private static final String CLIENT = "client";
+    static final String DEPLOY_MODE = "spark.submit.deployMode";
+    static final String CLIENT = "client";
     private static final String SPARK_SQL = "spark-sql";
     // A release label is its image's repository and tag joined by a hyphen: emr-7.2.0-20240610 runs the image tagged
     // emr-7.2.0:20240610, and emr-7.2.0-java11-latest the one tagged emr-7.2.0-java11:latest.
     private static final Pattern RELEASE_LABEL = Pattern.compile("(.+)-(latest|\\d{8})");
+    private static final String STDOUT = "stdout";
+    private static final String STDERR = "stderr";
 
     private EmrContainersSparkJobs() {
     }
@@ -71,13 +76,21 @@ final class EmrContainersSparkJobs {
      * {@code spark-defaults} classification of its {@code applicationConfiguration}, a later one's winning.
      */
     static Map<String, String> sparkDefaults(JsonNode configurationOverrides) {
+        return properties(configurationOverrides, SPARK_DEFAULTS);
+    }
+
+    /**
+     * The properties of a {@code configurationOverrides}' {@code classification}: those of each such classification of
+     * its {@code applicationConfiguration}, a later one's winning.
+     */
+    static Map<String, String> properties(JsonNode configurationOverrides, String classification) {
         JsonNode configurations = configurationOverrides != null
                 ? configurationOverrides.path("applicationConfiguration") : null;
         if (configurations == null || !configurations.isArray()) {
             return new LinkedHashMap<>();
         }
         List<?> list = JSON.convertValue(configurations, List.class);
-        return EmrServerlessJobRunService.classificationProperties(list, SPARK_DEFAULTS);
+        return EmrServerlessJobRunService.classificationProperties(list, classification);
     }
 
     /**
@@ -88,7 +101,7 @@ final class EmrContainersSparkJobs {
         JsonNode jobDriver = run.path("jobDriver");
         JsonNode driver = jobDriver.path("sparkSqlJobDriver").isObject() ? jobDriver.path("sparkSqlJobDriver")
                 : jobDriver.path("sparkSubmitJobDriver");
-        return driver.path("entryPoint").textValue();
+        return driver.path("entryPoint").stringValue(null);
     }
 
     /**
@@ -98,15 +111,17 @@ final class EmrContainersSparkJobs {
      * {@code sparkSqlParameters} and its entry point as the file it runs ({@code -f}). Its custom image is the one
      * {@code spark.kubernetes.driver.container.image}, or else {@code spark.kubernetes.container.image}, names; its
      * driver's environment its {@code spark.kubernetes.driverEnv.<KEY>} properties; its {@code spark.archives} are
-     * unpacked in its working directory, as they are in a pod's.
+     * unpacked in its working directory, as they are in a pod's. Its driver's logs go to {@link #driverLogFolder} and
+     * {@link #driverCloudWatchLogs}, under {@code sparkApplicationId} and its driver pod's name, {@code driverPod}.
      */
-    static SparkJobRunner.Job job(ObjectNode run, String imageTemplate, String dockerNetwork) {
-        AwsArnUtils.Arn arn = AwsArnUtils.parse(run.get("arn").textValue());
-        String releaseLabel = run.get("releaseLabel").textValue();
+    static SparkJobRunner.Job job(ObjectNode run, String imageTemplate, String dockerNetwork,
+                                  String sparkApplicationId, String driverPod) {
+        AwsArnUtils.Arn arn = AwsArnUtils.parse(run.get("arn").stringValue(null));
+        String releaseLabel = run.get("releaseLabel").stringValue(null);
         JsonNode sparkSql = run.path("jobDriver").path("sparkSqlJobDriver");
         JsonNode sparkSubmit = run.path("jobDriver").path("sparkSubmitJobDriver");
-        String parameters = sparkSql.isObject() ? sparkSql.path("sparkSqlParameters").textValue()
-                : sparkSubmit.path("sparkSubmitParameters").textValue();
+        String parameters = sparkSql.isObject() ? sparkSql.path("sparkSqlParameters").stringValue(null)
+                : sparkSubmit.path("sparkSubmitParameters").stringValue(null);
         Map<String, String> sparkDefaults = sparkDefaults(run.get("configurationOverrides"));
         sparkDefaults.put(DEPLOY_MODE, CLIENT);
         Map<String, String> properties = EmrServerlessJobRunService.sparkProperties(sparkDefaults, parameters);
@@ -120,14 +135,54 @@ final class EmrContainersSparkJobs {
         } else {
             application.addAll(EmrServerlessSparkRunner.splitParameters(parameters));
             application.add(entryPoint(run));
-            sparkSubmit.path("entryPointArguments").forEach(argument -> application.add(argument.asText()));
+            sparkSubmit.path("entryPointArguments").forEach(argument -> application.add(JsonNodes.asText(argument)));
         }
-        return new SparkJobRunner.Job(EmrContainersService.SERVICE, run.get("id").textValue(), arn.accountId(),
+        return new SparkJobRunner.Job(EmrContainersService.SERVICE, run.get("id").stringValue(null), arn.accountId(),
                 arn.region(), releaseLabel, SparkJobRunner.Engine.SPARK, image(imageTemplate, releaseLabel),
-                customImage, dockerNetwork, run.get("executionRoleArn").textValue(), sparkDefaults, application,
-                command, Duration.ZERO, null, null,
+                customImage, dockerNetwork, run.get("executionRoleArn").stringValue(null), sparkDefaults, application,
+                command, Duration.ZERO, driverLogFolder(run, sparkApplicationId, driverPod),
+                driverCloudWatchLogs(run, sparkApplicationId, driverPod),
                 EmrServerlessJobRunService.environment(properties, DRIVER_ENV_PREFIX),
                 EmrServerlessJobRunService.archives(properties), null, Map.of(), Map.of(), Map.of(), Map.of(),
                 Map.of(), null);
+    }
+
+    /**
+     * The S3 folder a run's driver logs go to, or null without an {@code s3MonitoringConfiguration}: "Driver Logs -
+     * /logUri/virtual-cluster-id/jobs/job-id/containers/spark-application-id/spark-job-id-driver/(stderr.gz/stdout.gz)"
+     * (EMR on EKS Development Guide, "Configure a job run to use Amazon S3 logs").
+     */
+    static String driverLogFolder(ObjectNode run, String sparkApplicationId, String driverPod) {
+        String logUri = run.path("configurationOverrides").path("monitoringConfiguration")
+                .path("s3MonitoringConfiguration").path("logUri").stringValue(null);
+        return EmrServerlessSparkRunner.logFolder(logUri, driverLogPath(run, sparkApplicationId, driverPod) + "/");
+    }
+
+    /**
+     * Where in CloudWatch Logs a run's driver output goes, or null without a {@code cloudWatchMonitoringConfiguration}:
+     * its {@code logGroupName}, and "Driver logs - logGroup/logStreamPrefix/virtual-cluster-id/jobs/job-id/containers/
+     * spark-application-id/spark-job-id-driver/(stderr/stdout)", a stream for each (EMR on EKS Development Guide,
+     * "Configure a job run to use Amazon CloudWatch Logs"). Without a {@code logStreamNamePrefix} a stream's name
+     * starts at the virtual cluster's id.
+     */
+    static SparkJobRunner.CloudWatchLogs driverCloudWatchLogs(ObjectNode run, String sparkApplicationId,
+                                                              String driverPod) {
+        JsonNode cloudWatch = run.path("configurationOverrides").path("monitoringConfiguration")
+                .path("cloudWatchMonitoringConfiguration");
+        String logGroup = cloudWatch.path("logGroupName").stringValue(null);
+        if (logGroup == null) {
+            return null;
+        }
+        String prefix = cloudWatch.path("logStreamNamePrefix").stringValue(null);
+        String driver = (prefix != null && !prefix.isEmpty() ? prefix + "/" : "")
+                + driverLogPath(run, sparkApplicationId, driverPod) + "/";
+        return new SparkJobRunner.CloudWatchLogs(logGroup, driver + STDOUT, driver + STDERR);
+    }
+
+    // virtual-cluster-id/jobs/job-id/containers/spark-application-id/driver-pod, the driver pod's name being
+    // spark-job-id-driver, with an attempt's suffix where the run retries.
+    private static String driverLogPath(ObjectNode run, String sparkApplicationId, String driverPod) {
+        return run.get("virtualClusterId").stringValue(null) + "/jobs/" + run.get("id").stringValue(null) + "/containers/"
+                + sparkApplicationId + "/" + driverPod;
     }
 }

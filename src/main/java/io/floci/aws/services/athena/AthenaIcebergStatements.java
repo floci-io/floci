@@ -1,11 +1,7 @@
 package io.floci.aws.services.athena;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ArrayNode;
-import com.fasterxml.jackson.databind.node.JsonNodeFactory;
-import com.fasterxml.jackson.databind.node.ObjectNode;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.docker.ContainerReachableEndpoint;
 import io.floci.aws.services.floci.duck.FlociDuckClient;
@@ -19,6 +15,11 @@ import io.floci.aws.services.glue.model.Table;
 import io.floci.aws.services.s3.S3Service;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ArrayNode;
+import tools.jackson.databind.node.JsonNodeFactory;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.time.Clock;
 import java.time.Duration;
@@ -435,7 +436,7 @@ public class AthenaIcebergStatements {
         Set<Long> retained = retainedSnapshots(metadata, cutoff, minSnapshots);
         List<Long> expired = new ArrayList<>();
         for (JsonNode snapshot : metadata.path("snapshots")) {
-            long id = snapshot.path("snapshot-id").asLong();
+            long id = JsonNodes.asLong(snapshot.path("snapshot-id"), 0L);
             if (!retained.contains(id)) {
                 expired.add(id);
             }
@@ -450,7 +451,7 @@ public class AthenaIcebergStatements {
             return;
         }
         try {
-            removeUnreferencedFiles(loaded.path("metadata-location").asText(), metadata, cutoff, metadataFilesToKeep);
+            removeUnreferencedFiles(JsonNodes.asText(loaded.path("metadata-location")), metadata, cutoff, metadataFilesToKeep);
         } finally {
             sweep.unlock();
         }
@@ -464,34 +465,34 @@ public class AthenaIcebergStatements {
     static Set<Long> retainedSnapshots(JsonNode metadata, long cutoff, long minSnapshots) {
         Map<Long, JsonNode> snapshots = new HashMap<>();
         for (JsonNode snapshot : metadata.path("snapshots")) {
-            snapshots.put(snapshot.path("snapshot-id").asLong(), snapshot);
+            snapshots.put(JsonNodes.asLong(snapshot.path("snapshot-id"), 0L), snapshot);
         }
         Map<String, JsonNode> refs = new HashMap<>();
         metadata.path("refs").properties().forEach(entry -> refs.put(entry.getKey(), entry.getValue()));
         if (refs.isEmpty() && metadata.hasNonNull("current-snapshot-id")
-                && metadata.path("current-snapshot-id").asLong() != -1) {
+                && JsonNodes.asLong(metadata.path("current-snapshot-id"), 0L) != -1) {
             refs.put("main", JsonNodeFactory.instance.objectNode()
-                    .put("snapshot-id", metadata.path("current-snapshot-id").asLong()).put("type", "branch"));
+                    .put("snapshot-id", JsonNodes.asLong(metadata.path("current-snapshot-id"), 0L)).put("type", "branch"));
         }
         Set<Long> retained = new HashSet<>();
         for (JsonNode ref : refs.values()) {
-            long head = ref.path("snapshot-id").asLong();
-            if ("tag".equals(ref.path("type").asText())) {
+            long head = JsonNodes.asLong(ref.path("snapshot-id"), 0L);
+            if ("tag".equals(JsonNodes.asText(ref.path("type")))) {
                 retained.add(head);
                 continue;
             }
             JsonNode snapshot = snapshots.get(head);
             for (long kept = 0; snapshot != null; kept++) {
-                if (kept >= minSnapshots && snapshot.path("timestamp-ms").asLong() < cutoff) {
+                if (kept >= minSnapshots && JsonNodes.asLong(snapshot.path("timestamp-ms"), 0L) < cutoff) {
                     break;
                 }
-                retained.add(snapshot.path("snapshot-id").asLong());
+                retained.add(JsonNodes.asLong(snapshot.path("snapshot-id"), 0L));
                 snapshot = snapshot.hasNonNull("parent-snapshot-id")
-                        ? snapshots.get(snapshot.path("parent-snapshot-id").asLong()) : null;
+                        ? snapshots.get(JsonNodes.asLong(snapshot.path("parent-snapshot-id"), 0L)) : null;
             }
         }
         snapshots.forEach((id, snapshot) -> {
-            if (snapshot.path("timestamp-ms").asLong() >= cutoff) {
+            if (JsonNodes.asLong(snapshot.path("timestamp-ms"), 0L) >= cutoff) {
                 retained.add(id);
             }
         });
@@ -501,11 +502,11 @@ public class AthenaIcebergStatements {
     private ObjectNode commitExpiry(String database, String table, JsonNode metadata, List<Long> expired) {
         ObjectNode commit = mapper.createObjectNode();
         ArrayNode requirements = commit.putArray("requirements");
-        requirements.addObject().put("type", "assert-table-uuid").put("uuid", metadata.path("table-uuid").asText());
+        requirements.addObject().put("type", "assert-table-uuid").put("uuid", JsonNodes.asText(metadata.path("table-uuid")));
         ObjectNode main = requirements.addObject().put("type", "assert-ref-snapshot-id").put("ref", "main");
         JsonNode mainRef = metadata.path("refs").path("main");
         if (mainRef.hasNonNull("snapshot-id")) {
-            main.put("snapshot-id", mainRef.path("snapshot-id").asLong());
+            main.put("snapshot-id", JsonNodes.asLong(mainRef.path("snapshot-id"), 0L));
         } else {
             main.putNull("snapshot-id");
         }
@@ -527,7 +528,7 @@ public class AthenaIcebergStatements {
      */
     private void removeUnreferencedFiles(String metadataLocation, JsonNode metadata, long cutoff,
                                          long metadataFilesToKeep) {
-        TableLocation location = TableLocation.of(metadata.path("location").asText());
+        TableLocation location = TableLocation.of(JsonNodes.asText(metadata.path("location")));
         if (location == null || location.prefix().isEmpty() || !location.ownedBy(s3, regionResolver.getAccountId())) {
             // Athena's VACUUM expects a table in a folder, not at a bucket's root, and deletes as the caller.
             return;
@@ -535,7 +536,7 @@ public class AthenaIcebergStatements {
         Set<String> referenced = new HashSet<>();
         addS3Uri(referenced, metadataLocation);
         List<String> previousMetadata = new ArrayList<>();
-        metadata.path("metadata-log").forEach(entry -> previousMetadata.add(entry.path("metadata-file").asText()));
+        metadata.path("metadata-log").forEach(entry -> previousMetadata.add(JsonNodes.asText(entry.path("metadata-file"))));
         Set<String> expiredMetadata = new HashSet<>();
         for (int i = 0; i < previousMetadata.size(); i++) {
             addS3Uri(i >= previousMetadata.size() - metadataFilesToKeep ? referenced : expiredMetadata,
@@ -543,12 +544,12 @@ public class AthenaIcebergStatements {
         }
         List<Long> snapshotIds = new ArrayList<>();
         for (JsonNode snapshot : metadata.path("snapshots")) {
-            snapshotIds.add(snapshot.path("snapshot-id").asLong());
-            addS3Uri(referenced, snapshot.path("manifest-list").asText(null));
+            snapshotIds.add(JsonNodes.asLong(snapshot.path("snapshot-id"), 0L));
+            addS3Uri(referenced, JsonNodes.asText(snapshot.path("manifest-list"), null));
         }
         // Table and partition statistics files (Puffin and the like) the metadata still lists.
         for (String statistics : List.of("statistics", "partition-statistics")) {
-            metadata.path(statistics).forEach(file -> addS3Uri(referenced, file.path("statistics-path").asText(null)));
+            metadata.path(statistics).forEach(file -> addS3Uri(referenced, JsonNodes.asText(file.path("statistics-path"), null)));
         }
         referenced.addAll(filesOf(metadataLocation, snapshotIds));
         Instant before = Instant.ofEpochMilli(cutoff);
@@ -616,17 +617,17 @@ public class AthenaIcebergStatements {
 
     private static long longProperty(JsonNode properties, String name, long fallback) {
         JsonNode value = properties.get(name);
-        if (value == null || value.asText().isBlank()) {
+        if (value == null || JsonNodes.asText(value).isBlank()) {
             return fallback;
         }
         try {
-            long parsed = Long.parseLong(value.asText().trim());
+            long parsed = Long.parseLong(JsonNodes.asText(value).trim());
             if (parsed <= 0) {
-                throw invalid("Table property " + name + " must be a positive number: " + value.asText());
+                throw invalid("Table property " + name + " must be a positive number: " + JsonNodes.asText(value));
             }
             return parsed;
         } catch (NumberFormatException e) {
-            throw invalid("Table property " + name + " must be a positive number: " + value.asText());
+            throw invalid("Table property " + name + " must be a positive number: " + JsonNodes.asText(value));
         }
     }
 

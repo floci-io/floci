@@ -1,8 +1,7 @@
 package io.floci.aws.services.redshift;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
 import io.floci.aws.config.EmulatorConfig;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.ResolvedServiceCatalog;
 import io.floci.aws.core.common.ServiceRegistry;
@@ -13,6 +12,8 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
 import org.mockito.InOrder;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
 
 import java.time.Instant;
 
@@ -34,7 +35,7 @@ class RedshiftIntegrationEventPublisherTest {
     private static final String ARN = "arn:aws:redshift:eu-west-1:222233334444:integration:abc";
     private static final Instant AT = Instant.parse("2026-10-28T11:30:15Z");
 
-    private final ObjectMapper mapper = new ObjectMapper();
+    private final ObjectMapper mapper = JacksonConfig.jsonMapper();
     private EventBridgeService events;
     private ServiceRegistry registry;
     private RedshiftIntegrationEventPublisher publisher;
@@ -65,12 +66,12 @@ class RedshiftIntegrationEventPublisherTest {
         verify(events).publishServiceEvent(eq("aws.redshift"), eq("Redshift Integration Monitoring"),
                 detail.capture(), eq(ARN), eq("eu-west-1"));
         JsonNode body = mapper.readTree(detail.getValue());
-        assertEquals("REDSHIFT-INTEGRATION-EVENT-0000", body.path("eventId").asText());
-        assertEquals("INFO", body.path("severity").asText());
-        assertEquals("Monitoring", body.path("category").asText());
-        assertEquals(ARN, body.path("integrationArn").asText());
+        assertEquals("REDSHIFT-INTEGRATION-EVENT-0000", body.path("eventId").asString());
+        assertEquals("INFO", body.path("severity").asString());
+        assertEquals("Monitoring", body.path("category").asString());
+        assertEquals(ARN, body.path("integrationArn").asString());
         assertEquals("Your zero-ETL Integration orders-to-warehouse has been created and became ACTIVE at "
-                + "2026-10-28 11:30 UTC.", body.path("message").asText());
+                + "2026-10-28 11:30 UTC.", body.path("message").asString());
     }
 
     @Test
@@ -82,9 +83,9 @@ class RedshiftIntegrationEventPublisherTest {
         verify(events).publishServiceEvent(eq("aws.redshift"), eq("Redshift Integration Monitoring"),
                 detail.capture(), eq(ARN), eq("eu-west-1"));
         JsonNode body = mapper.readTree(detail.getValue());
-        assertEquals("REDSHIFT-INTEGRATION-EVENT-0007", body.path("eventId").asText());
-        assertEquals("ERROR", body.path("severity").asText());
-        assertTrue(body.path("message").asText().startsWith("Unable to load data due to an internal error."));
+        assertEquals("REDSHIFT-INTEGRATION-EVENT-0007", body.path("eventId").asString());
+        assertEquals("ERROR", body.path("severity").asString());
+        assertTrue(body.path("message").asString().startsWith("Unable to load data due to an internal error."));
     }
 
     @Test

@@ -23,6 +23,18 @@ class SmithyValidationErrorsTest {
     }
 
     @Test
+    void sizeOutOfRange_quotesTheListInTheQuotedFormOnly() {
+        SmithyValidationErrors.Violations quoted = SmithyValidationErrors.Violations.QUOTED;
+        assertEquals("Value '[]' at 'names' failed to satisfy constraint: Member must have length greater than or"
+                + " equal to 1", quoted.sizeOutOfRange("names", "[]", 0, 1, 2));
+        assertEquals("Value '[a, b, c]' at 'names' failed to satisfy constraint: Member must have length less than"
+                + " or equal to 2", quoted.sizeOutOfRange("names", "[a, b, c]", 3, 1, 2));
+        assertNull(quoted.sizeOutOfRange("names", "[a]", 1, 1, 2));
+        assertEquals("Value at 'names' failed to satisfy constraint: Member must have length less than or equal to 2",
+                SmithyValidationErrors.Violations.WITHOUT_VALUES.sizeOutOfRange("names", "[a, b, c]", 3, 1, 2));
+    }
+
+    @Test
     void exception_carriesTheGivenCodeAsA400() {
         AwsException e = SmithyValidationErrors.exception("ValidationError", List.of("v"));
         assertEquals("ValidationError", e.getErrorCode());
@@ -121,5 +133,27 @@ class SmithyValidationErrorsTest {
         // A value inside its bounds is no violation in either form.
         assertNull(without.lengthOutOfRange("userName", "abc", 3, 10));
         assertNull(without.outOfRange("maxItems", 1000, 1, 1000));
+    }
+
+    @Test
+    void mapValuesPreserveEachServicesValueFormAndRuleOrder() {
+        List<String> rules = List.of("Member must have length less than or equal to 3",
+                "Member must have length greater than or equal to 0",
+                "Member must satisfy regular expression pattern: [a-z]*");
+        String suffix = "Map value must satisfy constraint: [Member must have length less than or equal to 3, "
+                + "Member must have length greater than or equal to 0, "
+                + "Member must satisfy regular expression pattern: [a-z]*]";
+        assertEquals("Value '{key=BAD}' at 'tags' failed to satisfy constraint: " + suffix,
+                SmithyValidationErrors.Violations.QUOTED.mapValues("tags", "{key=BAD}", rules));
+        assertEquals("Value at 'tags' failed to satisfy constraint: " + suffix,
+                SmithyValidationErrors.Violations.WITHOUT_VALUES.mapValues("tags", "secret", rules));
+    }
+
+    @Test
+    void mapValuesRetainAnEmptyRuleSetAndNullQuotedValue() {
+        assertEquals("Value 'null' at 'filter' failed to satisfy constraint: Map value must satisfy constraint: []",
+                SmithyValidationErrors.Violations.QUOTED.mapValues("filter", null, List.of()));
+        assertEquals("Value at 'filter' failed to satisfy constraint: Map value must satisfy constraint: []",
+                SmithyValidationErrors.Violations.WITHOUT_VALUES.mapValues("filter", null, List.of()));
     }
 }

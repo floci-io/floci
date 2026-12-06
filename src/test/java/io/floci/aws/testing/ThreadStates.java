@@ -1,5 +1,9 @@
 package io.floci.aws.testing;
 
+import org.awaitility.core.TerminalFailureException;
+
+import java.lang.management.ManagementFactory;
+import java.lang.management.ThreadInfo;
 import java.time.Duration;
 import java.util.Collections;
 import java.util.EnumSet;
@@ -9,8 +13,10 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.concurrent.locks.LockSupport;
 import java.util.function.BooleanSupplier;
+import java.util.function.LongSupplier;
 import java.util.function.Supplier;
 
+import static org.awaitility.Awaitility.await;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.junit.jupiter.api.Assertions.fail;
 
@@ -31,7 +37,19 @@ public final class ThreadStates {
      */
     public static void awaitBlockedOrDone(AtomicReference<Thread> thread, Future<?> task)
             throws InterruptedException {
-        awaitBlockedOrDone(thread::get, task::isDone, 5);
+        awaitBlockedOrDone(thread, task, System::nanoTime, Thread::sleep);
+    }
+
+    /** The {@link Future} overload with its timeout and poll pause read from the caller's time source. */
+    static void awaitBlockedOrDone(AtomicReference<Thread> thread, Future<?> task, LongSupplier nanoTime,
+                                   Pause pause) throws InterruptedException {
+        awaitBlockedOrDone(thread::get, task::isDone, 5, nanoTime, pause);
+    }
+
+    /** The pause between two looks at the thread: {@link Thread#sleep(long)} outside this helper's own test. */
+    @FunctionalInterface
+    interface Pause {
+        void millis(long millis) throws InterruptedException;
     }
 
     /**
@@ -41,18 +59,18 @@ public final class ThreadStates {
      * way the test needs.
      */
     public static void awaitBlockedOrDone(Thread thread) throws InterruptedException {
-        assertTrue(awaitBlockedOrDone(() -> thread, () -> !thread.isAlive(), 10),
+        assertTrue(awaitBlockedOrDone(() -> thread, () -> !thread.isAlive(), 10, System::nanoTime, Thread::sleep),
                 "worker blocked or finished before timeout");
     }
 
-    private static boolean awaitBlockedOrDone(Supplier<Thread> thread, BooleanSupplier done, long timeoutSeconds)
-            throws InterruptedException {
-        long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(timeoutSeconds);
-        while (System.nanoTime() < deadline && !done.getAsBoolean()) {
+    private static boolean awaitBlockedOrDone(Supplier<Thread> thread, BooleanSupplier done, long timeoutSeconds,
+                                              LongSupplier nanoTime, Pause pause) throws InterruptedException {
+        long deadline = nanoTime.getAsLong() + TimeUnit.SECONDS.toNanos(timeoutSeconds);
+        while (nanoTime.getAsLong() < deadline && !done.getAsBoolean()) {
             if (isBlocked(thread.get())) {
                 return true;
             }
-            Thread.sleep(5);
+            pause.millis(5);
         }
         return done.getAsBoolean() || isBlocked(thread.get());
     }
@@ -71,6 +89,50 @@ public final class ThreadStates {
      */
     public static Thread.State awaitParkedOrDone(Thread thread) {
         return awaitState(thread, PARKED_OR_DONE, Duration.ofSeconds(10), "the thread");
+    }
+
+    /** Returns the observed state so a caller can distinguish monitor contention from a worker that exited. */
+    public static Thread.State awaitBlockedOrTerminated(Thread thread, Duration timeout, String what) {
+        return awaitState(thread, EnumSet.of(Thread.State.BLOCKED, Thread.State.TERMINATED), timeout, what);
+    }
+
+    /** Waits for a worker to block entering a monitor in the given method. Keep the monitor held until this returns. */
+    public static void awaitBlockedIn(Thread worker, Class<?> declaringClass, String method, Duration timeout) {
+        String location = declaringClass.getName() + "." + method;
+        await(worker.getName() + " blocked in " + location)
+                .pollDelay(Duration.ZERO).pollInterval(Duration.ofMillis(10)).atMost(timeout)
+                .failFast("worker finished before blocking in " + location, () -> !worker.isAlive())
+                .until(() -> {
+                    if (worker.getState() != Thread.State.BLOCKED) {
+                        return false;
+                    }
+                    StackTraceElement[] stack = worker.getStackTrace();
+                    return stack.length > 0 && stack[0].getClassName().equals(declaringClass.getName())
+                            && stack[0].getMethodName().equals(method);
+                });
+    }
+
+    /** Waits for a worker to block on a monitor held by the owner. The owner must keep the monitor held. */
+    public static void awaitBlockedBehind(Supplier<Thread> waiter, Thread owner, Future<?> task, Duration timeout) {
+        String ownerName = owner.getName();
+        String earlyExit = "worker finished before blocking behind " + ownerName;
+        await("worker blocked behind " + ownerName)
+                .pollDelay(Duration.ZERO).pollInterval(Duration.ofMillis(10)).atMost(timeout)
+                .failFast(earlyExit, () -> switch (task.state()) {
+                    case RUNNING -> false;
+                    case SUCCESS, CANCELLED -> true;
+                    case FAILED -> throw new TerminalFailureException(earlyExit, task.exceptionNow());
+                })
+                .until(() -> isBlockedBehind(waiter.get(), owner));
+    }
+
+    static boolean isBlockedBehind(Thread worker, Thread owner) {
+        if (worker == null) {
+            return false;
+        }
+        ThreadInfo info = ManagementFactory.getThreadMXBean().getThreadInfo(worker.threadId());
+        return info != null && info.getThreadState() == Thread.State.BLOCKED
+                && info.getLockOwnerId() == owner.threadId();
     }
 
     /**

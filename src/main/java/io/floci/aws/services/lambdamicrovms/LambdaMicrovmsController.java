@@ -1,13 +1,10 @@
 package io.floci.aws.services.lambdamicrovms;
 
-import com.fasterxml.jackson.core.type.TypeReference;
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ArrayNode;
-import com.fasterxml.jackson.databind.node.ObjectNode;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.EpochSeconds;
+import io.floci.aws.core.common.JsonNodes;
+import io.floci.aws.core.common.MediaTypes;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.services.lambdamicrovms.LambdaMicrovmsService.BuildSpec;
 import io.floci.aws.services.lambdamicrovms.LambdaMicrovmsService.Microvm;
@@ -30,6 +27,11 @@ import jakarta.ws.rs.core.Context;
 import jakarta.ws.rs.core.HttpHeaders;
 import jakarta.ws.rs.core.MediaType;
 import jakarta.ws.rs.core.Response;
+import tools.jackson.core.type.TypeReference;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ArrayNode;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
@@ -46,7 +48,7 @@ import java.util.Map;
  * descriptor because requests sign as {@code lambda}.</p>
  */
 @Path("/2025-09-09")
-@Produces(MediaType.APPLICATION_JSON)
+@Produces(MediaTypes.APPLICATION_JSON_UTF8)
 @Consumes(MediaType.APPLICATION_JSON)
 public class LambdaMicrovmsController {
 
@@ -96,7 +98,7 @@ public class LambdaMicrovmsController {
                 text(request, "buildRoleArn"),
                 codeArtifact.isMissingNode() ? null : text(codeArtifact, "uri"),
                 text(request, "description"), text(request, "baseImageVersion"), runtimeSettings(request),
-                mapMember(request, "tags"));
+                mapMember(request, "tags"), text(request, "kmsKeyIdentifier"));
         return Response.status(201).entity(imageNode(image, ImageShape.CREATE)).build();
     }
 
@@ -135,7 +137,8 @@ public class LambdaMicrovmsController {
         MicrovmImage image = service.updateImage(region, imageIdentifier,
                 text(request, "baseImageArn"), text(request, "buildRoleArn"),
                 updArtifact.isMissingNode() ? null : text(updArtifact, "uri"),
-                text(request, "description"), text(request, "baseImageVersion"), runtimeSettings(request));
+                text(request, "description"), text(request, "baseImageVersion"), runtimeSettings(request),
+                text(request, "kmsKeyIdentifier"));
         return Response.ok(imageNode(image, ImageShape.UPDATE, activeBefore)).build();
     }
 
@@ -382,6 +385,7 @@ public class LambdaMicrovmsController {
             node.put("buildRoleArn", image.buildRoleArn);
             node.putObject("codeArtifact").put("uri", image.codeArtifactUri);
             node.put("imageVersion", image.versions.get(image.versions.size() - 1).imageVersion);
+            putKmsKey(node, image.kmsKeyIdentifier);
             // Neither is settable — not by the request, not by the
             // CloudFormation resource type. The service fills them in.
             node.putArray("resources").addObject().put("minimumMemoryInMiB", DEFAULT_MEMORY_MIB);
@@ -414,6 +418,7 @@ public class LambdaMicrovmsController {
         node.put("baseImageVersion", buildSpec.baseImageVersion());
         node.put("buildRoleArn", buildSpec.buildRoleArn());
         node.putObject("codeArtifact").put("uri", buildSpec.codeArtifactUri());
+        putKmsKey(node, buildSpec.kmsKeyIdentifier());
         // A version's description is its own and nothing sets it. It stays null
         // even once the parent image has one, which is why it cannot simply be
         // read off the image.
@@ -432,7 +437,7 @@ public class LambdaMicrovmsController {
         JsonNode logging = request.path("logging");
         List<String> architectures = new ArrayList<>();
         for (JsonNode cpu : request.path("cpuConfigurations")) {
-            architectures.add(cpu.path("architecture").asText());
+            architectures.add(JsonNodes.asText(cpu.path("architecture")));
         }
         return new RuntimeSettings(
                 request.hasNonNull("egressNetworkConnectors")
@@ -534,12 +539,20 @@ public class LambdaMicrovmsController {
         return new RunSettings(text(request, "imageVersion"), text(request, "executionRoleArn"),
                 listMember(request, "ingressNetworkConnectors"), listMember(request, "egressNetworkConnectors"),
                 integerMember(request, "maximumDurationInSeconds"),
-                idle.hasNonNull("autoResumeEnabled") ? idle.get("autoResumeEnabled").booleanValue() : null,
-                integerMember(idle, "maxIdleDurationSeconds"), integerMember(idle, "suspendedDurationSeconds"));
+                idle.hasNonNull("autoResumeEnabled") ? idle.get("autoResumeEnabled").booleanValue(false) : null,
+                integerMember(idle, "maxIdleDurationSeconds"), integerMember(idle, "suspendedDurationSeconds"),
+                text(request, "kmsKeyIdentifier"));
+    }
+
+    /** The customer managed key a request named, as it named it; a resource with an AWS owned key has none. */
+    private static void putKmsKey(ObjectNode node, String kmsKeyIdentifier) {
+        if (kmsKeyIdentifier != null) {
+            node.put("kmsKeyIdentifier", kmsKeyIdentifier);
+        }
     }
 
     private static Integer integerMember(JsonNode request, String name) {
-        return request.hasNonNull(name) ? request.get(name).intValue() : null;
+        return request.hasNonNull(name) ? JsonNodes.intValue(request.get(name)) : null;
     }
 
     private static void putConnectors(ArrayNode node, List<String> connectors, String region, String defaultName) {
@@ -571,6 +584,7 @@ public class LambdaMicrovmsController {
         putConnectors(node.putArray("ingressNetworkConnectors"), settings.ingressNetworkConnectors(), region,
                 "HTTP_INGRESS");
         node.put("executionRoleArn", settings.executionRoleArn());
+        putKmsKey(node, settings.kmsKeyIdentifier());
         if (settings.autoResumeEnabled() == null) {
             node.putNull("idlePolicy");
         } else {
@@ -620,6 +634,6 @@ public class LambdaMicrovmsController {
 
     private String text(JsonNode node, String field) {
         JsonNode value = node.get(field);
-        return value == null || value.isNull() ? null : value.asText();
+        return value == null || value.isNull() ? null : JsonNodes.asText(value);
     }
 }

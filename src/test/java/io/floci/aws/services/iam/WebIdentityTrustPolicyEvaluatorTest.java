@@ -1,6 +1,6 @@
 package io.floci.aws.services.iam;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
+import io.floci.aws.core.common.JacksonConfig;
 import org.junit.jupiter.api.Test;
 
 import java.util.List;
@@ -20,7 +20,7 @@ class WebIdentityTrustPolicyEvaluatorTest {
     private static final String SESSION_NAME = "build-42";
 
     private final WebIdentityTrustPolicyEvaluator evaluator =
-            new WebIdentityTrustPolicyEvaluator(new ObjectMapper());
+            new WebIdentityTrustPolicyEvaluator(JacksonConfig.jsonMapper(), new IamPolicyEvaluator(JacksonConfig.jsonMapper()));
 
     /** The canonical IRSA trust policy shape. */
     private String irsaTrustPolicy(String subject) {
@@ -46,7 +46,68 @@ class WebIdentityTrustPolicyEvaluatorTest {
     }
 
     private boolean allows(String policy, Map<String, List<String>> claims) {
-        return evaluator.allows(policy, PROVIDER_ARN, PREFIX, claims, SESSION_NAME);
+        return evaluator.allows(policy, PROVIDER_ARN, PREFIX, claims, SESSION_NAME, Map.of());
+    }
+
+    /**
+     * The trust policy is read by the condition engine every other policy is: an EKS IRSA policy matching its subject
+     * with {@code StringLike} and its audience with {@code ForAnyValue:StringEquals}, a {@code ForAllValues} on
+     * {@code aws:TagKeys}, and a negated operator on a claim the token does not carry, which matches.
+     */
+    @Test
+    void readsEveryOperatorTheConditionEngineDoes() {
+        String forAnyAudience = """
+                {"Version":"2012-10-17","Statement":[{"Effect":"Allow","Principal":{"Federated":"%s"},
+                  "Action":"sts:AssumeRoleWithWebIdentity","Condition":{
+                    "StringLike":{"%s:sub":"system:serviceaccount:%s:*"},
+                    "ForAnyValue:StringEquals":{"%s:aud":["sts.amazonaws.com","other"]}}}]}"""
+                .formatted(PROVIDER_ARN, PREFIX, NAMESPACE, PREFIX);
+        assertTrue(allows(forAnyAudience, claims(SUBJECT)));
+        assertFalse(allows(forAnyAudience, claims("system:serviceaccount:other:app")));
+
+        String onlyProject = """
+                {"Version":"2012-10-17","Statement":[{"Effect":"Allow","Principal":{"Federated":"%s"},
+                  "Action":"sts:AssumeRoleWithWebIdentity","Condition":{
+                    "ForAllValues:StringEquals":{"aws:TagKeys":["Project"]},
+                    "StringNotEquals":{"%s:amr":"unauthenticated"}}}]}""".formatted(PROVIDER_ARN, PREFIX);
+        assertTrue(evaluator.allows(onlyProject, PROVIDER_ARN, PREFIX, claims(SUBJECT), SESSION_NAME,
+                Map.of("aws:TagKeys", List.of("Project"))));
+        assertFalse(evaluator.allows(onlyProject, PROVIDER_ARN, PREFIX, claims(SUBJECT), SESSION_NAME,
+                Map.of("aws:TagKeys", List.of("Project", "Team"))));
+    }
+
+    /**
+     * A negated operator over an empty list of values holds, as it does in every other policy: "if a single negated
+     * matching condition operator includes multiple values for a context key, those values are evaluated using a
+     * logical NOR", the NOR of no values being true, and Access Analyzer's empty-array check says "when the condition
+     * value is empty, the condition returns true". A positive operator over one matches nothing.
+     */
+    @Test
+    void aNegatedOperatorOverNoValuesHolds() {
+        String negated = """
+                {"Version":"2012-10-17","Statement":[{"Effect":"Allow","Principal":{"Federated":"%s"},
+                  "Action":"sts:AssumeRoleWithWebIdentity","Condition":{"StringNotEquals":{"%s:aud":[]}}}]}"""
+                .formatted(PROVIDER_ARN, PREFIX);
+        assertTrue(allows(negated, claims(SUBJECT)));
+        assertFalse(allows(negated.replace("StringNotEquals", "StringEquals"), claims(SUBJECT)));
+    }
+
+    /**
+     * The tags of the role being assumed, which a trust policy reads under the keys its type carries beside the
+     * token's claims: a tag key matched whatever its case, its value exactly, and a role without the tag not matching.
+     */
+    @Test
+    void readsTheTagsOfTheRoleBeingAssumed() {
+        String policy = """
+                {"Version":"2012-10-17","Statement":[{"Effect":"Allow",
+                 "Principal":{"Federated":"%s"},"Action":"sts:AssumeRoleWithWebIdentity",
+                 "Condition":{"StringEquals":{"%s:sub":"%s","aws:ResourceTag/Team":"data"}}}]}"""
+                .formatted(PROVIDER_ARN, PREFIX, SUBJECT);
+        Map<String, List<String>> roleTags = Map.of("aws:ResourceTag/team", List.of("data"));
+        assertTrue(evaluator.allows(policy, PROVIDER_ARN, PREFIX, claims(SUBJECT), SESSION_NAME, roleTags));
+        assertFalse(evaluator.allows(policy, PROVIDER_ARN, PREFIX, claims(SUBJECT), SESSION_NAME,
+                Map.of("aws:ResourceTag/team", List.of("Data"))));
+        assertFalse(allows(policy, claims(SUBJECT)));
     }
 
     @Test
@@ -88,7 +149,7 @@ class WebIdentityTrustPolicyEvaluatorTest {
         String policy = irsaTrustPolicy(SUBJECT);
         assertFalse(evaluator.allows(policy,
                 "arn:aws:iam::000000000000:oidc-provider/oidc.eks.us-east-1.amazonaws.com/id/OTHER",
-                PREFIX, claims(SUBJECT), SESSION_NAME));
+                PREFIX, claims(SUBJECT), SESSION_NAME, Map.of()));
     }
 
     @Test
@@ -281,7 +342,7 @@ class WebIdentityTrustPolicyEvaluatorTest {
                 "%s:sub":"%s","sts:RoleSessionName":"%s"}}}]}"""
                 .formatted(PROVIDER_ARN, PREFIX, SUBJECT, SESSION_NAME);
         assertTrue(allows(policy, claims(SUBJECT)));
-        assertFalse(evaluator.allows(policy, PROVIDER_ARN, PREFIX, claims(SUBJECT), "other-session"));
+        assertFalse(evaluator.allows(policy, PROVIDER_ARN, PREFIX, claims(SUBJECT), "other-session", Map.of()));
         assertFalse(allows(policy, claims("system:serviceaccount:my-namespace:other")));
     }
 }

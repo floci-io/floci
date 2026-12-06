@@ -77,24 +77,38 @@ return `InvalidToken` before IAM resource evaluation. Resource lookup
 does not consume the token. The caller must own the token before its resource
 is used for IAM evaluation, including for recent completed tokens.
 
-## Nested task credentials
+## Task credentials
+
+A Lambda or AWS service task whose `Credentials` name a role makes its calls as that role, in the
+role's account: a function, queue, table or other resource the task names without its account is the
+one of the role's account, and one named by an ARN or URL stays the one it names. Activities take no
+`Credentials`, and an HTTP task (`http:invoke`), for which AWS does not say, keeps the state machine's
+account. An `apigateway:invoke` task keeps it too: it reaches only an API of the state machine's account,
+signed as the `Credentials` role. An `events:putEvents` entry whose `EventBusName` is the ARN of a bus of the
+state machine's account reaches that bus.
+Where a section below says a task reaches a resource in the state machine's account, a task with a
+`Credentials` role reaches it in the role's account. Parent history, subsequent states and
+cancellation checks keep the state machine's account.
+
+JSONPath `RoleArn.$` resolves against the state input after `InputPath` and before `Parameters`.
+The role must exist with its exact ARN in the execution's partition, with IAM enforcement off as well:
+a missing or mismatched role fails the task with `States.TaskFailed`, and `Credentials` that do not
+resolve to an object holding only `RoleArn` fail with `States.Runtime`.
+
+With IAM enforcement on, the execution role has to be able to assume a role in another account
+before the call: one it cannot assume fails the task with `States.TaskFailed`, or `States.Permissions`
+for a Lambda task, the errors their own checks give. Within one account, each integration's check
+decides ([Lambda](#lambda-tasks-under-iam-enforcement), [messaging](#messaging-tasks-under-iam-enforcement),
+[data](#data-tasks-under-iam-enforcement), [jobs](#job-tasks-under-iam-enforcement),
+[control](#control-tasks-under-iam-enforcement)), evaluating the resources in the role's account.
 
 Nested `states:startExecution` tasks, including `.sync` and `.sync:2`, and the SDK
-`sfn:startExecution` and `sfn:startSyncExecution` integrations accept `Credentials.RoleArn`.
-JSONPath `RoleArn.$` resolves against the state input after `InputPath` and before
-`Parameters`. The role must exist with its exact ARN in the execution's partition.
-The child call and polling use that role's account; parent history, subsequent states,
-and cancellation checks retain the parent's account.
-
-With IAM enforcement enabled, the existing task authorizer checks the execution role's
-permission to assume the task role, its trust policy, and the task role's permission to
-start the child. Account routing also works with enforcement disabled. The `.sync`
-polling and cancellation paths retain the task account; their additional IAM permissions
-are not evaluated. Every other integration evaluates `Credentials` itself
-([Lambda](#lambda-tasks-under-iam-enforcement), [messaging](#messaging-tasks-under-iam-enforcement),
-[data](#data-tasks-under-iam-enforcement), [jobs](#job-tasks-under-iam-enforcement),
-[control](#control-tasks-under-iam-enforcement)), and so does a nested task in its `.waitForTaskToken`
-form, which this routing does not serve: it runs in the state machine's account.
+`sfn:startExecution` and `sfn:startSyncExecution` integrations check, with enforcement on, the
+execution role's permission to assume the task role, its trust policy, and the task role's permission
+to start the child, which has to be in the role's account. The child call and polling use that role's
+account. The `.sync` polling and cancellation paths retain the task account; their additional IAM
+permissions are not evaluated. A nested task in its `.waitForTaskToken` form runs in the role's
+account too, and is authorized as a [control task](#control-tasks-under-iam-enforcement).
 A foreign state-machine ARN without task credentials grants no account access.
 
 A missing or mismatched task role fails with `States.TaskFailed`. A target account
@@ -657,9 +671,8 @@ event buses:
   `Principal` account id, leaves the decision to that account's IAM policies. Across accounts both the
   role's policies and the bus policy have to allow the send.
 
-A role in another account, named by `Credentials`, is authorized as that role but the task still
-runs in the state machine's account. Nested executions are the only tasks that run in the role's
-account. With enforcement off nothing here is evaluated.
+A role in another account, named by `Credentials`, is authorized as that role, and the task runs in
+its account ([task credentials](#task-credentials)). With enforcement off nothing here is evaluated.
 
 Floci has no `aws-sdk:eventbridge:putEvents` integration: that resource fails with
 `States.TaskFailed` and "Unsupported resource" whether or not enforcement is on.
@@ -688,6 +701,9 @@ The `aws-sdk:dynamodb` form is checked as a direct DynamoDB request under enforc
   `dynamodb:EnclosingOperation` available to the policy. A table named by ARN counts for its name, as
   execution reads it in the state machine's account.
 - **`listTables`:** its action on the Region's `table/*` collection.
+- **`createTable` with `Tags`:** `dynamodb:TagResource` on the table as well, and `dynamodb:CreateTable` with
+  each tag as `aws:RequestTag/<key>` and the keys as `aws:TagKeys`, beside its DynamoDB condition keys, as the
+  generated tag-on-create table gives a direct `CreateTable`.
 - **`executeStatement`:** `dynamodb:PartiQLSelect`, `PartiQLInsert`, `PartiQLUpdate` or `PartiQLDelete`,
   by what the statement does. `batchExecuteStatement` and `executeTransaction` are checked under their
   own names on each table a statement names, as a direct request is.
@@ -771,8 +787,19 @@ calls, and it is what the CDK's policies for these two tasks grant.
 `.sync` authorizes the starting call only: a job cannot fail midway through its wait for lack of a
 Describe permission, and the best-effort cancel of an abandoned job is not evaluated either. What the
 CDK grants a `.sync` task beyond that, such as `elasticmapreduce:DescribeStep` or `ecs:DescribeTasks`,
-is accepted but not needed here. `iam:PassRole` is not evaluated for the roles `runTask` or `createCluster`
-pass, nor a tagging action such as `elasticmapreduce:AddTags` for what they tag.
+is accepted but not needed here.
+
+The roles and tags an ECS or EMR API sends are checked from the same generated tables a direct request is.
+`runTask` needs `iam:PassRole`, passed to `ecs-tasks.amazonaws.com`, on its task definition's task role and
+execution role and on a `TaskRoleArn` or `ExecutionRoleArn` override. `createCluster` needs it on its
+`ServiceRole`, the role of its `JobFlowRole` instance profile and its `AutoScalingRole`, each passed to the
+service the generated data names. The `Tags` of a `runTask` need `ecs:TagResource`, with `ecs:CreateAction`
+set to `RunTask`, on the task definition the call is checked on, and the `Tags` of a `createCluster` need
+`elasticmapreduce:AddTags` on `*`, since `RunJobFlow` has no resource type. Both calls are checked with each tag as
+`aws:RequestTag/<key>` and the keys as `aws:TagKeys` too. The tags checked are the ones the resource gets:
+`runTask` passes its `Tags`, `PropagateTags` and `EnableECSManagedTags` to ECS as a direct `RunTask` does, and
+`createCluster` its `Tags` to `RunJobFlow`. The generated data gives `AddJobFlowSteps` no role, so `addStep`
+needs no `iam:PassRole`.
 
 An EMR Serverless API is checked as the same request made directly is, from the generated tables, on the
 request the integration sends: `startJobRun` also needs `iam:PassRole` on its `ExecutionRoleArn`, passed to
@@ -788,9 +815,10 @@ its answer: `.waitForTaskToken` on EMR and EMR Serverless and `.sync` on an EMR 
 
 `<prefix>.AccessDeniedException` is Floci's reading for these too and has not been verified against
 AWS; the prefix is the one each integration's other errors carry. EMR's own errors reach a task as
-`EMR.AmazonElasticMapReduceException` unless EMR models them, so AWS may word this one that way. Only
-global condition keys are available to the policies: `ecs:cluster` and the like are absent, so an Allow
-conditioned on them does not apply. With enforcement off nothing here is evaluated.
+`EMR.AmazonElasticMapReduceException` unless EMR models them, so AWS may word this one that way. Apart from
+`iam:PassedToService`, the tag keys and `ecs:CreateAction` above, only global condition keys are available to the
+policies: `ecs:cluster` and the like are absent, so an Allow conditioned on them does not apply. With
+enforcement off nothing here is evaluated.
 
 ## Control tasks under IAM enforcement
 
@@ -800,7 +828,7 @@ type comes from the Service Authorization Reference:
 
 | Resource | Action | Resource evaluated | Refused with |
 |---|---|---|---|
-| `arn:aws:states:::aws-sdk:scheduler:createSchedule`, `updateSchedule`, `deleteSchedule` | `scheduler:CreateSchedule` and so on | `schedule/<GroupName>/<Name>`, `default` for a group left out | `Scheduler.AccessDeniedException` |
+| `arn:aws:states:::aws-sdk:scheduler:createSchedule`, `updateSchedule`, `deleteSchedule` | `scheduler:CreateSchedule` and so on | As a direct request: `schedule/<GroupName>/<Name>`, Scheduler's `default` for a group left out | `Scheduler.AccessDeniedException` |
 | `arn:aws:states:::aws-sdk:cloudformation:<api>` | `cloudformation:<Action>` | See below | `CloudFormation.AccessDeniedException` |
 | `arn:aws:states:::http:invoke` | `states:InvokeHTTPEndpoint` | The state machine | `States.Http.AccessDeniedException` |
 | `arn:aws:states:::aws-sdk:ec2:describeRegions` | `ec2:DescribeRegions` | `*` | `Ec2.AccessDeniedException` |
@@ -822,6 +850,17 @@ none) is on `*`, as are `validateTemplate`, `listStacks`, `listExports`, `create
 `describeOrganizationsAccess` and `activateOrganizationsAccess`, which have no resource type. An API the handler
 does not serve is evaluated the same way, and CloudFormation then answers it with `UnknownAction`.
 
+The roles and tags a Scheduler or CloudFormation API sends are checked from the same generated tables a direct
+request is. `createSchedule` and `updateSchedule` need `iam:PassRole` on their `Target`'s `RoleArn`, passed to
+`scheduler.amazonaws.com`. A stack operation needs it on the `RoleARN` it names, and `createStackSet` and
+`updateStackSet` on the administration role, the default `AWSCloudFormationStackSetAdministrationRole` of a
+self-managed StackSet naming none among them, each passed to `cloudformation.amazonaws.com`. The `Tags` of
+`createStack`, `updateStack`, `createChangeSet`, `createStackSet` and `updateStackSet` need
+`cloudformation:TagResource`, with `cloudformation:CreateAction` set to the operation, on the stack or stack set
+it acts on or the one it makes: the stack a `createStack` makes, `stack/<StackName>/*`, the stack set a
+`createStackSet` makes or the change set a `createChangeSet` makes. The operation
+itself is checked with each tag as `aws:RequestTag/<key>` and the keys as `aws:TagKeys`. A schedule takes no tags.
+
 `states:InvokeHTTPEndpoint` has no resource type in the Service Authorization Reference, and the CDK grants
 it on `*`, while the Developer Guide's example scopes it to the state machine, so the state machine is what is
 evaluated: both policies allow it. The task gives `states:HTTPEndpoint` and `states:HTTPMethod`, both of which
@@ -835,7 +874,7 @@ trusting Step Functions, as a Lambda task does not. It only needs the action, wh
 exist does not have. `.sync` needs the starting call alone, not `states:DescribeExecution`, `states:StopExecution`
 or the EventBridge permissions the CDK grants for its wait. With `Credentials`, a nested task other than
 the `.waitForTaskToken` form keeps the checks and errors of
-[nested task credentials](#nested-task-credentials).
+[task credentials](#task-credentials).
 
 Every integration that evaluates a role is refused on its `.waitForTaskToken` form the same way: the refused
 task starts nothing and waits for nothing. With the permission, it calls its service and then waits on its
@@ -854,8 +893,7 @@ An activity task is not evaluated: the CDK's own task needs no permission for it
 `<prefix>.AccessDeniedException` and `States.Http.AccessDeniedException` are Floci's reading and have not
 been verified against AWS; a nested task with `Credentials` reports a refused action as
 `StepFunctions.AWSStepFunctionsException` or `Sfn.SfnException` instead, so a state machine catching this should
-name both. `iam:PassRole` is not evaluated for the roles a schedule or a stack names, and only
-the condition keys above and global ones are available to the policies. With enforcement off nothing here is
+name both. Only the condition keys above, `iam:PassedToService` and global ones are available to the policies. With enforcement off nothing here is
 evaluated.
 
 ## Distributed Map S3 calls under IAM enforcement
@@ -1069,9 +1107,12 @@ Floci refuses it too, from `CreateStateMachine`, `UpdateStateMachine` and
 `phone` does not put a bare `phone` in scope on AWS either.
 
 Only the first step of a path is read against the top-level context, so a name in a later step,
-in a predicate, in a sort term or in an object grouping stays legal and
-`$states.input.items[value > 3]` is accepted. A lambda body keeps the context of the expression
-that defines it, so `$map($states.input.a, function($x){ b })` does name `b` at the top level.
+in a predicate, in a sort term or in a grouping expression on that path stays legal:
+`$states.input.items[value > 3]` and `$states.input.items{'k': value}` are accepted. A grouping
+expression on a bare variable is different: `$p{$string(user_id): $max(id)}` names `user_id` and
+`id` at the top level and is refused, as AWS refuses it. A lambda body keeps the context of the
+expression that defines it, so `$map($states.input.a, function($x){ b })` does name `b` at the
+top level.
 
 A JSONata expression that fails to parse, such as `{% a[1,2) %}`, is refused the same way, with
 `INVALID_JSONATA_EXPRESSION` and the parser's own message at the field's location. `$$`, the

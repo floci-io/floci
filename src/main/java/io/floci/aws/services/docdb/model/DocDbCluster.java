@@ -26,6 +26,8 @@ public class DocDbCluster {
     private String dbSubnetGroupName;
     private String dbClusterParameterGroupName;
     private List<String> vpcSecurityGroupIds = new ArrayList<>();
+    /** Fixed at create; a record persisted before the field reads empty and is filled with the default. */
+    private List<String> availabilityZones = new ArrayList<>();
     private boolean storageEncrypted;
     private String kmsKeyId;
     // AWS defaults to one day of automated backups; a record persisted before the field reads the same
@@ -39,6 +41,13 @@ public class DocDbCluster {
     private String containerId;
     private String containerHost;
     private int containerPort;
+    /** Names the cluster's data volume; null for a cluster whose data is not kept, in memory mode or mock mode. */
+    private String volumeId;
+    /**
+     * Kept so a container started again after a restart takes the credentials its data was set up with, which a
+     * snapshot authenticates with; never returned by the API.
+     */
+    private String masterPassword;
 
     public DocDbCluster (){}
 
@@ -80,6 +89,10 @@ public class DocDbCluster {
     public void setDbClusterParameterGroupName(String dbClusterParameterGroupName) { this.dbClusterParameterGroupName = dbClusterParameterGroupName; }
     public List<String> getVpcSecurityGroupIds() { return vpcSecurityGroupIds; }
     public void setVpcSecurityGroupIds(List<String> vpcSecurityGroupIds) { this.vpcSecurityGroupIds = vpcSecurityGroupIds == null ? new ArrayList<>() : vpcSecurityGroupIds; }
+    public List<String> getAvailabilityZones() { return availabilityZones; }
+    public void setAvailabilityZones(List<String> availabilityZones) {
+        this.availabilityZones = availabilityZones != null ? new ArrayList<>(availabilityZones) : new ArrayList<>();
+    }
     public boolean isStorageEncrypted() { return storageEncrypted; }
     public void setStorageEncrypted(boolean storageEncrypted) { this.storageEncrypted = storageEncrypted; }
     public String getKmsKeyId() { return kmsKeyId; }
@@ -109,6 +122,12 @@ public class DocDbCluster {
 
     public int getContainerPort() { return containerPort; }
     public void setContainerPort(int containerPort) { this.containerPort = containerPort; }
+
+    public String getVolumeId() { return volumeId; }
+    public void setVolumeId(String volumeId) { this.volumeId = volumeId; }
+
+    public String getMasterPassword() { return masterPassword; }
+    public void setMasterPassword(String masterPassword) { this.masterPassword = masterPassword; }
 
     public Map<String, String> getTags() { return tags; }
 

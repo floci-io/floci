@@ -1,14 +1,10 @@
 package io.floci.aws.services.elbv2;
 
-import com.fasterxml.jackson.core.type.TypeReference;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.AwsRegionFacts;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
-import io.floci.aws.core.storage.InMemoryStorage;
-import io.floci.aws.core.storage.PersistentStorage;
-import io.floci.aws.core.storage.StorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
 import io.floci.aws.services.cloudformation.model.StackResource;
 import io.floci.aws.services.cloudformation.provisioners.CfnRollback;
@@ -25,11 +21,15 @@ import io.floci.aws.services.elbv2.model.TargetDescription;
 import io.floci.aws.services.elbv2.model.TargetGroup;
 import io.floci.aws.services.elbv2.model.TargetHealth;
 import io.floci.aws.testing.ThreadStates;
+import io.floci.core.storage.InMemoryStorage;
+import io.floci.core.storage.PersistentStorage;
+import io.floci.core.storage.StorageBackend;
 import jakarta.ws.rs.core.MultivaluedHashMap;
 import jakarta.ws.rs.core.Response;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
+import org.junit.jupiter.api.function.Executable;
 import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
@@ -38,6 +38,7 @@ import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.ArgumentCaptor;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
+import tools.jackson.core.type.TypeReference;
 
 import java.lang.management.ManagementFactory;
 import java.lang.management.ThreadInfo;
@@ -102,6 +103,22 @@ class ElbV2ServiceTest {
     Ec2Service ec2Service;
 
     private ElbV2Service service;
+
+    @Test
+    void intervalUpdateAndRollbackRescheduleMonitoring() {
+        String arn = createTargetGroup("interval-update");
+        TargetGroup group = service.describeTargetGroups(REGION, null, List.of(arn), null).getFirst();
+        Integer original = group.getHealthCheckIntervalSeconds();
+        clearInvocations(healthChecker);
+        service.modifyTargetGroup(REGION, arn, null, null, null, null, 7, null, null, null, null);
+        verify(healthChecker).startMonitoring(group);
+        clearInvocations(healthChecker);
+        service.modifyTargetGroup(REGION, arn, null, null, null, null, original, null, null, null, null);
+        verify(healthChecker).startMonitoring(group);
+        clearInvocations(healthChecker);
+        service.modifyTargetGroup(REGION, arn, null, null, null, "/changed", null, null, null, null, null);
+        verifyNoInteractions(healthChecker);
+    }
 
     @BeforeEach
     void setUp() {
@@ -1196,6 +1213,36 @@ class ElbV2ServiceTest {
                 .get(rule.getRuleArn()).containsKey("env"));
     }
 
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void restoreRejectsNegativeCeilingBeforeTouchingRuntime(boolean persistedGroup) {
+        SharedStorageFactory storageFactory = new SharedStorageFactory();
+        if (persistedGroup) {
+            ElbV2Service first = serviceWithStorage(storageFactory,
+                    mock(ElbV2DataPlane.class), mock(ElbV2HealthChecker.class));
+            first.createTargetGroup(REGION, "saved-group", "HTTP", "HTTP1", 8080,
+                    "vpc-a", "instance", "HTTP", "traffic-port", true, "/health",
+                    15, 5, 3, 2, "200", "ipv4", Map.of());
+        }
+        ElbV2DataPlane dataPlane = mock(ElbV2DataPlane.class);
+        ElbV2HealthChecker healthChecker = mock(ElbV2HealthChecker.class);
+        ElbV2Service reloaded = serviceWithStorage(storageFactory, dataPlane, healthChecker);
+        EmulatorConfig config = mock(EmulatorConfig.class);
+        EmulatorConfig.ServicesConfig services = mock(EmulatorConfig.ServicesConfig.class);
+        EmulatorConfig.ElbV2ServiceConfig elbv2 = mock(EmulatorConfig.ElbV2ServiceConfig.class);
+        when(config.services()).thenReturn(services);
+        when(services.elbv2()).thenReturn(elbv2);
+        when(elbv2.maxHealthCheckIntervalMillis()).thenReturn(-1L);
+        reloaded.config = config;
+
+        IllegalArgumentException failure = assertThrows(IllegalArgumentException.class,
+                reloaded::restorePersistedRuntime);
+
+        assertEquals("floci.services.elbv2.max-health-check-interval-millis must not be negative",
+                failure.getMessage());
+        verifyNoInteractions(dataPlane, healthChecker);
+    }
+
     @Test
     void initializeStorageDoesNotTouchCollaborators() {
         // #1913: ElbV2DataPlane.binding() calls back into this service, and during @PostConstruct the
@@ -1531,6 +1578,70 @@ class ElbV2ServiceTest {
         assertTrue(service.describeTargetHealth(REGION, arn, null).isEmpty());
     }
 
+    @Test
+    void lambdaHealthChecksDefaultDisabledAndDescribeUnavailable() {
+        TargetGroup group = service.createTargetGroup(REGION, "lambda-disabled", null, null, null,
+                null, "lambda", null, null, null, null, null, null, null, null, null, null, Map.of());
+        assertFalse(group.getHealthCheckEnabled());
+        service.registerTargets(REGION, group.getTargetGroupArn(), List.of(target("function", null)));
+        TargetHealth health = service.describeTargetHealth(REGION, group.getTargetGroupArn(), null).getFirst();
+        assertEquals("unavailable", health.getState());
+        assertEquals("Target.HealthCheckDisabled", health.getReason());
+        assertEquals("N/A", health.getHealthCheckPort());
+    }
+
+    @Test
+    void lambdaHealthChecksCanBeDisabledAfterExplicitEnablement() {
+        TargetGroup group = service.createTargetGroup(REGION, "lambda-toggle", null, null, null,
+                null, "lambda", null, null, true, null, null, null, null, null, null, null, Map.of());
+        assertTrue(group.getHealthCheckEnabled());
+        service.registerTargets(REGION, group.getTargetGroupArn(), List.of(target("function", null)));
+        service.modifyTargetGroup(REGION, group.getTargetGroupArn(), null, null, false,
+                null, null, null, null, null, null);
+        TargetHealth health = service.describeTargetHealth(REGION, group.getTargetGroupArn(), null).getFirst();
+        assertEquals("unavailable", health.getState());
+        assertEquals("Target.HealthCheckDisabled", health.getReason());
+    }
+
+    @ParameterizedTest
+    @NullAndEmptySource
+    @ValueSource(strings = {"instance", "ip", "alb"})
+    void nonLambdaHealthChecksCannotBeDisabledAtCreate(String targetType) {
+        AwsException error = assertThrows(AwsException.class, () -> service.createTargetGroup(
+                REGION, "network-disabled", "HTTP", "HTTP1", 80, "vpc-a", targetType,
+                "HTTP", "traffic-port", false, "/", 30, 5, 5, 2, "200", "ipv4", Map.of()));
+        assertEquals("InvalidConfigurationRequest", error.getErrorCode());
+        assertEquals("Health check enabled must be true for target groups with target type '"
+                + (targetType == null ? "instance" : targetType) + "'", error.getMessage());
+        assertEquals(400, error.getHttpStatus());
+        assertTrue(service.describeTargetGroups(REGION, null, null, null).isEmpty());
+        verifyNoInteractions(healthChecker);
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"instance", "ip", "alb"})
+    void nonLambdaDisableRejectsAllChangesBeforeMutation(String targetType) {
+        TargetGroup group = service.createTargetGroup(REGION, "network-enabled", "HTTP", "HTTP1", 80,
+                "vpc-a", targetType, "HTTP", "traffic-port", null, "/", 30, 5, 5, 2,
+                "200", "ipv4", Map.of());
+        assertTrue(group.getHealthCheckEnabled());
+        clearInvocations(healthChecker);
+        AwsException error = assertThrows(AwsException.class, () -> service.modifyTargetGroup(
+                REGION, group.getTargetGroupArn(), "HTTPS", "443", false, "/changed", 60, 10, 3, 4, "204"));
+        assertEquals("InvalidConfigurationRequest", error.getErrorCode());
+        assertEquals("Health check enabled must be true for target groups with target type '"
+                + (targetType == null ? "instance" : targetType) + "'", error.getMessage());
+        assertEquals(400, error.getHttpStatus());
+        assertTrue(group.getHealthCheckEnabled());
+        assertEquals("HTTP", group.getHealthCheckProtocol());
+        assertEquals("traffic-port", group.getHealthCheckPort());
+        assertEquals("/", group.getHealthCheckPath());
+        assertEquals(30, group.getHealthCheckIntervalSeconds());
+        assertEquals(5, group.getHealthCheckTimeoutSeconds());
+        assertEquals("200", group.getMatcher());
+        verifyNoInteractions(healthChecker);
+    }
+
     private void targetOperation(String operation, String arn, List<TargetDescription> targets) {
         Runnable request = switch (operation) {
             case "register" -> () -> service.registerTargets(REGION, arn, targets);
@@ -1580,6 +1691,59 @@ class ElbV2ServiceTest {
     }
 
     @ParameterizedTest
+    @ValueSource(ints = {-1, 0, 4, 301, Integer.MAX_VALUE})
+    void createRejectsInvalidHealthIntervalBeforePublishing(int interval) {
+        AwsException error = assertThrows(AwsException.class, () -> service.createTargetGroup(
+                REGION, "invalid-interval", "HTTP", "HTTP1", 80, "vpc-a", "ip",
+                "HTTP", "traffic-port", true, "/", interval, 5, 5, 2, "200", "ipv4", Map.of()));
+        assertEquals("ValidationError", error.getErrorCode());
+        assertTrue(error.getMessage().contains("healthCheckIntervalSeconds"));
+        assertEquals(400, error.getHttpStatus());
+        assertTrue(service.describeTargetGroups(REGION, null, null, null).isEmpty());
+        verifyNoInteractions(healthChecker);
+    }
+
+    @ParameterizedTest
+    @ValueSource(ints = {-1, 0, 4, 301, Integer.MAX_VALUE})
+    void modifyRejectsInvalidHealthIntervalBeforeAnyMutation(int interval) {
+        String arn = createTargetGroup("interval-state");
+        TargetGroup group = service.describeTargetGroups(REGION, null, List.of(arn), null).getFirst();
+        clearInvocations(healthChecker, dataPlane);
+
+        AwsException error = assertThrows(AwsException.class, () -> service.modifyTargetGroup(
+                REGION, arn, "HTTPS", "443", false, "/changed", interval, 10, 3, 4, "204"));
+
+        assertEquals("ValidationError", error.getErrorCode());
+        assertTrue(error.getMessage().contains("healthCheckIntervalSeconds"));
+        assertEquals(400, error.getHttpStatus());
+        assertEquals("HTTP", group.getHealthCheckProtocol());
+        assertEquals("traffic-port", group.getHealthCheckPort());
+        assertTrue(group.getHealthCheckEnabled());
+        assertEquals("/v1/ready", group.getHealthCheckPath());
+        assertEquals(30, group.getHealthCheckIntervalSeconds());
+        assertEquals(5, group.getHealthCheckTimeoutSeconds());
+        assertEquals(5, group.getHealthyThresholdCount());
+        assertEquals(2, group.getUnhealthyThresholdCount());
+        assertEquals("200", group.getMatcher());
+        verifyNoInteractions(healthChecker, dataPlane);
+    }
+
+    @ParameterizedTest
+    @ValueSource(ints = {5, 300})
+    void healthIntervalBoundariesAndOmittedUpdateRemainValid(int interval) {
+        TargetGroup group = service.createTargetGroup(REGION, "interval-boundary", "HTTP", "HTTP1", 80,
+                "vpc-a", "ip", "HTTP", "traffic-port", true, "/", interval, 5, 5, 2,
+                "200", "ipv4", Map.of());
+        assertEquals(interval, group.getHealthCheckIntervalSeconds());
+        service.modifyTargetGroup(REGION, group.getTargetGroupArn(), null, null, null,
+                "/changed", null, null, null, null, null);
+        assertEquals(interval, group.getHealthCheckIntervalSeconds());
+        service.modifyTargetGroup(REGION, group.getTargetGroupArn(), null, null, null,
+                null, interval == 5 ? 300 : 5, null, null, null, null);
+        assertEquals(interval == 5 ? 300 : 5, group.getHealthCheckIntervalSeconds());
+    }
+
+    @ParameterizedTest
     @ValueSource(ints = {2, 120})
     void healthTimeoutBoundariesAndOmittedUpdateRemainValid(int timeout) {
         TargetGroup group = service.createTargetGroup(REGION, "timeout-boundary", "HTTP", "HTTP1", 80,
@@ -1592,6 +1756,213 @@ class ElbV2ServiceTest {
         service.modifyTargetGroup(REGION, group.getTargetGroupArn(), null, null, null,
                 null, null, timeout == 2 ? 120 : 2, null, null, null);
         assertEquals(timeout == 2 ? 120 : 2, group.getHealthCheckTimeoutSeconds());
+    }
+
+    /**
+     * "For Application Load Balancers, the default is HTTP. For Network Load Balancers and Gateway Load Balancers,
+     * the default is TCP", and a target type of alb supports only HTTP and HTTPS checks. A TCP check has no path or
+     * matcher.
+     */
+    @ParameterizedTest
+    @CsvSource({"HTTP, instance, HTTP", "HTTPS, ip, HTTP", "TCP, instance, TCP", "TLS, ip, TCP", "UDP, instance, TCP",
+            "TCP_UDP, ip, TCP", "GENEVE, ip, TCP", "TCP, alb, HTTP"})
+    void theHealthCheckProtocolDefaultsByTheTargetGroupProtocol(String protocol, String targetType, String expected) {
+        TargetGroup group = healthCheckedGroup("defaults-" + protocol.toLowerCase().replace('_', '-') + "-" + targetType,
+                protocol, targetType, null, null, null);
+
+        assertEquals(expected, group.getHealthCheckProtocol());
+        assertEquals("HTTP".equals(expected) ? "/" : null, group.getHealthCheckPath());
+        assertEquals("HTTP".equals(expected) ? "200" : null, group.getMatcher());
+    }
+
+    /**
+     * A health check uses HTTP, HTTPS or TCP, and TCP is not supported for an HTTP or HTTPS target group or a target
+     * type of alb. The refusal names the protocols the target group takes, as AWS's does for a TCP check of an HTTP
+     * target group, on create and on modify alike: "Health check protocol 'TCP' must be one of 'HTTP, HTTPS'".
+     */
+    @ParameterizedTest
+    @CsvSource({"HTTP, instance, TCP, 'HTTP, HTTPS'", "HTTPS, ip, TCP, 'HTTP, HTTPS'", "TCP, alb, TCP, 'HTTP, HTTPS'",
+            "HTTP, ip, TLS, 'HTTP, HTTPS'", "TCP, ip, TLS, 'HTTP, HTTPS, TCP'", "TCP, ip, UDP, 'HTTP, HTTPS, TCP'",
+            "UDP, ip, TCP_UDP, 'HTTP, HTTPS, TCP'", "TCP, ip, GENEVE, 'HTTP, HTTPS, TCP'",
+            "TCP, ip, QUIC, 'HTTP, HTTPS, TCP'", "TCP_UDP, ip, TCP_QUIC, 'HTTP, HTTPS, TCP'"})
+    void aHealthCheckProtocolTheTargetGroupDoesNotTakeIsRefused(String protocol, String targetType,
+                                                               String healthCheckProtocol, String supported) {
+        String message = "Health check protocol '" + healthCheckProtocol + "' must be one of '" + supported + "'";
+        assertRefused("ValidationError", message,
+                () -> healthCheckedGroup("refused", protocol, targetType, healthCheckProtocol, null, null));
+        assertTrue(service.describeTargetGroups(REGION, null, null, null).isEmpty());
+
+        TargetGroup created = healthCheckedGroup("kept", protocol, targetType, null, null, null);
+        String arn = created.getTargetGroupArn();
+        String checkProtocol = created.getHealthCheckProtocol();
+        assertRefused("ValidationError", message, () -> service.modifyTargetGroup(REGION, arn, healthCheckProtocol,
+                "8080", null, null, null, null, null, null, null));
+        assertEquals(checkProtocol, storedGroup(arn).getHealthCheckProtocol());
+        assertEquals("traffic-port", storedGroup(arn).getHealthCheckPort());
+    }
+
+    /**
+     * {@code HealthCheckPath} and {@code Matcher} are "[HTTP/HTTPS health checks]" members, judged against the check
+     * the request leaves: the protocol it names, the default, or the one the target group has.
+     */
+    @Test
+    void aTcpCheckCarriesNoPathOrMatcher() {
+        String paths = "Health check paths are not supported for TCP health checks";
+        String matchers = "Health check matchers are not supported for TCP health checks";
+        assertRefused("InvalidConfigurationRequest", paths,
+                () -> healthCheckedGroup("named-tcp", "TCP", "ip", "TCP", "/health", null));
+        assertRefused("InvalidConfigurationRequest", paths,
+                () -> healthCheckedGroup("default-tcp", "TLS", "ip", null, "/health", null));
+        assertRefused("InvalidConfigurationRequest", matchers,
+                () -> healthCheckedGroup("default-tcp", "TCP", "ip", null, null, "200-399"));
+        assertTrue(service.describeTargetGroups(REGION, null, null, null).isEmpty());
+
+        String tcp = healthCheckedGroup("tcp", "TCP", "ip", null, null, null).getTargetGroupArn();
+        assertRefused("InvalidConfigurationRequest", paths, () -> service.modifyTargetGroup(REGION, tcp, null, "8080",
+                null, "/health", null, null, null, null, null));
+        assertEquals("traffic-port", storedGroup(tcp).getHealthCheckPort());
+        String http = healthCheckedGroup("http", "TCP", "ip", "HTTP", "/ready", "200-399").getTargetGroupArn();
+        assertRefused("InvalidConfigurationRequest", matchers, () -> service.modifyTargetGroup(REGION, http, "TCP",
+                null, null, null, null, null, null, null, "200"));
+        assertEquals("HTTP", storedGroup(http).getHealthCheckProtocol());
+        assertEquals("/ready", storedGroup(http).getHealthCheckPath());
+        assertEquals("200-399", storedGroup(http).getMatcher());
+    }
+
+    /**
+     * Moving a TCP check to HTTP or HTTPS takes both a path and a matcher: the modify fills in neither. A check that
+     * is HTTP or HTTPS already keeps its own, and one moved to TCP drops them.
+     */
+    @Test
+    void movingATcpCheckToHttpTakesAPathAndAMatcher() {
+        String arn = healthCheckedGroup("to-http", "TCP", "ip", null, null, null).getTargetGroupArn();
+        for (String[] members : new String[][]{{null, null}, {"/ready", null}, {null, "200-399"}}) {
+            assertRefused("ValidationError", "Path and return code are required for layer 7 health checks.",
+                    () -> service.modifyTargetGroup(REGION, arn, "HTTP", "8080", null, members[0], null, null, null,
+                            null, members[1]));
+            assertEquals("TCP", storedGroup(arn).getHealthCheckProtocol());
+            assertEquals("traffic-port", storedGroup(arn).getHealthCheckPort());
+            assertNull(storedGroup(arn).getHealthCheckPath());
+        }
+
+        service.modifyTargetGroup(REGION, arn, "HTTPS", "8443", null, "/ready", null, null, null, null, "200-399");
+        assertEquals("HTTPS", storedGroup(arn).getHealthCheckProtocol());
+        assertEquals("/ready", storedGroup(arn).getHealthCheckPath());
+        assertEquals("200-399", storedGroup(arn).getMatcher());
+
+        service.modifyTargetGroup(REGION, arn, "HTTP", null, null, null, null, null, null, null, null);
+        assertEquals("HTTP", storedGroup(arn).getHealthCheckProtocol());
+        assertEquals("/ready", storedGroup(arn).getHealthCheckPath());
+        assertEquals("200-399", storedGroup(arn).getMatcher());
+
+        service.modifyTargetGroup(REGION, arn, "TCP", null, null, null, null, null, null, null, null);
+        assertEquals("TCP", storedGroup(arn).getHealthCheckProtocol());
+        assertNull(storedGroup(arn).getHealthCheckPath());
+        assertNull(storedGroup(arn).getMatcher());
+    }
+
+    /**
+     * A rollback puts back the health check it saved. A TCP check saved before TCP checks dropped their path and
+     * matcher still holds them, and they are not put back.
+     */
+    @Test
+    void aRestoredTcpCheckGetsNoPathOrMatcher() {
+        String arn = healthCheckedGroup("restored", "TCP", "ip", "HTTP", "/ready", "200-399").getTargetGroupArn();
+        TargetGroup saved = new TargetGroup();
+        saved.setHealthCheckProtocol("TCP");
+        saved.setHealthCheckPort("traffic-port");
+        saved.setHealthCheckEnabled(true);
+        saved.setHealthCheckPath("/");
+        saved.setHealthCheckIntervalSeconds(10);
+        saved.setHealthCheckTimeoutSeconds(6);
+        saved.setHealthyThresholdCount(3);
+        saved.setUnhealthyThresholdCount(4);
+        saved.setMatcher("200");
+
+        service.restoreHealthCheck(REGION, arn, saved);
+
+        TargetGroup restored = storedGroup(arn);
+        assertEquals("TCP", restored.getHealthCheckProtocol());
+        assertNull(restored.getHealthCheckPath());
+        assertNull(restored.getMatcher());
+        assertEquals(10, restored.getHealthCheckIntervalSeconds());
+        assertEquals(6, restored.getHealthCheckTimeoutSeconds());
+        assertEquals(3, restored.getHealthyThresholdCount());
+        assertEquals(4, restored.getUnhealthyThresholdCount());
+
+        saved.setHealthCheckProtocol("HTTPS");
+        saved.setHealthCheckPath("/live");
+        saved.setMatcher("204");
+        service.restoreHealthCheck(REGION, arn, saved);
+
+        assertEquals("HTTPS", storedGroup(arn).getHealthCheckProtocol());
+        assertEquals("/live", storedGroup(arn).getHealthCheckPath());
+        assertEquals("204", storedGroup(arn).getMatcher());
+    }
+
+    @Test
+    void restoreReplaysIntervalSavedBeforeRangeWasValidated() {
+        String arn = healthCheckedGroup("legacy-interval", "HTTP", "instance", "HTTP", "/", "200").getTargetGroupArn();
+        TargetGroup saved = new TargetGroup();
+        saved.setHealthCheckProtocol("HTTP");
+        saved.setHealthCheckPort("traffic-port");
+        saved.setHealthCheckEnabled(true);
+        saved.setHealthCheckPath("/");
+        saved.setHealthCheckIntervalSeconds(1);
+        saved.setHealthCheckTimeoutSeconds(6);
+        saved.setHealthyThresholdCount(3);
+        saved.setUnhealthyThresholdCount(4);
+        saved.setMatcher("200");
+
+        service.restoreHealthCheck(REGION, arn, saved);
+
+        assertEquals(1, storedGroup(arn).getHealthCheckIntervalSeconds());
+    }
+
+    @Test
+    void restorePreservesGrpcCodesFromOlderCloudFormationSnapshots() {
+        TargetGroup group = service.createTargetGroup(REGION, "grpc-rollback", "HTTP", "GRPC", 50051,
+                "vpc-local", "ip", null, null, null, "/grpc.health.v1.Health/Check",
+                null, null, null, null, null, null, Map.of());
+        String arn = group.getTargetGroupArn();
+        service.modifyTargetGroup(REGION, arn, null, null, null, null, null, null, null, null, null, "5,7");
+        assertEquals("5,7", ElbV2Service.effectiveGrpcMatcher(storedGroup(arn)));
+
+        TargetGroup saved = new TargetGroup();
+        saved.setHealthCheckProtocol("HTTP");
+        saved.setHealthCheckPath("/grpc.health.v1.Health/Check");
+        saved.setMatcher("0-2");
+        service.restoreHealthCheck(REGION, arn, saved);
+        assertEquals("0-2", ElbV2Service.effectiveGrpcMatcher(storedGroup(arn)));
+    }
+
+    @Test
+    void modifyStillRejectsIntervalBelowRangeWhenRestoreWouldAccept() {
+        String arn = healthCheckedGroup("strict-interval", "HTTP", "instance", "HTTP", "/", "200").getTargetGroupArn();
+        Integer before = storedGroup(arn).getHealthCheckIntervalSeconds();
+
+        AwsException error = assertThrows(AwsException.class,
+                () -> service.modifyTargetGroup(REGION, arn, null, null, null, null, 1, null, null, null, null));
+
+        assertEquals("ValidationError", error.getErrorCode());
+        assertEquals(before, storedGroup(arn).getHealthCheckIntervalSeconds());
+    }
+
+    private TargetGroup healthCheckedGroup(String name, String protocol, String targetType,
+                                           String healthCheckProtocol, String healthCheckPath, String matcher) {
+        return service.createTargetGroup(REGION, name, protocol, null, 80, "vpc-a", targetType, healthCheckProtocol,
+                null, null, healthCheckPath, null, null, null, null, matcher, null, Map.of());
+    }
+
+    private TargetGroup storedGroup(String arn) {
+        return service.describeTargetGroups(REGION, null, List.of(arn), null).getFirst();
+    }
+
+    private static void assertRefused(String code, String message, Executable call) {
+        AwsException refusal = assertThrows(AwsException.class, call);
+        assertEquals(code, refusal.getErrorCode());
+        assertEquals(message, refusal.getMessage());
+        assertEquals(400, refusal.getHttpStatus());
     }
 
     private String createTargetGroup(String name) {

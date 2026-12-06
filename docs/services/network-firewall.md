@@ -40,7 +40,21 @@ subnets. Floci does not run a packet-inspection data plane.
 | `UpdateLoggingConfiguration` | Creates or updates the firewall's logging configuration. |
 | `DescribeLoggingConfiguration` | Returns the firewall's logging configuration. |
 | `AssociateFirewallPolicy` | Sets Firewall.FirewallPolicyArn on the stored firewall. |
+| `TagResource` | Adds or replaces tags on a rule group, firewall policy or firewall. |
+| `UntagResource` | Removes tags by key from a rule group, firewall policy or firewall. |
+| `ListTagsForResource` | Lists a resource's tags; MaxResults and NextToken are ignored (the full list is returned). |
 <!-- floci:actions:end -->
+
+With IAM enforcement on, each action is checked on the resources the AWS Service Authorization
+Reference lists for it, read from the request: a firewall by its `FirewallArn` or its `FirewallName`
+and a firewall policy by its `FirewallPolicyArn` or its `FirewallPolicyName`, as
+`arn:aws:network-firewall:<region>:<account>:firewall/<name>` and `firewall-policy/<name>`, the ARNs
+Network Firewall mints, a rule group by its `RuleGroupArn`, and a tag call on its `ResourceArn`.
+`CreateFirewall` and `CreateFirewallPolicy` are checked on the ARN they make, `CreateFirewall` also on
+the policy its `FirewallPolicyArn` names. A rule group named by its `RuleGroupName` and `Type` alone is
+checked on `*`, and `CreateRuleGroup` on the rule group its `SourceMetadata.SourceArn` names or else on
+`*`, as the generated table reads them. An `aws:ResourceTag` condition reads the tags Floci keeps on the
+firewall, firewall policy or rule group.
 
 ## Limitations
 

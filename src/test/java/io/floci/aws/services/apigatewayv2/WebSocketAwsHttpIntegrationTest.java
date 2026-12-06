@@ -1,7 +1,6 @@
 package io.floci.aws.services.apigatewayv2;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
+import io.floci.aws.core.common.JacksonConfig;
 import io.quarkus.test.common.http.TestHTTPResource;
 import io.quarkus.test.junit.QuarkusTest;
 import io.restassured.http.ContentType;
@@ -9,10 +8,13 @@ import org.junit.jupiter.api.MethodOrderer;
 import org.junit.jupiter.api.Order;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.TestMethodOrder;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
 
 import java.net.URI;
 import java.net.http.HttpClient;
 import java.net.http.WebSocket;
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.TimeUnit;
 
 import static io.restassured.RestAssured.given;
@@ -35,7 +37,7 @@ class WebSocketAwsHttpIntegrationTest {
     @TestHTTPResource("/")
     URI baseUri;
 
-    private static final ObjectMapper MAPPER = new ObjectMapper();
+    private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
 
     // -- AWS integration type --
     private static String awsApiId;
@@ -200,8 +202,7 @@ class WebSocketAwsHttpIntegrationTest {
         JsonNode responseNode = MAPPER.readTree(response);
         assertTrue(responseNode.has("result"), "Response should have 'result' field from response template");
 
-        ws.sendClose(WebSocket.NORMAL_CLOSURE, "done").join();
-        Thread.sleep(500);
+        closeWebSocket(ws, capture);
     }
 
     @Test
@@ -215,8 +216,7 @@ class WebSocketAwsHttpIntegrationTest {
         String response = capture.getNextMessage(15, TimeUnit.SECONDS);
         assertNotNull(response, "Should receive response");
 
-        ws.sendClose(WebSocket.NORMAL_CLOSURE, "done").join();
-        Thread.sleep(500);
+        closeWebSocket(ws, capture);
     }
 
     // ──────────────────────────── HTTP_PROXY Integration Type Tests ────────────────────────────
@@ -299,8 +299,7 @@ class WebSocketAwsHttpIntegrationTest {
         assertTrue(responseNode.has("transformed") || responseNode.has("input"),
                 "Response should contain Lambda output forwarded via HTTP_PROXY");
 
-        ws.sendClose(WebSocket.NORMAL_CLOSURE, "done").join();
-        Thread.sleep(500);
+        closeWebSocket(ws, capture);
     }
 
     @Test
@@ -314,8 +313,7 @@ class WebSocketAwsHttpIntegrationTest {
         String response = capture.getNextMessage(15, TimeUnit.SECONDS);
         assertNotNull(response, "Should receive response without template transformation");
 
-        ws.sendClose(WebSocket.NORMAL_CLOSURE, "done").join();
-        Thread.sleep(500);
+        closeWebSocket(ws, capture);
     }
 
     // ──────────────────────────── HTTP Integration Type Tests ────────────────────────────
@@ -398,8 +396,7 @@ class WebSocketAwsHttpIntegrationTest {
         assertTrue(responseNode.has("httpResult"),
                 "Response should have 'httpResult' field from response template");
 
-        ws.sendClose(WebSocket.NORMAL_CLOSURE, "done").join();
-        Thread.sleep(500);
+        closeWebSocket(ws, capture);
     }
 
     @Test
@@ -413,8 +410,7 @@ class WebSocketAwsHttpIntegrationTest {
         String response = capture.getNextMessage(15, TimeUnit.SECONDS);
         assertNotNull(response, "Should receive response from HTTP endpoint");
 
-        ws.sendClose(WebSocket.NORMAL_CLOSURE, "done").join();
-        Thread.sleep(500);
+        closeWebSocket(ws, capture);
     }
 
     // ──────────────────────────── Stage Variable Substitution in HTTP URI ────────────────────────────
@@ -497,8 +493,7 @@ class WebSocketAwsHttpIntegrationTest {
         assertTrue(responseNode.has("transformed") || responseNode.has("input"),
                 "Response should come from Lambda invoked via stage-variable-resolved HTTP URI");
 
-        ws.sendClose(WebSocket.NORMAL_CLOSURE, "done").join();
-        Thread.sleep(500);
+        closeWebSocket(ws, capture);
     }
 
     // ──────────────────────────── Cleanup ────────────────────────────
@@ -524,6 +519,18 @@ class WebSocketAwsHttpIntegrationTest {
     }
 
     // ──────────────────────────── Helpers ────────────────────────────
+
+    private static void closeWebSocket(WebSocket socket,
+                                       WebSocketTestSupport.MultiMessageCapture capture) throws Exception {
+        CompletableFuture<Integer> closed = new CompletableFuture<>();
+        capture.setCloseFuture(closed);
+        try {
+            socket.sendClose(WebSocket.NORMAL_CLOSURE, "done").get(5, TimeUnit.SECONDS);
+            assertEquals(WebSocket.NORMAL_CLOSURE, closed.get(5, TimeUnit.SECONDS));
+        } finally {
+            socket.abort();
+        }
+    }
 
     private WebSocket connectWebSocket(String apiId, String stageName,
                                        WebSocketTestSupport.MultiMessageCapture capture) throws Exception {

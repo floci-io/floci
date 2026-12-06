@@ -1,12 +1,14 @@
 package io.floci.aws.services.dynamodb;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ArrayNode;
-import com.fasterxml.jackson.databind.node.ObjectNode;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JacksonConfig;
+import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.services.dynamodb.ExpressionEvaluator.Token;
 import io.floci.aws.services.dynamodb.ExpressionEvaluator.TokenType;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ArrayNode;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.util.ArrayList;
 import java.util.Collections;
@@ -24,7 +26,7 @@ import java.util.function.Function;
  */
 final class ProjectionEvaluator {
 
-    private static final ObjectMapper MAPPER = new ObjectMapper();
+    private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
 
     private ProjectionEvaluator() {}
 
@@ -73,7 +75,7 @@ final class ProjectionEvaluator {
      */
     static ObjectNode trimToAttributes(ObjectNode item, Set<String> keep) {
         ObjectNode result = MAPPER.createObjectNode();
-        item.fields().forEachRemaining(entry -> {
+        item.properties().iterator().forEachRemaining(entry -> {
             if (keep.contains(entry.getKey())) {
                 result.set(entry.getKey(), entry.getValue());
             }
@@ -105,15 +107,53 @@ final class ProjectionEvaluator {
         List<List<PathSegment>> paths = new ArrayList<>();
         for (List<Token> path : readPaths(expression)) {
             List<PathSegment> segments = resolvePath(path, exprAttrNames, true);
-            for (List<PathSegment> earlier : paths) {
-                if (covers(earlier, segments) || covers(segments, earlier)) {
-                    throw new AwsException("ValidationException",
-                            "Invalid ProjectionExpression: Two document paths overlap with each other; "
-                            + "must remove or rewrite one of these paths; path one: " + render(earlier)
-                            + ", path two: " + render(segments), 400);
-                }
-            }
+            requireNoOverlap("ProjectionExpression", paths, segments);
             paths.add(segments);
+        }
+    }
+
+    /**
+     * Rejects a path that equals, contains or sits inside an earlier one, for the target paths of
+     * an UpdateExpression in written order. Names are resolved per segment and never split. A path
+     * with an out-of-range list index is skipped, so the update reports the range error instead.
+     */
+    static void requireDisjointPaths(String expressionType, List<List<Token>> paths, JsonNode exprAttrNames) {
+        List<List<PathSegment>> resolved = new ArrayList<>();
+        for (List<Token> path : paths) {
+            List<PathSegment> segments = targetSegments(path, exprAttrNames);
+            if (segments == null) {
+                continue;
+            }
+            requireNoOverlap(expressionType, resolved, segments);
+            resolved.add(segments);
+        }
+    }
+
+    private static List<PathSegment> targetSegments(List<Token> path, JsonNode exprAttrNames) {
+        List<PathSegment> segments = new ArrayList<>();
+        for (Token token : path) {
+            if (token.type() == TokenType.NUMBER) {
+                String digits = token.value().replaceFirst("^0+(?=.)", "");
+                if (digits.length() > 10 || Long.parseLong(digits) > DynamoDbService.MAX_DYNAMODB_LIST_INDEX) {
+                    return null;
+                }
+                segments.add(PathSegment.index(Long.parseLong(digits)));
+            } else {
+                segments.add(PathSegment.name(resolveSegment(token.value(), exprAttrNames, false)));
+            }
+        }
+        return segments;
+    }
+
+    private static void requireNoOverlap(String expressionType, List<List<PathSegment>> earlierPaths,
+                                         List<PathSegment> segments) {
+        for (List<PathSegment> earlier : earlierPaths) {
+            if (covers(earlier, segments) || covers(segments, earlier)) {
+                throw new AwsException("ValidationException",
+                        "Invalid " + expressionType + ": Two document paths overlap with each other; "
+                        + "must remove or rewrite one of these paths; path one: " + render(earlier)
+                        + ", path two: " + render(segments), 400);
+            }
         }
     }
 
@@ -172,7 +212,7 @@ final class ProjectionEvaluator {
     // Function names are plain names here: DynamoDB projects an attribute called size.
     private static int readName(String expression, List<Token> tokens, int pos, List<Token> path) {
         TokenType type = tokens.get(pos).type();
-        if (type != TokenType.IDENTIFIER && type != TokenType.NAME_REF && type != TokenType.FUNCTION) {
+        if (type != TokenType.IDENTIFIER && type != TokenType.NAME_REF) {
             throw syntaxError(expression, tokens, pos);
         }
         path.add(tokens.get(pos));
@@ -244,7 +284,7 @@ final class ProjectionEvaluator {
         }
         JsonNode resolved = exprAttrNames != null ? exprAttrNames.get(seg) : null;
         if (resolved != null) {
-            return resolved.asText();
+            return JsonNodes.asText(resolved);
         }
         if (requireDefinedNames) {
             throw ExpressionEvaluator.undefinedName("ProjectionExpression", seg);

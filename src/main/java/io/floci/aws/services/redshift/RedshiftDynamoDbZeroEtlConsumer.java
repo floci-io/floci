@@ -1,20 +1,17 @@
 package io.floci.aws.services.redshift;
 
-import com.fasterxml.jackson.core.JsonProcessingException;
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ObjectNode;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.Digests;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RequestScopes;
 import io.floci.aws.core.common.Resettable;
 import io.floci.aws.services.dynamodb.DynamoDbFacade;
+import io.floci.aws.services.dynamodb.DynamoDbKeyAttributes;
 import io.floci.aws.services.dynamodb.backend.DynamoDbItemAccess.ScanPage;
 import io.floci.aws.services.dynamodb.backend.DynamoDbOperations.Scope;
 import io.floci.aws.services.dynamodb.backend.DynamoDbStreamReader;
-import io.floci.aws.services.dynamodb.model.KeySchemaElement;
 import io.floci.aws.services.dynamodb.model.TableDefinition;
 import io.floci.aws.services.redshift.model.Integration;
 import io.floci.aws.services.redshiftdata.RedshiftZeroEtlCurrentState;
@@ -25,6 +22,10 @@ import jakarta.annotation.PreDestroy;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
+import tools.jackson.core.JacksonException;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
@@ -89,7 +90,7 @@ public class RedshiftDynamoDbZeroEtlConsumer implements Resettable {
                                     DynamoDbFacade dynamoDb,
                                     RedshiftService redshiftService,
                                     RedshiftZeroEtlWriter writer) {
-        this(null, streamReader, dynamoDb, redshiftService, writer, new ObjectMapper(), 1000);
+        this(null, streamReader, dynamoDb, redshiftService, writer, JacksonConfig.jsonMapper(), 1000);
     }
 
     private RedshiftDynamoDbZeroEtlConsumer(Vertx vertx,
@@ -504,13 +505,7 @@ public class RedshiftDynamoDbZeroEtlConsumer implements Resettable {
 
     /** The item as an AWS stream {@code INSERT} record, with an event id stable across scans. */
     private JsonNode toBackfillRecord(Integration integration, JsonNode item, TableDefinition table) {
-        ObjectNode keys = objectMapper.createObjectNode();
-        for (KeySchemaElement keySchemaElement : table.getKeySchema()) {
-            String attributeName = keySchemaElement.getAttributeName();
-            if (item.has(attributeName)) {
-                keys.set(attributeName, item.get(attributeName));
-            }
-        }
+        ObjectNode keys = DynamoDbKeyAttributes.of(item, table);
         ObjectNode record = objectMapper.createObjectNode()
                 .put("eventID", "backfill#" + integration.getIntegrationArn() + "#" + Digests.sha256Hex(keys.toString()))
                 .put("eventName", "INSERT");
@@ -526,7 +521,7 @@ public class RedshiftDynamoDbZeroEtlConsumer implements Resettable {
         }
         try {
             return objectMapper.readTree(backfillLastEvaluatedKey);
-        } catch (JsonProcessingException e) {
+        } catch (JacksonException e) {
             throw new AwsException("InternalFailure",
                     "Could not parse a persisted zero-ETL backfill checkpoint.", 500);
         }
@@ -535,7 +530,7 @@ public class RedshiftDynamoDbZeroEtlConsumer implements Resettable {
     private String writeAsString(JsonNode node) {
         try {
             return objectMapper.writeValueAsString(node);
-        } catch (JsonProcessingException e) {
+        } catch (JacksonException e) {
             throw new AwsException("InternalFailure",
                     "Could not persist a zero-ETL backfill checkpoint.", 500);
         }

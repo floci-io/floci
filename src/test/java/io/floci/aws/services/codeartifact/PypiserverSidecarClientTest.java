@@ -1,14 +1,17 @@
 package io.floci.aws.services.codeartifact;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
 import com.sun.net.httpserver.HttpServer;
 import io.floci.aws.config.EmulatorConfig;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.docker.ContainerBuilder;
 import io.floci.aws.core.common.docker.ContainerLifecycleManager;
 import io.floci.aws.core.common.docker.PerKeyContainerPool;
+import io.floci.aws.testing.ParallelLocks;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.parallel.ResourceAccessMode;
+import org.junit.jupiter.api.parallel.ResourceLock;
 
 import java.io.ByteArrayOutputStream;
 import java.io.InputStream;
@@ -39,6 +42,7 @@ import static org.mockito.Mockito.mock;
  * in for a running pypiserver container. The container is registered in the manager's pool
  * directly, so readiness resolves to the fake server without any Docker daemon.
  */
+@ResourceLock(value = ParallelLocks.PORTS, mode = ResourceAccessMode.READ)
 class PypiserverSidecarClientTest {
 
     private final ContainerBuilder containerBuilder = mock(ContainerBuilder.class);
@@ -74,7 +78,7 @@ class PypiserverSidecarClientTest {
             exchange.sendResponseHeaders(404, -1);
             exchange.close();
         });
-        PypiserverSidecarClient defaultClient = new PypiserverSidecarClient(manager, new ObjectMapper());
+        PypiserverSidecarClient defaultClient = new PypiserverSidecarClient(manager, JacksonConfig.jsonMapper());
 
         assertTrue(defaultClient.fetchPackageVersionAsset("pypi-repo-1", "dom", "repo", null,
                 "demo-pkg", "1.0.0", "demo_pkg-1.0.0.tar.gz").isEmpty());
@@ -731,7 +735,7 @@ class PypiserverSidecarClientTest {
     }
 
     private PypiserverSidecarClient client(PypiserverSidecarManager manager) {
-        return new PypiserverSidecarClient(manager, new ObjectMapper(), HttpClient.newHttpClient());
+        return new PypiserverSidecarClient(manager, JacksonConfig.jsonMapper(), HttpClient.newHttpClient());
     }
 
     @SuppressWarnings("unchecked")

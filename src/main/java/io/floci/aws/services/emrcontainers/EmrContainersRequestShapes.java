@@ -1,7 +1,7 @@
 package io.floci.aws.services.emrcontainers;
 
-import com.fasterxml.jackson.databind.JsonNode;
 import io.floci.aws.core.common.RequestConstraintCheck;
+import tools.jackson.databind.JsonNode;
 
 /**
  * Checks every EMR on EKS request, its body with the members its path and query string bind,
@@ -18,5 +18,10 @@ final class EmrContainersRequestShapes {
 
     static void check(String operation, JsonNode request) {
         CHECK.check(operation, request);
+    }
+
+    /** Checks {@code value} against the model's shape {@code shape}, one member of a request. */
+    static void checkShape(String shape, JsonNode value) {
+        CHECK.checkShape(shape, value);
     }
 }

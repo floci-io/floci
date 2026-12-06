@@ -2,6 +2,7 @@ package io.floci.aws.services.rds.proxy;
 
 import io.floci.aws.core.common.ListenBacklog;
 import io.floci.aws.services.rds.container.RdsBackendGate;
+import io.floci.aws.services.rds.container.RdsContainerManager;
 import io.floci.aws.services.rds.model.DatabaseEngine;
 import org.jboss.logging.Logger;
 
@@ -311,7 +312,8 @@ public class RdsAuthProxy {
                                     iamEnabled, sigV4, binding, tlsCertificates, authAdapter,
                                     handshakeTimeoutMillis, true, endpointKind == EndpointKind.DATABASE,
                                     (user, database, parameters) -> { }, null, forceSsl.getAsBoolean(),
-                                    handoverLoginResolver.resolve());
+                                    handoverLoginResolver.resolve(),
+                                    RdsContainerManager.postgresDatabaseFunctionsSql());
                     if (session != null) {
                         PostgresProtocolHandler.bridge(session);
                     }

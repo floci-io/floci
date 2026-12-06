@@ -5,6 +5,7 @@ import io.floci.aws.services.cloudwatch.metrics.CloudWatchMetricsService;
 import io.floci.aws.services.cloudwatch.metrics.MinuteMetricsPublisher;
 import io.floci.aws.services.cloudwatch.metrics.model.Dimension;
 import io.floci.aws.services.cloudwatch.metrics.model.MetricDatum;
+import io.floci.aws.services.cloudwatch.metrics.model.VendedResource;
 import io.quarkus.runtime.ShutdownEvent;
 import io.quarkus.runtime.StartupEvent;
 import jakarta.annotation.Priority;
@@ -26,6 +27,8 @@ import java.util.List;
 public class SqsMetricsPublisher {
 
     static final String NAMESPACE = "AWS/SQS";
+    /** A queue, as the user guide's "Supported resources and metrics" page for OTel enrichment names it. */
+    static final String RESOURCE_TYPE = "AWS::SQS::Queue";
     private static final String COUNT = "Count";
 
     private final MinuteMetricsPublisher<SqsService.QueueMetrics> publisher;
@@ -34,7 +37,8 @@ public class SqsMetricsPublisher {
     public SqsMetricsPublisher(SqsService sqsService, CloudWatchMetricsService metricsService, EmulatorConfig config) {
         boolean enabled = config.services().sqs().enabled() && config.services().sqs().cloudwatchMetricsEnabled()
                 && config.services().cloudwatchmetrics().enabled();
-        this.publisher = new MinuteMetricsPublisher<>(metricsService, NAMESPACE, enabled) {
+        this.publisher = new MinuteMetricsPublisher<>(metricsService, NAMESPACE, enabled,
+                config.services().cloudwatchmetrics().maxStoredDatapoints()) {
             @Override
             protected List<SqsService.QueueMetrics> collectTargets(Instant now) {
                 return sqsService.collectQueueMetrics(now);
@@ -58,6 +62,11 @@ public class SqsMetricsPublisher {
             @Override
             protected String targetName(SqsService.QueueMetrics target) {
                 return target.queueName();
+            }
+
+            @Override
+            protected VendedResource resource(SqsService.QueueMetrics target) {
+                return new VendedResource(RESOURCE_TYPE, target.queueArn(), target.tags());
             }
         };
     }

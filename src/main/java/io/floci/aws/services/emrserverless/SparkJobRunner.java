@@ -285,7 +285,8 @@ public interface SparkJobRunner {
      * {@code /home/hadoop} and {@code mnt} at {@code /mnt}; its HDFS, whose NameNode is on the cluster's primary
      * node, named {@code hdfsHost}, which a step's container reaches at {@code hdfsAddress} on the Docker network
      * {@code hdfsNetwork}, the cluster's own, which the container joins (all three null until it runs, the network
-     * also on the host's own network, which steps share with it); and, on a cluster with Hive or HCatalog, the URI of
+     * also on the host's own network, which steps share with it; the network alone where the cluster runs no HDFS but
+     * its instance metadata relay answers there); and, on a cluster with Hive or HCatalog, the URI of
      * the Hive metastore service on that node, or null; how many copies of a block its HDFS keeps, when its core
      * nodes hold it, else 0; the host of the Spark History Server on that node, which reads its Spark applications'
      * event logs, or null where it runs none; and the host of the YARN timeline server on that node, which Tez logs its
@@ -304,9 +305,20 @@ public interface SparkJobRunner {
         /** The component label of an EMR cluster's core or task node's container, its storage's as the HDFS is. */
         public static final String NODE_COMPONENT = "emr-node";
 
+        /** The folder of an EMR cluster's primary node whose isbusy file says the cluster is busy. */
+        public static final String METRICS_COLLECTOR = "/emr/metricscollector";
+
         /** A cluster's volumes, before its HDFS runs. */
         public Storage(String home, String mnt) {
             this(home, mnt, null, null, null, null, null, null, 0, null, null, null);
+        }
+
+        /**
+         * The volume holding the cluster's {@link #METRICS_COLLECTOR} folder, beside its {@code /mnt}, which its steps
+         * share with its primary node.
+         */
+        public String metricsCollector() {
+            return mnt + "-metricscollector";
         }
 
         /** This storage, its HDFS's NameNode on {@code host}, at {@code address} on {@code network}. */
@@ -355,11 +367,13 @@ public interface SparkJobRunner {
         }
 
         /**
-         * This storage, the step's container given {@code address}, a link-local one, on the HDFS's network, where its
-         * cluster's instance metadata relay answers it as the cluster's primary node.
+         * This storage, the step's container given {@code address}, a link-local one, on {@code network}, the
+         * cluster's own, which the container joins, where its cluster's instance metadata relay answers it as the
+         * cluster's primary node: the HDFS's network where the cluster runs HDFS, and the container's way to its
+         * metadata where it runs none.
          */
-        public Storage withMetadataAddress(String address) {
-            return new Storage(home, mnt, hdfsHost, hdfsAddress, hdfsNetwork, hiveMetastore, resourceManager,
+        public Storage withMetadata(String network, String address) {
+            return new Storage(home, mnt, hdfsHost, hdfsAddress, network, hiveMetastore, resourceManager,
                     flociEndpoint, replication, address, sparkHistoryServer,
                     timelineServer);
         }

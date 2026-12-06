@@ -1,21 +1,25 @@
 package io.floci.aws.services.cloudformation.provisioners;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ObjectNode;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JacksonConfig;
+import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.services.cloudformation.CloudFormationTemplateEngine;
 import io.floci.aws.services.cloudformation.model.StackResource;
 import io.floci.aws.services.scheduler.SchedulerService;
 import io.floci.aws.services.scheduler.model.ScheduleGroup;
 import org.junit.jupiter.api.Test;
+import org.mockito.ArgumentCaptor;
 import org.mockito.Mockito;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.time.Instant;
 import java.util.HashMap;
 import java.util.Map;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
@@ -38,7 +42,7 @@ class SchedulerScheduleGroupCfnProvisionerTest {
     private final SchedulerService schedulerService = mock(SchedulerService.class);
     private final SchedulerScheduleGroupCfnProvisioner provisioner =
             new SchedulerScheduleGroupCfnProvisioner(schedulerService);
-    private final ObjectMapper mapper = new ObjectMapper();
+    private final ObjectMapper mapper = JacksonConfig.jsonMapper();
 
     private ProvisionContext ctx() {
         return ctx(null);
@@ -50,7 +54,7 @@ class SchedulerScheduleGroupCfnProvisionerTest {
         when(engine.resolveNode(any())).thenAnswer(inv -> inv.getArgument(0));
         when(engine.resolve(any())).thenAnswer(inv -> {
             JsonNode node = inv.getArgument(0);
-            return node == null ? null : node.asText();
+            return node == null ? null : JsonNodes.asText(node);
         });
         return new ProvisionContext(engine, "us-east-1", "000000000000", "my-stack", priorPhysicalId);
     }
@@ -115,6 +119,75 @@ class SchedulerScheduleGroupCfnProvisionerTest {
 
         assertEquals(generatedName, updated.getPhysicalId());
         verify(schedulerService, times(1)).createScheduleGroup(anyString(), any(), anyString());
+    }
+
+    @Test
+    void renameRollbackDeletesTheReplacementAndKeepsThePriorGroup() {
+        Map<String, ScheduleGroup> groups = new HashMap<>();
+        when(schedulerService.createScheduleGroup(anyString(), any(), eq("us-east-1")))
+                .thenAnswer(inv -> {
+                    String name = inv.getArgument(0);
+                    ScheduleGroup created = group(name, inv.getArgument(1));
+                    groups.put(name, created);
+                    return created;
+                });
+        when(schedulerService.getScheduleGroup(anyString(), eq("us-east-1")))
+                .thenAnswer(inv -> {
+                    String name = inv.getArgument(0);
+                    ScheduleGroup existing = groups.get(name);
+                    if (existing == null) {
+                        throw IotCfnProvisionerTestSupport.notFound(name);
+                    }
+                    return existing;
+                });
+        Mockito.doAnswer(inv -> groups.remove(inv.<String>getArgument(0)))
+                .when(schedulerService).deleteScheduleGroup(anyString(), eq("us-east-1"));
+        StackResource r = resource("MyGroup");
+        ObjectNode oldProps = mapper.createObjectNode().put("Name", "old");
+        provisioner.provision(r, oldProps, ctx());
+        provisioner.provision(r, mapper.createObjectNode().put("Name", "new"),
+                IotCfnProvisionerTestSupport.ctx("old", oldProps));
+        assertEquals("new", schedulerService.getScheduleGroup("new", "us-east-1").getName());
+
+        assertTrue(provisioner.rollbackUpdate(r));
+
+        AwsException missing = assertThrows(AwsException.class,
+                () -> schedulerService.getScheduleGroup("new", "us-east-1"));
+        assertEquals("ResourceNotFoundException", missing.getErrorCode());
+        assertEquals("old", schedulerService.getScheduleGroup("old", "us-east-1").getName());
+        assertEquals("old", r.getPhysicalId());
+
+        // Retry the rename and complete the update to clean up the prior group.
+        provisioner.provision(r, mapper.createObjectNode().put("Name", "new"),
+                IotCfnProvisionerTestSupport.ctx("old", oldProps));
+        assertEquals("old", schedulerService.getScheduleGroup("old", "us-east-1").getName());
+        provisioner.completeUpdate(r);
+
+        AwsException missingPrior = assertThrows(AwsException.class,
+                () -> schedulerService.getScheduleGroup("old", "us-east-1"),
+                "The prior schedule group should be deleted after update completion");
+        assertEquals("ResourceNotFoundException", missingPrior.getErrorCode());
+        assertEquals("new", schedulerService.getScheduleGroup("new", "us-east-1").getName());
+    }
+
+    @Test
+    void unnamedDispatcherStubGetsAGeneratedGroupName() {
+        when(schedulerService.createScheduleGroup(anyString(), any(), eq("us-east-1")))
+                .thenAnswer(inv -> group(inv.getArgument(0), inv.getArgument(1)));
+        StackResource r = resource("MyGroup");
+        String stubId = "MyGroup-0123abcd";
+        r.setPhysicalId(stubId);
+        r.getAttributes().put("Arn", CfnResourceDispatcher.STUB_ARN_PREFIX + r.getLogicalId());
+        when(schedulerService.getScheduleGroup(stubId, "us-east-1"))
+                .thenThrow(IotCfnProvisionerTestSupport.notFound(stubId));
+        ObjectNode props = mapper.createObjectNode();
+
+        provisioner.provision(r, props, IotCfnProvisionerTestSupport.ctx(stubId, props.deepCopy()));
+
+        ArgumentCaptor<String> createdName = ArgumentCaptor.forClass(String.class);
+        verify(schedulerService).createScheduleGroup(createdName.capture(), any(), eq("us-east-1"));
+        assertNotEquals(stubId, createdName.getValue());
+        assertEquals(createdName.getValue(), r.getPhysicalId());
     }
 
     @Test
@@ -210,7 +283,7 @@ class SchedulerScheduleGroupCfnProvisionerTest {
         when(engine.resolveNode(any())).thenAnswer(inv -> inv.getArgument(0));
         when(engine.resolve(any())).thenAnswer(inv -> {
             JsonNode node = inv.getArgument(0);
-            return node == null ? null : node.asText();
+            return node == null ? null : JsonNodes.asText(node);
         });
         when(engine.resolve(keyRef)).thenReturn("resolved-key");
         when(engine.resolve(valueSub)).thenReturn("env-us-east-1");

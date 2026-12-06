@@ -1,10 +1,7 @@
 package io.floci.aws.services.acm;
 
-import com.fasterxml.jackson.core.type.TypeReference;
 import io.floci.aws.config.FlociCertificateAuthority;
 import io.floci.aws.core.common.RegionResolver;
-import io.floci.aws.core.storage.PersistentStorage;
-import io.floci.aws.core.storage.StorageBackend;
 import io.floci.aws.services.acm.model.Certificate;
 import io.floci.aws.services.acm.model.CertificateOptions;
 import io.floci.aws.services.acm.model.CertificateStatus;
@@ -13,10 +10,13 @@ import io.floci.aws.services.acm.model.KeyAlgorithm;
 import io.floci.aws.services.acm.model.ResourceRecord;
 import io.floci.aws.services.acm.model.RevocationReason;
 import io.floci.aws.services.acm.model.ValidationMethod;
+import io.floci.core.storage.PersistentStorage;
+import io.floci.core.storage.StorageBackend;
 import org.bouncycastle.jce.provider.BouncyCastleProvider;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
+import tools.jackson.core.type.TypeReference;
 
 import java.nio.file.Path;
 import java.security.Security;

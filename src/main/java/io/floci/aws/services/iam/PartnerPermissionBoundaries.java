@@ -1,9 +1,10 @@
 package io.floci.aws.services.iam;
 
-import com.fasterxml.jackson.core.JsonProcessingException;
-import com.fasterxml.jackson.core.type.TypeReference;
-import com.fasterxml.jackson.databind.ObjectMapper;
+import io.floci.aws.core.common.JacksonConfig;
 import org.jboss.logging.Logger;
+import tools.jackson.core.JacksonException;
+import tools.jackson.core.type.TypeReference;
+import tools.jackson.databind.ObjectMapper;
 
 import java.io.IOException;
 import java.nio.file.Files;
@@ -40,7 +41,7 @@ record PartnerPermissionBoundaries(Map<String, List<String>> arnsByPartner,
 
     private static final Logger LOG = Logger.getLogger(PartnerPermissionBoundaries.class);
 
-    private static final ObjectMapper MAPPER = new ObjectMapper();
+    private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
 
     /** Nothing registered, which is what every deployment that configures no file holds. */
     static final PartnerPermissionBoundaries NONE =
@@ -106,7 +107,7 @@ record PartnerPermissionBoundaries(Map<String, List<String>> arnsByPartner,
         }
         try {
             return MAPPER.writeValueAsString(declared);
-        } catch (JsonProcessingException failure) {
+        } catch (JacksonException failure) {
             // Unreachable for a tree Jackson itself parsed, and an entry nobody can write back is
             // one nobody can resolve, so it is dropped with the reason named.
             LOG.warnv("A registered partner permission boundary could not be written back: {0}",

@@ -1,15 +1,16 @@
 package io.floci.aws.services.rds.model;
 
-import com.fasterxml.jackson.core.type.TypeReference;
-import com.fasterxml.jackson.databind.ObjectMapper;
 import io.floci.aws.config.EmulatorConfig;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.ServiceConfigAccess;
-import io.floci.aws.core.storage.StorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
+import io.floci.core.storage.StorageBackend;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
+import tools.jackson.core.type.TypeReference;
+import tools.jackson.databind.ObjectMapper;
 
 import java.nio.file.Path;
 import java.util.Map;
@@ -72,7 +73,7 @@ class DbStorageTypePersistenceTest {
 
     @Test
     void absentAndNullLegacyMembersUseThePriorGp2Fallback() throws Exception {
-        ObjectMapper mapper = new ObjectMapper();
+        ObjectMapper mapper = JacksonConfig.jsonMapper();
         for (String json : new String[]{"{}", "{\"storageType\":null}"}) {
             assertEquals("gp2", mapper.readValue(json, DbInstance.class).getStorageType());
             assertEquals("gp2", mapper.readValue(json, DbSnapshot.class).getStorageType());

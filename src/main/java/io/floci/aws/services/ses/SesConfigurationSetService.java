@@ -1,13 +1,12 @@
 package io.floci.aws.services.ses;
 
-import com.fasterxml.jackson.core.type.TypeReference;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.AwsPartitions;
 import io.floci.aws.core.common.PaginatedResult;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.SmithyValidationErrors;
-import io.floci.aws.core.storage.StorageBackend;
+import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
 import io.floci.aws.services.ses.model.ArchivingOptions;
 import io.floci.aws.services.ses.model.CloudWatchDimensionConfiguration;
@@ -20,9 +19,11 @@ import io.floci.aws.services.ses.model.SuppressionOptions;
 import io.floci.aws.services.ses.model.Tag;
 import io.floci.aws.services.ses.model.TrackingOptions;
 import io.floci.aws.services.ses.model.VdmOptions;
+import io.floci.core.storage.StorageBackend;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
+import tools.jackson.core.type.TypeReference;
 
 import java.time.Instant;
 import java.util.ArrayList;
@@ -205,6 +206,20 @@ public class SesConfigurationSetService implements SesTaggable {
      * storing/relaying the message and skipping event publishing later.
      */
     public void validateForSending(String configurationSetName, String region) {
+        requireExistsForSending(configurationSetName, region);
+        requireSendingNotPaused(configurationSetName, region);
+    }
+
+    /** The existence gate of {@link #validateForSending} alone, for a send that pauses later. */
+    public void requireExistsForSending(String configurationSetName, String region) {
+        if (configurationSetName == null || configurationSetName.isBlank()) {
+            return;
+        }
+        get(configurationSetName, region);
+    }
+
+    /** The sending-paused gate of {@link #validateForSending} alone. */
+    public void requireSendingNotPaused(String configurationSetName, String region) {
         if (configurationSetName == null || configurationSetName.isBlank()) {
             return;
         }
@@ -221,6 +236,7 @@ public class SesConfigurationSetService implements SesTaggable {
     private static final Set<String> HTTPS_POLICIES =
             Set.of("REQUIRE", "REQUIRE_OPEN_ONLY", "OPTIONAL");
     private static final Set<String> TLS_POLICIES = Set.of("REQUIRE", "OPTIONAL");
+    private static final List<String> SHARED_POOL_DELIVERY_MODES = List.of("GLOBAL", "REGIONAL", "ACCOUNT");
 
 
     void validateTrackingOptions(TrackingOptions options, Predicate<String> verifiedDomainIdentity) {
@@ -258,6 +274,13 @@ public class SesConfigurationSetService implements SesTaggable {
             throw SmithyValidationErrors.badRequest(
                     "Value at 'tlsPolicy' failed to satisfy constraint: "
                             + "Member must satisfy enum value set: [OPTIONAL, REQUIRE]");
+        }
+        // The value order follows the model; AWS's own order for this enum is unprobed.
+        if (options.getSharedPoolDeliveryMode() != null
+                && !SHARED_POOL_DELIVERY_MODES.contains(options.getSharedPoolDeliveryMode())) {
+            throw SmithyValidationErrors.badRequest(
+                    "Value at 'sharedPoolDeliveryMode' failed to satisfy constraint: "
+                            + "Member must satisfy enum value set: " + SHARED_POOL_DELIVERY_MODES);
         }
         // AWS rejects a blank SendingPoolName outright, and a non-existent
         // dedicated IP pool (both verified against real AWS 2026-06-17). The
@@ -315,14 +338,28 @@ public class SesConfigurationSetService implements SesTaggable {
         LOG.infov("Updated TrackingOptions on configuration set {0} in region {1}", configSetName, region);
     }
 
-    /** v2 PutConfigurationSetDeliveryOptions: validated replace of the delivery options. */
+    /**
+     * v1 and v2 PutConfigurationSetDeliveryOptions: validated replace of the delivery options,
+     * except that an omitted SharedPoolDeliveryMode keeps the stored one, as the v2 model documents.
+     * v1 has no such member, so a v1 write never clears it.
+     */
     public void setDeliveryOptions(String configSetName, DeliveryOptions options, String region,
                                    Predicate<String> dedicatedIpPoolExists) {
         ConfigurationSet cs = get(configSetName, region);
         validateDeliveryOptions(options, dedicatedIpPoolExists);
-        cs.setDeliveryOptions(options);
+        cs.setDeliveryOptions(keepSharedPoolDeliveryMode(options, cs.getDeliveryOptions()));
         save(cs, region);
         LOG.infov("Updated DeliveryOptions on configuration set {0} in region {1}", configSetName, region);
+    }
+
+    private static DeliveryOptions keepSharedPoolDeliveryMode(DeliveryOptions options, DeliveryOptions stored) {
+        if (stored == null || stored.getSharedPoolDeliveryMode() == null
+                || (options != null && options.getSharedPoolDeliveryMode() != null)) {
+            return options;
+        }
+        DeliveryOptions merged = options != null ? options : new DeliveryOptions();
+        merged.setSharedPoolDeliveryMode(stored.getSharedPoolDeliveryMode());
+        return merged;
     }
 
     /** v1 CreateConfigurationSetTrackingOptions: rejects a set that already has a redirect domain. */
@@ -353,6 +390,14 @@ public class SesConfigurationSetService implements SesTaggable {
         cs.getTrackingOptions().setCustomRedirectDomain(customRedirectDomain);
         save(cs, region);
         LOG.infov("Updated TrackingOptions on configuration set {0} in region {1}", configSetName, region);
+    }
+
+    @Override
+    public List<Tag> storedTags(String name, String region, String accountId) {
+        return AccountAwareStorageBackend.readInAccount(configSetStore, accountId, configSetKey(region, name))
+                .map(ConfigurationSet::getTags)
+                .<List<Tag>>map(ArrayList::new)
+                .orElse(List.of());
     }
 
     /** The ARN-dispatched tag operations, sharing the store behind {@code CreateConfigurationSet.Tags}. */

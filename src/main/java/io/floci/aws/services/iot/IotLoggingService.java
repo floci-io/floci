@@ -1,15 +1,15 @@
 package io.floci.aws.services.iot;
 
-import com.fasterxml.jackson.core.type.TypeReference;
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.node.JsonNodeType;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.SmithyValidationErrors;
-import io.floci.aws.core.storage.StorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
 import io.floci.aws.services.iot.model.IotV2LoggingOptions;
+import io.floci.core.storage.StorageBackend;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
+import tools.jackson.core.type.TypeReference;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.node.JsonNodeType;
 
 import java.util.List;
 import java.util.Map;
@@ -71,6 +71,6 @@ public class IotLoggingService {
         if (!node.isBoolean()) {
             throw serializationError(member, JsonNodeType.BOOLEAN);
         }
-        return node.booleanValue();
+        return node.booleanValue(false);
     }
 }

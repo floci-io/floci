@@ -1,7 +1,6 @@
 package io.floci.aws.core.common;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
+import tools.jackson.databind.JsonNode;
 
 import java.util.ArrayList;
 import java.util.List;
@@ -15,7 +14,7 @@ final class RequestConditionKeys {
 
     private static final JsonNode TABLE = VendoredResources.read("aws/request-condition-keys.json",
             "request condition keys", input -> {
-                JsonNode document = new ObjectMapper().readTree(input);
+                JsonNode document = JacksonConfig.jsonMapper().readTree(input);
                 if (!document.path("actions").isObject() || document.path("actions").isEmpty()
                         || !document.path("members").isObject() || document.path("members").isEmpty()) {
                     throw new IllegalStateException("Malformed request condition key table");
@@ -27,7 +26,7 @@ final class RequestConditionKeys {
 
     static boolean takes(String action, String key) {
         for (JsonNode taken : TABLE.path("actions").path(action)) {
-            if (key.equals(taken.asText())) {
+            if (key.equals(JsonNodes.asText(taken))) {
                 return true;
             }
         }
@@ -37,7 +36,7 @@ final class RequestConditionKeys {
     /** The dotted paths of the request members that carry {@code key} for {@code action}; empty when none. */
     static List<String> members(String action, String key) {
         List<String> members = new ArrayList<>();
-        TABLE.path("members").path(action).path(key).forEach(member -> members.add(member.asText()));
+        TABLE.path("members").path(action).path(key).forEach(member -> members.add(JsonNodes.asText(member)));
         return members;
     }
 
@@ -48,15 +47,38 @@ final class RequestConditionKeys {
         return keys;
     }
 
-    /** The protocol a namespace's requests are sent in, as botocore gives it ({@code rest-xml}); null without one. */
-    static String protocol(String namespace) {
-        JsonNode protocol = TABLE.path("protocols").path(namespace);
-        return protocol.isTextual() ? protocol.asText() : null;
+    /**
+     * The protocol a request for {@code action} is read in, the one botocore gives the SDK client whose model gives its
+     * members ({@code rest-xml}); null without one.
+     */
+    static String protocol(String action) {
+        JsonNode protocol = TABLE.path("protocols").path(action);
+        return protocol.isString() ? JsonNodes.asText(protocol) : null;
     }
 
     /** The botocore shape of the request member at {@code member} of {@code action}; null when the table has none. */
     static String shape(String action, String member) {
         JsonNode shape = TABLE.path("memberShapes").path(action).path(member);
-        return shape.isTextual() ? shape.asText() : null;
+        return shape.isString() ? JsonNodes.asText(shape) : null;
+    }
+
+    /**
+     * The botocore type of the request member at {@code member} of {@code action} ({@code boolean}); null when the
+     * table has none.
+     */
+    static String type(String action, String member) {
+        JsonNode type = TABLE.path("memberTypes").path(action).path(member);
+        return type.isString() ? JsonNodes.asText(type) : null;
+    }
+
+    /** Whether the Service Reference gives {@code key} an ARN, or a list of them, as its value. */
+    static boolean takesArns(String key) {
+        for (JsonNode type : TABLE.path("keyTypes").path(key)) {
+            String name = JsonNodes.asText(type);
+            if ("ARN".equals(name) || "ArrayOfARN".equals(name)) {
+                return true;
+            }
+        }
+        return false;
     }
 }

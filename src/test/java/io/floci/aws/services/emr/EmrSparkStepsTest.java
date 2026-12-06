@@ -1,11 +1,15 @@
 package io.floci.aws.services.emr;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.services.emr.model.EmrCluster;
 import io.floci.aws.services.emr.model.EmrStep;
 import io.floci.aws.services.lambda.launcher.BootstrapProcess;
+import io.floci.aws.testing.ParallelLocks;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
+import org.junit.jupiter.api.parallel.ResourceAccessMode;
+import org.junit.jupiter.api.parallel.ResourceLock;
+import tools.jackson.databind.ObjectMapper;
 
 import java.io.InputStream;
 import java.nio.charset.StandardCharsets;
@@ -22,7 +26,10 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+@ResourceLock(value = ParallelLocks.PORTS, mode = ResourceAccessMode.READ)
 class EmrSparkStepsTest {
+
+    private static final EmrQueryEngine TRINO = EmrTrino.ENGINE;
 
     // A cluster's Applications, as RunJobFlow stores them, in a case of their own.
     private static final String HIVE_AND_SPARK = "[{\"Name\": \"Spark\"}, {\"Name\": \"hive\"}]";
@@ -30,7 +37,7 @@ class EmrSparkStepsTest {
     // The pig.properties lines Floci gives every Pig after its exectype, ahead of the cluster's.
     private static final String FLOCIS_PIG_LINES = "mapreduce.job.working.dir = /user/${user.name}";
 
-    private final ObjectMapper objectMapper = new ObjectMapper();
+    private final ObjectMapper objectMapper = JacksonConfig.jsonMapper();
 
     @Test
     void aCommandRunnerSparkSubmitStepRunsLocallyWithoutItsMasterOrDeployMode() {
@@ -230,6 +237,106 @@ class EmrSparkStepsTest {
         }
         // "Pig and Oozie are not included" in a release of the AWS runtime for Apache Spark.
         assertFalse(EmrSparkSteps.installsPig("emr-spark-8.1.0", "[{\"Name\": \"Pig\"}]", objectMapper));
+    }
+
+    @Test
+    void aClusterInstallsTrinoWhereItsApplicationsNameItOnANumberedRelease() {
+        assertTrue(EmrSparkSteps.installsTrino(RELEASE, "[{\"Name\": \"Trino\"}]", objectMapper));
+        assertTrue(EmrSparkSteps.installsTrino(RELEASE, "[{\"Name\": \"Spark\"}, {\"Name\": \"trino\"}]",
+                objectMapper));
+        for (String applications : new String[]{HIVE_AND_SPARK, "[]", null, "[{"}) {
+            assertFalse(EmrSparkSteps.installsTrino(RELEASE, applications, objectMapper));
+        }
+        // The AWS runtime for Apache Spark's applications are "AmazonCloudWatchAgent, Delta, Hudi, Iceberg,
+        // JupyterEnterpriseGateway, Livy, and Spark".
+        assertFalse(EmrSparkSteps.installsTrino("emr-spark-8.1.0", "[{\"Name\": \"Trino\"}]", objectMapper));
+    }
+
+    @Test
+    void aClusterWithTrinoAloneFromEmr714RunsNoHdfsOrYarn() {
+        // "When you select Trino as the only application at launch, Amazon EMR no longer starts YARN and HDFS."
+        assertTrue(EmrSparkSteps.trinoAlone("emr-7.14.0", "[{\"Name\": \"Trino\"}]", objectMapper));
+        assertTrue(EmrSparkSteps.trinoAlone("emr-7.15.0", "[{\"Name\": \"trino\"}]", objectMapper));
+        // "To add Hadoop and HDFS to a Trino cluster, these applications will need to be explicitly added".
+        assertFalse(EmrSparkSteps.trinoAlone("emr-7.14.0", "[{\"Name\": \"Trino\"}, {\"Name\": \"Hadoop\"}]",
+                objectMapper));
+        assertFalse(EmrSparkSteps.trinoAlone("emr-7.14.0", "[{\"Name\": \"Trino\"}, {\"Name\": \"Spark\"}]",
+                objectMapper));
+        // Before emr-7.14.0, a cluster with Trino alone runs both, as one with no Trino does.
+        assertFalse(EmrSparkSteps.trinoAlone("emr-7.13.0", "[{\"Name\": \"Trino\"}]", objectMapper));
+        assertFalse(EmrSparkSteps.trinoAlone("emr-7.14.0", "[{\"Name\": \"Spark\"}]", objectMapper));
+        assertFalse(EmrSparkSteps.trinoAlone("emr-7.14.0", "[]", objectMapper));
+        assertFalse(EmrSparkSteps.trinoAlone(null, "[{\"Name\": \"Trino\"}]", objectMapper));
+        // The AWS runtime for Apache Spark installs no Trino.
+        assertFalse(EmrSparkSteps.trinoAlone("emr-spark-8.1.0", "[{\"Name\": \"Trino\"}]", objectMapper));
+    }
+
+    @Test
+    void trinosNodeLogAndEnvironmentAreTheClustersTrinoNodeLogAndEnvExports() {
+        String configurations = """
+                [{"Classification": "trino-node", "Properties": {"node.environment": "production"}},
+                 {"Classification": "trino-log", "Properties": {"io.trino": "DEBUG"}},
+                 {"Classification": "trino-env", "Properties": {},
+                  "Configurations": [{"Classification": "export", "Properties": {"DB_PASSWORD": "s3cret"}}]},
+                 {"Classification": "hadoop-env",
+                  "Configurations": [{"Classification": "export", "Properties": {"HADOOP_HEAPSIZE": "2048"}}]}]
+                """;
+
+        assertEquals(Map.of("node.environment", "production"), EmrSparkSteps.engineNode(TRINO, configurations,
+                objectMapper));
+        assertEquals(Map.of("io.trino", "DEBUG"), EmrSparkSteps.engineLog(TRINO, configurations, objectMapper));
+        // "If any classification ends in env, use the export sub-classification."
+        assertEquals(Map.of("DB_PASSWORD", "s3cret"), EmrSparkSteps.engineEnvironment(TRINO, configurations,
+                objectMapper));
+        assertEquals(Map.of(), EmrSparkSteps.engineEnvironment(TRINO, null, objectMapper));
+        // An exchange manager only where the cluster names one, one with no properties at EMR's defaults.
+        assertNull(EmrSparkSteps.engineExchangeManager(TRINO, configurations, objectMapper));
+        assertEquals(Map.of(), EmrSparkSteps.engineExchangeManager(TRINO,
+                "[{\"Classification\": \"trino-exchange-manager\"}]", objectMapper));
+    }
+
+    @Test
+    void trinosPasswordAuthenticatorIsTheClustersTrinoPasswordAuthenticator() {
+        // The Release Guide's LDAP example, its trino-config apart.
+        String configurations = """
+                [{"Classification": "trino-config", "Properties": {"http-server.authentication.type": "PASSWORD"}},
+                 {"Classification": "trino-password-authenticator",
+                  "Properties": {"password-authenticator.name": "ldap",
+                  "ldap.url": "ldaps://ip-xxx-xxx-xxx-xxx.ec2.internal:636",
+                  "ldap.user-bind-pattern": "uid=${USER},ou=admins,dc=ec2,dc=internal"}}]
+                """;
+
+        assertEquals(Map.of("password-authenticator.name", "ldap", "ldap.url",
+                "ldaps://ip-xxx-xxx-xxx-xxx.ec2.internal:636", "ldap.user-bind-pattern",
+                "uid=${USER},ou=admins,dc=ec2,dc=internal"),
+                EmrSparkSteps.enginePasswordAuthenticator(TRINO, configurations, objectMapper));
+        assertEquals(Map.of(), EmrSparkSteps.enginePasswordAuthenticator(TRINO, "[]", objectMapper));
+    }
+
+    @Test
+    void trinosCatalogsAreTheClustersTrinoConnectorsALaterConfigurationWinning() {
+        String configurations = """
+                [{"Classification": "trino-connector-hive", "Properties": {"hive.metastore": "glue",
+                  "hive.metastore.glue.catalogid": "111122223333"}},
+                 {"Classification": "hive-site", "Properties": {"hive.metastore.uris": "thrift://elsewhere:9083"}},
+                 {"Classification": "trino-connector-iceberg", "Properties": {"connector.name": "iceberg"}},
+                 {"Classification": "trino-connector-hive",
+                  "Properties": {"hive.metastore.glue.catalogid": "444455556666"}},
+                 {"Classification": "trino-connector-tpch"},
+                 {"Classification": "trino-connector-Bad-Name", "Properties": {"connector.name": "memory"}},
+                 {"Classification": "trino-config", "Properties": {"http-server.http.port": "8890"}}]
+                """;
+
+        Map<String, Map<String, String>> connectors = EmrSparkSteps.engineConnectors(TRINO, configurations,
+                objectMapper);
+
+        assertEquals(List.of("hive", "iceberg", "tpch"), List.copyOf(connectors.keySet()));
+        assertEquals(Map.of("hive.metastore", "glue", "hive.metastore.glue.catalogid", "444455556666"),
+                connectors.get("hive"));
+        assertEquals(Map.of(), connectors.get("tpch"));
+        assertEquals(Map.of("http-server.http.port", "8890"), EmrSparkSteps.engineConfig(TRINO, configurations,
+                objectMapper));
+        assertEquals(Map.of(), EmrSparkSteps.engineConnectors(TRINO, null, objectMapper));
     }
 
     @Test

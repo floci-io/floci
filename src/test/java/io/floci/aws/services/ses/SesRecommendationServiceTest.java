@@ -3,11 +3,11 @@ package io.floci.aws.services.ses;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.PaginatedResult;
 import io.floci.aws.core.common.RegionResolver;
-import io.floci.aws.core.storage.InMemoryStorage;
 import io.floci.aws.services.ses.SesRecommendationService.Recommendation;
 import io.floci.aws.services.ses.model.AccountVdmAttributes;
 import io.floci.aws.services.ses.model.Identity;
 import io.floci.aws.testing.MutableClock;
+import io.floci.core.storage.InMemoryStorage;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
@@ -37,7 +37,8 @@ class SesRecommendationServiceTest {
         clock = new MutableClock();
         // No Route53, so no domain has DMARC or BIMI records.
         identities = new SesIdentityService(new InMemoryStorage<>(), null, clock);
-        accounts = new SesAccountService(new InMemoryStorage<>(), new InMemoryStorage<>(), new InMemoryStorage<>());
+        accounts = new SesAccountService(new InMemoryStorage<>(), new InMemoryStorage<>(), new InMemoryStorage<>(),
+                new InMemoryStorage<>());
         accounts.putAccountVdmAttributes(REGION, new AccountVdmAttributes(true, false, false));
         service = new SesRecommendationService(identities, accounts, new RegionResolver(REGION, ACCOUNT), clock);
     }

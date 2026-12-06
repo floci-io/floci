@@ -57,6 +57,9 @@ import io.quarkus.runtime.annotations.RegisterForReflection;
     "com.github.dockerjava.api.model.DeviceRequest",
     "com.github.dockerjava.api.model.DockerObject",
     "com.github.dockerjava.api.model.Driver",
+    "com.github.dockerjava.api.model.Event",
+    "com.github.dockerjava.api.model.EventActor",
+    "com.github.dockerjava.api.model.EventType",
     "com.github.dockerjava.api.model.ExposedPort",
     "com.github.dockerjava.api.model.ExposedPorts",
     "com.github.dockerjava.api.model.ExternalCA",
@@ -84,6 +87,7 @@ import io.quarkus.runtime.annotations.RegisterForReflection;
     "com.github.dockerjava.api.model.Network$Ipam",
     "com.github.dockerjava.api.model.Network$Ipam$Config",
     "com.github.dockerjava.api.model.NetworkSettings",
+    "com.github.dockerjava.api.model.Node",
     "com.github.dockerjava.api.model.PeerNode",
     "com.github.dockerjava.api.model.PidsStatsConfig",
     "com.github.dockerjava.api.model.PortBinding",
@@ -138,5 +142,6 @@ import io.quarkus.runtime.annotations.RegisterForReflection;
     "com.github.dockerjava.core.command.DisconnectFromNetworkCmdImpl",
     "com.github.dockerjava.core.command.ExecCreateCmdImpl",
     "com.github.dockerjava.core.command.ExecStartCmdImpl",
+    "io.floci.aws.services.ec2.net.VpcNetworkManager$GatewayPriorityNetwork",
 })
 public class DockerJavaNativeSupport {}

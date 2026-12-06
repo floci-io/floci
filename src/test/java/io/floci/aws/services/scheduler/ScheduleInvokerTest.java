@@ -1,9 +1,8 @@
 package io.floci.aws.services.scheduler;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.ServiceRegistry;
 import io.floci.aws.services.ecs.EcsService;
@@ -24,11 +23,15 @@ import io.floci.aws.services.sns.SnsService;
 import io.floci.aws.services.sqs.SqsService;
 import io.floci.aws.services.sqs.model.MessageAttributeValue;
 import io.floci.aws.services.stepfunctions.StepFunctionsService;
+import io.floci.aws.testing.ParallelLocks;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.parallel.ResourceAccessMode;
+import org.junit.jupiter.api.parallel.ResourceLock;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
 import org.mockito.ArgumentCaptor;
+import tools.jackson.databind.JsonNode;
 
 import java.nio.charset.StandardCharsets;
 import java.time.Instant;
@@ -58,6 +61,7 @@ import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 
+@ResourceLock(value = ParallelLocks.PORTS, mode = ResourceAccessMode.READ)
 class ScheduleInvokerTest {
 
     private static final String TOPIC_ARN = "arn:aws:sns:us-east-1:000000000000:repro-topic";
@@ -96,7 +100,7 @@ class ScheduleInvokerTest {
         when(serviceRegistry.isServiceEnabled("redshift-data")).thenReturn(redshiftEnabled && redshiftDataEnabled);
         return new ScheduleInvoker(sqsService, lambdaService, snsService,
                 eventBridgeService, ecsService, stepFunctionsService, redshiftDataService,
-                new ObjectMapper(), config, regionResolver, serviceRegistry);
+                JacksonConfig.jsonMapper(), config, regionResolver, serviceRegistry);
     }
 
     /** Delivers one occurrence of a schedule in {@code region} whose target is {@code target}. */
@@ -185,7 +189,7 @@ class ScheduleInvokerTest {
      */
     private static void assertDefaultScheduledEvent(String delivered, String region, String time) throws Exception {
         String exampleId = "49672d39-8c3a-4cc6-8de5-c57b0acf718f";
-        String id = new ObjectMapper().readTree(delivered).path("id").asText();
+        String id = JacksonConfig.jsonMapper().readTree(delivered).path("id").asString();
         assertEquals("{\"version\":\"0\",\"id\":\"" + exampleId + "\","
                 + "\"detail-type\":\"Scheduled Event\",\"source\":\"aws.scheduler\","
                 + "\"account\":\"000000000000\",\"time\":\"" + time + "\",\"region\":\"" + region + "\","
@@ -404,8 +408,8 @@ class ScheduleInvokerTest {
 
         ArgumentCaptor<JsonNode> request = ArgumentCaptor.forClass(JsonNode.class);
         verify(redshiftDataService).executeStatement(request.capture(), eq("eu-west-1"), eq("arn:aws:iam::000000000000:role/x"));
-        assertEquals("select 1", request.getValue().path("Sql").asText());
-        assertEquals("analytics", request.getValue().path("ClusterIdentifier").asText());
+        assertEquals("select 1", request.getValue().path("Sql").asString());
+        assertEquals("analytics", request.getValue().path("ClusterIdentifier").asString());
     }
 
     @Test
@@ -419,7 +423,7 @@ class ScheduleInvokerTest {
 
         ArgumentCaptor<JsonNode> request = ArgumentCaptor.forClass(JsonNode.class);
         verify(redshiftDataService).executeStatement(request.capture(), eq("us-east-1"), eq("arn:aws:iam::000000000000:role/x"));
-        assertEquals("wg-1", request.getValue().path("WorkgroupName").asText());
+        assertEquals("wg-1", request.getValue().path("WorkgroupName").asString());
         assertTrue(request.getValue().path("ClusterIdentifier").isMissingNode());
     }
 
@@ -866,6 +870,6 @@ class ScheduleInvokerTest {
         verify(redshiftDataService).executeStatement(request.capture(), eq("us-east-1"),
                 eq("arn:aws:iam::000000000000:role/x"));
         assertTrue(request.getValue().path("WaitTimeSeconds").isMissingNode());
-        assertEquals("select 1", request.getValue().path("Sql").asText());
+        assertEquals("select 1", request.getValue().path("Sql").asString());
     }
 }

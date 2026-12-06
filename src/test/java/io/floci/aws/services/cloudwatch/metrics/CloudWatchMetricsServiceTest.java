@@ -1,12 +1,10 @@
 package io.floci.aws.services.cloudwatch.metrics;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.PaginatedResult;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
-import io.floci.aws.core.storage.InMemoryStorage;
 import io.floci.aws.services.cloudwatch.metrics.model.Alarm;
 import io.floci.aws.services.cloudwatch.metrics.model.AlarmHistoryItem;
 import io.floci.aws.services.cloudwatch.metrics.model.AlarmMetricDataQuery;
@@ -14,12 +12,15 @@ import io.floci.aws.services.cloudwatch.metrics.model.CompositeAlarm;
 import io.floci.aws.services.cloudwatch.metrics.model.Dimension;
 import io.floci.aws.services.cloudwatch.metrics.model.MetricAlarm;
 import io.floci.aws.services.cloudwatch.metrics.model.MetricDatum;
+import io.floci.core.storage.InMemoryStorage;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.NullSource;
 import org.junit.jupiter.params.provider.ValueSource;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
 
 import java.math.BigInteger;
 import java.time.Duration;
@@ -35,7 +36,7 @@ class CloudWatchMetricsServiceTest {
 
     private static final String REGION = "us-east-1";
     private static final String NAMESPACE = "MyApp/Metrics";
-    private static final ObjectMapper MAPPER = new ObjectMapper();
+    private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
 
     private CloudWatchMetricsService service;
 
@@ -137,7 +138,7 @@ class CloudWatchMetricsServiceTest {
     // Alarms stored before StateTransitionedTimestamp existed report their last state update.
     @Test
     void anAlarmStoredWithoutATransitionTimestampReportsItsLastStateUpdate() throws Exception {
-        Alarm legacy = new ObjectMapper().readValue(
+        Alarm legacy = JacksonConfig.jsonMapper().readValue(
                 "{\"alarmType\":\"MetricAlarm\",\"alarmName\":\"old\",\"stateUpdatedTimestamp\":123}", Alarm.class);
         assertEquals(0, legacy.getStateTransitionedTimestamp());
         assertEquals(123, legacy.lastTransitionTimestamp());
@@ -411,6 +412,147 @@ class CloudWatchMetricsServiceTest {
         assertEquals(1.0, points.getFirst().sampleCount());
     }
 
+    @Test
+    void getMetricStatistics_readsDatapointsTheStoreHeldBeforeTheIndexWasBuilt() {
+        InMemoryStorage<String, MetricDatum> store = new InMemoryStorage<>();
+        CloudWatchMetricsService loaded = new CloudWatchMetricsService(
+                store, new InMemoryStorage<>(), new RegionResolver(REGION, "000000000000"));
+        long minute = (Instant.now().getEpochSecond() / 60) * 60 - 120;
+        MetricDatum persisted = datum("Requests", 7);
+        persisted.setNamespace(NAMESPACE);
+        persisted.setTimestamp(minute);
+        persisted.setSampleCount(1.0);
+        persisted.setSum(7.0);
+        persisted.setMinimum(7.0);
+        persisted.setMaximum(7.0);
+        store.put(REGION + "::" + NAMESPACE + "::Requests::::"
+                + MetricKeyIndex.timestampSegment(minute) + "::persisted", persisted);
+
+        loaded.buildMetricKeyIndex();
+
+        List<CloudWatchMetricsService.Datapoint> points = loaded.getMetricStatistics(
+                NAMESPACE, "Requests", null, Instant.ofEpochSecond(minute), Instant.ofEpochSecond(minute + 60),
+                60, List.of("Sum"), null, REGION);
+        assertEquals(1, points.size());
+        assertEquals(7.0, points.getFirst().sum());
+    }
+
+    @Test
+    void deleteMetricDataBefore_dropsOnlyTheNamespacesOlderDatapoints() {
+        long minute = (Instant.now().getEpochSecond() / 60) * 60 - 600;
+        MetricDatum old = datum("Requests", 1);
+        old.setTimestamp(minute);
+        MetricDatum recent = datum("Requests", 2);
+        recent.setTimestamp(minute + 120);
+        MetricDatum otherNamespace = datum("Requests", 4);
+        otherNamespace.setTimestamp(minute);
+        service.putMetricData(NAMESPACE, List.of(old, recent), REGION);
+        service.putMetricData("Other/Metrics", List.of(otherNamespace), REGION);
+
+        service.deleteMetricDataBefore(NAMESPACE, Instant.ofEpochSecond(minute + 60));
+
+        Instant start = Instant.ofEpochSecond(minute);
+        Instant end = Instant.ofEpochSecond(minute + 180);
+        assertEquals(List.of(2.0), service.getMetricStatistics(NAMESPACE, "Requests", null, start, end,
+                60, List.of("Sum"), null, REGION).stream().map(CloudWatchMetricsService.Datapoint::sum).toList());
+        assertEquals(List.of(4.0), service.getMetricStatistics("Other/Metrics", "Requests", null, start, end,
+                60, List.of("Sum"), null, REGION).stream().map(CloudWatchMetricsService.Datapoint::sum).toList());
+    }
+
+    @Test
+    void deleteOldestMetricData_cutsOnlyThatNamespaceBackToNineTenthsOfTheCeiling() {
+        long minute = (Instant.now().getEpochSecond() / 60) * 60 - 6000;
+        putOnePerMinute(service, null, "AWS/SQS", minute, 12);
+        putOnePerMinute(service, null, NAMESPACE, minute, 12);
+
+        service.deleteOldestMetricData("AWS/SQS", 10);
+
+        assertEquals(minutesFrom(minute, 3, 12), storedMinutes("AWS/SQS", minute));
+        assertEquals(minutesFrom(minute, 0, 12), storedMinutes(NAMESPACE, minute));
+    }
+
+    @Test
+    void deleteOldestMetricData_leavesANamespaceThatHoldsExactlyTheCeiling() {
+        long minute = (Instant.now().getEpochSecond() / 60) * 60 - 6000;
+        putOnePerMinute(service, null, "AWS/SQS", minute, 10);
+
+        service.deleteOldestMetricData("AWS/SQS", 10);
+
+        assertEquals(minutesFrom(minute, 0, 10), storedMinutes("AWS/SQS", minute));
+    }
+
+    @Test
+    void deleteOldestMetricData_countsEachAccountOnItsOwn() {
+        AccountAwareStorageBackend<MetricDatum> store = AccountAwareStorageBackend.inMemory("000000000000");
+        CloudWatchMetricsService accountAware = new CloudWatchMetricsService(store, new InMemoryStorage<>(),
+                new RegionResolver("us-east-1", "000000000000"));
+        long minute = (Instant.now().getEpochSecond() / 60) * 60 - 6000;
+        putOnePerMinute(accountAware, "111111111111", "AWS/SQS", minute, 12);
+        putOnePerMinute(accountAware, null, "AWS/SQS", minute, 8);
+
+        accountAware.deleteOldestMetricData("AWS/SQS", 10);
+
+        assertEquals(9, store.scanForAccount("111111111111", k -> true).size());
+        assertEquals(8, store.scan(k -> true).size());
+    }
+
+    @Test
+    void deleteOldestMetricData_cutsBackAStoreThatWasLoadedPastTheCeiling() {
+        AccountAwareStorageBackend<MetricDatum> store = AccountAwareStorageBackend.inMemory("000000000000");
+        RegionResolver resolver = new RegionResolver("us-east-1", "000000000000");
+        long minute = (Instant.now().getEpochSecond() / 60) * 60 - 6000;
+        putOnePerMinute(new CloudWatchMetricsService(store, new InMemoryStorage<>(), resolver), null, "AWS/SQS",
+                minute, 30);
+        CloudWatchMetricsService restarted = new CloudWatchMetricsService(store, new InMemoryStorage<>(), resolver);
+
+        restarted.deleteOldestMetricData("AWS/SQS", 10);
+
+        assertEquals(9, store.scan(k -> true).size());
+    }
+
+    @Test
+    void deleteOldestMetricData_waitsForTheKeyIndex() {
+        long minute = (Instant.now().getEpochSecond() / 60) * 60 - 6000;
+        putOnePerMinute(service, null, "AWS/SQS", minute, 12);
+        service.beforeReset();
+
+        service.deleteOldestMetricData("AWS/SQS", 10);
+        assertEquals(minutesFrom(minute, 0, 12), storedMinutes("AWS/SQS", minute));
+
+        service.afterReset();
+        service.deleteOldestMetricData("AWS/SQS", 10);
+        assertEquals(minutesFrom(minute, 3, 12), storedMinutes("AWS/SQS", minute));
+    }
+
+    private void putOnePerMinute(CloudWatchMetricsService target, String accountId, String namespace,
+                                 long firstMinute, int count) {
+        for (int i = 0; i < count; i++) {
+            MetricDatum datum = datum(i % 2 == 0 ? "Sent" : "Received", 1);
+            datum.setTimestamp(firstMinute + 60L * i);
+            target.putMetricDataForAccount(accountId, namespace, List.of(datum), REGION);
+        }
+    }
+
+    /** The minutes for which {@code namespace} still holds a datapoint of either metric, oldest first. */
+    private List<Instant> storedMinutes(String namespace, long firstMinute) {
+        List<Instant> minutes = new ArrayList<>();
+        for (String metric : List.of("Sent", "Received")) {
+            service.getMetricStatistics(namespace, metric, null, Instant.ofEpochSecond(firstMinute),
+                            Instant.ofEpochSecond(firstMinute + 6000), 60, List.of("Sum"), null, REGION)
+                    .forEach(point -> minutes.add(point.timestamp()));
+        }
+        minutes.sort(null);
+        return minutes;
+    }
+
+    private static List<Instant> minutesFrom(long firstMinute, int from, int to) {
+        List<Instant> minutes = new ArrayList<>();
+        for (int i = from; i < to; i++) {
+            minutes.add(Instant.ofEpochSecond(firstMinute + 60L * i));
+        }
+        return minutes;
+    }
+
     // ──────────────────────────── GetMetricStatistics ────────────────────────────
 
     @Test
@@ -634,13 +776,13 @@ class CloudWatchMetricsServiceTest {
         assertTrue(history("never-existed", null, null, null, null, null, null).isEmpty());
 
         JsonNode create = MAPPER.readTree(items.get(2).historyData());
-        assertEquals("1.0", create.path("version").asText());
-        assertEquals("Create", create.path("type").asText());
+        assertEquals("1.0", create.path("version").asString());
+        assertEquals("Create", create.path("type").asString());
         JsonNode createdAlarm = create.path("createdAlarm");
-        assertEquals("original", createdAlarm.path("alarmDescription").asText());
-        assertEquals(original.getAlarmArn(), createdAlarm.path("alarmArn").asText());
-        assertEquals("INSUFFICIENT_DATA", createdAlarm.path("stateValue").asText());
-        assertEquals(created, createdAlarm.path("alarmConfigurationUpdatedTimestamp").asText());
+        assertEquals("original", createdAlarm.path("alarmDescription").asString());
+        assertEquals(original.getAlarmArn(), createdAlarm.path("alarmArn").asString());
+        assertEquals("INSUFFICIENT_DATA", createdAlarm.path("stateValue").asString());
+        assertEquals(created, createdAlarm.path("alarmConfigurationUpdatedTimestamp").asString());
         assertTrue(created.endsWith("+0000"));
         for (String hidden : List.of("region", "tags", "stateReason", "stateReasonData", "alarmType", "unit",
                 "stateTransitionedTimestamp")) {
@@ -648,18 +790,18 @@ class CloudWatchMetricsServiceTest {
         }
 
         JsonNode update = MAPPER.readTree(items.get(1).historyData());
-        assertEquals("Update", update.path("type").asText());
+        assertEquals("Update", update.path("type").asString());
         assertEquals(2.0, update.path("updatedAlarm").path("threshold").asDouble());
         JsonNode originalFields = update.path("originalUpdatedFields");
-        assertEquals("original", originalFields.path("alarmDescription").asText());
+        assertEquals("original", originalFields.path("alarmDescription").asString());
         assertEquals(1.0, originalFields.path("threshold").asDouble());
         assertTrue(originalFields.path("unit").isNull());
         assertFalse(originalFields.has("alarmName"));
         assertFalse(originalFields.has("stateValue"));
 
         JsonNode delete = MAPPER.readTree(items.getFirst().historyData());
-        assertEquals("Delete", delete.path("type").asText());
-        assertEquals("updated", delete.path("deletedAlarm").path("alarmDescription").asText());
+        assertEquals("Delete", delete.path("type").asString());
+        assertEquals("updated", delete.path("deletedAlarm").path("alarmDescription").asString());
     }
 
     @Test
@@ -918,16 +1060,16 @@ class CloudWatchMetricsServiceTest {
         assertEquals(2.0, store.scan(k -> true).getFirst().getValue());
     }
 
-    // M: MetricName, X: Metrics, C: neither (an EvaluationCriteria alarm); "-" is no interval
+    // M: MetricName, X: Metrics, C: neither, and no EvaluationCriteria either way; "-" is no interval
     @ParameterizedTest
     @CsvSource(nullValues = "-", value = {
             "5, M, true, LOW", "9, M, true, LOW", "9, C, true, LOW", "-99999999999999999999, C, true, LOW",
-            "10, M, true, COMBINATION", "45, M, true, COMBINATION", "60, X, true, COMBINATION",
-            "3600, M, true, COMBINATION", "3601, M, true, HIGH", "99999999999999999999, M, true, HIGH",
-            "60, C, true, STORED", "3600, C, true, STORED", "-, M, true, STORED",
+            "10, M, true, REQUIRED", "45, M, true, REQUIRED", "60, X, true, REQUIRED",
+            "3600, M, true, REQUIRED", "3601, M, true, HIGH", "99999999999999999999, M, true, HIGH",
+            "60, C, true, REQUIRED", "3600, C, true, REQUIRED", "-, M, true, STORED",
             "60, M, false, NAME", "60, C, false, NAME", "-, M, false, NAME",
             "5, M, false, NAME_LOW", "99999999999999999999, M, false, NAME_HIGH"})
-    void evaluationIntervalIsCheckedAfterTheNameThenItsRangeThenTheAlarmKind(String interval, String kind,
+    void evaluationIntervalIsCheckedAfterTheNameThenItsRangeThenNeedsCriteria(String interval, String kind,
             boolean named, String expected) {
         MetricAlarm alarm = new MetricAlarm();
         alarm.setAlarmName(named ? "a" : null);
@@ -951,10 +1093,11 @@ class CloudWatchMetricsServiceTest {
         String range = "Value '" + interval + "' at 'evaluationInterval' failed to satisfy constraint: Member must "
                 + "have value " + bound;
         switch (expected) {
-            case "COMBINATION" -> {
-                assertEquals("InvalidParameterCombination", refused.getErrorCode());
-                assertEquals("EvaluationInterval cannot be specified for alarms configured with MetricName or "
-                        + "Metrics.", refused.getMessage());
+            case "REQUIRED" -> {
+                // AWS's answer to an interval on an alarm without PromQL criteria, a MetricName alarm's included.
+                assertEquals("ValidationError", refused.getErrorCode());
+                assertEquals("EvaluationCriteria is required when EvaluationInterval is specified",
+                        refused.getMessage());
             }
             case "NAME" -> assertEquals(nameOnly, refused.getMessage());
             case "LOW", "HIGH" -> assertEquals("1 validation error detected: " + range, refused.getMessage());

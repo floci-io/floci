@@ -188,7 +188,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
-      - uses: graalvm/setup-graalvm@27b360dbb857524eaf0b4c4cef364d38e5b4f173 # v1
+      - uses: graalvm/setup-graalvm@60e76998d25690099182b796e99b8804da582d90 # v1
         with:
           java-version: '25'
           distribution: 'mandrel'
@@ -356,15 +356,17 @@ jobs:
           if [ -z "$NEPTUNE_IMAGE" ]; then
             echo "::warning::Cannot read Neptune default-image from application.yml; skipping Neptune pre-pull"
           fi
+          MSK_IMAGE="$(bash .github/ci/service-image.sh msk default-image)"
+          EKS_IMAGE="$(bash .github/ci/service-image.sh eks default-image)"
           for image in \
             opensearchproject/opensearch:2.19.5 opensearchproject/opensearch:2.11.1 \
             mysql:8.0 postgres:16.3-alpine postgres:16-alpine postgres:15-alpine \
-            apache/flink:2.3 rabbitmq:3-management redpandadata/redpanda:latest \
+            apache/flink:2.3 rabbitmq:3-management "$MSK_IMAGE" \
             "$NEPTUNE_IMAGE" influxdb:2.7 valkey/valkey:8 \
-            rancher/k3s:latest rancher/k3s:v1.29.14-k3s1 registry:2 \
+            "$EKS_IMAGE" rancher/k3s:v1.29.14-k3s1 registry:2 \
             public.ecr.aws/lambda/python:3.12 public.ecr.aws/lambda/python:3.14 \
             public.ecr.aws/lambda/nodejs:20 public.ecr.aws/lambda/provided:al2023 \
-            floci/floci-duck:latest floci/floci-sidecar-cedar:1.1.0 floci/floci-sidecar-graphql:0.2.0 \
+            floci/floci-duck:0.4.3 floci/floci-sidecar-cedar:1.1.0 floci/floci-sidecar-graphql:0.2.0 \
             nginx:alpine nginx:latest alpine:3 alpine:latest busybox:stable busybox:latest; do
             [ -n "$image" ] || continue
             nohup bash -c '
@@ -382,6 +384,8 @@ jobs:
           DOCKER_GID=$(stat -c '%g' /var/run/docker.sock)
           # sdk-test-java's HTTP Task regression calls a MOCK API on http://floci:4566; every
           # other leg keeps the default rejection of plaintext http:invoke endpoints.
+          # DEBUG on io.floci.aws.config logs the TLS proxy's broken pipes, which the "already
+          # exists" flakes in #4062 point to. The package's other DEBUG lines are a few at startup.
           docker run -d --name floci --network compat-net \
             -p 4566:4566 \
             -v /var/run/docker.sock:/var/run/docker.sock \
@@ -397,6 +401,7 @@ jobs:
             -e FLOCI_SERVICES_REDSHIFT_ENDPOINT_HOST=floci \
             -e FLOCI_SERVICES_RDS_ENDPOINT_HOST=floci \
             -e FLOCI_SERVICES_SSOOIDC_LOCAL_PRINCIPAL_ID=11111111-2222-3333-4444-555555555555 \
+            -e QUARKUS_LOG_CATEGORY__IO_FLOCI_AWS_CONFIG__LEVEL=DEBUG \
             floci:test-native
 
       # Waits on Docker's health status rather than curling the port so the image's
@@ -423,8 +428,8 @@ jobs:
           exit 1
 
       # Keep the first Neptune request inside its existing test deadline on a cold runner.
-      - name: Pre-pull Neptune image for Node SDK
-        if: matrix.test == 'sdk-test-node'
+      - name: Pre-pull Neptune image for Node SDK and AWS CLI
+        if: matrix.test == 'sdk-test-node' || matrix.test == 'sdk-test-awscli'
         run: |
           image="$(bash .github/ci/service-image.sh neptune default-image)"
           if [ -z "$image" ]; then
@@ -471,6 +476,12 @@ jobs:
           # compat-cdk needs Docker access for CDK's DockerImageFunction (docker build + push to emulated ECR)
           if [ "${{ matrix.test }}" = "compat-cdk" ]; then
             EXTRA_ARGS="-v /var/run/docker.sock:/var/run/docker.sock --group-add $DOCKER_GID"
+          fi
+
+          # The provider's request log, kept for each bats file that fails and uploaded with the
+          # results, shows whether a create that answered "already exists" was an SDK retry (#4062).
+          if [ "${{ matrix.test }}" = "compat-terraform" ] || [ "${{ matrix.test }}" = "compat-opentofu" ]; then
+            EXTRA_ARGS="$EXTRA_ARGS -e TF_LOG_PROVIDER=DEBUG"
           fi
 
           # sdk-test-java: mount a host-side directory so the Docker daemon can

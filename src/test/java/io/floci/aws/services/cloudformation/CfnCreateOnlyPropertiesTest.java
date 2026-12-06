@@ -1,9 +1,10 @@
 package io.floci.aws.services.cloudformation;
 
-import com.fasterxml.jackson.core.type.TypeReference;
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
+import io.floci.aws.core.common.JacksonConfig;
 import org.junit.jupiter.api.Test;
+import tools.jackson.core.type.TypeReference;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
 
 import java.io.IOException;
 import java.io.InputStream;
@@ -38,6 +39,25 @@ class CfnCreateOnlyPropertiesTest {
         assertTrue(CfnCreateOnlyProperties.isCreateOnly("AWS::S3Vectors::VectorBucket", "EncryptionConfiguration"));
         assertFalse(CfnCreateOnlyProperties.isCreateOnly("AWS::S3Vectors::Index", "Tags"));
         assertFalse(CfnCreateOnlyProperties.isCreateOnly("AWS::S3Vectors::VectorBucket", "Tags"));
+    }
+
+    @Test
+    void healthCheckEndpointTypeChangesRequireReplacement() throws IOException {
+        ObjectMapper mapper = JacksonConfig.jsonMapper();
+        JsonNode previous = mapper.readTree("""
+                {"HealthCheckConfig":{"EndpointType":"first","Port":80}}
+                """);
+        JsonNode endpointChanged = mapper.readTree("""
+                {"HealthCheckConfig":{"EndpointType":"second","Port":80}}
+                """);
+        JsonNode portChanged = mapper.readTree("""
+                {"HealthCheckConfig":{"EndpointType":"first","Port":443}}
+                """);
+
+        assertTrue(CfnCreateOnlyProperties.createOnlyValueChanged(
+                "AWS::Route53::HealthCheck", previous, endpointChanged));
+        assertFalse(CfnCreateOnlyProperties.createOnlyValueChanged(
+                "AWS::Route53::HealthCheck", previous, portChanged));
     }
 
     @Test
@@ -184,7 +204,7 @@ class CfnCreateOnlyPropertiesTest {
         assertEquals(Set.of("ConfigurationSetName", "EventDestination/Name"),
                 CfnCreateOnlyProperties.replacementPointers(type));
 
-        ObjectMapper mapper = new ObjectMapper();
+        ObjectMapper mapper = JacksonConfig.jsonMapper();
         JsonNode previous = mapper.readTree("""
                 {"ConfigurationSetName":"set","EventDestination":{"Name":"old","Enabled":true}}
                 """);
@@ -216,7 +236,7 @@ class CfnCreateOnlyPropertiesTest {
         Map<String, Set<String>> entries;
         try (InputStream in = getClass().getClassLoader()
                 .getResourceAsStream("cloudformation/create-only-properties.json")) {
-            entries = new ObjectMapper().readValue(in, new TypeReference<Map<String, Set<String>>>() {});
+            entries = JacksonConfig.jsonMapper().readValue(in, new TypeReference<Map<String, Set<String>>>() {});
         }
         Set<String> missing = new TreeSet<>();
         for (String line : Files.readAllLines(INVENTORY)) {

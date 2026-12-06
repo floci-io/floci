@@ -68,6 +68,20 @@ call `LeaveOrganization`. An account in no organization gets
   A `RoleName` off the published pattern answers `InvalidInputException` with the reference's
   `Reason` member (`INVALID_PATTERN`, or `INVALID_ROLE_NAME` for the reserved
   `AWSServiceRoleFor` prefix), so SDK callers can read the cause.
+- `CloseAccount` closes a member account at once, skipping the few minutes AWS holds it in
+  `PENDING_CLOSURE`. As on AWS during the 90-day post-closure period, the account stays in the
+  organization: `DescribeAccount`, `ListAccounts` and `ListAccountsForParent` report its `State` as
+  `CLOSED` and its legacy `Status` as `SUSPENDED`, and Account Management's `GetAccountInformation`
+  reports `CLOSED`. Closing it again fails with `AccountAlreadyClosedException`; registering it as a
+  delegated administrator, `RemoveAccountFromOrganization` and `LeaveOrganization` fail with
+  `ConstraintViolationException`. The post-closure period does not end in Floci, so the account
+  stays closed and keeps its resources.
+- A request whose `Authorization` header, SigV4 presigned URL or S3 presigned POST form carries a
+  credential of a closed account (its 12-digit access key id, an IAM user's key, or a session in the
+  account) is refused, whether or not IAM enforcement is on. AWS documents that these calls fail but
+  not the error, so Floci answers as it does for a credential it does not recognize:
+  `InvalidClientTokenId` or `UnrecognizedClientException`, `InvalidAccessKeyId` on S3 and
+  `AuthFailure` on EC2.
 - `DescribeEffectivePolicy` merges every policy of the requested type down the
   root → OU → target chain, with the closest ancestor winning on conflicting keys. As on AWS,
   the access-control types (`SERVICE_CONTROL_POLICY`, `RESOURCE_CONTROL_POLICY`) are rejected.
@@ -110,7 +124,7 @@ call `LeaveOrganization`. An account in no organization gets
 | `MoveAccount` | Moves an account from one root or OU to another. |
 | `RemoveAccountFromOrganization` | Removes a member account from the organization. |
 | `LeaveOrganization` | Removes the calling member account from its organization. |
-| `CloseAccount` | Closes a member account, moving it to PENDING_CLOSURE. |
+| `CloseAccount` | Closes a member account: its `State` becomes `CLOSED` and its credentials stop working. |
 | `CreatePolicy` | Creates a policy of the specified type in the organization. |
 | `UpdatePolicy` | Updates the name, description or content of a customer-managed policy. |
 | `DeletePolicy` | Deletes a policy that is not attached to any target. |
@@ -144,6 +158,22 @@ call `LeaveOrganization`. An account in no organization gets
 | `ListHandshakesForAccount` | Lists the handshakes that involve the calling account. |
 | `ListHandshakesForOrganization` | Lists the handshakes associated with the organization. |
 <!-- floci:actions:end -->
+
+With IAM enforcement on, each action is checked on the resources the AWS Service Authorization
+Reference lists for it, read from the request. An account, OU, root, policy or handshake a request
+names by its id alone is checked on the ARN its organization holds for it, such as
+`arn:aws:organizations::<management account>:account/o-<organization id>/<account id>`, which carries
+the organization's id beside the one the request gives: Floci finds it in the caller's organization,
+and a handshake where the caller sent it or receives it (the account it invites, any account for an
+invitation by email naming none, each member for one enabling all features). An organization's
+resources belong to its management account, so a member's request on one is judged across accounts,
+the organization's resource policy (`PutResourcePolicy`) deciding beside the member's own policies;
+a handshake's recipient reads, accepts or declines it on its own policies alone, whatever that
+policy grants. `TagResource`, `UntagResource` and `ListTagsForResource`, and the calls naming a
+parent or a target by its id (`ListChildren`, `ListPoliciesForTarget`), are checked on `*`, and
+`AttachPolicy` and `DetachPolicy` on the policy alone, as the generated table reads them. An
+`aws:ResourceTag` condition reads the tags Floci keeps on an account, root, OU, policy or resource
+policy.
 
 ## Configuration
 

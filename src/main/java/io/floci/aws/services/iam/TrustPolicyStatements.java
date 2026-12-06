@@ -1,6 +1,11 @@
 package io.floci.aws.services.iam;
 
-import com.fasterxml.jackson.databind.JsonNode;
+import io.floci.aws.core.common.JsonNodes;
+import tools.jackson.databind.JsonNode;
+
+import java.util.List;
+import java.util.Map;
+import java.util.Optional;
 
 /**
  * How a role's trust policy statements are read, the same way on every path that assumes the role:
@@ -32,16 +37,30 @@ final class TrustPolicyStatements {
         return validStatement(statements);
     }
 
+    /**
+     * The values a condition key reads from the keys a federated assume gives in full: the role's tags, under the keys
+     * the generated table gives the role's type ({@code aws:ResourceTag/<key>}, {@code iam:ResourceTag/<key>}), and the
+     * source identity the assertion or the token sets, as {@code sts:SourceIdentity}, a key matched whatever its case,
+     * as AWS matches a tag key; empty for a key none of them gives a value under.
+     */
+    static Optional<List<String>> roleValues(String conditionKey, Map<String, List<String>> roleTags) {
+        if (conditionKey == null || roleTags == null) {
+            return Optional.empty();
+        }
+        return roleTags.entrySet().stream().filter(entry -> entry.getKey().equalsIgnoreCase(conditionKey))
+                .map(Map.Entry::getValue).findFirst();
+    }
+
     /** True when a statement of a {@linkplain #wellFormed well-formed} document is a {@code Deny}. */
     static boolean denies(JsonNode statement) {
-        return "Deny".equals(statement.path("Effect").asText());
+        return "Deny".equals(JsonNodes.asText(statement.path("Effect")));
     }
 
     private static boolean validStatement(JsonNode statement) {
         if (!statement.isObject()) {
             return false;
         }
-        String effect = statement.path("Effect").asText("");
+        String effect = JsonNodes.asText(statement.path("Effect"), "");
         if (!"Allow".equals(effect) && !"Deny".equals(effect)) {
             return false;
         }

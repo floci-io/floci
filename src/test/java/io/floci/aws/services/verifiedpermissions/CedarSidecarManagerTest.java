@@ -1,12 +1,15 @@
 package io.floci.aws.services.verifiedpermissions;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
 import com.sun.net.httpserver.HttpServer;
 import io.floci.aws.config.EmulatorConfig;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.docker.ContainerBuilder;
 import io.floci.aws.core.common.docker.ContainerLifecycleManager;
+import io.floci.aws.testing.ParallelLocks;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.parallel.ResourceAccessMode;
+import org.junit.jupiter.api.parallel.ResourceLock;
 
 import java.io.IOException;
 import java.io.OutputStream;
@@ -27,6 +30,7 @@ import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 
+@ResourceLock(value = ParallelLocks.PORTS, mode = ResourceAccessMode.READ)
 class CedarSidecarManagerTest {
 
     private final ContainerBuilder containerBuilder = mock(ContainerBuilder.class);
@@ -121,7 +125,7 @@ class CedarSidecarManagerTest {
     }
 
     private CedarSidecarManager manager() {
-        return new CedarSidecarManager(containerBuilder, lifecycleManager, config, new ObjectMapper());
+        return new CedarSidecarManager(containerBuilder, lifecycleManager, config, JacksonConfig.jsonMapper());
     }
 
     private static EmulatorConfig config(EmulatorConfig.VerifiedPermissionsServiceConfig verifiedPermissions) {

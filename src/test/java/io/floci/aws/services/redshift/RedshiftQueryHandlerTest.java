@@ -1,9 +1,9 @@
 package io.floci.aws.services.redshift;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.AwsNamespaces;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.PaginatedResult;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.services.redshift.model.Cluster;
@@ -22,6 +22,7 @@ import jakarta.ws.rs.core.Response;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
+import tools.jackson.databind.ObjectMapper;
 
 import java.time.Instant;
 import java.util.LinkedHashMap;
@@ -401,6 +402,41 @@ class RedshiftQueryHandlerTest {
     }
 
     @Test
+    void createClusterNamingAParameterGroupThatDoesNotExistIsRefusedBeforeAClusterIsCreated() {
+        MultivaluedMap<String, String> params = new MultivaluedHashMap<>();
+        params.putSingle("ClusterIdentifier", "c1");
+        params.putSingle("NodeType", "dc2.large");
+        params.putSingle("MasterUsername", "admin");
+        params.putSingle("MasterUserPassword", "pw");
+        params.putSingle("ClusterParameterGroupName", "missing-pg");
+        when(service.describeClusterParameterGroups("missing-pg")).thenThrow(
+                new AwsException("ClusterParameterGroupNotFound", "Cluster parameter group missing-pg not found", 404));
+
+        AwsException refused = assertThrows(AwsException.class, () -> handler.handle("CreateCluster", params));
+
+        assertEquals("ClusterParameterGroupNotFound", refused.getErrorCode());
+        verify(service, never()).createCluster(any(), any(), any(), any(), any(), any(), any(), any());
+    }
+
+    @Test
+    void createClusterWhoseParameterGroupIsDeletedBeforeItIsAppliedLeavesNoCluster() {
+        MultivaluedMap<String, String> params = new MultivaluedHashMap<>();
+        params.putSingle("ClusterIdentifier", "c1");
+        params.putSingle("NodeType", "dc2.large");
+        params.putSingle("MasterUsername", "admin");
+        params.putSingle("MasterUserPassword", "pw");
+        params.putSingle("ClusterParameterGroupName", "custom-pg");
+        when(service.createCluster(any(), any(), any(), any(), any(), any(), any(), any())).thenReturn(new Cluster());
+        when(service.modifyCluster("c1", null, null, null, "custom-pg", null, null)).thenThrow(
+                new AwsException("ClusterParameterGroupNotFound", "Cluster parameter group custom-pg not found", 404));
+
+        AwsException refused = assertThrows(AwsException.class, () -> handler.handle("CreateCluster", params));
+
+        assertEquals("ClusterParameterGroupNotFound", refused.getErrorCode());
+        verify(service).deleteCluster("c1");
+    }
+
+    @Test
     void createClusterWithManagedMasterPasswordUsesSecretsManagerSecret() {
         MultivaluedMap<String, String> params = new MultivaluedHashMap<>();
         params.putSingle("ClusterIdentifier", "managed-cluster");
@@ -558,7 +594,7 @@ class RedshiftQueryHandlerTest {
 
     @Test
     void describeLegacySnapshotsDefaultsMissingAndNullRetention() throws Exception {
-        ObjectMapper mapper = new ObjectMapper();
+        ObjectMapper mapper = JacksonConfig.jsonMapper();
         for (String json : List.of("{\"snapshotIdentifier\":\"legacy\"}",
                 "{\"snapshotIdentifier\":\"legacy\",\"manualSnapshotRetentionPeriod\":null}")) {
             Snapshot snapshot = mapper.readValue(json, Snapshot.class);

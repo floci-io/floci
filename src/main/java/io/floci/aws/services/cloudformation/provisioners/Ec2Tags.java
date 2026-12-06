@@ -1,13 +1,15 @@
 package io.floci.aws.services.cloudformation.provisioners;
 
-import com.fasterxml.jackson.core.JsonProcessingException;
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ArrayNode;
-import com.fasterxml.jackson.databind.node.ObjectNode;
+import io.floci.aws.core.common.JacksonConfig;
+import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.services.cloudformation.model.StackResource;
 import io.floci.aws.services.ec2.Ec2Service;
 import io.floci.aws.services.ec2.model.Tag;
+import tools.jackson.core.JacksonException;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ArrayNode;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
@@ -20,14 +22,15 @@ import java.util.Set;
 /**
  * Tag reconciliation shared by the EC2 provisioners ({@code Ec2InstanceCfnProvisioner},
  * {@code Ec2SecurityGroupCfnProvisioner}, {@code Ec2VpcCfnProvisioner} and
- * {@code Ec2FlowLogCfnProvisioner}). They drive it from the desired tags resolved via
+ * {@code Ec2FlowLogCfnProvisioner}) and by the EKS, KMS, IAM role, CodeDeploy, Verified Permissions
+ * and EMR ones. They drive it from the desired tags they resolved, most via
  * {@link ProvisionContext#resolveTags}; the reconcile itself is identical: an update changes only
  * the keys the stack owns, recorded by {@link #recordKeys}, and keeps a tag added outside the stack,
  * as AWS does.
  */
 final class Ec2Tags {
 
-    private static final ObjectMapper MAPPER = new ObjectMapper();
+    private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
 
     private Ec2Tags() {
     }
@@ -83,19 +86,21 @@ final class Ec2Tags {
 
     /**
      * The keys the last deployment recorded in {@code recordAttr}. A resource provisioned before
-     * that was recorded falls back to the previous template's keys, resolved as well as they still
-     * can be. Recorded rather than re-resolved, because a key taken from a parameter resolves to the
-     * new value on the next update.
+     * that was recorded falls back to the previous template's keys, resolved with the previous
+     * deployment's parameters, conditions and mappings, and the physical ids and attributes the
+     * update started from (see {@link ProvisionContext}), so a key taken from a parameter reads as
+     * that deployment wrote it. Recorded rather than re-resolved, because a key taken from a dynamic
+     * reference, an export or another stack's output still resolves to its current value there.
      */
     static Set<String> ownedKeys(StackResource r, String recordAttr, ProvisionContext ctx) {
         String recorded = r.getAttributes().get(recordAttr);
         if (recorded == null) {
-            return ctx.resolveTags(ctx.priorProperties(), "Tags").keySet();
+            return ProvisionContext.resolveTags(ctx.priorProperties(), "Tags", ctx.priorEngine()).keySet();
         }
         Set<String> keys = new LinkedHashSet<>();
         try {
-            MAPPER.readTree(recorded).forEach(key -> keys.add(key.asText()));
-        } catch (JsonProcessingException e) {
+            MAPPER.readTree(recorded).forEach(key -> keys.add(JsonNodes.asText(key)));
+        } catch (JacksonException e) {
             throw new IllegalStateException("Unreadable tag keys on " + r.getLogicalId(), e);
         }
         return keys;
@@ -103,9 +108,8 @@ final class Ec2Tags {
 
     /**
      * Records the keys this deployment resolved and wrote, as a JSON array: the keys the stack owns.
-     * An empty array is recorded too: re-resolving the previous template could read keys this
-     * deployment never wrote (an {@code Fn::If} over the next update's conditions), so only a
-     * resource provisioned before records were kept falls back to that.
+     * An empty array is recorded too, so only a resource provisioned before records were kept falls
+     * back to the previous template, which reads a value from outside the stack as it is now.
      */
     static void recordKeys(StackResource r, String recordAttr, Map<String, String> desired) {
         ArrayNode keys = MAPPER.createArrayNode();
@@ -139,7 +143,7 @@ final class Ec2Tags {
         Set<String> touched = touched(owned, desired);
         touched.forEach(snapshot.putArray("touched")::add);
         ObjectNode tags = snapshot.putObject("tags");
-        touched.stream().filter(current::containsKey).forEach(key -> tags.put(key, current.get(key)));
+        CfnRollback.valuesOf(current, touched).forEach(tags::put);
         snapshot.put("tagKeys", priorRecord);
     }
 
@@ -150,11 +154,11 @@ final class Ec2Tags {
     static void restoreOwned(Ec2Service ec2Service, String region, String resourceId, StackResource r,
                              String recordAttr, JsonNode snapshot) {
         Set<String> touched = new LinkedHashSet<>();
-        snapshot.path("touched").forEach(key -> touched.add(key.asText()));
+        snapshot.path("touched").forEach(key -> touched.add(JsonNodes.asText(key)));
         Map<String, String> priorTags = new LinkedHashMap<>();
         // EC2 accepts a tag with no value; asText() would turn the saved null into the text "null".
         snapshot.path("tags").properties().forEach(f -> priorTags.put(f.getKey(),
-                f.getValue().isNull() ? null : f.getValue().asText()));
+                f.getValue().isNull() ? null : JsonNodes.asText(f.getValue())));
         reconcileOwned(ec2Service, region, resourceId, touched, priorTags);
         restoreRecord(r, recordAttr, snapshot);
     }

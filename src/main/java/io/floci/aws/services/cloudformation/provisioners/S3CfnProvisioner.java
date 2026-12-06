@@ -1,12 +1,12 @@
 package io.floci.aws.services.cloudformation.provisioners;
 
-import com.fasterxml.jackson.databind.JsonNode;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsEndpoints;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.AwsNamespaces;
 import io.floci.aws.core.common.AwsPartitions;
 import io.floci.aws.core.common.AwsRegions;
+import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.XmlBuilder;
 import io.floci.aws.services.cloudformation.model.StackResource;
 import io.floci.aws.services.s3.S3Service;
@@ -17,9 +17,9 @@ import io.floci.aws.services.s3.model.QueueNotification;
 import io.floci.aws.services.s3.model.TopicNotification;
 import jakarta.enterprise.context.ApplicationScoped;
 import org.jboss.logging.Logger;
+import tools.jackson.databind.JsonNode;
 
 import java.util.ArrayList;
-import java.util.HashSet;
 import java.util.Iterator;
 import java.util.List;
 import java.util.Map;
@@ -38,13 +38,14 @@ import java.util.regex.Pattern;
  * {@code account-regional} {@code BucketNamespace}, {@code CorsConfiguration},
  * {@code VersioningConfiguration}, {@code PublicAccessBlockConfiguration},
  * {@code BucketEncryption}, {@code LifecycleConfiguration},
- * {@code OwnershipControls}, {@code NotificationConfiguration} and
- * {@code Tags}. {@code NotificationConfiguration} is the exception to the XML translation: its
- * service method takes the parsed model, so the provisioner builds that model instead.
+ * {@code OwnershipControls}, {@code NotificationConfiguration}, {@code ObjectLockEnabled},
+ * {@code ObjectLockConfiguration} and {@code Tags}. {@code NotificationConfiguration} is the
+ * exception to the XML translation: its service method takes the parsed model, so the provisioner
+ * builds that model instead.
  *
  * <p><b>Silently dropped</b>, each of which has a service method waiting for it:
  * {@code WebsiteConfiguration}, {@code LoggingConfiguration},
- * {@code ObjectLockConfiguration}, {@code ReplicationConfiguration},
+ * {@code ReplicationConfiguration},
  * {@code AccelerateConfiguration}, {@code AccessControl}, and the four numbered configuration
  * lists ({@code AnalyticsConfigurations}, {@code IntelligentTieringConfigurations},
  * {@code InventoryConfigurations}, {@code MetricsConfigurations}). Declaring one of these still
@@ -61,6 +62,7 @@ public class S3CfnProvisioner implements CfnResourceProvisioner {
 
     private static final String BUCKET = "AWS::S3::Bucket";
     private static final String BUCKET_POLICY = "AWS::S3::BucketPolicy";
+    private static final String RETENTION_POINTER = "#/ObjectLockConfiguration/Rule/DefaultRetention";
     private static final int BUCKET_NAME_MAX_LENGTH = 63;
     private static final String ACCOUNT_REGIONAL_NAMESPACE = "account-regional";
     private static final Pattern BUCKET_NAME_PREFIX_CHARS = Pattern.compile("[a-z0-9][a-z0-9.-]*");
@@ -155,17 +157,26 @@ public class S3CfnProvisioner implements CfnResourceProvisioner {
             // Built before anything is created, so a configuration that fails validation creates nothing.
             NotificationConfiguration notifications = notificationConfiguration(props, ctx);
             String ownershipControlsXml = ownershipControlsXml(props, ctx);
+            boolean objectLockEnabledOnCreate = objectLockEnabled(props, ctx);
             if (ctx.reusesPriorEntity(bucketName)) {
                 r.getAttributes().put(CfnRollback.S3_BUCKET_UPDATE_SNAPSHOT_ATTR,
                         s3Service.snapshotBucketConfiguration(bucketName));
             }
             if (!ctx.reusesPriorEntity(bucketName)) {
                 // In us-east-1 CreateBucket also answers for a bucket the account already owns,
-                // which this resource must never delete.
+                // which this resource must never delete. Its settings are captured before anything
+                // changes them, so a later failure of this provision puts them back instead of
+                // leaving a bucket the template did not create with a configuration it declared.
                 boolean owned = s3Service.ownsBucket(bucketName);
+                if (owned) {
+                    unwind.preOwnedSnapshot = s3Service.snapshotBucketConfiguration(bucketName);
+                }
                 s3Service.createBucket(bucketName, ctx.region());
                 unwind.created = !owned;
                 replacementCreated = !owned;
+                if (objectLockEnabledOnCreate) {
+                    s3Service.enableObjectLockOnCreate(bucketName);
+                }
             }
             // Ahead of the other properties, so a destination S3 cannot validate fails the resource
             // before any of them has changed the bucket. An unchanged configuration is not put again:
@@ -179,6 +190,7 @@ public class S3CfnProvisioner implements CfnResourceProvisioner {
             }
             applyBucketCorsConfiguration(bucketName, props, ctx);
             applyBucketVersioningConfiguration(bucketName, props, ctx);
+            applyObjectLockConfiguration(bucketName, props, ctx, objectLockEnabledOnCreate);
             applyPublicAccessBlockConfiguration(bucketName, props, ctx);
             applyBucketEncryption(bucketName, props, ctx);
             applyLifecycleConfiguration(bucketName, props, ctx);
@@ -260,6 +272,66 @@ public class S3CfnProvisioner implements CfnResourceProvisioner {
         String status = ctx.resolveOptional(props.get("VersioningConfiguration"), "Status");
         if (status != null && !status.isBlank()) {
             s3Service.putBucketVersioning(bucketName, status);
+        }
+    }
+
+    /**
+     * The template's {@code ObjectLockEnabled: true}, which {@code enableObjectLockOnCreate} applies
+     * beside CreateBucket: it sets versioning {@code Enabled} and the lock in one step, as
+     * {@code create-bucket --object-lock-enabled-for-bucket} does.
+     */
+    private static boolean objectLockEnabled(JsonNode props, ProvisionContext ctx) {
+        return Boolean.parseBoolean(ctx.resolveOptional(props, "ObjectLockEnabled"));
+    }
+
+    /**
+     * The Object Lock configuration the template declares, through the same
+     * {@code PutObjectLockConfiguration} call the API takes. A create with
+     * {@code ObjectLockEnabled: true} was already enabled beside CreateBucket, so only an update
+     * that adds the lock to a bucket it reuses lands in the configuration-less arm, and S3's
+     * 409 {@code InvalidBucketState} for one whose versioning is not {@code Enabled} propagates
+     * rather than a stack that reports a configuration the bucket does not carry. A
+     * {@code DefaultRetention} requires a {@code Mode} and one period, {@code Days} or {@code Years},
+     * and takes neither both, so an incomplete one fails the resource instead of silently storing
+     * a different configuration, and an update whose template declares no configuration leaves a
+     * retention the lock already carries alone.
+     */
+    private void applyObjectLockConfiguration(String bucketName, JsonNode props, ProvisionContext ctx,
+                                              boolean objectLockEnabledOnCreate) {
+        JsonNode configuration = declared(props, "ObjectLockConfiguration");
+        if (configuration == null) {
+            // An update that adds only ObjectLockEnabled: true enables the lock on a bucket it
+            // reuses; one already carrying the lock keeps its default retention, which a template
+            // declaring no configuration has no business touching.
+            if (objectLockEnabledOnCreate && ctx.reusesPriorEntity(bucketName)
+                    && !s3Service.isObjectLockEnabled(bucketName)) {
+                s3Service.putObjectLockConfiguration(bucketName, null, null, 0);
+            }
+            return;
+        }
+        if (!"Enabled".equals(ctx.resolveOptional(configuration, "ObjectLockEnabled"))) {
+            return;
+        }
+        JsonNode retention = configuration.path("Rule").path("DefaultRetention");
+        Integer days = ctx.resolveOptionalInt(retention, "Days");
+        Integer years = ctx.resolveOptionalInt(retention, "Years");
+        if (days != null && years != null) {
+            throw CfnPropertyTypes.modelValidation(RETENTION_POINTER + ": Days and Years cannot both be specified)");
+        }
+        String mode = ctx.resolveOptional(retention, "Mode");
+        if (mode == null || mode.isBlank()) {
+            if (days != null || years != null) {
+                throw CfnPropertyTypes.modelValidation(RETENTION_POINTER + ": required key [Mode] not found)");
+            }
+        } else if (days == null && years == null) {
+            throw CfnPropertyTypes.modelValidation(RETENTION_POINTER + ": a period is required, Days or Years)");
+        }
+        if (days != null) {
+            s3Service.putObjectLockConfiguration(bucketName, mode, "Days", days);
+        } else if (years != null) {
+            s3Service.putObjectLockConfiguration(bucketName, mode, "Years", years);
+        } else {
+            s3Service.putObjectLockConfiguration(bucketName, mode, null, 0);
         }
     }
 
@@ -359,6 +431,8 @@ public class S3CfnProvisioner implements CfnResourceProvisioner {
     private static final class Unwind {
         private boolean created;
         private NotificationConfiguration replacedNotifications;
+        // Settings of a bucket us-east-1's create answered for, so a failed provision restores them.
+        private String preOwnedSnapshot;
     }
 
     /** Restores an in-place bucket update or removes a newly created bucket after a failed provision. */
@@ -367,6 +441,8 @@ public class S3CfnProvisioner implements CfnResourceProvisioner {
         try {
             if (unwind.created) {
                 s3Service.deleteBucket(bucketName);
+            } else if (unwind.preOwnedSnapshot != null) {
+                s3Service.restoreBucketConfiguration(bucketName, unwind.preOwnedSnapshot);
             } else if (r.getAttributes().containsKey(CfnRollback.S3_BUCKET_UPDATE_SNAPSHOT_ATTR)) {
                 rollbackUpdate(r);
             } else if (unwind.replacedNotifications != null) {
@@ -457,7 +533,7 @@ public class S3CfnProvisioner implements CfnResourceProvisioner {
         if (eventBridge != null) {
             String eventBridgePath = path + "/EventBridgeConfiguration";
             JsonNode enabledNode = requiredNode(eventBridge, "EventBridgeEnabled", eventBridgePath);
-            String enabled = enabledNode.asText();
+            String enabled = JsonNodes.asText(enabledNode);
             if (!"true".equalsIgnoreCase(enabled) && !"false".equalsIgnoreCase(enabled)) {
                 throw typeMismatch(eventBridgePath + "/EventBridgeEnabled", "Boolean", enabledNode);
             }
@@ -509,10 +585,10 @@ public class S3CfnProvisioner implements CfnResourceProvisioner {
      */
     private static String required(JsonNode props, String name, String path) {
         JsonNode value = requiredNode(props, name, path);
-        if (value.isContainerNode()) {
+        if (value.isContainer()) {
             throw typeMismatch(path + "/" + name, "String", value);
         }
-        return value.asText();
+        return JsonNodes.asText(value);
     }
 
     /** A key the registry schema marks required, with its JSON pointer in the message. */
@@ -552,7 +628,7 @@ public class S3CfnProvisioner implements CfnResourceProvisioner {
      */
     private static JsonNode requireOnly(JsonNode object, String pointer, String... keys) {
         Set<String> allowed = Set.of(keys);
-        for (Iterator<String> names = object.fieldNames(); names.hasNext(); ) {
+        for (Iterator<String> names = object.propertyNames().iterator(); names.hasNext(); ) {
             String name = names.next();
             if (!allowed.contains(name)) {
                 throw new AwsException("InvalidRequest", "Model validation failed (" + pointer
@@ -567,12 +643,9 @@ public class S3CfnProvisioner implements CfnResourceProvisioner {
      * list that is not declared, null here, has no repeat.
      */
     private static void requireDistinct(JsonNode items, String pointer) {
-        Set<JsonNode> seen = new HashSet<>();
-        for (int index = 0; items != null && index < items.size(); index++) {
-            if (!seen.add(items.get(index))) {
-                throw new AwsException("InvalidRequest",
-                        "Model validation failed (" + pointer + ": array items are not unique)", 400);
-            }
+        if (items != null && !CfnPropertyTypes.allDistinct(items)) {
+            throw new AwsException("InvalidRequest",
+                    "Model validation failed (" + pointer + ": array items are not unique)", 400);
         }
     }
 
@@ -638,11 +711,16 @@ public class S3CfnProvisioner implements CfnResourceProvisioner {
                 xml.end("Expiration");
             }
             JsonNode noncurrent = rule.get("NoncurrentVersionExpiration");
+            String noncurrentDays = ctx.resolveOptional(rule, "NoncurrentVersionExpirationInDays");
             if (noncurrent != null && !noncurrent.isNull()) {
                 xml.start("NoncurrentVersionExpiration");
                 appendResolved(xml, "NoncurrentDays", noncurrent, "NoncurrentDays", ctx);
                 appendResolved(xml, "NewerNoncurrentVersions", noncurrent, "NewerNoncurrentVersions", ctx);
                 xml.end("NoncurrentVersionExpiration");
+            } else if (isSet(noncurrentDays)) {
+                xml.start("NoncurrentVersionExpiration")
+                        .elem("NoncurrentDays", noncurrentDays)
+                        .end("NoncurrentVersionExpiration");
             }
             JsonNode abort = rule.get("AbortIncompleteMultipartUpload");
             if (abort != null && !abort.isNull()) {
@@ -718,11 +796,7 @@ public class S3CfnProvisioner implements CfnResourceProvisioner {
         if (document == null) {
             return;
         }
-        // A document given as a JSON string is already the policy; one given as an object may
-        // carry Ref / Fn::GetAtt / Fn::Sub anywhere inside it.
-        String policy = document.isTextual()
-                ? document.asText()
-                : ctx.engine().resolveNode(document).toString();
+        String policy = ctx.engine().resolveJsonAttribute(document);
         s3Service.putBucketPolicy(bucketName, policy);
     }
 

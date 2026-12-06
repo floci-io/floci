@@ -1,8 +1,9 @@
 package io.floci.aws.services.stepfunctions;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
+import io.floci.aws.core.common.JacksonConfig;
 import org.junit.jupiter.api.Test;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -14,7 +15,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  */
 class AslExecutorRecaseKeysTest {
 
-    private final ObjectMapper mapper = new ObjectMapper();
+    private final ObjectMapper mapper = JacksonConfig.jsonMapper();
 
     @Test
     void camelToPascal_recasesNestedObjectsAndArrays() throws Exception {
@@ -30,9 +31,9 @@ class AslExecutorRecaseKeysTest {
 
         JsonNode pascal = AslExecutor.recaseKeys(mapper, camel, true);
 
-        assertEquals("arn:aws:ecs:...:task/abc", pascal.path("TaskArn").asText());
-        assertEquals("STOPPED", pascal.path("LastStatus").asText());
-        assertEquals("runner", pascal.path("Containers").get(0).path("Name").asText());
+        assertEquals("arn:aws:ecs:...:task/abc", pascal.path("TaskArn").asString());
+        assertEquals("STOPPED", pascal.path("LastStatus").asString());
+        assertEquals("runner", pascal.path("Containers").get(0).path("Name").asString());
         assertEquals(0, pascal.path("Containers").get(0).path("ExitCode").asInt());
         // Original camelCase keys must be gone.
         assertTrue(pascal.path("taskArn").isMissingNode());
@@ -53,10 +54,10 @@ class AslExecutorRecaseKeysTest {
         JsonNode camel = AslExecutor.recaseKeys(mapper, pascal, false);
 
         JsonNode first = camel.get(0);
-        assertEquals("runner", first.path("name").asText());
-        assertEquals("terraform", first.path("command").get(0).asText());
-        assertEquals("TF_VAR_x", first.path("environment").get(0).path("name").asText());
-        assertEquals("1", first.path("environment").get(0).path("value").asText());
+        assertEquals("runner", first.path("name").asString());
+        assertEquals("terraform", first.path("command").get(0).asString());
+        assertEquals("TF_VAR_x", first.path("environment").get(0).path("name").asString());
+        assertEquals("1", first.path("environment").get(0).path("value").asString());
     }
 
     @Test

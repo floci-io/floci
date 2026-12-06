@@ -1,31 +1,36 @@
 package io.floci.aws.services.cloudformation.provisioners;
 
-import com.fasterxml.jackson.databind.JsonNode;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.services.cloudformation.model.StackResource;
+import io.floci.aws.services.cloudformation.provisioners.ProvisionContext.NamedChange;
 import io.floci.aws.services.iot.IotService;
 import io.floci.aws.services.iot.model.IotPolicy;
 import io.floci.aws.services.iot.model.IotTopicRule;
 import io.floci.aws.services.iot.model.Thing;
 import jakarta.enterprise.context.ApplicationScoped;
 import org.jboss.logging.Logger;
+import tools.jackson.databind.JsonNode;
 
+import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.function.UnaryOperator;
 
 /**
- * Provisions the IoT Core registry and rules engine types: {@code AWS::IoT::Thing},
- * {@code AWS::IoT::Policy} and {@code AWS::IoT::TopicRule}. The physical id is the resource name,
- * as it is on AWS, so a rename is a replacement: the new entity is created first and the prior
- * one removed afterwards, since there is no generic replacement flow.
+ * Provisions IoT Core things, policies, and topic rules. The resource name is the physical id.
+ * A replacement leaves the prior entity in place until the stack update commits. If the update
+ * rolls back, the prior entity is restored as the stack resource and any newly created replacement is deleted.
  */
 @ApplicationScoped
 public class IotCfnProvisioner implements CfnResourceProvisioner {
 
     private static final Logger LOG = Logger.getLogger(IotCfnProvisioner.class);
     private static final String NOT_FOUND = "ResourceNotFoundException";
+    private static final String THING = "AWS::IoT::Thing";
+    private static final String POLICY = "AWS::IoT::Policy";
+    private static final String TOPIC_RULE = "AWS::IoT::TopicRule";
     private static final int NAME_MAX_LENGTH = 128;
 
     private final IotService iotService;
@@ -36,27 +41,59 @@ public class IotCfnProvisioner implements CfnResourceProvisioner {
 
     @Override
     public Set<String> resourceTypes() {
-        return Set.of("AWS::IoT::Thing", "AWS::IoT::Policy", "AWS::IoT::TopicRule");
+        return Set.of(THING, POLICY, TOPIC_RULE);
     }
 
     @Override
     public void provision(StackResource r, JsonNode props, ProvisionContext ctx) {
-        switch (r.getResourceType()) {
-            case "AWS::IoT::Thing" -> provisionThing(r, props, ctx);
-            case "AWS::IoT::Policy" -> provisionPolicy(r, props, ctx);
-            case "AWS::IoT::TopicRule" -> provisionTopicRule(r, props, ctx);
-            default -> throw new IllegalStateException("IotCfnProvisioner cannot handle " + r.getResourceType());
+        if (ctx.isUpdate()) {
+            ReplacementCleanup.endRollbackRetry(r);
         }
+        Map<String, String> attributesBefore = new HashMap<>(r.getAttributes());
+        ProvisionResult result = switch (r.getResourceType()) {
+            case THING -> provisionThing(r, props, ctx);
+            case POLICY -> provisionPolicy(r, props, ctx);
+            case TOPIC_RULE -> provisionTopicRule(r, props, ctx);
+            default -> throw new IllegalStateException("IotCfnProvisioner cannot handle " + r.getResourceType());
+        };
+        ReplacementCleanup.record(r, ctx, attributesBefore, result.replaces(), result.replacementCreated());
+    }
+
+    private record ProvisionResult(boolean replaces, boolean replacementCreated) { }
+
+    @Override
+    public boolean hasReplacementUpdate(StackResource resource) {
+        return ReplacementCleanup.hasReplacement(resource);
+    }
+
+    @Override
+    public String updateCleanupPhysicalId(StackResource resource) {
+        return ReplacementCleanup.cleanupPhysicalId(resource);
+    }
+
+    @Override
+    public UpdateCleanupResult completeUpdate(StackResource resource) {
+        return ReplacementCleanup.complete(resource, this::delete);
+    }
+
+    @Override
+    public void clearUpdate(StackResource resource) {
+        ReplacementCleanup.clear(resource);
+    }
+
+    @Override
+    public boolean rollbackUpdate(StackResource resource) {
+        return ReplacementCleanup.rollback(resource, this::delete);
     }
 
     @Override
     public void delete(String resourceType, String physicalId, String region) {
         switch (resourceType) {
-            case "AWS::IoT::Thing" -> CfnDeletes.safeDelete("thing", physicalId,
+            case THING -> CfnDeletes.safeDelete("thing", physicalId,
                     () -> iotService.deleteThing(physicalId, region), NOT_FOUND);
-            case "AWS::IoT::Policy" -> CfnDeletes.safeDelete("policy", physicalId,
+            case POLICY -> CfnDeletes.safeDelete("policy", physicalId,
                     () -> detachAndDeletePolicy(physicalId, region), NOT_FOUND);
-            case "AWS::IoT::TopicRule" -> CfnDeletes.safeDelete("topic rule", physicalId,
+            case TOPIC_RULE -> CfnDeletes.safeDelete("topic rule", physicalId,
                     () -> iotService.deleteTopicRule(physicalId, region), NOT_FOUND);
             default -> throw new IllegalStateException("IotCfnProvisioner cannot handle " + resourceType);
         }
@@ -66,20 +103,35 @@ public class IotCfnProvisioner implements CfnResourceProvisioner {
      * {@code AttributePayload.Attributes} is the whole desired attribute set: an update replaces the
      * stored attributes rather than merging into them, as the CloudFormation handler does.
      */
-    private void provisionThing(StackResource r, JsonNode props, ProvisionContext ctx) {
-        String name = ctx.stablePhysicalName(ctx.resolveOptional(props, "ThingName"),
-                r.getLogicalId(), NAME_MAX_LENGTH, false);
+    private ProvisionResult provisionThing(StackResource r, JsonNode props, ProvisionContext ctx) {
+        NamedChange change = ctx.changes(THING, props, ctx.resolveOptional(props, "ThingName"),
+                r.getLogicalId(), NAME_MAX_LENGTH, false, UnaryOperator.identity());
+        String name = change.name();
         Map<String, String> attributes = thingAttributes(props, ctx);
         String region = ctx.region();
-        boolean sameThing = ctx.reusesPriorEntity(name);
-        Thing thing = sameThing
-                ? iotService.updateThing(name, attributes, null, region)
-                : iotService.createThing(name, attributes, region);
+        boolean sameThing = ctx.isUpdate() && !change.replaces();
+        Thing thing;
+        boolean replacementCreated = false;
+        if (sameThing) {
+            thing = iotService.updateThing(name, attributes, null, region);
+        } else {
+            replacementCreated = !thingExists(name, region);
+            thing = iotService.createThing(name, attributes, region);
+        }
         r.setPhysicalId(name);
         r.getAttributes().put("Arn", thing.getThingArn());
         r.getAttributes().put("Id", thing.getThingId());
-        if (!sameThing) {
-            deletePrior(r, ctx);
+        return new ProvisionResult(change.replaces(), replacementCreated);
+    }
+
+    private boolean thingExists(String name, String region) {
+        try {
+            return iotService.describeThing(name, region) != null;
+        } catch (AwsException e) {
+            if (NOT_FOUND.equals(e.getErrorCode())) {
+                return false;
+            }
+            throw e;
         }
     }
 
@@ -88,28 +140,29 @@ public class IotCfnProvisioner implements CfnResourceProvisioner {
      * document is compared as the string the policy stores, which is what this provisioner wrote
      * on the previous execution. {@code Id} is the policy name, as on AWS.
      */
-    private void provisionPolicy(StackResource r, JsonNode props, ProvisionContext ctx) {
-        String name = ctx.stablePhysicalName(ctx.resolveOptional(props, "PolicyName"),
-                r.getLogicalId(), NAME_MAX_LENGTH, false);
+    private ProvisionResult provisionPolicy(StackResource r, JsonNode props, ProvisionContext ctx) {
+        NamedChange change = ctx.changes(POLICY, props, ctx.resolveOptional(props, "PolicyName"),
+                r.getLogicalId(), NAME_MAX_LENGTH, false, UnaryOperator.identity());
+        String name = change.name();
         String document = props == null ? null : ctx.engine().resolveJsonAttribute(props.path("PolicyDocument"));
         if (document == null || document.isBlank()) {
-            throw new IllegalArgumentException("AWS::IoT::Policy requires PolicyDocument");
+            throw new IllegalArgumentException(POLICY + " requires PolicyDocument");
         }
         Map<String, String> tags = ctx.resolveTags(props, "Tags");
         String region = ctx.region();
-        if (ctx.reusesPriorEntity(name)) {
+        if (ctx.isUpdate() && !change.replaces()) {
             IotPolicy policy = iotService.getPolicy(name, region);
             if (!document.equals(policy.getPolicyDocument())) {
                 createDefaultVersion(name, document, region);
             }
             reconcileTags(policy.getPolicyArn(), tags);
             recordPolicy(r, name, policy.getPolicyArn());
-            return;
+            return new ProvisionResult(false, false);
         }
         IotPolicy policy = iotService.createPolicy(name, document, region);
         recordPolicy(r, name, policy.getPolicyArn());
         finishCreate(r, ctx, () -> applyTags(policy.getPolicyArn(), tags));
-        deletePrior(r, ctx);
+        return new ProvisionResult(change.replaces(), true);
     }
 
     /**
@@ -142,29 +195,30 @@ public class IotCfnProvisioner implements CfnResourceProvisioner {
      * the characters a rule name allows, since AWS rejects the hyphens
      * {@link ProvisionContext#generatePhysicalName} emits.
      */
-    private void provisionTopicRule(StackResource r, JsonNode props, ProvisionContext ctx) {
-        String name = ctx.resolveOptional(props, "RuleName");
-        if (name == null || name.isBlank()) {
-            name = ctx.stablePhysicalName(null, r.getLogicalId(), NAME_MAX_LENGTH, false)
-                    .replaceAll("[^A-Za-z0-9_]", "");
-        }
+    private ProvisionResult provisionTopicRule(StackResource r, JsonNode props, ProvisionContext ctx) {
+        String explicitName = ctx.resolveOptional(props, "RuleName");
+        UnaryOperator<String> normalizeName = explicitName == null || explicitName.isBlank()
+                ? name -> name.replaceAll("[^A-Za-z0-9_]", "") : UnaryOperator.identity();
+        NamedChange change = ctx.changes(TOPIC_RULE, props, explicitName, r.getLogicalId(), NAME_MAX_LENGTH,
+                false, normalizeName);
+        String name = change.name();
         if (props == null || !props.hasNonNull("TopicRulePayload")) {
-            throw new IllegalArgumentException("AWS::IoT::TopicRule requires TopicRulePayload");
+            throw new IllegalArgumentException(TOPIC_RULE + " requires TopicRulePayload");
         }
         JsonNode payload = CfnApiShapeConverter.convert(ctx.engine().resolveNode(props.get("TopicRulePayload")),
                 CfnApiShapeConverter.OMIT_NULL_PROPERTIES);
         Map<String, String> tags = ctx.resolveTags(props, "Tags");
         String region = ctx.region();
-        if (ctx.reusesPriorEntity(name)) {
+        if (ctx.isUpdate() && !change.replaces()) {
             IotTopicRule rule = iotService.replaceTopicRule(name, payload, region);
             reconcileTags(rule.getRuleArn(), tags);
             recordTopicRule(r, name, rule.getRuleArn());
-            return;
+            return new ProvisionResult(false, false);
         }
         IotTopicRule rule = iotService.createTopicRule(name, payload, region);
         recordTopicRule(r, name, rule.getRuleArn());
         finishCreate(r, ctx, () -> applyTags(rule.getRuleArn(), tags));
-        deletePrior(r, ctx);
+        return new ProvisionResult(change.replaces(), true);
     }
 
     /**
@@ -199,7 +253,7 @@ public class IotCfnProvisioner implements CfnResourceProvisioner {
         JsonNode resolved = ctx.engine().resolveNode(props.get("AttributePayload"));
         JsonNode values = resolved == null ? null : resolved.path("Attributes");
         if (values != null && values.isObject()) {
-            values.fields().forEachRemaining(field ->
+            values.properties().iterator().forEachRemaining(field ->
                     attributes.put(field.getKey(), ctx.engine().resolve(field.getValue())));
         }
         return attributes;
@@ -234,23 +288,6 @@ public class IotCfnProvisioner implements CfnResourceProvisioner {
                     + r.getLogicalId() + " by a failed update: " + cleanupFailure.getMessage();
             LOG.warn(reason);
             r.getAttributes().put(CfnRollback.UPDATE_ROLLBACK_FAILURE_ATTR, reason);
-        }
-    }
-
-    /**
-     * Removes the entity a replacement supersedes. As in CloudFormation's update cleanup, a failure
-     * does not fail the update: the stack already points at the new entity, so the prior one is
-     * left behind with a warning in the log.
-     */
-    private void deletePrior(StackResource r, ProvisionContext ctx) {
-        if (!ctx.isUpdate()) {
-            return;
-        }
-        try {
-            delete(r.getResourceType(), ctx.priorPhysicalId(), ctx.region());
-        } catch (AwsException e) {
-            LOG.warnv("Could not delete {0} {1} replaced by {2}: {3}",
-                    r.getResourceType(), ctx.priorPhysicalId(), r.getPhysicalId(), e.getMessage());
         }
     }
 

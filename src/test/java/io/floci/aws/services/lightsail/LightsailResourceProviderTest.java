@@ -1,8 +1,7 @@
 package io.floci.aws.services.lightsail;
 
-import com.fasterxml.jackson.core.type.TypeReference;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ObjectNode;
+import io.floci.aws.core.common.JacksonConfig;
+import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.resource.ExplorerResource;
 import io.floci.aws.core.resource.SupportedResourceType;
@@ -11,21 +10,29 @@ import io.floci.aws.core.storage.StorageFactory;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Test;
+import tools.jackson.core.type.TypeReference;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.regex.Pattern;
 import java.util.stream.Collectors;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 class LightsailResourceProviderTest {
 
     private static final String REGION = "us-east-1";
     private static final String ACCOUNT = "000000000000";
+    /** The ARN of a resource in the Region and account, carrying the id Lightsail mints for it, as AWS's do. */
+    private static final Pattern MINTED = Pattern.compile("arn:aws:lightsail:" + REGION + ":" + ACCOUNT
+            + ":(Instance|Disk|StaticIp|KeyPair)/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}");
 
-    private final ObjectMapper mapper = new ObjectMapper();
+    private final ObjectMapper mapper = JacksonConfig.jsonMapper();
     private LightsailService service;
 
     @BeforeEach
@@ -60,7 +67,8 @@ class LightsailResourceProviderTest {
             service.createInstances(REGION, request);
 
             ExplorerResource instance = only(service.getResources(), "lightsail:Instance");
-            assertEquals("arn:aws:lightsail:" + REGION + ":" + ACCOUNT + ":Instance/web", instance.arn());
+            assertTrue(MINTED.matcher(instance.arn()).matches(), instance.arn());
+            assertTrue(instance.arn().contains(":Instance/"), instance.arn());
             assertEquals("lightsail", instance.service());
             assertEquals(REGION, instance.region());
             assertEquals(ACCOUNT, instance.owningAccountId());
@@ -86,6 +94,11 @@ class LightsailResourceProviderTest {
                     .collect(Collectors.toSet());
             assertEquals(Set.of("lightsail:Instance", "lightsail:Disk",
                     "lightsail:StaticIp", "lightsail:KeyPair"), types);
+            for (ExplorerResource resource : service.getResources()) {
+                assertTrue(MINTED.matcher(resource.arn()).matches(), resource.arn());
+                assertTrue(resource.arn().contains(":" + resource.resourceType().substring("lightsail:".length())
+                        + "/"), resource.arn());
+            }
         }
 
         @Test
@@ -93,6 +106,38 @@ class LightsailResourceProviderTest {
             service.allocateStaticIp(REGION, "ip1");
             ExplorerResource ip = only(service.getResources(), "lightsail:StaticIp");
             assertEquals(Map.of(), ip.tags());
+        }
+    }
+
+    @Nested
+    class Arns {
+
+        /**
+         * A resource's ARN carries an id Lightsail mints rather than its name, as AWS's do, so an instance made again
+         * under a name a deleted one had gets an ARN of its own; a tag call naming that ARN finds the instance by it.
+         */
+        @Test
+        void carryAnIdLightsailMintsWhichATagCallFindsTheResourceBy() {
+            String first = instanceArn("web");
+            service.deleteInstance(REGION, "web");
+            String second = instanceArn("web");
+            assertNotEquals(first, second);
+
+            ObjectNode tag = mapper.createObjectNode().put("resourceArn", second);
+            tag.set("tags", mapper.createArrayNode()
+                    .add(mapper.createObjectNode().put("key", "team").put("value", "data")));
+            service.tagResource(REGION, tag);
+            assertEquals(Map.of("team", "data"), only(service.getResources(), "lightsail:Instance").tags());
+        }
+
+        /** The ARN GetInstance answers for an instance made under the name. */
+        private String instanceArn(String name) {
+            service.createInstances(REGION, mapper.createObjectNode()
+                    .put("availabilityZone", REGION + "a")
+                    .put("blueprintId", "ubuntu_22_04")
+                    .put("bundleId", "nano_3_0")
+                    .set("instanceNames", mapper.createArrayNode().add(name)));
+            return JsonNodes.asText(service.getInstance(REGION, name).path("instance").path("arn"));
         }
     }
 

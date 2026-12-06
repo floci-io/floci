@@ -1,8 +1,7 @@
 package io.floci.aws.services.lambda;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
 import io.floci.aws.config.EmulatorConfig;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.services.lambda.model.EventSourceMapping;
 import io.floci.aws.services.lambda.model.InvocationType;
 import io.floci.aws.services.lambda.model.InvokeResult;
@@ -12,13 +11,18 @@ import io.floci.aws.services.pipes.PipesFilterMatcher;
 import io.floci.aws.services.sqs.SqsService;
 import io.floci.aws.services.sqs.model.Message;
 import io.floci.aws.services.sqs.model.MessageAttributeValue;
+import io.floci.aws.testing.ParallelLocks;
 import io.vertx.core.Vertx;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.parallel.ResourceAccessMode;
+import org.junit.jupiter.api.parallel.ResourceLock;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.ArgumentCaptor;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
 
 import java.time.Instant;
 import java.util.ArrayList;
@@ -43,9 +47,10 @@ import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
+@ResourceLock(value = ParallelLocks.PORTS, mode = ResourceAccessMode.READ)
 class SqsEventSourcePollerTest {
 
-    private static final ObjectMapper OBJECT_MAPPER = new ObjectMapper();
+    private static final ObjectMapper OBJECT_MAPPER = JacksonConfig.jsonMapper();
     private SqsEventSourcePoller poller;
     private SqsService sqsService;
     private LambdaExecutorService executorService;
@@ -108,14 +113,14 @@ class SqsEventSourcePollerTest {
         assertNotNull(attrs.get("SenderId"));
         assertNotNull(attrs.get("ApproximateFirstReceiveTimestamp"));
 
-        assertEquals("123456789012", attrs.get("SenderId").asText());
+        assertEquals("123456789012", attrs.get("SenderId").asString());
         assertEquals(String.valueOf(Instant.parse("2026-01-15T10:30:00Z").toEpochMilli()),
-                attrs.get("SentTimestamp").asText());
+                attrs.get("SentTimestamp").asString());
         assertEquals(String.valueOf(firstReceived.toEpochMilli()),
-                attrs.get("ApproximateFirstReceiveTimestamp").asText());
-        assertEquals("aws:sqs", record.get("eventSource").asText());
-        assertEquals("arn:aws:sqs:us-east-1:123456789012:my-queue", record.get("eventSourceARN").asText());
-        assertEquals("us-east-1", record.get("awsRegion").asText());
+                attrs.get("ApproximateFirstReceiveTimestamp").asString());
+        assertEquals("aws:sqs", record.get("eventSource").asString());
+        assertEquals("arn:aws:sqs:us-east-1:123456789012:my-queue", record.get("eventSourceARN").asString());
+        assertEquals("us-east-1", record.get("awsRegion").asString());
 
         // message with no attributes — messageAttributes must be an empty object, not absent
         assertTrue(record.get("messageAttributes").isObject());
@@ -147,8 +152,8 @@ class SqsEventSourcePollerTest {
 
         JsonNode color = msgAttrs.get("color");
         assertNotNull(color, "color attribute must be present");
-        assertEquals("String", color.get("dataType").asText());
-        assertEquals("red",    color.get("stringValue").asText());
+        assertEquals("String", color.get("dataType").asString());
+        assertEquals("red",    color.get("stringValue").asString());
         assertNull(color.get("binaryValue"));
         assertTrue(color.get("stringListValues").isArray());
         assertTrue(color.get("binaryListValues").isArray());
@@ -176,8 +181,8 @@ class SqsEventSourcePollerTest {
         JsonNode color = OBJECT_MAPPER.readTree(event)
                 .get("Records").get(0).get("messageAttributes").get("count");
 
-        assertEquals("Number", color.get("dataType").asText());
-        assertEquals("42",     color.get("stringValue").asText());
+        assertEquals("Number", color.get("dataType").asString());
+        assertEquals("42",     color.get("stringValue").asString());
     }
 
     @Test
@@ -199,11 +204,11 @@ class SqsEventSourcePollerTest {
         JsonNode data = OBJECT_MAPPER.readTree(event)
                 .get("Records").get(0).get("messageAttributes").get("data");
 
-        assertEquals("Binary", data.get("dataType").asText());
+        assertEquals("Binary", data.get("dataType").asString());
         assertNull(data.get("stringValue"));
         assertEquals(
                 Base64.getEncoder().encodeToString(raw),
-                data.get("binaryValue").asText());
+                data.get("binaryValue").asString());
     }
 
     @Test
@@ -230,8 +235,8 @@ class SqsEventSourcePollerTest {
         String event = poller.buildSqsEvent(List.of(msg1, msg2), esm);
         JsonNode records = OBJECT_MAPPER.readTree(event).get("Records");
 
-        assertEquals("v1", records.get(0).get("messageAttributes").get("attr1").get("stringValue").asText());
-        assertEquals("v2", records.get(1).get("messageAttributes").get("attr2").get("stringValue").asText());
+        assertEquals("v1", records.get(0).get("messageAttributes").get("attr1").get("stringValue").asString());
+        assertEquals("v2", records.get(1).get("messageAttributes").get("attr2").get("stringValue").asString());
     }
 
     @Test
@@ -250,10 +255,10 @@ class SqsEventSourcePollerTest {
         String event = poller.buildSqsEvent(List.of(msg), esm);
         JsonNode attrs = OBJECT_MAPPER.readTree(event).get("Records").get(0).get("attributes");
 
-        assertEquals("groupA", attrs.get("MessageGroupId").asText());
-        assertEquals("27", attrs.get("SequenceNumber").asText());
+        assertEquals("groupA", attrs.get("MessageGroupId").asString());
+        assertEquals("27", attrs.get("SequenceNumber").asString());
         assertEquals("6e809cbda0732ac4845916a59016f954",
-                attrs.get("MessageDeduplicationId").asText());
+                attrs.get("MessageDeduplicationId").asString());
     }
 
     @Test
@@ -288,7 +293,7 @@ class SqsEventSourcePollerTest {
         JsonNode root = OBJECT_MAPPER.readTree(event);
         JsonNode attrs = root.get("Records").get(0).get("attributes");
 
-        assertEquals("000000000000", attrs.get("SenderId").asText());
+        assertEquals("000000000000", attrs.get("SenderId").asString());
     }
 
     private EventSourceMapping esm() {
@@ -461,8 +466,8 @@ class SqsEventSourcePollerTest {
         JsonNode secondTs = OBJECT_MAPPER.readTree(secondCall)
                 .get("Records").get(0).get("attributes").get("ApproximateFirstReceiveTimestamp");
 
-        assertEquals(String.valueOf(firstReceived.toEpochMilli()), firstTs.asText());
-        assertEquals(firstTs.asText(), secondTs.asText(),
+        assertEquals(String.valueOf(firstReceived.toEpochMilli()), firstTs.asString());
+        assertEquals(firstTs.asString(), secondTs.asString(),
                 "ApproximateFirstReceiveTimestamp must not change between retries");
     }
 
@@ -477,8 +482,8 @@ class SqsEventSourcePollerTest {
         clock.addAndGet(10L);
         JsonNode second = OBJECT_MAPPER.readTree(poller.buildSqsEvent(List.of(msg), esm()));
 
-        assertEquals("1000", first.at("/Records/0/attributes/ApproximateFirstReceiveTimestamp").asText());
-        assertEquals("1010", second.at("/Records/0/attributes/ApproximateFirstReceiveTimestamp").asText());
+        assertEquals("1000", first.at("/Records/0/attributes/ApproximateFirstReceiveTimestamp").asString());
+        assertEquals("1010", second.at("/Records/0/attributes/ApproximateFirstReceiveTimestamp").asString());
         assertNull(msg.getFirstReceiveTimestamp());
     }
 
@@ -725,7 +730,7 @@ class SqsEventSourcePollerTest {
         try {
             JsonNode records = OBJECT_MAPPER.readTree(payload.getValue()).get("Records");
             assertEquals(1, records.size());
-            assertEquals("m1", records.get(0).get("messageId").asText());
+            assertEquals("m1", records.get(0).get("messageId").asString());
         } catch (Exception e) {
             throw new RuntimeException(e);
         }
@@ -813,7 +818,7 @@ class SqsEventSourcePollerTest {
         try {
             JsonNode records = OBJECT_MAPPER.readTree(payload.getValue()).get("Records");
             assertEquals(1, records.size());
-            assertEquals("m2", records.get(0).get("messageId").asText());
+            assertEquals("m2", records.get(0).get("messageId").asString());
         } catch (Exception e) {
             throw new RuntimeException(e);
         }

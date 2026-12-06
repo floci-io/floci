@@ -1,9 +1,8 @@
 package io.floci.aws.services.cognito;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.Base64Url;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.services.cognito.model.CognitoAuthorizationCode;
 import io.floci.aws.services.cognito.model.CognitoAuthorizationTransaction;
 import io.floci.aws.services.cognito.model.CognitoManagedLoginSession;
@@ -11,6 +10,7 @@ import io.floci.aws.services.cognito.model.CognitoUser;
 import io.floci.aws.services.cognito.model.IdentityProvider;
 import io.floci.aws.services.cognito.model.UserPool;
 import io.floci.aws.services.cognito.model.UserPoolClient;
+import io.floci.aws.testing.ParallelLocks;
 import jakarta.ws.rs.container.ContainerRequestContext;
 import jakarta.ws.rs.core.HttpHeaders;
 import jakarta.ws.rs.core.MediaType;
@@ -18,11 +18,14 @@ import jakarta.ws.rs.core.MultivaluedHashMap;
 import jakarta.ws.rs.core.Response;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.parallel.ResourceLock;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.MethodSource;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.ArgumentCaptor;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
 
 import java.net.URI;
 import java.net.URLDecoder;
@@ -49,6 +52,7 @@ import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
+@ResourceLock(ParallelLocks.PORTS)
 class CognitoOAuthControllerTest {
 
     private static final Clock CLOCK = Clock.fixed(Instant.parse("2026-09-16T00:00:00Z"), ZoneOffset.UTC);
@@ -60,7 +64,7 @@ class CognitoOAuthControllerTest {
     /** Three dot-separated parts, as an access or ID token has. */
     private static final String ACCESS_TOKEN_SHAPE = jwtShape("{\"alg\":\"RS256\"}", "signature");
 
-    private final ObjectMapper objectMapper = new ObjectMapper();
+    private final ObjectMapper objectMapper = JacksonConfig.jsonMapper();
     private final CognitoService cognitoService = mock(CognitoService.class);
     private final CognitoFederationService federationService = mock(CognitoFederationService.class);
     private CognitoFederationStateStore stateStore;
@@ -74,7 +78,7 @@ class CognitoOAuthControllerTest {
         controller = new CognitoOAuthController(cognitoService, objectMapper, federationService, stateStore,
                 managedLoginService);
         client = client();
-        when(cognitoService.findClientById(CLIENT_ID)).thenReturn(client);
+        when(cognitoService.describeUserPoolClient(CLIENT_ID)).thenReturn(client);
     }
 
     @Test
@@ -92,7 +96,7 @@ class CognitoOAuthControllerTest {
 
     @Test
     void authorizeReturnsInvalidClientForUnknownClient() {
-        when(cognitoService.findClientById("missing-client"))
+        when(cognitoService.describeUserPoolClient("missing-client"))
                 .thenThrow(new AwsException("ResourceNotFoundException", "Client not found", 400));
 
         Response response = controller.authorize(requestContext(null), "missing-client", CALLBACK_URI, "code", "openid", null,
@@ -191,7 +195,7 @@ class CognitoOAuthControllerTest {
                     provider, null, challenge, method, null, null);
 
             assertOAuthError(response, "invalid_request");
-            String description = ((JsonNode) response.getEntity()).path("error_description").asText();
+            String description = ((JsonNode) response.getEntity()).path("error_description").asString();
             assertTrue(description.startsWith("code_challenge"), description);
         }
     }
@@ -377,9 +381,9 @@ class CognitoOAuthControllerTest {
 
         assertEquals(200, first.getStatus());
         JsonNode body = (JsonNode) first.getEntity();
-        assertEquals("access-token", body.path("access_token").asText());
-        assertEquals("id-token", body.path("id_token").asText());
-        assertEquals("refresh-token", body.path("refresh_token").asText());
+        assertEquals("access-token", body.path("access_token").asString());
+        assertEquals("id-token", body.path("id_token").asString());
+        assertEquals("refresh-token", body.path("refresh_token").asString());
         assertEquals(3600, body.path("expires_in").asInt());
         assertOAuthError(replay, "invalid_grant");
     }
@@ -445,7 +449,7 @@ class CognitoOAuthControllerTest {
     @Test
     void tokenDoesNotConsumeAuthorizationCodeWhenClientDoesNotMatch() {
         UserPoolClient otherClient = client("other-client");
-        when(cognitoService.findClientById("other-client")).thenReturn(otherClient);
+        when(cognitoService.describeUserPoolClient("other-client")).thenReturn(otherClient);
         String code = putAuthorizationCode();
 
         Response invalid = controller.token(null, requestContext(null), form("grant_type", "authorization_code", "client_id", "other-client",
@@ -512,7 +516,7 @@ class CognitoOAuthControllerTest {
                 withVerifier(validAuthorizationCodeForm(code), RFC_7636_VERIFIER));
 
         assertEquals(200, response.getStatus());
-        assertEquals("access-token", ((JsonNode) response.getEntity()).path("access_token").asText());
+        assertEquals("access-token", ((JsonNode) response.getEntity()).path("access_token").asString());
     }
 
     @Test
@@ -597,10 +601,10 @@ class CognitoOAuthControllerTest {
         assertEquals("no-store", response.getHeaderString("Cache-Control"));
         JsonNode body = (JsonNode) response.getEntity();
         assertEquals(List.of("access_token", "id_token", "expires_in", "token_type"), fieldNames(body));
-        assertEquals("access-token", body.path("access_token").asText());
-        assertEquals("id-token", body.path("id_token").asText());
+        assertEquals("access-token", body.path("access_token").asString());
+        assertEquals("id-token", body.path("id_token").asString());
         assertEquals(3600, body.path("expires_in").asInt());
-        assertEquals("Bearer", body.path("token_type").asText());
+        assertEquals("Bearer", body.path("token_type").asString());
     }
 
     @Test
@@ -644,7 +648,7 @@ class CognitoOAuthControllerTest {
     void tokenRefreshTakesTheClientOfTheBasicHeaderOverTheBody() {
         UserPoolClient confidential = client("confidential-client");
         confidential.setClientSecret("client-secret");
-        when(cognitoService.findClientById("confidential-client")).thenReturn(confidential);
+        when(cognitoService.describeUserPoolClient("confidential-client")).thenReturn(confidential);
         when(cognitoService.getTokensFromRefreshToken("confidential-client", "refresh-token"))
                 .thenReturn(Map.of("AuthenticationResult",
                         Map.of("AccessToken", "access-token", "ExpiresIn", 3600, "TokenType", "Bearer")));
@@ -681,7 +685,7 @@ class CognitoOAuthControllerTest {
      */
     @Test
     void tokenRefreshRefusesAClientItCannotIdentifyBeforeLookingAtTheToken() throws Exception {
-        when(cognitoService.findClientById("missing-client"))
+        when(cognitoService.describeUserPoolClient("missing-client"))
                 .thenThrow(new AwsException("ResourceNotFoundException", "Client not found", 400));
         Map<String, Response> responses = new LinkedHashMap<>();
         responses.put("unknown client", controller.token(null, requestContext(null),
@@ -872,7 +876,7 @@ class CognitoOAuthControllerTest {
 
     @Test
     void revokeOnACustomDomainRefusesAnUnknownClient() {
-        when(cognitoService.findClientById("missing-client"))
+        when(cognitoService.describeUserPoolClient("missing-client"))
                 .thenThrow(new AwsException("ResourceNotFoundException", "Client not found", 400));
 
         Response response = controller.revoke(null, requestContext(POOL_ID),
@@ -1037,7 +1041,7 @@ class CognitoOAuthControllerTest {
 
     private static List<String> fieldNames(JsonNode body) {
         List<String> names = new ArrayList<>();
-        body.fieldNames().forEachRemaining(names::add);
+        body.propertyNames().iterator().forEachRemaining(names::add);
         return names;
     }
 
@@ -1054,14 +1058,14 @@ class CognitoOAuthControllerTest {
 
     private void assertOAuthError(Response response, String error, String description) {
         assertOAuthError(response, 400, error);
-        assertEquals(description, ((JsonNode) response.getEntity()).path("error_description").asText());
+        assertEquals(description, ((JsonNode) response.getEntity()).path("error_description").asString());
     }
 
     /** AWS's answer to every client the revocation endpoint cannot authenticate. */
     private void assertInvalidClient(Response response) {
         assertOAuthError(response, 401, "invalid_client");
         assertEquals("Invalid client credentials in request",
-                ((JsonNode) response.getEntity()).path("error_description").asText());
+                ((JsonNode) response.getEntity()).path("error_description").asString());
         assertEquals("Basic", response.getHeaderString(HttpHeaders.WWW_AUTHENTICATE));
     }
 
@@ -1069,7 +1073,7 @@ class CognitoOAuthControllerTest {
         assertEquals(status, response.getStatus());
         assertNotNull(response.getEntity());
         JsonNode body = (JsonNode) response.getEntity();
-        assertEquals(error, body.path("error").asText());
+        assertEquals(error, body.path("error").asString());
         assertTrue(body.hasNonNull("error_description"));
     }
 }

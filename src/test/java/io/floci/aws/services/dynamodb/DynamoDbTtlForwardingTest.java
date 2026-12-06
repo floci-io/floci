@@ -1,13 +1,9 @@
 package io.floci.aws.services.dynamodb;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ObjectNode;
 import io.floci.aws.core.common.DelayedTaskScheduler;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
-import io.floci.aws.core.storage.InMemoryStorage;
-import io.floci.aws.core.storage.StorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
 import io.floci.aws.services.dynamodb.model.AttributeDefinition;
 import io.floci.aws.services.dynamodb.model.DynamoDbStreamRecord;
@@ -18,7 +14,12 @@ import io.floci.aws.services.dynamodb.model.TableDefinition;
 import io.floci.aws.services.kinesis.KinesisService;
 import io.floci.aws.services.kinesis.model.KinesisRecord;
 import io.floci.aws.services.kinesis.model.KinesisStream;
+import io.floci.core.storage.InMemoryStorage;
+import io.floci.core.storage.StorageBackend;
 import org.junit.jupiter.api.Test;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.time.Duration;
 import java.time.Instant;
@@ -68,7 +69,7 @@ class DynamoDbTtlForwardingTest {
     private static final String STREAMS_TTL_IDENTITY =
             "{\"Type\":\"Service\",\"PrincipalId\":\"dynamodb.amazonaws.com\"}";
 
-    private final ObjectMapper mapper = new ObjectMapper();
+    private final ObjectMapper mapper = JacksonConfig.jsonMapper();
 
     private KinesisService realKinesis() {
         Map<String, AccountAwareStorageBackend<?>> backends = new HashMap<>();
@@ -146,7 +147,7 @@ class DynamoDbTtlForwardingTest {
         assertEquals(expired, drained.size(), "one Kinesis record per expired item");
         for (KinesisRecord record : drained) {
             JsonNode payload = mapper.readTree(record.getData());
-            assertEquals("REMOVE", payload.get("eventName").asText(), "TTL deletions forward as REMOVE");
+            assertEquals("REMOVE", payload.get("eventName").asString(), "TTL deletions forward as REMOVE");
             assertEquals(mapper.readTree(KINESIS_TTL_IDENTITY), payload.get("userIdentity"),
                     "TTL deletions forward as made by the DynamoDB service");
         }
@@ -371,7 +372,7 @@ class DynamoDbTtlForwardingTest {
         keyRow0.set("pk", stringAttr("row-0"));
         JsonNode row0 = svc.getItem("TtlTable", keyRow0, REGION);
         assertNotNull(row0, "the concurrently updated item must survive the sweep");
-        assertEquals("updated-during-sweep", row0.get("marker").get("S").asText());
+        assertEquals("updated-during-sweep", row0.get("marker").get("S").asString());
 
         ObjectNode keyRow1 = mapper.createObjectNode();
         keyRow1.set("pk", stringAttr("row-1"));
@@ -386,18 +387,18 @@ class DynamoDbTtlForwardingTest {
                 .filter(record -> "REMOVE".equals(record.getEventName()))
                 .toList();
         assertEquals(1, removes.size(), "a skipped delete must not emit a stream REMOVE record");
-        assertEquals("row-1", removes.get(0).getKeys().get("pk").get("S").asText());
+        assertEquals("row-1", removes.get(0).getKeys().get("pk").get("S").asString());
 
         List<KinesisRecord> drained = drain(kinesis, "ttl-race-stream");
         List<JsonNode> kinesisRemoves = new ArrayList<>();
         for (KinesisRecord record : drained) {
             JsonNode payload = mapper.readTree(record.getData());
-            if ("REMOVE".equals(payload.get("eventName").asText())) {
+            if ("REMOVE".equals(payload.get("eventName").asString())) {
                 kinesisRemoves.add(payload);
             }
         }
         assertEquals(1, kinesisRemoves.size(), "a skipped delete must not forward a Kinesis REMOVE record");
-        assertEquals("row-1", kinesisRemoves.get(0).get("dynamodb").get("Keys").get("pk").get("S").asText());
+        assertEquals("row-1", kinesisRemoves.get(0).get("dynamodb").get("Keys").get("pk").get("S").asString());
     }
 
     @Test
@@ -406,8 +407,8 @@ class DynamoDbTtlForwardingTest {
         streamed.service().deleteExpiredItems();
 
         JsonNode record = onlyRecord(streamed);
-        assertEquals("REMOVE", record.path("eventName").asText());
-        assertEquals("row-0", record.path("dynamodb").path("Keys").path("pk").path("S").asText());
+        assertEquals("REMOVE", record.path("eventName").asString());
+        assertEquals("row-0", record.path("dynamodb").path("Keys").path("pk").path("S").asString());
         assertEquals(mapper.readTree(STREAMS_TTL_IDENTITY), record.path("userIdentity"));
     }
 
@@ -419,7 +420,7 @@ class DynamoDbTtlForwardingTest {
         streamed.service().deleteItem("TtlTable", key, REGION);
 
         JsonNode record = onlyRecord(streamed);
-        assertEquals("REMOVE", record.path("eventName").asText());
+        assertEquals("REMOVE", record.path("eventName").asString());
         assertFalse(record.has("userIdentity"), "a DeleteItem removal is not made by the DynamoDB service");
     }
 
@@ -447,7 +448,7 @@ class DynamoDbTtlForwardingTest {
                 .put("ShardId", DynamoDbStreamService.SHARD_ID)
                 .put("ShardIteratorType", "TRIM_HORIZON");
         JsonNode iterator = (JsonNode) streamed.handler().handle("GetShardIterator", iteratorRequest, REGION).getEntity();
-        ObjectNode recordsRequest = mapper.createObjectNode().put("ShardIterator", iterator.path("ShardIterator").asText());
+        ObjectNode recordsRequest = mapper.createObjectNode().put("ShardIterator", iterator.path("ShardIterator").asString());
         JsonNode records = ((JsonNode) streamed.handler().handle("GetRecords", recordsRequest, REGION).getEntity())
                 .path("Records");
         assertEquals(1, records.size(), "one stream record: " + records);

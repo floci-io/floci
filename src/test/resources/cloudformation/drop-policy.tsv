@@ -5,11 +5,14 @@ AWS::ApiGateway::Authorizer	Name	keep:required by AWS
 AWS::ApiGateway::Authorizer	ProviderARNs	clear	the field reads back empty
 AWS::ApiGateway::Authorizer	RestApiId	create-only	a drop fails: the rest api is not found
 AWS::ApiGateway::Authorizer	Type	keep:required by AWS
+AWS::ApiGateway::Stage	AccessLogSetting	clear	clear members declared by the prior template, keeping never-declared members
 AWS::ApiGateway::Stage	DeploymentId	keep:the patch cannot remove it
 AWS::ApiGateway::Stage	Description	clear	the field reads back absent
+AWS::ApiGateway::Stage	MethodSettings	clear	remove methods declared by the prior template, keeping other methods
 AWS::ApiGateway::Stage	RestApiId	create-only	a drop fails: the rest api is not found
 AWS::ApiGateway::Stage	StageName	create-only	a drop fails: the stage name is required
 AWS::ApiGatewayV2::Authorizer	ApiId	create-only	a drop fails: the authorizer is not found
+AWS::ApiGatewayV2::Authorizer	AuthorizerCredentialsArn	clear	only credentials previously declared by the stack are cleared
 AWS::ApiGatewayV2::Authorizer	AuthorizerPayloadFormatVersion	clear	a create without it accepts the authorizer
 AWS::ApiGatewayV2::Authorizer	AuthorizerResultTtlInSeconds	clear	the field reads back absent
 AWS::ApiGatewayV2::Authorizer	AuthorizerType	keep:required by AWS
@@ -18,6 +21,23 @@ AWS::ApiGatewayV2::Authorizer	EnableSimpleResponses	clear	the field reads back a
 AWS::ApiGatewayV2::Authorizer	IdentitySource	clear	an update also clears it when the stack never declared it, so a value set outside the stack is lost
 AWS::ApiGatewayV2::Authorizer	JwtConfiguration	clear	a create without it accepts the authorizer
 AWS::ApiGatewayV2::Authorizer	Name	keep:required by AWS
+AWS::ApiGatewayV2::Integration	ApiId	create-only
+AWS::ApiGatewayV2::Integration	ConnectionId	clear
+AWS::ApiGatewayV2::Integration	ConnectionType	default:INTERNET
+AWS::ApiGatewayV2::Integration	ContentHandlingStrategy	clear	cleared on WebSocket APIs only; HTTP APIs ignore the member
+AWS::ApiGatewayV2::Integration	CredentialsArn	clear	only credentials previously declared by the stack are cleared
+AWS::ApiGatewayV2::Integration	Description	clear
+AWS::ApiGatewayV2::Integration	IntegrationMethod	clear
+AWS::ApiGatewayV2::Integration	IntegrationSubtype	clear
+AWS::ApiGatewayV2::Integration	IntegrationType	keep:required by AWS
+AWS::ApiGatewayV2::Integration	IntegrationUri	keep:management updates retain an omitted URI
+AWS::ApiGatewayV2::Integration	PassthroughBehavior	clear	cleared on WebSocket APIs only; HTTP APIs ignore the member
+AWS::ApiGatewayV2::Integration	PayloadFormatVersion	default:derived from IntegrationSubtype
+AWS::ApiGatewayV2::Integration	RequestParameters	clear
+AWS::ApiGatewayV2::Integration	RequestTemplates	clear
+AWS::ApiGatewayV2::Integration	ResponseParameters	clear
+AWS::ApiGatewayV2::Integration	TemplateSelectionExpression	clear
+AWS::ApiGatewayV2::Integration	TimeoutInMillis	default:0
 AWS::ApiGatewayV2::Route	ApiId	create-only	a drop fails: the route is not found
 AWS::ApiGatewayV2::Route	AuthorizationScopes	clear	an update also clears it when the stack never declared it, so a value set outside the stack is lost
 AWS::ApiGatewayV2::Route	AuthorizationType	default:NONE
@@ -103,6 +123,10 @@ AWS::CloudTrail::Trail	S3BucketName	keep:the update skips a null, so the stored 
 AWS::CloudTrail::Trail	S3KeyPrefix	clear
 AWS::CloudTrail::Trail	SnsTopicName	keep:the update skips a null, so the stored topic stays
 AWS::CloudTrail::Trail	TrailName	keep:the update finds the trail by its physical id
+AWS::CloudWatch::OTelEnrichment	ExcludeFilters	clear	an update replaces both filter lists as a pair, so a dropped list reads back empty
+AWS::CloudWatch::OTelEnrichment	IncludeFilters	clear	an update replaces both filter lists as a pair, so a dropped list reads back empty
+AWS::CloudWatch::ResourceMetricsConfiguration	MetricSelections	clear	an update without the selections removes the filter, so every detailed metric is collected
+AWS::CloudWatch::ResourceMetricsConfiguration	ResourceArn	create-only
 AWS::Cognito::UserPoolGroup	Description	clear
 AWS::Cognito::UserPoolGroup	GroupName	create-only	a drop gives the group a generated name, so the group is replaced
 AWS::Cognito::UserPoolGroup	Precedence	keep:the update skips a null, so the stored value stays
@@ -174,6 +198,22 @@ AWS::Lambda::Alias	FunctionName	create-only	a drop fails: the provisioner requir
 AWS::Lambda::Alias	FunctionVersion	keep:the update skips a null, so the stored version stays
 AWS::Lambda::Alias	Name	create-only	a drop fails: the provisioner requires it
 AWS::Lambda::Alias	RoutingConfig	clear	an empty map removes the weights, also when the template never declared it, so weights set outside the stack go
+AWS::SES::ConfigurationSet	ArchivingOptions	clear	GetConfigurationSet reads back no ArchivingOptions
+AWS::SES::ConfigurationSet	DeliveryOptions	clear	TlsPolicy, SendingPoolName and MaxDeliverySeconds read back absent; a SharedPoolDeliveryMode set outside the stack stays
+AWS::SES::ConfigurationSet	Name	create-only
+AWS::SES::ConfigurationSet	ReputationOptions	default:true
+AWS::SES::ConfigurationSet	SendingOptions	default:true
+AWS::SES::ConfigurationSet	SuppressionOptions	clear	the set falls back to the account-level suppression list
+AWS::SES::ConfigurationSet	Tags	clear	only the tag keys the stack declared are removed
+AWS::SES::ConfigurationSet	TrackingOptions	clear	GetConfigurationSet reads back no TrackingOptions
+AWS::SES::ConfigurationSet	VdmOptions	clear	GetConfigurationSet reads back no VdmOptions
+AWS::SNS::Topic	ContentBasedDeduplication	default:false	on a FIFO topic
+AWS::SNS::Topic	DisplayName	clear	a declared-then-dropped name goes back to the empty value GetTopicAttributes reports; one the stack never declared is left alone
+AWS::SNS::Topic	FifoThroughputScope	default:Topic	on a FIFO topic
+AWS::SNS::Topic	FifoTopic	create-only
+AWS::SNS::Topic	MaximumMessageSize	default:262144	only where the topic carried the attribute
+AWS::SNS::Topic	Subscription	clear	the inline subscriptions the stack created are unsubscribed
+AWS::SNS::Topic	TopicName	create-only
 AWS::SecretsManager::Secret	Description	clear
 AWS::SecretsManager::Secret	GenerateSecretString	keep:a dropped configuration adds no version, so the stored value stays
 AWS::SecretsManager::Secret	KmsKeyId	keep:the update skips a null, so the stored key stays

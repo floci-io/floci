@@ -6,6 +6,7 @@ import com.fasterxml.jackson.annotation.JsonIgnoreProperties;
 import com.fasterxml.jackson.annotation.JsonInclude;
 import com.fasterxml.jackson.annotation.JsonProperty;
 import io.quarkus.runtime.annotations.RegisterForReflection;
+import tools.jackson.databind.JsonNode;
 
 import java.time.Instant;
 import java.util.ArrayList;
@@ -22,6 +23,14 @@ public class Cluster {
 
     @JsonProperty("arn")
     private String arn;
+
+    @JsonProperty("clientRequestToken")
+    @JsonInclude(JsonInclude.Include.NON_NULL)
+    private String clientRequestToken;
+
+    @JsonProperty("createRequest")
+    @JsonInclude(JsonInclude.Include.NON_NULL)
+    private JsonNode createRequest;
 
     @JsonProperty("createdAt")
     @JsonFormat(shape = JsonFormat.Shape.NUMBER)
@@ -116,6 +125,16 @@ public class Cluster {
     @JsonInclude(JsonInclude.Include.NON_NULL)
     private String nodePrivateIp;
 
+    /** The subnet {@link #nodePrivateIp} was leased from, kept apart from the editable subnet list. Internal persisted metadata. */
+    @JsonProperty("nodeSubnetId")
+    @JsonInclude(JsonInclude.Include.NON_NULL)
+    private String nodeSubnetId;
+
+    /** The IPv4 /28 prefixes leased for the cluster node's pods in its subnet. Internal persisted metadata. */
+    @JsonProperty("nodePodPrefixes")
+    @JsonInclude(JsonInclude.Include.NON_EMPTY)
+    private List<String> nodePodPrefixes;
+
     /**
      * Caller-supplied k3s arguments passed at creation via reserved floci tags.
      * Internal persisted metadata omitted from AWS API responses.
@@ -150,6 +169,16 @@ public class Cluster {
     @JsonInclude(JsonInclude.Include.NON_EMPTY)
     private Map<String, String> joinedInstanceIds;
 
+    /**
+     * Whether the cluster was created with EKS Auto Mode compute on, so that its node stands for Auto Mode's own
+     * nodes; false for one that turned compute on later, whose node stands for the nodes it had, which Auto Mode leaves
+     * as they were. Null for a cluster stored before Floci recorded it. Internal metadata omitted from AWS API
+     * responses.
+     */
+    @JsonProperty("createdWithAutoModeCompute")
+    @JsonInclude(JsonInclude.Include.NON_NULL)
+    private Boolean createdWithAutoModeCompute;
+
     private AccessConfig accessConfig;
 
     @JsonProperty("computeConfig")
@@ -157,6 +186,24 @@ public class Cluster {
 
     @JsonProperty("storageConfig")
     private StorageConfig storageConfig;
+
+    @JsonProperty("upgradePolicy")
+    private UpgradePolicy upgradePolicy;
+
+    /** Whether DeleteCluster is refused; a cluster stored before Floci kept it reports false. */
+    @JsonProperty("deletionProtection")
+    private boolean deletionProtection;
+
+    public boolean isDeletionProtection() { return deletionProtection; }
+    public void setDeletionProtection(boolean deletionProtection) { this.deletionProtection = deletionProtection; }
+
+    /** A cluster stored before Floci kept the policy reports EKS's default, which existing clusters were given too. */
+    public UpgradePolicy getUpgradePolicy() { return upgradePolicy == null ? UpgradePolicy.DEFAULT : upgradePolicy; }
+    public void setUpgradePolicy(UpgradePolicy upgradePolicy) { this.upgradePolicy = upgradePolicy; }
+
+    /** Whether the cluster holds a policy of its own, which one stored before Floci kept the policy does not. */
+    @JsonIgnore
+    public boolean hasStoredUpgradePolicy() { return upgradePolicy != null; }
 
     public AccessConfig getAccessConfig() { return accessConfig; }
     public void setAccessConfig(AccessConfig accessConfig) { this.accessConfig = accessConfig; }
@@ -187,11 +234,22 @@ public class Cluster {
 
     public Cluster() {}
 
+    public Boolean getCreatedWithAutoModeCompute() { return createdWithAutoModeCompute; }
+    public void setCreatedWithAutoModeCompute(Boolean createdWithAutoModeCompute) {
+        this.createdWithAutoModeCompute = createdWithAutoModeCompute;
+    }
+
     public String getName() { return name; }
     public void setName(String name) { this.name = name; }
 
     public String getArn() { return arn; }
     public void setArn(String arn) { this.arn = arn; }
+
+    public String getClientRequestToken() { return clientRequestToken; }
+    public void setClientRequestToken(String clientRequestToken) { this.clientRequestToken = clientRequestToken; }
+
+    public JsonNode getCreateRequest() { return createRequest; }
+    public void setCreateRequest(JsonNode createRequest) { this.createRequest = createRequest; }
 
     public Instant getCreatedAt() { return createdAt; }
     public void setCreatedAt(Instant createdAt) { this.createdAt = createdAt; }
@@ -232,8 +290,13 @@ public class Cluster {
     public String getNodeInstanceType() { return nodeInstanceType; }
     public void setNodeInstanceType(String nodeInstanceType) { this.nodeInstanceType = nodeInstanceType; }
 
+    public String getNodeSubnetId() { return nodeSubnetId; }
+    public void setNodeSubnetId(String nodeSubnetId) { this.nodeSubnetId = nodeSubnetId; }
     public String getNodePrivateIp() { return nodePrivateIp; }
     public void setNodePrivateIp(String nodePrivateIp) { this.nodePrivateIp = nodePrivateIp; }
+
+    public List<String> getNodePodPrefixes() { return nodePodPrefixes; }
+    public void setNodePodPrefixes(List<String> nodePodPrefixes) { this.nodePodPrefixes = nodePodPrefixes; }
 
     public List<String> getClusterArgs() { return clusterArgs; }
     public void setClusterArgs(List<String> clusterArgs) { this.clusterArgs = clusterArgs; }
@@ -275,6 +338,8 @@ public class Cluster {
         Cluster c = new Cluster();
         c.name = this.name;
         c.arn = this.arn;
+        c.clientRequestToken = this.clientRequestToken;
+        c.createRequest = this.createRequest;
         c.createdAt = this.createdAt;
         c.version = this.version;
         c.endpoint = this.endpoint;
@@ -299,12 +364,17 @@ public class Cluster {
         c.dockerNameRegion = this.dockerNameRegion;
         c.nodeInstanceType = this.nodeInstanceType;
         c.nodePrivateIp = this.nodePrivateIp;
+        c.nodeSubnetId = this.nodeSubnetId;
+        c.nodePodPrefixes = this.nodePodPrefixes != null ? new ArrayList<>(this.nodePodPrefixes) : null;
         c.clusterArgs = this.clusterArgs != null ? new ArrayList<>(this.clusterArgs) : null;
         c.defaultStorageClass = this.defaultStorageClass;
         c.joinedInstanceIds = this.joinedInstanceIds != null ? new ConcurrentHashMap<>(this.joinedInstanceIds) : null;
+        c.createdWithAutoModeCompute = this.createdWithAutoModeCompute;
         c.accessConfig = this.accessConfig;
         c.computeConfig = this.computeConfig;
         c.storageConfig = this.storageConfig;
+        c.upgradePolicy = this.upgradePolicy;
+        c.deletionProtection = this.deletionProtection;
         return c;
     }
 }

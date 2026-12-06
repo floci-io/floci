@@ -1,8 +1,10 @@
 package io.floci.aws.config;
 
 import io.floci.aws.core.common.Pem;
+import io.floci.aws.core.common.tls.TlsKeyAlgorithm;
 import io.floci.aws.services.acm.CertificateGenerator;
 import io.floci.aws.services.acm.model.KeyAlgorithm;
+import io.floci.aws.testing.ParallelLocks;
 import org.bouncycastle.asn1.x500.X500Name;
 import org.bouncycastle.asn1.x509.BasicConstraints;
 import org.bouncycastle.asn1.x509.Extension;
@@ -15,6 +17,7 @@ import org.bouncycastle.pkcs.PKCS10CertificationRequest;
 import org.bouncycastle.pkcs.jcajce.JcaPKCS10CertificationRequestBuilder;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
+import org.junit.jupiter.api.parallel.ResourceLock;
 
 import javax.security.auth.x500.X500Principal;
 import java.io.StringWriter;
@@ -39,6 +42,7 @@ import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+@ResourceLock(ParallelLocks.TLS_CONFIG)
 class FlociCertificateAuthorityTest {
 
     @TempDir
@@ -175,7 +179,7 @@ class FlociCertificateAuthorityTest {
     @Test
     void aLeafInPlaceOfTheCaIsRegenerated() throws Exception {
         CertificateGenerator.GeneratedCertificate leaf = FlociCertificateAuthority.loadOrCreate(tempDir.resolve("another-ca"))
-                .issueServerCertificate("localhost", List.of(), KeyAlgorithm.RSA_2048, null);
+                .issueServerCertificate("localhost", List.of(), TlsKeyAlgorithm.RSA_2048, null);
         Files.writeString(tempDir.resolve("floci-root-ca.crt"), leaf.certificatePem());
         Files.writeString(tempDir.resolve("floci-root-ca.key"), leaf.privateKeyPem());
 
@@ -190,7 +194,7 @@ class FlociCertificateAuthorityTest {
         FlociCertificateAuthority ca = FlociCertificateAuthority.loadOrCreate(tempDir);
 
         CertificateGenerator.GeneratedCertificate leaf = ca.issueServerCertificate(
-                "localhost", List.of("localhost", "*.localhost.floci.io"), KeyAlgorithm.RSA_2048, null);
+                "localhost", List.of("localhost", "*.localhost.floci.io"), TlsKeyAlgorithm.RSA_2048, null);
         X509Certificate cert = parse(leaf.certificatePem());
 
         cert.verify(ca.certificate().getPublicKey());

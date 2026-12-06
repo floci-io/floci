@@ -1,8 +1,8 @@
 package io.floci.aws.services.redshift.spectrum;
 
-import com.fasterxml.jackson.core.type.TypeReference;
 import io.floci.aws.core.storage.StorageFactory;
 import jakarta.enterprise.context.ApplicationScoped;
+import tools.jackson.core.type.TypeReference;
 
 @ApplicationScoped
 public class ExternalCatalogRegistry extends SchemaBindingRegistry<ExternalSchemaBinding> {

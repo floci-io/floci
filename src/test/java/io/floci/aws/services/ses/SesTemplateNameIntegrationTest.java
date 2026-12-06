@@ -20,8 +20,6 @@ import static org.hamcrest.Matchers.equalTo;
 @QuarkusTest
 class SesTemplateNameIntegrationTest {
 
-    private static final String V1_AUTH =
-            "AWS4-HMAC-SHA256 Credential=AKID/20260101/us-east-1/email/aws4_request";
     private static final String BLANK = "The template name must be specified.";
     private static final String TOO_LONG = "Template name cannot exceed 64 characters.";
 
@@ -47,7 +45,7 @@ class SesTemplateNameIntegrationTest {
         for (String action : new String[] {"CreateTemplate", "UpdateTemplate"}) {
             given()
                 .contentType("application/x-www-form-urlencoded; charset=UTF-8")
-                .header("Authorization", V1_AUTH)
+                .header("Authorization", SesV1Requests.AUTH)
                 .formParam("Action", action)
                 .formParam("Template.TemplateName", name)
                 .formParam("Template.SubjectPart", "S")
@@ -62,7 +60,7 @@ class SesTemplateNameIntegrationTest {
         for (String action : new String[] {"GetTemplate", "DeleteTemplate", "TestRenderTemplate"}) {
             given()
                 .contentType("application/x-www-form-urlencoded; charset=UTF-8")
-                .header("Authorization", V1_AUTH)
+                .header("Authorization", SesV1Requests.AUTH)
                 .formParam("Action", action)
                 .formParam("TemplateName", name)
                 .formParam("TemplateData", "{}")
@@ -89,9 +87,7 @@ class SesTemplateNameIntegrationTest {
             .body("__type", equalTo("BadRequestException"))
             .body("message", equalTo(message));
 
-        given()
-            .contentType("application/json")
-            .header("Authorization", SesV2Requests.AUTH)
+        SesV2Requests.v2()
             .body("{\"TemplateContent\": {\"Subject\": \"S\", \"Text\": \"t\"}}")
         .when()
             .put("/v2/email/templates/{name}", name)
@@ -118,9 +114,7 @@ class SesTemplateNameIntegrationTest {
             .body("__type", equalTo("BadRequestException"))
             .body("message", equalTo(message));
 
-        given()
-            .contentType("application/json")
-            .header("Authorization", SesV2Requests.AUTH)
+        SesV2Requests.v2()
             .body("{\"TemplateData\": \"{}\"}")
         .when()
             .post("/v2/email/templates/{name}/render", name)
@@ -135,7 +129,7 @@ class SesTemplateNameIntegrationTest {
     void theNameIsCheckedBeforeTheContent() {
         given()
             .contentType("application/x-www-form-urlencoded")
-            .header("Authorization", V1_AUTH)
+            .header("Authorization", SesV1Requests.AUTH)
             .formParam("Action", "CreateTemplate")
             .formParam("Template.TemplateName", "name probe")
             .formParam("Template.TextPart", "t")
@@ -145,9 +139,7 @@ class SesTemplateNameIntegrationTest {
             .statusCode(400)
             .body("ErrorResponse.Error.Message", equalTo(notAllowed("name probe")));
 
-        given()
-            .contentType("application/json")
-            .header("Authorization", SesV2Requests.AUTH)
+        SesV2Requests.v2()
             .body("{\"TemplateName\": \"name probe\", \"TemplateContent\": {\"Text\": \"t\"}}")
         .when()
             .post("/v2/email/templates")
@@ -161,7 +153,7 @@ class SesTemplateNameIntegrationTest {
     void v1SpellsOutAControlCharacterOfTheName() {
         given()
             .contentType("application/x-www-form-urlencoded")
-            .header("Authorization", V1_AUTH)
+            .header("Authorization", SesV1Requests.AUTH)
             .formParam("Action", "GetTemplate")
             .formParam("TemplateName", "name\tprobe\u0001")
         .when()
@@ -170,9 +162,7 @@ class SesTemplateNameIntegrationTest {
             .statusCode(400)
             .body("ErrorResponse.Error.Message", equalTo(notAllowed("name0x0009probe0x0001")));
 
-        given()
-            .contentType("application/json")
-            .header("Authorization", SesV2Requests.AUTH)
+        SesV2Requests.v2()
             .body("{\"TemplateName\": \"name\\tprobe\", \"TemplateContent\": {\"Subject\": \"S\", \"Text\": \"t\"}}")
         .when()
             .post("/v2/email/templates")
@@ -181,12 +171,27 @@ class SesTemplateNameIntegrationTest {
             .body("message", equalTo(notAllowed("name\tprobe")));
     }
 
+    // not probed: U+FFFE and U+FFFF cannot appear in an XML 1.0 document, so v1 spells them out too;
+    // without the UTF-8 charset RestAssured sends them as '?'
+    @Test
+    void v1SpellsOutACharacterXmlForbids() {
+        SesV1Requests.query("GetTemplate")
+            .contentType("application/x-www-form-urlencoded; charset=UTF-8")
+            .formParam("TemplateName", "name\uFFFEprobe\uFFFF")
+        .when()
+            .post("/")
+        .then()
+            .statusCode(400)
+            .body("ErrorResponse.Error.Code", equalTo("InvalidParameterValue"))
+            .body("ErrorResponse.Error.Message", equalTo(notAllowed("name0xfffeprobe0xffff")));
+    }
+
     @Test
     void a64CharacterNameOfEveryAllowedKindIsAccepted() {
         String name = "Name_probe-0123456789" + "a".repeat(43);
         given()
             .contentType("application/x-www-form-urlencoded")
-            .header("Authorization", V1_AUTH)
+            .header("Authorization", SesV1Requests.AUTH)
             .formParam("Action", "CreateTemplate")
             .formParam("Template.TemplateName", name)
             .formParam("Template.SubjectPart", "S")
@@ -206,7 +211,7 @@ class SesTemplateNameIntegrationTest {
 
         given()
             .contentType("application/x-www-form-urlencoded")
-            .header("Authorization", V1_AUTH)
+            .header("Authorization", SesV1Requests.AUTH)
             .formParam("Action", "GetTemplate")
             .formParam("TemplateName", name)
         .when()

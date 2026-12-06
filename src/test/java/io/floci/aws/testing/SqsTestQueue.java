@@ -1,10 +1,11 @@
 package io.floci.aws.testing;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RequestScopes;
 import io.floci.aws.services.sqs.SqsService;
 import io.floci.aws.services.sqs.model.Message;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
 
 import java.time.Duration;
 import java.util.List;
@@ -23,7 +24,7 @@ public final class SqsTestQueue {
     /** Longer than any test, so a received message never comes back and fails a later check. */
     private static final int VISIBILITY_TIMEOUT_SECONDS = 300;
     private static final Duration POLL_INTERVAL = Duration.ofMillis(250);
-    private static final ObjectMapper MAPPER = new ObjectMapper();
+    private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
 
     private final SqsService sqsService;
     private final String account;
@@ -39,13 +40,21 @@ public final class SqsTestQueue {
 
     /** Creates a queue named {@code namePrefix} plus a random suffix. */
     public static SqsTestQueue create(SqsService sqsService, String account, String region, String namePrefix) {
-        String name = namePrefix + UUID.randomUUID().toString().substring(0, 8);
+        return named(sqsService, account, region, namePrefix + UUID.randomUUID().toString().substring(0, 8));
+    }
+
+    /** Creates a queue named {@code name}, so two accounts can each hold one of the same name. */
+    public static SqsTestQueue named(SqsService sqsService, String account, String region, String name) {
         String url = RequestScopes.callAs(account, () -> sqsService.createQueue(name, Map.of(), region).getQueueUrl());
         return new SqsTestQueue(sqsService, account, region, url);
     }
 
     public String url() {
         return url;
+    }
+
+    public String name() {
+        return url.substring(url.lastIndexOf('/') + 1);
     }
 
     public String arn() {

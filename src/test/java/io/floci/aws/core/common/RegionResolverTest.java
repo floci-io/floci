@@ -1,20 +1,26 @@
 package io.floci.aws.core.common;
 
+import io.floci.aws.testing.ParallelLocks;
 import jakarta.ws.rs.core.Cookie;
 import jakarta.ws.rs.core.HttpHeaders;
 import jakarta.ws.rs.core.MediaType;
 import jakarta.ws.rs.core.MultivaluedHashMap;
 import jakarta.ws.rs.core.MultivaluedMap;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.parallel.ResourceAccessMode;
+import org.junit.jupiter.api.parallel.ResourceLock;
 
+import java.util.Arrays;
 import java.util.Date;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Optional;
+import java.util.function.Predicate;
 
 import static org.junit.jupiter.api.Assertions.*;
 
+@ResourceLock(value = ParallelLocks.PORTS, mode = ResourceAccessMode.READ)
 class RegionResolverTest {
 
     private final RegionResolver resolver = new RegionResolver("us-east-1", "000000000000");
@@ -337,6 +343,11 @@ class RegionResolverTest {
                 return null;
             }
             @Override public MultivaluedMap<String, String> getRequestHeaders() { return new MultivaluedHashMap<>(); }
+            @Override public boolean containsHeaderString(String name, String valueSeparatorRegex,
+                    Predicate<String> valuePredicate) {
+                return getRequestHeader(name).stream().flatMap(value -> Arrays.stream(value.split(valueSeparatorRegex)))
+                        .map(String::trim).anyMatch(valuePredicate);
+            }
             @Override public List<MediaType> getAcceptableMediaTypes() { return List.of(); }
             @Override public List<Locale> getAcceptableLanguages() { return List.of(); }
             @Override public MediaType getMediaType() { return null; }

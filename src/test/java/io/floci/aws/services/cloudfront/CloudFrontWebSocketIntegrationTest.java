@@ -16,6 +16,7 @@ import io.vertx.core.http.HttpClient;
 import io.vertx.core.http.HttpServer;
 import io.vertx.core.http.UpgradeRejectedException;
 import io.vertx.core.http.WebSocket;
+import io.vertx.core.http.WebSocketClient;
 import io.vertx.core.http.WebSocketConnectOptions;
 import jakarta.inject.Inject;
 import org.junit.jupiter.api.AfterEach;
@@ -40,6 +41,7 @@ import static io.floci.aws.testing.AlbFixtures.deleteLoadBalancer;
 import static io.floci.aws.testing.AlbFixtures.deleteTargetGroup;
 import static io.floci.aws.testing.AlbFixtures.exchange;
 import static io.floci.aws.testing.AlbFixtures.registerTarget;
+import static io.floci.aws.testing.AlbFixtures.withHealthCheck;
 import static io.restassured.RestAssured.given;
 import static org.awaitility.Awaitility.await;
 import static org.hamcrest.Matchers.equalTo;
@@ -78,7 +80,7 @@ class CloudFrontWebSocketIntegrationTest {
     private final AtomicReference<String> originCustomHeader = new AtomicReference<>();
     private final AtomicInteger originUpgrades = new AtomicInteger();
     private HttpServer backend;
-    private HttpClient client;
+    private WebSocketClient client;
     private String loadBalancerArn;
     private String targetGroupArn;
     private String listenerArn;
@@ -86,7 +88,7 @@ class CloudFrontWebSocketIntegrationTest {
     @BeforeEach
     void startAlbOrigin() throws Exception {
         backend = vertx.createHttpServer()
-                .requestHandler(request -> {
+                .requestHandler(withHealthCheck(request -> {
                     originCustomHeader.set(request.getHeader("X-Origin-Verify"));
                     if (!"websocket".equalsIgnoreCase(request.getHeader("Upgrade"))) {
                         request.response().setStatusCode(400).end("not an upgrade");
@@ -105,12 +107,12 @@ class CloudFrontWebSocketIntegrationTest {
                         request.toWebSocket().onSuccess(socket -> socket.textMessageHandler(
                                 text -> socket.writeTextMessage(query + ":" + text)));
                     }
-                })
+                }))
                 .listen(0, "127.0.0.1")
                 .toCompletionStage()
                 .toCompletableFuture()
                 .get(2, TimeUnit.SECONDS);
-        client = vertx.createHttpClient();
+        client = vertx.createWebSocketClient();
         loadBalancerArn = createLoadBalancer("cloudfront-websocket-lb");
         targetGroupArn = createTargetGroup("cloudfront-websocket-tg", "ip", backend.actualPort());
         registerTarget(targetGroupArn, "127.0.0.1", backend.actualPort());
@@ -296,7 +298,7 @@ class CloudFrontWebSocketIntegrationTest {
     }
 
     private WebSocket connect(Distribution distribution, String uri) throws Exception {
-        return client.webSocket(new WebSocketConnectOptions()
+        return client.connect(new WebSocketConnectOptions()
                         .setHost("127.0.0.1")
                         .setPort(RestAssured.port)
                         .setURI(uri)

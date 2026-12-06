@@ -116,6 +116,7 @@ nav:
     - CloudHSM v2: services/cloudhsmv2.md
     - Kinesis: services/kinesis.md
     - Managed Service for Apache Flink: services/kinesisanalytics.md
+    - Kinesis Video Streams: services/kinesisvideo.md
     - Secrets Manager: services/secrets-manager.md
     - CloudFormation: services/cloudformation.md
     - Cloud Control API: services/cloudcontrol.md
@@ -166,6 +167,7 @@ nav:
     - CloudWatch: services/cloudwatch.md
     - CloudWatch Metric Filter Verification: services/cloudwatch-metric-filters-verification.md
     - CloudWatch OAM: services/oam.md
+    - CloudWatch Observability Admin: services/observabilityadmin.md
     - CloudWatch RUM: services/rum.md
     - X-Ray: services/xray.md
     - Managed Prometheus (AMP): services/managed-prometheus.md

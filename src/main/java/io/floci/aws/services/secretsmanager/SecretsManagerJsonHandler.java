@@ -1,20 +1,22 @@
 package io.floci.aws.services.secretsmanager;
 
-import com.fasterxml.jackson.core.JsonProcessingException;
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ArrayNode;
-import com.fasterxml.jackson.databind.node.ObjectNode;
 import io.floci.aws.core.common.AwsErrorResponse;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.EpochSeconds;
 import io.floci.aws.core.common.IamEnforcementFilter;
+import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.StoredResourceArns;
+import io.floci.aws.services.iam.IamAuthorizedActions;
 import io.floci.aws.services.secretsmanager.model.Secret;
 import io.floci.aws.services.secretsmanager.model.SecretVersion;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import jakarta.ws.rs.core.Response;
+import tools.jackson.core.JacksonException;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ArrayNode;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.time.Instant;
 import java.util.ArrayList;
@@ -85,7 +87,7 @@ public class SecretsManagerJsonHandler {
             case "ListSecretVersionIds" -> handleListSecretVersionIds(request, region);
             case "GetResourcePolicy" -> handleGetResourcePolicy(request, region);
             case "GetRandomPassword" -> handleGetRandomPassword(request, region);
-            case "BatchGetSecretValue" -> handleBatchGetSecretValue(request, region);
+            case "BatchGetSecretValue" -> handleBatchGetSecretValue(request, region, authorization);
             case "DeleteResourcePolicy" -> handleDeleteResourcePolicy(request, region);
             case "PutResourcePolicy" -> handlePutResourcePolicy(request, region);
             case "UpdateSecretVersionStage" -> handleUpdateSecretVersionStage(request, region);
@@ -103,7 +105,16 @@ public class SecretsManagerJsonHandler {
         return response;
     }
 
-    private Response handleBatchGetSecretValue(JsonNode request, String region) {
+    /**
+     * BatchGetSecretValue, each secret it reads checked as the actions the authorized-actions table gives the
+     * operation on each entry ({@link IamAuthorizedActions#perEntry}: "you must have secretsmanager:GetSecretValue for
+     * each secret"), a secret the caller may not read answered in {@code Errors} while the others are returned, as
+     * AWS does (aws-emulator-evaluation-suite, {@code
+     * check_batch_get_secret_value_returns_partial_results_with_a_per_secret_error_for_a_denied_secret}).
+     */
+    private Response handleBatchGetSecretValue(JsonNode request, String region, String authorization) {
+        List<IamAuthorizedActions.PerEntry> perEntry = IamAuthorizedActions.perEntry(
+                "secretsmanager:BatchGetSecretValue");
         if (!request.has("SecretIdList") && !request.has("Filters")) {
             return Response.status(400)
                     .entity(new AwsErrorResponse("InvalidParameterException", "You must specify either SecretIdList or Filters."))
@@ -122,20 +133,20 @@ public class SecretsManagerJsonHandler {
 
         if (request.has("SecretIdList")) {
             List<String> secretIdList = new ArrayList<>();
-            request.path("SecretIdList").forEach(id -> secretIdList.add(id.asText()));
+            request.path("SecretIdList").forEach(id -> secretIdList.add(JsonNodes.asText(id)));
             if (secretIdList.size() > MAX_BATCH_SECRET_IDS) {
                 return Response.status(400)
                         .entity(new AwsErrorResponse("InvalidParameterException",
                                 "SecretIdList can contain at most " + MAX_BATCH_SECRET_IDS + " items."))
                         .build();
             }
-            SecretsManagerService.BatchGetSecretValueResult result =
-                    service.batchGetSecretValue(secretIdList, region);
+            SecretsManagerService.BatchGetSecretValueResult result = service.batchGetSecretValue(secretIdList,
+                    region, secret -> authorizeEntry(authorization, perEntry, secret.getArn()));
             values = result.values();
             errors = result.errors();
         } else {
             // Validate paging inputs before the service scans and filters the whole store.
-            int maxResults = request.has("MaxResults") ? request.path("MaxResults").asInt() : 20;
+            int maxResults = request.has("MaxResults") ? JsonNodes.asInt(request.path("MaxResults"), 0) : 20;
             if (maxResults < 1 || maxResults > 20) {
                 return Response.status(400)
                         .entity(new AwsErrorResponse("InvalidParameterException", "MaxResults must be between 1 and 20."))
@@ -145,7 +156,7 @@ public class SecretsManagerJsonHandler {
             int startIndex = 0;
             if (request.has("NextToken")) {
                 try {
-                    startIndex = Integer.parseInt(request.path("NextToken").asText());
+                    startIndex = Integer.parseInt(JsonNodes.asText(request.path("NextToken")));
                     if (startIndex < 0) {
                         throw new NumberFormatException("negative NextToken");
                     }
@@ -176,6 +187,20 @@ public class SecretsManagerJsonHandler {
                     nextToken = String.valueOf(endIndex);
                 }
             }
+            // A secret of the page the caller may not read is answered in Errors under its ARN.
+            List<SecretsManagerService.BatchSecretValue> readable = new ArrayList<>();
+            List<SecretsManagerService.BatchGetSecretValueError> refused = new ArrayList<>();
+            for (SecretsManagerService.BatchSecretValue value : values) {
+                try {
+                    authorizeEntry(authorization, perEntry, value.arn());
+                    readable.add(value);
+                } catch (AwsException e) {
+                    refused.add(new SecretsManagerService.BatchGetSecretValueError(value.arn(), e.getErrorCode(),
+                            e.getMessage()));
+                }
+            }
+            values = readable;
+            errors = refused;
         }
 
         ObjectNode response = objectMapper.createObjectNode();
@@ -216,14 +241,14 @@ public class SecretsManagerJsonHandler {
     }
 
     private Response handleCreateSecret(JsonNode request, String region) {
-        String name = request.path("Name").asText();
+        String name = JsonNodes.asText(request.path("Name"));
         SecretsManagerService.validateSecretName(name);
-        String secretString = request.has("SecretString") ? request.path("SecretString").asText() : null;
-        String secretBinary = request.has("SecretBinary") ? request.path("SecretBinary").asText() : null;
-        String description = request.has("Description") ? request.path("Description").asText() : null;
-        String kmsKeyId = request.has("KmsKeyId") ? request.path("KmsKeyId").asText() : null;
+        String secretString = request.has("SecretString") ? JsonNodes.asText(request.path("SecretString")) : null;
+        String secretBinary = request.has("SecretBinary") ? JsonNodes.asText(request.path("SecretBinary")) : null;
+        String description = request.has("Description") ? JsonNodes.asText(request.path("Description")) : null;
+        String kmsKeyId = request.has("KmsKeyId") ? JsonNodes.asText(request.path("KmsKeyId")) : null;
         String clientRequestToken = request.hasNonNull("ClientRequestToken")
-                ? request.path("ClientRequestToken").asText() : null;
+                ? JsonNodes.asText(request.path("ClientRequestToken")) : null;
         List<Secret.Tag> tags = parseTags(request);
 
         Secret secret = service.createSecret(name, secretString, secretBinary, description, kmsKeyId,
@@ -234,7 +259,7 @@ public class SecretsManagerJsonHandler {
         List<SecretsManagerService.ReplicaRegion> replicaRegions = parseReplicaRegions(request);
         if (!replicaRegions.isEmpty()) {
             secret = service.replicateSecretToRegions(secret.getArn(), replicaRegions,
-                    request.path("ForceOverwriteReplicaSecret").asBoolean(false), region);
+                    JsonNodes.asBoolean(request.path("ForceOverwriteReplicaSecret"), false), region);
         }
 
         ObjectNode response = objectMapper.createObjectNode();
@@ -250,9 +275,9 @@ public class SecretsManagerJsonHandler {
     }
 
     private Response handleGetSecretValue(JsonNode request, String region) {
-        String secretId = request.path("SecretId").asText();
-        String versionId = request.has("VersionId") ? request.path("VersionId").asText() : null;
-        String versionStage = request.has("VersionStage") ? request.path("VersionStage").asText() : null;
+        String secretId = JsonNodes.asText(request.path("SecretId"));
+        String versionId = request.has("VersionId") ? JsonNodes.asText(request.path("VersionId")) : null;
+        String versionStage = request.has("VersionStage") ? JsonNodes.asText(request.path("VersionStage")) : null;
 
         Secret secret = service.describeSecret(secretId, region);
         SecretVersion version = service.getSecretValue(secretId, versionId, versionStage, region);
@@ -275,10 +300,10 @@ public class SecretsManagerJsonHandler {
     }
 
     private Response handlePutSecretValue(JsonNode request, String region) {
-        String secretId = request.path("SecretId").asText();
-        String secretString = request.has("SecretString") ? request.path("SecretString").asText() : null;
-        String secretBinary = request.has("SecretBinary") ? request.path("SecretBinary").asText() : null;
-        String clientRequestToken = request.has("ClientRequestToken") ? request.path("ClientRequestToken").asText() : null;
+        String secretId = JsonNodes.asText(request.path("SecretId"));
+        String secretString = request.has("SecretString") ? JsonNodes.asText(request.path("SecretString")) : null;
+        String secretBinary = request.has("SecretBinary") ? JsonNodes.asText(request.path("SecretBinary")) : null;
+        String clientRequestToken = request.has("ClientRequestToken") ? JsonNodes.asText(request.path("ClientRequestToken")) : null;
 
         // AWS: "You must include SecretBinary or SecretString, but not both." The service allows
         // neither, because that is how a rotation stages an empty AWSPENDING placeholder
@@ -289,7 +314,7 @@ public class SecretsManagerJsonHandler {
         }
 
         List<String> versionStages = request.has("VersionStages") && request.path("VersionStages").isArray()
-                ? StreamSupport.stream(request.path("VersionStages").spliterator(), false).map(JsonNode::asText).toList()
+                ? StreamSupport.stream(request.path("VersionStages").spliterator(), false).map(JsonNodes::asText).toList()
                 : null;
 
         Secret secret = service.describeSecret(secretId, region);
@@ -304,11 +329,11 @@ public class SecretsManagerJsonHandler {
     }
 
     private Response handleUpdateSecret(JsonNode request, String region) {
-        String secretId = request.path("SecretId").asText();
-        String description = request.has("Description") ? request.path("Description").asText() : null;
-        String kmsKeyId = request.has("KmsKeyId") ? request.path("KmsKeyId").asText() : null;
-        String secretString = request.has("SecretString") ? request.path("SecretString").asText() : null;
-        String secretBinary = request.has("SecretBinary") ? request.path("SecretBinary").asText() : null;
+        String secretId = JsonNodes.asText(request.path("SecretId"));
+        String description = request.has("Description") ? JsonNodes.asText(request.path("Description")) : null;
+        String kmsKeyId = request.has("KmsKeyId") ? JsonNodes.asText(request.path("KmsKeyId")) : null;
+        String secretString = request.has("SecretString") ? JsonNodes.asText(request.path("SecretString")) : null;
+        String secretBinary = request.has("SecretBinary") ? JsonNodes.asText(request.path("SecretBinary")) : null;
         if (secretString != null && secretBinary != null) {
             throw new AwsException("InvalidParameterException",
                     "You can't specify both SecretString and SecretBinary in the same request.", 400);
@@ -321,7 +346,7 @@ public class SecretsManagerJsonHandler {
         // when the token names a version that already exists, because an existing version can
         // never be modified. PutSecretValue below would happily treat it as a no-op retry.
         String clientRequestToken = request.hasNonNull("ClientRequestToken")
-                ? request.path("ClientRequestToken").asText() : null;
+                ? JsonNodes.asText(request.path("ClientRequestToken")) : null;
         if (clientRequestToken != null && existing.getVersions() != null
                 && existing.getVersions().containsKey(clientRequestToken)) {
             throw new AwsException("ResourceExistsException",
@@ -350,7 +375,7 @@ public class SecretsManagerJsonHandler {
     }
 
     private Response handleDescribeSecret(JsonNode request, String region) {
-        String secretId = request.path("SecretId").asText();
+        String secretId = JsonNodes.asText(request.path("SecretId"));
         Secret secret = service.describeSecret(secretId, region);
 
         ObjectNode response = objectMapper.createObjectNode();
@@ -362,7 +387,9 @@ public class SecretsManagerJsonHandler {
         if (secret.getKmsKeyId() != null) {
             response.put("KmsKeyId", secret.getKmsKeyId());
         }
-        response.put("RotationEnabled", secret.isRotationEnabled());
+        if (secret.isRotationConfigured()) {
+            response.put("RotationEnabled", secret.isRotationEnabled());
+        }
         if (secret.getRotationLambdaArn() != null) {
             response.put("RotationLambdaARN", secret.getRotationLambdaArn());
         }
@@ -382,6 +409,9 @@ public class SecretsManagerJsonHandler {
         }
         if (secret.getLastChangedDate() != null) {
             response.put("LastChangedDate", EpochSeconds.fromInstant(secret.getLastChangedDate()));
+        }
+        if (secret.getLastAccessedDate() != null) {
+            response.put("LastAccessedDate", EpochSeconds.fromInstant(secret.getLastAccessedDate()));
         }
         if (secret.getDeletedDate() != null) {
             response.put("DeletedDate", EpochSeconds.fromInstant(secret.getDeletedDate()));
@@ -498,9 +528,9 @@ public class SecretsManagerJsonHandler {
         JsonNode filtersNode = request.path("Filters");
         if (filtersNode.isArray()) {
             for (JsonNode f : filtersNode) {
-                String key = f.path("Key").asText();
+                String key = JsonNodes.asText(f.path("Key"));
                 List<String> filterValues = new ArrayList<>();
-                f.path("Values").forEach(v -> filterValues.add(v.asText()));
+                f.path("Values").forEach(v -> filterValues.add(JsonNodes.asText(v)));
                 filters.add(new SecretsManagerService.Filter(key, filterValues));
             }
         }
@@ -516,7 +546,7 @@ public class SecretsManagerJsonHandler {
                     .build();
         }
 
-        String sortBy = request.hasNonNull("SortBy") ? request.path("SortBy").asText() : SORT_BY_CREATED_DATE;
+        String sortBy = request.hasNonNull("SortBy") ? JsonNodes.asText(request.path("SortBy")) : SORT_BY_CREATED_DATE;
         if (!SORT_BY_VALUES.contains(sortBy)) {
             return Response.status(400)
                     .entity(new AwsErrorResponse("InvalidParameterException",
@@ -524,7 +554,7 @@ public class SecretsManagerJsonHandler {
                     .build();
         }
 
-        String sortOrder = request.hasNonNull("SortOrder") ? request.path("SortOrder").asText() : "asc";
+        String sortOrder = request.hasNonNull("SortOrder") ? JsonNodes.asText(request.path("SortOrder")) : "asc";
         if (!"asc".equals(sortOrder) && !"desc".equals(sortOrder)) {
             return Response.status(400)
                     .entity(new AwsErrorResponse("InvalidParameterException",
@@ -532,7 +562,7 @@ public class SecretsManagerJsonHandler {
                     .build();
         }
 
-        boolean includePlannedDeletion = request.path("IncludePlannedDeletion").asBoolean(false);
+        boolean includePlannedDeletion = JsonNodes.asBoolean(request.path("IncludePlannedDeletion"), false);
         List<Secret> secrets = new ArrayList<>(service.listSecrets(region, filters, includePlannedDeletion));
 
         // AWS lists secrets by CreatedDate when SortBy is absent. Whatever the key, name breaks
@@ -543,7 +573,7 @@ public class SecretsManagerJsonHandler {
         // MaxResults is constrained to 1-100; when absent the full result set is returned.
         int maxResults = secrets.size();
         if (request.hasNonNull("MaxResults")) {
-            maxResults = request.path("MaxResults").asInt();
+            maxResults = JsonNodes.asInt(request.path("MaxResults"), 0);
             if (maxResults < 1 || maxResults > 100) {
                 return Response.status(400)
                         .entity(new AwsErrorResponse("InvalidParameterException",
@@ -556,7 +586,7 @@ public class SecretsManagerJsonHandler {
         int offset = 0;
         if (request.hasNonNull("NextToken")) {
             try {
-                offset = Integer.parseInt(request.path("NextToken").asText());
+                offset = Integer.parseInt(JsonNodes.asText(request.path("NextToken")));
                 if (offset < 0) {
                     throw new NumberFormatException();
                 }
@@ -582,7 +612,9 @@ public class SecretsManagerJsonHandler {
             if (secret.getKmsKeyId() != null) {
                 node.put("KmsKeyId", secret.getKmsKeyId());
             }
-            node.put("RotationEnabled", secret.isRotationEnabled());
+            if (secret.isRotationConfigured()) {
+                node.put("RotationEnabled", secret.isRotationEnabled());
+            }
             if (secret.getRotationLambdaArn() != null) {
                 node.put("RotationLambdaARN", secret.getRotationLambdaArn());
             }
@@ -629,10 +661,10 @@ public class SecretsManagerJsonHandler {
     }
 
     private Response handleDeleteSecret(JsonNode request, String region) {
-        String secretId = request.path("SecretId").asText();
-        boolean forceDelete = request.path("ForceDeleteWithoutRecovery").asBoolean(false);
+        String secretId = JsonNodes.asText(request.path("SecretId"));
+        boolean forceDelete = JsonNodes.asBoolean(request.path("ForceDeleteWithoutRecovery"), false);
         Integer recoveryWindowInDays = request.hasNonNull("RecoveryWindowInDays")
-                ? request.path("RecoveryWindowInDays").asInt() : null;
+                ? JsonNodes.asInt(request.path("RecoveryWindowInDays"), 0) : null;
 
         Secret secret = service.deleteSecret(secretId, recoveryWindowInDays, forceDelete, region);
 
@@ -646,7 +678,7 @@ public class SecretsManagerJsonHandler {
     }
 
     private Response handleRestoreSecret(JsonNode request, String region) {
-        String secretId = request.path("SecretId").asText();
+        String secretId = JsonNodes.asText(request.path("SecretId"));
         Secret secret = service.restoreSecret(secretId, region);
 
         ObjectNode response = objectMapper.createObjectNode();
@@ -656,14 +688,14 @@ public class SecretsManagerJsonHandler {
     }
 
     private Response handleRotateSecret(JsonNode request, String region, String authorization) {
-        String secretId = request.path("SecretId").asText();
-        String clientRequestToken = request.has("ClientRequestToken") ? request.path("ClientRequestToken").asText() : UUID.randomUUID().toString();
+        String secretId = JsonNodes.asText(request.path("SecretId"));
+        String clientRequestToken = request.has("ClientRequestToken") ? JsonNodes.asText(request.path("ClientRequestToken")) : UUID.randomUUID().toString();
         
-        String lambdaArn = request.has("RotationLambdaARN") ? request.path("RotationLambdaARN").asText() : null;
+        String lambdaArn = request.has("RotationLambdaARN") ? JsonNodes.asText(request.path("RotationLambdaARN")) : null;
                           
         boolean rotateImmediately = true;
         if (request.has("RotateImmediately")) {
-            rotateImmediately = request.path("RotateImmediately").asBoolean();
+            rotateImmediately = JsonNodes.asBoolean(request.path("RotateImmediately"), false);
         }
 
         Secret.RotationRules rotationRules = null;
@@ -672,11 +704,11 @@ public class SecretsManagerJsonHandler {
         if (rulesNode != null && !rulesNode.isNull()) {
             Integer automaticallyAfterDays = null;
             if (rulesNode.hasNonNull("AutomaticallyAfterDays")) {
-                automaticallyAfterDays = rulesNode.path("AutomaticallyAfterDays").asInt();
+                automaticallyAfterDays = JsonNodes.asInt(rulesNode.path("AutomaticallyAfterDays"), 0);
             }
             
-            String duration = rulesNode.hasNonNull("Duration") ? rulesNode.path("Duration").asText() : null;
-            String scheduleExpression = rulesNode.hasNonNull("ScheduleExpression") ? rulesNode.path("ScheduleExpression").asText() : null;
+            String duration = rulesNode.hasNonNull("Duration") ? JsonNodes.asText(rulesNode.path("Duration")) : null;
+            String scheduleExpression = rulesNode.hasNonNull("ScheduleExpression") ? JsonNodes.asText(rulesNode.path("ScheduleExpression")) : null;
             rotationRules = new Secret.RotationRules(automaticallyAfterDays, duration, scheduleExpression);
         }
 
@@ -692,6 +724,25 @@ public class SecretsManagerJsonHandler {
         boolean serviceManaged = secret.getOwningService() != null && secret.getCurrentVersionId() != null;
         response.put("VersionId", serviceManaged ? secret.getCurrentVersionId() : clientRequestToken);
         return Response.ok(response).build();
+    }
+
+    /**
+     * Authorizes the caller for each action the operation needs on an entry it reads, on the entry's ARN and with
+     * the condition keys of its tags, as a request reading that secret alone is. The filter
+     * reports a denial as S3's {@code AccessDenied}, so it is raised here the way Secrets Manager reports one:
+     * {@code AccessDeniedException} (API Reference, "Common Errors").
+     */
+    private void authorizeEntry(String authorization, List<IamAuthorizedActions.PerEntry> perEntry, String arn) {
+        for (IamAuthorizedActions.PerEntry each : perEntry) {
+            try {
+                iamEnforcementFilter.authorizeEntryResource(authorization, each.action(), arn);
+            } catch (AwsException e) {
+                if (!"AccessDenied".equals(e.getErrorCode())) {
+                    throw e;
+                }
+                throw new AwsException("AccessDeniedException", e.getMessage(), 400);
+            }
+        }
     }
 
     /**
@@ -713,7 +764,7 @@ public class SecretsManagerJsonHandler {
     }
 
     private Response handleCancelRotateSecret(JsonNode request, String region) {
-        String secretId = request.path("SecretId").asText();
+        String secretId = JsonNodes.asText(request.path("SecretId"));
         // A service-managed secret is rotated by its owning service, so rotation can't be turned
         // off from outside - the same guard RotateSecret applies.
         SecretsManagerService.throwIfServiceManaged(service.describeSecret(secretId, region));
@@ -730,7 +781,7 @@ public class SecretsManagerJsonHandler {
     }
 
     private Response handleTagResource(JsonNode request, String region) {
-        String secretId = request.path("SecretId").asText();
+        String secretId = JsonNodes.asText(request.path("SecretId"));
         // Tags is a required parameter; an absent list used to parse to empty and no-op.
         if (!request.path("Tags").isArray() || request.path("Tags").isEmpty()) {
             return Response.status(400)
@@ -744,7 +795,7 @@ public class SecretsManagerJsonHandler {
     }
 
     private Response handleUntagResource(JsonNode request, String region) {
-        String secretId = request.path("SecretId").asText();
+        String secretId = JsonNodes.asText(request.path("SecretId"));
         // TagKeys is a required parameter; an absent list used to parse to empty and no-op.
         if (!request.path("TagKeys").isArray() || request.path("TagKeys").isEmpty()) {
             return Response.status(400)
@@ -753,19 +804,19 @@ public class SecretsManagerJsonHandler {
                     .build();
         }
         List<String> tagKeys = new ArrayList<>();
-        request.path("TagKeys").forEach(k -> tagKeys.add(k.asText()));
+        request.path("TagKeys").forEach(k -> tagKeys.add(JsonNodes.asText(k)));
         service.untagResource(secretId, tagKeys, region);
         return Response.ok(objectMapper.createObjectNode()).build();
     }
 
     private Response handleListSecretVersionIds(JsonNode request, String region) {
-        String secretId = request.path("SecretId").asText();
+        String secretId = JsonNodes.asText(request.path("SecretId"));
         // A version with no staging labels is deprecated and AWS hides it unless asked.
-        boolean includeDeprecated = request.path("IncludeDeprecated").asBoolean(false);
+        boolean includeDeprecated = JsonNodes.asBoolean(request.path("IncludeDeprecated"), false);
 
         int maxResults = 100;
         if (request.hasNonNull("MaxResults")) {
-            maxResults = request.path("MaxResults").asInt();
+            maxResults = JsonNodes.asInt(request.path("MaxResults"), 0);
             if (maxResults < 1 || maxResults > 100) {
                 return Response.status(400)
                         .entity(new AwsErrorResponse("InvalidParameterException",
@@ -777,7 +828,7 @@ public class SecretsManagerJsonHandler {
         int offset = 0;
         if (request.hasNonNull("NextToken")) {
             try {
-                offset = Integer.parseInt(request.path("NextToken").asText());
+                offset = Integer.parseInt(JsonNodes.asText(request.path("NextToken")));
                 if (offset < 0) {
                     throw new NumberFormatException();
                 }
@@ -841,7 +892,7 @@ public class SecretsManagerJsonHandler {
     }
 
     private Response handleGetResourcePolicy(JsonNode request, String region) {
-        String secretId = request.path("SecretId").asText();
+        String secretId = JsonNodes.asText(request.path("SecretId"));
         Secret secret = service.getResourcePolicy(secretId, region);
         ObjectNode response = objectMapper.createObjectNode();
         response.put("ARN", secret.getArn());
@@ -855,8 +906,8 @@ public class SecretsManagerJsonHandler {
     }
 
     private Response handlePutResourcePolicy(JsonNode request, String region) {
-        String secretId = request.path("SecretId").asText();
-        String resourcePolicy = request.hasNonNull("ResourcePolicy") ? request.get("ResourcePolicy").asText() : null;
+        String secretId = JsonNodes.asText(request.path("SecretId"));
+        String resourcePolicy = request.hasNonNull("ResourcePolicy") ? JsonNodes.asText(request.get("ResourcePolicy")) : null;
         if (resourcePolicy == null || resourcePolicy.isBlank()) {
             return Response.status(400)
                     .entity(new AwsErrorResponse("InvalidParameterException",
@@ -873,7 +924,7 @@ public class SecretsManagerJsonHandler {
         JsonNode parsedPolicy;
         try {
             parsedPolicy = objectMapper.readTree(resourcePolicy);
-        } catch (JsonProcessingException e) {
+        } catch (JacksonException e) {
             parsedPolicy = null;
         }
         if (parsedPolicy == null || !parsedPolicy.isObject()) {
@@ -885,7 +936,7 @@ public class SecretsManagerJsonHandler {
 
         // BlockPublicPolicy refuses a policy that hands the secret to everyone. AWS leaves it off
         // by default, so an unguarded call still accepts a wildcard principal.
-        if (request.path("BlockPublicPolicy").asBoolean(false)
+        if (JsonNodes.asBoolean(request.path("BlockPublicPolicy"), false)
                 && !ResourcePolicyValidator.validate(parsedPolicy).isEmpty()) {
             return Response.status(400)
                     .entity(new AwsErrorResponse("PublicPolicyException",
@@ -910,8 +961,8 @@ public class SecretsManagerJsonHandler {
         if (node.isArray()) {
             for (JsonNode entry : node) {
                 targets.add(new SecretsManagerService.ReplicaRegion(
-                        entry.path("Region").asText(null),
-                        entry.hasNonNull("KmsKeyId") ? entry.path("KmsKeyId").asText() : null));
+                        JsonNodes.asText(entry.path("Region"), null),
+                        entry.hasNonNull("KmsKeyId") ? JsonNodes.asText(entry.path("KmsKeyId")) : null));
             }
         }
         return targets;
@@ -960,8 +1011,8 @@ public class SecretsManagerJsonHandler {
     }
 
     private Response handleReplicateSecretToRegions(JsonNode request, String region) {
-        String secretId = request.path("SecretId").asText();
-        boolean force = request.path("ForceOverwriteReplicaSecret").asBoolean(false);
+        String secretId = JsonNodes.asText(request.path("SecretId"));
+        boolean force = JsonNodes.asBoolean(request.path("ForceOverwriteReplicaSecret"), false);
         Secret primary = service.replicateSecretToRegions(
                 secretId, parseReplicaRegions(request), force, region);
 
@@ -972,9 +1023,9 @@ public class SecretsManagerJsonHandler {
     }
 
     private Response handleRemoveRegionsFromReplication(JsonNode request, String region) {
-        String secretId = request.path("SecretId").asText();
+        String secretId = JsonNodes.asText(request.path("SecretId"));
         List<String> regionsToRemove = new ArrayList<>();
-        request.path("RemoveReplicaRegions").forEach(r -> regionsToRemove.add(r.asText()));
+        request.path("RemoveReplicaRegions").forEach(r -> regionsToRemove.add(JsonNodes.asText(r)));
 
         Secret primary = service.removeRegionsFromReplication(secretId, regionsToRemove, region);
 
@@ -985,7 +1036,7 @@ public class SecretsManagerJsonHandler {
     }
 
     private Response handleStopReplicationToReplica(JsonNode request, String region) {
-        String secretId = request.path("SecretId").asText();
+        String secretId = JsonNodes.asText(request.path("SecretId"));
         Secret promoted = service.stopReplicationToReplica(secretId, region);
 
         ObjectNode response = objectMapper.createObjectNode();
@@ -995,7 +1046,7 @@ public class SecretsManagerJsonHandler {
 
     private Response handleValidateResourcePolicy(JsonNode request, String region) {
         String resourcePolicy = request.hasNonNull("ResourcePolicy")
-                ? request.get("ResourcePolicy").asText() : null;
+                ? JsonNodes.asText(request.get("ResourcePolicy")) : null;
         if (resourcePolicy == null || resourcePolicy.isBlank()) {
             return Response.status(400)
                     .entity(new AwsErrorResponse("InvalidParameterException",
@@ -1006,13 +1057,13 @@ public class SecretsManagerJsonHandler {
         // SecretId is optional on this operation, but a caller that names a secret expects the
         // usual not-found handling rather than a silent pass.
         if (request.hasNonNull("SecretId")) {
-            service.describeSecret(request.path("SecretId").asText(), region);
+            service.describeSecret(JsonNodes.asText(request.path("SecretId")), region);
         }
 
         JsonNode parsedPolicy;
         try {
             parsedPolicy = objectMapper.readTree(resourcePolicy);
-        } catch (JsonProcessingException e) {
+        } catch (JacksonException e) {
             parsedPolicy = null;
         }
         if (parsedPolicy == null || !parsedPolicy.isObject()) {
@@ -1039,7 +1090,7 @@ public class SecretsManagerJsonHandler {
     }
 
     private Response handleDeleteResourcePolicy(JsonNode request, String region) {
-        String secretId = request.path("SecretId").asText();
+        String secretId = JsonNodes.asText(request.path("SecretId"));
         Secret secret = service.deleteResourcePolicy(secretId, region);
         ObjectNode response = objectMapper.createObjectNode();
         response.put("ARN", secret.getArn());
@@ -1082,10 +1133,10 @@ public class SecretsManagerJsonHandler {
     }
 
     private Response handleUpdateSecretVersionStage(JsonNode request, String region) {
-        String secretId = request.path("SecretId").asText();
-        String moveToVersionId = request.path("MoveToVersionId").asText(null);
-        String removeFromVersionId = request.path("RemoveFromVersionId").asText(null);
-        String versionStage = request.path("VersionStage").asText();
+        String secretId = JsonNodes.asText(request.path("SecretId"));
+        String moveToVersionId = JsonNodes.asText(request.path("MoveToVersionId"), null);
+        String removeFromVersionId = JsonNodes.asText(request.path("RemoveFromVersionId"), null);
+        String versionStage = JsonNodes.asText(request.path("VersionStage"));
 
         Secret secret = service.updateSecretVersionStage(secretId,
                 moveToVersionId, removeFromVersionId, versionStage, region);
@@ -1100,7 +1151,7 @@ public class SecretsManagerJsonHandler {
         List<Secret.Tag> tags = new ArrayList<>();
         JsonNode tagsNode = request.path("Tags");
         if (tagsNode.isArray()) {
-            tagsNode.forEach(t -> tags.add(new Secret.Tag(t.path("Key").asText(), t.path("Value").asText())));
+            tagsNode.forEach(t -> tags.add(new Secret.Tag(JsonNodes.asText(t.path("Key")), JsonNodes.asText(t.path("Value")))));
         }
         return tags;
     }

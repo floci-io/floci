@@ -1,12 +1,13 @@
 package io.floci.aws.core.common;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
+import io.floci.aws.services.iam.IamAuthorizedActions;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
+import tools.jackson.core.JacksonException;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
 
-import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.security.GeneralSecurityException;
 import java.security.Signature;
@@ -14,7 +15,9 @@ import java.security.interfaces.RSAPublicKey;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Base64;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
 
 /**
@@ -36,6 +39,23 @@ public class WebIdentityTokenVerifier {
 
     /** Tolerance for clock drift between Floci and a token minted elsewhere. */
     private static final long CLOCK_SKEW_SECONDS = 60;
+    /** The claim a JWT names its audiences in, RFC 7519's {@code aud}. */
+    private static final String AUDIENCE_CLAIM = "aud";
+    /**
+     * The namespace AWS publishes a token's session tags under, whichever format they take: the claim the generated
+     * {@code iam-authorized-actions.json} gives AssumeRoleWithWebIdentity's session tags, from the IAM user guide's
+     * "the nested claim format uses a structure within the https://aws.amazon.com/tags namespace in the JWT". None
+     * where the file gives no such companion, and then a token passes no session tags.
+     */
+    private static final String TAGS_CLAIM = IamAuthorizedActions.sessionTags("sts:AssumeRoleWithWebIdentity")
+            .map(IamAuthorizedActions.Companion::carrier).orElse(null);
+    private static final String FLATTENED_TAG_CLAIM = TAGS_CLAIM + "/principal_tags/";
+    /** The nested member, and the flattened claim, naming the keys to set as transitive. */
+    private static final String TRANSITIVE_KEYS = "transitive_tag_keys";
+    private static final String FLATTENED_TRANSITIVE_CLAIM = TAGS_CLAIM + "/" + TRANSITIVE_KEYS;
+    /** What a transitive tag key claim of any other shape is refused with, Floci's own wording. */
+    static final String TRANSITIVE_KEYS_MALFORMED =
+            "The web identity token's transitive tag keys do not read as an array of strings";
 
     private final ObjectMapper objectMapper;
 
@@ -67,8 +87,21 @@ public class WebIdentityTokenVerifier {
      * is not a parseable JWT at all — the caller must reject it.
      */
     public Optional<String> peekIssuer(String token) {
-        return parseClaims(token).map(claims -> claims.path("iss").asText(null))
+        return parseClaims(token).map(claims -> JsonNodes.asText(claims.path("iss"), null))
                 .filter(iss -> iss != null && !iss.isBlank());
+    }
+
+    /**
+     * Reads the {@code kid} header without verifying the signature: the id of the issuer's key the
+     * token names as its signer. Empty when {@code token} is not a JWT or names none.
+     */
+    public Optional<String> peekKeyId(String token) {
+        String[] parts = token == null ? new String[0] : token.split("\\.", -1);
+        if (parts.length != 3) {
+            return Optional.empty();
+        }
+        return decodeJson(parts[0]).map(header -> JsonNodes.asText(header.path("kid"), null))
+                .filter(kid -> kid != null && !kid.isBlank());
     }
 
     /**
@@ -80,6 +113,26 @@ public class WebIdentityTokenVerifier {
      */
     public WebIdentityToken verify(String token, RSAPublicKey publicKey, String expectedIssuer,
                                    String requiredAudience) throws InvalidTokenException {
+        return verify(token, publicKey, expectedIssuer, List.of(requiredAudience));
+    }
+
+    /**
+     * As {@link #verify(String, RSAPublicKey, String, String)}, with {@code aud} holding at least one
+     * of {@code acceptedAudiences}, the client IDs an IAM OIDC provider lists.
+     */
+    public WebIdentityToken verify(String token, RSAPublicKey publicKey, String expectedIssuer,
+                                   List<String> acceptedAudiences) throws InvalidTokenException {
+        return verify(token, publicKey, expectedIssuer, acceptedAudiences, List.of(AUDIENCE_CLAIM));
+    }
+
+    /**
+     * As {@link #verify(String, RSAPublicKey, String, List)}, the token's audience read from the first of
+     * {@code audienceClaims} the token sets ({@link #audienceClaim}): AWS STS reads it from {@code azp} where a
+     * token sets both, as the generated {@code iam-authorized-actions.json} gives it.
+     */
+    public WebIdentityToken verify(String token, RSAPublicKey publicKey, String expectedIssuer,
+                                   List<String> acceptedAudiences, List<String> audienceClaims)
+            throws InvalidTokenException {
         // Limit -1 keeps trailing empty segments, so an unsigned "header.payload." token is seen as
         // three parts and rejected by the algorithm check below rather than as malformed.
         String[] parts = token == null ? new String[0] : token.split("\\.", -1);
@@ -89,7 +142,7 @@ public class WebIdentityTokenVerifier {
 
         JsonNode header = decodeJson(parts[0])
                 .orElseThrow(() -> new InvalidTokenException("The web identity token header is not valid JSON"));
-        String alg = header.path("alg").asText("");
+        String alg = JsonNodes.asText(header.path("alg"), "");
         if (!"RS256".equals(alg)) {
             throw new InvalidTokenException("Unsupported web identity token algorithm: "
                     + (alg.isEmpty() ? "none" : alg));
@@ -102,26 +155,27 @@ public class WebIdentityTokenVerifier {
         JsonNode claims = decodeJson(parts[1])
                 .orElseThrow(() -> new InvalidTokenException("The web identity token payload is not valid JSON"));
 
-        String issuer = claims.path("iss").asText(null);
+        String issuer = JsonNodes.asText(claims.path("iss"), null);
         if (issuer == null || !issuer.equals(expectedIssuer)) {
             throw new InvalidTokenException("The web identity token issuer does not match the "
                     + "OIDC provider: " + issuer);
         }
 
-        List<String> audiences = readAudiences(claims);
-        if (!audiences.contains(requiredAudience)) {
+        List<String> audiences = readAudiences(claims, audienceClaim(claims, audienceClaims));
+        if (audiences.stream().noneMatch(acceptedAudiences::contains)) {
             throw new InvalidTokenException("The web identity token audience does not include "
-                    + requiredAudience);
+                    + String.join(" or ", acceptedAudiences));
         }
 
         verifyValidityWindow(claims);
 
-        String subject = claims.path("sub").asText(null);
+        String subject = JsonNodes.asText(claims.path("sub"), null);
         if (subject == null || subject.isBlank()) {
             throw new InvalidTokenException("The web identity token has no subject claim");
         }
 
-        return new WebIdentityToken(issuer, subject, audiences);
+        return new WebIdentityToken(issuer, subject, audiences, readPrincipalTags(claims),
+                readTransitiveTagKeys(claims), claims);
     }
 
     private void verifyValidityWindow(JsonNode claims) throws InvalidTokenException {
@@ -131,12 +185,12 @@ public class WebIdentityTokenVerifier {
         if (exp == null || !exp.isNumber()) {
             throw new InvalidTokenException("The web identity token has no expiration claim");
         }
-        if (now > exp.asLong() + CLOCK_SKEW_SECONDS) {
+        if (now > JsonNodes.asLong(exp, 0L) + CLOCK_SKEW_SECONDS) {
             throw new ExpiredTokenException("The web identity token has expired");
         }
 
         JsonNode nbf = claims.get("nbf");
-        if (nbf != null && nbf.isNumber() && now + CLOCK_SKEW_SECONDS < nbf.asLong()) {
+        if (nbf != null && nbf.isNumber() && now + CLOCK_SKEW_SECONDS < JsonNodes.asLong(nbf, 0L)) {
             throw new InvalidTokenException("The web identity token is not yet valid");
         }
     }
@@ -155,18 +209,116 @@ public class WebIdentityTokenVerifier {
         }
     }
 
-    private List<String> readAudiences(JsonNode claims) {
+    /**
+     * The session tags the token passes, in either format AWS reads them in. The nested format
+     * puts them "under the principal_tags key" inside the {@code https://aws.amazon.com/tags}
+     * namespace; the flattened one, "compatible with identity providers that don't support nested
+     * objects in JWT claims", carries each as its own claim "with the prefix
+     * https://aws.amazon.com/tags/principal_tags/". Both "achieve the same result", so both are
+     * read, the flattened claims last for a token that somehow carries both.
+     *
+     * <p>A tag's value is one string: "each principal tag is a single string value", while the
+     * published nested example writes each as an array holding that one value, so a single-element
+     * array is read as the value it holds. Anything else is a multi-valued session tag, which "AWS
+     * STS does not support", and the token is refused rather than verified with that tag dropped:
+     * a tag a policy would have been evaluated with cannot go missing quietly.
+     */
+    private Map<String, String> readPrincipalTags(JsonNode claims) throws InvalidTokenException {
+        Map<String, String> tags = new LinkedHashMap<>();
+        if (TAGS_CLAIM == null) {
+            return tags;
+        }
+        for (Map.Entry<String, JsonNode> tag : claims.path(TAGS_CLAIM).path("principal_tags").properties()) {
+            tags.put(tag.getKey(), singleValue(tag.getKey(), tag.getValue()));
+        }
+        for (Map.Entry<String, JsonNode> claim : claims.properties()) {
+            if (!claim.getKey().startsWith(FLATTENED_TAG_CLAIM)) {
+                continue;
+            }
+            String key = claim.getKey().substring(FLATTENED_TAG_CLAIM.length());
+            if (key.isEmpty()) {
+                throw new InvalidTokenException("The web identity token carries a session tag with no key");
+            }
+            tags.put(key, singleValue(key, claim.getValue()));
+        }
+        return tags;
+    }
+
+    /**
+     * The keys the token asks to set as transitive, in the order the claim lists them, read in
+     * both formats as the tags are: nested, where "transitive tag keys are represented in an array
+     * under the transitive_tag_keys key" of the same namespace, and flattened, "in a single claim
+     * as an array of strings with the prefix https://aws.amazon.com/tags/transitive_tag_keys".
+     *
+     * <p>Both published examples write an array, and a lone string is read as the one key it names
+     * rather than refused, which is the same reading {@link #singleValue} gives a tag written
+     * without its array. A claim of any other shape, or one holding something that is not a
+     * string, is refused rather than read past: a key dropped quietly would leave a chained
+     * session short of a tag whose absence a policy can turn on. Which keys select a tag is the
+     * session's business, not this one's.
+     */
+    private static List<String> readTransitiveTagKeys(JsonNode claims) throws InvalidTokenException {
+        List<String> keys = new ArrayList<>();
+        if (TAGS_CLAIM == null) {
+            return keys;
+        }
+        readTransitiveKeysInto(claims.path(TAGS_CLAIM).path(TRANSITIVE_KEYS), keys);
+        readTransitiveKeysInto(claims.path(FLATTENED_TRANSITIVE_CLAIM), keys);
+        return keys;
+    }
+
+    private static void readTransitiveKeysInto(JsonNode claim, List<String> keys)
+            throws InvalidTokenException {
+        if (claim.isMissingNode() || claim.isNull()) {
+            return;
+        }
+        if (claim.isString()) {
+            keys.add(JsonNodes.asText(claim));
+            return;
+        }
+        if (!claim.isArray()) {
+            throw new InvalidTokenException(TRANSITIVE_KEYS_MALFORMED);
+        }
+        for (JsonNode key : claim) {
+            if (!key.isString()) {
+                throw new InvalidTokenException(TRANSITIVE_KEYS_MALFORMED);
+            }
+            keys.add(JsonNodes.asText(key));
+        }
+    }
+
+    /** The one value a tag claim carries, written as a string or as an array holding it alone. */
+    private static String singleValue(String key, JsonNode value) throws InvalidTokenException {
+        if (value.isString()) {
+            return JsonNodes.asText(value);
+        }
+        if (value.isArray() && value.size() == 1 && value.get(0).isString()) {
+            return JsonNodes.asText(value.get(0));
+        }
+        throw new InvalidTokenException("The web identity token's session tag " + key
+                + " does not carry a single value");
+    }
+
+    /**
+     * The first of {@code audienceClaims} that {@code claims} sets, which the token's audience is read from, or null
+     * when it sets none of them.
+     */
+    private static String audienceClaim(JsonNode claims, List<String> audienceClaims) {
+        return audienceClaims.stream().filter(claims::hasNonNull).findFirst().orElse(null);
+    }
+
+    private List<String> readAudiences(JsonNode claims, String claim) {
         List<String> audiences = new ArrayList<>();
-        JsonNode aud = claims.get("aud");
+        JsonNode aud = claim == null ? null : claims.get(claim);
         if (aud == null) {
             return audiences;
         }
-        if (aud.isTextual()) {
-            audiences.add(aud.asText());
+        if (aud.isString()) {
+            audiences.add(JsonNodes.asText(aud));
         } else if (aud.isArray()) {
             for (JsonNode entry : aud) {
-                if (entry.isTextual()) {
-                    audiences.add(entry.asText());
+                if (entry.isString()) {
+                    audiences.add(JsonNodes.asText(entry));
                 }
             }
         }
@@ -188,7 +340,7 @@ public class WebIdentityTokenVerifier {
             byte[] decoded = Base64.getUrlDecoder().decode(base64UrlSegment);
             JsonNode node = objectMapper.readTree(decoded);
             return node != null && node.isObject() ? Optional.of(node) : Optional.empty();
-        } catch (IllegalArgumentException | IOException e) {
+        } catch (IllegalArgumentException | JacksonException e) {
             // Not base64url, or not JSON. Callers treat an empty result as "unparseable segment",
             // which is a normal outcome when the token came from something other than Floci.
             LOG.debugv("Could not decode web identity token segment: {0}", e.getMessage());

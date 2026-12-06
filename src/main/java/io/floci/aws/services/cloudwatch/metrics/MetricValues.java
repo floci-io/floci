@@ -1,7 +1,8 @@
 package io.floci.aws.services.cloudwatch.metrics;
 
-import com.fasterxml.jackson.databind.JsonNode;
+import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.services.cloudwatch.metrics.model.MetricDatum;
+import tools.jackson.databind.JsonNode;
 
 import java.util.ArrayList;
 import java.util.List;
@@ -19,15 +20,14 @@ final class MetricValues {
         List<Double> values = jsonNumbers(input.get("Values"), "Values");
         List<Double> counts = jsonNumbers(input.get("Counts"), "Counts");
         return normalize(datum, memberPath + ".", values, counts,
-                input.hasNonNull("Value") || input.hasNonNull("StatisticValues"));
+                input.hasNonNull("Value"));
     }
 
     /** Parse fields indexed for one datum, so a batch never rescans the entire request per sample. */
     static List<MetricDatum> fromQuery(Map<String, List<String>> input, String prefix, MetricDatum datum) {
         List<Double> values = queryNumbers(input, prefix + "Values");
         List<Double> counts = queryNumbers(input, prefix + "Counts");
-        boolean otherFormat = input.containsKey(prefix + "Value")
-                || input.keySet().stream().anyMatch(key -> key.startsWith(prefix + "StatisticValues."));
+        boolean otherFormat = input.containsKey(prefix + "Value");
         return normalize(datum, prefix, values, counts, otherFormat);
     }
 
@@ -43,7 +43,7 @@ final class MetricValues {
             if (!value.isNumber()) {
                 throw CloudWatchMetricsException.invalidParameterValue(field + " must contain numbers.");
             }
-            numbers.add(value.doubleValue());
+            numbers.add(JsonNodes.doubleValue(value));
         }
         return numbers;
     }
@@ -83,6 +83,10 @@ final class MetricValues {
         return new ArrayList<>(numbers.values());
     }
 
+    /**
+     * StatisticValues accompanying Values summarizes the same distribution. Keep the weighted samples
+     * without counting that summary again; scalar Value and Values remain alternative forms.
+     */
     private static List<MetricDatum> normalize(MetricDatum template, String memberPrefix, List<Double> values,
                                                List<Double> counts, boolean otherFormat) {
         if (values == null) {
@@ -92,8 +96,7 @@ final class MetricValues {
             return List.of(template);
         }
         if (otherFormat) {
-            throw CloudWatchMetricsException.invalidParameterCombination(
-                    "Values cannot be combined with Value or StatisticValues.");
+            throw CloudWatchMetricsException.invalidParameterCombination("Values cannot be combined with Value.");
         }
         if (counts != null && counts.size() != values.size()) {
             throw CloudWatchMetricsException.invalidParameterValue("The parameters " + memberPrefix

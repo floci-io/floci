@@ -1,0 +1,230 @@
+{
+  "_source": {
+    "pages": [
+      "https://docs.aws.amazon.com/dms/latest/userguide/CHAP_Introduction.AWS.ARN.html",
+      "https://servicereference.us-east-1.amazonaws.com/v1/dms/dms.json",
+      "https://raw.githubusercontent.com/boto/botocore/1.44.18/botocore/data/dms/2016-01-01/examples-1.json",
+      "https://raw.githubusercontent.com/aws/aws-emulator-evaluation-suite/main/wire/dms/b1-endpoint-lifecycle.json",
+      "https://raw.githubusercontent.com/aws/aws-emulator-evaluation-suite/main/wire/dms/data-provider-lifecycle.json",
+      "https://raw.githubusercontent.com/aws/aws-emulator-evaluation-suite/main/wire/dms/endpoint-delete-identifier-release.json",
+      "https://raw.githubusercontent.com/aws/aws-emulator-evaluation-suite/main/wire/dms/event-subscription-certificate-and-account-reads.json",
+      "https://raw.githubusercontent.com/aws/aws-emulator-evaluation-suite/main/wire/dms/instance-profile-and-subnet-group-lifecycle.json",
+      "https://raw.githubusercontent.com/aws/aws-emulator-evaluation-suite/main/wire/dms/subnet-group-tags-and-repeated-delete.json"
+    ],
+    "fetcher": "tools/aws/fetch_dms_arn_formats.py",
+    "retrieved": "2026-12-04",
+    "note": "The User Guide's syntax of a DMS ARN, the sentence saying what its resource name is and its table of formats, copied as they stand; each Service Reference DMS format ending in a wildcard where the syntax has the resource name, with the page's placeholder for the name there; and what AWS's recorded exchanges and botocore's examples answer each DMS create with, the ARN of what it makes ending in a member of the request or in a value the request does not give."
+  },
+  "syntax": {
+    "sentence": "An ARN for an AWS DMS resource uses the following syntax:",
+    "format": "arn:aws:dms:<region>:<account number>:<resourcetype>:<resourcename>"
+  },
+  "resourceName": "resourcename is the resource name assigned to the AWS DMS resource. This is a generated arbitrary string.",
+  "table": [
+    {
+      "resourceType": "Replication instance",
+      "format": "arn:aws:dms:<region>:<account>:rep:<resourcename>"
+    },
+    {
+      "resourceType": "Endpoint",
+      "format": "arn:aws:dms:<region>:<account>:endpoint:<resourcename>"
+    },
+    {
+      "resourceType": "Replication task",
+      "format": "arn:aws:dms:<region>:<account>:task:<resourcename>"
+    },
+    {
+      "resourceType": "Subnet group",
+      "format": "arn:aws:dms:<region>:<account>:subgrp:<resourcename>"
+    }
+  ],
+  "arnFormats": {
+    "Certificate": "arn:${Partition}:dms:${Region}:${Account}:cert:${resourcename}",
+    "DataMigration": "arn:${Partition}:dms:${Region}:${Account}:data-migration:${resourcename}",
+    "DataProvider": "arn:${Partition}:dms:${Region}:${Account}:data-provider:${resourcename}",
+    "Endpoint": "arn:${Partition}:dms:${Region}:${Account}:endpoint:${resourcename}",
+    "EventSubscription": "arn:${Partition}:dms:${Region}:${Account}:es:${resourcename}",
+    "InstanceProfile": "arn:${Partition}:dms:${Region}:${Account}:instance-profile:${resourcename}",
+    "MigrationProject": "arn:${Partition}:dms:${Region}:${Account}:migration-project:${resourcename}",
+    "ReplicationConfig": "arn:${Partition}:dms:${Region}:${Account}:replication-config:${resourcename}",
+    "ReplicationInstance": "arn:${Partition}:dms:${Region}:${Account}:rep:${resourcename}",
+    "ReplicationSubnetGroup": "arn:${Partition}:dms:${Region}:${Account}:subgrp:${resourcename}",
+    "ReplicationTask": "arn:${Partition}:dms:${Region}:${Account}:task:${resourcename}",
+    "ReplicationTaskAssessmentRun": "arn:${Partition}:dms:${Region}:${Account}:assessment-run:${resourcename}",
+    "ReplicationTaskIndividualAssessment": "arn:${Partition}:dms:${Region}:${Account}:individual-assessment:${resourcename}"
+  },
+  "creates": {
+    "CreateDataProvider": {
+      "type": "DataProvider",
+      "arn": "minted",
+      "evidence": [
+        {
+          "source": "https://raw.githubusercontent.com/aws/aws-emulator-evaluation-suite/main/wire/dms/data-provider-lifecycle.json",
+          "request": {
+            "DataProviderName": "{{data_provider_name}}"
+          },
+          "answered": {
+            "DataProviderArn": "<shaped-not-asserted>"
+          }
+        }
+      ]
+    },
+    "CreateEndpoint": {
+      "type": "Endpoint",
+      "arn": "minted",
+      "evidence": [
+        {
+          "source": "https://raw.githubusercontent.com/aws/aws-emulator-evaluation-suite/main/wire/dms/b1-endpoint-lifecycle.json",
+          "request": {
+            "DatabaseName": "hr",
+            "EndpointIdentifier": "{{endpoint_id}}",
+            "EngineName": "mysql",
+            "ServerName": "db.sim2real-probe.invalid"
+          },
+          "answered": {
+            "EndpointArn": "<shaped-not-asserted>"
+          }
+        },
+        {
+          "source": "https://raw.githubusercontent.com/aws/aws-emulator-evaluation-suite/main/wire/dms/endpoint-delete-identifier-release.json",
+          "request": {
+            "DatabaseName": "inventory",
+            "EndpointIdentifier": "{{endpoint_id}}",
+            "EngineName": "postgres",
+            "ServerName": "pg1.sim2real-probe.invalid"
+          },
+          "answered": {
+            "EndpointArn": "<shaped-not-asserted>"
+          }
+        },
+        {
+          "source": "https://raw.githubusercontent.com/aws/aws-emulator-evaluation-suite/main/wire/dms/endpoint-delete-identifier-release.json",
+          "request": {
+            "DatabaseName": "inventory",
+            "EndpointIdentifier": "{{endpoint_id}}",
+            "EngineName": "postgres",
+            "ServerName": "pg2.sim2real-probe.invalid"
+          },
+          "answered": {
+            "EndpointArn": "<shaped-not-asserted>"
+          }
+        },
+        {
+          "source": "https://raw.githubusercontent.com/boto/botocore/1.44.18/botocore/data/dms/2016-01-01/examples-1.json",
+          "request": {
+            "DatabaseName": "testdb",
+            "EndpointIdentifier": "test-endpoint-1",
+            "EngineName": "mysql",
+            "ServerName": "mydb.cx1llnox7iyx.us-west-2.rds.amazonaws.com"
+          },
+          "answered": {
+            "EndpointArn": "arn:aws:dms:us-east-1:123456789012:endpoint:RAAR3R22XSH46S3PWLC3NJAWKM"
+          }
+        }
+      ]
+    },
+    "CreateEventSubscription": {
+      "type": "EventSubscription",
+      "arn": "named",
+      "member": "SubscriptionName",
+      "evidence": [
+        {
+          "source": "https://raw.githubusercontent.com/aws/aws-emulator-evaluation-suite/main/wire/dms/event-subscription-certificate-and-account-reads.json",
+          "request": {
+            "SubscriptionName": "{{subscription_name}}"
+          },
+          "answered": {
+            "EventSubscriptionArn": "arn:aws:dms:{{region}}:{{account}}:es:{{subscription_name}}"
+          }
+        }
+      ]
+    },
+    "CreateInstanceProfile": {
+      "type": "InstanceProfile",
+      "arn": "minted",
+      "evidence": [
+        {
+          "source": "https://raw.githubusercontent.com/aws/aws-emulator-evaluation-suite/main/wire/dms/instance-profile-and-subnet-group-lifecycle.json",
+          "request": {
+            "InstanceProfileName": "{{instance_profile_name}}",
+            "SubnetGroupIdentifier": "{{subnet_group_id}}"
+          },
+          "answered": {
+            "InstanceProfileArn": "<shaped-not-asserted>"
+          }
+        }
+      ]
+    },
+    "CreateReplicationInstance": {
+      "type": "ReplicationInstance",
+      "arn": "minted",
+      "evidence": [
+        {
+          "source": "https://raw.githubusercontent.com/boto/botocore/1.44.18/botocore/data/dms/2016-01-01/examples-1.json",
+          "request": {
+            "ReplicationInstanceIdentifier": "",
+            "ReplicationSubnetGroupIdentifier": ""
+          },
+          "answered": {
+            "ReplicationInstanceArn": "arn:aws:dms:us-east-1:123456789012:rep:6UTDJGBOUS3VI3SUWA66XFJCJQ"
+          }
+        }
+      ]
+    },
+    "CreateReplicationSubnetGroup": {
+      "type": "ReplicationSubnetGroup",
+      "arn": "named",
+      "member": "ReplicationSubnetGroupIdentifier",
+      "evidence": [
+        {
+          "source": "https://raw.githubusercontent.com/aws/aws-emulator-evaluation-suite/main/wire/dms/instance-profile-and-subnet-group-lifecycle.json",
+          "request": {
+            "ReplicationSubnetGroupIdentifier": "{{subnet_group_id}}"
+          },
+          "answered": {
+            "ReplicationSubnetGroupArn": "arn:aws:dms:{{region}}:{{account}}:subgrp:{{subnet_group_id}}"
+          }
+        },
+        {
+          "source": "https://raw.githubusercontent.com/aws/aws-emulator-evaluation-suite/main/wire/dms/subnet-group-tags-and-repeated-delete.json",
+          "request": {
+            "ReplicationSubnetGroupIdentifier": "{{subnet_group_id}}"
+          },
+          "answered": {
+            "ReplicationSubnetGroupArn": "arn:aws:dms:{{region}}:{{account}}:subgrp:{{subnet_group_id}}"
+          }
+        }
+      ]
+    },
+    "CreateReplicationTask": {
+      "type": "ReplicationTask",
+      "arn": "minted",
+      "evidence": [
+        {
+          "source": "https://raw.githubusercontent.com/boto/botocore/1.44.18/botocore/data/dms/2016-01-01/examples-1.json",
+          "request": {
+            "ReplicationTaskIdentifier": "task1"
+          },
+          "answered": {
+            "ReplicationTaskArn": "arn:aws:dms:us-east-1:123456789012:task:OEAMB3NXSTZ6LFYZFEPPBBXPYM"
+          }
+        }
+      ]
+    },
+    "ImportCertificate": {
+      "type": "Certificate",
+      "arn": "minted",
+      "evidence": [
+        {
+          "source": "https://raw.githubusercontent.com/aws/aws-emulator-evaluation-suite/main/wire/dms/event-subscription-certificate-and-account-reads.json",
+          "request": {
+            "CertificateIdentifier": "{{certificate_id}}"
+          },
+          "answered": {
+            "CertificateArn": "<shaped-not-asserted>"
+          }
+        }
+      ]
+    }
+  }
+}

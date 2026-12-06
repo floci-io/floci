@@ -14,7 +14,6 @@ import java.security.GeneralSecurityException;
 import java.security.SecureRandom;
 import java.sql.Connection;
 import java.sql.DatabaseMetaData;
-import java.sql.DriverManager;
 import java.sql.PreparedStatement;
 import java.sql.ResultSet;
 import java.sql.SQLException;
@@ -613,7 +612,7 @@ public class ExternalDsqlBackend implements DsqlBackend {
         properties.setProperty("loginTimeout", login);
         properties.setProperty("connectTimeout", login);
         properties.setProperty("socketTimeout", String.valueOf(SOCKET_TIMEOUT.toSeconds()));
-        return DriverManager.getConnection(url, properties);
+        return DsqlDatabases.connect(url, properties);
     }
 
     /**

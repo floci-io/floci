@@ -1,6 +1,6 @@
 package io.floci.aws.services.redshift.spectrum;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.services.glue.GlueService;
 import org.junit.jupiter.api.BeforeEach;
@@ -20,6 +20,7 @@ import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
+import static org.mockito.Mockito.when;
 
 class SpectrumExternalFunctionPreparationTest {
     private static final String ACCOUNT = "000000000000";
@@ -36,15 +37,20 @@ class SpectrumExternalFunctionPreparationTest {
     void setUp() {
         functions = new ExternalFunctionRegistry(AccountAwareStorageBackend.<ExternalFunctionBinding>inMemory(ACCOUNT));
         backend = mock(BackendSql.class);
+        when(backend.queryString(SpectrumQueryPreparation.CURRENT_SCHEMA_SQL)).thenReturn(Optional.of("public"));
         GlueService glue = mock(GlueService.class);
         KinesisStreamingViews views = new KinesisStreamingViews(
                 new KinesisViewRegistry(AccountAwareStorageBackend.<KinesisViewBinding>inMemory(ACCOUNT)),
                 null, null, null, Clock.systemUTC());
+        MskStreamingViews mskViews = new MskStreamingViews(
+                new MskViewRegistry(AccountAwareStorageBackend.<MskViewBinding>inMemory(ACCOUNT)),
+                null, null, null, null, Clock.systemUTC());
+        LambdaUdfEvaluator udfEvaluator = new LambdaUdfEvaluator(functions, mock(LambdaUdfInvoker.class));
         preparation = new SpectrumQueryPreparation(mock(ExternalCatalogRegistry.class),
                 new KinesisSchemaRegistry(AccountAwareStorageBackend.<KinesisSchemaBinding>inMemory(ACCOUNT)),
                 new MskSchemaRegistry(AccountAwareStorageBackend.<MskSchemaBinding>inMemory(ACCOUNT)), functions,
-                mock(ExternalTableMaterializer.class), new ExternalStatementParser(), glue,
-                new ExternalMetadataWriter(glue, new ObjectMapper()), new ExternalCatalogLocks(), views,
+                udfEvaluator, mock(ExternalTableMaterializer.class), new ExternalStatementParser(), glue,
+                new ExternalMetadataWriter(glue, JacksonConfig.jsonMapper()), new ExternalCatalogLocks(), views, mskViews,
                 (accountId, clusterIdentifier) -> null);
     }
 
@@ -53,13 +59,15 @@ class SpectrumExternalFunctionPreparationTest {
     }
 
     @Test
-    void createsAStubThatRefusesCallsAndRemembersTheDeclaration() {
+    void createsAStubThatEvaluatesThroughTheSessionTablesAndRemembersTheDeclaration() {
         assertThat(preparation.handlesDdl(CREATE, SESSION), equalTo(true));
         assertThat(preparation.commandTag(CREATE), equalTo("CREATE FUNCTION"));
         assertThat(preparation.prepare(CREATE, SESSION, backend), equalTo(true));
 
         verify(backend).execute(argThat(sql -> sql.startsWith("CREATE FUNCTION \"public\".\"exfunc_sum\"(integer, integer) "
-                + "RETURNS integer LANGUAGE plpgsql VOLATILE AS E'BEGIN RAISE EXCEPTION")
+                + "RETURNS integer LANGUAGE plpgsql VOLATILE AS E'DECLARE ")
+                && sql.contains("pg_temp._floci_udf_pending")
+                && sql.contains("pg_temp._floci_udf_cache")
                 && sql.contains("USING ERRCODE = ''0A000''")));
         ExternalFunctionBinding binding = bound("public", "exfunc_sum", List.of("integer", "integer")).orElseThrow();
         assertThat(binding.lambdaFunction(), equalTo("lambda_sum"));
@@ -75,8 +83,9 @@ class SpectrumExternalFunctionPreparationTest {
                 + "LAMBDA 'now' IAM_ROLE '" + ROLE + "'", SESSION, backend);
 
         verify(backend).execute(argThat(sql -> sql.startsWith("CREATE FUNCTION \"Sales\".\"f_now\"() "
-                + "RETURNS character varying(8) LANGUAGE plpgsql STABLE")));
-        assertThat(bound("Sales", "f_now", List.of()).isPresent(), equalTo(true));
+                + "RETURNS character varying(8) LANGUAGE plpgsql VOLATILE")));
+        ExternalFunctionBinding binding = bound("Sales", "f_now", List.of()).orElseThrow();
+        assertThat(binding.volatility(), equalTo("STABLE"));
     }
 
     @Test
@@ -229,6 +238,70 @@ class SpectrumExternalFunctionPreparationTest {
         preparation.prepare(CREATE, SESSION, backend);
 
         verify(backend).execute(argThat(sql -> sql.contains("public.exfunc_sum")
-                && sql.contains("invoking Lambda from SQL is not supported yet")));
+                && sql.contains("cannot be called directly")));
+    }
+
+    @Test
+    void createsUnqualifiedFunctionInTheCurrentSchemaReportedByTheBackend() {
+        when(backend.queryString(SpectrumQueryPreparation.CURRENT_SCHEMA_SQL)).thenReturn(Optional.of("analytics"));
+
+        assertThat(preparation.prepare(CREATE, SESSION, backend), equalTo(true));
+
+        verify(backend).execute(argThat(sql -> sql.startsWith("CREATE FUNCTION \"analytics\".\"exfunc_sum\"(integer, integer) ")
+                && sql.contains("External function analytics.exfunc_sum")));
+        assertThat(bound("analytics", "exfunc_sum", List.of("integer", "integer")).isPresent(), equalTo(true));
+        assertThat(bound("public", "exfunc_sum", List.of("integer", "integer")).isPresent(), equalTo(false));
+    }
+
+    @Test
+    void refusesUnqualifiedCreateWhenNoSchemaIsSelected() {
+        when(backend.queryString(SpectrumQueryPreparation.CURRENT_SCHEMA_SQL)).thenReturn(Optional.empty());
+
+        SpectrumSqlException error = assertThrows(SpectrumSqlException.class,
+                () -> preparation.prepare(CREATE, SESSION, backend));
+
+        assertThat(error.sqlState(), equalTo("3F000"));
+        verify(backend, never()).execute(argThat(sql -> sql.startsWith("CREATE FUNCTION")));
+    }
+
+    @Test
+    void qualifiedCreateDoesNotAskTheBackendForCurrentSchema() {
+        preparation.prepare("CREATE EXTERNAL FUNCTION \"Sales\".f_now() RETURNS VARCHAR(8) STABLE "
+                + "LAMBDA 'now' IAM_ROLE '" + ROLE + "'", SESSION, backend);
+
+        verify(backend, never()).queryString(SpectrumQueryPreparation.CURRENT_SCHEMA_SQL);
+    }
+
+    @Test
+    void unqualifiedDropResolvesFunctionAlongSearchPath() {
+        when(backend.queryString(SpectrumQueryPreparation.CURRENT_SCHEMA_SQL)).thenReturn(Optional.of("analytics"));
+        preparation.prepare(CREATE, SESSION, backend);
+
+        String resolveSql = SpectrumQueryPreparation.resolveFunctionSchemaSql("exfunc_sum", List.of("integer", "integer"));
+        when(backend.queryString(SpectrumQueryPreparation.CURRENT_SCHEMA_SQL)).thenReturn(Optional.of("other"));
+        when(backend.queryString(resolveSql)).thenReturn(Optional.of("analytics"));
+
+        String drop = "DROP FUNCTION exfunc_sum(INT, INT)";
+        assertThat(preparation.needsBackendForDdl(drop, SESSION), equalTo(true));
+        assertThat(preparation.handlesDdl(drop, SESSION, backend), equalTo(true));
+        assertThat(preparation.prepare(drop, SESSION, backend), equalTo(true));
+
+        verify(backend).execute("DROP FUNCTION \"analytics\".\"exfunc_sum\"(integer, integer) RESTRICT");
+        assertThat(bound("analytics", "exfunc_sum", List.of("integer", "integer")).isPresent(), equalTo(false));
+    }
+
+    @Test
+    void unqualifiedDropLeavesOrdinaryFunctionInEarlierSearchPathSchemaToBackend() {
+        preparation.prepare(CREATE, SESSION, backend);
+
+        String resolveSql = SpectrumQueryPreparation.resolveFunctionSchemaSql("exfunc_sum", List.of("integer", "integer"));
+        when(backend.queryString(resolveSql)).thenReturn(Optional.of("analytics"));
+
+        String drop = "DROP FUNCTION exfunc_sum(INT, INT)";
+        assertThat(preparation.handlesDdl(drop, SESSION, backend), equalTo(false));
+        assertThat(preparation.prepare(drop, SESSION, backend), equalTo(false));
+
+        verify(backend, never()).execute(argThat(sql -> sql.startsWith("DROP FUNCTION")));
+        assertThat(bound("public", "exfunc_sum", List.of("integer", "integer")).isPresent(), equalTo(true));
     }
 }

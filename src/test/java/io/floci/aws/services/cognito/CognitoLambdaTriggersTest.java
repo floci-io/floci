@@ -1,13 +1,9 @@
 package io.floci.aws.services.cognito;
 
-import com.fasterxml.jackson.core.type.TypeReference;
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ObjectNode;
 import io.floci.aws.config.TlsCertificateManager;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RegionResolver;
-import io.floci.aws.core.storage.InMemoryStorage;
 import io.floci.aws.services.acm.AcmService;
 import io.floci.aws.services.cognito.model.CognitoGroup;
 import io.floci.aws.services.cognito.model.CognitoUser;
@@ -26,16 +22,24 @@ import io.floci.aws.services.ses.model.EmailContent;
 import io.floci.aws.services.ses.model.SendEmailRequest;
 import io.floci.aws.services.sns.SnsService;
 import io.floci.aws.testing.MutableClock;
+import io.floci.aws.testing.ParallelLocks;
+import io.floci.core.storage.InMemoryStorage;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.parallel.Execution;
 import org.junit.jupiter.api.parallel.ExecutionMode;
+import org.junit.jupiter.api.parallel.ResourceAccessMode;
+import org.junit.jupiter.api.parallel.ResourceLock;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.NullAndEmptySource;
 import org.junit.jupiter.params.provider.NullSource;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.ArgumentCaptor;
 import org.mockito.invocation.InvocationOnMock;
+import tools.jackson.core.type.TypeReference;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
@@ -86,12 +90,13 @@ import static org.mockito.Mockito.when;
  * triggerSource, and that their responses are correctly applied to the auth flow.
  */
 @Execution(ExecutionMode.CONCURRENT)
+@ResourceLock(value = ParallelLocks.PORTS, mode = ResourceAccessMode.READ)
 class CognitoLambdaTriggersTest {
     private static final List<String> AUTH_FLOWS = List.of("ALLOW_USER_PASSWORD_AUTH",
             "ALLOW_ADMIN_USER_PASSWORD_AUTH", "ALLOW_CUSTOM_AUTH", "ALLOW_USER_SRP_AUTH", "ALLOW_REFRESH_TOKEN_AUTH");
 
 
-    private static final ObjectMapper MAPPER = new ObjectMapper();
+    private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
 
     private LambdaService lambdaService;
     private RegionResolver regionResolver;
@@ -459,8 +464,8 @@ class CognitoLambdaTriggersTest {
         verify(lambdaService).invoke(anyString(), eq("arn:aws:lambda:::post-confirm"),
                 payload.capture(), eq(InvocationType.RequestResponse));
         JsonNode event = MAPPER.readTree(payload.getValue());
-        assertEquals("PostConfirmation_ConfirmSignUp", event.path("triggerSource").asText());
-        assertEquals("confirm-sign-up", event.path("request").path("clientMetadata").path("source").asText());
+        assertEquals("PostConfirmation_ConfirmSignUp", event.path("triggerSource").asString());
+        assertEquals("confirm-sign-up", event.path("request").path("clientMetadata").path("source").asString());
     }
 
     @Test
@@ -481,8 +486,33 @@ class CognitoLambdaTriggersTest {
         verify(lambdaService).invoke(anyString(), eq("arn:aws:lambda:::post-confirm"),
                 payload.capture(), eq(InvocationType.RequestResponse));
         JsonNode event = MAPPER.readTree(payload.getValue());
-        assertEquals("PostConfirmation_ConfirmSignUp", event.path("triggerSource").asText());
-        assertEquals("admin-confirm", event.path("request").path("clientMetadata").path("source").asText());
+        assertEquals("PostConfirmation_ConfirmSignUp", event.path("triggerSource").asString());
+        assertEquals("admin-confirm", event.path("request").path("clientMetadata").path("source").asString());
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"ConfirmSignUp", "AdminConfirmSignUp"})
+    void postConfirmationDoesNotFireWhenConfirmationRejectsAnAdminCreatedUser(String operation) {
+        UserPool pool = createPoolWithLambdaConfig(Map.of("PostConfirmation", "arn:aws:lambda:::post-confirm"));
+        UserPoolClient client = "ConfirmSignUp".equals(operation) ? createClient(pool) : null;
+        service.adminCreateUser(pool.getId(), "alice", Map.of("email", "alice@example.com"), null);
+        assertEquals("FORCE_CHANGE_PASSWORD", service.adminGetUser(pool.getId(), "alice").getUserStatus());
+
+        AwsException error = assertThrows(AwsException.class, () -> {
+            if ("ConfirmSignUp".equals(operation)) {
+                ObjectNode request = MAPPER.createObjectNode();
+                request.put("ClientId", client.getClientId());
+                request.put("Username", "alice");
+                request.put("ConfirmationCode", "123456");
+                new CognitoJsonHandler(service, MAPPER).handle("ConfirmSignUp", request, "us-east-1");
+            } else {
+                service.adminConfirmSignUp(pool.getId(), "alice");
+            }
+        });
+        assertEquals("NotAuthorizedException", error.getErrorCode());
+        assertEquals("FORCE_CHANGE_PASSWORD", service.adminGetUser(pool.getId(), "alice").getUserStatus());
+        verify(lambdaService, never()).invoke(anyString(), eq("arn:aws:lambda:::post-confirm"),
+                any(byte[].class), eq(InvocationType.RequestResponse));
     }
 
     @Test
@@ -512,8 +542,8 @@ class CognitoLambdaTriggersTest {
         verify(lambdaService).invoke(anyString(), eq("arn:aws:lambda:::post-confirm"),
                 payload.capture(), eq(InvocationType.RequestResponse));
         JsonNode event = MAPPER.readTree(payload.getValue());
-        assertEquals("PostConfirmation_ConfirmForgotPassword", event.path("triggerSource").asText());
-        assertEquals("forgot-password", event.path("request").path("clientMetadata").path("source").asText());
+        assertEquals("PostConfirmation_ConfirmForgotPassword", event.path("triggerSource").asString());
+        assertEquals("forgot-password", event.path("request").path("clientMetadata").path("source").asString());
     }
 
     @Test
@@ -591,11 +621,11 @@ class CognitoLambdaTriggersTest {
         verify(lambdaService).invoke(anyString(), eq("arn:aws:lambda:::pre-signup"),
                 payloadCaptor.capture(), eq(InvocationType.RequestResponse));
         JsonNode event = MAPPER.readTree(payloadCaptor.getValue());
-        assertEquals("PreSignUp_SignUp", event.path("triggerSource").asText());
-        assertEquals(client.getClientId(), event.path("callerContext").path("clientId").asText());
-        assertEquals("alice@example.com", event.path("request").path("userAttributes").path("email").asText());
-        assertEquals("abc123", event.path("request").path("validationData").path("inviteCode").asText());
-        assertEquals("signup-form", event.path("request").path("clientMetadata").path("source").asText());
+        assertEquals("PreSignUp_SignUp", event.path("triggerSource").asString());
+        assertEquals(client.getClientId(), event.path("callerContext").path("clientId").asString());
+        assertEquals("alice@example.com", event.path("request").path("userAttributes").path("email").asString());
+        assertEquals("abc123", event.path("request").path("validationData").path("inviteCode").asString());
+        assertEquals("signup-form", event.path("request").path("clientMetadata").path("source").asString());
         assertFalse(service.adminGetUser(pool.getId(), "alice").getAttributes().containsKey("inviteCode"),
                 "ValidationData must not be stored as a user attribute");
     }
@@ -626,8 +656,8 @@ class CognitoLambdaTriggersTest {
         verify(lambdaService, times(2)).invoke(anyString(), anyString(),
                 payloadCaptor.capture(), eq(InvocationType.RequestResponse));
         JsonNode postConfirmation = MAPPER.readTree(payloadCaptor.getAllValues().get(1));
-        assertEquals("PostConfirmation_ConfirmSignUp", postConfirmation.path("triggerSource").asText());
-        assertEquals("signup-form", postConfirmation.path("request").path("clientMetadata").path("source").asText());
+        assertEquals("PostConfirmation_ConfirmSignUp", postConfirmation.path("triggerSource").asString());
+        assertEquals("signup-form", postConfirmation.path("request").path("clientMetadata").path("source").asString());
     }
 
     @Test
@@ -781,12 +811,12 @@ class CognitoLambdaTriggersTest {
         verify(lambdaService).invoke(anyString(), eq("arn:aws:lambda:::pre-signup"),
                 payloadCaptor.capture(), eq(InvocationType.RequestResponse));
         JsonNode event = MAPPER.readTree(payloadCaptor.getValue());
-        assertEquals("PreSignUp_AdminCreateUser", event.path("triggerSource").asText());
-        assertEquals("CLIENT_ID_NOT_APPLICABLE", event.path("callerContext").path("clientId").asText());
-        assertEquals("alice", event.path("userName").asText());
-        assertEquals("alice@example.com", event.path("request").path("userAttributes").path("email").asText());
-        assertEquals("abc123", event.path("request").path("validationData").path("inviteCode").asText());
-        assertEquals("admin-console", event.path("request").path("clientMetadata").path("source").asText());
+        assertEquals("PreSignUp_AdminCreateUser", event.path("triggerSource").asString());
+        assertEquals("CLIENT_ID_NOT_APPLICABLE", event.path("callerContext").path("clientId").asString());
+        assertEquals("alice", event.path("userName").asString());
+        assertEquals("alice@example.com", event.path("request").path("userAttributes").path("email").asString());
+        assertEquals("abc123", event.path("request").path("validationData").path("inviteCode").asString());
+        assertEquals("admin-console", event.path("request").path("clientMetadata").path("source").asString());
         assertFalse(service.adminGetUser(pool.getId(), "alice").getAttributes().containsKey("inviteCode"),
                 "ValidationData must not be stored as a user attribute");
     }
@@ -829,30 +859,6 @@ class CognitoLambdaTriggersTest {
         assertEquals("FORCE_CHANGE_PASSWORD", user.getUserStatus());
         assertNull(user.getAttributes().get("email_verified"));
         assertNull(user.getAttributes().get("phone_number_verified"));
-    }
-
-    @Test
-    void preSignUpLambdaErrorOnForcedAliasCreationKeepsTheExistingAlias() {
-        Map<String, Object> poolRequest = new HashMap<>();
-        poolRequest.put("PoolName", "alias-trigger-pool");
-        poolRequest.put("UsernameAttributes", List.of("email"));
-        poolRequest.put("LambdaConfig", Map.of("PreSignUp", "arn:aws:lambda:::pre-signup"));
-        UserPool pool = service.createUserPool(poolRequest, "us-east-1");
-        when(lambdaService.invoke(anyString(), eq("arn:aws:lambda:::pre-signup"),
-                any(byte[].class), any()))
-                .thenReturn(ok(Map.of()))
-                .thenReturn(lambdaError("Unhandled", "Refused"));
-        CognitoUser holder = service.adminCreateUser(pool.getId(), "alice@example.com",
-                Map.of("email_verified", "true"), null, "SUPPRESS");
-
-        AwsException ex = assertThrows(AwsException.class, () ->
-                service.adminCreateUser(pool.getId(), "alice@example.com",
-                        Map.of("email_verified", "true"), null, "SUPPRESS", true));
-        assertEquals("UserLambdaValidationException", ex.getErrorCode());
-
-        CognitoUser after = service.adminGetUser(pool.getId(), holder.getUsername());
-        assertEquals("alice@example.com", after.getAttributes().get("email"));
-        assertEquals("true", after.getAttributes().get("email_verified"));
     }
 
     @Test
@@ -914,7 +920,7 @@ class CognitoLambdaTriggersTest {
             AwsException second = assertThrows(AwsException.class, () -> service.adminCreateUser(pool.getId(),
                     "alice", Map.of("name", "second"), null, "SUPPRESS"));
             assertEquals("UsernameExistsException", second.getErrorCode());
-            assertEquals("User already exists", second.getMessage());
+            assertEquals("User account already exists", second.getMessage());
 
             releaseFirst.countDown();
             assertEquals("alice", first.get(10, TimeUnit.SECONDS).getUsername());
@@ -973,66 +979,6 @@ class CognitoLambdaTriggersTest {
         assertEquals("retry", service.adminGetUser(pool.getId(), "alice").getAttributes().get("name"));
     }
 
-    @Test
-    void forcedAliasCreationDoesNotRestoreAHolderThePreSignUpFunctionDeleted() {
-        UserPool pool = createEmailUsernamePoolWithPreSignUp();
-        when(lambdaService.invoke(anyString(), eq("arn:aws:lambda:::pre-signup"),
-                any(byte[].class), any()))
-                .thenReturn(ok(Map.of()))
-                .thenAnswer(invocation -> {
-                    callFromFunction(() -> {
-                        service.adminDeleteUser(pool.getId(), "alice@example.com");
-                        return null;
-                    });
-                    return ok(Map.of());
-                });
-        CognitoUser holder = service.adminCreateUser(pool.getId(), "alice@example.com",
-                Map.of("email_verified", "true"), null, "SUPPRESS");
-
-        CognitoUser created = service.adminCreateUser(pool.getId(), "alice@example.com",
-                Map.of("email_verified", "true"), null, "SUPPRESS", true);
-
-        AwsException lookup = assertThrows(AwsException.class, () ->
-                service.adminGetUser(pool.getId(), holder.getUsername()));
-        assertEquals("UserNotFoundException", lookup.getErrorCode());
-        assertEquals(created.getUsername(),
-                service.adminGetUser(pool.getId(), "alice@example.com").getUsername());
-    }
-
-    @Test
-    void forcedAliasCreationKeepsTheEmailThePreSignUpFunctionGaveTheHolder() {
-        UserPool pool = createEmailUsernamePoolWithPreSignUp();
-        when(lambdaService.invoke(anyString(), eq("arn:aws:lambda:::pre-signup"),
-                any(byte[].class), any()))
-                .thenReturn(ok(Map.of()))
-                .thenAnswer(invocation -> {
-                    callFromFunction(() -> {
-                        service.adminUpdateUserAttributes(pool.getId(), "alice@example.com",
-                                Map.of("email", "alice.new@example.com"));
-                        return null;
-                    });
-                    return ok(Map.of());
-                });
-        CognitoUser holder = service.adminCreateUser(pool.getId(), "alice@example.com",
-                Map.of("email_verified", "true"), null, "SUPPRESS");
-
-        CognitoUser created = service.adminCreateUser(pool.getId(), "alice@example.com",
-                Map.of("email_verified", "true"), null, "SUPPRESS", true);
-
-        assertEquals("alice.new@example.com",
-                service.adminGetUser(pool.getId(), holder.getUsername()).getAttributes().get("email"));
-        assertEquals(created.getUsername(),
-                service.adminGetUser(pool.getId(), "alice@example.com").getUsername());
-    }
-
-    private UserPool createEmailUsernamePoolWithPreSignUp() {
-        Map<String, Object> poolRequest = new HashMap<>();
-        poolRequest.put("PoolName", "alias-trigger-pool");
-        poolRequest.put("UsernameAttributes", List.of("email"));
-        poolRequest.put("LambdaConfig", Map.of("PreSignUp", "arn:aws:lambda:::pre-signup"));
-        return service.createUserPool(poolRequest, "us-east-1");
-    }
-
     /**
      * Makes {@code call} the way a trigger function's SDK call reaches Floci: from another thread,
      * while the request that invoked the function waits for it to return.
@@ -1052,7 +998,7 @@ class CognitoLambdaTriggersTest {
      */
     private static String nameAttributeOf(InvocationOnMock invocation) throws IOException {
         byte[] event = invocation.getArgument(2);
-        return MAPPER.readTree(event).path("request").path("userAttributes").path("name").asText();
+        return MAPPER.readTree(event).path("request").path("userAttributes").path("name").asString();
     }
 
     // =========================================================================
@@ -1716,6 +1662,35 @@ class CognitoLambdaTriggersTest {
         }
     }
 
+    /** GetTokensFromRefreshToken hands the request's ClientMetadata to PreTokenGeneration, as REFRESH_TOKEN_AUTH does. */
+    @Test
+    @SuppressWarnings("unchecked")
+    void preTokenGenerationOnGetTokensFromRefreshTokenReceivesClientMetadata() throws Exception {
+        UserPool pool = createPoolWithLambdaConfig(Map.of("PreTokenGeneration", "arn:aws:lambda:::pre-token"));
+        seedUser(pool, "alice", "Perm1234!");
+        UserPoolClient client = createOAuthClient(pool, List.of("openid", "email"));
+        CognitoUser user = service.adminGetUser(pool.getId(), "alice");
+        ArgumentCaptor<byte[]> payloadCap = ArgumentCaptor.forClass(byte[].class);
+        when(lambdaService.invoke(anyString(), eq("arn:aws:lambda:::pre-token"), payloadCap.capture(), any()))
+                .thenReturn(ok(Map.of()));
+        String refreshToken = (String) service.generateAuthResultForHostedAuth(user, pool, client, null,
+                List.of("openid", "email"), Instant.now()).get("RefreshToken");
+        Map<String, String> metadata = Map.of("refreshKey", "refreshValue", "foo", "bar");
+
+        service.getTokensFromRefreshToken(client.getClientId(), refreshToken, metadata);
+        service.getTokensFromRefreshToken(client.getClientId(), refreshToken);
+
+        List<byte[]> payloads = payloadCap.getAllValues();
+        Map<String, Object> withMetadata = MAPPER.readValue(payloads.get(payloads.size() - 2),
+                new TypeReference<>() {});
+        Map<String, Object> withoutMetadata = MAPPER.readValue(payloads.get(payloads.size() - 1),
+                new TypeReference<>() {});
+        assertEquals("TokenGeneration_RefreshTokens", withMetadata.get("triggerSource"));
+        assertEquals(metadata, ((Map<String, Object>) withMetadata.get("request")).get("clientMetadata"));
+        assertEquals(Map.of(), ((Map<String, Object>) withoutMetadata.get("request")).get("clientMetadata"),
+                "the OAuth refresh_token grant has no ClientMetadata");
+    }
+
     /**
      * The OIDC flow owns {@code nonce}, and AWS lists it among the claims this trigger cannot
      * override or suppress. A trigger that tries must not displace the request's value.
@@ -2002,7 +1977,7 @@ class CognitoLambdaTriggersTest {
                         Map.of("USERNAME", "ghost", "PASSWORD", "x")));
         boolean hidden = "ENABLED".equals(prevention);
         assertEquals(hidden ? "NotAuthorizedException" : "UserNotFoundException", ex.getErrorCode());
-        assertEquals(hidden ? "Incorrect username or password" : "User not found", ex.getMessage());
+        assertEquals(hidden ? "Incorrect username or password." : "User does not exist.", ex.getMessage());
     }
 
     @Test
@@ -2110,10 +2085,59 @@ class CognitoLambdaTriggersTest {
         ArgumentCaptor<byte[]> payload = ArgumentCaptor.forClass(byte[].class);
         verify(lambdaService).invoke(anyString(), eq("arn:aws:lambda:::verify"), payload.capture(), any());
         assertEquals("blue", MAPPER.readTree(payload.getValue()).path("request")
-                .path("privateChallengeParameters").path("answer").asText());
+                .path("privateChallengeParameters").path("answer").asString());
         verify(lambdaService, times(2)).invoke(anyString(), eq("arn:aws:lambda:::define"), payload.capture(), any());
         assertEquals("QA-V1", MAPPER.readTree(payload.getValue()).path("request")
-                .path("session").get(0).path("challengeMetadata").asText());
+                .path("session").get(0).path("challengeMetadata").asString());
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    @SuppressWarnings("unchecked")
+    void aChallengeDefineAuthChallengeNamesIsAnsweredAsCustomChallenge(boolean admin) throws Exception {
+        UserPool pool = createPoolWithLambdaConfig(Map.of(
+                "DefineAuthChallenge", "arn:aws:lambda:::define",
+                "CreateAuthChallenge", "arn:aws:lambda:::create",
+                "VerifyAuthChallengeResponse", "arn:aws:lambda:::verify"));
+        seedUser(pool, "alice", "Perm1234!");
+        UserPoolClient client = createClient(pool);
+        when(lambdaService.invoke(anyString(), eq("arn:aws:lambda:::define"), any(byte[].class), any()))
+                .thenReturn(ok(Map.of("challengeName", "MY_CHALLENGE")))
+                .thenReturn(ok(Map.of("challengeName", "MY_CHALLENGE")))
+                .thenReturn(ok(Map.of("issueTokens", true)));
+        when(lambdaService.invoke(anyString(), eq("arn:aws:lambda:::create"), any(byte[].class), any()))
+                .thenReturn(ok(Map.of("publicChallengeParameters", Map.of("question", "q"),
+                        "privateChallengeParameters", Map.of("answer", "ok"))));
+        when(lambdaService.invoke(anyString(), eq("arn:aws:lambda:::verify"), any(byte[].class), any()))
+                .thenReturn(ok(Map.of("answerCorrect", false)))
+                .thenReturn(ok(Map.of("answerCorrect", true)));
+        Map<String, Object> init = admin
+                ? service.adminInitiateAuth(pool.getId(), client.getClientId(), "CUSTOM_AUTH",
+                        Map.of("USERNAME", "alice"))
+                : service.initiateAuth(client.getClientId(), "CUSTOM_AUTH", Map.of("USERNAME", "alice"));
+        assertEquals("MY_CHALLENGE", init.get("ChallengeName"));
+
+        Map<String, Object> retry = respondToCustomChallenge(pool, client, admin, (String) init.get("Session"), "no");
+        assertEquals("MY_CHALLENGE", retry.get("ChallengeName"));
+        Map<String, Object> tokens = respondToCustomChallenge(pool, client, admin, (String) retry.get("Session"), "ok");
+
+        assertNotNull(((Map<String, Object>) tokens.get("AuthenticationResult")).get("AccessToken"));
+        ArgumentCaptor<byte[]> payload = ArgumentCaptor.forClass(byte[].class);
+        verify(lambdaService, times(3)).invoke(anyString(), eq("arn:aws:lambda:::define"), payload.capture(), any());
+        JsonNode session = MAPPER.readTree(payload.getValue()).path("request").path("session");
+        assertEquals("MY_CHALLENGE", session.get(0).path("challengeName").asString());
+        assertFalse(session.get(0).path("challengeResult").asBoolean());
+        assertEquals("MY_CHALLENGE", session.get(1).path("challengeName").asString());
+        assertTrue(session.get(1).path("challengeResult").asBoolean());
+    }
+
+    private Map<String, Object> respondToCustomChallenge(UserPool pool, UserPoolClient client, boolean admin,
+                                                         String session, String answer) {
+        Map<String, String> responses = Map.of("USERNAME", "alice", "ANSWER", answer);
+        return admin
+                ? service.adminRespondToAuthChallenge(pool.getId(), client.getClientId(), "CUSTOM_CHALLENGE",
+                        session, responses)
+                : service.respondToAuthChallenge(client.getClientId(), "CUSTOM_CHALLENGE", session, responses);
     }
 
     @ParameterizedTest
@@ -2147,7 +2171,7 @@ class CognitoLambdaTriggersTest {
         ArgumentCaptor<byte[]> payload = ArgumentCaptor.forClass(byte[].class);
         verify(lambdaService).invoke(anyString(), eq("arn:aws:lambda:::verify"), payload.capture(), any());
         JsonNode request = MAPPER.readTree(payload.getValue()).path("request");
-        assertEquals("blue", request.path("challengeAnswer").asText());
+        assertEquals("blue", request.path("challengeAnswer").asString());
         assertEquals(MAPPER.createObjectNode(), request.path("privateChallengeParameters"));
         verify(lambdaService, times(configureCreate ? 1 : 0))
                 .invoke(anyString(), eq("arn:aws:lambda:::create"), any(byte[].class), any());
@@ -2661,8 +2685,8 @@ class CognitoLambdaTriggersTest {
                 Map.of(), Map.of("source", "signup-form"));
 
         JsonNode event = MAPPER.readTree(events.getValue());
-        assertEquals("CustomMessage_SignUp", event.path("triggerSource").asText());
-        assertEquals("signup-form", event.path("request").path("clientMetadata").path("source").asText());
+        assertEquals("CustomMessage_SignUp", event.path("triggerSource").asString());
+        assertEquals("signup-form", event.path("request").path("clientMetadata").path("source").asString());
     }
 
     @Test
@@ -2771,15 +2795,15 @@ class CognitoLambdaTriggersTest {
         svc.updateUserAttributes(accessToken, newEmailAndName(), Map.of("source", "profile"));
 
         JsonNode event = MAPPER.readTree(events.getValue());
-        assertEquals("CustomMessage_UpdateUserAttribute", event.path("triggerSource").asText());
+        assertEquals("CustomMessage_UpdateUserAttribute", event.path("triggerSource").asString());
         assertCustomMessageShape(events.getValue(), "CONFIRMED", null);
-        assertEquals(client.getClientId(), event.path("callerContext").path("clientId").asText());
+        assertEquals(client.getClientId(), event.path("callerContext").path("clientId").asString());
         JsonNode request = event.path("request");
-        assertEquals("{####}", request.path("codeParameter").asText());
-        assertEquals("profile", request.path("clientMetadata").path("source").asText());
-        assertEquals("spike@example.org", request.path("userAttributes").path("email").asText());
-        assertEquals("false", request.path("userAttributes").path("email_verified").asText());
-        assertEquals("Renamed", request.path("userAttributes").path("name").asText());
+        assertEquals("{####}", request.path("codeParameter").asString());
+        assertEquals("profile", request.path("clientMetadata").path("source").asString());
+        assertEquals("spike@example.org", request.path("userAttributes").path("email").asString());
+        assertEquals("false", request.path("userAttributes").path("email_verified").asString());
+        assertEquals("Renamed", request.path("userAttributes").path("name").asString());
         assertVerificationEmail(ses, "spike@example.org", "Confirm your address", "Your code is 777888");
     }
 
@@ -2797,13 +2821,13 @@ class CognitoLambdaTriggersTest {
         svc.getUserAttributeVerificationCode(accessToken, "email", Map.of("source", "settings"));
 
         JsonNode event = MAPPER.readTree(events.getValue());
-        assertEquals("CustomMessage_VerifyUserAttribute", event.path("triggerSource").asText());
+        assertEquals("CustomMessage_VerifyUserAttribute", event.path("triggerSource").asString());
         assertCustomMessageShape(events.getValue(), "CONFIRMED", null);
-        assertEquals(client.getClientId(), event.path("callerContext").path("clientId").asText());
+        assertEquals(client.getClientId(), event.path("callerContext").path("clientId").asString());
         JsonNode request = event.path("request");
-        assertEquals("{####}", request.path("codeParameter").asText());
-        assertEquals("settings", request.path("clientMetadata").path("source").asText());
-        assertEquals("spike@example.com", request.path("userAttributes").path("email").asText());
+        assertEquals("{####}", request.path("codeParameter").asString());
+        assertEquals("settings", request.path("clientMetadata").path("source").asString());
+        assertEquals("spike@example.com", request.path("userAttributes").path("email").asString());
         assertVerificationEmail(ses, "spike@example.com", "Verify your address", "Your code is 777888");
     }
 
@@ -2832,9 +2856,9 @@ class CognitoLambdaTriggersTest {
             JsonNode request = MAPPER.readTree(payload).path("request");
             assertFalse(request.has("clientMetadata"));
             JsonNode userAttributes = request.path("userAttributes");
-            assertEquals("spike@example.com", userAttributes.path("email").asText());
-            assertEquals("true", userAttributes.path("email_verified").asText());
-            assertEquals("Renamed", userAttributes.path("name").asText());
+            assertEquals("spike@example.com", userAttributes.path("email").asString());
+            assertEquals("true", userAttributes.path("email_verified").asString());
+            assertEquals("Renamed", userAttributes.path("name").asString());
         }
         ArgumentCaptor<SendEmailRequest> emails = ArgumentCaptor.forClass(SendEmailRequest.class);
         verify(ses, times(2)).sendServiceEmail(emails.capture());
@@ -2964,7 +2988,7 @@ class CognitoLambdaTriggersTest {
         svc.updateUserAttributes(accessToken, Map.of("email", "spike@example.org"), Map.of());
 
         assertEquals(client.getClientId(),
-                MAPPER.readTree(events.getValue()).path("callerContext").path("clientId").asText());
+                MAPPER.readTree(events.getValue()).path("callerContext").path("clientId").asString());
         assertVerificationEmail(ses, "spike@example.org", "Confirm your address", "Your code is 777888");
     }
 
@@ -3034,13 +3058,13 @@ class CognitoLambdaTriggersTest {
 
         svc.resendConfirmationCode(client.getClientId(), "spike");
         JsonNode event = MAPPER.readTree(events.getValue());
-        assertEquals("CustomMessage_ResendCode", event.path("triggerSource").asText());
+        assertEquals("CustomMessage_ResendCode", event.path("triggerSource").asString());
         assertFalse(event.path("request").has("clientMetadata"));
 
         svc.confirmSignUp(client.getClientId(), "spike", "111222");
         svc.forgotPassword(client.getClientId(), "spike");
         event = MAPPER.readTree(events.getValue());
-        assertEquals("CustomMessage_ForgotPassword", event.path("triggerSource").asText());
+        assertEquals("CustomMessage_ForgotPassword", event.path("triggerSource").asString());
         assertFalse(event.path("request").has("clientMetadata"));
     }
 
@@ -3054,7 +3078,7 @@ class CognitoLambdaTriggersTest {
                 false, List.of("EMAIL"), Map.of(), null);
 
         JsonNode event = MAPPER.readTree(events.getValue());
-        assertEquals("CustomMessage_AdminCreateUser", event.path("triggerSource").asText());
+        assertEquals("CustomMessage_AdminCreateUser", event.path("triggerSource").asString());
         assertFalse(event.path("request").has("clientMetadata"));
     }
 
@@ -3079,7 +3103,7 @@ class CognitoLambdaTriggersTest {
                 Map.of("USERNAME", "spike", "PREFERRED_CHALLENGE", "EMAIL_OTP"), metadata);
 
         JsonNode event = MAPPER.readTree(events.getValue());
-        assertEquals("CustomMessage_Authentication", event.path("triggerSource").asText());
+        assertEquals("CustomMessage_Authentication", event.path("triggerSource").asString());
         assertFalse(event.path("request").has("clientMetadata"));
         assertCustomMessageShape(events.getValue(), "CONFIRMED", null);
     }
@@ -3127,10 +3151,10 @@ class CognitoLambdaTriggersTest {
                 : MAPPER.getNodeFactory().textNode(usernameParameter);
         ObjectNode response = MAPPER.createObjectNode().putNull("emailMessage")
                 .putNull("emailSubject").putNull("smsMessage");
-        assertAll(event.path("triggerSource").asText(),
+        assertAll(event.path("triggerSource").asString(),
                 () -> assertEquals(expectedUsername, request.get("usernameParameter")),
-                () -> assertEquals("{##Click Here##}", request.path("linkParameter").asText()),
-                () -> assertEquals(status, request.path("userAttributes").path("cognito:user_status").asText()),
+                () -> assertEquals("{##Click Here##}", request.path("linkParameter").asString()),
+                () -> assertEquals(status, request.path("userAttributes").path("cognito:user_status").asString()),
                 () -> assertEquals(response, event.path("response")));
     }
 

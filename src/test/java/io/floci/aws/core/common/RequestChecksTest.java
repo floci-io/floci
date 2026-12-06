@@ -1,8 +1,8 @@
 package io.floci.aws.core.common;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
 import org.junit.jupiter.api.Test;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
 
 import java.util.List;
 import java.util.Map;
@@ -13,7 +13,7 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 /** A JSON request is checked as the enforcement filter checks the same request made directly. */
 class RequestChecksTest {
 
-    private static final ObjectMapper MAPPER = new ObjectMapper();
+    private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
     private static final String APPLICATION = "arn:aws:emr-serverless:us-east-1:000000000000:/applications/a";
 
     private static List<RequestChecks.Check> checks(String operation, String body) throws Exception {
@@ -47,11 +47,47 @@ class RequestChecksTest {
                         "{\"applicationId\":\"a\",\"executionRoleArn\":\"" + role + "\",\"tags\":{\"team\":\"data\"}}"));
     }
 
+    /**
+     * A create whose tags need several tagging actions is checked for each with the tags, on the resource the page
+     * granting them names, as the Aurora User Guide has for a data group: "To add tags when you create a data group,
+     * grant rds:AddTagsToResource and rds:AddTagsToDataGroup on *". The create itself is checked on its cluster.
+     */
+    @Test
+    void aCreateWhoseTagsNeedSeveralTaggingActionsIsCheckedForEach() throws Exception {
+        Map<String, List<String>> tagged = Map.of("aws:RequestTag/team", List.of("data"), "aws:TagKeys", List.of("team"));
+        List<RequestChecks.Check> checks = checks("rds:CreateDataGroup", "{\"DBClusterIdentifier\":\"c\","
+                + "\"DataGroupIdentifier\":\"g\",\"Tags\":[{\"Key\":\"team\",\"Value\":\"data\"}]}");
+        assertEquals(List.of("rds:CreateDataGroup", "rds:AddTagsToDataGroup", "rds:AddTagsToResource"),
+                checks.stream().map(RequestChecks.Check::action).distinct().toList());
+        assertEquals(List.of(tagged), checks.stream().map(RequestChecks.Check::context).distinct().toList());
+        assertEquals(List.of("arn:aws:rds:us-east-1:000000000000:cluster:c"), checks.stream()
+                .filter(check -> check.action().equals("rds:CreateDataGroup")).map(RequestChecks.Check::resource)
+                .toList());
+        assertEquals(List.of("*", "*"), checks.stream().filter(check -> !check.action().equals("rds:CreateDataGroup"))
+                .map(RequestChecks.Check::resource).toList());
+    }
+
     /** An operation whose passed roles are read by hand, from a request of its own, is refused rather than misread. */
     @Test
     void anOperationPassingRolesReadByHandIsNotReadFromABody() {
+        IllegalArgumentException refused = assertThrows(IllegalArgumentException.class,
+                () -> checks("logs:PutAccountPolicy", "{\"policyName\":\"p\",\"policyType\":"
+                        + "\"SUBSCRIPTION_FILTER_POLICY\",\"policyDocument\":\"{\\\"RoleArn\\\":"
+                        + "\\\"arn:aws:iam::000000000000:role/r\\\"}\"}"));
+        assertEquals("logs:PutAccountPolicy passes roles read by hand, from a request of its own", refused.getMessage());
+    }
+
+    /**
+     * A create whose tags need either of two tagging actions is refused rather than misread, since no list of checks
+     * that must all pass says either: CreateLogGroup's API reference has "you must have either the logs:TagResource or
+     * logs:TagLogGroup permission". One carrying no tags needs neither.
+     */
+    @Test
+    void aCreateWhoseTagsNeedEitherOfTwoTaggingActionsIsNotReadFromABody() throws Exception {
         assertThrows(IllegalArgumentException.class,
-                () -> checks("states:CreateStateMachine", "{\"name\":\"m\",\"roleArn\":\"arn:aws:iam::000000000000:role/r\"}"));
+                () -> checks("logs:CreateLogGroup", "{\"logGroupName\":\"g\",\"tags\":{\"team\":\"data\"}}"));
+        assertEquals(List.of("logs:CreateLogGroup"), checks("logs:CreateLogGroup", "{\"logGroupName\":\"g\"}").stream()
+                .map(RequestChecks.Check::action).toList());
     }
 
     /** An operation the request-resource table does not read needs nothing here. */

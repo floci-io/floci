@@ -1,12 +1,12 @@
 package io.floci.aws.services.scheduler;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
+import io.floci.aws.core.common.JacksonConfig;
 import io.quarkus.test.junit.QuarkusTest;
 import org.junit.jupiter.api.MethodOrderer;
 import org.junit.jupiter.api.Order;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.TestMethodOrder;
+import tools.jackson.databind.JsonNode;
 
 import java.net.URLEncoder;
 import java.nio.charset.StandardCharsets;
@@ -289,7 +289,7 @@ class SchedulerIntegrationTest {
             .statusCode(200)
             .extract().asString();
         try {
-            JsonNode tree = new ObjectMapper().readTree(body);
+            JsonNode tree = JacksonConfig.jsonMapper().readTree(body);
             double creation = tree.get("CreationDate").asDouble();
             double lastMod = tree.get("LastModificationDate").asDouble();
             assertThat(lastMod, greaterThan(creation));

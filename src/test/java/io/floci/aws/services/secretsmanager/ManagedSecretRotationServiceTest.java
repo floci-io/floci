@@ -1,10 +1,10 @@
 package io.floci.aws.services.secretsmanager;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RegionResolver;
-import io.floci.aws.core.storage.InMemoryStorage;
 import io.floci.aws.services.secretsmanager.model.Secret;
+import io.floci.core.storage.InMemoryStorage;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
@@ -368,7 +368,7 @@ class ManagedSecretRotationServiceTest {
 
     private static SecretsManagerService service(ManagedSecretRotator owner) {
         return new SecretsManagerService(new InMemoryStorage<>(), 30,
-                new RegionResolver(REGION, "000000000000"), null, new ObjectMapper(), null, List.of(owner));
+                new RegionResolver(REGION, "000000000000"), null, JacksonConfig.jsonMapper(), null, List.of(owner));
     }
 
     private static Secret create(SecretsManagerService service) {

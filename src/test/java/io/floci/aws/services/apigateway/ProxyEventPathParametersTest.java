@@ -1,14 +1,18 @@
 package io.floci.aws.services.apigateway;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.services.apigatewayv2.proxy.HttpProxyInvoker;
+import io.floci.aws.testing.ParallelLocks;
 import jakarta.ws.rs.core.HttpHeaders;
 import jakarta.ws.rs.core.MultivaluedHashMap;
 import jakarta.ws.rs.core.UriInfo;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.parallel.ResourceAccessMode;
+import org.junit.jupiter.api.parallel.ResourceLock;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
 
 import java.net.URI;
 import java.util.ArrayList;
@@ -26,9 +30,10 @@ import static org.mockito.Mockito.when;
  * else. Integrations that validate the event against a strict schema
  * (additionalProperties: false) reject the request outright when an undeclared key appears.
  */
+@ResourceLock(value = ParallelLocks.PORTS, mode = ResourceAccessMode.READ)
 class ProxyEventPathParametersTest {
 
-    private static final ObjectMapper MAPPER = new ObjectMapper();
+    private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
 
     private ApiGatewayExecuteController controller;
     private HttpHeaders headers;
@@ -63,7 +68,7 @@ class ProxyEventPathParametersTest {
 
     private static List<String> keysOf(JsonNode node) {
         List<String> keys = new ArrayList<>();
-        node.fieldNames().forEachRemaining(keys::add);
+        node.propertyNames().iterator().forEachRemaining(keys::add);
         java.util.Collections.sort(keys);
         return keys;
     }
@@ -76,8 +81,8 @@ class ProxyEventPathParametersTest {
                 Map.of("claims", Map.of("sub", "subject-1", "token_use", "access")), null, null));
 
         JsonNode authorizer = event.path("requestContext").path("authorizer");
-        assertEquals("subject-1", authorizer.path("claims").path("sub").asText());
-        assertEquals("access", authorizer.path("claims").path("token_use").asText());
+        assertEquals("subject-1", authorizer.path("claims").path("sub").asString());
+        assertEquals("access", authorizer.path("claims").path("token_use").asString());
     }
 
     @Test
@@ -86,7 +91,7 @@ class ProxyEventPathParametersTest {
 
         assertEquals(List.of("datasetId"), keysOf(pp),
                 "a non-greedy resource must not receive an undeclared \"proxy\" key");
-        assertEquals("abc123", pp.get("datasetId").asText());
+        assertEquals("abc123", pp.get("datasetId").asString());
     }
 
     @Test
@@ -94,7 +99,7 @@ class ProxyEventPathParametersTest {
         JsonNode pp = pathParametersFor("/files/a/b/c", "/files/{proxy+}");
 
         assertEquals(List.of("proxy"), keysOf(pp));
-        assertEquals("a/b/c", pp.get("proxy").asText(),
+        assertEquals("a/b/c", pp.get("proxy").asString(),
                 "the greedy value is the remainder, not the whole request path");
     }
 
@@ -103,7 +108,7 @@ class ProxyEventPathParametersTest {
         JsonNode pp = pathParametersFor("/files/a/b", "/{proxy+}");
 
         assertEquals(List.of("proxy"), keysOf(pp));
-        assertEquals("files/a/b", pp.get("proxy").asText());
+        assertEquals("files/a/b", pp.get("proxy").asString());
     }
 
     @Test
@@ -111,7 +116,7 @@ class ProxyEventPathParametersTest {
         JsonNode pp = pathParametersFor("/assets/img/logo.png", "/assets/{rest+}");
 
         assertEquals(List.of("rest"), keysOf(pp));
-        assertEquals("img/logo.png", pp.get("rest").asText());
+        assertEquals("img/logo.png", pp.get("rest").asString());
     }
 
     @Test
@@ -120,7 +125,7 @@ class ProxyEventPathParametersTest {
                 "/v1/admin/catalog/{kind}/{name+}");
 
         assertEquals(List.of("kind", "name"), keysOf(pp));
-        assertEquals("scopes", pp.get("kind").asText());
-        assertEquals("teos/sur-df", pp.get("name").asText());
+        assertEquals("scopes", pp.get("kind").asString());
+        assertEquals("teos/sur-df", pp.get("name").asString());
     }
 }

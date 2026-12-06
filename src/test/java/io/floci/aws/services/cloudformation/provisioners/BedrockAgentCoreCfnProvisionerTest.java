@@ -1,9 +1,7 @@
 package io.floci.aws.services.cloudformation.provisioners;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ObjectNode;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.services.bedrockagentcorecontrol.BedrockAgentCoreControlService;
 import io.floci.aws.services.bedrockagentcorecontrol.BedrockAgentCoreMemoryService;
 import io.floci.aws.services.bedrockagentcorecontrol.model.AgentRuntime;
@@ -11,14 +9,20 @@ import io.floci.aws.services.bedrockagentcorecontrol.model.AgentRuntimeEndpoint;
 import io.floci.aws.services.bedrockagentcorecontrol.model.Memory;
 import io.floci.aws.services.cloudformation.CloudFormationTemplateEngine;
 import io.floci.aws.services.cloudformation.model.StackResource;
+import io.floci.aws.testutil.LogCapture;
 import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.time.Instant;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.logging.Level;
+import java.util.logging.LogRecord;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -57,7 +61,7 @@ class BedrockAgentCoreCfnProvisionerTest {
     private final BedrockAgentCoreControlService runtimes = mock(BedrockAgentCoreControlService.class);
     private final BedrockAgentCoreMemoryService memories = mock(BedrockAgentCoreMemoryService.class);
     private final BedrockAgentCoreCfnProvisioner provisioner = new BedrockAgentCoreCfnProvisioner(runtimes, memories);
-    private final ObjectMapper mapper = new ObjectMapper();
+    private final ObjectMapper mapper = JacksonConfig.jsonMapper();
 
     /** A real engine (conditions and intrinsics resolve as in a stack) with no conditions defined. */
     private ProvisionContext ctx(String priorPhysicalId) {
@@ -166,6 +170,31 @@ class BedrockAgentCoreCfnProvisionerTest {
         }
         props.putObject("Tags").put("team", tag);
         return props;
+    }
+
+    @Test
+    void unsupportedRuntimeHooksAndResourcesWarnOnceWithoutLoggingValues() {
+        when(runtimes.createAgentRuntime(any(), any(), any(), any(), any(), any(), any(), any(), any(), any()))
+                .thenReturn(runtime(null, Map.of()));
+        when(runtimes.arn(any(), eq(REGION))).thenReturn(RUNTIME_ARN);
+        ObjectNode props = runtimeProps(mapper, null, "agents");
+        props.putNull("HooksConfiguration");
+        props.putNull("ResourceConfigurations");
+        List<LogRecord> absent = LogCapture.capture(BedrockAgentCoreCfnProvisioner.class,
+                () -> provisioner.provision(resource("AWS::BedrockAgentCore::Runtime"), props, ctx(null)));
+        assertTrue(absent.stream().noneMatch(record -> record.getLevel().intValue() >= Level.WARNING.intValue()));
+        props.putObject("HooksConfiguration").put("private-value", "must-not-be-logged");
+        props.putObject("ResourceConfigurations").put("private-value", "must-not-be-logged");
+        List<LogRecord> logs = LogCapture.capture(BedrockAgentCoreCfnProvisioner.class, () -> {
+            provisioner.provision(resource("AWS::BedrockAgentCore::Runtime"), props, ctx(null));
+            provisioner.provision(resource("AWS::BedrockAgentCore::Runtime"), props, ctx(null));
+        });
+        for (String property : List.of("HooksConfiguration", "ResourceConfigurations")) {
+            assertEquals(1, logs.stream().filter(record -> record.getLevel().intValue() >= Level.WARNING.intValue()
+                    && LogCapture.formatted(record).contains("AWS::BedrockAgentCore::Runtime " + property
+                    + " is accepted but not stored")).count(), property);
+        }
+        assertTrue(logs.stream().noneMatch(record -> LogCapture.formatted(record).contains("must-not-be-logged")));
     }
 
     @Test

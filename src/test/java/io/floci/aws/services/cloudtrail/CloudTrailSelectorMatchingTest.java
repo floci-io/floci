@@ -1,7 +1,6 @@
 package io.floci.aws.services.cloudtrail;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ObjectNode;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
@@ -11,6 +10,7 @@ import io.floci.aws.services.iam.IamService;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.util.List;
 
@@ -160,12 +160,14 @@ class CloudTrailSelectorMatchingTest {
         assertTrue(CloudTrailService.isReadOnlyEvent("GetObject"));
         assertTrue(CloudTrailService.isReadOnlyEvent("HeadObject"));
         assertTrue(CloudTrailService.isReadOnlyEvent("ListObjects"));
-        assertTrue(CloudTrailService.isReadOnlyEvent("ListObjectsV2"));
         assertTrue(CloudTrailService.isReadOnlyEvent("GetObjectAcl"));
         assertTrue(CloudTrailService.isReadOnlyEvent("GetObjectTagging"));
-        assertTrue(CloudTrailService.isReadOnlyEvent("ListMultipartUploads"));
         assertTrue(CloudTrailService.isReadOnlyEvent("GetObjectAttributes"));
         assertTrue(CloudTrailService.isReadOnlyEvent("SelectObjectContent"));
+        assertTrue(CloudTrailService.isReadOnlyEvent("HeadBucket"));
+        assertTrue(CloudTrailService.isReadOnlyEvent("ListObjectVersions"));
+        assertTrue(CloudTrailService.isReadOnlyEvent("ListParts"));
+        assertTrue(CloudTrailService.isReadOnlyEvent("GetObjectLegalHold"));
     }
 
     @Test
@@ -173,7 +175,9 @@ class CloudTrailSelectorMatchingTest {
         assertFalse(CloudTrailService.isReadOnlyEvent("PutObject"));
         assertFalse(CloudTrailService.isReadOnlyEvent("DeleteObject"));
         assertFalse(CloudTrailService.isReadOnlyEvent("PutObjectAcl"));
-        assertFalse(CloudTrailService.isReadOnlyEvent("PutObjectRetention"));
+        assertFalse(CloudTrailService.isReadOnlyEvent("PutObjectLockRetention"));
+        assertFalse(CloudTrailService.isReadOnlyEvent("CopyObject"));
+        assertFalse(CloudTrailService.isReadOnlyEvent("DeleteObjects"));
         assertFalse(CloudTrailService.isReadOnlyEvent("CreateMultipartUpload"));
         assertFalse(CloudTrailService.isReadOnlyEvent("CompleteMultipartUpload"));
         assertFalse(CloudTrailService.isReadOnlyEvent("RestoreObject"));
@@ -243,7 +247,7 @@ class CloudTrailSelectorMatchingTest {
         List<ObjectNode> records = service.drainPendingRecords(
                 new CloudTrailService.TrailKey(REGION, "reads", REGION));
         assertEquals(List.of("SelectObjectContent", "GetObjectAttributes"),
-                records.stream().map(record -> record.path("eventName").asText()).toList());
+                records.stream().map(record -> record.path("eventName").asString()).toList());
         for (ObjectNode record : records) {
             assertTrue(record.path("readOnly").asBoolean(), record::toString);
         }
@@ -268,6 +272,6 @@ class CloudTrailSelectorMatchingTest {
         when(storageFactory.create(anyString(), anyString(), any()))
                 .thenReturn(AccountAwareStorageBackend.inMemory(ACCOUNT));
         return new CloudTrailService(storageFactory, new RegionResolver(defaultRegion, ACCOUNT),
-                mock(IamService.class), new ObjectMapper());
+                mock(IamService.class), JacksonConfig.jsonMapper());
     }
 }

@@ -16,8 +16,29 @@ import java.util.regex.Pattern;
  * answers differently: {@code json_extract_scalar} (NULL for an object or array, where DuckDB's
  * {@code json_extract_string} returns its text), {@code json_parse}, {@code json_format},
  * {@code json_size} and {@code is_json_scalar}. {@code json_extract} and {@code json_array_length}
- * are DuckDB's own and already answer as Trino does. DuckDB keeps macros and views apart, so a Glue
- * table named like one of them still gets its view.
+ * are DuckDB's own and already answer as Trino does. It also defines {@code from_iso8601_timestamp},
+ * which DuckDB lacks: a cast to {@code TIMESTAMP WITH TIME ZONE}, which reads an ISO 8601 calendar
+ * date with an optional time and offset, after giving a time written to the minute its seconds, and
+ * truncated to milliseconds, the precision of Trino's result. A value without an offset is read in
+ * the session's time zone, which the macros pin to UTC, Athena's: floci-duck's sessions default to
+ * UTC only because its container does. {@code with_timezone} is DuckDB's {@code timezone} with its
+ * arguments in Trino's order. A wall time a zone has twice, when its clocks go back, is the earlier
+ * instant on Trino and the later on DuckDB, so the macro first reads the wall time three hours before
+ * and adds the three hours back: that is the earlier instant when it shows the asked wall time, and
+ * otherwise DuckDB's own reading stands (a wall time the zone skips is the same instant on both).
+ * {@code AT TIME ZONE} and {@code at_timezone} go through a macro named {@code timezone}, the function
+ * DuckDB turns the operator into, which hides DuckDB's own (still reachable as
+ * {@code system.main.timezone}). DuckDB reads a timestamp without a zone as the zone's wall time; Trino
+ * reads it in the session's zone, UTC, and shows that instant in the asked zone, so the macro casts it to
+ * a zoned timestamp first. DuckDB keeps no zone on a value, so the answer is the zone's wall time as a
+ * zoned timestamp in UTC: {@code date}, {@code hour} and the like read it as Trino reads its zoned
+ * result, the type is Trino's, and zone {@code UTC} is exact, while any other zone shows as UTC and the
+ * instant is off by its offset. A date is refused as on Trino; a time, which Trino takes, is refused too.
+ * {@code to_iso8601} writes a date as it is, a timestamp with milliseconds and a zoned timestamp with
+ * a {@code Z} after them: the session is UTC and DuckDB keeps no zone on a value, so UTC is the only
+ * zone it can show. Both refuse an argument of a type Trino has no such function for, which DuckDB
+ * would otherwise cast. DuckDB keeps
+ * macros and views apart, so a Glue table named like one of them still gets its view.
  *
  * <p>{@link #translate} rewrites, outside string literals, quoted identifiers and comments:
  * <ul>
@@ -41,8 +62,16 @@ import java.util.regex.Pattern;
 final class TrinoSqlCompatibility {
 
     private static final String JSON_PATH = "regexp_replace(p, '\\[\\s*\"([^\"]*)\"\\s*\\]', '.\"\\1\"', 'g')";
+    private static final String ISO_8601_MILLIS = "%Y-%m-%dT%H:%M:%S.%g";
+    private static final String PLAIN_TIMESTAMP_TYPES = "'TIMESTAMP', 'TIMESTAMP_S', 'TIMESTAMP_MS', 'TIMESTAMP_NS'";
+    private static final String ZONED_TIMESTAMP_TYPE = "'TIMESTAMP WITH TIME ZONE'";
+    private static final String WALL_TIME = "CAST(t AS TIMESTAMP)";
+    private static final String DUCKDB_TIMEZONE = "system.main.timezone";
+    private static final String EARLIER_INSTANT =
+            DUCKDB_TIMEZONE + "(z, " + WALL_TIME + " - INTERVAL 3 HOUR) + INTERVAL 3 HOUR";
 
     static final String FUNCTION_MACROS = String.join("\n",
+            "SET TimeZone = 'UTC';",
             "CREATE OR REPLACE MACRO json_extract_scalar(j, p) AS CASE WHEN json_type(json_extract(j, "
                     + JSON_PATH + ")) IN ('OBJECT', 'ARRAY') THEN NULL ELSE json_extract_string(j, " + JSON_PATH
                     + ") END;",
@@ -54,6 +83,35 @@ final class TrinoSqlCompatibility {
                     + " WHEN json_type(json_extract(j, " + JSON_PATH + ")) = 'OBJECT'"
                     + " THEN len(json_keys(j, " + JSON_PATH + ")) ELSE 0 END AS BIGINT);",
             "CREATE OR REPLACE MACRO is_json_scalar(j) AS json_type(json(j)) NOT IN ('OBJECT', 'ARRAY');",
+            "CREATE OR REPLACE MACRO from_iso8601_timestamp(s) AS date_trunc('millisecond', CAST(regexp_replace(s, "
+                    + "'^(\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2})($|[Z+-])', '\\1:00\\2')"
+                    + " AS TIMESTAMP WITH TIME ZONE));",
+            "CREATE OR REPLACE MACRO with_timezone(t, z) AS CASE"
+                    + " WHEN typeof(t) NOT IN (" + PLAIN_TIMESTAMP_TYPES + ", 'DATE', '\"NULL\"')"
+                    + " THEN error('FUNCTION_NOT_FOUND: Unexpected parameters (' || lower(typeof(t))"
+                    + " || ', varchar) for function with_timezone."
+                    + " Expected: with_timezone(timestamp(p), varchar(x))')"
+                    + " WHEN " + DUCKDB_TIMEZONE + "(z, " + EARLIER_INSTANT + ") = " + WALL_TIME
+                    + " THEN " + EARLIER_INSTANT
+                    + " ELSE " + DUCKDB_TIMEZONE + "(z, " + WALL_TIME + ") END;",
+            "CREATE OR REPLACE MACRO timezone(z, t) AS CASE"
+                    + " WHEN typeof(t) IN ('TIME', 'TIME WITH TIME ZONE')"
+                    + " THEN error('NOT_SUPPORTED: AT TIME ZONE is not bridged for a time value')"
+                    + " WHEN typeof(t) NOT IN (" + PLAIN_TIMESTAMP_TYPES + ", " + ZONED_TIMESTAMP_TYPE + ", '\"NULL\"')"
+                    + " THEN error('TYPE_MISMATCH: Type of value must be a time or timestamp with or without"
+                    + " time zone (actual ' || lower(typeof(t)) || ')')"
+                    + " ELSE " + DUCKDB_TIMEZONE + "('UTC', " + DUCKDB_TIMEZONE
+                    + "(z, CAST(t AS TIMESTAMP WITH TIME ZONE))) END;",
+            "CREATE OR REPLACE MACRO at_timezone(t, z) AS timezone(z, t);",
+            "CREATE OR REPLACE MACRO to_iso8601(t) AS CASE"
+                    + " WHEN typeof(t) = 'DATE' THEN strftime(CAST(t AS DATE), '%Y-%m-%d')"
+                    + " WHEN typeof(t) = " + ZONED_TIMESTAMP_TYPE
+                    + " THEN strftime(CAST(t AS TIMESTAMP WITH TIME ZONE), '" + ISO_8601_MILLIS + "') || 'Z'"
+                    + " WHEN typeof(t) IN (" + PLAIN_TIMESTAMP_TYPES + ", '\"NULL\"')"
+                    + " THEN strftime(" + WALL_TIME + ", '" + ISO_8601_MILLIS + "')"
+                    + " ELSE error('FUNCTION_NOT_FOUND: Unexpected parameters (' || lower(typeof(t))"
+                    + " || ') for function to_iso8601. Expected: to_iso8601(date),"
+                    + " to_iso8601(timestamp(p) with time zone), to_iso8601(timestamp(p))') END;",
             "");
 
     private static final List<String> CAST_FUNCTIONS = List.of("TRY_CAST", "CAST");

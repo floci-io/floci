@@ -15,12 +15,12 @@ import jakarta.enterprise.inject.Instance;
 import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
 
-import java.time.Clock;
 import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
@@ -33,8 +33,10 @@ public class SpectrumQueryPreparation {
     private static final Logger LOG = Logger.getLogger(SpectrumQueryPreparation.class);
     private static final String DUPLICATE_SCHEMA = "42P06";
     private static final String UNDEFINED_FUNCTION = "42883";
-    /** Where an unqualified function lands: the default search path of a Redshift database resolves to it. */
+    private static final String INVALID_SCHEMA_NAME = "3F000";
+    /** Fallback when checking an unqualified DROP FUNCTION without a live backend session. */
     private static final String DEFAULT_FUNCTION_SCHEMA = "public";
+    static final String CURRENT_SCHEMA_SQL = "SELECT pg_catalog.current_schema()";
     private static final Pattern JOIN = Pattern.compile("\\bJOIN\\b", Pattern.CASE_INSENSITIVE);
     // Each batch is inserted on its own, so a view that groups or aggregates would keep a partial row per batch.
     private static final Pattern AGGREGATE = Pattern.compile(
@@ -45,7 +47,9 @@ public class SpectrumQueryPreparation {
     private final KinesisSchemaRegistry kinesisSchemas;
     private final MskSchemaRegistry mskSchemas;
     private final ExternalFunctionRegistry functions;
+    private final LambdaUdfEvaluator udfEvaluator;
     private final KinesisStreamingViews views;
+    private final MskStreamingViews mskViews;
     private final ExternalTableMaterializer materializer;
     private final ExternalStatementParser parser;
     private final GlueService glue;
@@ -53,6 +57,7 @@ public class SpectrumQueryPreparation {
     private final ExternalCatalogLocks catalogLocks;
     /** The Region of an account's cluster, by its identifier; null when it isn't known. */
     private final BiFunction<String, String, String> clusterRegion;
+    private final IntegrationDatabaseCreator integrationDatabases;
     /** What to bind once the statement that created each schema has committed, by backend. */
     private final Map<BackendSql, List<Runnable>> pendingBindings = new ConcurrentHashMap<>();
 
@@ -71,12 +76,16 @@ public class SpectrumQueryPreparation {
     @Inject
     public SpectrumQueryPreparation(ExternalCatalogRegistry registry, KinesisSchemaRegistry kinesisSchemas,
                                     MskSchemaRegistry mskSchemas, ExternalFunctionRegistry functions,
+                                    LambdaUdfEvaluator udfEvaluator,
                                     ExternalTableMaterializer materializer, ExternalStatementParser parser,
                                     GlueService glue, ExternalMetadataWriter metadata,
                                     ExternalCatalogLocks catalogLocks, KinesisStreamingViews views,
-                                    Instance<RedshiftService> redshift) {
-        this(registry, kinesisSchemas, mskSchemas, functions, materializer, parser, glue, metadata, catalogLocks,
-                views, (accountId, clusterIdentifier) -> redshift.get().clusterRegion(accountId, clusterIdentifier).orElse(null));
+                                    MskStreamingViews mskViews, Instance<RedshiftService> redshift,
+                                    Instance<IntegrationDatabaseCreator> integrationDatabases) {
+        this(registry, kinesisSchemas, mskSchemas, functions, udfEvaluator, materializer, parser, glue, metadata,
+                catalogLocks, views, mskViews,
+                (accountId, clusterIdentifier) -> redshift.get().clusterRegion(accountId, clusterIdentifier).orElse(null),
+                (statement, session, backend) -> integrationDatabases.get().create(statement, session, backend));
     }
 
     SpectrumQueryPreparation(ExternalCatalogRegistry registry, ExternalTableMaterializer materializer,
@@ -93,9 +102,7 @@ public class SpectrumQueryPreparation {
         this(registry, kinesisSchemas,
                 new MskSchemaRegistry(AccountAwareStorageBackend.<MskSchemaBinding>inMemory("000000000000")),
                 inMemoryFunctions(), materializer, parser, glue, metadata, catalogLocks,
-                new KinesisStreamingViews(new KinesisViewRegistry(
-                        AccountAwareStorageBackend.<KinesisViewBinding>inMemory("000000000000")),
-                        null, null, null, Clock.systemUTC()), clusterRegion);
+                KinesisStreamingViews.inMemory(), clusterRegion);
     }
 
     SpectrumQueryPreparation(ExternalCatalogRegistry registry, KinesisSchemaRegistry kinesisSchemas,
@@ -116,8 +123,57 @@ public class SpectrumQueryPreparation {
                              ExternalTableMaterializer materializer, ExternalStatementParser parser,
                              GlueService glue, ExternalMetadataWriter metadata, ExternalCatalogLocks catalogLocks,
                              KinesisStreamingViews views, BiFunction<String, String, String> clusterRegion) {
+        this(registry, kinesisSchemas, mskSchemas, functions, materializer, parser, glue, metadata, catalogLocks,
+                views, MskStreamingViews.inMemory(), clusterRegion);
+    }
+
+    SpectrumQueryPreparation(ExternalCatalogRegistry registry, KinesisSchemaRegistry kinesisSchemas,
+                             MskSchemaRegistry mskSchemas, ExternalFunctionRegistry functions,
+                             ExternalTableMaterializer materializer, ExternalStatementParser parser,
+                             GlueService glue, ExternalMetadataWriter metadata, ExternalCatalogLocks catalogLocks,
+                             KinesisStreamingViews views, MskStreamingViews mskViews,
+                             BiFunction<String, String, String> clusterRegion) {
+        this(registry, kinesisSchemas, mskSchemas, functions,
+                new LambdaUdfEvaluator(functions, unconfiguredUdfInvoker()),
+                materializer, parser, glue, metadata, catalogLocks, views, mskViews, clusterRegion);
+    }
+
+    private static LambdaUdfInvoker unconfiguredUdfInvoker() {
+        return new LambdaUdfInvoker(null, null, null, null, null, null) {
+            @Override
+            public List<String> invoke(ExternalFunctionBinding function, SpectrumSession session, String clusterRegion,
+                                       String user, long queryId, List<List<String>> rows) {
+                throw new SpectrumSqlException("XX000", "Lambda UDF invoker is not configured");
+            }
+        };
+    }
+
+    SpectrumQueryPreparation(ExternalCatalogRegistry registry, KinesisSchemaRegistry kinesisSchemas,
+                             MskSchemaRegistry mskSchemas, ExternalFunctionRegistry functions,
+                             LambdaUdfEvaluator udfEvaluator,
+                             ExternalTableMaterializer materializer, ExternalStatementParser parser,
+                             GlueService glue, ExternalMetadataWriter metadata, ExternalCatalogLocks catalogLocks,
+                             KinesisStreamingViews views, MskStreamingViews mskViews,
+                             BiFunction<String, String, String> clusterRegion) {
+        this(registry, kinesisSchemas, mskSchemas, functions, udfEvaluator, materializer, parser, glue, metadata,
+                catalogLocks, views, mskViews, clusterRegion, (statement, session, backend) -> {
+                    throw new SpectrumSqlException("0A000", "CREATE DATABASE ... FROM INTEGRATION is not supported");
+                });
+    }
+
+    SpectrumQueryPreparation(ExternalCatalogRegistry registry, KinesisSchemaRegistry kinesisSchemas,
+                             MskSchemaRegistry mskSchemas, ExternalFunctionRegistry functions,
+                             LambdaUdfEvaluator udfEvaluator,
+                             ExternalTableMaterializer materializer, ExternalStatementParser parser,
+                             GlueService glue, ExternalMetadataWriter metadata, ExternalCatalogLocks catalogLocks,
+                             KinesisStreamingViews views, MskStreamingViews mskViews,
+                             BiFunction<String, String, String> clusterRegion,
+                             IntegrationDatabaseCreator integrationDatabases) {
+        this.integrationDatabases = integrationDatabases;
         this.functions = functions;
+        this.udfEvaluator = Objects.requireNonNull(udfEvaluator, "udfEvaluator must not be null");
         this.views = views;
+        this.mskViews = mskViews;
         this.clusterRegion = clusterRegion;
         this.registry = registry;
         this.kinesisSchemas = kinesisSchemas;
@@ -148,20 +204,59 @@ public class SpectrumQueryPreparation {
      * where it is unusable; null {@code parameters} means the statement is only being parsed, with no values yet.
      */
     public boolean prepare(String sql, SpectrumSession session, BackendSql backend, List<String> parameters) {
+        return prepare(sql, session, backend, parameters, true);
+    }
+
+    /**
+     * Prepares Spectrum external tables and DDL without running Lambda UDF collect passes, used during Extended Query
+     * {@code Bind} so UDF preparation runs per portal at {@code Execute} time.
+     */
+    public boolean prepareTables(String sql, SpectrumSession session, BackendSql backend, List<String> parameters) {
+        return prepare(sql, session, backend, parameters, false);
+    }
+
+    /**
+     * Evaluates Lambda UDF calls for a bound Extended Query portal right before {@code Execute}.
+     */
+    public boolean prepareExternalFunctions(String sql, SpectrumSession session, BackendSql backend,
+                                            List<String> parameters, BackendSql.RawParameters rawParameters) {
         try {
             return RequestScopes.callAs(session.accountId(), catalogRegion(session),
-                    () -> prepareInScope(sql, session, backend, parameters));
+                    () -> udfEvaluator.prepare(sql, session, backend, parameters, rawParameters,
+                            catalogRegion(session)));
         } catch (AwsException exception) {
-            String state = switch (exception.getErrorCode()) {
-                case "AlreadyExistsException" -> "42P07";
-                case "EntityNotFoundException" -> "42P01";
-                case "ResourceNotFoundException" -> "42P01";
-                case "AccessDenied", "AccessDeniedException" -> "42501";
-                case "InvalidInputException" -> "42601";
-                default -> "58030";
-            };
-            throw new SpectrumSqlException(state, exception.getMessage());
+            throw toSpectrumSqlException(exception);
         }
+    }
+
+    public boolean referencesExternalFunction(String sql, SpectrumSession session) {
+        return udfEvaluator.referencesExternalFunction(sql, session);
+    }
+
+    public void resetUdfState(BackendSql backend) {
+        udfEvaluator.resetState(backend);
+    }
+
+    private boolean prepare(String sql, SpectrumSession session, BackendSql backend, List<String> parameters,
+                            boolean includeUdfs) {
+        try {
+            return RequestScopes.callAs(session.accountId(), catalogRegion(session),
+                    () -> prepareInScope(sql, session, backend, parameters, includeUdfs));
+        } catch (AwsException exception) {
+            throw toSpectrumSqlException(exception);
+        }
+    }
+
+    private static SpectrumSqlException toSpectrumSqlException(AwsException exception) {
+        String state = switch (exception.getErrorCode()) {
+            case "AlreadyExistsException" -> "42P07";
+            case "EntityNotFoundException" -> "42P01";
+            case "ResourceNotFoundException" -> "42P01";
+            case "AccessDenied", "AccessDeniedException" -> "42501";
+            case "InvalidInputException" -> "42601";
+            default -> "58030";
+        };
+        return new SpectrumSqlException(state, exception.getMessage());
     }
 
     public boolean referencesExternal(String sql, SpectrumSession session) {
@@ -172,19 +267,29 @@ public class SpectrumQueryPreparation {
                 || !ExternalReferenceScanner.scan(sql, kinesisSchemaNames).isEmpty()
                 || !ExternalReferenceScanner.scan(sql, mskSchemaNames).isEmpty()
                 || ExternalReferenceScanner.writeTarget(sql,
-                        externalSchemaNames(schemas, kinesisSchemaNames, mskSchemaNames)).isPresent();
+                        externalSchemaNames(schemas, kinesisSchemaNames, mskSchemaNames)).isPresent()
+                || udfEvaluator.referencesExternalFunction(sql, session);
+    }
+
+    public boolean needsBackendForDdl(String sql, SpectrumSession session) {
+        return parser.parse(sql).orElse(null) instanceof ExternalStatement.DropFunction function
+                && function.schemaName() == null
+                && functions.hasFunctionNamed(session, function.functionName(), function.argumentTypes());
     }
 
     public boolean handlesDdl(String sql, SpectrumSession session) {
+        return handlesDdl(sql, session, null);
+    }
+
+    public boolean handlesDdl(String sql, SpectrumSession session, BackendSql backend) {
         ExternalStatement statement = parser.parse(sql).orElse(null);
         return switch (statement) {
             case ExternalStatement.CreateSchema ignored -> true;
             case ExternalStatement.CreateKinesisSchema ignored -> true;
             case ExternalStatement.CreateMskSchema ignored -> true;
             case ExternalStatement.CreateFunction ignored -> true;
-            case ExternalStatement.DropFunction function -> functions.findFunction(session,
-                    schemaOrDefault(function.schemaName()), function.functionName(),
-                    function.argumentTypes()).isPresent();
+            case ExternalStatement.CreateIntegrationDatabase ignored -> true;
+            case ExternalStatement.DropFunction function -> findFunctionToDrop(function, session, backend).isPresent();
             case ExternalStatement.CreateTable table -> session.inTransaction()
                     || bindingsOf(registry, session).containsKey(table.schemaName())
                     || bindingsOf(kinesisSchemas, session).containsKey(table.schemaName())
@@ -198,9 +303,11 @@ public class SpectrumQueryPreparation {
             case ExternalStatement.CreateStreamingView view -> streamSource(view.select(), session).isPresent()
                     || !ExternalReferenceScanner.scan(view.select(), bindingsOf(mskSchemas, session).keySet()).isEmpty();
             case ExternalStatement.RefreshView view ->
-                    views.find(session, view.viewSchema(), view.viewName()).isPresent();
+                    views.find(session, view.viewSchema(), view.viewName()).isPresent()
+                            || mskViews.find(session, view.viewSchema(), view.viewName()).isPresent();
             case ExternalStatement.DropView view ->
-                    views.find(session, view.viewSchema(), view.viewName()).isPresent();
+                    views.find(session, view.viewSchema(), view.viewName()).isPresent()
+                            || mskViews.find(session, view.viewSchema(), view.viewName()).isPresent();
             case null -> false;
         };
     }
@@ -215,11 +322,13 @@ public class SpectrumQueryPreparation {
             case ExternalStatement.DropView ignored -> "DROP MATERIALIZED VIEW";
             case ExternalStatement.CreateFunction ignored -> "CREATE FUNCTION";
             case ExternalStatement.DropFunction ignored -> "DROP FUNCTION";
+            case ExternalStatement.CreateIntegrationDatabase ignored -> "CREATE DATABASE";
             case null, default -> "CREATE EXTERNAL";
         };
     }
 
-    private boolean prepareInScope(String sql, SpectrumSession session, BackendSql backend, List<String> parameters) {
+    private boolean prepareInScope(String sql, SpectrumSession session, BackendSql backend, List<String> parameters,
+                                   boolean includeUdfs) {
         Optional<ExternalStatement> statement = parser.parse(sql);
         if (statement.orElse(null) instanceof ExternalStatement.CreateSchema schema) {
             return createSchema(schema, session, backend);
@@ -236,28 +345,49 @@ public class SpectrumQueryPreparation {
         if (statement.orElse(null) instanceof ExternalStatement.DropFunction function) {
             return dropFunction(function, session, backend);
         }
+        if (statement.orElse(null) instanceof ExternalStatement.CreateIntegrationDatabase database) {
+            if (session.inTransaction()) {
+                throw new SpectrumSqlException("25001", "CREATE DATABASE cannot run inside a transaction block");
+            }
+            integrationDatabases.create(database, session, backend);
+            return true;
+        }
         Map<String, KinesisSchemaBinding> kinesis = bindingsOf(kinesisSchemas, session);
         Map<String, MskSchemaBinding> msk = bindingsOf(mskSchemas, session);
         if (statement.orElse(null) instanceof ExternalStatement.DropSchema schema
                 && kinesis.containsKey(schema.schemaName())) {
             rejectTransaction(session);
+            List<KinesisViewBinding> dependents = views.overSchema(session, schema.schemaName());
             dropStreamingSchema(schema, kinesis.get(schema.schemaName()), kinesisSchemas,
-                    views.overSchema(session, schema.schemaName()), session, backend);
+                    dependents.stream().map(dependent -> StreamingViewSupport.dropSql(dependent.viewSchema(), dependent.viewName(), true, true)).toList(),
+                    () -> dependents.forEach(views::unbindIfCurrent), session, backend);
             return true;
         }
         if (statement.orElse(null) instanceof ExternalStatement.DropSchema schema
                 && msk.containsKey(schema.schemaName())) {
             rejectTransaction(session);
-            dropStreamingSchema(schema, msk.get(schema.schemaName()), mskSchemas, List.of(), session, backend);
+            // no view may be created between reading the schema's views and dropping it, or its binding would outlive it
+            mskViews.exclusivelyOnSchema(session, schema.schemaName(), () -> {
+                List<MskViewBinding> dependents = mskViews.overSchema(session, schema.schemaName());
+                dropStreamingSchema(schema, msk.get(schema.schemaName()), mskSchemas,
+                        dependents.stream().map(dependent -> StreamingViewSupport.dropSql(dependent.viewSchema(), dependent.viewName(), true, true)).toList(),
+                        () -> dependents.forEach(mskViews::unbindIfCurrent), session, backend);
+            });
             return true;
         }
         if (statement.orElse(null) instanceof ExternalStatement.CreateStreamingView view) {
-            if (!ExternalReferenceScanner.scan(view.select(), msk.keySet()).isEmpty()) {
+            boolean overKinesis = !ExternalReferenceScanner.scan(view.select(), kinesis.keySet()).isEmpty();
+            boolean overMsk = !ExternalReferenceScanner.scan(view.select(), msk.keySet()).isEmpty();
+            if (overKinesis && overMsk) {
                 throw new SpectrumSqlException("0A000",
-                        "Streaming materialized views over MSK external schemas are not supported");
+                        "A streaming materialized view reads exactly one stream or topic");
             }
-            if (!ExternalReferenceScanner.scan(view.select(), kinesis.keySet()).isEmpty()) {
+            if (overKinesis) {
                 createStreamingView(view, kinesis, session, backend);
+                return true;
+            }
+            if (overMsk) {
+                createMskStreamingView(view, msk, session, backend);
                 return true;
             }
         }
@@ -267,12 +397,23 @@ public class SpectrumQueryPreparation {
                 refreshStreamingView(view.get(), kinesis, session, backend);
                 return true;
             }
+            Optional<MskViewBinding> mskView = mskViews.find(session, refresh.viewSchema(), refresh.viewName());
+            if (mskView.isPresent()) {
+                refreshMskStreamingView(mskView.get(), msk, session, backend);
+                return true;
+            }
         }
         if (statement.orElse(null) instanceof ExternalStatement.DropView drop) {
             Optional<KinesisViewBinding> view = views.find(session, drop.viewSchema(), drop.viewName());
             if (view.isPresent()) {
                 rejectTransaction(session);
                 views.drop(view.get(), drop.ifExists(), drop.cascade(), backend);
+                return true;
+            }
+            Optional<MskViewBinding> mskView = mskViews.find(session, drop.viewSchema(), drop.viewName());
+            if (mskView.isPresent()) {
+                rejectTransaction(session);
+                mskViews.drop(mskView.get(), drop.ifExists(), drop.cascade(), backend);
                 return true;
             }
         }
@@ -349,6 +490,9 @@ public class SpectrumQueryPreparation {
                     metadata.refresh(backend, session.accountId(), binding);
                 }
             }
+        }
+        if (includeUdfs) {
+            udfEvaluator.prepare(sql, session, backend, parameters, catalogRegion(session));
         }
         return false;
     }
@@ -550,13 +694,12 @@ public class SpectrumQueryPreparation {
     }
 
     /**
-     * Creates the stub function the backend holds and remembers what the statement declared. The stub refuses every
-     * call with {@code 0A000}: the backend cannot reach Lambda, so evaluating a call is not wired yet.
+     * Creates the plpgsql stub function the backend holds and remembers what the statement declared.
      */
     private boolean createFunction(ExternalStatement.CreateFunction function, SpectrumSession session,
                                    BackendSql backend) {
         rejectTransaction(session);
-        String schema = schemaOrDefault(function.schemaName());
+        String schema = function.schemaName() != null ? function.schemaName() : currentSchema(backend);
         ExternalFunctionBinding binding = new ExternalFunctionBinding(session.accountId(), session.clusterKey(),
                 session.databaseName(), schema, function.functionName(), function.argumentTypes(),
                 function.returnType(), function.volatility(), function.lambdaFunction(), function.iamRoleArn(),
@@ -566,7 +709,7 @@ public class SpectrumQueryPreparation {
         // The backend still decides whether the return type differs on a replace (42P13).
         boolean replace = function.orReplace() && functions.findFunction(session, schema, function.functionName(),
                 function.argumentTypes()).isPresent();
-        backend.execute(stubSql(function, schema, replace));
+        backend.execute(LambdaUdfEvaluator.stubSql(function, schema, replace));
         try {
             functions.replace(binding);
         } catch (RuntimeException exception) {
@@ -583,13 +726,12 @@ public class SpectrumQueryPreparation {
     }
 
     private boolean dropFunction(ExternalStatement.DropFunction function, SpectrumSession session, BackendSql backend) {
-        rejectTransaction(session);
-        String schema = schemaOrDefault(function.schemaName());
-        Optional<ExternalFunctionBinding> binding = functions.findFunction(session, schema, function.functionName(),
-                function.argumentTypes());
+        Optional<ExternalFunctionBinding> binding = findFunctionToDrop(function, session, backend);
         if (binding.isEmpty()) {
             return false;
         }
+        rejectTransaction(session);
+        String schema = binding.get().schemaName();
         try {
             backend.execute(dropStubSql(schema, function.functionName(), function.argumentTypes(),
                     function.ifExists(), function.cascade()));
@@ -604,31 +746,53 @@ public class SpectrumQueryPreparation {
         return true;
     }
 
-    private static String schemaOrDefault(String schemaName) {
-        return schemaName == null ? DEFAULT_FUNCTION_SCHEMA : schemaName;
+    private Optional<ExternalFunctionBinding> findFunctionToDrop(ExternalStatement.DropFunction function,
+                                                                 SpectrumSession session, BackendSql backend) {
+        if (function.schemaName() != null) {
+            return functions.findFunction(session, function.schemaName(), function.functionName(),
+                    function.argumentTypes());
+        }
+        if (!functions.hasFunctionNamed(session, function.functionName(), function.argumentTypes())) {
+            return Optional.empty();
+        }
+        if (backend == null) {
+            return functions.findFunction(session, DEFAULT_FUNCTION_SCHEMA, function.functionName(),
+                    function.argumentTypes());
+        }
+        Optional<String> resolved = backend.queryString(resolveFunctionSchemaSql(
+                function.functionName(), function.argumentTypes()));
+        if (resolved.isPresent()) {
+            return functions.findFunction(session, resolved.get(), function.functionName(), function.argumentTypes());
+        }
+        // The stub may already be gone; check the current schema so a stale binding is cleared when DROP fails (42883).
+        return currentSchemaOf(backend)
+                .flatMap(schema -> functions.findFunction(session, schema, function.functionName(),
+                        function.argumentTypes()));
     }
 
-    private static String stubSql(ExternalStatement.CreateFunction function, String schema, boolean replace) {
-        // The message is an argument, not the format string, so a % in a quoted name is not read as a placeholder.
-        String body = "BEGIN RAISE EXCEPTION '%', "
-                + PostgresWire.quoteLiteral("External function " + schema + "." + function.functionName()
-                        + " cannot be called: invoking Lambda from SQL is not supported yet")
-                + " USING ERRCODE = '0A000'; END";
-        return "CREATE " + (replace ? "OR REPLACE " : "") + "FUNCTION "
-                + signature(schema, function.functionName(), function.argumentTypes())
-                + " RETURNS " + function.returnType() + " LANGUAGE plpgsql " + function.volatility() + " AS "
-                + PostgresWire.quoteLiteral(body);
+    private static String currentSchema(BackendSql backend) {
+        return currentSchemaOf(backend).orElseThrow(() -> new SpectrumSqlException(INVALID_SCHEMA_NAME,
+                "no schema has been selected to create in"));
+    }
+
+    /** The session's current schema, empty when the search_path selects none. */
+    private static Optional<String> currentSchemaOf(BackendSql backend) {
+        return backend.queryString(CURRENT_SCHEMA_SQL).filter(schema -> !schema.isEmpty());
+    }
+
+    static String resolveFunctionSchemaSql(String functionName, List<String> argumentTypes) {
+        String signature = ExternalTableMaterializer.quote(functionName)
+                + "(" + String.join(", ", argumentTypes) + ")";
+        return "SELECT n.nspname FROM pg_catalog.pg_proc p "
+                + "JOIN pg_catalog.pg_namespace n ON n.oid = p.pronamespace "
+                + "WHERE p.oid = pg_catalog.to_regprocedure(" + PostgresWire.quoteLiteral(signature) + ")";
     }
 
     private static String dropStubSql(String schema, String functionName, List<String> argumentTypes,
                                       boolean ifExists, boolean cascade) {
-        return "DROP FUNCTION " + (ifExists ? "IF EXISTS " : "") + signature(schema, functionName, argumentTypes)
+        return "DROP FUNCTION " + (ifExists ? "IF EXISTS " : "")
+                + LambdaUdfEvaluator.signature(schema, functionName, argumentTypes)
                 + (cascade ? " CASCADE" : " RESTRICT");
-    }
-
-    private static String signature(String schema, String functionName, List<String> argumentTypes) {
-        return ExternalTableMaterializer.quote(schema) + "." + ExternalTableMaterializer.quote(functionName)
-                + "(" + String.join(", ", argumentTypes) + ")";
     }
 
     /** A name is taken when any kind of external schema already holds it. */
@@ -676,14 +840,15 @@ public class SpectrumQueryPreparation {
 
     private <B extends SchemaBinding> void dropStreamingSchema(ExternalStatement.DropSchema statement, B binding,
                                                                SchemaBindingRegistry<B> schemaRegistry,
-                                                               List<KinesisViewBinding> dependents,
+                                                               List<String> dropDependentSql,
+                                                               Runnable unbindDependents,
                                                                SpectrumSession session, BackendSql backend) {
         requireSchemaOwner(backend, binding.schemaName());
         // CASCADE takes the streaming views that read the schema with it; RESTRICT stops on their staging tables.
         StringBuilder dropViews = new StringBuilder();
         if (statement.cascade()) {
-            for (KinesisViewBinding dependent : dependents) {
-                dropViews.append(KinesisStreamingViews.dropSql(dependent, true, true)).append("; ");
+            for (String dropDependent : dropDependentSql) {
+                dropViews.append(dropDependent).append("; ");
             }
         }
         // One implicit PostgreSQL transaction keeps the local schema and its SVV metadata in sync.
@@ -691,7 +856,7 @@ public class SpectrumQueryPreparation {
                 + ExternalTableMaterializer.quote(binding.schemaName()) + (statement.cascade() ? " CASCADE" : " RESTRICT")
                 + "; " + metadata.purgeSql(binding.schemaName()));
         if (statement.cascade()) {
-            dependents.forEach(views::unbindIfCurrent);
+            unbindDependents.run();
         }
         // a concurrent drop and re-create of the name may have bound a newer schema meanwhile
         if (binding.equals(schemaRegistry.find(session.accountId(), session.clusterKey(), session.databaseName(),
@@ -708,6 +873,30 @@ public class SpectrumQueryPreparation {
     private void createStreamingView(ExternalStatement.CreateStreamingView view,
                                      Map<String, KinesisSchemaBinding> kinesis,
                                      SpectrumSession session, BackendSql backend) {
+        requireStreamingViewShape(view, session);
+        Set<ExternalReferenceScanner.Reference> streams =
+                ExternalReferenceScanner.scan(view.select(), kinesis.keySet());
+        if (streams.size() != 1) {
+            throw new SpectrumSqlException("0A000", "A streaming materialized view reads exactly one stream");
+        }
+        ExternalReferenceScanner.Reference stream = streams.iterator().next();
+        views.create(view, stream.table(), kinesis.get(stream.schema()), session, catalogRegion(session), backend);
+    }
+
+    private void createMskStreamingView(ExternalStatement.CreateStreamingView view,
+                                        Map<String, MskSchemaBinding> msk,
+                                        SpectrumSession session, BackendSql backend) {
+        requireStreamingViewShape(view, session);
+        Set<ExternalReferenceScanner.Reference> topics = ExternalReferenceScanner.scan(view.select(), msk.keySet());
+        if (topics.size() != 1) {
+            throw new SpectrumSqlException("0A000", "A streaming materialized view reads exactly one topic");
+        }
+        ExternalReferenceScanner.Reference topic = topics.iterator().next();
+        mskViews.create(view, topic.table(), msk.get(topic.schema()), session, backend);
+    }
+
+    /** What a streaming view over any source must satisfy, before the source is looked at. */
+    private static void requireStreamingViewShape(ExternalStatement.CreateStreamingView view, SpectrumSession session) {
         if (session.inTransaction()) {
             throw new SpectrumSqlException("0A000",
                     "CREATE MATERIALIZED VIEW over a stream inside a transaction is not supported");
@@ -724,13 +913,6 @@ public class SpectrumQueryPreparation {
             throw new SpectrumSqlException("0A000",
                     "A streaming materialized view cannot group or aggregate: each refresh batch is inserted on its own");
         }
-        Set<ExternalReferenceScanner.Reference> streams =
-                ExternalReferenceScanner.scan(view.select(), kinesis.keySet());
-        if (streams.size() != 1) {
-            throw new SpectrumSqlException("0A000", "A streaming materialized view reads exactly one stream");
-        }
-        ExternalReferenceScanner.Reference stream = streams.iterator().next();
-        views.create(view, stream.table(), kinesis.get(stream.schema()), session, catalogRegion(session), backend);
     }
 
     private void refreshStreamingView(KinesisViewBinding view, Map<String, KinesisSchemaBinding> kinesis,
@@ -744,6 +926,19 @@ public class SpectrumQueryPreparation {
             throw new SpectrumSqlException("42P01", "external schema \"" + view.streamSchema() + "\" does not exist");
         }
         views.refresh(view, schema, catalogRegion(session), backend);
+    }
+
+    private void refreshMskStreamingView(MskViewBinding view, Map<String, MskSchemaBinding> msk,
+                                         SpectrumSession session, BackendSql backend) {
+        if (session.inTransaction()) {
+            throw new SpectrumSqlException("25001",
+                    "REFRESH MATERIALIZED VIEW of a streaming view cannot run inside a transaction block");
+        }
+        MskSchemaBinding schema = msk.get(view.topicSchema());
+        if (schema == null) {
+            throw new SpectrumSqlException("42P01", "external schema \"" + view.topicSchema() + "\" does not exist");
+        }
+        mskViews.refresh(view, schema, backend);
     }
 
     private <B extends SchemaBinding> Map<String, B> bindingsOf(SchemaBindingRegistry<B> schemaRegistry,
@@ -761,6 +956,7 @@ public class SpectrumQueryPreparation {
         mskSchemas.removeCluster(accountId, clusterKey);
         functions.removeCluster(accountId, clusterKey);
         views.forgetCluster(accountId, clusterKey);
+        mskViews.forgetCluster(accountId, clusterKey);
         materializer.forgetCluster(clusterKey);
     }
 

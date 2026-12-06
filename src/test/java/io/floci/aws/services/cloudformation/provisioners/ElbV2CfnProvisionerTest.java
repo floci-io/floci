@@ -1,10 +1,8 @@
 package io.floci.aws.services.cloudformation.provisioners;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ArrayNode;
-import com.fasterxml.jackson.databind.node.ObjectNode;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JacksonConfig;
+import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.services.cloudformation.CloudFormationTemplateEngine;
 import io.floci.aws.services.cloudformation.model.StackResource;
 import io.floci.aws.services.elbv2.ElbV2Service;
@@ -25,6 +23,10 @@ import org.mockito.ArgumentCaptor;
 import org.mockito.InOrder;
 import org.mockito.Mockito;
 import org.mockito.stubbing.Stubber;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ArrayNode;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.util.HashMap;
 import java.util.HashSet;
@@ -43,6 +45,7 @@ import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.ArgumentMatchers.anyList;
 import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.ArgumentMatchers.argThat;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.ArgumentMatchers.isNull;
 import static org.mockito.Mockito.doThrow;
@@ -72,10 +75,11 @@ class ElbV2CfnProvisionerTest {
     private static final String DECLARED_TARGETS = "__FlociTargetGroupTargets";
     private static final String DECLARED_TARGETS_PRIOR = "__FlociTargetGroupTargetsPrior";
     private static final String TARGETS_SNAPSHOT = CfnRollback.TARGET_GROUP_TARGETS_UPDATE_SNAPSHOT_ATTR;
+    private static final String HEALTH_SNAPSHOT = ElbV2CfnProvisioner.HEALTH_UPDATE_SNAPSHOT_ATTR;
 
     private final ElbV2Service elb = mock(ElbV2Service.class);
     private final ElbV2CfnProvisioner provisioner = new ElbV2CfnProvisioner(elb);
-    private final ObjectMapper mapper = new ObjectMapper();
+    private final ObjectMapper mapper = JacksonConfig.jsonMapper();
     /** The target group the Targets tests provision: on port 80, nothing registered until a test registers targets. */
     private final TargetGroup group = targetGroupOnPort80();
     /** The stack resource the target group tests provision. */
@@ -146,7 +150,7 @@ class ElbV2CfnProvisionerTest {
         CloudFormationTemplateEngine engine = mock(CloudFormationTemplateEngine.class);
         when(engine.resolve(any())).thenAnswer(inv -> {
             JsonNode node = inv.getArgument(0);
-            return node == null || node.isMissingNode() || node.isNull() ? null : node.asText();
+            return node == null || node.isMissingNode() || node.isNull() ? null : JsonNodes.asText(node);
         });
         when(engine.resolveNode(any())).thenAnswer(inv -> inv.getArgument(0));
         when(engine.resolveNodeOmittingNoValue(any())).thenAnswer(inv -> inv.getArgument(0));
@@ -272,7 +276,7 @@ class ElbV2CfnProvisionerTest {
         tg.setLoadBalancerArns(List.of(LB_ARN));
         when(elb.createTargetGroup(eq(REGION), eq("web-tg"), eq("HTTP"), eq("HTTP1"), eq(8080), eq("vpc-1"), eq("ip"),
                 eq("HTTP"), eq("traffic-port"), eq(true), eq("/health"), eq(15), eq(5), eq(2), eq(3), eq("200-299"),
-                isNull(), eq(Map.of()))).thenReturn(tg);
+                isNull(), isNull(), eq(Map.of()))).thenReturn(tg);
         ObjectNode props = mapper.createObjectNode().put("Name", "web-tg").put("Protocol", "HTTP")
                 .put("ProtocolVersion", "HTTP1").put("Port", "8080").put("VpcId", "vpc-1").put("TargetType", "ip")
                 .put("HealthCheckProtocol", "HTTP").put("HealthCheckPort", "traffic-port").put("HealthCheckEnabled", "true")
@@ -394,6 +398,141 @@ class ElbV2CfnProvisionerTest {
         assertEquals(List.of("/api/*"), conds.getValue().get(0).getPathPatternValues());
         assertEquals("X-Env", conds.getValue().get(1).getHttpHeaderName());
         assertEquals("v", conds.getValue().get(2).getQueryStringValues().get(0).getKey());
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void invalidRuleRegexIsRejectedBeforeCreateOrUpdate(boolean update) {
+        when(elb.describeRules(REGION, null, List.of(RULE_ARN))).thenReturn(List.of(rule(LISTENER_ARN)));
+        for (String invalid : List.of("", "a".repeat(129))) {
+            ObjectNode props = mapper.createObjectNode().put("ListenerArn", LISTENER_ARN).put("Priority", "75");
+            props.putArray("Conditions").addObject().put("Field", "path-pattern").putObject("PathPatternConfig")
+                    .putArray("RegexValues").add(invalid);
+            AwsException error = assertThrows(AwsException.class, () -> provisioner.provision(
+                    resource("AWS::ElasticLoadBalancingV2::ListenerRule", "Rule"), props,
+                    update ? ctx(RULE_ARN) : ctx()));
+            assertEquals("ValidationError", error.getErrorCode());
+            assertEquals(400, error.getHttpStatus());
+        }
+        verify(elb, never()).createRule(anyString(), anyString(), anyList(), anyInt(), anyList(), any());
+        verify(elb, never()).modifyRule(anyString(), anyString(), anyList(), anyList());
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void ruleRejectsUncompilableRegexWithTheAwsMessage(boolean update) {
+        for (String invalid : List.of("^/bad/(unclosed", "/a(?=b)", "\\p{L}")) {
+            ObjectNode props = mapper.createObjectNode().put("ListenerArn", LISTENER_ARN).put("Priority", "75");
+            props.putArray("Conditions").addObject().put("Field", "path-pattern").putObject("PathPatternConfig")
+                    .putArray("RegexValues").add(invalid);
+            AwsException error = assertThrows(AwsException.class, () -> provisioner.provision(
+                    resource("AWS::ElasticLoadBalancingV2::ListenerRule", "Rule"), props,
+                    update ? ctx(RULE_ARN) : ctx()));
+            assertEquals("ValidationError", error.getErrorCode());
+            assertEquals(400, error.getHttpStatus());
+            assertEquals("One or more provided condition regex values are not valid", error.getMessage());
+        }
+        verify(elb, never()).createRule(anyString(), anyString(), anyList(), anyInt(), anyList(), any());
+        verify(elb, never()).modifyRule(anyString(), anyString(), anyList(), anyList());
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void mixedGlobAndRegexIsRejectedBeforeCreateOrUpdate(boolean update) {
+        when(elb.describeRules(REGION, null, List.of(RULE_ARN))).thenReturn(List.of(rule(LISTENER_ARN)));
+        for (boolean legacy : List.of(false, true)) {
+            ObjectNode props = mapper.createObjectNode().put("ListenerArn", LISTENER_ARN).put("Priority", "75");
+            ObjectNode condition = props.putArray("Conditions").addObject().put("Field", "path-pattern");
+            ObjectNode path = condition.putObject("PathPatternConfig");
+            path.putArray("RegexValues").add("^/api/.*$");
+            (legacy ? condition : path).putArray("Values").add("/api/*");
+            AwsException error = assertThrows(AwsException.class, () -> provisioner.provision(
+                    resource("AWS::ElasticLoadBalancingV2::ListenerRule", "Rule"), props,
+                    update ? ctx(RULE_ARN) : ctx()));
+            assertEquals("ValidationError", error.getErrorCode());
+            assertEquals(400, error.getHttpStatus());
+            assertEquals("You must provide exactly one of the following: ['Values' 'RegexValues']"
+                    + " for config of type 'PathPatternConfig'",
+                    error.getMessage());
+        }
+        verify(elb, never()).createRule(anyString(), anyString(), anyList(), anyInt(), anyList(), any());
+        verify(elb, never()).modifyRule(anyString(), anyString(), anyList(), anyList());
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void misplacedRegexAndEvaluationOverflowAreRejectedBeforeCreateOrUpdate(boolean update) throws Exception {
+        when(elb.describeRules(REGION, null, List.of(RULE_ARN))).thenReturn(List.of(rule(LISTENER_ARN)));
+        List<String> invalidConditions = List.of(
+                """
+                [{
+                  "Field": "host-header",
+                  "PathPatternConfig": {"RegexValues": ["("]}
+                }]
+                """,
+                """
+                [{
+                  "Field": "path-pattern",
+                  "PathPatternConfig": {"RegexValues": ["/a", "/b", "/c", "/d"]}
+                }]
+                """,
+                """
+                [
+                  {
+                    "Field": "path-pattern",
+                    "PathPatternConfig": {"RegexValues": ["/a", "/b", "/c"]}
+                  },
+                  {
+                    "Field": "host-header",
+                    "HostHeaderConfig": {"Values": ["a.example.com", "b.example.com", "c.example.com"]}
+                  }
+                ]
+                """);
+        List<String> expectedMessages = List.of(
+                "PathPatternConfig.RegexValues requires the path-pattern field.",
+                "A condition can have at most three match evaluations.",
+                "A rule can only have '5' condition values and regex values");
+        for (int i = 0; i < invalidConditions.size(); i++) {
+            ObjectNode props = mapper.createObjectNode().put("ListenerArn", LISTENER_ARN).put("Priority", "75");
+            props.set("Conditions", mapper.readTree(invalidConditions.get(i)));
+            AwsException error = assertThrows(AwsException.class, () -> provisioner.provision(
+                    resource("AWS::ElasticLoadBalancingV2::ListenerRule", "Rule"), props,
+                    update ? ctx(RULE_ARN) : ctx()));
+            assertEquals("ValidationError", error.getErrorCode());
+            assertEquals(400, error.getHttpStatus());
+            assertEquals(expectedMessages.get(i), error.getMessage());
+        }
+        verify(elb, never()).createRule(anyString(), anyString(), anyList(), anyInt(), anyList(), any());
+        verify(elb, never()).modifyRule(anyString(), anyString(), anyList(), anyList());
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void ruleParsesPathPatternRegexValues(boolean update) {
+        when(elb.describeRules(REGION, null, List.of(RULE_ARN))).thenReturn(List.of(rule(LISTENER_ARN)));
+        when(elb.modifyRule(eq(REGION), eq(RULE_ARN), anyList(), anyList())).thenReturn(rule(LISTENER_ARN));
+        when(elb.createRule(eq(REGION), eq(LISTENER_ARN), anyList(), eq(75), anyList(), eq(Map.of())))
+                .thenReturn(rule(LISTENER_ARN));
+        ObjectNode props = mapper.createObjectNode().put("ListenerArn", LISTENER_ARN).put("Priority", "75");
+        props.putArray("Conditions").addObject().put("Field", "path-pattern").putObject("PathPatternConfig")
+                .putArray("RegexValues").add("^/api/(items|orders)(/.*)?$").add("/a").add("/b");
+        props.withArray("Conditions").addObject().put("Field", "host-header").putObject("HostHeaderConfig")
+                .putArray("Values").add("a.example.com").add("b.example.com");
+        props.putArray("Actions").addObject().put("Type", "forward").put("TargetGroupArn", TG_ARN);
+
+        provisioner.provision(resource("AWS::ElasticLoadBalancingV2::ListenerRule", "Rule"), props,
+                update ? ctx(RULE_ARN) : ctx());
+
+        @SuppressWarnings("unchecked")
+        ArgumentCaptor<List<RuleCondition>> conds = ArgumentCaptor.forClass(List.class);
+        if (update) {
+            verify(elb).modifyRule(eq(REGION), eq(RULE_ARN), conds.capture(), anyList());
+        } else {
+            verify(elb).createRule(eq(REGION), eq(LISTENER_ARN), conds.capture(), eq(75), anyList(), eq(Map.of()));
+        }
+        assertEquals(List.of("^/api/(items|orders)(/.*)?$", "/a", "/b"),
+                conds.getValue().get(0).getPathPatternRegexValues());
+        assertEquals(List.of(), conds.getValue().get(0).getPathPatternValues());
     }
 
     @Test
@@ -1055,7 +1194,7 @@ class ElbV2CfnProvisionerTest {
     private void assertCreatedWithEveryOptionalUnset(ObjectNode props) {
         when(elb.createTargetGroup(eq(REGION), eq("fn-tg"), isNull(), isNull(), isNull(), isNull(), eq("lambda"),
                 isNull(), isNull(), isNull(), isNull(), isNull(), isNull(), isNull(), isNull(), isNull(), isNull(),
-                eq(Map.of()))).thenReturn(targetGroup("fn-tg"));
+                isNull(), eq(Map.of()))).thenReturn(targetGroup("fn-tg"));
 
         provisioner.provision(tgResource, props, ctx());
 
@@ -1104,6 +1243,177 @@ class ElbV2CfnProvisionerTest {
         return tg;
     }
 
+    private void priorHealth() {
+        group.setHealthCheckProtocol("TCP");
+        group.setHealthCheckPort("traffic-port");
+        group.setHealthCheckEnabled(true);
+        group.setHealthCheckPath("/");
+        group.setHealthCheckIntervalSeconds(30);
+        group.setHealthCheckTimeoutSeconds(5);
+        group.setHealthyThresholdCount(5);
+        group.setUnhealthyThresholdCount(2);
+        group.setMatcher("200");
+    }
+
+    private ObjectNode changedHealth(TargetDescription... targets) {
+        ObjectNode props = declaring(targets).put("HealthCheckProtocol", "HTTP")
+                .put("HealthCheckPort", "8888").put("HealthCheckEnabled", false)
+                .put("HealthCheckPath", "/ready").put("HealthCheckIntervalSeconds", 15)
+                .put("HealthCheckTimeoutSeconds", 4).put("HealthyThresholdCount", 4)
+                .put("UnhealthyThresholdCount", 5);
+        props.putObject("Matcher").put("HttpCode", "200-299");
+        return props;
+    }
+
+    private void verifyHealthRestored(int calls) {
+        verify(elb, times(calls)).restoreHealthCheck(eq(REGION), eq(TG_ARN),
+                argThat(ElbV2CfnProvisionerTest::isPriorHealth));
+    }
+
+    private static boolean isPriorHealth(TargetGroup prior) {
+        return "TCP".equals(prior.getHealthCheckProtocol()) && "traffic-port".equals(prior.getHealthCheckPort())
+                && Boolean.TRUE.equals(prior.getHealthCheckEnabled()) && "/".equals(prior.getHealthCheckPath())
+                && Integer.valueOf(30).equals(prior.getHealthCheckIntervalSeconds())
+                && Integer.valueOf(5).equals(prior.getHealthCheckTimeoutSeconds())
+                && Integer.valueOf(5).equals(prior.getHealthyThresholdCount())
+                && Integer.valueOf(2).equals(prior.getUnhealthyThresholdCount()) && "200".equals(prior.getMatcher());
+    }
+
+    @Test
+    void keptGroupUpdatesHealthAndRetainsSnapshotUntilCommit() {
+        priorHealth();
+        keptTargetGroupUpdatedTo(List.of(), changedHealth(), null);
+
+        verify(elb).modifyTargetGroup(REGION, TG_ARN, "HTTP", "8888", false,
+                "/ready", 15, 4, 4, 5, "200-299", null);
+        assertTrue(tgResource.getAttributes().containsKey(HEALTH_SNAPSHOT));
+        provisioner.completeUpdate(tgResource);
+        assertFalse(tgResource.getAttributes().containsKey(HEALTH_SNAPSHOT));
+        provisioner.rollbackUpdate(tgResource);
+        verifyHealthRestored(0);
+    }
+
+    @Test
+    void omittedHealthFieldsRemainUnsetInTheUpdate() {
+        priorHealth();
+        keptTargetGroupUpdatedTo(List.of(), declaring().put("HealthCheckPath", "/ready"), null);
+
+        verify(elb).modifyTargetGroup(REGION, TG_ARN, null, null, null,
+                "/ready", null, null, null, null, null, null);
+        assertTrue(provisioner.rollbackUpdate(tgResource));
+        verifyHealthRestored(1);
+    }
+
+    @Test
+    void matcherUpdateIncludesTheGrpcCodeAndRestoresItOnRollback() {
+        group.setHealthCheckProtocol("HTTP");
+        group.setMatcher("200");
+        group.setGrpcMatcher("0");
+        ObjectNode props = declaring().put("ProtocolVersion", "GRPC");
+        props.putObject("Matcher").put("GrpcCode", "0-5");
+        keptTargetGroupUpdatedTo(List.of(), props, null);
+
+        verify(elb).modifyTargetGroup(REGION, TG_ARN, null, null, null,
+                null, null, null, null, null, null, "0-5");
+        assertTrue(provisioner.rollbackUpdate(tgResource));
+        verify(elb).restoreHealthCheck(eq(REGION), eq(TG_ARN),
+                argThat(saved -> "0".equals(saved.getGrpcMatcher()) && "200".equals(saved.getMatcher())));
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void createOrDuplicateWithoutPriorOwnershipDoesNotModifyHealth(boolean duplicate) {
+        priorHealth();
+        if (duplicate) {
+            when(anyCreateTargetGroup(elb)).thenThrow(new AwsException("DuplicateTargetGroupName", "exists", 400));
+            when(elb.describeTargetGroups(REGION, null, null, List.of("web-tg"))).thenReturn(List.of(group));
+        } else {
+            when(anyCreateTargetGroup(elb)).thenReturn(group);
+        }
+        provisioner.provision(tgResource, changedHealth().put("Name", "web-tg"), ctx());
+
+        verify(elb, never()).modifyTargetGroup(any(), any(), any(), any(), any(),
+                any(), any(), any(), any(), any(), any(), any());
+        assertFalse(tgResource.getAttributes().containsKey(HEALTH_SNAPSHOT));
+    }
+
+    @Test
+    void registrationFailureRestoresHealthImmediately() {
+        priorHealth();
+        AwsException refusal = refusingRegistration();
+        assertEquals(refusal, assertThrows(AwsException.class, () -> keptTargetGroupUpdatedTo(
+                List.of(), changedHealth(target("10.0.0.5", 70000, null)), null)));
+
+        verifyHealthRestored(1);
+        assertFalse(tgResource.getAttributes().containsKey(HEALTH_SNAPSHOT));
+        verify(elb, never()).deleteTargetGroup(any(), any());
+    }
+
+    @Test
+    void laterRollbackRestoresBothHealthAndRegistrations() {
+        priorHealth();
+        keptTargetGroupUpdatedTo(List.of(target("10.0.0.1", 80, null)),
+                changedHealth(target("10.0.0.2")), recordOf(target("10.0.0.1")));
+
+        assertTrue(provisioner.rollbackUpdate(tgResource));
+
+        assertSecondTargetSwappedBack();
+        verifyHealthRestored(1);
+        assertFalse(tgResource.getAttributes().containsKey(HEALTH_SNAPSHOT));
+    }
+
+    @Test
+    void failedHealthUndoSurvivesRestoringThePreviousResourceAndCanBeRetried() {
+        priorHealth();
+        doThrow(internalFailure()).doNothing().when(elb).restoreHealthCheck(eq(REGION), eq(TG_ARN),
+                argThat(ElbV2CfnProvisionerTest::isPriorHealth));
+        refusingRegistration();
+        assertThrows(AwsException.class, () -> keptTargetGroupUpdatedTo(
+                List.of(), changedHealth(target("10.0.0.5", 70000, null)), null));
+
+        assertTrue(tgResource.getAttributes().containsKey(CfnRollback.UPDATE_ROLLBACK_FAILURE_ATTR));
+        restored.setPhysicalId(TG_ARN);
+        restored.setResourceType(tgResource.getResourceType());
+        provisioner.mergeFailedUpdateResourceTracking(restored, tgResource);
+        assertTrue(restored.getAttributes().containsKey(HEALTH_SNAPSHOT));
+        assertTrue(provisioner.rollbackUpdate(restored));
+        verifyHealthRestored(2);
+        assertFalse(restored.getAttributes().containsKey(HEALTH_SNAPSHOT));
+    }
+
+    @Test
+    void failedRegistrationUndoStillRestoresHealthAndRetainsRegistrationRetry() {
+        priorHealth();
+        keptTargetGroupUpdatedTo(List.of(target("10.0.0.1", 80, null)),
+                changedHealth(target("10.0.0.2")), recordOf(target("10.0.0.1")));
+        failingDeregistration(internalFailure(), 1);
+
+        assertThrows(AwsException.class, () -> provisioner.rollbackUpdate(tgResource));
+
+        verifyHealthRestored(1);
+        assertFalse(tgResource.getAttributes().containsKey(HEALTH_SNAPSHOT));
+        assertTrue(tgResource.getAttributes().containsKey(TARGETS_SNAPSHOT));
+        assertTrue(provisioner.rollbackUpdate(tgResource));
+        verifyHealthRestored(1);
+        assertFalse(tgResource.getAttributes().containsKey(TARGETS_SNAPSHOT));
+    }
+
+    @Test
+    void mutationBeforePersistenceFailureStillRestoresThePriorHealthSnapshot() {
+        priorHealth();
+        Mockito.doAnswer(invocation -> {
+            group.setHealthCheckProtocol("HTTP");
+            group.setHealthCheckPort("8888");
+            throw internalFailure();
+        }).when(elb).modifyTargetGroup(REGION, TG_ARN, "HTTP", "8888", false,
+                "/ready", 15, 4, 4, 5, "200-299", null);
+
+        assertThrows(AwsException.class, () -> keptTargetGroupUpdatedTo(List.of(), changedHealth(), null));
+
+        verifyHealthRestored(1);
+        assertFalse(tgResource.getAttributes().containsKey(HEALTH_SNAPSHOT));
+    }
+
     /** Replaces what is registered on {@link #group}. */
     private void registered(List<TargetDescription> targets) {
         group.getTargets().clear();
@@ -1113,7 +1423,7 @@ class ElbV2CfnProvisionerTest {
     /** CreateTargetGroup with any arguments, called on {@code service}: the mock, or a verification of it. */
     private static TargetGroup anyCreateTargetGroup(ElbV2Service service) {
         return service.createTargetGroup(any(), any(), any(), any(), any(), any(), any(), any(), any(), any(),
-                any(), any(), any(), any(), any(), any(), any(), any());
+                any(), any(), any(), any(), any(), any(), any(), any(), any());
     }
 
     /** Provisions {@link #tgResource} as {@link #group}, which the provision creates, declaring {@code targets}. */

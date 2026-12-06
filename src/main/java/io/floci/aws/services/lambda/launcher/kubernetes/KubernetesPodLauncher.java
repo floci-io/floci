@@ -1,14 +1,12 @@
 package io.floci.aws.services.lambda.launcher.kubernetes;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.node.JsonNodeFactory;
-import com.fasterxml.jackson.databind.node.ObjectNode;
 import io.floci.aws.config.ContainerCaBundle;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.RegionResolver;
-import io.floci.aws.core.common.docker.LaunchedContainerAwsEnv;
+import io.floci.aws.services.common.container.LaunchedContainerAwsEnv;
 import io.floci.aws.services.lambda.LambdaLayerService;
 import io.floci.aws.services.lambda.LambdaLogDestinations;
 import io.floci.aws.services.lambda.LambdaService;
@@ -28,10 +26,14 @@ import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.enterprise.inject.Typed;
 import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.node.JsonNodeFactory;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.io.Closeable;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Optional;
@@ -43,6 +45,7 @@ import java.util.concurrent.ExecutionException;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.function.LongSupplier;
 
 /**
  * Runs each Lambda execution environment as a Kubernetes pod. Mirrors
@@ -104,6 +107,18 @@ public class KubernetesPodLauncher implements LambdaRuntimeLauncher {
     private volatile boolean orphansSwept = false;
     /** Names of pods created by this process, so a retried orphan sweep never deletes them. */
     private final Set<String> ownPodNames = ConcurrentHashMap.newKeySet();
+    /**
+     * When each pod was first observed Unschedulable, keyed by pod name, so the grace period is
+     * measured from an observation this process can vouch for; cleared when the pod's cold-start
+     * wait ends.
+     */
+    private final ConcurrentHashMap<String, Long> unschedulableObservedAt = new ConcurrentHashMap<>();
+    /**
+     * Nanosecond clock the grace is measured on, a package-private constructor argument so a test
+     * can advance it and simulate a grace expiry without waiting it out in real time, as
+     * {@code ContainerExitWatcher}'s {@code nanoClock} does.
+     */
+    private final LongSupplier unschedulableClock;
     private final AtomicBoolean caConfigMapApplied = new AtomicBoolean(false);
     private final AtomicBoolean awsConfigPathWarned = new AtomicBoolean(false);
 
@@ -120,6 +135,23 @@ public class KubernetesPodLauncher implements LambdaRuntimeLauncher {
                                  KubernetesPodLogStreamer logStreamer,
                                  S3Service s3Service,
                                  PreSignedUrlGenerator presignGenerator) {
+        this(client, config, regionResolver, runtimeApiServerFactory, imageResolver, addressResolver, awsEnv,
+                layerService, podSpecFactory, logStreamer, s3Service, presignGenerator, System::nanoTime);
+    }
+
+    KubernetesPodLauncher(KubernetesApiClient client,
+                          EmulatorConfig config,
+                          RegionResolver regionResolver,
+                          RuntimeApiServerFactory runtimeApiServerFactory,
+                          ImageResolver imageResolver,
+                          KubernetesFlociAddressResolver addressResolver,
+                          LaunchedContainerAwsEnv awsEnv,
+                          LambdaLayerService layerService,
+                          LambdaPodSpecFactory podSpecFactory,
+                          KubernetesPodLogStreamer logStreamer,
+                          S3Service s3Service,
+                          PreSignedUrlGenerator presignGenerator,
+                          LongSupplier unschedulableClock) {
         this.client = client;
         this.config = config;
         this.regionResolver = regionResolver;
@@ -132,6 +164,7 @@ public class KubernetesPodLauncher implements LambdaRuntimeLauncher {
         this.logStreamer = logStreamer;
         this.s3Service = s3Service;
         this.presignGenerator = presignGenerator;
+        this.unschedulableClock = unschedulableClock;
     }
 
     /**
@@ -295,7 +328,7 @@ public class KubernetesPodLauncher implements LambdaRuntimeLauncher {
         try {
             JsonNode pod = client.getPod(namespace(), handle.getContainerId()).orElse(null);
             return pod != null
-                    && "Running".equals(pod.path("status").path("phase").asText(null))
+                    && "Running".equals(JsonNodes.asText(pod.path("status").path("phase"), null))
                     && isAbsent(pod.path("metadata").path("deletionTimestamp"));
         } catch (Exception e) {
             // A missing pod comes back as empty above; reaching here means the API server
@@ -333,13 +366,13 @@ public class KubernetesPodLauncher implements LambdaRuntimeLauncher {
             }
             try {
                 List<JsonNode> orphans = client.listPods(namespace, LambdaPodSpecFactory.managedPodSelector()).stream()
-                        .filter(pod -> !ownPodNames.contains(pod.path("metadata").path("name").asText()))
+                        .filter(pod -> !ownPodNames.contains(JsonNodes.asText(pod.path("metadata").path("name"))))
                         .toList();
                 if (!orphans.isEmpty()) {
                     LOG.infov("Deleting {0} orphaned Lambda pod(s) from a previous run in namespace {1}",
                             orphans.size(), namespace);
                     for (JsonNode orphan : orphans) {
-                        client.deletePod(namespace, orphan.path("metadata").path("name").asText());
+                        client.deletePod(namespace, JsonNodes.asText(orphan.path("metadata").path("name")));
                     }
                 }
                 orphansSwept = true;
@@ -426,6 +459,8 @@ public class KubernetesPodLauncher implements LambdaRuntimeLauncher {
         } catch (Exception e) {
             throw new RuntimeException("Pod " + podName + " for function '" + functionName
                     + "' did not reach Running within " + timeoutSeconds + "s: " + e.getMessage(), e);
+        } finally {
+            unschedulableObservedAt.remove(podName);
         }
         if (pod == null || !isRunning(pod)) {
             throw new RuntimeException("Pod " + podName + " for function '" + functionName
@@ -434,16 +469,16 @@ public class KubernetesPodLauncher implements LambdaRuntimeLauncher {
     }
 
     private static boolean isRunning(JsonNode pod) {
-        return "Running".equals(pod.path("status").path("phase").asText(null));
+        return "Running".equals(JsonNodes.asText(pod.path("status").path("phase"), null));
     }
 
-    private static boolean hasTerminalFailure(JsonNode pod) {
-        String phase = pod.path("status").path("phase").asText(null);
+    private boolean hasTerminalFailure(JsonNode pod) {
+        String phase = JsonNodes.asText(pod.path("status").path("phase"), null);
         // Succeeded means the runtime exited before serving — terminal for a server pod.
         if ("Failed".equals(phase) || "Succeeded".equals(phase)) {
             return true;
         }
-        return unschedulableReason(pod) != null || describeTerminalReason(pod) != null;
+        return unschedulableFailure(pod) != null || describeTerminalReason(pod) != null;
     }
 
     private static String unschedulableReason(JsonNode pod) {
@@ -451,13 +486,44 @@ public class KubernetesPodLauncher implements LambdaRuntimeLauncher {
             // A pod the scheduler cannot place — e.g. a memory request above every node's
             // capacity — stays Pending with no container statuses; fail the cold start
             // instead of blocking the invoker for the full startup timeout.
-            if ("PodScheduled".equals(condition.path("type").asText(null))
-                    && "False".equals(condition.path("status").asText(null))
-                    && "Unschedulable".equals(condition.path("reason").asText(null))) {
-                return "Unschedulable: " + condition.path("message").asText("");
+            if ("PodScheduled".equals(JsonNodes.asText(condition.path("type"), null))
+                    && "False".equals(JsonNodes.asText(condition.path("status"), null))
+                    && "Unschedulable".equals(JsonNodes.asText(condition.path("reason"), null))) {
+                return "Unschedulable: " + JsonNodes.asText(condition.path("message"), "");
             }
         }
         return null;
+    }
+
+    /**
+     * Why a cold start must fail because the pod is Unschedulable, or null while the pod may
+     * still wait. With {@code unschedulable-grace-seconds} set, a pod the scheduler could not
+     * place gets that long for a cluster autoscaler to add a node, measured from when this
+     * launcher first observes the reason. The PodScheduled condition's lastTransitionTime is
+     * not usable as that anchor: per the Kubernetes API it records status transitions only,
+     * so a reason flip from SchedulingGated to Unschedulable keeps the gating's older
+     * timestamp, which can exhaust the grace before the autoscaler has had its configured
+     * time. A pod already Unschedulable when the invocation arrives gets the grace from its
+     * first poll, and the startup timeout still bounds the wait. Once the grace is out, the
+     * pod is terminal as before.
+     */
+    private String unschedulableFailure(JsonNode pod) {
+        String reason = unschedulableReason(pod);
+        if (reason == null) {
+            return null;
+        }
+        int grace = config.services().lambda().kubernetes().unschedulableGraceSeconds();
+        if (grace <= 0) {
+            return reason;
+        }
+        long firstObserved = unschedulableObservedAt.computeIfAbsent(podName(pod),
+                ignored -> unschedulableClock.getAsLong());
+        return unschedulableClock.getAsLong() - firstObserved >= Duration.ofSeconds(grace).toNanos()
+                ? reason : null;
+    }
+
+    private static String podName(JsonNode pod) {
+        return JsonNodes.asText(pod.path("metadata").path("name"));
     }
 
     private static String describeTerminalReason(JsonNode pod) {
@@ -465,16 +531,16 @@ public class KubernetesPodLauncher implements LambdaRuntimeLauncher {
                 pod.path("status").path("containerStatuses"))) {
             for (JsonNode status : statuses) {
                 JsonNode waiting = status.path("state").path("waiting");
-                String waitingReason = waiting.path("reason").asText(null);
+                String waitingReason = JsonNodes.asText(waiting.path("reason"), null);
                 // A missing reason must never match; Set.of(...).contains(null) throws,
                 // which would abort an otherwise healthy cold start.
                 if (waitingReason != null && TERMINAL_WAITING_REASONS.contains(waitingReason)) {
-                    return status.path("name").asText() + ": " + waitingReason
-                            + " (" + waiting.path("message").asText("") + ")";
+                    return JsonNodes.asText(status.path("name")) + ": " + waitingReason
+                            + " (" + JsonNodes.asText(waiting.path("message"), "") + ")";
                 }
                 JsonNode exitCode = status.path("state").path("terminated").path("exitCode");
-                if (!exitCode.isMissingNode() && exitCode.asInt() != 0) {
-                    return status.path("name").asText() + ": exited with code " + exitCode.asInt();
+                if (!exitCode.isMissingNode() && JsonNodes.asInt(exitCode, 0) != 0) {
+                    return JsonNodes.asText(status.path("name")) + ": exited with code " + JsonNodes.asInt(exitCode, 0);
                 }
             }
         }
@@ -489,7 +555,7 @@ public class KubernetesPodLauncher implements LambdaRuntimeLauncher {
         if (reason == null) {
             reason = unschedulableReason(pod);
         }
-        return reason != null ? reason : "phase=" + pod.path("status").path("phase").asText("unknown");
+        return reason != null ? reason : "phase=" + JsonNodes.asText(pod.path("status").path("phase"), "unknown");
     }
 
     private static boolean isAbsent(JsonNode node) {

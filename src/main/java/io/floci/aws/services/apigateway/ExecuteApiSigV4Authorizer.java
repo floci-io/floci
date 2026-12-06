@@ -8,6 +8,7 @@ import io.floci.aws.core.common.auth.SessionTokenCheck;
 import io.floci.aws.core.common.auth.SigV4Canonicalization;
 import io.floci.aws.core.common.auth.SigV4RequestValidator;
 import io.floci.aws.core.common.auth.SigV4SignedRequest;
+import io.floci.aws.services.iam.CallerIdentityArn;
 import io.floci.aws.services.iam.IamService;
 import io.floci.aws.services.iam.model.AccessKey;
 import io.floci.aws.services.iam.model.IamUser;
@@ -271,8 +272,7 @@ public class ExecuteApiSigV4Authorizer {
         String accountId = iamService.resolveAccountId(accessKeyId)
                 .orElseGet(regionResolver::getAccountId);
         return RequestScopes.callAs(accountId, () -> {
-            String userArn = iamService.resolveCallerArn(accessKeyId)
-                    .orElseGet(() -> regionResolver.buildGlobalArn("iam", accountId, "root"));
+            String userArn = CallerIdentityArn.of(iamService, regionResolver, accessKeyId, accountId);
             String userId = iamService.findAccessKey(accessKeyId)
                     .map(AccessKey::getUserName)
                     .flatMap(iamService::findUser)

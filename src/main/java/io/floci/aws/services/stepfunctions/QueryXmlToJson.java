@@ -1,14 +1,14 @@
 package io.floci.aws.services.stepfunctions;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ArrayNode;
-import com.fasterxml.jackson.databind.node.ObjectNode;
-import com.fasterxml.jackson.databind.node.TextNode;
 import org.w3c.dom.Document;
 import org.w3c.dom.Element;
 import org.w3c.dom.Node;
 import org.w3c.dom.NodeList;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ArrayNode;
+import tools.jackson.databind.node.ObjectNode;
+import tools.jackson.databind.node.StringNode;
 
 import javax.xml.XMLConstants;
 import javax.xml.parsers.DocumentBuilder;
@@ -51,7 +51,7 @@ final class QueryXmlToJson {
     private static JsonNode toJson(Element el, ObjectMapper mapper) {
         List<Element> kids = childElements(el);
         if (kids.isEmpty()) {
-            return TextNode.valueOf(el.getTextContent());
+            return StringNode.valueOf(el.getTextContent());
         }
         boolean allMembers = kids.stream().allMatch(k -> "member".equals(localName(k)));
         if (allMembers) {

@@ -1,12 +1,12 @@
 package io.floci.aws.services.cognito;
 
-import com.fasterxml.jackson.databind.JsonNode;
 import io.floci.aws.testing.RestAssuredJsonUtils;
 import io.quarkus.test.junit.QuarkusTest;
 import io.restassured.response.Response;
 import jakarta.inject.Inject;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
+import tools.jackson.databind.JsonNode;
 
 import java.time.Clock;
 import java.time.Instant;
@@ -49,7 +49,9 @@ class CognitoAdminListUserAuthEventsIntegrationTest {
             String username = createUser(poolId);
             listEvents(poolId, username, "")
                     .then().statusCode(400)
-                    .body("__type", equalTo("UserPoolAddOnNotEnabledException"));
+                    .body("__type", equalTo("UserPoolAddOnNotEnabledException"))
+                    .body("message", equalTo("This is an add on feature. Please update AdvancedSecurityMode for "
+                            + "your user pool to access this API."));
         }
     }
 
@@ -94,16 +96,16 @@ class CognitoAdminListUserAuthEventsIntegrationTest {
         assertEquals(2, events.size());
         JsonNode passed = events.get(0);
         JsonNode failed = events.get(1);
-        assertEquals("SignIn", passed.path("EventType").asText());
-        assertEquals("Pass", passed.path("EventResponse").asText());
+        assertEquals("SignIn", passed.path("EventType").asString());
+        assertEquals("Pass", passed.path("EventResponse").asString());
         assertChallenges(passed, "Password", "Success");
-        assertEquals("SignIn", failed.path("EventType").asText());
-        assertEquals("Fail", failed.path("EventResponse").asText());
+        assertEquals("SignIn", failed.path("EventType").asString());
+        assertEquals("Fail", failed.path("EventResponse").asString());
         assertChallenges(failed, "Password", "Failure");
         assertTrue(passed.path("CreationDate").isNumber());
         assertTrue(passed.path("CreationDate").asDouble() >= failed.path("CreationDate").asDouble());
-        assertFalse(passed.path("EventId").asText().isEmpty());
-        assertFalse(passed.path("EventId").asText().equals(failed.path("EventId").asText()));
+        assertFalse(passed.path("EventId").asString().isEmpty());
+        assertFalse(passed.path("EventId").asString().equals(failed.path("EventId").asString()));
         for (JsonNode event : events) {
             assertTrue(event.path("EventRisk").isMissingNode());
             assertTrue(event.path("EventContextData").isMissingNode());
@@ -125,14 +127,14 @@ class CognitoAdminListUserAuthEventsIntegrationTest {
         for (JsonNode attribute : cognitoJson("AdminGetUser", """
                 {"UserPoolId":"%s","Username":"%s"}
                 """.formatted(poolId, username)).path("UserAttributes")) {
-            if ("sub".equals(attribute.path("Name").asText())) {
-                sub = attribute.path("Value").asText();
+            if ("sub".equals(attribute.path("Name").asString())) {
+                sub = attribute.path("Value").asString();
             }
         }
         assertFalse(sub.isEmpty());
         JsonNode events = cognitoJson("AdminListUserAuthEvents", listBody(poolId, sub, "")).path("AuthEvents");
         assertEquals(1, events.size());
-        assertEquals("Fail", events.get(0).path("EventResponse").asText());
+        assertEquals("Fail", events.get(0).path("EventResponse").asString());
     }
 
     @Test
@@ -170,12 +172,12 @@ class CognitoAdminListUserAuthEventsIntegrationTest {
 
         JsonNode first = cognitoJson("AdminListUserAuthEvents", listBody(poolId, username, "\"MaxResults\":2"));
         assertEquals(2, first.path("AuthEvents").size());
-        assertFalse(first.path("NextToken").asText().isEmpty());
+        assertFalse(first.path("NextToken").asString().isEmpty());
         JsonNode second = cognitoJson("AdminListUserAuthEvents", listBody(poolId, username,
-                "\"MaxResults\":2,\"NextToken\":\"" + first.path("NextToken").asText() + "\""));
+                "\"MaxResults\":2,\"NextToken\":\"" + first.path("NextToken").asString() + "\""));
         assertEquals(2, second.path("AuthEvents").size());
         JsonNode third = cognitoJson("AdminListUserAuthEvents", listBody(poolId, username,
-                "\"MaxResults\":2,\"NextToken\":\"" + second.path("NextToken").asText() + "\""));
+                "\"MaxResults\":2,\"NextToken\":\"" + second.path("NextToken").asString() + "\""));
         assertEquals(1, third.path("AuthEvents").size());
         assertTrue(third.path("NextToken").isMissingNode());
 
@@ -183,8 +185,8 @@ class CognitoAdminListUserAuthEventsIntegrationTest {
         int index = 0;
         for (JsonNode page : new JsonNode[] {first, second, third}) {
             for (JsonNode event : page.path("AuthEvents")) {
-                assertEquals(all.get(index++).path("EventId").asText(), event.path("EventId").asText());
-                assertTrue(seen.add(event.path("EventId").asText()));
+                assertEquals(all.get(index++).path("EventId").asString(), event.path("EventId").asString());
+                assertTrue(seen.add(event.path("EventId").asString()));
             }
         }
         assertEquals(5, seen.size());
@@ -244,22 +246,22 @@ class CognitoAdminListUserAuthEventsIntegrationTest {
                 """.formatted(poolId, username));
 
         JsonNode challenge = cognitoJson("InitiateAuth", passwordAuth(clientId, username, "Temp1234!"));
-        assertEquals("NEW_PASSWORD_REQUIRED", challenge.path("ChallengeName").asText());
+        assertEquals("NEW_PASSWORD_REQUIRED", challenge.path("ChallengeName").asString());
         JsonNode events = cognitoJson("AdminListUserAuthEvents", listBody(poolId, username, "")).path("AuthEvents");
         assertEquals(1, events.size());
-        assertEquals("InProgress", events.get(0).path("EventResponse").asText());
+        assertEquals("InProgress", events.get(0).path("EventResponse").asString());
         assertChallenges(events.get(0), "Password", "Success");
-        String eventId = events.get(0).path("EventId").asText();
+        String eventId = events.get(0).path("EventId").asString();
 
         JsonNode done = cognitoJson("RespondToAuthChallenge", """
                 {"ClientId":"%s","ChallengeName":"NEW_PASSWORD_REQUIRED","Session":"%s",
                  "ChallengeResponses":{"USERNAME":"%s","NEW_PASSWORD":"%s"}}
-                """.formatted(clientId, challenge.path("Session").asText(), username, PASSWORD));
-        assertFalse(done.path("AuthenticationResult").path("AccessToken").asText().isEmpty());
+                """.formatted(clientId, challenge.path("Session").asString(), username, PASSWORD));
+        assertFalse(done.path("AuthenticationResult").path("AccessToken").asString().isEmpty());
         events = cognitoJson("AdminListUserAuthEvents", listBody(poolId, username, "")).path("AuthEvents");
         assertEquals(1, events.size());
-        assertEquals(eventId, events.get(0).path("EventId").asText());
-        assertEquals("Pass", events.get(0).path("EventResponse").asText());
+        assertEquals(eventId, events.get(0).path("EventId").asString());
+        assertEquals("Pass", events.get(0).path("EventResponse").asString());
         assertChallenges(events.get(0), "Password", "Success");
     }
 
@@ -272,10 +274,10 @@ class CognitoAdminListUserAuthEventsIntegrationTest {
         String clientId = createClient(poolId);
         String username = createUser(poolId);
         String accessToken = cognitoJson("InitiateAuth", passwordAuth(clientId, username, PASSWORD))
-                .path("AuthenticationResult").path("AccessToken").asText();
+                .path("AuthenticationResult").path("AccessToken").asString();
         String secret = cognitoJson("AssociateSoftwareToken", """
                 {"AccessToken":"%s"}
-                """.formatted(accessToken)).path("SecretCode").asText();
+                """.formatted(accessToken)).path("SecretCode").asString();
         cognitoJson("VerifySoftwareToken", """
                 {"AccessToken":"%s","UserCode":"%s"}
                 """.formatted(accessToken, CognitoTotp.code(secret, clock.instant())));
@@ -284,31 +286,31 @@ class CognitoAdminListUserAuthEventsIntegrationTest {
                 """.formatted(accessToken));
 
         JsonNode challenged = cognitoJson("InitiateAuth", passwordAuth(clientId, username, PASSWORD));
-        assertEquals("SOFTWARE_TOKEN_MFA", challenged.path("ChallengeName").asText());
+        assertEquals("SOFTWARE_TOKEN_MFA", challenged.path("ChallengeName").asString());
         JsonNode events = cognitoJson("AdminListUserAuthEvents", listBody(poolId, username, "")).path("AuthEvents");
         assertEquals(2, events.size());
-        assertEquals("InProgress", events.get(0).path("EventResponse").asText());
-        assertEquals("Pass", events.get(1).path("EventResponse").asText());
+        assertEquals("InProgress", events.get(0).path("EventResponse").asString());
+        assertEquals("Pass", events.get(1).path("EventResponse").asString());
 
         cognitoAction("RespondToAuthChallenge", mfaResponse(clientId, challenged, username,
                         invalidTotpCode(secret, clock.instant())))
                 .then().statusCode(400).body("__type", equalTo("CodeMismatchException"));
         events = cognitoJson("AdminListUserAuthEvents", listBody(poolId, username, "")).path("AuthEvents");
-        assertEquals("InProgress", events.get(0).path("EventResponse").asText());
+        assertEquals("InProgress", events.get(0).path("EventResponse").asString());
         assertEquals(1, events.get(0).path("ChallengeResponses").size());
 
         String code = CognitoTotp.code(secret, clock.instant().plusSeconds(30));
         JsonNode signedIn = cognitoJson("RespondToAuthChallenge", mfaResponse(clientId, challenged, username, code));
-        assertFalse(signedIn.path("AuthenticationResult").path("AccessToken").asText().isEmpty());
+        assertFalse(signedIn.path("AuthenticationResult").path("AccessToken").asString().isEmpty());
         events = cognitoJson("AdminListUserAuthEvents", listBody(poolId, username, "")).path("AuthEvents");
         assertEquals(2, events.size());
         JsonNode event = events.get(0);
-        assertEquals("Pass", event.path("EventResponse").asText());
+        assertEquals("Pass", event.path("EventResponse").asString());
         assertEquals(2, event.path("ChallengeResponses").size());
-        assertEquals("Password", event.path("ChallengeResponses").get(0).path("ChallengeName").asText());
-        assertEquals("Success", event.path("ChallengeResponses").get(0).path("ChallengeResponse").asText());
-        assertEquals("Mfa", event.path("ChallengeResponses").get(1).path("ChallengeName").asText());
-        assertEquals("Success", event.path("ChallengeResponses").get(1).path("ChallengeResponse").asText());
+        assertEquals("Password", event.path("ChallengeResponses").get(0).path("ChallengeName").asString());
+        assertEquals("Success", event.path("ChallengeResponses").get(0).path("ChallengeResponse").asString());
+        assertEquals("Mfa", event.path("ChallengeResponses").get(1).path("ChallengeName").asString());
+        assertEquals("Success", event.path("ChallengeResponses").get(1).path("ChallengeResponse").asString());
     }
 
     @Test
@@ -327,12 +329,12 @@ class CognitoAdminListUserAuthEventsIntegrationTest {
         Map<String, String> proof = CognitoSrpTestClient.proof(poolId, username, PASSWORD,
                 jsonMap(right.path("ChallengeParameters")));
         JsonNode done = cognitoJson("RespondToAuthChallenge", srpResponse(clientId, right, proof));
-        assertFalse(done.path("AuthenticationResult").path("AccessToken").asText().isEmpty());
+        assertFalse(done.path("AuthenticationResult").path("AccessToken").asString().isEmpty());
 
         JsonNode events = cognitoJson("AdminListUserAuthEvents", listBody(poolId, username, "")).path("AuthEvents");
         assertEquals(2, events.size());
-        assertEquals("Pass", events.get(0).path("EventResponse").asText());
-        assertEquals("Fail", events.get(1).path("EventResponse").asText());
+        assertEquals("Pass", events.get(0).path("EventResponse").asString());
+        assertEquals("Fail", events.get(1).path("EventResponse").asString());
         assertChallenges(events.get(1), "Password", "Failure");
     }
 
@@ -361,13 +363,13 @@ class CognitoAdminListUserAuthEventsIntegrationTest {
         String clientId = cognitoJson("CreateUserPoolClient", """
                 {"UserPoolId":"%s","ClientName":"choice",
                  "ExplicitAuthFlows":["ALLOW_USER_AUTH","ALLOW_REFRESH_TOKEN_AUTH"]}
-                """.formatted(poolId)).path("UserPoolClient").path("ClientId").asText();
+                """.formatted(poolId)).path("UserPoolClient").path("ClientId").asString();
         String username = createUser(poolId);
         JsonNode done = cognitoJson("InitiateAuth", """
                 {"ClientId":"%s","AuthFlow":"USER_AUTH",
                  "AuthParameters":{"USERNAME":"%s","PREFERRED_CHALLENGE":"PASSWORD","PASSWORD":"%s"}}
                 """.formatted(clientId, username, PASSWORD));
-        assertFalse(done.path("AuthenticationResult").path("AccessToken").asText().isEmpty());
+        assertFalse(done.path("AuthenticationResult").path("AccessToken").asString().isEmpty());
         listEvents(poolId, username, "").then().statusCode(200).body("AuthEvents.size()", equalTo(0));
     }
 
@@ -388,8 +390,47 @@ class CognitoAdminListUserAuthEventsIntegrationTest {
 
     private static void assertChallenges(JsonNode event, String name, String response) {
         assertEquals(1, event.path("ChallengeResponses").size());
-        assertEquals(name, event.path("ChallengeResponses").get(0).path("ChallengeName").asText());
-        assertEquals(response, event.path("ChallengeResponses").get(0).path("ChallengeResponse").asText());
+        assertEquals(name, event.path("ChallengeResponses").get(0).path("ChallengeName").asString());
+        assertEquals(response, event.path("ChallengeResponses").get(0).path("ChallengeResponse").asString());
+    }
+
+    @Test
+    void adminFeedbackIsListedOnTheEventAndUserFeedbackTokensAreRefused() throws Exception {
+        String poolId = createEligiblePool("AUDIT");
+        String clientId = createClient(poolId);
+        String username = createUser(poolId);
+        cognitoJson("InitiateAuth", passwordAuth(clientId, username, PASSWORD));
+        String eventId = cognitoJson("AdminListUserAuthEvents", listBody(poolId, username, ""))
+                .path("AuthEvents").get(0).path("EventId").asString();
+
+        cognitoAction("AdminUpdateAuthEventFeedback", feedbackBody(poolId, username, eventId, "")
+                + ",\"FeedbackValue\":\"Invalid\"}")
+                .then().statusCode(200);
+        JsonNode feedback = cognitoJson("AdminListUserAuthEvents", listBody(poolId, username, ""))
+                .path("AuthEvents").get(0).path("EventFeedback");
+        assertEquals("Invalid", feedback.path("FeedbackValue").asString());
+        assertEquals("Admin", feedback.path("Provider").asString());
+        assertTrue(feedback.path("FeedbackDate").isNumber());
+
+        cognitoAction("AdminUpdateAuthEventFeedback", feedbackBody(poolId, "stranger-" + UUID.randomUUID(), eventId,
+                "") + ",\"FeedbackValue\":\"Valid\"}")
+                .then().statusCode(400)
+                .body("__type", equalTo("NotAuthorizedException"))
+                .body("message", equalTo("Incorrect username or password."));
+        cognitoAction("UpdateAuthEventFeedback", feedbackBody(poolId, username, eventId,
+                ",\"FeedbackToken\":\"fabricated-feedback-token\"") + ",\"FeedbackValue\":\"Valid\"}")
+                .then().statusCode(400)
+                .body("__type", equalTo("NotAuthorizedException"))
+                .body("message", equalTo("Invalid session provided"));
+        cognitoAction("UpdateAuthEventFeedback", feedbackBody(poolId, username, eventId, "") + "}")
+                .then().statusCode(400)
+                .body("__type", equalTo("InvalidParameterException"))
+                .body("message", containsString("'feedbackToken' failed to satisfy constraint: Member must not be null"));
+    }
+
+    private static String feedbackBody(String poolId, String username, String eventId, String extra) {
+        return "{\"UserPoolId\":\"" + poolId + "\",\"Username\":\"" + username + "\",\"EventId\":\"" + eventId
+                + "\"" + extra;
     }
 
     private static String createEligiblePool(String mode) throws Exception {
@@ -399,7 +440,7 @@ class CognitoAdminListUserAuthEventsIntegrationTest {
     private static String createPool(String extra) throws Exception {
         return cognitoJson("CreateUserPool", """
                 {"PoolName":"AuthEvents-%s",%s}
-                """.formatted(UUID.randomUUID(), extra)).path("UserPool").path("Id").asText();
+                """.formatted(UUID.randomUUID(), extra)).path("UserPool").path("Id").asString();
     }
 
     private static String createClient(String poolId) throws Exception {
@@ -407,7 +448,7 @@ class CognitoAdminListUserAuthEventsIntegrationTest {
                 {"UserPoolId":"%s","ClientName":"auth-events-client",
                  "ExplicitAuthFlows":["ALLOW_USER_PASSWORD_AUTH","ALLOW_ADMIN_USER_PASSWORD_AUTH",
                                       "ALLOW_USER_SRP_AUTH","ALLOW_REFRESH_TOKEN_AUTH"]}
-                """.formatted(poolId)).path("UserPoolClient").path("ClientId").asText();
+                """.formatted(poolId)).path("UserPoolClient").path("ClientId").asString();
     }
 
     private static String createUser(String poolId) throws Exception {
@@ -445,7 +486,7 @@ class CognitoAdminListUserAuthEventsIntegrationTest {
         return """
                 {"ClientId":"%s","ChallengeName":"SOFTWARE_TOKEN_MFA","Session":"%s",
                  "ChallengeResponses":{"USERNAME":"%s","SOFTWARE_TOKEN_MFA_CODE":"%s"}}
-                """.formatted(clientId, challenge.path("Session").asText(), username, code);
+                """.formatted(clientId, challenge.path("Session").asString(), username, code);
     }
 
     private static JsonNode srpStart(String clientId, String username) throws Exception {
@@ -460,14 +501,14 @@ class CognitoAdminListUserAuthEventsIntegrationTest {
                 {"ClientId":"%s","ChallengeName":"PASSWORD_VERIFIER","Session":"%s",
                  "ChallengeResponses":{"USERNAME":"%s","PASSWORD_CLAIM_SECRET_BLOCK":"%s",
                   "PASSWORD_CLAIM_SIGNATURE":"%s","TIMESTAMP":"%s"}}
-                """.formatted(clientId, challenge.path("Session").asText(), proof.get("USERNAME"),
+                """.formatted(clientId, challenge.path("Session").asString(), proof.get("USERNAME"),
                 proof.get("PASSWORD_CLAIM_SECRET_BLOCK"), proof.get("PASSWORD_CLAIM_SIGNATURE"),
                 proof.get("TIMESTAMP"));
     }
 
     private static Map<String, String> jsonMap(JsonNode node) {
         Map<String, String> map = new HashMap<>();
-        node.fields().forEachRemaining(entry -> map.put(entry.getKey(), entry.getValue().asText()));
+        node.properties().iterator().forEachRemaining(entry -> map.put(entry.getKey(), entry.getValue().asString()));
         return map;
     }
 }

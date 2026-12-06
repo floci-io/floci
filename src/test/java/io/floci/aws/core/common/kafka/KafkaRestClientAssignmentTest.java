@@ -1,12 +1,16 @@
 package io.floci.aws.core.common.kafka;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
 import com.sun.net.httpserver.HttpExchange;
 import com.sun.net.httpserver.HttpServer;
+import io.floci.aws.core.common.JacksonConfig;
+import io.floci.aws.testing.ParallelLocks;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.parallel.ResourceAccessMode;
+import org.junit.jupiter.api.parallel.ResourceLock;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
 
 import java.io.IOException;
 import java.io.UncheckedIOException;
@@ -27,9 +31,10 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  * Exercises the partition discovery, manual assignment and offset seeking calls of
  * {@link KafkaRestClient} against a fake server speaking Karapace's REST Proxy API.
  */
+@ResourceLock(value = ParallelLocks.PORTS, mode = ResourceAccessMode.READ)
 class KafkaRestClientAssignmentTest {
 
-    private static final ObjectMapper MAPPER = new ObjectMapper();
+    private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
     private static final String INSTANCE_PATH = "/consumers/refresh-group/instances/rest-consumer-1";
 
     private HttpServer fakeServer;
@@ -68,6 +73,22 @@ class KafkaRestClientAssignmentTest {
         fakeServer.createContext("/topics/broken/partitions", exchange -> {
             record(exchange);
             respond(exchange, 503, "{\"error_code\":50301,\"message\":\"broker unavailable\"}");
+        });
+        fakeServer.createContext("/topics/orders/partitions/0/offsets", exchange -> {
+            record(exchange);
+            respond(exchange, 200, "{\"beginning_offset\":2,\"end_offset\":7}");
+        });
+        fakeServer.createContext("/topics/orders/partitions/9/offsets", exchange -> {
+            record(exchange);
+            respond(exchange, 404, "{\"error_code\":40402,\"message\":\"Partition 9 not found\"}");
+        });
+        fakeServer.createContext("/topics/missing/partitions/0/offsets", exchange -> {
+            record(exchange);
+            respond(exchange, 404, "{\"error_code\":40401,\"message\":\"Topic missing not found\"}");
+        });
+        fakeServer.createContext("/topics/malformed/partitions/0/offsets", exchange -> {
+            record(exchange);
+            respond(exchange, 200, "{}");
         });
         fakeServer.createContext("/consumers/refresh-group", exchange -> {
             record(exchange);
@@ -125,6 +146,36 @@ class KafkaRestClientAssignmentTest {
     }
 
     @Test
+    void partitionOffsetsReturnsTheBeginningAndEndOffset() {
+        KafkaPartitionOffsets offsets = client.partitionOffsets(restBaseUri(), "orders", 0);
+
+        assertEquals(new KafkaPartitionOffsets(2, 7), offsets);
+        assertEquals("GET", lastRequestMethod.get());
+        assertEquals("/topics/orders/partitions/0/offsets", lastRequestPath.get());
+    }
+
+    @Test
+    void partitionOffsetsOfMissingTopicRaisesTopicNotFound() {
+        KafkaTopicNotFoundException thrown = assertThrows(KafkaTopicNotFoundException.class,
+                () -> client.partitionOffsets(restBaseUri(), "missing", 0));
+
+        assertEquals("missing", thrown.getTopic());
+    }
+
+    @Test
+    void partitionOffsetsOfMissingPartitionIsARestClientFailureNotAMissingTopic() {
+        KafkaRestClientException thrown = assertThrows(KafkaRestClientException.class,
+                () -> client.partitionOffsets(restBaseUri(), "orders", 9));
+
+        assertEquals(404, thrown.getStatusCode());
+    }
+
+    @Test
+    void partitionOffsetsWithoutOffsetsInTheResponseIsARestClientFailure() {
+        assertThrows(KafkaRestClientException.class, () -> client.partitionOffsets(restBaseUri(), "malformed", 0));
+    }
+
+    @Test
     void listPartitionsOfMissingTopicRaisesTopicNotFound() {
         KafkaTopicNotFoundException thrown = assertThrows(KafkaTopicNotFoundException.class,
                 () -> client.listPartitions(restBaseUri(), "missing"));
@@ -176,7 +227,7 @@ class KafkaRestClientAssignmentTest {
         assertTrue(lastRequestPath.get().endsWith("/assignments"));
         JsonNode partitions = MAPPER.readTree(lastRequestBody.get()).path("partitions");
         assertEquals(2, partitions.size());
-        assertEquals("orders", partitions.get(1).path("topic").asText());
+        assertEquals("orders", partitions.get(1).path("topic").asString());
         assertEquals(1, partitions.get(1).path("partition").asInt());
     }
 
@@ -202,7 +253,7 @@ class KafkaRestClientAssignmentTest {
 
         assertTrue(lastRequestPath.get().endsWith("/positions/beginning"));
         JsonNode partition = MAPPER.readTree(lastRequestBody.get()).path("partitions").get(0);
-        assertEquals("orders", partition.path("topic").asText());
+        assertEquals("orders", partition.path("topic").asString());
         assertEquals(2, partition.path("partition").asInt());
     }
 

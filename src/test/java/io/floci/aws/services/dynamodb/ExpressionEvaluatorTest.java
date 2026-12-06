@@ -1,14 +1,15 @@
 package io.floci.aws.services.dynamodb;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ObjectNode;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JacksonConfig;
 import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.util.List;
 
@@ -16,7 +17,7 @@ import static org.junit.jupiter.api.Assertions.*;
 
 class ExpressionEvaluatorTest {
 
-    private static final ObjectMapper mapper = new ObjectMapper();
+    private static final ObjectMapper mapper = JacksonConfig.jsonMapper();
 
     // ── Tokenizer tests ──
 
@@ -81,10 +82,11 @@ class ExpressionEvaluatorTest {
         }
 
         @Test
-        void functionTokens() {
+        void functionNamesAreIdentifiers() {
             List<ExpressionEvaluator.Token> tokens = ExpressionEvaluator.tokenize("attribute_exists(a) AND begins_with(b, :v) AND contains(c, :w) AND size(d) > :x AND attribute_not_exists(e)");
             List<String> functions = tokens.stream()
-                    .filter(t -> t.type() == ExpressionEvaluator.TokenType.FUNCTION)
+                    .filter(t -> t.type() == ExpressionEvaluator.TokenType.IDENTIFIER)
+                    .filter(t -> ExpressionEvaluator.CONDITION_FUNCTIONS.contains(t.value()))
                     .map(ExpressionEvaluator.Token::value)
                     .toList();
             assertEquals(List.of("attribute_exists", "begins_with", "contains", "size", "attribute_not_exists"), functions);
@@ -121,6 +123,20 @@ class ExpressionEvaluatorTest {
         void simpleComparison() {
             ExpressionEvaluator.Expr expr = ExpressionEvaluator.parse("pk = :pk");
             assertInstanceOf(ExpressionEvaluator.CompareExpr.class, expr);
+        }
+
+        @Test
+        void unknownFunctionNameParsesAsACallNamedAsWritten() {
+            ExpressionEvaluator.FunctionCallExpr call = assertInstanceOf(
+                    ExpressionEvaluator.FunctionCallExpr.class, ExpressionEvaluator.parse("nope(a)"));
+            assertEquals("nope", call.functionName());
+        }
+
+        @Test
+        void functionNamesAreCaseSensitive() {
+            ExpressionEvaluator.FunctionCallExpr call = assertInstanceOf(
+                    ExpressionEvaluator.FunctionCallExpr.class, ExpressionEvaluator.parse("ATTRIBUTE_EXISTS(a)"));
+            assertEquals("ATTRIBUTE_EXISTS", call.functionName());
         }
 
         @Test
@@ -268,6 +284,20 @@ class ExpressionEvaluatorTest {
 
         private JsonNode names(String json) throws Exception {
             return mapper.readTree(json);
+        }
+
+        @Test
+        void sizeCanSitLeftOfBetween() throws Exception {
+            JsonNode i = item("{\"a\": {\"S\": \"abc\"}}");
+            JsonNode v = values("{\":lo\": {\"N\": \"2\"}, \":hi\": {\"N\": \"4\"}}");
+            assertTrue(ExpressionEvaluator.matches("size(a) BETWEEN :lo AND :hi", i, null, v));
+        }
+
+        @Test
+        void sizeCanSitLeftOfIn() throws Exception {
+            JsonNode i = item("{\"a\": {\"S\": \"abc\"}}");
+            JsonNode v = values("{\":n\": {\"N\": \"3\"}}");
+            assertTrue(ExpressionEvaluator.matches("size(a) IN (:n)", i, null, v));
         }
 
         // DynamoDB's size() of a Binary is its length in bytes; "AQID" encodes the three bytes 1, 2, 3.
@@ -668,7 +698,7 @@ class ExpressionEvaluatorTest {
 
         @Test
         void reversedBetweenBoundsAreRejectedAtParseTime() {
-            ObjectMapper mapper = new ObjectMapper();
+            ObjectMapper mapper = JacksonConfig.jsonMapper();
             ObjectNode values = mapper.createObjectNode();
             values.set(":hi", mapper.createObjectNode().put("N", "10"));
             values.set(":lo", mapper.createObjectNode().put("N", "1"));
@@ -677,9 +707,41 @@ class ExpressionEvaluatorTest {
                     ExpressionEvaluator.validateExpression("n BETWEEN :hi AND :lo",
                             "ConditionExpression", null, values));
             assertEquals("ValidationException", e.getErrorCode());
-            assertEquals("1 validation error detected: Invalid ConditionExpression: The BETWEEN operator "
+            assertEquals("Invalid ConditionExpression: The BETWEEN operator "
                     + "requires upper bound to be greater than or equal to lower bound; lower bound operand: "
                     + "AttributeValue: {N:10}, upper bound operand: AttributeValue: {N:1}", e.getMessage());
+        }
+
+        @ParameterizedTest
+        @CsvSource(delimiter = '|', textBlock = """
+                ConditionExpression    | {"N":"3"} | {"S":"3"}    | {N:3}  | {S:3}
+                FilterExpression       | {"S":"a"} | {"B":"AQI="} | {S:a}  | {B:AQI=}
+                KeyConditionExpression | {"B":"AQI="} | {"N":"1"} | {B:AQI=} | {N:1}
+                """)
+        void betweenBoundsOfDifferentTypesAreRejected(String exprType, String low, String high,
+                String lowShown, String highShown) throws Exception {
+            ObjectMapper mapper = JacksonConfig.jsonMapper();
+            ObjectNode values = mapper.createObjectNode();
+            values.set(":lo", mapper.readTree(low));
+            values.set(":hi", mapper.readTree(high));
+
+            AwsException e = assertThrows(AwsException.class, () ->
+                    ExpressionEvaluator.validateExpression("n BETWEEN :lo AND :hi", exprType, null, values));
+
+            assertEquals("ValidationException", e.getErrorCode());
+            assertEquals("Invalid " + exprType + ": The BETWEEN operator requires same data type for lower and "
+                    + "upper bounds; lower bound operand: AttributeValue: " + lowShown
+                    + ", upper bound operand: AttributeValue: " + highShown, e.getMessage());
+        }
+
+        @Test
+        void betweenWithAPathBoundIsNotCheckedForTypes() {
+            ObjectMapper mapper = JacksonConfig.jsonMapper();
+            ObjectNode values = mapper.createObjectNode();
+            values.set(":lo", mapper.createObjectNode().put("N", "3"));
+
+            assertDoesNotThrow(() -> ExpressionEvaluator.validateExpression("n BETWEEN :lo AND other",
+                    "ConditionExpression", null, values));
         }
 
         // Checked against real DynamoDB (us-east-1, 2026-09-07): U+E000 as the lower bound
@@ -687,7 +749,7 @@ class ExpressionEvaluatorTest {
         // their UTF-8 bytes. Java's UTF-16 ordering puts them the other way round.
         @Test
         void stringBoundsAreOrderedByUtf8Bytes() {
-            ObjectMapper mapper = new ObjectMapper();
+            ObjectMapper mapper = JacksonConfig.jsonMapper();
             ObjectNode values = mapper.createObjectNode();
             values.set(":lo", mapper.createObjectNode().put("S", "\uE000"));
             values.set(":hi", mapper.createObjectNode().put("S", "\uD800\uDC00"));
@@ -710,7 +772,7 @@ class ExpressionEvaluatorTest {
         // SerializationException before any comparison happens.
         @Test
         void binaryBoundsCompareByBytesAndRejectMalformedBase64() {
-            ObjectMapper mapper = new ObjectMapper();
+            ObjectMapper mapper = JacksonConfig.jsonMapper();
             ObjectNode reversed = mapper.createObjectNode();
             reversed.set(":lo", mapper.createObjectNode().put("B", "/w=="));
             reversed.set(":hi", mapper.createObjectNode().put("B", "AA=="));
@@ -748,7 +810,7 @@ class ExpressionEvaluatorTest {
         // A FilterExpression carries the same text without the envelope on AWS.
         @Test
         void filterExpressionReportsTheReversedBoundsWithoutTheEnvelope() {
-            ObjectMapper mapper = new ObjectMapper();
+            ObjectMapper mapper = JacksonConfig.jsonMapper();
             ObjectNode values = mapper.createObjectNode();
             values.set(":hi", mapper.createObjectNode().put("N", "10"));
             values.set(":lo", mapper.createObjectNode().put("N", "1"));
@@ -763,7 +825,7 @@ class ExpressionEvaluatorTest {
 
         @Test
         void orderedBetweenBoundsAreAccepted() {
-            ObjectMapper mapper = new ObjectMapper();
+            ObjectMapper mapper = JacksonConfig.jsonMapper();
             ObjectNode values = mapper.createObjectNode();
             values.set(":lo", mapper.createObjectNode().put("N", "1"));
             values.set(":hi", mapper.createObjectNode().put("N", "10"));

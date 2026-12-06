@@ -1,14 +1,14 @@
 package io.floci.aws.core.common;
 
-import com.fasterxml.jackson.databind.DeserializationFeature;
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ArrayNode;
-import com.fasterxml.jackson.databind.node.ObjectNode;
 import io.floci.aws.services.iam.IamActionRegistry;
 import jakarta.ws.rs.core.HttpHeaders;
 import jakarta.ws.rs.core.Response;
 import jakarta.ws.rs.core.UriInfo;
+import tools.jackson.databind.DeserializationFeature;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ArrayNode;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.util.HashMap;
 import java.util.List;
@@ -162,12 +162,12 @@ public class TagDispatcher {
                     }
                     continue;
                 }
-                if (handler.strictTagValidation() && (!k.isTextual() || !v.isTextual())) {
+                if (handler.strictTagValidation() && (!k.isString() || !v.isString())) {
                     throw SmithyValidationErrors.validationException(
                             "Tag entries at '" + key
                                     + "' must contain string Key and Value members");
                 }
-                tags.put(k.asText(), v.asText());
+                tags.put(JsonNodes.asText(k), JsonNodes.asText(v));
             }
         } else {
             if (!tagNode.isObject()) {
@@ -177,12 +177,12 @@ public class TagDispatcher {
                 }
                 return tags;
             }
-            tagNode.fields().forEachRemaining(e -> {
-                if (handler.strictTagValidation() && !e.getValue().isTextual()) {
+            tagNode.properties().iterator().forEachRemaining(e -> {
+                if (handler.strictTagValidation() && !e.getValue().isString()) {
                     throw SmithyValidationErrors.validationException(
                             "Tag values at '" + key + "' must be strings");
                 }
-                tags.put(e.getKey(), e.getValue().asText());
+                tags.put(e.getKey(), JsonNodes.asText(e.getValue()));
             });
         }
         return tags;
@@ -202,7 +202,7 @@ public class TagDispatcher {
     public String readResourceArn(String body) {
         try {
             JsonNode node = objectMapper.readTree((body == null || body.isBlank()) ? "{}" : body);
-            return node.path("resourceArn").asText(null);
+            return JsonNodes.asText(node.path("resourceArn"), null);
         } catch (Exception e) {
             throw new AwsException("BadRequestException", e.getMessage(), 400);
         }
@@ -225,19 +225,27 @@ public class TagDispatcher {
     }
 
     /**
-     * The handler of the service the ARN names, for a request on a path that service's AWS model gives. AWS serves
-     * a service's tagging on its own routes only, telling the services apart by hostname, so a service whose IAM
-     * resources the generated table reads from its modeled routes ({@link RequestResources#readsNamespace}) is
-     * served on those paths alone: the bare {@code /tags}, or a path whose ARN's {@code /} is not encoded, is
-     * refused as an ARN this path does not serve when its model has no such path
-     * ({@link IamActionRegistry#modelRoutes}). A method its model does not give on the path is the handler's to
-     * answer.
+     * The handler of the service the ARN names, for a request of a method and path that service's AWS model gives.
+     * AWS serves a service's tagging on its own routes only, telling the services apart by hostname, so a service
+     * whose IAM resources the generated table reads from its modeled routes ({@link RequestResources#readsNamespace})
+     * is served on those routes alone, as no other is an operation, and so an action, of the service: the bare
+     * {@code /tags}, or a path whose ARN's {@code /} is not encoded, is refused as an ARN this path does not serve
+     * ({@link IamActionRegistry#modelRoutes(String, UriInfo)}), and a method its model does not give on the path
+     * (Backup's {@code DELETE /tags/{arn}}, as Backup untags on {@code POST /untag/{arn}}) as a method the path does
+     * not take, {@code 405 MethodNotAllowedException}.
      */
-    public TagHandler resolveHandler(String arn, UriInfo uriInfo) {
+    public TagHandler resolveHandler(String arn, UriInfo uriInfo, String method) {
         TagHandler handler = resolveHandler(arn);
         String service = AwsArnUtils.parse(arn).service();
-        if (RequestResources.readsNamespace(service) && !IamActionRegistry.modelRoutes(service, uriInfo)) {
+        if (!RequestResources.readsNamespace(service)) {
+            return handler;
+        }
+        if (!IamActionRegistry.modelRoutes(service, uriInfo)) {
             throw invalidArn(arn);
+        }
+        if (!IamActionRegistry.modelRoutes(service, method, uriInfo)) {
+            throw new AwsException("MethodNotAllowedException",
+                    method + " is not supported for " + handler.serviceKey() + " tag resources.", 405);
         }
         return handler;
     }

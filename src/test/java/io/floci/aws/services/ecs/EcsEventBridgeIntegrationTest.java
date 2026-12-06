@@ -1,8 +1,7 @@
 package io.floci.aws.services.ecs;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
 import io.floci.aws.config.EmulatorConfig;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.services.ecs.model.ContainerDefinition;
 import io.floci.aws.services.ecs.model.EcsTask;
@@ -14,8 +13,13 @@ import io.floci.aws.services.eventbridge.TargetDispatcher;
 import io.floci.aws.services.eventbridge.model.RuleState;
 import io.floci.aws.services.eventbridge.model.Target;
 import io.floci.aws.testing.InMemoryStorageFactory;
+import io.floci.aws.testing.ParallelLocks;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.parallel.ResourceAccessMode;
+import org.junit.jupiter.api.parallel.ResourceLock;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
 
 import java.util.List;
 import java.util.concurrent.CopyOnWriteArrayList;
@@ -29,10 +33,11 @@ import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
 
+@ResourceLock(value = ParallelLocks.PORTS, mode = ResourceAccessMode.READ)
 class EcsEventBridgeIntegrationTest {
 
     private static final String REGION = "us-east-1";
-    private final ObjectMapper objectMapper = new ObjectMapper();
+    private final ObjectMapper objectMapper = JacksonConfig.jsonMapper();
 
     private EventBridgeService eventBridgeService;
     private TargetDispatcher dispatcher;
@@ -64,7 +69,8 @@ class EcsEventBridgeIntegrationTest {
                 dispatcher,
                 null,
                 null,
-                mock(AppSyncTargetValidator.class)
+                mock(AppSyncTargetValidator.class),
+                null
         );
 
         EcsEventPublisher eventPublisher = new EcsEventPublisher(eventBridgeService, regionResolver, objectMapper);
@@ -122,11 +128,11 @@ class EcsEventBridgeIntegrationTest {
         }).toList();
 
         assertTrue(events.stream().anyMatch(evt ->
-                "aws.ecs".equals(evt.path("source").asText())
-                && "ECS Deployment State Change".equals(evt.path("detail-type").asText())
-                && "SERVICE_DEPLOYMENT_COMPLETED".equals(evt.path("detail").path("eventName").asText())
-                && "INFO".equals(evt.path("detail").path("eventType").asText())
-                && evt.path("detail").path("deploymentId").asText().startsWith("ecs-svc/")
+                "aws.ecs".equals(evt.path("source").asString())
+                && "ECS Deployment State Change".equals(evt.path("detail-type").asString())
+                && "SERVICE_DEPLOYMENT_COMPLETED".equals(evt.path("detail").path("eventName").asString())
+                && "INFO".equals(evt.path("detail").path("eventType").asString())
+                && evt.path("detail").path("deploymentId").asString().startsWith("ecs-svc/")
         ), "Expected SERVICE_DEPLOYMENT_COMPLETED event in delivered events");
     }
 
@@ -176,10 +182,10 @@ class EcsEventBridgeIntegrationTest {
         }).toList();
 
         assertTrue(events.stream().anyMatch(evt ->
-                "aws.ecs".equals(evt.path("source").asText())
-                && "ECS Task State Change".equals(evt.path("detail-type").asText())
-                && "STOPPED".equals(evt.path("detail").path("lastStatus").asText())
-                && taskArn.equals(evt.path("detail").path("taskArn").asText())
+                "aws.ecs".equals(evt.path("source").asString())
+                && "ECS Task State Change".equals(evt.path("detail-type").asString())
+                && "STOPPED".equals(evt.path("detail").path("lastStatus").asString())
+                && taskArn.equals(evt.path("detail").path("taskArn").asString())
         ), "Expected STOPPED ECS Task State Change event with matching taskArn in delivered events");
     }
 }

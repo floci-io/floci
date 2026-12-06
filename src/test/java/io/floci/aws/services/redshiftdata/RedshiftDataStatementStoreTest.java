@@ -1,16 +1,16 @@
 package io.floci.aws.services.redshiftdata;
 
-import com.fasterxml.jackson.core.type.TypeReference;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.SerializationFeature;
-import com.fasterxml.jackson.databind.node.ArrayNode;
-import com.fasterxml.jackson.datatype.jsr310.JavaTimeModule;
 import io.floci.aws.config.EmulatorConfig;
+import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
+import io.floci.core.storage.StorageJson;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
+import tools.jackson.core.type.TypeReference;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ArrayNode;
 
 import java.io.IOException;
 import java.io.UncheckedIOException;
@@ -44,7 +44,8 @@ class RedshiftDataStatementStoreTest {
             doThrow(new UncheckedIOException(new IOException("receipt replacement failed")))
                     .when(receipts).sweep();
         }
-        RedshiftDataStatementStore store = new RedshiftDataStatementStore(factory, config, receipts);
+        RedshiftDataStatementStore store = new RedshiftDataStatementStore(factory, config, receipts,
+                new RegionResolver("us-east-1", "000000000000"));
         Instant now = Instant.now();
         store.putForAccount("111111111111", statement("same-id", now.minus(Duration.ofHours(48))));
         store.putForAccount("222222222222", statement("same-id", now.minus(Duration.ofHours(1))));
@@ -110,6 +111,30 @@ class RedshiftDataStatementStoreTest {
     }
 
     @Test
+    void aStatementIsReadAndListedOnlyInTheRegionItRanInAndALegacyOneInTheDefaultRegion() {
+        RegionResolver regions = mock(RegionResolver.class);
+        when(regions.getDefaultRegion()).thenReturn("us-east-1");
+        RedshiftDataStatementStore store = new RedshiftDataStatementStore(24, Clock.systemUTC(), regions);
+        RedshiftDataStatementStore.StoredStatement batch = statement("batch", Instant.now());
+        batch.region = "eu-west-1";
+        store.put(batch);
+        store.put(statement("batch:1", Instant.now()));
+        store.put(statement("legacy", Instant.now()));
+
+        when(regions.getRegion()).thenReturn("eu-west-1");
+        assertNotNull(store.get("batch"));
+        assertNotNull(store.get("batch:1"));
+        assertNull(store.get("legacy"));
+        assertEquals(List.of("batch"), store.values().stream().map(s -> s.id).toList());
+
+        when(regions.getRegion()).thenReturn("us-east-1");
+        assertNull(store.get("batch"));
+        assertNull(store.get("batch:1"));
+        assertNotNull(store.get("legacy"));
+        assertEquals(List.of("legacy"), store.values().stream().map(s -> s.id).toList());
+    }
+
+    @Test
     void putThenGet() {
         RedshiftDataStatementStore store = new RedshiftDataStatementStore(24, Clock.systemUTC());
         store.put(statement("a", Instant.now()));
@@ -155,9 +180,7 @@ class RedshiftDataStatementStoreTest {
      */
     @Test
     void storedStatementRoundTripsThroughThePersistentStorageMapper() throws Exception {
-        ObjectMapper mapper = new ObjectMapper()
-                .registerModule(new JavaTimeModule())
-                .disable(SerializationFeature.WRITE_DATES_AS_TIMESTAMPS);
+        ObjectMapper mapper = StorageJson.mapper();
 
         ArrayNode columnMetadata = mapper.createArrayNode();
         columnMetadata.addObject().put("name", "id").put("typeName", "int4").put("nullable", 1);
@@ -219,10 +242,10 @@ class RedshiftDataStatementStoreTest {
         assertEquals(Instant.parse("2026-09-08T10:00:01Z"), restored.updatedAt);
         assertEquals(123_456L, restored.durationNanos);
         assertTrue(restored.hasResultSet);
-        assertEquals("id", restored.columnMetadata.get(0).get("name").asText());
+        assertEquals("id", restored.columnMetadata.get(0).get("name").asString());
         assertEquals(1, restored.rows.size());
         assertEquals(7L, restored.rows.get(0).get(0).get("longValue").asLong());
-        assertEquals("seven", restored.rows.get(0).get(1).get("stringValue").asText());
+        assertEquals("seven", restored.rows.get(0).get(1).get("stringValue").asString());
         assertEquals(1, restored.subStatements.size());
         assertEquals("parent:1", restored.subStatements.get(0).id);
         assertEquals(RedshiftDataStatementStore.Status.FINISHED, restored.subStatements.get(0).status);

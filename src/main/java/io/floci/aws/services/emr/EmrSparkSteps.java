@@ -1,11 +1,12 @@
 package io.floci.aws.services.emr;
 
-import com.fasterxml.jackson.core.JsonProcessingException;
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
+import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.services.emr.model.EmrCluster;
 import io.floci.aws.services.emr.model.EmrStep;
 import io.floci.aws.services.emrserverless.EmrServerlessSparkRunner;
+import tools.jackson.core.JacksonException;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
 
 import java.io.IOException;
 import java.io.InputStream;
@@ -168,11 +169,11 @@ final class EmrSparkSteps {
     }
 
     /**
-     * The command a step that is not a Spark step runs, or null for one Floci does not run: a
-     * {@code command-runner.jar} step's arguments, its command first, unless it runs {@code pig-script} on a cluster
-     * that installs Pig, which Floci has not added ({@code pigMissing}), where EMR's would run it; on one that does not,
-     * EMR's {@code pig-script} runs and finds no {@code pig}, as it does there. Floci's S3DistCp with the arguments of an
-     * {@code s3-dist-cp} one; a {@code script-runner.jar} step's script, the first of its arguments, with the rest.
+     * The command a step that is not a Spark step runs, or null for one Floci does not run: a {@code
+     * command-runner.jar} step's arguments, its command first, unless it runs {@code pig-script} on a cluster that
+     * installs Pig, which Floci has not added ({@code pigMissing}), where EMR's would run it; on one that does not,
+     * EMR's {@code pig-script} runs and finds no {@code pig}, as it does there. Floci's S3DistCp with the arguments of
+     * an {@code s3-dist-cp} one; a {@code script-runner.jar} step's script, the first of its arguments, with the rest.
      */
     static List<String> command(EmrStep step, boolean pigMissing) {
         String jar = step.getJar();
@@ -270,8 +271,179 @@ final class EmrSparkSteps {
         return installs(releaseLabel, applications, objectMapper, PIG);
     }
 
+    /**
+     * Whether a cluster installs Trino: its {@code Applications} name it, unless its release is of the AWS runtime for
+     * Apache Spark, whose applications do not include it.
+     */
+    static boolean installsTrino(String releaseLabel, String applications, ObjectMapper objectMapper) {
+        return installs(releaseLabel, applications, objectMapper, EmrTrino.APPLICATION);
+    }
+
+    /**
+     * Whether a cluster runs neither YARN nor HDFS: from emr-7.14.0, "When you select Trino as the only application at
+     * launch, Amazon EMR no longer starts YARN and HDFS. To add Hadoop and HDFS to a Trino cluster, these applications
+     * will need to be explicitly added to the list of applications at cluster launch". Its {@code Applications} name
+     * Trino and nothing else.
+     */
+    static boolean trinoAlone(String releaseLabel, String applications, ObjectMapper objectMapper) {
+        if (releaseLabel == null || !EmrService.releaseAtLeast(releaseLabel, 7, 14, 0)
+                || !installsTrino(releaseLabel, applications, objectMapper)) {
+            return false;
+        }
+        for (JsonNode application : stored(applications, objectMapper)) {
+            if (!EmrTrino.APPLICATION.equalsIgnoreCase(JsonNodes.asText(application.path("Name")))) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    /** Whether a cluster installs {@code engine}: its {@code Applications} name it, as {@link #installs} has it. */
+    static boolean installsEngine(EmrQueryEngine engine, String releaseLabel, String applications,
+                                  ObjectMapper objectMapper) {
+        return installs(releaseLabel, applications, objectMapper, engine.application());
+    }
+
+    /**
+     * The properties of a cluster's {@code <engine>-connector-<catalog>} classifications by catalog, in the order they
+     * come, a later configuration's winning, each of which changes "Trino's {@code <catalog>.properties} file", for
+     * Trino. One whose catalog is not a name the engine takes ({@link EmrQueryEngine#CATALOG_NAME}) names none.
+     */
+    static Map<String, Map<String, String>> engineConnectors(EmrQueryEngine engine, String configurations,
+                                                             ObjectMapper objectMapper) {
+        String prefix = engine.prefix() + "-connector-";
+        Map<String, Map<String, String>> connectors = new LinkedHashMap<>();
+        for (JsonNode configuration : stored(configurations, objectMapper)) {
+            String classification = JsonNodes.asText(configuration.path("Classification"));
+            if (!classification.startsWith(prefix)) {
+                continue;
+            }
+            String catalog = classification.substring(prefix.length());
+            if (!EmrQueryEngine.CATALOG_NAME.matcher(catalog).matches()) {
+                continue;
+            }
+            Map<String, String> properties = connectors.computeIfAbsent(catalog, name -> new LinkedHashMap<>());
+            configuration.path("Properties").properties()
+                    .forEach(property -> properties.put(property.getKey(), JsonNodes.asText(property.getValue())));
+        }
+        return connectors;
+    }
+
+    /** The properties of a cluster's {@code <engine>-config}, which its engine's {@code config.properties} gets. */
+    static Map<String, String> engineConfig(EmrQueryEngine engine, String configurations, ObjectMapper objectMapper) {
+        return properties(configurations, objectMapper, engine.prefix() + "-config");
+    }
+
+    /** The properties of a cluster's {@code <engine>-node}, which its engine's {@code node.properties} gets. */
+    static Map<String, String> engineNode(EmrQueryEngine engine, String configurations, ObjectMapper objectMapper) {
+        return properties(configurations, objectMapper, engine.prefix() + "-node");
+    }
+
+    /**
+     * The properties of a cluster's {@code trino-exchange-manager}, which make its Trino's exchange manager, or null
+     * where it has none, as on a cluster of an engine with no exchange manager ({@link EmrQueryEngine#exchanges}):
+     * one with no properties gives EMR's default, "To use the default settings, set the following configuration:
+     * { "Classification": "trino-exchange-manager" }".
+     */
+    static Map<String, String> engineExchangeManager(EmrQueryEngine engine, String configurations,
+                                                     ObjectMapper objectMapper) {
+        String classification = engine.prefix() + "-exchange-manager";
+        return !engine.exchanges() || classified(configurations, objectMapper, classification).isEmpty() ? null
+                : properties(configurations, objectMapper, classification);
+    }
+
+    /**
+     * The properties of a cluster's {@code <engine>-password-authenticator}, which make its engine's
+     * {@code password-authenticator.properties}.
+     */
+    static Map<String, String> enginePasswordAuthenticator(EmrQueryEngine engine, String configurations,
+                                                           ObjectMapper objectMapper) {
+        return properties(configurations, objectMapper, engine.prefix() + "-password-authenticator");
+    }
+
+    /** The properties of a cluster's {@code <engine>-log}, which make its engine's {@code log.properties}. */
+    static Map<String, String> engineLog(EmrQueryEngine engine, String configurations, ObjectMapper objectMapper) {
+        return properties(configurations, objectMapper, engine.prefix() + "-log");
+    }
+
+    /**
+     * The variables a cluster's {@code <engine>-env} exports, its nested {@code export} classification's properties,
+     * as "If any classification ends in env, use the export sub-classification", which its engine's environment gets.
+     */
+    static Map<String, String> engineEnvironment(EmrQueryEngine engine, String configurations,
+                                                 ObjectMapper objectMapper) {
+        return exports(configurations, objectMapper, engine.prefix() + "-env");
+    }
+
+    /**
+     * Whether a cluster installs HBase: its {@code Applications} name it, or Phoenix, which EMR installs HBase's
+     * components with ({@code hbase-hmaster}, {@code hbase-region-server}, {@code zookeeper-server}), unless its
+     * release is of the AWS runtime for Apache Spark, whose applications do not include it.
+     */
+    static boolean installsHbase(String releaseLabel, String applications, ObjectMapper objectMapper) {
+        return installs(releaseLabel, applications, objectMapper, EmrHbase.APPLICATION, EmrPhoenix.APPLICATION);
+    }
+
+    /**
+     * Whether a cluster installs Phoenix: its {@code Applications} name it, unless its release is of the AWS runtime
+     * for Apache Spark, whose applications do not include it.
+     */
+    static boolean installsPhoenix(String releaseLabel, String applications, ObjectMapper objectMapper) {
+        return installs(releaseLabel, applications, objectMapper, EmrPhoenix.APPLICATION);
+    }
+
+    /**
+     * The properties of a cluster's {@code phoenix-hbase-site}, which "Change values in Phoenix's hbase-site.xml
+     * file".
+     */
+    static Map<String, String> phoenixSite(String configurations, ObjectMapper objectMapper) {
+        return properties(configurations, objectMapper, "phoenix-hbase-site");
+    }
+
+    /**
+     * The properties of a cluster's {@code phoenix-log4j2}, which "Change values in Phoenix's log4j2.properties file"
+     * and restart the Query Server.
+     */
+    static Map<String, String> phoenixLog4j2(String configurations, ObjectMapper objectMapper) {
+        return properties(configurations, objectMapper, "phoenix-log4j2");
+    }
+
+    /**
+     * The properties of a cluster's {@code hbase} classification, "Amazon EMR-curated settings for Apache HBase", which
+     * say whether HBase's root folder is in S3 ({@link EmrHbase#STORAGE_MODE}).
+     */
+    static Map<String, String> hbaseProperties(String configurations, ObjectMapper objectMapper) {
+        return properties(configurations, objectMapper, "hbase");
+    }
+
+    /** The properties of a cluster's {@code hbase-site}, which "Change values in HBase's hbase-site.xml file". */
+    static Map<String, String> hbaseSite(String configurations, ObjectMapper objectMapper) {
+        return properties(configurations, objectMapper, "hbase-site");
+    }
+
+    /**
+     * The properties of a cluster's {@code hbase-log4j2}, which "Change values in HBase's hbase-log4j2.properties
+     * file".
+     */
+    static Map<String, String> hbaseLog4j2(String configurations, ObjectMapper objectMapper) {
+        return properties(configurations, objectMapper, "hbase-log4j2");
+    }
+
+    /**
+     * The variables a cluster's {@code hbase-env} exports, its nested {@code export} classification's properties, as
+     * "If any classification ends in env, use the export sub-classification", which HBase's environment gets.
+     */
+    static Map<String, String> hbaseEnvironment(String configurations, ObjectMapper objectMapper) {
+        return exports(configurations, objectMapper, "hbase-env");
+    }
+
+    /** The properties of a cluster's {@code zookeeper-config}, which "Change values in ZooKeeper's zoo.cfg file". */
+    static Map<String, String> zookeeperConfig(String configurations, ObjectMapper objectMapper) {
+        return properties(configurations, objectMapper, "zookeeper-config");
+    }
+
     // Whether a cluster's Applications name any of names, in any case, unless its release is of the AWS runtime for
-    // Apache Spark, which installs neither Hive, HCatalog nor Pig.
+    // Apache Spark, which installs none of Hive, HCatalog, Pig and Trino.
     private static boolean installs(String releaseLabel, String applications, ObjectMapper objectMapper,
                                     String... names) {
         return (releaseLabel == null || !EmrServerlessSparkRunner.sparkRuntime(releaseLabel))
@@ -281,7 +453,7 @@ final class EmrSparkSteps {
     /** Whether a cluster's stored {@code Applications} name any of {@code names}, in any case. */
     static boolean names(String applications, ObjectMapper objectMapper, String... names) {
         for (JsonNode application : stored(applications, objectMapper)) {
-            String name = application.path("Name").asText();
+            String name = JsonNodes.asText(application.path("Name"));
             for (String installed : names) {
                 if (installed.equalsIgnoreCase(name)) {
                     return true;
@@ -473,9 +645,9 @@ final class EmrSparkSteps {
         Map<String, String> variables = new LinkedHashMap<>();
         for (JsonNode configuration : classified(configurations, objectMapper, classification)) {
             for (JsonNode nested : configuration.path("Configurations")) {
-                if (EXPORT.equals(nested.path("Classification").asText())) {
+                if (EXPORT.equals(JsonNodes.asText(nested.path("Classification")))) {
                     nested.path("Properties").properties()
-                            .forEach(property -> variables.put(property.getKey(), property.getValue().asText()));
+                            .forEach(property -> variables.put(property.getKey(), JsonNodes.asText(property.getValue())));
                 }
             }
         }
@@ -488,7 +660,7 @@ final class EmrSparkSteps {
         Map<String, String> properties = new LinkedHashMap<>();
         for (JsonNode configuration : classified(configurations, objectMapper, classification)) {
             configuration.path("Properties").properties()
-                    .forEach(property -> properties.put(property.getKey(), property.getValue().asText()));
+                    .forEach(property -> properties.put(property.getKey(), JsonNodes.asText(property.getValue())));
         }
         return properties;
     }
@@ -506,7 +678,7 @@ final class EmrSparkSteps {
                                              String classification) {
         List<JsonNode> matching = new ArrayList<>();
         for (JsonNode configuration : stored(configurations, objectMapper)) {
-            if (classification.equals(configuration.path("Classification").asText())) {
+            if (classification.equals(JsonNodes.asText(configuration.path("Classification")))) {
                 matching.add(configuration);
             }
         }
@@ -521,7 +693,7 @@ final class EmrSparkSteps {
         }
         try {
             return objectMapper.readTree(json);
-        } catch (JsonProcessingException ignored) {
+        } catch (JacksonException ignored) {
             return objectMapper.createArrayNode();
         }
     }

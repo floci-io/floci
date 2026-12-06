@@ -1,6 +1,5 @@
 package io.floci.aws.services.acm;
 
-import com.fasterxml.jackson.core.type.TypeReference;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.config.FlociCertificateAuthority;
 import io.floci.aws.core.common.AwsArnUtils;
@@ -14,7 +13,6 @@ import io.floci.aws.core.resource.ExplorerResource;
 import io.floci.aws.core.resource.ResourceProvider;
 import io.floci.aws.core.resource.SupportedResourceType;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
-import io.floci.aws.core.storage.StorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
 import io.floci.aws.services.acm.model.Certificate;
 import io.floci.aws.services.acm.model.CertificateOptions;
@@ -27,10 +25,12 @@ import io.floci.aws.services.acm.model.ListResult;
 import io.floci.aws.services.acm.model.ResourceRecord;
 import io.floci.aws.services.acm.model.RevocationReason;
 import io.floci.aws.services.acm.model.ValidationMethod;
+import io.floci.core.storage.StorageBackend;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.enterprise.inject.Instance;
 import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
+import tools.jackson.core.type.TypeReference;
 
 import java.nio.charset.StandardCharsets;
 import java.security.cert.X509Certificate;
@@ -192,7 +192,7 @@ public class AcmService implements ResourceProvider, StoredResourceArns {
         // A server leaf signed by the local CA, so Certificate plus CertificateChain from
         // GetCertificate validate the way an ACM certificate and its chain do on AWS.
         CertificateGenerator.GeneratedCertificate generated = certificateAuthority.issueServerCertificate(
-            domainName, sans, alg, null);
+            domainName, sans, alg.toCore(), null);
 
         Instant now = Instant.now();
 
@@ -683,7 +683,7 @@ public class AcmService implements ResourceProvider, StoredResourceArns {
                 }
             }
             CertificateGenerator.GeneratedCertificate generated = certificateAuthority.issueServerCertificate(
-                cert.getDomainName(), sans, alg, null);
+                cert.getDomainName(), sans, alg.toCore(), null);
 
             renewed = new Certificate();
             renewed.setArn(cert.getArn());

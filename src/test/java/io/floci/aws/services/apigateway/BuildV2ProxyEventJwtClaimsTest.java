@@ -1,14 +1,17 @@
 package io.floci.aws.services.apigateway;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.services.apigatewayv2.proxy.HttpProxyInvoker;
+import io.floci.aws.testing.ParallelLocks;
 import jakarta.ws.rs.core.HttpHeaders;
 import jakarta.ws.rs.core.MultivaluedHashMap;
 import jakarta.ws.rs.core.UriInfo;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.parallel.ResourceAccessMode;
+import org.junit.jupiter.api.parallel.ResourceLock;
+import tools.jackson.databind.JsonNode;
 
 import java.net.URI;
 import java.util.LinkedHashMap;
@@ -25,6 +28,7 @@ import static org.mockito.Mockito.when;
  * verified successfully - previously this information was parsed and validated by
  * enforceJwtAuthorizer, then discarded rather than propagated to the Lambda event.
  */
+@ResourceLock(value = ParallelLocks.PORTS, mode = ResourceAccessMode.READ)
 class BuildV2ProxyEventJwtClaimsTest {
 
     private ApiGatewayExecuteController controller;
@@ -46,7 +50,7 @@ class BuildV2ProxyEventJwtClaimsTest {
 
         controller = new ApiGatewayExecuteController(
                 null, null, null, null,
-                regionResolver, new ObjectMapper(), null,
+                regionResolver, JacksonConfig.jsonMapper(), null,
                 null, null, null, null, new ApiGatewayExecuteRouteContext(), null, null, null
         , null, null, null, new HttpProxyInvoker());
     }
@@ -60,12 +64,12 @@ class BuildV2ProxyEventJwtClaimsTest {
         String json = controller.buildV2ProxyEvent(
                 "POST", "/v1/things", "$default",
                 "abc123", "us-east-2", "$default", headers, uriInfo, null, "req-1", claims, null);
-        JsonNode event = new ObjectMapper().readTree(json);
+        JsonNode event = JacksonConfig.jsonMapper().readTree(json);
 
         JsonNode jwtClaims = event.at("/requestContext/authorizer/jwt/claims");
         assertFalse(jwtClaims.isMissingNode(), "requestContext.authorizer.jwt.claims must be present");
-        assertEquals("user_01ABC", jwtClaims.get("sub").asText());
-        assertEquals("https://example.authkit.app", jwtClaims.get("iss").asText());
+        assertEquals("user_01ABC", jwtClaims.get("sub").asString());
+        assertEquals("https://example.authkit.app", jwtClaims.get("iss").asString());
     }
 
     @Test
@@ -78,15 +82,15 @@ class BuildV2ProxyEventJwtClaimsTest {
                 "POST", "/v1/things", "$default",
                 "abc123", "us-east-2", "$default", headers, uriInfo, null, "req-4", claims,
                 List.of("read:things", "write:things"));
-        JsonNode event = new ObjectMapper().readTree(json);
+        JsonNode event = JacksonConfig.jsonMapper().readTree(json);
 
         JsonNode jwt = event.at("/requestContext/authorizer/jwt");
         JsonNode scopes = jwt.get("scopes");
         assertTrue(scopes.isArray(), "requestContext.authorizer.jwt.scopes must be an array");
         assertEquals(2, scopes.size());
-        assertEquals("read:things", scopes.get(0).asText());
-        assertEquals("write:things", scopes.get(1).asText());
-        assertEquals("read:things write:things", jwt.at("/claims/scope").asText(),
+        assertEquals("read:things", scopes.get(0).asString());
+        assertEquals("write:things", scopes.get(1).asString());
+        assertEquals("read:things write:things", jwt.at("/claims/scope").asString(),
                 "the raw scope claim itself stays in claims (matches real AWS events)");
     }
 
@@ -102,12 +106,12 @@ class BuildV2ProxyEventJwtClaimsTest {
         String json = controller.buildV2ProxyEvent(
                 "POST", "/v1/things", "$default",
                 "abc123", "us-east-2", "$default", headers, uriInfo, null, "req-5", claims, null);
-        JsonNode event = new ObjectMapper().readTree(json);
+        JsonNode event = JacksonConfig.jsonMapper().readTree(json);
 
         JsonNode jwt = event.at("/requestContext/authorizer/jwt");
         assertTrue(jwt.has("scopes") && jwt.get("scopes").isNull(),
                 "scopes must be an explicit null for routes without authorizationScopes");
-        assertEquals("aws.cognito.signin.user.admin", jwt.at("/claims/scope").asText());
+        assertEquals("aws.cognito.signin.user.admin", jwt.at("/claims/scope").asString());
     }
 
     @Test
@@ -115,7 +119,7 @@ class BuildV2ProxyEventJwtClaimsTest {
         String json = controller.buildV2ProxyEvent(
                 "GET", "/v1/things", "$default",
                 "abc123", "us-east-2", "$default", headers, uriInfo, null, "req-2", null, null);
-        JsonNode event = new ObjectMapper().readTree(json);
+        JsonNode event = JacksonConfig.jsonMapper().readTree(json);
 
         assertFalse(event.get("requestContext").has("authorizer"),
                 "requestContext.authorizer must be absent for routes with no JWT claims and no Lambda authorizer context");
@@ -126,7 +130,7 @@ class BuildV2ProxyEventJwtClaimsTest {
         String json = controller.buildV2ProxyEvent(
                 "GET", "/v1/things", "$default",
                 "abc123", "us-east-2", "$default", headers, uriInfo, null, "req-3", Map.of(), null);
-        JsonNode event = new ObjectMapper().readTree(json);
+        JsonNode event = JacksonConfig.jsonMapper().readTree(json);
 
         assertFalse(event.get("requestContext").has("authorizer"),
                 "requestContext.authorizer must be absent when claims map is empty");

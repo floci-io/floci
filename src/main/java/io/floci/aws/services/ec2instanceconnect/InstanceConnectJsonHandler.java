@@ -1,16 +1,17 @@
 package io.floci.aws.services.ec2instanceconnect;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ObjectNode;
 import io.floci.aws.core.common.AwsException;
-import io.floci.aws.core.common.RegionResolver;
+import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.SshPublicKeys;
 import io.floci.aws.services.ec2.Ec2Service;
 import io.floci.aws.services.ec2.model.Instance;
+import io.floci.aws.services.iam.RequestCallerResolver;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import jakarta.ws.rs.core.Response;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.time.Clock;
 import java.util.Set;
@@ -25,6 +26,10 @@ import java.util.regex.Pattern;
  * instance's agent through IMDS for {@link InstanceConnectKeys#KEY_LIFETIME}. The serial console
  * operation is answered with {@code SerialConsoleSessionUnsupportedException} once the instance is
  * found: Docker-backed instances have no serial console.
+ *
+ * <p>A key is stored under the identity that signed the request, which the active-keys document
+ * names on its {@code #Caller=} line: the IAM user's ARN for an IAM user, the
+ * {@code assumed-role} session ARN for a role session, the account root's ARN for the root.
  */
 @ApplicationScoped
 public class InstanceConnectJsonHandler {
@@ -42,21 +47,21 @@ public class InstanceConnectJsonHandler {
 
     private final Ec2Service ec2Service;
     private final InstanceConnectKeys keys;
-    private final RegionResolver regionResolver;
+    private final RequestCallerResolver callers;
     private final ObjectMapper objectMapper;
     private final Clock clock;
 
     @Inject
     public InstanceConnectJsonHandler(Ec2Service ec2Service, InstanceConnectKeys keys,
-                                      RegionResolver regionResolver, ObjectMapper objectMapper) {
-        this(ec2Service, keys, regionResolver, objectMapper, Clock.systemUTC());
+                                      RequestCallerResolver callers, ObjectMapper objectMapper) {
+        this(ec2Service, keys, callers, objectMapper, Clock.systemUTC());
     }
 
-    InstanceConnectJsonHandler(Ec2Service ec2Service, InstanceConnectKeys keys, RegionResolver regionResolver,
+    InstanceConnectJsonHandler(Ec2Service ec2Service, InstanceConnectKeys keys, RequestCallerResolver callers,
                                ObjectMapper objectMapper, Clock clock) {
         this.ec2Service = ec2Service;
         this.keys = keys;
-        this.regionResolver = regionResolver;
+        this.callers = callers;
         this.objectMapper = objectMapper;
         this.clock = clock;
     }
@@ -74,7 +79,7 @@ public class InstanceConnectJsonHandler {
         String instanceId = required(request, "InstanceId");
         String osUser = required(request, "InstanceOSUser");
         String publicKey = required(request, "SSHPublicKey");
-        String zone = request.path("AvailabilityZone").asText(null);
+        String zone = JsonNodes.asText(request.path("AvailabilityZone"), null);
 
         if (instanceId.length() < 10 || instanceId.length() > 32 || !INSTANCE_ID.matcher(instanceId).matches()) {
             throw invalid("Invalid instance ID: " + instanceId);
@@ -110,7 +115,7 @@ public class InstanceConnectJsonHandler {
         }
 
         String requestId = UUID.randomUUID().toString();
-        String caller = regionResolver.buildGlobalArn("iam", "root");
+        String caller = callers.caller().callerArn();
         keys.add(new InstanceConnectKeys.ActiveKey(instanceId, osUser, publicKey.trim(),
                 clock.instant().plus(InstanceConnectKeys.KEY_LIFETIME), caller, requestId));
 
@@ -132,10 +137,10 @@ public class InstanceConnectJsonHandler {
 
     private static String required(JsonNode request, String field) {
         JsonNode value = request.get(field);
-        if (value == null || value.isNull() || value.asText().isEmpty()) {
+        if (value == null || value.isNull() || JsonNodes.asText(value).isEmpty()) {
             throw invalid(field + " is required.");
         }
-        return value.asText();
+        return JsonNodes.asText(value);
     }
 
     /** One OpenSSH public key line: a supported type, its base64 blob carrying the same type, RSA of 2048 bits or more. */

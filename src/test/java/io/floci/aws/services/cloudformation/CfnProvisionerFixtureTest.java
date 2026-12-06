@@ -1,6 +1,5 @@
 package io.floci.aws.services.cloudformation;
 
-import com.fasterxml.jackson.databind.JsonNode;
 import io.floci.aws.services.cloudformation.model.StackResource;
 import io.floci.aws.services.cloudformation.provisioners.CfnResourceProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.CloudFormationResourceRegistry;
@@ -12,6 +11,7 @@ import io.floci.aws.services.ses.SesConfigurationSetService;
 import io.floci.aws.services.sns.SnsService;
 import io.floci.aws.testing.MainSources;
 import org.junit.jupiter.api.Test;
+import tools.jackson.databind.JsonNode;
 
 import java.lang.reflect.Method;
 import java.lang.reflect.Modifier;

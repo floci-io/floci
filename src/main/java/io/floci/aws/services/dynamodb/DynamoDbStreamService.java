@@ -1,22 +1,22 @@
 package io.floci.aws.services.dynamodb;
 
-import com.fasterxml.jackson.core.type.TypeReference;
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ObjectNode;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
-import io.floci.aws.core.storage.StorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
 import io.floci.aws.services.dynamodb.model.DynamoDbStreamRecord;
 import io.floci.aws.services.dynamodb.model.KeySchemaElement;
 import io.floci.aws.services.dynamodb.model.StreamDescription;
 import io.floci.aws.services.dynamodb.model.TableDefinition;
+import io.floci.core.storage.StorageBackend;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
+import tools.jackson.core.type.TypeReference;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.math.BigInteger;
 import java.nio.charset.StandardCharsets;
@@ -250,7 +250,7 @@ public class DynamoDbStreamService {
         }
 
         JsonNode sourceItem = newItem != null ? newItem : oldItem;
-        ObjectNode keys = buildKeys(sourceItem, table);
+        ObjectNode keys = DynamoDbKeyAttributes.of(sourceItem, table);
 
         String viewType = sd.getStreamViewType();
         JsonNode newImage = buildImage(newItem, viewType, true);
@@ -306,20 +306,6 @@ public class DynamoDbStreamService {
             }
         }
         return 0;
-    }
-
-    private ObjectNode buildKeys(JsonNode item, TableDefinition table) {
-        ObjectNode keys = objectMapper.createObjectNode();
-        if (item == null) {
-            return keys;
-        }
-        for (KeySchemaElement ks : table.getKeySchema()) {
-            String attrName = ks.getAttributeName();
-            if (item.has(attrName)) {
-                keys.set(attrName, item.get(attrName));
-            }
-        }
-        return keys;
     }
 
     private JsonNode buildImage(JsonNode item, String viewType, boolean isNewImage) {

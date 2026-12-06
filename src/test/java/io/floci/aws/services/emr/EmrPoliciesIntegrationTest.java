@@ -42,6 +42,9 @@ class EmrPoliciesIntegrationTest {
         RestAssuredJsonUtils.configureAwsContentTypes();
     }
 
+    private static final String IDLE_TIMEOUT_OUT_OF_RANGE = "Auto-termination policy IdleTimeout must be within a"
+            + " minimum of 60 seconds, and a maximum of 604800 seconds.";
+
     private static String cluster() {
         return "{\"ClusterId\":\"" + clusterId + "\"";
     }
@@ -126,9 +129,21 @@ class EmrPoliciesIntegrationTest {
         emr("GetAutoTerminationPolicy", cluster() + "}").then().statusCode(200)
                 .body("AutoTerminationPolicy.IdleTimeout", equalTo(120));
         emr("PutAutoTerminationPolicy", cluster() + ",\"AutoTerminationPolicy\":{\"IdleTimeout\":59}}")
-                .then().statusCode(400).body("__type", equalTo("InvalidRequestException"));
+                .then().statusCode(400).body("__type", equalTo("ValidationException"))
+                .body("message", equalTo(IDLE_TIMEOUT_OUT_OF_RANGE));
         emr("PutAutoTerminationPolicy", cluster() + ",\"AutoTerminationPolicy\":{\"IdleTimeout\":604801}}")
-                .then().statusCode(400).body("__type", equalTo("InvalidRequestException"));
+                .then().statusCode(400).body("__type", equalTo("ValidationException"))
+                .body("message", equalTo(IDLE_TIMEOUT_OUT_OF_RANGE));
+        emr("PutAutoTerminationPolicy", cluster() + ",\"AutoTerminationPolicy\":{\"IdleTimeout\":60.5}}")
+                .then().statusCode(400).body("__type", equalTo("SerializationException"))
+                .body("message", equalTo("IdleTimeout must be an integer"));
+        emr("RunJobFlow", "{\"Name\":\"too-short\",\"AutoTerminationPolicy\":{\"IdleTimeout\":59},"
+                + "\"Instances\":{\"KeepJobFlowAliveWhenNoSteps\":true}}")
+                .then().statusCode(400).body("__type", equalTo("ValidationException"))
+                .body("message", equalTo(IDLE_TIMEOUT_OUT_OF_RANGE));
+        emr("GetAutoTerminationPolicy", "{\"ClusterId\":\"j-ZZZZZZZZZZZZZ\"}")
+                .then().statusCode(400).body("__type", equalTo("ValidationException"))
+                .body("message", equalTo("Cluster id 'j-ZZZZZZZZZZZZZ' is not valid."));
         emr("RemoveAutoTerminationPolicy", cluster() + "}").then().statusCode(200);
         emr("GetAutoTerminationPolicy", cluster() + "}").then().statusCode(200)
                 .body("$", anEmptyMap());

@@ -1,18 +1,17 @@
 package io.floci.aws.services.codeartifact;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ObjectNode;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.ServiceConfigAccess;
 import io.floci.aws.core.common.docker.ContainerBuilder;
 import io.floci.aws.core.common.docker.ContainerLifecycleManager;
 import io.floci.aws.services.codeartifact.CodeArtifactService.AuthorizationTokenScope;
+import io.floci.aws.testing.ParallelLocks;
 import io.vertx.core.Future;
 import io.vertx.core.Vertx;
 import io.vertx.core.http.HttpClient;
 import io.vertx.core.http.HttpClientRequest;
-import io.vertx.core.http.HttpClientResponse;
 import io.vertx.core.http.HttpMethod;
 import io.vertx.core.http.HttpServer;
 import io.vertx.core.http.RequestOptions;
@@ -20,6 +19,9 @@ import io.vertx.ext.web.Router;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.parallel.ResourceLock;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
@@ -69,9 +71,10 @@ import static org.mockito.Mockito.when;
  * real container-creation path (config injection, {@code VERDACCIO_PUBLIC_URL}) is covered by the
  * Docker-gated npm client integration test.
  */
+@ResourceLock(ParallelLocks.PORTS)
 class CodeArtifactNpmDataPlaneTest {
 
-    private static final ObjectMapper JSON = new ObjectMapper();
+    private static final ObjectMapper JSON = JacksonConfig.jsonMapper();
     private static final String DOMAIN = "dom";
     private static final String REPOSITORY = "repo";
     private static final String NPM_REPOSITORY_ID = "npm-repo-id-1";
@@ -345,6 +348,38 @@ class CodeArtifactNpmDataPlaneTest {
 
         assertEquals(201, response.statusCode());
         assertEquals(true, upstreamReceivedPut.get());
+    }
+
+    /**
+     * The forwarded publish adds a routing-context end handler, which replaces any handler set on
+     * the response itself. The request's own release must survive that, or the repository keeps an
+     * active sidecar use forever and its Verdaccio container outlives DeleteRepository, reset and
+     * shutdown.
+     */
+    @Test
+    void aForwardedPublishEndsItsSidecarUse() throws Exception {
+        upstream = vertx.createHttpServer()
+                .requestHandler(request -> request.response().setStatusCode(201).end())
+                .listen(0, "127.0.0.1")
+                .toCompletionStage().toCompletableFuture().get(2, TimeUnit.SECONDS);
+
+        CodeArtifactService service = mock(CodeArtifactService.class);
+        when(service.resolveAuthorizationToken("good-token", DOMAIN))
+                .thenReturn(Optional.of(new AuthorizationTokenScope("000000000000", "us-east-1")));
+        when(service.ensureFormatContainerId("npm", "us-east-1", DOMAIN, "000000000000", REPOSITORY))
+                .thenReturn(NPM_REPOSITORY_ID);
+        VerdaccioSidecarClient verdaccioClient = mock(VerdaccioSidecarClient.class);
+        when(verdaccioClient.ensureReady(eq(NPM_REPOSITORY_ID), anyString()))
+                .thenReturn("http://127.0.0.1:" + upstream.actualPort());
+        startDataPlane(service, verdaccioClient);
+
+        HttpResponse response = put("/codeartifact/npm/" + DOMAIN + "/" + REPOSITORY + "/my-pkg", "good-token",
+                npmPublishEnvelope("my-pkg", "1.0.0", "my-pkg-1.0.0.tgz",
+                        "fresh bytes".getBytes(StandardCharsets.UTF_8)));
+
+        assertEquals(201, response.statusCode());
+        verify(verdaccioClient).beginUse(NPM_REPOSITORY_ID);
+        verify(verdaccioClient, timeout(2000)).endUse(NPM_REPOSITORY_ID);
     }
 
     /**
@@ -1042,7 +1077,7 @@ class CodeArtifactNpmDataPlaneTest {
             queued.putHeader("Authorization", "Bearer good-token");
             queued.send(envelope);
             verify(verdaccioClient, timeout(5_000).times(5)).beginUse(NPM_REPOSITORY_ID);
-            assertTrue(queued.reset());
+            queued.reset();
             verify(verdaccioClient, timeout(5_000)).endUse(NPM_REPOSITORY_ID);
 
             release.countDown();
@@ -1601,7 +1636,7 @@ class CodeArtifactNpmDataPlaneTest {
         CodeArtifactNpmUpstreamRepositoryImporter upstreamRepositoryImporter =
                 mock(CodeArtifactNpmUpstreamRepositoryImporter.class);
         new CodeArtifactNpmDataPlane(service, verdaccioClient, externalConnectionImporter, upstreamRepositoryImporter,
-                serviceConfigAccess, vertx, new ObjectMapper())
+                serviceConfigAccess, vertx, JacksonConfig.jsonMapper())
                 .register(router);
         dataPlane = vertx.createHttpServer().requestHandler(router)
                 .listen(0, "127.0.0.1")

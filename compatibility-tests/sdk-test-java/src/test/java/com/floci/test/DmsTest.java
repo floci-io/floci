@@ -1,23 +1,28 @@
 package com.floci.test;
 
 import org.junit.jupiter.api.Test;
+import software.amazon.awssdk.core.SdkBytes;
 import software.amazon.awssdk.services.databasemigration.DatabaseMigrationClient;
+import software.amazon.awssdk.services.databasemigration.model.Certificate;
 import software.amazon.awssdk.services.databasemigration.model.DatabaseMigrationException;
 import software.amazon.awssdk.services.databasemigration.model.DescribeReplicationSubnetGroupsResponse;
+import software.amazon.awssdk.services.databasemigration.model.DmsSslModeValue;
+import software.amazon.awssdk.services.databasemigration.model.ReplicationEndpointTypeValue;
 import software.amazon.awssdk.services.databasemigration.model.ReplicationSubnetGroup;
 import software.amazon.awssdk.services.databasemigration.model.Tag;
 import software.amazon.awssdk.services.ec2.Ec2Client;
 import software.amazon.awssdk.services.ec2.model.Subnet;
 import software.amazon.awssdk.services.sts.StsClient;
 
+import java.time.Instant;
 import java.util.ArrayList;
-import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.stream.Collectors;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -26,6 +31,29 @@ class DmsTest {
     private static final String GROUP_ID = "sdk-compat-subnet-group";
     private static final String PAGED_GROUP_PREFIX = "sdk-compat-page-";
     private static final String CONTROL_CHAR_GROUP_ID = "sdk-compat-control-char";
+    private static final String CERTIFICATE_ID = "sdk-compat-certificate";
+    private static final String WALLET_ID = "sdk-compat-wallet";
+    private static final String CERTIFICATE_ENDPOINT_ID = "sdk-compat-certificate-target";
+    /** Self-signed RSA 2048 / SHA-256, valid from 2026-12-04T09:52:48Z to 2126-11-10T09:52:48Z. */
+    private static final String CERTIFICATE_PEM = String.join("\n",
+            "-----BEGIN CERTIFICATE-----",
+            "MIIC9DCCAdygAwIBAgIUfzabzD8tJ09yniczWJ44kUZYWkAwDQYJKoZIhvcNAQEL",
+            "BQAwGTEXMBUGA1UEAwwOZmxvY2ktZG1zLXRlc3QwIBcNMjYxMjA0MDk1MjQ4WhgP",
+            "MjEyNjExMTAwOTUyNDhaMBkxFzAVBgNVBAMMDmZsb2NpLWRtcy10ZXN0MIIBIjAN",
+            "BgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAwEHVZstYNZkxX7NTJlTVtN2nW+zH",
+            "JVBBatmvj1zTABrltJze1Ue1qSkWQt1Tr2+YAxM74cGj4x+f8DVjCjv1apWylaZw",
+            "rVrTSly7SNC0LUXcj1GBmyblNHlQADrgMN8gG0hvjcr3cTlBgofNVAcMjWozCr0B",
+            "DCH5mS0lYK+Ue8F96xgkhuIIMD23G/eK9iFi6Iglq9y7kmLx/51Qq8dX0v7KmSWe",
+            "fUjfvZYUfTe+1wheE0w7DqxOx7NxmtwbpdMV8MauHD8mJpOBTIb/Se684POwm2n+",
+            "bKUe0fFtolePb84p5E5ygFokpavBJvFYZkNGwST9GQjBmTHuhh1jXG2pUQIDAQAB",
+            "ozIwMDAdBgNVHQ4EFgQUxsp1n5i+NT4QZYrTjvM/i97p+qswDwYDVR0TAQH/BAUw",
+            "AwEB/zANBgkqhkiG9w0BAQsFAAOCAQEAG9zQOyfzKTQe8JhySyrVleUdtiIcwwfL",
+            "92DVu0HPciz5stlULtPuc40Y2kpIwWjCkFA+gP26W/h9tEYL0nMoKEYoD8Rnxuw+",
+            "8GXZrMI2cGYTXuberP5vTnRmcUUuyjVx4Ewd0FhZKFl9tlkdDUWAfyG0nN1b8yGC",
+            "TDohLdOgEQBkpvwwhi/liTJZgGd2IDums1E2wkgvOnYWxAZwVzECFbLJPrRvhCfu",
+            "eJEDR/wl9qt+TI8+F3R+6WOqdlG1gy8gEtxH/q2Gpii/6oM1sig8Q/XUlKIdEQ9T",
+            "WjMC6tpZFTPj5/7onCJQx/lu6aM5rGd8w+5yDDXlRJok3kXIHzBLMw==",
+            "-----END CERTIFICATE-----") + "\n";
 
     @Test
     void replicationSubnetGroupLifecycleUsesAwsSdkWireContract() {
@@ -81,18 +109,16 @@ class DmsTest {
     void describeReplicationSubnetGroupsPagesByMarker() {
         List<String> subnetIds = twoSubnetsInOneVpcAcrossZones().stream().map(Subnet::subnetId).toList();
         List<String> created = new ArrayList<>();
-        for (int i = 0; i < 25; i++) {
-            created.add(PAGED_GROUP_PREFIX + String.format("%02d", i));
-        }
-
         try (DatabaseMigrationClient dms = TestFixtures.databaseMigrationClient()) {
-            for (String identifier : created) {
-                dms.createReplicationSubnetGroup(request -> request
-                        .replicationSubnetGroupIdentifier(identifier)
-                        .replicationSubnetGroupDescription("sdk pagination suite")
-                        .subnetIds(subnetIds));
-            }
             try {
+                for (int i = 0; i < 25; i++) {
+                    String identifier = PAGED_GROUP_PREFIX + String.format("%02d", i);
+                    dms.createReplicationSubnetGroup(request -> request
+                            .replicationSubnetGroupIdentifier(identifier)
+                            .replicationSubnetGroupDescription("sdk pagination suite")
+                            .subnetIds(subnetIds));
+                    created.add(identifier);
+                }
                 List<String> walked = new ArrayList<>();
                 String marker = null;
                 int pages = 0;
@@ -161,6 +187,84 @@ class DmsTest {
     }
 
     /**
+     * The SDK parses every Certificate timestamp strictly, so this also checks the epoch-seconds
+     * format of ValidFromDate, ValidToDate and CertificateCreationDate.
+     */
+    @Test
+    void certificateLifecycleUsesAwsSdkWireContract() {
+        try (DatabaseMigrationClient dms = TestFixtures.databaseMigrationClient()) {
+            Certificate imported = dms.importCertificate(request -> request
+                    .certificateIdentifier(CERTIFICATE_ID)
+                    .certificatePem(CERTIFICATE_PEM)
+                    .tags(tag -> tag.key("env").value("test"))).certificate();
+            String arn = imported.certificateArn();
+            String endpointArn = null;
+            try {
+                assertEquals(CERTIFICATE_ID, imported.certificateIdentifier());
+                assertEquals(Instant.parse("2026-12-04T09:52:48Z"), imported.validFromDate());
+                assertEquals(Instant.parse("2126-11-10T09:52:48Z"), imported.validToDate());
+                assertEquals("SHA256withRSA", imported.signingAlgorithm());
+                assertEquals(2048, imported.keyLength());
+                assertEquals(callerAccountId(), imported.certificateOwner());
+                assertNotNull(imported.certificateCreationDate());
+
+                List<Certificate> described = dms.describeCertificatesPaginator(request -> request
+                                .filters(filter -> filter.name("certificate-id").values(CERTIFICATE_ID)))
+                        .stream().flatMap(page -> page.certificates().stream()).toList();
+                assertEquals(1, described.size());
+                assertEquals(arn, described.get(0).certificateArn());
+                assertEquals(CERTIFICATE_PEM, described.get(0).certificatePem());
+                assertEquals(Map.of("env", "test"), tagsOf(dms, arn));
+
+                endpointArn = dms.createEndpoint(request -> request
+                        .endpointIdentifier(CERTIFICATE_ENDPOINT_ID)
+                        .endpointType(ReplicationEndpointTypeValue.TARGET)
+                        .engineName("docdb")
+                        .sslMode(DmsSslModeValue.VERIFY_FULL)
+                        .certificateArn(arn)).endpoint().endpointArn();
+                DatabaseMigrationException inUse = assertThrows(DatabaseMigrationException.class,
+                        () -> dms.deleteCertificate(request -> request.certificateArn(arn)));
+                assertEquals("InvalidResourceStateFault", inUse.awsErrorDetails().errorCode());
+            } finally {
+                if (endpointArn != null) {
+                    String endpoint = endpointArn;
+                    dms.deleteEndpoint(request -> request.endpointArn(endpoint));
+                }
+                dms.deleteCertificate(request -> request.certificateArn(arn));
+            }
+
+            DatabaseMigrationException deleted = assertThrows(DatabaseMigrationException.class,
+                    () -> dms.describeCertificates(request -> request
+                            .filters(filter -> filter.name("certificate-id").values(CERTIFICATE_ID))));
+            assertEquals("ResourceNotFoundFault", deleted.awsErrorDetails().errorCode());
+        }
+    }
+
+    @Test
+    void importCertificateRoundTripsAWalletAndRejectsAnInvalidPem() {
+        try (DatabaseMigrationClient dms = TestFixtures.databaseMigrationClient()) {
+            SdkBytes wallet = SdkBytes.fromByteArray(new byte[] {1, 2, 3, 4});
+            String arn = dms.importCertificate(request -> request
+                    .certificateIdentifier(WALLET_ID)
+                    .certificateWallet(wallet)).certificate().certificateArn();
+            try {
+                Certificate described = dms.describeCertificates(request -> request
+                                .filters(filter -> filter.name("certificate-arn").values(arn)))
+                        .certificates().get(0);
+                assertEquals(wallet, described.certificateWallet());
+            } finally {
+                dms.deleteCertificate(request -> request.certificateArn(arn));
+            }
+
+            DatabaseMigrationException invalid = assertThrows(DatabaseMigrationException.class,
+                    () -> dms.importCertificate(request -> request
+                            .certificateIdentifier(WALLET_ID)
+                            .certificatePem("not a certificate")));
+            assertEquals("InvalidCertificateFault", invalid.awsErrorDetails().errorCode());
+        }
+    }
+
+    /**
      * DMS does not return the subnet group's ARN, so the tagging calls need it built the way the
      * Terraform provider builds it. Read the account from STS rather than hardcoding the default.
      */
@@ -175,24 +279,10 @@ class DmsTest {
                 .collect(Collectors.toMap(Tag::key, Tag::value));
     }
 
-    /**
-     * DMS requires the group's subnets to share a VPC and to cover at least two Availability
-     * Zones, so pick a VPC that satisfies both rather than the first two subnets returned.
-     */
     private static List<Subnet> twoSubnetsInOneVpcAcrossZones() {
+        List<String> subnetIds = TestFixtures.defaultVpcSubnets();
         try (Ec2Client ec2 = TestFixtures.ec2Client()) {
-            Map<String, Map<String, Subnet>> byVpcAndZone = new LinkedHashMap<>();
-            for (Subnet subnet : ec2.describeSubnets().subnets()) {
-                byVpcAndZone
-                        .computeIfAbsent(subnet.vpcId(), vpc -> new LinkedHashMap<>())
-                        .putIfAbsent(subnet.availabilityZone(), subnet);
-            }
-            return byVpcAndZone.values().stream()
-                    .filter(byZone -> byZone.size() >= 2)
-                    .map(byZone -> byZone.values().stream().limit(2).toList())
-                    .findFirst()
-                    .orElseThrow(() -> new IllegalStateException(
-                            "no VPC has subnets in two Availability Zones"));
+            return ec2.describeSubnets(request -> request.subnetIds(subnetIds)).subnets();
         }
     }
 }

@@ -724,3 +724,392 @@ def test_the_new_sections_are_built_only_for_references_with_s3_and_validated():
     assert any("authorizedByModel" in problem for problem in problems)
     assert any("versioned" in problem for problem in problems)
     assert any("spellings" in problem for problem in problems)
+
+
+# --------------------------------------------------------------------------- #
+# companions: an action an operation needs only when it sets a value
+# --------------------------------------------------------------------------- #
+SOURCE_IDENTITY = {
+    "keys": [{"operation": "AssumeRole", "member": "SourceIdentity", "key": "sts:SourceIdentity"}],
+    "permission": {"action": "sts:SetSourceIdentity", "chaining": "When you assume a role with another role, ..."},
+    "sessionKey": {"key": "aws:SourceIdentity"},
+}
+STS = service("sts", {"AssumeRole": ["sts:AssumeRole", "sts:SetContext", "sts:SetSourceIdentity", "sts:TagSession"],
+                      "AssumeRoleWithSAML": []},
+              ["AssumeRole", "SetSourceIdentity", "TagSession"])
+STS_REQUESTS = {"sts": {"AssumeRole": {"RoleArn", "RoleSessionName", "SourceIdentity"}}}
+
+
+def test_the_action_the_page_names_and_the_reference_lists_is_the_operations_companion():
+    assert r.companions([STS], SOURCE_IDENTITY, STS_REQUESTS) == {"sts": {"AssumeRole": [
+        {"action": "sts:SetSourceIdentity", "member": "SourceIdentity", "carried": "aws:SourceIdentity",
+         "callerPolicyWhenChained": True}]}}
+    document = r.build([STS, *ANCHOR_SERVICES], "a test", [], source_identity=SOURCE_IDENTITY,
+                       requests=STS_REQUESTS)
+    assert document["companions"]["sts"]["AssumeRole"][0]["action"] == "sts:SetSourceIdentity"
+    assert r.validate(document, []) == []
+
+
+def test_no_page_or_an_action_the_reference_does_not_list_gives_no_companion():
+    assert r.companions([STS], None) == {}
+    unlisted = service("sts", {"AssumeRole": ["sts:AssumeRole", "sts:TagSession"]}, ["AssumeRole"])
+    assert r.companions([unlisted], SOURCE_IDENTITY, STS_REQUESTS) == {}
+
+
+def test_a_member_botocore_does_not_give_the_operation_is_refused():
+    with pytest.raises(ValueError, match="no request member SourceIdentity"):
+        r.companions([STS], SOURCE_IDENTITY, {"sts": {"AssumeRole": {"RoleArn"}}})
+
+
+@pytest.mark.parametrize("companion", [
+    {"action": "iam:PassRole", "member": "SourceIdentity", "carried": "aws:SourceIdentity",
+     "callerPolicyWhenChained": True},
+    {"action": "sts:SetSourceIdentity", "member": "Source.Identity", "carried": "aws:SourceIdentity",
+     "callerPolicyWhenChained": True},
+    {"action": "sts:SetSourceIdentity", "member": "SourceIdentity", "carried": "sts:SourceIdentity",
+     "callerPolicyWhenChained": True},
+    {"action": "sts:SetSourceIdentity", "member": "SourceIdentity", "carried": "aws:SourceIdentity",
+     "callerPolicyWhenChained": "yes"},
+    {"action": "sts:SetSourceIdentity", "member": "SourceIdentity", "carried": "aws:SourceIdentity"},
+])
+def test_a_malformed_companion_is_rejected(companion):
+    document = anchored()
+    document["companions"] = {"sts": {"AssumeRole": [companion]}}
+    assert any("companions sts:AssumeRole" in problem for problem in r.validate(document, []))
+
+
+REQUIRED = {"required": [
+    {"operation": "BatchGetSecretValue", "permissions": [
+        {"action": "secretsmanager:BatchGetSecretValue"},
+        {"action": "secretsmanager:GetSecretValue", "each": "secret"},
+        {"action": "secretsmanager:ListSecrets", "when": "filters"}]},
+    {"operation": "CreateSecret", "permissions": [
+        {"action": "secretsmanager:CreateSecret"},
+        {"action": "secretsmanager:TagResource", "when": "tags"},
+        {"action": "secretsmanager:ReplicateSecretToRegions", "when": "add replica Regions"},
+        {"action": "secretsmanager:PutResourcePolicy", "when": "create a cross-account replica secret"}]}]}
+SECRETS = service("secretsmanager", {
+    "BatchGetSecretValue": ["secretsmanager:BatchGetSecretValue", "secretsmanager:GetSecretValue",
+                            "secretsmanager:ListSecrets"],
+    "CreateSecret": ["secretsmanager:CreateSecret", "secretsmanager:PutResourcePolicy",
+                     "secretsmanager:ReplicateSecretToRegions", "secretsmanager:TagResource"]},
+    ["BatchGetSecretValue", "CreateSecret", "GetSecretValue", "ListSecrets", "PutResourcePolicy",
+     "ReplicateSecretToRegions"])
+SECRETS["Actions"].append({"Name": "TagResource", "Annotations": {"Properties": {"IsTaggingOnly": True}}})
+SECRET_REQUESTS = {"secretsmanager": {"BatchGetSecretValue": {"Filters", "SecretIdList"},
+                                      "CreateSecret": {"AddReplicaRegions", "CrossAccountPrimaryARN", "Name", "Tags"}}}
+
+
+def test_a_required_permission_needed_when_the_request_does_something_is_a_companion_of_the_member_named():
+    # The words name the member as the generators' names go: filters is Filters, add replica Regions
+    # AddReplicaRegions. Tagging is the tag-on-create table's, and words naming no member give none.
+    assert r.companions([SECRETS], None, SECRET_REQUESTS, required=REQUIRED) == {"secretsmanager": {
+        "BatchGetSecretValue": [{"action": "secretsmanager:ListSecrets", "member": "Filters",
+                                 "callerPolicyWhenChained": False}],
+        "CreateSecret": [{"action": "secretsmanager:ReplicateSecretToRegions", "member": "AddReplicaRegions",
+                          "callerPolicyWhenChained": False}]}}
+    document = r.build([SECRETS, *ANCHOR_SERVICES], "a test", [], requests=SECRET_REQUESTS)
+    document["companions"] = r.companions([SECRETS], None, SECRET_REQUESTS, required=REQUIRED)
+    assert r.validate(document, []) == []
+
+
+def secrets_typed() -> dict:
+    """SECRETS with GetSecretValue acting on the `Secret` type, as the Service Reference gives it."""
+    typed = json.loads(json.dumps(SECRETS))
+    for action in typed["Actions"]:
+        if action["Name"] == "GetSecretValue":
+            action["Resources"] = [{"Name": "Secret"}]
+    return typed
+
+
+def test_a_required_permission_needed_for_each_thing_is_an_action_on_each_entry_of_the_type_its_words_name():
+    # "you must have secretsmanager:GetSecretValue for each secret": the secret is the action's `Secret` type.
+    assert r.per_entry_actions([secrets_typed()], REQUIRED) == {"secretsmanager": {
+        "BatchGetSecretValue": [{"action": "secretsmanager:GetSecretValue", "type": "Secret"}]}}
+    document = r.build([SECRETS, *ANCHOR_SERVICES], "a test", [], requests=SECRET_REQUESTS)
+    document["perEntry"] = r.per_entry_actions([secrets_typed()], REQUIRED)
+    assert r.validate(document, []) == []
+    document["perEntry"] = {"secretsmanager": {"BatchGetSecretValue": [{"action": "kms:Decrypt", "type": "Key"}]}}
+    assert any("perEntry secretsmanager:BatchGetSecretValue" in problem for problem in r.validate(document, []))
+
+
+def test_an_each_clause_naming_no_type_of_its_action_or_an_action_not_authorizing_the_operation_gives_none():
+    # Without the type, the words name nothing; without the reference listing it, the action is not the operation's.
+    assert r.per_entry_actions([SECRETS], REQUIRED) == {}
+    unlisted = json.loads(json.dumps(secrets_typed()))
+    for operation in unlisted["Operations"]:
+        if operation["Name"] == "BatchGetSecretValue":
+            operation["AuthorizedActions"] = [{"Service": "secretsmanager", "Name": "BatchGetSecretValue"}]
+    assert r.per_entry_actions([unlisted], REQUIRED) == {}
+
+
+RETURNED = {"returnedOnlyIf": [{"operation": "GetFunction", "element": "Tags", "action": "lambda:ListTags",
+                                "sentence": "Lambda returns tag data only if you have explicit allow permissions for "
+                                            "lambda:ListTags."}]}
+LAMBDA = service("lambda", {"GetFunction": ["lambda:GetFunction", "lambda:ListTags"]}, ["GetFunction", "ListTags"])
+LAMBDA_RESPONSES = {"lambda": {"GetFunction": {"Code", "Concurrency", "Configuration", "Tags", "TagsError"}}}
+
+
+def test_a_response_element_returned_only_with_a_permission_gates_the_member_of_its_name():
+    assert r.returned_only_if([LAMBDA], RETURNED, LAMBDA_RESPONSES) == {"lambda": {
+        "GetFunction": [{"member": "Tags", "action": "lambda:ListTags"}]}}
+    document = r.build([SECRETS, *ANCHOR_SERVICES], "a test", [], requests=SECRET_REQUESTS)
+    document["returnedOnlyIf"] = r.returned_only_if([LAMBDA], RETURNED, LAMBDA_RESPONSES)
+    assert r.validate(document, []) == []
+    document["returnedOnlyIf"] = {"lambda": {"GetFunction": [{"member": "Tags", "action": "s3:ListTags"}]}}
+    assert any("returnedOnlyIf lambda:GetFunction" in problem for problem in r.validate(document, []))
+
+
+def test_an_element_botocore_does_not_return_or_an_action_not_authorizing_the_operation_gates_nothing():
+    assert r.returned_only_if([LAMBDA], RETURNED, {"lambda": {"GetFunction": {"Configuration"}}}) == {}
+    unlisted = service("lambda", {"GetFunction": ["lambda:GetFunction"]}, ["GetFunction", "ListTags"])
+    assert r.returned_only_if([unlisted], RETURNED, LAMBDA_RESPONSES) == {}
+
+
+def test_an_action_the_reference_does_not_list_the_operation_as_authorized_by_is_no_companion():
+    unlisted = service("secretsmanager", {"BatchGetSecretValue": ["secretsmanager:BatchGetSecretValue"]},
+                       ["BatchGetSecretValue", "ListSecrets"])
+    assert r.companions([unlisted], None, SECRET_REQUESTS, required=REQUIRED) == {}
+
+
+def test_a_member_companion_carrying_no_key_is_valid_and_a_provider_one_is_not():
+    document = anchored()
+    document["companions"] = {"secretsmanager": {"BatchGetSecretValue": [
+        {"action": "secretsmanager:ListSecrets", "member": "Filters", "callerPolicyWhenChained": False}]}}
+    assert not any("companions" in problem for problem in r.validate(document, []))
+    document["companions"] = {"sts": {"AssumeRoleWithSAML": [
+        {"action": "sts:SetSourceIdentity", "attribute": "https://aws.amazon.com/SAML/Attributes/SourceIdentity",
+         "key": "sts:SourceIdentity", "callerPolicyWhenChained": False}]}}
+    assert any("companions sts:AssumeRoleWithSAML" in problem for problem in r.validate(document, []))
+
+
+ENDPOINTS = {
+    "permissions": [
+        {"path": "/api/v1/query", "methods": ["GET", "POST"],
+         "actions": ["cloudwatch:GetMetricData", "cloudwatch:ListMetrics"]},
+        {"path": "/api/v1/query_range", "methods": ["GET", "POST"],
+         "actions": ["cloudwatch:GetMetricData", "cloudwatch:ListMetrics"]},
+        {"path": "/api/v1/series", "methods": ["GET", "POST"], "actions": ["cloudwatch:ListMetrics"]},
+        {"path": "/api/v1/labels", "methods": ["GET", "POST"], "actions": ["cloudwatch:ListMetrics"]},
+        {"path": "/api/v1/label/{label_name}/values", "methods": ["GET"], "actions": ["cloudwatch:ListMetrics"]}],
+    "operations": [
+        {"operation": "QueryMetrics", "page": "q", "uris": ["/api/v1/query", "/api/v1/query_range"]},
+        {"operation": "GetSeries", "page": "s", "uris": ["/api/v1/series"]},
+        {"operation": "GetLabels", "page": "l", "uris": ["/api/v1/labels", "/api/v1/label/{label_name}/values"]}]}
+CLOUDWATCH = service("cloudwatch", {"PutMetricData": ["cloudwatch:PutMetricData"]},
+                     ["GetMetricData", "ListMetrics", "PutMetricData"])
+
+
+def endpoints(**changes) -> dict:
+    changed = json.loads(json.dumps(ENDPOINTS))
+    changed.update(changes)
+    return changed
+
+
+def test_an_endpoint_operation_is_authorized_as_the_first_action_its_paths_require_and_needs_the_rest_always():
+    authorized, always = r.endpoint_operations([CLOUDWATCH], ENDPOINTS)
+    assert authorized == {"cloudwatch": {"QueryMetrics": "cloudwatch:GetMetricData",
+                                         "GetSeries": "cloudwatch:ListMetrics",
+                                         "GetLabels": "cloudwatch:ListMetrics"}}
+    assert always == {"cloudwatch": {"QueryMetrics": [
+        {"action": "cloudwatch:ListMetrics", "always": True, "callerPolicyWhenChained": False}]}}
+    assert r.companions([CLOUDWATCH], None, endpoints=ENDPOINTS) == always
+
+
+def test_endpoint_operations_join_the_file_sorted_and_validate():
+    renamed = r.with_endpoint_operations({"cloudwatch": {"GetLookupData": "cloudwatch:GetLookup"},
+                                          "sqs": {"SendMessageBatch": "sqs:SendMessage"}}, [CLOUDWATCH], ENDPOINTS)
+    assert list(renamed["cloudwatch"]) == ["GetLabels", "GetLookupData", "GetSeries", "QueryMetrics"]
+    document = anchored({"cloudwatch": r.endpoint_operations([CLOUDWATCH], ENDPOINTS)[0]["cloudwatch"]})
+    document["companions"] = r.companions([CLOUDWATCH], None, endpoints=ENDPOINTS)
+    assert r.validate(document, []) == []
+
+
+def test_an_endpoint_operation_the_reference_already_gives_is_left_to_it():
+    listed = service("cloudwatch", {"GetSeries": ["cloudwatch:GetSeries"]},
+                     ["GetMetricData", "GetLabels", "ListMetrics"])
+    authorized, _ = r.endpoint_operations([listed], ENDPOINTS)
+    # GetSeries is an operation of the reference, and GetLabels the name of one of its actions.
+    assert authorized == {"cloudwatch": {"QueryMetrics": "cloudwatch:GetMetricData"}}
+    # A namespace the documents do not carry gives nothing.
+    assert r.endpoint_operations([], ENDPOINTS) == ({}, {})
+    assert r.endpoint_operations([CLOUDWATCH], None) == ({}, {})
+
+
+@pytest.mark.parametrize(("changes", "message"), [
+    ({"operations": [{"operation": "GetSeries", "page": "s", "uris": ["/api/v1/series2"]}]},
+     "gives no actions for"),
+    ({"operations": [{"operation": "QueryMetrics", "page": "q", "uris": ["/api/v1/query", "/api/v1/series"]}]},
+     "requires different actions on the paths of QueryMetrics"),
+    ({"permissions": [{"path": "/api/v1/series", "methods": ["GET"],
+                       "actions": ["cloudwatch:ListMetrics", "logs:StartQuery"]}],
+      "operations": [{"operation": "GetSeries", "page": "s", "uris": ["/api/v1/series"]}]},
+     "not actions of one namespace"),
+    ({"permissions": [{"path": "/api/v1/series", "methods": ["GET"], "actions": ["cloudwatch:ListSeries"]}],
+      "operations": [{"operation": "GetSeries", "page": "s", "uris": ["/api/v1/series"]}]},
+     "which the reference does not list"),
+])
+def test_endpoint_permissions_that_no_longer_say_one_thing_fail_the_generation(changes, message):
+    with pytest.raises(ValueError, match=message):
+        r.endpoint_operations([CLOUDWATCH], endpoints(**changes))
+
+
+@pytest.mark.parametrize("companion", [
+    {"action": "cloudwatch:ListMetrics", "always": False, "callerPolicyWhenChained": False},
+    {"action": "cloudwatch:ListMetrics", "always": True, "member": "Query", "callerPolicyWhenChained": False},
+    {"action": "cloudwatch:ListMetrics", "always": True, "carried": "aws:SourceIdentity",
+     "callerPolicyWhenChained": False},
+    {"action": "logs:StartQuery", "always": True, "callerPolicyWhenChained": False},
+])
+def test_a_malformed_always_companion_is_rejected(companion):
+    document = anchored()
+    document["companions"] = {"cloudwatch": {"QueryMetrics": [companion]}}
+    assert any("companions cloudwatch:QueryMetrics" in problem for problem in r.validate(document, []))
+
+
+FEDERATED_PAGE = {**SOURCE_IDENTITY,
+                  "federated": [{"operation": "AssumeRoleWithSAML", "key": "sts:SourceIdentity",
+                                 "attribute": "https://aws.amazon.com/SAML/Attributes/SourceIdentity"},
+                                {"operation": "AssumeRoleWithWebIdentity", "key": "sts:SourceIdentity",
+                                 "claim": "https://aws.amazon.com/source_identity"}],
+                  "permission": {**SOURCE_IDENTITY["permission"],
+                                 "identityProvider": "Trust policies for all roles connected to an identity provider"}}
+
+
+def federated_sts(saml_keys: list[str]) -> dict:
+    document = service("sts", {"AssumeRole": ["sts:AssumeRole", "sts:SetSourceIdentity"],
+                               "AssumeRoleWithSAML": [], "AssumeRoleWithWebIdentity": []},
+                       ["AssumeRole", "SetSourceIdentity"])
+    document["Actions"] += [{"Name": "AssumeRoleWithSAML", "ActionConditionKeys": saml_keys},
+                            {"Name": "AssumeRoleWithWebIdentity", "ActionConditionKeys": ["sts:SourceIdentity"]}]
+    return document
+
+
+def test_a_federated_operation_needs_the_action_of_its_assertions_or_tokens_value():
+    found = r.companions([federated_sts(["sts:SourceIdentity"])], FEDERATED_PAGE, STS_REQUESTS)["sts"]
+    assert found["AssumeRoleWithSAML"] == [{
+        "action": "sts:SetSourceIdentity", "attribute": "https://aws.amazon.com/SAML/Attributes/SourceIdentity",
+        "key": "sts:SourceIdentity", "carried": "aws:SourceIdentity", "callerPolicyWhenChained": False}]
+    assert found["AssumeRoleWithWebIdentity"][0]["claim"] == "https://aws.amazon.com/source_identity"
+    document = anchored()
+    document["companions"] = {"sts": found}
+    assert r.validate(document, []) == []
+
+
+def test_a_federated_operation_whose_action_takes_no_such_key_gives_no_companion():
+    found = r.companions([federated_sts(["sts:RoleSessionName"])], FEDERATED_PAGE, STS_REQUESTS)["sts"]
+    assert "AssumeRoleWithSAML" not in found
+    assert "AssumeRoleWithWebIdentity" in found
+    no_idp_sentence = {**FEDERATED_PAGE, "permission": SOURCE_IDENTITY["permission"]}
+    assert set(r.companions([federated_sts(["sts:SourceIdentity"])], no_idp_sentence, STS_REQUESTS)["sts"]) \
+        == {"AssumeRole"}
+
+
+@pytest.mark.parametrize("companion", [
+    {"action": "sts:SetSourceIdentity", "attribute": "SourceIdentity", "key": "sts:SourceIdentity",
+     "carried": "aws:SourceIdentity", "callerPolicyWhenChained": False},
+    {"action": "sts:SetSourceIdentity", "claim": "https://aws.amazon.com/source_identity",
+     "carried": "aws:SourceIdentity", "callerPolicyWhenChained": False},
+    {"action": "sts:SetSourceIdentity", "claim": "https://aws.amazon.com/source_identity", "key": "iam:Other",
+     "carried": "aws:SourceIdentity", "callerPolicyWhenChained": False},
+    {"action": "sts:SetSourceIdentity", "member": "SourceIdentity", "claim": "https://aws.amazon.com/source_identity",
+     "key": "sts:SourceIdentity", "carried": "aws:SourceIdentity", "callerPolicyWhenChained": False},
+])
+def test_a_malformed_federated_companion_is_rejected(companion):
+    document = anchored()
+    document["companions"] = {"sts": {"AssumeRoleWithSAML": [companion]}}
+    assert any("companions sts:AssumeRoleWithSAML" in problem for problem in r.validate(document, []))
+
+
+SESSION_TAGS_PAGE = {
+    "federated": [{"operation": "AssumeRoleWithSAML",
+                   "attribute": "https://aws.amazon.com/SAML/Attributes/PrincipalTag:{TagKey}"},
+                  {"operation": "AssumeRoleWithWebIdentity", "claim": "https://aws.amazon.com/tags"}],
+    "permission": {"action": "sts:TagSession", "identityProvider": "When using session tags, trust policies ..."},
+    "requestKey": {"key": "aws:RequestTag"},
+    "sessionKey": {"key": "aws:PrincipalTag"},
+}
+
+
+def tagged_sts(saml_keys: list[str], actions: list[str] | None = None) -> dict:
+    document = service("sts", {"AssumeRole": ["sts:AssumeRole"], "AssumeRoleWithSAML": [],
+                               "AssumeRoleWithWebIdentity": []},
+                       actions if actions is not None else ["AssumeRole", "TagSession"])
+    document["Actions"] += [{"Name": "AssumeRoleWithSAML", "ActionConditionKeys": saml_keys},
+                            {"Name": "AssumeRoleWithWebIdentity",
+                             "ActionConditionKeys": ["aws:RequestTag/${TagKey}", "aws:TagKeys"]}]
+    return document
+
+
+def test_a_federated_operation_passing_tags_needs_the_tagging_action_with_the_references_key():
+    found = r.companions([tagged_sts(["aws:RequestTag/${TagKey}", "aws:TagKeys"])], None, None,
+                         SESSION_TAGS_PAGE)["sts"]
+    assert found["AssumeRoleWithSAML"] == [{
+        "action": "sts:TagSession", "attribute": "https://aws.amazon.com/SAML/Attributes/PrincipalTag:{TagKey}",
+        "key": "aws:RequestTag/${TagKey}", "carried": "aws:PrincipalTag/${TagKey}", "callerPolicyWhenChained": False}]
+    assert found["AssumeRoleWithWebIdentity"][0]["claim"] == "https://aws.amazon.com/tags"
+    document = anchored()
+    document["companions"] = {"sts": found}
+    assert r.validate(document, []) == []
+
+
+def test_no_tagging_companion_where_the_reference_gives_no_such_key_or_no_tagging_action():
+    found = r.companions([tagged_sts(["sts:RoleSessionName"])], None, None, SESSION_TAGS_PAGE)["sts"]
+    assert "AssumeRoleWithSAML" not in found and "AssumeRoleWithWebIdentity" in found
+    assert r.companions([tagged_sts(["aws:RequestTag/${TagKey}"], ["AssumeRole"])], None, None,
+                        SESSION_TAGS_PAGE) == {}
+
+
+def test_both_pages_give_a_federated_operation_its_companions_source_identity_first():
+    document = federated_sts(["sts:SourceIdentity", "aws:RequestTag/${TagKey}"])
+    document["Actions"].append({"Name": "TagSession"})
+    found = r.companions([document], FEDERATED_PAGE, STS_REQUESTS, SESSION_TAGS_PAGE)["sts"]
+    assert [companion["action"] for companion in found["AssumeRoleWithSAML"]] == [
+        "sts:SetSourceIdentity", "sts:TagSession"]
+
+
+# --------------------------------------------------------------------------- #
+# webIdentityClaims: a web identity token's claims as the keys of a trust policy
+# --------------------------------------------------------------------------- #
+CLAIM_KEYS = {
+    "default": {"sentence": "Use this mapping if your IdP is not listed in the tab options.", "keys": [
+        {"key": "amr", "claim": "amr", "inSession": True},
+        {"key": "aud", "claim": "azp", "inSession": True, "otherwise": "aud",
+         "otherwiseSentence": "If no value is set for azp, the aud condition key maps to the aud claim."},
+        {"key": "oaud", "claim": "aud", "inSession": False}]},
+    "audience": {"claim": "aud", "preferred": "azp", "sentence": "If your OIDC identity provider is setting both aud "
+                 "and azp claims in the token, AWS STS will use the value in the azp claim as the aud claim."},
+}
+
+
+def test_a_web_identity_token_s_claims_are_the_keys_the_guide_maps_them_to():
+    assert r.web_identity_claims(CLAIM_KEYS) == {
+        "default": [{"key": "amr", "claim": "amr"}, {"key": "aud", "claim": "azp", "otherwise": "aud"},
+                    {"key": "oaud", "claim": "aud"}],
+        "audience": ["azp", "aud"]}
+    assert r.web_identity_claims(None) == {}
+
+
+@pytest.mark.parametrize("broken", [
+    {"default": [], "audience": ["azp", "aud"]},
+    {"default": [{"key": "sub", "claim": "sub"}]},
+    {"default": [{"key": "sub", "claim": "sub"}], "audience": ["aud", "aud"]},
+    {"default": [{"key": "sub", "claim": "sub", "inSession": True}], "audience": ["azp", "aud"]},
+    {"default": [{"key": "sub"}], "audience": ["azp", "aud"]},
+    {"default": [{"key": "sub", "claim": "Sub"}], "audience": ["azp", "aud"]},
+    {"default": [{"key": "sub", "claim": "sub"}, {"key": "sub", "claim": "aud"}], "audience": ["azp", "aud"]},
+    # A key that is no name is refused, not hashed.
+    {"default": [{"key": [], "claim": "sub"}, {"key": "aud", "claim": "azp", "otherwise": "aud"}],
+     "audience": ["azp", "aud"]},
+    # Exactly one key reads the audience claims, in their order.
+    {"default": [{"key": "aud", "claim": "aud"}], "audience": ["azp", "aud"]},
+    {"default": [{"key": "aud", "claim": "aud", "otherwise": "azp"}], "audience": ["azp", "aud"]},
+    {"default": [{"key": "aud", "claim": "azp", "otherwise": "aud"}, {"key": "oaud", "claim": "azp", "otherwise": "aud"}],
+     "audience": ["azp", "aud"]},
+])
+def test_the_built_document_carries_the_vendored_mapping_and_a_malformed_one_is_refused(broken):
+    document = r.build(ANCHOR_SERVICES, "a test", [])
+    assert document["webIdentityClaims"] == r.web_identity_claims(r.load_web_identity_claims())
+    assert r.validate(document, []) == []
+    assert ("webIdentityClaims is not each key with the claim it is read from, and the claims a token's audience is "
+            "read from, which one key reads") in r.validate(dict(document, webIdentityClaims=broken), [])

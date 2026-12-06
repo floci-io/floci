@@ -1,15 +1,16 @@
 package io.floci.aws.services.rekognition;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
 import io.floci.aws.core.common.AwsErrorResponse;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JacksonConfig;
 import jakarta.ws.rs.core.Response;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.Arguments;
 import org.junit.jupiter.params.provider.MethodSource;
 import org.junit.jupiter.params.provider.ValueSource;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
 
 import java.util.stream.Stream;
 
@@ -18,7 +19,7 @@ import static org.mockito.Mockito.*;
 
 class RekognitionJsonHandlerTest {
     private static final String REGION = "us-east-1";
-    private static final ObjectMapper MAPPER = new ObjectMapper();
+    private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
     private final RekognitionService detection = mock(RekognitionService.class);
     private final RekognitionImageValidator images = mock(RekognitionImageValidator.class);
     private final RekognitionCollectionService collections = mock(RekognitionCollectionService.class);

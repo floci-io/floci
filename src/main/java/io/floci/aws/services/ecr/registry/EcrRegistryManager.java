@@ -8,6 +8,7 @@ import com.github.dockerjava.api.exception.NotFoundException;
 import com.github.dockerjava.api.model.Container;
 import com.github.dockerjava.api.model.ContainerPort;
 import com.github.dockerjava.api.model.Frame;
+import com.github.dockerjava.api.model.HostConfig;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.AwsPartitions;
 import io.floci.aws.core.common.RegionResolver;
@@ -24,6 +25,8 @@ import io.floci.aws.core.common.docker.ContainerStorageHelper;
 import io.floci.aws.core.common.docker.CurrentContainerNetworkResolver;
 import io.floci.aws.core.common.docker.PortAllocator;
 import io.floci.aws.core.common.docker.SidecarHealthHelper;
+import io.floci.aws.lifecycle.ShutdownHook;
+import io.floci.aws.lifecycle.ShutdownOrder;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
@@ -36,10 +39,12 @@ import java.nio.file.Path;
 import java.nio.file.Paths;
 import java.time.Clock;
 import java.util.ArrayList;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Optional;
 import java.util.OptionalInt;
+import java.util.Set;
 import java.util.concurrent.TimeUnit;
 import java.util.function.Consumer;
 import java.util.regex.Matcher;
@@ -57,7 +62,7 @@ import java.util.regex.Pattern;
  * {@link #ensureStarted()} manages the registry container.
  */
 @ApplicationScoped
-public class EcrRegistryManager {
+public class EcrRegistryManager implements ShutdownHook {
 
     private static final Logger LOG = Logger.getLogger(EcrRegistryManager.class);
     private static final int CONTAINER_INTERNAL_PORT = 5000;
@@ -65,6 +70,7 @@ public class EcrRegistryManager {
     private static final int REPOSITORY_DELETION_KILL_GRACE_SECONDS = 1;
     private static final String NAMED_VOLUME = "ecr-registry-data";
     private static final String REPOSITORIES_PATH = "/var/lib/registry/docker/registry/v2/repositories/";
+    private static final Pattern REVISION_LINK = Pattern.compile(".*/_manifests/revisions/sha256/([a-f0-9]{64})/link");
     private static final int GC_KILL_GRACE_SECONDS = 2;
     static final long RECONCILE_RETRY_MILLIS = 30_000;
 
@@ -522,6 +528,8 @@ public class EcrRegistryManager {
         if (existing.isPresent()) {
             if (!hasLoopbackBinding(existing.get())) {
                 LOG.infov("Recreating ECR backing registry {0} with a loopback-only port binding", adoptedName);
+            } else if (!runsInit(existing.get())) {
+                LOG.infov("Recreating ECR backing registry {0} with an init process", adoptedName);
             } else if (!onAnotherNetwork(existing.get())) {
                 this.activeContainerName = adoptedName;
                 adoptExisting(existing.get());
@@ -570,8 +578,11 @@ public class EcrRegistryManager {
                 .withName(name)
                 .withEnv(env)
                 .withLoopbackPortBinding(CONTAINER_INTERNAL_PORT, port)
+                // The registry binary as PID 1 never reaps the commands execInRegistry leaves to it.
+                .withInit()
                 .withDockerNetwork(resolveRegistryDockerNetwork())
                 .withLogRotation()
+                .withPushedLogs()
                 .withLabels(ContainerStorageHelper.resourceIdentityLabels(
                         "ecr", null, regionResolver.getAccountId(), regionResolver.getDefaultRegion()));
         addPersistenceMounts(specBuilder, env);
@@ -839,13 +850,47 @@ public class EcrRegistryManager {
             throw new IllegalStateException("ECR registry is not started");
         }
         String path = repositoryStoragePath(internalRepoName);
+        execInRegistry(containerId, "repository deletion", "rm", "-rf",
+                path + "/_layers", path + "/_manifests", path + "/_uploads");
+    }
+
+    /**
+     * The digests of every manifest the registry holds for one repository, untagged ones included, read from the
+     * revision links of its storage, since the distribution API lists tags only. A deleted manifest's link is gone,
+     * and a repository the registry never stored holds none.
+     */
+    public Set<String> heldManifestDigests(String internalRepoName) {
+        String id = containerId;
+        if (!started || id == null) {
+            throw new IllegalStateException("ECR registry is not started");
+        }
+        String revisions = repositoryStoragePath(internalRepoName) + "/_manifests/revisions/sha256";
+        String output = execInRegistry(id, "manifest listing", "sh", "-c",
+                "[ -d '" + revisions + "' ] || exit 0; find '" + revisions + "' -mindepth 2 -maxdepth 2 -name link");
+        Set<String> digests = new LinkedHashSet<>();
+        for (String line : output.split("\n")) {
+            Matcher revision = REVISION_LINK.matcher(line.trim());
+            if (revision.matches()) {
+                digests.add("sha256:" + revision.group(1));
+            }
+        }
+        return digests;
+    }
+
+    /**
+     * Runs {@code command} in the registry container under a bounded {@code timeout}, returning its output; one that
+     * times out, is interrupted or exits non-zero fails as {@code what}.
+     */
+    private String execInRegistry(String container, String what, String... command) {
+        List<String> bounded = new ArrayList<>(List.of("timeout", "-k",
+                String.valueOf(REPOSITORY_DELETION_KILL_GRACE_SECONDS),
+                String.valueOf(REPOSITORY_DELETION_TIMEOUT_SECONDS)));
+        bounded.addAll(List.of(command));
         StringBuilder output = new StringBuilder();
         DockerClient dockerClient = lifecycleManager.getDockerClient();
         ExecCreateCmdResponse exec = dockerClient
-                .execCreateCmd(containerId)
-                .withCmd("timeout", "-k", String.valueOf(REPOSITORY_DELETION_KILL_GRACE_SECONDS),
-                        String.valueOf(REPOSITORY_DELETION_TIMEOUT_SECONDS), "rm", "-rf",
-                        path + "/_layers", path + "/_manifests", path + "/_uploads")
+                .execCreateCmd(container)
+                .withCmd(bounded.toArray(String[]::new))
                 .withAttachStdout(true)
                 .withAttachStderr(true)
                 .exec();
@@ -860,16 +905,32 @@ public class EcrRegistryManager {
                     .awaitCompletion(REPOSITORY_DELETION_TIMEOUT_SECONDS
                             + REPOSITORY_DELETION_KILL_GRACE_SECONDS + 1, TimeUnit.SECONDS);
             if (!completed) {
-                throw new RuntimeException("repository deletion timed out");
+                throw new RuntimeException(what + " timed out");
             }
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
-            throw new RuntimeException("repository deletion interrupted", e);
+            throw new RuntimeException(what + " interrupted", e);
         }
         Long exitCode = dockerClient.inspectExecCmd(exec.getId()).exec().getExitCodeLong();
         if (exitCode == null || exitCode != 0) {
-            throw new RuntimeException("repository deletion failed: " + output);
+            throw new RuntimeException(what + " failed: " + output);
         }
+        return output.toString();
+    }
+
+    @Override
+    public String shutdownHookName() {
+        return "ECR registry";
+    }
+
+    @Override
+    public int shutdownOrder() {
+        return ShutdownOrder.SHARED_CONTAINERS + 10;
+    }
+
+    @Override
+    public void onShutdown() {
+        shutdown();
     }
 
     /** Stops the container if {@code keepRunningOnShutdown=false}. Called from EmulatorLifecycle hooks. */
@@ -969,6 +1030,12 @@ public class EcrRegistryManager {
     private boolean onAnotherNetwork(Container survivor) {
         return containerDetector.isRunningInContainer() && ContainerNetworks.onAnotherNetwork(
                 survivor, containerBuilder.resolveDockerNetwork(resolveRegistryDockerNetwork()).orElse(null));
+    }
+
+    private boolean runsInit(Container container) {
+        HostConfig hostConfig = lifecycleManager.getDockerClient()
+                .inspectContainerCmd(container.getId()).exec().getHostConfig();
+        return hostConfig != null && Boolean.TRUE.equals(hostConfig.getInit());
     }
 
     private static boolean hasLoopbackBinding(Container container) {

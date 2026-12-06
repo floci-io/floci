@@ -3,10 +3,10 @@ package io.floci.aws.services.cloudwatch.metricstreams;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.PaginatedResult;
 import io.floci.aws.core.common.RegionResolver;
-import io.floci.aws.core.storage.InMemoryStorage;
 import io.floci.aws.services.cloudwatch.metricstreams.model.MetricStream;
 import io.floci.aws.services.cloudwatch.metricstreams.model.MetricStreamFilter;
 import io.floci.aws.services.cloudwatch.metricstreams.model.MetricStreamStatisticsConfiguration;
+import io.floci.core.storage.InMemoryStorage;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
@@ -215,6 +215,24 @@ class CloudWatchMetricStreamsServiceTest {
         assertTrue(service.listMetricStreams(REGION).isEmpty());
     }
 
+    /**
+     * The tags read are a copy: changing it leaves the stream's tags as they are, and a later tag change leaves an
+     * earlier read as it was, so IAM's read of them can neither change them nor see them change under it.
+     */
+    @Test
+    void theTagsReadAreACopy() {
+        MetricStream tagged = stream("copy");
+        tagged.setTags(new LinkedHashMap<>(Map.of("team", "platform")));
+        String arn = service.putMetricStream(tagged, REGION).getArn();
+
+        Map<String, String> read = service.listTagsForResource(arn, REGION);
+        read.put("forged", "yes");
+        service.tagResource(arn, Map.of("later", "change"), REGION);
+
+        assertEquals(Map.of("team", "platform", "later", "change"), service.listTagsForResource(arn, REGION));
+        assertEquals(Map.of("team", "platform", "forged", "yes"), read);
+    }
+
     @Test
     void tagsRoundTripByArn() {
         MetricStream tagged = stream("ops");
@@ -224,6 +242,9 @@ class CloudWatchMetricStreamsServiceTest {
         assertTrue(CloudWatchMetricStreamsService.isMetricStreamArn(arn));
         assertFalse(CloudWatchMetricStreamsService.isMetricStreamArn(
                 "arn:aws:cloudwatch:us-east-1:000000000000:alarm:ops"));
+        // An alarm whose name holds the word is still an alarm.
+        assertFalse(CloudWatchMetricStreamsService.isMetricStreamArn(
+                "arn:aws:cloudwatch:us-east-1:000000000000:alarm:x:metric-stream/ops"));
         assertEquals("platform", service.listTagsForResource(arn, REGION).get("team"));
 
         service.tagResource(arn, Map.of("owner", "ops"), REGION);

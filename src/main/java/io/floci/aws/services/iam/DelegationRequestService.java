@@ -1,6 +1,5 @@
 package io.floci.aws.services.iam;
 
-import com.fasterxml.jackson.core.type.TypeReference;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
@@ -15,6 +14,7 @@ import io.floci.aws.services.iam.model.DelegationRequestState;
 import io.floci.aws.services.iam.model.PolicyParameter;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
+import tools.jackson.core.type.TypeReference;
 
 import java.security.SecureRandom;
 import java.time.Clock;
@@ -924,8 +924,8 @@ public class DelegationRequestService implements DelegationRequestOwnership, Res
     }
 
     /**
-     * The deep link on the console host of the region's partition. The China and GovCloud user
-     * guides state a host; the EUSC and ISO partitions publish none and keep the commercial one.
+     * The deep link on the console host of the region's partition. The China, GovCloud and EUSC
+     * user guides state a host; the ISO partitions publish none and keep the commercial one.
      */
     private static String consoleDeepLink(String region, String id) {
         String host = AwsRegionFacts.consoleHost(AwsRegions.partitionFor(region))

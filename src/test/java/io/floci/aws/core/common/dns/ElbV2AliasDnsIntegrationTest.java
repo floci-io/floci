@@ -5,6 +5,7 @@ import io.quarkus.test.junit.QuarkusTest;
 import io.vertx.core.Vertx;
 import io.vertx.core.datagram.DatagramSocket;
 import jakarta.inject.Inject;
+import org.junit.jupiter.api.condition.OS;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
 import software.amazon.awssdk.regions.Region;
@@ -13,25 +14,26 @@ import software.amazon.awssdk.services.elasticloadbalancingv2.ElasticLoadBalanci
 import software.amazon.awssdk.services.elasticloadbalancingv2.model.DeleteLoadBalancerRequest;
 import software.amazon.awssdk.services.elasticloadbalancingv2.model.LoadBalancer;
 import software.amazon.awssdk.services.route53.Route53Client;
-import software.amazon.awssdk.services.route53.model.AliasTarget;
-import software.amazon.awssdk.services.route53.model.Change;
 import software.amazon.awssdk.services.route53.model.ChangeAction;
 import software.amazon.awssdk.services.route53.model.DeleteHostedZoneRequest;
 import software.amazon.awssdk.services.route53.model.ResourceRecordSet;
 
-import java.net.DatagramPacket;
-import java.net.InetAddress;
 import java.nio.ByteBuffer;
 import java.util.ArrayList;
-import java.util.Arrays;
 import java.util.List;
 import java.util.Locale;
+import java.util.Optional;
 import java.util.UUID;
 import java.util.concurrent.TimeUnit;
 
+import static io.floci.aws.core.common.dns.DnsTestQuery.alias;
+import static io.floci.aws.core.common.dns.DnsTestQuery.change;
+import static io.floci.aws.core.common.dns.DnsTestQuery.query;
+import static io.floci.aws.core.common.dns.DnsTestQuery.rcode;
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.junit.jupiter.api.Assumptions.assumeTrue;
 
 /** Signed management calls followed by real UDP queries through CDI-discovered DNS sources. */
 @QuarkusTest
@@ -53,6 +55,8 @@ class ElbV2AliasDnsIntegrationTest {
     void publicAliasValidatesItsTargetAcrossAccounts(
             String scheme, String type, int queryType, String listenerAddress, boolean evaluateTargetHealth)
             throws Exception {
+        assumeTrue("127.0.0.1".equals(listenerAddress) || OS.current() == OS.LINUX,
+                "binding " + listenerAddress + " needs Linux, which routes all of 127/8 locally");
         try (Ec2Client ec2 = AwsTestClients.create(Ec2Client.builder(), "730000000001", Region.EU_WEST_1);
              ElasticLoadBalancingV2Client elb = AwsTestClients.create(
                      ElasticLoadBalancingV2Client.builder(), "730000000001", Region.EU_WEST_1);
@@ -68,9 +72,11 @@ class ElbV2AliasDnsIntegrationTest {
             ResourceRecordSet installed = null;
             DatagramSocket listener = null;
             try {
+                Optional<String> advertisedResolver = dns.getServerIp();
                 listener = dns.bind(vertx, listenerAddress, 0, false)
                         .toCompletionStage().toCompletableFuture().get(5, TimeUnit.SECONDS);
-                assertTrue(dns.getServerIp().isEmpty(), "A host listener must not be handed to containers");
+                assertEquals(advertisedResolver, dns.getServerIp(),
+                        "A host listener must not change the resolver handed to containers");
                 subnets.add(ec2.createSubnet(r -> r.vpcId(vpc).cidrBlock("10.73.1.0/24")
                         .availabilityZone("eu-west-1a")).subnet().subnetId());
                 subnets.add(ec2.createSubnet(r -> r.vpcId(vpc).cidrBlock("10.73.2.0/24")
@@ -130,35 +136,6 @@ class ElbV2AliasDnsIntegrationTest {
                 ec2.deleteVpc(r -> r.vpcId(vpc));
             }
         }
-    }
-
-    private static ResourceRecordSet alias(String name, String type, String target, String zone,
-                                           boolean evaluateTargetHealth) {
-        return ResourceRecordSet.builder().name(name).type(type).aliasTarget(AliasTarget.builder()
-                .dnsName(target + ".").hostedZoneId(zone).evaluateTargetHealth(evaluateTargetHealth).build()).build();
-    }
-
-    private static void change(Route53Client client, String zone, ChangeAction action, ResourceRecordSet record) {
-        client.changeResourceRecordSets(r -> r.hostedZoneId(zone).changeBatch(b -> b.changes(
-                Change.builder().action(action).resourceRecordSet(record).build())));
-    }
-
-    private static byte[] query(DatagramSocket listener, String name, int type) throws Exception {
-        byte[] request = DnsTestQuery.query(name, type, 1234);
-        // Vert.x and the JDK both name their UDP socket DatagramSocket.
-        try (java.net.DatagramSocket client = new java.net.DatagramSocket(
-                0, InetAddress.getByName("127.0.0.1"))) {
-            client.connect(InetAddress.getByName(listener.localAddress().host()), listener.localAddress().port());
-            client.setSoTimeout(5000);
-            client.send(new DatagramPacket(request, request.length));
-            DatagramPacket reply = new DatagramPacket(new byte[4096], 4096);
-            client.receive(reply);
-            return Arrays.copyOf(reply.getData(), reply.getLength());
-        }
-    }
-
-    private static int rcode(byte[] answer) {
-        return ByteBuffer.wrap(answer).getShort(2) & 15;
     }
 
     private static void assertValidTarget(byte[] answer, int type, String listenerAddress) {

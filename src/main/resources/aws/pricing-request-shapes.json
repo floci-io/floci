@@ -1,0 +1,172 @@
+{
+  "_source": {
+    "generator": "tools/aws/regen_pricing_shapes.py",
+    "botocore": "botocore 1.44.18 (local/aws/botocore)"
+  },
+  "operations": {
+    "DescribeServices": "DescribeServicesRequest",
+    "GetAttributeValues": "GetAttributeValuesRequest",
+    "GetPriceListFileUrl": "GetPriceListFileUrlRequest",
+    "GetProducts": "GetProductsRequest",
+    "ListPriceLists": "ListPriceListsRequest"
+  },
+  "shapes": {
+    "CurrencyCode": {
+      "type": "string",
+      "pattern": "[A-Z]{3}"
+    },
+    "DescribeServicesMaxResults": {
+      "type": "integer",
+      "min": 1,
+      "max": 100
+    },
+    "DescribeServicesRequest": {
+      "type": "structure",
+      "members": {
+        "ServiceCode": "String",
+        "FormatVersion": "FormatVersion",
+        "NextToken": "String",
+        "MaxResults": "DescribeServicesMaxResults"
+      }
+    },
+    "EffectiveDate": {
+      "type": "timestamp"
+    },
+    "Field": {
+      "type": "string",
+      "min": 1,
+      "max": 1024
+    },
+    "FileFormat": {
+      "type": "string",
+      "min": 1,
+      "max": 255
+    },
+    "Filter": {
+      "type": "structure",
+      "required": [
+        "Type",
+        "Field",
+        "Value"
+      ],
+      "members": {
+        "Type": "FilterType",
+        "Field": "Field",
+        "Value": "Value"
+      }
+    },
+    "FilterType": {
+      "type": "string",
+      "enum": [
+        "TERM_MATCH",
+        "EQUALS",
+        "CONTAINS",
+        "ANY_OF",
+        "NONE_OF"
+      ]
+    },
+    "Filters": {
+      "type": "list",
+      "min": 0,
+      "max": 50,
+      "member": "Filter"
+    },
+    "FormatVersion": {
+      "type": "string",
+      "min": 1,
+      "max": 32
+    },
+    "GetAttributeValuesMaxResults": {
+      "type": "integer",
+      "min": 1,
+      "max": 10000
+    },
+    "GetAttributeValuesRequest": {
+      "type": "structure",
+      "required": [
+        "ServiceCode",
+        "AttributeName"
+      ],
+      "members": {
+        "ServiceCode": "String",
+        "AttributeName": "String",
+        "NextToken": "String",
+        "MaxResults": "GetAttributeValuesMaxResults"
+      }
+    },
+    "GetPriceListFileUrlRequest": {
+      "type": "structure",
+      "required": [
+        "PriceListArn",
+        "FileFormat"
+      ],
+      "members": {
+        "PriceListArn": "PriceListArn",
+        "FileFormat": "FileFormat"
+      }
+    },
+    "GetProductsMaxResults": {
+      "type": "integer",
+      "min": 1,
+      "max": 100
+    },
+    "GetProductsRequest": {
+      "type": "structure",
+      "required": [
+        "ServiceCode"
+      ],
+      "members": {
+        "ServiceCode": "String",
+        "Filters": "Filters",
+        "FormatVersion": "FormatVersion",
+        "NextToken": "String",
+        "MaxResults": "GetProductsMaxResults"
+      }
+    },
+    "ListPriceListsRequest": {
+      "type": "structure",
+      "required": [
+        "ServiceCode",
+        "EffectiveDate",
+        "CurrencyCode"
+      ],
+      "members": {
+        "ServiceCode": "ServiceCode",
+        "EffectiveDate": "EffectiveDate",
+        "RegionCode": "RegionCode",
+        "CurrencyCode": "CurrencyCode",
+        "NextToken": "String",
+        "MaxResults": "MaxResults"
+      }
+    },
+    "MaxResults": {
+      "type": "integer",
+      "min": 1,
+      "max": 100
+    },
+    "PriceListArn": {
+      "type": "string",
+      "min": 18,
+      "max": 2048,
+      "pattern": "arn:[A-Za-z0-9][-.A-Za-z0-9]{0,62}:pricing:::price-list/[A-Za-z0-9+_/.-]{1,1023}"
+    },
+    "RegionCode": {
+      "type": "string",
+      "min": 1,
+      "max": 255
+    },
+    "ServiceCode": {
+      "type": "string",
+      "min": 1,
+      "max": 32
+    },
+    "String": {
+      "type": "string"
+    },
+    "Value": {
+      "type": "string",
+      "min": 1,
+      "max": 1024
+    }
+  }
+}

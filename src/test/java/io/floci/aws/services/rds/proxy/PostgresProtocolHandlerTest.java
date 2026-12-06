@@ -5,11 +5,13 @@ import io.floci.aws.core.common.BackendAuthenticator;
 import io.floci.aws.core.common.PostgresWire;
 import io.floci.aws.services.acm.CertificateGenerator;
 import io.floci.aws.services.acm.model.KeyAlgorithm;
+import io.floci.aws.testing.ParallelLocks;
 import io.floci.aws.testutil.IamServiceTestHelper;
 import io.floci.aws.testutil.LogCapture;
 import io.floci.aws.testutil.SigV4TokenTestHelper;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
+import org.junit.jupiter.api.parallel.ResourceLock;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
@@ -27,7 +29,8 @@ import java.io.DataInputStream;
 import java.io.DataOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
-import java.io.UncheckedIOException;
+import java.io.OutputStream;
+import java.net.InetAddress;
 import java.net.ServerSocket;
 import java.net.Socket;
 import java.nio.charset.StandardCharsets;
@@ -59,6 +62,7 @@ import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+@ResourceLock(ParallelLocks.PORTS)
 class PostgresProtocolHandlerTest {
 
     private static final int SSL_REQUEST_CODE = 80877103;
@@ -277,6 +281,154 @@ class PostgresProtocolHandlerTest {
     }
 
     @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void installsTheDatabaseFunctionsAsTheSuperuserWhereTheyAreMissing(boolean handover) throws Exception {
+        ByteArrayOutputStream input = new ByteArrayOutputStream();
+        DataOutputStream clientOut = new DataOutputStream(input);
+        writeStartup(clientOut, "dbadmin", "appdb");
+        writePassword(clientOut, "adminpass");
+        MemorySocket client = new MemorySocket(input.toByteArray());
+        MemorySocket session = loggedInBackend(out -> {
+            writeDataRow(out, "1");
+            writeCommandComplete(out, "SELECT 1");
+            writeReadyForQuery(out);
+        });
+        MemorySocket installer = loggedInBackend(out -> {
+            writeCommandComplete(out, "COMMIT");
+            writeReadyForQuery(out);
+        });
+
+        assertNotNull(authenticateWithDatabaseFunctions(client, backends(session, installer), DATABASE_FUNCTIONS_SQL,
+                handover ? new PostgresProtocolHandler.BackendLogin("rdsadmin", "start-secret") : null, 5000));
+
+        assertLoggedIn(client);
+        assertEquals("appdb", frontendStartup(session).get("database"));
+        assertEquals(List.of("p:adminpass", PostgresProtocolHandler.MISSING_DATABASE_FUNCTIONS_QUERY),
+                frontendMessages(session));
+        Map<String, String> installerStartup = frontendStartup(installer);
+        assertEquals(handover ? "rdsadmin" : "dbadmin", installerStartup.get("user"));
+        assertEquals("appdb", installerStartup.get("database"));
+        assertEquals(List.of(handover ? "p:start-secret" : "p:adminpass", DATABASE_FUNCTIONS_SQL, "X"),
+                frontendMessages(installer));
+    }
+
+    @Test
+    void skipsTheInstallWhereTheDatabaseFunctionsAreInPlace() throws Exception {
+        MemorySocket client = new MemorySocket(startupAndPassword());
+        MemorySocket session = loggedInBackend(out -> {
+            writeCommandComplete(out, "SELECT 0");
+            writeReadyForQuery(out);
+        });
+
+        assertNotNull(authenticateWithDatabaseFunctions(client, backends(session), DATABASE_FUNCTIONS_SQL, null, 5000));
+
+        assertLoggedIn(client);
+        assertEquals(List.of("p:adminpass", PostgresProtocolHandler.MISSING_DATABASE_FUNCTIONS_QUERY),
+                frontendMessages(session));
+    }
+
+    @Test
+    void aFailedCheckForTheDatabaseFunctionsIsLoggedAndTheLoginGoesAhead() throws Exception {
+        MemorySocket client = new MemorySocket(startupAndPassword());
+        MemorySocket session = loggedInBackend(out -> writeErrorAndReadyForQuery(out, "ERROR", "42501",
+                "permission denied for table pg_proc"));
+
+        List<LogRecord> records = LogCapture.captureFromThisThread(PostgresProtocolHandler.class, () ->
+                assertNotNull(assertDoesNotThrow(() -> authenticateWithDatabaseFunctions(client, backends(session),
+                        DATABASE_FUNCTIONS_SQL, null, 5000))));
+
+        assertLoggedIn(client);
+        assertTrue(records.stream().map(LogCapture::formatted).anyMatch(line -> line.equals(
+                "Could not check for the Floci database functions in database postgres: "
+                        + "permission denied for table pg_proc")));
+    }
+
+    @Test
+    void aFailedInstallOfTheDatabaseFunctionsIsLoggedAndTheLoginGoesAhead() throws Exception {
+        MemorySocket client = new MemorySocket(startupAndPassword());
+        MemorySocket session = loggedInBackend(out -> {
+            writeDataRow(out, "1");
+            writeCommandComplete(out, "SELECT 1");
+            writeReadyForQuery(out);
+        });
+        MemorySocket installer = loggedInBackend(out -> writeErrorAndReadyForQuery(out, "ERROR", "55P03",
+                "canceling statement due to lock timeout"));
+
+        List<LogRecord> records = LogCapture.captureFromThisThread(PostgresProtocolHandler.class, () ->
+                assertNotNull(assertDoesNotThrow(() -> authenticateWithDatabaseFunctions(client,
+                        backends(session, installer), DATABASE_FUNCTIONS_SQL, null, 5000))));
+
+        assertLoggedIn(client);
+        assertTrue(records.stream().map(LogCapture::formatted).anyMatch(line -> line.equals(
+                "Could not install the Floci database functions in database postgres: "
+                        + "canceling statement due to lock timeout")));
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void anInstallerConnectionThatFailsOrTimesOutIsLoggedAndTheLoginGoesAhead(boolean timesOut) throws Exception {
+        MemorySocket client = new MemorySocket(startupAndPassword());
+        MemorySocket session = loggedInBackend(out -> {
+            writeDataRow(out, "1");
+            writeCommandComplete(out, "SELECT 1");
+            writeReadyForQuery(out);
+        });
+        try (ServerSocket silent = loopbackServerSocket()) {
+            List<Socket> connections = new ArrayList<>(List.of(session));
+            PostgresProtocolHandler.BackendConnector connector = () -> {
+                if (!connections.isEmpty()) {
+                    return connections.removeFirst();
+                }
+                if (timesOut) {
+                    return connectTestSocket("localhost", silent.getLocalPort());
+                }
+                throw new IOException("Connection refused");
+            };
+
+            List<LogRecord> records = LogCapture.captureFromThisThread(PostgresProtocolHandler.class, () ->
+                    assertNotNull(assertDoesNotThrow(() -> authenticateWithDatabaseFunctions(client, connector,
+                            DATABASE_FUNCTIONS_SQL, null, 500))));
+
+            assertLoggedIn(client);
+            LogRecord failure = records.stream().filter(record -> LogCapture.formatted(record).equals(
+                    "Could not install the Floci database functions in database postgres")).findFirst().orElseThrow();
+            assertEquals(timesOut ? "SocketTimeoutException" : "IOException",
+                    failure.getThrown().getClass().getSimpleName());
+        }
+    }
+
+    @Test
+    void aReplicationConnectionIsNotCheckedForTheDatabaseFunctions() throws Exception {
+        ByteArrayOutputStream input = new ByteArrayOutputStream();
+        DataOutputStream out = new DataOutputStream(input);
+        Map<String, String> startup = new LinkedHashMap<>();
+        startup.put("user", "dbadmin");
+        startup.put("database", "postgres");
+        startup.put("replication", "database");
+        writeStartup(out, startup);
+        writePassword(out, "adminpass");
+        MemorySocket client = new MemorySocket(input.toByteArray());
+        MemorySocket session = loggedInBackend(answers -> { });
+
+        assertNotNull(authenticateWithDatabaseFunctions(client, backends(session), DATABASE_FUNCTIONS_SQL, null, 5000));
+
+        assertLoggedIn(client);
+        assertEquals("database", frontendStartup(session).get("replication"));
+        assertEquals(List.of("p:adminpass"), frontendMessages(session));
+    }
+
+    @Test
+    void aSessionIsNotCheckedForTheDatabaseFunctionsWithoutTheirSql() throws Exception {
+        MemorySocket client = new MemorySocket(startupAndPassword());
+        MemorySocket session = loggedInBackend(answers -> { });
+
+        assertNotNull(authenticateWithDatabaseFunctions(client, backends(session), null, null, 5000));
+
+        assertLoggedIn(client);
+        assertEquals(List.of("p:adminpass"), frontendMessages(session));
+    }
+
+    @ParameterizedTest
     @CsvSource({
             "auth_db, postgres, auth_db",
             "'', postgres, postgres",
@@ -293,16 +445,13 @@ class PostgresProtocolHandlerTest {
     void forwardsClientDatabaseToBackendStartup() throws Exception {
         AtomicReference<String> backendDatabase = new AtomicReference<>();
 
-        try (ServerSocket backendServer = new ServerSocket(0);
-             ServerSocket clientServer = new ServerSocket(0)) {
+        try (ServerSocket backendServer = loopbackServerSocket();
+             ServerSocket clientServer = loopbackServerSocket()) {
 
             int backendPort = backendServer.getLocalPort();
-            Thread backendThread = Thread.ofVirtual().start(() -> {
-                try {
-                    mockBackendStartup(backendServer, backendDatabase, false);
-                } catch (IOException e) {
-                    throw new RuntimeException(e);
-                }
+            ProxyTestTask<Void> backendTask = ProxyTestTask.start(() -> {
+                mockBackendStartup(backendServer, backendDatabase, false);
+                return null;
             });
 
             Socket proxyClient;
@@ -310,21 +459,12 @@ class PostgresProtocolHandlerTest {
                 proxyClient = acceptTestSocket(clientServer);
                 Socket backend = connectTestSocket("localhost", backendPort);
 
-                Thread authThread = Thread.ofVirtual().start(() -> {
-                    try {
-                        PostgresProtocolHandler.AuthenticatedSession session =
+                ProxyTestAuthentication authThread = ProxyTestAuthentication.start(() ->
                         PostgresProtocolHandler.authenticate(
                                 proxyClient, () -> backend,
                                 "dbadmin", "adminpass", "postgres",
                                 false, testSigV4Validator(), testBinding(), testTlsCertificates(),
-                                (user, pass) -> PasswordValidator.AuthResult.MASTER_EQUIVALENT, 5000);
-                        if (session != null) {
-                            PostgresProtocolHandler.bridge(session);
-                        }
-                    } catch (IOException e) {
-                        throw new RuntimeException(e);
-                    }
-                });
+                                (user, pass) -> PasswordValidator.AuthResult.MASTER_EQUIVALENT, 5000));
 
                 DataOutputStream clientOut = new DataOutputStream(ourClient.getOutputStream());
                 DataInputStream clientIn = new DataInputStream(ourClient.getInputStream());
@@ -336,11 +476,12 @@ class PostgresProtocolHandlerTest {
                 readReadyForQuery(clientIn);
 
                 ourClient.close();
+                authThread.awaitAuthentication();
                 proxyClient.close();
-                authThread.join(5_000);
-                backendThread.join(5_000);
+                authThread.await();
+                backendTask.await();
                 assertEquals(false, authThread.isAlive(), "authThread did not terminate");
-                assertEquals(false, backendThread.isAlive(), "backendThread did not terminate");
+
             }
 
             assertEquals("auth_db", backendDatabase.get());
@@ -384,16 +525,13 @@ class PostgresProtocolHandlerTest {
     void doesNotSendAuthenticationOkWhenBackendStartupFails() throws Exception {
         AtomicReference<String> backendDatabase = new AtomicReference<>();
 
-        try (ServerSocket backendServer = new ServerSocket(0);
-             ServerSocket clientServer = new ServerSocket(0)) {
+        try (ServerSocket backendServer = loopbackServerSocket();
+             ServerSocket clientServer = loopbackServerSocket()) {
 
             int backendPort = backendServer.getLocalPort();
-            Thread backendThread = Thread.ofVirtual().start(() -> {
-                try {
-                    mockBackendStartup(backendServer, backendDatabase, true);
-                } catch (IOException e) {
-                    throw new RuntimeException(e);
-                }
+            ProxyTestTask<Void> backendTask = ProxyTestTask.start(() -> {
+                mockBackendStartup(backendServer, backendDatabase, true);
+                return null;
             });
 
             Socket proxyClient;
@@ -401,21 +539,12 @@ class PostgresProtocolHandlerTest {
                 proxyClient = acceptTestSocket(clientServer);
                 Socket backend = connectTestSocket("localhost", backendPort);
 
-                Thread authThread = Thread.ofVirtual().start(() -> {
-                    try {
-                        PostgresProtocolHandler.AuthenticatedSession session =
+                ProxyTestAuthentication authThread = ProxyTestAuthentication.start(() ->
                         PostgresProtocolHandler.authenticate(
                                 proxyClient, () -> backend,
                                 "dbadmin", "adminpass", "postgres",
                                 false, testSigV4Validator(), testBinding(), testTlsCertificates(),
-                                (user, pass) -> PasswordValidator.AuthResult.MASTER_EQUIVALENT, 5000);
-                        if (session != null) {
-                            PostgresProtocolHandler.bridge(session);
-                        }
-                    } catch (IOException e) {
-                        throw new RuntimeException(e);
-                    }
-                });
+                                (user, pass) -> PasswordValidator.AuthResult.MASTER_EQUIVALENT, 5000));
 
                 DataOutputStream clientOut = new DataOutputStream(ourClient.getOutputStream());
                 DataInputStream clientIn = new DataInputStream(ourClient.getInputStream());
@@ -428,10 +557,10 @@ class PostgresProtocolHandlerTest {
                 assertEquals('E', firstResponse);
                 assertNotEquals('R', firstResponse);
 
-                authThread.join(5_000);
-                backendThread.join(5_000);
+                authThread.await();
+                backendTask.await();
                 assertEquals(false, authThread.isAlive(), "authThread did not terminate");
-                assertEquals(false, backendThread.isAlive(), "backendThread did not terminate");
+
             }
 
             assertEquals("missing_db", backendDatabase.get());
@@ -440,12 +569,15 @@ class PostgresProtocolHandlerTest {
 
     @Test
     void forceSslRefusesPlaintextStartupBeforeContactingTheBackend() throws Exception {
-        try (ServerSocket clientServer = new ServerSocket(0);
+        try (ServerSocket clientServer = loopbackServerSocket();
              Socket ourClient = connectTestSocket("localhost", clientServer.getLocalPort());
              Socket proxyClient = acceptTestSocket(clientServer)) {
 
             AtomicReference<Object> outcome = new AtomicReference<>();
-            Thread authThread = Thread.ofVirtual().start(() -> outcome.set(authenticateRequiringSsl(proxyClient)));
+            ProxyTestTask<Void> authThread = ProxyTestTask.start(() -> {
+                outcome.set(authenticateRequiringSsl(proxyClient));
+                return null;
+            });
 
             DataOutputStream clientOut = new DataOutputStream(ourClient.getOutputStream());
             writeStartup(clientOut, "dbadmin", "appdb");
@@ -457,19 +589,19 @@ class PostgresProtocolHandlerTest {
             assertEquals("no pg_hba.conf entry for host \"" + ourClient.getLocalAddress().getHostAddress()
                     + "\", user \"dbadmin\", database \"appdb\", no encryption", error.get('M'));
             assertEquals(-1, clientIn.read(), "the proxy closes the refused connection");
-            authThread.join(5_000);
-            assertFalse(authThread.isAlive(), "authThread did not terminate");
+            authThread.await();
+            assertFalse(authThread.thread().isAlive(), "authThread did not terminate");
             assertEquals("no session", outcome.get());
         }
     }
 
     @Test
     void forceSslAcceptsStartupOverTls() throws Exception {
-        try (ServerSocket clientServer = new ServerSocket(0);
+        try (ServerSocket clientServer = loopbackServerSocket();
              Socket ourClient = connectTestSocket("localhost", clientServer.getLocalPort());
              Socket proxyClient = acceptTestSocket(clientServer)) {
 
-            Thread authThread = Thread.ofVirtual().start(() -> authenticateRequiringSsl(proxyClient));
+            ProxyTestTask<Object> authThread = ProxyTestTask.start(() -> authenticateRequiringSsl(proxyClient));
 
             DataOutputStream clientOut = new DataOutputStream(ourClient.getOutputStream());
             writeSslRequest(clientOut);
@@ -479,8 +611,8 @@ class PostgresProtocolHandlerTest {
                 writeStartup(new DataOutputStream(sslClient.getOutputStream()), "dbadmin", "appdb");
                 readCleartextPasswordChallenge(new DataInputStream(sslClient.getInputStream()));
             } finally {
-                authThread.join(5_000);
-                assertFalse(authThread.isAlive(), "authThread did not terminate");
+                authThread.await();
+                assertFalse(authThread.thread().isAlive(), "authThread did not terminate");
             }
         }
     }
@@ -502,16 +634,13 @@ class PostgresProtocolHandlerTest {
     void acceptsPostgresSslRequestAndContinuesStartup() throws Exception {
         AtomicReference<String> backendDatabase = new AtomicReference<>();
 
-        try (ServerSocket backendServer = new ServerSocket(0);
-             ServerSocket clientServer = new ServerSocket(0)) {
+        try (ServerSocket backendServer = loopbackServerSocket();
+             ServerSocket clientServer = loopbackServerSocket()) {
 
             int backendPort = backendServer.getLocalPort();
-            Thread backendThread = Thread.ofVirtual().start(() -> {
-                try {
-                    mockBackendStartup(backendServer, backendDatabase, false);
-                } catch (IOException e) {
-                    throw new RuntimeException(e);
-                }
+            ProxyTestTask<Void> backendTask = ProxyTestTask.start(() -> {
+                mockBackendStartup(backendServer, backendDatabase, false);
+                return null;
             });
 
             Socket proxyClient;
@@ -519,21 +648,12 @@ class PostgresProtocolHandlerTest {
                 proxyClient = acceptTestSocket(clientServer);
                 Socket backend = connectTestSocket("localhost", backendPort);
 
-                Thread authThread = Thread.ofVirtual().start(() -> {
-                    try {
-                        PostgresProtocolHandler.AuthenticatedSession session =
+                ProxyTestAuthentication authThread = ProxyTestAuthentication.start(() ->
                         PostgresProtocolHandler.authenticate(
                                 proxyClient, () -> backend,
                                 "dbadmin", "adminpass", "postgres",
                                 false, testSigV4Validator(), testBinding(), testTlsCertificates(),
-                                (user, pass) -> PasswordValidator.AuthResult.MASTER_EQUIVALENT, 5000);
-                        if (session != null) {
-                            PostgresProtocolHandler.bridge(session);
-                        }
-                    } catch (IOException e) {
-                        throw new RuntimeException(e);
-                    }
-                });
+                                (user, pass) -> PasswordValidator.AuthResult.MASTER_EQUIVALENT, 5000));
 
                 DataOutputStream clientOut = new DataOutputStream(ourClient.getOutputStream());
                 DataInputStream clientIn = new DataInputStream(ourClient.getInputStream());
@@ -553,11 +673,12 @@ class PostgresProtocolHandlerTest {
                 readReadyForQuery(clientIn);
 
                 ourClient.close();
+                authThread.awaitAuthentication();
                 proxyClient.close();
-                authThread.join(5_000);
-                backendThread.join(5_000);
+                authThread.await();
+                backendTask.await();
                 assertEquals(false, authThread.isAlive(), "authThread did not terminate");
-                assertEquals(false, backendThread.isAlive(), "backendThread did not terminate");
+
             }
 
             assertEquals("auth_db", backendDatabase.get());
@@ -569,7 +690,7 @@ class PostgresProtocolHandlerTest {
             "host.docker.internal, true, true", "never-registered.example.com, false, true"})
     void hostnameVerificationRequiresRegisteredAdvertisedHost(String advertisedHost, boolean registered,
                                                               boolean legacyCa) throws Exception {
-        try (ServerSocket clientServer = new ServerSocket(0);
+        try (ServerSocket clientServer = loopbackServerSocket();
              Socket ourClient = connectTestSocket("localhost", clientServer.getLocalPort());
              Socket proxyClient = acceptTestSocket(clientServer)) {
 
@@ -593,19 +714,21 @@ class PostgresProtocolHandlerTest {
             RdsProxyTlsCertificates serverCertificates = tlsCertificates;
 
             AtomicReference<Throwable> authFailure = new AtomicReference<>();
-            Thread authThread = Thread.ofVirtual()
-                    .uncaughtExceptionHandler((thread, error) -> authFailure.set(error))
-                    .start(() -> {
-                        try {
-                            PostgresProtocolHandler.authenticate(
-                                    proxyClient, NEVER_CONNECT,
-                                    "dbadmin", "adminpass", "postgres",
-                                    false, testSigV4Validator(), testBinding(), serverCertificates,
-                                    (user, pass) -> PasswordValidator.AuthResult.MASTER_EQUIVALENT, 5000);
-                        } catch (IOException expected) {
-                            // Closing or rejecting TLS ends authentication before PostgreSQL startup.
-                        }
-                    });
+            ProxyTestTask<Void> authThread = ProxyTestTask.start(() -> {
+                try {
+                    PostgresProtocolHandler.authenticate(
+                            proxyClient, NEVER_CONNECT,
+                            "dbadmin", "adminpass", "postgres",
+                            false, testSigV4Validator(), testBinding(), serverCertificates,
+                            (user, pass) -> PasswordValidator.AuthResult.MASTER_EQUIVALENT, 5000);
+                } catch (IOException expected) {
+                    // Closing or rejecting TLS ends authentication before PostgreSQL startup.
+                } catch (Throwable failure) {
+                    authFailure.set(failure);
+                    throw failure;
+                }
+                return null;
+            });
 
             try {
                 DataOutputStream clientOut = new DataOutputStream(ourClient.getOutputStream());
@@ -633,8 +756,8 @@ class PostgresProtocolHandlerTest {
                 }
             } finally {
                 proxyClient.close();
-                authThread.join(5_000);
-                assertFalse(authThread.isAlive(), "authThread did not terminate");
+                authThread.await();
+                assertFalse(authThread.thread().isAlive(), "authThread did not terminate");
             }
             assertNull(authFailure.get(), "TLS authentication thread failed");
         }
@@ -642,25 +765,20 @@ class PostgresProtocolHandlerTest {
 
     @Test
     void cancelRequestInsideTlsIsForwardedToTheBackend() throws Exception {
-        try (ServerSocket backendServer = new ServerSocket(0);
-             ServerSocket clientServer = new ServerSocket(0);
+        try (ServerSocket backendServer = loopbackServerSocket();
+             ServerSocket clientServer = loopbackServerSocket();
              Socket ourClient = connectTestSocket("localhost", clientServer.getLocalPort());
              Socket proxyClient = acceptTestSocket(clientServer)) {
 
             RdsProxyTlsCertificates tlsCertificates = testTlsCertificates();
             tlsCertificates.ensureHost("localhost");
             Path trustedCaFile = Files.copy(tempDir.resolve("tls/rds-ca.crt"), tempDir.resolve("trusted-ca.crt"));
-            Thread authThread = Thread.ofVirtual().start(() -> {
-                try {
+            ProxyTestAuthentication authThread = ProxyTestAuthentication.start(() ->
                     PostgresProtocolHandler.authenticate(
                             proxyClient, () -> connectTestSocket("localhost", backendServer.getLocalPort()),
                             "dbadmin", "adminpass", "postgres",
                             false, testSigV4Validator(), testBinding(), tlsCertificates,
-                            (user, pass) -> PasswordValidator.AuthResult.MASTER_EQUIVALENT, 5000);
-                } catch (IOException e) {
-                    throw new UncheckedIOException(e);
-                }
-            });
+                            (user, pass) -> PasswordValidator.AuthResult.MASTER_EQUIVALENT, 5000));
 
             DataOutputStream clientOut = new DataOutputStream(ourClient.getOutputStream());
             writeSslRequest(clientOut);
@@ -684,7 +802,7 @@ class PostgresProtocolHandlerTest {
                     assertEquals(-1, backendIn.read(), "the proxy closes the cancel connection");
                 }
             } finally {
-                authThread.join(5_000);
+                authThread.await();
                 assertFalse(authThread.isAlive(), "authThread did not terminate");
             }
         }
@@ -692,15 +810,12 @@ class PostgresProtocolHandlerTest {
 
     @Test
     void closesClientWhenBackendClosesDuringBridge() throws Exception {
-        try (ServerSocket backendServer = new ServerSocket(0);
-             ServerSocket clientServer = new ServerSocket(0)) {
+        try (ServerSocket backendServer = loopbackServerSocket();
+             ServerSocket clientServer = loopbackServerSocket()) {
 
-            Thread backendThread = Thread.ofVirtual().start(() -> {
-                try {
-                    mockBackendClosesDuringBridge(backendServer);
-                } catch (IOException e) {
-                    throw new RuntimeException(e);
-                }
+            ProxyTestTask<Void> backendTask = ProxyTestTask.start(() -> {
+                mockBackendClosesDuringBridge(backendServer);
+                return null;
             });
 
             try (Socket ourClient = connectTestSocket("localhost", clientServer.getLocalPort())) {
@@ -708,21 +823,12 @@ class PostgresProtocolHandlerTest {
                 Socket proxyClient = acceptTestSocket(clientServer);
                 Socket backend = connectTestSocket("localhost", backendServer.getLocalPort());
 
-                Thread authThread = Thread.ofVirtual().start(() -> {
-                    try {
-                        PostgresProtocolHandler.AuthenticatedSession session =
+                ProxyTestAuthentication authThread = ProxyTestAuthentication.start(() ->
                         PostgresProtocolHandler.authenticate(
                                 proxyClient, () -> backend,
                                 "dbadmin", "adminpass", "postgres",
                                 false, testSigV4Validator(), testBinding(), testTlsCertificates(),
-                                (user, pass) -> PasswordValidator.AuthResult.MASTER_EQUIVALENT, 5000);
-                        if (session != null) {
-                            PostgresProtocolHandler.bridge(session);
-                        }
-                    } catch (IOException e) {
-                        throw new RuntimeException(e);
-                    }
-                });
+                                (user, pass) -> PasswordValidator.AuthResult.MASTER_EQUIVALENT, 5000));
 
                 DataOutputStream clientOut = new DataOutputStream(ourClient.getOutputStream());
                 DataInputStream clientIn = new DataInputStream(ourClient.getInputStream());
@@ -736,10 +842,10 @@ class PostgresProtocolHandlerTest {
                 writeSimpleQuery(clientOut, "select 1");
 
                 assertEquals(-1, clientIn.read(), "backend close must be visible to the client");
-                authThread.join(5_000);
-                backendThread.join(5_000);
+                authThread.await();
+                backendTask.await();
                 assertEquals(false, authThread.isAlive(), "authThread did not terminate");
-                assertEquals(false, backendThread.isAlive(), "backendThread did not terminate");
+
             }
         }
     }
@@ -749,16 +855,13 @@ class PostgresProtocolHandlerTest {
         AtomicReference<Map<String, String>> backendStartup = new AtomicReference<>();
         AtomicReference<String> backendQuery = new AtomicReference<>();
 
-        try (ServerSocket backendServer = new ServerSocket(0);
-             ServerSocket clientServer = new ServerSocket(0)) {
+        try (ServerSocket backendServer = loopbackServerSocket();
+             ServerSocket clientServer = loopbackServerSocket()) {
 
             int backendPort = backendServer.getLocalPort();
-            Thread backendThread = Thread.ofVirtual().start(() -> {
-                try {
-                    mockBackendRoleSwitch(backendServer, backendStartup, backendQuery, "approle", true);
-                } catch (IOException e) {
-                    throw new RuntimeException(e);
-                }
+            ProxyTestTask<Void> backendTask = ProxyTestTask.start(() -> {
+                mockBackendRoleSwitch(backendServer, backendStartup, backendQuery, "approle", true);
+                return null;
             });
 
             Socket proxyClient;
@@ -767,7 +870,7 @@ class PostgresProtocolHandlerTest {
                 proxyClient = acceptTestSocket(clientServer);
                 Socket backend = connectTestSocket("localhost", backendPort);
 
-                Thread authThread = startIamAuth(proxyClient, backend);
+                ProxyTestAuthentication authThread = startIamAuth(proxyClient, backend);
 
                 DataOutputStream clientOut = new DataOutputStream(ourClient.getOutputStream());
                 DataInputStream clientIn = new DataInputStream(ourClient.getInputStream());
@@ -782,11 +885,12 @@ class PostgresProtocolHandlerTest {
                 assertEquals("off", params.get("is_superuser"));
 
                 ourClient.close();
+                authThread.awaitAuthentication();
                 proxyClient.close();
-                authThread.join(5_000);
-                backendThread.join(5_000);
+                authThread.await();
+                backendTask.await();
                 assertEquals(false, authThread.isAlive(), "authThread did not terminate");
-                assertEquals(false, backendThread.isAlive(), "backendThread did not terminate");
+
             }
 
             assertEquals("dbadmin", backendStartup.get().get("user"), "backend connection is still opened as master");
@@ -799,37 +903,26 @@ class PostgresProtocolHandlerTest {
         AtomicReference<Map<String, String>> backendStartup = new AtomicReference<>();
         AtomicReference<String> backendQuery = new AtomicReference<>();
 
-        try (ServerSocket backendServer = new ServerSocket(0);
-             ServerSocket clientServer = new ServerSocket(0)) {
+        try (ServerSocket backendServer = loopbackServerSocket();
+             ServerSocket clientServer = loopbackServerSocket()) {
 
             int backendPort = backendServer.getLocalPort();
-            Thread backendThread = Thread.ofVirtual().start(() -> {
-                try {
-                    mockBackendRoleSwitch(backendServer, backendStartup, backendQuery, "approle", true);
-                } catch (IOException e) {
-                    throw new RuntimeException(e);
-                }
+            ProxyTestTask<Void> backendTask = ProxyTestTask.start(() -> {
+                mockBackendRoleSwitch(backendServer, backendStartup, backendQuery, "approle", true);
+                return null;
             });
 
             try (Socket ourClient = connectTestSocket("localhost", clientServer.getLocalPort())) {
                 ourClient.setSoTimeout(5_000);
                 Socket proxyClient = acceptTestSocket(clientServer);
                 Socket backend = connectTestSocket("localhost", backendPort);
-                Thread authThread = Thread.ofVirtual().start(() -> {
-                    try {
-                        PostgresProtocolHandler.AuthenticatedSession session = PostgresProtocolHandler.authenticate(
+                ProxyTestAuthentication authThread = ProxyTestAuthentication.start(() ->
+                        PostgresProtocolHandler.authenticate(
                                 proxyClient, () -> backend, "dbadmin", "adminpass", "postgres",
                                 true, testSigV4Validator(), testBinding(), testTlsCertificates(),
                                 (user, pass) -> PasswordValidator.AuthResult.MASTER_EQUIVALENT, 5000, true, true,
                                 (user, database, parameters) -> { }, null, false,
-                                new PostgresProtocolHandler.BackendLogin("rdsadmin", "start-secret"));
-                        if (session != null) {
-                            PostgresProtocolHandler.bridge(session);
-                        }
-                    } catch (IOException e) {
-                        throw new RuntimeException(e);
-                    }
-                });
+                                new PostgresProtocolHandler.BackendLogin("rdsadmin", "start-secret")));
 
                 DataOutputStream clientOut = new DataOutputStream(ourClient.getOutputStream());
                 DataInputStream clientIn = new DataInputStream(ourClient.getInputStream());
@@ -840,11 +933,12 @@ class PostgresProtocolHandlerTest {
                 assertEquals("approle", readParametersUntilReadyForQuery(clientIn).get("session_authorization"));
 
                 ourClient.close();
+                authThread.awaitAuthentication();
                 proxyClient.close();
-                authThread.join(5_000);
-                backendThread.join(5_000);
+                authThread.await();
+                backendTask.await();
                 assertFalse(authThread.isAlive(), "authThread did not terminate");
-                assertFalse(backendThread.isAlive(), "backendThread did not terminate");
+
             }
 
             assertEquals("rdsadmin", backendStartup.get().get("user"));
@@ -892,23 +986,20 @@ class PostgresProtocolHandlerTest {
         AtomicReference<Map<String, String>> backendStartup = new AtomicReference<>();
         AtomicReference<String> settingsQuery = new AtomicReference<>();
 
-        try (ServerSocket backendServer = new ServerSocket(0);
-             ServerSocket clientServer = new ServerSocket(0)) {
+        try (ServerSocket backendServer = loopbackServerSocket();
+             ServerSocket clientServer = loopbackServerSocket()) {
 
             int backendPort = backendServer.getLocalPort();
-            Thread backendThread = Thread.ofVirtual().start(() -> {
-                try {
-                    mockBackendRoleSwitch(backendServer, backendStartup, new AtomicReference<>(),
-                            "approle", true, (in, out) -> {
-                                settingsQuery.set(readSimpleQuery(in));
-                                writeParameterStatus(out, "application_name", "svc");
-                                writeCommandComplete(out, "SELECT 1");
-                                writeReadyForQuery(out);
-                                answerRoleAdmission(in, out, "approle", true, true);
-                            });
-                } catch (IOException e) {
-                    throw new RuntimeException(e);
-                }
+            ProxyTestTask<Void> backendTask = ProxyTestTask.start(() -> {
+                mockBackendRoleSwitch(backendServer, backendStartup, new AtomicReference<>(),
+                        "approle", true, (in, out) -> {
+                            settingsQuery.set(readSimpleQuery(in));
+                            writeParameterStatus(out, "application_name", "svc");
+                            writeCommandComplete(out, "SELECT 1");
+                            writeReadyForQuery(out);
+                            answerRoleAdmission(in, out, "approle", true, true);
+                        });
+                return null;
             });
 
             Socket proxyClient;
@@ -917,7 +1008,7 @@ class PostgresProtocolHandlerTest {
                 proxyClient = acceptTestSocket(clientServer);
                 Socket backend = connectTestSocket("localhost", backendPort);
 
-                Thread authThread = startIamAuth(proxyClient, backend);
+                ProxyTestAuthentication authThread = startIamAuth(proxyClient, backend);
 
                 DataOutputStream clientOut = new DataOutputStream(ourClient.getOutputStream());
                 DataInputStream clientIn = new DataInputStream(ourClient.getInputStream());
@@ -937,11 +1028,12 @@ class PostgresProtocolHandlerTest {
                 assertEquals("svc", params.get("application_name"));
 
                 ourClient.close();
+                authThread.awaitAuthentication();
                 proxyClient.close();
-                authThread.join(5_000);
-                backendThread.join(5_000);
+                authThread.await();
+                backendTask.await();
                 assertEquals(false, authThread.isAlive(), "authThread did not terminate");
-                assertEquals(false, backendThread.isAlive(), "backendThread did not terminate");
+
             }
 
             assertEquals(List.of("user", "database", "client_encoding"), List.copyOf(backendStartup.get().keySet()),
@@ -960,26 +1052,23 @@ class PostgresProtocolHandlerTest {
         AtomicReference<Map<String, String>> backendStartup = new AtomicReference<>();
         AtomicReference<String> privilegeQuery = new AtomicReference<>();
 
-        try (ServerSocket backendServer = new ServerSocket(0);
-             ServerSocket clientServer = new ServerSocket(0)) {
+        try (ServerSocket backendServer = loopbackServerSocket();
+             ServerSocket clientServer = loopbackServerSocket()) {
 
             int backendPort = backendServer.getLocalPort();
-            Thread backendThread = Thread.ofVirtual().start(() -> {
-                try {
-                    mockBackendRoleSwitch(backendServer, backendStartup, new AtomicReference<>(),
-                            "approle", true, (in, out) -> {
-                                answerRoleAdmission(in, out, "approle", true, true);
-                                privilegeQuery.set(readSimpleQuery(in));
-                                writeDataRow(out, "100", privileged ? "t" : "f");
-                                writeCommandComplete(out, "SELECT 1");
-                                writeReadyForQuery(out);
-                                if (!privileged) {
-                                    assertEquals(-1, in.read(), "refusal must close the backend");
-                                }
-                            });
-                } catch (IOException e) {
-                    throw new RuntimeException(e);
-                }
+            ProxyTestTask<Void> backendTask = ProxyTestTask.start(() -> {
+                mockBackendRoleSwitch(backendServer, backendStartup, new AtomicReference<>(),
+                        "approle", true, (in, out) -> {
+                            answerRoleAdmission(in, out, "approle", true, true);
+                            privilegeQuery.set(readSimpleQuery(in));
+                            writeDataRow(out, "100", privileged ? "t" : "f");
+                            writeCommandComplete(out, "SELECT 1");
+                            writeReadyForQuery(out);
+                            if (!privileged) {
+                                assertEquals(-1, in.read(), "refusal must close the backend");
+                            }
+                        });
+                return null;
             });
 
             Socket proxyClient;
@@ -988,7 +1077,7 @@ class PostgresProtocolHandlerTest {
                 proxyClient = acceptTestSocket(clientServer);
                 Socket backend = connectTestSocket("localhost", backendPort);
 
-                Thread authThread = startIamAuth(proxyClient, backend);
+                ProxyTestAuthentication authThread = startIamAuth(proxyClient, backend);
 
                 DataOutputStream clientOut = new DataOutputStream(ourClient.getOutputStream());
                 DataInputStream clientIn = new DataInputStream(ourClient.getInputStream());
@@ -1013,11 +1102,12 @@ class PostgresProtocolHandlerTest {
                 }
 
                 ourClient.close();
+                authThread.awaitAuthentication();
                 proxyClient.close();
-                authThread.join(5_000);
-                backendThread.join(5_000);
+                authThread.await();
+                backendTask.await();
                 assertEquals(false, authThread.isAlive(), "authThread did not terminate");
-                assertEquals(false, backendThread.isAlive(), "backendThread did not terminate");
+
             }
 
             assertEquals(List.of("user", "database", "client_encoding", "replication"),
@@ -1033,30 +1123,27 @@ class PostgresProtocolHandlerTest {
             throws Exception {
         List<String> relayed = new CopyOnWriteArrayList<>();
 
-        try (ServerSocket backendServer = new ServerSocket(0);
-             ServerSocket clientServer = new ServerSocket(0)) {
+        try (ServerSocket backendServer = loopbackServerSocket();
+             ServerSocket clientServer = loopbackServerSocket()) {
 
             int backendPort = backendServer.getLocalPort();
-            Thread backendThread = Thread.ofVirtual().start(() -> {
-                try {
-                    mockBackendRoleSwitch(backendServer, new AtomicReference<>(), new AtomicReference<>(),
-                            "approle", true, (in, out) -> {
-                                answerRoleAdmission(in, out, "approle", true, true);
-                                if (replication) {
-                                    readSimpleQuery(in);
-                                    writeDataRow(out, "100", "t");
-                                    writeCommandComplete(out, "SELECT 1");
-                                    writeReadyForQuery(out);
-                                }
-                                for (int i = 0; i < 2; i++) {
-                                    relayed.add(readSimpleQuery(in));
-                                    writeCommandComplete(out, "OK");
-                                    writeReadyForQuery(out);
-                                }
-                            });
-                } catch (IOException e) {
-                    throw new RuntimeException(e);
-                }
+            ProxyTestTask<Void> backendTask = ProxyTestTask.start(() -> {
+                mockBackendRoleSwitch(backendServer, new AtomicReference<>(), new AtomicReference<>(),
+                        "approle", true, (in, out) -> {
+                            answerRoleAdmission(in, out, "approle", true, true);
+                            if (replication) {
+                                readSimpleQuery(in);
+                                writeDataRow(out, "100", "t");
+                                writeCommandComplete(out, "SELECT 1");
+                                writeReadyForQuery(out);
+                            }
+                            for (int i = 0; i < 2; i++) {
+                                relayed.add(readSimpleQuery(in));
+                                writeCommandComplete(out, "OK");
+                                writeReadyForQuery(out);
+                            }
+                        });
+                return null;
             });
 
             try (Socket ourClient = connectTestSocket("localhost", clientServer.getLocalPort())) {
@@ -1064,7 +1151,7 @@ class PostgresProtocolHandlerTest {
                 Socket proxyClient = acceptTestSocket(clientServer);
                 Socket backend = connectTestSocket("localhost", backendPort);
 
-                Thread authThread = startIamAuth(proxyClient, backend);
+                ProxyTestAuthentication authThread = startIamAuth(proxyClient, backend);
 
                 DataOutputStream clientOut = new DataOutputStream(ourClient.getOutputStream());
                 DataInputStream clientIn = new DataInputStream(ourClient.getInputStream());
@@ -1090,11 +1177,12 @@ class PostgresProtocolHandlerTest {
                 }
 
                 ourClient.close();
+                authThread.awaitAuthentication();
                 proxyClient.close();
-                authThread.join(5_000);
-                backendThread.join(5_000);
+                authThread.await();
+                backendTask.await();
                 assertFalse(authThread.isAlive(), "authThread did not terminate");
-                assertFalse(backendThread.isAlive(), "backendThread did not terminate");
+
             }
         }
 
@@ -1104,24 +1192,20 @@ class PostgresProtocolHandlerTest {
 
     @Test
     void iamSessionIsRefusedWhenPostgresRefusesAStartupParameterForTheTokenRole() throws Exception {
-        try (ServerSocket backendServer = new ServerSocket(0);
-             ServerSocket clientServer = new ServerSocket(0)) {
+        try (ServerSocket backendServer = loopbackServerSocket();
+             ServerSocket clientServer = loopbackServerSocket()) {
 
             int backendPort = backendServer.getLocalPort();
-            Thread backendThread = Thread.ofVirtual().start(() -> {
-                try {
-                    mockBackendRoleSwitch(backendServer, new AtomicReference<>(), new AtomicReference<>(),
-                            "approle", true, (in, out) -> {
-                                readSimpleQuery(in);
-                                // What PostgreSQL answers when a role that is not a member of
-                                // the master asks to act as it.
-                                writeErrorResponse(out, "ERROR", "42501",
-                                        "permission denied to set role \"dbadmin\"");
-                                writeReadyForQuery(out);
-                            });
-                } catch (IOException e) {
-                    throw new RuntimeException(e);
-                }
+            ProxyTestTask<Void> backendTask = ProxyTestTask.start(() -> {
+                mockBackendRoleSwitch(backendServer, new AtomicReference<>(), new AtomicReference<>(),
+                        "approle", true, (in, out) -> {
+                            readSimpleQuery(in);
+                            // What PostgreSQL answers when a role that is not a member of
+                            // the master asks to act as it.
+                            writeErrorAndReadyForQuery(out, "ERROR", "42501",
+                                    "permission denied to set role \"dbadmin\"");
+                        });
+                return null;
             });
 
             Socket proxyClient;
@@ -1130,7 +1214,7 @@ class PostgresProtocolHandlerTest {
                 proxyClient = acceptTestSocket(clientServer);
                 Socket backend = connectTestSocket("localhost", backendPort);
 
-                Thread authThread = startIamAuth(proxyClient, backend);
+                ProxyTestAuthentication authThread = startIamAuth(proxyClient, backend);
 
                 DataOutputStream clientOut = new DataOutputStream(ourClient.getOutputStream());
                 DataInputStream clientIn = new DataInputStream(ourClient.getInputStream());
@@ -1149,10 +1233,10 @@ class PostgresProtocolHandlerTest {
                 assertEquals("permission denied to set role \"dbadmin\"", error.get('M'));
                 assertEquals(-1, clientIn.read(), "the login must fail, not continue without the parameter");
 
-                authThread.join(5_000);
-                backendThread.join(5_000);
+                authThread.await();
+                backendTask.await();
                 assertEquals(false, authThread.isAlive(), "authThread did not terminate");
-                assertEquals(false, backendThread.isAlive(), "backendThread did not terminate");
+
             }
         }
     }
@@ -1161,17 +1245,14 @@ class PostgresProtocolHandlerTest {
     void iamSessionIsRefusedBeforeAnyParameterIsAppliedWhenOneWouldRestoreTheMaster() throws Exception {
         AtomicReference<Integer> afterHandover = new AtomicReference<>();
 
-        try (ServerSocket backendServer = new ServerSocket(0);
-             ServerSocket clientServer = new ServerSocket(0)) {
+        try (ServerSocket backendServer = loopbackServerSocket();
+             ServerSocket clientServer = loopbackServerSocket()) {
 
             int backendPort = backendServer.getLocalPort();
-            Thread backendThread = Thread.ofVirtual().start(() -> {
-                try {
-                    mockBackendRoleSwitch(backendServer, new AtomicReference<>(), new AtomicReference<>(),
-                            "approle", true, (in, out) -> afterHandover.set(in.read()));
-                } catch (IOException e) {
-                    throw new RuntimeException(e);
-                }
+            ProxyTestTask<Void> backendTask = ProxyTestTask.start(() -> {
+                mockBackendRoleSwitch(backendServer, new AtomicReference<>(), new AtomicReference<>(),
+                        "approle", true, (in, out) -> afterHandover.set(in.read()));
+                return null;
             });
 
             Socket proxyClient;
@@ -1180,7 +1261,7 @@ class PostgresProtocolHandlerTest {
                 proxyClient = acceptTestSocket(clientServer);
                 Socket backend = connectTestSocket("localhost", backendPort);
 
-                Thread authThread = startIamAuth(proxyClient, backend);
+                ProxyTestAuthentication authThread = startIamAuth(proxyClient, backend);
 
                 DataOutputStream clientOut = new DataOutputStream(ourClient.getOutputStream());
                 DataInputStream clientIn = new DataInputStream(ourClient.getInputStream());
@@ -1199,10 +1280,10 @@ class PostgresProtocolHandlerTest {
                 assertEquals("permission denied to set session authorization", error.get('M'));
                 assertEquals(-1, clientIn.read(), "the login must fail");
 
-                authThread.join(5_000);
-                backendThread.join(5_000);
+                authThread.await();
+                backendTask.await();
                 assertEquals(false, authThread.isAlive(), "authThread did not terminate");
-                assertEquals(false, backendThread.isAlive(), "backendThread did not terminate");
+
             }
         }
         assertEquals(-1, afterHandover.get(), "no setting may reach the backend once one is refused");
@@ -1210,23 +1291,20 @@ class PostgresProtocolHandlerTest {
 
     @Test
     void iamSessionIsRefusedWhenPostgresReportsAnotherSessionRoleAfterTheParameters() throws Exception {
-        try (ServerSocket backendServer = new ServerSocket(0);
-             ServerSocket clientServer = new ServerSocket(0)) {
+        try (ServerSocket backendServer = loopbackServerSocket();
+             ServerSocket clientServer = loopbackServerSocket()) {
 
             int backendPort = backendServer.getLocalPort();
-            Thread backendThread = Thread.ofVirtual().start(() -> {
-                try {
-                    mockBackendRoleSwitch(backendServer, new AtomicReference<>(), new AtomicReference<>(),
-                            "approle", true, (in, out) -> {
-                                readSimpleQuery(in);
-                                writeParameterStatus(out, "session_authorization", "dbadmin");
-                                writeParameterStatus(out, "is_superuser", "on");
-                                writeCommandComplete(out, "SELECT 1");
-                                writeReadyForQuery(out);
-                            });
-                } catch (IOException e) {
-                    throw new RuntimeException(e);
-                }
+            ProxyTestTask<Void> backendTask = ProxyTestTask.start(() -> {
+                mockBackendRoleSwitch(backendServer, new AtomicReference<>(), new AtomicReference<>(),
+                        "approle", true, (in, out) -> {
+                            readSimpleQuery(in);
+                            writeParameterStatus(out, "session_authorization", "dbadmin");
+                            writeParameterStatus(out, "is_superuser", "on");
+                            writeCommandComplete(out, "SELECT 1");
+                            writeReadyForQuery(out);
+                        });
+                return null;
             });
 
             Socket proxyClient;
@@ -1235,7 +1313,7 @@ class PostgresProtocolHandlerTest {
                 proxyClient = acceptTestSocket(clientServer);
                 Socket backend = connectTestSocket("localhost", backendPort);
 
-                Thread authThread = startIamAuth(proxyClient, backend);
+                ProxyTestAuthentication authThread = startIamAuth(proxyClient, backend);
 
                 DataOutputStream clientOut = new DataOutputStream(ourClient.getOutputStream());
                 DataInputStream clientIn = new DataInputStream(ourClient.getInputStream());
@@ -1253,10 +1331,10 @@ class PostgresProtocolHandlerTest {
                 assertEquals("42501", error.get('C'));
                 assertEquals(-1, clientIn.read(), "the session must not be handed over as the master");
 
-                authThread.join(5_000);
-                backendThread.join(5_000);
+                authThread.await();
+                backendTask.await();
                 assertEquals(false, authThread.isAlive(), "authThread did not terminate");
-                assertEquals(false, backendThread.isAlive(), "backendThread did not terminate");
+
             }
         }
     }
@@ -1268,36 +1346,30 @@ class PostgresProtocolHandlerTest {
         AtomicReference<String> handover = new AtomicReference<>();
         List<String> afterHandover = new ArrayList<>();
 
-        try (ServerSocket lookupServer = new ServerSocket(0);
-             ServerSocket backendServer = new ServerSocket(0);
-             ServerSocket clientServer = new ServerSocket(0)) {
+        try (ServerSocket lookupServer = loopbackServerSocket();
+             ServerSocket backendServer = loopbackServerSocket();
+             ServerSocket clientServer = loopbackServerSocket()) {
 
-            Thread lookupThread = Thread.ofVirtual().start(() -> {
-                try {
-                    mockBackendRoleDefaultsLookup(lookupServer, List.of(
-                            new String[] {"temp_file_limit", "1GB"},
-                            new String[] {"no_such_parameter", "on"},
-                            new String[] {"role", "reader"},
-                            new String[] {"session_authorization", "dbadmin"},
-                            new String[] {"client_encoding", "LATIN1"},
-                            new String[] {"search_path", "app, public"}), tried);
-                } catch (IOException e) {
-                    throw new RuntimeException(e);
-                }
+            ProxyTestTask<Void> lookupTask = ProxyTestTask.start(() -> {
+                mockBackendRoleDefaultsLookup(lookupServer, List.of(
+                        new String[] {"temp_file_limit", "1GB"},
+                        new String[] {"no_such_parameter", "on"},
+                        new String[] {"role", "reader"},
+                        new String[] {"session_authorization", "dbadmin"},
+                        new String[] {"client_encoding", "LATIN1"},
+                        new String[] {"search_path", "app, public"}), tried);
+                return null;
             });
-            Thread backendThread = Thread.ofVirtual().start(() -> {
-                try {
-                    mockBackendRoleSwitch(backendServer, reopenedStartup, handover, "approle", true, (in, out) -> {
-                        for (int i = 0; i < 3; i++) {
-                            afterHandover.add(readSimpleQuery(in));
-                            writeCommandComplete(out, "SELECT 1");
-                            writeReadyForQuery(out);
-                        }
-                        answerRoleAdmission(in, out, "approle", true, true);
-                    }, false);
-                } catch (IOException e) {
-                    throw new RuntimeException(e);
-                }
+            ProxyTestTask<Void> backendTask = ProxyTestTask.start(() -> {
+                mockBackendRoleSwitch(backendServer, reopenedStartup, handover, "approle", true, (in, out) -> {
+                    for (int i = 0; i < 3; i++) {
+                        afterHandover.add(readSimpleQuery(in));
+                        writeCommandComplete(out, "SELECT 1");
+                        writeReadyForQuery(out);
+                    }
+                    answerRoleAdmission(in, out, "approle", true, true);
+                }, false);
+                return null;
             });
 
             Socket proxyClient;
@@ -1308,7 +1380,7 @@ class PostgresProtocolHandlerTest {
                         connectTestSocket("localhost", lookupServer.getLocalPort()),
                         connectTestSocket("localhost", backendServer.getLocalPort())));
 
-                Thread authThread = startIamAuth(proxyClient, () -> backends.remove(0));
+                ProxyTestAuthentication authThread = startIamAuth(proxyClient, () -> backends.remove(0));
 
                 DataOutputStream clientOut = new DataOutputStream(ourClient.getOutputStream());
                 DataInputStream clientIn = new DataInputStream(ourClient.getInputStream());
@@ -1331,13 +1403,13 @@ class PostgresProtocolHandlerTest {
                 assertEquals("unrecognized configuration parameter \"no_such_parameter\"", notices.get(0).get('M'));
 
                 ourClient.close();
+                authThread.awaitAuthentication();
                 proxyClient.close();
-                authThread.join(5_000);
-                lookupThread.join(5_000);
-                backendThread.join(5_000);
+                authThread.await();
+                lookupTask.await();
+                backendTask.await();
                 assertEquals(false, authThread.isAlive(), "authThread did not terminate");
-                assertEquals(false, lookupThread.isAlive(), "lookupThread did not terminate");
-                assertEquals(false, backendThread.isAlive(), "backendThread did not terminate");
+
             }
         }
 
@@ -1360,16 +1432,13 @@ class PostgresProtocolHandlerTest {
 
     @Test
     void iamSessionFailsWhenARoleDefaultHitsAnErrorOtherThanARefusal() throws Exception {
-        try (ServerSocket lookupServer = new ServerSocket(0);
-             ServerSocket clientServer = new ServerSocket(0)) {
+        try (ServerSocket lookupServer = loopbackServerSocket();
+             ServerSocket clientServer = loopbackServerSocket()) {
 
-            Thread lookupThread = Thread.ofVirtual().start(() -> {
-                try {
-                    mockBackendRoleDefaultsLookup(lookupServer,
-                            List.<String[]>of(new String[] {"broken_default", "on"}), new ArrayList<>());
-                } catch (IOException e) {
-                    throw new RuntimeException(e);
-                }
+            ProxyTestTask<Void> lookupTask = ProxyTestTask.start(() -> {
+                mockBackendRoleDefaultsLookup(lookupServer,
+                        List.<String[]>of(new String[] {"broken_default", "on"}), new ArrayList<>());
+                return null;
             });
 
             Socket proxyClient;
@@ -1378,7 +1447,7 @@ class PostgresProtocolHandlerTest {
                 proxyClient = acceptTestSocket(clientServer);
                 Socket backend = connectTestSocket("localhost", lookupServer.getLocalPort());
 
-                Thread authThread = startIamAuth(proxyClient, backend);
+                ProxyTestAuthentication authThread = startIamAuth(proxyClient, backend);
 
                 DataOutputStream clientOut = new DataOutputStream(ourClient.getOutputStream());
                 DataInputStream clientIn = new DataInputStream(ourClient.getInputStream());
@@ -1393,10 +1462,9 @@ class PostgresProtocolHandlerTest {
                 assertEquals("could not read block 0", error.get('M'));
                 assertEquals(-1, clientIn.read(), "the login must fail");
 
-                authThread.join(5_000);
-                lookupThread.join(5_000);
+                authThread.await();
+                lookupTask.await();
                 assertEquals(false, authThread.isAlive(), "authThread did not terminate");
-                assertEquals(false, lookupThread.isAlive(), "lookupThread did not terminate");
             }
         }
     }
@@ -1629,16 +1697,13 @@ class PostgresProtocolHandlerTest {
         AtomicReference<Map<String, String>> backendStartup = new AtomicReference<>();
         AtomicReference<String> backendQuery = new AtomicReference<>();
 
-        try (ServerSocket backendServer = new ServerSocket(0);
-             ServerSocket clientServer = new ServerSocket(0)) {
+        try (ServerSocket backendServer = loopbackServerSocket();
+             ServerSocket clientServer = loopbackServerSocket()) {
 
             int backendPort = backendServer.getLocalPort();
-            Thread backendThread = Thread.ofVirtual().start(() -> {
-                try {
-                    mockBackendRoleSwitch(backendServer, backendStartup, backendQuery, "nosuchrole", false);
-                } catch (IOException e) {
-                    throw new RuntimeException(e);
-                }
+            ProxyTestTask<Void> backendTask = ProxyTestTask.start(() -> {
+                mockBackendRoleSwitch(backendServer, backendStartup, backendQuery, "nosuchrole", false);
+                return null;
             });
 
             Socket proxyClient;
@@ -1647,7 +1712,7 @@ class PostgresProtocolHandlerTest {
                 proxyClient = acceptTestSocket(clientServer);
                 Socket backend = connectTestSocket("localhost", backendPort);
 
-                Thread authThread = startIamAuth(proxyClient, backend);
+                ProxyTestAuthentication authThread = startIamAuth(proxyClient, backend);
 
                 DataOutputStream clientOut = new DataOutputStream(ourClient.getOutputStream());
                 DataInputStream clientIn = new DataInputStream(ourClient.getInputStream());
@@ -1661,10 +1726,10 @@ class PostgresProtocolHandlerTest {
                 assertEquals("28P01", error.get('C'));
                 assertEquals("password authentication failed for user \"nosuchrole\"", error.get('M'));
 
-                authThread.join(5_000);
-                backendThread.join(5_000);
+                authThread.await();
+                backendTask.await();
                 assertEquals(false, authThread.isAlive(), "authThread did not terminate");
-                assertEquals(false, backendThread.isAlive(), "backendThread did not terminate");
+
             }
 
             assertEquals(PostgresProtocolHandler.databaseRoleQuery("nosuchrole", true, false), backendQuery.get());
@@ -1699,17 +1764,14 @@ class PostgresProtocolHandlerTest {
     void iamSessionForTheMasterUserKeepsTheMasterSession() throws Exception {
         AtomicReference<String> backendDatabase = new AtomicReference<>();
 
-        try (ServerSocket backendServer = new ServerSocket(0);
-             ServerSocket clientServer = new ServerSocket(0)) {
+        try (ServerSocket backendServer = loopbackServerSocket();
+             ServerSocket clientServer = loopbackServerSocket()) {
 
             int backendPort = backendServer.getLocalPort();
-            Thread backendThread = Thread.ofVirtual().start(() -> {
-                try {
-                    mockBackendMasterSession(backendServer, (in, out) ->
-                            answerRoleAdmission(in, out, "dbadmin", true, false));
-                } catch (IOException e) {
-                    throw new RuntimeException(e);
-                }
+            ProxyTestTask<Void> backendTask = ProxyTestTask.start(() -> {
+                mockBackendMasterSession(backendServer, (in, out) ->
+                        answerRoleAdmission(in, out, "dbadmin", true, false));
+                return null;
             });
 
             Socket proxyClient;
@@ -1718,7 +1780,7 @@ class PostgresProtocolHandlerTest {
                 proxyClient = acceptTestSocket(clientServer);
                 Socket backend = connectTestSocket("localhost", backendPort);
 
-                Thread authThread = startIamAuth(proxyClient, backend);
+                ProxyTestAuthentication authThread = startIamAuth(proxyClient, backend);
 
                 DataOutputStream clientOut = new DataOutputStream(ourClient.getOutputStream());
                 DataInputStream clientIn = new DataInputStream(ourClient.getInputStream());
@@ -1732,11 +1794,12 @@ class PostgresProtocolHandlerTest {
                 readReadyForQuery(clientIn);
 
                 ourClient.close();
+                authThread.awaitAuthentication();
                 proxyClient.close();
-                authThread.join(5_000);
-                backendThread.join(5_000);
+                authThread.await();
+                backendTask.await();
                 assertEquals(false, authThread.isAlive(), "authThread did not terminate");
-                assertEquals(false, backendThread.isAlive(), "backendThread did not terminate");
+
             }
         }
     }
@@ -1745,26 +1808,23 @@ class PostgresProtocolHandlerTest {
     void iamSessionIsTerminatedWhenPostgresReportsAnotherSessionRole() throws Exception {
         AtomicReference<String> backendQuery = new AtomicReference<>();
 
-        try (ServerSocket backendServer = new ServerSocket(0);
-             ServerSocket clientServer = new ServerSocket(0)) {
+        try (ServerSocket backendServer = loopbackServerSocket();
+             ServerSocket clientServer = loopbackServerSocket()) {
 
             int backendPort = backendServer.getLocalPort();
-            Thread backendThread = Thread.ofVirtual().start(() -> {
-                try {
-                    mockBackendRoleSwitch(backendServer, new AtomicReference<>(), backendQuery,
-                            "approle", true, (in, out) -> {
-                                answerRoleAdmission(in, out, "approle", true, true);
-                                readSimpleQuery(in);
-                                // What PostgreSQL reports after RESET SESSION AUTHORIZATION and
-                                // friends hand the session back to the connection's master role.
-                                writeParameterStatus(out, "session_authorization", "masteruser");
-                                writeParameterStatus(out, "is_superuser", "on");
-                                writeCommandComplete(out, "RESET");
-                                writeReadyForQuery(out);
-                            });
-                } catch (IOException e) {
-                    throw new RuntimeException(e);
-                }
+            ProxyTestTask<Void> backendTask = ProxyTestTask.start(() -> {
+                mockBackendRoleSwitch(backendServer, new AtomicReference<>(), backendQuery,
+                        "approle", true, (in, out) -> {
+                            answerRoleAdmission(in, out, "approle", true, true);
+                            readSimpleQuery(in);
+                            // What PostgreSQL reports after RESET SESSION AUTHORIZATION and
+                            // friends hand the session back to the connection's master role.
+                            writeParameterStatus(out, "session_authorization", "masteruser");
+                            writeParameterStatus(out, "is_superuser", "on");
+                            writeCommandComplete(out, "RESET");
+                            writeReadyForQuery(out);
+                        });
+                return null;
             });
 
             Socket proxyClient;
@@ -1773,7 +1833,7 @@ class PostgresProtocolHandlerTest {
                 proxyClient = acceptTestSocket(clientServer);
                 Socket backend = connectTestSocket("localhost", backendPort);
 
-                Thread authThread = startIamAuth(proxyClient, backend);
+                ProxyTestAuthentication authThread = startIamAuth(proxyClient, backend);
 
                 DataOutputStream clientOut = new DataOutputStream(ourClient.getOutputStream());
                 DataInputStream clientIn = new DataInputStream(ourClient.getInputStream());
@@ -1792,8 +1852,8 @@ class PostgresProtocolHandlerTest {
                 assertEquals("permission denied to set session authorization", error.get('M'));
                 assertEquals(-1, clientIn.read(), "session must be closed, not handed back as master");
 
-                authThread.join(5_000);
-                backendThread.join(5_000);
+                authThread.await();
+                backendTask.await();
                 assertEquals(false, authThread.isAlive(), "authThread did not terminate");
             }
         }
@@ -1804,24 +1864,21 @@ class PostgresProtocolHandlerTest {
         byte[] wideRow = new byte[40_000];
         Arrays.fill(wideRow, (byte) 'x');
 
-        try (ServerSocket backendServer = new ServerSocket(0);
-             ServerSocket clientServer = new ServerSocket(0)) {
+        try (ServerSocket backendServer = loopbackServerSocket();
+             ServerSocket clientServer = loopbackServerSocket()) {
 
             int backendPort = backendServer.getLocalPort();
-            Thread backendThread = Thread.ofVirtual().start(() -> {
-                try {
-                    mockBackendRoleSwitch(backendServer, new AtomicReference<>(),
-                            new AtomicReference<>(), "approle", true, (in, out) -> {
-                                answerRoleAdmission(in, out, "approle", true, true);
-                                readSimpleQuery(in);
-                                writeParameterStatus(out, "session_authorization", "approle");
-                                writeMessage(out, 'D', wideRow);
-                                writeCommandComplete(out, "SELECT 1");
-                                writeReadyForQuery(out);
-                            });
-                } catch (IOException e) {
-                    throw new RuntimeException(e);
-                }
+            ProxyTestTask<Void> backendTask = ProxyTestTask.start(() -> {
+                mockBackendRoleSwitch(backendServer, new AtomicReference<>(),
+                        new AtomicReference<>(), "approle", true, (in, out) -> {
+                            answerRoleAdmission(in, out, "approle", true, true);
+                            readSimpleQuery(in);
+                            writeParameterStatus(out, "session_authorization", "approle");
+                            writeMessage(out, 'D', wideRow);
+                            writeCommandComplete(out, "SELECT 1");
+                            writeReadyForQuery(out);
+                        });
+                return null;
             });
 
             Socket proxyClient;
@@ -1830,7 +1887,7 @@ class PostgresProtocolHandlerTest {
                 proxyClient = acceptTestSocket(clientServer);
                 Socket backend = connectTestSocket("localhost", backendPort);
 
-                Thread authThread = startIamAuth(proxyClient, backend);
+                ProxyTestAuthentication authThread = startIamAuth(proxyClient, backend);
 
                 DataOutputStream clientOut = new DataOutputStream(ourClient.getOutputStream());
                 DataInputStream clientIn = new DataInputStream(ourClient.getInputStream());
@@ -1854,9 +1911,10 @@ class PostgresProtocolHandlerTest {
                 readReadyForQuery(clientIn);
 
                 ourClient.close();
+                authThread.awaitAuthentication();
                 proxyClient.close();
-                authThread.join(5_000);
-                backendThread.join(5_000);
+                authThread.await();
+                backendTask.await();
             }
         }
     }
@@ -1865,34 +1923,31 @@ class PostgresProtocolHandlerTest {
     void iamSessionIsTerminatedWhenAnotherSessionRoleFollowsABurstOfRows() throws Exception {
         int rows = 2_000;
 
-        try (ServerSocket backendServer = new ServerSocket(0);
-             ServerSocket clientServer = new ServerSocket(0)) {
+        try (ServerSocket backendServer = loopbackServerSocket();
+             ServerSocket clientServer = loopbackServerSocket()) {
 
             int backendPort = backendServer.getLocalPort();
-            Thread backendThread = Thread.ofVirtual().start(() -> {
-                try {
-                    mockBackendRoleSwitch(backendServer, new AtomicReference<>(),
-                            new AtomicReference<>(), "approle", true, (in, out) -> {
-                                answerRoleAdmission(in, out, "approle", true, true);
-                                readSimpleQuery(in);
-                                // One write, so the rows and the role switch reach the relay
-                                // together and are parsed out of its buffer, not off the socket.
-                                ByteArrayOutputStream burst = new ByteArrayOutputStream();
-                                DataOutputStream burstOut = new DataOutputStream(burst);
-                                for (int i = 0; i < rows; i++) {
-                                    writeDataRow(burstOut, Integer.toString(i));
-                                }
-                                writeCommandComplete(burstOut, "SELECT " + rows);
-                                writeParameterStatus(burstOut, "session_authorization", "masteruser");
-                                writeParameterStatus(burstOut, "is_superuser", "on");
-                                writeCommandComplete(burstOut, "RESET");
-                                writeReadyForQuery(burstOut);
-                                burst.writeTo(out);
-                                out.flush();
-                            });
-                } catch (IOException e) {
-                    throw new RuntimeException(e);
-                }
+            ProxyTestTask<Void> backendTask = ProxyTestTask.start(() -> {
+                mockBackendRoleSwitch(backendServer, new AtomicReference<>(),
+                        new AtomicReference<>(), "approle", true, (in, out) -> {
+                            answerRoleAdmission(in, out, "approle", true, true);
+                            readSimpleQuery(in);
+                            // One write, so the rows and the role switch reach the relay
+                            // together and are parsed out of its buffer, not off the socket.
+                            ByteArrayOutputStream burst = new ByteArrayOutputStream();
+                            DataOutputStream burstOut = new DataOutputStream(burst);
+                            for (int i = 0; i < rows; i++) {
+                                writeDataRow(burstOut, Integer.toString(i));
+                            }
+                            writeCommandComplete(burstOut, "SELECT " + rows);
+                            writeParameterStatus(burstOut, "session_authorization", "masteruser");
+                            writeParameterStatus(burstOut, "is_superuser", "on");
+                            writeCommandComplete(burstOut, "RESET");
+                            writeReadyForQuery(burstOut);
+                            burst.writeTo(out);
+                            out.flush();
+                        });
+                return null;
             });
 
             Socket proxyClient;
@@ -1901,7 +1956,7 @@ class PostgresProtocolHandlerTest {
                 proxyClient = acceptTestSocket(clientServer);
                 Socket backend = connectTestSocket("localhost", backendPort);
 
-                Thread authThread = startIamAuth(proxyClient, backend);
+                ProxyTestAuthentication authThread = startIamAuth(proxyClient, backend);
 
                 DataOutputStream clientOut = new DataOutputStream(ourClient.getOutputStream());
                 DataInputStream clientIn = new DataInputStream(ourClient.getInputStream());
@@ -1929,8 +1984,8 @@ class PostgresProtocolHandlerTest {
                 assertEquals("permission denied to set session authorization", error.get('M'));
                 assertEquals(-1, clientIn.read(), "session must be closed, not handed back as master");
 
-                authThread.join(5_000);
-                backendThread.join(5_000);
+                authThread.await();
+                backendTask.await();
                 assertEquals(false, authThread.isAlive(), "authThread did not terminate");
             }
         }
@@ -1938,22 +1993,19 @@ class PostgresProtocolHandlerTest {
 
     @Test
     void nonIamSessionRelaysSessionAuthorizationChanges() throws Exception {
-        try (ServerSocket backendServer = new ServerSocket(0);
-             ServerSocket clientServer = new ServerSocket(0)) {
+        try (ServerSocket backendServer = loopbackServerSocket();
+             ServerSocket clientServer = loopbackServerSocket()) {
 
             int backendPort = backendServer.getLocalPort();
-            Thread backendThread = Thread.ofVirtual().start(() -> {
-                try {
-                    mockBackendMasterSession(backendServer, (in, out) -> {
-                        answerRoleAdmission(in, out, "dbadmin", false, false);
-                        readSimpleQuery(in);
-                        writeParameterStatus(out, "session_authorization", "approle");
-                        writeCommandComplete(out, "SET");
-                        writeReadyForQuery(out);
-                    });
-                } catch (IOException e) {
-                    throw new RuntimeException(e);
-                }
+            ProxyTestTask<Void> backendTask = ProxyTestTask.start(() -> {
+                mockBackendMasterSession(backendServer, (in, out) -> {
+                    answerRoleAdmission(in, out, "dbadmin", false, false);
+                    readSimpleQuery(in);
+                    writeParameterStatus(out, "session_authorization", "approle");
+                    writeCommandComplete(out, "SET");
+                    writeReadyForQuery(out);
+                });
+                return null;
             });
 
             Socket proxyClient;
@@ -1962,7 +2014,7 @@ class PostgresProtocolHandlerTest {
                 proxyClient = acceptTestSocket(clientServer);
                 Socket backend = connectTestSocket("localhost", backendPort);
 
-                Thread authThread = startIamAuth(proxyClient, backend);
+                ProxyTestAuthentication authThread = startIamAuth(proxyClient, backend);
 
                 DataOutputStream clientOut = new DataOutputStream(ourClient.getOutputStream());
                 DataInputStream clientIn = new DataInputStream(ourClient.getInputStream());
@@ -1980,9 +2032,10 @@ class PostgresProtocolHandlerTest {
                 assertEquals("approle", params.get("session_authorization"));
 
                 ourClient.close();
+                authThread.awaitAuthentication();
                 proxyClient.close();
-                authThread.join(5_000);
-                backendThread.join(5_000);
+                authThread.await();
+                backendTask.await();
             }
         }
     }
@@ -1994,8 +2047,8 @@ class PostgresProtocolHandlerTest {
 
     @Test
     void backendThatAcceptsButNeverAnswersFailsWithinTheHandshakeTimeout() throws Exception {
-        try (ServerSocket silentBackend = new ServerSocket(0);
-             ServerSocket clientServer = new ServerSocket(0)) {
+        try (ServerSocket silentBackend = loopbackServerSocket();
+             ServerSocket clientServer = loopbackServerSocket()) {
 
             PostgresProtocolHandler.BackendConnector connector =
                     () -> connectTestSocket("localhost", silentBackend.getLocalPort());
@@ -2005,7 +2058,7 @@ class PostgresProtocolHandlerTest {
                 proxyClient = acceptTestSocket(clientServer);
 
                 AtomicReference<IOException> authFailure = new AtomicReference<>();
-                Thread authThread = Thread.ofVirtual().start(() -> {
+                ProxyTestTask<Void> authThread = ProxyTestTask.start(() -> {
                     try {
                         PostgresProtocolHandler.authenticate(
                                 proxyClient, connector,
@@ -2015,6 +2068,7 @@ class PostgresProtocolHandlerTest {
                     } catch (IOException e) {
                         authFailure.set(e);
                     }
+                    return null;
                 });
 
                 DataOutputStream clientOut = new DataOutputStream(ourClient.getOutputStream());
@@ -2026,8 +2080,8 @@ class PostgresProtocolHandlerTest {
 
                 // The silent backend accepts the TCP connection but never answers; the backend-side
                 // handshake read deadline must fire well within the 5s join instead of hanging.
-                authThread.join(5_000);
-                assertEquals(false, authThread.isAlive(), "authThread did not terminate");
+                authThread.await();
+                assertEquals(false, authThread.thread().isAlive(), "authThread did not terminate");
                 assertNotNull(authFailure.get(),
                         "expected authenticate to fail once the backend stayed silent");
 
@@ -2128,23 +2182,20 @@ class PostgresProtocolHandlerTest {
 
     private void runAdmissionRefused(boolean iam, boolean databaseIam, String user, BackendScript script,
                                      String code) throws Exception {
-        AtomicReference<Throwable> backendFailure = new AtomicReference<>();
+
         AtomicReference<Throwable> authFailure = new AtomicReference<>();
         AtomicReference<PostgresProtocolHandler.AuthenticatedSession> result = new AtomicReference<>();
-        try (ServerSocket backendServer = new ServerSocket(0);
-             ServerSocket clientServer = new ServerSocket(0)) {
-            Thread backendThread = Thread.ofVirtual().start(() -> {
-                try {
-                    mockBackendMasterSession(backendServer, script);
-                } catch (Throwable failure) {
-                    backendFailure.set(failure);
-                }
+        try (ServerSocket backendServer = loopbackServerSocket();
+             ServerSocket clientServer = loopbackServerSocket()) {
+            ProxyTestTask<Void> backendTask = ProxyTestTask.start(() -> {
+                mockBackendMasterSession(backendServer, script);
+                return null;
             });
             try (Socket ourClient = connectTestSocket("localhost", clientServer.getLocalPort());
                  Socket proxyClient = acceptTestSocket(clientServer);
                  Socket backend = connectTestSocket("localhost", backendServer.getLocalPort())) {
                 ourClient.setSoTimeout(5_000);
-                Thread authThread = Thread.ofVirtual().start(() -> {
+                ProxyTestTask<Void> authThread = ProxyTestTask.start(() -> {
                     try {
                         result.set(PostgresProtocolHandler.authenticate(proxyClient, () -> backend,
                                 "dbadmin", "adminpass", "postgres", true, testSigV4Validator(),
@@ -2153,6 +2204,7 @@ class PostgresProtocolHandlerTest {
                     } catch (Throwable failure) {
                         authFailure.set(failure);
                     }
+                    return null;
                 });
                 DataOutputStream out = new DataOutputStream(ourClient.getOutputStream());
                 DataInputStream in = new DataInputStream(ourClient.getInputStream());
@@ -2165,12 +2217,12 @@ class PostgresProtocolHandlerTest {
                 assertEquals((code.equals("28000") ? "PAM" : "password")
                         + " authentication failed for user \"" + user + "\"", refusal.get('M'));
                 assertEquals(-1, in.read(), "neither AuthenticationOK nor ReadyForQuery may follow refusal");
-                authThread.join(5_000);
-                backendThread.join(5_000);
-                assertFalse(authThread.isAlive());
-                assertFalse(backendThread.isAlive());
+                authThread.await();
+                backendTask.await();
+                assertFalse(authThread.thread().isAlive());
+
                 assertNull(authFailure.get());
-                assertNull(backendFailure.get());
+
                 assertNull(result.get());
                 assertTrue(proxyClient.isClosed());
                 assertTrue(backend.isClosed());
@@ -2178,46 +2230,27 @@ class PostgresProtocolHandlerTest {
         }
     }
 
-    private Thread startIamAuth(Socket proxyClient, Socket backend) {
+    private ProxyTestAuthentication startIamAuth(Socket proxyClient, Socket backend) {
         return startIamAuth(proxyClient, backend, true, true);
     }
 
-    private Thread startIamAuth(Socket proxyClient, PostgresProtocolHandler.BackendConnector connector) {
-        return Thread.ofVirtual().start(() -> {
-            try {
-                PostgresProtocolHandler.AuthenticatedSession session =
-                        PostgresProtocolHandler.authenticate(
-                        proxyClient, connector,
-                        "dbadmin", "adminpass", "postgres",
-                        true, testSigV4Validator(), testBinding(), testTlsCertificates(),
-                        (user, pass) -> PasswordValidator.AuthResult.MASTER_EQUIVALENT, 5000, true);
-                if (session != null) {
-                    PostgresProtocolHandler.bridge(session);
-                }
-            } catch (IOException e) {
-                throw new RuntimeException(e);
-            }
-        });
+    private ProxyTestAuthentication startIamAuth(Socket proxyClient,
+                                                 PostgresProtocolHandler.BackendConnector connector) {
+        return ProxyTestAuthentication.start(() -> PostgresProtocolHandler.authenticate(
+                proxyClient, connector,
+                "dbadmin", "adminpass", "postgres",
+                true, testSigV4Validator(), testBinding(), testTlsCertificates(),
+                (user, pass) -> PasswordValidator.AuthResult.MASTER_EQUIVALENT, 5000, true));
     }
 
-    private Thread startIamAuth(Socket proxyClient, Socket backend,
-                                boolean iamEnabled, boolean forwardStartupParameters) {
-        return Thread.ofVirtual().start(() -> {
-            try {
-                PostgresProtocolHandler.AuthenticatedSession session =
-                        PostgresProtocolHandler.authenticate(
-                        proxyClient, () -> backend,
-                        "dbadmin", "adminpass", "postgres",
-                        iamEnabled, testSigV4Validator(), testBinding(), testTlsCertificates(),
-                        (user, pass) -> PasswordValidator.AuthResult.MASTER_EQUIVALENT, 5000,
-                        forwardStartupParameters);
-                if (session != null) {
-                    PostgresProtocolHandler.bridge(session);
-                }
-            } catch (IOException e) {
-                throw new RuntimeException(e);
-            }
-        });
+    private ProxyTestAuthentication startIamAuth(Socket proxyClient, Socket backend,
+                                                 boolean iamEnabled, boolean forwardStartupParameters) {
+        return ProxyTestAuthentication.start(() -> PostgresProtocolHandler.authenticate(
+                proxyClient, () -> backend,
+                "dbadmin", "adminpass", "postgres",
+                iamEnabled, testSigV4Validator(), testBinding(), testTlsCertificates(),
+                (user, pass) -> PasswordValidator.AuthResult.MASTER_EQUIVALENT, 5000,
+                forwardStartupParameters));
     }
 
     /**
@@ -2228,16 +2261,13 @@ class PostgresProtocolHandlerTest {
                                                   boolean forwardStartupParameters) throws Exception {
         AtomicReference<Map<String, String>> backendStartup = new AtomicReference<>();
 
-        try (ServerSocket backendServer = new ServerSocket(0);
-             ServerSocket clientServer = new ServerSocket(0)) {
+        try (ServerSocket backendServer = loopbackServerSocket();
+             ServerSocket clientServer = loopbackServerSocket()) {
 
             int backendPort = backendServer.getLocalPort();
-            Thread backendThread = Thread.ofVirtual().start(() -> {
-                try {
-                    mockBackendStartup(backendServer, new AtomicReference<>(), backendStartup, false);
-                } catch (IOException e) {
-                    throw new RuntimeException(e);
-                }
+            ProxyTestTask<Void> backendTask = ProxyTestTask.start(() -> {
+                mockBackendStartup(backendServer, new AtomicReference<>(), backendStartup, false);
+                return null;
             });
 
             Socket proxyClient;
@@ -2246,7 +2276,7 @@ class PostgresProtocolHandlerTest {
                 proxyClient = acceptTestSocket(clientServer);
                 Socket backend = connectTestSocket("localhost", backendPort);
 
-                Thread authThread = startIamAuth(proxyClient, backend, false, forwardStartupParameters);
+                ProxyTestAuthentication authThread = startIamAuth(proxyClient, backend, false, forwardStartupParameters);
 
                 DataOutputStream clientOut = new DataOutputStream(ourClient.getOutputStream());
                 DataInputStream clientIn = new DataInputStream(ourClient.getInputStream());
@@ -2258,11 +2288,12 @@ class PostgresProtocolHandlerTest {
                 readReadyForQuery(clientIn);
 
                 ourClient.close();
+                authThread.awaitAuthentication();
                 proxyClient.close();
-                authThread.join(5_000);
-                backendThread.join(5_000);
+                authThread.await();
+                backendTask.await();
                 assertEquals(false, authThread.isAlive(), "authThread did not terminate");
-                assertEquals(false, backendThread.isAlive(), "backendThread did not terminate");
+
             }
         }
         return backendStartup.get();
@@ -2561,6 +2592,48 @@ class PostgresProtocolHandlerTest {
         out.flush();
     }
 
+    @Test
+    void refusalFramesAreWrittenBeforeThePeerClosesAfterTheError() throws Exception {
+        ByteArrayOutputStream received = new ByteArrayOutputStream();
+        OutputStream peer = new OutputStream() {
+            private boolean closed;
+
+            @Override
+            public void write(int value) throws IOException {
+                if (closed) {
+                    throw new IOException("peer closed after the error response");
+                }
+                received.write(value);
+            }
+
+            @Override
+            public void flush() {
+                closed = true;
+            }
+        };
+        DataOutputStream out = new DataOutputStream(peer);
+        writeErrorAndReadyForQuery(out, "ERROR", "42501", "permission denied");
+
+        DataInputStream in = new DataInputStream(new ByteArrayInputStream(received.toByteArray()));
+        Map<Character, String> error = readErrorResponse(in);
+        assertEquals("ERROR", error.get('S'));
+        assertEquals("42501", error.get('C'));
+        assertEquals("permission denied", error.get('M'));
+        readReadyForQuery(in);
+        assertEquals(-1, in.read());
+        assertThrows(IOException.class, () -> out.writeByte('Z'));
+    }
+
+    private static void writeErrorAndReadyForQuery(DataOutputStream out, String severity,
+                                                   String sqlState, String message) throws IOException {
+        ByteArrayOutputStream response = new ByteArrayOutputStream();
+        DataOutputStream frames = new DataOutputStream(response);
+        writeErrorResponse(frames, severity, sqlState, message);
+        writeReadyForQuery(frames);
+        response.writeTo(out);
+        out.flush();
+    }
+
     private static void writeReadyForQuery(DataOutputStream out) throws IOException {
         out.writeByte('Z');
         out.writeInt(5);
@@ -2726,23 +2799,19 @@ class PostgresProtocolHandlerTest {
     /** Authenticates {@code client} with the proxy against {@code backend}, and fails on the backend's failure. */
     private PostgresProtocolHandler.AuthenticatedSession authenticateAgainst(MemorySocket client,
                                                                           MockBackend backend) throws Exception {
-        try (ServerSocket server = new ServerSocket(0)) {
-            AtomicReference<Throwable> backendFailure = new AtomicReference<>();
-            Thread backendThread = Thread.ofVirtual().start(() -> {
-                try {
-                    backend.serve(server);
-                } catch (Throwable e) {
-                    backendFailure.set(e);
-                }
+        try (ServerSocket server = loopbackServerSocket()) {
+
+            ProxyTestTask<Void> backendTask = ProxyTestTask.start(() -> {
+                backend.serve(server);
+                return null;
             });
             PostgresProtocolHandler.AuthenticatedSession session = PostgresProtocolHandler.authenticate(
                     client, () -> connectTestSocket("localhost", server.getLocalPort()),
                     "dbadmin", "adminpass", "postgres",
                     false, testSigV4Validator(), testBinding(), testTlsCertificates(),
                     (user, pass) -> PasswordValidator.AuthResult.MASTER_EQUIVALENT, 5000);
-            backendThread.join(5_000);
-            assertFalse(backendThread.isAlive(), "backend thread did not terminate");
-            assertNull(backendFailure.get(), () -> "backend failed: " + backendFailure.get());
+            backendTask.await();
+
             return session;
         }
     }
@@ -2888,6 +2957,10 @@ class PostgresProtocolHandlerTest {
         out.flush();
     }
 
+    private static ServerSocket loopbackServerSocket() throws IOException {
+        return new ServerSocket(0, 50, InetAddress.getLoopbackAddress());
+    }
+
     private static void writeSslRequest(DataOutputStream out) throws IOException {
         out.writeInt(8);
         out.writeInt(SSL_REQUEST_CODE);
@@ -2977,6 +3050,76 @@ class PostgresProtocolHandlerTest {
         out.writeInt(4 + payload.length);
         out.write(payload);
         out.flush();
+    }
+
+    private static final String DATABASE_FUNCTIONS_SQL = "SELECT 'install the database functions'";
+
+    @FunctionalInterface
+    private interface BackendAnswers {
+        void write(DataOutputStream out) throws IOException;
+    }
+
+    /** A backend that takes a cleartext password, reports the login ready, then sends {@code answers}. */
+    private static MemorySocket loggedInBackend(BackendAnswers answers) throws IOException {
+        ByteArrayOutputStream input = new ByteArrayOutputStream();
+        DataOutputStream out = new DataOutputStream(input);
+        writeAuthentication(out, 3);
+        writeAuthentication(out, 0);
+        writeReadyForQuery(out);
+        answers.write(out);
+        return new MemorySocket(input.toByteArray());
+    }
+
+    private static PostgresProtocolHandler.BackendConnector backends(Socket... sockets) {
+        List<Socket> connections = new ArrayList<>(Arrays.asList(sockets));
+        return () -> {
+            if (connections.isEmpty()) {
+                throw new AssertionError("no further backend connection was expected");
+            }
+            return connections.removeFirst();
+        };
+    }
+
+    private PostgresProtocolHandler.AuthenticatedSession authenticateWithDatabaseFunctions(
+            MemorySocket client, PostgresProtocolHandler.BackendConnector backends, String databaseFunctionsSql,
+            PostgresProtocolHandler.BackendLogin handoverLogin, int timeoutMillis) throws IOException {
+        return PostgresProtocolHandler.authenticate(client, backends, "dbadmin", "adminpass", "postgres",
+                false, testSigV4Validator(), testBinding(), testTlsCertificates(),
+                (user, pass) -> PasswordValidator.AuthResult.MASTER_EQUIVALENT, timeoutMillis, true, true,
+                (user, database, parameters) -> { }, null, false, handoverLogin, databaseFunctionsSql);
+    }
+
+    private static void assertLoggedIn(MemorySocket client) throws IOException {
+        DataInputStream clientIn = new DataInputStream(
+                new ByteArrayInputStream(client.getOutputStream().toByteArray()));
+        readCleartextPasswordChallenge(clientIn);
+        readAuthenticationOk(clientIn);
+        readReadyForQuery(clientIn);
+    }
+
+    private static Map<String, String> frontendStartup(MemorySocket backend) throws IOException {
+        DataInputStream in = new DataInputStream(new ByteArrayInputStream(backend.getOutputStream().toByteArray()));
+        int length = in.readInt();
+        assertEquals(STARTUP_PROTOCOL_VERSION, in.readInt());
+        return PostgresWire.startupParameters(in.readNBytes(length - 8));
+    }
+
+    /** What the proxy sent the backend after its startup: {@code p:} and the password, a query, or {@code X}. */
+    private static List<String> frontendMessages(MemorySocket backend) throws IOException {
+        DataInputStream in = new DataInputStream(new ByteArrayInputStream(backend.getOutputStream().toByteArray()));
+        in.readNBytes(in.readInt() - 4);
+        List<String> messages = new ArrayList<>();
+        int type;
+        while ((type = in.read()) != -1) {
+            byte[] body = in.readNBytes(in.readInt() - 4);
+            String text = body.length == 0 ? "" : new String(body, 0, body.length - 1, StandardCharsets.UTF_8);
+            messages.add(switch (type) {
+                case 'p' -> "p:" + text;
+                case 'Q' -> text;
+                default -> String.valueOf((char) type);
+            });
+        }
+        return messages;
     }
 
     private static final class MemorySocket extends Socket {

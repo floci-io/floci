@@ -1,13 +1,8 @@
 package io.floci.aws.services.bedrock;
 
-import com.fasterxml.jackson.core.JsonProcessingException;
-import com.fasterxml.jackson.core.type.TypeReference;
-import com.fasterxml.jackson.databind.DeserializationFeature;
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ObjectNode;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.PaginatedResult;
 import io.floci.aws.core.common.Pagination;
 import io.floci.aws.core.common.RegionResolver;
@@ -16,15 +11,22 @@ import io.floci.aws.core.resource.ExplorerResource;
 import io.floci.aws.core.resource.ResourceProvider;
 import io.floci.aws.core.resource.SupportedResourceType;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
-import io.floci.aws.core.storage.StorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
 import io.floci.aws.services.bedrock.model.ApplicationInferenceProfile;
+import io.floci.aws.services.bedrock.model.EnforcedGuardrailConfiguration;
 import io.floci.aws.services.bedrock.model.Guardrail;
 import io.floci.aws.services.kms.KmsService;
 import io.floci.aws.services.kms.model.KmsKey;
+import io.floci.core.storage.StorageBackend;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
+import tools.jackson.core.JacksonException;
+import tools.jackson.core.type.TypeReference;
+import tools.jackson.databind.DeserializationFeature;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.time.Instant;
 import java.util.ArrayList;
@@ -132,6 +134,18 @@ public class BedrockService implements ResourceProvider {
     /** What {@code GetResourcePolicy} answers for a guardrail profile holding no policy under the called Region. */
     private static final String EMPTY_POLICY = "{}";
 
+    /** {@code AccountEnforcedGuardrailConfigurationId} from the AWS model. */
+    private static final Pattern ENFORCED_CONFIG_ID_PATTERN = Pattern.compile("[a-z0-9]+");
+
+    /**
+     * {@code AccountEnforcedGuardrailsOutputConfiguration} lists at most one item, so
+     * {@code ListEnforcedGuardrailsConfiguration} returns one configuration per page.
+     */
+    private static final int ENFORCED_CONFIGS_PER_PAGE = 1;
+
+    /** {@code SelectiveGuardingMode} from the AWS model. */
+    private static final Set<String> SELECTIVE_GUARDING_MODES = Set.of("SELECTIVE", "COMPREHENSIVE");
+
     private final StorageBackend<String, Guardrail> guardrails;
     /**
      * Guardrail-profile policies, keyed by the Region whose endpoint stored them and the profile ARN. A
@@ -140,6 +154,7 @@ public class BedrockService implements ResourceProvider {
      */
     private final StorageBackend<String, String> guardrailProfilePolicies;
     private final StorageBackend<String, ApplicationInferenceProfile> applicationInferenceProfiles;
+    private final StorageBackend<String, EnforcedGuardrailConfiguration> enforcedGuardrailConfigurations;
     private final RegionResolver regionResolver;
     private final ObjectMapper objectMapper;
     private final KmsService kmsService;
@@ -153,17 +168,21 @@ public class BedrockService implements ResourceProvider {
                         new TypeReference<Map<String, String>>() {}),
                 storageFactory.create("bedrock", "bedrock-application-inference-profiles.json",
                         new TypeReference<Map<String, ApplicationInferenceProfile>>() {}),
+                storageFactory.create("bedrock", "bedrock-enforced-guardrail-configurations.json",
+                        new TypeReference<Map<String, EnforcedGuardrailConfiguration>>() {}),
                 regionResolver, objectMapper, kmsService);
     }
 
     BedrockService(StorageBackend<String, Guardrail> guardrails,
                    StorageBackend<String, String> guardrailProfilePolicies,
                    StorageBackend<String, ApplicationInferenceProfile> applicationInferenceProfiles,
+                   StorageBackend<String, EnforcedGuardrailConfiguration> enforcedGuardrailConfigurations,
                    RegionResolver regionResolver,
                    ObjectMapper objectMapper, KmsService kmsService) {
         this.guardrails = guardrails;
         this.guardrailProfilePolicies = guardrailProfilePolicies;
         this.applicationInferenceProfiles = applicationInferenceProfiles;
+        this.enforcedGuardrailConfigurations = enforcedGuardrailConfigurations;
         this.regionResolver = regionResolver;
         this.objectMapper = objectMapper;
         this.kmsService = kmsService;
@@ -253,6 +272,7 @@ public class BedrockService implements ResourceProvider {
                         "guardrailVersion must be a numerical version.", 400);
             }
             getGuardrail(guardrailId, version, region);
+            rejectEnforcedGuardrailDeletion(guardrailId, version, region);
             guardrails.delete(storageKey(region, guardrailId, version));
             LOG.infov("Deleted Bedrock guardrail {0} version {1}", guardrailId, version);
             return;
@@ -262,10 +282,22 @@ public class BedrockService implements ResourceProvider {
             throw new AwsException("ResourceNotFoundException",
                     "Guardrail " + guardrailId + " does not exist.", 404);
         }
+        rejectEnforcedGuardrailDeletion(guardrailId, null, region);
         for (Guardrail guardrail : versions) {
             guardrails.delete(storageKey(region, guardrailId, guardrail.getVersion()));
         }
         LOG.infov("Deleted Bedrock guardrail: {0}", guardrailId);
+    }
+
+    private void rejectEnforcedGuardrailDeletion(String guardrailId, String version, String region) {
+        boolean enforced = enforcedGuardrailConfigurations.scan(key -> key.startsWith(region + "::")).stream()
+                .anyMatch(configuration -> guardrailId.equals(configuration.getGuardrailId())
+                        && (version == null || version.equals(configuration.getGuardrailVersion())));
+        if (enforced) {
+            throw new AwsException("ValidationException",
+                    "The guardrail cannot be deleted because it is associated with an account-level "
+                            + "or organization-level default guardrail configuration.", 400);
+        }
     }
 
     /**
@@ -614,6 +646,31 @@ public class BedrockService implements ResourceProvider {
         return findGuardrailForPolicy(resourceArn, region).getResourcePolicy();
     }
 
+    /**
+     * The resource policy Bedrock holds on the guardrail or guardrail profile {@code arn} names, read in the account
+     * and Region the ARN names, whichever account asks; empty for another ARN, a guardrail Bedrock does not hold, or
+     * one with no policy.
+     */
+    public Optional<String> storedResourcePolicy(String arn) {
+        if (!AwsArnUtils.isArnFor(arn, "bedrock")) {
+            return Optional.empty();
+        }
+        AwsArnUtils.Arn parsed = AwsArnUtils.parse(arn);
+        String resource = parsed.resource();
+        if (resource.startsWith(GUARDRAIL_PROFILE_RESOURCE_PREFIX)) {
+            return AccountAwareStorageBackend.readInAccount(guardrailProfilePolicies, parsed.accountId(),
+                    profilePolicyKey(parsed.region(), arn));
+        }
+        if (!resource.startsWith(GUARDRAIL_RESOURCE_PREFIX)) {
+            return Optional.empty();
+        }
+        return AccountAwareStorageBackend.readInAccount(guardrails, parsed.accountId(),
+                        storageKey(parsed.region(), resource.substring(GUARDRAIL_RESOURCE_PREFIX.length()),
+                                DRAFT_VERSION))
+                .filter(guardrail -> arn.equals(guardrail.getGuardrailArn()))
+                .map(Guardrail::getResourcePolicy);
+    }
+
     public synchronized void putResourcePolicy(String resourceArn, String policy, String region) {
         requireResourcePolicyArn(resourceArn);
         if (policy == null || policy.isEmpty() || policy.length() > RESOURCE_POLICY_MAX) {
@@ -645,6 +702,136 @@ public class BedrockService implements ResourceProvider {
         guardrail.setResourcePolicy(null);
         guardrails.put(storageKey(region, guardrail.getGuardrailId(), DRAFT_VERSION), guardrail);
         LOG.infov("Deleted resource policy of Bedrock guardrail: {0}", guardrail.getGuardrailId());
+    }
+
+    // Account-level enforced guardrail configurations
+
+    /**
+     * Creates a configuration when {@code configId} is absent and replaces the named one when it is
+     * present. The guardrail must hold the numerical version the request names; a DRAFT cannot be
+     * enforced because {@code guardrailVersion} is a {@code GuardrailNumericalVersion}.
+     *
+     * @param callerArn the identity making the call, recorded as {@code updatedBy}, and as
+     *                  {@code createdBy} when the configuration is new
+     */
+    public synchronized EnforcedGuardrailConfiguration putEnforcedGuardrailConfiguration(JsonNode request, String callerArn,
+                                                                            String region) {
+        JsonNode inferenceConfig = request.path("guardrailInferenceConfig").deepCopy();
+        if (!inferenceConfig.isObject()) {
+            throw new AwsException("ValidationException", "guardrailInferenceConfig is required", 400);
+        }
+        String version = requiredText(inferenceConfig, "guardrailVersion");
+        if (!NUMERICAL_VERSION_PATTERN.matcher(version).matches()) {
+            throw new AwsException("ValidationException",
+                    "guardrailVersion must be a numerical version.", 400);
+        }
+        String identifier = requiredText(inferenceConfig, "guardrailIdentifier");
+        Guardrail guardrail = getGuardrail(identifier, version, region);
+        if (AwsArnUtils.looksLikeArn(identifier) && !identifier.equals(guardrail.getGuardrailArn())) {
+            throw new AwsException("ResourceNotFoundException",
+                    "Guardrail " + identifier + " version " + version + " does not exist.", 404);
+        }
+        JsonNode selectiveContentGuarding = selectiveContentGuarding(inferenceConfig.get("selectiveContentGuarding"));
+        JsonNode modelEnforcement = modelEnforcement(inferenceConfig.get("modelEnforcement"));
+
+        String configId = textOrNull(request, "configId");
+        EnforcedGuardrailConfiguration configuration = configId == null
+                ? newEnforcedGuardrailConfiguration(callerArn)
+                : copyOf(getEnforcedGuardrailConfiguration(configId, region,
+                        "Enforced guardrail configuration " + configId + " does not exist."));
+        configuration.setGuardrailId(guardrail.getGuardrailId());
+        configuration.setGuardrailArn(guardrail.getGuardrailArn());
+        configuration.setGuardrailVersion(version);
+        configuration.setSelectiveContentGuarding(selectiveContentGuarding);
+        configuration.setModelEnforcement(modelEnforcement);
+        configuration.setUpdatedAt(Instant.now());
+        configuration.setUpdatedBy(callerArn);
+
+        enforcedGuardrailConfigurations.put(enforcedConfigKey(region, configuration.getConfigId()), configuration);
+        LOG.infov("Put Bedrock enforced guardrail configuration {0} for guardrail {1} version {2}",
+                configuration.getConfigId(), guardrail.getGuardrailId(), version);
+        return copyOf(configuration);
+    }
+
+    public PaginatedResult<EnforcedGuardrailConfiguration> listEnforcedGuardrailConfigurations(String nextToken,
+                                                                                               String region) {
+        String prefix = region + "::";
+        List<EnforcedGuardrailConfiguration> configurations =
+                enforcedGuardrailConfigurations.scan(key -> key.startsWith(prefix)).stream()
+                        .map(this::copyOf).toList();
+        return Pagination.paginate(configurations, EnforcedGuardrailConfiguration::getConfigId, null, nextToken,
+                ENFORCED_CONFIGS_PER_PAGE, "ValidationException");
+    }
+
+    public synchronized void deleteEnforcedGuardrailConfiguration(String configId, String region) {
+        getEnforcedGuardrailConfiguration(configId, region,
+                "No default guardrail configuration found for the specified config identifier.");
+        enforcedGuardrailConfigurations.delete(enforcedConfigKey(region, configId));
+        LOG.infov("Deleted Bedrock enforced guardrail configuration {0}", configId);
+    }
+
+    private EnforcedGuardrailConfiguration newEnforcedGuardrailConfiguration(String callerArn) {
+        EnforcedGuardrailConfiguration configuration = new EnforcedGuardrailConfiguration();
+        configuration.setConfigId(newGuardrailId());
+        configuration.setCreatedAt(Instant.now());
+        configuration.setCreatedBy(callerArn);
+        return configuration;
+    }
+
+    private EnforcedGuardrailConfiguration getEnforcedGuardrailConfiguration(String configId, String region,
+                                                                              String missingMessage) {
+        if (!ENFORCED_CONFIG_ID_PATTERN.matcher(configId).matches()) {
+            throw new AwsException("ValidationException", "configId must match [a-z0-9]+.", 400);
+        }
+        return enforcedGuardrailConfigurations.get(enforcedConfigKey(region, configId))
+                .orElseThrow(() -> new AwsException("ResourceNotFoundException",
+                        missingMessage, 404));
+    }
+
+    private JsonNode selectiveContentGuarding(JsonNode guarding) {
+        if (guarding == null || guarding.isNull()) {
+            return null;
+        }
+        if (!guarding.isObject()) {
+            throw new AwsException("ValidationException", "selectiveContentGuarding must be an object.", 400);
+        }
+        for (String member : List.of("system", "messages")) {
+            JsonNode mode = guarding.get(member);
+            if (mode != null && !mode.isNull() && !SELECTIVE_GUARDING_MODES.contains(JsonNodes.asText(mode))) {
+                throw new AwsException("ValidationException",
+                        "selectiveContentGuarding." + member + " must be SELECTIVE or COMPREHENSIVE.", 400);
+            }
+        }
+        return guarding;
+    }
+
+    /**
+     * {@code ModelEnforcement} requires both lists, and {@code includedModels} holds at least one
+     * entry. Leaving the structure out records the default all-model selection.
+     */
+    private JsonNode modelEnforcement(JsonNode enforcement) {
+        if (enforcement == null || enforcement.isNull()) {
+            return null;
+        }
+        JsonNode included = enforcement.get("includedModels");
+        JsonNode excluded = enforcement.get("excludedModels");
+        if (included == null || !included.isArray() || included.isEmpty()
+                || excluded == null || !excluded.isArray()) {
+            throw new AwsException("ValidationException",
+                    "modelEnforcement needs a non-empty includedModels list and an excludedModels list.", 400);
+        }
+        for (JsonNode models : List.of(included, excluded)) {
+            for (JsonNode model : models) {
+                if (!model.isString()) {
+                    throw new AwsException("ValidationException", "modelEnforcement model lists must contain strings.", 400);
+                }
+            }
+        }
+        return enforcement;
+    }
+
+    private static String enforcedConfigKey(String region, String configId) {
+        return region + "::" + configId;
     }
 
     // Tags
@@ -822,7 +1009,7 @@ public class BedrockService implements ResourceProvider {
         if (identifier == null || identifier.isNull()) {
             return null;
         }
-        String value = identifier.asText();
+        String value = JsonNodes.asText(identifier);
         String profileId = AwsArnUtils.looksLikeArn(value)
                 ? value.substring(value.lastIndexOf('/') + 1)
                 : value;
@@ -831,6 +1018,23 @@ public class BedrockService implements ResourceProvider {
         details.put("guardrailProfileArn",
                 regionResolver.buildArn("bedrock", region, GUARDRAIL_PROFILE_RESOURCE_PREFIX + profileId));
         return details;
+    }
+
+    private EnforcedGuardrailConfiguration copyOf(EnforcedGuardrailConfiguration source) {
+        EnforcedGuardrailConfiguration copy = new EnforcedGuardrailConfiguration();
+        copy.setConfigId(source.getConfigId());
+        copy.setGuardrailId(source.getGuardrailId());
+        copy.setGuardrailArn(source.getGuardrailArn());
+        copy.setGuardrailVersion(source.getGuardrailVersion());
+        copy.setSelectiveContentGuarding(source.getSelectiveContentGuarding() == null
+                ? null : source.getSelectiveContentGuarding().deepCopy());
+        copy.setModelEnforcement(source.getModelEnforcement() == null
+                ? null : source.getModelEnforcement().deepCopy());
+        copy.setCreatedAt(source.getCreatedAt());
+        copy.setCreatedBy(source.getCreatedBy());
+        copy.setUpdatedAt(source.getUpdatedAt());
+        copy.setUpdatedBy(source.getUpdatedBy());
+        return copy;
     }
 
     private Guardrail copyOf(Guardrail source) {
@@ -958,7 +1162,7 @@ public class BedrockService implements ResourceProvider {
         JsonNode document;
         try {
             document = objectMapper.reader().with(DeserializationFeature.FAIL_ON_TRAILING_TOKENS).readTree(policy);
-        } catch (JsonProcessingException e) {
+        } catch (JacksonException e) {
             throw invalidResourcePolicy("resourcePolicy is not a JSON policy document.");
         }
         if (document == null || !document.isObject()) {
@@ -970,17 +1174,17 @@ public class BedrockService implements ResourceProvider {
         }
         String accountRoot = regionResolver.buildGlobalArn("iam", "root");
         for (JsonNode statement : statements) {
-            if (!"Allow".equals(statement.path("Effect").asText())) {
+            if (!"Allow".equals(JsonNodes.asText(statement.path("Effect")))) {
                 throw invalidResourcePolicy("Every statement must have Effect Allow.");
             }
             List<JsonNode> resources = elements(statement.path("Resource"));
             if (resources.isEmpty()
-                    || resources.stream().anyMatch(resource -> !resourceArn.equals(resource.asText()))) {
+                    || resources.stream().anyMatch(resource -> !resourceArn.equals(JsonNodes.asText(resource)))) {
                 throw invalidResourcePolicy("Every statement's Resource must be " + resourceArn + ".");
             }
             List<JsonNode> actions = elements(statement.path("Action"));
             if (actions.isEmpty()
-                    || actions.stream().anyMatch(action -> !allowedActions.contains(action.asText()))) {
+                    || actions.stream().anyMatch(action -> !allowedActions.contains(JsonNodes.asText(action)))) {
                 throw invalidResourcePolicy("Every statement's Action must be among "
                         + String.join(", ", allowedActions.stream().sorted().toList()) + ".");
             }
@@ -989,7 +1193,7 @@ public class BedrockService implements ResourceProvider {
     }
 
     private static void validatePrincipalAndCondition(JsonNode principal, JsonNode condition, String accountRoot) {
-        if (principal.isTextual() && "*".equals(principal.asText())) {
+        if (principal.isString() && "*".equals(JsonNodes.asText(principal))) {
             List<String> organizations = strings(condition.path("StringEquals").path("aws:PrincipalOrgID"));
             if (organizations == null || organizations.size() != 1 || organizations.getFirst().isBlank()
                     || organizations.getFirst().contains("*")) {
@@ -1024,18 +1228,18 @@ public class BedrockService implements ResourceProvider {
 
     /** A string or a non-empty array of strings, as a list; null for any other value, or none. */
     private static List<String> strings(JsonNode node) {
-        if (node.isTextual()) {
-            return List.of(node.asText());
+        if (node.isString()) {
+            return List.of(JsonNodes.asText(node));
         }
         if (!node.isArray() || node.isEmpty()) {
             return null;
         }
         List<String> values = new ArrayList<>();
         for (JsonNode value : node) {
-            if (!value.isTextual()) {
+            if (!value.isString()) {
                 return null;
             }
-            values.add(value.asText());
+            values.add(JsonNodes.asText(value));
         }
         return values;
     }
@@ -1164,7 +1368,7 @@ public class BedrockService implements ResourceProvider {
         if (value == null || value.isNull()) {
             return null;
         }
-        return value.asText();
+        return JsonNodes.asText(value);
     }
 
     /**
@@ -1181,7 +1385,7 @@ public class BedrockService implements ResourceProvider {
             JsonNode key = tag.get("key");
             JsonNode value = tag.get("value");
             if (key != null && !key.isNull() && value != null && !value.isNull()) {
-                tags.put(key.asText(), value.asText());
+                tags.put(JsonNodes.asText(key), JsonNodes.asText(value));
             }
         }
         return tags;

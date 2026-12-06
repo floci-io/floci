@@ -1,9 +1,10 @@
 package io.floci.aws.services.stepfunctions;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
+import io.floci.aws.core.common.JacksonConfig;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
@@ -18,7 +19,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  */
 class AslExecutorIntrinsicMissingArgumentTest {
 
-    private final ObjectMapper mapper = new ObjectMapper();
+    private final ObjectMapper mapper = JacksonConfig.jsonMapper();
     private AslExecutor executor;
 
     @BeforeEach
@@ -200,7 +201,7 @@ class AslExecutorIntrinsicMissingArgumentTest {
     void wholeInputArgumentResolves() throws Exception {
         JsonNode resolved = resolve("{\"v.$\":\"States.JsonToString($)\"}", "{\"other\":1}");
 
-        assertEquals("{\"other\":1}", resolved.path("v").asText());
+        assertEquals("{\"other\":1}", resolved.path("v").asString());
     }
 
     /** ResultSelector and ItemSelector run through the same resolver, so they fail the same way. */

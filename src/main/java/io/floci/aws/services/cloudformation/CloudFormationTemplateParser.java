@@ -1,13 +1,13 @@
 package io.floci.aws.services.cloudformation;
 
-import com.fasterxml.jackson.core.JsonLocation;
-import com.fasterxml.jackson.core.JsonProcessingException;
-import com.fasterxml.jackson.databind.DeserializationFeature;
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
 import org.yaml.snakeyaml.error.Mark;
 import org.yaml.snakeyaml.error.MarkedYAMLException;
 import org.yaml.snakeyaml.error.YAMLException;
+import tools.jackson.core.JacksonException;
+import tools.jackson.core.TokenStreamLocation;
+import tools.jackson.databind.DeserializationFeature;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
 
 /**
  * A template body read as CloudFormation reads it (measured, eu-west-1, 2026-10-21): as YAML, of
@@ -35,11 +35,11 @@ final class CloudFormationTemplateParser {
     JsonNode parse(String templateBody) throws TemplateFormatException {
         String body = templateBody != null ? templateBody : "{}";
         String trimmed = body.trim();
-        JsonProcessingException jsonError = null;
+        JacksonException jsonError = null;
         if (trimmed.startsWith("{") || trimmed.startsWith("[")) {
             try {
                 return objectMapper.reader().with(DeserializationFeature.FAIL_ON_TRAILING_TOKENS).readTree(body);
-            } catch (JsonProcessingException e) {
+            } catch (JacksonException e) {
                 jsonError = e;
             }
         }
@@ -48,12 +48,15 @@ final class CloudFormationTemplateParser {
             return new CloudFormationYamlParser(objectMapper).parse(body);
         } catch (YAMLException yamlError) {
             if (jsonError != null && trimmed.startsWith("{") && trimmed.endsWith("}")) {
-                JsonLocation at = jsonError.getLocation();
-                throw new TemplateFormatException("JSON not well-formed. (line " + at.getLineNr()
-                        + ", column " + at.getColumnNr() + ")", jsonError);
+                throw new TemplateFormatException("JSON not well-formed." + position(jsonError), jsonError);
             }
             throw new TemplateFormatException("YAML not well-formed." + position(yamlError), yamlError);
         }
+    }
+
+    private static String position(JacksonException error) {
+        TokenStreamLocation at = error.getLocation();
+        return at == null ? "" : " (line " + at.getLineNr() + ", column " + at.getColumnNr() + ")";
     }
 
     /** Where the YAML parser stopped, 1-based as CloudFormation counts; nothing for an error with no mark. */

@@ -1,11 +1,7 @@
 package io.floci.aws.services.verifiedpermissions;
 
-import com.fasterxml.jackson.core.JsonProcessingException;
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ArrayNode;
-import com.fasterxml.jackson.databind.node.ObjectNode;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.PaginatedResult;
 import io.floci.aws.services.verifiedpermissions.model.EntityIdentifier;
 import io.floci.aws.services.verifiedpermissions.model.IdentitySource;
@@ -16,6 +12,11 @@ import io.floci.aws.services.verifiedpermissions.model.PolicyTemplate;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import jakarta.ws.rs.core.Response;
+import tools.jackson.core.JacksonException;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ArrayNode;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.time.Instant;
 import java.util.ArrayList;
@@ -25,6 +26,9 @@ import java.util.Map;
 
 @ApplicationScoped
 public class VerifiedPermissionsJsonHandler {
+    /** The API's own bound on the requests array: "An array of up to 30 requests". */
+    static final int MAX_BATCH_REQUESTS = 30;
+
     private final VerifiedPermissionsService service;
     private final ObjectMapper objectMapper;
     private final CedarAuthorizationEvaluator authorizationEvaluator;
@@ -40,11 +44,18 @@ public class VerifiedPermissionsJsonHandler {
         this.tokenService = tokenService;
     }
 
+    static void requireBatchSize(JsonNode requests) {
+        if (requests == null || !requests.isArray() || requests.isEmpty() || requests.size() > MAX_BATCH_REQUESTS) {
+            throw VerifiedPermissionsService.validation(
+                    "requests must contain between 1 and " + MAX_BATCH_REQUESTS + " items.");
+        }
+    }
+
     public Response handle(String action, JsonNode request, String region) {
         return switch (action) {
             case "CreatePolicyStore" -> ok(policyStoreCreate(service.createPolicyStore(request, region)));
             case "GetPolicyStore" -> ok(policyStoreDetail(service.getPolicyStore(
-                    VerifiedPermissionsService.requiredText(request, "policyStoreId"), region), request.path("tags").asBoolean(false)));
+                    VerifiedPermissionsService.requiredText(request, "policyStoreId"), region), JsonNodes.asBoolean(request.path("tags"), false)));
             case "UpdatePolicyStore" -> ok(policyStoreUpdate(service.updatePolicyStore(request, region)));
             case "DeletePolicyStore" -> {
                 service.deletePolicyStore(VerifiedPermissionsService.requiredText(request, "policyStoreId"), region);
@@ -199,10 +210,10 @@ public class VerifiedPermissionsJsonHandler {
                 return List.of();
             }
             ArrayList<String> names = new ArrayList<>();
-            parsed.fieldNames().forEachRemaining(names::add);
+            parsed.propertyNames().iterator().forEachRemaining(names::add);
             names.sort(String::compareTo);
             return names;
-        } catch (JsonProcessingException e) {
+        } catch (JacksonException e) {
             throw new IllegalStateException("Stored Verified Permissions schema is not valid JSON", e);
         }
     }
@@ -229,9 +240,9 @@ public class VerifiedPermissionsJsonHandler {
             if (cognito.path("clientIds").isArray()) {
                 cognito.path("clientIds").forEach(clients::add);
             }
-            details.put("discoveryUrl", cognito.path("issuer").asText() + "/.well-known/openid-configuration");
+            details.put("discoveryUrl", JsonNodes.asText(cognito.path("issuer")) + "/.well-known/openid-configuration");
             details.put("openIdIssuer", "COGNITO");
-            details.put("userPoolArn", cognito.path("userPoolArn").asText());
+            details.put("userPoolArn", JsonNodes.asText(cognito.path("userPoolArn")));
         }
         return out;
     }
@@ -257,11 +268,9 @@ public class VerifiedPermissionsJsonHandler {
 
     private ObjectNode batchIsAuthorizedWithToken(JsonNode request, String region) {
         String storeIdentifier = VerifiedPermissionsService.requiredText(request, "policyStoreId");
-        service.getPolicyStore(storeIdentifier, region);
+        PolicyStore store = service.getPolicyStore(storeIdentifier, region);
         JsonNode requests = request.get("requests");
-        if (requests == null || !requests.isArray() || requests.isEmpty() || requests.size() > 30) {
-            throw VerifiedPermissionsService.validation("requests must contain between 1 and 30 items.");
-        }
+        requireBatchSize(requests);
         ObjectNode out = objectMapper.createObjectNode();
         ArrayNode results = out.putArray("results");
         EntityIdentifier principal = null;
@@ -291,6 +300,7 @@ public class VerifiedPermissionsJsonHandler {
                 principal = prepared.principal();
             }
             CedarAuthorizationEvaluator.EvaluationResult evaluation = authorizationEvaluator.evaluate(prepared.request(),
+                    store.schema(),
                     service.policiesForStore(storeIdentifier, region), service.templatesForStore(storeIdentifier, region));
             ObjectNode result = authorizationResult(evaluation);
             result.set("request", item.deepCopy());
@@ -302,28 +312,28 @@ public class VerifiedPermissionsJsonHandler {
 
     private ObjectNode isAuthorized(JsonNode request, String region) {
         String storeIdentifier = VerifiedPermissionsService.requiredText(request, "policyStoreId");
-        service.getPolicyStore(storeIdentifier, region);
+        PolicyStore store = service.getPolicyStore(storeIdentifier, region);
         CedarAuthorizationEvaluator.EvaluationResult result = authorizationEvaluator.evaluate(request,
+                store.schema(),
                 service.policiesForStore(storeIdentifier, region), service.templatesForStore(storeIdentifier, region));
         return authorizationResult(result);
     }
 
     private ObjectNode batchIsAuthorized(JsonNode request, String region) {
         String storeIdentifier = VerifiedPermissionsService.requiredText(request, "policyStoreId");
-        service.getPolicyStore(storeIdentifier, region);
+        PolicyStore store = service.getPolicyStore(storeIdentifier, region);
         JsonNode requests = request.get("requests");
-        if (requests == null || !requests.isArray() || requests.isEmpty() || requests.size() > 30) {
-            throw VerifiedPermissionsService.validation("requests must contain between 1 and 30 items.");
-        }
+        requireBatchSize(requests);
         validateBatchSharedDimension(requests);
         ObjectNode out = objectMapper.createObjectNode();
         ArrayNode results = out.putArray("results");
         for (JsonNode batchRequest : requests) {
-            ObjectNode evaluationRequest = batchRequest.deepCopy();
+            ObjectNode evaluationRequest = (ObjectNode) batchRequest.deepCopy();
             if (request.has("entities")) {
                 evaluationRequest.set("entities", request.get("entities"));
             }
             CedarAuthorizationEvaluator.EvaluationResult result = authorizationEvaluator.evaluate(evaluationRequest,
+                    store.schema(),
                     service.policiesForStore(storeIdentifier, region), service.templatesForStore(storeIdentifier, region));
             ObjectNode item = authorizationResult(result);
             item.set("request", batchRequest.deepCopy());
@@ -554,11 +564,11 @@ public class VerifiedPermissionsJsonHandler {
             throw VerifiedPermissionsService.validation("tags is required.");
         }
         Map<String, String> out = new LinkedHashMap<>();
-        node.fields().forEachRemaining(e -> {
-            if (!e.getValue().isTextual()) {
+        node.properties().iterator().forEachRemaining(e -> {
+            if (!e.getValue().isString()) {
                 throw VerifiedPermissionsService.validation("Tag values must be strings.");
             }
-            out.put(e.getKey(), e.getValue().asText());
+            out.put(e.getKey(), JsonNodes.asText(e.getValue()));
         });
         return out;
     }
@@ -569,10 +579,10 @@ public class VerifiedPermissionsJsonHandler {
         }
         ArrayList<String> out = new ArrayList<>();
         node.forEach(v -> {
-            if (!v.isTextual()) {
+            if (!v.isString()) {
                 throw VerifiedPermissionsService.validation("tagKeys must contain strings.");
             }
-            out.add(v.asText());
+            out.add(JsonNodes.asText(v));
         });
         return out;
     }

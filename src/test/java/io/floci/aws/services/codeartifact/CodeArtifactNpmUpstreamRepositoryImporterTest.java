@@ -1,13 +1,15 @@
 package io.floci.aws.services.codeartifact;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ObjectNode;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.services.codeartifact.model.CodeArtifactRepository;
+import io.floci.aws.testing.ParallelLocks;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.parallel.ResourceLock;
 import org.mockito.InOrder;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.io.ByteArrayInputStream;
 import java.nio.file.Files;
@@ -36,6 +38,7 @@ import static org.mockito.Mockito.when;
  * resolves a merge or an asset from, and what it writes back. {@link VerdaccioSidecarClient} is
  * mocked, so no real Verdaccio call ever happens here; its own wire contract has its own tests.
  */
+@ResourceLock(ParallelLocks.PORTS)
 class CodeArtifactNpmUpstreamRepositoryImporterTest {
 
     private static final String REGION = "us-east-1";
@@ -64,7 +67,7 @@ class CodeArtifactNpmUpstreamRepositoryImporterTest {
         service = mock(CodeArtifactService.class);
         verdaccio = mock(VerdaccioSidecarClient.class);
         externalConnectionImporter = mock(CodeArtifactNpmExternalConnectionImporter.class);
-        importer = new CodeArtifactNpmUpstreamRepositoryImporter(service, verdaccio, new ObjectMapper(),
+        importer = new CodeArtifactNpmUpstreamRepositoryImporter(service, verdaccio, JacksonConfig.jsonMapper(),
                 externalConnectionImporter);
 
         CodeArtifactRepository repository = new CodeArtifactRepository();
@@ -101,7 +104,7 @@ class CodeArtifactNpmUpstreamRepositoryImporterTest {
     }
 
     private JsonNode upstreamDocument(String readme) {
-        ObjectNode doc = new ObjectMapper().createObjectNode();
+        ObjectNode doc = JacksonConfig.jsonMapper().createObjectNode();
         doc.put("name", PACKAGE_NAME);
         doc.put("readme", readme);
         ObjectNode versions = doc.putObject("versions");
@@ -317,8 +320,8 @@ class CodeArtifactNpmUpstreamRepositoryImporterTest {
         assertTrue(merged.isPresent());
         JsonNode versionDoc = merged.get().path("versions").path(VERSION);
         assertFalse(versionDoc.isMissingNode());
-        assertEquals(BASE_URL + PACKAGE_NAME + "/-/" + ASSET_NAME, versionDoc.path("dist").path("tarball").asText());
-        assertEquals(VERSION, merged.get().path("dist-tags").path("latest").asText());
+        assertEquals(BASE_URL + PACKAGE_NAME + "/-/" + ASSET_NAME, versionDoc.path("dist").path("tarball").asString());
+        assertEquals(VERSION, merged.get().path("dist-tags").path("latest").asString());
         verify(verdaccio).endUse(UPSTREAM_REPO_ID);
     }
 
@@ -404,8 +407,8 @@ class CodeArtifactNpmUpstreamRepositoryImporterTest {
 
         assertTrue(merged.isPresent());
         assertEquals(BASE_URL + PACKAGE_NAME + "/-/" + ASSET_NAME,
-                merged.get().path("versions").path(VERSION).path("dist").path("tarball").asText());
-        assertEquals("the readme", merged.get().path("readme").asText());
+                merged.get().path("versions").path(VERSION).path("dist").path("tarball").asString());
+        assertEquals("the readme", merged.get().path("readme").asString());
         verify(verdaccio, never()).fetchPackageDocument(UPSTREAM_BASE_URL, null, PACKAGE_NAME);
     }
 

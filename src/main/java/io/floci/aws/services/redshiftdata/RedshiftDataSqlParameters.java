@@ -1,9 +1,10 @@
 package io.floci.aws.services.redshiftdata;
 
-import com.fasterxml.jackson.databind.JsonNode;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.SqlParameterParser;
 import io.floci.aws.core.common.SqlParameterParser.ParsedSql;
+import tools.jackson.databind.JsonNode;
 
 import java.sql.PreparedStatement;
 import java.sql.SQLException;
@@ -82,9 +83,9 @@ final class RedshiftDataSqlParameters {
             if (parameter == null || !parameter.isObject() || !parameter.hasNonNull("name")) {
                 throw new AwsException("ValidationException", "Each parameter must be an object with a name.", 400);
             }
-            String name = parameter.get("name").asText();
+            String name = JsonNodes.asText(parameter.get("name"));
             JsonNode value = parameter.get("value");
-            String text = value == null || value.isNull() ? null : value.asText();
+            String text = value == null || value.isNull() ? null : JsonNodes.asText(value);
             if (byName.putIfAbsent(name, text) != null) {
                 throw new AwsException("ValidationException", "Duplicate parameter name :" + name + ".", 400);
             }
@@ -101,8 +102,8 @@ final class RedshiftDataSqlParameters {
             for (JsonNode parameter : supplied) {
                 JsonNode name = parameter.path("name");
                 JsonNode value = parameter.path("value");
-                if (!name.isTextual() || !PARAMETER_NAME.matcher(name.textValue()).matches()
-                        || !value.isTextual() || value.textValue().isEmpty()) {
+                if (!name.isString() || !PARAMETER_NAME.matcher(name.stringValue(null)).matches()
+                        || !value.isString() || value.stringValue(null).isEmpty()) {
                     throw new AwsException("ValidationException",
                             "Each parameter must have a name matching [0-9a-zA-Z_]+ and a non-empty string value.", 400);
                 }

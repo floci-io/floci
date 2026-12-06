@@ -1,14 +1,13 @@
 package io.floci.aws.core.common;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.dataformat.cbor.CBORFactory;
 import io.floci.aws.testing.RestAssuredJsonUtils;
 import io.floci.aws.testing.ServicesOffSettingsProfile;
 import io.quarkus.test.junit.QuarkusTest;
 import io.quarkus.test.junit.TestProfile;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
 
 import java.util.Map;
 
@@ -21,7 +20,7 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 @TestProfile(ServicesOffSettingsProfile.class)
 class ServiceEnablementIntegrationTest {
 
-    private static final ObjectMapper CBOR_MAPPER = new ObjectMapper(new CBORFactory());
+    private static final ObjectMapper CBOR_MAPPER = JacksonConfig.cborMapper();
 
     @BeforeAll
     static void configureRestAssured() {
@@ -106,6 +105,21 @@ class ServiceEnablementIntegrationTest {
             .body("message", equalTo("Service sqs is not enabled."));
     }
 
+    /**
+     * CloudWatch's Prometheus-compatible PromQL routes are in the {@code monitoring} descriptor's resource-class set, so
+     * a disabled metrics service refuses them before they read any stored metrics.
+     */
+    @Test
+    void promQlRequestsAreRejectedWhenMetricsAreDisabled() {
+        given().header("Authorization", authorization("monitoring"))
+                .queryParam("match[]", "{\"m\"}").queryParam("start", 0).queryParam("end", 60)
+                .get("/api/v1/series").then().statusCode(400)
+                .body(containsString("ServiceNotAvailableException"));
+        given().header("Authorization", authorization("monitoring"))
+                .get("/api/v1/label/__name__/values").then().statusCode(400)
+                .body(containsString("ServiceNotAvailableException"));
+    }
+
     @Test
     void sqsQueryRequestsReturnXmlWhenServiceDisabled() {
         given()
@@ -147,8 +161,29 @@ class ServiceEnablementIntegrationTest {
                     .extract().asByteArray()
         );
 
-        assertEquals("ServiceNotAvailableException", body.get("__type").asText());
-        assertEquals("Service dynamodb is not enabled.", body.get("message").asText());
+        assertEquals("ServiceNotAvailableException", body.get("__type").asString());
+        assertEquals("Service dynamodb is not enabled.", body.get("message").asString());
+    }
+
+    @Test
+    void anAmzCborRequestGetsItsErrorInTheMediaTypeItSent() throws Exception {
+        JsonNode body = cborBody(
+                given()
+                    .contentType("application/x-amz-cbor-1.1")
+                    .accept("application/x-amz-cbor-1.1")
+                    .header("X-Amz-Target", "DynamoDB_20120810.ListTables")
+                    .body(CBOR_MAPPER.writeValueAsBytes(Map.of()))
+                .when()
+                    .post("/")
+                .then()
+                    .statusCode(400)
+                    .contentType("application/x-amz-cbor-1.1")
+                    .header("x-amzn-query-error", "ServiceNotAvailableException;Sender")
+                    .extract().asByteArray()
+        );
+
+        assertEquals("ServiceNotAvailableException", body.get("__type").asString());
+        assertEquals("Service dynamodb is not enabled.", body.get("message").asString());
     }
 
     @Test
@@ -167,8 +202,8 @@ class ServiceEnablementIntegrationTest {
                     .extract().asByteArray()
         );
 
-        assertEquals("ServiceNotAvailableException", body.get("__type").asText());
-        assertEquals("Service dynamodb is not enabled.", body.get("message").asText());
+        assertEquals("ServiceNotAvailableException", body.get("__type").asString());
+        assertEquals("Service dynamodb is not enabled.", body.get("message").asString());
     }
 
     @Test
@@ -188,8 +223,8 @@ class ServiceEnablementIntegrationTest {
                     .extract().asByteArray()
         );
 
-        assertEquals("ServiceNotAvailableException", body.get("__type").asText());
-        assertEquals("Service dynamodb is not enabled.", body.get("message").asText());
+        assertEquals("ServiceNotAvailableException", body.get("__type").asString());
+        assertEquals("Service dynamodb is not enabled.", body.get("message").asString());
     }
 
     @Test

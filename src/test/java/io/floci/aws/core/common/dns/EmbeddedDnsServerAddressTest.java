@@ -4,15 +4,19 @@ import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.docker.ContainerDetector;
 import io.floci.aws.core.common.docker.CurrentContainerNetworkResolver;
 import io.floci.aws.core.common.docker.DockerBridgeAddress;
+import io.floci.aws.testing.ParallelLocks;
 import io.vertx.core.Future;
 import io.vertx.core.Promise;
 import io.vertx.core.Vertx;
 import io.vertx.core.datagram.DatagramSocket;
 import jakarta.enterprise.inject.Instance;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.parallel.ResourceAccessMode;
+import org.junit.jupiter.api.parallel.ResourceLock;
 
 import java.net.InetAddress;
 import java.net.SocketException;
+import java.util.Collections;
 import java.util.List;
 import java.util.Optional;
 import java.util.OptionalInt;
@@ -34,6 +38,7 @@ import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 /** The address the embedded DNS server gives the containers Floci launches. */
+@ResourceLock(value = ParallelLocks.PORTS, mode = ResourceAccessMode.READ)
 class EmbeddedDnsServerAddressTest {
 
     @Test
@@ -75,8 +80,10 @@ class EmbeddedDnsServerAddressTest {
         CurrentContainerNetworkResolver currentContainer = mock(CurrentContainerNetworkResolver.class);
         when(currentContainer.resolveContainerIp()).thenReturn(Optional.of("172.19.0.2"));
         when(vertx.createDatagramSocket(any())).thenReturn(socket);
+        Instance<DnsSuffixSource> noSuffixSources = mock(Instance.class);
+        when(noSuffixSources.iterator()).thenReturn(Collections.emptyIterator());
         return new EmbeddedDnsServer(config, containerDetector, vertx, mock(Instance.class),
-                mock(Instance.class), mock(Instance.class), currentContainer, dockerBridge);
+                mock(Instance.class), mock(Instance.class), noSuffixSources, currentContainer, dockerBridge);
     }
 
     @Test

@@ -1,19 +1,21 @@
 package io.floci.aws.services.emr;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
 import io.floci.aws.config.EmulatorConfig;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.docker.ContainerLifecycleManager;
 import io.floci.aws.services.ec2.model.Instance;
 import io.floci.aws.services.emr.model.EmrCluster;
+import io.floci.aws.services.emr.model.EmrNotebookExecution;
 import io.floci.aws.services.emr.model.EmrStep;
-import io.floci.aws.services.emrserverless.SparkConnectServers;
+import io.floci.aws.services.emrserverless.SessionServers;
 import io.floci.aws.services.emrserverless.SparkJobRunner;
 import io.floci.aws.services.eventbridge.EventBridgeService;
 import io.floci.aws.services.iam.IamService;
 import io.floci.aws.testing.InMemoryStorageFactory;
 import io.floci.aws.testing.MutableClock;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
 
 import java.time.Duration;
 import java.time.Instant;
@@ -52,6 +54,9 @@ final class EmrServiceFixture {
 
     static final String REGION = "us-east-1";
     static final String ACCOUNT = "000000000000";
+    // The applications a notebook execution needs on its cluster.
+    static final String NOTEBOOK_APPS = "[{\"Name\":\"Hadoop\"},{\"Name\":\"Spark\"},{\"Name\":\"Livy\"},"
+            + "{\"Name\":\"JupyterEnterpriseGateway\"}]";
 
     /** A rule's target, given each event as it is published. */
     @FunctionalInterface
@@ -90,6 +95,8 @@ final class EmrServiceFixture {
         final List<Set<String>> kept = new ArrayList<>();
         // Each resize asked for: its cluster and the nodes it wants.
         final List<ClusterStorage.Yarn> resizes = new ArrayList<>();
+        // Each cluster whose Trino workers a resize brought to its nodes.
+        final List<String> trinoResizes = new ArrayList<>();
         boolean refuse;
         Runnable whileCreating = () -> { };
         // Whether a cluster's network has an instance metadata relay, as where its steps have a network of Floci's.
@@ -152,6 +159,28 @@ final class EmrServiceFixture {
             return new SparkJobRunner.Storage(clusterId + "-home", clusterId + "-mnt");
         }
 
+        // What each cluster's primary node has keeping it busy, and each cluster whose node was asked, in order, by
+        // the service, which asks without holding itself; what asking throws, if anything; and what runs while the
+        // node is next asked, once.
+        final Map<String, OnClusterWork> onClusterWork = new HashMap<>();
+        final List<String> workAsked = new ArrayList<>();
+        Object service;
+        RuntimeException workFailure;
+        Runnable whileAsked = () -> { };
+
+        @Override
+        public OnClusterWork onClusterWork(String clusterId) {
+            assertFalse(service != null && Thread.holdsLock(service), "asked while EmrService was held");
+            workAsked.add(clusterId);
+            Runnable asked = whileAsked;
+            whileAsked = () -> { };
+            asked.run();
+            if (workFailure != null) {
+                throw workFailure;
+            }
+            return onClusterWork.getOrDefault(clusterId, OnClusterWork.NONE);
+        }
+
         @Override
         public void create(String clusterId, String accountId, String region) {
             created.add(clusterId);
@@ -211,6 +240,11 @@ final class EmrServiceFixture {
         }
 
         @Override
+        public void resizeQueryEngine(String clusterId) {
+            trinoResizes.add(clusterId);
+        }
+
+        @Override
         public void archiveContainerLogs(String clusterId, String accountId, String region, String logFolder) {
             containerLogs.add(List.of(clusterId, logFolder));
         }
@@ -256,14 +290,23 @@ final class EmrServiceFixture {
         static final String IMAGE = "sha256:" + "3".repeat(64);
         // Each image asked for: its release, then the two it is made of, then whether it has Hive, and Pig.
         final List<List<String>> asked = new ArrayList<>();
+        // The Trino image each one asked for has the CLI of, null for none, in the same order.
+        final List<String> trinoImages = new ArrayList<>();
+        // Whether each one asked for HBase, in the same order, and for Phoenix.
+        final List<Boolean> hbase = new ArrayList<>();
+        final List<Boolean> phoenix = new ArrayList<>();
         // Each image released, by id.
         final List<String> released = new ArrayList<>();
         RuntimeException failure;
 
         @Override
         public String image(String releaseLabel, String sparkImage, String hiveImage, boolean withHive,
-                            boolean withPig) {
+                            boolean withPig, boolean withHbase, boolean withPhoenix, EmrQueryEngine engine,
+                            String trinoImage) {
             asked.add(List.of(releaseLabel, sparkImage, hiveImage, String.valueOf(withHive), String.valueOf(withPig)));
+            trinoImages.add(trinoImage);
+            hbase.add(withHbase);
+            phoenix.add(withPhoenix);
             if (failure != null) {
                 throw failure;
             }
@@ -276,7 +319,7 @@ final class EmrServiceFixture {
         }
     }
 
-    final ObjectMapper objectMapper = new ObjectMapper();
+    final ObjectMapper objectMapper = JacksonConfig.jsonMapper();
     final List<JsonNode> published = new ArrayList<>();
     final MutableClock clock;
     final EmrEventPublisher publisher;
@@ -299,7 +342,7 @@ final class EmrServiceFixture {
     private final IamService iam;
     private final int[] durations;
     // How the docker runner mode's session servers are asked whether they answer; null for no session servers.
-    private final SparkConnectServers.Probe sessionProbe;
+    private final SessionServers.Probe sessionProbe;
 
     /** The service as configured by default, every duration 0. */
     EmrServiceFixture() {
@@ -331,7 +374,7 @@ final class EmrServiceFixture {
      * As {@link #docker(SparkJobRunner, IamService)}, its sessions' Spark Connect servers run by {@code runner} too,
      * each on a thread of its own, and asked whether they answer by {@code probe}.
      */
-    static EmrServiceFixture dockerSessions(SparkJobRunner runner, IamService iam, SparkConnectServers.Probe probe) {
+    static EmrServiceFixture dockerSessions(SparkJobRunner runner, IamService iam, SessionServers.Probe probe) {
         return new EmrServiceFixture(new InMemoryStorageFactory(ACCOUNT), new MutableClock(), runner, null,
                 new RecordingStorage(), new RecordingReleaseImages(), iam, probe, 0, 0, 0);
     }
@@ -339,7 +382,7 @@ final class EmrServiceFixture {
     private EmrServiceFixture(InMemoryStorageFactory storage, MutableClock clock, SparkJobRunner runner,
                               BootstrapRunner bootstrap, RecordingStorage clusterStorage,
                               RecordingReleaseImages releaseImages, IamService iam,
-                              SparkConnectServers.Probe sessionProbe, int... durations) {
+                              SessionServers.Probe sessionProbe, int... durations) {
         this.sessionProbe = sessionProbe;
         this.storage = storage;
         this.clock = clock;
@@ -379,8 +422,11 @@ final class EmrServiceFixture {
                         clusterStorage, releaseImages, this::handToThread, iam)
                 : new EmrService(storage, config(false), regionResolver, publisher, clock, recorded, runner, bootstrap,
                         clusterStorage, releaseImages, this::handToThread, iam,
-                        new SparkConnectServers(runner, task -> Thread.ofPlatform().daemon().start(task), null,
-                                sessionProbe, clock));
+                        new SessionServers(SessionServers.Kind.SPARK_CONNECT, runner,
+                                task -> Thread.ofPlatform().daemon().start(task), null, sessionProbe, clock));
+        if (clusterStorage != null) {
+            clusterStorage.service = service;
+        }
     }
 
     /** A new service on the same storage and clock, as after a restart of Floci with persistent storage. */
@@ -422,6 +468,64 @@ final class EmrServiceFixture {
     EmrService withPig() {
         EmulatorConfig config = config(false);
         when(config.services().emr().pig().enabled()).thenReturn(true);
+        return new EmrService(storage, config, new RegionResolver(REGION, ACCOUNT), publisher, clock,
+                mock(EmrService.Wakeups.class), runner, bootstrap, clusterStorage, releaseImages, this::handToThread,
+                iam);
+    }
+
+    /**
+     * A new service on the same storage and clock, as {@link #restart} builds, with Floci's Trino on at its defaults,
+     * its steps' threads this fixture's, and its events not delivered.
+     */
+    EmrService withTrino() {
+        return withEngines(true, false);
+    }
+
+    /**
+     * A new service on the same storage and clock, as {@link #restart} builds, with Floci's Trino, PrestoDB, both or
+     * neither on at their defaults, its steps' threads this fixture's, and its events not delivered.
+     */
+    EmrService withEngines(boolean trino, boolean presto) {
+        EmulatorConfig config = config(false);
+        when(config.services().emr().trino().enabled()).thenReturn(trino);
+        when(config.services().emr().trino().image()).thenReturn("trinodb/trino:%s");
+        when(config.services().emr().trino().memoryMb()).thenReturn(2048);
+        when(config.services().emr().trino().maxWorkers()).thenReturn(4);
+        when(config.services().emr().trino().workerMemoryMb()).thenReturn(1024);
+        when(config.services().emr().presto().enabled()).thenReturn(presto);
+        when(config.services().emr().presto().image()).thenReturn("prestodb/presto:%s");
+        when(config.services().emr().presto().memoryMb()).thenReturn(2048);
+        when(config.services().emr().presto().maxWorkers()).thenReturn(4);
+        when(config.services().emr().presto().workerMemoryMb()).thenReturn(1024);
+        return new EmrService(storage, config, new RegionResolver(REGION, ACCOUNT), publisher, clock,
+                mock(EmrService.Wakeups.class), runner, bootstrap, clusterStorage, releaseImages, this::handToThread,
+                iam);
+    }
+
+    /**
+     * A new service on the same storage and clock, as {@link #restart} builds, with Floci's HBase on, its steps'
+     * threads this fixture's, and its events not delivered.
+     */
+    EmrService withHbase() {
+        return withHbase(false);
+    }
+
+    /** A new service on the same storage and clock, with Floci's HBase on, and IAM enforcement as given. */
+    EmrService withHbase(boolean iamEnforced) {
+        EmulatorConfig config = config(false);
+        when(config.services().emr().hbase().enabled()).thenReturn(true);
+        when(config.services().iam().enforcementEnabled()).thenReturn(iamEnforced);
+        return new EmrService(storage, config, new RegionResolver(REGION, ACCOUNT), publisher, clock,
+                mock(EmrService.Wakeups.class), runner, bootstrap, clusterStorage, releaseImages, this::handToThread,
+                iam);
+    }
+
+    /** A new service on the same storage and clock, with Floci's HBase and Phoenix on, and IAM enforcement as given. */
+    EmrService withPhoenix(boolean iamEnforced) {
+        EmulatorConfig config = config(false);
+        when(config.services().emr().hbase().enabled()).thenReturn(true);
+        when(config.services().emr().phoenix().enabled()).thenReturn(true);
+        when(config.services().iam().enforcementEnabled()).thenReturn(iamEnforced);
         return new EmrService(storage, config, new RegionResolver(REGION, ACCOUNT), publisher, clock,
                 mock(EmrService.Wakeups.class), runner, bootstrap, clusterStorage, releaseImages, this::handToThread,
                 iam);
@@ -504,8 +608,8 @@ final class EmrServiceFixture {
         return published.stream().map(event -> {
             JsonNode detail = event.path("detail");
             return detail.has("stepId")
-                    ? detail.path("state").asText() + " " + detail.path("name").asText()
-                    : detail.path("state").asText();
+                    ? detail.path("state").asString() + " " + detail.path("name").asString()
+                    : detail.path("state").asString();
         }).toList();
     }
 
@@ -520,6 +624,16 @@ final class EmrServiceFixture {
         cluster.setKeepJobFlowAliveWhenNoSteps(keepAlive);
         cluster.setSteps(new ArrayList<>(List.of(steps)));
         return cluster;
+    }
+
+    /** A StartNotebookExecution request for the cluster of that id, with only the members it needs. */
+    static EmrNotebookExecution notebookExecution(String clusterId) {
+        EmrNotebookExecution request = new EmrNotebookExecution();
+        request.setEngineId(clusterId);
+        request.setServiceRole("EMR_Notebooks_DefaultRole");
+        request.setRelativePath("test.ipynb");
+        request.setName("run");
+        return request;
     }
 
     static EmrStep step(String name) {

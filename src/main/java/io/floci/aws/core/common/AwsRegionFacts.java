@@ -1,7 +1,7 @@
 package io.floci.aws.core.common;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
+import tools.jackson.core.JacksonException;
+import tools.jackson.databind.JsonNode;
 
 import java.io.IOException;
 import java.io.InputStream;
@@ -13,9 +13,9 @@ import java.util.Set;
 /**
  * The per-region and per-partition constants AWS publishes only as prose tables, vendored in
  * {@code aws/region-facts.json} by {@code tools/aws/regen_region_facts.py} from the Terraform
- * provider, the CDK, the botocore models, the API Gateway General Reference page and the China and
- * GovCloud user guides: load balancer, S3 website and API Gateway regional hosted zone ids, the CloudFront hosted zone and distribution
- * domain suffix per partition, the SAML sign-on URL and the management console host per partition
+ * provider, the CDK, the botocore models, the API Gateway General Reference page and the China, GovCloud
+ * and EUSC user guides: load balancer, S3 website and API Gateway regional hosted zone ids, the CloudFront hosted zone and distribution
+ * domain suffix per partition, the SAML sign-on URL or regional SAML endpoint and the management console host per partition
  * and the VPC endpoint service-name prefixes. Every accessor is {@link Optional}: the ISO and EUSC partitions have no published
  * hosted zones, and a service that needs one there has nothing faithful to answer.
  */
@@ -82,8 +82,28 @@ public final class AwsRegionFacts {
     }
 
     /**
+     * The regional sign-in endpoint with the SAML provider's id a SAML assertion may be addressed to,
+     * with {@code {region}} and {@code {id}} placeholders, as the IAM guide of {@code aws} and
+     * {@code aws-eusc} gives it ({@code https://{region}.signin.amazonaws-eusc.eu/saml/acs/{id}});
+     * absent everywhere else.
+     */
+    public static Optional<String> samlRegionalAcsUrl(String partition) {
+        return partitionText(partition, "samlRegionalAcsUrl");
+    }
+
+    /**
+     * The regional sign-in endpoint without the provider's id, with a {@code {region}} placeholder, as the
+     * SAML assertions page of the {@code aws} and {@code aws-eusc} IAM guides gives it
+     * ({@code https://{region}.signin.amazonaws-eusc.eu/saml}); absent everywhere else.
+     */
+    public static Optional<String> samlRegionalSignInUrl(String partition) {
+        return partitionText(partition, "samlRegionalSignInUrl");
+    }
+
+    /**
      * The management console host, without a scheme. Stated by the user guides for {@code aws},
-     * {@code aws-cn} and {@code aws-us-gov}; absent for the ISO partitions and {@code aws-eusc}.
+     * {@code aws-cn}, {@code aws-us-gov} and {@code aws-eusc} (whose guide names the regional
+     * {@code eusc-de-east-1.console.amazonaws-eusc.eu}); absent for the ISO partitions.
      */
     public static Optional<String> consoleHost(String partition) {
         return partitionText(partition, "consoleHost");
@@ -107,7 +127,7 @@ public final class AwsRegionFacts {
         String suffix = "";
         if (entry != null) {
             if (contains(entry.path("vpcEndpointPrefixServices"), service)) {
-                prefix = entry.path("vpcEndpointExceptionPrefix").asText(DEFAULT_VPC_ENDPOINT_PREFIX);
+                prefix = JsonNodes.asText(entry.path("vpcEndpointExceptionPrefix"), DEFAULT_VPC_ENDPOINT_PREFIX);
             }
             if (contains(entry.path("vpcEndpointCnSuffixServices"), service)) {
                 suffix = ".cn";
@@ -121,14 +141,14 @@ public final class AwsRegionFacts {
         Set<String> services = new LinkedHashSet<>();
         JsonNode entry = regionNode(region);
         if (entry != null) {
-            entry.path("vpcEndpointPrefixServices").forEach(node -> services.add(node.asText()));
+            entry.path("vpcEndpointPrefixServices").forEach(node -> services.add(JsonNodes.asText(node)));
         }
         return services;
     }
 
     private static boolean contains(JsonNode array, String value) {
         for (JsonNode node : array) {
-            if (node.asText().equals(value)) {
+            if (JsonNodes.asText(node).equals(value)) {
                 return true;
             }
         }
@@ -137,7 +157,7 @@ public final class AwsRegionFacts {
 
     private static Optional<String> regionText(String region, String field) {
         JsonNode entry = regionNode(region);
-        return entry == null || !entry.hasNonNull(field) ? Optional.empty() : Optional.of(entry.get(field).asText());
+        return entry == null || !entry.hasNonNull(field) ? Optional.empty() : Optional.of(JsonNodes.asText(entry.get(field)));
     }
 
     private static Optional<String> partitionText(String partition, String field) {
@@ -145,7 +165,7 @@ public final class AwsRegionFacts {
             return Optional.empty();
         }
         JsonNode entry = Holder.FACTS.path("partitions").get(partition.trim().toLowerCase(Locale.ROOT));
-        return entry == null || !entry.hasNonNull(field) ? Optional.empty() : Optional.of(entry.get(field).asText());
+        return entry == null || !entry.hasNonNull(field) ? Optional.empty() : Optional.of(JsonNodes.asText(entry.get(field)));
     }
 
     private static JsonNode regionNode(String region) {
@@ -160,12 +180,12 @@ public final class AwsRegionFacts {
             if (in == null) {
                 throw new IllegalStateException("Region facts resource not found: " + RESOURCE_NAME);
             }
-            JsonNode root = new ObjectMapper().readTree(in);
+            JsonNode root = JacksonConfig.jsonMapper().readTree(in);
             if (!root.path("regions").isObject() || !root.path("partitions").isObject()) {
                 throw new IllegalStateException(RESOURCE_NAME + " lacks the regions or partitions object");
             }
             return root;
-        } catch (IOException e) {
+        } catch (JacksonException | IOException e) {
             throw new IllegalStateException("Failed to read the region facts " + RESOURCE_NAME, e);
         }
     }

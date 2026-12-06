@@ -1,6 +1,5 @@
 package io.floci.aws.core.common;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
 import io.floci.aws.config.EmulatorConfig;
 import jakarta.annotation.Priority;
 import jakarta.inject.Inject;
@@ -15,6 +14,7 @@ import jakarta.ws.rs.core.Response;
 import jakarta.ws.rs.core.StreamingOutput;
 import jakarta.ws.rs.ext.Provider;
 import org.jboss.logging.Logger;
+import tools.jackson.databind.ObjectMapper;
 
 import java.io.File;
 import java.io.InputStream;
@@ -139,7 +139,7 @@ public class RequestLogFilter implements ContainerRequestFilter, ContainerRespon
                     url,
                     headerList(ctx.getHeaders()),
                     queryStringList(ctx.getUriInfo().getQueryParameters()),
-                    mimeType(ctx.getMediaType()),
+                    mimeType(ResteasyRequests.mediaType(ctx)),
                     callerAccessKeyId(ctx));
             ctx.setProperty(CAPTURE_PROPERTY, capture);
         } catch (Exception e) {

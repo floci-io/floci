@@ -1,15 +1,19 @@
 package io.floci.aws.services.pipes;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.kafka.KafkaConsumerHandle;
 import io.floci.aws.core.common.kafka.KafkaRestClient;
 import io.floci.aws.core.common.kafka.KarapaceManager;
 import io.floci.aws.services.msk.MskService;
 import io.floci.aws.services.pipes.model.Pipe;
+import io.floci.aws.testing.ParallelLocks;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.parallel.ResourceAccessMode;
+import org.junit.jupiter.api.parallel.ResourceLock;
+import tools.jackson.databind.ObjectMapper;
 
 import java.net.URI;
 
@@ -25,9 +29,10 @@ import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
+@ResourceLock(value = ParallelLocks.PORTS, mode = ResourceAccessMode.READ)
 class PipesKafkaConsumerManagerTest {
 
-    private static final ObjectMapper MAPPER = new ObjectMapper();
+    private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
 
     private MskService mskService;
     private KarapaceManager karapaceManager;

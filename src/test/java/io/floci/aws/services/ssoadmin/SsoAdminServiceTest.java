@@ -1,14 +1,11 @@
 package io.floci.aws.services.ssoadmin;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ArrayNode;
-import com.fasterxml.jackson.databind.node.ObjectNode;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.PaginatedResult;
-import io.floci.aws.core.storage.InMemoryStorage;
-import io.floci.aws.core.storage.StorageBackend;
 import io.floci.aws.services.identitystore.IdentityStoreService;
 import io.floci.aws.services.organizations.OrganizationsService;
+import io.floci.aws.services.organizations.model.OrganizationAccount;
 import io.floci.aws.services.ssoadmin.model.ApplicationAccessScope;
 import io.floci.aws.services.ssoadmin.model.ApplicationAssignment;
 import io.floci.aws.services.ssoadmin.model.ApplicationAuthenticationMethod;
@@ -26,16 +23,24 @@ import io.floci.aws.services.ssoadmin.model.SsoApplication;
 import io.floci.aws.services.ssoadmin.model.SsoInstance;
 import io.floci.aws.services.ssoadmin.model.TrustedTokenIssuer;
 import io.floci.aws.testing.MutableClock;
+import io.floci.core.storage.InMemoryStorage;
+import io.floci.core.storage.StorageBackend;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.mockito.Mockito;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ArrayNode;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.time.Clock;
 import java.time.Duration;
+import java.time.Instant;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.Set;
+import java.util.function.Predicate;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -48,7 +53,7 @@ class SsoAdminServiceTest {
     private static final String ACCOUNT_ID = "123456789012";
     private static final String PRINCIPAL_ID = "11111111-2222-3333-4444-555555555555";
 
-    private final ObjectMapper mapper = new ObjectMapper();
+    private final ObjectMapper mapper = JacksonConfig.jsonMapper();
     private SsoAdminService service;
     private SsoPermissionSetRoleProvisioner roleProvisioner;
     private final MutableClock clock = new MutableClock();
@@ -58,6 +63,7 @@ class SsoAdminServiceTest {
     private InMemoryStorage<String, ApplicationAuthenticationMethod> applicationAuthenticationMethods;
     private InMemoryStorage<String, ApplicationGrant> applicationGrants;
     private InMemoryStorage<String, SsoInstance> instances;
+    private int instanceScans;
 
     @BeforeEach
     void setUp() {
@@ -67,7 +73,13 @@ class SsoAdminServiceTest {
         applicationAccessScopes = new InMemoryStorage<>();
         applicationAuthenticationMethods = new InMemoryStorage<>();
         applicationGrants = new InMemoryStorage<>();
-        instances = new InMemoryStorage<>();
+        instances = new InMemoryStorage<>() {
+            @Override
+            public List<SsoInstance> scan(Predicate<String> keyFilter) {
+                instanceScans++;
+                return super.scan(keyFilter);
+            }
+        };
         service = new SsoAdminService(
                 new InMemoryStorage<String, PermissionSet>(),
                 new InMemoryStorage<String, Assignment>(),
@@ -789,7 +801,7 @@ class SsoAdminServiceTest {
         method.withObject("Iam").withObject("ActorPolicy").put("Id", "updated");
         service.putApplicationAuthenticationMethod(request);
         assertEquals("updated", service.getApplicationAuthenticationMethod(request)
-                .authenticationMethod().path("Iam").path("ActorPolicy").path("Id").asText());
+                .authenticationMethod().path("Iam").path("ActorPolicy").path("Id").asString());
 
         ObjectNode missingActorPolicy = request.deepCopy();
         ((ObjectNode) missingActorPolicy.path("AuthenticationMethod").path("Iam")).remove("ActorPolicy");
@@ -921,7 +933,7 @@ class SsoAdminServiceTest {
 
         service.putApplicationGrant(request);
         assertEquals("https://example.com/callback", service.getApplicationGrant(request)
-                .grant().path("AuthorizationCode").path("RedirectUris").get(0).asText());
+                .grant().path("AuthorizationCode").path("RedirectUris").get(0).asString());
 
         ObjectNode refresh = mapper.createObjectNode();
         refresh.put("ApplicationArn", application.applicationArn());
@@ -2055,6 +2067,64 @@ class SsoAdminServiceTest {
         request.put("PrincipalType", "GROUP");
         request.put("PrincipalId", PRINCIPAL_ID);
         return request;
+    }
+
+    @Test
+    void anOrganizationInstancesStoreIsTheOwnersInFullItsMembersToReadAndNoOneElses() {
+        String store = service.getIdentityStoreId();
+        String member = "210987654321";
+        String delegated = "310987654321";
+        Mockito.when(organizationsService.findManagementAccountForResource(member)).thenReturn(Optional.of(ACCOUNT_ID));
+        Mockito.when(organizationsService.findManagementAccountForResource(delegated))
+                .thenReturn(Optional.of(ACCOUNT_ID));
+        Mockito.when(organizationsService.findAccount(member)).thenReturn(Optional.of(account(member)));
+        OrganizationAccount administrator = account(delegated);
+        administrator.getDelegatedServices().put("sso.amazonaws.com", Instant.EPOCH);
+        Mockito.when(organizationsService.findAccount(delegated)).thenReturn(Optional.of(administrator));
+
+        assertEquals(IdentityStoreAccess.FULL, service.identityStoreAccess(store, ACCOUNT_ID));
+        assertEquals(IdentityStoreAccess.READ, service.identityStoreAccess(store, member));
+        assertEquals(IdentityStoreAccess.FULL, service.identityStoreAccess(store, delegated));
+        assertEquals(IdentityStoreAccess.NONE, service.identityStoreAccess(store, "410987654321"));
+        // A store no instance holds is not IAM Identity Center's: any account uses it.
+        assertEquals(IdentityStoreAccess.FULL, service.identityStoreAccess("d-1234567890", "410987654321"));
+        assertEquals(Optional.of(ACCOUNT_ID), service.identityStoreOwner(store));
+        assertEquals(Optional.empty(), service.identityStoreOwner("d-1234567890"));
+    }
+
+    @Test
+    void anAccountInstancesStoreIsItsAccountsAlone() {
+        String owner = "510987654321";
+        instances.put(owner, new SsoInstance("arn:aws:sso:::instance/ssoins-1111111111111111", "d-5555555555",
+                "account-instance", owner, "us-east-1", 0L, "ACTIVE", null, true, new LinkedHashMap<>()));
+        Mockito.when(organizationsService.findManagementAccountForResource(ACCOUNT_ID)).thenReturn(Optional.of(owner));
+
+        assertEquals(IdentityStoreAccess.FULL, service.identityStoreAccess("d-5555555555", owner));
+        assertEquals(IdentityStoreAccess.NONE, service.identityStoreAccess("d-5555555555", ACCOUNT_ID));
+        // An instance a reset or a restore takes away is not answered from what was last found.
+        instances.delete(owner);
+        assertEquals(IdentityStoreAccess.FULL, service.identityStoreAccess("d-5555555555", ACCOUNT_ID));
+    }
+
+    @Test
+    void aStoreNoInstanceHoldsIsLookedForOnceUntilAnInstanceIsWritten() {
+        int before = instanceScans;
+        assertEquals(IdentityStoreAccess.FULL, service.identityStoreAccess("d-0000000000", "410987654321"));
+        assertEquals(IdentityStoreAccess.FULL, service.identityStoreAccess("d-0000000000", "410987654321"));
+        assertEquals(Optional.empty(), service.identityStoreOwner("d-0000000000"));
+        assertEquals(before + 1, instanceScans);
+        // A reset forgets it, so a store an instance comes to hold is found.
+        service.clear();
+        String owner = "510987654321";
+        instances.put(owner, new SsoInstance("arn:aws:sso:::instance/ssoins-2222222222222222", "d-0000000000",
+                "account-instance", owner, "us-east-1", 0L, "ACTIVE", null, true, new LinkedHashMap<>()));
+        assertEquals(Optional.of(owner), service.identityStoreOwner("d-0000000000"));
+    }
+
+    private static OrganizationAccount account(String id) {
+        OrganizationAccount account = new OrganizationAccount();
+        account.setId(id);
+        return account;
     }
 
     private static void assertError(String expectedCode, Runnable operation) {

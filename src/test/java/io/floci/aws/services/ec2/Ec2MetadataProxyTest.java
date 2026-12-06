@@ -2,15 +2,17 @@ package io.floci.aws.services.ec2;
 
 import com.github.dockerjava.api.model.ContainerNetwork;
 import com.sun.net.httpserver.HttpServer;
-import io.floci.aws.services.ec2.model.Instance;
 import io.floci.aws.services.ec2.model.LaunchTemplateData;
 import io.floci.aws.testing.HelperShellFixture;
+import io.floci.aws.testing.ParallelLocks;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
+import org.junit.jupiter.api.parallel.ResourceLock;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
 
 import java.net.InetSocketAddress;
+import java.net.http.HttpResponse;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -27,6 +29,7 @@ import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.junit.jupiter.api.Assumptions.assumeTrue;
 
+@ResourceLock(ParallelLocks.PORTS)
 class Ec2MetadataProxyTest {
 
     /** Where the relay {@link Ec2MetadataProxy#startEc2Command} starts keeps its PID. */
@@ -405,8 +408,7 @@ class Ec2MetadataProxyTest {
     void readinessProbeReadsTheInstanceIdWithATokenWhenTheInstanceRequiresOne(@TempDir Path directory)
             throws Exception {
         try (Ec2MetadataTestFixture fixture = new Ec2MetadataTestFixture()) {
-            fixture.start();
-            requireTokens(fixture.instance());
+            startMetadataProbeFixture(fixture);
 
             assertEquals(0, HelperShellFixture.run(probe(fixture.endpoint()), directory, Map.of()),
                     HelperShellFixture.output(directory));
@@ -419,8 +421,7 @@ class Ec2MetadataProxyTest {
         List<String> proxied = new CopyOnWriteArrayList<>();
         HttpServer proxy = HelperShellFixture.failingProxy(proxied);
         try (Ec2MetadataTestFixture fixture = new Ec2MetadataTestFixture()) {
-            fixture.start();
-            requireTokens(fixture.instance());
+            startMetadataProbeFixture(fixture);
 
             int result = HelperShellFixture.run(probe(fixture.endpoint()), directory, HelperShellFixture.proxyEnvironment(proxy));
 
@@ -579,9 +580,17 @@ class Ec2MetadataProxyTest {
         return new String[]{"sh", "-c", Ec2MetadataProxy.imdsProbeCommand(endpoint)};
     }
 
-    private static void requireTokens(Instance instance) {
+    private static void startMetadataProbeFixture(Ec2MetadataTestFixture fixture) throws Exception {
         LaunchTemplateData.MetadataOptions options = LaunchTemplateData.MetadataOptions.launchDefaults();
         options.setHttpTokens("required");
-        instance.setMetadataOptions(options);
+        fixture.instance().setMetadataOptions(options);
+        fixture.start();
+
+        // Warm the local server before the shell probe makes its one-second requests.
+        HttpResponse<String> token = fixture.putToken("60");
+        assertEquals(200, token.statusCode());
+        HttpResponse<String> instanceId = fixture.get("/latest/meta-data/instance-id", token.body());
+        assertEquals(200, instanceId.statusCode());
+        assertEquals(fixture.instance().getInstanceId(), instanceId.body());
     }
 }

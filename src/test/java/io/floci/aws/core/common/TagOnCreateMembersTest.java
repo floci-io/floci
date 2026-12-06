@@ -1,17 +1,18 @@
 package io.floci.aws.core.common;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ObjectNode;
 import io.floci.aws.core.common.PassedRoleMembers.Into;
 import io.floci.aws.core.common.PassedRoleMembers.Step;
 import io.floci.aws.core.common.TagOnCreateMembers.Entry;
 import io.floci.aws.core.common.TagOnCreateMembers.Member;
+import io.floci.aws.testing.MockQueryRequests;
 import jakarta.ws.rs.container.ContainerRequestContext;
 import jakarta.ws.rs.core.MediaType;
 import org.junit.jupiter.api.DynamicTest;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.TestFactory;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.io.ByteArrayInputStream;
 import java.nio.charset.StandardCharsets;
@@ -35,25 +36,35 @@ import static org.mockito.Mockito.when;
  */
 class TagOnCreateMembersTest {
 
-    private static final ObjectMapper MAPPER = new ObjectMapper();
+    private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
 
     @Test
     void theTableReadsTheOperationsOfEveryNamespaceItCoversOnce() {
         TagOnCreateMembers.Table table = TagOnCreateMembers.table();
         assertFalse(table.entries().isEmpty());
         for (String operation : table.entries().keySet()) {
-            assertFalse(table.byHand().contains(operation) || table.notRead().contains(operation), operation);
+            assertFalse(table.notRead().contains(operation), operation);
             assertTrue(table.namespaces().contains(operation.substring(0, operation.indexOf(':'))), operation);
         }
-        assertFalse(table.byHand().stream().anyMatch(table.notRead()::contains));
         assertTrue(table.otherNamespaces().stream().noneMatch(table.namespaces()::contains));
         assertTrue(table.notCovered().stream().noneMatch(table.namespaces()::contains));
     }
 
-    /** The operations the table says Floci checks by hand are the ones {@link TagOnCreate} leaves to the filter. */
+    /**
+     * CreateLogGroup's API reference says "To assign tags when you create a log group, you must have either the
+     * logs:TagResource or logs:TagLogGroup permission", so the table lets its tags through on either.
+     */
     @Test
-    void exactlyTheOperationsCheckedByHandAreLeftToTheFilter() {
-        assertEquals(TagOnCreate.BY_HAND, TagOnCreateMembers.table().byHand());
+    void anOperationWhoseTagsNeedEitherOfTwoTaggingActionsIsReadAsTakingAnyOne() {
+        Entry entry = TagOnCreateMembers.of("logs:CreateLogGroup");
+        // In the order its API reference names them, so a refusal names logs:TagResource.
+        assertEquals(List.of("logs:TagResource", "logs:TagLogGroup"), entry.tagging());
+        assertTrue(entry.anyTagging());
+        assertFalse(TagOnCreateMembers.of("sqs:CreateQueue").anyTagging());
+        TagOnCreate.Tagging tagging = TagOnCreate.of("logs:CreateLogGroup",
+                json("{\"logGroupName\":\"g\",\"tags\":{\"team\":\"blue\"}}")).orElseThrow();
+        assertTrue(tagging.anyTagging());
+        assertEquals(entry.tagging(), tagging.actions());
     }
 
     @Test
@@ -93,17 +104,40 @@ class TagOnCreateMembersTest {
         }
     }
 
+    /**
+     * An operation whose tags need several tagging actions names each, as the Aurora User Guide has for a data group:
+     * "To add tags when you create a data group, grant rds:AddTagsToResource and rds:AddTagsToDataGroup on *".
+     */
+    @Test
+    void anOperationWhoseTagsNeedSeveralTaggingActionsNamesEach() {
+        assertEquals(List.of("rds:AddTagsToDataGroup", "rds:AddTagsToResource"),
+                TagOnCreateMembers.of("rds:CreateDataGroup").tagging());
+        assertEquals(List.of("sqs:TagQueue"), TagOnCreateMembers.of("sqs:CreateQueue").tagging());
+    }
+
     @Test
     void aMalformedTableFailsToLoad() {
         assertThrows(IllegalStateException.class, () -> parse("{\"operations\":{}}"));
         assertThrows(IllegalStateException.class, () -> parse("{\"operations\":{\"a:B\":{\"tagging\":[\"a:Tag\"]}}}"));
-        // Several tagging actions are checked by hand, never read from the table.
-        assertThrows(IllegalStateException.class, () -> parse("{\"operations\":{\"a:B\":{\"tagging\":[\"a:T\",\"a:U\"],"
+        // An operation whose tags the table reads names the tagging actions they need.
+        assertThrows(IllegalStateException.class, () -> parse("{\"operations\":{\"a:B\":{\"tagging\":[],"
                 + "\"tags\":[{\"member\":\"Tags{}\"}]}}}"));
         assertThrows(IllegalStateException.class, () -> member("{\"member\":\"Tags\"}"));
         assertThrows(IllegalStateException.class, () -> member("{\"member\":\"Tags[]\"}"));
         assertThrows(IllegalStateException.class, () -> member("{\"member\":\"Tags{}\",\"key\":\"K\",\"value\":\"V\"}"));
         assertThrows(IllegalStateException.class, () -> member("{\"member\":\"Tags{}\",\"query\":\"Tag[]\"}"));
+        // Tags are one list or map, never a list or map of them.
+        assertThrows(IllegalStateException.class, () -> member("{\"member\":\"Tags{}[]\",\"key\":\"K\",\"value\":\"V\"}"));
+        assertThrows(IllegalStateException.class, () -> member("{\"member\":\"Tags[]\",\"key\":\"K\",\"value\":\"V\","
+                + "\"query\":\"Tag{}[]\"}"));
+        // Request tag keys are key prefixes, for an operation whose own action takes the request's tags.
+        for (String keys : List.of("\"requestTagKeys\":[\"a:ThingTag/\"]",
+                "\"requestTags\":true,\"requestTagKeys\":[\"a:ThingTag\"]",
+                "\"requestTags\":true,\"requestTagKeys\":[]",
+                "\"requestTags\":true,\"requestTagKeys\":\"a:ThingTag/\"")) {
+            assertThrows(IllegalStateException.class, () -> parse("{\"operations\":{\"a:B\":{\"tagging\":[\"a:T\"],"
+                    + keys + ",\"tags\":[{\"member\":\"Tags{}\"}]}}}"), keys);
+        }
         // A resource type belongs to a list of tag specifications, and its namespace's types need ARNs.
         assertThrows(IllegalStateException.class, () -> member("{\"member\":\"Tags[]\",\"key\":\"K\",\"value\":\"V\","
                 + "\"resourceType\":\"ResourceType\"}"));
@@ -141,7 +175,7 @@ class TagOnCreateMembersTest {
     private static Optional<TagOnCreate.Tagging> expected(Entry entry, Member member) {
         return Optional.of(new TagOnCreate.Tagging(entry.tagging(), List.of(new TagOnCreate.TagSet(
                 member.resourceType() == null ? null : "thing", Map.of("team", "blue"))), List.of(), entry.createAction(),
-                entry.requestTags()));
+                entry.requestTags(), entry.requestTagKeys(), entry.anyResource(), entry.anyTagging()));
     }
 
     /**
@@ -220,7 +254,7 @@ class TagOnCreateMembersTest {
     }
 
     private static ContainerRequestContext form(String body) {
-        return request("application/x-www-form-urlencoded", body);
+        return MockQueryRequests.postedToRoot(request("application/x-www-form-urlencoded", body));
     }
 
     private static ContainerRequestContext request(String mediaType, String body) {

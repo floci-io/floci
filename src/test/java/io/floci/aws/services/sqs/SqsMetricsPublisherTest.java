@@ -2,7 +2,6 @@ package io.floci.aws.services.sqs;
 
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.RegionResolver;
-import io.floci.aws.core.storage.InMemoryStorage;
 import io.floci.aws.services.cloudwatch.metrics.CloudWatchMetricsService;
 import io.floci.aws.services.cloudwatch.metrics.CloudWatchMetricsService.Datapoint;
 import io.floci.aws.services.cloudwatch.metrics.model.Dimension;
@@ -10,8 +9,12 @@ import io.floci.aws.services.cloudwatch.metrics.model.MetricDatum;
 import io.floci.aws.services.sqs.model.Message;
 import io.floci.aws.services.sqs.model.Queue;
 import io.floci.aws.testing.InMemoryStorageFactory;
+import io.floci.aws.testing.ParallelLocks;
+import io.floci.core.storage.InMemoryStorage;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.parallel.ResourceAccessMode;
+import org.junit.jupiter.api.parallel.ResourceLock;
 import org.mockito.Answers;
 
 import java.time.Duration;
@@ -29,6 +32,7 @@ import static org.mockito.Mockito.*;
  * sample of each depth gauge, and for each counter one sample per API call, valued at the
  * messages that call handled, plus the zero sample AWS adds to every minute.
  */
+@ResourceLock(value = ParallelLocks.PORTS, mode = ResourceAccessMode.READ)
 class SqsMetricsPublisherTest {
 
     private static final String REGION = "eu-west-1";

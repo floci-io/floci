@@ -1,15 +1,19 @@
 package io.floci.aws.services.apigateway;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ObjectNode;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.services.apigatewayv2.proxy.HttpProxyInvoker;
+import io.floci.aws.testing.ParallelLocks;
 import jakarta.ws.rs.core.HttpHeaders;
 import jakarta.ws.rs.core.MultivaluedHashMap;
 import jakarta.ws.rs.core.UriInfo;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.parallel.ResourceAccessMode;
+import org.junit.jupiter.api.parallel.ResourceLock;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.net.URI;
 import java.util.LinkedHashMap;
@@ -27,9 +31,10 @@ import static org.mockito.Mockito.when;
  * <p>The end-to-end path is covered by HttpApiRequestAuthorizerTest; these assertions pin the
  * rendered shape without needing a Lambda container.
  */
+@ResourceLock(value = ParallelLocks.PORTS, mode = ResourceAccessMode.READ)
 class BuildV2ProxyEventLambdaAuthorizerTest {
 
-    private static final ObjectMapper MAPPER = new ObjectMapper();
+    private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
 
     private ApiGatewayExecuteController controller;
     private HttpHeaders headers;
@@ -69,8 +74,8 @@ class BuildV2ProxyEventLambdaAuthorizerTest {
 
         JsonNode lambda = event.at("/requestContext/authorizer/lambda");
         assertFalse(lambda.isMissingNode(), "requestContext.authorizer.lambda must be present");
-        assertEquals("user123", lambda.get("userId").asText());
-        assertEquals("admin", lambda.get("role").asText());
+        assertEquals("user123", lambda.get("userId").asString());
+        assertEquals("admin", lambda.get("role").asString());
         assertFalse(event.at("/requestContext/authorizer").has("jwt"),
                 "a Lambda authorizer must not render the JWT-authorizer node");
     }
@@ -93,13 +98,13 @@ class BuildV2ProxyEventLambdaAuthorizerTest {
                 context);
         JsonNode lambda = MAPPER.readTree(json).at("/requestContext/authorizer/lambda");
 
-        assertEquals("user-abc", lambda.at("/jwt/claims/sub").asText(),
+        assertEquals("user-abc", lambda.at("/jwt/claims/sub").asString(),
                 "nested objects must survive rather than being stringified");
-        assertEquals("CONDO_1", lambda.get("tenantId").asText());
+        assertEquals("CONDO_1", lambda.get("tenantId").asString());
         assertTrue(lambda.get("requestCount").isNumber(), "a number must stay a number");
         assertTrue(lambda.get("active").isBoolean(), "a boolean must stay a boolean");
         assertTrue(lambda.get("groups").isArray(), "an array must stay an array");
-        assertEquals("auditor", lambda.get("groups").get(1).asText());
+        assertEquals("auditor", lambda.get("groups").get(1).asString());
     }
 
     @Test
@@ -129,7 +134,7 @@ class BuildV2ProxyEventLambdaAuthorizerTest {
                 context);
         JsonNode authorizer = MAPPER.readTree(json).at("/requestContext/authorizer");
 
-        assertEquals("user_01ABC", authorizer.at("/jwt/claims/sub").asText());
+        assertEquals("user_01ABC", authorizer.at("/jwt/claims/sub").asString());
         assertFalse(authorizer.has("lambda"), "the two authorizer shapes are mutually exclusive");
     }
 }

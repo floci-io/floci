@@ -1,28 +1,28 @@
 package io.floci.aws.services.ssm;
 
-import com.fasterxml.jackson.core.type.TypeReference;
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ArrayNode;
-import com.fasterxml.jackson.databind.node.ObjectNode;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.RequestScopes;
 import io.floci.aws.core.common.Resettable;
 import io.floci.aws.core.common.SmithyValidationErrors;
-import io.floci.aws.core.storage.StorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
 import io.floci.aws.services.ssm.model.Command;
 import io.floci.aws.services.ssm.model.CommandInvocation;
 import io.floci.aws.services.ssm.model.InstanceInformation;
+import io.floci.core.storage.StorageBackend;
 import jakarta.annotation.PreDestroy;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
+import tools.jackson.core.type.TypeReference;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ArrayNode;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.time.Instant;
 import java.util.ArrayList;
-import java.util.Base64;
 import java.util.Iterator;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
@@ -99,7 +99,7 @@ public class SsmCommandService implements Resettable {
     // ── Agent registration ──────────────────────────────────────────────────
 
     public void updateInstanceInformation(JsonNode request, String region) {
-        String instanceId = request.path("InstanceId").asText("");
+        String instanceId = JsonNodes.asText(request.path("InstanceId"), "");
         if (instanceId.isEmpty()) {
             // Some older agent versions don't send InstanceId; fall back to a generated key
             instanceId = "mi-" + UUID.randomUUID().toString().replace("-", "").substring(0, 17);
@@ -109,15 +109,15 @@ public class SsmCommandService implements Resettable {
                 .orElse(new InstanceInformation());
 
         info.setInstanceId(instanceId);
-        info.setAgentName(request.path("AgentName").asText("amazon-ssm-agent"));
-        info.setAgentVersion(request.path("AgentVersion").asText("3.0.0.0"));
+        info.setAgentName(JsonNodes.asText(request.path("AgentName"), "amazon-ssm-agent"));
+        info.setAgentVersion(JsonNodes.asText(request.path("AgentVersion"), "3.0.0.0"));
         info.setPingStatus("Online");
         info.setLastPingDateTime(Instant.now());
-        info.setPlatformType(request.path("PlatformType").asText("Linux"));
-        info.setPlatformName(request.path("PlatformName").asText(""));
-        info.setPlatformVersion(request.path("PlatformVersion").asText(""));
-        info.setIpAddress(request.path("IPAddress").asText(""));
-        info.setComputerName(request.path("Hostname").asText(instanceId));
+        info.setPlatformType(JsonNodes.asText(request.path("PlatformType"), "Linux"));
+        info.setPlatformName(JsonNodes.asText(request.path("PlatformName"), ""));
+        info.setPlatformVersion(JsonNodes.asText(request.path("PlatformVersion"), ""));
+        info.setIpAddress(JsonNodes.asText(request.path("IPAddress"), ""));
+        info.setComputerName(JsonNodes.asText(request.path("Hostname"), instanceId));
         info.setRegion(region);
 
         boolean firstRegistration = info.getRegistrationDate() == null;
@@ -147,13 +147,13 @@ public class SsmCommandService implements Resettable {
     // ── Public SendCommand API ──────────────────────────────────────────────
 
     public Command sendCommand(JsonNode request, String region) {
-        String documentName = request.path("DocumentName").asText();
+        String documentName = JsonNodes.asText(request.path("DocumentName"));
         if (documentName.isEmpty()) {
             throw new AwsException("InvalidDocument", "DocumentName is required.", 400);
         }
 
         List<String> instanceIds = new ArrayList<>();
-        request.path("InstanceIds").forEach(n -> instanceIds.add(n.asText()));
+        request.path("InstanceIds").forEach(n -> instanceIds.add(JsonNodes.asText(n)));
         if (instanceIds.isEmpty()) {
             throw new AwsException("InvalidInstanceId", "At least one InstanceId is required.", 400);
         }
@@ -165,14 +165,14 @@ public class SsmCommandService implements Resettable {
         boolean publicShell = "AWS-RunShellScript".equals(documentName);
         Map<String, List<String>> parameters = publicShell
                 ? parseShellParameters(request.path("Parameters")) : parseParameters(request.path("Parameters"));
-        String comment = request.path("Comment").asText("");
+        String comment = JsonNodes.asText(request.path("Comment"), "");
         int timeoutSeconds = SsmJsonDeserialization.optionalInteger(request.path("TimeoutSeconds"), 3600);
         validateTimeoutSeconds(timeoutSeconds);
         int executionTimeoutSeconds = publicShell ? shellExecutionTimeout(parameters) : timeoutSeconds;
         int documentTimeoutDefault = publicShell ? DEFAULT_SHELL_EXECUTION_TIMEOUT_SECONDS : timeoutSeconds;
-        String documentVersion = request.path("DocumentVersion").asText("$DEFAULT");
-        String outputS3Bucket = request.path("OutputS3BucketName").asText("");
-        String outputS3Prefix = request.path("OutputS3KeyPrefix").asText("");
+        String documentVersion = JsonNodes.asText(request.path("DocumentVersion"), "$DEFAULT");
+        String outputS3Bucket = JsonNodes.asText(request.path("OutputS3BucketName"), "");
+        String outputS3Prefix = JsonNodes.asText(request.path("OutputS3KeyPrefix"), "");
 
         String commandId = UUID.randomUUID().toString();
         Instant now = Instant.now();
@@ -272,10 +272,10 @@ public class SsmCommandService implements Resettable {
             }
             List<String> values = new ArrayList<>();
             for (JsonNode value : field.getValue()) {
-                if (!value.isTextual()) {
+                if (!value.isString()) {
                     throw invalidShellParameters();
                 }
-                values.add(value.textValue());
+                values.add(value.stringValue(null));
             }
             parameters.put(field.getKey(), values);
         }
@@ -473,7 +473,7 @@ public class SsmCommandService implements Resettable {
         LOG.debugv("AcknowledgeMessage: messageId={0} commandId={1}", messageId, commandId);
     }
 
-    public void sendReply(String messageId, String payloadBase64) {
+    public void sendReply(String messageId, String content) {
         MessageCorrelation meta = ownedCorrelation(messageId, true);
         if (meta == null) {
             LOG.warnv("SendReply: unknown messageId={0}", messageId);
@@ -484,8 +484,7 @@ public class SsmCommandService implements Resettable {
         String region = meta.owner().region();
 
         try {
-            byte[] decoded = Base64.getDecoder().decode(payloadBase64);
-            JsonNode payload = objectMapper.readTree(decoded);
+            JsonNode payload = objectMapper.readTree(content);
 
             String status = "Success";
             int returnCode = 0;
@@ -497,13 +496,13 @@ public class SsmCommandService implements Resettable {
             JsonNode statusNode = payload.has("runtimeStatus") ? payload.get("runtimeStatus")
                     : payload.get("pluginResults");
             if (statusNode != null && statusNode.isObject()) {
-                Iterator<Map.Entry<String, JsonNode>> it = statusNode.fields();
+                Iterator<Map.Entry<String, JsonNode>> it = statusNode.properties().iterator();
                 if (it.hasNext()) {
                     JsonNode plugin = it.next().getValue();
-                    status = plugin.path("status").asText("Success");
-                    returnCode = plugin.path("returnCode").asInt(plugin.path("code").asInt(0));
-                    stdout = plugin.path("standardOutput").asText(plugin.path("output").asText(""));
-                    stderr = plugin.path("standardError").asText("");
+                    status = JsonNodes.asText(plugin.path("status"), "Success");
+                    returnCode = JsonNodes.asInt(plugin.path("returnCode"), JsonNodes.asInt(plugin.path("code"), 0));
+                    stdout = JsonNodes.asText(plugin.path("standardOutput"), JsonNodes.asText(plugin.path("output"), ""));
+                    stderr = JsonNodes.asText(plugin.path("standardError"), "");
                 }
             }
 
@@ -721,7 +720,7 @@ public class SsmCommandService implements Resettable {
             payload.set("Parameters", params);
             payload.set("DocumentContent", buildDocumentContent(documentName, parameters, timeoutSeconds));
 
-            return Base64.getEncoder().encodeToString(objectMapper.writeValueAsBytes(payload));
+            return objectMapper.writeValueAsString(payload);
         } catch (Exception e) {
             throw new RuntimeException("Failed to build command payload", e);
         }

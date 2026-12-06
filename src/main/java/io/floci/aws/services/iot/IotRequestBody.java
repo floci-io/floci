@@ -1,11 +1,11 @@
 package io.floci.aws.services.iot;
 
-import com.fasterxml.jackson.core.JsonProcessingException;
-import com.fasterxml.jackson.databind.DeserializationFeature;
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.JsonNodeType;
 import io.floci.aws.core.common.AwsException;
+import tools.jackson.core.JacksonException;
+import tools.jackson.databind.DeserializationFeature;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.JsonNodeType;
 
 import java.util.Locale;
 
@@ -22,7 +22,7 @@ final class IotRequestBody {
         try {
             return objectMapper.reader().with(DeserializationFeature.FAIL_ON_TRAILING_TOKENS)
                     .readTree(body == null || body.isBlank() ? "{}" : body);
-        } catch (JsonProcessingException e) {
+        } catch (JacksonException e) {
             throw new AwsException("SerializationException", e.getOriginalMessage(), 400);
         }
     }
@@ -38,10 +38,10 @@ final class IotRequestBody {
         if (node.isMissingNode() || node.isNull()) {
             return null;
         }
-        if (!node.isTextual()) {
+        if (!node.isString()) {
             throw serializationError(path, JsonNodeType.STRING);
         }
-        return node.textValue();
+        return node.stringValue(null);
     }
 
     /** A member of the wrong JSON type fails before any validation, as AWS fails to deserialize it. */

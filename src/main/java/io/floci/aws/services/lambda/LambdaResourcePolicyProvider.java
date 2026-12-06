@@ -1,11 +1,11 @@
 package io.floci.aws.services.lambda;
 
-import com.fasterxml.jackson.core.JsonProcessingException;
-import com.fasterxml.jackson.databind.ObjectMapper;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.services.iam.ResourcePolicyProvider;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
+import tools.jackson.core.JacksonException;
+import tools.jackson.databind.ObjectMapper;
 
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -30,6 +30,10 @@ import java.util.regex.Pattern;
  * only, and one on the function does not cover a qualified call (Lambda Developer Guide, "Referencing
  * functions in the Resource section of policies").
  *
+ * <p>A layer version's policy is its own, the statements its owner added with AddLayerVersionPermission, owned by the
+ * account in the layer version ARN, and returned as a function's is: "To use a layer in another account, the owner of
+ * that account must grant your account permission in a resource-based policy" (Lambda Developer Guide).
+ *
  * <p>Keyed on the ARN rather than the request's credential scope, because a function is also the
  * second resource of calls signed for another service: {@code RotateSecret} checks
  * {@code lambda:InvokeFunction} on its rotation function under the {@code secretsmanager} scope.
@@ -40,13 +44,18 @@ public class LambdaResourcePolicyProvider implements ResourcePolicyProvider {
     private static final Pattern ACCOUNT_ID = Pattern.compile("\\d{12}");
     /** A function, version or alias, or a durable execution under one: the name is group 1. */
     private static final Pattern FUNCTION_RESOURCE = Pattern.compile("function:([^:/]+)(?:[:/].*)?");
+    /** A layer version: its layer's name and its number. */
+    private static final Pattern LAYER_VERSION_RESOURCE = Pattern.compile("layer:[a-zA-Z0-9-_]+:\\d+");
 
     private final LambdaService lambdaService;
+    private final LambdaLayerPolicyService layerPolicies;
     private final ObjectMapper objectMapper;
 
     @Inject
-    public LambdaResourcePolicyProvider(LambdaService lambdaService, ObjectMapper objectMapper) {
+    public LambdaResourcePolicyProvider(LambdaService lambdaService, LambdaLayerPolicyService layerPolicies,
+                                        ObjectMapper objectMapper) {
         this.lambdaService = lambdaService;
+        this.layerPolicies = layerPolicies;
         this.objectMapper = objectMapper;
     }
 
@@ -56,8 +65,15 @@ public class LambdaResourcePolicyProvider implements ResourcePolicyProvider {
             return List.of();
         }
         AwsArnUtils.Arn arn = AwsArnUtils.parse(resourceArn);
+        if (!ACCOUNT_ID.matcher(arn.accountId()).matches()) {
+            return List.of();
+        }
+        if (LAYER_VERSION_RESOURCE.matcher(arn.resource()).matches()) {
+            return List.of(new ResourcePolicy(policyDocument(layerPolicies.policyStatements(resourceArn)),
+                    arn.accountId()));
+        }
         Matcher function = FUNCTION_RESOURCE.matcher(arn.resource());
-        if (!function.matches() || !ACCOUNT_ID.matcher(arn.accountId()).matches()) {
+        if (!function.matches()) {
             return List.of();
         }
         List<Map<String, Object>> statements =
@@ -74,7 +90,7 @@ public class LambdaResourcePolicyProvider implements ResourcePolicyProvider {
         policy.put("Statement", statements);
         try {
             return objectMapper.writeValueAsString(policy);
-        } catch (JsonProcessingException e) {
+        } catch (JacksonException e) {
             throw new IllegalStateException("Could not serialize the function policy", e);
         }
     }

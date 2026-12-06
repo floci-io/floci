@@ -1,7 +1,6 @@
 package io.floci.aws.services.apigateway;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.services.cognito.CognitoService;
 import io.floci.aws.services.cognito.model.UserPool;
 import io.floci.aws.services.cognito.model.UserPoolClient;
@@ -11,6 +10,8 @@ import jakarta.inject.Inject;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
 
 import java.util.List;
 import java.util.Map;
@@ -25,7 +26,7 @@ class ApiGatewayCognitoAuthorizerIntegrationTest {
 
     @Inject CognitoService cognitoService;
 
-    private static final ObjectMapper MAPPER = new ObjectMapper();
+    private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
 
     @Test
     @SuppressWarnings("unchecked")
@@ -98,9 +99,9 @@ class ApiGatewayCognitoAuthorizerIntegrationTest {
                     .when().get(base + "unscoped").then().statusCode(200).extract().asString();
             JsonNode accessClaims = MAPPER.readTree(securedResponse);
             JsonNode idClaims = MAPPER.readTree(unscopedResponse);
-            assertEquals("access", accessClaims.path("tokenUse").asText());
-            assertEquals("id", idClaims.path("tokenUse").asText());
-            assertEquals(accessClaims.path("sub").asText(), idClaims.path("sub").asText());
+            assertEquals("access", accessClaims.path("tokenUse").asString());
+            assertEquals("id", idClaims.path("tokenUse").asString());
+            assertEquals(accessClaims.path("sub").asString(), idClaims.path("sub").asString());
 
             cognitoService.globalSignOut(accessToken);
             given().header("X-Id-Token", "Bearer " + accessToken)

@@ -12,8 +12,8 @@ Unmodeled values are deliberately generous so local pipelines that gate on quota
 as AWS Landing Zone Accelerator, never stall on a limit the emulator does not enforce. The
 Organizations `Maximum number of accounts` quota uses AWS quota code `L-E619E033` and a local value
 of 50. VPC's `L-FE5A380F` ("NAT gateways per Availability Zone", 5) and `L-2AEEBF1A` ("Rules per
-network ACL", 20) carry their AWS default values, so tooling that compares a desired value against
-the default before requesting an increase takes the same path it would against AWS.
+network ACL", 20) carry their AWS default values. VPC's `L-0EA8095F` ("Inbound or outbound
+rules per security group") has an AWS default of 60 and a configurable applied value.
 EC2's `L-1216C47A` ("Running On-Demand Standard (A, C, D, H, I, M, R, T, Z)
 instances") reports a configurable applied value through `GetServiceQuota` and
 `ListServiceQuotas`. Set `FLOCI_SERVICES_SERVICEQUOTAS_STANDARD_ON_DEMAND_VCPUS` to
@@ -76,6 +76,7 @@ Limitations.
 | --- | --- | --- |
 | `FLOCI_SERVICES_SERVICEQUOTAS_ENABLED` | `true` | Enables the service |
 | `FLOCI_SERVICES_SERVICEQUOTAS_STANDARD_ON_DEMAND_VCPUS` | `5` | Applied EC2 Standard On-Demand vCPU quota reported per local account and region; used by opt-in EC2 admission |
+| `FLOCI_SERVICES_SERVICEQUOTAS_RULES_PER_SECURITY_GROUP` | `60` | Applied VPC rule quota for each security group, used by EC2 ingress and egress admission; must be positive |
 
 ## Example
 

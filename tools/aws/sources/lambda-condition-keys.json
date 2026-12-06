@@ -1,0 +1,31 @@
+{
+  "_source": {
+    "page": "https://docs.aws.amazon.com/service-authorization/latest/reference/list_awslambda.html",
+    "fetcher": "tools/aws/fetch_lambda_conditions.py",
+    "retrieved": "2026-12-06",
+    "note": "Each Lambda key whose row of the page's table of condition keys filters on what the request specifies, with the member its words name, or on what a resource is configured with, with the resource, each with the operations the row names and the row, copied as it stands."
+  },
+  "keys": [
+    {
+      "key": "lambda:Request/WebFunctionAuthType",
+      "operations": [
+        "CreateWebFunction",
+        "CreateWebFunctionEndpoint",
+        "UpdateWebFunctionEndpoint"
+      ],
+      "member": "authType",
+      "row": "Filters access by the auth type specified in the request. Available during CreateWebFunction, CreateWebFunctionEndpoint, and UpdateWebFunctionEndpoint operations"
+    },
+    {
+      "key": "lambda:Resource/WebFunctionAuthType",
+      "operations": [
+        "InvokeWebFunctionEndpoint",
+        "UpdateWebFunctionEndpoint",
+        "DeleteWebFunctionEndpoint",
+        "GetWebFunctionEndpoint"
+      ],
+      "stored": "web function endpoint",
+      "row": "Filters access by the auth type configured on the web function endpoint resource. Available during InvokeWebFunctionEndpoint, UpdateWebFunctionEndpoint, DeleteWebFunctionEndpoint, and GetWebFunctionEndpoint operations"
+    }
+  ]
+}

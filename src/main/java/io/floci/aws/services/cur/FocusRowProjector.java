@@ -47,7 +47,7 @@ public class FocusRowProjector {
 
     /** Builds the FOCUS rows for {@code lines}. Empty input returns empty output. */
     public List<FocusRow> project(List<UsageLine> lines) {
-        // Cache per-(service, region) rate lookups for the request scope.
+        // Cache per-(service, region, operation) rate lookups for the request scope.
         Map<String, Map<String, Double>> rateCache = new HashMap<>();
         List<FocusRow> rows = new ArrayList<>(lines.size());
         for (UsageLine line : lines) {
@@ -99,9 +99,13 @@ public class FocusRowProjector {
         if (line.recordType() != null && USD_DENOMINATED.contains(line.recordType())) {
             return line.quantity();
         }
+        if (line.quantity() == 0) {
+            // No usage costs nothing at any rate, so no Region's price list file is read for it.
+            return 0.0;
+        }
         Map<String, Double> rates = rateCache.computeIfAbsent(
-                line.service() + "|" + line.region(),
-                key -> rateLookup.ratesFor(line.service(), line.region()));
+                line.service() + "|" + line.region() + "|" + line.operation(),
+                key -> rateLookup.ratesFor(line.service(), line.region(), line.operation()));
         double rate = rates.getOrDefault(line.usageType(), 0.0);
         return line.quantity() * rate;
     }

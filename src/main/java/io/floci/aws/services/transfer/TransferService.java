@@ -1,6 +1,5 @@
 package io.floci.aws.services.transfer;
 
-import com.fasterxml.jackson.core.type.TypeReference;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
@@ -16,10 +15,12 @@ import io.floci.aws.services.transfer.model.SshPublicKey;
 import io.floci.aws.services.transfer.model.User;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
+import tools.jackson.core.type.TypeReference;
 
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.HashMap;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
@@ -325,6 +326,43 @@ public class TransferService {
         tagKeys.forEach(existing::remove);
         putTags(key, existing);
         syncTagsToResource(arn, existing);
+    }
+
+    /**
+     * The tags of the server or user the ARN names, in the account and Region it names, as that server or user holds
+     * them ({@code TagResource} keeps them in step with the ones {@code ListTagsForResource} reads); empty for an ARN
+     * of another account or kind, or naming no server or user this service holds. Read in place under the keys the
+     * handlers find it under (its Region's, or one from before keys named the Region or the account) and matched on
+     * the whole ARN: the handlers' lookups move such a resource to its Region's key, and the tag read writes the tags
+     * it merged, neither of which a read made for IAM may do. A tag change stores a new map, so the copy is of one
+     * whole set.
+     */
+    public Map<String, String> heldTags(String arn) {
+        AwsArnUtils.Arn parsed;
+        try {
+            parsed = AwsArnUtils.parse(arn);
+        } catch (IllegalArgumentException expected) {
+            // Not an ARN: it names no server or user.
+            return Map.of();
+        }
+        String account = parsed.accountId();
+        if (!"transfer".equals(parsed.service()) || !account.equals(currentAccount())) {
+            return Map.of();
+        }
+        String resource = parsed.resource();
+        Optional<Map<String, String>> tags = Optional.empty();
+        if (resource.startsWith("server/")) {
+            String key = resource.substring("server/".length());
+            tags = serverStore.getForAccountWithLegacyKeys(account, scopedKey(parsed.region(), key), List.of(key),
+                            server -> arn.equals(server.getArn()))
+                    .map(Server::getTags);
+        } else if (resource.startsWith("user/")) {
+            String key = resource.substring("user/".length());
+            tags = userStore.getForAccountWithLegacyKeys(account, scopedKey(parsed.region(), key), List.of(key),
+                            user -> arn.equals(user.getArn()))
+                    .map(User::getTags);
+        }
+        return tags.<Map<String, String>>map(LinkedHashMap::new).orElse(Map.of());
     }
 
     // ── Helpers ───────────────────────────────────────────────────────────────

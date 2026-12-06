@@ -13,6 +13,7 @@ import java.util.UUID;
 
 import static io.restassured.RestAssured.given;
 import static org.hamcrest.Matchers.containsInAnyOrder;
+import static org.hamcrest.Matchers.endsWith;
 import static org.hamcrest.Matchers.equalTo;
 import static org.hamcrest.Matchers.hasKey;
 import static org.hamcrest.Matchers.hasSize;
@@ -268,13 +269,19 @@ class EksEncryptionLoggingIntegrationTest {
             "{\"resourcesVpcConfig\":{\"endpointPublicAccess\":true},"
                     + "\"logging\":{\"clusterLogging\":[{\"types\":[\"audit\"],\"enabled\":true}]}}"
                     + "|400|InvalidParameterException|Only one type of update can be allowed.",
+            "{\"upgradePolicy\":{\"supportType\":\"STANDARD\"},"
+                    + "\"accessConfig\":{\"authenticationMode\":\"API\"}}"
+                    + "|400|InvalidParameterException|Only one type of update can be allowed.",
+            // upgradePolicy: an unknown support type, and none at all
+            "{\"upgradePolicy\":{\"supportType\":\"BOGUS\"}}|400|InvalidParameterException|null",
+            "{\"upgradePolicy\":{}}|400|InvalidParameterException|null",
             // a number where the model has a boolean, as createCluster refuses it
             "{\"resourcesVpcConfig\":{\"endpointPublicAccess\":1}}|400|SerializationException|null",
-            // members UpdateClusterConfig does not support here
-            "{\"kubernetesNetworkConfig\":{\"ipFamily\":\"ipv4\"}}|400|InvalidParameterException|null",
-            "{\"deletionProtection\":true}|400|InvalidParameterException|null",
+            // members UpdateClusterConfig does not support here: another ipFamily (the cluster's own is accepted
+            // unchanged, as the Terraform AWS provider sends it)
+            "{\"kubernetesNetworkConfig\":{\"ipFamily\":\"ipv6\"}}|400|InvalidParameterException|null",
             "{\"deletionProtection\":true,\"logging\":{\"clusterLogging\":[{\"types\":[\"audit\"],\"enabled\":true}]}}"
-                    + "|400|InvalidParameterException|null",
+                    + "|400|InvalidParameterException|Only one type of update can be allowed.",
             // accessConfig: unknown mode, and a move from API_AND_CONFIG_MAP back to CONFIG_MAP
             "{\"accessConfig\":{\"authenticationMode\":\"BOGUS\"}}|400|InvalidParameterException|null",
             "{\"accessConfig\":{\"authenticationMode\":\"CONFIG_MAP\"}}|400|InvalidParameterException|null"
@@ -290,6 +297,147 @@ class EksEncryptionLoggingIntegrationTest {
             if (message != null) {
                 response.body("message", equalTo(message));
             }
+        } finally {
+            deleteCluster(name);
+        }
+    }
+
+    @Test
+    void aClusterGetsExtendedSupportUnlessItAsksForStandardAndAnUpdateChangesIt() {
+        String standard = "it-upgrade-standard-" + UUID.randomUUID();
+        String name = "it-upgrade-policy-" + UUID.randomUUID();
+        try {
+            createClusterFrom(standard, ",\"upgradePolicy\":{\"supportType\":\"STANDARD\"}");
+            createClusterFrom(name, "");
+            given().when().get("/clusters/" + standard).then().statusCode(200)
+                    .body("cluster.upgradePolicy.supportType", equalTo("STANDARD"));
+            given().when().get("/clusters/" + name).then().statusCode(200)
+                    .body("cluster.upgradePolicy.supportType", equalTo("EXTENDED"));
+
+            String id = given().contentType(JSON)
+                    .body("{\"upgradePolicy\":{\"supportType\":\"STANDARD\"}}")
+                    .when().post("/clusters/" + name + "/update-config")
+                    .then().statusCode(200)
+                    .body("update.type", equalTo("UpgradePolicyUpdate"))
+                    .body("update.status", equalTo("Successful"))
+                    .body("update.params", hasSize(1))
+                    .body("update.params[0].type", equalTo("UpgradePolicy"))
+                    .body("update.params[0].value", equalTo("{\"supportType\":\"STANDARD\"}"))
+                    .extract().path("update.id");
+            given().when().get("/clusters/" + name + "/updates/" + id).then().statusCode(200)
+                    .body("update.type", equalTo("UpgradePolicyUpdate"));
+            given().when().get("/clusters/" + name).then().statusCode(200)
+                    .body("cluster.upgradePolicy.supportType", equalTo("STANDARD"));
+        } finally {
+            deleteCluster(standard);
+            deleteCluster(name);
+        }
+    }
+
+    @Test
+    void standardSupportIsRefusedOnAVersionPastItsEndOfStandardSupport() {
+        String name = "it-upgrade-retired-" + UUID.randomUUID();
+        try {
+            given().contentType(JSON)
+                    .body("{\"name\":\"" + name + "\",\"roleArn\":\"" + ROLE_ARN + "\",\"version\":\"1.30\","
+                            + "\"upgradePolicy\":{\"supportType\":\"STANDARD\"}}")
+                    .when().post("/clusters")
+                    .then().statusCode(400).body("__type", equalTo("InvalidParameterException"))
+                    .body("message", equalTo("The requested Kubernetes version \"1.30\" is only supported under "
+                            + "extended support. Please change the supportType to extended support to create the "
+                            + "cluster."));
+            createClusterFrom(name, ",\"version\":\"1.30\"");
+            given().contentType(JSON)
+                    .body("{\"upgradePolicy\":{\"supportType\":\"STANDARD\"}}")
+                    .when().post("/clusters/" + name + "/update-config")
+                    .then().statusCode(400).body("__type", equalTo("InvalidParameterException"))
+                    .body("message", equalTo("The Kubernetes version \"1.30\" is not in standard support. Please "
+                            + "update the cluster to a version in standard support to change the supportType"));
+            given().when().get("/clusters/" + name).then().statusCode(200)
+                    .body("cluster.upgradePolicy.supportType", equalTo("EXTENDED"));
+        } finally {
+            deleteCluster(name);
+        }
+    }
+
+    @Test
+    void listUpdatesPagesTheIdsOfTheUpdatesMadeToTheCluster() {
+        String name = createClusterFrom("it-list-updates-" + UUID.randomUUID(), "");
+        try {
+            given().when().get("/clusters/" + name + "/updates").then().statusCode(200)
+                    .body("updateIds", hasSize(0));
+            String first = given().contentType(JSON).body("{" + LOGGING_AUDIT_ON + "}")
+                    .when().post("/clusters/" + name + "/update-config")
+                    .then().statusCode(200).extract().path("update.id");
+            String second = given().contentType(JSON).body("{\"upgradePolicy\":{\"supportType\":\"STANDARD\"}}")
+                    .when().post("/clusters/" + name + "/update-config")
+                    .then().statusCode(200).extract().path("update.id");
+            given().when().get("/clusters/" + name + "/updates").then().statusCode(200)
+                    .body("updateIds", containsInAnyOrder(first, second)).body("$", not(hasKey("nextToken")));
+            String token = given().queryParam("maxResults", 1)
+                    .when().get("/clusters/" + name + "/updates").then().statusCode(200)
+                    .body("updateIds", hasSize(1)).body("nextToken", notNullValue())
+                    .extract().path("nextToken");
+            given().queryParam("maxResults", 1).queryParam("nextToken", token)
+                    .when().get("/clusters/" + name + "/updates").then().statusCode(200)
+                    .body("updateIds", hasSize(1)).body("$", not(hasKey("nextToken")));
+            given().when().get("/clusters/no-such-" + UUID.randomUUID() + "/updates").then().statusCode(404)
+                    .body("__type", equalTo("ResourceNotFoundException"))
+                    .body("message", endsWith("."));
+            given().queryParam("nodegroupName", "ng").queryParam("addonName", "vpc-cni")
+                    .when().get("/clusters/" + name + "/updates").then().statusCode(400)
+                    .body("__type", equalTo("InvalidParameterException"))
+                    .body("message", equalTo("Only one of nodegroupName, addonName and capabilityName can be specified."));
+            given().queryParam("nodegroupName", "no-such-nodegroup")
+                    .when().get("/clusters/" + name + "/updates").then().statusCode(404)
+                    .body("__type", equalTo("ResourceNotFoundException"))
+                    .body("message", equalTo("The requested resource does not exist."));
+            given().queryParam("addonName", "vpc-cni")
+                    .when().get("/clusters/" + name + "/updates").then().statusCode(404)
+                    .body("__type", equalTo("ResourceNotFoundException"));
+        } finally {
+            deleteCluster(name);
+        }
+    }
+
+    @Test
+    void deletionProtectionRefusesDeleteClusterUntilAnUpdateTurnsItOff() {
+        String name = createClusterFrom("it-delete-protected-" + UUID.randomUUID(), ",\"deletionProtection\":true");
+        try {
+            given().when().get("/clusters/" + name).then().statusCode(200)
+                    .body("cluster.deletionProtection", equalTo(true));
+            given().when().delete("/clusters/" + name).then().statusCode(400)
+                    .body("__type", equalTo("InvalidRequestException"))
+                    .body("message", equalTo("Cluster " + name + " cannot be deleted while DeletionProtection is enabled."));
+            given().when().get("/clusters/" + name).then().statusCode(200)
+                    .body("cluster.status", equalTo("ACTIVE"));
+            given().contentType(JSON).body("{\"deletionProtection\":false}")
+                    .when().post("/clusters/" + name + "/update-config")
+                    .then().statusCode(200).body("update.type", equalTo("DeletionProtectionUpdate"))
+                    .body("update.params[0].type", equalTo("DeletionProtection"))
+                    .body("update.params[0].value", equalTo("false"));
+            given().when().get("/clusters/" + name).then().statusCode(200)
+                    .body("cluster.deletionProtection", equalTo(false));
+            given().when().delete("/clusters/" + name).then().statusCode(200);
+        } finally {
+            deleteCluster(name);
+        }
+    }
+
+    @Test
+    void aClientRequestTokenReusedForAnotherUpgradePolicyIsRefused() {
+        String name = createClusterFrom("it-upgrade-token-" + UUID.randomUUID(), "");
+        try {
+            given().contentType(JSON)
+                    .body("{\"clientRequestToken\":\"policy-1\",\"upgradePolicy\":{\"supportType\":\"STANDARD\"}}")
+                    .when().post("/clusters/" + name + "/update-config")
+                    .then().statusCode(200);
+            given().contentType(JSON)
+                    .body("{\"clientRequestToken\":\"policy-1\",\"upgradePolicy\":{\"supportType\":\"EXTENDED\"}}")
+                    .when().post("/clusters/" + name + "/update-config")
+                    .then().statusCode(400).body("__type", equalTo("InvalidParameterException"));
+            given().when().get("/clusters/" + name).then().statusCode(200)
+                    .body("cluster.upgradePolicy.supportType", equalTo("STANDARD"));
         } finally {
             deleteCluster(name);
         }

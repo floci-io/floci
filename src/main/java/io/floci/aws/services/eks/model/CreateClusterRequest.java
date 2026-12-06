@@ -1,6 +1,7 @@
 package io.floci.aws.services.eks.model;
 
 import com.fasterxml.jackson.annotation.JsonIgnoreProperties;
+import com.fasterxml.jackson.annotation.JsonInclude;
 import com.fasterxml.jackson.annotation.JsonProperty;
 import io.quarkus.runtime.annotations.RegisterForReflection;
 
@@ -45,6 +46,19 @@ public class CreateClusterRequest {
 
     @JsonProperty("storageConfig")
     private StorageConfig storageConfig;
+
+    @JsonProperty("upgradePolicy")
+    private UpgradePolicy upgradePolicy;
+
+    @JsonProperty("deletionProtection")
+    @JsonInclude(JsonInclude.Include.NON_NULL)
+    private Boolean deletionProtection;
+
+    public Boolean getDeletionProtection() { return deletionProtection; }
+    public void setDeletionProtection(Boolean deletionProtection) { this.deletionProtection = deletionProtection; }
+
+    public UpgradePolicy getUpgradePolicy() { return upgradePolicy; }
+    public void setUpgradePolicy(UpgradePolicy upgradePolicy) { this.upgradePolicy = upgradePolicy; }
 
     public AccessConfig getAccessConfig() { return accessConfig; }
     public void setAccessConfig(AccessConfig accessConfig) { this.accessConfig = accessConfig; }

@@ -1,8 +1,9 @@
 package io.floci.aws.services.iam;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
+import io.floci.aws.core.common.JacksonConfig;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.EnumSource;
+import tools.jackson.databind.ObjectMapper;
 
 import java.util.List;
 import java.util.Map;
@@ -24,11 +25,12 @@ class TrustPolicyStatementsTest {
     private static final String OIDC_PROVIDER = "arn:aws:iam::" + ACCOUNT + ":oidc-provider/" + OIDC_PREFIX;
     private static final String SAML_PROVIDER = "arn:aws:iam::" + ACCOUNT + ":saml-provider/corp";
 
-    private final ObjectMapper mapper = new ObjectMapper();
+    private final ObjectMapper mapper = JacksonConfig.jsonMapper();
     private final AssumeRolePolicyEvaluator assumeRole =
             new AssumeRolePolicyEvaluator(mapper, new IamPolicyEvaluator(mapper));
-    private final WebIdentityTrustPolicyEvaluator webIdentity = new WebIdentityTrustPolicyEvaluator(mapper);
-    private final SAMLTrustPolicyEvaluator saml = new SAMLTrustPolicyEvaluator(mapper);
+    private final WebIdentityTrustPolicyEvaluator webIdentity =
+            new WebIdentityTrustPolicyEvaluator(mapper, new IamPolicyEvaluator(mapper));
+    private final SAMLTrustPolicyEvaluator saml = new SAMLTrustPolicyEvaluator(mapper, new IamPolicyEvaluator(mapper));
 
     /** A path that assumes a role, with the principal and action a statement names to reach it. */
     enum Path {
@@ -55,8 +57,9 @@ class TrustPolicyStatementsTest {
         String document = "{\"Version\":\"2012-10-17\",\"Statement\":[" + String.join(",", statements) + "]}";
         return switch (path) {
             case ASSUME_ROLE -> assumeRole.allows(document, new IamService.CallerArns(USER, USER), ACCOUNT, Map.of());
-            case WEB_IDENTITY -> webIdentity.allows(document, OIDC_PROVIDER, OIDC_PREFIX, Map.of(), "session");
-            case SAML -> saml.allows(document, SAML_PROVIDER, Map.of(), "session");
+            case WEB_IDENTITY -> webIdentity.allows(document, OIDC_PROVIDER, OIDC_PREFIX, Map.of(), "session",
+                    Map.of());
+            case SAML -> saml.allows(document, SAML_PROVIDER, Map.of(), "session", Map.of());
         };
     }
 

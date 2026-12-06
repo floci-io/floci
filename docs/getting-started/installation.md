@@ -64,7 +64,8 @@ their own runners and are not in any image.
 | Linux x86_64 | `floci-aws-linux-amd64` |
 | Linux arm64 | `floci-aws-linux-arm64` |
 | Linux arm64 without LSE (Raspberry Pi 4 and older) | `floci-aws-linux-arm64-baseline` |
-| macOS (Apple Silicon and Intel) | `floci-aws-darwin-amd64` |
+| macOS on Apple Silicon | `floci-aws-darwin-arm64` |
+| macOS on Intel | `floci-aws-darwin-amd64` |
 | Windows x86_64 | `floci-aws-windows-amd64.exe` |
 
 ```bash
@@ -98,8 +99,8 @@ gh attestation verify "$ASSET" --repo floci-io/floci
 
 - **Linux:** glibc 2.34 or newer (RHEL 9, Ubuntu 22.04, Debian 12, Amazon Linux 2023). Older distributions
   (RHEL 8, Amazon Linux 2) and musl-based ones such as Alpine cannot run it; use the image there.
-- **macOS on Apple Silicon:** there is no arm64 build yet, so the x86_64 binary runs under Rosetta 2.
-  Install it once with `softwareupdate --install-rosetta --agree-to-license` if macOS has not already.
+- **macOS on Apple Silicon:** if a release has no `floci-aws-darwin-arm64` yet, the x86_64 binary runs
+  under Rosetta 2. Install it once with `softwareupdate --install-rosetta --agree-to-license` if macOS has not already.
 - **macOS:** a binary downloaded with a browser is quarantined by Gatekeeper. Clear it once with
   `xattr -d com.apple.quarantine floci-aws`. Downloads made with `curl` are not quarantined.
 - **Docker is optional.** Without it every service that does not run containers works as usual. The
@@ -111,7 +112,15 @@ gh attestation verify "$ASSET" --repo floci-io/floci
   registry, CodeArtifact, Verified Permissions). Floci logs one
   warning at startup naming the affected services when Docker is unreachable. With Docker, the binary finds
   the daemon the way the Docker CLI does: `DOCKER_HOST`, then the active Docker context (Docker Desktop,
-  OrbStack, Colima, Podman), then the default socket.
+  OrbStack, Colima, Podman), then the default socket. A daemon on another machine named by an `ssh://`
+  endpoint (`docker context create --docker host=ssh://user@host`) is opt-in and refused at startup
+  until `floci.docker.allow-ssh-host` (`FLOCI_DOCKER_ALLOW_SSH_HOST=true`) is set. Once enabled, it
+  is reached the way the Docker CLI
+  reaches it: each connection runs `ssh <host> docker system dial-stdio` with your own `~/.ssh/config`
+  and keys, so key-based login must work without a prompt and the `docker` CLI must be installed on
+  that host. Container ports are then published
+  on the remote host, so Floci connects to them at that host's address, which must be reachable from where
+  Floci runs. Bind mounts of local paths, as Lambda and ECS use, are not carried to the remote host.
 
 ### Where state goes
 

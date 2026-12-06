@@ -1,9 +1,9 @@
 package io.floci.aws.services.ecs;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.services.ecs.model.ServiceDeployment;
 import org.junit.jupiter.api.Test;
+import tools.jackson.databind.JsonNode;
 
 import java.time.Instant;
 import java.util.List;
@@ -24,14 +24,14 @@ class EcsResponseWriterDeploymentTest {
         deployment.setTriggeredAlarmNames(List.of("cpu-high"));
         deployment.setAlarmStatus("TRIGGERED");
 
-        JsonNode node = new EcsResponseWriter(mock(EcsService.class), new ObjectMapper())
+        JsonNode node = new EcsResponseWriter(mock(EcsService.class), JacksonConfig.jsonMapper())
                 .serviceDeploymentNode(deployment);
 
-        assertEquals("revision/previous", node.path("rollback").path("serviceRevisionArn").asText());
-        assertEquals("Deployment alarm triggered", node.path("rollback").path("reason").asText());
+        assertEquals("revision/previous", node.path("rollback").path("serviceRevisionArn").asString());
+        assertEquals("Deployment alarm triggered", node.path("rollback").path("reason").asString());
         assertFalse(node.path("rollback").path("startedAt").isMissingNode());
-        assertEquals("cpu-high", node.path("alarms").path("triggeredAlarmNames").get(0).asText());
+        assertEquals("cpu-high", node.path("alarms").path("triggeredAlarmNames").get(0).asString());
         assertEquals(2, node.path("alarms").path("alarmNames").size());
-        assertEquals("TRIGGERED", node.path("alarms").path("status").asText());
+        assertEquals("TRIGGERED", node.path("alarms").path("status").asString());
     }
 }

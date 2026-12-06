@@ -5,6 +5,7 @@ import io.floci.aws.services.ec2.Ec2Service;
 import io.floci.aws.services.ec2.model.Instance;
 import io.floci.aws.services.elbv2.model.TargetDescription;
 import io.floci.aws.services.elbv2.model.TargetGroup;
+import io.floci.aws.testing.ParallelLocks;
 import io.vertx.core.Future;
 import io.vertx.core.Handler;
 import io.vertx.core.Promise;
@@ -17,6 +18,7 @@ import io.vertx.core.net.NetServer;
 import io.vertx.core.net.NetSocket;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.parallel.ResourceLock;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
 
@@ -36,20 +38,55 @@ import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.RETURNS_DEEP_STUBS;
 import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.spy;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
+@ResourceLock(ParallelLocks.PORTS)
 class ElbV2HealthCheckerTest {
 
     private final Vertx vertx = Vertx.vertx();
+    private final List<ElbV2HealthChecker> ceilingCheckers = new ArrayList<>();
+
+    @Test
+    void replacingMonitoringCancelsPreviousTimerAndIgnoresItsCallback() {
+        Vertx timers = mock(Vertx.class);
+        EmulatorConfig config = mock(EmulatorConfig.class, RETURNS_DEEP_STUBS);
+        WorkerExecutor workers = mock(WorkerExecutor.class);
+        when(timers.createSharedWorkerExecutor(any(), anyInt())).thenReturn(workers);
+        List<Handler<Long>> callbacks = new ArrayList<>();
+        when(timers.setPeriodic(anyLong(), any())).thenAnswer(call -> {
+            callbacks.add(call.getArgument(1));
+            return (long) callbacks.size();
+        });
+        ElbV2HealthChecker checker = spy(
+                new ElbV2HealthChecker(timers, config, mock(Ec2Service.class)));
+        TargetGroup group = targetGroup(8080, "200", 1, 1);
+        group.setHealthCheckIntervalSeconds(30);
+        checker.startMonitoring(group);
+        group.setHealthCheckIntervalSeconds(7);
+        checker.startMonitoring(group);
+        verify(timers).setPeriodic(eq(30_000L), any());
+        verify(timers).setPeriodic(eq(7_000L), any());
+        verify(timers).cancelTimer(1L);
+        callbacks.getFirst().handle(1L);
+        verify(checker, never()).probeAll(group.getTargetGroupArn(), group);
+        callbacks.get(1).handle(2L);
+        verify(checker).probeAll(group.getTargetGroupArn(), group);
+        checker.stopMonitoring(group.getTargetGroupArn());
+        verify(timers).cancelTimer(2L);
+    }
 
     @AfterEach
     void closeVertx() {
+        ceilingCheckers.forEach(ElbV2HealthChecker::destroy);
         vertx.close().toCompletionStage().toCompletableFuture().join();
     }
 
@@ -360,6 +397,25 @@ class ElbV2HealthCheckerTest {
         } finally {
             close(server);
         }
+    }
+
+    @ParameterizedTest
+    @CsvSource({"0,30,30000", "100,30,100", "5000,1,1000", "1,30,1"})
+    void optionalIntervalCeilingPreservesShorterRequestedIntervals(
+            long ceilingMillis, int requestedSeconds, long scheduledMillis) {
+        Vertx scheduler = mock(Vertx.class);
+        when(scheduler.createSharedWorkerExecutor(any(), anyInt())).thenReturn(mock(WorkerExecutor.class));
+        EmulatorConfig config = mock(EmulatorConfig.class, RETURNS_DEEP_STUBS);
+        when(config.services().elbv2().maxHealthCheckIntervalMillis()).thenReturn(ceilingMillis);
+        ElbV2HealthChecker checker = new ElbV2HealthChecker(scheduler, config, mock(Ec2Service.class));
+        ceilingCheckers.add(checker);
+        TargetGroup group = targetGroup(8080, "200", 2, 2);
+        group.setHealthCheckIntervalSeconds(requestedSeconds);
+
+        checker.startMonitoring(group);
+
+        verify(scheduler).setPeriodic(eq(scheduledMillis), any());
+        assertEquals(requestedSeconds, group.getHealthCheckIntervalSeconds());
     }
 
     @Test

@@ -39,8 +39,10 @@ Storage configs are keyed by instance, resource type and association id, so the 
 instance can hold separate configurations for `CHAT_TRANSCRIPTS`, `CALL_RECORDINGS`
 and the rest. `ResourceType` is required on every read and write, as AWS requires it.
 
-Both a bare instance id and a full instance ARN are accepted wherever the API takes
-an `InstanceId`.
+Both a bare instance id and the instance's own ARN are accepted wherever the API
+takes an `InstanceId`. An ARN of any other shape is refused with
+`InvalidParameterException`, and an instance ARN of another account or Region names no
+instance in the request's.
 
 ## Not implemented
 

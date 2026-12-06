@@ -1,15 +1,15 @@
 package io.floci.aws.core.common;
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ObjectNode;
 import io.floci.aws.services.dynamodb.model.ConditionalCheckFailedException;
 import jakarta.ws.rs.core.Response;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.util.Map;
 
 public class JsonErrorResponseUtils {
 
-    private static final ObjectMapper OBJECT_MAPPER = new ObjectMapper();
+    private static final ObjectMapper OBJECT_MAPPER = JacksonConfig.jsonMapper();
 
     private JsonErrorResponseUtils() {
         // Do not instantiate
@@ -90,7 +90,7 @@ public class JsonErrorResponseUtils {
         }
         return Response.status(httpStatusCode)
                 .header("x-amzn-query-error", queryError + ";" + queryErrorFault)
-                .entity(new AwsErrorResponse(errorType, errorMessage))
+                .entity(AwsErrorResponse.omittingNullMessage(errorType, errorMessage))
                 .build();
     }
 }

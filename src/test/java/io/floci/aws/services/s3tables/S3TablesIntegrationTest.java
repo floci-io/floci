@@ -1,5 +1,6 @@
 package io.floci.aws.services.s3tables;
 
+import io.floci.aws.testing.AwsTestClients;
 import io.floci.aws.testing.RestAssuredJsonUtils;
 import io.quarkus.test.junit.QuarkusTest;
 import org.junit.jupiter.api.BeforeAll;
@@ -8,15 +9,26 @@ import org.junit.jupiter.api.Order;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.TestInstance;
 import org.junit.jupiter.api.TestMethodOrder;
+import software.amazon.awssdk.regions.Region;
+import software.amazon.awssdk.services.s3tables.S3TablesClient;
+import software.amazon.awssdk.services.s3tables.model.GetNamespaceResponse;
+import software.amazon.awssdk.services.s3tables.model.GetTableBucketResponse;
+import software.amazon.awssdk.services.s3tables.model.GetTableResponse;
+import software.amazon.awssdk.services.s3tables.model.NamespaceSummary;
+import software.amazon.awssdk.services.s3tables.model.TableBucketSummary;
+import software.amazon.awssdk.services.s3tables.model.TableSummary;
 
 import java.net.URLEncoder;
 import java.nio.charset.StandardCharsets;
+import java.util.List;
 import java.util.regex.Pattern;
 
-import static io.restassured.RestAssured.given;
+import static io.floci.aws.testing.S3TablesRequests.s3tables;
+import static org.hamcrest.MatcherAssert.assertThat;
 import static org.hamcrest.Matchers.contains;
 import static org.hamcrest.Matchers.containsString;
 import static org.hamcrest.Matchers.equalTo;
+import static org.hamcrest.Matchers.everyItem;
 import static org.hamcrest.Matchers.hasKey;
 import static org.hamcrest.Matchers.matchesPattern;
 import static org.hamcrest.Matchers.not;
@@ -34,6 +46,8 @@ class S3TablesIntegrationTest {
     private static final String REGION = "us-east-1";
     private static final String BUCKET_ARN = "arn:aws:s3tables:%s:%s:bucket/%s"
             .formatted(REGION, ACCOUNT_ID, BUCKET_NAME);
+    private static final Pattern UUID_FORM =
+            Pattern.compile("[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}");
     private static final String ENCODED_BUCKET_ARN = URLEncoder.encode(BUCKET_ARN, StandardCharsets.UTF_8);
 
     private String versionToken;
@@ -46,7 +60,7 @@ class S3TablesIntegrationTest {
     @Test
     @Order(1)
     void createsTableBucketThroughTheS3TablesRoute() {
-        given()
+        s3tables()
                 .urlEncodingEnabled(false)
                 .contentType(JSON_CONTENT_TYPE)
                 .body("""
@@ -63,7 +77,7 @@ class S3TablesIntegrationTest {
     @Test
     @Order(2)
     void managesNamespaceAndTableThroughEncodedBucketArnRoutes() {
-        given()
+        s3tables()
                 .urlEncodingEnabled(false)
                 .contentType(JSON_CONTENT_TYPE)
                 .body("""
@@ -75,9 +89,10 @@ class S3TablesIntegrationTest {
                 .statusCode(200)
                 .contentType(containsString(JSON_CONTENT_TYPE))
                 .body("namespace", contains(NAMESPACE))
-                .body("tableBucketARN", equalTo(BUCKET_ARN));
+                .body("tableBucketARN", equalTo(BUCKET_ARN))
+                .body("$", not(hasKey("namespaceId")));
 
-        versionToken = given()
+        versionToken = s3tables()
                 .urlEncodingEnabled(false)
                 .contentType(JSON_CONTENT_TYPE)
                 .body("""
@@ -101,7 +116,7 @@ class S3TablesIntegrationTest {
     @Test
     @Order(3)
     void updatesMetadataLocationUsingOptimisticVersionTokens() {
-        String replacementToken = given()
+        String replacementToken = s3tables()
                 .urlEncodingEnabled(false)
                 .contentType(JSON_CONTENT_TYPE)
                 .body("""
@@ -119,7 +134,7 @@ class S3TablesIntegrationTest {
                 .extract()
                 .path("versionToken");
 
-        given()
+        s3tables()
                 .urlEncodingEnabled(false)
                 .contentType(JSON_CONTENT_TYPE)
                 .body("""
@@ -140,7 +155,7 @@ class S3TablesIntegrationTest {
     @Test
     @Order(4)
     void roundTripsTableBucketPolicy() {
-        given()
+        s3tables()
                 .urlEncodingEnabled(false)
                 .contentType(JSON_CONTENT_TYPE)
                 .body("""
@@ -151,7 +166,7 @@ class S3TablesIntegrationTest {
         .then()
                 .statusCode(200);
 
-        given()
+        s3tables()
                 .urlEncodingEnabled(false)
         .when()
                 .get("/buckets/" + ENCODED_BUCKET_ARN + "/policy")
@@ -164,7 +179,7 @@ class S3TablesIntegrationTest {
     @Test
     @Order(5)
     void roundTripsTypedMaintenanceConfigurationMaps() {
-        given()
+        s3tables()
                 .urlEncodingEnabled(false)
                 .contentType(JSON_CONTENT_TYPE)
                 .body("{ \"value\": { \"status\": \"enabled\" } }")
@@ -173,7 +188,7 @@ class S3TablesIntegrationTest {
         .then()
                 .statusCode(200);
 
-        given()
+        s3tables()
                 .urlEncodingEnabled(false)
         .when()
                 .get("/buckets/" + ENCODED_BUCKET_ARN + "/maintenance")
@@ -181,7 +196,7 @@ class S3TablesIntegrationTest {
                 .statusCode(200)
                 .body("configuration.icebergUnreferencedFileRemoval.status", equalTo("enabled"));
 
-        given()
+        s3tables()
                 .urlEncodingEnabled(false)
                 .contentType(JSON_CONTENT_TYPE)
                 .body("{ \"value\": { \"status\": \"enabled\" } }")
@@ -191,12 +206,168 @@ class S3TablesIntegrationTest {
         .then()
                 .statusCode(200);
 
-        given()
+        s3tables()
                 .urlEncodingEnabled(false)
         .when()
                 .get("/tables/" + ENCODED_BUCKET_ARN + "/" + NAMESPACE + "/" + TABLE_NAME + "/maintenance")
         .then()
                 .statusCode(200)
                 .body("configuration.icebergCompaction.status", equalTo("enabled"));
+    }
+
+    @Test
+    @Order(6)
+    void tagsTheTableBucketAndTheTableOnTheTagRoute() {
+        String tableArn = s3tables()
+                .urlEncodingEnabled(false)
+        .when()
+                .get("/get-table?tableBucketARN=" + ENCODED_BUCKET_ARN + "&namespace=" + NAMESPACE + "&name=" + TABLE_NAME)
+        .then()
+                .statusCode(200)
+                .extract().path("tableARN");
+        String encodedTableArn = URLEncoder.encode(tableArn, StandardCharsets.UTF_8);
+
+        s3tables()
+                .urlEncodingEnabled(false)
+                .contentType(JSON_CONTENT_TYPE)
+                .body("{ \"tags\": { \"team\": \"data\", \"env\": \"dev\" } }")
+        .when()
+                .post("/tag/" + ENCODED_BUCKET_ARN)
+        .then()
+                .statusCode(200)
+                .body(equalTo("{}"));
+        s3tables()
+                .urlEncodingEnabled(false)
+                .contentType(JSON_CONTENT_TYPE)
+                .body("{ \"tags\": { \"owner\": \"alice\" } }")
+        .when()
+                .post("/tag/" + encodedTableArn)
+        .then()
+                .statusCode(200);
+
+        s3tables()
+                .urlEncodingEnabled(false)
+        .when()
+                .get("/tag/" + ENCODED_BUCKET_ARN)
+        .then()
+                .statusCode(200)
+                .contentType(containsString(JSON_CONTENT_TYPE))
+                .body("tags.team", equalTo("data"))
+                .body("tags.env", equalTo("dev"));
+        s3tables()
+                .urlEncodingEnabled(false)
+        .when()
+                .get("/tag/" + encodedTableArn)
+        .then()
+                .statusCode(200)
+                .body("tags.owner", equalTo("alice"))
+                .body("tags", not(hasKey("team")));
+
+        s3tables()
+                .urlEncodingEnabled(false)
+        .when()
+                .delete("/tag/" + ENCODED_BUCKET_ARN + "?tagKeys=env&tagKeys=absent")
+        .then()
+                .statusCode(204);
+        s3tables()
+                .urlEncodingEnabled(false)
+        .when()
+                .get("/tag/" + ENCODED_BUCKET_ARN)
+        .then()
+                .statusCode(200)
+                .body("tags.team", equalTo("data"))
+                .body("tags", not(hasKey("env")));
+    }
+
+    @Test
+    @Order(7)
+    void sdkReadsTheIdsOfTheBucketAndNamespaceAndTheNamespaceOwnerOnEveryOperationThatReturnsThem() {
+        try (S3TablesClient client = AwsTestClients.create(S3TablesClient.builder(), ACCOUNT_ID, Region.of(REGION))) {
+            GetTableBucketResponse bucket = client.getTableBucket(request -> request.tableBucketARN(BUCKET_ARN));
+            GetNamespaceResponse namespace = client.getNamespace(request -> request.tableBucketARN(BUCKET_ARN)
+                    .namespace(NAMESPACE));
+            GetTableResponse table = client.getTable(request -> request.tableBucketARN(BUCKET_ARN)
+                    .namespace(NAMESPACE).name(TABLE_NAME));
+            TableBucketSummary listedBucket = client.listTableBuckets(request -> request.prefix(BUCKET_NAME))
+                    .tableBuckets().stream().filter(summary -> BUCKET_NAME.equals(summary.name())).findFirst()
+                    .orElseThrow();
+            NamespaceSummary listedNamespace = client.listNamespaces(request -> request.tableBucketARN(BUCKET_ARN))
+                    .namespaces().stream().filter(summary -> summary.namespace().equals(List.of(NAMESPACE)))
+                    .findFirst().orElseThrow();
+            TableSummary listedTable = client.listTables(request -> request.tableBucketARN(BUCKET_ARN)).tables()
+                    .stream().filter(summary -> TABLE_NAME.equals(summary.name())
+                            && summary.namespace().equals(List.of(NAMESPACE)))
+                    .findFirst().orElseThrow();
+
+            assertThat(bucket.tableBucketId(), matchesPattern(UUID_FORM));
+            assertThat(namespace.namespaceId(), matchesPattern(UUID_FORM));
+            assertThat(namespace.namespaceId(), not(equalTo(bucket.tableBucketId())));
+            assertThat(List.of(listedBucket.tableBucketId(), namespace.tableBucketId(), table.tableBucketId(),
+                    listedNamespace.tableBucketId(), listedTable.tableBucketId()), everyItem(equalTo(bucket.tableBucketId())));
+            assertThat(List.of(table.namespaceId(), listedNamespace.namespaceId(), listedTable.namespaceId()),
+                    everyItem(equalTo(namespace.namespaceId())));
+            assertThat(List.of(namespace.createdBy(), namespace.ownerAccountId(), listedNamespace.createdBy(),
+                    listedNamespace.ownerAccountId()), everyItem(equalTo(ACCOUNT_ID)));
+        }
+    }
+
+    @Test
+    @Order(8)
+    void refusesTagsOnAnUnknownResourceReservedKeysAndMalformedBodies() {
+        s3tables()
+                .urlEncodingEnabled(false)
+        .when()
+                .get("/tag/" + URLEncoder.encode(BUCKET_ARN + "/table/unknown", StandardCharsets.UTF_8))
+        .then()
+                .statusCode(404)
+                .body("__type", equalTo("NotFoundException"))
+                .body("message", equalTo("The specified table does not exist."));
+        s3tables()
+                .urlEncodingEnabled(false)
+        .when()
+                .get("/tag/" + URLEncoder.encode(BUCKET_ARN + "-missing", StandardCharsets.UTF_8))
+        .then()
+                .statusCode(404)
+                .body("__type", equalTo("NotFoundException"))
+                .body("message", equalTo("The specified bucket does not exist."));
+
+        s3tables()
+                .urlEncodingEnabled(false)
+                .contentType(JSON_CONTENT_TYPE)
+                .body("{ \"tags\": { \"aws:team\": \"data\" } }")
+        .when()
+                .post("/tag/" + ENCODED_BUCKET_ARN)
+        .then()
+                .statusCode(400)
+                .body("__type", equalTo("BadRequestException"))
+                .body("message", equalTo("Tags beginning with 'aws:' are reserved for system use."));
+
+        for (String body : new String[] {"{ \"tags\": { \"rejected\": null } }", "{ \"tags\": { \"rejected\": 1 } }",
+                "{ \"tags\": [\"rejected\"] }", "{ \"tags\": \"rejected\" }", "{}"}) {
+            s3tables()
+                    .urlEncodingEnabled(false)
+                    .contentType(JSON_CONTENT_TYPE)
+                    .body(body)
+            .when()
+                    .post("/tag/" + ENCODED_BUCKET_ARN)
+            .then()
+                    .statusCode(400)
+                    .body("__type", equalTo("BadRequestException"));
+        }
+        s3tables()
+                .urlEncodingEnabled(false)
+        .when()
+                .get("/tag/" + ENCODED_BUCKET_ARN)
+        .then()
+                .statusCode(200)
+                .body("tags", not(hasKey("rejected")));
+
+        s3tables()
+                .urlEncodingEnabled(false)
+        .when()
+                .delete("/tag/" + ENCODED_BUCKET_ARN)
+        .then()
+                .statusCode(400)
+                .body("__type", equalTo("BadRequestException"));
     }
 }

@@ -7,8 +7,8 @@ package io.floci.aws.core.common;
  * individual failures, and is invoked from two call sites: {@code EmulatorLifecycle.onStop}
  * during the ShutdownEvent phase, before {@code StorageFactory.shutdownAll()}, so teardown
  * runs at a deterministic point and state changes made while stopping are still captured
- * by the final flush; and {@code EmulatorInfoController} on {@code /state/reset} and
- * {@code /state/nuke}, since those wipe the same tracking state these containers were
+ * by the final flush; and {@code EmulatorInfoController} on {@code /state/reset}, since
+ * that wipes the same tracking state these containers were
  * started against, and without this a reset would leave them running with nothing left
  * to reconcile them against. A {@code @PreDestroy} alone is not sufficient for the
  * shutdown case: bean destruction runs after the ShutdownEvent observers, when the
@@ -22,6 +22,14 @@ package io.floci.aws.core.common;
  * controller skips it once an earlier step threw and the pool would stay terminated for good.
  */
 public interface ContainerTeardown {
+
+    /**
+     * Tells this teardown that the coming {@link #beginTeardown()} and {@link #stopManagedContainers()} are the
+     * process shutdown, not a reset: nothing can end a use that is still running once the process exits.
+     * {@code EmulatorLifecycle.onStop} calls it on every teardown before preparing any of them.
+     */
+    default void beginShutdown() {
+    }
 
     /** Prevents new work before any service starts draining its containers. */
     default void beginTeardown() {

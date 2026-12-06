@@ -1,6 +1,6 @@
 package io.floci.aws.services.marketplace.model;
 
-import com.fasterxml.jackson.databind.JsonNode;
+import tools.jackson.databind.JsonNode;
 
 /** Immutable snapshot used to validate StartChangeSet idempotent retries. */
 public record MarketplaceChangeSetRequest(String clientRequestToken, JsonNode payload) {

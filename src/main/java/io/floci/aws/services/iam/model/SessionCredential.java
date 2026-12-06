@@ -5,7 +5,9 @@ import io.quarkus.runtime.annotations.RegisterForReflection;
 
 import java.time.Instant;
 import java.util.ArrayList;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Map;
 
 @RegisterForReflection
 @JsonIgnoreProperties(ignoreUnknown = true)
@@ -78,6 +80,40 @@ public class SessionCredential {
      * counting from the authentication itself.
      */
     private Instant mfaAuthenticatedAt;
+    /**
+     * The session tags this session was minted with, which its requests publish as
+     * {@code aws:PrincipalTag/<key>} beside the tags of the user or role it acts as. They are the
+     * session's own: "session tags are valid only for the current session", and a session carries
+     * them whether they came as a request member, as a SAML assertion's attributes or as a web
+     * identity token's claims. Empty for a session minted with none and for one stored before
+     * Floci recorded them.
+     */
+    private Map<String, String> sessionTags = new LinkedHashMap<>();
+    /**
+     * The keys among those session tags the session was asked to set as transitive, in the order
+     * the request named them: "if you set a tag key as transitive, the corresponding key and value
+     * passes to subsequent sessions in a role chain". A session assumed from this one inherits
+     * those tags and keeps their keys transitive, so a chain carries them all the way down. Empty
+     * for a session that named none, which is AWS's default: "if you choose not to specify a
+     * transitive tag key, then no tags are passed from this session to any subsequent sessions".
+     */
+    private List<String> transitiveTagKeys = new ArrayList<>();
+    /**
+     * The global keys this session's requests carry a value it was minted with as, each with the value: a session
+     * minted with a source identity carries it as {@code aws:SourceIdentity}, the key the generated
+     * {@code iam-authorized-actions.json} gives the value its operation set. "After a source identity is set, the
+     * aws:SourceIdentity key is present in all subsequent requests made during the role session", and the value
+     * "persists when a role is used to assume another role", so a session assumed from this one carries it too. Empty
+     * for a session minted with none and for one stored before Floci recorded them.
+     */
+    private Map<String, String> carriedKeys = new LinkedHashMap<>();
+    /**
+     * The identity provider a web identity session was opened through, as CloudTrail names it in
+     * {@code webIdFederationData.federatedProvider}: the IAM OIDC identity provider's ARN when the
+     * role's account has one for the token's issuer, and the issuer's name otherwise. Null for every
+     * other session, and for one stored before Floci recorded it.
+     */
+    private String webIdentityProvider;
 
     public SessionCredential() {}
 
@@ -200,5 +236,38 @@ public class SessionCredential {
 
     public void setMfaAuthenticatedAt(Instant mfaAuthenticatedAt) {
         this.mfaAuthenticatedAt = mfaAuthenticatedAt;
+    }
+
+    public Map<String, String> getSessionTags() {
+        return sessionTags;
+    }
+
+    public void setSessionTags(Map<String, String> sessionTags) {
+        this.sessionTags = sessionTags == null ? new LinkedHashMap<>() : new LinkedHashMap<>(sessionTags);
+    }
+
+    public List<String> getTransitiveTagKeys() {
+        return transitiveTagKeys;
+    }
+
+    public void setTransitiveTagKeys(List<String> transitiveTagKeys) {
+        this.transitiveTagKeys = transitiveTagKeys == null
+                ? new ArrayList<>() : new ArrayList<>(transitiveTagKeys);
+    }
+
+    public Map<String, String> getCarriedKeys() {
+        return carriedKeys;
+    }
+
+    public void setCarriedKeys(Map<String, String> carriedKeys) {
+        this.carriedKeys = carriedKeys == null ? new LinkedHashMap<>() : new LinkedHashMap<>(carriedKeys);
+    }
+
+    public String getWebIdentityProvider() {
+        return webIdentityProvider;
+    }
+
+    public void setWebIdentityProvider(String webIdentityProvider) {
+        this.webIdentityProvider = webIdentityProvider;
     }
 }

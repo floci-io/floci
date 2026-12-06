@@ -1,13 +1,15 @@
 package io.floci.aws.services.cloudformation.provisioners;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ObjectNode;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.services.cloudformation.model.StackResource;
 import io.floci.aws.services.iot.IotService;
 import io.floci.aws.services.iot.model.Thing;
 import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
+import org.mockito.InOrder;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.util.Map;
 import java.util.Set;
@@ -16,6 +18,7 @@ import static io.floci.aws.services.cloudformation.provisioners.IotCfnProvisione
 import static io.floci.aws.services.cloudformation.provisioners.IotCfnProvisionerTestSupport.ctx;
 import static io.floci.aws.services.cloudformation.provisioners.IotCfnProvisionerTestSupport.notFound;
 import static io.floci.aws.services.cloudformation.provisioners.IotCfnProvisionerTestSupport.resource;
+import static org.junit.jupiter.api.Assertions.assertAll;
 import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
@@ -25,6 +28,7 @@ import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.ArgumentMatchers.isNull;
 import static org.mockito.Mockito.doThrow;
+import static org.mockito.Mockito.inOrder;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
@@ -43,7 +47,7 @@ class IotThingCfnProvisionerTest {
 
     private final IotService iot = mock(IotService.class);
     private final IotCfnProvisioner provisioner = new IotCfnProvisioner(iot);
-    private final ObjectMapper mapper = new ObjectMapper();
+    private final ObjectMapper mapper = JacksonConfig.jsonMapper();
 
     private static Thing thing(String name, Map<String, String> attributes) {
         Thing thing = new Thing();
@@ -143,16 +147,80 @@ class IotThingCfnProvisionerTest {
     }
 
     @Test
-    void thingRenameCreatesTheReplacementThenDeletesThePriorThing() {
+    void thingRenameKeepsThePriorThingUntilUpdateCleanup() {
         when(iot.createThing(eq("sensor-2"), any(), eq(REGION))).thenReturn(thing("sensor-2", Map.of()));
         StackResource r = resource(TYPE, "Sensor");
+        r.setPhysicalId("sensor-1");
+        r.getAttributes().putAll(Map.of("Arn", ARN, "Id", THING_ID));
 
-        provisioner.provision(r, props("sensor-2", null), ctx("sensor-1"));
+        provisioner.provision(r, props("sensor-2", null), ctx("sensor-1", props("sensor-1", null)));
 
-        verify(iot).deleteThing("sensor-1", REGION);
+        verify(iot, never()).deleteThing("sensor-1", REGION);
         verify(iot, never()).updateThing(anyString(), any(), any(), anyString());
         assertEquals("sensor-2", r.getPhysicalId());
         assertEquals("arn:aws:iot:us-east-1:000000000000:thing/sensor-2", r.getAttributes().get("Arn"));
+
+        assertTrue(provisioner.completeUpdate(r).complete());
+
+        verify(iot).deleteThing("sensor-1", REGION);
+        verify(iot, never()).deleteThing("sensor-2", REGION);
+    }
+
+    @Test
+    void thingRenameRollbackDeletesTheReplacementAndKeepsThePriorThing() {
+        when(iot.createThing(eq("sensor-2"), any(), eq(REGION))).thenReturn(thing("sensor-2", Map.of()));
+        StackResource r = resource(TYPE, "Sensor");
+        r.setPhysicalId("sensor-1");
+        r.getAttributes().putAll(Map.of("Arn", ARN, "Id", THING_ID));
+
+        provisioner.provision(r, props("sensor-2", null), ctx("sensor-1", props("sensor-1", null)));
+        boolean rolledBack = provisioner.rollbackUpdate(r);
+
+        assertAll(
+                () -> verify(iot).deleteThing("sensor-2", REGION),
+                () -> verify(iot, never()).deleteThing("sensor-1", REGION));
+        assertTrue(rolledBack);
+        assertEquals("sensor-1", r.getPhysicalId());
+    }
+
+    @Test
+    void thingRenameRollbackPreservesAnExistingTargetThing() {
+        Map<String, String> attributes = Map.of("Model", "M2");
+        Thing existing = thing("sensor-2", attributes);
+        when(iot.describeThing("sensor-2", REGION)).thenReturn(existing);
+        when(iot.createThing("sensor-2", attributes, REGION)).thenReturn(existing);
+        StackResource r = resource(TYPE, "Sensor");
+        r.setPhysicalId("sensor-1");
+        r.getAttributes().putAll(Map.of("Arn", ARN, "Id", THING_ID));
+
+        provisioner.provision(r, props("sensor-2", attributes), ctx("sensor-1", props("sensor-1", null)));
+        assertEquals("sensor-2", r.getPhysicalId());
+        boolean rolledBack = provisioner.rollbackUpdate(r);
+
+        assertAll(
+                () -> verify(iot, never()).deleteThing("sensor-2", REGION),
+                () -> assertTrue(rolledBack),
+                () -> assertEquals("sensor-1", r.getPhysicalId()),
+                () -> assertEquals(Map.of("Arn", ARN, "Id", THING_ID), r.getAttributes()));
+    }
+
+    @Test
+    void thingUpdateReplacesThePriorThingWhenUnchangedPropertiesResolveToADifferentName() {
+        when(iot.createThing("sensor-b", Map.of(), REGION)).thenReturn(thing("sensor-b", Map.of()));
+        StackResource r = resource(TYPE, "Sensor");
+        r.setPhysicalId("sensor-a");
+        ObjectNode properties = props("sensor-b", null);
+
+        provisioner.provision(r, properties, ctx("sensor-a", properties.deepCopy()));
+        provisioner.completeUpdate(r);
+
+        InOrder calls = inOrder(iot);
+        calls.verify(iot).createThing("sensor-b", Map.of(), REGION);
+        calls.verify(iot).deleteThing("sensor-a", REGION);
+        verify(iot, never()).updateThing(anyString(), any(), any(), anyString());
+        assertEquals("sensor-b", r.getPhysicalId());
+        assertEquals("arn:aws:iot:us-east-1:000000000000:thing/sensor-b", r.getAttributes().get("Arn"));
+        assertEquals(THING_ID, r.getAttributes().get("Id"));
     }
 
     @Test
@@ -160,9 +228,13 @@ class IotThingCfnProvisionerTest {
         when(iot.createThing(eq("sensor-2"), any(), eq(REGION))).thenReturn(thing("sensor-2", Map.of()));
         doThrow(notFound("Thing")).when(iot).deleteThing("sensor-1", REGION);
         StackResource r = resource(TYPE, "Sensor");
+        r.setPhysicalId("sensor-1");
 
-        assertDoesNotThrow(() -> provisioner.provision(r, props("sensor-2", null), ctx("sensor-1")));
+        assertDoesNotThrow(() -> provisioner.provision(r, props("sensor-2", null),
+                ctx("sensor-1", props("sensor-1", null))));
+        assertDoesNotThrow(() -> provisioner.completeUpdate(r));
 
+        verify(iot).deleteThing("sensor-1", REGION);
         assertEquals("sensor-2", r.getPhysicalId());
     }
 
@@ -173,9 +245,13 @@ class IotThingCfnProvisionerTest {
         when(iot.createThing(eq("sensor-2"), any(), eq(REGION))).thenReturn(thing("sensor-2", Map.of()));
         doThrow(new AwsException("InvalidRequestException", "Cannot delete", 400)).when(iot).deleteThing("sensor-1", REGION);
         StackResource r = resource(TYPE, "Sensor");
+        r.setPhysicalId("sensor-1");
 
-        assertDoesNotThrow(() -> provisioner.provision(r, props("sensor-2", null), ctx("sensor-1")));
+        assertDoesNotThrow(() -> provisioner.provision(r, props("sensor-2", null),
+                ctx("sensor-1", props("sensor-1", null))));
+        assertDoesNotThrow(() -> provisioner.completeUpdate(r));
 
+        verify(iot).deleteThing("sensor-1", REGION);
         assertEquals("sensor-2", r.getPhysicalId());
     }
 

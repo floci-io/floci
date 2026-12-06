@@ -1,6 +1,5 @@
 package io.floci.aws.services.lambda.runtime;
 
-import io.floci.aws.core.common.port.PortAllocator;
 import io.vertx.core.Vertx;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
@@ -19,10 +18,10 @@ public class RuntimeApiServerFactory {
     private static final Logger LOG = Logger.getLogger(RuntimeApiServerFactory.class);
 
     private final Vertx vertx;
-    private final PortAllocator portAllocator;
+    private final RuntimeApiPortAllocator portAllocator;
 
     @Inject
-    public RuntimeApiServerFactory(Vertx vertx, PortAllocator portAllocator) {
+    public RuntimeApiServerFactory(Vertx vertx, RuntimeApiPortAllocator portAllocator) {
         this.vertx = vertx;
         this.portAllocator = portAllocator;
     }

@@ -1,7 +1,7 @@
 package io.floci.aws.services.lambdaweb;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
 import io.floci.aws.config.EmulatorConfig;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.services.iam.IamPolicyEvaluator;
 import io.floci.aws.services.iam.IamService;
 import io.floci.aws.services.iam.IamService.CallerArns;
@@ -12,11 +12,13 @@ import io.floci.aws.services.lambdaweb.LambdaWebIamAuth.Inbound;
 import io.floci.aws.services.lambdaweb.LambdaWebService.WebFunctionTarget;
 import io.floci.aws.services.lambdaweb.model.WebFunction;
 import io.floci.aws.services.lambdaweb.model.WebFunctionEndpoint;
+import io.floci.aws.testing.ParallelLocks;
 import io.netty.handler.codec.http.QueryStringDecoder;
 import io.vertx.core.MultiMap;
 import jakarta.enterprise.inject.Instance;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.parallel.ResourceLock;
 
 import java.time.Duration;
 import java.time.Instant;
@@ -37,6 +39,7 @@ import static org.mockito.Mockito.RETURNS_DEEP_STUBS;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
 
+@ResourceLock(ParallelLocks.PORTS)
 class LambdaWebIamAuthTest {
 
     private static final String ACCOUNT = "111111111111";
@@ -56,7 +59,7 @@ class LambdaWebIamAuthTest {
     @SuppressWarnings("unchecked")
     private final Instance<ScpProvider> scpProvider = mock(Instance.class);
     private final LambdaWebIamAuth iamAuth = new LambdaWebIamAuth(config, iamService,
-            new IamPolicyEvaluator(new ObjectMapper()), scpProvider);
+            new IamPolicyEvaluator(JacksonConfig.jsonMapper()), scpProvider);
     private final WebFunction function = new WebFunction();
     private final WebFunctionEndpoint endpoint = new WebFunctionEndpoint();
 
@@ -308,7 +311,7 @@ class LambdaWebIamAuthTest {
         Map<String, String> forged = new HashMap<>(iamAuth.cloudFrontSignature(DISTRIBUTION_ARN));
         forged.put("lambda-web-cloudfront-key", "0".repeat(64));
         assertFalse(allowsCloudFront(forged));
-        LambdaWebIamAuth another = new LambdaWebIamAuth(config, iamService, new IamPolicyEvaluator(new ObjectMapper()),
+        LambdaWebIamAuth another = new LambdaWebIamAuth(config, iamService, new IamPolicyEvaluator(JacksonConfig.jsonMapper()),
                 scpProvider);
         assertFalse(allowsCloudFront(another.cloudFrontSignature(DISTRIBUTION_ARN)));
         assertFalse(allowsCloudFront(iamAuth.cloudFrontSignature("E2EXAMPLE")));

@@ -1,8 +1,7 @@
 package io.floci.aws.services.ses;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
 import io.floci.aws.core.common.AwsException;
-import io.floci.aws.core.storage.InMemoryStorage;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.services.ses.model.Contact;
 import io.floci.aws.services.ses.model.EmailContent;
 import io.floci.aws.services.ses.model.ListManagementOptions;
@@ -10,9 +9,13 @@ import io.floci.aws.services.ses.model.MessageHeader;
 import io.floci.aws.services.ses.model.SendEmailRequest;
 import io.floci.aws.services.ses.model.Topic;
 import io.floci.aws.services.ses.model.TopicPreference;
+import io.floci.aws.testing.ParallelLocks;
+import io.floci.core.storage.InMemoryStorage;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
+import org.junit.jupiter.api.parallel.ResourceAccessMode;
+import org.junit.jupiter.api.parallel.ResourceLock;
 import org.mockito.ArgumentCaptor;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
@@ -34,6 +37,7 @@ import static org.mockito.Mockito.verify;
  * mock to observe exactly which recipients survive suppression.
  */
 @ExtendWith(MockitoExtension.class)
+@ResourceLock(value = ParallelLocks.PORTS, mode = ResourceAccessMode.READ)
 class SesServiceListManagementTest {
 
     private static final String REGION = "us-east-1";
@@ -277,7 +281,7 @@ class SesServiceListManagementTest {
     @Test
     void applyTemplateData_leavesUnsubscribePlaceholderIntact() {
         String rendered = SesTemplateService.applyTemplateData("<p>{{amazonSESUnsubscribeUrl}} {{name}}</p>",
-                new ObjectMapper().createObjectNode().put("name", "Bob"));
+                JacksonConfig.jsonMapper().createObjectNode().put("name", "Bob"));
         assertEquals("<p>{{amazonSESUnsubscribeUrl}} Bob</p>", rendered);
     }
 }

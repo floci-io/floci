@@ -1,9 +1,7 @@
 package io.floci.aws.services.lambda;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ArrayNode;
-import com.fasterxml.jackson.databind.node.ObjectNode;
 import io.floci.aws.core.common.AwsArnUtils;
+import io.floci.aws.core.common.MediaTypes;
 import io.floci.aws.core.common.PaginatedResult;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.services.lambda.model.LambdaLayerVersion;
@@ -22,6 +20,9 @@ import jakarta.ws.rs.core.HttpHeaders;
 import jakarta.ws.rs.core.MediaType;
 import jakarta.ws.rs.core.Response;
 import jakarta.ws.rs.core.UriInfo;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ArrayNode;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.util.Map;
 
@@ -34,9 +35,12 @@ import java.util.Map;
  * DeleteLayerVersion:   DELETE /2018-10-31/layers/{LayerName}/versions/{VersionNumber}
  * ListLayers:           GET    /2018-10-31/layers
  * GetLayerVersionByArn: GET    /2018-10-31/layers?find=LayerVersion&Arn={arn}
+ * AddLayerVersionPermission:    POST   /2018-10-31/layers/{LayerName}/versions/{VersionNumber}/policy
+ * GetLayerVersionPolicy:        GET    /2018-10-31/layers/{LayerName}/versions/{VersionNumber}/policy
+ * RemoveLayerVersionPermission: DELETE /2018-10-31/layers/{LayerName}/versions/{VersionNumber}/policy/{StatementId}
  */
 @Path("/2018-10-31")
-@Produces(MediaType.APPLICATION_JSON)
+@Produces(MediaTypes.APPLICATION_JSON_UTF8)
 @Consumes(MediaType.APPLICATION_JSON)
 public class LambdaLayerController {
 
@@ -44,16 +48,19 @@ public class LambdaLayerController {
 
     private final ObjectMapper objectMapper;
     private final LambdaLayerService layerService;
+    private final LambdaLayerPolicyService policyService;
     private final RegionResolver regionResolver;
     private final PreSignedUrlGenerator presignGenerator;
 
     @Inject
     public LambdaLayerController(ObjectMapper objectMapper,
                                  LambdaLayerService layerService,
+                                 LambdaLayerPolicyService policyService,
                                  RegionResolver regionResolver,
                                  PreSignedUrlGenerator presignGenerator) {
         this.objectMapper = objectMapper;
         this.layerService = layerService;
+        this.policyService = policyService;
         this.regionResolver = regionResolver;
         this.presignGenerator = presignGenerator;
     }
@@ -108,6 +115,48 @@ public class LambdaLayerController {
                                        @Context HttpHeaders headers) {
         String region = regionResolver.resolveRegion(headers);
         layerService.deleteLayerVersion(region, layerName, versionNumber);
+        return Response.noContent().build();
+    }
+
+    @POST
+    @Path("/layers/{layerName}/versions/{versionNumber}/policy")
+    public Response addLayerVersionPermission(@PathParam("layerName") String layerName,
+                                              @PathParam("versionNumber") long versionNumber,
+                                              @QueryParam("RevisionId") String revisionId,
+                                              @Context HttpHeaders headers,
+                                              Map<String, Object> request) {
+        String region = regionResolver.resolveRegion(headers);
+        LambdaLayerPolicyService.Added added = policyService.addLayerVersionPermission(region, layerName,
+                versionNumber, request, revisionId);
+        ObjectNode root = objectMapper.createObjectNode();
+        root.put("Statement", added.statement());
+        root.put("RevisionId", added.revisionId());
+        return Response.status(201).entity(root).build();
+    }
+
+    @GET
+    @Path("/layers/{layerName}/versions/{versionNumber}/policy")
+    public Response getLayerVersionPolicy(@PathParam("layerName") String layerName,
+                                          @PathParam("versionNumber") long versionNumber,
+                                          @Context HttpHeaders headers) {
+        String region = regionResolver.resolveRegion(headers);
+        LambdaLayerPolicyService.Policy policy = policyService.getLayerVersionPolicy(region, layerName,
+                versionNumber);
+        ObjectNode root = objectMapper.createObjectNode();
+        root.put("Policy", policy.policy());
+        root.put("RevisionId", policy.revisionId());
+        return Response.ok(root).build();
+    }
+
+    @DELETE
+    @Path("/layers/{layerName}/versions/{versionNumber}/policy/{statementId}")
+    public Response removeLayerVersionPermission(@PathParam("layerName") String layerName,
+                                                 @PathParam("versionNumber") long versionNumber,
+                                                 @PathParam("statementId") String statementId,
+                                                 @QueryParam("RevisionId") String revisionId,
+                                                 @Context HttpHeaders headers) {
+        String region = regionResolver.resolveRegion(headers);
+        policyService.removeLayerVersionPermission(region, layerName, versionNumber, statementId, revisionId);
         return Response.noContent().build();
     }
 

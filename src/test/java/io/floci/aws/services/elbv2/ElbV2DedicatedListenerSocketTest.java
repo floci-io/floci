@@ -1,0 +1,341 @@
+package io.floci.aws.services.elbv2;
+
+import io.floci.aws.config.EmulatorConfig;
+import io.floci.aws.config.TlsProxyServer;
+import io.floci.aws.core.common.CertificateReferenceResolver;
+import io.floci.aws.core.common.CertificateReferenceResolver.CertificateMaterial;
+import io.floci.aws.core.common.Pem;
+import io.floci.aws.services.acm.CertificateGenerator;
+import io.floci.aws.services.acm.model.KeyAlgorithm;
+import io.floci.aws.services.elbv2.model.Action;
+import io.floci.aws.services.elbv2.model.Listener;
+import io.floci.aws.services.elbv2.model.LoadBalancer;
+import io.floci.aws.services.elbv2.model.Rule;
+import io.floci.aws.services.elbv2.model.TargetDescription;
+import io.floci.aws.services.elbv2.model.TargetGroup;
+import io.floci.aws.testing.ParallelLocks;
+import io.floci.aws.testutil.FreePorts;
+import io.vertx.core.Vertx;
+import io.vertx.core.buffer.Buffer;
+import io.vertx.core.net.NetServer;
+import io.vertx.core.net.NetServerOptions;
+import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.parallel.ResourceLock;
+
+import javax.net.ssl.SNIHostName;
+import javax.net.ssl.SSLContext;
+import javax.net.ssl.SSLParameters;
+import javax.net.ssl.SSLSocket;
+import javax.net.ssl.TrustManager;
+import javax.net.ssl.X509TrustManager;
+import java.io.IOException;
+import java.io.InputStream;
+import java.io.OutputStream;
+import java.net.ConnectException;
+import java.net.InetAddress;
+import java.net.InetSocketAddress;
+import java.net.Socket;
+import java.nio.charset.StandardCharsets;
+import java.security.cert.X509Certificate;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.concurrent.TimeUnit;
+
+import static io.floci.aws.services.elbv2.ElbV2PublicationTestSupport.publishRuntime;
+import static io.floci.aws.services.elbv2.ElbV2PublicationTestSupport.removeRuntime;
+import static org.awaitility.Awaitility.await;
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNotEquals;
+import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.mockito.ArgumentMatchers.anyInt;
+import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.RETURNS_DEEP_STUBS;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.when;
+
+/**
+ * A listener's own socket, which its load balancer's node relays forward to: it serves that listener alone, whatever
+ * other listeners share its port on Floci's address.
+ */
+@ResourceLock(ParallelLocks.PORTS)
+class ElbV2DedicatedListenerSocketTest {
+
+    private static final String REGION = "us-east-1";
+    private static final String ACCOUNT = "000000000000";
+
+    private Vertx vertx;
+    private ElbV2DataPlane plane;
+    private int sharedPort;
+
+    @BeforeEach
+    void setUp() throws IOException {
+        vertx = Vertx.vertx();
+        plane = new ElbV2DataPlane();
+        plane.vertx = vertx;
+        plane.config = mock(EmulatorConfig.class, RETURNS_DEEP_STUBS);
+        when(plane.config.services().elbv2().mock()).thenReturn(false);
+        when(plane.config.services().elbv2().backendKeepAliveTimeoutSeconds()).thenReturn(60);
+        when(plane.config.port()).thenReturn(4566);
+        plane.tlsProxyServer = mock(TlsProxyServer.class);
+        when(plane.tlsProxyServer.reservesPort(anyInt())).thenReturn(false);
+        plane.elbV2Service = mock(ElbV2Service.class);
+        plane.healthChecker = mock(ElbV2HealthChecker.class);
+        plane.certificateResolver = mock(CertificateReferenceResolver.class);
+        plane.init();
+        sharedPort = FreePorts.anyInterfacePort();
+    }
+
+    @AfterEach
+    void tearDown() throws Exception {
+        plane.shutdown();
+        vertx.close().toCompletionStage().toCompletableFuture().get(10, TimeUnit.SECONDS);
+    }
+
+    @Test
+    void anHttpListenersOwnSocketServesItWhateverTheHostHeader() throws Exception {
+        Listener a = listener("a", "HTTP");
+        Listener b = listener("b", "HTTP");
+        publishRuntime(plane, a, REGION, null, List.of(fixedResponse(a, "from a")));
+        publishRuntime(plane, b, REGION, null, List.of(fixedResponse(b, "from b")));
+
+        int portA = plane.dedicatedPort(a.getListenerArn(), port -> false);
+        int portB = plane.dedicatedPort(b.getListenerArn(), port -> false);
+
+        assertNotEquals(portA, portB);
+        assertTrue(httpGet(portA, "unrelated.example").endsWith("from a"));
+        assertTrue(httpGet(portB, "unrelated.example").endsWith("from b"));
+        assertEquals(portA, plane.dedicatedPort(a.getListenerArn(), port -> false));
+    }
+
+    @Test
+    void aTcpListenerParkedOnTheSharedPortIsRelayedThroughItsOwnSocket() throws Exception {
+        Listener a = listener("a", "TCP");
+        Listener b = listener("b", "TCP");
+        publishRuntime(plane, a, REGION, null, List.of(forward(a, targetGroup("tg-a", target("A")))));
+        publishRuntime(plane, b, REGION, null, List.of(forward(b, targetGroup("tg-b", target("B")))));
+
+        assertEquals("A", readGreeting(plane.dedicatedPort(a.getListenerArn(), port -> false)));
+        assertEquals("B", readGreeting(plane.dedicatedPort(b.getListenerArn(), port -> false)));
+    }
+
+    @Test
+    void anHttpsListenersOwnSocketServesItsCertificateAndTheNextOneItIsGiven() throws Exception {
+        CertificateGenerator.GeneratedCertificate first = certificate("first.example.test");
+        CertificateGenerator.GeneratedCertificate second = certificate("second.example.test");
+        Listener a = listener("a", "HTTPS");
+        a.setDefaultCertificate("arn:aws:acm:us-east-1:000000000000:certificate/first");
+        when(plane.certificateResolver.publishedMaterial(anyString(), eq(REGION),
+                eq("arn:aws:acm:us-east-1:000000000000:certificate/first")))
+                .thenReturn(material("first", first));
+        when(plane.certificateResolver.publishedMaterial(anyString(), eq(REGION),
+                eq("arn:aws:acm:us-east-1:000000000000:certificate/second")))
+                .thenReturn(material("second", second));
+        publishRuntime(plane, a, REGION, null, List.of(fixedResponse(a, "secure")));
+
+        int port = plane.dedicatedPort(a.getListenerArn(), candidate -> false);
+        assertEquals(Pem.parseCertificate(first.certificatePem()), serverCertificate(port, "first.example.test"));
+
+        a.setDefaultCertificate("arn:aws:acm:us-east-1:000000000000:certificate/second");
+        publishRuntime(plane, a, REGION, sharedPort, List.of(fixedResponse(a, "secure")));
+
+        assertEquals(Pem.parseCertificate(second.certificatePem()), serverCertificate(port, "second.example.test"));
+        assertEquals(port, plane.dedicatedPort(a.getListenerArn(), candidate -> false));
+    }
+
+    @Test
+    void aListenerThatChangesProtocolGetsANewSocketAndTheOldOneCloses() throws Exception {
+        Listener a = listener("a", "HTTP");
+        publishRuntime(plane, a, REGION, null, List.of(forward(a, targetGroup("tg-a", target("A")))));
+        int httpPort = plane.dedicatedPort(a.getListenerArn(), port -> false);
+
+        a.setProtocol("TCP");
+        publishRuntime(plane, a, REGION, sharedPort, List.of(forward(a, targetGroup("tg-a", target("A")))));
+        int tcpPort = plane.dedicatedPort(a.getListenerArn(), port -> false);
+
+        assertNotEquals(httpPort, tcpPort);
+        assertEquals("A", readGreeting(tcpPort));
+        assertRefused(httpPort);
+    }
+
+    @Test
+    void aDeletedListenersSocketClosesAndItHasNoneAfter() throws Exception {
+        Listener a = listener("a", "HTTP");
+        publishRuntime(plane, a, REGION, null, List.of(fixedResponse(a, "from a")));
+        int port = plane.dedicatedPort(a.getListenerArn(), candidate -> false);
+
+        removeRuntime(plane, a.getListenerArn(), sharedPort);
+
+        assertRefused(port);
+        assertEquals(-1, plane.dedicatedPort(a.getListenerArn(), candidate -> false));
+    }
+
+    @Test
+    void aPortARelayStillForwardsToIsPassedOver() throws Exception {
+        Listener a = listener("a", "HTTP");
+        publishRuntime(plane, a, REGION, null, List.of(fixedResponse(a, "from a")));
+        List<Integer> offered = new ArrayList<>();
+
+        int port = plane.dedicatedPort(a.getListenerArn(), candidate -> {
+            offered.add(candidate);
+            return offered.size() == 1;
+        });
+
+        assertEquals(2, offered.size());
+        assertNotEquals(offered.get(0), offered.get(1));
+        assertEquals(offered.get(1), port);
+        assertTrue(httpGet(port, "any").endsWith("from a"));
+    }
+
+    @Test
+    void aResetClosesEveryListenersOwnSocket() throws Exception {
+        Listener a = listener("a", "HTTP");
+        publishRuntime(plane, a, REGION, null, List.of(fixedResponse(a, "from a")));
+        int port = plane.dedicatedPort(a.getListenerArn(), candidate -> false);
+
+        plane.clear();
+
+        assertRefused(port);
+    }
+
+    @Test
+    void aListenerWithNoBindingHasNoSocket() {
+        assertEquals(-1, plane.dedicatedPort("arn:aws:elasticloadbalancing:us-east-1:000000000000:listener/app/"
+                + "none/1/2", port -> false));
+    }
+
+    private Listener listener(String name, String protocol) {
+        String lbArn = "arn:aws:elasticloadbalancing:us-east-1:" + ACCOUNT + ":loadbalancer/net/" + name + "/1";
+        LoadBalancer lb = new LoadBalancer();
+        lb.setLoadBalancerArn(lbArn);
+        lb.setDnsName(name + "-1.elb.localhost.floci.io");
+        when(plane.elbV2Service.getLoadBalancer(REGION, lbArn)).thenReturn(lb);
+        Listener listener = new Listener();
+        listener.setListenerArn("arn:aws:elasticloadbalancing:us-east-1:" + ACCOUNT + ":listener/net/" + name
+                + "/1/" + name);
+        listener.setLoadBalancerArn(lbArn);
+        listener.setPort(sharedPort);
+        listener.setProtocol(protocol);
+        return listener;
+    }
+
+    private static Rule fixedResponse(Listener listener, String body) {
+        Action action = new Action();
+        action.setType("fixed-response");
+        action.setFixedResponseStatusCode("200");
+        action.setFixedResponseMessageBody(body);
+        return defaultRule(listener, action);
+    }
+
+    private static Rule forward(Listener listener, TargetGroup targetGroup) {
+        Action action = new Action();
+        action.setType("forward");
+        action.setTargetGroupArn(targetGroup.getTargetGroupArn());
+        return defaultRule(listener, action);
+    }
+
+    private static Rule defaultRule(Listener listener, Action action) {
+        Rule rule = new Rule();
+        rule.setRuleArn(listener.getListenerArn().replace(":listener/", ":listener-rule/") + "/default");
+        rule.setListenerArn(listener.getListenerArn());
+        rule.setPriority("default");
+        rule.setDefault(true);
+        rule.setActions(List.of(action));
+        rule.setConditions(List.of());
+        return rule;
+    }
+
+    private TargetGroup targetGroup(String name, int targetPort) {
+        TargetGroup group = new TargetGroup();
+        group.setTargetGroupArn("arn:aws:elasticloadbalancing:us-east-1:" + ACCOUNT + ":targetgroup/" + name + "/1");
+        group.setTargetType("ip");
+        group.setProtocol("TCP");
+        group.setPort(targetPort);
+        TargetDescription target = new TargetDescription();
+        target.setId("127.0.0.1");
+        target.setPort(targetPort);
+        group.setTargets(List.of(target));
+        when(plane.elbV2Service.getTargetGroup(REGION, group.getTargetGroupArn())).thenReturn(group);
+        return group;
+    }
+
+    /** A target that greets each connection with {@code greeting} and closes it. */
+    private int target(String greeting) throws Exception {
+        NetServer server = vertx.createNetServer(new NetServerOptions()
+                .setHost(InetAddress.getLoopbackAddress().getHostAddress()).setPort(0));
+        server.connectHandler(socket -> socket.end(Buffer.buffer(greeting)));
+        return server.listen().toCompletionStage().toCompletableFuture().get(10, TimeUnit.SECONDS).actualPort();
+    }
+
+    private static String readGreeting(int port) throws IOException {
+        try (Socket socket = new Socket()) {
+            socket.connect(new InetSocketAddress(InetAddress.getLoopbackAddress(), port), 5000);
+            socket.setSoTimeout(5000);
+            return new String(socket.getInputStream().readAllBytes(), StandardCharsets.UTF_8);
+        }
+    }
+
+    private static String httpGet(int port, String host) throws IOException {
+        try (Socket socket = new Socket()) {
+            socket.connect(new InetSocketAddress(InetAddress.getLoopbackAddress(), port), 5000);
+            socket.setSoTimeout(5000);
+            OutputStream out = socket.getOutputStream();
+            out.write(("GET / HTTP/1.1\r\nHost: " + host + "\r\nConnection: close\r\n\r\n")
+                    .getBytes(StandardCharsets.US_ASCII));
+            out.flush();
+            InputStream in = socket.getInputStream();
+            return new String(in.readAllBytes(), StandardCharsets.UTF_8);
+        }
+    }
+
+    /** The socket closes on its event loop, a moment after the call that closes it returns. */
+    private static void assertRefused(int port) {
+        await().atMost(10, TimeUnit.SECONDS).untilAsserted(() -> assertThrows(ConnectException.class, () -> {
+            try (Socket socket = new Socket()) {
+                socket.connect(new InetSocketAddress(InetAddress.getLoopbackAddress(), port), 5000);
+            }
+        }));
+    }
+
+    private static X509Certificate serverCertificate(int port, String serverName) throws Exception {
+        SSLContext context = SSLContext.getInstance("TLS");
+        context.init(null, new TrustManager[] {new TrustingManager()}, null);
+        try (SSLSocket socket = (SSLSocket) context.getSocketFactory().createSocket()) {
+            socket.connect(new InetSocketAddress(InetAddress.getLoopbackAddress(), port), 5000);
+            socket.setSoTimeout(5000);
+            SSLParameters parameters = socket.getSSLParameters();
+            parameters.setServerNames(List.of(new SNIHostName(serverName)));
+            socket.setSSLParameters(parameters);
+            socket.startHandshake();
+            return (X509Certificate) socket.getSession().getPeerCertificates()[0];
+        }
+    }
+
+    private static CertificateGenerator.GeneratedCertificate certificate(String host) {
+        return new CertificateGenerator().generateSelfSignedCertificate(host, List.of(), KeyAlgorithm.RSA_2048);
+    }
+
+    private static CertificateMaterial material(String name, CertificateGenerator.GeneratedCertificate pair) {
+        return new CertificateMaterial("arn:aws:acm:us-east-1:000000000000:certificate/" + name,
+                pair.certificatePem(), pair.privateKeyPem(), null);
+    }
+
+    /** Trusts the listener's self-signed certificate, which is what the test reads back. */
+    private static final class TrustingManager implements X509TrustManager {
+        @Override
+        public void checkClientTrusted(X509Certificate[] chain, String authType) {
+        }
+
+        @Override
+        public void checkServerTrusted(X509Certificate[] chain, String authType) {
+        }
+
+        @Override
+        public X509Certificate[] getAcceptedIssuers() {
+            return new X509Certificate[0];
+        }
+    }
+}

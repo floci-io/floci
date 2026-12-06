@@ -1,6 +1,6 @@
 package io.floci.aws.services.stepfunctions;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
@@ -73,7 +73,7 @@ class StepFunctionsServiceStartExecutionExpressTest {
         // invokes it explicitly (mirroring what AslExecutor would do on the worker thread).
         executor = mock(AslExecutor.class);
         StepFunctionsService svc =
-                new StepFunctionsService(factory, region, executor, new ObjectMapper(), mock(SfnMockLoader.class),
+                new StepFunctionsService(factory, region, executor, JacksonConfig.jsonMapper(), mock(SfnMockLoader.class),
                 mock(StepFunctionsEventPublisher.class));
 
         StateMachine sm = new StateMachine();

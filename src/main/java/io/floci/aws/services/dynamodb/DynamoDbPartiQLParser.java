@@ -1,13 +1,16 @@
 package io.floci.aws.services.dynamodb;
 
-import com.fasterxml.jackson.databind.JsonNode;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JsonNodes;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.node.JsonNodeFactory;
 
 import java.math.BigDecimal;
 import java.math.BigInteger;
 import java.math.MathContext;
 import java.math.RoundingMode;
 import java.util.*;
+import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Consumer;
 import java.util.stream.Collectors;
 import java.util.stream.Stream;
@@ -123,29 +126,59 @@ public class DynamoDbPartiQLParser {
         }
     }
 
+    /** A statement's verb and the table and index it acts on. */
+    public record StatementTarget(String verb, String table, String index) {
+    }
+
     /**
-     * The IAM action for a single statement, using the same keyword tokens as execution. A statement
-     * the tokenizer refuses has no action here, so it is authorized as ExecuteStatement and the
-     * handler reports why it is malformed, as {@link #extractTable} leaves it.
+     * The verb of a single statement and the table and index it names, as execution parses it once its FROM clause
+     * checks pass, before it binds the request's parameters or checks the statement's terms: {@code SELECT},
+     * {@code INSERT}, {@code UPDATE} or {@code DELETE}, and for an {@code EXISTS} statement those of "the SELECT
+     * statement that the function evaluates"
+     * (https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/ql-functions.exists.html). A statement whose
+     * FROM clause execution refuses is read from its keyword tokens, with no index (an update may lead with
+     * {@code FROM}). Empty for a statement the tokenizer refuses or of any other verb, or one naming no table, which
+     * the handler refuses after the credential and policy checks.
      */
-    public static String iamAction(String statement) {
+    public static Optional<StatementTarget> target(String statement) {
         if (statement == null || statement.isBlank()) {
-            return null;
+            return Optional.empty();
+        }
+        AtomicReference<Stmt> reached = new AtomicReference<>();
+        try {
+            parse(statement, List.of(), true, reached::set);
+        } catch (Exception ignored) {
+            // Execution checks the statement's terms against the request's parameters after its target, and reports a
+            // malformed statement after the credential and policy checks have run.
+        }
+        if (reached.get() != null) {
+            StatementTarget target = switch (reached.get()) {
+                case Stmt.Select select -> new StatementTarget("SELECT", select.table(), select.index());
+                case Stmt.Insert insert -> new StatementTarget("INSERT", insert.table(), null);
+                case Stmt.Update update -> new StatementTarget("UPDATE", update.table(), update.index());
+                case Stmt.Delete delete -> new StatementTarget("DELETE", delete.table(), delete.index());
+                case Stmt.Exists exists -> new StatementTarget("SELECT", exists.table(), exists.select().index());
+            };
+            return target.table() == null || target.table().isEmpty() ? Optional.empty()
+                    : Optional.of(new StatementTarget(target.verb(), target.table(),
+                            target.index() == null || target.index().isEmpty() ? null : target.index()));
         }
         List<Token> tokens;
         try {
             tokens = tokenize(statement.trim());
         } catch (Exception ignored) {
-            // Execution reports malformed statements after credential and policy checks have run.
-            return null;
+            return Optional.empty();
         }
-        return switch (tokens.getFirst().type()) {
-            case SELECT -> "dynamodb:PartiQLSelect";
-            case INSERT -> "dynamodb:PartiQLInsert";
-            case UPDATE, FROM -> "dynamodb:PartiQLUpdate";
-            case DELETE -> "dynamodb:PartiQLDelete";
+        String verb = switch (tokens.getFirst().type()) {
+            case SELECT -> "SELECT";
+            case INSERT -> "INSERT";
+            case UPDATE, FROM -> "UPDATE";
+            case DELETE -> "DELETE";
             default -> null;
         };
+        String table = extractTable(statement);
+        return verb == null || table == null || table.isEmpty() ? Optional.empty()
+                : Optional.of(new StatementTarget(verb, table, null));
     }
 
     /**
@@ -294,6 +327,7 @@ public class DynamoDbPartiQLParser {
             }
             if (c == '\'') {
                 StringBuilder text = new StringBuilder();
+                int quoteStart = i;
                 i++;
                 while (i < n && (input.charAt(i) != '\'' || (i + 1 < n && input.charAt(i + 1) == '\''))) {
                     text.append(input.charAt(i));
@@ -302,7 +336,7 @@ public class DynamoDbPartiQLParser {
                 if (i >= n) {
                     throw validationEx(NOT_WELL_FORMED);
                 }
-                tokens.add(new Token(TType.STRING, text.toString()));
+                tokens.add(new Token(TType.STRING, text.toString(), quoteStart));
                 i++;
                 continue;
             }
@@ -320,7 +354,7 @@ public class DynamoDbPartiQLParser {
             if (c == '*') { tokens.add(new Token(TType.IDENT, "*", i)); i++; continue; }
             if (c == '=') { tokens.add(new Token(TType.EQ, "=")); i++; continue; }
             if (c == '!' && i + 1 < n && input.charAt(i + 1) == '=') { tokens.add(new Token(TType.NE, "!=")); i += 2; continue; }
-            if (c == '<' && i + 1 < n && input.charAt(i + 1) == '<') { tokens.add(new Token(TType.LBAG, "<<")); i += 2; continue; }
+            if (c == '<' && i + 1 < n && input.charAt(i + 1) == '<') { tokens.add(new Token(TType.LBAG, "<<", i)); i += 2; continue; }
             if (c == '>' && i + 1 < n && input.charAt(i + 1) == '>') { tokens.add(new Token(TType.RBAG, ">>")); i += 2; continue; }
             if (c == '<') {
                 if (i + 1 < n && input.charAt(i + 1) == '>') { tokens.add(new Token(TType.NE, "<>")); i += 2; }
@@ -335,9 +369,9 @@ public class DynamoDbPartiQLParser {
             }
             if (c == '(') { tokens.add(new Token(TType.LPAREN, "(")); i++; continue; }
             if (c == ')') { tokens.add(new Token(TType.RPAREN, ")")); i++; continue; }
-            if (c == '{') { tokens.add(new Token(TType.LBRACE, "{")); i++; continue; }
+            if (c == '{') { tokens.add(new Token(TType.LBRACE, "{", i)); i++; continue; }
             if (c == '}') { tokens.add(new Token(TType.RBRACE, "}")); i++; continue; }
-            if (c == '[') { tokens.add(new Token(TType.LBRACKET, "[")); i++; continue; }
+            if (c == '[') { tokens.add(new Token(TType.LBRACKET, "[", i)); i++; continue; }
             if (c == ']') { tokens.add(new Token(TType.RBRACKET, "]")); i++; continue; }
             if (c == ',') { tokens.add(new Token(TType.COMMA, ",")); i++; continue; }
             if (c == ':') { tokens.add(new Token(TType.COLON, ":")); i++; continue; }
@@ -357,8 +391,8 @@ public class DynamoDbPartiQLParser {
                 continue;
             }
             if (c == '.') { tokens.add(new Token(TType.DOT, ".")); i++; continue; }
-            if (c == '+') { tokens.add(new Token(TType.PLUS, "+")); i++; continue; }
-            if (c == '-') { tokens.add(new Token(TType.MINUS, "-")); i++; continue; }
+            if (c == '+') { tokens.add(new Token(TType.PLUS, "+", i)); i++; continue; }
+            if (c == '-') { tokens.add(new Token(TType.MINUS, "-", i)); i++; continue; }
             if (startsName(c)) {
                 int start = i;
                 while (i < n && (startsName(input.charAt(i)) || isDigit(input.charAt(i)))) i++;
@@ -860,8 +894,11 @@ public class DynamoDbPartiQLParser {
     private Map<String, PVal> parseTupleFields() {
         Map<String, PVal> fields = new LinkedHashMap<>();
         while (peek().type() != TType.RBRACE) {
-            String key = parseFieldName();
-            fields.put(key, parseFieldValue());
+            Token keyToken = peek();
+            String key = parseFieldKey("root");
+            PVal value = parseFieldValue();
+            checkDuplicateKey(fields, key, "root", keyToken);
+            fields.put(key, value);
             if (peek().type() == TType.COMMA) {
                 advance();
             }
@@ -1207,9 +1244,63 @@ public class DynamoDbPartiQLParser {
         }
     }
 
+    private void requireBetweenBounds(PVal lo, PVal hi) {
+        String loType = typeCode(lo);
+        String hiType = typeCode(hi);
+        if (!ORDERED_TYPES.contains(loType) || !ORDERED_TYPES.contains(hiType)) {
+            return;
+        }
+        String message = ExpressionEvaluator.betweenBoundsError(boundNode(lo), boundNode(hi),
+                DynamoDbPartiQLParser::displayBound);
+        if (message != null) {
+            deferExpression(message);
+        }
+    }
+
+    private static JsonNode boundNode(PVal val) {
+        return switch (val) {
+            case PVal.Str s -> JsonNodeFactory.instance.objectNode().put("S", s.v());
+            case PVal.Num n -> JsonNodeFactory.instance.objectNode().put("N", n.v());
+            default -> ((PVal.Av) val).node();
+        };
+    }
+
+    private static String displayBound(JsonNode node) {
+        String type = node.propertyNames().iterator().next();
+        String text = JsonNodes.asText(node.get(type));
+        return switch (type) {
+            case "N" -> new BigDecimal(text).toString();
+            case "B" -> "[" + text + "]";
+            default -> text;
+        };
+    }
+
+    static String betweenTypeMismatch(String lower, String upper) {
+        return "The BETWEEN operator requires same data type for lower and upper bounds; lower bound operand: "
+                + lower + ", upper bound operand: " + upper;
+    }
+
+    static String betweenReversed(String lower, String upper) {
+        return "The BETWEEN operator requires upper bound to be greater than or equal to lower bound; "
+                + "lower bound operand: " + lower + ", upper bound operand: " + upper;
+    }
+
     static String incorrectOperandType(String op, String type) {
         return "Incorrect operand type for operator or function; "
                 + "operator or function: " + op + ", operand type: " + type;
+    }
+
+    static String incorrectOperandCount(String function, int count) {
+        return "Incorrect number of operands for operator or function; operator or function: "
+                + function + ", number of operands: " + count;
+    }
+
+    static String invalidFunctionName(String function) {
+        return "Invalid function name; function: " + function;
+    }
+
+    static String documentPathRequired(String function) {
+        return "Operator or function requires a document path; operator or function: " + function;
     }
 
     private Cond parseCond() {
@@ -1244,6 +1335,7 @@ public class DynamoDbPartiQLParser {
             PVal hi = parseValue();
             requireOrdered("BETWEEN", lo);
             requireOrdered("BETWEEN", hi);
+            requireBetweenBounds(lo, hi);
             return new Cond.Between(path, lo, hi);
         }
         if (peek().type() == TType.IN) {
@@ -1417,8 +1509,7 @@ public class DynamoDbPartiQLParser {
 
     private void checkOperands(String function, List<Argument> operands) {
         if (operands.size() != CONDITION_FUNCTION_OPERANDS.getOrDefault(function, LIST_APPEND_OPERANDS)) {
-            deferExpression("Incorrect number of operands for operator or function; operator or function: "
-                    + function + ", number of operands: " + operands.size());
+            deferExpression(incorrectOperandCount(function, operands.size()));
             return;
         }
         Argument first = operands.getFirst();
@@ -1426,8 +1517,7 @@ public class DynamoDbPartiQLParser {
         switch (function) {
             case "attribute_exists", "attribute_not_exists" -> {
                 if (first.path() == null) {
-                    deferExpression("Operator or function requires a document path; operator or function: "
-                            + function);
+                    deferExpression(documentPathRequired(function));
                 }
             }
             case "size" -> {
@@ -1752,6 +1842,10 @@ public class DynamoDbPartiQLParser {
     }
 
     private String position(Token token) {
+        if (token.type() == TType.STRING) {
+            long quotes = token.value().chars().filter(c -> c == '\'').count();
+            return position(token.start(), token.value().length() + 2 + (int) quotes);
+        }
         boolean quoted = statement.charAt(token.start()) == '"';
         return position(token.start(), token.value().length() + (quoted ? 2 : 0));
     }
@@ -1848,7 +1942,7 @@ public class DynamoDbPartiQLParser {
                     yield resolveParam();
                 }
                 case LBRACKET, LBRACE, LBAG -> {
-                    open.push(new OpenCollection(t.type(), nested));
+                    open.push(new OpenCollection(t, nested));
                     termDepth++;
                     yield null;
                 }
@@ -1864,6 +1958,9 @@ public class DynamoDbPartiQLParser {
                     return value;
                 }
                 if (value != null) {
+                    if (top.close == TType.RBRACE) {
+                        checkDuplicateKey(top.fields, top.key, top.path, top.open);
+                    }
                     top.add(value);
                     if (peek().type() == TType.COMMA) {
                         advance();
@@ -1968,6 +2065,7 @@ public class DynamoDbPartiQLParser {
     }
 
     private static final class OpenCollection {
+        private final Token open;
         private final TType close;
         private final String path;
         private final List<PVal> items = new ArrayList<>();
@@ -1976,8 +2074,9 @@ public class DynamoDbPartiQLParser {
         private String memberType;
         private boolean invalid;
 
-        OpenCollection(TType open, String path) {
-            this.close = switch (open) {
+        OpenCollection(Token open, String path) {
+            this.open = open;
+            this.close = switch (open.type()) {
                 case LBRACKET -> TType.RBRACKET;
                 case LBRACE -> TType.RBRACE;
                 default -> TType.RBAG;
@@ -1998,7 +2097,7 @@ public class DynamoDbPartiQLParser {
     private String nextPath(OpenCollection collection, int depth) {
         String step = switch (collection.close) {
             case RBRACE -> {
-                collection.key = parseFieldName();
+                collection.key = parseFieldKey(collection.path);
                 yield "." + collection.key;
             }
             case RBRACKET -> "[" + collection.items.size() + "]";
@@ -2015,11 +2114,89 @@ public class DynamoDbPartiQLParser {
         };
     }
 
-    private String parseFieldName() {
+    private static final String TUPLE_KEY_TYPE = "Tuple keys must be of type String. Actual type: ";
+
+    private String parseFieldKey(String tuplePath) {
         requireTermStart();
-        String key = expectStringOrIdent();
-        consume(TType.COLON);
-        return key;
+        Token start = peek();
+        Token number = signedNumberAt(pos);
+        String kind = number != null ? (isDecimalLiteral(number.value()) ? "DECIMAL" : "INT") : keyKind(start);
+        if (kind != null) {
+            defer(TUPLE_KEY_TYPE + kind + " under " + tuplePath + " at " + keyPosition(start, number));
+        } else if (start.value().isEmpty()) {
+            defer(EMPTY_PATH_COMPONENT);
+        }
+        switch (start.type()) {
+            case MISSING -> advance();
+            case SELECT, INSERT, UPDATE, DELETE -> parseNestedStatement();
+            case IDENT -> {
+                if (peekCall()) {
+                    parseCall(advance(), false);
+                } else {
+                    parsePath();
+                }
+            }
+            default -> {
+                parseValue();
+                if (start.type() == TType.STRING) {
+                    addPathSteps(new ArrayList<>());
+                }
+            }
+        }
+        if (peek().type() != TType.COLON) {
+            throw validationEx(NOT_WELL_FORMED + "Expected COLON");
+        }
+        advance();
+        return start.value();
+    }
+
+    private Token signedNumberAt(int index) {
+        int next = index;
+        while (tokens.get(next).type() == TType.PLUS || tokens.get(next).type() == TType.MINUS) {
+            next++;
+        }
+        return tokens.get(next).type() == TType.NUMBER ? tokens.get(next) : null;
+    }
+
+    private String keyKind(Token token) {
+        TType following = tokens.get(pos + 1).type();
+        boolean pathStep = following == TType.DOT || following == TType.LBRACKET;
+        return switch (token.type()) {
+            case STRING -> pathStep ? "Path" : null;
+            case IDENT -> {
+                if (isCall(pos)) {
+                    yield AGGREGATE_FUNCTIONS.contains(token.value().toLowerCase(Locale.ROOT)) ? "CallAgg" : CALL;
+                }
+                yield pathStep ? "Path" : "Id";
+            }
+            case NULL -> "NULL";
+            case BOOL -> "BOOL";
+            case MISSING -> "Missing";
+            case QUESTION -> "Parameter";
+            case LBRACKET -> "List";
+            case LBAG -> "Bag";
+            case LBRACE -> "Struct";
+            case SELECT, INSERT, UPDATE, DELETE -> "Select";
+            default -> throw validationEx("Expected attribute name, got: '" + token.value() + "'");
+        };
+    }
+
+    private String keyPosition(Token start, Token number) {
+        if (number != null) {
+            int sign = number.value().startsWith("-") ? 1 : 0;
+            return position(number.start() + sign, number.value().length() - sign);
+        }
+        return position(start);
+    }
+
+    private static boolean isDecimalLiteral(String number) {
+        return number.chars().anyMatch(c -> c == '.' || c == 'e' || c == 'E');
+    }
+
+    private void checkDuplicateKey(Map<String, PVal> fields, String key, String tuplePath, Token at) {
+        if (fields.containsKey(key)) {
+            defer("Duplicate keys in tuple. Key: " + key + " under " + tuplePath + " at " + position(at));
+        }
     }
 
     private static final MathContext DECIMAL_LITERAL = new MathContext(38, RoundingMode.HALF_EVEN);
@@ -2031,7 +2208,7 @@ public class DynamoDbPartiQLParser {
             return number;
         }
         BigDecimal value = new BigDecimal(number.v());
-        boolean decimal = number.v().chars().anyMatch(c -> c == '.' || c == 'e' || c == 'E');
+        boolean decimal = isDecimalLiteral(number.v());
         if (decimal && DECIMAL_LITERAL.getPrecision() < value.precision()) {
             value = value.round(DECIMAL_LITERAL);
             number = new PVal.Num(value.toString());
@@ -2134,9 +2311,9 @@ public class DynamoDbPartiQLParser {
         JsonNode p = parameters.get(paramIdx++);
         String type = DynamoDbAttributeValueValidator.typeOf(p);
         return switch (type) {
-            case "S"    -> new PVal.Str(p.get("S").asText());
-            case "N"    -> new PVal.Num(p.get("N").asText());
-            case "BOOL" -> new PVal.Bool(p.get("BOOL").asBoolean());
+            case "S"    -> new PVal.Str(JsonNodes.asText(p.get("S")));
+            case "N"    -> new PVal.Num(JsonNodes.asText(p.get("N")));
+            case "BOOL" -> new PVal.Bool(JsonNodes.asBoolean(p.get("BOOL"), false));
             case "NULL" -> new PVal.Null();
             default     -> new PVal.Av(type, p);
         };
@@ -2154,12 +2331,6 @@ public class DynamoDbPartiQLParser {
             throw validationEx(NOT_WELL_FORMED + "Invalid path dot component");
         }
         return t.value();
-    }
-
-    private String expectStringOrIdent() {
-        Token t = peek();
-        if (t.type() == TType.STRING || t.type() == TType.IDENT) { advance(); return t.value(); }
-        throw validationEx("Expected attribute name, got: '" + t.value() + "'");
     }
 
     private void consume(TType type) {

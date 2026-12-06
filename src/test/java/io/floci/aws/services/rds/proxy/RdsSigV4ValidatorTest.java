@@ -8,7 +8,6 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
 
-import java.lang.reflect.Method;
 import java.time.Instant;
 import java.util.List;
 import java.util.logging.LogRecord;
@@ -332,6 +331,24 @@ class RdsSigV4ValidatorTest {
                 new RdsProxyBinding("db.example.local", 3307, "us-east-1", "123456789012", "db-ABCDEFGHIJKL01234", true)));
         assertFalse(validator.validate(token, "admin",
                 new RdsProxyBinding("db.example.local", 3306, "us-east-1", "123456789012", "db-ABCDEFGHIJKL01234", true)));
+    }
+
+    @Test
+    void validateAcceptsATokenForAnotherNameTheEndpointIsReachedBy() throws Exception {
+        IamService iamService = IamServiceTestHelper.iamServiceWithAccessKey("AKIDRDS", "secret-rds");
+        RdsSigV4Validator validator = new RdsSigV4Validator(iamService);
+        String token = SigV4TokenTestHelper.createRdsToken(
+                "orders.cluster-abcdefghijkl.us-east-1.rds.amazonaws.com", 3307, "admin", "AKIDRDS", "secret-rds",
+                Instant.now().minusSeconds(60), 900);
+
+        assertTrue(validator.validate(token, "admin", new RdsProxyBinding("db.example.local", 3307, "us-east-1",
+                "123456789012", "db-ABCDEFGHIJKL01234", true,
+                "orders.cluster-abcdefghijkl.us-east-1.rds.amazonaws.com"::equals)));
+        assertFalse(validator.validate(token, "admin", new RdsProxyBinding("db.example.local", 3307, "us-east-1",
+                "123456789012", "db-ABCDEFGHIJKL01234", true, "other.example.local"::equals)));
+        assertFalse(validator.validate(token, "admin", new RdsProxyBinding("db.example.local", 3306, "us-east-1",
+                "123456789012", "db-ABCDEFGHIJKL01234", true,
+                "orders.cluster-abcdefghijkl.us-east-1.rds.amazonaws.com"::equals)));
     }
 
     @Test
@@ -696,16 +713,53 @@ class RdsSigV4ValidatorTest {
                 "control characters must be stripped from the warning: " + refusals.get(0));
     }
 
+    /** A bidi override or a Unicode line separator in the database user goes the same way. */
     @Test
-    void sanitizeForLogStripsControlCharacters() throws Exception {
-        // A forged accessKeyId containing CR/LF must not be able to inject fake log lines into
-        // the debug logs this validator writes.
-        Method sanitizeForLog = RdsSigV4Validator.class.getDeclaredMethod("sanitizeForLog", String.class);
-        sanitizeForLog.setAccessible(true);
+    void refusedConnectWarningStripsFormatCharactersAndLineSeparatorsFromTheDbUser() throws Exception {
+        IamService iamService = IamServiceTestHelper.iamServiceWithUserPolicy(
+                "AKIDRDS", "secret-rds", "jane", S3_ONLY_POLICY);
+        RdsSigV4Validator validator = new RdsSigV4Validator(iamService, () -> true);
+        String dbUser = "jane\u2028\u202EINJECTED\u202C";
+        String token = SigV4TokenTestHelper.createRdsToken(
+                "db.example.local", 3307, dbUser, "AKIDRDS", "secret-rds",
+                Instant.now().minusSeconds(60), 900);
 
-        String malicious = "AKID\r\nINJECTEDLINE\r\n";
-        String sanitized = (String) sanitizeForLog.invoke(null, malicious);
+        List<LogRecord> records = LogCapture.capture(RdsSigV4Validator.class,
+                () -> assertFalse(validator.validate(token, dbUser, exampleBinding())));
 
-        assertEquals("AKIDINJECTEDLINE", sanitized);
+        List<String> refusals = records.stream()
+                .map(LogCapture::formatted)
+                .filter(message -> message.contains("rds-db:connect"))
+                .toList();
+        assertEquals(1, refusals.size(), "expected one refusal warning, got: " + records);
+        assertTrue(refusals.get(0).contains("for user janeINJECTED because"),
+                "format characters and line separators must be stripped from the warning: " + refusals.get(0));
+        assertFalse(refusals.get(0).matches("(?s).*[\\p{Cf}\\p{Zl}\\p{Zp}].*"),
+                "no format character or line separator may remain in the warning: " + refusals.get(0));
+    }
+
+    /**
+     * A token that does not parse as a URI is quoted whole in the parser's own message, line
+     * breaks included, so that message is stripped before it is logged.
+     */
+    @Test
+    void unparseableTokenLogStripsLineBreaks() {
+        IamService iamService = IamServiceTestHelper.iamServiceWithUserPolicy(
+                "AKIDRDS", "secret-rds", "jane", S3_ONLY_POLICY);
+        RdsSigV4Validator validator = new RdsSigV4Validator(iamService, () -> true);
+
+        List<String> messages = logged(RdsSigV4Validator.class,
+                () -> assertFalse(validator.validate("db.example.local\r\nFORGED:3307/?Action=connect",
+                        "jane", exampleBinding())));
+
+        assertEquals(1, messages.size(), "expected one validation error, got: " + messages);
+        assertTrue(messages.get(0).startsWith("RDS IAM token validation error: "), messages.get(0));
+        assertTrue(messages.get(0).contains("db.example.localFORGED:3307/?Action=connect"), messages.get(0));
+    }
+
+    private static List<String> logged(Class<?> source, Runnable action) {
+        return LogCapture.captureFromThisThread(source, action).stream()
+                .map(LogCapture::formatted)
+                .toList();
     }
 }

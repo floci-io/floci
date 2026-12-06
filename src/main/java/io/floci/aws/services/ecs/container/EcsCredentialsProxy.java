@@ -11,6 +11,8 @@ import io.floci.aws.core.common.docker.ContainerSpec;
 import io.floci.aws.core.common.docker.ContainerStorageHelper;
 import io.floci.aws.core.common.docker.DockerHostResolver;
 import io.floci.aws.core.common.docker.LocallyBuiltHelperImage;
+import io.floci.aws.core.common.docker.SocatTcpRelay;
+import io.floci.core.docker.LabelAliases;
 import jakarta.annotation.PostConstruct;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
@@ -41,7 +43,7 @@ public class EcsCredentialsProxy implements ContainerTeardown {
     private static final Logger LOG = Logger.getLogger(EcsCredentialsProxy.class);
     private static final String CREDENTIALS_ADDRESS = "169.254.170.2";
     private static final String OWNS_NETWORK_LABEL = ContainerStorageHelper.ECS_CREDENTIALS_PROXY_LABEL;
-    private static final ContainerStorageHelper.LabelAliases ALIASES = ContainerStorageHelper.CONTAINER_LABEL_ALIASES;
+    private static final LabelAliases ALIASES = ContainerStorageHelper.CONTAINER_LABEL_ALIASES;
     private static final int VERIFY_ATTEMPTS = 30;
     private static final long VERIFY_INTERVAL_MILLIS = 200;
     private static final int EXEC_TIMEOUT_SECONDS = 10;
@@ -154,9 +156,7 @@ public class EcsCredentialsProxy implements ContainerTeardown {
                 .withLinkLocalIp(CREDENTIALS_ADDRESS)
                 .withHostDockerInternalOnLinux()
                 .withEntrypoint(List.of("socat"))
-                .withCmd(List.of(
-                        "TCP-LISTEN:80,bind=" + CREDENTIALS_ADDRESS + ",fork,reuseaddr",
-                        "TCP:" + flociHost + ":" + port))
+                .withCmd(List.of(SocatTcpRelay.listen(80, CREDENTIALS_ADDRESS), SocatTcpRelay.connect(flociHost, port)))
                 .withLabels(Map.of(OWNS_NETWORK_LABEL, "true", ContainerStorageHelper.OWNER_LABEL, owner()))
                 .build();
 

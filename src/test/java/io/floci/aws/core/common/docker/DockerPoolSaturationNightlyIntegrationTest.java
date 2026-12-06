@@ -11,6 +11,7 @@ import com.github.dockerjava.core.DefaultDockerClientConfig;
 import com.github.dockerjava.core.DockerClientImpl;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.testing.DockerAvailability;
+import io.floci.aws.testing.ParallelLocks;
 import io.floci.aws.testing.TestImages;
 import io.smallrye.config.SmallRyeConfigBuilder;
 import org.apache.hc.core5.http.ConnectionRequestTimeoutException;
@@ -21,6 +22,8 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
 import org.junit.jupiter.api.condition.EnabledIfSystemProperty;
+import org.junit.jupiter.api.parallel.ResourceAccessMode;
+import org.junit.jupiter.api.parallel.ResourceLock;
 
 import java.io.Closeable;
 import java.io.IOException;
@@ -33,6 +36,7 @@ import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.TimeUnit;
 import java.util.function.Predicate;
 
+import static io.floci.aws.core.common.docker.DockerTestSupport.rootCause;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertInstanceOf;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -58,6 +62,9 @@ import static org.junit.jupiter.api.Assertions.fail;
  * three-minute bound fits the default on a hosted runner, so a much larger ramp needs it raised too.
  */
 @EnabledIfSystemProperty(named = "nightly.checks.enabled", matches = "true")
+@ResourceLock(value = ParallelLocks.DOCKER_ACTIVE_STREAMS, mode = ResourceAccessMode.READ)
+@ResourceLock(ParallelLocks.CONFIG_MAPPING)
+@ResourceLock(value = ParallelLocks.PORTS, mode = ResourceAccessMode.READ)
 class DockerPoolSaturationNightlyIntegrationTest {
 
     private static final Logger LOG = Logger.getLogger(DockerPoolSaturationNightlyIntegrationTest.class);
@@ -73,6 +80,7 @@ class DockerPoolSaturationNightlyIntegrationTest {
     /** The control plane's, long enough for a create, start or remove on a loaded runner. */
     private static final Duration CONTROL_TIMEOUT = Duration.ofSeconds(60);
     private static final Duration LEASE_TIMEOUT = Duration.ofSeconds(2);
+    private static final Duration CONNECT_TIMEOUT = Duration.ofSeconds(30);
 
     private FlociDockerHttpClient streamingTransport;
     private DockerClient control;
@@ -89,11 +97,11 @@ class DockerPoolSaturationNightlyIntegrationTest {
         DefaultDockerClientConfig clientConfig = DefaultDockerClientConfig.createDefaultConfigBuilder()
                 .withDockerHost(host).build();
         control = DockerClientImpl.getInstance(clientConfig, DockerClientProducer.wrapForRole(
-                DockerClientProducer.newHttpClient(clientConfig, 16, CONTROL_TIMEOUT, LEASE_TIMEOUT), "control-plane",
-                CONTROL_TIMEOUT));
+                DockerClientProducer.newHttpClient(clientConfig, 16, CONNECT_TIMEOUT, CONTROL_TIMEOUT, LEASE_TIMEOUT),
+                "control-plane", CONTROL_TIMEOUT));
         // Two streams per container, the log follow and the wait, and not one connection more.
-        streamingTransport = DockerClientProducer.newHttpClient(clientConfig, 2 * CONTAINERS, RESPONSE_TIMEOUT,
-                LEASE_TIMEOUT);
+        streamingTransport = DockerClientProducer.newHttpClient(clientConfig, 2 * CONTAINERS, CONNECT_TIMEOUT,
+                RESPONSE_TIMEOUT, LEASE_TIMEOUT);
         streaming = DockerClientProducer.newDockerClient(clientConfig,
                 DockerClientProducer.wrapForRole(streamingTransport, "streaming", RESPONSE_TIMEOUT));
         dockerAvailable = DockerAvailability.answers(control);
@@ -266,14 +274,6 @@ class DockerPoolSaturationNightlyIntegrationTest {
         List<Long> sorted = new ArrayList<>(values);
         Collections.sort(sorted);
         return sorted.get(sorted.size() / 2);
-    }
-
-    private static Throwable rootCause(Throwable error) {
-        Throwable cause = error;
-        while (cause.getCause() != null && cause.getCause() != cause) {
-            cause = cause.getCause();
-        }
-        return cause;
     }
 
     private void removeLeftovers() {

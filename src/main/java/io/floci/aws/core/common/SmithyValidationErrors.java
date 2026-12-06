@@ -55,6 +55,14 @@ public final class SmithyValidationErrors {
         return validationException(List.of(violation));
     }
 
+    /** The error inside the one-violation envelope. Other errors, and messages already inside it, pass through. */
+    public static AwsException inEnvelope(AwsException e) {
+        if (!"ValidationException".equals(e.getErrorCode()) || e.getMessage().startsWith(message(List.of("")))) {
+            return e;
+        }
+        return validationException(e.getMessage());
+    }
+
     /** The awsQuery protocol's code. */
     public static AwsException validationError(List<String> violations) {
         return exception("ValidationError", violations);
@@ -247,6 +255,21 @@ public final class SmithyValidationErrors {
                     : constraint(path, value, "Member must have length less than or equal to " + max);
         }
 
+        /**
+         * The violation for a list of {@code size} members outside {@code min}..{@code max}, or null for one inside.
+         * {@code value} is the list as the service writes it, which a form that quotes its values carries:
+         * "Value '[a, b]' at 'names' failed to satisfy constraint: Member must have length less than or equal to 1".
+         */
+        public String sizeOutOfRange(String path, String value, int size, int min, int max) {
+            if (size < min) {
+                return constraint(path, value, "Member must have length greater than or equal to " + min);
+            }
+            if (size > max) {
+                return constraint(path, value, "Member must have length less than or equal to " + max);
+            }
+            return null;
+        }
+
         /** The violation for a string under {@code min} characters, an empty one included. */
         public String lengthTooShort(String path, String value, int min) {
             return constraint(path, value, "Member must have length greater than or equal to " + min);
@@ -265,6 +288,10 @@ public final class SmithyValidationErrors {
          */
         public String mapKeys(String path, String value, List<String> rules) {
             return constraint(path, value, "Map keys must satisfy constraint: " + rules);
+        }
+
+        public String mapValues(String path, String value, List<String> rules) {
+            return constraint(path, value, "Map value must satisfy constraint: " + rules);
         }
 
         /** The violation for a value outside its enum, the values in the model's order. */

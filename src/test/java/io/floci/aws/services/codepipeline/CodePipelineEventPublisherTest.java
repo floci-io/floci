@@ -1,7 +1,6 @@
 package io.floci.aws.services.codepipeline;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.services.codepipeline.model.CodePipelineExecution;
 import io.floci.aws.services.codepipeline.model.CodePipelineExecution.ActionExecution;
 import io.floci.aws.services.eventbridge.EventBridgeService;
@@ -13,6 +12,8 @@ import org.junit.jupiter.params.provider.CsvSource;
 import org.mockito.ArgumentCaptor;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
 
 import java.util.List;
 import java.util.Map;
@@ -34,7 +35,7 @@ import static org.mockito.Mockito.verify;
 @ExtendWith(MockitoExtension.class)
 class CodePipelineEventPublisherTest {
 
-    private static final ObjectMapper MAPPER = new ObjectMapper();
+    private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
 
     @Mock private EventBridgeService eventBridgeService;
     @Mock private SnsService snsService;
@@ -61,7 +62,7 @@ class CodePipelineEventPublisherTest {
         verify(eventBridgeService).putEvents(captor.capture(), any(), any());
         JsonNode detail = MAPPER.readTree((String) captor.getValue().get(0).get("Detail"));
         assertEquals("Build succeeded.",
-                detail.path("execution-result").path("external-execution-summary").asText());
+                detail.path("execution-result").path("external-execution-summary").asString());
         assertFalse(detail.path("execution-result").has("external-execution-id"));
     }
 
@@ -90,15 +91,15 @@ class CodePipelineEventPublisherTest {
     }
 
     /**
-     * The console host follows the pipeline's partition where a user guide states one; EUSC and
-     * ISO have no published host and keep the commercial one.
+     * The console host follows the pipeline's partition where a user guide states one; ISO has no
+     * published host and keeps the commercial one.
      */
     @ParameterizedTest
     @CsvSource({
             "us-east-1,       console.aws.amazon.com",
             "cn-north-1,      console.amazonaws.cn",
             "us-gov-west-1,   console.amazonaws-us-gov.com",
-            "eusc-de-east-1,  console.aws.amazon.com",
+            "eusc-de-east-1,  eusc-de-east-1.console.amazonaws-eusc.eu",
             "us-iso-east-1,   console.aws.amazon.com"})
     void approvalLinksUseTheConsoleHostOfThePipelinesPartition(String region, String host) throws Exception {
         CodePipelineEventPublisher publisher =
@@ -119,9 +120,9 @@ class CodePipelineEventPublisherTest {
         verify(snsService).publish(eq("topic-arn"), isNull(), captor.capture(), any(), eq(region));
         JsonNode message = MAPPER.readTree(captor.getValue());
         String consoleLink = "https://" + host + "/codepipeline/home?region=" + region + "#/view/release";
-        assertEquals(consoleLink, message.path("consoleLink").asText());
+        assertEquals(consoleLink, message.path("consoleLink").asString());
         assertEquals(consoleLink + "/Gate/Approve/approve/token-1",
-                message.path("approval").path("approvalReviewLink").asText());
+                message.path("approval").path("approvalReviewLink").asString());
     }
 
     @Test
@@ -140,6 +141,6 @@ class CodePipelineEventPublisherTest {
         ArgumentCaptor<List<Map<String, Object>>> captor = ArgumentCaptor.forClass(List.class);
         verify(eventBridgeService).putEvents(captor.capture(), any(), any());
         JsonNode detail = MAPPER.readTree((String) captor.getValue().get(0).get("Detail"));
-        assertEquals("2023-11-14T22:13:20.604Z", detail.path("start-time").asText());
+        assertEquals("2023-11-14T22:13:20.604Z", detail.path("start-time").asString());
     }
 }

@@ -1,17 +1,13 @@
 package io.floci.aws.services.kinesis;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ArrayNode;
-import com.fasterxml.jackson.databind.node.BinaryNode;
-import com.fasterxml.jackson.databind.node.ObjectNode;
 import io.floci.aws.core.common.AwsErrorResponse;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RegionResolver;
-import io.floci.aws.core.storage.InMemoryStorage;
 import io.floci.aws.services.kinesis.model.KinesisShard;
 import io.floci.aws.services.kinesis.model.KinesisStream;
 import io.floci.aws.testing.MutableClock;
+import io.floci.core.storage.InMemoryStorage;
 import jakarta.ws.rs.core.Response;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -19,6 +15,11 @@ import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.Arguments;
 import org.junit.jupiter.params.provider.MethodSource;
 import org.junit.jupiter.params.provider.ValueSource;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ArrayNode;
+import tools.jackson.databind.node.BinaryNode;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.math.BigDecimal;
 import java.math.BigInteger;
@@ -54,7 +55,7 @@ class KinesisJsonHandlerTest {
     private static final int TWO_SHARDS = 2;
     private static final String FIRST_SHARD_ID = "shardId-000000000000";
     private static final String SECOND_SHARD_ID = "shardId-000000000001";
-    private static final ObjectMapper MAPPER = new ObjectMapper();
+    private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
 
     private KinesisService service;
     private KinesisJsonHandler handler;
@@ -112,8 +113,8 @@ class KinesisJsonHandlerTest {
         assertEquals(nonempty ? 1 : 0, event.path("Records").size());
         assertFalse(event.has("ContinuationSequenceNumber"));
         assertEquals(2, event.path("ChildShards").size());
-        assertEquals(FIRST_SHARD_ID, event.path("ChildShards").get(0).path("ParentShards").get(0).asText());
-        assertEquals("99", event.path("ChildShards").get(0).path("HashKeyRange").path("EndingHashKey").asText());
+        assertEquals(FIRST_SHARD_ID, event.path("ChildShards").get(0).path("ParentShards").get(0).asString());
+        assertEquals("99", event.path("ChildShards").get(0).path("HashKeyRange").path("EndingHashKey").asString());
     }
 
     @Test
@@ -170,13 +171,13 @@ class KinesisJsonHandlerTest {
                 .put("ConsumerName", "tagged-consumer");
         registration.putObject("Tags").put("team", "red");
         String consumerArn = responseEntity(handler.handle("RegisterStreamConsumer", registration, REGION))
-                .path("Consumer").path("ConsumerARN").asText();
+                .path("Consumer").path("ConsumerARN").asString();
         ObjectNode resource = MAPPER.createObjectNode().put("ResourceARN", consumerArn);
 
         Response listed = handler.handle("ListTagsForResource", resource, REGION);
         assertEquals(200, listed.getStatus());
-        assertEquals("team", responseEntity(listed).path("Tags").get(0).path("Key").asText());
-        assertEquals("red", responseEntity(listed).path("Tags").get(0).path("Value").asText());
+        assertEquals("team", responseEntity(listed).path("Tags").get(0).path("Key").asString());
+        assertEquals("red", responseEntity(listed).path("Tags").get(0).path("Value").asString());
 
         ObjectNode tagRequest = resource.deepCopy();
         tagRequest.putObject("Tags").put("env", "dev");
@@ -224,6 +225,25 @@ class KinesisJsonHandlerTest {
                 .path("Tags").size());
         assertEquals(0, responseEntity(handler.handle("ListTagsForResource", consumerArnOnly, REGION))
                 .path("Tags").size());
+    }
+
+    @Test
+    void getShardIteratorSequenceTypesWithoutStartingSequenceNumberReturnInvalidArgument() {
+        createStream("test-stream");
+        String shardId = firstShardId("test-stream");
+        for (String type : new String[] {"AT_SEQUENCE_NUMBER", "AFTER_SEQUENCE_NUMBER"}) {
+            ObjectNode iterReq = MAPPER.createObjectNode();
+            iterReq.put("StreamName", "test-stream");
+            iterReq.put("ShardId", shardId);
+            iterReq.put("ShardIteratorType", type);
+            AwsException ex = assertThrows(AwsException.class,
+                    () -> handler.handle("GetShardIterator", iterReq, REGION));
+            assertEquals("InvalidArgumentException", ex.getErrorCode(), type);
+            assertEquals(400, ex.getHttpStatus(), type);
+            assertEquals("Must either specify (1) AT_SEQUENCE_NUMBER or AFTER_SEQUENCE_NUMBER and "
+                    + "StartingSequenceNumber or (2) TRIM_HORIZON or LATEST and no StartingSequenceNumber. "
+                    + "Request specified " + type + " and no StartingSequenceNumber.", ex.getMessage());
+        }
     }
 
     @Test
@@ -420,8 +440,8 @@ class KinesisJsonHandlerTest {
 
     private String tagValue(JsonNode tags, String key) {
         for (JsonNode tag : tags) {
-            if (key.equals(tag.path("Key").asText())) {
-                return tag.path("Value").asText();
+            if (key.equals(tag.path("Key").asString())) {
+                return tag.path("Value").asString();
             }
         }
         return null;
@@ -429,6 +449,13 @@ class KinesisJsonHandlerTest {
 
     private ObjectNode responseEntity(Response response) {
         return (ObjectNode) response.getEntity();
+    }
+
+    private String firstShardId(String streamName) {
+        ObjectNode descReq = MAPPER.createObjectNode();
+        descReq.put("StreamName", streamName);
+        return responseEntity(handler.handle("DescribeStream", descReq, REGION))
+                .get("StreamDescription").get("Shards").get(0).get("ShardId").asString();
     }
 
     @ParameterizedTest
@@ -449,8 +476,8 @@ class KinesisJsonHandlerTest {
         ObjectNode response = responseEntity(handler.handle(action, request, REGION));
         JsonNode result = "PutRecords".equals(action) ? response.path("Records").get(0) : response;
 
-        assertEquals(stream.getShards().get(5).getShardId(), result.path("ShardId").asText());
-        assertFalse(result.path("SequenceNumber").asText().isEmpty());
+        assertEquals(stream.getShards().get(5).getShardId(), result.path("ShardId").asString());
+        assertFalse(result.path("SequenceNumber").asString().isEmpty());
         if ("PutRecords".equals(action)) {
             assertEquals(0, response.path("FailedRecordCount").asInt());
         }
@@ -476,7 +503,7 @@ class KinesisJsonHandlerTest {
         } else {
             ObjectNode response = responseEntity(handler.handle(action, request, REGION));
             assertEquals(1, response.path("FailedRecordCount").asInt());
-            assertEquals("InternalFailure", response.path("Records").get(0).path("ErrorCode").asText());
+            assertEquals("InternalFailure", response.path("Records").get(0).path("ErrorCode").asString());
             assertFalse(response.path("Records").get(0).has("SequenceNumber"));
             assertFalse(response.path("Records").get(0).has("ShardId"));
         }
@@ -492,7 +519,7 @@ class KinesisJsonHandlerTest {
         Response resp = handler.handle("DescribeStream", req, REGION);
         assertThat(resp.getStatus(), is(200));
         ObjectNode desc = (ObjectNode) responseEntity(resp).get("StreamDescription");
-        assertEquals("test-stream", desc.get("StreamName").asText());
+        assertEquals("test-stream", desc.get("StreamName").asString());
     }
 
     @Test
@@ -507,20 +534,20 @@ class KinesisJsonHandlerTest {
         ObjectNode request = MAPPER.createObjectNode().put("StreamName", "test-stream");
 
         assertEquals("CREATING", responseEntity(handler.handle("DescribeStream", request, REGION))
-                .path("StreamDescription").path("StreamStatus").asText());
+                .path("StreamDescription").path("StreamStatus").asString());
         assertEquals("CREATING", responseEntity(handler.handle("DescribeStreamSummary", request, REGION))
-                .path("StreamDescriptionSummary").path("StreamStatus").asText());
+                .path("StreamDescriptionSummary").path("StreamStatus").asString());
         assertEquals("CREATING", responseEntity(handler.handle("ListStreams", MAPPER.createObjectNode(), REGION))
-                .path("StreamSummaries").get(0).path("StreamStatus").asText());
+                .path("StreamSummaries").get(0).path("StreamStatus").asString());
         assertEquals("CREATING", responseEntity(inspection.getStreams(null))
-                .path("streams").get(0).path("StreamStatus").asText());
+                .path("streams").get(0).path("StreamStatus").asString());
 
         clock.advance(Duration.ofSeconds(60));
         service.updateStreamMode("test-stream", "ON_DEMAND", REGION);
         assertEquals("UPDATING", responseEntity(handler.handle("DescribeStreamSummary", request, REGION))
-                .path("StreamDescriptionSummary").path("StreamStatus").asText());
+                .path("StreamDescriptionSummary").path("StreamStatus").asString());
         assertEquals("UPDATING", responseEntity(inspection.getStreams(null))
-                .path("streams").get(0).path("StreamStatus").asText());
+                .path("streams").get(0).path("StreamStatus").asString());
     }
 
     @Test
@@ -642,7 +669,7 @@ class KinesisJsonHandlerTest {
         Response resp = handler.handle("DescribeStream", req, REGION);
         assertThat(resp.getStatus(), is(200));
         ObjectNode desc = (ObjectNode) responseEntity(resp).get("StreamDescription");
-        assertEquals("test-stream", desc.get("StreamName").asText());
+        assertEquals("test-stream", desc.get("StreamName").asString());
     }
 
     @Test
@@ -714,7 +741,7 @@ class KinesisJsonHandlerTest {
         Response resp = handler.handle("DescribeStream", req, REGION);
         assertThat(resp.getStatus(), is(200));
         assertEquals("my-stream",
-                responseEntity(resp).get("StreamDescription").get("StreamName").asText());
+                responseEntity(resp).get("StreamDescription").get("StreamName").asString());
     }
 
     @Test
@@ -741,7 +768,7 @@ class KinesisJsonHandlerTest {
         assertThat(resp.getStatus(), is(200));
 
         ObjectNode body = responseEntity(resp);
-        assertEquals("test-stream", body.get("StreamName").asText());
+        assertEquals("test-stream", body.get("StreamName").asString());
         assertEquals(0, body.get("CurrentShardLevelMetrics").size());
         assertEquals(2, body.get("DesiredShardLevelMetrics").size());
     }
@@ -781,7 +808,7 @@ class KinesisJsonHandlerTest {
         ObjectNode desc = (ObjectNode) responseEntity(resp).get("StreamDescription");
         assertEquals(1, desc.get("EnhancedMonitoring").size());
         assertEquals(1, desc.get("EnhancedMonitoring").get(0).get("ShardLevelMetrics").size());
-        assertEquals("IncomingBytes", desc.get("EnhancedMonitoring").get(0).get("ShardLevelMetrics").get(0).asText());
+        assertEquals("IncomingBytes", desc.get("EnhancedMonitoring").get(0).get("ShardLevelMetrics").get(0).asString());
     }
 
     @Test
@@ -806,7 +833,7 @@ class KinesisJsonHandlerTest {
         Response resp = handler.handle("DescribeStream", req, REGION);
         assertThat(resp.getStatus(), is(200));
         assertEquals("by-name",
-                responseEntity(resp).get("StreamDescription").get("StreamName").asText());
+                responseEntity(resp).get("StreamDescription").get("StreamName").asString());
     }
 
     @Test
@@ -916,7 +943,7 @@ class KinesisJsonHandlerTest {
         req.put("StreamName", "test-stream");
         Response resp = handler.handle("DescribeStream", req, REGION);
         ObjectNode desc = (ObjectNode) responseEntity(resp).get("StreamDescription");
-        assertEquals("PROVISIONED", desc.get("StreamModeDetails").get("StreamMode").asText());
+        assertEquals("PROVISIONED", desc.get("StreamModeDetails").get("StreamMode").asString());
     }
 
     @Test
@@ -927,7 +954,7 @@ class KinesisJsonHandlerTest {
         req.put("StreamName", "test-stream");
         Response resp = handler.handle("DescribeStreamSummary", req, REGION);
         ObjectNode summary = (ObjectNode) responseEntity(resp).get("StreamDescriptionSummary");
-        assertEquals("PROVISIONED", summary.get("StreamModeDetails").get("StreamMode").asText());
+        assertEquals("PROVISIONED", summary.get("StreamModeDetails").get("StreamMode").asString());
     }
 
     @Test
@@ -942,7 +969,7 @@ class KinesisJsonHandlerTest {
         descReq.put("StreamName", "test-stream");
         Response resp = handler.handle("DescribeStream", descReq, REGION);
         ObjectNode desc = (ObjectNode) responseEntity(resp).get("StreamDescription");
-        assertEquals("ON_DEMAND", desc.get("StreamModeDetails").get("StreamMode").asText());
+        assertEquals("ON_DEMAND", desc.get("StreamModeDetails").get("StreamMode").asString());
     }
 
     @Test
@@ -958,7 +985,7 @@ class KinesisJsonHandlerTest {
         descReq.put("StreamName", "test-stream");
         Response resp = handler.handle("DescribeStream", descReq, REGION);
         ObjectNode desc = (ObjectNode) responseEntity(resp).get("StreamDescription");
-        assertEquals("ON_DEMAND", desc.get("StreamModeDetails").get("StreamMode").asText());
+        assertEquals("ON_DEMAND", desc.get("StreamModeDetails").get("StreamMode").asString());
     }
 
     @Test
@@ -1115,11 +1142,11 @@ class KinesisJsonHandlerTest {
         req.put("ExplicitHashKey", MAX_HASH_KEY);
 
         ObjectNode resp = responseEntity(handler.handle("PutRecord", req, REGION));
-        assertEquals(SECOND_SHARD_ID, resp.get("ShardId").asText());
+        assertEquals(SECOND_SHARD_ID, resp.get("ShardId").asString());
 
         req.put("ExplicitHashKey", MIN_HASH_KEY);
         ObjectNode respMin = responseEntity(handler.handle("PutRecord", req, REGION));
-        assertEquals(FIRST_SHARD_ID, respMin.get("ShardId").asText());
+        assertEquals(FIRST_SHARD_ID, respMin.get("ShardId").asString());
     }
 
     @Test
@@ -1132,7 +1159,7 @@ class KinesisJsonHandlerTest {
                 .put("StreamName", "md5-routing")
                 .put("Data", "dGVzdA==")
                 .put("PartitionKey", "pk-0");
-        String singleShard = responseEntity(handler.handle("PutRecord", put, REGION)).get("ShardId").asText();
+        String singleShard = responseEntity(handler.handle("PutRecord", put, REGION)).get("ShardId").asString();
         assertEquals(shardForMd5Hash(shards, "EFFC8E8920E4EE5505B7F963C5D72F6D"), singleShard);
 
         ObjectNode batch = MAPPER.createObjectNode().put("StreamName", "md5-routing");
@@ -1142,11 +1169,11 @@ class KinesisJsonHandlerTest {
         records.addObject().put("Data", "dGVzdA==").put("PartitionKey", "é-0");
         ArrayNode results = (ArrayNode) responseEntity(handler.handle("PutRecords", batch, REGION)).get("Records");
         assertEquals(shardForMd5Hash(shards, "0CC175B9C0F1B6A831C399E269772661"),
-                results.get(0).get("ShardId").asText());
+                results.get(0).get("ShardId").asString());
         assertEquals(shardForMd5Hash(shards, "92EB5FFEE6AE2FEC3AD71C777531578F"),
-                results.get(1).get("ShardId").asText());
+                results.get(1).get("ShardId").asString());
         assertEquals(shardForMd5Hash(shards, "2F6923E2AAC1CFC8729E5C892BBE2244"),
-                results.get(2).get("ShardId").asText());
+                results.get(2).get("ShardId").asString());
     }
 
     @Test
@@ -1162,7 +1189,7 @@ class KinesisJsonHandlerTest {
                 .put("Data", "dGVzdA==")
                 .put("PartitionKey", "pk-0");
         assertEquals(SECOND_SHARD_ID,
-                responseEntity(handler.handle("PutRecord", put, REGION)).get("ShardId").asText());
+                responseEntity(handler.handle("PutRecord", put, REGION)).get("ShardId").asString());
         assertEquals(MIN_HASH_KEY, stream.getShards().getFirst().getHashKeyRange().startingHashKey());
         assertEquals(MAX_HASH_KEY, stream.getShards().get(1).getHashKeyRange().endingHashKey());
     }
@@ -1201,10 +1228,10 @@ class KinesisJsonHandlerTest {
     private static String shardForMd5Hash(ArrayNode shards, String md5Hex) {
         BigInteger hash = new BigInteger(md5Hex, 16);
         for (JsonNode shard : shards) {
-            BigInteger start = new BigInteger(shard.path("HashKeyRange").path("StartingHashKey").asText());
-            BigInteger end = new BigInteger(shard.path("HashKeyRange").path("EndingHashKey").asText());
+            BigInteger start = new BigInteger(shard.path("HashKeyRange").path("StartingHashKey").asString());
+            BigInteger end = new BigInteger(shard.path("HashKeyRange").path("EndingHashKey").asString());
             if (hash.compareTo(start) >= 0 && hash.compareTo(end) <= 0) {
-                return shard.path("ShardId").asText();
+                return shard.path("ShardId").asString();
             }
         }
         throw new AssertionError("No shard covers MD5 hash " + md5Hex);
@@ -1238,17 +1265,14 @@ class KinesisJsonHandlerTest {
         assertEquals("InvalidArgumentException", ex.getErrorCode());
 
         // The valid first record must not have landed either
-        ObjectNode descReq = MAPPER.createObjectNode();
-        descReq.put("StreamName", "test-stream");
-        String shardId = responseEntity(handler.handle("DescribeStream", descReq, REGION))
-                .get("StreamDescription").get("Shards").get(0).get("ShardId").asText();
+        String shardId = firstShardId("test-stream");
 
         ObjectNode iterReq = MAPPER.createObjectNode();
         iterReq.put("StreamName", "test-stream");
         iterReq.put("ShardId", shardId);
         iterReq.put("ShardIteratorType", "TRIM_HORIZON");
         String iterator = responseEntity(handler.handle("GetShardIterator", iterReq, REGION))
-                .get("ShardIterator").asText();
+                .get("ShardIterator").asString();
 
         ObjectNode recReq = MAPPER.createObjectNode();
         recReq.put("ShardIterator", iterator);
@@ -1274,7 +1298,7 @@ class KinesisJsonHandlerTest {
 
         ArrayNode results = (ArrayNode) body.get("Records");
         assertThat(results.get(0).has("SequenceNumber"), is(true));
-        assertEquals("InternalFailure", results.get(1).get("ErrorCode").asText());
+        assertEquals("InternalFailure", results.get(1).get("ErrorCode").asString());
         assertThat(results.get(2).has("SequenceNumber"), is(true));
     }
 
@@ -1336,7 +1360,7 @@ class KinesisJsonHandlerTest {
 
         ArrayNode records = readAllRecords("test-stream");
         assertEquals(1, records.size());
-        assertEquals("AQID", records.get(0).get("Data").asText());
+        assertEquals("AQID", records.get(0).get("Data").asString());
     }
 
     @Test
@@ -1351,7 +1375,7 @@ class KinesisJsonHandlerTest {
 
         ArrayNode records = readAllRecords("test-stream");
         assertEquals(1, records.size());
-        assertEquals("", records.get(0).get("Data").asText());
+        assertEquals("", records.get(0).get("Data").asString());
     }
 
     @Test
@@ -1381,16 +1405,16 @@ class KinesisJsonHandlerTest {
         assertTrue(results.get(0).has("SequenceNumber"));
         assertTrue(results.get(1).has("SequenceNumber"));
         for (int i = 2; i <= 4; i++) {
-            assertEquals("InternalFailure", results.get(i).get("ErrorCode").asText());
-            assertEquals("Data must be a base64-encoded string.", results.get(i).get("ErrorMessage").asText());
+            assertEquals("InternalFailure", results.get(i).get("ErrorCode").asString());
+            assertEquals("Data must be a base64-encoded string.", results.get(i).get("ErrorMessage").asString());
         }
         assertTrue(results.get(5).has("SequenceNumber"));
 
         ArrayNode landed = readAllRecords("test-stream");
         assertEquals(3, landed.size());
-        assertEquals("dGVzdA==", landed.get(0).get("Data").asText());
-        assertEquals("", landed.get(1).get("Data").asText());
-        assertEquals("AQID", landed.get(2).get("Data").asText());
+        assertEquals("dGVzdA==", landed.get(0).get("Data").asString());
+        assertEquals("", landed.get(1).get("Data").asString());
+        assertEquals("AQID", landed.get(2).get("Data").asString());
     }
 
     @Test
@@ -1489,10 +1513,7 @@ class KinesisJsonHandlerTest {
         putReq.put("PartitionKey", "pk1");
         handler.handle("PutRecord", putReq, REGION);
 
-        ObjectNode descReq = MAPPER.createObjectNode();
-        descReq.put("StreamName", "test-stream");
-        String shardId = responseEntity(handler.handle("DescribeStream", descReq, REGION))
-                .get("StreamDescription").get("Shards").get(0).get("ShardId").asText();
+        String shardId = firstShardId("test-stream");
 
         // A fixed, realistic (2020s-era) arrival timestamp - Instant.now() would also trigger
         // the bug, but a fixed value makes the expected serialized decimal assertable exactly.
@@ -1504,7 +1525,7 @@ class KinesisJsonHandlerTest {
         iterReq.put("ShardId", shardId);
         iterReq.put("ShardIteratorType", "TRIM_HORIZON");
         String iterator = responseEntity(handler.handle("GetShardIterator", iterReq, REGION))
-                .get("ShardIterator").asText();
+                .get("ShardIterator").asString();
 
         ObjectNode recReq = MAPPER.createObjectNode();
         recReq.put("ShardIterator", iterator);
@@ -1531,10 +1552,7 @@ class KinesisJsonHandlerTest {
         putReq.put("PartitionKey", "pk1");
         handler.handle("PutRecord", putReq, REGION);
 
-        ObjectNode descReq = MAPPER.createObjectNode();
-        descReq.put("StreamName", "test-stream");
-        String shardId = responseEntity(handler.handle("DescribeStream", descReq, REGION))
-                .get("StreamDescription").get("Shards").get(0).get("ShardId").asText();
+        String shardId = firstShardId("test-stream");
 
         service.describeStream("test-stream", REGION).getShards().get(0).getRecords().get(0)
                 .setApproximateArrivalTimestamp(Instant.ofEpochMilli(1_786_959_659_000L));
@@ -1544,7 +1562,7 @@ class KinesisJsonHandlerTest {
         iterReq.put("ShardId", shardId);
         iterReq.put("ShardIteratorType", "TRIM_HORIZON");
         String iterator = responseEntity(handler.handle("GetShardIterator", iterReq, REGION))
-                .get("ShardIterator").asText();
+                .get("ShardIterator").asString();
 
         ObjectNode recReq = MAPPER.createObjectNode();
         recReq.put("ShardIterator", iterator);
@@ -1570,10 +1588,7 @@ class KinesisJsonHandlerTest {
         putReq.put("PartitionKey", "pk1");
         handler.handle("PutRecord", putReq, REGION);
 
-        ObjectNode descReq = MAPPER.createObjectNode();
-        descReq.put("StreamName", "test-stream");
-        String shardId = responseEntity(handler.handle("DescribeStream", descReq, REGION))
-                .get("StreamDescription").get("Shards").get(0).get("ShardId").asText();
+        String shardId = firstShardId("test-stream");
 
         service.describeStream("test-stream", REGION).getShards().get(0).getRecords().get(0)
                 .setApproximateArrivalTimestamp(null);
@@ -1583,7 +1598,7 @@ class KinesisJsonHandlerTest {
         iterReq.put("ShardId", shardId);
         iterReq.put("ShardIteratorType", "TRIM_HORIZON");
         String iterator = responseEntity(handler.handle("GetShardIterator", iterReq, REGION))
-                .get("ShardIterator").asText();
+                .get("ShardIterator").asString();
 
         ObjectNode recReq = MAPPER.createObjectNode();
         recReq.put("ShardIterator", iterator);
@@ -1596,17 +1611,14 @@ class KinesisJsonHandlerTest {
     }
 
     private ArrayNode readAllRecords(String streamName) {
-        ObjectNode descReq = MAPPER.createObjectNode();
-        descReq.put("StreamName", streamName);
-        String shardId = responseEntity(handler.handle("DescribeStream", descReq, REGION))
-                .get("StreamDescription").get("Shards").get(0).get("ShardId").asText();
+        String shardId = firstShardId(streamName);
 
         ObjectNode iterReq = MAPPER.createObjectNode();
         iterReq.put("StreamName", streamName);
         iterReq.put("ShardId", shardId);
         iterReq.put("ShardIteratorType", "TRIM_HORIZON");
         String iterator = responseEntity(handler.handle("GetShardIterator", iterReq, REGION))
-                .get("ShardIterator").asText();
+                .get("ShardIterator").asString();
 
         ObjectNode recReq = MAPPER.createObjectNode();
         recReq.put("ShardIterator", iterator);
@@ -1617,7 +1629,7 @@ class KinesisJsonHandlerTest {
         ObjectNode req = MAPPER.createObjectNode();
         req.put("StreamName", name);
         return responseEntity(handler.handle("DescribeStreamSummary", req, REGION))
-                .get("StreamDescriptionSummary").get("StreamARN").asText();
+                .get("StreamDescriptionSummary").get("StreamARN").asString();
     }
 
     private AwsException putRecord(String streamName, int dataBytes) {
@@ -2021,8 +2033,8 @@ class KinesisJsonHandlerTest {
         createStream("test-stream", 2);
 
         ObjectNode response = updateShardCount("test-stream", 4, "UNIFORM_SCALING");
-        assertEquals("test-stream", response.get("StreamName").asText());
-        assertEquals(streamArn("test-stream"), response.get("StreamARN").asText());
+        assertEquals("test-stream", response.get("StreamName").asString());
+        assertEquals(streamArn("test-stream"), response.get("StreamARN").asString());
         assertEquals(2, response.get("CurrentShardCount").asInt());
         assertEquals(4, response.get("TargetShardCount").asInt());
 
@@ -2120,7 +2132,7 @@ class KinesisJsonHandlerTest {
         ObjectNode parent = (ObjectNode) shards.get(0);
         List<ObjectNode> children = new ArrayList<>();
         for (JsonNode s : shards) {
-            if (s.has("ParentShardId") && s.get("ParentShardId").asText().equals(parent.get("ShardId").asText())) {
+            if (s.has("ParentShardId") && s.get("ParentShardId").asString().equals(parent.get("ShardId").asString())) {
                 children.add((ObjectNode) s);
             }
         }
@@ -2315,8 +2327,8 @@ class KinesisJsonHandlerTest {
         first.put("StreamName", "test-stream");
         first.put("MaxResults", 1);
         ObjectNode firstPage = responseEntity(handler.handle("ListShards", first, REGION));
-        String token = firstPage.get("NextToken").asText();
-        String firstShardId = firstPage.get("Shards").get(0).get("ShardId").asText();
+        String token = firstPage.get("NextToken").asString();
+        String firstShardId = firstPage.get("Shards").get(0).get("ShardId").asString();
 
         ObjectNode second = MAPPER.createObjectNode();
         second.put("NextToken", token);
@@ -2324,7 +2336,7 @@ class KinesisJsonHandlerTest {
 
         assertEquals(2, secondPage.get("Shards").size(), "the token alone resumes after the first shard");
         for (JsonNode shard : secondPage.get("Shards")) {
-            assertFalse(shard.get("ShardId").asText().equals(firstShardId));
+            assertFalse(shard.get("ShardId").asString().equals(firstShardId));
         }
     }
 
@@ -2341,7 +2353,7 @@ class KinesisJsonHandlerTest {
         assertTrue(firstPage.hasNonNull("NextToken"), "a token is returned for the remaining shard");
 
         ObjectNode second = MAPPER.createObjectNode();
-        second.put("NextToken", firstPage.get("NextToken").asText());
+        second.put("NextToken", firstPage.get("NextToken").asString());
         second.put("MaxResults", 10000);
         ObjectNode secondPage = responseEntity(handler.handle("ListShards", second, REGION));
 
@@ -2356,7 +2368,7 @@ class KinesisJsonHandlerTest {
         ObjectNode first = MAPPER.createObjectNode();
         first.put("StreamName", "test-stream");
         first.put("MaxResults", 1);
-        String token = responseEntity(handler.handle("ListShards", first, REGION)).get("NextToken").asText();
+        String token = responseEntity(handler.handle("ListShards", first, REGION)).get("NextToken").asString();
 
         ObjectNode both = MAPPER.createObjectNode();
         both.put("StreamName", "test-stream");
@@ -2373,7 +2385,7 @@ class KinesisJsonHandlerTest {
         ObjectNode first = MAPPER.createObjectNode();
         first.put("StreamName", "test-stream");
         first.put("MaxResults", 1);
-        String token = responseEntity(handler.handle("ListShards", first, REGION)).get("NextToken").asText();
+        String token = responseEntity(handler.handle("ListShards", first, REGION)).get("NextToken").asString();
 
         ObjectNode second = MAPPER.createObjectNode();
         second.put("NextToken", token);
@@ -2390,7 +2402,7 @@ class KinesisJsonHandlerTest {
         ObjectNode first = MAPPER.createObjectNode();
         first.put("StreamName", "test-stream");
         first.put("MaxResults", 1);
-        String token = responseEntity(handler.handle("ListShards", first, REGION)).get("NextToken").asText();
+        String token = responseEntity(handler.handle("ListShards", first, REGION)).get("NextToken").asString();
 
         ObjectNode second = MAPPER.createObjectNode();
         second.put("NextToken", token);
@@ -2409,7 +2421,7 @@ class KinesisJsonHandlerTest {
         first.put("StreamName", "test-stream");
         first.put("MaxResults", 1);
         ObjectNode firstPage = (ObjectNode) zeroTtlHandler.handle("ListShards", first, REGION).getEntity();
-        String token = firstPage.get("NextToken").asText();
+        String token = firstPage.get("NextToken").asString();
 
         ObjectNode second = MAPPER.createObjectNode();
         second.put("NextToken", token);

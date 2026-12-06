@@ -1,25 +1,32 @@
 package io.floci.aws.services.stepfunctions;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ObjectNode;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.IamConditionContextResolver;
+import io.floci.aws.core.common.JacksonConfig;
+import io.floci.aws.core.common.JsonNodes;
+import io.floci.aws.core.common.PassedRoleLookups;
 import io.floci.aws.core.common.RequestChecks;
 import io.floci.aws.core.common.RequestResources;
 import io.floci.aws.core.common.StoredResourceArns;
-import io.floci.aws.services.dynamodb.DynamoDbPartiQLParser;
+import io.floci.aws.services.dynamodb.DynamoDbConditionKeys;
+import io.floci.aws.services.dynamodb.DynamoDbStoredResourceArns;
 import io.floci.aws.services.dynamodb.DynamoDbTableNames;
+import io.floci.aws.services.dynamodb.model.TableDefinition;
 import io.floci.aws.services.eventbridge.EventBridgeService;
 import io.floci.aws.services.iam.IamAuthorizedActions;
-import io.floci.aws.services.iam.ResourceArnBuilder;
 import io.floci.aws.services.redshiftdata.RedshiftDataTargetSubmitter;
 import io.floci.aws.services.s3.S3ConditionKeys;
+import io.floci.aws.services.s3.S3ObjectActions;
 import io.floci.aws.services.s3.S3ResourceArns;
 import io.floci.aws.services.sqs.SqsService;
 import io.floci.aws.services.stepfunctions.LambdaTaskAuthorizer.Permission;
 import io.floci.aws.services.stepfunctions.model.StateMachine;
 import org.jboss.logging.Logger;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ObjectNode;
+import tools.jackson.databind.node.StringNode;
 
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
@@ -28,6 +35,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
+import java.util.function.Function;
 
 /**
  * What a task's call to its integrated service needs from IAM. A request that names no resource
@@ -57,9 +65,10 @@ record TaskPermissions(String deniedError, List<Permission> permissions, boolean
     private static final String EMR_SERVERLESS_PREFIX = "EmrServerless.";
     private static final String LAMBDA_PREFIX = "Lambda.";
     private static final String SECRETS_MANAGER_PREFIX = "SecretsManager.";
+    private static final Set<String> DYNAMODB_BATCHES = Set.of("dynamodb:BatchGetItem", "dynamodb:BatchWriteItem");
     private static final Set<String> DYNAMODB_OPTIMIZED =
             Set.of("putItem", "getItem", "deleteItem", "updateItem", "scan");
-    private static final ObjectMapper MAPPER = new ObjectMapper();
+    private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
     /**
      * The EMR calls each API makes, in order: a ByName API first lists the cluster's members to find the id, as the
      * CDK's policy for it grants.
@@ -99,9 +108,31 @@ record TaskPermissions(String deniedError, List<Permission> permissions, boolean
      *                       the ARN its format gives the name
      * @param states         the state machine or activity whose task a callback's token names; without it a token
      *                       names nothing
+     * @param scheduler      the schedule group a Scheduler request naming none acts on, Scheduler's default; without
+     *                       it such a request's group is open
+     * @param events         the secret an HTTP task's connection stores its credentials in; without it the secret's
+     *                       permissions are not asked for
      */
     record ControlServices(StoredResourceArns cloudFormation, StoredResourceArns secrets,
-                           StoredResourceArns states) {
+                           StoredResourceArns states, StoredResourceArns scheduler, StoredResourceArns events) {
+    }
+
+    /**
+     * What finds what a task's request names beyond the resources it is checked on, as a direct request's is found,
+     * reading only.
+     *
+     * @param roles  the roles IAM holds by name, an instance profile's roles and an ECS task definition's; without it
+     *               a role given by name is the account's of that name and a resource holding roles holds none
+     * @param tables the DynamoDB table of a name in the state machine's Region, null for none, whose partition key a
+     *               request's {@code dynamodb:LeadingKeys} are read by; without it a request offers none
+     */
+    record RequestLookups(PassedRoleLookups roles, Function<String, TableDefinition> tables) {
+
+        static final RequestLookups NONE = new RequestLookups(null, null);
+
+        TableDefinition table(String name) {
+            return tables == null || name == null ? null : tables.apply(name);
+        }
     }
 
     /** The permissions of a mapped integration, or nothing for one that is not checked. */
@@ -132,7 +163,8 @@ record TaskPermissions(String deniedError, List<Permission> permissions, boolean
      */
     static Optional<TaskPermissions> of(StatesIntegration integration, JsonNode input, StateMachine machine,
                                         StoredResourceArns redshiftData, StoredResourceArns ecs, boolean callback) {
-        return of(integration, input, machine, redshiftData, ecs, callback, new ControlServices(null, null, null));
+        return of(integration, input, machine, redshiftData, ecs, callback,
+                new ControlServices(null, null, null, null, null));
     }
 
     /**
@@ -149,15 +181,44 @@ record TaskPermissions(String deniedError, List<Permission> permissions, boolean
     static Optional<TaskPermissions> of(StatesIntegration integration, JsonNode input, StateMachine machine,
                                         StoredResourceArns redshiftData, StoredResourceArns ecs, boolean callback,
                                         ControlServices control) {
+        return of(integration, input, machine, redshiftData, ecs, callback, control, RequestLookups.NONE);
+    }
+
+    /** As the full overload, for a task whose calls run in the state machine's own account. */
+    static Optional<TaskPermissions> of(StatesIntegration integration, JsonNode input, StateMachine machine,
+                                        StoredResourceArns redshiftData, StoredResourceArns ecs, boolean callback,
+                                        ControlServices control, RequestLookups lookups) {
+        return of(integration, input, machine, redshiftData, ecs, callback, control, lookups, null);
+    }
+
+    /**
+     * The permissions of a mapped integration, or nothing for one that is not checked, for a task whose calls run in
+     * the account of {@code machine}, which a {@code Credentials} role may have moved from the state machine's own.
+     *
+     * @param redshiftData   finds the workgroup or the session target a Data API request names; without it a
+     *                       workgroup is any workgroup and a session names nothing
+     * @param ecs            finds the task definition revision a reference resolves to and the default cluster,
+     *                       reading only; without it a family names any revision and a request naming no cluster any
+     *                       cluster
+     * @param callback       whether the state's resource ended in {@code .waitForTaskToken}, which
+     *                       {@code integration} no longer shows: EMR and EMR Serverless have no such form, so theirs
+     *                       stays unsupported
+     * @param control        finds what a control task's request names
+     * @param lookups        finds what a request names beyond its resources
+     * @param machineAccount the state machine's own account, or null when {@code machine} is in it
+     */
+    static Optional<TaskPermissions> of(StatesIntegration integration, JsonNode input, StateMachine machine,
+                                        StoredResourceArns redshiftData, StoredResourceArns ecs, boolean callback,
+                                        ControlServices control, RequestLookups lookups, String machineAccount) {
         if (integration.isSdkService("scheduler") && SCHEDULER.contains(integration.api())) {
-            return Optional.of(scheduler(integration.api(), input, machine));
+            return Optional.of(scheduler(integration.api(), input, machine, control.scheduler(), lookups));
         }
         if (integration.isSdkService("cloudformation") && servedByCloudFormation(integration.api())) {
             return Optional.of(cloudFormation(AslExecutor.capitalizeFirst(integration.api()), input, machine,
-                    control.cloudFormation()));
+                    control.cloudFormation(), lookups));
         }
         if (integration.is("http", "invoke")) {
-            return Optional.of(httpInvoke(input, machine));
+            return Optional.of(httpInvoke(input, machine, control.events()));
         }
         if (integration.isSdk("ec2", "describeRegions")) {
             return Optional.of(ec2DescribeRegions(input, machine));
@@ -177,18 +238,18 @@ record TaskPermissions(String deniedError, List<Permission> permissions, boolean
         }
         if (integration.isAnySuffix("ecs", "runTask")
                 && (integration.suffix().isEmpty() || ".sync".equals(integration.suffix()))) {
-            return Optional.of(accessDenied(ECS_OPTIMIZED_PREFIX, ecs("RunTask", input, machine, ecs)));
+            return Optional.of(accessDenied(ECS_OPTIMIZED_PREFIX, ecs("RunTask", input, machine, ecs, lookups)));
         }
         if (integration.isSdkService("ecs") && SdkManagementTaskInvoker.supports(integration)) {
             return Optional.of(accessDenied(ECS_SDK_PREFIX,
-                    ecs(AslExecutor.capitalizeFirst(integration.api()), input, machine, ecs)));
+                    ecs(AslExecutor.capitalizeFirst(integration.api()), input, machine, ecs, lookups)));
         }
         if (!callback && integration.isOptimizedService("elasticmapreduce") && EmrTaskInvoker.serves(integration)) {
-            return Optional.of(emr(integration.api(), input, machine));
+            return Optional.of(emr(integration.api(), input, machine, lookups));
         }
         if (!callback && integration.isOptimizedService("emr-serverless")
                 && EmrServerlessTaskInvoker.serves(integration)) {
-            return Optional.of(emrServerless(integration.api(), input, machine));
+            return Optional.of(emrServerless(integration.api(), input, machine, lookups));
         }
         if (integration.is("sqs", "sendMessage")) {
             return Optional.of(sqsSendMessage("SQS.", input, machine));
@@ -203,13 +264,13 @@ record TaskPermissions(String deniedError, List<Permission> permissions, boolean
             return Optional.of(snsPublish("Sns.", input));
         }
         if (integration.is("events", "putEvents")) {
-            return Optional.of(eventsPutEvents(input, machine));
+            return Optional.of(eventsPutEvents(input, machine, machineAccount));
         }
         if (integration.isOptimizedService("dynamodb") && DYNAMODB_OPTIMIZED.contains(integration.api())) {
-            return Optional.of(dynamoDbOptimized(integration.api(), input, machine));
+            return Optional.of(dynamoDbOptimized(integration.api(), input, machine, lookups));
         }
         if (integration.isSdkService("dynamodb")) {
-            return Optional.of(dynamoDbSdk(AslExecutor.capitalizeFirst(integration.api()), input, machine));
+            return Optional.of(dynamoDbSdk(AslExecutor.capitalizeFirst(integration.api()), input, machine, lookups));
         }
         if (integration.is("s3", "putObject") || integration.isSdk("s3", "putObject")) {
             return Optional.of(s3PutObject(input, machine));
@@ -226,12 +287,12 @@ record TaskPermissions(String deniedError, List<Permission> permissions, boolean
 
     private static TaskPermissions sqsSendMessage(String errorPrefix, JsonNode input, StateMachine machine) {
         JsonNode queueUrl = input.path("QueueUrl");
-        if (!queueUrl.isTextual() || queueUrl.asText().isBlank()) {
+        if (!queueUrl.isString() || JsonNodes.asText(queueUrl).isBlank()) {
             return new TaskPermissions(errorPrefix + "AccessDeniedException", List.of());
         }
         AwsArnUtils.Arn owner = AwsArnUtils.parse(machine.getStateMachineArn());
         return new TaskPermissions(errorPrefix + "AccessDeniedException", List.of(new Permission("sqs:SendMessage",
-                SqsService.queueArn(queueUrl.asText(), owner.partition(), owner.region(), owner.accountId()))));
+                SqsService.queueArn(JsonNodes.asText(queueUrl), owner.partition(), owner.region(), owner.accountId()))));
     }
 
     /**
@@ -243,11 +304,11 @@ record TaskPermissions(String deniedError, List<Permission> permissions, boolean
      */
     private static TaskPermissions snsPublish(String errorPrefix, JsonNode input) {
         String deniedError = errorPrefix + "AuthorizationErrorException";
-        if (input.path("PhoneNumber").asText(null) != null) {
+        if (JsonNodes.asText(input.path("PhoneNumber"), null) != null) {
             return new TaskPermissions(deniedError, List.of(new Permission("sns:Publish", "*")));
         }
-        String topicArn = input.path("TopicArn").asText(null);
-        String resourceArn = topicArn != null ? topicArn : input.path("TargetArn").asText(null);
+        String topicArn = JsonNodes.asText(input.path("TopicArn"), null);
+        String resourceArn = topicArn != null ? topicArn : JsonNodes.asText(input.path("TargetArn"), null);
         if (!AwsArnUtils.isArnFor(resourceArn, "sns")) {
             return new TaskPermissions(deniedError, List.of());
         }
@@ -257,17 +318,21 @@ record TaskPermissions(String deniedError, List<Permission> permissions, boolean
     /**
      * One permission for each distinct bus the entries reach, read as {@code PutEvents}' handler reads
      * the member: an entry naming none goes to the default bus. An entry that is not an object or whose
-     * member is a malformed ARN reaches no bus, so EventBridge answers it.
+     * member is a malformed ARN reaches no bus, so EventBridge answers it. The bus is the one of the account
+     * the entry is sent in ({@link NestedTaskCredentials#putEventsAccount}), so the check and the delivery
+     * reach the same bus.
      */
-    private static TaskPermissions eventsPutEvents(JsonNode input, StateMachine machine) {
+    private static TaskPermissions eventsPutEvents(JsonNode input, StateMachine machine, String machineAccount) {
         AwsArnUtils.Arn owner = AwsArnUtils.parse(machine.getStateMachineArn());
+        String ownAccount = machineAccount != null ? machineAccount : owner.accountId();
         Set<String> buses = new LinkedHashSet<>();
         JsonNode entries = input.path("Entries");
         if (entries.isArray()) {
             for (JsonNode entry : entries) {
                 if (entry.isObject()) {
-                    EventBridgeService.eventBusArn(entry.path("EventBusName").asText(null), owner.partition(),
-                            owner.region(), owner.accountId()).ifPresent(buses::add);
+                    String account = NestedTaskCredentials.putEventsAccount(entry, ownAccount);
+                    EventBridgeService.eventBusArn(JsonNodes.asText(entry.path("EventBusName"), null), owner.partition(),
+                            owner.region(), account != null ? account : owner.accountId()).ifPresent(buses::add);
                 }
             }
         }
@@ -275,76 +340,111 @@ record TaskPermissions(String deniedError, List<Permission> permissions, boolean
                 buses.stream().map(bus -> new Permission("events:PutEvents", bus)).toList());
     }
 
-    /** The action on the table {@code TableName} gives, or nothing without one, which DynamoDB answers. */
-    private static TaskPermissions dynamoDbOptimized(String api, JsonNode input, StateMachine machine) {
-        String tableName = input.path("TableName").asText("").trim();
-        if (tableName.isEmpty()) {
-            return accessDenied(DYNAMODB_OPTIMIZED_PREFIX, List.of());
-        }
-        AwsArnUtils.Arn owner = AwsArnUtils.parse(machine.getStateMachineArn());
-        return accessDenied(DYNAMODB_OPTIMIZED_PREFIX, List.of(new Permission(
-                "dynamodb:" + AslExecutor.capitalizeFirst(api),
-                ResourceArnBuilder.toDynamoDbTableArn(tableName, owner.region(), owner.accountId()))));
-    }
-
     /**
-     * The check a direct request of the operation gets: a transaction by each item's own action on its table,
-     * and anything else by its action on the resources it names, every table of a batch. A value that is not an
-     * ARN where the request names a resource by one reaches nothing, so DynamoDB answers it.
+     * The action on the table the request names, as the request-resources table reads it, with the condition keys a
+     * direct request offers ({@link #dynamoDbConditionKeys}), or nothing for a request naming none, which DynamoDB
+     * answers.
      */
-    private static TaskPermissions dynamoDbSdk(String operation, JsonNode input, StateMachine machine) {
+    private static TaskPermissions dynamoDbOptimized(String api, JsonNode input, StateMachine machine,
+                                                     RequestLookups lookups) {
+        String action = "dynamodb:" + AslExecutor.capitalizeFirst(api);
         AwsArnUtils.Arn owner = AwsArnUtils.parse(machine.getStateMachineArn());
-        if ("TransactWriteItems".equals(operation) || "TransactGetItems".equals(operation)) {
-            return accessDenied(DYNAMODB_SDK_PREFIX, dynamoDbTransaction(operation, input, owner));
-        }
-        String namedAs = "dynamodb:" + operation;
-        List<String> named = RequestResources.reads(namedAs)
-                ? RequestResources.ofBody(namedAs, input, owner.partition(), owner.region(), owner.accountId(), null)
-                : ResourceArnBuilder.dynamoDbArns(input, owner.region(), owner.accountId());
-        String action = dynamoDbAction(operation, input);
-        return accessDenied(DYNAMODB_SDK_PREFIX, named.stream()
-                .filter(resource -> ANY_RESOURCE.equals(resource) || AwsArnUtils.isArn(resource))
-                .map(resource -> new Permission(action, resource))
+        List<Map<String, List<String>>> contexts = dynamoDbConditionKeys(action, input, owner.region(), lookups);
+        return accessDenied(DYNAMODB_OPTIMIZED_PREFIX, RequestResources.ofBody(action, input, owner.partition(),
+                owner.region(), owner.accountId(), null).stream()
+                .filter(AwsArnUtils::isArn)
+                .flatMap(resource -> contexts.stream().map(context -> new Permission(action, resource, context)))
                 .toList());
     }
 
-    /** {@code ExecuteStatement} is authorized by what its statement does, as a direct request is. */
-    private static String dynamoDbAction(String operation, JsonNode input) {
-        String statementAction = "ExecuteStatement".equals(operation)
-                ? DynamoDbPartiQLParser.iamAction(input.path("Statement").asText(null)) : null;
-        return statementAction != null ? statementAction : "dynamodb:" + operation;
+    /**
+     * The DynamoDB condition keys a direct request for {@code action} offers: {@code dynamodb:LeadingKeys} by the
+     * partition key of the table it names, which a table DynamoDB does not have leaves out, {@code dynamodb:Attributes}
+     * and {@code dynamodb:Select}, and a single-item write's {@code dynamodb:ReturnValues}. A write asking for two
+     * return modes gets one context for each, as {@code IamConditionContextResolver.resolveRemainingTargets} gives the
+     * direct request, so every output it can return is authorized.
+     */
+    private static List<Map<String, List<String>>> dynamoDbConditionKeys(String action, JsonNode request,
+                                                                         String region, RequestLookups lookups) {
+        return DynamoDbConditionKeys.perReturnMode(action, request, DynamoDbConditionKeys.extract(action, request,
+                dynamoDbTable(request.path("TableName"), region, lookups)).conditionKeys());
+    }
+
+    /** The table a name or an ARN in {@code region} names; null when it names none DynamoDB has. */
+    private static TableDefinition dynamoDbTable(JsonNode reference, String region, RequestLookups lookups) {
+        String name = text(reference);
+        if (name == null) {
+            return null;
+        }
+        try {
+            return lookups.table(DynamoDbTableNames.resolveWithRegion(name.trim(), region).name());
+        } catch (AwsException expected) {
+            LOG.debugv("The DynamoDB table {0} names no table: {1}", name, expected.getMessage());
+            return null;
+        }
     }
 
     /**
-     * Each item's own action on the table it names, resolved within the state machine's account as execution
-     * resolves it, the same for a table named by its ARN. An item DynamoDB would refuse, whose table name does not
-     * resolve or which names no table, needs nothing here: the service answers for the whole transaction.
+     * The check a direct request of the operation gets, as the request-resources table reads it: one whose request's
+     * parts each take an action (a transaction's items, each PartiQL statement) by each part's action on what it names,
+     * a transaction's with {@code dynamodb:EnclosingOperation}, and anything else by its action on the resources it
+     * names, every table of a batch. A request whose parts name nothing, or a value that is not an ARN where the
+     * request names a resource by one, reaches nothing, so DynamoDB answers it. Each check offers the condition keys
+     * the same direct request's does: a part's its own, a batch's each table's its entry gives, and any other
+     * request's its whole body gives ({@link #dynamoDbConditionKeys}).
      */
-    private static List<Permission> dynamoDbTransaction(String operation, JsonNode input, AwsArnUtils.Arn owner) {
-        boolean read = "TransactGetItems".equals(operation);
-        List<String> kinds = read ? List.of("Get") : List.of("Put", "Delete", "Update", "ConditionCheck");
-        Map<String, List<String>> enclosing = Map.of("dynamodb:EnclosingOperation", List.of(operation));
-        List<Permission> permissions = new ArrayList<>();
-        JsonNode items = input.path("TransactItems");
-        if (!items.isArray()) {
-            return permissions;
-        }
-        for (JsonNode item : items) {
-            for (String kind : kinds) {
-                String tableName = item.path(kind).path("TableName").asText("").trim();
-                if (tableName.isEmpty()) {
-                    continue;
-                }
-                try {
-                    String table = DynamoDbTableNames.resolveWithRegion(tableName, owner.region()).name();
-                    permissions.add(new Permission("dynamodb:" + kind + "Item",
-                            ResourceArnBuilder.toDynamoDbTableArn(table, owner.region(), owner.accountId()), enclosing));
-                } catch (AwsException expected) {
-                    LOG.debugv("Transaction item names a table DynamoDB will refuse: {0}", tableName);
-                }
+    private static TaskPermissions dynamoDbSdk(String operation, JsonNode input, StateMachine machine,
+                                               RequestLookups lookups) {
+        AwsArnUtils.Arn owner = AwsArnUtils.parse(machine.getStateMachineArn());
+        String namedAs = "dynamodb:" + operation;
+        if (RequestResources.checkedByParts(namedAs)) {
+            List<Permission> permissions = new ArrayList<>();
+            for (RequestResources.Target target : RequestResources.targetsOfBody(namedAs, input, owner.partition(),
+                    owner.region(), owner.accountId(), DynamoDbStoredResourceArns.STATEMENTS)) {
+                Map<String, List<String>> context = target.element() == null ? Map.of()
+                        : Map.copyOf(DynamoDbConditionKeys.partConditionKeys(target.action(), operation,
+                                target.element(), lookups::table, owner.region()));
+                target.resources().stream()
+                        .filter(resource -> ANY_RESOURCE.equals(resource) || AwsArnUtils.isArn(resource))
+                        .forEach(resource -> permissions.add(new Permission(target.action(), resource, context)));
             }
+            return accessDenied(DYNAMODB_SDK_PREFIX, permissions);
         }
-        return permissions;
+        if (DYNAMODB_BATCHES.contains(namedAs) && input.path("RequestItems").isObject()) {
+            List<Permission> permissions = new ArrayList<>();
+            DynamoDbConditionKeys.batchTableRequests(input).forEach((reference, single) -> {
+                Map<String, List<String>> context = Map.copyOf(DynamoDbConditionKeys.extract(namedAs, single,
+                        dynamoDbTable(StringNode.valueOf(reference), owner.region(), lookups)).conditionKeys());
+                RequestResources.ofBody(namedAs, single, owner.partition(), owner.region(), owner.accountId(), null)
+                        .stream().filter(AwsArnUtils::isArn)
+                        .forEach(resource -> permissions.add(new Permission(namedAs, resource, context)));
+            });
+            return accessDenied(DYNAMODB_SDK_PREFIX, permissions);
+        }
+        List<String> named = RequestResources.ofBody(namedAs, input, owner.partition(), owner.region(),
+                owner.accountId(), null);
+        List<Map<String, List<String>>> contexts = input.isObject()
+                ? dynamoDbConditionKeys(namedAs, input, owner.region(), lookups) : List.of(Map.of());
+        // What the same request made directly also needs (RequestChecks): the tags a CreateTable sends, as condition
+        // keys of its own action, merged with DynamoDB's, and dynamodb:TagResource on the table it creates.
+        List<Permission> direct = input.isObject() ? requestChecks(namedAs, input, machine, null, lookups) : List.of();
+        String action = IamAuthorizedActions.actionFor("dynamodb", operation);
+        List<Map<String, List<String>>> tagContexts = direct.stream().filter(check -> check.action().equals(action))
+                .map(Permission::conditionKeys).distinct().toList();
+        List<Map<String, List<String>>> merged = tagContexts.isEmpty() ? contexts : contexts.stream()
+                .flatMap(context -> tagContexts.stream().map(tags -> {
+                    Map<String, List<String>> both = new LinkedHashMap<>(context);
+                    both.putAll(tags);
+                    return Map.copyOf(both);
+                }))
+                .distinct()
+                .toList();
+        List<Permission> permissions = new ArrayList<>((named.isEmpty() ? List.of(ANY_RESOURCE) : named).stream()
+                .filter(resource -> ANY_RESOURCE.equals(resource) || AwsArnUtils.isArn(resource))
+                .flatMap(resource -> merged.stream().map(context -> new Permission(namedAs, resource, context)))
+                .toList());
+        direct.stream().filter(check -> !check.action().equals(action)).forEach(permissions::add);
+        return accessDenied(DYNAMODB_SDK_PREFIX, permissions);
     }
 
     /**
@@ -352,8 +452,8 @@ record TaskPermissions(String deniedError, List<Permission> permissions, boolean
      * bucket's own. A request naming no bucket or key is answered by the integration.
      */
     private static TaskPermissions s3PutObject(JsonNode input, StateMachine machine) {
-        String bucket = input.path("Bucket").asText("");
-        String key = input.path("Key").asText(null);
+        String bucket = JsonNodes.asText(input.path("Bucket"), "");
+        String key = JsonNodes.asText(input.path("Key"), null);
         if (bucket.isBlank() || key == null) {
             return accessDenied("S3.", List.of());
         }
@@ -361,14 +461,18 @@ record TaskPermissions(String deniedError, List<Permission> permissions, boolean
     }
 
     /**
-     * What a Distributed Map's {@code ItemReader} needs to read one object: {@code s3:GetObject} on it. A request
-     * naming no bucket or key needs nothing, and is answered by the reader or by S3.
+     * What a Distributed Map's {@code ItemReader} needs to read one object: {@code s3:GetObject} on it, or
+     * {@code s3:GetObjectVersion} offering {@code s3:versionid} when the reader names a {@code VersionId}, as S3
+     * checks a direct read of a version. A request naming no bucket or key needs nothing, and is answered by the
+     * reader or by S3.
      */
-    static List<Permission> itemReaderGetObject(String bucket, String key, StateMachine machine) {
+    static List<Permission> itemReaderGetObject(String bucket, String key, String versionId, StateMachine machine) {
         if (bucket == null || bucket.isBlank() || key == null) {
             return List.of();
         }
-        return List.of(new Permission("s3:GetObject", s3ObjectArn(machine, bucket, key)));
+        return List.of(new Permission(S3ObjectActions.forVersion("s3:GetObject", versionId),
+                s3ObjectArn(machine, bucket, key),
+                versionId == null ? Map.of() : Map.of(IamConditionContextResolver.VERSION_ID, List.of(versionId))));
     }
 
     /**
@@ -395,10 +499,10 @@ record TaskPermissions(String deniedError, List<Permission> permissions, boolean
                                                StateMachine machine) {
         String bucket = text(location.path("Bucket"));
         JsonNode prefix = location.path("Prefix");
-        if (bucket == null || !(prefix.isMissingNode() || prefix.isTextual())) {
+        if (bucket == null || !(prefix.isMissingNode() || prefix.isString())) {
             return List.of();
         }
-        String base = resultWriterBase(prefix.asText(""), mapRunId);
+        String base = resultWriterBase(JsonNodes.asText(prefix, ""), mapRunId);
         List<String> files = failedChildren
                 ? List.of(RESULT_WRITER_SUCCEEDED, RESULT_WRITER_FAILED, RESULT_WRITER_MANIFEST)
                 : List.of(RESULT_WRITER_SUCCEEDED, RESULT_WRITER_MANIFEST);
@@ -455,26 +559,49 @@ record TaskPermissions(String deniedError, List<Permission> permissions, boolean
      */
     private static TaskPermissions rdsDataExecuteStatement(JsonNode input) {
         JsonNode request = AslExecutor.recaseKeys(MAPPER, input, false);
-        String resourceArn = request.path("resourceArn").asText(null);
+        String resourceArn = JsonNodes.asText(request.path("resourceArn"), null);
         if (!AwsArnUtils.isArn(resourceArn)) {
             return accessDenied(RDS_DATA_PREFIX, List.of());
         }
-        String secretArn = request.path("secretArn").asText(null);
+        String secretArn = JsonNodes.asText(request.path("secretArn"), null);
         Permission execute = new Permission("rds-data:ExecuteStatement", resourceArn);
         return accessDenied(RDS_DATA_PREFIX, AwsArnUtils.isArn(secretArn)
                 ? List.of(execute, new Permission("secretsmanager:GetSecretValue", secretArn)) : List.of(execute));
     }
 
     /**
-     * The ECS call an API makes, checked as the vendored request resources check the same call made directly, on what
-     * its request names, its members read in either casing as the integration recases them: {@code RunTask} on the
+     * The ECS call an API makes, checked as the same call made directly is ({@link #requestChecks}), on what its
+     * request names, its members read in either casing as the integration recases them: {@code RunTask} on the
      * revision ECS resolves its task definition to, a family alone being its latest, and a service on the cluster the
-     * request names, or the default one. {@code ListServices} acts on no resource type. A request that is no object is
-     * answered by the service.
+     * request names, or the default one. {@code ListServices} acts on no resource type. The roles the call passes need
+     * {@code iam:PassRole}: a task definition's task role and execution role, and a role override, which the CDK grants
+     * for a {@code RunTask} task as well; and the tags a {@code RunTask} sends need {@code ecs:TagResource}, the call
+     * itself being checked with them. A request that is no object, or that names nothing it can reach, is answered by
+     * the service, whatever roles or tags it names.
      */
     private static List<Permission> ecs(String operation, JsonNode input, StateMachine machine,
-                                        StoredResourceArns ecs) {
-        return requestPermissions("ecs", operation, AslExecutor.recaseKeys(MAPPER, input, false), machine, ecs);
+                                        StoredResourceArns ecs, RequestLookups lookups) {
+        JsonNode request = AslExecutor.recaseKeys(MAPPER, input, false);
+        if (requestPermissions("ecs", operation, request, machine, ecs).isEmpty()) {
+            return List.of();
+        }
+        return requestChecks("ecs:" + operation, request, machine, ecs, lookups);
+    }
+
+    /**
+     * The checks the same request made directly needs, in the state machine's partition, Region and account
+     * ({@link RequestChecks#of}): the operation's action on each resource the request names, {@code stored} finding the
+     * ones only its service knows, or on any resource when it names none; {@code iam:PassRole} on each role it passes;
+     * and the service's tagging action on what it creates, for the tags it carries, which the operation's own action
+     * is checked with too where it takes them. An operation the table does not read needs nothing here.
+     */
+    private static List<Permission> requestChecks(String operation, JsonNode request, StateMachine machine,
+                                                  StoredResourceArns stored, RequestLookups lookups) {
+        AwsArnUtils.Arn owner = AwsArnUtils.parse(machine.getStateMachineArn());
+        return RequestChecks.of(operation, request, owner.partition(), owner.region(), owner.accountId(), stored,
+                        lookups.roles()).stream()
+                .map(check -> new Permission(check.action(), check.resource(), check.context()))
+                .toList();
     }
 
     /**
@@ -499,29 +626,26 @@ record TaskPermissions(String deniedError, List<Permission> permissions, boolean
     }
 
     /**
-     * The EMR calls the API's {@code start} makes, each checked as the vendored request resources check the same
-     * call made directly: the integration finds the cluster by {@code ClusterId} alone, and hands it to each call
-     * in the member that call names it by. {@code RunJobFlow} acts on no resource type. A request naming no cluster
-     * is refused by the integration.
+     * The EMR calls the API's {@code start} makes, each checked as the same call made directly is
+     * ({@link #requestChecks}): the integration finds the cluster by {@code ClusterId} alone, and hands it to each call
+     * in the member that call names it by. {@code RunJobFlow} is the task's own request, which acts on no resource
+     * type, passes the cluster's roles, which need {@code iam:PassRole}, as the CDK grants it on the service role, the
+     * cluster role and the auto scaling role, and needs {@code elasticmapreduce:AddTags} for the tags it sends, being
+     * checked with them itself. A request naming no cluster is refused by the integration.
      */
-    private static TaskPermissions emr(String api, JsonNode input, StateMachine machine) {
+    private static TaskPermissions emr(String api, JsonNode input, StateMachine machine, RequestLookups lookups) {
         String clusterId = text(input.path("ClusterId"));
-        AwsArnUtils.Arn owner = AwsArnUtils.parse(machine.getStateMachineArn());
         List<Permission> permissions = new ArrayList<>();
         for (String operation : EMR_CALLS.getOrDefault(api, List.of())) {
             String namedAs = "elasticmapreduce:" + operation;
-            String action = IamAuthorizedActions.actionFor("elasticmapreduce", operation);
-            if (RequestResources.actsOnNoResource(namedAs)) {
-                permissions.add(new Permission(action, ANY_RESOURCE));
+            if ("RunJobFlow".equals(operation)) {
+                permissions.addAll(requestChecks(namedAs, input, machine, null, lookups));
                 continue;
             }
             if (clusterId == null) {
                 return accessDenied(EMR_PREFIX, List.of());
             }
-            for (String resource : RequestResources.ofBody(namedAs, emrRequest(operation, clusterId),
-                    owner.partition(), owner.region(), owner.accountId(), null)) {
-                permissions.add(new Permission(action, resource));
-            }
+            permissions.addAll(requestChecks(namedAs, emrRequest(operation, clusterId), machine, null, lookups));
         }
         return accessDenied(EMR_PREFIX, permissions);
     }
@@ -554,31 +678,30 @@ record TaskPermissions(String deniedError, List<Permission> permissions, boolean
      * create or a job run tags, with the tags as condition keys of both. A request missing an id the integration
      * requires is refused by it.
      */
-    private static TaskPermissions emrServerless(String api, JsonNode input, StateMachine machine) {
+    private static TaskPermissions emrServerless(String api, JsonNode input, StateMachine machine,
+                                                 RequestLookups lookups) {
         ObjectNode request = EmrServerlessTaskInvoker.apiRequest(api, input);
         if (!"createApplication".equals(api) && !request.has("applicationId")
                 || "cancelJobRun".equals(api) && !request.has("jobRunId")) {
             return accessDenied(EMR_SERVERLESS_PREFIX, List.of());
         }
-        AwsArnUtils.Arn owner = AwsArnUtils.parse(machine.getStateMachineArn());
-        return accessDenied(EMR_SERVERLESS_PREFIX, RequestChecks.of("emr-serverless:" + AslExecutor.capitalizeFirst(api),
-                        request, owner.partition(), owner.region(), owner.accountId(), null).stream()
-                .map(check -> new Permission(check.action(), check.resource(), check.context())).toList());
+        return accessDenied(EMR_SERVERLESS_PREFIX, requestChecks("emr-serverless:" + AslExecutor.capitalizeFirst(api),
+                request, machine, null, lookups));
     }
 
     /**
-     * The action on the schedule its name and group give, read as the integration reads them, a group left out being
-     * {@code default}. A request naming no schedule is refused by Scheduler.
+     * The check the same Scheduler request made directly gets ({@link #requestChecks}): its action on the schedule it
+     * names, by its name and group, a group left out being the one {@code stored} gives as Scheduler's default, and
+     * {@code iam:PassRole} on the role its target runs as, which the CDK grants. A schedule takes no tags. A request
+     * naming no schedule is refused by Scheduler.
      */
-    private static TaskPermissions scheduler(String api, JsonNode input, StateMachine machine) {
-        String name = text(input.path("Name"));
-        if (name == null) {
+    private static TaskPermissions scheduler(String api, JsonNode input, StateMachine machine,
+                                             StoredResourceArns stored, RequestLookups lookups) {
+        if (text(input.path("Name")) == null) {
             return accessDenied(SCHEDULER_PREFIX, List.of());
         }
-        String group = text(input.path("GroupName"));
-        return accessDenied(SCHEDULER_PREFIX, List.of(new Permission(
-                "scheduler:" + AslExecutor.capitalizeFirst(api),
-                arn(machine, "scheduler", "schedule/" + (group == null ? "default" : group) + "/" + name))));
+        return accessDenied(SCHEDULER_PREFIX, requestChecks("scheduler:" + AslExecutor.capitalizeFirst(api), input,
+                machine, stored, lookups));
     }
 
     /**
@@ -590,26 +713,33 @@ record TaskPermissions(String deniedError, List<Permission> permissions, boolean
     }
 
     /**
-     * The check the vendored request resources give the same call made directly ({@link #requestPermissions}),
-     * {@code stored} finding the stack or the stack set a name names; on any resource when the request names none,
-     * whatever its input is, as a direct request naming none is checked.
+     * The checks the same call made directly gets ({@link #requestChecks}), {@code stored} finding the stack or the
+     * stack set a name names; on any resource when the request names none, whatever its input is, as a direct request
+     * naming none is checked. The service role a stack operation names and a StackSet's administration role need
+     * {@code iam:PassRole}, and the tags a stack or stack set operation sends need {@code cloudformation:TagResource},
+     * the operation itself being checked with them, as they do made directly. An input that is no object names
+     * nothing, and is checked on any resource alone.
      */
     private static TaskPermissions cloudFormation(String operation, JsonNode input, StateMachine machine,
-                                                  StoredResourceArns stored) {
-        List<Permission> permissions = requestPermissions("cloudformation", operation, input, machine, stored);
-        return accessDenied(CLOUDFORMATION_PREFIX, permissions.isEmpty()
-                ? List.of(new Permission(IamAuthorizedActions.actionFor("cloudformation", operation), ANY_RESOURCE))
-                : permissions);
+                                                  StoredResourceArns stored, RequestLookups lookups) {
+        if (!input.isObject()) {
+            return accessDenied(CLOUDFORMATION_PREFIX, List.of(new Permission(
+                    IamAuthorizedActions.actionFor("cloudformation", operation), ANY_RESOURCE)));
+        }
+        return accessDenied(CLOUDFORMATION_PREFIX, requestChecks("cloudformation:" + operation, input, machine, stored,
+                lookups));
     }
 
     /**
      * {@code states:InvokeHTTPEndpoint} on the state machine, the resource the Developer Guide's policy scopes it to:
      * a role allowed it on {@code *}, as the CDK grants it, is allowed it there too. The two condition keys the guide
-     * and the CDK write are given. The connection's own permissions, {@code events:RetrieveConnectionCredentials}
-     * and its secret's, are not evaluated, although the task reads the connection to authorize its request: a role
-     * lacking them succeeds here and fails on AWS. A request naming no endpoint is refused by the integration.
+     * and the CDK write are given. The task reads its connection to authorize the request, so it also needs
+     * {@code events:RetrieveConnectionCredentials} on the connection and {@code secretsmanager:GetSecretValue} and
+     * {@code secretsmanager:DescribeSecret} on the secret {@code events} finds the connection keeps its credentials
+     * in, as the CDK's {@code HttpInvoke} task grants them; a connection EventBridge does not hold has no secret to
+     * ask for, and the integration answers it. A request naming no endpoint is refused by the integration.
      */
-    private static TaskPermissions httpInvoke(JsonNode input, StateMachine machine) {
+    private static TaskPermissions httpInvoke(JsonNode input, StateMachine machine, StoredResourceArns events) {
         String endpoint = text(input.path("ApiEndpoint"));
         if (endpoint == null) {
             return accessDenied(HTTP_PREFIX, List.of());
@@ -620,8 +750,21 @@ record TaskPermissions(String deniedError, List<Permission> permissions, boolean
         if (method != null) {
             keys.put("states:HTTPMethod", List.of(method));
         }
-        return accessDenied(HTTP_PREFIX, List.of(new Permission("states:InvokeHTTPEndpoint",
-                machine.getStateMachineArn(), keys)));
+        List<Permission> permissions = new ArrayList<>();
+        permissions.add(new Permission("states:InvokeHTTPEndpoint", machine.getStateMachineArn(), keys));
+        String connection = text(input.path("InvocationConfig").path("ConnectionArn"));
+        if (connection == null) {
+            connection = text(input.path("Authentication").path("ConnectionArn"));
+        }
+        if (connection != null) {
+            permissions.add(new Permission("events:RetrieveConnectionCredentials", connection));
+            Optional<String> secret = events == null ? Optional.empty() : events.recorded(connection, "SecretArn");
+            secret.ifPresent(arn -> {
+                permissions.add(new Permission("secretsmanager:GetSecretValue", arn));
+                permissions.add(new Permission("secretsmanager:DescribeSecret", arn));
+            });
+        }
+        return accessDenied(HTTP_PREFIX, permissions);
     }
 
     /**
@@ -665,14 +808,8 @@ record TaskPermissions(String deniedError, List<Permission> permissions, boolean
         }
     }
 
-    /** The ARN of a resource of the state machine's partition, Region and account. */
-    private static String arn(StateMachine machine, String service, String resource) {
-        AwsArnUtils.Arn owner = AwsArnUtils.parse(machine.getStateMachineArn());
-        return new AwsArnUtils.Arn(owner.partition(), service, owner.region(), owner.accountId(), resource).toString();
-    }
-
     /** The value when it is the non-blank string an id has to be, as the integrations require of one. */
     private static String text(JsonNode value) {
-        return value.isTextual() && !value.asText().isBlank() ? value.asText() : null;
+        return value.isString() && !JsonNodes.asText(value).isBlank() ? JsonNodes.asText(value) : null;
     }
 }

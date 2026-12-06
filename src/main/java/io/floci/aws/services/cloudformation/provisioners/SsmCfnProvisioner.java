@@ -1,14 +1,17 @@
 package io.floci.aws.services.cloudformation.provisioners;
 
-import com.fasterxml.jackson.core.JsonProcessingException;
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ObjectNode;
 import io.floci.aws.core.common.AwsArnUtils;
+import io.floci.aws.core.common.JacksonConfig;
+import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.services.cloudformation.model.StackResource;
+import io.floci.aws.services.cloudformation.provisioners.ProvisionContext.NamedChange;
 import io.floci.aws.services.ssm.SsmService;
 import io.floci.aws.services.ssm.model.Parameter;
 import jakarta.enterprise.context.ApplicationScoped;
+import tools.jackson.core.JacksonException;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.util.ArrayList;
 import java.util.Arrays;
@@ -36,9 +39,10 @@ import java.util.TreeSet;
 @ApplicationScoped
 public class SsmCfnProvisioner implements CfnResourceProvisioner {
 
+    private static final String TYPE = "AWS::SSM::Parameter";
     private static final int PARAMETER_NAME_MAX_LENGTH = 2048;
     private static final String SSM_TEMPLATE_TAG_KEYS_ATTR = "FlociSsmTemplateTagKeys";
-    private static final ObjectMapper MAPPER = new ObjectMapper();
+    private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
 
     private final SsmService ssmService;
 
@@ -48,7 +52,7 @@ public class SsmCfnProvisioner implements CfnResourceProvisioner {
 
     @Override
     public Set<String> resourceTypes() {
-        return Set.of("AWS::SSM::Parameter");
+        return Set.of(TYPE);
     }
 
     @Override
@@ -61,8 +65,9 @@ public class SsmCfnProvisioner implements CfnResourceProvisioner {
             ReplacementCleanup.endRollbackRetry(r);
         }
         Map<String, String> attributesBefore = new HashMap<>(r.getAttributes());
-        String name = SsmService.withoutSurroundingSpaces(ctx.stablePhysicalName(
-                ctx.resolveOptional(props, "Name"), r.getLogicalId(), PARAMETER_NAME_MAX_LENGTH, false));
+        NamedChange change = ctx.changes(TYPE, props, ctx.resolveOptional(props, "Name"),
+                r.getLogicalId(), PARAMETER_NAME_MAX_LENGTH, false, SsmService::withoutSurroundingSpaces);
+        String name = change.name();
         String value = ctx.resolveOptional(props, "Value");
         if (value == null) {
             value = "";
@@ -74,7 +79,7 @@ public class SsmCfnProvisioner implements CfnResourceProvisioner {
         Map<String, String> tags = ctx.resolveTags(props, "Tags");
         SsmService.validateTagKeys(tags);
         // A dispatcher stub created nothing, so a parameter that takes over its id is a create.
-        if (ctx.reusesPriorEntity(name) && !CfnResourceDispatcher.isStub(name, attributesBefore)) {
+        if (ctx.isUpdate() && !change.replaces() && !CfnResourceDispatcher.isStub(name, attributesBefore)) {
             snapshotBeforeUpdate(r, name, attributesBefore, tags.keySet(), ctx.region());
             ssmService.putParameter(name, value, type, null, true, ctx.region());
             reconcileTags(name, templateTagKeys(attributesBefore), tags, ctx.region());
@@ -93,7 +98,7 @@ public class SsmCfnProvisioner implements CfnResourceProvisioner {
         } else {
             r.getAttributes().put(SSM_TEMPLATE_TAG_KEYS_ATTR, String.join(",", new TreeSet<>(tags.keySet())));
         }
-        ReplacementCleanup.record(r, ctx, attributesBefore);
+        ReplacementCleanup.record(r, ctx, attributesBefore, change.replaces());
     }
 
     /**
@@ -220,28 +225,28 @@ public class SsmCfnProvisioner implements CfnResourceProvisioner {
         JsonNode snapshot;
         try {
             snapshot = MAPPER.readTree(raw);
-        } catch (JsonProcessingException e) {
+        } catch (JacksonException e) {
             throw new IllegalStateException("Could not read the SSM parameter update snapshot for "
                     + resource.getLogicalId(), e);
         }
-        String region = snapshot.path("region").asText();
-        String name = snapshot.path("name").asText();
+        String region = JsonNodes.asText(snapshot.path("region"));
+        String name = JsonNodes.asText(snapshot.path("name"));
         restore(ssmService.getParameter(name, region), snapshot, name, region);
         resource.getAttributes().keySet().removeIf(key -> !key.startsWith("__Floci"));
         snapshot.path("attributes").properties()
-                .forEach(attribute -> resource.getAttributes().put(attribute.getKey(), attribute.getValue().asText()));
+                .forEach(attribute -> resource.getAttributes().put(attribute.getKey(), JsonNodes.asText(attribute.getValue())));
         resource.getAttributes().remove(CfnRollback.SSM_PARAMETER_UPDATE_SNAPSHOT_ATTR);
         return true;
     }
 
     /** Puts the snapshot's value, settings and managed tags back on the parameter. */
     private void restore(Parameter current, JsonNode snapshot, String name, String region) {
-        String value = snapshot.path("value").asText();
-        String type = snapshot.path("type").textValue();
-        String description = snapshot.path("description").textValue();
-        String keyId = snapshot.path("keyId").textValue();
-        String allowedPattern = snapshot.path("allowedPattern").textValue();
-        String tier = snapshot.path("tier").textValue();
+        String value = JsonNodes.asText(snapshot.path("value"));
+        String type = snapshot.path("type").stringValue(null);
+        String description = snapshot.path("description").stringValue(null);
+        String keyId = snapshot.path("keyId").stringValue(null);
+        String allowedPattern = snapshot.path("allowedPattern").stringValue(null);
+        String tier = snapshot.path("tier").stringValue(null);
         List<JsonNode> policies = null;
         if (snapshot.has("policies")) {
             policies = new ArrayList<>();

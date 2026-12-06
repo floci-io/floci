@@ -1,8 +1,12 @@
 package io.floci.aws.services.cloudwatch.metrics;
 
-import com.fasterxml.jackson.core.JsonProcessingException;
-import com.fasterxml.jackson.databind.ObjectMapper;
+import io.floci.aws.core.common.JacksonConfig;
 import io.restassured.response.Response;
+import jakarta.ws.rs.core.MultivaluedHashMap;
+import jakarta.ws.rs.core.MultivaluedMap;
+import tools.jackson.core.JacksonException;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
 
 import java.net.URI;
 import java.util.LinkedHashMap;
@@ -13,7 +17,7 @@ import static io.restassured.RestAssured.given;
 
 final class CloudWatchTestRequests {
 
-    private static final ObjectMapper MAPPER = new ObjectMapper();
+    private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
 
     private CloudWatchTestRequests() {
     }
@@ -22,13 +26,12 @@ final class CloudWatchTestRequests {
         try {
             call(endpoint, scope, true, "DeleteAlarms", Map.of("AlarmNames", List.of(name)))
                     .then().statusCode(200);
-        } catch (JsonProcessingException e) {
+        } catch (JacksonException e) {
             throw new IllegalStateException(e);
         }
     }
 
-    static Response call(URI endpoint, String scope, boolean json, String operation, Map<String, ?> body)
-            throws JsonProcessingException {
+    static Response call(URI endpoint, String scope, boolean json, String operation, Map<String, ?> body) {
         if (json) {
             return given().port(endpoint.getPort()).header("Authorization", scope)
                     .contentType("application/x-amz-json-1.0")
@@ -38,6 +41,26 @@ final class CloudWatchTestRequests {
         return given().port(endpoint.getPort()).header("Authorization", scope)
                 .contentType("application/x-www-form-urlencoded")
                 .formParams(queryParameters(operation, body)).post("/");
+    }
+
+    static MultivaluedMap<String, String> toQuery(JsonNode value) {
+        MultivaluedMap<String, String> params = new MultivaluedHashMap<>();
+        flatten(value, "", params);
+        return params;
+    }
+
+    private static void flatten(JsonNode value, String prefix, MultivaluedMap<String, String> params) {
+        if (value.isArray()) {
+            for (int index = 0; index < value.size(); index++) {
+                flatten(value.get(index), prefix + ".member." + (index + 1), params);
+            }
+        } else if (value.isObject()) {
+            for (Map.Entry<String, JsonNode> field : value.properties()) {
+                flatten(field.getValue(), prefix.isEmpty() ? field.getKey() : prefix + "." + field.getKey(), params);
+            }
+        } else {
+            params.putSingle(prefix, value.asString());
+        }
     }
 
     private static Map<String, Object> queryParameters(String operation, Map<String, ?> body) {

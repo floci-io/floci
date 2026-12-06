@@ -274,6 +274,48 @@ values other than these, it results in a validation error." One outside the mode
 framework's `ValidationException`, and another with `ValidationException` in Floci's wording, as the guide gives none.
 The policy is kept and given back as written.
 
+An `AutoTerminationPolicy`, given to `RunJobFlow` or put with `PutAutoTerminationPolicy`, ends a cluster once it has
+been idle for its `IdleTimeout`, or for an hour where the policy gives none ("Idle timeout defaults to 60 minutes (one
+hour) when you don't specify an amount"), as the Management Guide says: "When a cluster's idle time equals the
+IdleTimeout value in your auto-termination policy, Amazon EMR terminates the cluster". The cluster is `TERMINATING`,
+then `TERMINATED` with `USER_REQUEST` and "The cluster was idle for its auto-termination policy's idle timeout.". No
+source gives AWS's reason, so the code is the model's for a termination that was asked for, as the policy asks for it
+ahead of time, and the wording is Floci's. Termination protection does not keep the cluster up, Floci's reading: the
+guide says of termination after the steps that "Amazon EMR ignores the termination protection", and its console turns
+both on for a high-availability cluster.
+
+A cluster is idle while it is `WAITING` with no notebook execution running on it and no session that has not ended,
+Floci's reading of the guide's "There are no active YARN applications", "There are no active EMR notebook or EMR Studio
+connections" and "There are no pending steps": a session's Spark Connect server is an application on the cluster, so an
+idle session keeps it up until its own idle timeout ends it. Queries to Presto, Trino, HBase or Phoenix do not, as
+"Auto-termination is not supported when you use non-YARN based applications such as Presto, Trino, or HBase". Its idle
+time counts from the latest of when it was ready, when its last step, notebook execution or session ended, and when its
+policy was last put, as the guide's metrics are emitted "when you enable auto-termination": a `PutAutoTerminationPolicy`
+that replaces a policy starts the count again, and after `RemoveAutoTerminationPolicy` the cluster stays up. A cluster
+whose release has no auto-termination keeps its policy, which never ends it: auto-termination is "available with Amazon
+EMR 5.30.0 and 6.1.0 and higher", and in `ap-east-2`, `ap-southeast-4`, `ap-southeast-5`, `ap-southeast-6`,
+`ap-southeast-7`, `ca-west-1`, `eu-south-2` and `mx-central-1` "with Amazon EMR 6.14.0 and higher". AWS's answer to a
+policy on an earlier release is not documented. An `IdleTimeout` outside 60 to 604800 seconds is refused with
+`ValidationException`, "Auto-termination policy IdleTimeout must be within a minimum of 60 seconds, and a maximum of
+604800 seconds.", one that is not a whole number with `SerializationException`, as every member of the wrong JSON type
+is, and an unknown cluster with `ValidationException` "Cluster id 'j-ZZZZZZZZZZZZZ' is not valid.", by all three policy
+operations, as AWS answers them.
+
+In the `docker` runner mode Floci also looks at the cluster's primary node once a minute while the cluster waits with a
+policy, as the guide's auto-termination metrics are emitted "at a one-minute granularity". On every release with
+auto-termination, a YARN application pending or running there keeps the cluster busy, such as one a step left running
+(`spark.yarn.submit.waitAppCompletion=false`). From 5.34.0 and 6.4.0, whose criteria add "HDFS utilization is below
+10%" and "There are no on-cluster application user interfaces in use", so does its HDFS being 10% full or more, by the
+NameNode's used and total capacity, and a request through an on-cluster application UI link since the look before.
+From 6.4.0, so does a touch of `/emr/metricscollector/isbusy` since the look before, by the node's own clock: "When you
+use a cluster to run shell scripts or non-YARN applications, you can periodically touch or update isbusy to tell Amazon
+EMR that the cluster is not idle". That folder is on a volume the cluster's steps mount there too, as a step on EMR runs
+on the primary node. How recent a touch or a request must be is not documented: since the look before is Floci's
+reading, and the first look counts the minute before it. What a look finds keeps the cluster busy until the next one,
+and the end of its idle timeout waits for a look at it then, so the cluster ends only once a look has found it idle,
+whatever reads it in between. A primary node that is not running has nothing on it keeping the cluster busy; one whose
+daemons do not answer, or that Docker cannot tell the state of, keeps it up, and is looked at again a minute on.
+
 A cluster that is `TERMINATING`, `TERMINATED` or `TERMINATED_WITH_ERRORS` also refuses `ModifyCluster`,
 the four `Set*` setters, and `Put` and `Remove` of its managed scaling, auto-termination and automatic
 scaling policies, with the same "shutting down" message: `ModifyCluster` as `InvalidRequestException`
@@ -602,15 +644,15 @@ holding the driver and its executors, or a command or a script. The cluster itse
   container mounts the cluster's two Docker volumes, one at `/home/hadoop` and one at `/mnt`, so what a step leaves
   there is there for the steps after it, and for steps running at the same time. What the bootstrap actions left in
   `/home/hadoop` or `/mnt` comes with the image the steps run in, and Docker copies it into the volumes when the
-  first step starts. Every cluster runs HDFS, "best used for caching the results produced by intermediate job-flow
-  steps", as the Management Guide puts it: a NameNode and a DataNode on its primary node, which Floci runs in a
+  first step starts. Every cluster runs HDFS but one with Trino alone from `emr-7.14.0` on (see **Trino**), "best used
+  for caching the results produced by intermediate job-flow steps", as the Management Guide puts it: a NameNode and a DataNode on its primary node, which Floci runs in a
   container of their own, `emr-<cluster-id>-hdfs`, from the image the cluster's steps run in where it runs YARN (see
   **YARN**), else from the release's EMR Serverless Hive image, which has HDFS
   where the release's image has only its client (`hive-image-template` names another), or, for an `emr-spark-*`
   release, which has no Hive image, from `emr-7.5.0`'s, with their data in a third volume and permissions off. Where
   the cluster was created with core nodes the DataNodes are theirs instead (see **YARN**), and HDFS keeps what EMR's does, one copy
   of a block below four core nodes, two below ten and three otherwise, or what the `hdfs-site` classification's
-  `dfs.replication` says, which is the one property of that classification Floci applies. On a cluster with Hive or HCatalog (see **Which steps run**), the same container runs Hive's
+  `dfs.replication` says, which is the one property of that classification Floci applies. On a cluster with Hive or HCatalog (see **Which steps run**), or Floci's Trino (see **Trino**), the same container runs Hive's
   metastore service, which EMR's HCatalog server is, on port 9083, its Derby database in that volume and its warehouse
   in the HDFS; it reaches the S3 locations of tables through Floci's S3 as the role of the cluster's EC2 instance
   profile, as the bootstrap actions do, with a session that goes with the container. It gets the cluster's `core-site`
@@ -624,11 +666,12 @@ holding the driver and its executors, or a command or a script. The cluster itse
   one Floci's other containers are on, from before it starts, with Floci's DNS, as a cluster's nodes reach what is in
   their VPC: a cluster-mode driver or an executor reaches an MSK cluster's brokers or an RDS instance by the endpoints
   Floci gives, and a virtual-hosted bucket name under Floci's host name, as Iceberg's `S3FileIO` uses by default,
-  resolves to Floci. The nodes' HDFS and YARN listen on their address on the cluster's network alone, so a container on
-  the steps' network, another cluster's included, reaches neither. Hive 3's metastore has no setting for the address it
-  listens on, so on a cluster with Hive or HCatalog the primary node, which runs it, stays on the cluster's network
-  alone, and the executors YARN runs there, on such a cluster with no core node, reach Floci at its address on the
-  cluster's network. Where Docker does not say the subnet of the cluster's network, its nodes stay on it alone. A node an earlier Floci started on the cluster's network alone starts again, on its data. When Floci runs in a container, that container joins the network of each cluster
+  resolves to Floci. The nodes' HDFS, YARN, HBase and ZooKeeper listen on their address on the cluster's network
+  alone, so a container on the steps' network, another cluster's included, reaches none. Hive 3's metastore has no
+  setting for the address it listens on, so on a cluster with Hive or HCatalog the primary node, which runs it, stays
+  on the cluster's network alone, and the executors YARN runs there, on such a cluster with no core node, reach Floci
+  at its address on the cluster's network.
+  Where Docker does not say the subnet of the cluster's network, its nodes stay on it alone. A node an earlier Floci started on the cluster's network alone starts again, on its data. When Floci runs in a container, that container joins the network of each cluster
   with Hive too, as `floci`, which is how the metastore reaches Floci's S3, and leaves it when the HDFS container
   goes. The cluster's first step starts it, and waits for it: a step whose cluster's HDFS is not ready within two
   minutes fails ("The step could not start: The HDFS of EMR cluster ... did not start within 120 seconds"). If its
@@ -657,8 +700,9 @@ holding the driver and its executors, or a command or a script. The cluster itse
   cluster"), on a state reset, and, for clusters that are gone or have ended, when the EMR service starts, unless
   `reconcile-containers-on-startup` is off. A shutdown of Floci removes the HDFS containers of the clusters that are
   still up, and their next step starts them again, on the data their volume keeps. `/tmp` is each container's own.
-* **YARN**: on a Docker network of the cluster's own, the default, "the primary node runs the YARN ResourceManager
-  service", as the Management Guide puts it, in the primary node's container, with a NodeManager beside it on a cluster
+* **YARN**: on a Docker network of the cluster's own, the default, but for a cluster with Trino alone from
+  `emr-7.14.0` on (see **Trino**), "the primary node runs the YARN ResourceManager service", as the Management Guide
+  puts it, in the primary node's container, with a NodeManager beside it on a cluster
   created with no core node, which keeps it, and its DataNode, as core nodes are added, the blocks it holds staying in
   reach, and the cluster's Spark, MapReduce (see **Hadoop streaming and MapReduce**) and Hive's Tez (see **Hive steps**)
   run on them. Beside them runs the MapReduce JobHistory server EMR's primary node runs too (a release's `mapred-site`
@@ -828,6 +872,231 @@ holding the driver and its executors, or a command or a script. The cluster itse
   such a cluster, `command-runner.jar pig ...` or a script's, gets the same. With `pig.enabled` off, a Pig step on a
   cluster whose `Applications` name Pig is `FAILED` without running ("Floci does not run this step: Pig is not in the
   image steps run in. floci.services.emr.pig.enabled adds Apache Pig to it.").
+* **Trino**: no AWS image carries Trino, so Floci runs it on a cluster whose `Applications` name it only with
+  `trino.enabled` on (`FLOCI_SERVICES_EMR_TRINO_ENABLED=true`), off by default, as its image is the Trino project's,
+  about 1 GB to pull. The cluster's primary node then runs Trino's coordinator, in a container of its own that shares
+  the node's network, as a daemon of the node, and each of the core and task nodes Floci runs (`yarn-max-worker-nodes`)
+  a Trino worker the same way, EMR's "coordinator-worker model, where each component has a specialized role in query
+  execution", up to `trino.max-workers`, 4 by default, core nodes first, 0 running none: from `trino.image`,
+  `trinodb/trino:%s` by default, `%s` the Trino version the release's page in the Release Guide gives without AWS's
+  `-amzn-N` suffix (446 for `emr-7.5.0`), the coordinator with `trino.memory-mb` of memory and each worker with
+  `trino.worker-memory-mb`, 2048 by default each, 80% of which the image gives Trino's heap. The coordinator runs the
+  queries too only on a cluster with no workers as it starts, as Trino's deployment guide has a coordinator with workers
+  run none (`node-scheduler.include-coordinator`), and a query it is asked before it has learnt of a worker waits for
+  one, as Trino's `query-manager.required-workers`, 1, has it, about 20 seconds after Trino starts (measured on Trino
+  446). It listens on 8889: "By default, Amazon EMR configures the Presto web interface on the Presto coordinator to
+  use port 8889 (for PrestoDB and Trino)", or on the `http-server.http.port` of the cluster's `trino-config`, which
+  changes "Trino's config.properties file": its properties go there after Floci's, on the coordinator and on each
+  worker, as "configuration properties must be set on the coordinator and all worker nodes". A worker finds the
+  coordinator on the primary node at that port, is reached at its node's host name (`node.internal-address`), as the
+  node's addresses include a link-local one, and has the cluster's `trino-node`, `trino-log`, `trino-env`, catalogs,
+  exchange manager and password authenticator, as the coordinator does, its catalogs' metastore on the primary node. It
+  starts and goes with its node, a resize's among them; one whose node leaves goes at once, a query's tasks on it
+  failing, as Floci shuts no worker down gracefully. EMR installs `hive-client` and `hcatalog-server` with Trino, so
+  the cluster's image has Hive and its primary node runs Hive's metastore service, as on a cluster with HCatalog (see
+  **Storage**), and Trino's
+  `hive` catalog is that metastore, its warehouse in the cluster's HDFS and its tables' S3 locations on Floci's S3.
+  From `emr-7.14.0` on, "When you select Trino as the only application at launch, Amazon EMR no longer starts YARN and
+  HDFS. To add Hadoop and HDFS to a Trino cluster, these applications will need to be explicitly added to the list of
+  applications at cluster launch": a cluster whose `Applications` name Trino alone runs neither, its primary node the
+  metastore EMR still installs with Trino, and Trino, and each of its core and task nodes that runs a Trino worker
+  that worker alone, in a container of its own on the cluster's network with its node's host name and instance
+  metadata, as the node has no YARN or HDFS daemon whose network it would share; its nodes past `trino.max-workers` run
+  nothing. Its workers start and go with its nodes, a resize's among them, as on a cluster with YARN. Its metastore's
+  warehouse is still in HDFS, so a schema there needs a location of its own, in S3: a
+  `CREATE SCHEMA` without one fails, "Call From ... failed on connection exception" (measured on Hive 3.1.3). A bare
+  `trino-exchange-manager` spools in HDFS too, so on such a cluster its `exchange.base-directories` names S3. With
+  `trino-connector-hive` setting `hive.metastore` to `glue`, as the Release Guide's "Launch an Amazon EMR cluster with
+  Trino" does, the catalog is Floci's Glue Data Catalog instead. Each `trino-connector-<catalog>` classification, which
+  changes "Trino's `<catalog>.properties` file", adds that catalog, of the connector of its name, Trino's `delta_lake`
+  for `delta` and `raptor_legacy` for `raptor`, unless it names its own; `delta`, `hudi` and `iceberg` are on the
+  cluster's metastore at `thrift://localhost:9083`, as the Release Guide's Delta Lake and Iceberg tutorials have them,
+  or on Floci's Glue with `hive.metastore` set to `glue`, Iceberg's `iceberg.catalog.type` for Iceberg, and on Floci's
+  S3, as `hive` is. A classification's properties go into its catalog after Floci's, a later configuration's winning.
+  The image's own catalogs go, as EMR's Trino has those the cluster configures. `trino-node`'s and `trino-log`'s
+  properties go into the image's own `node.properties` and `log.properties`, after its lines, a property given twice
+  taking the later, so an image of `trino.image`'s keeps its settings where the cluster gives none, and Floci names the
+  node, with hyphens for the host name's dots, only where neither gives it an id; a `node.id` of `trino-node`'s is the
+  coordinator's alone, as Trino needs it "unique for every node", each worker named after its node's host; and the
+  variables `trino-env`'s nested
+  `export` gives, as "If any classification ends in env, use the export sub-classification", are Trino's environment,
+  which a catalog reads as `${ENV:NAME}` where its connector takes Trino's configuration, as Iceberg's and the memory
+  connector's do, after Floci's own AWS settings, which they may change. `trino-exchange-manager`, which on EMR
+  "internally creates a etc/exchange-manager.properties configuration file" for fault-tolerant execution, which a
+  `trino-config` `retry-policy` of `QUERY` or `TASK` turns on, makes Trino's exchange manager: with no properties, EMR's
+  default, as "By default, Amazon EMR releases 6.9.0 and later use HDFS as an exchange manager" and "spooling occurs in
+  the trino-exchange/ directory", the cluster's HDFS under the home of Trino's `trino` user; `exchange.base-directories`
+  with `exchange.use-local-hdfs` set names directories in that HDFS, and one in S3 spools in Floci's S3. The Trino
+  project's Trino takes neither EMR's `exchange.use-local-hdfs` nor an `hdfs://` directory in the `filesystem` exchange
+  manager EMR names, so Floci leaves the first out and gives HDFS directories Trino's own `hdfs` exchange manager, its
+  `hdfs.config.resources` a `core-site.xml` that names the cluster's NameNode, as EMR's "uses the paths to
+  core-site.xml, hdfs-site.xml files". `trino-password-authenticator`, which changes "Trino's
+  password-authenticator.properties file", makes Trino's password authenticator, which a `trino-config`
+  `http-server.authentication.type` of `PASSWORD` turns on, as the Release Guide's "Using LDAP authentication for Presto
+  on Amazon EMR" has it for Trino. The files its `file.password-file`, `ldap.ssl.keystore.path` and
+  `ldap.ssl.truststore.path` (or that one's older name, `ldap.ssl-trust-certificate`) name are copied into the
+  coordinator's container, readable by its `trino` user, from the image the cluster's bootstrap actions left, as EMR's
+  Trino finds what they wrote on the primary node it runs on, and into a worker's from the image its node's own
+  bootstrap actions left, else that one, as a worker with `PASSWORD` and no password authenticator does not start
+  ("file does not exist: etc/password-authenticator.properties", measured on Trino 446); one that image does not hold
+  stays as Trino's own image has it. Trino reads each into its memory, so one larger than the `trino.memory-mb` or
+  `trino.worker-memory-mb` its container gets, or than the Docker host's memory where 0 sets no limit, is refused, and
+  that Trino does not start, before Floci reads any of it. Trino refuses to start with authentication on and no shared
+  secret for its internal communication, and its nodes sign their requests to each other with it, so Floci makes one
+  each time the coordinator starts, which its workers then share, unless `trino-config` names one, as EMR
+  "automatically configures a shared secret key for secure internal communication between cluster nodes ... and you can
+  override the configuration with your own secret key"; it is in each Trino container's environment, as the rest of
+  their configuration is. Trino takes a password only over HTTPS, and answers a request over plain HTTP with a `403`,
+  with a password or
+  without (measured on Trino 446), so a client sends one through Floci with its TLS on (see below), and a step's
+  `trino-cli`, which reaches Trino over plain HTTP, gets that `403` (see **Known limitations**). Trino reaches S3 and
+  Glue as the cluster's EC2 instance profile's role, each node with a
+  session of its own, as the metastore does. A step runs `trino-cli`, as the Release Guide's "Start the Trino CLI by
+  running trino-cli" does on the primary node, through `command-runner.jar`: the CLI of the same Trino, which Floci
+  copies into the cluster's image from Trino's image as it makes it, on the image's Java 17, connects to the coordinator
+  unless the step names a `--server` of its own. As the cluster becomes ready, its bootstrap done, Floci starts its
+  primary node, with its HDFS and Trino, in the background, steps or none, as an application UI link does, the cluster
+  `WAITING` or `RUNNING` meanwhile; Trino is ready once its image's health check, which asks Trino's `/v1/info`
+  whether it is still starting and takes no credentials, has passed for ten seconds on the coordinator and on each
+  worker, within three minutes each, as Trino runs a query that reads a catalog once it has learnt that a node serves
+  the catalog; a worker a resize starts joins as it becomes ready. A step that comes
+  first starts them itself and waits for Trino, a Trino that does not answer failing the step; the cluster's next steps
+  have it at once. Clients outside the cluster reach it through Floci, on a host of the cluster's own,
+  `http://<cluster-id>.emr-trino.<floci-host>:<port>`, as EMR's reach Trino's port on the primary node: Trino's CLI with
+  `--server=http://j-2AXXXXXXGAPLF.emr-trino.localhost:4566`, or
+  `jdbc:trino://j-2AXXXXXXGAPLF.emr-trino.localhost:4566/hive`. Floci's host must resolve its subdomains, as for
+  application UIs: `localhost` and `localhost.floci.io` do, and Floci's TLS certificate names `*.emr-trino.localhost`
+  and `*.emr-trino.localhost.floci.io`. The host asks for no credentials of its own: the cluster's Trino asks for
+  those its `trino-config` and `trino-password-authenticator` configure, and where they configure none, whoever
+  reaches Floci's port reaches the cluster's Trino. Trino names a query's next pages by the host it was asked on, and
+  by the scheme the client used, which Floci passes on as `X-Forwarded-Proto` (Floci sets
+  `http-server.process-forwarded` in `config.properties`), and takes a password only where that scheme is `https`:
+  `--server=https://j-2AXXXXXXGAPLF.emr-trino.localhost.floci.io:4566 --user alice --password` with Floci's TLS on. Until Trino answers, the host answers with a `503`, which
+  Trino's clients ask again on, and starts the primary node where it is not running, as after a restart; once the
+  cluster is ending or has ended, a `404`. Trino's port is published on the primary node's container, on the host's
+  loopback interface alone, as the node's web interfaces' are. It goes before its primary node, whose network it shares,
+  when the cluster ends, on a reset and on a shutdown, and one an earlier Floci left goes when the EMR service starts,
+  whatever its cluster, as its session went with that Floci: the cluster's next step, or a client, starts another.
+* **Presto**: "Presto, the previous version of Trino, is still available for use with Amazon EMR", which installs
+  `presto-coordinator` and `presto-worker` with it, so Floci runs PrestoDB on a cluster whose `Applications` name
+  Presto, the way it runs Trino (see **Trino**), only with `presto.enabled` on
+  (`FLOCI_SERVICES_EMR_PRESTO_ENABLED=true`), off by default, as its image is the Presto project's, about 4.2 GB to pull
+  and 4.8 GB on disk: from `presto.image`, `prestodb/presto:%s` by default, `%s` the release's Presto version without
+  AWS's `-amzn-N` suffix (0.287 for `emr-7.5.0` and `emr-7.14.0`), the coordinator with `presto.memory-mb` of memory and
+  each worker with `presto.worker-memory-mb`, 2048 by default each, up to `presto.max-workers`, 4 by default, 80% of
+  each container's memory PrestoDB's heap, where its image fixes 1 GB (EMR's `jvm.config` is "Not configurable"). "Trino
+  and Presto can't run simultaneously on the same cluster", so a cluster that names both runs Trino. It listens on 8889,
+  or on the `http-server.http.port` of the cluster's `presto-config`, and its classifications are EMR's:
+  `presto-config`, `presto-node`, `presto-log`, `presto-env`, `presto-password-authenticator` and each
+  `presto-connector-<catalog>`, which "Change values in Presto's" files as Trino's change Trino's; it has no exchange
+  manager. The coordinator runs PrestoDB's discovery server, which its workers announce themselves to; it runs the
+  queries too only on a cluster with no workers. Its `hive` catalog is PrestoDB's `hive-hadoop2` connector on the
+  cluster's metastore, or on Floci's Glue where `presto-connector-hive` sets `hive.metastore` to `glue`, and Floci's S3,
+  which it reaches with its container's credentials (measured on PrestoDB 0.287: a CSV table in S3 read through Glue, a
+  Parquet CTAS and an insert); `delta`, `hudi` and `iceberg` take the same metastore and S3, and a catalog whose plugin
+  its image lacks, `raptor` and `lakeformation` among them, stops PrestoDB, with what it logged. The image names a node
+  after its host, whose dots PrestoDB refuses ("is malformed"), so Floci names it with hyphens instead. PrestoDB takes a
+  password only over its own HTTPS, which EMR's "Using SSL/TLS and configuring LDAPS with Presto" pairs with in-transit
+  encryption: over plain HTTP it lets every request in whatever `presto-password-authenticator` configures, Floci's TLS
+  included, as it trusts no forwarded scheme (measured on PrestoDB 0.287). So where the cluster's `presto-config` sets
+  `http-server.authentication.type`, PrestoDB does not run, its image not even pulled, rather than let in every client:
+  the rest of the cluster carries on, its host answers `403` with why, and a step's `presto-cli` finds no server (see
+  **Known limitations**). A step runs `presto-cli`, as "PrestoDB and Trino both use the same command line executable,
+  `presto-cli`": the CLI of the same PrestoDB, copied into the cluster's image, to the coordinator, whose address it
+  reads from `FLOCI_PRESTO_SERVER`. Clients outside the cluster reach it at
+  `http://<cluster-id>.emr-presto.<floci-host>:<port>`, which Floci's certificate covers with `*.emr-presto.localhost`
+  and `*.emr-presto.localhost.floci.io`, as they reach Trino. No nightly check covers Presto.
+* **HBase**: "HBase runs on top of Hadoop Distributed File System (HDFS)", and EMR installs `hbase-hmaster`,
+  `hbase-region-server` and `zookeeper-server` with it. No AWS image carries HBase or ZooKeeper, so Floci runs them on a
+  cluster whose `Applications` name HBase only with `hbase.enabled` on (`FLOCI_SERVICES_EMR_HBASE_ENABLED=true`), off by
+  default, on a cluster whose nodes run in containers of their own (see **YARN**): its image then takes Apache's HBase
+  and ZooKeeper, downloaded as it is made, each checked by the SHA-512 Apache publishes, from `hbase.urls` and
+  `hbase.zookeeper-urls`, Apache's archive by default, which keeps HBase 2.6.4, in its build for Hadoop 3, and ZooKeeper
+  3.9.3, the versions `emr-7.14.0` ships ("HBase 2.6.4-amzn-2", "ZooKeeper 3.9.3-amzn-7"); HBase is about 365 MB to
+  download. The primary node runs ZooKeeper and HBase's master once its HDFS is up, and each core node a region server,
+  which the primary node runs itself where the cluster has no core nodes, as it runs a DataNode then; a task node runs
+  none, as it holds no HDFS. HBase keeps its root folder in the cluster's HDFS, at `/user/hbase`, its files in as many
+  copies as the cluster's HDFS keeps, where HBase's own default is three. Where the cluster's `hbase` classification's
+  `hbase.emr.storageMode` is `s3`, HBase keeps its root folder in Floci's S3 instead, at the `s3://` location its
+  `hbase-site`'s `hbase.rootdir` names, through S3A, which Floci points at its S3 for `s3://` too, as for steps, and its
+  write-ahead logs in the cluster's HDFS, at `/user/hbase/WAL`, as "WAL is the only Apache HBase component that gets
+  stored in the local disk for clusters" then. Its daemons reach S3 as the cluster's EC2 instance profile's role, each
+  node with a session of its own, as the metastore does, and a step's `hbase` with the step's credentials. Where
+  `hbase.rootdir` names no `s3://` location, a bucket's root with the slash at its end that "you must add", Floci runs
+  no HBase on the cluster. From `emr-6.15.0`, HBase runs on the
+  release's own Hadoop, the image keeping it without the Hadoop jars Apache's build bundles, as HBase's reference guide
+  asks of a cluster ("it is _critical_ that the version of Hadoop that is out on your cluster match what is under
+  HBase") and as its S3A is the release's. HBase 2.6 is tested on Hadoop 3.3.5 and later, and "Known to not be
+  fully-functional" on 3.3.4 and earlier, which `emr-6.8.0` to `emr-6.14.0` ship (3.3.3), so on those HBase runs on
+  its own Hadoop jars, on HDFS alone: HBase on S3 runs no HBase there. Where Floci runs no HBase, it logs why, and the
+  host of its web interface answers with a `403` that says so. A region server goes by its node's host name,
+  as HBase's master would name it after its container, which Docker's reverse DNS gives, and the region server stops
+  when told a name other than its own ("Master passed us a different hostname to use", measured on HBase 2.6.4). The
+  cluster's `hbase-site` properties go into HBase's `hbase-site.xml` after Floci's, its `hbase-log4j2` ones after the
+  image's log properties, the variables its `hbase-env` exports into HBase's environment, and its `zookeeper-config`
+  ones into ZooKeeper's `zoo.cfg`, after Floci's. HBase reaches ZooKeeper at the `clientPort` its `zoo.cfg` has, 2181
+  by default. HBase's daemons, their web interfaces too, and ZooKeeper listen where the node's HDFS does, on its address
+  on the cluster's network alone where it joins the steps' network (see **Storage**), so another cluster's steps reach
+  none, unless `hbase-site` or `zookeeper-config` names an address of their own. The primary node is ready once
+  HBase's master has finished initializing, which it needs a region server for, and a core node once the master lists
+  its region server, at whichever port it takes clients on. Floci reads
+  both at the master's web port, its `hbase.master.info.port`, 16010 by default, so where `hbase-site` turns the
+  interface off with `-1`, Floci's daemons keep it on 16010; Floci
+  starts the primary node in the background as the cluster becomes ready, steps or none, as it does for Trino. A step
+  runs `hbase shell`, as EMR's "Run hbase shell" on the primary node does, through `command-runner.jar`: Floci's `hbase`
+  runs Apache HBase's launcher on the image's Java 17 with the cluster's `hbase-site.xml`, its ZooKeeper on the primary
+  node, its log properties and its `hbase-env`. The rest of its `hbase` classification, such as read replicas
+  (`hbase.emr.readreplica.enabled`) and EMR WAL (`hbase.emr.wal.enabled`), `hbase-policy`, `hbase-metrics`,
+  `zookeeper-logback`, HBase's REST and Thrift servers and a cluster with ZooKeeper alone are not applied or run (see
+  **Known limitations**). Its master's web interface, which EMR serves on the primary node at
+  `http://master-public-dns-name:16010/`, is at `http://<cluster-id>.emr-hbase.<floci-host>:<port>`, which Floci's
+  certificate covers with `*.emr-hbase.localhost` and `*.emr-hbase.localhost.floci.io`, as for Trino: EMR's on-cluster
+  application UIs have no HBase, so no AWS API gives an address for it. Until the primary node is ready, the host
+  answers with a `503`; its links to a region server's own web interface name the node's host, which only the cluster's
+  network resolves. The interface takes no credentials, and on AWS only those who reach the primary node's network
+  reach it, so with `FLOCI_SERVICES_IAM_ENFORCEMENT_ENABLED=true` the host answers with a `403`, as whoever reaches
+  Floci's port would otherwise read the tables of a cluster of any account; steps still reach HBase. No nightly check
+  covers HBase.
+* **Phoenix**: "Apache Phoenix is used for OLTP and operational analytics, allowing you to use standard SQL queries and
+  JDBC APIs to work with an Apache HBase backing store", and EMR installs `phoenix-library` and `phoenix-query-server`
+  with HBase's own components, so a cluster whose `Applications` name Phoenix runs HBase too, with or without HBase in
+  its list. No AWS image carries Phoenix, so Floci runs it only with `phoenix.enabled` on
+  (`FLOCI_SERVICES_EMR_PHOENIX_ENABLED=true`) as well as `hbase.enabled`, both off by default, on a cluster that runs
+  Floci's HBase (see **HBase**): its image then takes Apache's Phoenix and its Query Server, downloaded as it is made,
+  each checked by the SHA-512 Apache publishes, from `phoenix.urls` and `phoenix.query-server-urls`, Apache's archive by
+  default, which keeps Phoenix 5.3.0, in its build for HBase 2.6, and the Query Server 6.0.0, the versions `emr-7.14.0`
+  ships; Phoenix is about 404 MB to download and the Query Server 18 MB. Both go into `/usr/lib/phoenix`, as on EMR.
+  HBase's master and region servers run with Phoenix's server jar on their class path, as Phoenix asks for it "to the
+  classpath of all HBase region servers and masters", and with the WAL codec Phoenix's mutable secondary indexes need
+  (`hbase.regionserver.wal.codec` set to `org.apache.hadoop.hbase.regionserver.wal.IndexedWALEditCodec`), which
+  Phoenix refuses an index without, a cluster's own `hbase-site` value winning. The primary node runs the Query Server
+  with HBase's master, and is ready once the Query Server takes connections, at the "default port 8765" of the Release
+  Guide's thin client, or the `phoenix.queryserver.http.port` its `phoenix-hbase-site` or `hbase-site` names; a value
+  that is not a port from 1 to 65535 gives way to 8765, in the Query Server's own configuration too.
+  EMR configures Phoenix "by setting values in hbase-site.xml using the hbase-site configuration classification", so
+  the Query Server's `hbase-site.xml` is the cluster's, as HBase's clients read it, its `phoenix-hbase-site` properties
+  after it, and Phoenix's `log4j2.properties` takes its `phoenix-log4j2` ones after Phoenix's own. Floci starts the
+  Query Server with a launcher of its own, as Phoenix's `queryserver.py` puts Phoenix's client jar ahead of the Query
+  Server's, whose Jetty then answers no request (measured on Phoenix 5.3.0 with the Query Server 6.0.0), and with its
+  `/jmx` endpoint off, as Hadoop's JMX servlet does not load into it and it would not start. The Query Server has no
+  setting for the address it listens on, so a Phoenix cluster's primary node stays off the steps' network, as one with
+  Hive's metastore does (see **Storage**); steps, which run on the cluster's network, still reach it. A step runs
+  Phoenix's clients through `command-runner.jar` or a script, as EMR's does: `sqlline.py` and `psql.py`, the "fat" JDBC
+  clients, reach HBase on the cluster's nodes with the cluster's `hbase-site.xml` and its `phoenix-hbase-site`, and
+  `sqlline-thin.py` the Query Server. The Release Guide's step runs `/usr/lib/phoenix/bin/sqlline-thin.py
+  http://localhost:8765 <file>`, as an EMR step runs on the primary node; a Floci step runs in a container of its own,
+  so its `sqlline-thin.py`, edited as the image is made, reaches the primary node for a URL naming `localhost` or
+  `127.0.0.1`, its default included. The Query Server's utilities get their Python 2 `print` statements made calls,
+  which every image's `python` runs. Clients outside the cluster reach the Query Server at
+  `http://<cluster-id>.emr-phoenix.<floci-host>:<port>`, a thin JDBC client with
+  `jdbc:phoenix:thin:url=http://<cluster-id>.emr-phoenix.<floci-host>:<port>;serialization=PROTOBUF`, which Floci's
+  certificate covers with `*.emr-phoenix.localhost` and `*.emr-phoenix.localhost.floci.io`, as for HBase; until the
+  primary node is ready, the host answers with a `503`. The Query Server takes no credentials, and on AWS only those
+  who reach the primary node's network reach it, so with `FLOCI_SERVICES_IAM_ENFORCEMENT_ENABLED=true` the host
+  answers with a `403`, as whoever reaches Floci's port would otherwise read and change the tables of a cluster of any
+  account; steps still reach it. `phoenix-metrics`, `phoenix-hbase-metrics` and `phoenix-log4j`, which releases before
+  `emr-6.8.0` name, are not applied, and there is no `phoenix-connectors` (see **Known limitations**). No nightly check
+  covers Phoenix.
 * **S3DistCp**: the image has no `s3-dist-cp`, so a `command-runner.jar` step whose
   first argument is `s3-dist-cp`, the Release Guide's form, runs Floci's own program instead, through
   `spark-submit` in the step's container, copying through Hadoop's file systems: `--src` and `--dest` take
@@ -889,9 +1158,11 @@ holding the driver and its executors, or a command or a script. The cluster itse
   goes to `stdout.gz` and `stderr.gz` under `<LogUri>/<cluster-id>/node/<instance-id>/bootstrap-actions/<n>/`,
   as the Management Guide's bootstrap failure pages give the folder. Bootstrap actions "run on cluster after
   Amazon EMR launches the instance", on each node: where a cluster's core and task nodes run in containers of their
-  own (see **YARN**), each runs them too, in a container of its own beside the primary node's, as that node, its files
-  saying so (see **Node files**), its instance metadata its own (see **Instance metadata**), its output under its own
-  instance id, and is kept as the image that node runs from, so it holds what its own actions installed. A node a
+  own (see **YARN**, and **Trino** for a cluster with Trino alone), each runs them too, in a container of its own
+  beside the primary node's, as that node, its files saying so (see **Node files**), its instance metadata its own
+  (see **Instance metadata**), its output under its own instance id, and is kept as the image that node runs from, so
+  it holds what its own actions installed, or, on a node that runs a Trino worker alone, as the image its worker
+  copies its password authenticator's files from. A node a
   resize adds runs them before it starts, as "If you add nodes to a running cluster, bootstrap actions also run on
   those nodes in the same way", and one that leaves keeps its image only until the cluster ends, so one added again
   runs them again; a bootstrap that cannot run for the nodes a resize adds ends the cluster with `INTERNAL_ERROR`, as
@@ -1044,6 +1315,33 @@ holding the driver and its executors, or a command or a script. The cluster itse
 - **Pig is Apache's 0.18.0, and only with `pig.enabled`.** EMR's 7.x releases ship Pig 0.17.0, whose Apache build is
   for Hadoop 2; no AWS image carries Pig, so Floci downloads Apache's 0.18.0, for Hadoop 3, when it is enabled, and
   runs it on the image's Tez (see **Pig steps**).
+- **Trino is the Trino project's build, started after the cluster is up, and only with `trino.enabled`.** EMR ships its
+  own `-amzn` builds; Floci runs the Trino project's image of the same version (see **Trino**), so a connector that
+  image has no plugin for stops Trino, with what it logged, and the step. Floci starts it in the background as the
+  cluster becomes ready, so the cluster is `WAITING` before Trino answers, where EMR's runs once the cluster is up, and
+  a client meanwhile gets a `503`. Its `trino-connector-*`, `trino-config`, `trino-node`, `trino-log`, `trino-env`,
+  `trino-exchange-manager` and `trino-password-authenticator` classifications apply. Trino has no HTTPS of its own:
+  EMR serves it over HTTPS on port 8446 with a security configuration's in-transit encryption, which its LDAP guide
+  has password authentication need and which Floci does not apply, so Trino takes a password only through Floci with
+  its TLS on, and a step's `trino-cli`, over plain HTTP, gets Trino's `403` once Trino takes passwords. With
+  `docker-network` set to `host`, `container:<id>` or `none` it does not run, as the metastore service does not.
+- **Presto is the Presto project's PrestoDB, only with `presto.enabled`, and takes no password.** As for Trino, EMR
+  ships its own `-amzn` builds and Floci runs the project's image of the same version, started in the background as the
+  cluster becomes ready (see **Presto**). PrestoDB authenticates a client only over its own HTTPS, which Floci does not
+  give it, and lets every request in over HTTP, Floci's TLS included, so a cluster whose `presto-config` sets
+  `http-server.authentication.type` runs no PrestoDB at all.
+- **HBase is Apache's build, with only some of its configuration applied.** EMR ships its own `-amzn` builds; Floci
+  downloads Apache's HBase 2.6.4 and ZooKeeper 3.9.3 for every release (see **HBase**), which runs on S3 only from
+  `emr-6.15.0`. Of the `hbase` classification only `hbase.emr.storageMode` is applied, so read replicas and EMR WAL are
+  not; `hbase-policy`, `hbase-metrics` and `zookeeper-logback` are not applied, HBase's REST and Thrift servers do not
+  run, and a cluster whose `Applications` name ZooKeeper without HBase runs no ZooKeeper.
+- **Phoenix is Apache's build, with only some of its configuration applied.** Floci downloads Apache's Phoenix 5.3.0
+  and Query Server 6.0.0 for every release (see **Phoenix**), where EMR ships each release's own. `phoenix-metrics`
+  and `phoenix-hbase-metrics` are not applied, nor is `phoenix-log4j`, which releases before `emr-6.8.0` name, as
+  Floci's Phoenix logs through Log4j 2. There is no `phoenix-connectors`, Phoenix's Spark connector, which Apache
+  publishes no binary of. Floci starts the Query Server with a launcher of its own, not Phoenix's `queryserver.py`.
+  Other clients a step runs reach the Query Server by the primary node's name, as only `sqlline-thin.py` maps
+  `localhost` to it.
 - **Tez's intermediate data is not compressed on YARN.** The images name the LZO codec for it, whose native library they
   lack, so Floci turns that compression off, which a `tez-site` classification can turn back on with a codec they have.
 - **No Hive metastore service in a network namespace the steps share.** With `docker-network` set to `host` or
@@ -1052,6 +1350,9 @@ holding the driver and its executors, or a command or a script. The cluster itse
   namespace, the host's own for `host`. Hive steps there keep an embedded Derby database in the cluster's `/mnt`, so
   only one Hive step at a time can use it, and Spark steps see a Hive step's tables only through the Glue Data
   Catalog. On a cluster's own network, the default, the service runs (see **Storage** and **Hive steps**).
+- **In the `immediate` mode, only steps, notebook executions and sessions keep a cluster busy.** No node runs there,
+  so for its `AutoTerminationPolicy` nothing on one counts: YARN applications, HDFS use, application UIs in use and
+  `/emr/metricscollector/isbusy` count in the `docker` mode alone.
 
 ## EventBridge events
 
@@ -1072,6 +1373,7 @@ Each change sends its events:
 | The cluster is ready, or a step completes | the step `COMPLETED`; each step it makes room for `RUNNING`; once none is left, the cluster `WAITING`, or `TERMINATED` with `ALL_STEPS_COMPLETED` when it ends after its steps |
 | A step fails (`docker` runner mode) | the step `FAILED`; then as its `ActionOnFailure` goes: as a completed step, or `CANCELLED` for each step it cancels and the cluster `WAITING`, or `CANCELLED` for each step not yet completed and the cluster `TERMINATED_WITH_ERRORS` with `STEP_FAILURE` |
 | `TerminateJobFlows` | `CANCELLED` for each step not yet completed; the cluster `TERMINATED` with `USER_REQUEST` once it has been `TERMINATING` for the delay, also when a protected cluster fails the call |
+| The cluster has been idle for its `AutoTerminationPolicy`'s idle timeout | the cluster `TERMINATED` with `USER_REQUEST` once it has been `TERMINATING` for the delay |
 | `CancelSteps` | `CANCELLED` for each `PENDING` step it cancels; for a `RUNNING` one, `CANCEL_PENDING`, then `CANCELLED` once its driver is gone (at once in the `immediate` runner mode), and `RUNNING` for the step it makes room for |
 
 A change that falls due between calls, such as a step completing after `step-duration-seconds`, is
@@ -1110,6 +1412,26 @@ its `STARTING` event, has its events sent after the rest of that call's.
 | `FLOCI_SERVICES_EMR_PIG_ENABLED` | `false` | Add Apache Pig, downloaded once per release's image, to a `docker` cluster whose `Applications` name Pig, so its Pig steps run (see [Running steps](#running-steps)) |
 | `FLOCI_SERVICES_EMR_PIG_URLS` | `https://dlcdn.apache.org/pig/pig-0.18.0/pig-0.18.0.tar.gz,https://archive.apache.org/dist/pig/pig-0.18.0/pig-0.18.0.tar.gz` | Where Floci downloads Pig's binary distribution from, the first that answers; a mirror names its own |
 | `FLOCI_SERVICES_EMR_PIG_SHA256` | `6845adb936a3c3bcc71451765953cae4103e410ba2f6c5a47cc9becade0a434a`, `pig-0.18.0.tar.gz`'s | The SHA-256 the download must have; set it with another distribution |
+| `FLOCI_SERVICES_EMR_TRINO_ENABLED` | `false` | Run Trino's coordinator on the primary node of a `docker` cluster whose `Applications` name Trino, and its workers on the core and task nodes, with `trino-cli` for its steps (see [Running steps](#running-steps)) |
+| `FLOCI_SERVICES_EMR_TRINO_IMAGE` | `trinodb/trino:%s` | The image Trino runs from, `%s` the Trino version of the cluster's release; one with no `%s` serves every release |
+| `FLOCI_SERVICES_EMR_TRINO_MEMORY_MB` | `2048` | The memory of Trino's coordinator's container, in MiB, 80% of which is its heap |
+| `FLOCI_SERVICES_EMR_TRINO_MAX_WORKERS` | `4` | The most Trino workers a cluster runs, one on each core or task node Floci runs, core nodes first; 0 runs none, the coordinator then running the queries itself |
+| `FLOCI_SERVICES_EMR_TRINO_WORKER_MEMORY_MB` | `2048` | The memory of each Trino worker's container, in MiB, 80% of which is its heap |
+| `FLOCI_SERVICES_EMR_PRESTO_ENABLED` | `false` | Run PrestoDB's coordinator on the primary node of a `docker` cluster whose `Applications` name Presto, and its workers on the core and task nodes, with `presto-cli` for its steps (see [Running steps](#running-steps)) |
+| `FLOCI_SERVICES_EMR_PRESTO_IMAGE` | `prestodb/presto:%s` | The image PrestoDB runs from, `%s` the Presto version of the cluster's release; one with no `%s` serves every release |
+| `FLOCI_SERVICES_EMR_PRESTO_MEMORY_MB` | `2048` | The memory of PrestoDB's coordinator's container, in MiB, 80% of which is its heap |
+| `FLOCI_SERVICES_EMR_PRESTO_MAX_WORKERS` | `4` | The most PrestoDB workers a cluster runs, one on each core or task node Floci runs, core nodes first; 0 runs none, the coordinator then running the queries itself |
+| `FLOCI_SERVICES_EMR_PRESTO_WORKER_MEMORY_MB` | `2048` | The memory of each PrestoDB worker's container, in MiB, 80% of which is its heap |
+| `FLOCI_SERVICES_EMR_HBASE_ENABLED` | `false` | Run Apache HBase, with ZooKeeper, on a `docker` cluster whose `Applications` name HBase: its master and ZooKeeper on the primary node, a region server on each core node (see [Running steps](#running-steps)) |
+| `FLOCI_SERVICES_EMR_HBASE_URLS` | `https://archive.apache.org/dist/hbase/2.6.4/hbase-2.6.4-hadoop3-bin.tar.gz` | Where Floci downloads HBase's binary distribution for Hadoop 3 from, the first that answers; a mirror names its own |
+| `FLOCI_SERVICES_EMR_HBASE_SHA512` | `eb3af96419b8e10fb5a74c291e7e689b9dfc8b988f92018ba8a7f10939118d8497aa9d966af92806600491394da5c1e3206903f1ebb8f0547ed7d712333570c0`, `hbase-2.6.4-hadoop3-bin.tar.gz`'s | The SHA-512 the HBase download must have; set it with another distribution |
+| `FLOCI_SERVICES_EMR_HBASE_ZOOKEEPER_URLS` | `https://archive.apache.org/dist/zookeeper/zookeeper-3.9.3/apache-zookeeper-3.9.3-bin.tar.gz` | Where Floci downloads ZooKeeper's binary distribution from, the first that answers |
+| `FLOCI_SERVICES_EMR_HBASE_ZOOKEEPER_SHA512` | `d44d870c1691662efbf1a8baf1859c901b820dc5ff163b36e81beb27b6fbf3cd31b5f1f075697edaaf6d3e7a4cb0cc92f924dcff64b294ef13d535589bdaf143`, `apache-zookeeper-3.9.3-bin.tar.gz`'s | The SHA-512 the ZooKeeper download must have |
+| `FLOCI_SERVICES_EMR_PHOENIX_ENABLED` | `false` | Run Apache Phoenix on the HBase of a `docker` cluster whose `Applications` name Phoenix, its Query Server on the primary node, with `FLOCI_SERVICES_EMR_HBASE_ENABLED` on too (see [Running steps](#running-steps)) |
+| `FLOCI_SERVICES_EMR_PHOENIX_URLS` | `https://archive.apache.org/dist/phoenix/phoenix-5.3.0/phoenix-hbase-2.6-5.3.0-bin.tar.gz` | Where Floci downloads Phoenix's binary distribution for HBase 2.6 from, the first that answers; a mirror names its own |
+| `FLOCI_SERVICES_EMR_PHOENIX_SHA512` | `c46b2af0aa688a5ca3517fe386706532b9e5818f0d6b85d0cd9dbbd2c3353e81093815701a16ee927bb612f6321c2c2c7b785a0a62d353f0837c75ac177286ed`, `phoenix-hbase-2.6-5.3.0-bin.tar.gz`'s | The SHA-512 the Phoenix download must have; set it with another distribution |
+| `FLOCI_SERVICES_EMR_PHOENIX_QUERY_SERVER_URLS` | `https://archive.apache.org/dist/phoenix/phoenix-queryserver-6.0.0/phoenix-queryserver-6.0.0-bin.tar.gz` | Where Floci downloads the Phoenix Query Server's binary distribution from, the first that answers |
+| `FLOCI_SERVICES_EMR_PHOENIX_QUERY_SERVER_SHA512` | `6e63be6784cd3613719b41c25d6e767c44bcc1d899081d92d49afce7e5e1a7bed4351521f1b385448770a45605ec73ba8af115f4b875d4140aa792142b840d59`, `phoenix-queryserver-6.0.0-bin.tar.gz`'s | The SHA-512 the Query Server download must have |
 | `FLOCI_SERVICES_EMR_RECONCILE_CONTAINERS_ON_STARTUP` | `true` | Remove the step drivers and bootstrap containers a previous run of this Floci left on the Docker daemon, and the images bootstrap actions left for clusters that are gone or have ended, when the EMR service starts; turn it off when two Floci instances share a daemon with the same port and no resource namespace |
 
 ## Release catalogue

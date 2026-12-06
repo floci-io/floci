@@ -1,6 +1,5 @@
 package io.floci.aws.services.autoscaling;
 
-import com.fasterxml.jackson.core.type.TypeReference;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.PaginatedResult;
@@ -8,7 +7,6 @@ import io.floci.aws.core.common.Pagination;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.SmithyValidationErrors;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
-import io.floci.aws.core.storage.StorageBackedMap;
 import io.floci.aws.core.storage.StorageFactory;
 import io.floci.aws.services.autoscaling.model.*;
 import io.floci.aws.services.ec2.Ec2Service;
@@ -22,10 +20,12 @@ import io.floci.aws.services.elb.ElbClassicService;
 import io.floci.aws.services.elbv2.ElbV2Service;
 import io.floci.aws.services.elbv2.model.TargetDescription;
 import io.floci.aws.services.iam.PassedRoleLookup;
+import io.floci.core.storage.StorageBackedMap;
 import jakarta.annotation.PostConstruct;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
+import tools.jackson.core.type.TypeReference;
 
 import java.nio.charset.StandardCharsets;
 import java.time.Instant;
@@ -698,6 +698,39 @@ public class AutoScalingService implements PassedRoleLookup {
                 .collect(Collectors.toList());
     }
 
+    // AWS documents no error for an unknown filter name, so it is ignored.
+    public PaginatedResult<AutoScalingGroup> describeAutoScalingGroups(String region, List<String> names,
+            List<Map.Entry<String, List<String>>> filters, Integer maxRecords, String nextToken) {
+        int limit = checkMaxRecords(maxRecords);
+        List<AutoScalingGroup> matches = describeAutoScalingGroups(region, names).stream()
+                .filter(g -> filters.stream().allMatch(f -> matchesGroupFilter(g, f)))
+                .toList();
+        return Pagination.paginate(matches, AutoScalingGroup::getAutoScalingGroupName, limit, nextToken,
+                "autoscaling-groups",
+                token -> new AwsException("InvalidNextToken", "The token '" + token + "' was invalid", 400));
+    }
+
+    private static boolean matchesGroupFilter(AutoScalingGroup g, Map.Entry<String, List<String>> f) {
+        String name = f.getKey();
+        List<String> values = f.getValue();
+        if (name == null || values == null || values.isEmpty()) { return true; }
+        Map<String, String> tags = g.getTags();
+        if (name.startsWith("tag:")) { return values.contains(tags.get(name.substring(4))); }
+        return switch (name) {
+            case "tag-key" -> tags.keySet().stream().anyMatch(values::contains);
+            case "tag-value" -> tags.values().stream().anyMatch(values::contains);
+            default -> true;
+        };
+    }
+
+    // Shared by every Describe call that rejects an out-of-range MaxRecords; returns the page size.
+    private static int checkMaxRecords(Integer maxRecords) {
+        if (maxRecords != null && (maxRecords < 1 || maxRecords > 100)) {
+            throw new AwsException("ValidationError", "MaxRecords must be between 1 and 100.", 400);
+        }
+        return maxRecords != null ? maxRecords : 50;
+    }
+
     public boolean saveAutoScalingGroupIfPresent(AutoScalingGroup asg) {
         String key = asgKey(asg.getRegion(), asg.getAutoScalingGroupName());
         synchronized (lockFor(key)) {
@@ -788,13 +821,10 @@ public class AutoScalingService implements PassedRoleLookup {
             }
             normalizedFilters.add(Map.entry(name, values));
         }
-        if (maxRecords != null && (maxRecords < 1 || maxRecords > 100)) {
-            throw new AwsException("ValidationError", "MaxRecords must be between 1 and 100.", 400);
-        }
+        int limit = checkMaxRecords(maxRecords);
         if (nextToken != null && nextToken.isBlank()) {
             throw new AwsException("ValidationError", "The NextToken value is not valid.", 400);
         }
-        int limit = maxRecords != null ? maxRecords : 50;
         List<TagDescription> matches = groups.values().stream()
                 .filter(Objects::nonNull) // group deleted between key snapshot and value read
                 .filter(g -> region.equals(g.getRegion()))
@@ -1555,6 +1585,20 @@ public class AutoScalingService implements PassedRoleLookup {
         return requireGroup(region, name).getTargetGroupARNs();
     }
 
+    // The group's load balancer names. A missing group describes as empty, as it did before paging was checked.
+    public List<String> describeLoadBalancers(String region, String name, Integer maxRecords, String nextToken) {
+        requireMaxRecordsForNextToken(maxRecords, nextToken);
+        return describeAutoScalingGroups(region, List.of(name)).stream().findFirst()
+                .map(AutoScalingGroup::getLoadBalancerNames).orElse(List.of());
+    }
+
+    // These two calls take no real page, so a NextToken is refused unless MaxRecords came with it.
+    private static void requireMaxRecordsForNextToken(Integer maxRecords, String nextToken) {
+        if (nextToken != null && maxRecords == null) {
+            throw new AwsException("ValidationError", "Cannot specify NextToken without MaxRecords", 400);
+        }
+    }
+
     public void attachLoadBalancers(String region, String name, List<String> lbNames) {
         changeAttachments(region, name, asg -> {
             for (String lb : lbNames) {
@@ -1597,7 +1641,9 @@ public class AutoScalingService implements PassedRoleLookup {
         });
     }
 
-    public Map<String, String> describeTrafficSources(String region, String name, String trafficSourceType) {
+    public Map<String, String> describeTrafficSources(String region, String name, String trafficSourceType,
+                                                      Integer maxRecords, String nextToken) {
+        requireMaxRecordsForNextToken(maxRecords, nextToken);
         Map<String, String> all = requireGroup(region, name).getTrafficSourceTypeByIdentifier();
         if (trafficSourceType == null || trafficSourceType.isBlank()) {
             return all;

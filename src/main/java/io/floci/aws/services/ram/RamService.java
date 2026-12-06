@@ -1,6 +1,5 @@
 package io.floci.aws.services.ram;
 
-import com.fasterxml.jackson.core.type.TypeReference;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.AwsPartitions;
@@ -9,7 +8,6 @@ import io.floci.aws.core.common.PaginatedResult;
 import io.floci.aws.core.common.Pagination;
 import io.floci.aws.core.common.StoredResourceArns;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
-import io.floci.aws.core.storage.StorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
 import io.floci.aws.services.organizations.OrganizationsService;
 import io.floci.aws.services.organizations.model.Organization;
@@ -19,9 +17,11 @@ import io.floci.aws.services.ram.model.ResourceShareAssociation;
 import io.floci.aws.services.ram.model.ResourceShareInvitation;
 import io.floci.aws.services.ram.model.SharePermission;
 import io.floci.aws.services.ram.model.SharedResource;
+import io.floci.core.storage.StorageBackend;
 import jakarta.annotation.PostConstruct;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
+import tools.jackson.core.type.TypeReference;
 
 import java.time.Clock;
 import java.time.Instant;
@@ -420,6 +420,59 @@ public class RamService implements StoredResourceArns {
             }
         }
         return result;
+    }
+
+    /**
+     * Whether an accepted share makes {@code resourceArn} usable by {@code accountId}. ListResources
+     * intentionally reports a pending share as AVAILABLE so the receiver can discover what it was
+     * offered; a consuming service must not treat that as authorization. Organization/OU shares
+     * auto-accept without an invitation, so they are accepted as soon as they are visible.
+     */
+    public boolean isResourceSharedWithAccount(String resourceArn, String accountId, String region) {
+        String resourceOwnerAccount;
+        try {
+            resourceOwnerAccount = AwsArnUtils.parse(resourceArn).accountId();
+        } catch (IllegalArgumentException e) {
+            return false;
+        }
+        if (resourceOwnerAccount.isBlank()) {
+            return false;
+        }
+        for (ResourceShare share : sharesIn(region)) {
+            if ("DELETED".equals(share.getStatus())
+                    || !share.getResourceArns().contains(resourceArn)
+                    // A share can only grant access to a resource its owner actually owns. RAM
+                    // accepts caller-supplied ARNs without resolving them, so this is the check
+                    // that stops a forged share from authorizing another account's resource.
+                    || !share.getOwningAccountId().equals(resourceOwnerAccount)
+                    || share.getOwningAccountId().equals(accountId)
+                    || !isVisible(share, accountId, "OTHER-ACCOUNTS")) {
+                continue;
+            }
+            for (String principal : share.getPrincipals()) {
+                if (isAcceptedPrincipal(share, principal, accountId)) {
+                    return true;
+                }
+            }
+        }
+        return false;
+    }
+
+    private boolean isAcceptedPrincipal(ResourceShare share, String principal, String accountId) {
+        if (!ACCOUNT_ID_PRINCIPAL.matcher(principal).matches()) {
+            // An organization/OU principal was auto-accepted; isVisible already proved the caller
+            // belongs to it.
+            return isOrganizationPrincipalVisible(principal, accountId);
+        }
+        if (!principal.equals(accountId)) {
+            return false;
+        }
+        boolean accepted = allInvitations().stream()
+                .anyMatch(invitation -> invitation.resourceShareArn().equals(share.getResourceShareArn())
+                        && invitation.receiverAccountId().equals(accountId)
+                        && "ACCEPTED".equals(invitation.status()));
+        return accepted || isSharingWithOrganizationEnabled(share.getOwningAccountId())
+                && isMemberOfSameOrganization(share.getOwningAccountId(), accountId);
     }
 
     public synchronized ResourceShare deleteResourceShare(String resourceShareArn, String callerAccountId,

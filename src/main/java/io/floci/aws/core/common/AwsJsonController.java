@@ -1,10 +1,5 @@
 package io.floci.aws.core.common;
 
-import com.fasterxml.jackson.core.JsonProcessingException;
-import com.fasterxml.jackson.databind.DeserializationFeature;
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.ObjectReader;
 import io.floci.aws.services.bcmpricingcalculator.BcmPricingCalculatorJsonHandler;
 import io.floci.aws.services.cloudcontrol.CloudControlJsonHandler;
 import io.floci.aws.services.cloudwatch.metrics.CloudWatchMetricsJsonHandler;
@@ -33,6 +28,11 @@ import jakarta.ws.rs.core.Context;
 import jakarta.ws.rs.core.HttpHeaders;
 import jakarta.ws.rs.core.Response;
 import org.jboss.logging.Logger;
+import tools.jackson.core.JacksonException;
+import tools.jackson.databind.DeserializationFeature;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.ObjectReader;
 
 /**
  * Generic dispatcher for all AWS services that use the application/x-amz-json-1.0 protocol.
@@ -119,7 +119,7 @@ public class AwsJsonController {
      */
     @POST
     @Consumes("application/json")
-    @Produces("application/json")
+    @Produces(MediaTypes.APPLICATION_JSON_UTF8)
     @RunOnVirtualThread
     public Response handlePlainJsonRequest(
             @HeaderParam("X-Amz-Target") String target,
@@ -164,7 +164,7 @@ public class AwsJsonController {
             request = body == null || body.isBlank()
                     ? objectMapper.createObjectNode()
                     : strictBodyReader.readTree(body);
-        } catch (JsonProcessingException e) {
+        } catch (JacksonException e) {
             return JsonErrorResponseUtils.createSerializationErrorResponse();
         }
         // Input is always a structure: a bare null, array or scalar parses but is still a

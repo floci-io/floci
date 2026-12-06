@@ -3,7 +3,7 @@ package io.floci.aws.services.cloudwatch.metrics;
 import io.floci.aws.core.common.AwsNamespaces;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.XmlParser;
-import io.floci.aws.core.storage.InMemoryStorage;
+import io.floci.core.storage.InMemoryStorage;
 import jakarta.ws.rs.core.MultivaluedHashMap;
 import jakarta.ws.rs.core.MultivaluedMap;
 import jakarta.ws.rs.core.Response;
@@ -18,7 +18,7 @@ class CloudWatchMetricFilterQueryNamespaceTest {
     void metricFilterReadApisUseTheCloudWatchQueryNamespace(String action) throws Exception {
         CloudWatchMetricsService metrics = new CloudWatchMetricsService(new InMemoryStorage<>(),
                 new InMemoryStorage<>(), new RegionResolver("us-east-1", "000000000000"));
-        CloudWatchMetricsQueryHandler handler = new CloudWatchMetricsQueryHandler(metrics, null, null);
+        CloudWatchMetricsQueryHandler handler = new CloudWatchMetricsQueryHandler(metrics, null, null, null, null);
         MultivaluedMap<String, String> params = new MultivaluedHashMap<>();
         params.putSingle("Namespace", "MetricFilters");
         params.putSingle("MetricName", "Count");

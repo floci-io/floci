@@ -1,15 +1,18 @@
 package io.floci.aws.services.signin;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
 import io.floci.aws.core.common.Base64Url;
 import io.floci.aws.core.common.Digests;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.services.iam.IamService;
 import io.floci.aws.services.signin.model.TokenResult;
 import io.floci.aws.testing.MutableClock;
+import io.floci.aws.testing.ParallelLocks;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.function.Executable;
+import org.junit.jupiter.api.parallel.ResourceAccessMode;
+import org.junit.jupiter.api.parallel.ResourceLock;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
 
@@ -47,6 +50,7 @@ import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
+@ResourceLock(value = ParallelLocks.PORTS, mode = ResourceAccessMode.READ)
 class SigninServiceTest {
 
     private static final String CLIENT_ID = SigninService.SAME_DEVICE_CLIENT;
@@ -72,7 +76,7 @@ class SigninServiceTest {
         when(region.buildGlobalArn(anyString(), anyString(), anyString())).thenAnswer(invocation ->
                 "arn:aws:" + invocation.getArgument(0) + "::" + invocation.getArgument(1) + ":" + invocation.getArgument(2));
         clock = new MutableClock();
-        service = new SigninService(iam, region, new ObjectMapper(), clock);
+        service = new SigninService(iam, region, JacksonConfig.jsonMapper(), clock);
     }
 
     @Test

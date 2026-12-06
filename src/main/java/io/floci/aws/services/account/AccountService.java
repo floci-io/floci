@@ -1,7 +1,5 @@
 package io.floci.aws.services.account;
 
-import com.fasterxml.jackson.core.type.TypeReference;
-import com.fasterxml.jackson.databind.JsonNode;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.Resettable;
@@ -18,6 +16,8 @@ import io.floci.aws.services.organizations.model.Organization;
 import io.floci.aws.services.organizations.model.OrganizationAccount;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
+import tools.jackson.core.type.TypeReference;
+import tools.jackson.databind.JsonNode;
 
 import java.time.Instant;
 import java.util.List;
@@ -35,7 +35,7 @@ public class AccountService implements Resettable, StoredResourceArns, AccountPl
     private static final String ACCOUNT_NAME_KEY = "name";
     private static final String ACCOUNT_STATE_ACTIVE = "ACTIVE";
     private static final String JOINED_METHOD_CREATED = "CREATED";
-    private static final String ORGANIZATIONS_STATUS_PENDING_CLOSURE = "PENDING_CLOSURE";
+    private static final String ORGANIZATIONS_STATE_PENDING_CLOSURE = "PENDING_CLOSURE";
 
     private final AccountAwareStorageBackend<AlternateContact> contacts;
     private final AccountAwareStorageBackend<ContactInformation> contactInformation;
@@ -154,10 +154,11 @@ public class AccountService implements Resettable, StoredResourceArns, AccountPl
         Instant created = JOINED_METHOD_CREATED.equals(account.getJoinedMethod())
                 ? account.getJoinedTimestamp()
                 : null;
-        // Account Management has no PENDING_CLOSURE, and such an account is still usable.
-        String state = ORGANIZATIONS_STATUS_PENDING_CLOSURE.equals(account.getStatus())
+        // Account Management has no PENDING_CLOSURE, which only an account closed by an earlier Floci still has.
+        String organizationsState = OrganizationsService.accountState(account);
+        String state = ORGANIZATIONS_STATE_PENDING_CLOSURE.equals(organizationsState)
                 ? ACCOUNT_STATE_ACTIVE
-                : account.getStatus();
+                : organizationsState;
         return new AccountInformation(account.getId(), account.getName(), created, state);
     }
 
@@ -240,7 +241,7 @@ public class AccountService implements Resettable, StoredResourceArns, AccountPl
 
     private static String text(JsonNode request, String field) {
         JsonNode value = request == null ? null : request.get(field);
-        return value != null && value.isTextual() ? value.textValue() : null;
+        return value != null && value.isString() ? value.stringValue(null) : null;
     }
 
     private static AwsException validation(String message) {

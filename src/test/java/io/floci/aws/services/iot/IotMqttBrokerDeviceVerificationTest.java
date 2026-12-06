@@ -1,14 +1,14 @@
 package io.floci.aws.services.iot;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.config.FlociCertificateAuthority;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.Pem;
+import io.floci.aws.core.common.tls.TlsKeyAlgorithm;
 import io.floci.aws.services.acm.CertificateGenerator;
-import io.floci.aws.services.acm.model.KeyAlgorithm;
 import io.floci.aws.services.iot.IotService.RegisteredDevice;
 import io.floci.aws.services.iot.model.IotCertificate;
+import io.floci.aws.testing.ParallelLocks;
 import io.floci.aws.testutil.FreePorts;
 import io.quarkus.tls.TlsConfiguration;
 import io.quarkus.tls.TlsConfigurationRegistry;
@@ -28,13 +28,17 @@ import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
+import org.junit.jupiter.api.parallel.ResourceLock;
 import org.mockito.ArgumentCaptor;
+import tools.jackson.databind.JsonNode;
 
 import javax.net.ssl.KeyManager;
 import javax.net.ssl.KeyManagerFactory;
 import javax.net.ssl.SSLContext;
 import javax.net.ssl.TrustManagerFactory;
 import java.io.IOException;
+import java.io.UncheckedIOException;
+import java.net.BindException;
 import java.nio.file.Path;
 import java.security.KeyStore;
 import java.security.cert.Certificate;
@@ -65,7 +69,10 @@ import static org.mockito.Mockito.when;
  * and a mocked {@link IotService}: which connections are refused, with which code, what the
  * evaluation is given, and that a refusal touches nothing else.
  */
+@ResourceLock(ParallelLocks.PORTS)
 class IotMqttBrokerDeviceVerificationTest {
+    private static final int BIND_ATTEMPTS = 3;
+
 
     private static Vertx vertx;
     private static FlociCertificateAuthority ca;
@@ -87,7 +94,7 @@ class IotMqttBrokerDeviceVerificationTest {
     static void keyMaterial(@TempDir Path dir) {
         vertx = Vertx.vertx();
         ca = FlociCertificateAuthority.loadOrCreate(dir);
-        serverLeaf = ca.issueServerCertificate("localhost", List.of("localhost", "127.0.0.1"), KeyAlgorithm.RSA_2048, null);
+        serverLeaf = ca.issueServerCertificate("localhost", List.of("localhost", "127.0.0.1"), TlsKeyAlgorithm.RSA_2048, null);
         deviceLeaf = ca.issueClientCertificate("device");
         otherLeaf = ca.issueClientCertificate("other");
     }
@@ -114,7 +121,7 @@ class IotMqttBrokerDeviceVerificationTest {
                 .addKeyValue(Buffer.buffer(serverLeaf.privateKeyPem())));
         when(iotService.get()).thenReturn(service);
         broker = new IotMqttBrokerService(config, vertx, iotService, mock(IotCustomAuthorizer.class), registry);
-        broker.startIfEnabled();
+        startBroker();
     }
 
     @AfterEach
@@ -206,8 +213,8 @@ class IotMqttBrokerDeviceVerificationTest {
         JsonNode disconnected = publishedEvent("$aws/events/presence/disconnected/sensor-1");
         assertEquals(List.of("clientId", "timestamp", "eventType", "sessionIdentifier", "principalIdentifier",
                 "versionNumber", "ipAddress"), fieldNames(connected));
-        assertEquals(device.certificate().getCertificateId(), connected.get("principalIdentifier").asText());
-        assertEquals(device.certificate().getCertificateId(), disconnected.get("principalIdentifier").asText());
+        assertEquals(device.certificate().getCertificateId(), connected.get("principalIdentifier").asString());
+        assertEquals(device.certificate().getCertificateId(), disconnected.get("principalIdentifier").asString());
     }
 
     /**
@@ -360,12 +367,12 @@ class IotMqttBrokerDeviceVerificationTest {
     private JsonNode publishedEvent(String topic) throws IOException {
         ArgumentCaptor<byte[]> payload = ArgumentCaptor.forClass(byte[].class);
         verify(service, timeout(10_000)).publish(eq(topic), payload.capture(), eq(false), eq(0), isNull(), eq("sensor-1"), any());
-        return new ObjectMapper().readTree(payload.getValue());
+        return JacksonConfig.jsonMapper().readTree(payload.getValue());
     }
 
     private static List<String> fieldNames(JsonNode node) {
         List<String> names = new ArrayList<>();
-        node.fieldNames().forEachRemaining(names::add);
+        node.propertyNames().iterator().forEachRemaining(names::add);
         return names;
     }
 
@@ -401,5 +408,50 @@ class IotMqttBrokerDeviceVerificationTest {
         KeyManagerFactory kmf = KeyManagerFactory.getInstance(KeyManagerFactory.getDefaultAlgorithm());
         kmf.init(keys, new char[0]);
         return kmf.getKeyManagers();
+    }
+
+    /**
+     * Starts the broker on the ports {@link FreePorts} picked. FreePorts releases them before the broker binds, so
+     * another process on the machine can take one in between; that start is retried on a fresh pair, which the
+     * tests read from {@code plainPort} and {@code tlsPort}. A test that blocks a port on purpose calls
+     * {@code broker.startIfEnabled()} itself.
+     */
+    private void startBroker() {
+        for (int attempt = 1; ; attempt++) {
+            try {
+                broker.startIfEnabled();
+                return;
+            } catch (IllegalStateException e) {
+                if (attempt == BIND_ATTEMPTS || !lostItsPort(e)) {
+                    throw e;
+                }
+                movePorts();
+            }
+        }
+    }
+
+    private void movePorts() {
+        int[] ports;
+        try {
+            ports = FreePorts.anyInterfacePorts(2);
+        } catch (IOException e) {
+            throw new UncheckedIOException(e);
+        }
+        plainPort = ports[0];
+        when(config.services().iot().mqtt().port()).thenReturn(plainPort);
+        if (config.services().iot().mqtt().tlsPort() > 0) {
+            tlsPort = ports[1];
+            when(config.services().iot().mqtt().tlsPort()).thenReturn(tlsPort);
+        }
+    }
+
+    private static boolean lostItsPort(Throwable failure) {
+        for (Throwable cause = failure; cause != null; cause = cause.getCause()) {
+            if (cause instanceof BindException
+                    || (cause.getMessage() != null && cause.getMessage().contains("Address already in use"))) {
+                return true;
+            }
+        }
+        return false;
     }
 }

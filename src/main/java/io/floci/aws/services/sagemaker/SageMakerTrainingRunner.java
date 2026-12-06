@@ -1,6 +1,5 @@
 package io.floci.aws.services.sagemaker;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
 import com.github.dockerjava.api.command.InspectContainerResponse;
 import com.github.dockerjava.api.exception.NotFoundException;
 import com.github.dockerjava.api.model.Frame;
@@ -26,6 +25,7 @@ import org.apache.commons.compress.archivers.tar.TarArchiveInputStream;
 import org.apache.commons.compress.archivers.tar.TarArchiveOutputStream;
 import org.apache.commons.compress.compressors.gzip.GzipCompressorOutputStream;
 import org.jboss.logging.Logger;
+import tools.jackson.databind.ObjectMapper;
 
 import java.io.ByteArrayOutputStream;
 import java.io.Closeable;
@@ -101,7 +101,9 @@ public class SageMakerTrainingRunner implements ContainerTeardown, Resettable {
                     .withDockerNetwork(config.services().sagemaker().dockerNetwork())
                     .withHostDockerInternalOnLinux()
                     .withEmbeddedDns()
-                    .withLogRotation();
+                    .withLogRotation()
+                    .withLabels(ContainerStorageHelper.resourceIdentityLabels(
+                            "sagemaker", job.trainingJobName, job.accountId, job.region));
             SageMakerEndpointManager.applyEntrypoint(builder, job.algorithmSpecification, "train");
             // Throws when the requested instance type asks for hardware this host cannot
             // stand in for, so the job fails with a reason rather than quietly training

@@ -1,12 +1,9 @@
 package io.floci.aws.services.emrserverless;
 
-import com.fasterxml.jackson.core.type.TypeReference;
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ObjectNode;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.PaginatedResult;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.RequestContext;
@@ -28,6 +25,10 @@ import jakarta.annotation.PreDestroy;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
+import tools.jackson.core.type.TypeReference;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.time.Clock;
 import java.time.Duration;
@@ -116,7 +117,7 @@ public class EmrServerlessSessionService implements SparkConnectTargets, Resetta
     // The docker runner mode's runner, which runs each session's Spark Connect server; null in the immediate mode.
     private final SparkJobRunner sparkRunner;
     // The sessions' Spark Connect servers, and the tokens given for them.
-    private final SparkConnectServers servers;
+    private final SessionServers servers;
     private final SessionOwner owner = new SessionOwner();
     // The latest sequence a session was given, EmrServerlessService.nextSequence.
     private long lastSequence;
@@ -132,7 +133,7 @@ public class EmrServerlessSessionService implements SparkConnectTargets, Resetta
                 config.effectiveBaseUrl(), jobRuns.containerRunner(),
                 Executors.newCachedThreadPool(Thread.ofPlatform().daemon().name("emr-serverless-session-", 0)
                         .factory()),
-                SparkConnectServers.checkThread("emr-serverless-session-checks"), SparkConnectServers.probe(proxy));
+                SessionServers.checkThread("emr-serverless-session-checks"), SessionServers.sparkConnectProbe(proxy));
     }
 
     EmrServerlessSessionService(AccountAwareStorageBackend<SessionRecord> store, EmrServerlessService applications,
@@ -148,9 +149,10 @@ public class EmrServerlessSessionService implements SparkConnectTargets, Resetta
                                 RegionResolver regionResolver, RequestContext requestContext,
                                 ObjectMapper objectMapper, Clock clock, String baseUrl, SparkJobRunner sparkRunner,
                                 Executor serverExecutor, ScheduledExecutorService checks,
-                                SparkConnectServers.Probe probe) {
+                                SessionServers.Probe probe) {
         this.sparkRunner = sparkRunner;
-        this.servers = new SparkConnectServers(sparkRunner, serverExecutor, checks, probe, clock);
+        this.servers = new SessionServers(SessionServers.Kind.SPARK_CONNECT, sparkRunner, serverExecutor, checks,
+                probe, clock);
         this.store = store;
         this.applications = applications;
         this.jobRuns = jobRuns;
@@ -610,7 +612,7 @@ public class EmrServerlessSessionService implements SparkConnectTargets, Resetta
      */
     private boolean sameSession(JsonNode original, String applicationId, StartSessionRequest retried) {
         ObjectNode first = ((ObjectNode) original).deepCopy();
-        String firstApplication = first.path("applicationId").asText(null);
+        String firstApplication = JsonNodes.asText(first.path("applicationId"), null);
         first.remove("applicationId");
         return applicationId.equals(firstApplication)
                 && held(objectMapper.convertValue(first, StartSessionRequest.class)).equals(held(retried));

@@ -1,15 +1,16 @@
 package io.floci.aws.services.ses;
 
-import com.fasterxml.jackson.core.type.TypeReference;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.PaginatedResult;
-import io.floci.aws.core.storage.StorageBackend;
+import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
 import io.floci.aws.services.ses.model.DedicatedIpPool;
 import io.floci.aws.services.ses.model.Tag;
+import io.floci.core.storage.StorageBackend;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
+import tools.jackson.core.type.TypeReference;
 
 import java.util.ArrayList;
 import java.util.HashSet;
@@ -105,6 +106,15 @@ public class SesDedicatedIpService implements SesTaggable {
             dedicatedIpPoolStore.delete(key);
         }
         LOG.infov("Deleted SES dedicated IP pool: {0} in region {1}", poolName, region);
+    }
+
+    @Override
+    public List<Tag> storedTags(String poolName, String region, String accountId) {
+        return AccountAwareStorageBackend.readInAccount(dedicatedIpPoolStore, accountId,
+                        dedicatedIpPoolKey(region, poolName))
+                .map(DedicatedIpPool::getTags)
+                .<List<Tag>>map(ArrayList::new)
+                .orElse(List.of());
     }
 
     @Override

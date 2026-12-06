@@ -1,24 +1,25 @@
 package io.floci.aws.services.transfer;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ObjectNode;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.RequestContext;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
-import io.floci.aws.core.storage.InMemoryStorage;
 import io.floci.aws.services.transfer.model.Server;
 import io.floci.aws.services.transfer.model.SshPublicKey;
 import io.floci.aws.services.transfer.model.User;
 import io.floci.aws.testing.InMemoryStorageFactory;
+import io.floci.core.storage.InMemoryStorage;
 import jakarta.enterprise.inject.Instance;
 import jakarta.ws.rs.core.Response;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.mockito.Mockito;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.util.HashMap;
 import java.util.List;
@@ -82,7 +83,7 @@ class TransferServiceTest {
                 null, null, null, null, null);
         service.createUser(server.getServerId(), "us-east-1", "alice", "role", null,
                 null, null, null);
-        ObjectMapper mapper = new ObjectMapper();
+        ObjectMapper mapper = JacksonConfig.jsonMapper();
         TransferHandler handler = new TransferHandler(service, mapper);
         ObjectNode serverRequest = mapper.createObjectNode().put("MaxResults", 1);
         Response serversResponse = handler.handle("ListServers", serverRequest, "us-east-1");
@@ -109,20 +110,20 @@ class TransferServiceTest {
                 null, null, null);
         service.createUser(firstServer.getServerId(), "us-east-1", "bob", "role", null,
                 null, null, null);
-        ObjectMapper mapper = new ObjectMapper();
+        ObjectMapper mapper = JacksonConfig.jsonMapper();
         TransferHandler handler = new TransferHandler(service, mapper);
 
         ObjectNode serverRequest = mapper.createObjectNode().put("MaxResults", 1);
         JsonNode firstServers = (JsonNode) handler.handle("ListServers", serverRequest, "us-east-1").getEntity();
         assertTrue(firstServers.has("NextToken"));
-        serverRequest.put("NextToken", firstServers.path("NextToken").asText());
+        serverRequest.put("NextToken", firstServers.path("NextToken").asString());
         JsonNode lastServers = (JsonNode) handler.handle("ListServers", serverRequest, "us-east-1").getEntity();
 
         ObjectNode userRequest = mapper.createObjectNode().put("ServerId", firstServer.getServerId())
                 .put("MaxResults", 1);
         JsonNode firstUsers = (JsonNode) handler.handle("ListUsers", userRequest, "us-east-1").getEntity();
         assertTrue(firstUsers.has("NextToken"));
-        userRequest.put("NextToken", firstUsers.path("NextToken").asText());
+        userRequest.put("NextToken", firstUsers.path("NextToken").asString());
         JsonNode lastUsers = (JsonNode) handler.handle("ListUsers", userRequest, "us-east-1").getEntity();
 
         assertAll(
@@ -130,15 +131,15 @@ class TransferServiceTest {
                 () -> assertEquals(1, lastServers.path("Servers").size()),
                 () -> assertFalse(lastServers.has("NextToken")),
                 () -> assertEquals(1, firstUsers.path("Users").size()),
-                () -> assertEquals("alice", firstUsers.path("Users").get(0).path("UserName").asText()),
+                () -> assertEquals("alice", firstUsers.path("Users").get(0).path("UserName").asString()),
                 () -> assertEquals(1, lastUsers.path("Users").size()),
-                () -> assertEquals("bob", lastUsers.path("Users").get(0).path("UserName").asText()),
+                () -> assertEquals("bob", lastUsers.path("Users").get(0).path("UserName").asString()),
                 () -> assertFalse(lastUsers.has("NextToken")));
     }
 
     @Test
     void listActionsRejectPageSizesOutsideAwsRange() {
-        ObjectMapper mapper = new ObjectMapper();
+        ObjectMapper mapper = JacksonConfig.jsonMapper();
         TransferHandler handler = new TransferHandler(service, mapper);
         assertAll(
                 () -> assertEquals(400, handler.handle("ListServers",
@@ -153,7 +154,7 @@ class TransferServiceTest {
                 null, null, null, null, null);
         service.createUser(server.getServerId(), "us-east-1", "alice", "role", null,
                 null, null, null);
-        ObjectMapper mapper = new ObjectMapper();
+        ObjectMapper mapper = JacksonConfig.jsonMapper();
         TransferHandler handler = new TransferHandler(service, mapper);
 
         Response servers = handler.handle("ListServers",
@@ -180,15 +181,15 @@ class TransferServiceTest {
                 null, null, null);
         service.createUser(firstServer.getServerId(), "us-east-1", "bob", "role", null,
                 null, null, null);
-        ObjectMapper mapper = new ObjectMapper();
+        ObjectMapper mapper = JacksonConfig.jsonMapper();
         TransferHandler handler = new TransferHandler(service, mapper);
 
         String serverToken = ((JsonNode) handler.handle("ListServers",
                 mapper.createObjectNode().put("MaxResults", 1), "us-east-1").getEntity())
-                .path("NextToken").asText();
+                .path("NextToken").asString();
         String userToken = ((JsonNode) handler.handle("ListUsers", mapper.createObjectNode()
                 .put("ServerId", firstServer.getServerId()).put("MaxResults", 1), "us-east-1")
-                .getEntity()).path("NextToken").asText();
+                .getEntity()).path("NextToken").asString();
 
         Response serverTokenOnUsers = handler.handle("ListUsers", mapper.createObjectNode()
                 .put("ServerId", firstServer.getServerId()).put("NextToken", serverToken), "us-east-1");
@@ -211,17 +212,17 @@ class TransferServiceTest {
             service.createUser(server.getServerId(), "us-east-1", name, "role", null,
                     null, null, null);
         }
-        ObjectMapper mapper = new ObjectMapper();
+        ObjectMapper mapper = JacksonConfig.jsonMapper();
         TransferHandler handler = new TransferHandler(service, mapper);
         ObjectNode request = mapper.createObjectNode().put("ServerId", server.getServerId())
                 .put("MaxResults", 1);
         String token = ((JsonNode) handler.handle("ListUsers", request, "us-east-1").getEntity())
-                .path("NextToken").asText();
+                .path("NextToken").asString();
         service.deleteUser(server.getServerId(), "alice");
         request.put("NextToken", token);
 
         JsonNode next = (JsonNode) handler.handle("ListUsers", request, "us-east-1").getEntity();
-        assertEquals("bob", next.path("Users").get(0).path("UserName").asText());
+        assertEquals("bob", next.path("Users").get(0).path("UserName").asString());
         assertTrue(next.has("NextToken"));
     }
 
@@ -396,5 +397,45 @@ class TransferServiceTest {
 
         assertTrue(cleared.getEndpointDetails().isEmpty());
         assertTrue(cleared.getIdentityProviderDetails().isEmpty());
+    }
+
+    /**
+     * IAM reads the tags a server or a user holds by the ARN alone, in the ARN's account and Region, under every key
+     * the handlers find it under (one from before keys named the Region or the account included) and without writing:
+     * not the merged tags the tag read stores, nor a resource the handlers' lookups would move to its Region's key.
+     */
+    @Test
+    void heldTagsReadAServerOrUsersTagsWithoutWriting() {
+        Server server = service.createServer("us-east-1", null, null, null, null,
+                null, null, null, null, new HashMap<>(Map.of("team", "blue")));
+        User user = service.createUser(server.getServerId(), "us-east-1", "alice", "role", null,
+                null, null, new HashMap<>(Map.of("team", "red")));
+        Server legacy = service.createServer("us-east-1", null, null, null, null,
+                null, null, null, null, new HashMap<>(Map.of("team", "old")));
+        serverStore.deleteForAccount("111111111111", "us-east-1/" + legacy.getServerId());
+        serverStore.putForAccount("111111111111", legacy.getServerId(), legacy);
+        Server bare = service.createServer("us-east-1", null, null, null, null,
+                null, null, null, null, new HashMap<>(Map.of("team", "bare")));
+        serverStore.deleteForAccount("111111111111", "us-east-1/" + bare.getServerId());
+        serverDelegate.put(bare.getServerId(), bare);
+        Mockito.clearInvocations(tagStore);
+
+        assertEquals(Map.of("team", "blue"), service.heldTags(server.getArn()));
+        assertEquals(Map.of("team", "red"), service.heldTags(user.getArn()));
+        assertEquals(Map.of("team", "old"), service.heldTags(legacy.getArn()));
+        assertTrue(serverDelegate.keys().contains("111111111111/" + legacy.getServerId()));
+        assertFalse(serverDelegate.keys().contains("111111111111/us-east-1/" + legacy.getServerId()));
+        assertEquals(Map.of("team", "bare"), service.heldTags(bare.getArn()));
+        assertTrue(serverDelegate.keys().contains(bare.getServerId()));
+        assertFalse(serverDelegate.keys().contains("111111111111/us-east-1/" + bare.getServerId()));
+        Mockito.verify(tagStore, Mockito.never()).putForAccount(anyString(), anyString(), any());
+
+        service.heldTags(server.getArn()).put("forged", "yes");
+        assertEquals(Map.of("team", "blue"), service.heldTags(server.getArn()));
+        assertEquals(Map.of(), service.heldTags(server.getArn().replace("us-east-1", "eu-west-1")));
+        assertEquals(Map.of(), service.heldTags(server.getArn().replace("111111111111", "222222222222")));
+        assertEquals(Map.of(), service.heldTags(server.getArn().replace(":server/", ":workflow/")));
+        assertEquals(Map.of(), service.heldTags(server.getArn() + "x"));
+        assertEquals(Map.of(), service.heldTags("not-an-arn"));
     }
 }

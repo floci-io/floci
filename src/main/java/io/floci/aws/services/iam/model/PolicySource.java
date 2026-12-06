@@ -1,8 +1,8 @@
 package io.floci.aws.services.iam.model;
 
 /**
- * Where one of a caller's identity policy documents came from, which is what a simulation reports
- * for the statement that decided it.
+ * Where a simulator's identity or resource policy document came from, which is what it reports
+ * for the statement that decided it or for a matching resource grant on an implicitly denied cross-account resource.
  *
  * <p>The {@code Statement} type a result carries names the policy twice over: {@code SourcePolicyId}
  * is "the identifier of the policy that was provided as an input", and {@code SourcePolicyType} is
@@ -11,13 +11,19 @@ package io.floci.aws.services.iam.model;
  * optional, and AWS's own example for a supplied document carries the first without the second:
  * {@code <SourcePolicyId>PolicyInputList.1</SourcePolicyId>} and no type at all. Its example for an
  * attached policy names the policy itself, {@code AmazonS3ReadOnlyAccess}.
+ * AWS's <a href="https://docs.aws.amazon.com/IAM/latest/APIReference/API_SimulatePrincipalPolicy.html#API_SimulatePrincipalPolicy_Example_3">cross-account simulation example</a>
+ * names the supplied resource policy after its request parameter, {@code ResourcePolicy}, and reports
+ * {@code Resource Policy} as its type.
+ * The <a href="https://docs.aws.amazon.com/IAM/latest/APIReference/API_Statement.html">Statement data type</a>
+ * lists {@code resource}, and Floci follows the example's response spelling, {@code Resource Policy}.
  *
  * <p>A document no identifier names carries neither, which is what {@link #unnamed()} is: a grant
  * the account applies to an identity without attaching anything to it has no policy to name, and
  * AWS publishes no spelling for one.
  *
  * @param policyId   the identifier a result reports, or null when nothing names the document
- * @param policyType one of the published types, or null when the document has none
+ * @param policyType the published type for an identity policy, {@code Resource Policy} for a resource policy,
+ *                   or null when the document has no type
  */
 public record PolicySource(String policyId, String policyType) {
 
@@ -31,6 +37,11 @@ public record PolicySource(String policyId, String policyType) {
     public static final String TYPE_AWS_MANAGED = "aws-managed";
     /** A managed policy the customer owns. */
     public static final String TYPE_USER_MANAGED = "user-managed";
+    /**
+     * A policy attached to a resource, reported as {@code ResourcePolicy} of type {@code Resource Policy}
+     * in AWS's cross-account simulation example.
+     */
+    public static final String TYPE_RESOURCE = "Resource Policy";
 
     /**
      * A document the request supplied, named by the position it arrived under in
@@ -40,6 +51,11 @@ public record PolicySource(String policyId, String policyType) {
      */
     public static PolicySource input(String position) {
         return new PolicySource("PolicyInputList." + position, null);
+    }
+
+    /** The supplied resource policy, named by its request parameter and the resource policy type. */
+    public static PolicySource resource() {
+        return new PolicySource("ResourcePolicy", TYPE_RESOURCE);
     }
 
     /**

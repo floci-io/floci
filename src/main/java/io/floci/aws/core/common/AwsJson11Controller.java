@@ -1,10 +1,5 @@
 package io.floci.aws.core.common;
 
-import com.fasterxml.jackson.core.JsonProcessingException;
-import com.fasterxml.jackson.databind.DeserializationFeature;
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.ObjectReader;
 import io.floci.aws.services.acm.AcmJsonHandler;
 import io.floci.aws.services.apigatewayv2.ApiGatewayV2JsonHandler;
 import io.floci.aws.services.applicationautoscaling.ApplicationAutoScalingJsonHandler;
@@ -74,6 +69,11 @@ import jakarta.ws.rs.core.HttpHeaders;
 import jakarta.ws.rs.core.Response;
 import jakarta.ws.rs.core.UriInfo;
 import org.jboss.logging.Logger;
+import tools.jackson.core.JacksonException;
+import tools.jackson.databind.DeserializationFeature;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.ObjectReader;
 
 import java.net.URI;
 
@@ -304,7 +304,7 @@ public class AwsJson11Controller {
             request = body == null || body.isBlank()
                     ? objectMapper.createObjectNode()
                     : strictBodyReader.readTree(body);
-        } catch (JsonProcessingException e) {
+        } catch (JacksonException e) {
             return JsonErrorResponseUtils.createSerializationErrorResponse();
         }
         // Input is always a structure: a bare null, array or scalar parses but is still a
@@ -349,7 +349,7 @@ public class AwsJson11Controller {
         String action = targetMatch.action();
         return switch (serviceKey) {
             case "ssm" -> ssmJsonHandler.handle(
-                    action, request, region, authorization);
+                    action, request, region, authorization, baseUri);
             case "events" -> eventBridgeHandler.handle(action, request, region);
             case "servicediscovery" -> cloudMapHandler.handle(action, request, region);
             case "elasticmapreduce" -> emrHandler.handle(action, request, region);
@@ -365,7 +365,7 @@ public class AwsJson11Controller {
             case "acm" -> acmJsonHandler.handle(action, request, region);
             case "ecs" -> ecsJsonHandler.handle(action, request, region, baseUri);
             case "ecr" -> ecrJsonHandler.handle(action, request, region);
-            case "glue" -> glueJsonHandler.handle(action, request, region);
+            case "glue" -> glueJsonHandler.handle(action, request, region, authorization);
             case "athena" -> athenaJsonHandler.handle(action, request, region);
             case "redshift-data" -> redshiftDataJsonHandler.handle(action, request, region);
             case "redshift-serverless" -> redshiftServerlessJsonHandler.handle(

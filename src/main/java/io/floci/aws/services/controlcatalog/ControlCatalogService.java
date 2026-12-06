@@ -1,10 +1,5 @@
 package io.floci.aws.services.controlcatalog;
 
-import com.fasterxml.jackson.core.type.TypeReference;
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ArrayNode;
-import com.fasterxml.jackson.databind.node.ObjectNode;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.Resettable;
@@ -13,6 +8,11 @@ import io.floci.aws.core.storage.StorageFactory;
 import io.floci.aws.services.controlcatalog.model.ControlDefinition;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
+import tools.jackson.core.type.TypeReference;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ArrayNode;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.util.Comparator;
 import java.util.LinkedHashMap;
@@ -186,10 +186,10 @@ public class ControlCatalogService implements Resettable {
         if (node == null || node.isNull()) {
             return null;
         }
-        if (!node.isArray() || node.size() != 1 || !node.get(0).isTextual()) {
+        if (!node.isArray() || node.size() != 1 || !node.get(0).isString()) {
             throw validation(field + " must contain exactly one string value.");
         }
-        String value = node.get(0).textValue();
+        String value = node.get(0).stringValue(null);
         if (!pattern.matcher(value).matches()) {
             throw validation(field + " contains an invalid value.");
         }
@@ -228,10 +228,10 @@ public class ControlCatalogService implements Resettable {
 
     private String requireControlArn(JsonNode request) {
         JsonNode value = request == null ? null : request.get("ControlArn");
-        if (value == null || !value.isTextual() || value.textValue().isBlank()) {
+        if (value == null || !value.isString() || value.stringValue(null).isBlank()) {
             throw validation("ControlArn is required.");
         }
-        String controlArn = value.textValue();
+        String controlArn = value.stringValue(null);
         if (controlArn.length() < 34 || controlArn.length() > 2048) {
             throw validation("ControlArn must be between 34 and 2048 characters.");
         }

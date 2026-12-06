@@ -1,6 +1,5 @@
 package io.floci.aws.services.bcmdataexports;
 
-import com.fasterxml.jackson.core.type.TypeReference;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.PaginatedResult;
@@ -9,16 +8,17 @@ import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.S3DestinationValidation;
 import io.floci.aws.core.common.SmithyValidationErrors;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
-import io.floci.aws.core.storage.StorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
 import io.floci.aws.services.bcmdataexports.model.DataQuery;
 import io.floci.aws.services.bcmdataexports.model.DestinationConfiguration;
 import io.floci.aws.services.bcmdataexports.model.Export;
 import io.floci.aws.services.bcmdataexports.model.ExportExecution;
 import io.floci.aws.services.bcmdataexports.model.RefreshCadence;
+import io.floci.core.storage.StorageBackend;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
+import tools.jackson.core.type.TypeReference;
 
 import java.util.ArrayList;
 import java.util.Collection;
@@ -107,6 +107,23 @@ public class BcmDataExportsService {
         exportStore.put(exportKey(exportArn), incoming);
         LOG.infov("Created BCM export: {0} (arn={1})", incoming.getName(), exportArn);
         return incoming;
+    }
+
+    /**
+     * The tags of the caller's export the ARN names, the {@code ResourceTags} its create gave it, read in place; empty
+     * for an ARN of another account or naming no export this service holds. Every change stores a new export record,
+     * so the copy read is of one whole set.
+     */
+    public Map<String, String> storedTags(String exportArn) {
+        String account = regionResolver.getAccountId();
+        if (!AwsArnUtils.isArnFor(exportArn, "bcm-data-exports")
+                || !account.equals(AwsArnUtils.parse(exportArn).accountId())) {
+            return Map.of();
+        }
+        return AccountAwareStorageBackend.readInAccount(exportStore, account, exportKey(exportArn))
+                .map(Export::getResourceTags)
+                .<Map<String, String>>map(LinkedHashMap::new)
+                .orElse(Map.of());
     }
 
     /** {@code GetExport} — returns the {@link Export} matching {@code exportArn}. */

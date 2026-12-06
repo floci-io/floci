@@ -1,19 +1,23 @@
 package io.floci.aws.services.cloudformation.provisioners;
 
-import com.fasterxml.jackson.core.JsonProcessingException;
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ObjectNode;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JacksonConfig;
+import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.services.cloudformation.model.StackResource;
+import io.floci.aws.services.cloudformation.provisioners.ProvisionContext.NamedChange;
 import io.floci.aws.services.cloudwatch.metrics.CloudWatchMetricsService;
 import io.floci.aws.services.cloudwatch.metrics.model.CompositeAlarm;
 import jakarta.enterprise.context.ApplicationScoped;
+import tools.jackson.core.JacksonException;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.TreeSet;
+import java.util.function.UnaryOperator;
 import java.util.stream.Collectors;
 
 @ApplicationScoped
@@ -21,8 +25,7 @@ public class CloudWatchCompositeAlarmCfnProvisioner implements CfnResourceProvis
     private static final String TYPE = "AWS::CloudWatch::CompositeAlarm";
     private static final String SNAPSHOT = "FlociCompositeAlarmSnapshot";
     private static final String TAG_KEYS = "FlociCompositeAlarmTagKeys";
-    private static final String EXPLICIT_NAME = "FlociCompositeAlarmExplicitName";
-    private static final ObjectMapper MAPPER = new ObjectMapper();
+    private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
     private final CloudWatchMetricsService service;
 
     public CloudWatchCompositeAlarmCfnProvisioner(CloudWatchMetricsService service) {
@@ -45,10 +48,9 @@ public class CloudWatchCompositeAlarmCfnProvisioner implements CfnResourceProvis
         if (resource.getAttributes().containsKey(SNAPSHOT)) {
             throw new AwsException("ResourceConflictException", "Alarm update cleanup is still pending", 400);
         }
-        String explicit = ctx.resolveOptional(props, "AlarmName");
-        boolean removedName = explicit == null && "true".equals(resource.getAttributes().get(EXPLICIT_NAME));
-        String name = removedName ? ctx.generatePhysicalName(resource.getLogicalId(), 255, false)
-                : ctx.stablePhysicalName(explicit, resource.getLogicalId(), 255, false);
+        NamedChange change = ctx.changes(TYPE, props, ctx.resolveOptional(props, "AlarmName"),
+                resource.getLogicalId(), 255, false, UnaryOperator.identity());
+        String name = change.name();
         CompositeAlarm alarm = new CompositeAlarm();
         alarm.setAlarmName(name);
         alarm.setAlarmDescription(ctx.resolveOptional(props, "AlarmDescription"));
@@ -60,7 +62,7 @@ public class CloudWatchCompositeAlarmCfnProvisioner implements CfnResourceProvis
         actions(props, "InsufficientDataActions", ctx, alarm.getInsufficientDataActions());
         Map<String, String> desiredTags = Map.copyOf(alarm.getTags());
         Map<String, String> priorAttributes = Map.copyOf(resource.getAttributes());
-        boolean inPlace = ctx.reusesPriorEntity(name);
+        boolean inPlace = ctx.isUpdate() && !change.replaces();
         String updateSnapshot = null;
         if (inPlace) {
             ObjectNode snapshot = MAPPER.createObjectNode().put("region", ctx.region()).put("name", name);
@@ -82,14 +84,13 @@ public class CloudWatchCompositeAlarmCfnProvisioner implements CfnResourceProvis
         resource.getAttributes().put(TAG_KEYS, MAPPER.valueToTree(desiredTags.keySet()).toString());
         resource.setPhysicalId(name);
         resource.getAttributes().put("Arn", alarm.getAlarmArn());
-        resource.getAttributes().put(EXPLICIT_NAME, Boolean.toString(explicit != null));
-        ReplacementCleanup.record(resource, ctx, priorAttributes);
+        ReplacementCleanup.record(resource, ctx, priorAttributes, change.replaces());
     }
 
     private static void actions(JsonNode props, String field, ProvisionContext ctx, List<String> target) {
         JsonNode values = ctx.engine().resolveNode(props.path(field));
         if (values != null && values.isArray()) {
-            values.forEach(value -> target.add(value.asText()));
+            values.forEach(value -> target.add(JsonNodes.asText(value)));
         }
     }
 
@@ -97,8 +98,8 @@ public class CloudWatchCompositeAlarmCfnProvisioner implements CfnResourceProvis
         Set<String> keys = new TreeSet<>();
         if (json != null) {
             try {
-                MAPPER.readTree(json).forEach(value -> keys.add(value.asText()));
-            } catch (JsonProcessingException error) {
+                MAPPER.readTree(json).forEach(value -> keys.add(JsonNodes.asText(value)));
+            } catch (JacksonException error) {
                 throw new IllegalStateException("Cannot read composite alarm tag ownership", error);
             }
         }
@@ -136,7 +137,7 @@ public class CloudWatchCompositeAlarmCfnProvisioner implements CfnResourceProvis
         }
         try {
             JsonNode snapshot = MAPPER.readTree(raw);
-            String region = snapshot.path("region").asText();
+            String region = JsonNodes.asText(snapshot.path("region"));
             if (snapshot.has("alarm")) {
                 CompositeAlarm original = MAPPER.treeToValue(snapshot.get("alarm"), CompositeAlarm.class);
                 Map<String, String> originalTags = Map.copyOf(original.getTags());
@@ -146,12 +147,12 @@ public class CloudWatchCompositeAlarmCfnProvisioner implements CfnResourceProvis
                         .filter(entry -> changed.contains(entry.getKey()))
                         .collect(Collectors.toMap(Map.Entry::getKey, Map.Entry::getValue)), region);
             } else {
-                delete(TYPE, snapshot.path("name").asText(), region);
+                delete(TYPE, JsonNodes.asText(snapshot.path("name")), region);
             }
             resource.getAttributes().clear();
-            snapshot.path("attributes").fields().forEachRemaining(entry ->
-                    resource.getAttributes().put(entry.getKey(), entry.getValue().asText()));
-        } catch (JsonProcessingException error) {
+            snapshot.path("attributes").properties().iterator().forEachRemaining(entry ->
+                    resource.getAttributes().put(entry.getKey(), JsonNodes.asText(entry.getValue())));
+        } catch (JacksonException error) {
             throw new IllegalStateException("Cannot read composite alarm rollback state", error);
         }
         return true;

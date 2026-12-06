@@ -1,15 +1,9 @@
 package io.floci.aws.services.emrcontainers;
 
-import com.fasterxml.jackson.core.type.TypeReference;
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ArrayNode;
-import com.fasterxml.jackson.databind.node.JsonNodeFactory;
-import com.fasterxml.jackson.databind.node.ObjectNode;
-import com.fasterxml.jackson.databind.node.TextNode;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.PaginatedResult;
 import io.floci.aws.core.common.Pagination;
 import io.floci.aws.core.common.RegionResolver;
@@ -17,6 +11,7 @@ import io.floci.aws.core.common.RequestContext;
 import io.floci.aws.core.common.RequestScopes;
 import io.floci.aws.core.common.Resettable;
 import io.floci.aws.core.common.SmithyValidationErrors;
+import io.floci.aws.core.common.SparkConnectTargets;
 import io.floci.aws.core.common.StoredResourceArns;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
@@ -24,14 +19,24 @@ import io.floci.aws.services.eks.EksService;
 import io.floci.aws.services.eks.model.AccessConfig;
 import io.floci.aws.services.eks.model.Cluster;
 import io.floci.aws.services.emrserverless.EmrServerlessSparkRunner;
+import io.floci.aws.services.emrserverless.SessionServers;
 import io.floci.aws.services.emrserverless.SparkJobRunner;
+import io.floci.aws.services.iam.CallerIdentityArn;
 import io.floci.aws.services.iam.IamService;
 import jakarta.annotation.PreDestroy;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
+import tools.jackson.core.type.TypeReference;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ArrayNode;
+import tools.jackson.databind.node.JsonNodeFactory;
+import tools.jackson.databind.node.ObjectNode;
+import tools.jackson.databind.node.StringNode;
 
 import java.math.BigDecimal;
+import java.net.http.HttpClient;
 import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
@@ -54,10 +59,13 @@ import java.util.Map;
 import java.util.Optional;
 import java.util.PriorityQueue;
 import java.util.Set;
+import java.util.UUID;
 import java.util.concurrent.Executor;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.ThreadLocalRandom;
+import java.util.concurrent.TimeUnit;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
@@ -91,6 +99,18 @@ public class EmrContainersService implements Resettable, StoredResourceArns {
 
     private static final String CLIENT_TOKEN = "_clientToken";
     private static final String DUE_AT = "_dueAt";
+    // When a run whose driver failed starts its next attempt, while it waits for its retry's backoff.
+    private static final String RETRY_AT = "_retryAt";
+    // The id of the Spark application a run submits, the same for each of its attempts: a retry restarts the driver
+    // pod, which the guide tells apart by its suffix alone.
+    private static final String SPARK_APPLICATION_ID = "_sparkApplicationId";
+    // "an exponential retry interval of (10 seconds, 20 seconds, 40 seconds ...) which is capped at 6 minutes"
+    // (EMR on EKS Development Guide, "Using job retry policies").
+    private static final Duration FIRST_RETRY_DELAY = Duration.ofSeconds(10);
+    private static final Duration MAX_RETRY_DELAY = Duration.ofMinutes(6);
+    private static final String INVALID_MAX_ATTEMPTS =
+            "Retry policy configuration's parameter value of maxAttempts is invalid";
+    private static final int DRIVER_POD_SUFFIX_LENGTH = 5;
     // Where a job run held in its virtual cluster's queue stands in it, the first to start lowest.
     private static final String QUEUE_POSITION = "_queuePosition";
     private static final String ACCESS_ENTRY_INTEGRATED = "_eksAccessEntryIntegrated";
@@ -125,7 +145,19 @@ public class EmrContainersService implements Resettable, StoredResourceArns {
     // to 1000 concurrent job runs", and "buffered jobs fail after 30 minutes if no slot frees up".
     private static final int DEFAULT_MAX_CONCURRENT_JOB_RUNS = 1000;
     private static final Duration QUEUE_TIMEOUT = Duration.ofMinutes(30);
-    private static final Set<String> FINISHED_ENDPOINT_STATES = Set.of(TERMINATED, "TERMINATED_WITH_ERRORS");
+    private static final String CREATING = "CREATING";
+    private static final String TERMINATING = "TERMINATING";
+    private static final String TERMINATED_WITH_ERRORS = "TERMINATED_WITH_ERRORS";
+    private static final Set<String> FINISHED_ENDPOINT_STATES = Set.of(TERMINATED, TERMINATED_WITH_ERRORS);
+    /** The path under Floci's base URL that an endpoint's serverUrl is, its id after it. */
+    static final String GATEWAY_PATH = "/_aws/emr-containers/endpoints/";
+    // No source gives AWS's wording for an endpoint whose gateway failed; these are Floci's.
+    static final String GATEWAY_NOT_STARTED = "The endpoint's Jupyter Enterprise Gateway could not start: %s";
+    static final String GATEWAY_EXITED = "The endpoint's Jupyter Enterprise Gateway exited with code %d.";
+    static final String GATEWAY_ENDED = "The endpoint's Jupyter Enterprise Gateway ended with no exit code.";
+    static final String GATEWAY_SILENT = "The endpoint's Jupyter Enterprise Gateway did not answer within "
+            + SessionServers.START_LIMIT.toMinutes() + " minutes: %s";
+    static final String GATEWAY_LOST = "The endpoint's Jupyter Enterprise Gateway stopped with Floci.";
     private static final String TOKEN_CREDENTIAL = "TOKEN";
     private static final int DEFAULT_SESSION_SECONDS = 15 * 60;
     private static final int MAX_SESSION_SECONDS = 12 * 60 * 60;
@@ -156,6 +188,11 @@ public class EmrContainersService implements Resettable, StoredResourceArns {
     // image-template and docker-network, each null when not set.
     private final String imageTemplate;
     private final String dockerNetwork;
+    // Where a retry waits for its backoff in the docker runner mode; null in the immediate one.
+    private final Delays delays;
+    // The managed endpoints' gateways in the docker runner mode; null in the immediate one.
+    private final EndpointGateways gateways;
+    private final GatewayOwner gatewayOwner = new GatewayOwner();
     // The ARNs of the runs whose containers a thread of this process runs; a launched run not here was left by a
     // restart.
     private final Set<String> executing = new HashSet<>();
@@ -176,7 +213,13 @@ public class EmrContainersService implements Resettable, StoredResourceArns {
                 RUNNER_DOCKER.equalsIgnoreCase(config.services().emrcontainers().runnerMode()) ? sparkRunner : null,
                 Executors.newCachedThreadPool(Thread.ofPlatform().daemon().name("emr-containers-run-", 0).factory()),
                 config.services().emrcontainers().imageTemplate().orElse(null),
-                config.services().emrcontainers().dockerNetwork().orElse(null));
+                config.services().emrcontainers().dockerNetwork().orElse(null),
+                RUNNER_DOCKER.equalsIgnoreCase(config.services().emrcontainers().runnerMode()) ? Delays.timer() : null,
+                RUNNER_DOCKER.equalsIgnoreCase(config.services().emrcontainers().runnerMode())
+                        ? EndpointGateways.of(sparkRunner, clock,
+                                config.services().emrcontainers().gatewayImageTemplate().orElse(null),
+                                config.effectiveBaseUrl())
+                        : null);
         // Before any run of this process starts: a driver an earlier one left belongs to a run read as FAILED.
         if (this.sparkRunner != null && config.services().emrcontainers().reconcileContainersOnStartup()) {
             sparkRunner.removeLeftoverDrivers(SERVICE);
@@ -192,7 +235,8 @@ public class EmrContainersService implements Resettable, StoredResourceArns {
                          IamService iamService, RequestContext requestContext, Clock clock,
                          int jobRunDurationSeconds) {
         this(virtualClusters, jobRuns, endpoints, jobTemplates, securityConfigurations, mapper, regionResolver,
-                eksService, iamService, requestContext, clock, jobRunDurationSeconds, null, Runnable::run, null, null);
+                eksService, iamService, requestContext, clock, jobRunDurationSeconds, null, Runnable::run, null, null,
+                null, null);
     }
 
     EmrContainersService(AccountAwareStorageBackend<ObjectNode> virtualClusters,
@@ -203,7 +247,7 @@ public class EmrContainersService implements Resettable, StoredResourceArns {
                          ObjectMapper mapper, RegionResolver regionResolver, EksService eksService,
                          IamService iamService, RequestContext requestContext, Clock clock,
                          int jobRunDurationSeconds, SparkJobRunner sparkRunner, Executor runExecutor,
-                         String imageTemplate, String dockerNetwork) {
+                         String imageTemplate, String dockerNetwork, Delays delays, EndpointGateways gateways) {
         this.virtualClusters = virtualClusters;
         this.jobRuns = jobRuns;
         this.endpoints = endpoints;
@@ -220,12 +264,67 @@ public class EmrContainersService implements Resettable, StoredResourceArns {
         this.runExecutor = runExecutor;
         this.imageTemplate = imageTemplate;
         this.dockerNetwork = dockerNetwork;
+        this.delays = delays;
+        this.gateways = gateways;
     }
 
     @PreDestroy
     void shutdown() {
         if (runExecutor instanceof ExecutorService executor) {
             executor.shutdownNow();
+        }
+        if (delays != null) {
+            delays.close();
+        }
+        if (gateways != null) {
+            gateways.servers().shutdown();
+            gateways.kernels().shutdown();
+        }
+    }
+
+    /**
+     * The managed endpoints' gateways of the docker runner mode: the servers that run them, the containers of their
+     * kernels with images of their own, the image they run in ({@code gateway-image-template}, null when not set), and
+     * Floci's base URL, which their {@code serverUrl} is under.
+     */
+    record EndpointGateways(SessionServers servers, EmrContainersKernelContainers kernels, String imageTemplate,
+                            String baseUrl) {
+
+        static EndpointGateways of(SparkJobRunner runner, Clock clock, String imageTemplate, String baseUrl) {
+            HttpClient probes = HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(5)).build();
+            return new EndpointGateways(new SessionServers(EmrContainersGateways.KIND, runner,
+                    Executors.newCachedThreadPool(Thread.ofPlatform().daemon().name("emr-containers-gateway-", 0)
+                            .factory()),
+                    null, (host, port) -> EmrContainersGateways.unanswered(probes, host, port), clock),
+                    new EmrContainersKernelContainers(runner, Executors.newCachedThreadPool(
+                            Thread.ofPlatform().daemon().name("emr-containers-kernel-", 0).factory())),
+                    imageTemplate, baseUrl);
+        }
+    }
+
+    /** Runs a task once its delay has passed, as a retry waits for its backoff; a test runs them when it chooses. */
+    interface Delays {
+
+        void after(Duration delay, Runnable task);
+
+        default void close() {
+        }
+
+        /** Delays on a daemon thread of their own. */
+        static Delays timer() {
+            ScheduledExecutorService executor = Executors.newSingleThreadScheduledExecutor(
+                    Thread.ofPlatform().daemon().name("emr-containers-retries").factory());
+            return new Delays() {
+                @Override
+                public void after(Duration delay, Runnable task) {
+                    executor.schedule(task, delay.toMillis(), TimeUnit.MILLISECONDS);
+                }
+
+                @Override
+                public void close() {
+                    executor.shutdownNow();
+                }
+            };
         }
     }
 
@@ -237,13 +336,13 @@ public class EmrContainersService implements Resettable, StoredResourceArns {
 
     public synchronized ObjectNode createVirtualCluster(ObjectNode request) {
         EmrContainersRequestShapes.check("CreateVirtualCluster", request);
-        String clientToken = request.get("clientToken").textValue();
+        String clientToken = request.get("clientToken").stringValue(null);
         Optional<ObjectNode> existing = byClientToken(virtualClusters, arn(VIRTUAL_CLUSTERS), clientToken);
         if (existing.isPresent()) {
             return pick(existing.get(), "id", "name", "arn");
         }
         if (request.hasNonNull("securityConfigurationId")) {
-            String securityConfigurationId = request.get("securityConfigurationId").textValue();
+            String securityConfigurationId = request.get("securityConfigurationId").stringValue(null);
             if (securityConfigurations.get(arn(SECURITY_CONFIGURATIONS + securityConfigurationId)).isEmpty()) {
                 throw notFound("Security configuration " + securityConfigurationId + " doesn't exist.");
             }
@@ -284,11 +383,11 @@ public class EmrContainersService implements Resettable, StoredResourceArns {
         List<ObjectNode> matching = virtualClusters.scan(key -> key.startsWith(arn(VIRTUAL_CLUSTERS))).stream()
                 .filter(query::matches)
                 .filter(cluster -> containerProviderId == null
-                        || containerProviderId.equals(cluster.path("containerProvider").path("id").textValue()))
+                        || containerProviderId.equals(cluster.path("containerProvider").path("id").stringValue(null)))
                 .filter(cluster -> containerProviderType == null
-                        || containerProviderType.equals(cluster.path("containerProvider").path("type").textValue()))
+                        || containerProviderType.equals(cluster.path("containerProvider").path("type").stringValue(null)))
                 .filter(cluster -> eksAccessEntryIntegrated == null
-                        || eksAccessEntryIntegrated == cluster.path(ACCESS_ENTRY_INTEGRATED).asBoolean())
+                        || eksAccessEntryIntegrated == JsonNodes.asBoolean(cluster.path(ACCESS_ENTRY_INTEGRATED), false))
                 .map(this::withSchedulerStatus)
                 .toList();
         return page(matching, query, "virtualClusters");
@@ -297,12 +396,12 @@ public class EmrContainersService implements Resettable, StoredResourceArns {
     public synchronized ObjectNode deleteVirtualCluster(String id) {
         EmrContainersRequestShapes.check("DeleteVirtualCluster", object("id", id));
         ObjectNode cluster = virtualCluster(id).orElseThrow(() -> invalid(virtualClusterMissing(id)));
-        if (!TERMINATED.equals(cluster.path("state").textValue())) {
+        if (!TERMINATED.equals(cluster.path("state").stringValue(null))) {
             ObjectNode terminated = cluster.deepCopy();
             terminated.put("state", TERMINATED);
             // AWS: "When a virtual cluster is terminated, tags are cleaned and no longer accessible."
             terminated.set("tags", mapper.createObjectNode());
-            virtualClusters.put(terminated.get("arn").textValue(), terminated);
+            virtualClusters.put(terminated.get("arn").stringValue(null), terminated);
         }
         return object("id", id);
     }
@@ -324,7 +423,7 @@ public class EmrContainersService implements Resettable, StoredResourceArns {
                 updated.set("schedulerConfiguration", scheduler.deepCopy());
             }
         }
-        virtualClusters.put(updated.get("arn").textValue(), updated);
+        virtualClusters.put(updated.get("arn").stringValue(null), updated);
         // A higher running limit, or none, starts queued runs now.
         settledRuns(updated);
         return wrap("virtualCluster", withSchedulerStatus(updated));
@@ -337,7 +436,7 @@ public class EmrContainersService implements Resettable, StoredResourceArns {
      * cluster Floci's EKS does not have reads as not integrated.
      */
     private boolean accessEntryIntegrated(JsonNode containerProvider) {
-        String eksCluster = containerProvider.path("id").textValue();
+        String eksCluster = containerProvider.path("id").stringValue(null);
         return eksService.findAuthenticationCluster(regionResolver.getAccountId(), regionResolver.getRegion(),
                         eksCluster)
                 .map(Cluster::getAccessConfig)
@@ -354,10 +453,10 @@ public class EmrContainersService implements Resettable, StoredResourceArns {
         ObjectNode cluster = virtualCluster(virtualClusterId)
                 .orElseThrow(() -> notFound(virtualClusterMissing(virtualClusterId)));
         requireState(cluster, RUNNING, "JobRun", "create");
-        String clusterArn = cluster.get("arn").textValue();
-        String clientToken = request.get("clientToken").textValue();
+        String clusterArn = cluster.get("arn").stringValue(null);
+        String clientToken = request.get("clientToken").stringValue(null);
         Optional<ObjectNode> existing = jobRuns.scan(key -> key.startsWith(clusterArn + JOB_RUNS)).stream()
-                .filter(run -> clientToken.equals(run.path("clientToken").textValue()))
+                .filter(run -> clientToken.equals(run.path("clientToken").stringValue(null)))
                 .findFirst();
         if (existing.isPresent()) {
             return pick(existing.get(), "id", "name", "arn", "virtualClusterId");
@@ -365,7 +464,7 @@ public class EmrContainersService implements Resettable, StoredResourceArns {
 
         ObjectNode template = mapper.createObjectNode();
         if (request.hasNonNull("jobTemplateId")) {
-            template = jobTemplateData(request.get("jobTemplateId").textValue(), request.get("jobTemplateParameters"));
+            template = jobTemplateData(request.get("jobTemplateId").stringValue(null), request.get("jobTemplateParameters"));
         }
         List<String> missing = new ArrayList<>();
         for (String member : List.of("executionRoleArn", "releaseLabel", "jobDriver")) {
@@ -375,6 +474,11 @@ public class EmrContainersService implements Resettable, StoredResourceArns {
         }
         if (!missing.isEmpty()) {
             throw SmithyValidationErrors.validationException(missing);
+        }
+        // A template's configurationOverrides follow its parametric model, whose monitoring destinations need not name
+        // their log group or log URI; the run they make follows StartJobRun's, which a request's own already met.
+        if (!request.hasNonNull("configurationOverrides") && template.hasNonNull("configurationOverrides")) {
+            EmrContainersRequestShapes.checkShape("ConfigurationOverrides", template.get("configurationOverrides"));
         }
 
         String id = newId(JOB_RUN_ID_LENGTH);
@@ -394,15 +498,27 @@ public class EmrContainersService implements Resettable, StoredResourceArns {
         }
         run.put("createdAt", timestamp(now));
         run.put("createdBy", createdBy());
+        run.put(SPARK_APPLICATION_ID, sparkApplicationId());
         ObjectNode tags = tags(template.get("jobTags"));
         tags.setAll(tags(request.get("tags")));
         if (tags.size() > MAX_TAGS) {
             throw tooManyTags();
         }
         run.set("tags", tags);
-        if (request.hasNonNull("retryPolicyConfiguration")) {
-            run.set("retryPolicyConfiguration", request.get("retryPolicyConfiguration").deepCopy());
-            run.set("retryPolicyExecution", object("currentAttemptCount", 1));
+        // "The valid maxAttempts range is from 1 to 2,147,483,647", and "If maxAttempts of the
+        // retryPolicyConfiguration is set to 1, it means that no retries will be done": the policy and its execution
+        // "will not be visible when retry policy is disabled in the job" (EMR on EKS Development Guide, "Using job
+        // retry policies").
+        JsonNode retryPolicy = request.get("retryPolicyConfiguration");
+        if (retryPolicy != null && !retryPolicy.isNull()) {
+            JsonNode maxAttempts = retryPolicy.path("maxAttempts");
+            if (!maxAttempts.isIntegralNumber() || !JsonNodes.canConvertToInt(maxAttempts) || JsonNodes.intValue(maxAttempts) < 1) {
+                throw invalid(INVALID_MAX_ATTEMPTS);
+            }
+            if (JsonNodes.intValue(maxAttempts) > 1) {
+                run.set("retryPolicyConfiguration", retryPolicy.deepCopy());
+                run.set("retryPolicyExecution", object("currentAttemptCount", 1));
+            }
         }
 
         // Concurrent job limits are "enforced at StartJobRun, before any pods are created": a run beyond the
@@ -412,12 +528,12 @@ public class EmrContainersService implements Resettable, StoredResourceArns {
                 < maxConcurrentJobRuns(cluster);
         long queued = runs.stream().filter(EmrContainersService::waitsForSlot).count();
         JsonNode maxInQueue = cluster.path("schedulerConfiguration").path("maxInQueueJobRuns");
-        if (!slotFree && maxInQueue.isIntegralNumber() && queued >= maxInQueue.longValue()) {
+        if (!slotFree && maxInQueue.isIntegralNumber() && queued >= JsonNodes.longValue(maxInQueue)) {
             // The guide gives ValidationException, not its message; the wording is Floci's.
             throw invalid("Virtual cluster " + virtualClusterId + " has " + queued + " job runs in its queue, its "
                     + "maxInQueueJobRuns, and accepts no more until one of them starts.");
         }
-        String eksCluster = cluster.path("containerProvider").path("id").textValue();
+        String eksCluster = cluster.path("containerProvider").path("id").stringValue(null);
         if (eksService.findAuthenticationCluster(regionResolver.getAccountId(), regionResolver.getRegion(), eksCluster)
                 .isEmpty()) {
             // AWS's "Common errors when running jobs": a job run on a cluster EKS does not have.
@@ -427,7 +543,7 @@ public class EmrContainersService implements Resettable, StoredResourceArns {
         } else if (!slotFree) {
             // Held before it is submitted to the virtual cluster: "waiting to be submitted to the virtual cluster".
             run.put("state", PENDING);
-            run.put(QUEUE_POSITION, runs.stream().mapToLong(held -> held.path(QUEUE_POSITION).asLong()).max()
+            run.put(QUEUE_POSITION, runs.stream().mapToLong(held -> JsonNodes.asLong(held.path(QUEUE_POSITION), 0L)).max()
                     .orElse(0) + 1);
         } else {
             start(run, now);
@@ -449,7 +565,7 @@ public class EmrContainersService implements Resettable, StoredResourceArns {
         EmrContainersRequestShapes.check("ListJobRuns", shape);
         List<ObjectNode> matching = settledRuns(virtualClusterId).stream()
                 .filter(query::matches)
-                .filter(run -> name == null || name.equals(run.path("name").textValue()))
+                .filter(run -> name == null || name.equals(run.path("name").stringValue(null)))
                 .toList();
         return page(matching, query, "jobRuns");
     }
@@ -457,23 +573,25 @@ public class EmrContainersService implements Resettable, StoredResourceArns {
     public synchronized ObjectNode cancelJobRun(String virtualClusterId, String id) {
         EmrContainersRequestShapes.check("CancelJobRun", object("id", id).put("virtualClusterId", virtualClusterId));
         ObjectNode run = jobRun(virtualClusterId, id).orElseThrow(() -> invalid(jobRunMissing(id)));
-        String state = run.path("state").textValue();
+        String state = run.path("state").stringValue(null);
         if (FINISHED_JOB_RUN_STATES.contains(state)) {
             throw invalid("Job run " + id + " is " + state + " and can't be cancelled.");
         }
         ObjectNode cancelled = run.deepCopy();
         if (CANCEL_PENDING.equals(state)) {
             return object("id", id).put("virtualClusterId", virtualClusterId);
-        } else if (launched(run)) {
+        } else if (launched(run) && !run.has(RETRY_AT)) {
             // "CANCEL_PENDING - A job run has been requested for cancellation. Amazon EMR on EKS is trying to cancel
             // the job on the virtual cluster", until its driver is stopped.
             cancelled.put("state", CANCEL_PENDING);
-            jobRuns.put(cancelled.get("arn").textValue(), cancelled);
+            jobRuns.put(cancelled.get("arn").stringValue(null), cancelled);
             runExecutor.execute(() -> sparkRunner.stop(id));
             return object("id", id).put("virtualClusterId", virtualClusterId);
         }
+        // A queued run, or one between its attempts, whose next attempt the backoff's end then finds cancelled.
         finish(cancelled, CANCELLED, now());
-        jobRuns.put(cancelled.get("arn").textValue(), cancelled);
+        jobRuns.put(cancelled.get("arn").stringValue(null), cancelled);
+        executing.remove(cancelled.get("arn").stringValue(null));
         // A running slot it frees goes to the queue's first run now.
         settledRuns(virtualClusterId);
         return object("id", id).put("virtualClusterId", virtualClusterId);
@@ -483,7 +601,7 @@ public class EmrContainersService implements Resettable, StoredResourceArns {
 
     public synchronized ObjectNode createJobTemplate(ObjectNode request) {
         EmrContainersRequestShapes.check("CreateJobTemplate", request);
-        String clientToken = request.get("clientToken").textValue();
+        String clientToken = request.get("clientToken").stringValue(null);
         Optional<ObjectNode> existing = byClientToken(jobTemplates, arn(JOB_TEMPLATES), clientToken);
         if (existing.isPresent()) {
             return pick(existing.get(), "id", "name", "arn", "createdAt");
@@ -537,8 +655,8 @@ public class EmrContainersService implements Resettable, StoredResourceArns {
         ObjectNode cluster = virtualCluster(virtualClusterId)
                 .orElseThrow(() -> notFound(virtualClusterMissing(virtualClusterId)));
         requireState(cluster, RUNNING, "Endpoint", "create");
-        String prefix = cluster.get("arn").textValue() + ENDPOINTS;
-        String clientToken = request.get("clientToken").textValue();
+        String prefix = cluster.get("arn").stringValue(null) + ENDPOINTS;
+        String clientToken = request.get("clientToken").stringValue(null);
         Optional<ObjectNode> existing = byClientToken(endpoints, prefix, clientToken);
         if (existing.isPresent()) {
             return pick(existing.get(), "id", "name", "arn", "virtualClusterId");
@@ -551,7 +669,9 @@ public class EmrContainersService implements Resettable, StoredResourceArns {
         endpoint.put("arn", arn);
         endpoint.put("virtualClusterId", virtualClusterId);
         endpoint.set("type", request.get("type"));
-        endpoint.put("state", ACTIVE);
+        // "Initially, your endpoint is in the CREATING state. After a few minutes, it transitions to the ACTIVE state"
+        // (EMR on EKS Development Guide, "Create an interactive endpoint"), once its gateway answers.
+        endpoint.put("state", gateways != null ? CREATING : ACTIVE);
         endpoint.set("releaseLabel", request.get("releaseLabel"));
         endpoint.set("executionRoleArn", request.get("executionRoleArn"));
         copy(request, endpoint, "certificateArn", "configurationOverrides");
@@ -559,13 +679,19 @@ public class EmrContainersService implements Resettable, StoredResourceArns {
         endpoint.set("tags", tags(request.get("tags")));
         endpoint.put(CLIENT_TOKEN, clientToken);
         endpoints.put(arn, endpoint);
+        if (gateways != null) {
+            gateways.servers().launch(EmrContainersGateways.job(endpoint, gateways.imageTemplate(), dockerNetwork,
+                    gateways.kernels().secretFor(id, regionResolver.getAccountId(), regionResolver.getRegion())),
+                    gatewayOwner);
+        }
         return pick(endpoint, "id", "name", "arn", "virtualClusterId");
     }
 
     public synchronized ObjectNode describeManagedEndpoint(String virtualClusterId, String id) {
         EmrContainersRequestShapes.check("DescribeManagedEndpoint",
                 object("id", id).put("virtualClusterId", virtualClusterId));
-        ObjectNode endpoint = endpoint(virtualClusterId, id).orElseThrow(() -> notFound(endpointMissing(id)));
+        ObjectNode endpoint = endpoint(virtualClusterId, id).map(this::settledEndpoint)
+                .orElseThrow(() -> notFound(endpointMissing(id)));
         return wrap("endpoint", endpoint);
     }
 
@@ -575,9 +701,10 @@ public class EmrContainersService implements Resettable, StoredResourceArns {
         EmrContainersRequestShapes.check("ListManagedEndpoints", shape);
         String prefix = arn(VIRTUAL_CLUSTERS + virtualClusterId + ENDPOINTS);
         List<ObjectNode> matching = endpoints.scan(key -> key.startsWith(prefix)).stream()
+                .map(this::settledEndpoint)
                 .filter(query::matches)
                 .filter(endpoint -> types == null || types.isEmpty()
-                        || types.contains(endpoint.path("type").textValue()))
+                        || types.contains(endpoint.path("type").stringValue(null)))
                 .toList();
         return page(matching, query, "endpoints");
     }
@@ -585,11 +712,19 @@ public class EmrContainersService implements Resettable, StoredResourceArns {
     public synchronized ObjectNode deleteManagedEndpoint(String virtualClusterId, String id) {
         EmrContainersRequestShapes.check("DeleteManagedEndpoint",
                 object("id", id).put("virtualClusterId", virtualClusterId));
-        ObjectNode endpoint = endpoint(virtualClusterId, id).orElseThrow(() -> invalid(endpointMissing(id)));
-        if (!FINISHED_ENDPOINT_STATES.contains(endpoint.path("state").textValue())) {
+        ObjectNode endpoint = endpoint(virtualClusterId, id).map(this::settledEndpoint)
+                .orElseThrow(() -> invalid(endpointMissing(id)));
+        String state = endpoint.path("state").stringValue(null);
+        if (!FINISHED_ENDPOINT_STATES.contains(state) && !TERMINATING.equals(state)) {
             ObjectNode terminated = endpoint.deepCopy();
-            terminated.put("state", TERMINATED);
-            endpoints.put(terminated.get("arn").textValue(), terminated);
+            boolean gatewayRuns = gateways != null && gateways.servers().runs(id);
+            // TERMINATING until its gateway has stopped.
+            terminated.put("state", gatewayRuns ? TERMINATING : TERMINATED);
+            endpoints.put(terminated.get("arn").stringValue(null), terminated);
+            if (gatewayRuns) {
+                // Off the request's thread, as stopping a container waits for Docker.
+                runExecutor.execute(() -> gateways.servers().stop(id));
+            }
         }
         return object("id", id).put("virtualClusterId", virtualClusterId);
     }
@@ -599,35 +734,274 @@ public class EmrContainersService implements Resettable, StoredResourceArns {
         request.put("virtualClusterIdentifier", virtualClusterId);
         request.put("endpointIdentifier", endpointId);
         EmrContainersRequestShapes.check("GetManagedEndpointSessionCredentials", request);
-        ObjectNode endpoint = endpoint(virtualClusterId, endpointId)
+        ObjectNode endpoint = endpoint(virtualClusterId, endpointId).map(this::settledEndpoint)
                 .orElseThrow(() -> notFound(endpointMissing(endpointId)));
-        if (!ACTIVE.equals(endpoint.path("state").textValue())) {
-            throw invalid("Endpoint " + endpointId + " is " + endpoint.path("state").textValue()
+        if (!ACTIVE.equals(endpoint.path("state").stringValue(null))) {
+            throw invalid("Endpoint " + endpointId + " is " + endpoint.path("state").stringValue(null)
                     + " and can't issue session credentials.");
         }
         // The API reference: TOKEN is the only credential type, and the default.
-        if (!TOKEN_CREDENTIAL.equals(request.get("credentialType").textValue())) {
-            throw invalid("Credential type " + request.get("credentialType").textValue() + " is not supported.");
+        if (!TOKEN_CREDENTIAL.equals(request.get("credentialType").stringValue(null))) {
+            throw invalid("Credential type " + request.get("credentialType").stringValue(null) + " is not supported.");
         }
         // The API reference: "The default duration is 15 minutes and the maximum is 12 hours."
         int seconds = request.hasNonNull("durationInSeconds")
-                ? request.get("durationInSeconds").intValue() : DEFAULT_SESSION_SECONDS;
+                ? JsonNodes.intValue(request.get("durationInSeconds")) : DEFAULT_SESSION_SECONDS;
         if (seconds < 1 || seconds > MAX_SESSION_SECONDS) {
             throw invalid("durationInSeconds must be between 1 and " + MAX_SESSION_SECONDS + ".");
         }
-        ObjectNode credentials = object("token", sessionToken());
+        String token = sessionToken();
+        Instant expiresAt = now().plusSeconds(seconds);
+        // "The token acts as proof of authentication to connect to the interactive endpoint server" ("Retrieve an auth
+        // token to connect to the interactive endpoint").
+        if (gateways != null) {
+            gateways.servers().grant(token, endpointId, regionResolver.getAccountId(), regionResolver.getRegion(),
+                    expiresAt);
+        }
+        ObjectNode credentials = object("token", token);
         ObjectNode response = object("id", newId(JOB_RUN_ID_LENGTH));
         response.set("credentials", credentials);
         response.set("endpointCredentials", credentials.deepCopy());
-        response.put("expiresAt", timestamp(now().plusSeconds(seconds)));
+        response.put("expiresAt", timestamp(expiresAt));
         return response;
+    }
+
+    /**
+     * Where a call to endpoint {@code endpointId}'s gateway carrying {@code token} goes: empty for a token not given
+     * for that endpoint, as in the immediate runner mode, where no gateway runs; refused for an expired one, or while
+     * the endpoint is not ACTIVE; else its gateway. Called off the event loop, as the account and Region of none.
+     */
+    public Optional<SparkConnectTargets.Route> gatewayRoute(String endpointId, String token) {
+        return gateways == null || token == null ? Optional.empty()
+                : gateways.servers().route(token, endpointId, gatewayOwner);
+    }
+
+    /**
+     * Where a CORS preflight to endpoint {@code endpointId}'s gateway goes, which Jupyter Enterprise Gateway 2.6.0's
+     * TokenAuthorizationMixin takes without a token: empty where no gateway of this process runs, refused while the
+     * endpoint is not ACTIVE, else its gateway. Called off the event loop, as the account and Region of none.
+     */
+    public Optional<SparkConnectTargets.Route> gatewayPreflightRoute(String endpointId) {
+        return gateways == null ? Optional.empty() : gateways.servers().routeWithoutToken(endpointId, gatewayOwner);
+    }
+
+    /**
+     * Starts the container of kernel {@code kernelId} of endpoint {@code endpointId}, as its gateway asks with
+     * {@code secret}, the one Floci gave it: the kernel's {@code kernel} names one the endpoint's
+     * {@code jupyter-kernel-overrides} gives an image, its {@code responseAddress} and {@code publicKey} where its
+     * launcher sends where the kernel listens, and its {@code env} the kernel's {@code KERNEL_} variables. Null once
+     * started, else why not, as the status and message of the answer. Called off the event loop.
+     */
+    public KernelContainerRefusal startKernelContainer(String endpointId, String kernelId, String secret,
+                                                       JsonNode request) {
+        EmrContainersKernelContainers.Gateway gateway =
+                gateways == null ? null : gateways.kernels().gateway(endpointId, secret);
+        if (gateway == null) {
+            return notSigned(endpointId);
+        }
+        String kernel = request.path("kernel").stringValue(null);
+        String responseAddress = request.path("responseAddress").stringValue(null);
+        String publicKey = request.path("publicKey").stringValue(null);
+        if (!EmrContainersKernelContainers.KERNEL_ID.matcher(kernelId).matches() || responseAddress == null
+                || !EmrContainersKernelContainers.RESPONSE_ADDRESS.matcher(responseAddress).matches()
+                || publicKey == null || !EmrContainersKernelContainers.PUBLIC_KEY.matcher(publicKey).matches()
+                || !request.path("env").isObject()) {
+            return new KernelContainerRefusal(400, "The request names no kernel id, response address, public key "
+                    + "and env.");
+        }
+        Map<String, String> environment = new LinkedHashMap<>();
+        request.get("env").properties().forEach(variable -> {
+            if (variable.getValue().isString()) {
+                environment.put(variable.getKey(), variable.getValue().stringValue(null));
+            }
+        });
+        return RequestScopes.callAs(gateway.accountId(), gateway.region(), () -> {
+            synchronized (this) {
+                ObjectNode endpoint = endpointById(endpointId).orElse(null);
+                if (endpoint == null || !ACTIVE.equals(endpoint.path("state").stringValue(null))) {
+                    return new KernelContainerRefusal(409, "Endpoint " + endpointId + " is not ACTIVE.");
+                }
+                if (!EmrContainersGateways.kernelImages(endpoint).containsKey(kernel)) {
+                    return new KernelContainerRefusal(400, "Endpoint " + endpointId
+                            + "'s jupyter-kernel-overrides gives kernel " + kernel + " no image.");
+                }
+                // Refused where the gateway's end has taken its secret and kernels since its secret was checked.
+                return gateways.kernels().launch(endpointId, kernelId, EmrContainersGateways.kernelJob(endpoint,
+                        gateways.kernels().runId(endpointId, kernelId), kernel, kernelId, responseAddress, publicKey,
+                        environment, gateways.imageTemplate(), dockerNetwork)) ? null
+                        : new KernelContainerRefusal(409, "Endpoint " + endpointId + "'s gateway has stopped.");
+            }
+        });
+    }
+
+    /** Stops the container of kernel {@code kernelId}, as its gateway asks with {@code secret}: null, else why not. */
+    public KernelContainerRefusal stopKernelContainer(String endpointId, String kernelId, String secret) {
+        if (gateways == null || gateways.kernels().gateway(endpointId, secret) == null) {
+            return notSigned(endpointId);
+        }
+        gateways.kernels().stop(endpointId, kernelId);
+        return null;
+    }
+
+    /** Why a gateway's call for a kernel's container is refused: the answer's status and message. */
+    public record KernelContainerRefusal(int status, String message) {
+    }
+
+    private static KernelContainerRefusal notSigned(String endpointId) {
+        return new KernelContainerRefusal(403, "The request is not signed by endpoint " + endpointId + "'s gateway.");
+    }
+
+    /**
+     * The endpoint as it stands, stored: in the docker runner mode, one whose gateway no thread of this process runs,
+     * as after a restart, has ended, TERMINATED_WITH_ERRORS, or TERMINATED where it was being deleted.
+     */
+    private ObjectNode settledEndpoint(ObjectNode endpoint) {
+        String state = endpoint.path("state").stringValue(null);
+        if (gateways == null || FINISHED_ENDPOINT_STATES.contains(state)
+                || gateways.servers().runs(endpoint.get("id").stringValue(null))) {
+            return endpoint;
+        }
+        ObjectNode ended = endpoint.deepCopy();
+        if (TERMINATING.equals(state)) {
+            ended.put("state", TERMINATED);
+        } else {
+            endWithErrors(ended, GATEWAY_LOST);
+        }
+        endpoints.put(ended.get("arn").stringValue(null), ended);
+        return ended;
+    }
+
+    private static void endWithErrors(ObjectNode endpoint, String details) {
+        endpoint.put("state", TERMINATED_WITH_ERRORS);
+        endpoint.put("stateDetails", details);
+        endpoint.put("failureReason", INTERNAL_ERROR);
+        endpoint.remove("serverUrl");
+    }
+
+    // The stored endpoint of that id, in the account and Region the call runs as.
+    private Optional<ObjectNode> endpointById(String id) {
+        return endpoints.scan(key -> key.endsWith(ENDPOINTS + id)).stream().findFirst();
+    }
+
+    /**
+     * The endpoints as their gateways' owner: CREATING until the gateway answers, then ACTIVE with its
+     * {@code serverUrl} and AWS's "Endpoint created successfully. It took 3 Minutes 15 Seconds" for the time it took
+     * ("Retrieve the gateway server URL of your interactive endpoint"); TERMINATED once a deleted endpoint's gateway
+     * has stopped, and TERMINATED_WITH_ERRORS, with INTERNAL_ERROR, when it stops otherwise or never answers. Each
+     * step is taken under the service's lock.
+     */
+    private final class GatewayOwner implements SessionServers.Owner {
+
+        @Override
+        public void running(String endpointId) {
+        }
+
+        @Override
+        public void answering(String endpointId) {
+            synchronized (EmrContainersService.this) {
+                endpointById(endpointId).filter(stored -> CREATING.equals(stored.path("state").stringValue(null)))
+                        .ifPresent(stored -> {
+                            ObjectNode active = stored.deepCopy();
+                            Duration took = Duration.between(Instant.parse(stored.get("createdAt").stringValue(null)),
+                                    now());
+                            active.put("state", ACTIVE);
+                            active.put("serverUrl", serverUrl(endpointId));
+                            active.put("stateDetails", "Endpoint created successfully. It took "
+                                    + took.toMinutes() + " Minutes " + took.toSecondsPart() + " Seconds");
+                            endpoints.put(active.get("arn").stringValue(null), active);
+                            LOG.infov("EMR on EKS endpoint {0} is ACTIVE", endpointId);
+                        });
+            }
+        }
+
+        @Override
+        public void silent(String endpointId, String why) {
+            synchronized (EmrContainersService.this) {
+                endpointById(endpointId).filter(stored -> CREATING.equals(stored.path("state").stringValue(null)))
+                        .ifPresent(stored -> {
+                            ObjectNode failed = stored.deepCopy();
+                            endWithErrors(failed, String.format(GATEWAY_SILENT, why));
+                            endpoints.put(failed.get("arn").stringValue(null), failed);
+                        });
+            }
+        }
+
+        @Override
+        public void stopped(String endpointId, SparkJobRunner.Outcome outcome) {
+            // Its kernels' own containers go with the gateway.
+            gateways.kernels().stopAll(endpointId);
+            synchronized (EmrContainersService.this) {
+                endpointById(endpointId)
+                        .filter(stored -> !FINISHED_ENDPOINT_STATES.contains(stored.path("state").stringValue(null)))
+                        .ifPresent(stored -> {
+                            ObjectNode ended = stored.deepCopy();
+                            if (TERMINATING.equals(stored.path("state").stringValue(null))) {
+                                ended.put("state", TERMINATED);
+                                ended.remove("serverUrl");
+                            } else if (outcome.stopped()) {
+                                // Stopped with no delete asking for it: Floci is shutting down, its kernels going
+                                // with the gateway, as they do when a restart leaves one behind.
+                                endWithErrors(ended, GATEWAY_LOST);
+                            } else {
+                                endWithErrors(ended, outcome.failure() != null
+                                        ? String.format(GATEWAY_NOT_STARTED, outcome.failure())
+                                        : outcome.exitCode() != null
+                                        ? String.format(GATEWAY_EXITED, outcome.exitCode()) : GATEWAY_ENDED);
+                            }
+                            endpoints.put(ended.get("arn").stringValue(null), ended);
+                            LOG.infov("EMR on EKS endpoint {0} is {1}", endpointId,
+                                    ended.get("state").stringValue(null));
+                        });
+            }
+        }
+
+        @Override
+        public boolean starting(String endpointId) {
+            return inState(endpointId, CREATING);
+        }
+
+        @Override
+        public boolean going(String endpointId) {
+            return inState(endpointId, CREATING) || inState(endpointId, ACTIVE);
+        }
+
+        @Override
+        public String refusal(String endpointId) {
+            synchronized (EmrContainersService.this) {
+                String state = endpointById(endpointId).map(stored -> stored.path("state").stringValue(null))
+                        .orElse(TERMINATED);
+                return ACTIVE.equals(state) ? null : "Endpoint " + endpointId + " is " + state + ".";
+            }
+        }
+
+        @Override
+        public void busy(String endpointId) {
+        }
+
+        @Override
+        public void idle(String endpointId) {
+        }
+
+        private boolean inState(String endpointId, String state) {
+            synchronized (EmrContainersService.this) {
+                return endpointById(endpointId).filter(stored -> state.equals(stored.path("state").stringValue(null)))
+                        .isPresent();
+            }
+        }
+    }
+
+    // An endpoint's serverUrl: its path under Floci's base URL, which Floci's proxy serves.
+    private String serverUrl(String endpointId) {
+        String base = gateways.baseUrl() == null ? "" : gateways.baseUrl().endsWith("/")
+                ? gateways.baseUrl().substring(0, gateways.baseUrl().length() - 1) : gateways.baseUrl();
+        return base + GATEWAY_PATH + endpointId;
     }
 
     // ── Security configurations ──────────────────────────────────────────────────
 
     public synchronized ObjectNode createSecurityConfiguration(ObjectNode request) {
         EmrContainersRequestShapes.check("CreateSecurityConfiguration", request);
-        String clientToken = request.get("clientToken").textValue();
+        String clientToken = request.get("clientToken").stringValue(null);
         Optional<ObjectNode> existing = byClientToken(securityConfigurations, arn(SECURITY_CONFIGURATIONS),
                 clientToken);
         if (existing.isPresent()) {
@@ -739,7 +1113,7 @@ public class EmrContainersService implements Resettable, StoredResourceArns {
             return Map.of();
         }
         return AccountAwareStorageBackend.readInAccount(store, parsed.accountId(), arn)
-                .filter(resource -> arn.equals(resource.path("arn").textValue()))
+                .filter(resource -> arn.equals(resource.path("arn").stringValue(null)))
                 .map(EmrContainersService::tagMap)
                 .orElse(Map.of());
     }
@@ -767,12 +1141,20 @@ public class EmrContainersService implements Resettable, StoredResourceArns {
     public synchronized void beforeReset() {
         generation++;
         executing.clear();
+        if (gateways != null) {
+            gateways.servers().reset();
+            gateways.kernels().reset();
+        }
     }
 
     @Override
     public synchronized void clear() {
         generation++;
         executing.clear();
+        if (gateways != null) {
+            gateways.servers().reset();
+            gateways.kernels().reset();
+        }
         virtualClusters.clear();
         jobRuns.clear();
         endpoints.clear();
@@ -805,10 +1187,10 @@ public class EmrContainersService implements Resettable, StoredResourceArns {
         }
 
         boolean matches(ObjectNode resource) {
-            Instant createdAt = Instant.parse(resource.get("createdAt").textValue());
+            Instant createdAt = Instant.parse(resource.get("createdAt").stringValue(null));
             return (createdAfter == null || !createdAt.isBefore(createdAfter))
                     && (createdBefore == null || !createdAt.isAfter(createdBefore))
-                    && (states == null || states.contains(resource.path("state").textValue()));
+                    && (states == null || states.contains(resource.path("state").stringValue(null)));
         }
 
         private static Instant instant(String member, String value) {
@@ -833,7 +1215,7 @@ public class EmrContainersService implements Resettable, StoredResourceArns {
             throw invalid("maxResults must be at least 1.");
         }
         int limit = query.maxResults() != null ? query.maxResults() : DEFAULT_PAGE_SIZE;
-        PaginatedResult<ObjectNode> page = Pagination.paginate(resources, resource -> resource.get("id").textValue(),
+        PaginatedResult<ObjectNode> page = Pagination.paginate(resources, resource -> resource.get("id").stringValue(null),
                 limit, query.nextToken(), member, token -> invalid("Invalid nextToken."));
         ArrayNode items = mapper.createArrayNode();
         for (ObjectNode resource : page.items()) {
@@ -865,7 +1247,7 @@ public class EmrContainersService implements Resettable, StoredResourceArns {
     private Optional<ObjectNode> byClientToken(AccountAwareStorageBackend<ObjectNode> storage, String prefix,
                                                String clientToken) {
         return storage.scan(key -> key.startsWith(prefix)).stream()
-                .filter(resource -> clientToken.equals(resource.path(CLIENT_TOKEN).textValue()))
+                .filter(resource -> clientToken.equals(resource.path(CLIENT_TOKEN).stringValue(null)))
                 .findFirst();
     }
 
@@ -889,18 +1271,18 @@ public class EmrContainersService implements Resettable, StoredResourceArns {
         String resource = parsed.resource();
         if (VIRTUAL_CLUSTER_ARN.matcher(resource).matches()) {
             ObjectNode cluster = virtualClusters.get(resourceArn).orElseThrow(() -> resourceMissing(resourceArn));
-            return new Taggable(virtualClusters, cluster, !TERMINATED.equals(cluster.path("state").textValue()));
+            return new Taggable(virtualClusters, cluster, !TERMINATED.equals(cluster.path("state").stringValue(null)));
         }
         Matcher nested = NESTED_ARN.matcher(resource);
         if (nested.matches() && "jobruns".equals(nested.group(2))) {
             settledRuns(nested.group(1));
             ObjectNode run = jobRuns.get(resourceArn).orElseThrow(() -> resourceMissing(resourceArn));
-            return new Taggable(jobRuns, run, !FINISHED_JOB_RUN_STATES.contains(run.path("state").textValue()));
+            return new Taggable(jobRuns, run, !FINISHED_JOB_RUN_STATES.contains(run.path("state").stringValue(null)));
         }
         if (nested.matches()) {
             ObjectNode endpoint = endpoints.get(resourceArn).orElseThrow(() -> resourceMissing(resourceArn));
             return new Taggable(endpoints, endpoint,
-                    !FINISHED_ENDPOINT_STATES.contains(endpoint.path("state").textValue()));
+                    !FINISHED_ENDPOINT_STATES.contains(endpoint.path("state").stringValue(null)));
         }
         throw resourceMissing(resourceArn);
     }
@@ -909,7 +1291,7 @@ public class EmrContainersService implements Resettable, StoredResourceArns {
     private Taggable activeTaggable(String resourceArn) {
         Taggable target = taggable(resourceArn);
         if (!target.active()) {
-            throw invalid("Resource " + resourceArn + " is " + target.resource().path("state").textValue()
+            throw invalid("Resource " + resourceArn + " is " + target.resource().path("state").stringValue(null)
                     + " and can't be tagged.");
         }
         return target;
@@ -925,7 +1307,7 @@ public class EmrContainersService implements Resettable, StoredResourceArns {
     private ObjectNode jobTemplateData(String templateId, JsonNode parameters) {
         ObjectNode template = jobTemplates.get(arn(JOB_TEMPLATES + templateId))
                 .orElseThrow(() -> notFound(jobTemplateMissing(templateId)));
-        ObjectNode data = template.get("jobTemplateData").deepCopy();
+        ObjectNode data = (ObjectNode) template.get("jobTemplateData").deepCopy();
         JsonNode declared = data.remove("parameterConfiguration");
         Map<String, String> values = new HashMap<>();
         if (declared != null) {
@@ -933,11 +1315,11 @@ public class EmrContainersService implements Resettable, StoredResourceArns {
                 String name = parameter.getKey();
                 JsonNode given = parameters == null ? null : parameters.get(name);
                 String value = given != null && !given.isNull()
-                        ? given.asText() : parameter.getValue().path("defaultValue").textValue();
+                        ? JsonNodes.asText(given) : parameter.getValue().path("defaultValue").stringValue(null);
                 if (value == null) {
                     throw invalid("Job template parameter " + name + " requires a value.");
                 }
-                boolean number = "NUMBER".equals(parameter.getValue().path("type").textValue());
+                boolean number = "NUMBER".equals(parameter.getValue().path("type").stringValue(null));
                 if (number && !NUMBER.matcher(value).matches()) {
                     throw invalid("Job template parameter " + name + " must be a number.");
                 }
@@ -948,15 +1330,15 @@ public class EmrContainersService implements Resettable, StoredResourceArns {
     }
 
     private JsonNode substitute(JsonNode node, Map<String, String> values) {
-        if (node.isTextual()) {
-            Matcher matcher = TEMPLATE_PARAMETER.matcher(node.textValue());
+        if (node.isString()) {
+            Matcher matcher = TEMPLATE_PARAMETER.matcher(node.stringValue(null));
             StringBuilder replaced = new StringBuilder();
             while (matcher.find()) {
                 matcher.appendReplacement(replaced,
                         Matcher.quoteReplacement(values.getOrDefault(matcher.group(1), matcher.group())));
             }
             matcher.appendTail(replaced);
-            return TextNode.valueOf(replaced.toString());
+            return StringNode.valueOf(replaced.toString());
         }
         if (node.isObject()) {
             ObjectNode copy = mapper.createObjectNode();
@@ -987,10 +1369,11 @@ public class EmrContainersService implements Resettable, StoredResourceArns {
      * moment to the run first in the queue, "As running slots free up, queued job runs start automatically"; a run
      * still queued 30 minutes after it was submitted fails. A slot free now, once the limit is raised or a run is
      * cancelled, goes to the queue now. A run whose container runs holds its slot until its driver ends, and one
-     * whose container no thread of this process runs, as after a restart, has failed.
+     * whose container no thread of this process runs, as after a restart, has failed; one an earlier process left
+     * between its attempts waits out the rest of its backoff.
      */
     private List<ObjectNode> settledRuns(ObjectNode cluster) {
-        String prefix = cluster.get("arn").textValue() + JOB_RUNS;
+        String prefix = cluster.get("arn").stringValue(null) + JOB_RUNS;
         List<ObjectNode> runs = jobRuns.scan(key -> key.startsWith(prefix)).stream()
                 .map(ObjectNode::deepCopy)
                 .toList();
@@ -999,37 +1382,43 @@ public class EmrContainersService implements Resettable, StoredResourceArns {
         Set<ObjectNode> changed = Collections.newSetFromMap(new IdentityHashMap<>());
         List<String> leftovers = new ArrayList<>();
         for (ObjectNode run : runs) {
-            if (launched(run) && !executing.contains(run.get("arn").textValue())) {
+            String arn = run.get("arn").stringValue(null);
+            if (launched(run) && !executing.contains(arn) && run.has(RETRY_AT) && delays != null) {
+                // Between its attempts when an earlier process stopped, so no driver of it runs: its backoff goes on
+                // from where it was, and its next attempt starts once it has passed, at once if it already has.
+                Duration left = Duration.ofMillis(Math.max(0, JsonNodes.longValue(run.get(RETRY_AT)) - now.toEpochMilli()));
+                awaitNextAttempt(arn, left, generation);
+            } else if (launched(run) && !executing.contains(arn)) {
                 finish(run, FAILED, now);
                 run.put("stateDetails", MONITORING_FAILED);
                 run.put("failureReason", INTERNAL_ERROR);
                 changed.add(run);
-                leftovers.add(run.get("id").textValue());
+                leftovers.add(run.get("id").stringValue(null));
             }
         }
         int held = (int) runs.stream().filter(EmrContainersService::launched).count();
         // The running runs by when they complete, and the queue in order: a run's DUE_AT never changes in there.
         PriorityQueue<ObjectNode> running = new PriorityQueue<>(Comparator.comparing(EmrContainersService::dueAt));
         runs.stream()
-                .filter(run -> RUNNING.equals(run.path("state").textValue()) && run.has(DUE_AT))
+                .filter(run -> RUNNING.equals(run.path("state").stringValue(null)) && run.has(DUE_AT))
                 .forEach(running::add);
         Deque<ObjectNode> queue = new ArrayDeque<>(runs.stream()
-                .filter(run -> PENDING.equals(run.path("state").textValue()) && run.has(QUEUE_POSITION))
-                .sorted(Comparator.comparingLong(run -> run.get(QUEUE_POSITION).longValue()))
+                .filter(run -> PENDING.equals(run.path("state").stringValue(null)) && run.has(QUEUE_POSITION))
+                .sorted(Comparator.comparingLong(run -> JsonNodes.longValue(run.get(QUEUE_POSITION))))
                 .toList());
         int limit = maxConcurrentJobRuns(cluster);
         while (true) {
             ObjectNode ending = running.peek();
             Instant endsAt = ending != null && !dueAt(ending).isAfter(now) ? dueAt(ending) : null;
             ObjectNode first = queue.peekFirst();
-            Instant timesOutAt = first != null ? Instant.parse(first.get("createdAt").textValue()).plus(QUEUE_TIMEOUT)
+            Instant timesOutAt = first != null ? Instant.parse(first.get("createdAt").stringValue(null)).plus(QUEUE_TIMEOUT)
                     : null;
             if (timesOutAt != null && !timesOutAt.isAfter(now) && (endsAt == null || timesOutAt.isBefore(endsAt))) {
                 queue.pollFirst();
                 finish(first, FAILED, timesOutAt);
                 // No source gives AWS's stateDetails for it; the wording is Floci's.
                 first.put("stateDetails", "Job run waited " + QUEUE_TIMEOUT.toMinutes() + " minutes in the queue "
-                        + "of virtual cluster " + cluster.get("id").textValue() + " without starting.");
+                        + "of virtual cluster " + cluster.get("id").stringValue(null) + " without starting.");
                 changed.add(first);
             } else if (endsAt != null) {
                 running.poll();
@@ -1044,7 +1433,7 @@ public class EmrContainersService implements Resettable, StoredResourceArns {
         // In one write: a persistent store rewrites its file on each.
         if (!changed.isEmpty()) {
             Map<String, ObjectNode> writes = new LinkedHashMap<>();
-            changed.forEach(run -> writes.put(run.get("arn").textValue(), run));
+            changed.forEach(run -> writes.put(run.get("arn").stringValue(null), run));
             jobRuns.putAll(writes);
         }
         // A driver of theirs the startup's cleanup left goes, off the request's thread.
@@ -1101,17 +1490,17 @@ public class EmrContainersService implements Resettable, StoredResourceArns {
 
     // Whether a run's container runs, or is about to: it has no set end, unlike a RUNNING run of the immediate mode.
     private static boolean launched(ObjectNode run) {
-        return LAUNCHED_JOB_RUN_STATES.contains(run.path("state").textValue()) && !run.has(DUE_AT);
+        return LAUNCHED_JOB_RUN_STATES.contains(run.path("state").stringValue(null)) && !run.has(DUE_AT);
     }
 
     // Whether a run holds one of its virtual cluster's running slots: it runs, or its container is about to.
     private static boolean holdsSlot(ObjectNode run) {
-        return RUNNING.equals(run.path("state").textValue()) || launched(run);
+        return RUNNING.equals(run.path("state").stringValue(null)) || launched(run);
     }
 
     // Whether a run waits in its virtual cluster's queue: queued, and holding no running slot.
     private static boolean waitsForSlot(ObjectNode run) {
-        return QUEUED_JOB_RUN_STATES.contains(run.path("state").textValue()) && !holdsSlot(run);
+        return QUEUED_JOB_RUN_STATES.contains(run.path("state").stringValue(null)) && !holdsSlot(run);
     }
 
     /**
@@ -1125,26 +1514,35 @@ public class EmrContainersService implements Resettable, StoredResourceArns {
             return;
         }
         List<ObjectNode> submitted = runs.stream()
-                .filter(run -> SUBMITTED.equals(run.path("state").textValue()))
-                .filter(run -> !executing.contains(run.get("arn").textValue()))
+                .filter(run -> SUBMITTED.equals(run.path("state").stringValue(null)))
+                .filter(run -> !executing.contains(run.get("arn").stringValue(null)))
                 .toList();
-        submitted.forEach(run -> executing.add(run.get("arn").textValue()));
+        submitted.forEach(run -> executing.add(run.get("arn").stringValue(null)));
         long launchedIn = generation;
         Set<String> freed = new LinkedHashSet<>();
         for (ObjectNode run : submitted) {
-            String arn = run.get("arn").textValue();
+            String arn = run.get("arn").stringValue(null);
             try {
-                SparkJobRunner.Job job = EmrContainersSparkJobs.job(run, imageTemplate, dockerNetwork);
+                String applicationId = run.path(SPARK_APPLICATION_ID).stringValue(null);
+                if (applicationId == null) {
+                    // A run stored before runs kept their application's id gets one now, for its later attempts too.
+                    applicationId = sparkApplicationId();
+                    ObjectNode withId = run.deepCopy();
+                    withId.put(SPARK_APPLICATION_ID, applicationId);
+                    jobRuns.put(arn, withId);
+                }
+                SparkJobRunner.Job job = EmrContainersSparkJobs.job(run, imageTemplate, dockerNetwork,
+                        applicationId, driverPod(run));
                 runExecutor.execute(() -> execute(arn, job, launchedIn));
             } catch (RuntimeException e) {
-                LOG.warnv(e, "EMR on EKS job run {0} could not be handed to a thread", run.get("id").textValue());
+                LOG.warnv(e, "EMR on EKS job run {0} could not be handed to a thread", run.get("id").stringValue(null));
                 executing.remove(arn);
                 ObjectNode failed = run.deepCopy();
                 finish(failed, FAILED, now());
                 failed.put("stateDetails", submissionFailed(e.getMessage()));
                 failed.put("failureReason", INTERNAL_ERROR);
                 jobRuns.put(arn, failed);
-                freed.add(run.get("virtualClusterId").textValue());
+                freed.add(run.get("virtualClusterId").stringValue(null));
             }
         }
         freed.forEach(this::settledRuns);
@@ -1167,12 +1565,78 @@ public class EmrContainersService implements Resettable, StoredResourceArns {
         RequestScopes.runAs(job.accountId(), job.region(), () -> ended(arn, ended, launchedIn));
     }
 
+    // The attempt a run is on, 1 for its first, as its retryPolicyExecution counts them.
+    private static int attempt(ObjectNode run) {
+        return JsonNodes.asInt(run.path("retryPolicyExecution").path("currentAttemptCount"), 1);
+    }
+
+    // How many attempts a run may make: its retry policy's maxAttempts, 1 where retries are disabled.
+    private static int maxAttempts(ObjectNode run) {
+        return JsonNodes.asInt(run.path("retryPolicyConfiguration").path("maxAttempts"), 1);
+    }
+
+    /**
+     * Starts a run's next attempt once its backoff has passed: "Retry policies cause a job driver pod to be restarted
+     * automatically if it fails", after "an exponential retry interval of (10 seconds, 20 seconds, 40 seconds ...)
+     * which is capped at 6 minutes". Until then it is SUBMITTED, again "submitted to the virtual cluster", and keeps
+     * its slot; this process still follows it, so it is no leftover of a restart.
+     */
+    private void retry(String arn, ObjectNode run, Instant now, long launchedIn) {
+        Duration delay = retryDelay(attempt(run));
+        run.put("state", SUBMITTED);
+        run.put(RETRY_AT, now.plus(delay).toEpochMilli());
+        jobRuns.put(arn, run);
+        awaitNextAttempt(arn, delay, launchedIn);
+        LOG.infov("EMR on EKS job run {0} failed attempt {1}, retrying in {2}s", run.get("id").stringValue(null),
+                attempt(run), delay.toSeconds());
+    }
+
+    // A run between its attempts holds its slot, this process following it, until its next attempt starts after delay.
+    private void awaitNextAttempt(String arn, Duration delay, long launchedIn) {
+        executing.add(arn);
+        AwsArnUtils.Arn parsed = AwsArnUtils.parse(arn);
+        delays.after(delay, () -> RequestScopes.runAs(parsed.accountId(), parsed.region(),
+                () -> nextAttempt(arn, launchedIn)));
+    }
+
+    // The backoff after a run's attempt-th attempt failed: 10 seconds, doubling after each failure, at most 6 minutes.
+    static Duration retryDelay(int attempt) {
+        long seconds = FIRST_RETRY_DELAY.toSeconds() << Math.min(attempt - 1, 16);
+        return Duration.ofSeconds(Math.min(seconds, MAX_RETRY_DELAY.toSeconds()));
+    }
+
+    // A run's backoff has passed: its next attempt starts, its driver in a container again, unless it was cancelled.
+    private synchronized void nextAttempt(String arn, long launchedIn) {
+        if (launchedIn != generation) {
+            return;
+        }
+        jobRuns.get(arn).filter(run -> SUBMITTED.equals(run.path("state").stringValue(null)) && run.has(RETRY_AT))
+                .ifPresent(stored -> {
+                    ObjectNode run = stored.deepCopy();
+                    run.remove(RETRY_AT);
+                    run.withObject("retryPolicyExecution").put("currentAttemptCount", attempt(run) + 1);
+                    jobRuns.put(arn, run);
+                    executing.remove(arn);
+                    launch(List.of(run));
+                });
+    }
+
+    /**
+     * The name a run's driver pod has, which names the folder of its logs: "Driver pod names follow the format
+     * spark-<job id>-driver-<random-suffix>", "The random-suffix is only present if the retry policy is enabled for the
+     * job", a suffix of each attempt's own.
+     */
+    static String driverPod(ObjectNode run) {
+        String pod = "spark-" + run.get("id").stringValue(null) + "-driver";
+        return maxAttempts(run) > 1 ? pod + "-" + newId(DRIVER_POD_SUFFIX_LENGTH) : pod;
+    }
+
     // A run's driver runs: "In Spark applications, this means that the Spark driver process is in the running state."
     private synchronized void driverStarted(String arn, long launchedIn) {
         if (launchedIn != generation) {
             return;
         }
-        jobRuns.get(arn).filter(run -> SUBMITTED.equals(run.path("state").textValue())).ifPresent(run -> {
+        jobRuns.get(arn).filter(run -> SUBMITTED.equals(run.path("state").stringValue(null))).ifPresent(run -> {
             ObjectNode running = run.deepCopy();
             running.put("state", RUNNING);
             jobRuns.put(arn, running);
@@ -1182,8 +1646,8 @@ public class EmrContainersService implements Resettable, StoredResourceArns {
     // Whether a run's driver may still start, or go on: a cancelled run is past it, and so is one a reset removed.
     private synchronized boolean stillGoing(String arn, long launchedIn) {
         return launchedIn == generation && jobRuns.get(arn)
-                .map(run -> SUBMITTED.equals(run.path("state").textValue())
-                        || RUNNING.equals(run.path("state").textValue()))
+                .map(run -> SUBMITTED.equals(run.path("state").stringValue(null))
+                        || RUNNING.equals(run.path("state").stringValue(null)))
                 .orElse(false);
     }
 
@@ -1198,15 +1662,18 @@ public class EmrContainersService implements Resettable, StoredResourceArns {
         }
         executing.remove(arn);
         ObjectNode stored = jobRuns.get(arn).orElse(null);
-        if (stored == null || FINISHED_JOB_RUN_STATES.contains(stored.path("state").textValue())) {
+        if (stored == null || FINISHED_JOB_RUN_STATES.contains(stored.path("state").stringValue(null))) {
             return;
         }
         ObjectNode run = stored.deepCopy();
         Instant now = now();
-        if (CANCEL_PENDING.equals(run.path("state").textValue())) {
+        if (CANCEL_PENDING.equals(run.path("state").stringValue(null))) {
             finish(run, CANCELLED, now);
         } else if (outcome.exitCode() != null && outcome.exitCode() == 0) {
             finish(run, COMPLETED, now);
+        } else if (outcome.exitCode() != null && attempt(run) < maxAttempts(run)) {
+            retry(arn, run, now, launchedIn);
+            return;
         } else {
             finish(run, FAILED, now);
             if (outcome.exitCode() != null) {
@@ -1219,18 +1686,18 @@ public class EmrContainersService implements Resettable, StoredResourceArns {
             }
         }
         jobRuns.put(arn, run);
-        LOG.infov("EMR on EKS job run {0} ended {1}", run.get("id").textValue(), run.get("state").textValue());
-        settledRuns(run.get("virtualClusterId").textValue());
+        LOG.infov("EMR on EKS job run {0} ended {1}", run.get("id").stringValue(null), run.get("state").stringValue(null));
+        settledRuns(run.get("virtualClusterId").stringValue(null));
     }
 
     private static Instant dueAt(ObjectNode run) {
-        return Instant.ofEpochMilli(run.get(DUE_AT).longValue());
+        return Instant.ofEpochMilli(JsonNodes.longValue(run.get(DUE_AT)));
     }
 
     // How many of the virtual cluster's runs may be RUNNING at once: its maxConcurrentJobRuns, or AWS's default.
     private static int maxConcurrentJobRuns(ObjectNode cluster) {
         JsonNode limit = cluster.path("schedulerConfiguration").path("maxConcurrentJobRuns");
-        return limit.isIntegralNumber() ? limit.intValue() : DEFAULT_MAX_CONCURRENT_JOB_RUNS;
+        return limit.isIntegralNumber() ? JsonNodes.intValue(limit) : DEFAULT_MAX_CONCURRENT_JOB_RUNS;
     }
 
     private void finish(ObjectNode run, String state, Instant at) {
@@ -1238,6 +1705,7 @@ public class EmrContainersService implements Resettable, StoredResourceArns {
         run.put("finishedAt", timestamp(at));
         run.remove(DUE_AT);
         run.remove(QUEUE_POSITION);
+        run.remove(RETRY_AT);
     }
 
     /**
@@ -1245,7 +1713,7 @@ public class EmrContainersService implements Resettable, StoredResourceArns {
      * resource JobRun."; the same wording names the resource and the action for the others.
      */
     private void requireState(ObjectNode cluster, String state, String resource, String action) {
-        String current = cluster.path("state").textValue();
+        String current = cluster.path("state").stringValue(null);
         if (!state.equals(current)) {
             throw invalid("Virtual cluster state " + current + " is not valid to " + action + " resource "
                     + resource + ".");
@@ -1278,7 +1746,7 @@ public class EmrContainersService implements Resettable, StoredResourceArns {
     private static ObjectNode view(ObjectNode resource) {
         ObjectNode copy = resource.deepCopy();
         List<String> internal = new ArrayList<>();
-        copy.fieldNames().forEachRemaining(name -> {
+        copy.propertyNames().iterator().forEachRemaining(name -> {
             if (name.startsWith("_")) {
                 internal.add(name);
             }
@@ -1316,7 +1784,7 @@ public class EmrContainersService implements Resettable, StoredResourceArns {
 
     private static Map<String, String> tagMap(ObjectNode resource) {
         Map<String, String> tags = new HashMap<>();
-        resource.path("tags").properties().forEach(tag -> tags.put(tag.getKey(), tag.getValue().asText()));
+        resource.path("tags").properties().forEach(tag -> tags.put(tag.getKey(), JsonNodes.asText(tag.getValue())));
         return tags;
     }
 
@@ -1341,8 +1809,7 @@ public class EmrContainersService implements Resettable, StoredResourceArns {
 
     private String createdBy() {
         String accessKeyId = requestContext != null ? requestContext.getAccessKeyId() : null;
-        return iamService.resolveCallerArn(accessKeyId)
-                .orElseGet(() -> regionResolver.buildGlobalArn("iam", regionResolver.getAccountId(), "root"));
+        return CallerIdentityArn.of(iamService, regionResolver, accessKeyId, regionResolver.getAccountId());
     }
 
     private Instant now() {
@@ -1361,6 +1828,14 @@ public class EmrContainersService implements Resettable, StoredResourceArns {
             id.append(ID_ALPHABET.charAt(random.nextInt(ID_ALPHABET.length())));
         }
         return id.toString();
+    }
+
+    /**
+     * An id of the form a Spark application on Kubernetes gets, {@code spark-} and 32 hexadecimal digits, which names
+     * a run's driver logs as its Spark application's id names them on EMR on EKS.
+     */
+    static String sparkApplicationId() {
+        return "spark-" + UUID.randomUUID().toString().replace("-", "");
     }
 
     private static String sessionToken() {

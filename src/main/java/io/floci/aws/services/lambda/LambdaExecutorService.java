@@ -1,12 +1,11 @@
 package io.floci.aws.services.lambda;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ObjectNode;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.DelayedTaskScheduler;
 import io.floci.aws.core.common.Resettable;
+import io.floci.aws.core.common.docker.DockerCapacityExceededException;
 import io.floci.aws.services.lambda.launcher.ContainerHandle;
 import io.floci.aws.services.lambda.launcher.LambdaInitException;
 import io.floci.aws.services.lambda.model.FunctionEventInvokeConfig;
@@ -21,6 +20,8 @@ import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.enterprise.inject.Instance;
 import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.io.UncheckedIOException;
 import java.net.SocketException;
@@ -219,7 +220,8 @@ public class LambdaExecutorService implements Resettable {
      * <p>An asynchronous invocation past the bound is dropped rather than run, which is how AWS
      * breaks a recursive loop: the event goes no further and the caller, which was answered with
      * 202 long before, sees nothing. Only the asynchronous path is guarded because it is the only
-     * one a destination chain can re-enter through.
+     * one a destination chain can re-enter through. A function whose {@code RecursiveLoop} is
+     * {@code Allow} is not dropped: AWS takes no action on a loop it detects for such a function.
      */
     InvokeResult invoke(LambdaFunction fn, byte[] payload, InvocationType type, int chainDepth) {
         return invoke(fn, payload, type, chainDepth, null);
@@ -272,7 +274,8 @@ public class LambdaExecutorService implements Resettable {
             return new InvokeResult(204, null, new byte[0], null, requestId);
         }
 
-        if (type == InvocationType.Event && LambdaInvocationChain.exhausted(chainDepth)) {
+        if (type == InvocationType.Event && LambdaInvocationChain.exhausted(chainDepth)
+                && !allowsRecursiveLoop(fn)) {
             LOG.warnv("Dropping the asynchronous invocation of {0}: the same event already caused "
                     + "{1} invocations, so something in the chain is feeding itself",
                     fn.getFunctionArn(), chainDepth);
@@ -307,7 +310,15 @@ public class LambdaExecutorService implements Resettable {
             if (lambdaService != null && !lambdaService.isLive(fn)) {
                 return new InvokeResult(202, null, new byte[0], null, requestId);
             }
-            asyncExecutor.submit(() -> attempt(event, 1, null, THROTTLED_RETRY_FIRST_WAIT_MS));
+            Runnable firstAttempt = () -> attempt(event, 1, null, THROTTLED_RETRY_FIRST_WAIT_MS);
+            if (LambdaInvocationChain.exhausted(chainDepth)) {
+                // Only a function whose RecursiveLoop is Allow gets here, and its loop has no bound. A
+                // full pool's caller-runs fallback would nest each further hop on one stack, so these
+                // start on a thread of their own.
+                retryScheduler.schedule(firstAttempt, 0);
+            } else {
+                asyncExecutor.submit(firstAttempt);
+            }
             return new InvokeResult(202, null, new byte[0], null, requestId);
         }
 
@@ -327,6 +338,19 @@ public class LambdaExecutorService implements Resettable {
             return lambdaServiceInstance.get();
         }
         return null;
+    }
+
+    /**
+     * Whether the function opted out of recursive loop detection. {@code RecursiveLoop} is
+     * function-wide, so it is read from {@code $LATEST} rather than a version's snapshot.
+     */
+    private boolean allowsRecursiveLoop(LambdaFunction fn) {
+        try {
+            return LambdaService.RECURSIVE_LOOP_ALLOW.equals(latest(resolveLambdaService(), fn).getRecursiveLoop());
+        } catch (RuntimeException e) {
+            LOG.warnv("Could not read the recursion config of {0}: {1}", fn.getFunctionArn(), e.getMessage());
+            return false;
+        }
     }
 
     /**
@@ -378,6 +402,10 @@ public class LambdaExecutorService implements Resettable {
         InvokeResult result;
         try (permit) {
             result = executeSync(event.fn(), event.payload(), event.requestId(), null, event.invokedQualifier(), null, null, false);
+        } catch (DockerCapacityExceededException throttled) {
+            // Lambda's Docker budget is full: backed off like a throttled event, which it is to the caller.
+            schedule(event, throttledWaitMs, attempt, previous, Math.min(throttledWaitMs * 2, throttledRetryMaxWaitMs));
+            return;
         } catch (RuntimeException e) {
             LOG.warnv("Error in async Lambda execution for {0}: {1}", event.fn().getFunctionName(), e.getMessage());
             // Stops retrying, as upstream did: routes the previous attempt's result, or UnknownError when
@@ -463,6 +491,11 @@ public class LambdaExecutorService implements Resettable {
                 handle = warmPool.acquire(fn);
             }
         } catch (Exception e) {
+            DockerCapacityExceededException overBudget = DockerCapacityExceededException.findIn(e);
+            if (overBudget != null) {
+                // Out of Floci's Docker budget for Lambda is AWS's throttle, not a function error.
+                throw overBudget;
+            }
             LOG.warnv("Failed to acquire container for function {0}: {1}", fn.getFunctionName(), e.getMessage());
             return new InvokeResult(200, "Unhandled",
                     buildErrorPayload(initFailureMessage(e, dockerExecutor), initFailureType(e)),

@@ -1,24 +1,26 @@
 package io.floci.aws.core.common;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ObjectNode;
-import com.fasterxml.jackson.databind.node.TextNode;
 import io.floci.aws.core.common.PassedRoleMembers.Into;
 import io.floci.aws.core.common.PassedRoleMembers.Member;
 import io.floci.aws.core.common.PassedRoleMembers.Step;
 import io.floci.aws.core.common.PassedRoles.PassedRole;
+import io.floci.aws.testing.MockQueryRequests;
 import jakarta.ws.rs.container.ContainerRequestContext;
 import jakarta.ws.rs.core.MediaType;
 import org.junit.jupiter.api.DynamicTest;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.TestFactory;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ObjectNode;
+import tools.jackson.databind.node.StringNode;
 
 import java.io.ByteArrayInputStream;
 import java.net.URLEncoder;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
 import java.util.stream.Stream;
 
@@ -37,21 +39,27 @@ import static org.mockito.Mockito.when;
  */
 class PassedRoleMembersTest {
 
-    private static final ObjectMapper MAPPER = new ObjectMapper();
+    private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
     private static final String ROLE = "arn:aws:iam::111122223333:role/passed";
     private static final String NAMED = "named-role";
     private static final String HELD = "arn:aws:iam::111122223333:role/held/named-role";
+    private static final String PROFILE = "passed-profile";
+    private static final String TASK_DEFINITION = "passed-task:1";
 
-    /** IAM holds {@code named-role} under the path {@code /held/}; nothing else is there to look up. */
+    /**
+     * IAM holds {@code named-role} under the path {@code /held/}, the instance profile {@code passed-profile}
+     * holding the role {@code passed}, and the task definition {@code passed-task:1} holding it as well; nothing else
+     * is there to look up.
+     */
     private static final PassedRoles.Lookups LOOKUPS = new PassedRoles.Lookups() {
         @Override
         public List<String> instanceProfileRoleArns(String profileName, String profileArn) {
-            return List.of();
+            return PROFILE.equals(profileName) ? List.of(ROLE) : List.of();
         }
 
         @Override
         public List<String> taskDefinitionRoles(String reference) {
-            return List.of();
+            return TASK_DEFINITION.equals(reference) ? List.of(ROLE) : List.of();
         }
 
         @Override
@@ -125,6 +133,21 @@ class PassedRoleMembersTest {
         assertNull(key.queryKeys());
     }
 
+    /**
+     * A map of lists is read value by value, then element by element: the step after the member's own steps into the
+     * value it reached, so it names no member.
+     */
+    @Test
+    void aMapOfListsIsReadEachElementOfEachValue() {
+        Member actions = member("Actions{}[].RoleArn", "appconfig");
+        assertEquals(List.of(new Step("Actions", Into.MAP, null), new Step(null, Into.LIST, ""),
+                new Step("RoleArn", Into.NONE, null)), actions.steps());
+        assertTrue(actions.queryKeys().matcher("Actions.entry.1.value.member.2.RoleArn").matches());
+        assertFalse(actions.queryKeys().matcher("Actions.entry.1.value.RoleArn").matches());
+        assertEquals(List.of(new Step("Grid", Into.LIST, ""), new Step(null, Into.LIST, "")),
+                PassedRoleMembers.steps("Grid[][]"));
+    }
+
     @Test
     void aMalformedTableFailsToLoad() {
         assertThrows(IllegalStateException.class, () -> parse("{\"operations\":{}}"));
@@ -176,14 +199,31 @@ class PassedRoleMembersTest {
                                         json(body(member, "arn:aws:s3:::bucket").toString()), LOOKUPS)))));
     }
 
-    /** The role a request names at the member: by name where the member takes one, else by ARN. */
+    /**
+     * The role a request names at the member: the instance profile or task definition holding it where the member
+     * names one, by name where the member takes one, else by ARN.
+     */
     private static String value(Member member) {
+        if (member.instanceProfile()) {
+            return PROFILE;
+        }
+        if (member.taskDefinition()) {
+            return TASK_DEFINITION;
+        }
         return member.byName() ? NAMED : ROLE;
     }
 
     private static PassedRole expected(Member member) {
-        return new PassedRole(member.byName() ? HELD : ROLE,
+        if (member.pipeline() != null) {
+            return new PassedRole(ROLE, ServicePrincipals.of(member.pipeline().sources().get(pipelineSource(member))));
+        }
+        return new PassedRole(member.byName() && !member.instanceProfile() && !member.taskDefinition() ? HELD : ROLE,
                 member.passedTo() == null ? null : ServicePrincipals.of(member.passedTo()));
+    }
+
+    /** The source type a pipeline configuration is built with: the first the table gives a service. */
+    private static String pipelineSource(Member member) {
+        return member.pipeline().sources().keySet().stream().sorted().findFirst().orElseThrow();
     }
 
     private static JsonNode body(Member member) {
@@ -191,16 +231,46 @@ class PassedRoleMembersTest {
     }
 
     private static JsonNode body(Member member, String value) {
-        JsonNode node = TextNode.valueOf(value);
+        if (member.pipeline() != null) {
+            // A pipeline configuration whose source names the role at the first of its parameters naming one.
+            ObjectNode configuration = MAPPER.createObjectNode();
+            ObjectNode at = configuration.putObject("pipeline").putObject("source").putObject(pipelineSource(member));
+            List<Step> parameter = member.pipeline().sourceRoles().getFirst();
+            for (Step step : parameter.subList(0, parameter.size() - 1)) {
+                at = at.putObject(step.name());
+            }
+            at.put(parameter.getLast().name(), value);
+            value = configuration.toString();
+        }
+        if (member.openApi() != null) {
+            // An OpenAPI definition whose one operation's first role-naming extension names the role.
+            Map.Entry<String, String> extension = member.openApi().operation().entrySet().iterator().next();
+            ObjectNode definition = MAPPER.createObjectNode();
+            definition.putObject("paths").putObject("/things").putObject("get").putObject(extension.getKey())
+                    .put(extension.getValue(), value);
+            if (member.payload()) {
+                return definition;
+            }
+            value = definition.toString();
+        }
+        JsonNode node = StringNode.valueOf(value);
         List<Step> steps = member.steps();
         for (int i = steps.size() - 1; i >= 0; i--) {
             Step step = steps.get(i);
             JsonNode inner = switch (step.into()) {
                 case NONE -> node;
                 case LIST -> MAPPER.createArrayNode().add(node);
+                case MATCH -> {
+                    String[] match = step.key().split("=", 2);
+                    yield MAPPER.createArrayNode().add(((ObjectNode) node).put(match[0], match[1]));
+                }
                 case MAP -> MAPPER.createObjectNode().set("any", node);
                 case KEY -> MAPPER.createObjectNode().set(step.key(), node);
             };
+            if (step.name() == null) {
+                node = inner;
+                continue;
+            }
             ObjectNode outer = MAPPER.createObjectNode();
             outer.set(step.name(), inner);
             node = outer;
@@ -212,7 +282,9 @@ class PassedRoleMembersTest {
     private static String formKey(Member member) {
         List<String> parts = new ArrayList<>();
         for (Step step : member.steps()) {
-            parts.add(step.name());
+            if (step.name() != null) {
+                parts.add(step.name());
+            }
             if (step.into() == Into.LIST) {
                 parts.add("member.1");
             } else if (step.into() == Into.MAP) {
@@ -242,7 +314,7 @@ class PassedRoleMembersTest {
     }
 
     private static ContainerRequestContext form(String body) {
-        return request("application/x-www-form-urlencoded", body);
+        return MockQueryRequests.postedToRoot(request("application/x-www-form-urlencoded", body));
     }
 
     private static ContainerRequestContext request(String mediaType, String body) {

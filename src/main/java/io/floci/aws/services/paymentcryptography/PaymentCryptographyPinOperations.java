@@ -1,13 +1,14 @@
 package io.floci.aws.services.paymentcryptography;
 
-import com.fasterxml.jackson.databind.JsonNode;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.services.paymentcryptography.crypto.DukptCrypto;
 import io.floci.aws.services.paymentcryptography.crypto.PinBlockFormat;
 import io.floci.aws.services.paymentcryptography.crypto.PinCrypto;
 import io.floci.aws.services.paymentcryptography.model.PaymentCryptographyKey;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
+import tools.jackson.databind.JsonNode;
 
 import java.security.SecureRandom;
 import java.util.LinkedHashMap;
@@ -32,8 +33,8 @@ import static io.floci.aws.services.paymentcryptography.PaymentCryptographyKeyRu
  *
  * <p>PEK encryption: the eight-byte ISO 0 block is enciphered as a single TDES block, no IV
  * and no padding. ISO format 4 is the exception: it is a sixteen-byte block protected by AES,
- * and it binds the PIN to the whole PAN rather than to the twelve-digit account field. The
- * format decides the cipher, so a format and a key from different families are refused
+ * and it binds the PIN to the twelve-digit account field in its own PAN field, as the reference
+ * builds it. The format decides the cipher, so a format and a key from different families are refused
  * together rather than producing a garbled PIN.
  *
  * <p>The IBM 3624 variants, the AS2805 translation and the EMV PIN change MAC are not made.
@@ -478,7 +479,7 @@ public class PaymentCryptographyPinOperations {
         if (declared == null || declared.isNull()) {
             return;
         }
-        if (!declared.isIntegralNumber() || declared.asInt() != VISA_PIN_LENGTH) {
+        if (!declared.isIntegralNumber() || JsonNodes.asInt(declared, 0) != VISA_PIN_LENGTH) {
             throw validation("Visa PVV requires a 4-digit PIN (PinDataLength 4)");
         }
     }
@@ -534,7 +535,7 @@ public class PaymentCryptographyPinOperations {
      * @return the index of the verification key
      */
     private static int pvki(JsonNode visa) {
-        return visa.path("PinVerificationKeyIndex").asInt();
+        return JsonNodes.asInt(visa.path("PinVerificationKeyIndex"), 0);
     }
 
     /**

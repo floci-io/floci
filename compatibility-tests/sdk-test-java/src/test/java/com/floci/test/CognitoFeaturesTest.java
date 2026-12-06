@@ -17,6 +17,7 @@ import java.security.Signature;
 import java.security.interfaces.RSAPublicKey;
 import java.security.spec.RSAPublicKeySpec;
 import java.time.Duration;
+import java.util.Arrays;
 import java.util.Base64;
 import java.util.List;
 import java.util.Map;
@@ -434,6 +435,39 @@ class CognitoFeaturesTest {
                 .userPoolId(poolId)
                 .filter("email = \"nobody@nowhere.invalid\""));
         assertThat(resp.users()).isEmpty();
+    }
+
+    @Test
+    @Order(57)
+    void listUsersPagesWithLimitAndPaginationToken() {
+        String pagedPoolId = cognito.createUserPool(b -> b.poolName("compat-paged-pool")).userPool().id();
+        try {
+            for (int i = 0; i < 61; i++) {
+                String username = "paged-" + i;
+                cognito.adminCreateUser(b -> b
+                        .userPoolId(pagedPoolId)
+                        .username(username)
+                        .messageAction(MessageActionType.SUPPRESS));
+            }
+
+            for (Integer limit : Arrays.asList(null, 0)) {
+                ListUsersResponse first = cognito.listUsers(b -> b.userPoolId(pagedPoolId).limit(limit));
+                assertThat(first.users()).hasSize(60);
+                ListUsersResponse last = cognito.listUsers(b -> b
+                        .userPoolId(pagedPoolId)
+                        .limit(limit)
+                        .paginationToken(first.paginationToken()));
+                assertThat(last.users()).hasSize(1);
+                assertThat(last.paginationToken()).isNull();
+            }
+
+            assertThat(cognito.listUsersPaginator(b -> b.userPoolId(pagedPoolId).limit(25)).users())
+                    .extracting(UserType::username)
+                    .hasSize(61)
+                    .doesNotHaveDuplicates();
+        } finally {
+            cognito.deleteUserPool(b -> b.userPoolId(pagedPoolId));
+        }
     }
 
     @Test

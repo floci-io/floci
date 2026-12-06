@@ -1,28 +1,29 @@
 package io.floci.aws.services.appconfig;
 
-import com.fasterxml.jackson.core.type.TypeReference;
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.JsonNodeFactory;
-import com.fasterxml.jackson.databind.node.ObjectNode;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.storage.RegionScopedStorage;
-import io.floci.aws.core.storage.StorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
 import io.floci.aws.services.appconfig.model.Application;
 import io.floci.aws.services.appconfig.model.ConfigurationProfile;
 import io.floci.aws.services.appconfig.model.ConfigurationSession;
 import io.floci.aws.services.appconfig.model.Environment;
 import io.floci.aws.services.appconfig.model.HostedConfigurationVersion;
+import io.floci.core.storage.StorageBackend;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
+import tools.jackson.core.JacksonException;
+import tools.jackson.core.type.TypeReference;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.JsonNodeFactory;
+import tools.jackson.databind.node.ObjectNode;
 
-import java.io.IOException;
 import java.math.BigDecimal;
 import java.util.Iterator;
 import java.util.Map;
+import java.util.Optional;
 import java.util.UUID;
 
 @ApplicationScoped
@@ -32,6 +33,7 @@ public class AppConfigDataService {
     private final StorageBackend<String, ConfigurationSession> sessionStore;
     private final AppConfigService appConfigService;
     private final ObjectMapper objectMapper;
+    private final RegionResolver regions;
 
     @Inject
     public AppConfigDataService(StorageFactory storageFactory, AppConfigService appConfigService,
@@ -40,6 +42,17 @@ public class AppConfigDataService {
                 "appconfigdata", "appconfigdata-sessions.json", new TypeReference<>() {});
         this.appConfigService = appConfigService;
         this.objectMapper = objectMapper;
+        this.regions = regions;
+    }
+
+    /**
+     * The ARN of the configuration the caller's session of that token is on, in the Region, which IAM checks the
+     * session's {@code GetLatestConfiguration} on; empty for a token that names no session.
+     */
+    public Optional<String> configurationArn(String token, String region) {
+        return token == null ? Optional.empty() : sessionStore.get(token).map(session -> regions.buildArn("appconfig",
+                region, "application/" + session.getApplicationId() + "/environment/" + session.getEnvironmentId()
+                        + "/configuration/" + session.getConfigurationProfileId()));
     }
 
     public String startConfigurationSession(Map<String, Object> request) {
@@ -291,7 +304,7 @@ public class AppConfigDataService {
             }
 
             ObjectNode retrieval = objectMapper.createObjectNode();
-            Iterator<Map.Entry<String, JsonNode>> fields = values.fields();
+            Iterator<Map.Entry<String, JsonNode>> fields = values.properties().iterator();
             while (fields.hasNext()) {
                 Map.Entry<String, JsonNode> entry = fields.next();
                 // Multi-variant feature flags require context evaluation and Amazon Ion output, which only a
@@ -303,7 +316,7 @@ public class AppConfigDataService {
                 retrieval.set(entry.getKey(), flag);
             }
             return objectMapper.writeValueAsBytes(retrieval);
-        } catch (IOException e) {
+        } catch (JacksonException e) {
             LOG.debugv(e, "Could not convert AppConfig feature flags to retrieval format");
             return content;
         }
@@ -321,10 +334,10 @@ public class AppConfigDataService {
         if (enabled == null || !enabled.isBoolean()) {
             return null;
         }
-        if (!enabled.booleanValue()) {
+        if (!enabled.booleanValue(false)) {
             return JsonNodeFactory.instance.objectNode().put("enabled", false);
         }
-        ObjectNode flag = definition.deepCopy();
+        ObjectNode flag = (ObjectNode) definition.deepCopy();
         flag.remove("_createdAt");
         flag.remove("_updatedAt");
         return flag;

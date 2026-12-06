@@ -1,8 +1,7 @@
 package io.floci.aws.services.emrserverless;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.datatype.jsr310.JavaTimeModule;
 import io.floci.aws.config.EmulatorConfig;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.SparkConnectTargets;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
@@ -14,8 +13,11 @@ import io.floci.aws.services.emrserverless.model.StartSessionRequest;
 import io.floci.aws.services.iam.IamService;
 import io.floci.aws.testing.InMemoryStorageFactory;
 import io.floci.aws.testing.MutableClock;
+import io.floci.aws.testing.ParallelLocks;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.parallel.ResourceLock;
+import tools.jackson.databind.ObjectMapper;
 
 import java.time.Duration;
 import java.time.Instant;
@@ -48,6 +50,7 @@ import static org.mockito.Mockito.when;
  * EMR Serverless sessions in the docker runner mode, each running a Spark Connect server through the runner: the
  * session's states as its server starts, answers, takes calls and stops, with a runner that stands in for Docker.
  */
+@ResourceLock(ParallelLocks.PORTS)
 class EmrServerlessSessionServerTest {
 
     private static final String REGION = "us-east-1";
@@ -56,7 +59,7 @@ class EmrServerlessSessionServerTest {
     private static final String SERVER_HOST = "127.0.0.1";
     private static final int SERVER_PORT = 40123;
 
-    private final ObjectMapper objectMapper = new ObjectMapper().registerModule(new JavaTimeModule());
+    private final ObjectMapper objectMapper = JacksonConfig.jsonMapper();
     private final AccountAwareStorageBackend<SessionRecord> store = AccountAwareStorageBackend.inMemory(ACCOUNT_ID);
     private final FakeServerRunner runner = new FakeServerRunner();
     private final AtomicBoolean answering = new AtomicBoolean(true);
@@ -171,7 +174,7 @@ class EmrServerlessSessionServerTest {
 
         Session failed = awaitState(applicationId, sessionId, "FAILED");
 
-        assertEquals(String.format(SparkConnectServers.SERVER_NOT_STARTED, "java.lang.IllegalStateException"),
+        assertEquals(String.format(SparkConnectSessionOwner.SERVER_NOT_STARTED, "java.lang.IllegalStateException"),
                 failed.getStateDetails());
     }
 
@@ -272,7 +275,7 @@ class EmrServerlessSessionServerTest {
         runner.end(sessionId).complete(SparkJobRunner.Outcome.exitedWith(1));
         Session failed = awaitState(applicationId, sessionId, "FAILED");
 
-        assertEquals(String.format(SparkConnectServers.SERVER_EXITED, 1), failed.getStateDetails());
+        assertEquals(String.format(SparkConnectSessionOwner.SERVER_EXITED, 1), failed.getStateDetails());
     }
 
     @Test

@@ -1,22 +1,31 @@
 package io.floci.aws.core.common;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.dataformat.cbor.CBORFactory;
 import io.floci.aws.core.common.PassedRoles.PassedRole;
+import io.floci.aws.testing.MockQueryRequests;
 import jakarta.ws.rs.container.ContainerRequestContext;
+import jakarta.ws.rs.core.HttpHeaders;
 import jakarta.ws.rs.core.MediaType;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.NullAndEmptySource;
+import org.junit.jupiter.params.provider.ValueSource;
+import org.mockito.ArgumentCaptor;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
+import java.io.InputStream;
 import java.nio.charset.StandardCharsets;
 import java.util.List;
 import java.util.Optional;
 import java.util.zip.GZIPOutputStream;
 
+import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 /**
@@ -44,13 +53,16 @@ class PassedRolesTest {
      * {@code lt-web} once a refresh names only a version, or from {@code arn-template} at the group's
      * version 2 once a refresh names that template alone. IAM holds the role {@code app-role} under the
      * path {@code /app/}. Service Catalog holds a launch constraint {@code cons-launch} and a notification
-     * constraint {@code cons-notify}.
+     * constraint {@code cons-notify}. The instance profile {@code 123456} holds the role {@code numbered-instance}.
      */
     private static final PassedRoles.Lookups LOOKUPS = new PassedRoles.Lookups() {
         @Override
         public List<String> instanceProfileRoleArns(String profileName, String profileArn) {
             if ("web-profile".equals(profileName)) {
                 return List.of(ROLES + "web-instance");
+            }
+            if ("123456".equals(profileName)) {
+                return List.of(ROLES + "numbered-instance");
             }
             return PROFILE_ARN.equals(profileArn) ? List.of(ROLES + "arn-instance") : List.of();
         }
@@ -118,7 +130,7 @@ class PassedRolesTest {
 
     @Test
     void aTaskDefinitionPassesItsTaskAndExecutionRolesToEcsTasksByNameOrArn() {
-        assertEquals(List.of(passed("app", ECS_TASKS), passed("exec", ECS_TASKS)),
+        assertEquals(List.of(passed("exec", ECS_TASKS), passed("app", ECS_TASKS)),
                 PassedRoles.of("ecs:RegisterTaskDefinition",
                         json("{\"taskRoleArn\":\"app\",\"executionRoleArn\":\"" + ROLES + "exec\"}"), LOOKUPS));
     }
@@ -129,8 +141,8 @@ class PassedRolesTest {
                 {"taskDefinition":"web:3","overrides":{"taskRoleArn":"%1$sover-task","executionRoleArn":"%1$sover-exec"},
                  "volumeConfigurations":[{"name":"a","managedEBSVolume":{"roleArn":"%1$sebs"}}]}"""
                 .formatted(ROLES);
-        List<PassedRole> expected = List.of(passed("web-task", ECS_TASKS), passed("web-execution", ECS_TASKS),
-                passed("over-task", ECS_TASKS), passed("over-exec", ECS_TASKS), passed("ebs", ECS));
+        List<PassedRole> expected = List.of(passed("over-exec", ECS_TASKS), passed("over-task", ECS_TASKS),
+                passed("web-task", ECS_TASKS), passed("web-execution", ECS_TASKS), passed("ebs", ECS));
 
         assertEquals(expected, PassedRoles.of("ecs:RunTask", json(body), LOOKUPS));
         assertEquals(expected, PassedRoles.of("ecs:StartTask", json(body), LOOKUPS));
@@ -151,20 +163,22 @@ class PassedRolesTest {
                  "volumeConfigurations":[{"managedEBSVolume":{"roleArn":"%1$sebs"}}],
                  "vpcLatticeConfigurations":[{"roleArn":"%1$slattice"}]}"""
                 .formatted(ROLES);
-        List<PassedRole> expected = List.of(passed("web-task", ECS_TASKS), passed("web-execution", ECS_TASKS),
-                passed("legacy", ECS), passed("lb", ECS), passed("hook", ECS), passed("tls", ECS),
-                passed("ebs", ECS), passed("lattice", ECS));
-
-        assertEquals(expected, PassedRoles.of("ecs:CreateService", json(body), LOOKUPS));
-        assertEquals(expected, PassedRoles.of("ecs:UpdateService", json(body), LOOKUPS));
+        assertEquals(List.of(passed("hook", ECS), passed("lb", ECS), passed("legacy", ECS), passed("tls", ECS),
+                passed("web-task", ECS_TASKS), passed("web-execution", ECS_TASKS), passed("ebs", ECS),
+                passed("lattice", ECS)), PassedRoles.of("ecs:CreateService", json(body), LOOKUPS));
+        // UpdateService's request has no role member.
+        assertEquals(List.of(passed("hook", ECS), passed("lb", ECS), passed("tls", ECS),
+                passed("web-task", ECS_TASKS), passed("web-execution", ECS_TASKS), passed("ebs", ECS),
+                passed("lattice", ECS)), PassedRoles.of("ecs:UpdateService", json(body), LOOKUPS));
         // An update that keeps its task definition passes only the roles it names.
         assertEquals(List.of(passed("lattice", ECS)), PassedRoles.of("ecs:UpdateService",
                 json("{\"vpcLatticeConfigurations\":[{\"roleArn\":\"" + ROLES + "lattice\"}]}"), LOOKUPS));
     }
 
     @Test
-    void aTaskSetPassesItsDefinitionsRolesOnly() {
-        // The Service Reference gives CreateTaskSet ecs-tasks.amazonaws.com alone.
+    void aTaskSetPassesItsDefinitionsRolesButNotItsLoadBalancersRole() {
+        // The load balancer role trusts ecs.amazonaws.com, and the Service Reference passes CreateTaskSet's roles to
+        // ecs-tasks.amazonaws.com alone.
         String body = "{\"taskDefinition\":\"web:3\",\"loadBalancers\":[{\"advancedConfiguration\":{\"roleArn\":\""
                 + ROLES + "lb\"}}]}";
         assertEquals(List.of(passed("web-task", ECS_TASKS), passed("web-execution", ECS_TASKS)),
@@ -201,7 +215,10 @@ class PassedRolesTest {
                 PassedRoles.of("scheduler:CreateSchedule", json(target), LOOKUPS));
         assertEquals(List.of(passed("schedule", "scheduler.amazonaws.com")),
                 PassedRoles.of("scheduler:UpdateSchedule", json(target), LOOKUPS));
-        String pipe = "{\"RoleArn\":\"" + ROLES + "pipe\"}";
+        // An ECS target's role overrides are the pipe's role's to pass, in the target call it makes.
+        String pipe = "{\"RoleArn\":\"" + ROLES + "pipe\",\"TargetParameters\":{\"EcsTaskParameters\":"
+                + "{\"Overrides\":{\"ExecutionRoleArn\":\"" + ROLES + "execution\",\"TaskRoleArn\":\"" + ROLES
+                + "task\"}}}}";
         assertEquals(List.of(passed("pipe", "pipes.amazonaws.com")), PassedRoles.of("pipes:CreatePipe", json(pipe), LOOKUPS));
         assertEquals(List.of(passed("pipe", "pipes.amazonaws.com")), PassedRoles.of("pipes:UpdatePipe", json(pipe), LOOKUPS));
         String build = "{\"buildRoleArn\":\"" + ROLES + "build\"}";
@@ -223,6 +240,14 @@ class PassedRolesTest {
         String eks = "eks.amazonaws.com";
         assertEquals(List.of(passed("cluster", eks)), PassedRoles.of("eks:CreateCluster",
                 json("{\"name\":\"c\",\"roleArn\":\"" + ROLES + "cluster\"}"), LOOKUPS));
+        // EKS Auto Mode's node role is the one its EC2 Managed Instances run as, passed to EC2.
+        String autoMode = "{\"computeConfig\":{\"enabled\":true,\"nodePools\":[\"general-purpose\"],\"nodeRoleArn\":\""
+                + ROLES + "auto-node\"}}";
+        assertEquals(List.of(passed("auto-node", EC2), passed("cluster", eks)), PassedRoles.of("eks:CreateCluster",
+                json(autoMode.replace("{\"computeConfig\"", "{\"roleArn\":\"" + ROLES + "cluster\",\"computeConfig\"")),
+                LOOKUPS));
+        assertEquals(List.of(passed("auto-node", EC2)), PassedRoles.of("eks:UpdateClusterConfig", json(autoMode),
+                LOOKUPS));
         assertEquals(List.of(passed("node", eks)), PassedRoles.of("eks:CreateNodegroup",
                 json("{\"nodeRole\":\"" + ROLES + "node\"}"), LOOKUPS));
         assertEquals(List.of(passed("fargate", eks)), PassedRoles.of("eks:CreateFargateProfile",
@@ -232,7 +257,7 @@ class PassedRolesTest {
                  {"serviceAccount":"a","roleArn":"%1$spod-a"},{"serviceAccount":"b","roleArn":"%1$spod-b"}]}"""
                 .formatted(ROLES);
         for (String action : List.of("eks:CreateAddon", "eks:UpdateAddon")) {
-            assertEquals(List.of(passed("addon", eks), passed("pod-a", eks), passed("pod-b", eks)),
+            assertEquals(List.of(passed("pod-a", eks), passed("pod-b", eks), passed("addon", eks)),
                     PassedRoles.of(action, json(addon), LOOKUPS));
         }
         // The association's role goes to Pod Identity; its target role is assumed with it, not passed.
@@ -296,6 +321,31 @@ class PassedRolesTest {
                 form("LaunchConfigurationName=c&IamInstanceProfile=" + PROFILE_ARN), LOOKUPS));
         assertEquals(List.of(), PassedRoles.of("autoscaling:CreateLaunchConfiguration",
                 form("LaunchConfigurationName=c&IamInstanceProfile=missing"), LOOKUPS));
+    }
+
+    @Test
+    void anEc2RequestPassesTheRolesOfTheInstanceProfileItNamesByNameOrArn() {
+        // "Use an instance profile to pass an IAM role to an EC2 instance": the table reads the profile's ARN and
+        // name, each looked up on its own.
+        assertEquals(List.of(passed("web-instance", EC2)), PassedRoles.of("ec2:RunInstances",
+                form("ImageId=ami-1&IamInstanceProfile.Name=web-profile"), LOOKUPS));
+        assertEquals(List.of(passed("arn-instance", EC2)), PassedRoles.of("ec2:CreateLaunchTemplate",
+                form("LaunchTemplateName=t&LaunchTemplateData.IamInstanceProfile.Arn=" + PROFILE_ARN), LOOKUPS));
+        assertEquals(List.of(passed("arn-instance", EC2)), PassedRoles.of("ec2:RequestSpotInstances",
+                form("LaunchSpecification.IamInstanceProfile.Arn=" + PROFILE_ARN), LOOKUPS));
+        assertEquals(List.of(), PassedRoles.of("ec2:RunInstances",
+                form("ImageId=ami-1&IamInstanceProfile.Name=missing"), LOOKUPS));
+        // A Spot Fleet request passes its fleet role and the profile of each launch specification.
+        assertEquals(List.of(passed("fleet", EC2), passed("web-instance", EC2)), PassedRoles.of("ec2:RequestSpotFleet",
+                form("SpotFleetRequestConfig.IamFleetRole=" + ROLES + "fleet"
+                        + "&SpotFleetRequestConfig.LaunchSpecifications.1.IamInstanceProfile.Name=web-profile"), LOOKUPS));
+    }
+
+    @Test
+    void aFlowLogPassesItsDeliveryRoleButNotTheCrossAccountRoleTheDeliveryRoleAssumes() {
+        assertEquals(List.of(passed("flow", "vpc-flow-logs.amazonaws.com")), PassedRoles.of("ec2:CreateFlowLogs",
+                form("ResourceId.1=vpc-1&DeliverLogsPermissionArn=" + ROLES + "flow&DeliverCrossAccountRole="
+                        + "arn:aws:iam::444455556666:role/AWSLogDeliveryFirehoseCrossAccountRole"), LOOKUPS));
     }
 
     @Test
@@ -394,11 +444,13 @@ class PassedRolesTest {
     @Test
     void aRedshiftClusterPassesTheRolesItAssociatesToRedshift() {
         String redshift = "redshift.amazonaws.com";
-        // Every list form the Redshift handler reads; the default names a role the cluster holds and passes nothing.
+        // Every list form the Redshift handler reads; the default names a role the cluster holds and passes nothing,
+        // and a system-defined role is a database role, no IAM role.
         assertEquals(List.of(passed("copy", redshift), passed("unload", redshift), passed("spectrum", redshift)),
                 PassedRoles.of("redshift:CreateCluster", form("ClusterIdentifier=c&IamRoles.IamRoleArn.1=" + ROLES
                         + "copy&IamRoles.member.2=" + ROLES + "unload&IamRoles.5=" + ROLES + "spectrum"
-                        + "&DefaultIamRoleArn=" + ROLES + "copy&IamRolesExtra.1=" + ROLES + "other"), LOOKUPS));
+                        + "&DefaultIamRoleArn=" + ROLES + "copy&IamRolesExtra.1=" + ROLES + "other"
+                        + "&IdentityConfiguration.SystemRolesFederation.Roles.SystemRoleName.1=sys:dba"), LOOKUPS));
         assertEquals(List.of(passed("copy", redshift)), PassedRoles.of("redshift:RestoreFromClusterSnapshot",
                 form("ClusterIdentifier=c&SnapshotIdentifier=s&IamRoles.IamRoleArn.1=" + ROLES + "copy"), LOOKUPS));
         // Removing a role, or setting one the cluster holds as the default, passes nothing.
@@ -416,10 +468,12 @@ class PassedRolesTest {
             assertEquals(List.of(passed("copy", serverless), passed("unload", serverless)), PassedRoles.of(action,
                     json("{\"namespaceName\":\"n\",\"iamRoles\":[\"" + ROLES + "copy\",\"" + ROLES + "unload\"],"
                             + "\"defaultIamRoleArn\":\"" + ROLES + "copy\"}"), LOOKUPS), action);
-            // Floci keeps a default the namespace's roles do not hold, so that one is passed too.
-            assertEquals(List.of(passed("copy", serverless), passed("other", serverless)), PassedRoles.of(action,
+            // Floci keeps a default the namespace's roles do not hold, so that one is passed too, in the table's
+            // member order; a default they hold is passed once, and a system-defined role is no IAM role.
+            assertEquals(List.of(passed("other", serverless), passed("copy", serverless)), PassedRoles.of(action,
                     json("{\"namespaceName\":\"n\",\"iamRoles\":[\"" + ROLES + "copy\"],"
-                            + "\"defaultIamRoleArn\":\"" + ROLES + "other\"}"), LOOKUPS), action);
+                            + "\"defaultIamRoleArn\":\"" + ROLES + "other\",\"identityConfiguration\":"
+                            + "{\"systemRolesFederation\":{\"roles\":[\"sys:dba\"]}}}"), LOOKUPS), action);
             assertEquals(List.of(passed("other", serverless)), PassedRoles.of(action,
                     json("{\"namespaceName\":\"n\",\"defaultIamRoleArn\":\"" + ROLES + "other\"}"), LOOKUPS), action);
             assertEquals(List.of(), PassedRoles.of(action, json("{\"namespaceName\":\"n\"}"), LOOKUPS), action);
@@ -440,6 +494,10 @@ class PassedRolesTest {
         }
         assertEquals(List.of(passed("export", RDS)), PassedRoles.of("rds:StartExportTask",
                 form("ExportTaskIdentifier=e&IamRoleArn=" + ROLES + "export"), LOOKUPS));
+        // The API reference describes IamRoleArn as "The name of the IAM role to use for writing to the Amazon S3
+        // bucket", so a name is the role IAM holds under it.
+        assertEquals(List.of(new PassedRole(ROLES + "app/app-role", RDS)), PassedRoles.of("rds:StartExportTask",
+                form("ExportTaskIdentifier=e&IamRoleArn=app-role"), LOOKUPS));
         // The directory role is named without its path, so it is checked on the ARN IAM holds it under.
         assertEquals(List.of(new PassedRole(ROLES + "app/app-role", RDS), passed("monitoring", RDS)),
                 PassedRoles.of("rds:CreateDBInstance", form("DBInstanceIdentifier=d&DomainIAMRoleName=app-role"
@@ -447,8 +505,9 @@ class PassedRolesTest {
         assertEquals(List.of(passed("gone", RDS)), PassedRoles.of("rds:ModifyDBCluster",
                 form("DBClusterIdentifier=c&DomainIAMRoleName=gone"), LOOKUPS));
         // A cluster's associated roles at any index, in either list form; a restore of an instance takes no
-        // monitoring role, and a modify of a cluster no associated roles.
-        assertEquals(List.of(passed("monitoring", RDS), passed("s3", RDS), passed("lambda", RDS)),
+        // monitoring role, and a modify of a cluster no associated roles. The reference also lists rds-preview, the
+        // Database Preview environment's service, which a request Floci serves passes none to.
+        assertEquals(List.of(passed("s3", RDS), passed("lambda", RDS), passed("monitoring", RDS)),
                 PassedRoles.of("rds:RestoreDBClusterToPointInTime", form("DBClusterIdentifier=c&MonitoringRoleArn="
                         + ROLES + "monitoring&AssociatedRoles.DBClusterAssociatedRole.1.RoleArn=" + ROLES
                         + "s3&AssociatedRoles.member.3.RoleArn=" + ROLES + "lambda"), LOOKUPS));
@@ -494,9 +553,9 @@ class PassedRolesTest {
                  "FooSettings":{"ServiceAccessRoleArn":"%1$sunknown-structure"},
                  "KafkaSettings":{"ServiceAccessRoleArn":"%1$sno-role-member"},
                  "DynamoDbSettings":{"SecretsManagerAccessRoleArn":"%1$snot-its-member"}}""".formatted(ROLES);
-        // Only the role members the DMS model gives each settings structure the handler stores.
+        // Only the role members the DMS model gives each settings structure, in the table's member order.
         for (String action : new String[] {"dms:CreateEndpoint", "dms:ModifyEndpoint"}) {
-            assertEquals(List.of(passed("access", DMS), passed("s3", DMS), passed("secrets", DMS), passed("asm", DMS)),
+            assertEquals(List.of(passed("asm", DMS), passed("secrets", DMS), passed("s3", DMS), passed("access", DMS)),
                     PassedRoles.of(action, json(endpoint), LOOKUPS), action);
         }
         for (String action : new String[] {"dms:CreateReplicationInstance", "dms:ModifyReplicationInstance"}) {
@@ -595,8 +654,8 @@ class PassedRolesTest {
                 json("{\"name\":\"w\",\"defaultLambdaRole\":\"" + ROLES + "default\"}"), LOOKUPS));
         assertEquals(List.of(passed("execution", swf)), PassedRoles.of("swf:StartWorkflowExecution",
                 json("{\"workflowId\":\"w\",\"lambdaRole\":\"" + ROLES + "execution\"}"), LOOKUPS));
-        // Each decision is read from the attributes its type names, as the SWF handler reads it.
-        assertEquals(List.of(passed("next", swf), passed("child", swf)), PassedRoles.of(
+        // Each decision's attributes are read wherever the request gives them, even beside a decision of another type.
+        assertEquals(List.of(passed("next", swf), passed("beside", swf), passed("child", swf)), PassedRoles.of(
                 "swf:RespondDecisionTaskCompleted", json("{\"taskToken\":\"t\",\"decisions\":["
                         + "{\"decisionType\":\"ContinueAsNewWorkflowExecution\","
                         + "\"continueAsNewWorkflowExecutionDecisionAttributes\":{\"lambdaRole\":\"" + ROLES + "next\"}},"
@@ -604,7 +663,7 @@ class PassedRolesTest {
                         + "\"scheduleLambdaFunctionDecisionAttributes\":{\"id\":\"f\",\"name\":\"f\"}},"
                         + "{\"decisionType\":\"StartChildWorkflowExecution\","
                         + "\"startChildWorkflowExecutionDecisionAttributes\":{\"lambdaRole\":\"" + ROLES + "child\"},"
-                        + "\"continueAsNewWorkflowExecutionDecisionAttributes\":{\"lambdaRole\":\"" + ROLES + "unread\"}}]}"),
+                        + "\"continueAsNewWorkflowExecutionDecisionAttributes\":{\"lambdaRole\":\"" + ROLES + "beside\"}}]}"),
                 LOOKUPS));
     }
 
@@ -690,6 +749,226 @@ class PassedRolesTest {
         // A member taking only an ARN passes nothing for a name.
         assertEquals(List.of(), PassedRoles.of("codebuild:CreateProject",
                 json("{\"name\":\"p\",\"serviceRole\":\"app-role\"}"), LOOKUPS));
+        // An AppConfig extension's actions are a map of lists: the role of each action under each action point.
+        assertEquals(List.of(passed("first", "appconfig.amazonaws.com"), passed("second", "appconfig.amazonaws.com"),
+                passed("third", "appconfig.amazonaws.com")), PassedRoles.of("appconfig:CreateExtension", json("""
+                {"Name":"e","Actions":{"ON_DEPLOYMENT_START":[{"RoleArn":"%1$sfirst"},{"RoleArn":"%1$ssecond"}],
+                 "ON_DEPLOYMENT_COMPLETE":[{"RoleArn":"%1$sthird"}],"ON_DEPLOYMENT_BAKING":[]}}""".formatted(ROLES)),
+                LOOKUPS));
+    }
+
+    @Test
+    void anEmrClusterPassesItsInstanceProfilesRolesToEc2AndItsRolesByNameToTheirServices() throws Exception {
+        // JobFlowRole names an instance profile, whose roles go to EC2; the service role, given by its name, to EMR, and
+        // the automatic scaling role to Application Auto Scaling. The steps' runtime role is not passed.
+        String request = """
+                {"Name":"c","ServiceRole":"app-role","JobFlowRole":"web-profile","AutoScalingRole":"%1$sscaling",
+                 "StepExecutionRoleArn":"%1$sruntime"}""".formatted(ROLES);
+        assertEquals(List.of(passed("scaling", "application-autoscaling.amazonaws.com"), passed("web-instance", EC2),
+                new PassedRole(ROLES + "app/app-role", "elasticmapreduce.amazonaws.com")),
+                PassedRoles.of("elasticmapreduce:RunJobFlow", json(request), LOOKUPS));
+        // A profile named by its ARN passes its roles too, and one that does not exist passes none.
+        assertEquals(List.of(passed("arn-instance", EC2)), PassedRoles.of("elasticmapreduce:RunJobFlow",
+                json("{\"JobFlowRole\":\"" + PROFILE_ARN + "\"}"), LOOKUPS));
+        assertEquals(List.of(), PassedRoles.of("elasticmapreduce:RunJobFlow",
+                json("{\"JobFlowRole\":\"no-such-profile\"}"), LOOKUPS));
+        // A number is read as the name EMR reads it as, a profile's or a role's.
+        assertEquals(List.of(passed("numbered-instance", EC2), passed("123456", "elasticmapreduce.amazonaws.com")),
+                PassedRoles.of("elasticmapreduce:RunJobFlow", json("{\"JobFlowRole\":123456,\"ServiceRole\":123456}"),
+                        LOOKUPS));
+        // A call that is no request of its own, a state machine's task, passes the same roles.
+        assertEquals(PassedRoles.of("elasticmapreduce:RunJobFlow", json(request), LOOKUPS),
+                PassedRoles.ofBody("elasticmapreduce:RunJobFlow", JacksonConfig.jsonMapper().readTree(request), LOOKUPS));
+    }
+
+    @Test
+    void apiGatewayPassesTheRolesItsCredentialsPatchOperationsAndOpenApiExtensionsName() {
+        String apiGateway = "apigateway.amazonaws.com";
+        // An integration's and an authorizer's credentials, REST API and HTTP API alike.
+        assertEquals(List.of(passed("integration", apiGateway)), PassedRoles.of("apigateway:PutIntegration",
+                json("{\"type\":\"AWS\",\"credentials\":\"" + ROLES + "integration\"}"), LOOKUPS));
+        assertEquals(List.of(passed("http", apiGateway)), PassedRoles.of("apigateway:CreateIntegration",
+                json("{\"integrationType\":\"AWS_PROXY\",\"credentialsArn\":\"" + ROLES + "http\"}"), LOOKUPS));
+        // Floci serves HTTP APIs over JSON 1.1 too, whose bodies name the members as botocore does.
+        assertEquals(List.of(passed("json", apiGateway)), PassedRoles.of("apigateway:CreateIntegration",
+                json("{\"IntegrationType\":\"AWS_PROXY\",\"CredentialsArn\":\"" + ROLES + "json\"}"), LOOKUPS));
+        // An update names the property it changes by its patch operation's path, exactly.
+        assertEquals(List.of(passed("patched", apiGateway)), PassedRoles.of("apigateway:UpdateIntegration",
+                json("{\"patchOperations\":[{\"op\":\"replace\",\"path\":\"/timeoutInMillis\",\"value\":\"1000\"},"
+                        + "{\"op\":\"replace\",\"path\":\"/credentials\",\"value\":\"" + ROLES + "patched\"},"
+                        + "{\"op\":\"replace\",\"path\":\"/Credentials\",\"value\":\"" + ROLES + "other\"}]}"), LOOKUPS));
+        assertEquals(List.of(passed("cloudwatch", apiGateway)), PassedRoles.of("apigateway:UpdateAccount",
+                json("{\"patchOperations\":[{\"op\":\"replace\",\"path\":\"/cloudwatchRoleArn\",\"value\":\""
+                        + ROLES + "cloudwatch\"}]}"), LOOKUPS));
+        // An import's OpenAPI definition, YAML here, names roles in its operations' integrations, the ANY method's
+        // included, and its security schemes' authorizers; an extension anywhere else is not read.
+        String definition = """
+                openapi: 3.0.1
+                x-amazon-apigateway-integration:
+                  credentials: %1$sunread
+                paths:
+                  /things:
+                    x-unread:
+                      x-amazon-apigateway-integration:
+                        credentials: %1$snot-an-operation
+                    get:
+                      x-amazon-apigateway-integration:
+                        credentials: %1$sget
+                    x-amazon-apigateway-any-method:
+                      x-amazon-apigateway-integration:
+                        credentials: %1$sany
+                components:
+                  securitySchemes:
+                    custom:
+                      x-amazon-apigateway-authorizer:
+                        authorizerCredentials: %1$sauthorizer
+                """.formatted(ROLES);
+        assertEquals(List.of(passed("get", apiGateway), passed("any", apiGateway), passed("authorizer", apiGateway)),
+                PassedRoles.of("apigateway:ImportRestApi", request("application/x-yaml",
+                        definition.getBytes(StandardCharsets.UTF_8)), LOOKUPS));
+        // An HTTP API import holds its definition as a string, here JSON with OpenAPI 2's security definitions.
+        String swagger = "{\"swagger\":\"2.0\",\"securityDefinitions\":{\"auth\":{\"x-amazon-apigateway-authorizer\":"
+                + "{\"authorizerCredentials\":\"" + ROLES + "swagger\"}}}}";
+        assertEquals(List.of(passed("swagger", apiGateway)), PassedRoles.of("apigateway:ImportApi",
+                json(JacksonConfig.jsonMapper().createObjectNode().put("body", swagger).toString()), LOOKUPS));
+    }
+
+    @Test
+    void aTelemetryPipelinePassesTheRolesItsConfigurationNamesToItsSourcesService() {
+        String logs = "logs.amazonaws.com";
+        String pipelines = "telemetry-pipelines.observabilityadmin.amazonaws.com";
+        // A CloudWatch Logs source's role goes to CloudWatch Logs, which assumes it.
+        assertEquals(List.of(passed("intercept", logs)), PassedRoles.of("observabilityadmin:CreateTelemetryPipeline",
+                pipeline("""
+                        pipeline:
+                          source:
+                            cloudwatch_logs:
+                              log_event_metadata:
+                                data_source_name: "my_data_source"
+                                data_source_type: "default"
+                              aws:
+                                sts_role_arn: "%sintercept"
+                          processor:
+                            - lookup:
+                                lookup_table: "arn:aws:logs:us-east-1:111122223333:lookup-table:assets"
+                          sink:
+                            - cloudwatch_logs:
+                                log_group: "@original"
+                        """), LOOKUPS));
+        // An S3 source's goes to CloudWatch pipelines, and with a conditional route to CloudWatch Logs as well.
+        String s3 = """
+                pipeline:
+                  source:
+                    s3:
+                      aws:
+                        region: "us-east-1"
+                        sts_role_arn: "%ss3"
+                      notification_type: "sqs"
+                  sink:
+                    - cloudwatch_logs:
+                        log_group: "/app/errors"
+                        when: 'level == "ERROR"'
+                    - cloudwatch_logs:
+                        log_group: "/app/all"
+                        is_default: true
+                """;
+        assertEquals(List.of(passed("s3", pipelines), passed("s3", logs)),
+                PassedRoles.of("observabilityadmin:UpdateTelemetryPipeline", pipeline(s3), LOOKUPS));
+        assertEquals(List.of(passed("s3", pipelines)), PassedRoles.of("observabilityadmin:CreateTelemetryPipeline",
+                pipeline(s3.replace("        when: 'level == \"ERROR\"'\n", "")), LOOKUPS));
+        // A third-party source of a type the table does not name passes its Secrets Manager extension's role to
+        // CloudWatch pipelines, and with a lookup processor to CloudWatch Logs as well; a sink given as one object
+        // sets no route.
+        assertEquals(List.of(passed("secrets", pipelines), passed("secrets", logs)),
+                PassedRoles.of("observabilityadmin:CreateTelemetryPipeline", pipeline("""
+                        extension:
+                          aws:
+                            secrets:
+                              jumpcloud_credentials:
+                                secret_id: "arn:aws:secretsmanager:us-east-1:111122223333:secret:jc"
+                                region: "us-east-1"
+                                sts_role_arn: "%ssecrets"
+                        pipeline:
+                          source:
+                            jumpcloud:
+                              hostname: "api.jumpcloud.com"
+                          processor:
+                            - lookup:
+                                lookup_table: "arn:aws:logs:us-east-1:111122223333:lookup-table:assets"
+                          sink:
+                            cloudwatch_logs:
+                              log_group: "/jumpcloud"
+                        """), LOOKUPS));
+        // A metrics source has no source role, a role anywhere else is not read, and a configuration that does not
+        // parse names none.
+        assertEquals(List.of(), PassedRoles.of("observabilityadmin:CreateTelemetryPipeline", pipeline("""
+                pipeline:
+                  source:
+                    cloudwatch_metrics:
+                      aws:
+                        sts_role_arn: "%smetrics"
+                  sink:
+                    - cloudwatch_metrics:
+                        sts_role_arn: "%ssink"
+                """), LOOKUPS));
+        assertEquals(List.of(), PassedRoles.of("observabilityadmin:CreateTelemetryPipeline",
+                pipeline("pipeline: [%s"), LOOKUPS));
+    }
+
+    /** A pipeline's request carrying the configuration, each {@code %s} in it the account's role path. */
+    private static ContainerRequestContext pipeline(String configuration) {
+        ObjectNode body = JacksonConfig.jsonMapper().createObjectNode();
+        body.putObject("Configuration").put("Body", configuration.replace("%s", ROLES));
+        return request("application/json", body.toString().getBytes(StandardCharsets.UTF_8));
+    }
+
+    @Test
+    void anXmlBodyPassesTheRolesItsModeledMembersName() {
+        // S3's PutBucketReplication, authorized as s3:PutReplicationConfiguration, passes its configuration's Role.
+        assertEquals(List.of(passed("replication", "s3.amazonaws.com")), PassedRoles.of("s3:PutBucketReplication",
+                xml("<?xml version=\"1.0\" encoding=\"UTF-8\"?>"
+                        + "<ReplicationConfiguration xmlns=\"http://s3.amazonaws.com/doc/2006-03-01/\"><Role>" + ROLES
+                        + "replication</Role><Rule><Status>Enabled</Status><Destination><Bucket>arn:aws:s3:::dest"
+                        + "</Bucket></Destination></Rule></ReplicationConfiguration>"), LOOKUPS));
+        // S3 Access Grants' location role, which the Service Reference passes to no named service.
+        assertEquals(List.of(new PassedRole(ROLES + "grants", null)), PassedRoles.of("s3:CreateAccessGrantsLocation",
+                xml("<CreateAccessGrantsLocationRequest xmlns=\"http://awss3control.amazonaws.com/doc/2018-08-20/\">"
+                        + "<LocationScope>s3://</LocationScope><IAMRoleArn>" + ROLES + "grants</IAMRoleArn>"
+                        + "</CreateAccessGrantsLocationRequest>"), LOOKUPS));
+        // A form type on a request another protocol's route takes, which is no Query request, leaves its XML read.
+        ContainerRequestContext asForm = request("application/x-www-form-urlencoded", ("<ReplicationConfiguration>"
+                + "<Role>" + ROLES + "replication</Role></ReplicationConfiguration>").getBytes(StandardCharsets.UTF_8));
+        when(asForm.getMethod()).thenReturn("PUT");
+        assertEquals(List.of(passed("replication", "s3.amazonaws.com")),
+                PassedRoles.of("s3:PutBucketReplication", asForm, LOOKUPS));
+        // A role set off by whitespace is the role, as S3 takes it.
+        assertEquals(List.of(passed("replication", "s3.amazonaws.com")), PassedRoles.of("s3:PutBucketReplication",
+                xml("<ReplicationConfiguration>\n  <Role>\n    " + ROLES + "replication\n  </Role>\n"
+                        + "</ReplicationConfiguration>"), LOOKUPS));
+        // A Role inside a rule is no member of the configuration, and a body that does not parse names none.
+        assertEquals(List.of(), PassedRoles.of("s3:PutBucketReplication", xml("<ReplicationConfiguration><Rule><Role>"
+                + ROLES + "nested</Role></Rule></ReplicationConfiguration>"), LOOKUPS));
+        assertEquals(List.of(), PassedRoles.of("s3:PutBucketReplication",
+                xml("<ReplicationConfiguration><Role>" + ROLES + "replication"), LOOKUPS));
+    }
+
+    @ParameterizedTest
+    @NullAndEmptySource
+    @ValueSource(strings = " \t")
+    void absentOrBlankContentTypePreservesTheCallbackBody(String contentType) throws IOException {
+        String body = "{\"Status\":\"SUCCESS\",\"PhysicalResourceId\":\"test-resource\"}";
+        byte[] bytes = body.getBytes(StandardCharsets.UTF_8);
+        ContainerRequestContext request = mock(ContainerRequestContext.class);
+        when(request.getHeaderString(HttpHeaders.CONTENT_TYPE)).thenReturn(contentType);
+        if (contentType != null) {
+            when(request.getMediaType()).thenAnswer(invocation -> MediaType.valueOf(contentType));
+        }
+        when(request.getEntityStream()).thenReturn(new ByteArrayInputStream(bytes));
+
+        assertEquals(JacksonConfig.jsonMapper().readTree(body), PassedRoles.jsonBody(request));
+        ArgumentCaptor<InputStream> replay = ArgumentCaptor.forClass(InputStream.class);
+        verify(request).setEntityStream(replay.capture());
+        assertArrayEquals(bytes, replay.getValue().readAllBytes());
     }
 
     private static String constraint(String type, String parameters) {
@@ -705,15 +984,19 @@ class PassedRolesTest {
         return request("application/x-amz-json-1.1", body.getBytes(StandardCharsets.UTF_8));
     }
 
+    private static ContainerRequestContext xml(String body) {
+        return request("application/xml", body.getBytes(StandardCharsets.UTF_8));
+    }
+
     private static ContainerRequestContext cbor(String body) throws IOException {
         return request("application/cbor",
-                new ObjectMapper(new CBORFactory()).writeValueAsBytes(new ObjectMapper().readTree(body)));
+                JacksonConfig.cborMapper().writeValueAsBytes(JacksonConfig.jsonMapper().readTree(body)));
     }
 
     private static ContainerRequestContext gzippedCbor(String body) throws IOException {
         ByteArrayOutputStream compressed = new ByteArrayOutputStream();
         try (GZIPOutputStream out = new GZIPOutputStream(compressed)) {
-            out.write(new ObjectMapper(new CBORFactory()).writeValueAsBytes(new ObjectMapper().readTree(body)));
+            out.write(JacksonConfig.cborMapper().writeValueAsBytes(JacksonConfig.jsonMapper().readTree(body)));
         }
         ContainerRequestContext request = request("application/cbor", compressed.toByteArray());
         when(request.getHeaderString("Content-Encoding")).thenReturn("gzip");
@@ -721,7 +1004,8 @@ class PassedRolesTest {
     }
 
     private static ContainerRequestContext form(String body) {
-        return request("application/x-www-form-urlencoded", body.getBytes(StandardCharsets.UTF_8));
+        return MockQueryRequests.postedToRoot(request("application/x-www-form-urlencoded",
+                body.getBytes(StandardCharsets.UTF_8)));
     }
 
     private static ContainerRequestContext request(String mediaType, byte[] body) {

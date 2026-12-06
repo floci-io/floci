@@ -1,7 +1,6 @@
 package io.floci.aws.services.dynamodb;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.testing.RestAssuredJsonUtils;
 import io.quarkus.test.junit.QuarkusTest;
 import org.junit.jupiter.api.BeforeAll;
@@ -11,6 +10,8 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.TestMethodOrder;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
 
 import java.util.ArrayList;
 import java.util.List;
@@ -39,7 +40,7 @@ class DynamoDbLimitBoundaryPaginationIntegrationTest {
     private static final String DYNAMODB_CONTENT_TYPE = "application/x-amz-json-1.0";
     private static final String TABLE = "LimitBoundaryPagination";
     private static final String INDEX = "categoryIndex";
-    private static final ObjectMapper MAPPER = new ObjectMapper();
+    private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
 
     @BeforeAll
     static void configureRestAssured() {
@@ -114,7 +115,7 @@ class DynamoDbLimitBoundaryPaginationIntegrationTest {
         assertEquals(3, first.path("Count").asInt());
         JsonNode lek = first.path("LastEvaluatedKey");
         assertTrue(lek.isObject(), "LastEvaluatedKey must be present when Limit stops the read: " + first);
-        assertEquals("3", lek.path("sk").path("N").asText(), "cursor must point at the last returned item");
+        assertEquals("3", lek.path("sk").path("N").asString(), "cursor must point at the last returned item");
 
         // The follow-up request is how the client learns it reached the end: empty page, no cursor.
         JsonNode second = query("""
@@ -144,7 +145,7 @@ class DynamoDbLimitBoundaryPaginationIntegrationTest {
             }
             """.formatted(TABLE));
         assertEquals(2, first.path("Count").asInt());
-        assertEquals("2", first.path("LastEvaluatedKey").path("sk").path("N").asText());
+        assertEquals("2", first.path("LastEvaluatedKey").path("sk").path("N").asString());
 
         // And the no-Limit read of the full set must stay cursor-free.
         JsonNode all = query("""
@@ -174,7 +175,7 @@ class DynamoDbLimitBoundaryPaginationIntegrationTest {
         assertEquals(3, first.path("Count").asInt());
         JsonNode lek = first.path("LastEvaluatedKey");
         assertTrue(lek.isObject(), "descending Query must also surface a cursor at the Limit boundary: " + first);
-        assertEquals("1", lek.path("sk").path("N").asText(),
+        assertEquals("1", lek.path("sk").path("N").asString(),
                 "descending cursor must point at the last returned (lowest) item");
 
         JsonNode second = query("""
@@ -314,7 +315,7 @@ class DynamoDbLimitBoundaryPaginationIntegrationTest {
             """.formatted(BIG_TABLE));
         assertEquals(2, first.path("Count").asInt(), "size cap must stop the read before the third item: " + summary(first));
         assertEquals(2, first.path("ScannedCount").asInt());
-        assertEquals("2", first.path("LastEvaluatedKey").path("sk").path("N").asText(),
+        assertEquals("2", first.path("LastEvaluatedKey").path("sk").path("N").asString(),
                 "cursor must anchor to the last item that fit under the cap");
 
         // The follow-up page returns the remaining item and, having exhausted the
@@ -343,7 +344,7 @@ class DynamoDbLimitBoundaryPaginationIntegrationTest {
             """.formatted(BIG_TABLE));
         assertEquals(2, first.path("Count").asInt(), "size cap must stop the read before the third item: " + summary(first));
         assertEquals(2, first.path("ScannedCount").asInt());
-        assertEquals("2", first.path("LastEvaluatedKey").path("sk").path("N").asText());
+        assertEquals("2", first.path("LastEvaluatedKey").path("sk").path("N").asString());
 
         JsonNode second = scan("""
             {
@@ -416,7 +417,7 @@ class DynamoDbLimitBoundaryPaginationIntegrationTest {
             """.formatted(table));
         assertEquals(0, first.path("Count").asInt(), summary(first));
         assertEquals(3, first.path("ScannedCount").asInt(), "the cap counts scanned (pre-filter) bytes");
-        assertEquals("3", first.path("LastEvaluatedKey").path("sk").path("N").asText(),
+        assertEquals("3", first.path("LastEvaluatedKey").path("sk").path("N").asString(),
                 "cursor must anchor to the read position, not the last matched item");
 
         JsonNode second = scan("""
@@ -614,7 +615,7 @@ class DynamoDbLimitBoundaryPaginationIntegrationTest {
 
     private static List<String> sortKeys(JsonNode page) {
         List<String> keys = new ArrayList<>();
-        page.path("Items").forEach(item -> keys.add(item.path("sk").path("N").asText()));
+        page.path("Items").forEach(item -> keys.add(item.path("sk").path("N").asString()));
         return keys;
     }
 

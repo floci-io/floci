@@ -22,6 +22,7 @@ import java.net.URI;
 import java.util.Map;
 import java.util.UUID;
 
+import static io.floci.aws.testing.IamTestPolicies.allow;
 import static io.floci.aws.testing.SignedRestRequests.denied;
 import static org.hamcrest.Matchers.containsString;
 import static org.hamcrest.Matchers.equalTo;
@@ -176,6 +177,36 @@ class S3VectorsIamIntegrationTest {
         }
     }
 
+    /**
+     * {@code s3vectors:VectorBucketTag} reads the vector bucket's tags, for the bucket and for each of its indexes
+     * whatever their own: "When accessing indexes, this condition references tags associated with the vector bucket
+     * containing that index". An allow on the data team reads the data bucket and its web-tagged index, and not the web
+     * bucket or its data-tagged index.
+     */
+    @Test
+    void aVectorBucketTagConditionReadsTheTagsOfTheBucketAnIndexIsIn() throws Exception {
+        String data = bucketName();
+        String web = bucketName();
+        createBucket(data, "{\"team\":\"data\"}");
+        createBucket(web, "{\"team\":\"web\"}");
+        createIndex(data, "orders", "{\"team\":\"web\"}");
+        createIndex(web, "events", "{\"team\":\"data\"}");
+        try (SignedIamUsers.User user = SignedIamUsers.createUser(endpoint, "s3v-iam-", "bucket-tags",
+                "{\"Version\":\"2012-10-17\",\"Statement\":[{\"Effect\":\"Allow\","
+                        + "\"Action\":[\"s3vectors:GetVectorBucket\",\"s3vectors:GetIndex\"],\"Resource\":\"*\","
+                        + "\"Condition\":{\"StringEquals\":{\"s3vectors:VectorBucketTag/team\":\"data\"}}}]}")) {
+            send(user.signer("s3vectors"), "/GetVectorBucket", bucket(data)).then().statusCode(200);
+            denied(send(user.signer("s3vectors"), "/GetVectorBucket", bucket(web)), "s3vectors:GetVectorBucket");
+            send(user.signer("s3vectors"), "/GetIndex", index(data, "orders")).then().statusCode(200);
+            denied(send(user.signer("s3vectors"), "/GetIndex", index(web, "events")), "s3vectors:GetIndex");
+        } finally {
+            send(admin, "/DeleteIndex", index(data, "orders")).then().statusCode(200);
+            send(admin, "/DeleteIndex", index(web, "events")).then().statusCode(200);
+            deleteBucket(data);
+            deleteBucket(web);
+        }
+    }
+
     private static String bucketName() {
         return "iam-" + UUID.randomUUID().toString().substring(0, 8);
     }
@@ -186,11 +217,6 @@ class S3VectorsIamIntegrationTest {
 
     private static String index(String bucket, String index) {
         return "{\"vectorBucketName\":\"" + bucket + "\",\"indexName\":\"" + index + "\"}";
-    }
-
-    private static String allow(String actions, String resource) {
-        return "{\"Version\":\"2012-10-17\",\"Statement\":[{\"Effect\":\"Allow\",\"Action\":" + actions
-                + ",\"Resource\":\"" + resource + "\"}]}";
     }
 
     private String createBucket(String name) throws Exception {

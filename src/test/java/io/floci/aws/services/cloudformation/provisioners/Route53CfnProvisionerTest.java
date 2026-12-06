@@ -1,9 +1,8 @@
 package io.floci.aws.services.cloudformation.provisioners;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ObjectNode;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JacksonConfig;
+import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.services.cloudformation.CloudFormationTemplateEngine;
 import io.floci.aws.services.cloudformation.model.StackResource;
 import io.floci.aws.services.route53.Route53Service;
@@ -22,6 +21,9 @@ import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.ArgumentCaptor;
 import org.mockito.ArgumentMatcher;
 import org.mockito.Mockito;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.util.ArrayList;
 import java.util.HashMap;
@@ -61,7 +63,7 @@ class Route53CfnProvisionerTest {
                         new Route53Service.CreateZoneResult(zone, null));
         when(service.getAssignedNameServers("Z123456789")).thenReturn(List.of("ns-1.example", "ns-2.example"));
 
-        ObjectMapper mapper = new ObjectMapper();
+        ObjectMapper mapper = JacksonConfig.jsonMapper();
         JsonNode props = mapper.createObjectNode()
                 .put("Name", "ssm.us-east-1.amazonaws.com")
                 .set("HostedZoneConfig", mapper.createObjectNode().put("Comment", "central endpoint zone"));
@@ -71,7 +73,7 @@ class Route53CfnProvisionerTest {
                 .add(mapper.createObjectNode().put("Key", "Accelerator").put("Value", "AWSAccelerator")));
 
         CloudFormationTemplateEngine engine = mock(CloudFormationTemplateEngine.class);
-        when(engine.resolve(any())).thenAnswer(invocation -> invocation.<JsonNode>getArgument(0).asText());
+        when(engine.resolve(any())).thenAnswer(invocation -> invocation.<JsonNode>getArgument(0).asString());
         when(engine.resolveNode(props)).thenReturn(props);
         ProvisionContext context = new ProvisionContext(engine, "us-east-1", "623666680275", "dns-stack");
         StackResource resource = new StackResource();
@@ -103,14 +105,14 @@ class Route53CfnProvisionerTest {
                         new Route53Service.CreateZoneResult(zone, null));
         when(service.getAssignedNameServers("Z123456789")).thenReturn(List.of("ns-1.example", "ns-2.example"));
 
-        ObjectMapper mapper = new ObjectMapper();
+        ObjectMapper mapper = JacksonConfig.jsonMapper();
         JsonNode props = mapper.createObjectNode().put("Name", "ssm.us-east-1.amazonaws.com");
         ((ObjectNode) props).set("VPCs", mapper.createArrayNode()
                 .add(mapper.createObjectNode().put("VPCId", "vpc-123").put("VPCRegion", "us-east-1"))
                 .add(mapper.createObjectNode().put("VPCId", "vpc-456").put("VPCRegion", "us-west-2")));
 
         CloudFormationTemplateEngine engine = mock(CloudFormationTemplateEngine.class);
-        when(engine.resolve(any())).thenAnswer(invocation -> invocation.<JsonNode>getArgument(0).asText());
+        when(engine.resolve(any())).thenAnswer(invocation -> invocation.<JsonNode>getArgument(0).asString());
         when(engine.resolveNode(props)).thenReturn(props);
         ProvisionContext context = new ProvisionContext(engine, "us-east-1", "623666680275", "dns-stack");
         StackResource resource = new StackResource();
@@ -138,14 +140,14 @@ class Route53CfnProvisionerTest {
                 .thenThrow(new RuntimeException("boom"));
         doThrow(new AwsException("Throttling", "slow", 400)).when(service).deleteHostedZone("Z123456789");
 
-        ObjectMapper mapper = new ObjectMapper();
+        ObjectMapper mapper = JacksonConfig.jsonMapper();
         JsonNode props = mapper.createObjectNode().put("Name", "ssm.us-east-1.amazonaws.com");
         ((ObjectNode) props).set("VPCs", mapper.createArrayNode()
                 .add(mapper.createObjectNode().put("VPCId", "vpc-123").put("VPCRegion", "us-east-1"))
                 .add(mapper.createObjectNode().put("VPCId", "vpc-456").put("VPCRegion", "us-west-2")));
 
         CloudFormationTemplateEngine engine = mock(CloudFormationTemplateEngine.class);
-        when(engine.resolve(any())).thenAnswer(invocation -> invocation.<JsonNode>getArgument(0).asText());
+        when(engine.resolve(any())).thenAnswer(invocation -> invocation.<JsonNode>getArgument(0).asString());
         when(engine.resolveNode(props)).thenReturn(props);
         ProvisionContext context = new ProvisionContext(engine, "us-east-1", "623666680275", "dns-stack");
         StackResource resource = new StackResource();
@@ -179,10 +181,10 @@ class Route53CfnProvisionerTest {
                 "dns-stack/Zone", null, (VpcAssociation) null);
         when(service.getHostedZone("Z68119D97-4AB")).thenReturn(zone);
         when(service.getAssignedNameServers("Z68119D97-4AB")).thenReturn(List.of("ns-1.example", "ns-2.example"));
-        ObjectMapper mapper = new ObjectMapper();
+        ObjectMapper mapper = JacksonConfig.jsonMapper();
         JsonNode props = mapper.createObjectNode().put("Name", "ssm.us-east-1.amazonaws.com");
         CloudFormationTemplateEngine engine = mock(CloudFormationTemplateEngine.class);
-        when(engine.resolve(any())).thenAnswer(invocation -> invocation.<JsonNode>getArgument(0).asText());
+        when(engine.resolve(any())).thenAnswer(invocation -> invocation.<JsonNode>getArgument(0).asString());
         when(engine.resolveNode(props)).thenReturn(props);
         ProvisionContext context = new ProvisionContext(engine, "us-east-1", "623666680275", "dns-stack");
         StackResource resource = new StackResource();
@@ -213,13 +215,13 @@ class Route53CfnProvisionerTest {
                 eq(null), argThat(sameVpc(vpc)))).thenReturn(new Route53Service.CreateZoneResult(zone, null));
         when(service.getAssignedNameServers("Z987654321")).thenReturn(List.of("ns-1.example", "ns-2.example"));
 
-        ObjectMapper mapper = new ObjectMapper();
+        ObjectMapper mapper = JacksonConfig.jsonMapper();
         JsonNode props = mapper.createObjectNode().put("Name", "ssm.us-east-1.amazonaws.com");
         ((ObjectNode) props).set("VPCs", mapper.createArrayNode()
                 .add(mapper.createObjectNode().put("VPCId", "vpc-123").put("VPCRegion", "us-east-1")));
 
         CloudFormationTemplateEngine engine = mock(CloudFormationTemplateEngine.class);
-        when(engine.resolve(any())).thenAnswer(invocation -> invocation.<JsonNode>getArgument(0).asText());
+        when(engine.resolve(any())).thenAnswer(invocation -> invocation.<JsonNode>getArgument(0).asString());
         when(engine.resolveNode(props)).thenReturn(props);
         ProvisionContext context = new ProvisionContext(engine, "us-east-1", "623666680275", "dns-stack");
         StackResource resource = new StackResource();
@@ -237,13 +239,13 @@ class Route53CfnProvisionerTest {
     @Test
     void rejectsVpcEntryMissingRegionInsteadOfSilentlyDroppingIt() {
         Route53Service service = mock(Route53Service.class);
-        ObjectMapper mapper = new ObjectMapper();
+        ObjectMapper mapper = JacksonConfig.jsonMapper();
         JsonNode props = mapper.createObjectNode().put("Name", "ssm.us-east-1.amazonaws.com");
         ((ObjectNode) props).set("VPCs", mapper.createArrayNode()
                 .add(mapper.createObjectNode().put("VPCId", "vpc-123")));
 
         CloudFormationTemplateEngine engine = mock(CloudFormationTemplateEngine.class);
-        when(engine.resolve(any())).thenAnswer(invocation -> invocation.<JsonNode>getArgument(0).asText());
+        when(engine.resolve(any())).thenAnswer(invocation -> invocation.<JsonNode>getArgument(0).asString());
         when(engine.resolveNode(props)).thenReturn(props);
         ProvisionContext context = new ProvisionContext(engine, "us-east-1", "623666680275", "dns-stack");
         StackResource resource = new StackResource();
@@ -258,13 +260,13 @@ class Route53CfnProvisionerTest {
     @Test
     void rejectsVpcEntryWithBlankIdOrRegionInsteadOfSilentlyAccepting() {
         Route53Service service = mock(Route53Service.class);
-        ObjectMapper mapper = new ObjectMapper();
+        ObjectMapper mapper = JacksonConfig.jsonMapper();
         JsonNode props = mapper.createObjectNode().put("Name", "ssm.us-east-1.amazonaws.com");
         ((ObjectNode) props).set("VPCs", mapper.createArrayNode()
                 .add(mapper.createObjectNode().put("VPCId", "vpc-123").put("VPCRegion", "   ")));
 
         CloudFormationTemplateEngine engine = mock(CloudFormationTemplateEngine.class);
-        when(engine.resolve(any())).thenAnswer(invocation -> invocation.<JsonNode>getArgument(0).asText());
+        when(engine.resolve(any())).thenAnswer(invocation -> invocation.<JsonNode>getArgument(0).asString());
         when(engine.resolveNode(props)).thenReturn(props);
         ProvisionContext context = new ProvisionContext(engine, "us-east-1", "623666680275", "dns-stack");
         StackResource resource = new StackResource();
@@ -286,7 +288,7 @@ class Route53CfnProvisionerTest {
                 eq(null), argThat(sameVpc(vpc)))).thenReturn(new Route53Service.CreateZoneResult(zone, null));
         when(service.getAssignedNameServers("Z123456789")).thenReturn(List.of("ns-1.example", "ns-2.example"));
 
-        ObjectMapper mapper = new ObjectMapper();
+        ObjectMapper mapper = JacksonConfig.jsonMapper();
         JsonNode props = mapper.createObjectNode().put("Name", "ssm.us-east-1.amazonaws.com");
         ((ObjectNode) props).set("VPCs", mapper.createArrayNode()
                 .add(mapper.createObjectNode().put("VPCId", "vpc-123").put("VPCRegion", "us-east-1")));
@@ -295,7 +297,7 @@ class Route53CfnProvisionerTest {
                 .add(mapper.createObjectNode().put("Key", "Accelerator").put("Value", "AWSAccelerator")));
 
         CloudFormationTemplateEngine engine = mock(CloudFormationTemplateEngine.class);
-        when(engine.resolve(any())).thenAnswer(invocation -> invocation.<JsonNode>getArgument(0).asText());
+        when(engine.resolve(any())).thenAnswer(invocation -> invocation.<JsonNode>getArgument(0).asString());
         when(engine.resolveNode(props)).thenReturn(props);
         ProvisionContext context = new ProvisionContext(engine, "us-east-1", "623666680275", "dns-stack");
         StackResource resource = new StackResource();
@@ -331,14 +333,14 @@ class Route53CfnProvisionerTest {
         when(service.associateVpcWithHostedZone(eq("Z987654321"), argThat(sameVpc(secondVpc)), any()))
                 .thenThrow(associateFailure);
 
-        ObjectMapper mapper = new ObjectMapper();
+        ObjectMapper mapper = JacksonConfig.jsonMapper();
         JsonNode props = mapper.createObjectNode().put("Name", "ssm.us-east-1.amazonaws.com");
         ((ObjectNode) props).set("VPCs", mapper.createArrayNode()
                 .add(mapper.createObjectNode().put("VPCId", "vpc-123").put("VPCRegion", "us-east-1"))
                 .add(mapper.createObjectNode().put("VPCId", "vpc-456").put("VPCRegion", "us-west-2")));
 
         CloudFormationTemplateEngine engine = mock(CloudFormationTemplateEngine.class);
-        when(engine.resolve(any())).thenAnswer(invocation -> invocation.<JsonNode>getArgument(0).asText());
+        when(engine.resolve(any())).thenAnswer(invocation -> invocation.<JsonNode>getArgument(0).asString());
         when(engine.resolveNode(props)).thenReturn(props);
         ProvisionContext context = new ProvisionContext(engine, "us-east-1", "623666680275", "dns-stack");
         StackResource resource = new StackResource();
@@ -371,13 +373,13 @@ class Route53CfnProvisionerTest {
         Mockito.doThrow(tagFailure).when(service)
                 .changeTagsForResource(eq("hostedzone"), eq("Z987654321"), any(), any());
 
-        ObjectMapper mapper = new ObjectMapper();
+        ObjectMapper mapper = JacksonConfig.jsonMapper();
         JsonNode props = mapper.createObjectNode().put("Name", "ssm.us-east-1.amazonaws.com");
         ((ObjectNode) props).set("HostedZoneTags", mapper.createArrayNode()
                 .add(mapper.createObjectNode().put("Key", "Accelerator").put("Value", "AWSAccelerator")));
 
         CloudFormationTemplateEngine engine = mock(CloudFormationTemplateEngine.class);
-        when(engine.resolve(any())).thenAnswer(invocation -> invocation.<JsonNode>getArgument(0).asText());
+        when(engine.resolve(any())).thenAnswer(invocation -> invocation.<JsonNode>getArgument(0).asString());
         when(engine.resolveNode(props)).thenReturn(props);
         ProvisionContext context = new ProvisionContext(engine, "us-east-1", "623666680275", "dns-stack");
         StackResource resource = new StackResource();
@@ -399,7 +401,7 @@ class Route53CfnProvisionerTest {
     @Test
     void recordSetIsCreatedInItsZoneAndRefIsTheRecordName() {
         Route53Service service = mock(Route53Service.class);
-        ObjectMapper mapper = new ObjectMapper();
+        ObjectMapper mapper = JacksonConfig.jsonMapper();
         JsonNode props = mapper.createObjectNode()
                 .put("HostedZoneId", "Z123456789")
                 .put("Name", "www.example.com")
@@ -443,9 +445,30 @@ class Route53CfnProvisionerTest {
         when(service.listHostedZonesByName("example.com.", 0)).thenReturn(List.of(
                 new HostedZone("Z999", "example.com.", "caller", null, (VpcAssociation) null),
                 new HostedZone("Zzzz", "zzz.internal.", "caller", null, (VpcAssociation) null)));
-        ObjectMapper mapper = new ObjectMapper();
+        ObjectMapper mapper = JacksonConfig.jsonMapper();
         JsonNode props = mapper.createObjectNode()
                 .put("HostedZoneName", "example.com.")
+                .put("Name", "www.example.com")
+                .put("Type", "A");
+        ProvisionContext context = new ProvisionContext(recordEngine(), "us-east-1", "623666680275", "dns-stack");
+        StackResource resource = new StackResource();
+        resource.setLogicalId("Www");
+        resource.setResourceType("AWS::Route53::RecordSet");
+
+        new Route53CfnProvisioner(service).provision(resource, props, context);
+
+        verify(service).changeResourceRecordSets(eq("Z999"), any(), any());
+    }
+
+    @Test
+    void recordSetMatchesAMixedCaseHostedZoneNameAgainstTheLowercaseStoredZone() {
+        Route53Service service = mock(Route53Service.class);
+        // Route 53 stores zone names lowercased, so a template's mixed-case HostedZoneName must still match.
+        when(service.listHostedZonesByName("Example.COM.", 0)).thenReturn(List.of(
+                new HostedZone("Z999", "example.com.", "caller", null, (VpcAssociation) null)));
+        ObjectMapper mapper = new ObjectMapper();
+        JsonNode props = mapper.createObjectNode()
+                .put("HostedZoneName", "Example.COM.")
                 .put("Name", "www.example.com")
                 .put("Type", "A");
         ProvisionContext context = new ProvisionContext(recordEngine(), "us-east-1", "623666680275", "dns-stack");
@@ -464,7 +487,7 @@ class Route53CfnProvisionerTest {
         // The paginator returns a later-sorting zone, but none whose name actually equals the request.
         when(service.listHostedZonesByName("app.example.com.", 0)).thenReturn(List.of(
                 new HostedZone("Zzzz", "zzz.internal.", "caller", null, (VpcAssociation) null)));
-        ObjectMapper mapper = new ObjectMapper();
+        ObjectMapper mapper = JacksonConfig.jsonMapper();
         JsonNode props = mapper.createObjectNode()
                 .put("HostedZoneName", "app.example.com.")
                 .put("Name", "www.app.example.com")
@@ -503,7 +526,7 @@ class Route53CfnProvisionerTest {
 
     private void assertRecordSetRejected(String json) {
         Route53Service service = mock(Route53Service.class);
-        ObjectMapper mapper = new ObjectMapper();
+        ObjectMapper mapper = JacksonConfig.jsonMapper();
         JsonNode props;
         try {
             props = mapper.readTree(json);
@@ -528,7 +551,7 @@ class Route53CfnProvisionerTest {
         priorRecord.setName("auth.example.com.");
         priorRecord.setType("A");
         when(service.listResourceRecordSets("Z1", null, null, 0)).thenReturn(List.of(priorRecord));
-        ObjectMapper mapper = new ObjectMapper();
+        ObjectMapper mapper = JacksonConfig.jsonMapper();
         JsonNode props = mapper.createObjectNode()
                 .put("HostedZoneId", "Z1")
                 .put("Name", "login.example.com")
@@ -563,7 +586,7 @@ class Route53CfnProvisionerTest {
         stored.setName("www.example.com.");
         stored.setType("A");
         when(service.listResourceRecordSets("Z1", null, null, 0)).thenReturn(List.of(stored));
-        ObjectMapper mapper = new ObjectMapper();
+        ObjectMapper mapper = JacksonConfig.jsonMapper();
         JsonNode props = mapper.createObjectNode()
                 .put("HostedZoneId", "Z1")
                 .put("Name", recordName)
@@ -590,7 +613,7 @@ class Route53CfnProvisionerTest {
     @Test
     void anUpdateWithABlankSetIdentifierKeepsTheRecordWithoutOne() {
         Route53Service service = mock(Route53Service.class);
-        ObjectMapper mapper = new ObjectMapper();
+        ObjectMapper mapper = JacksonConfig.jsonMapper();
         JsonNode props = mapper.createObjectNode()
                 .put("HostedZoneId", "Z1")
                 .put("Name", "www.example.com")
@@ -725,7 +748,7 @@ class Route53CfnProvisionerTest {
     @ValueSource(booleans = {true, false})
     void recordSetCarriesItsRoutingPolicy(Boolean multiValueAnswer) {
         Route53Service service = mock(Route53Service.class);
-        JsonNode props = new ObjectMapper().createObjectNode()
+        JsonNode props = JacksonConfig.jsonMapper().createObjectNode()
                 .put("HostedZoneId", "Z1")
                 .put("Name", "www.example.test.")
                 .put("Type", "CNAME")
@@ -776,7 +799,7 @@ class Route53CfnProvisionerTest {
         Route53Service service = mock(Route53Service.class);
         when(service.changeResourceRecordSets(eq("Z1"), any(), any()))
                 .thenReturn(new ChangeInfo("C123", "2026-10-23T00:00:00Z", "web tier"));
-        JsonNode props = new ObjectMapper().readTree("""
+        JsonNode props = JacksonConfig.jsonMapper().readTree("""
                 {"HostedZoneId": "Z1", "Comment": "web tier", "RecordSets": [
                   {"Name": "www.example.test", "Type": "A", "TTL": "60", "SetIdentifier": "blue", "Weight": 70,
                    "HealthCheckId": "hc-1", "ResourceRecords": ["10.0.0.7"]},
@@ -812,7 +835,7 @@ class Route53CfnProvisionerTest {
     @Test
     void recordGroupValidatesEveryRecordSetBeforeChangingTheZone() throws Exception {
         Route53Service service = mock(Route53Service.class);
-        JsonNode props = new ObjectMapper().readTree("""
+        JsonNode props = JacksonConfig.jsonMapper().readTree("""
                 {"HostedZoneId": "Z1", "RecordSets": [
                   {"Name": "valid.example.test", "Type": "A", "TTL": "60", "ResourceRecords": ["192.0.2.1"]},
                   {"Name": "invalid.example.test"}
@@ -858,7 +881,7 @@ class Route53CfnProvisionerTest {
         Route53Service service = mock(Route53Service.class);
         when(service.listHostedZonesByName("other.example.test.", 0)).thenReturn(List.of(
                 new HostedZone("Z2", "other.example.test.", "caller", null, (VpcAssociation) null)));
-        JsonNode props = new ObjectMapper().readTree("""
+        JsonNode props = JacksonConfig.jsonMapper().readTree("""
                 {"HostedZoneId": "Z1", "RecordSets": [
                   {"HostedZoneName": "other.example.test.", "Name": "www.other.example.test", "Type": "A",
                    "ResourceRecords": ["192.0.2.1"]}
@@ -876,7 +899,7 @@ class Route53CfnProvisionerTest {
     void recordGroupThatNamesNoZoneWritesIntoTheZoneItsRecordSetsName() throws Exception {
         Route53Service service = mock(Route53Service.class);
         when(service.changeResourceRecordSets(eq("Z2"), any(), any())).thenReturn(new ChangeInfo("C1", "now", null));
-        JsonNode props = new ObjectMapper().readTree("""
+        JsonNode props = JacksonConfig.jsonMapper().readTree("""
                 {"RecordSets": [
                   {"HostedZoneId": "Z2", "Name": "a.example.test", "Type": "A", "ResourceRecords": ["192.0.2.1"]},
                   {"Name": "b.example.test", "Type": "A", "ResourceRecords": ["192.0.2.2"]}
@@ -898,7 +921,7 @@ class Route53CfnProvisionerTest {
         when(service.changeResourceRecordSets(eq("Z1"), any(), any())).thenReturn(new ChangeInfo("C2", "now", null));
         StackResource resource = existingGroup("Z1", "C1", kept, gone);
         Map<String, String> before = Map.copyOf(resource.getAttributes());
-        JsonNode props = new ObjectMapper().readTree("""
+        JsonNode props = JacksonConfig.jsonMapper().readTree("""
                 {"HostedZoneId": "Z1", "RecordSets": [
                   {"Name": "new.example.test", "Type": "A", "TTL": "300", "ResourceRecords": ["192.0.2.2"]}
                 ]}
@@ -932,7 +955,7 @@ class Route53CfnProvisionerTest {
         when(service.listResourceRecordSets("ZOLD", null, null, 0)).thenReturn(List.of(old));
         when(service.changeResourceRecordSets(any(), any(), any())).thenReturn(new ChangeInfo("C2", "now", null));
         StackResource resource = existingGroup("ZOLD", "C1", old);
-        JsonNode props = new ObjectMapper().readTree("""
+        JsonNode props = JacksonConfig.jsonMapper().readTree("""
                 {"HostedZoneId": "ZNEW", "RecordSets": [
                   {"Name": "www.example.test", "Type": "A", "TTL": "300", "ResourceRecords": ["192.0.2.2"]}
                 ]}
@@ -1116,7 +1139,7 @@ class Route53CfnProvisionerTest {
 
         // ContinueUpdateRollback skipped the group, the leftover record was deleted by hand, and the
         // move is applied again, writing the same record into ZNEW.
-        owner.provision(resource, new ObjectMapper().readTree("""
+        owner.provision(resource, JacksonConfig.jsonMapper().readTree("""
                 {"HostedZoneId": "ZNEW", "RecordSets": [
                   {"Name": "www.example.test", "Type": "A", "TTL": "300", "ResourceRecords": ["192.0.2.2"]}
                 ]}
@@ -1146,7 +1169,7 @@ class Route53CfnProvisionerTest {
         when(service.changeResourceRecordSets(eq("Z3"), any(), any())).thenReturn(new ChangeInfo("C3", "now", null));
         when(service.listResourceRecordSets("Z3", null, null, 0))
                 .thenReturn(List.of(aRecord("www.example.test.", "192.0.2.3")));
-        owner.provision(resource, new ObjectMapper().readTree("""
+        owner.provision(resource, JacksonConfig.jsonMapper().readTree("""
                 {"HostedZoneId": "Z3", "RecordSets": [
                   {"Name": "www.example.test", "Type": "A", "TTL": "300", "ResourceRecords": ["192.0.2.3"]}
                 ]}
@@ -1178,7 +1201,7 @@ class Route53CfnProvisionerTest {
         Map<String, String> stub = Map.copyOf(resource.getAttributes());
         Route53CfnProvisioner owner = new Route53CfnProvisioner(service);
 
-        owner.provision(resource, new ObjectMapper().readTree("""
+        owner.provision(resource, JacksonConfig.jsonMapper().readTree("""
                 {"HostedZoneId": "Z1", "RecordSets": [
                   {"Name": "www.example.test", "Type": "A", "TTL": "300", "ResourceRecords": ["192.0.2.1"]}
                 ]}
@@ -1222,7 +1245,7 @@ class Route53CfnProvisionerTest {
 
     private void assertRecordGroupRejected(String json) throws Exception {
         Route53Service service = mock(Route53Service.class);
-        JsonNode props = new ObjectMapper().readTree(json);
+        JsonNode props = JacksonConfig.jsonMapper().readTree(json);
 
         AwsException failure = assertThrows(AwsException.class,
                 () -> new Route53CfnProvisioner(service).provision(recordGroup(), props, groupContext(null)));
@@ -1246,7 +1269,7 @@ class Route53CfnProvisionerTest {
         resource.getAttributes().put("Id", changeId);
         resource.getAttributes().put("__FlociRoute53RecordZoneId", zoneId);
         resource.getAttributes().put("__FlociRoute53GroupRecords",
-                new ObjectMapper().writeValueAsString(List.of(records)));
+                JacksonConfig.jsonMapper().writeValueAsString(List.of(records)));
         return resource;
     }
 
@@ -1258,7 +1281,7 @@ class Route53CfnProvisionerTest {
                                             ResourceRecordSet old) throws Exception {
         StackResource resource = existingGroup("ZOLD", "C1", old);
         when(service.changeResourceRecordSets(eq("ZNEW"), any(), any())).thenReturn(new ChangeInfo("C2", "now", null));
-        owner.provision(resource, new ObjectMapper().readTree("""
+        owner.provision(resource, JacksonConfig.jsonMapper().readTree("""
                 {"HostedZoneId": "ZNEW", "RecordSets": [
                   {"Name": "www.example.test", "Type": "A", "TTL": "300", "ResourceRecords": ["192.0.2.2"]}
                 ]}
@@ -1316,7 +1339,7 @@ class Route53CfnProvisionerTest {
         Route53Service service = mock(Route53Service.class);
         when(service.createHealthCheck(any(), any(), any()))
                 .thenAnswer(inv -> new HealthCheck("hc-1", inv.getArgument(0), inv.getArgument(1), inv.getArgument(2)));
-        JsonNode props = new ObjectMapper().readTree("""
+        JsonNode props = JacksonConfig.jsonMapper().readTree("""
                 {"HealthCheckConfig": {"Type": "HTTPS", "FullyQualifiedDomainName": "app.example.net",
                   "ResourcePath": "/", "Port": 443, "RequestInterval": 10, "FailureThreshold": 2},
                  "HealthCheckTags": [{"Key": "team", "Value": "web"}]}""");
@@ -1350,7 +1373,7 @@ class Route53CfnProvisionerTest {
         when(service.getHealthCheck("hc-1")).thenReturn(prior);
         when(service.updateHealthCheck(eq("hc-1"), any())).thenReturn(prior);
         when(service.listTagsForResource("healthcheck", "hc-1")).thenReturn(Map.of("old", "x"));
-        JsonNode props = new ObjectMapper().readTree("""
+        JsonNode props = JacksonConfig.jsonMapper().readTree("""
                 {"HealthCheckConfig": {"Type": "HTTP", "IPAddress": "10.0.0.5", "Port": 8080}}""");
         StackResource resource = new StackResource();
         resource.setLogicalId("Check");
@@ -1403,7 +1426,7 @@ class Route53CfnProvisionerTest {
         new Route53CfnProvisioner(service).provision(resource, healthCheckProps("HTTP", null), healthCheckContext("hc-1"));
         assertEquals("hc-1", resource.getPhysicalId());
 
-        JsonNode props = new ObjectMapper().readTree("""
+        JsonNode props = JacksonConfig.jsonMapper().readTree("""
                 {"HealthCheckConfig": {"Type": "HTTP", "IPAddress": "10.0.0.5", "Port": 80, "MeasureLatency": true}}""");
         new Route53CfnProvisioner(service).provision(resource, props, healthCheckContext("hc-1"));
 
@@ -1452,7 +1475,7 @@ class Route53CfnProvisionerTest {
         when(service.listTagsForResource("healthcheck", "hc-1")).thenReturn(Map.of("team", "web"));
         StackResource resource = existingCheck();
         Route53CfnProvisioner provisioner = new Route53CfnProvisioner(service);
-        JsonNode props = new ObjectMapper().readTree("""
+        JsonNode props = JacksonConfig.jsonMapper().readTree("""
                 {"HealthCheckConfig": {"Type": "HTTP", "IPAddress": "10.0.0.9", "Port": 8080}}""");
         provisioner.provision(resource, props, healthCheckContext("hc-1"));
         when(service.listTagsForResource("healthcheck", "hc-1")).thenReturn(Map.of());
@@ -1479,7 +1502,7 @@ class Route53CfnProvisionerTest {
         Mockito.doThrow(new AwsException("Throttling", "slow down", 400)).doNothing()
                 .when(service).changeTagsForResource(eq("healthcheck"), eq("hc-1"), any(), any());
         StackResource resource = existingCheck();
-        JsonNode props = new ObjectMapper().readTree("""
+        JsonNode props = JacksonConfig.jsonMapper().readTree("""
                 {"HealthCheckConfig": {"Type": "HTTP", "IPAddress": "10.0.0.9"},
                  "HealthCheckTags": [{"Key": "team", "Value": "web"}]}""");
 
@@ -1497,7 +1520,7 @@ class Route53CfnProvisionerTest {
                 .thenAnswer(inv -> new HealthCheck("hc-1", inv.getArgument(0), inv.getArgument(1), inv.getArgument(2)));
         Mockito.doThrow(new AwsException("Throttling", "slow down", 400))
                 .when(service).changeTagsForResource(any(), any(), any(), any());
-        JsonNode props = new ObjectMapper().readTree("""
+        JsonNode props = JacksonConfig.jsonMapper().readTree("""
                 {"HealthCheckConfig": {"Type": "TCP", "IPAddress": "10.0.0.5", "Port": 22},
                  "HealthCheckTags": [{"Key": "team", "Value": "web"}]}""");
         StackResource resource = new StackResource();
@@ -1514,7 +1537,7 @@ class Route53CfnProvisionerTest {
     @Test
     void healthCheckWithAnUnknownTypeIsRejected() throws Exception {
         Route53Service service = mock(Route53Service.class);
-        JsonNode props = new ObjectMapper().readTree("{\"HealthCheckConfig\": {\"Type\": \"PING\"}}");
+        JsonNode props = JacksonConfig.jsonMapper().readTree("{\"HealthCheckConfig\": {\"Type\": \"PING\"}}");
         StackResource resource = new StackResource();
         resource.setLogicalId("Check");
         resource.setResourceType("AWS::Route53::HealthCheck");
@@ -1558,7 +1581,7 @@ class Route53CfnProvisionerTest {
 
     private static JsonNode healthCheckProps(String type, Integer requestInterval) throws Exception {
         String interval = requestInterval == null ? "" : ", \"RequestInterval\": " + requestInterval;
-        return new ObjectMapper().readTree("{\"HealthCheckConfig\": {\"Type\": \"" + type
+        return JacksonConfig.jsonMapper().readTree("{\"HealthCheckConfig\": {\"Type\": \"" + type
                 + "\", \"IPAddress\": \"10.0.0.5\", \"Port\": 80" + interval + "}}");
     }
 
@@ -1571,7 +1594,7 @@ class Route53CfnProvisionerTest {
     @Test
     void healthCheckWithoutAConfigTypeIsRejected() throws Exception {
         Route53Service service = mock(Route53Service.class);
-        JsonNode props = new ObjectMapper().readTree("{\"HealthCheckConfig\": {\"Port\": 80}}");
+        JsonNode props = JacksonConfig.jsonMapper().readTree("{\"HealthCheckConfig\": {\"Port\": 80}}");
         StackResource resource = new StackResource();
         resource.setLogicalId("Check");
         resource.setResourceType("AWS::Route53::HealthCheck");
@@ -1608,13 +1631,13 @@ class Route53CfnProvisionerTest {
         CloudFormationTemplateEngine engine = mock(CloudFormationTemplateEngine.class);
         when(engine.resolve(any())).thenAnswer(invocation -> {
             JsonNode node = invocation.getArgument(0);
-            return node == null ? null : node.asText();
+            return node == null ? null : JsonNodes.asText(node);
         });
         when(engine.resolveStringList(any())).thenAnswer(invocation -> {
             JsonNode node = invocation.getArgument(0);
             List<String> out = new ArrayList<>();
             if (node != null && node.isArray()) {
-                node.forEach(element -> out.add(element.asText()));
+                node.forEach(element -> out.add(element.asString()));
             }
             return out;
         });
@@ -1709,7 +1732,7 @@ class Route53CfnProvisionerTest {
         verify(service).deleteHostedZone("Z123456789");
     }
 
-    private static final ObjectMapper MAPPER = new ObjectMapper();
+    private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
 
     private static StackResource trackedZone() {
         StackResource resource = new StackResource();

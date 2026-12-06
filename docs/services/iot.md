@@ -119,17 +119,21 @@ Status: configuration and a bounded SearchIndex subset.
 - A member of the wrong JSON type, or content after the JSON body, fails with `SerializationException`.
 - `DescribeIndex` reports `AWS_Things` and `AWS_ThingGroups` with the schema the modes select. The index is `ACTIVE` as soon as it is enabled: Floci has no `BUILDING` or `REBUILDING` window. A disabled index is `ResourceNotFoundException`, any other index name `InvalidRequestException`.
 
+### GetThingConnectivityData
+
+With connectivity indexing set to `STATUS`, `POST /things/{thingName}/connectivity-data` reads the registered thing's MQTT session in the caller's account and region. A thing that has never connected returns its name and `connected: false`. After a connection, the response includes the latest event timestamp in epoch seconds, the client ID, keep-alive duration, clean-session flag and disconnect reason. Requests with `includeSocketInformation: true` return the same connectivity data. Floci omits socket fields it does not track.
+
 ### SearchIndex
 
-`SearchIndex` (`POST /indices/search`) searches the things of the caller's account and region in the `AWS_Things` index, the default index name. Floci evaluates this part of the query language:
+`SearchIndex` (`POST /indices/search`) searches the things of the caller's account and region in the `AWS_Things` index, the default index name, or their thing groups in `AWS_ThingGroups`. Floci evaluates this part of the query language:
 
 - `field:value`. Values match case-insensitively, field names exactly: `attributes.Site:north` matches nothing when the attribute is named `site`.
 - `*` (any run of characters) and `?` (one character) inside a value, and `\` to escape one character. A quoted value such as `thingName:"x"` matches literally.
-- `field:*` matches the things that have the field. A bare `*` matches every thing.
+- `field:*` matches the documents that have the field. A bare `*` matches every document of the searched index.
 - `AND`, `OR` and `NOT` in upper case, their forms `&&`, `||` and `!`, a leading `-` for negation, and parentheses.
 - Precedence as measured on AWS: `NOT` binds tightest, then `AND`, then `OR`. Whitespace is an `AND` that binds looser than `OR`, so `a OR b c` means `(a OR b) AND c`.
 
-The fields are `thingName`, `thingId`, `thingTypeName`, `thingGroupNames` (direct memberships), `attributes.<name>`, `connectivity.connected`, `connectivity.clientId` and `connectivity.disconnectReason`.
+The fields of `AWS_Things` are `thingName`, `thingId`, `thingTypeName`, `thingGroupNames` (direct memberships), `attributes.<name>`, `connectivity.connected`, `connectivity.clientId` and `connectivity.disconnectReason`. The fields of `AWS_ThingGroups` are the members of a thing group document: `thingGroupName`, `thingGroupId`, `thingGroupDescription`, `parentGroupNames` and `attributes.<name>`. A field that belongs to the other index is the invalid field name AWS reports.
 
 Errors follow AWS, with AWS's messages. The body and member types are checked first, then the member constraints, then the index, then the query, then `nextToken`:
 
@@ -149,14 +153,15 @@ Syntax AWS accepts but Floci does not evaluate is refused with `InvalidQueryExce
 - field grouping (`field:(a OR b)`)
 - every `shadow.*` and `deviceDefender.*` field, and the `connectivity.*` fields Floci does not index (`timestamp`, `keepAliveDuration`, `cleanSession`, `sessionExpiry`, `version`), once its indexing is on. While that indexing is off the answer is AWS's `InvalidRequestException` above.
 
-Searching `AWS_ThingGroups` is refused with `InvalidRequestException` and `Floci does not support searching AWS_ThingGroups` while that index is enabled. While it is disabled the answer is AWS's `ResourceNotFoundException`.
+A search of `AWS_ThingGroups` reports the caller's thing groups in the `thingGroups` member AWS names for that index, and never fills `things`; a search of `AWS_Things` is the other way round. `shadow.*`, `deviceDefender.*` and `connectivity.*` are not fields of a group document, so there they are the invalid field name rather than the errors above. While the index is disabled the answer is AWS's `ResourceNotFoundException`.
 
 Results:
 
 - A thing has `thingName` and `thingId`, and `thingTypeName`, `thingGroupNames` and `attributes` only when it has them. `shadow` and `deviceDefender` are never returned: Floci keeps no indexed shadow document.
-- Things come in thing name order. AWS does not specify an order.
-- `maxResults` and `nextToken` page the results. Without `maxResults` every match comes in one page. The token marks the last thing returned, so the next page continues after it even when things before it were deleted, as on AWS. A token continues only the request that issued it: the same `queryString`, and `indexName` and `queryVersion` sent the same way, since an omitted member differs from its explicit default. `maxResults` may change between pages.
-- An index answers at once: a thing is searchable as soon as it is created, where AWS takes a few seconds.
+- A thing group has `thingGroupName` and `thingGroupId`, and `thingGroupDescription` and `attributes`, both read from its `thingGroupProperties`, only when it has them. `parentGroupNames` is never returned: Floci models static groups, so no group has a parent.
+- Things and thing groups come in their own name order. AWS does not specify an order.
+- `maxResults` and `nextToken` page the results. Without `maxResults` every match comes in one page. The token marks the last document returned, so the next page continues after it even when documents before it were deleted, as on AWS. A token continues only the request that issued it: the same `queryString`, and `indexName` and `queryVersion` sent the same way, since an omitted member differs from its explicit default. `maxResults` may change between pages.
+- An index answers at once: a thing or a thing group is searchable as soon as it is created, where AWS takes a few seconds.
 
 `connectivity` is returned while `thingConnectivityIndexingMode` is `STATUS`. It reports the embedded MQTT broker session whose client id is the thing name:
 
@@ -173,6 +178,20 @@ Current limitations:
 - `customFields` types are not applied to search: attribute values are matched as strings.
 - `connectivity.sessionExpiry` and the socket information of `filter.connectivity.includeSocketInformation` are not reported.
 - `managedFields` and `customFields` sent in the thing group configuration are checked (the custom fields for their types only) but not stored: `GetIndexingConfiguration` reports the managed fields the mode selects and no custom fields.
+
+## Software Package Catalog
+
+Status: control plane only.
+
+`CreatePackage`, `GetPackage`, `ListPackages`, `UpdatePackage`, `DeletePackage`, `CreatePackageVersion`, `GetPackageVersion`, `ListPackageVersions`, `UpdatePackageVersion`, `DeletePackageVersion`, `GetPackageConfiguration` and `UpdatePackageConfiguration` are served on the REST-JSON paths the AWS SDKs use. Packages, versions and the configuration are stored per account and Region.
+
+- A new version is `DRAFT`. `UpdatePackageVersion` with `PUBLISH` publishes a draft or deprecated version, and `DEPRECATE` deprecates a published one. `attributes`, `artifact` and `recipe` change only while the version is a draft.
+- Only a published or deprecated version can be a package's default version. The default version cannot be deleted, and a package cannot be deleted while it has versions.
+- `ListPackageVersions` lists the newest version first. `DeletePackageVersion` on a package that does not exist is refused with `ValidationException`; a missing version of an existing package, and `DeletePackage` on a missing package, succeed.
+- Packages and package versions take tags.
+- Requests must be signed for `iot`: an unsigned request, or one signed for another service, on `/packages` or `/package-configuration` is left to S3, so buckets of those names keep working.
+
+Limitations: artifacts are not read from S3, `clientToken` is not used for idempotency, the SBOM operations are not served, and `versionUpdateByJobsConfig` is stored but jobs do not update the `$package` shadow.
 
 ## Logging Options
 
@@ -359,6 +378,30 @@ Differences from AWS and limits:
 - A client id containing `#` or `+` gets no lifecycle events, as on AWS.
 - A broker shutdown publishes no disconnected events.
 - `connect_failed`, `subscribed` and `unsubscribed` events are not emitted.
+
+### Shared subscriptions
+
+A subscription to `$share/<share name>/<topic filter>`, over MQTT 3.1.1 or MQTT 5, joins the group
+that every subscription with the same share name and topic filter belongs to. As on AWS:
+
+- Each message whose topic the filter matches goes to one connected member of each group, chosen at
+  random, at the lower of the publish's and that member's subscription QoS.
+- The share name is required, holds no `/`, `+` or `#`, and is at most 128 characters. The topic
+  filter follows the ordinary filter rules and is at most 256 characters. Any other `$share/` filter
+  is refused in the `SUBACK`.
+- A shared subscription gets no retained message on subscribe.
+
+A client unsubscribes with the same `$share/...` filter, and `ListSubscriptions` reports it in that
+form. The AWS documentation describes neither.
+
+Differences from AWS and limits:
+
+- A group with no connected member gets nothing. AWS queues a QoS 1 message for the group when one of
+  its members has a persistent session.
+- AWS does not document the resource it checks `iot:Subscribe` against for a shared subscription.
+  Floci requires both `topicfilter/$share/<share name>/<topic filter>` and `topicfilter/<topic filter>`
+  to be allowed, so a deny on either refuses it, and a policy that allows only one is refused too.
+- The shared subscription quotas (subscribers per group, queued messages per group) are not enforced.
 
 ## Reserved Topics
 

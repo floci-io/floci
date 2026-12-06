@@ -1,17 +1,21 @@
 package io.floci.aws.services.sns;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ArrayNode;
-import com.fasterxml.jackson.databind.node.ObjectNode;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RegionResolver;
-import io.floci.aws.core.storage.InMemoryStorage;
 import io.floci.aws.services.sqs.SqsService;
 import io.floci.aws.services.sqs.SqsServiceFactory;
 import io.floci.aws.services.sqs.model.Message;
+import io.floci.aws.testing.ParallelLocks;
+import io.floci.core.storage.InMemoryStorage;
 import jakarta.ws.rs.core.Response;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.parallel.ResourceAccessMode;
+import org.junit.jupiter.api.parallel.ResourceLock;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ArrayNode;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.util.List;
 import java.util.Map;
@@ -25,13 +29,14 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  * (with InvalidParameterValue + SenderFault=true) instead of aborting the
  * whole batch with a top-level error.
  */
+@ResourceLock(value = ParallelLocks.PORTS, mode = ResourceAccessMode.READ)
 class SnsJsonHandlerPublishBatchTest {
 
     private static final String REGION = "us-east-1";
     private static final String ACCOUNT = "000000000000";
     private static final String BASE_URL = "http://localhost:4566";
 
-    private final ObjectMapper objectMapper = new ObjectMapper();
+    private final ObjectMapper objectMapper = JacksonConfig.jsonMapper();
     private SnsService snsService;
     private SqsService sqsService;
     private SnsJsonHandler handler;
@@ -87,12 +92,12 @@ class SnsJsonHandlerPublishBatchTest {
 
         assertTrue(failed.isArray() && failed.size() == 1, "exactly one entry must be in Failed");
         JsonNode failedEntry = failed.get(0);
-        assertEquals("bad", failedEntry.path("Id").asText());
-        assertEquals("InvalidParameterValue", failedEntry.path("Code").asText());
+        assertEquals("bad", failedEntry.path("Id").asString());
+        assertEquals("InvalidParameterValue", failedEntry.path("Code").asString());
         assertTrue(failedEntry.path("SenderFault").asBoolean(), "SenderFault must be true");
 
         assertTrue(successful.isArray() && successful.size() == 1, "exactly one entry must be in Successful");
-        assertEquals("good", successful.get(0).path("Id").asText());
+        assertEquals("good", successful.get(0).path("Id").asString());
 
         // Only the good entry should reach SQS
         List<Message> messages = sqsService.receiveMessage(

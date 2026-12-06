@@ -1,7 +1,6 @@
 package io.floci.aws.services.ssm;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.testing.CfnStackWaits;
 import io.floci.aws.testing.RestAssuredJsonUtils;
 import io.quarkus.test.junit.QuarkusTest;
@@ -16,6 +15,8 @@ import org.junit.jupiter.api.TestMethodOrder;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.Arguments;
 import org.junit.jupiter.params.provider.MethodSource;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
 
 import java.time.Duration;
 import java.util.ArrayList;
@@ -36,7 +37,7 @@ import static org.junit.jupiter.api.Assertions.assertTimeoutPreemptively;
 class SsmIntegrationTest {
 
     private static final String SSM_CONTENT_TYPE = "application/x-amz-json-1.1";
-    private static final ObjectMapper MAPPER = new ObjectMapper();
+    private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
 
     @BeforeAll
     static void configureRestAssured() {
@@ -645,76 +646,89 @@ class SsmIntegrationTest {
 
     @Test
     void document_createGetUpdateRoundTrip() {
-        // Create — mirrors LZA's session-manager-settings Lambda (DocumentType Session)
-        given()
-            .header("X-Amz-Target", "AmazonSSM.CreateDocument")
-            .contentType(SSM_CONTENT_TYPE)
-            .body("""
-                {
-                    "Name": "SSM-SessionManagerRunShell",
-                    "DocumentType": "Session",
-                    "Content": "{\\"schemaVersion\\":\\"1.0\\",\\"inputs\\":{\\"runAsEnabled\\":false}}"
-                }
-                """)
-        .when()
-            .post("/")
-        .then()
-            .statusCode(200)
-            .body("DocumentDescription.Name", equalTo("SSM-SessionManagerRunShell"))
-            .body("DocumentDescription.DocumentType", equalTo("Session"))
-            .body("DocumentDescription.DocumentVersion", equalTo("1"))
-            .body("DocumentDescription.Status", equalTo("Active"));
+        try {
+            // Create — mirrors LZA's session-manager-settings Lambda (DocumentType Session)
+            given()
+                .header("X-Amz-Target", "AmazonSSM.CreateDocument")
+                .contentType(SSM_CONTENT_TYPE)
+                .body("""
+                    {
+                        "Name": "SSM-SessionManagerRunShell",
+                        "DocumentType": "Session",
+                        "Content": "{\\"schemaVersion\\":\\"1.0\\",\\"inputs\\":{\\"runAsEnabled\\":false}}"
+                    }
+                    """)
+            .when()
+                .post("/")
+            .then()
+                .statusCode(200)
+                .body("DocumentDescription.Name", equalTo("SSM-SessionManagerRunShell"))
+                .body("DocumentDescription.DocumentType", equalTo("Session"))
+                .body("DocumentDescription.DocumentVersion", equalTo("1"))
+                .body("DocumentDescription.Status", equalTo("Active"));
 
-        given()
-            .header("X-Amz-Target", "AmazonSSM.GetDocument")
-            .contentType(SSM_CONTENT_TYPE)
-            .body("""
-                {
-                    "Name": "SSM-SessionManagerRunShell"
-                }
-                """)
-        .when()
-            .post("/")
-        .then()
-            .statusCode(200)
-            .body("Name", equalTo("SSM-SessionManagerRunShell"))
-            .body("DocumentType", equalTo("Session"))
-            .body("DocumentVersion", equalTo("1"))
-            .body("Content", containsString("runAsEnabled"));
+            given()
+                .header("X-Amz-Target", "AmazonSSM.GetDocument")
+                .contentType(SSM_CONTENT_TYPE)
+                .body("""
+                    {
+                        "Name": "SSM-SessionManagerRunShell"
+                    }
+                    """)
+            .when()
+                .post("/")
+            .then()
+                .statusCode(200)
+                .body("Name", equalTo("SSM-SessionManagerRunShell"))
+                .body("DocumentType", equalTo("Session"))
+                .body("DocumentVersion", equalTo("1"))
+                .body("Content", containsString("runAsEnabled"));
 
-        // Update with changed content bumps the version
-        given()
-            .header("X-Amz-Target", "AmazonSSM.UpdateDocument")
-            .contentType(SSM_CONTENT_TYPE)
-            .body("""
-                {
-                    "Name": "SSM-SessionManagerRunShell",
-                    "DocumentVersion": "$LATEST",
-                    "Content": "{\\"schemaVersion\\":\\"1.0\\",\\"inputs\\":{\\"runAsEnabled\\":true}}"
-                }
-                """)
-        .when()
-            .post("/")
-        .then()
-            .statusCode(200)
-            .body("DocumentDescription.DocumentVersion", equalTo("2"));
+            // Update with changed content bumps the version
+            given()
+                .header("X-Amz-Target", "AmazonSSM.UpdateDocument")
+                .contentType(SSM_CONTENT_TYPE)
+                .body("""
+                    {
+                        "Name": "SSM-SessionManagerRunShell",
+                        "DocumentVersion": "$LATEST",
+                        "Content": "{\\"schemaVersion\\":\\"1.0\\",\\"inputs\\":{\\"runAsEnabled\\":true}}"
+                    }
+                    """)
+            .when()
+                .post("/")
+            .then()
+                .statusCode(200)
+                .body("DocumentDescription.DocumentVersion", equalTo("2"));
 
-        // Update with identical content fails DuplicateDocumentContent
-        given()
-            .header("X-Amz-Target", "AmazonSSM.UpdateDocument")
-            .contentType(SSM_CONTENT_TYPE)
-            .body("""
-                {
-                    "Name": "SSM-SessionManagerRunShell",
-                    "DocumentVersion": "$LATEST",
-                    "Content": "{\\"schemaVersion\\":\\"1.0\\",\\"inputs\\":{\\"runAsEnabled\\":true}}"
-                }
-                """)
-        .when()
-            .post("/")
-        .then()
-            .statusCode(400)
-            .body("__type", equalTo("DuplicateDocumentContent"));
+            // Update with identical content fails DuplicateDocumentContent
+            given()
+                .header("X-Amz-Target", "AmazonSSM.UpdateDocument")
+                .contentType(SSM_CONTENT_TYPE)
+                .body("""
+                    {
+                        "Name": "SSM-SessionManagerRunShell",
+                        "DocumentVersion": "$LATEST",
+                        "Content": "{\\"schemaVersion\\":\\"1.0\\",\\"inputs\\":{\\"runAsEnabled\\":true}}"
+                    }
+                    """)
+            .when()
+                .post("/")
+            .then()
+                .statusCode(400)
+                .body("__type", equalTo("DuplicateDocumentContent"));
+        } finally {
+            given()
+                .header("X-Amz-Target", "AmazonSSM.DeleteDocument")
+                .contentType(SSM_CONTENT_TYPE)
+                .body("""
+                    { "Name": "SSM-SessionManagerRunShell" }
+                    """)
+            .when()
+                .post("/")
+            .then()
+                .statusCode(200);
+        }
     }
 
     // ── Document parameter validation (botocore: DocumentName ^[a-zA-Z0-9_\-.]{3,128}$) ──
@@ -2622,14 +2636,14 @@ class SsmIntegrationTest {
                         "Delete " + base + "/a",
                         "Create " + base + "/b", "Delete " + base + "/b",
                         "Create " + base + "/cfn", "Delete " + base + "/cfn"),
-                received.stream().map(e -> e.at("/detail/operation").asText() + " " + e.at("/detail/name").asText())
+                received.stream().map(e -> e.at("/detail/operation").asString() + " " + e.at("/detail/name").asString())
                         .toList());
         JsonNode created = received.getFirst();
-        assertEquals("aws.ssm", created.path("source").asText());
-        assertEquals("Parameter Store Change", created.path("detail-type").asText());
-        assertEquals(arn, created.at("/resources/0").asText());
-        assertEquals("us-east-1", created.path("region").asText());
-        assertFalse(created.path("account").asText().isEmpty());
+        assertEquals("aws.ssm", created.path("source").asString());
+        assertEquals("Parameter Store Change", created.path("detail-type").asString());
+        assertEquals(arn, created.at("/resources/0").asString());
+        assertEquals("us-east-1", created.path("region").asString());
+        assertFalse(created.path("account").asString().isEmpty());
         assertEquals(MAPPER.readTree("{\"operation\":\"Create\",\"name\":\"" + base + "/a\",\"type\":\"String\","
                 + "\"description\":\"d\"}"), created.path("detail"));
         assertEquals(MAPPER.readTree("{\"operation\":\"LabelParameterVersion\",\"name\":\"" + base + "/a\","

@@ -1,13 +1,17 @@
 package io.floci.aws.services.iot;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ObjectNode;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.config.TlsCertificateManager;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RegionResolver;
-import io.floci.aws.core.storage.InMemoryStorage;
+import io.floci.aws.testing.ParallelLocks;
+import io.floci.core.storage.InMemoryStorage;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.parallel.ResourceAccessMode;
+import org.junit.jupiter.api.parallel.ResourceLock;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.util.concurrent.atomic.AtomicBoolean;
 
@@ -29,13 +33,14 @@ import static org.mockito.Mockito.when;
  * no service lock held; an ENDPOINT configuration, the AWS-managed configurations, a rejected
  * request and every later operation register nothing.
  */
+@ResourceLock(value = ParallelLocks.PORTS, mode = ResourceAccessMode.READ)
 class IotDomainConfigurationTlsServiceTest {
 
     private static final String REGION = "us-east-1";
     private static final String CERTIFICATE_ARN =
             "arn:aws:acm:us-east-1:000000000000:certificate/11111111-1111-1111-1111-111111111111";
 
-    private final ObjectMapper mapper = new ObjectMapper();
+    private final ObjectMapper mapper = JacksonConfig.jsonMapper();
     private final TlsCertificateManager certificateManager = mock(TlsCertificateManager.class);
     private final IotDomainConfigurationService service = new IotDomainConfigurationService(
             new InMemoryStorage<>(), new RegionResolver(REGION, "000000000000"), endpointConfig(), certificateManager);

@@ -1,10 +1,7 @@
 package io.floci.aws.services.codeartifact;
 
-import com.fasterxml.jackson.core.exc.StreamConstraintsException;
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ObjectNode;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.ServiceConfigAccess;
 import io.floci.aws.services.codeartifact.CodeArtifactService.AuthorizationTokenScope;
 import io.vertx.core.Context;
@@ -17,7 +14,6 @@ import io.vertx.core.http.HttpClientOptions;
 import io.vertx.core.http.HttpClientRequest;
 import io.vertx.core.http.HttpClientResponse;
 import io.vertx.core.http.HttpMethod;
-import io.vertx.core.http.HttpServerRequest;
 import io.vertx.core.http.RequestOptions;
 import io.vertx.core.streams.ReadStream;
 import io.vertx.ext.web.Router;
@@ -26,6 +22,10 @@ import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.enterprise.event.Observes;
 import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
+import tools.jackson.core.JacksonException;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.io.BufferedInputStream;
 import java.io.IOException;
@@ -139,10 +139,14 @@ public class CodeArtifactNpmDataPlane {
         }
         NpmUse use = new NpmUse(npmRepositoryId);
         AtomicReference<Runnable> cleanupOnClose = new AtomicReference<>(() -> { });
-        context.response().endHandler(ignored -> use.responseDone());
-        context.response().closeHandler(ignored -> {
+        // Through the routing context, never response().endHandler/closeHandler: the first
+        // addEndHandler (the publish path adds one) replaces the response's own handlers, which
+        // would lose this release and pin the repository's Verdaccio container for good.
+        context.addEndHandler(ended -> {
             use.responseDone();
-            cleanupOnClose.get().run();
+            if (ended.failed()) {
+                cleanupOnClose.get().run();
+            }
         });
 
         if (isPublish(context.request().method(), npmRequest.rest())) {
@@ -177,8 +181,8 @@ public class CodeArtifactNpmDataPlane {
             PackageIdentity identity = packumentTarget.get();
             boolean fullMetadata = !acceptsCorgi(context.request().getHeader("Accept"));
             use.retain();
-            vertx.<ObjectNode>executeBlocking(promise -> promise.complete(mergedPackumentFromEitherSource(tokenScope,
-                    npmRequest, repoId, identity, fullMetadata)), false).onComplete(
+            vertx.<ObjectNode>executeBlocking(() -> mergedPackumentFromEitherSource(tokenScope,
+                    npmRequest, repoId, identity, fullMetadata), false).onComplete(
                     mergeResult -> {
                         if (mergeResult.succeeded() && mergeResult.result() != null) {
                             context.request().resume();
@@ -224,12 +228,12 @@ public class CodeArtifactNpmDataPlane {
         Optional<PackageIdentity> unpublishTarget = nativeUnpublishTarget(context.request().method(),
                 npmRequest.rest());
         use.retain();
-        vertx.<String>executeBlocking(promise -> {
+        vertx.<String>executeBlocking(() -> {
             tarballTarget.ifPresent(target -> {
                 tryImportMissingTarball(tokenScope, npmRequest, repoId, target);
                 blockIfArchived(tokenScope, npmRequest, repoId, target);
             });
-            promise.complete(ensureBackendReady(repoId, npmRequest));
+            return ensureBackendReady(repoId, npmRequest);
         }).onComplete(result -> {
             if (result.failed()) {
                 context.request().resume();
@@ -269,9 +273,9 @@ public class CodeArtifactNpmDataPlane {
 
         void done() {
             if (references.decrementAndGet() == 0) {
-                vertx.<Void>executeBlocking(promise -> {
+                vertx.<Void>executeBlocking(() -> {
                     verdaccioClient.endUse(repoId);
-                    promise.complete();
+                    return null;
                 }, false).onFailure(error -> LOG.warnv(error, "Could not end npm sidecar use for {0}", repoId));
             }
         }
@@ -565,8 +569,8 @@ public class CodeArtifactNpmDataPlane {
                         pipelineDone.run();
                         return;
                     }
-                    vertx.<String>executeBlocking(promise ->
-                                    promise.complete(ensureBackendReady(npmRepositoryId, npmRequest)), false)
+                    vertx.<String>executeBlocking(() ->
+                                    ensureBackendReady(npmRepositoryId, npmRequest), false)
                             .onComplete(readyResult -> {
                                 if (readyResult.failed()) {
                                     finish.run();
@@ -575,9 +579,8 @@ public class CodeArtifactNpmDataPlane {
                                     return;
                                 }
                                 String backendBaseUrl = readyResult.result();
-                                vertx.<RepublishCheck>executeBlocking(promise ->
-                                                promise.complete(checkRepublish(backendBaseUrl, npmRequest, path,
-                                                        scope)),
+                                vertx.<RepublishCheck>executeBlocking(() ->
+                                                checkRepublish(backendBaseUrl, npmRequest, path, scope),
                                                 false)
                                         .onComplete(checkResult -> {
                                             if (context.response().closed()) {
@@ -814,7 +817,7 @@ public class CodeArtifactNpmDataPlane {
         NpmPublishEnvelopeScanner.Envelope envelope;
         try (InputStream in = new BufferedInputStream(Files.newInputStream(Path.of(spoolPath)))) {
             envelope = NpmPublishEnvelopeScanner.scan(in);
-        } catch (StreamConstraintsException e) {
+        } catch (NpmPublishEnvelopeScanner.LimitExceeded e) {
             LOG.debugv(e, "Publish for {0}/{1} is not a confirmable republish: {2}",
                     npmRequest.domain(), npmRequest.repository(), e.getMessage());
             // Raised by Greptile's review: forwarding unconditionally on any scan failure, as
@@ -837,7 +840,7 @@ public class CodeArtifactNpmDataPlane {
             NpmPublishEnvelopeScanner.Envelope lenientEnvelope;
             try (InputStream in = new BufferedInputStream(Files.newInputStream(Path.of(spoolPath)))) {
                 lenientEnvelope = NpmPublishEnvelopeScanner.scanLeniently(in);
-            } catch (IOException lenientFailure) {
+            } catch (IOException | JacksonException lenientFailure) {
                 return new RepublishCheck(false, 0L, identity, Map.of(),
                         "Could not determine which version(s) this publish names.", Map.of());
             }
@@ -860,7 +863,7 @@ public class CodeArtifactNpmDataPlane {
             }
             return new RepublishCheck(false, lenientTotalAttachmentBytes, identity, lenientReadmeByVersion, null,
                     lenientBeforeRevisionByVersion);
-        } catch (IOException e) {
+        } catch (IOException | JacksonException e) {
             LOG.debugv(e, "Publish for {0}/{1} is not a confirmable republish: {2}",
                     npmRequest.domain(), npmRequest.repository(), e.getMessage());
             return new RepublishCheck(false, 0L, identity, Map.of(), null, Map.of());
@@ -925,7 +928,7 @@ public class CodeArtifactNpmDataPlane {
         }
         for (Map.Entry<String, String> tag : envelope.distTags().entrySet()) {
             JsonNode storedTag = stored.path("dist-tags").get(tag.getKey());
-            if (storedTag == null || !storedTag.asText("").equals(tag.getValue())) {
+            if (storedTag == null || !JsonNodes.asText(storedTag, "").equals(tag.getValue())) {
                 return false;
             }
         }
@@ -938,8 +941,8 @@ public class CodeArtifactNpmDataPlane {
             String filename = tarballFilename(sent.tarball());
             JsonNode storedVersion = stored.path("versions").get(entry.getKey());
             if (storedVersion == null
-                    || !filename.equals(tarballFilename(storedVersion.path("dist").path("tarball").asText("")))
-                    || !sent.integrity().equals(storedVersion.path("dist").path("integrity").asText(""))) {
+                    || !filename.equals(tarballFilename(JsonNodes.asText(storedVersion.path("dist").path("tarball"), "")))
+                    || !sent.integrity().equals(JsonNodes.asText(storedVersion.path("dist").path("integrity"), ""))) {
                 return false;
             }
             NpmPublishEnvelopeScanner.Attachment attachment = envelope.attachments().get(filename);
@@ -1069,7 +1072,7 @@ public class CodeArtifactNpmDataPlane {
                     // getting this wrong (stalling every request on this event loop, not just this
                     // one) is high enough that "it happens to be cheap today" is not a reason to
                     // call a synchronized service method straight from a response callback.
-                    vertx.<Void>executeBlocking(promise -> {
+                    vertx.<Void>executeBlocking(() -> {
                         if (needsBytes) {
                             service.recordContainerBackedAssetBytes(scope.region(), domain, scope.owner(),
                                     repository, "npm", identity.namespace(), identity.packageName(),
@@ -1095,7 +1098,7 @@ public class CodeArtifactNpmDataPlane {
                                             identity.packageName(), version,
                                             beforeRevisionByVersion.get(version)));
                         }
-                        promise.complete();
+                        return null;
                     }, false).onComplete(result -> {
                         if (result.failed()) {
                             LOG.warnv(result.cause(), "Could not record npm publish bookkeeping for {0}/{1} "

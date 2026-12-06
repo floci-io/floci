@@ -131,6 +131,35 @@ class IotMqttTopicAuthorizationIntegrationTest {
         }
     }
 
+    /** A shared subscription needs iot:Subscribe on both its $share/ filter and its plain filter. */
+    @Test
+    void mqtt5SharedSubscribeIsRefusedWhenEitherItsSharedOrItsPlainFilterIsDenied() throws Exception {
+        String prefix = "shared/" + System.nanoTime();
+        IotDeviceIdentity device = IotDeviceIdentity.provision(true, cleanup);
+        device.attachNewPolicy("{\"Version\":\"2012-10-17\",\"Statement\":["
+                + "{\"Effect\":\"Allow\",\"Action\":[\"iot:Connect\",\"iot:Subscribe\",\"iot:Receive\"],\"Resource\":\"*\"},"
+                + "{\"Effect\":\"Deny\",\"Action\":\"iot:Subscribe\",\"Resource\":["
+                + "\"arn:aws:iot:*:*:topicfilter/" + prefix + "/secret/*\","
+                + "\"arn:aws:iot:*:*:topicfilter/$share/blocked/*\"]}]}", cleanup);
+        MqttAsyncClient client = connectV5(device, "shared-" + System.nanoTime(), new DisconnectRecorder());
+        try {
+            IMqttToken plainDenied = client.subscribe("$share/workers/" + prefix + "/secret/data", 1);
+            plainDenied.waitForCompletion(10_000);
+            assertEquals(NOT_AUTHORIZED, plainDenied.getReasonCodes()[0]);
+
+            IMqttToken sharedDenied = client.subscribe("$share/blocked/" + prefix + "/open/data", 1);
+            sharedDenied.waitForCompletion(10_000);
+            assertEquals(NOT_AUTHORIZED, sharedDenied.getReasonCodes()[0]);
+
+            IMqttToken allowed = client.subscribe("$share/workers/" + prefix + "/open/data", 1);
+            allowed.waitForCompletion(10_000);
+            assertEquals(1, allowed.getReasonCodes()[0]);
+            assertTrue(client.isConnected());
+        } finally {
+            closeV5(client);
+        }
+    }
+
     @Test
     void mqtt5DeniedQos0PublishIsDisconnectedNotAuthorized() throws Exception {
         String thing = "a" + System.nanoTime();

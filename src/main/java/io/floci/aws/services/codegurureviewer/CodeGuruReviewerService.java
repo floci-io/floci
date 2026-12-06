@@ -1,19 +1,20 @@
 package io.floci.aws.services.codegurureviewer;
 
-import com.fasterxml.jackson.core.type.TypeReference;
-import com.fasterxml.jackson.databind.JsonNode;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.PaginatedResult;
 import io.floci.aws.core.common.Pagination;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.TagHandler;
-import io.floci.aws.core.storage.StorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
 import io.floci.aws.services.codegurureviewer.model.RepositoryAssociation;
+import io.floci.core.storage.StorageBackend;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
+import tools.jackson.core.type.TypeReference;
+import tools.jackson.databind.JsonNode;
 
 import java.time.Instant;
 import java.util.Comparator;
@@ -204,6 +205,21 @@ public class CodeGuruReviewerService implements TagHandler {
      * operations declare {@code NotFoundException}, so the lookup is repeated here with the
      * error code the tag path's model actually names.
      */
+    /**
+     * The tags of the association {@code arn} names, read in the ARN's Region, the caller's for an ARN that leaves it
+     * out, which IAM gives a condition on a resource's tags; empty for any other ARN, or one it does not hold.
+     */
+    public Map<String, String> storedTags(String arn) {
+        if (!AwsArnUtils.isArnFor(arn, "codeguru-reviewer")
+                || !AwsArnUtils.parse(arn).resource().startsWith(ARN_RESOURCE_PREFIX)) {
+            return Map.of();
+        }
+        return associations.get(lookupKey(arn, regionResolver.getRegion()))
+                .filter(association -> arn.equals(association.getAssociationArn()))
+                .map(RepositoryAssociation::getTags)
+                .orElse(Map.of());
+    }
+
     private RepositoryAssociation forTagging(String arn, String region) {
         return associations.get(lookupKey(arn, region))
                 .orElseThrow(() -> new AwsException("ResourceNotFoundException",
@@ -298,7 +314,7 @@ public class CodeGuruReviewerService implements TagHandler {
         if (value == null || value.isNull()) {
             return null;
         }
-        return value.asText();
+        return JsonNodes.asText(value);
     }
 
     private AwsException associationNotFound(String associationArn) {

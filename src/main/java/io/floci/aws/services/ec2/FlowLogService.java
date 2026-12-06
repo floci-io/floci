@@ -1,10 +1,9 @@
 package io.floci.aws.services.ec2;
 
-import com.fasterxml.jackson.core.type.TypeReference;
 import io.floci.aws.core.common.AvailabilityZoneIds;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
-import io.floci.aws.core.storage.StorageBackend;
+import io.floci.aws.core.common.Gzip;
 import io.floci.aws.core.storage.StorageFactory;
 import io.floci.aws.services.ec2.model.FlowLog;
 import io.floci.aws.services.ec2.model.Instance;
@@ -13,14 +12,15 @@ import io.floci.aws.services.ec2.model.NetworkInterface;
 import io.floci.aws.services.ec2.model.Reservation;
 import io.floci.aws.services.ec2.model.VpcEndpoint;
 import io.floci.aws.services.s3.S3Service;
+import io.floci.core.storage.StorageBackend;
 import io.quarkus.runtime.ShutdownEvent;
 import io.quarkus.runtime.StartupEvent;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.enterprise.event.Observes;
 import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
+import tools.jackson.core.type.TypeReference;
 
-import java.io.ByteArrayOutputStream;
 import java.nio.charset.StandardCharsets;
 import java.time.Instant;
 import java.time.ZoneOffset;
@@ -37,7 +37,6 @@ import java.util.concurrent.ThreadLocalRandom;
 import java.util.concurrent.TimeUnit;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
-import java.util.zip.GZIPOutputStream;
 
 import static io.floci.aws.services.ec2.Ec2Ids.randomHex;
 
@@ -159,15 +158,23 @@ public class FlowLogService {
                                  String logDestination, String deliverLogsPermissionArn,
                                  String logFormat, int maxAggregationInterval) {
         return createFlowLog(region, resourceId, resourceType, trafficType, logDestinationType,
-                logDestination, null, deliverLogsPermissionArn, logFormat, maxAggregationInterval);
+                logDestination, null, deliverLogsPermissionArn, logFormat, maxAggregationInterval,
+                null, null, null);
+    }
+
+    /** The file format a flow log reports when none was sent. */
+    public static String effectiveFileFormat(String fileFormat) {
+        return fileFormat != null && !fileFormat.isBlank() ? fileFormat : "plain-text";
     }
 
     public FlowLog createFlowLog(String region, String resourceId, String resourceType,
                                  String trafficType, String logDestinationType,
                                  String logDestination, String logGroupName,
                                  String deliverLogsPermissionArn,
-                                 String logFormat, int maxAggregationInterval) {
-        String groupName = logGroupName != null ? logGroupName : logGroupFromArn(logDestination);
+                                 String logFormat, int maxAggregationInterval,
+                                 String fileFormat, Boolean hiveCompatiblePartitions,
+                                 Boolean perHourPartition) {
+        String groupName = effectiveLogGroupName(logDestination, logGroupName);
         FlowLog fl = new FlowLog();
         fl.setFlowLogId("fl-" + randomHex(17));
         fl.setResourceId(resourceId);
@@ -180,6 +187,13 @@ public class FlowLogService {
         fl.setBucketName(bucketFromArn(logDestination));
         fl.setLogFormat(logFormat);
         fl.setMaxAggregationInterval(maxAggregationInterval);
+        // AWS reports options only for an s3 destination, with plain-text/false/false when none were sent.
+        boolean s3 = "s3".equals(fl.getLogDestinationType());
+        if (s3 || fileFormat != null || hiveCompatiblePartitions != null || perHourPartition != null) {
+            fl.setDestinationFileFormat(effectiveFileFormat(fileFormat));
+            fl.setHiveCompatiblePartitions(Boolean.TRUE.equals(hiveCompatiblePartitions));
+            fl.setPerHourPartition(Boolean.TRUE.equals(perHourPartition));
+        }
         fl.setRegion(region);
         fl.setAccountId(ec2Service.callerAccountId());
         flowLogs.put(fl.getFlowLogId(), fl);
@@ -328,7 +342,7 @@ public class FlowLogService {
             }
         }
 
-        byte[] gz = gzip(sb.toString());
+        byte[] gz = Gzip.compress(sb.toString().getBytes(StandardCharsets.UTF_8));
         String key = s3Key(fl, now);
         try {
             s3Service.putObject(fl.getBucketName(), key, gz, "application/octet-stream",
@@ -570,18 +584,6 @@ public class FlowLogService {
                 fl.getAccountId(), fl.getRegion(), datePath, file);
     }
 
-    private static byte[] gzip(String content) {
-        try {
-            ByteArrayOutputStream bos = new ByteArrayOutputStream();
-            try (GZIPOutputStream gz = new GZIPOutputStream(bos)) {
-                gz.write(content.getBytes(StandardCharsets.UTF_8));
-            }
-            return bos.toByteArray();
-        } catch (Exception e) {
-            throw new RuntimeException("gzip failed", e);
-        }
-    }
-
     /**
      * The LogDestinationType a flow log gets: the requested one, else cloud-watch-logs when a log
      * group is named directly or by a CloudWatch Logs ARN, else s3. CloudFormation compares an
@@ -592,7 +594,12 @@ public class FlowLogService {
         if (logDestinationType != null && !logDestinationType.isBlank()) {
             return logDestinationType;
         }
-        return logGroupName != null || logGroupFromArn(logDestination) != null ? "cloud-watch-logs" : "s3";
+        return effectiveLogGroupName(logDestination, logGroupName) != null ? "cloud-watch-logs" : "s3";
+    }
+
+    /** The effective group for both creation and CloudFormation's unchanged-configuration check. */
+    public static String effectiveLogGroupName(String logDestination, String logGroupName) {
+        return logGroupName != null ? logGroupName : logGroupFromArn(logDestination);
     }
 
     /**

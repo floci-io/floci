@@ -3,12 +3,13 @@ package io.floci.aws.services.cloudwatch.logs;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
-import io.floci.aws.core.storage.InMemoryStorage;
 import io.floci.aws.services.cloudwatch.logs.model.LogEvent;
 import io.floci.aws.services.cloudwatch.logs.model.LogGroup;
 import io.floci.aws.services.cloudwatch.logs.model.LogStream;
+import io.floci.aws.services.cloudwatch.logs.model.ResourcePolicy;
 import io.floci.aws.services.cloudwatch.logs.model.SubscriptionFilter;
 import io.floci.aws.testing.ThreadStates;
+import io.floci.core.storage.InMemoryStorage;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
@@ -24,6 +25,11 @@ import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
+import java.util.concurrent.Callable;
+import java.util.concurrent.CyclicBarrier;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Predicate;
@@ -2280,5 +2286,69 @@ class CloudWatchLogsServiceTest {
 
         assertEquals(0, atStart.events().size());
         assertEquals("b/0", atStart.nextBackwardToken(), "token must echo back to signal start of stream");
+    }
+
+    private static final String DOC = "{\"Version\":\"2012-10-17\",\"Statement\":[]}";
+    private static final String POLICY_ARN = "arn:aws:logs:us-east-1:000000000000:log-group:rp";
+
+    @Test
+    void supersededRevisionIsAConflictUntilTheStoreIsCleared() {
+        service.createLogGroup("rp", null, null, REGION);
+        String first = service.putResourcePolicy(null, DOC, POLICY_ARN, null, REGION).getRevisionId();
+        service.putResourcePolicy(null, DOC, POLICY_ARN, first, REGION);
+        assertEquals("OperationAbortedException", assertThrows(AwsException.class,
+                () -> service.putResourcePolicy(null, DOC, POLICY_ARN, first, REGION)).getErrorCode());
+        service.clear();
+        assertEquals("InvalidParameterException", assertThrows(AwsException.class,
+                () -> service.putResourcePolicy(null, DOC, POLICY_ARN, first, REGION)).getErrorCode());
+    }
+
+    @Test
+    void anAccountPolicyNamedLikeAScopedStorageKeyDoesNotCollideWithTheScopedPolicy() {
+        service.createLogGroup("rp", null, null, REGION);
+        ResourcePolicy scoped = service.putResourcePolicy(null, DOC, POLICY_ARN, null, REGION);
+        service.putResourcePolicy(":" + POLICY_ARN, DOC, null, null, REGION);
+        assertEquals(scoped.getRevisionId(), service.describeResourcePolicies(true, POLICY_ARN, REGION)
+                .get(0).getRevisionId());
+        assertEquals(1, service.describeResourcePolicies(false, null, REGION).size());
+    }
+
+    @Test
+    void revisionIssuedInOneRegionIsNeverIssuedInAnother() {
+        service.createLogGroup("rp", null, null, REGION);
+        service.createLogGroup("rp", null, null, "eu-west-1");
+        String issued = service.putResourcePolicy(null, DOC, POLICY_ARN, null, REGION).getRevisionId();
+        String euArn = POLICY_ARN.replace(REGION, "eu-west-1");
+        service.putResourcePolicy(null, DOC, euArn, null, "eu-west-1");
+        assertEquals("InvalidParameterException", assertThrows(AwsException.class,
+                () -> service.putResourcePolicy(null, DOC, euArn, issued, "eu-west-1")).getErrorCode());
+    }
+
+    @Test
+    @Timeout(60)
+    void twoPutsWithTheSameExpectedRevisionCannotBothSucceed() throws Exception {
+        ExecutorService pool = Executors.newFixedThreadPool(2);
+        try {
+            for (int round = 0; round < 300; round++) {
+                String arn = POLICY_ARN + round;
+                service.createLogGroup("rp" + round, null, null, REGION);
+                String current = service.putResourcePolicy(null, DOC, arn, null, REGION).getRevisionId();
+                CyclicBarrier start = new CyclicBarrier(2);
+                Callable<Boolean> put = () -> {
+                    start.await();
+                    try {
+                        service.putResourcePolicy(null, DOC, arn, current, REGION);
+                        return true;
+                    } catch (AwsException e) {
+                        return false;
+                    }
+                };
+                Future<Boolean> a = pool.submit(put);
+                Future<Boolean> b = pool.submit(put);
+                assertEquals(1, (a.get() ? 1 : 0) + (b.get() ? 1 : 0), "round " + round);
+            }
+        } finally {
+            pool.shutdownNow();
+        }
     }
 }

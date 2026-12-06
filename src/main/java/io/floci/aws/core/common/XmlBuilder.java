@@ -113,6 +113,45 @@ public final class XmlBuilder {
         return s;
     }
 
+    /**
+     * {@code s} with each character an XML 1.0 document cannot carry ({@link #isForbiddenAt}) replaced by U+FFFD, for
+     * a value a client wrote that may carry one, such as a metric label. Null stays null.
+     */
+    public static String cleaned(String s) {
+        if (s == null) {
+            return null;
+        }
+        StringBuilder out = null;
+        for (int i = 0; i < s.length(); i++) {
+            boolean forbidden = isForbiddenAt(s, i);
+            if (forbidden && out == null) {
+                out = new StringBuilder(s.length());
+                out.append(s, 0, i);
+            }
+            if (out != null) {
+                out.append(forbidden ? '\uFFFD' : s.charAt(i));
+            }
+        }
+        return out == null ? s : out.toString();
+    }
+
+    /**
+     * Whether the character at {@code index} cannot appear in an XML 1.0 document, escaped or not:
+     * a control character other than tab, line feed and carriage return, U+FFFE, U+FFFF, or a
+     * surrogate without its pair. {@link #escape} leaves these as they are, so a value that may
+     * carry one is cleaned before it is written.
+     */
+    public static boolean isForbiddenAt(String s, int index) {
+        char c = s.charAt(index);
+        if (Character.isHighSurrogate(c)) {
+            return index + 1 == s.length() || !Character.isLowSurrogate(s.charAt(index + 1));
+        }
+        if (Character.isLowSurrogate(c)) {
+            return index == 0 || !Character.isHighSurrogate(s.charAt(index - 1));
+        }
+        return (c < ' ' && c != '\t' && c != '\n' && c != '\r') || c == '\uFFFE' || c == '\uFFFF';
+    }
+
     /** Appends {@code s} from {@code from} with the XML special characters replaced, in runs. */
     private static void appendEscaped(StringBuilder out, String s, int from) {
         int len = s.length();

@@ -3,20 +3,24 @@ package io.floci.aws.services.lambda.launcher;
 import com.github.dockerjava.api.DockerClient;
 import com.github.dockerjava.api.command.ExecCreateCmd;
 import com.github.dockerjava.api.exception.NotFoundException;
+import com.github.dockerjava.transport.DockerHttpClient;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.Digests;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.docker.ContainerBuilder;
+import io.floci.aws.core.common.docker.ContainerExitWatcher;
 import io.floci.aws.core.common.docker.ContainerLifecycleManager;
 import io.floci.aws.core.common.docker.ContainerLogStreamer;
 import io.floci.aws.core.common.docker.ContainerSpec;
 import io.floci.aws.core.common.docker.ContainerStorageHelper;
+import io.floci.aws.core.common.docker.DockerCapacityExceededException;
+import io.floci.aws.core.common.docker.DockerExitEvents;
 import io.floci.aws.core.common.docker.DockerHostResolver;
 import io.floci.aws.core.common.docker.DockerPlatforms;
-import io.floci.aws.core.common.docker.LaunchedContainerAwsEnv;
 import io.floci.aws.core.common.docker.RetryingTarCopier;
 import io.floci.aws.core.common.docker.StreamingDocker;
+import io.floci.aws.services.common.container.LaunchedContainerAwsEnv;
 import io.floci.aws.services.ec2.Ec2Service;
 import io.floci.aws.services.ecr.registry.EcrRegistryManager;
 import io.floci.aws.services.iam.model.SessionCreds;
@@ -121,6 +125,7 @@ public class ContainerLauncher implements LambdaRuntimeLauncher {
     private final ContainerBuilder containerBuilder;
     private final ContainerLifecycleManager lifecycleManager;
     private final DockerClient streamingDocker;
+    private final DockerHttpClient controlPlaneHttp;
     private final ContainerLogStreamer logStreamer;
     private final ImageResolver imageResolver;
     private final RuntimeApiServerFactory runtimeApiServerFactory;
@@ -132,6 +137,8 @@ public class ContainerLauncher implements LambdaRuntimeLauncher {
     private final LaunchedContainerAwsEnv awsEnv;
     private final LambdaExecutionRoleCredentials executionRoleCredentials;
     private final Ec2Service ec2Service;
+    /** When off, each container's exit is watched with its own wait stream (ContainerExitWatcher). */
+    private final DockerExitEvents exitEvents;
     private final LambdaContainerReconciler containerReconciler;
     /** The VPC address each VpcConfig function's container holds, returned once it is removed. */
     private final Map<String, VpcLease> vpcLeases = new ConcurrentHashMap<>();
@@ -140,6 +147,7 @@ public class ContainerLauncher implements LambdaRuntimeLauncher {
     public ContainerLauncher(ContainerBuilder containerBuilder,
                              ContainerLifecycleManager lifecycleManager,
                              @StreamingDocker DockerClient streamingDocker,
+                             DockerHttpClient controlPlaneHttp,
                              ContainerLogStreamer logStreamer,
                              ImageResolver imageResolver,
                              RuntimeApiServerFactory runtimeApiServerFactory,
@@ -150,10 +158,13 @@ public class ContainerLauncher implements LambdaRuntimeLauncher {
                              LambdaLayerService layerService,
                              LaunchedContainerAwsEnv awsEnv,
                              LambdaExecutionRoleCredentials executionRoleCredentials,
-                             Ec2Service ec2Service) {
+                             Ec2Service ec2Service,
+                             DockerExitEvents exitEvents) {
+        this.exitEvents = exitEvents;
         this.containerBuilder = containerBuilder;
         this.lifecycleManager = lifecycleManager;
         this.streamingDocker = streamingDocker;
+        this.controlPlaneHttp = controlPlaneHttp;
         this.logStreamer = logStreamer;
         this.imageResolver = imageResolver;
         this.runtimeApiServerFactory = runtimeApiServerFactory;
@@ -278,9 +289,10 @@ public class ContainerLauncher implements LambdaRuntimeLauncher {
         if (awsConfigPath.isEmpty()) {
             roleCredentials = executionRoleCredentials.forFunction(fn);
         }
+        boolean useEmbeddedDns = dockerFlags.dnsServers().isEmpty();
         env.addAll(awsEnv.sdkBaselineEnv(lambdaRegion,
                 awsConfigPath.isPresent() ? Optional.of("/opt/aws-config") : Optional.empty(),
-                awsEnv.flociEndpoint(dockerFlags.dnsServers().isEmpty()), roleCredentials, lambdaAccountId));
+                awsEnv.flociEndpoint(useEmbeddedDns), roleCredentials, lambdaAccountId));
         LambdaRuntimeEnv.addFunctionEnvironment(env, fn, roleCredentials.isPresent());
         if (provisioned) {
             env.removeIf(value -> value.startsWith("AWS_LAMBDA_INITIALIZATION_TYPE="));
@@ -307,6 +319,12 @@ public class ContainerLauncher implements LambdaRuntimeLauncher {
         // A container image's runtime is its own, Java as likely as any.
         if (isJavaRuntime(fn.getRuntime()) || "Image".equals(fn.getPackageType())) {
             specBuilder.withJavaTrustStore();
+        }
+        // A managed runtime reads the CA bundle's variables, or the Java trust store above, so its SDK can name
+        // Floci over https as it names AWS, and the URLs it presigns are https too. A custom runtime or a
+        // container image may run a binary that reads neither, a native image say, so it keeps http.
+        if (!"Image".equals(fn.getPackageType()) && fn.getRuntime() != null && !isProvidedRuntime(fn.getRuntime())) {
+            awsEnv.httpsFlociEndpoint(useEmbeddedDns).ifPresent(specBuilder::withHttpsFlociEndpoint);
         }
 
         // Inject extra hosts entries into the container if present. Split on the FIRST
@@ -453,14 +471,28 @@ public class ContainerLauncher implements LambdaRuntimeLauncher {
         if ("Image".equals(fn.getPackageType())) {
             List<String> mountPaths = fn.getFileSystemConfigs() == null ? List.of()
                     : fn.getFileSystemConfigs().stream().map(LambdaFileSystemConfig::getLocalMountPath).toList();
-            WorkingDirectoryAccess.requireLambdaUserCanEnter(dockerClient, containerId, mountPaths);
+            WorkingDirectoryAccess.requireLambdaUserCanEnter(dockerClient, controlPlaneHttp, containerId, mountPaths);
         }
 
         // Now start the container with code in place
         joinVpcNetwork(fn, containerId, lambdaAccountId, lambdaRegion);
-        lifecycleManager.startCreated(containerId, spec);
+        boolean exitByEvents = exitEvents.enabled();
+        if (exitByEvents) {
+            // Events report only what happens after the subscription, so register before the start.
+            exitEvents.register(containerId, runtimeApiServer::handleRuntimeProcessExited);
+        }
+        try {
+            lifecycleManager.startCreated(containerId, spec);
+        } catch (RuntimeException e) {
+            if (exitByEvents) {
+                exitEvents.unregister(containerId);
+            }
+            throw e;
+        }
         runtimeApiServer.markContainerStarted();
-        watchForUnexpectedExit(dockerClient, containerId, runtimeApiServer);
+        if (!exitByEvents) {
+            watchForUnexpectedExit(dockerClient, containerId, runtimeApiServer);
+        }
 
         // Extensions can log as soon as they start, which is before the container's own log stream
         // is attached below. Create the group/stream up front so those early lines are not dropped
@@ -509,8 +541,13 @@ public class ContainerLauncher implements LambdaRuntimeLauncher {
             // leaks one per attempt and exhausts the pool) and reap any half-built container (leaked
             // "Created" containers bog the daemon and starve reuse). containerId is null when we
             // failed before the container was created (e.g. an ensureCodeVolume populate failure).
-            LOG.errorv("Container launch failed for function {0}; cleaning up: {1}",
-                    fn.getFunctionName(), e.getMessage());
+            if (e instanceof DockerCapacityExceededException) {
+                // A full Docker budget is a throttle the caller sees, not a failed launch.
+                LOG.warnv("Not launching a container for function {0}: {1}", fn.getFunctionName(), e.getMessage());
+            } else {
+                LOG.errorv("Container launch failed for function {0}; cleaning up: {1}",
+                        fn.getFunctionName(), e.getMessage());
+            }
             if (containerId != null) {
                 try {
                     lifecycleManager.stopAndRemoveStrict(containerId, null);
@@ -1443,11 +1480,11 @@ public class ContainerLauncher implements LambdaRuntimeLauncher {
      * <p>Fires once per container exit, including an intentional {@code docker stop} during
      * normal teardown. {@link RuntimeApiServer#handleRuntimeProcessExited} itself distinguishes
      * a genuine crash from that case (its own {@code stopped}/{@code faulted} guard). The watch
-     * survives its stream timing out on a quiet container; see {@link LambdaExitWatcher}.
+     * survives its stream timing out on a quiet container; see {@link ContainerExitWatcher}.
      */
     private void watchForUnexpectedExit(DockerClient dockerClient, String containerId,
                                         RuntimeApiServer runtimeApiServer) {
-        LambdaExitWatcher.watch(dockerClient, streamingDocker, containerId,
+        ContainerExitWatcher.watch(dockerClient, streamingDocker, containerId,
                 runtimeApiServer::handleRuntimeProcessExited);
     }
 

@@ -1,6 +1,6 @@
 package io.floci.aws.services.iam;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
+import io.floci.aws.core.common.JacksonConfig;
 import jakarta.ws.rs.container.ContainerRequestContext;
 import jakarta.ws.rs.core.MediaType;
 import jakarta.ws.rs.core.MultivaluedHashMap;
@@ -31,7 +31,7 @@ class Ec2NetworkInterfaceResourceArnTest {
     private static final String CUSTOMER = "111111111111";
     private static final String PREFIX = "arn:aws:ec2:eu-west-1:" + CUSTOMER + ":";
 
-    private final IamPolicyEvaluator evaluator = new IamPolicyEvaluator(new ObjectMapper());
+    private final IamPolicyEvaluator evaluator = new IamPolicyEvaluator(JacksonConfig.jsonMapper());
 
     @Test
     void createNetworkInterfaceNamesTheInterfaceItsSubnetAndEachGroup() {
@@ -78,8 +78,8 @@ class Ec2NetworkInterfaceResourceArnTest {
     }
 
     @Test
-    void tagRequestsNameKnownInterfacesAndLeaveUncoveredEndpointIdsOnTheWildcard() {
-        assertResources(List.of(PREFIX + "network-interface/eni-11111111", "*"),
+    void tagRequestsNameKnownInterfacesAndEndpoints() {
+        assertResources(List.of(PREFIX + "network-interface/eni-11111111", PREFIX + "vpc-endpoint/vpce-11111111"),
                 resources("CreateTags", "ResourceId.1=eni-11111111&ResourceId.2=vpce-11111111"
                         + "&Tag.1.Key=Name&Tag.1.Value=web"));
     }
@@ -163,6 +163,7 @@ class Ec2NetworkInterfaceResourceArnTest {
         when(context.getUriInfo()).thenReturn(uri);
         when(uri.getPath()).thenReturn("/");
         when(uri.getQueryParameters()).thenReturn(new MultivaluedHashMap<>());
+        when(context.getMethod()).thenReturn("POST");
         when(context.getMediaType()).thenReturn(MediaType.APPLICATION_FORM_URLENCODED_TYPE);
         when(context.getEntityStream()).thenReturn(
                 new ByteArrayInputStream(body.getBytes(StandardCharsets.UTF_8)));

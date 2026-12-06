@@ -2,8 +2,6 @@ package io.floci.aws.services.autoscaling;
 
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.RegionResolver;
-import io.floci.aws.core.storage.InMemoryStorage;
-import io.floci.aws.core.storage.StorageBackedMap;
 import io.floci.aws.services.autoscaling.model.AsgInstance;
 import io.floci.aws.services.autoscaling.model.AsgOptionalFields;
 import io.floci.aws.services.autoscaling.model.AutoScalingGroup;
@@ -24,6 +22,8 @@ import io.floci.aws.services.ec2.model.LaunchTemplate;
 import io.floci.aws.services.ec2.model.LaunchTemplateData;
 import io.floci.aws.services.ec2.model.Reservation;
 import io.floci.aws.services.ec2.model.Tag;
+import io.floci.core.storage.InMemoryStorage;
+import io.floci.core.storage.StorageBackedMap;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
@@ -1329,12 +1329,12 @@ class AutoScalingServiceTest {
                 new AutoScalingService.TrafficSourceIdentifier("arn:aws:elasticloadbalancing:...:tg/ex", "elbv2")));
 
         assertEquals(Map.of("arn:aws:elasticloadbalancing:...:tg/ex", "elbv2"),
-                service.describeTrafficSources(REGION, "test-asg", null));
+                service.describeTrafficSources(REGION, "test-asg", null, null, null));
 
         service.detachTrafficSources(REGION, "test-asg", List.of(
                 new AutoScalingService.TrafficSourceIdentifier("arn:aws:elasticloadbalancing:...:tg/ex", null)));
 
-        assertEquals(Map.of(), service.describeTrafficSources(REGION, "test-asg", null));
+        assertEquals(Map.of(), service.describeTrafficSources(REGION, "test-asg", null, null, null));
     }
 
     @Test
@@ -1344,7 +1344,7 @@ class AutoScalingServiceTest {
                 new AutoScalingService.TrafficSourceIdentifier("arn:lattice-source", "vpc-lattice")));
 
         assertEquals(Map.of("arn:elbv2-source", "elbv2"),
-                service.describeTrafficSources(REGION, "test-asg", "elbv2"));
+                service.describeTrafficSources(REGION, "test-asg", "elbv2", null, null));
     }
 
     @Test

@@ -1,6 +1,5 @@
 package io.floci.aws.services.kinesis;
 
-import com.fasterxml.jackson.core.type.TypeReference;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
@@ -10,15 +9,16 @@ import io.floci.aws.core.resource.ExplorerResource;
 import io.floci.aws.core.resource.ResourceProvider;
 import io.floci.aws.core.resource.SupportedResourceType;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
-import io.floci.aws.core.storage.StorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
 import io.floci.aws.services.kinesis.model.KinesisConsumer;
 import io.floci.aws.services.kinesis.model.KinesisRecord;
 import io.floci.aws.services.kinesis.model.KinesisShard;
 import io.floci.aws.services.kinesis.model.KinesisStream;
+import io.floci.core.storage.StorageBackend;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
+import tools.jackson.core.type.TypeReference;
 
 import java.math.BigInteger;
 import java.nio.charset.StandardCharsets;
@@ -208,6 +208,18 @@ public class KinesisService implements ResourceProvider {
     public KinesisStream createStream(String streamName, int shardCount, String streamMode,
                                       Integer maxRecordSizeInKiB, Map<String, String> tags,
                                       Integer retentionPeriodHours, String region) {
+        return createStream(streamName, shardCount, streamMode, maxRecordSizeInKiB, tags, retentionPeriodHours,
+                null, null, region);
+    }
+
+    /**
+     * @param encryptionType the stream's server-side encryption type; null leaves it unencrypted
+     * @param keyId          the KMS key for {@code encryptionType}
+     */
+    public KinesisStream createStream(String streamName, int shardCount, String streamMode,
+                                      Integer maxRecordSizeInKiB, Map<String, String> tags,
+                                      Integer retentionPeriodHours, String encryptionType, String keyId,
+                                      String region) {
         String resolvedMode = streamMode != null ? streamMode : DEFAULT_STREAM_MODE;
         validateStreamMode(resolvedMode);
         if (maxRecordSizeInKiB != null) {
@@ -231,6 +243,10 @@ public class KinesisService implements ResourceProvider {
         stream.getTags().putAll(tags);
         if (retentionPeriodHours != null) {
             stream.setRetentionPeriodHours(retentionPeriodHours);
+        }
+        if (encryptionType != null) {
+            stream.setEncryptionType(encryptionType);
+            stream.setKeyId(keyId);
         }
         enterStatusWindow(stream, "CREATING", creatingDelayMillis);
         if (maxRecordSizeInKiB != null) {
@@ -1222,6 +1238,24 @@ public class KinesisService implements ResourceProvider {
         }
     }
 
+    /**
+     * The checks PutRecord makes before it appends, for a dry run: the stream exists and takes writes, and the
+     * explicit hash key and the record's size are valid.
+     */
+    public void checkPutRecord(String streamName, byte[] data, String partitionKey, String explicitHashKey,
+                               String region) {
+        KinesisStream stream = resolveStream(streamName, region);
+        requireWritableStream(stream);
+        validateExplicitHashKey(explicitHashKey);
+        validateRecordSize(stream, data, partitionKey);
+    }
+
+    /** What a dry run of {@code operation} answers when the call would have succeeded (measured on AWS). */
+    static AwsException dryRunOperation(String operation) {
+        return new AwsException("DryRunOperationException", "DryRunOperation validation succeeded while calling "
+                + operation + " operation.: Request would have succeeded, but DryRun flag is set.", 400);
+    }
+
     public String getShardIterator(String streamName, String shardId, String type, String sequenceNumber, String region) {
         return getShardIterator(streamName, shardId, type, sequenceNumber, null, region);
     }
@@ -1280,6 +1314,14 @@ public class KinesisService implements ResourceProvider {
                 .findFirst()
                 .orElseThrow(() -> new AwsException("ResourceNotFoundException", "Shard not found", 400));
         if (!"LATEST".equals(type)) {
+            boolean sequenceType = "AT_SEQUENCE_NUMBER".equals(type) || "AFTER_SEQUENCE_NUMBER".equals(type);
+            if (sequenceType && (sequenceNumber == null || sequenceNumber.isEmpty())) {
+                throw new AwsException("InvalidArgumentException",
+                        "Must either specify (1) AT_SEQUENCE_NUMBER or AFTER_SEQUENCE_NUMBER and "
+                                + "StartingSequenceNumber or (2) TRIM_HORIZON or LATEST and no "
+                                + "StartingSequenceNumber. Request specified " + type
+                                + " and no StartingSequenceNumber.", 400);
+            }
             return sequenceNumber != null ? sequenceNumber : "";
         }
         List<KinesisRecord> records = shard.getRecords();

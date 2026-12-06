@@ -1,8 +1,5 @@
 package io.floci.aws.services.ssm;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ObjectNode;
 import io.floci.aws.core.common.RequestScopes;
 import io.floci.aws.services.ssm.model.Command;
 import io.quarkus.test.junit.QuarkusTest;
@@ -11,8 +8,10 @@ import jakarta.inject.Inject;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ObjectNode;
 
-import java.util.Base64;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
@@ -43,8 +42,7 @@ class SsmShellExecutionBudgetIntegrationTest extends SsmCommandIntegrationFixtur
                     Map.of("Destination", instance, "MessagesRequestId", "budget")));
             assertEquals(200, poll.statusCode());
             assertEquals(1, poll.jsonPath().getList("Messages").size());
-            JsonNode payload = mapper.readTree(Base64.getDecoder().decode(
-                    poll.jsonPath().getString("Messages[0].Payload")));
+            JsonNode payload = mapper.readTree(poll.jsonPath().getString("Messages[0].Payload"));
             JsonNode command = mapper.readTree(response.asByteArray()).path("Command");
             assertAll("public metadata and delivered document",
                     () -> assertEquals(30, command.path("TimeoutSeconds").asInt()),
@@ -52,11 +50,11 @@ class SsmShellExecutionBudgetIntegrationTest extends SsmCommandIntegrationFixtur
                             command.path("ExpiresAfter").asDouble() - command.path("RequestedDateTime").asDouble(),
                             0.001),
                     () -> assertEquals("3600", payload.at("/DocumentContent/parameters/executionTimeout/default")
-                            .asText()),
+                            .asString()),
                     () -> {
                         if (supplied != 0) {
                             assertEquals(Integer.toString(supplied),
-                                    payload.at("/Parameters/executionTimeout/0").asText());
+                                    payload.at("/Parameters/executionTimeout/0").asString());
                         }
                     });
         } finally {

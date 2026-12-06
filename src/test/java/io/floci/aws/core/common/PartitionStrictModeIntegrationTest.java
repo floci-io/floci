@@ -5,9 +5,14 @@ import io.floci.aws.testing.RestAssuredJsonUtils;
 import io.floci.aws.testing.ScopedServiceSettingsProfile;
 import io.quarkus.test.junit.QuarkusTest;
 import io.quarkus.test.junit.TestProfile;
+import io.restassured.RestAssured;
+import io.restassured.config.EncoderConfig;
+import io.restassured.specification.RequestSpecification;
 import jakarta.inject.Inject;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.NullAndEmptySource;
 
 import java.util.TreeSet;
 
@@ -34,9 +39,16 @@ class PartitionStrictModeIntegrationTest {
         RestAssuredJsonUtils.configureAwsContentTypes();
     }
 
-    @Test
-    void cloudFrontIsRefusedInGovCloud() {
-        given()
+    @ParameterizedTest
+    @NullAndEmptySource
+    void cloudFrontIsRefusedInGovCloud(String contentType) {
+        RequestSpecification request = given();
+        if (contentType != null) {
+            request.config(RestAssured.config().encoderConfig(
+                    EncoderConfig.encoderConfig().appendDefaultContentCharsetToContentTypeIfUndefined(false)));
+            request.header("Content-Type", contentType);
+        }
+        request
             .header("Authorization", PartitionMatrix.sigV4Auth("us-gov-west-1", "cloudfront"))
         .when().get("/2020-05-31/distribution").then().statusCode(404)
             .header("X-Amzn-Errortype", "UnknownOperationException")

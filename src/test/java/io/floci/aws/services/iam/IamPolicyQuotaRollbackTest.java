@@ -1,18 +1,19 @@
 package io.floci.aws.services.iam;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RegionResolver;
-import io.floci.aws.core.storage.InMemoryStorage;
 import io.floci.aws.services.cloudformation.CloudFormationTemplateEngine;
 import io.floci.aws.services.cloudformation.model.StackResource;
 import io.floci.aws.services.cloudformation.provisioners.CfnRollback;
 import io.floci.aws.services.cloudformation.provisioners.IamPolicyCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.ProvisionContext;
 import io.floci.aws.services.iam.IamService.InlinePolicyChange;
+import io.floci.core.storage.InMemoryStorage;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
 
 import java.util.HashMap;
 
@@ -30,7 +31,7 @@ import static org.mockito.Mockito.when;
 
 class IamPolicyQuotaRollbackTest {
 
-    private final ObjectMapper mapper = new ObjectMapper();
+    private final ObjectMapper mapper = JacksonConfig.jsonMapper();
     private final RegionResolver resolver = spy(new RegionResolver("us-east-1", "000000000000"));
     private final IamService iam = spy(new IamService(new InMemoryStorage<>(), new InMemoryStorage<>(),
             new InMemoryStorage<>(), new InMemoryStorage<>(), new InMemoryStorage<>(),
@@ -63,7 +64,7 @@ class IamPolicyQuotaRollbackTest {
         resource.getAttributes().put("Inline" + kind + "Targets",
                 "added".equals(state) ? "second" : "first\nsecond");
         CloudFormationTemplateEngine engine = mock(CloudFormationTemplateEngine.class);
-        when(engine.resolve(any())).thenAnswer(inv -> ((JsonNode) inv.getArgument(0)).asText());
+        when(engine.resolve(any())).thenAnswer(inv -> ((JsonNode) inv.getArgument(0)).asString());
         when(engine.resolveJsonAttributeStrict(any())).thenAnswer(inv -> inv.getArgument(0).toString());
         ProvisionContext context = new ProvisionContext(engine, "us-east-1", "000000000000", "stack", "shared");
         JsonNode properties = mapper.readTree("{\"PolicyName\":\"shared\",\"PolicyDocument\":"
@@ -115,7 +116,7 @@ class IamPolicyQuotaRollbackTest {
         resource.setAttributes(new HashMap<>());
         resource.getAttributes().put("Inline" + kind + "Targets", "first\nsecond");
         CloudFormationTemplateEngine engine = mock(CloudFormationTemplateEngine.class);
-        when(engine.resolve(any())).thenAnswer(inv -> ((JsonNode) inv.getArgument(0)).asText());
+        when(engine.resolve(any())).thenAnswer(inv -> ((JsonNode) inv.getArgument(0)).asString());
         when(engine.resolveJsonAttributeStrict(any())).thenAnswer(inv -> inv.getArgument(0).toString());
         ProvisionContext context = new ProvisionContext(engine, "us-east-1", "000000000000", "stack", "shared");
         JsonNode properties = mapper.readTree("{\"PolicyName\":\"new\",\"PolicyDocument\":"
@@ -203,7 +204,7 @@ class IamPolicyQuotaRollbackTest {
         resource.setAttributes(new HashMap<>());
         resource.getAttributes().put("Inline" + kind + "Targets", "second");
         CloudFormationTemplateEngine engine = mock(CloudFormationTemplateEngine.class);
-        when(engine.resolve(any())).thenAnswer(call -> ((JsonNode) call.getArgument(0)).asText());
+        when(engine.resolve(any())).thenAnswer(call -> ((JsonNode) call.getArgument(0)).asString());
         when(engine.resolveJsonAttributeStrict(any())).thenAnswer(call -> call.getArgument(0).toString());
         ProvisionContext context = new ProvisionContext(engine, "us-east-1", "000000000000", "stack", "shared");
         JsonNode props = mapper.readTree("{\"PolicyName\":\"shared\",\"PolicyDocument\":"
@@ -374,7 +375,7 @@ class IamPolicyQuotaRollbackTest {
         resource.setAttributes(new HashMap<>());
         resource.getAttributes().put("Inline" + kind + "Targets", "first\nremoved");
         CloudFormationTemplateEngine engine = mock(CloudFormationTemplateEngine.class);
-        when(engine.resolve(any())).thenAnswer(call -> ((JsonNode) call.getArgument(0)).asText());
+        when(engine.resolve(any())).thenAnswer(call -> ((JsonNode) call.getArgument(0)).asString());
         when(engine.resolveJsonAttributeStrict(any())).thenAnswer(call -> call.getArgument(0).toString());
         ProvisionContext context = new ProvisionContext(engine, "us-east-1", "000000000000", "stack", "shared");
         JsonNode props = mapper.readTree("{\"PolicyName\":\"new\",\"PolicyDocument\":"

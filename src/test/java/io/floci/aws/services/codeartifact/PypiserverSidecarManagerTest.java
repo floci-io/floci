@@ -1,15 +1,18 @@
 package io.floci.aws.services.codeartifact;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.ContainerTeardown;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.dns.EmbeddedDnsServer;
 import io.floci.aws.core.common.docker.ContainerBuilder;
 import io.floci.aws.core.common.docker.ContainerLifecycleManager;
 import io.floci.aws.core.common.docker.ContainerSpec;
 import io.floci.aws.core.common.docker.DockerHostResolver;
 import io.floci.aws.core.common.docker.PerKeyContainerPool;
+import io.floci.aws.testing.ParallelLocks;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.parallel.ResourceAccessMode;
+import org.junit.jupiter.api.parallel.ResourceLock;
 import org.mockito.ArgumentCaptor;
 
 import java.lang.reflect.Field;
@@ -28,9 +31,10 @@ import static org.mockito.Mockito.when;
 
 /**
  * Checks that the manager implements {@link ContainerTeardown} and stops tracked containers on
- * reset, nuke, and shutdown after their in-flight requests complete. Containers are seeded into
+ * reset and shutdown after their in-flight requests complete. Containers are seeded into
  * the pool by reflection, so these tests need no Docker daemon.
  */
+@ResourceLock(value = ParallelLocks.PORTS, mode = ResourceAccessMode.READ)
 class PypiserverSidecarManagerTest {
 
     private final ContainerBuilder containerBuilder = mock(ContainerBuilder.class);
@@ -38,7 +42,7 @@ class PypiserverSidecarManagerTest {
     private final EmulatorConfig config = mock(EmulatorConfig.class);
 
     @Test
-    void implementsContainerTeardownSoStateResetAndNukeCanFindIt() {
+    void implementsContainerTeardownSoStateResetCanFindIt() {
         assertInstanceOf(ContainerTeardown.class, manager());
     }
 
@@ -58,7 +62,7 @@ class PypiserverSidecarManagerTest {
     void releaseDefersContainerStopUntilAnInFlightUseEnds() throws Exception {
         PypiserverSidecarManager manager = manager();
         seedPooledContainer(manager, "pypi-repo-1", "tracked-pypiserver-1", "http://127.0.0.1:1");
-        PypiserverSidecarClient client = new PypiserverSidecarClient(manager, new ObjectMapper());
+        PypiserverSidecarClient client = new PypiserverSidecarClient(manager, JacksonConfig.jsonMapper());
         client.registerRepository("pypi-repo-1");
         client.beginUse("pypi-repo-1");
 

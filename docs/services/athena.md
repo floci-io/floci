@@ -97,6 +97,19 @@ Continuation tokens are scoped to the action, account, region, and workgroup;
 invalid sizes, malformed tokens, and tokens outside 1 to 1024 characters return
 `InvalidRequestException`.
 
+Query executions are kept per account and region, as AWS keeps them. A query
+execution is listed and answered only in the region it was started in:
+`GetQueryExecution`, `GetQueryResults` and `StopQueryExecution` naming one
+started in another region, or one Athena holds none of, return
+`InvalidRequestException` with `QueryExecution <id> was not found`. An execution
+stored before Floci recorded each execution's region is answered in every region.
+
+`GetQueryResults` on a query that has not succeeded returns
+`InvalidRequestException` worded by its state, as AWS words it: `Query has not
+yet finished. Current state: <state>` for one still queued or running, `Query did
+not finish successfully. Final query state: FAILED` for a failed one, and `Could
+not find results` for a cancelled one.
+
 A workgroup reports what its request gave and AWS's defaults for the rest. With
 no `ResultConfiguration`, it reports none (`primary` reports an empty one, as on
 AWS); a query then names its own output location, and Floci writes results to
@@ -109,12 +122,20 @@ round-trip through `CreateWorkGroup`, `UpdateWorkGroup`
 and `GetWorkGroup`; Floci records the setting and keeps no separate managed
 results storage.
 
+`StartQueryExecution` runs a query in the workgroup it names, `primary` when it
+names none, and refuses one that does not exist (`WorkGroup is not found.`) or
+is disabled (`WorkGroup <name> is disabled.`), as AWS does. The result is written
+to the query's `OutputLocation`, else to the workgroup's; a workgroup with
+`EnforceWorkGroupConfiguration` uses its own location even when the query names
+one. A query with a location in neither place, which AWS refuses, is written to
+Floci's own bucket (above).
+
 ## How it works
 
-1. **Lazy sidecar start**: On the first `StartQueryExecution` call, Floci checks for a local `floci/floci-duck:latest` image and starts the container. Subsequent queries reuse the running container.
+1. **Lazy sidecar start**: On the first `StartQueryExecution` call, Floci checks for a local `floci/floci-duck:0.4.3` image and starts the container. Subsequent queries reuse the running container.
 2. **Glue DDL injection**: Floci registers every Glue database as a DuckDB schema (`CREATE SCHEMA IF NOT EXISTS "<schema>"`) and, for each table the query names, creates qualified views (`CREATE OR REPLACE VIEW "<db>"."<table>"`) mapping each table to its S3 location via DuckDB's `read_parquet`, `read_json_auto`, or `read_csv_auto` functions, chosen based on the table's `InputFormat` or SerDe serialization library (a table with partition projection reads only its partition folders; see [Partition projection](#partition-projection)). In addition, tables in the query context database receive unqualified view aliases (`CREATE OR REPLACE VIEW "<table>"` in DuckDB's default `main` schema), so queries can reference tables as both `FROM db.table` and `FROM table`.
 3. **Query execution**: The user's SQL is wrapped in `COPY (...) TO 's3://...' (FORMAT CSV, HEADER)` and executed. Results are written directly to the output S3 path. How the query string and its `ExecutionParameters` are read is described in [Query strings and parameters](#query-strings-and-parameters).
-4. **Results retrieval**: `GetQueryResults` reads the CSV back from S3 and returns it in the standard Athena `ResultSet` shape. Each column's `Type` comes from DuckDB describing the query, mapped to the Athena name (`bigint`, `integer`, `double`, `boolean`, `date`, `time`, `timestamp`, `decimal` and so on), with `Precision` and `Scale` for a decimal; a column whose type has no Athena name, such as an interval, and every column of a query DuckDB cannot describe are reported as `varchar`. DuckDB widens `sum` and `count_if` over integers to `HUGEINT`, which is reported as `bigint`, Trino's type for them; a sum past `bigint`'s range, which Athena fails with `NUMERIC_VALUE_OUT_OF_RANGE`, is returned instead. A `timestamp` value is rendered as Athena renders it, with at least three fractional digits (`2026-03-14 09:30:00.000`); a timestamp literal written with fewer, which Athena renders at its own precision, is padded too. The result CSV object in S3 keeps DuckDB's form, as does `CAST(ts AS varchar)` inside a query.
+4. **Results retrieval**: `GetQueryResults` reads the CSV back from S3 and returns it in the standard Athena `ResultSet` shape. Each column's `Type` comes from DuckDB describing the query, mapped to the Athena name (`bigint`, `integer`, `double`, `boolean`, `date`, `time`, `timestamp`, `decimal` and so on), with `Precision` and `Scale` for a decimal; a column whose type has no Athena name, such as an interval, and every column of a query DuckDB cannot describe are reported as `varchar`. DuckDB widens `sum` and `count_if` over integers to `HUGEINT`, which is reported as `bigint`, Trino's type for them; a sum past `bigint`'s range, which Athena fails with `NUMERIC_VALUE_OUT_OF_RANGE`, is returned instead. A `timestamp` value is rendered as Athena renders it, with at least three fractional digits (`2026-03-14 09:30:00.000`); a timestamp literal written with fewer, which Athena renders at its own precision, is padded too. A `timestamp with time zone` value is padded the same way and names its zone (`2026-03-14 09:30:00.000 UTC`). The result CSV object in S3 keeps DuckDB's form, as does `CAST(ts AS varchar)` inside a query.
 
 ## Query strings and parameters
 
@@ -129,6 +150,10 @@ results storage.
 Athena engine version 3 runs Trino SQL; Floci runs it on DuckDB, so a few Trino constructs are bridged before the query reaches the sidecar:
 
 - **JSON functions.** `json_extract_scalar`, `json_parse`, `json_format`, `json_size` and `is_json_scalar` are defined for every query and answer as Trino does: `json_extract_scalar` returns a scalar as text and `NULL` for an object, an array, a JSON `null` or a missing path, and `json_parse` and `json_format` give compact JSON. Their paths accept Trino's bracketed member names (`$["a b"]`). `json_extract` and `json_array_length` are DuckDB's own and already match. `json_array_get` and `json_array_contains` are not bridged.
+- **`from_iso8601_timestamp`.** Defined for every query. It reads a calendar date with an optional time and offset (`2026-12-02`, `2026-12-02T08:22Z`, `2026-12-02T08:22:50.946+09:00`), and a value without an offset as UTC (every query's session is set to UTC, as Athena's is), and drops a fraction past milliseconds. The result is the instant Trino gives, but shown in UTC (`2026-12-02 08:22:50.000 UTC` for `2026-12-02T17:22:50+09:00`): the offset the value was written with is not kept, where Athena shows `2026-12-02 17:22:50.000 +09:00`. A time written to the hour only, a week date and an ordinal date are not bridged.
+- **`to_iso8601`.** Defined for every query. It writes a date as `2026-12-02`, a timestamp as `2026-12-02T08:22:50.946` and a `timestamp with time zone` as `2026-12-02T08:22:50.946Z`, and refuses any other argument, as Athena does. Two differences from Athena: a `timestamp with time zone` is always written in UTC (`to_iso8601(with_timezone(ts, 'Asia/Tokyo'))` gives the same instant with `Z`, where Athena writes `+09:00`), and a timestamp always carries three fractional digits, where Athena writes as many as the value's type has (none for `TIMESTAMP '2026-12-02 08:22:50'`, six for `TIMESTAMP '2026-12-02 08:22:50.946123'`).
+- **`with_timezone`.** Defined for every query. `with_timezone(ts, zone)` reads a `timestamp`, or a date as its midnight, as the wall time of `zone` and gives a `timestamp with time zone`; any other argument is refused, as on Athena. The zone is given by name (`UTC`, `Asia/Tokyo`); a zone given as an offset (`+09:00`), which Athena also takes, is not bridged. A wall time a clock change repeats is the earlier instant and one it skips is moved forward, as on Athena. The result is the instant Athena gives, but shown in UTC, as for `from_iso8601_timestamp`.
+- **`AT TIME ZONE` and `at_timezone`.** Bridged for every query. `ts AT TIME ZONE zone` and `at_timezone(ts, zone)` read a `timestamp` as a UTC instant, as Athena does (DuckDB alone would read it as the wall time of `zone`), and a `timestamp with time zone` as the instant it is. The result is a `timestamp with time zone`, as on Athena, holding the wall time of `zone`, so `date(ts AT TIME ZONE 'Asia/Tokyo')`, `hour(...)` and the like answer as on Athena. DuckDB keeps no zone on a value, so that wall time is labelled UTC: zone `UTC` is exact, while for any other zone the value shows as `2026-12-03 05:00:00.000 UTC` where Athena shows `2026-12-03 05:00:00 Asia/Tokyo`, `to_iso8601` writes it with `Z` where Athena writes `+09:00`, and its instant is off by the zone's offset, which shows in a comparison with another timestamp, in `CAST(... AS timestamp)` (Athena goes back to UTC's wall time) and in a second `AT TIME ZONE` applied to it (`ts AT TIME ZONE 'UTC' AT TIME ZONE 'Asia/Tokyo'` is fine). A date is refused, as on Athena; so are a text and, unlike Athena, a time. The zone is given by name; an offset (`+09:00`) is not bridged.
 - **Types in `CAST` and `TRY_CAST`.** `ARRAY<T>` and `ARRAY(T)` become DuckDB's `T[]`, `MAP<K, V>` becomes `MAP(K, V)` and `ROW(name T, ...)` becomes `STRUCT(name T, ...)`, so `CROSS JOIN UNNEST(CAST(json_parse(col) AS ARRAY<JSON>)) AS t(item)` works.
 - **Multi-argument `UNNEST`.** `CROSS JOIN UNNEST(a, b) AS t (x, y)`, which zips the arrays by position and pads the shorter with `NULL` (a `NULL` array counting as empty), runs as `CROSS JOIN LATERAL (SELECT unnest(a), unnest(b)) AS t (x, y)`, which DuckDB zips and pads the same way, under `LEFT JOIN ... ON TRUE` too. The alias and a column list naming one column per array are needed; a source without them is left for DuckDB to reject. A single-argument `UNNEST` of an array, with or without `WITH ORDINALITY`, runs as written. Not yet bridged: a multi-argument `UNNEST ... WITH ORDINALITY`, and `UNNEST` of a `MAP` into key and value columns.
 - **Result types.** A JSON result column is reported as `json` and an unsigned count such as `json_array_length` as `bigint`, as Athena reports them.
@@ -182,6 +207,17 @@ Hive DDL runs against the Glue Data Catalog rather than the query engine, as it 
 
 Without `IF [NOT] EXISTS`, a table or partition that already exists, or does not, fails the query. Other `ALTER TABLE` statements are not supported.
 
+### Query executions and named queries under IAM enforcement
+
+With IAM enforcement on, a request naming a query execution by its `QueryExecutionId` (`GetQueryExecution`,
+`GetQueryResults`, `GetQueryRuntimeStatistics`, `StopQueryExecution`) or a named query by its `NamedQueryId`
+(`GetNamedQuery`, `UpdateNamedQuery`, `DeleteNamedQuery`) is checked on the workgroup it runs in,
+`arn:aws:athena:<region>:<account>:workgroup/<name>`, `primary` for one naming none, as the Service Authorization
+Reference gives these actions the workgroup. A query execution is checked on its workgroup in the Region it was
+started in, whichever Region the request is sent to, so a grant on another Region's workgroup of the same name does
+not reach it and a deny on its own workgroup holds. An id Athena holds none of names no workgroup, and the request is
+checked as one naming none.
+
 ### Glue permissions under IAM enforcement
 
 Athena runs a DDL statement against the Glue Data Catalog with the caller's identity, so with IAM enforcement on (`floci.services.iam.enforcement-enabled`) a statement of the default catalog also needs the Glue permissions Athena's user guide gives it in [Examples of database and table-level permissions](https://docs.aws.amazon.com/athena/latest/ug/fine-grained-access-to-glue-resources.html). Floci checks each action of the guide's example policy for the statement on each resource of it: the catalog, and the database and table the statement names. For example, `CREATE DATABASE` needs `glue:GetDatabase` and `glue:CreateDatabase`, and `CREATE TABLE` needs `glue:GetDatabase` and `glue:GetDatabases` on the catalog and database, and `glue:GetTables`, `glue:GetTable`, `glue:GetPartitions` and `glue:CreateTable` on the catalog, database and table. The guide's examples are what Floci requires in full, `glue:CreateDatabase` for `MSCK REPAIR TABLE` included, so a policy that grants less is refused even where AWS might allow it. As the guide says, `DROP TABLE` of a table without partitions needs no partition action.
@@ -216,7 +252,7 @@ As on Athena, `OPTIMIZE` and `VACUUM` are refused (S3 manages compaction and sna
 | Property | Default | Description |
 |---|---|---|
 | `FLOCI_SERVICES_ATHENA_MOCK` | `false` | Set to `true` to disable DuckDB execution: queries immediately succeed with empty results |
-| `FLOCI_SERVICES_DUCK_DEFAULT_IMAGE` | `floci/floci-duck:latest` | DuckDB sidecar image pulled on first use |
+| `FLOCI_SERVICES_DUCK_DEFAULT_IMAGE` | `floci/floci-duck:0.4.3` | DuckDB sidecar image pulled on first use |
 | `FLOCI_SERVICES_DUCK_URL` | *(unset)* | Point to an existing floci-duck instance and skip container management |
 
 ## Example: simple query

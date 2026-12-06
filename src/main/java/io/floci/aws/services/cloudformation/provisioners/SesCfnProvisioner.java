@@ -1,25 +1,40 @@
 package io.floci.aws.services.cloudformation.provisioners;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ObjectNode;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JacksonConfig;
+import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.services.cloudformation.model.StackResource;
+import io.floci.aws.services.ses.SesConfigurationSetService;
 import io.floci.aws.services.ses.SesIdentityService;
 import io.floci.aws.services.ses.SesService;
+import io.floci.aws.services.ses.model.ArchivingOptions;
 import io.floci.aws.services.ses.model.ConfigurationSet;
+import io.floci.aws.services.ses.model.DashboardOptions;
+import io.floci.aws.services.ses.model.DeliveryOptions;
+import io.floci.aws.services.ses.model.GuardianOptions;
 import io.floci.aws.services.ses.model.Identity;
+import io.floci.aws.services.ses.model.SuppressionOptions;
 import io.floci.aws.services.ses.model.Tag;
+import io.floci.aws.services.ses.model.TrackingOptions;
+import io.floci.aws.services.ses.model.VdmOptions;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
+import org.jboss.logging.Logger;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.MapperFeature;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ObjectNode;
 
+import java.math.BigDecimal;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.Iterator;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Set;
 
 @ApplicationScoped
@@ -30,14 +45,26 @@ public class SesCfnProvisioner implements CfnResourceProvisioner {
     private static final String DEFAULT_KEY_LENGTH = "RSA_2048_BIT";
     private static final String MANAGED_TAGS_ATTR = "__FlociSesManagedTags";
     private static final String UPDATE_SNAPSHOT_ATTR = "__FlociSesUpdateSnapshot";
-    private static final ObjectMapper MAPPER = new ObjectMapper().findAndRegisterModules();
+    /** The configuration set tag keys the stack owns; the suffix makes a replacement revert restore it. */
+    private static final String CONFIGURATION_SET_TAG_KEYS_ATTR = "__FlociSesConfigurationSetTagKeys";
+    private static final Set<String> CONFIGURATION_SET_PROPERTIES = Set.of("Name", "Tags", "TrackingOptions",
+            "DeliveryOptions", "ReputationOptions", "SendingOptions", "SuppressionOptions", "VdmOptions",
+            "ArchivingOptions");
+    private static final Logger LOG = Logger.getLogger(SesCfnProvisioner.class);
+    private static final ObjectMapper MAPPER = JacksonConfig.jsonMapperBuilder()
+            // Jackson 2 found the parameter-names module on the classpath.
+            .enable(MapperFeature.DETECT_PARAMETER_NAMES)
+            .build();
     private final SesService sesService;
     private final SesIdentityService identityService;
+    private final SesConfigurationSetService configurationSets;
 
     @Inject
-    public SesCfnProvisioner(SesService sesService, SesIdentityService identityService) {
+    public SesCfnProvisioner(SesService sesService, SesIdentityService identityService,
+                             SesConfigurationSetService configurationSets) {
         this.sesService = sesService;
         this.identityService = identityService;
+        this.configurationSets = configurationSets;
     }
 
     @Override
@@ -136,10 +163,8 @@ public class SesCfnProvisioner implements CfnResourceProvisioner {
         if (resolved != null && !resolved.isObject()) {
             throw invalid("Properties must be an object.");
         }
-        if (resolved != null) {
-            validateKeys(resolved, Set.of("Name"), "Properties");
-        }
-        String explicitName = optionalText(resolved, "Name");
+        ConfigurationSetProperties desired = readConfigurationSetProperties(resolved, ctx);
+        String explicitName = desired.name();
         if (explicitName != null && explicitName.isBlank()) {
             throw invalid("Name must not be empty.");
         }
@@ -153,16 +178,390 @@ public class SesCfnProvisioner implements CfnResourceProvisioner {
         if (replacing && name.equals(ctx.priorPhysicalId())) {
             throw CfnExceptions.customNamedReplacement(name);
         }
+        if (resource.getAttributes().containsKey(UPDATE_SNAPSHOT_ATTR)) {
+            // A previous rollback did not finish: put the last committed options back before
+            // this update snapshots them again.
+            restoreConfigurationSet(resource);
+            resource.getAttributes().remove(UPDATE_SNAPSHOT_ATTR);
+        }
 
         Map<String, String> attributesBefore = new HashMap<>(resource.getAttributes());
         boolean priorStub = ctx.isUpdate()
                 && CfnResourceDispatcher.isStub(ctx.priorPhysicalId(), attributesBefore);
         boolean created = !ctx.reusesPriorEntity(name) || priorStub;
         if (created) {
-            sesService.createConfigurationSet(new ConfigurationSet(name), ctx.region());
+            sesService.createConfigurationSet(desired.toConfigurationSet(name), ctx.region());
+        } else {
+            updateConfigurationSet(resource, name, desired, ctx.changes(CONFIGURATION_SET_TYPE, props).dropped(),
+                    ctx);
         }
         resource.setPhysicalId(name);
+        Ec2Tags.recordKeys(resource, CONFIGURATION_SET_TAG_KEYS_ATTR, desired.tags());
         ReplacementCleanup.record(resource, ctx, attributesBefore, replacing);
+    }
+
+    /**
+     * An in-place update: each option the template declares is driven to its value, one the
+     * previous template declared and this one drops goes back to what a set created without it
+     * has, and one the stack never declared keeps the value set outside the stack. Only the tag
+     * keys the stack owns, or now declares, are changed.
+     *
+     * <p>The writes are worked out first and the snapshot records only what they change: the prior
+     * value of each option field written and of each tag key added, changed or removed. A rollback
+     * then leaves every other option and tag as it finds it. The tag change is checked as SES's
+     * {@code TagResource} checks it, against the resulting set, before anything is written, so a tag
+     * that check refuses fails the update with nothing changed.
+     */
+    private void updateConfigurationSet(StackResource resource, String name, ConfigurationSetProperties desired,
+                                        Set<String> dropped, ProvisionContext ctx) {
+        String region = ctx.region();
+        ConfigurationSet current = configurationSets.get(name, region);
+        ObjectNode priorOptions = MAPPER.createObjectNode();
+        List<Runnable> optionWrites = new ArrayList<>();
+
+        if (applies("TrackingOptions", desired, dropped)
+                && !sameTree(current.getTrackingOptions(), desired.tracking())) {
+            priorOptions.set("TrackingOptions", MAPPER.valueToTree(current.getTrackingOptions()));
+            optionWrites.add(() -> sesService.setConfigurationSetTrackingOptions(name, desired.tracking(), region));
+        }
+        if (applies("DeliveryOptions", desired, dropped)
+                && !sameDelivery(current.getDeliveryOptions(), desired.delivery())) {
+            priorOptions.set("DeliveryOptions", MAPPER.valueToTree(current.getDeliveryOptions()));
+            optionWrites.add(() -> sesService.setConfigurationSetDeliveryOptions(name, desired.delivery(), region));
+        }
+        if (applies("ReputationOptions", desired, dropped)) {
+            boolean enabled = desired.reputationMetricsEnabled() == null || desired.reputationMetricsEnabled();
+            if (enabled != current.isReputationMetricsEnabledEffective()) {
+                priorOptions.set("ReputationMetricsEnabled", MAPPER.valueToTree(current.getReputationMetricsEnabled()));
+                optionWrites.add(() -> configurationSets.setReputationMetricsEnabled(name, enabled, region));
+            }
+        }
+        if (applies("SendingOptions", desired, dropped)) {
+            boolean enabled = desired.sendingEnabled() == null || desired.sendingEnabled();
+            if (enabled != current.isSendingEnabledEffective()) {
+                priorOptions.set("SendingEnabled", MAPPER.valueToTree(current.getSendingEnabled()));
+                optionWrites.add(() -> configurationSets.setSendingEnabled(name, enabled, region));
+            }
+        }
+        if (applies("SuppressionOptions", desired, dropped)) {
+            List<String> stored = current.getSuppressionOptions() == null
+                    ? null : current.getSuppressionOptions().getSuppressedReasons();
+            List<String> wanted = desired.suppressedReasons();
+            if (wanted == null ? stored != null : !wanted.equals(stored)) {
+                priorOptions.set("SuppressionOptions", MAPPER.valueToTree(current.getSuppressionOptions()));
+                optionWrites.add(() -> {
+                    if (wanted == null) {
+                        // No suppression options: the set falls back to the account-level list.
+                        ConfigurationSet cleared = configurationSets.get(name, region);
+                        cleared.setSuppressionOptions(null);
+                        configurationSets.save(cleared, region);
+                    } else {
+                        configurationSets.putSuppressionOptions(name, wanted, region);
+                    }
+                });
+            }
+        }
+        if (applies("VdmOptions", desired, dropped) && !sameTree(current.getVdmOptions(), desired.vdm())) {
+            priorOptions.set("VdmOptions", MAPPER.valueToTree(current.getVdmOptions()));
+            optionWrites.add(() -> configurationSets.setVdmOptions(name, desired.vdm(), region));
+        }
+        if (applies("ArchivingOptions", desired, dropped)
+                && !sameTree(current.getArchivingOptions(), desired.archiving())) {
+            priorOptions.set("ArchivingOptions", MAPPER.valueToTree(current.getArchivingOptions()));
+            optionWrites.add(() -> configurationSets.setArchivingOptions(name, desired.archiving(), region));
+        }
+
+        Map<String, String> currentTags = new LinkedHashMap<>();
+        for (Tag tag : current.getTags()) {
+            currentTags.put(tag.key(), tag.value());
+        }
+        ObjectNode priorTags = MAPPER.createObjectNode();
+        List<Tag> changedTags = new ArrayList<>();
+        desired.tags().forEach((key, value) -> {
+            if (!value.equals(currentTags.get(key))) {
+                changedTags.add(new Tag(key, value));
+                priorTags.put(key, currentTags.get(key));
+            }
+        });
+        List<String> staleTagKeys = new ArrayList<>();
+        for (String key : Ec2Tags.ownedKeys(resource, CONFIGURATION_SET_TAG_KEYS_ATTR, ctx)) {
+            if (!desired.tags().containsKey(key) && currentTags.containsKey(key)) {
+                staleTagKeys.add(key);
+                priorTags.put(key, currentTags.get(key));
+            }
+        }
+
+        // Checked before anything is written, and against the final set: the untag runs first, so a
+        // set at the 50-tag ceiling can swap a key without passing through 51 tags.
+        sesService.checkTagChange(current.getTags(), staleTagKeys, changedTags);
+
+        ObjectNode snapshot = MAPPER.createObjectNode();
+        snapshot.put("name", name);
+        snapshot.put("region", region);
+        snapshot.put("tagKeys", resource.getAttributes().get(CONFIGURATION_SET_TAG_KEYS_ATTR));
+        snapshot.set("options", priorOptions);
+        snapshot.set("tags", priorTags);
+        resource.getAttributes().put(UPDATE_SNAPSHOT_ATTR, snapshot.toString());
+
+        String arn = configurationSetArn(name, region, ctx.accountId());
+        if (!staleTagKeys.isEmpty()) {
+            sesService.untagResource(arn, region, staleTagKeys);
+        }
+        if (!changedTags.isEmpty()) {
+            sesService.tagResource(arn, region, changedTags);
+        }
+        optionWrites.forEach(Runnable::run);
+    }
+
+    private String configurationSetArn(String name, String region, String accountId) {
+        return AwsArnUtils.Arn.of("ses", region, accountId, "configuration-set/" + name).toString();
+    }
+
+    private boolean applies(String property, ConfigurationSetProperties desired, Set<String> dropped) {
+        return desired.declared().contains(property) || dropped.contains(property);
+    }
+
+    private boolean sameTree(Object left, Object right) {
+        if (left == null || right == null) {
+            return left == right;
+        }
+        return MAPPER.valueToTree(left).equals(MAPPER.valueToTree(right));
+    }
+
+    /** SharedPoolDeliveryMode is not a CloudFormation property, and the service keeps the stored one. */
+    private boolean sameDelivery(DeliveryOptions stored, DeliveryOptions wanted) {
+        DeliveryOptions left = stored == null ? new DeliveryOptions() : stored;
+        DeliveryOptions right = wanted == null ? new DeliveryOptions() : wanted;
+        return same(left.getTlsPolicy(), right.getTlsPolicy())
+                && same(left.getSendingPoolName(), right.getSendingPoolName())
+                && Objects.equals(left.getMaxDeliverySeconds(), right.getMaxDeliverySeconds());
+    }
+
+    /**
+     * Puts back what an in-place update changed, from its snapshot: each option field it wrote and
+     * each tag key it added, changed or removed. Other options, other tags and event destinations
+     * keep whatever value they have now, including one set outside the stack meanwhile.
+     */
+    private void restoreConfigurationSet(StackResource resource) {
+        JsonNode snapshot = readSnapshot(resource);
+        if (snapshot == null || !snapshot.has("options")) {
+            return;
+        }
+        String name = JsonNodes.asText(snapshot.path("name"));
+        String region = JsonNodes.asText(snapshot.path("region"));
+        ConfigurationSet live = configurationSets.get(name, region);
+        JsonNode options = snapshot.path("options");
+        try {
+            if (options.has("TrackingOptions")) {
+                live.setTrackingOptions(MAPPER.treeToValue(options.get("TrackingOptions"), TrackingOptions.class));
+            }
+            if (options.has("DeliveryOptions")) {
+                live.setDeliveryOptions(MAPPER.treeToValue(options.get("DeliveryOptions"), DeliveryOptions.class));
+            }
+            if (options.has("ReputationMetricsEnabled")) {
+                live.setReputationMetricsEnabled(MAPPER.treeToValue(options.get("ReputationMetricsEnabled"),
+                        Boolean.class));
+            }
+            if (options.has("SendingEnabled")) {
+                live.setSendingEnabled(MAPPER.treeToValue(options.get("SendingEnabled"), Boolean.class));
+            }
+            if (options.has("SuppressionOptions")) {
+                live.setSuppressionOptions(MAPPER.treeToValue(options.get("SuppressionOptions"),
+                        SuppressionOptions.class));
+            }
+            if (options.has("VdmOptions")) {
+                live.setVdmOptions(MAPPER.treeToValue(options.get("VdmOptions"), VdmOptions.class));
+            }
+            if (options.has("ArchivingOptions")) {
+                live.setArchivingOptions(MAPPER.treeToValue(options.get("ArchivingOptions"),
+                        ArchivingOptions.class));
+            }
+        } catch (Exception failure) {
+            throw new IllegalStateException("Could not read SES configuration set update snapshot", failure);
+        }
+        Map<String, String> tags = new LinkedHashMap<>();
+        for (Tag tag : live.getTags()) {
+            tags.put(tag.key(), tag.value());
+        }
+        // Keys the update added go first, then removed and changed keys get their values back, so
+        // the set never holds more tags than before the update, whichever step failed.
+        snapshot.path("tags").properties().forEach(entry -> {
+            if (entry.getValue().isNull()) {
+                tags.remove(entry.getKey());
+            }
+        });
+        snapshot.path("tags").properties().forEach(entry -> {
+            if (!entry.getValue().isNull()) {
+                tags.put(entry.getKey(), JsonNodes.asText(entry.getValue()));
+            }
+        });
+        live.setTags(toTagList(tags));
+        configurationSets.save(live, region);
+        JsonNode tagKeys = snapshot.path("tagKeys");
+        if (tagKeys.isString()) {
+            resource.getAttributes().put(CONFIGURATION_SET_TAG_KEYS_ATTR, tagKeys.stringValue(null));
+        } else {
+            resource.getAttributes().remove(CONFIGURATION_SET_TAG_KEYS_ATTR);
+        }
+    }
+
+    private static List<Tag> toTagList(Map<String, String> tags) {
+        List<Tag> list = new ArrayList<>();
+        tags.forEach((key, value) -> list.add(new Tag(key, value)));
+        return list;
+    }
+
+    /**
+     * Reads the properties against the registry schema's shapes. The option values themselves
+     * (enums, ranges, a verified redirect domain, an existing dedicated IP pool) are checked by
+     * the SES service, as the CloudFormation handler leaves them to the API.
+     */
+    private ConfigurationSetProperties readConfigurationSetProperties(JsonNode resolved, ProvisionContext ctx) {
+        if (resolved == null) {
+            return new ConfigurationSetProperties(null, Set.of(), new LinkedHashMap<>(), null, null, null, null,
+                    null, null, null);
+        }
+        validateKeys(resolved, CONFIGURATION_SET_PROPERTIES, "Properties");
+        Set<String> declared = new HashSet<>();
+        resolved.propertyNames().forEach(field -> {
+            if (!resolved.get(field).isNull()) {
+                declared.add(field);
+            }
+        });
+        String name = optionalText(resolved, "Name");
+
+        JsonNode trackingNode = child(resolved, "TrackingOptions", Set.of("CustomRedirectDomain", "HttpsPolicy"));
+        TrackingOptions tracking = null;
+        if (trackingNode != null) {
+            tracking = new TrackingOptions();
+            tracking.setCustomRedirectDomain(optionalText(trackingNode, "CustomRedirectDomain"));
+            tracking.setHttpsPolicy(optionalText(trackingNode, "HttpsPolicy"));
+            if (tracking.getCustomRedirectDomain() == null && tracking.getHttpsPolicy() == null) {
+                tracking = null;
+            }
+        }
+
+        JsonNode deliveryNode = child(resolved, "DeliveryOptions",
+                Set.of("TlsPolicy", "SendingPoolName", "MaxDeliverySeconds"));
+        DeliveryOptions delivery = null;
+        if (deliveryNode != null) {
+            delivery = new DeliveryOptions();
+            delivery.setTlsPolicy(optionalText(deliveryNode, "TlsPolicy"));
+            delivery.setSendingPoolName(optionalText(deliveryNode, "SendingPoolName"));
+            delivery.setMaxDeliverySeconds(optionalWholeNumber(deliveryNode, "MaxDeliverySeconds"));
+            if (delivery.getTlsPolicy() == null && delivery.getSendingPoolName() == null
+                    && delivery.getMaxDeliverySeconds() == null) {
+                delivery = null;
+            }
+        }
+
+        JsonNode reputationNode = child(resolved, "ReputationOptions", Set.of("ReputationMetricsEnabled"));
+        Boolean reputation = reputationNode == null
+                ? null : ctx.resolveOptionalBoolean(reputationNode, "ReputationMetricsEnabled");
+        JsonNode sendingNode = child(resolved, "SendingOptions", Set.of("SendingEnabled"));
+        Boolean sending = sendingNode == null ? null : ctx.resolveOptionalBoolean(sendingNode, "SendingEnabled");
+
+        JsonNode suppressionNode = child(resolved, "SuppressionOptions",
+                Set.of("SuppressedReasons", "ValidationOptions"));
+        List<String> suppressedReasons = null;
+        if (suppressionNode != null) {
+            suppressedReasons = optionalStringList(suppressionNode, "SuppressedReasons");
+            if (suppressedReasons == null) {
+                suppressedReasons = List.of();
+            }
+            JsonNode validation = suppressionNode.get("ValidationOptions");
+            if (validation != null && !validation.isNull()) {
+                if (!validation.isObject()) {
+                    throw invalid("ValidationOptions must be an object.");
+                }
+                LOG.warnv("SES configuration set {0}: SuppressionOptions.ValidationOptions is not emulated "
+                        + "and is ignored", name);
+            }
+        }
+
+        JsonNode vdmNode = child(resolved, "VdmOptions", Set.of("DashboardOptions", "GuardianOptions"));
+        VdmOptions vdm = null;
+        if (vdmNode != null) {
+            JsonNode dashboardNode = child(vdmNode, "DashboardOptions", Set.of("EngagementMetrics"));
+            JsonNode guardianNode = child(vdmNode, "GuardianOptions", Set.of("OptimizedSharedDelivery"));
+            if (dashboardNode != null) {
+                DashboardOptions dashboard = new DashboardOptions();
+                dashboard.setEngagementMetrics(requiredText(dashboardNode.get("EngagementMetrics"),
+                        "DashboardOptions.EngagementMetrics"));
+                vdm = new VdmOptions();
+                vdm.setDashboardOptions(dashboard);
+            }
+            if (guardianNode != null) {
+                GuardianOptions guardian = new GuardianOptions();
+                guardian.setOptimizedSharedDelivery(requiredText(guardianNode.get("OptimizedSharedDelivery"),
+                        "GuardianOptions.OptimizedSharedDelivery"));
+                vdm = vdm == null ? new VdmOptions() : vdm;
+                vdm.setGuardianOptions(guardian);
+            }
+        }
+
+        JsonNode archivingNode = child(resolved, "ArchivingOptions", Set.of("ArchiveArn"));
+        ArchivingOptions archiving = null;
+        if (archivingNode != null && optionalText(archivingNode, "ArchiveArn") != null) {
+            archiving = new ArchivingOptions();
+            archiving.setArchiveArn(optionalText(archivingNode, "ArchiveArn"));
+        }
+
+        Map<String, String> tags = new LinkedHashMap<>();
+        for (Tag tag : parseTags(resolved.get("Tags"))) {
+            tags.put(tag.key(), tag.value());
+        }
+        if (tags.size() > 50) {
+            throw invalid("Tags must have at most 50 items.");
+        }
+        return new ConfigurationSetProperties(name, declared, tags, tracking, delivery, reputation, sending,
+                suppressedReasons, vdm, archiving);
+    }
+
+    /** A nested object of an already-resolved node, or null when absent or null. */
+    private JsonNode child(JsonNode parent, String name, Set<String> allowed) {
+        JsonNode node = parent.get(name);
+        if (node == null || node.isNull()) {
+            return null;
+        }
+        if (!node.isObject()) {
+            throw invalid(name + " must be an object.");
+        }
+        validateKeys(node, allowed, name);
+        return node;
+    }
+
+    /** A schema number SES stores as a long: a JSON number or numeric string with no fraction. */
+    private Long optionalWholeNumber(JsonNode object, String name) {
+        JsonNode node = object.get(name);
+        if (node == null || node.isNull()) {
+            return null;
+        }
+        try {
+            BigDecimal value = node.isNumber() ? node.decimalValue() : node.isString()
+                    ? new BigDecimal(node.stringValue(null).trim()) : null;
+            if (value != null) {
+                return value.longValueExact();
+            }
+        } catch (NumberFormatException | ArithmeticException expected) {
+            // Not a whole number: reported as the same validation error below.
+        }
+        throw invalid(name + " must be a whole number.");
+    }
+
+    private List<String> optionalStringList(JsonNode object, String name) {
+        JsonNode node = object.get(name);
+        if (node == null || node.isNull()) {
+            return null;
+        }
+        if (!node.isArray()) {
+            throw invalid(name + " must be an array.");
+        }
+        List<String> values = new ArrayList<>();
+        for (JsonNode item : node) {
+            values.add(text(item, name + " item"));
+        }
+        return values;
     }
 
     @Override
@@ -235,7 +634,10 @@ public class SesCfnProvisioner implements CfnResourceProvisioner {
     @Override
     public boolean rollbackUpdate(StackResource resource) {
         if (CONFIGURATION_SET_TYPE.equals(resource.getResourceType())) {
-            ReplacementCleanup.rollback(resource, this::delete);
+            if (!ReplacementCleanup.rollback(resource, this::delete)) {
+                restoreConfigurationSet(resource);
+            }
+            resource.getAttributes().remove(UPDATE_SNAPSHOT_ATTR);
             return true;
         }
         if (ReplacementCleanup.rollback(resource, this::delete)) {
@@ -252,7 +654,7 @@ public class SesCfnProvisioner implements CfnResourceProvisioner {
             resource.getAttributes().remove(UPDATE_SNAPSHOT_ATTR);
             return true;
         }
-        String region = snapshot.path("region").asText();
+        String region = JsonNodes.asText(snapshot.path("region"));
         try {
             Identity previous = MAPPER.treeToValue(snapshot.path("identity"), Identity.class);
             identityService.save(previous, region);
@@ -267,8 +669,8 @@ public class SesCfnProvisioner implements CfnResourceProvisioner {
 
     private void restoreManagedTags(StackResource resource, JsonNode snapshot) {
         JsonNode managedTags = snapshot == null ? null : snapshot.path("managedTags");
-        if (managedTags != null && managedTags.isTextual()) {
-            resource.getAttributes().put(MANAGED_TAGS_ATTR, managedTags.textValue());
+        if (managedTags != null && managedTags.isString()) {
+            resource.getAttributes().put(MANAGED_TAGS_ATTR, managedTags.stringValue(null));
         } else {
             resource.getAttributes().remove(MANAGED_TAGS_ATTR);
         }
@@ -377,7 +779,7 @@ public class SesCfnProvisioner implements CfnResourceProvisioner {
             JsonNode stored = MAPPER.readTree(raw);
             List<Tag> tags = new ArrayList<>();
             for (JsonNode tag : stored) {
-                tags.add(new Tag(tag.path("Key").asText(), tag.path("Value").asText()));
+                tags.add(new Tag(JsonNodes.asText(tag.path("Key")), JsonNodes.asText(tag.path("Value"))));
             }
             return tags;
         } catch (Exception failure) {
@@ -464,7 +866,10 @@ public class SesCfnProvisioner implements CfnResourceProvisioner {
         if (!props.has("Tags")) {
             return List.of();
         }
-        JsonNode tags = ctx.engine().resolveNodeOmittingNoValue(props.get("Tags"));
+        return parseTags(ctx.engine().resolveNodeOmittingNoValue(props.get("Tags")));
+    }
+
+    private List<Tag> parseTags(JsonNode tags) {
         if (tags == null || tags.isNull() || tags.isMissingNode()) {
             return List.of();
         }
@@ -504,7 +909,7 @@ public class SesCfnProvisioner implements CfnResourceProvisioner {
     }
 
     private void validateKeys(JsonNode object, Set<String> allowed, String name) {
-        Iterator<String> fields = object.fieldNames();
+        Iterator<String> fields = object.propertyNames().iterator();
         while (fields.hasNext()) {
             String field = fields.next();
             if (!allowed.contains(field)) {
@@ -527,10 +932,10 @@ public class SesCfnProvisioner implements CfnResourceProvisioner {
     }
 
     private String text(JsonNode node, String name) {
-        if (node == null || !node.isTextual()) {
+        if (node == null || !node.isString()) {
             throw invalid(name + " must be a string.");
         }
-        return node.textValue();
+        return node.stringValue(null);
     }
 
     private Boolean optionalBoolean(JsonNode props, String name) {
@@ -541,7 +946,7 @@ public class SesCfnProvisioner implements CfnResourceProvisioner {
         if (!node.isBoolean()) {
             throw invalid(name + " must be a boolean.");
         }
-        return node.booleanValue();
+        return node.booleanValue(false);
     }
 
     private boolean same(String left, String right) {
@@ -555,4 +960,33 @@ public class SesCfnProvisioner implements CfnResourceProvisioner {
     private record Properties(String identity, String configurationSet, String nextSigningKeyLength,
                               Boolean signingEnabled, String mailFromDomain, String behaviorOnMxFailure,
                               Boolean emailForwardingEnabled, List<Tag> tags) {}
+
+    /**
+     * A configuration set as the template declares it. {@code declared} names the top-level
+     * properties present, so an empty option object still counts as declared; a null option means
+     * the set has none.
+     */
+    private record ConfigurationSetProperties(String name, Set<String> declared, Map<String, String> tags,
+                                              TrackingOptions tracking, DeliveryOptions delivery,
+                                              Boolean reputationMetricsEnabled, Boolean sendingEnabled,
+                                              List<String> suppressedReasons, VdmOptions vdm,
+                                              ArchivingOptions archiving) {
+
+        ConfigurationSet toConfigurationSet(String physicalName) {
+            ConfigurationSet set = new ConfigurationSet(physicalName);
+            set.setTags(toTagList(tags));
+            set.setTrackingOptions(tracking);
+            set.setDeliveryOptions(delivery);
+            set.setReputationMetricsEnabled(reputationMetricsEnabled);
+            set.setSendingEnabled(sendingEnabled);
+            if (suppressedReasons != null) {
+                SuppressionOptions suppression = new SuppressionOptions();
+                suppression.setSuppressedReasons(new ArrayList<>(suppressedReasons));
+                set.setSuppressionOptions(suppression);
+            }
+            set.setVdmOptions(vdm);
+            set.setArchivingOptions(archiving);
+            return set;
+        }
+    }
 }

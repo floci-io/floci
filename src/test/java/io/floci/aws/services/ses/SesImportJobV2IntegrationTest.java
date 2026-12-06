@@ -1,14 +1,13 @@
 package io.floci.aws.services.ses;
 
 import io.quarkus.test.junit.QuarkusTest;
-import io.restassured.response.Response;
 import org.junit.jupiter.api.MethodOrderer;
 import org.junit.jupiter.api.Order;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.TestMethodOrder;
 
-import java.util.function.Supplier;
-
+import static io.floci.aws.services.ses.SesJobWaits.awaitImportJob;
+import static io.floci.aws.services.ses.SesV2Requests.v2;
 import static io.restassured.RestAssured.given;
 import static org.hamcrest.Matchers.containsString;
 import static org.hamcrest.Matchers.equalTo;
@@ -42,7 +41,7 @@ class SesImportJobV2IntegrationTest {
     @Order(0)
     void setupBucketAndContactList() {
         given().when().put("/" + BUCKET).then().statusCode(200);
-        given().contentType("application/json").header("Authorization", AUTH)
+        v2(AUTH)
                 .body("""
                     {"ContactListName":"%s","Topics":[
                       {"TopicName":"Sports","DisplayName":"Sports","DefaultSubscriptionStatus":"OPT_OUT"},
@@ -56,7 +55,7 @@ class SesImportJobV2IntegrationTest {
     void createImportJob_suppressionCsv_runsToCompletedAndFillsTheList() {
         putObject("suppress.csv", "alice@example.com,BOUNCE\nbob@example.com,COMPLAINT\ncarol@example.com,SPAM\n");
 
-        suppressionJobId = given().contentType("application/json").header("Authorization", AUTH)
+        suppressionJobId = v2(AUTH)
                 .body("""
                     {"ImportDataSource":{"S3Url":"s3://%s/suppress.csv","DataFormat":"CSV"},
                      "ImportDestination":{"SuppressionListDestination":{"SuppressionListImportAction":"PUT"}}}
@@ -65,7 +64,7 @@ class SesImportJobV2IntegrationTest {
                 .body("JobId", notNullValue())
                 .extract().jsonPath().getString("JobId");
 
-        assertEquals("COMPLETED", pollUntilTerminal(suppressionJobId));
+        assertEquals("COMPLETED", awaitImportJob(AUTH, suppressionJobId));
         given().header("Authorization", AUTH)
         .when().get("/v2/email/import-jobs/" + suppressionJobId).then().statusCode(200)
                 .body("JobId", equalTo(suppressionJobId))
@@ -95,7 +94,7 @@ class SesImportJobV2IntegrationTest {
                 {"emailAddress":"dave@example.com","unsubscribeAll":true}
                 """);
 
-        contactJobId = given().contentType("application/json").header("Authorization", AUTH)
+        contactJobId = v2(AUTH)
                 .body("""
                     {"ImportDataSource":{"S3Url":"s3://%s/contacts.json","DataFormat":"JSON"},
                      "ImportDestination":{"ContactListDestination":{"ContactListName":"%s","ContactListImportAction":"PUT"}}}
@@ -103,7 +102,7 @@ class SesImportJobV2IntegrationTest {
         .when().post("/v2/email/import-jobs").then().statusCode(200)
                 .extract().jsonPath().getString("JobId");
 
-        assertEquals("COMPLETED", pollUntilTerminal(contactJobId));
+        assertEquals("COMPLETED", awaitImportJob(AUTH, contactJobId));
         given().header("Authorization", AUTH)
         .when().get("/v2/email/import-jobs/" + contactJobId).then().statusCode(200)
                 .body("ImportDestination.ContactListDestination.ContactListName", equalTo(LIST))
@@ -124,20 +123,20 @@ class SesImportJobV2IntegrationTest {
     @Test
     @Order(3)
     void listImportJobs_returnsSummariesAndFiltersByDestinationType() {
-        given().contentType("application/json").header("Authorization", AUTH)
+        v2(AUTH)
         .when().post("/v2/email/import-jobs/list").then().statusCode(200)
                 .body("ImportJobs.JobId", hasItems(suppressionJobId, contactJobId))
                 .body("ImportJobs.find { it.JobId == '" + contactJobId + "' }.JobStatus", equalTo("COMPLETED"))
                 .body("ImportJobs.find { it.JobId == '" + contactJobId + "' }.ImportDataSource", nullValue())
                 .body("NextToken", nullValue());
 
-        given().contentType("application/json").header("Authorization", AUTH)
+        v2(AUTH)
                 .body("{\"ImportDestinationType\":\"SUPPRESSION_LIST\",\"PageSize\":10}")
         .when().post("/v2/email/import-jobs/list").then().statusCode(200)
                 .body("ImportJobs.JobId", hasItems(suppressionJobId))
                 .body("ImportJobs.JobId", not(hasItems(contactJobId)));
 
-        given().contentType("application/json").header("Authorization", AUTH)
+        v2(AUTH)
                 .body("{\"ImportDestinationType\":\"EXPORT\"}")
         .when().post("/v2/email/import-jobs/list").then().statusCode(400)
                 .body("__type", equalTo("BadRequestException"));
@@ -146,7 +145,7 @@ class SesImportJobV2IntegrationTest {
     @Test
     @Order(4)
     void createImportJob_missingObject_failsTheJob() {
-        String jobId = given().contentType("application/json").header("Authorization", AUTH)
+        String jobId = v2(AUTH)
                 .body("""
                     {"ImportDataSource":{"S3Url":"s3://%s/does-not-exist.csv","DataFormat":"CSV"},
                      "ImportDestination":{"SuppressionListDestination":{"SuppressionListImportAction":"DELETE"}}}
@@ -154,7 +153,7 @@ class SesImportJobV2IntegrationTest {
         .when().post("/v2/email/import-jobs").then().statusCode(200)
                 .extract().jsonPath().getString("JobId");
 
-        assertEquals("FAILED", pollUntilTerminal(jobId));
+        assertEquals("FAILED", awaitImportJob(AUTH, jobId));
         given().header("Authorization", AUTH)
         .when().get("/v2/email/import-jobs/" + jobId).then().statusCode(200)
                 .body("FailureInfo.ErrorMessage", containsString("does not exist"))
@@ -187,17 +186,17 @@ class SesImportJobV2IntegrationTest {
                 """.formatted(BUCKET);
 
         for (String body : new String[] {badFormat, bothDestinations, noDataSource}) {
-            given().contentType("application/json").header("Authorization", AUTH).body(body)
+            v2(AUTH).body(body)
             .when().post("/v2/email/import-jobs").then().statusCode(400)
                     .body("__type", equalTo("BadRequestException"));
         }
-        given().contentType("application/json").header("Authorization", AUTH).body(trailingTokens)
+        v2(AUTH).body(trailingTokens)
         .when().post("/v2/email/import-jobs").then().statusCode(400)
                 .body("__type", equalTo("SerializationException"));
-        given().contentType("application/json").header("Authorization", AUTH)
+        v2(AUTH)
         .when().post("/v2/email/import-jobs").then().statusCode(400)
                 .body("__type", equalTo("BadRequestException"));
-        given().contentType("application/json").header("Authorization", AUTH).body(unknownList)
+        v2(AUTH).body(unknownList)
         .when().post("/v2/email/import-jobs").then().statusCode(404)
                 .body("__type", equalTo("NotFoundException"));
     }
@@ -229,7 +228,7 @@ class SesImportJobV2IntegrationTest {
         given().header("Authorization", s3AuthA).contentType("text/plain").body("account-a@example.com,BOUNCE\n")
         .when().put("/" + bucketA + "/suppress.csv").then().statusCode(200);
 
-        String jobA = given().contentType("application/json").header("Authorization", authA)
+        String jobA = v2(authA)
                 .body("""
                     {"ImportDataSource":{"S3Url":"s3://%s/suppress.csv","DataFormat":"CSV"},
                      "ImportDestination":{"SuppressionListDestination":{"SuppressionListImportAction":"PUT"}}}
@@ -240,15 +239,15 @@ class SesImportJobV2IntegrationTest {
         // Reaching COMPLETED under account A also proves the worker's terminal write landed in A's
         // partition: RequestScopes.runAs carries the account onto the worker thread, and without it
         // the write would go to the default account and this poll would never leave PROCESSING.
-        assertEquals("COMPLETED", pollUntilTerminal(jobA, authA));
+        assertEquals("COMPLETED", awaitImportJob(authA, jobA));
 
         given().header("Authorization", authB)
         .when().get("/v2/email/import-jobs/" + jobA).then().statusCode(404)
                 .body("__type", equalTo("NotFoundException"));
-        given().contentType("application/json").header("Authorization", authB)
+        v2(authB)
         .when().post("/v2/email/import-jobs/list").then().statusCode(200)
                 .body("ImportJobs.JobId", not(hasItems(jobA)));
-        given().contentType("application/json").header("Authorization", authA)
+        v2(authA)
         .when().post("/v2/email/import-jobs/list").then().statusCode(200)
                 .body("ImportJobs.JobId", hasItems(jobA));
 
@@ -284,31 +283,5 @@ class SesImportJobV2IntegrationTest {
     private static void putObject(String key, String content) {
         given().contentType("text/plain").body(content)
         .when().put("/" + BUCKET + "/" + key).then().statusCode(200);
-    }
-
-    private static String pollUntilTerminal(String jobId) {
-        return pollUntilTerminal(jobId, AUTH);
-    }
-
-    private static String pollUntilTerminal(String jobId, String auth) {
-        Supplier<Response> call = () -> given().header("Authorization", auth)
-                .when().get("/v2/email/import-jobs/" + jobId);
-        long deadline = System.currentTimeMillis() + 10_000;
-        while (System.currentTimeMillis() < deadline) {
-            String status = call.get().then().statusCode(200).extract().jsonPath().getString("JobStatus");
-            if ("COMPLETED".equals(status) || "FAILED".equals(status)) {
-                return status;
-            }
-            sleep(100);
-        }
-        return "TIMEOUT";
-    }
-
-    private static void sleep(long millis) {
-        try {
-            Thread.sleep(millis);
-        } catch (InterruptedException e) {
-            Thread.currentThread().interrupt();
-        }
     }
 }

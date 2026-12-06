@@ -1,27 +1,28 @@
 package io.floci.aws.services.ses;
 
-import com.fasterxml.jackson.core.JsonProcessingException;
-import com.fasterxml.jackson.core.type.TypeReference;
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ObjectNode;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.PaginatedResult;
 import io.floci.aws.core.common.RequestScopes;
 import io.floci.aws.core.common.Resettable;
 import io.floci.aws.core.common.SmithyValidationErrors;
 import io.floci.aws.core.common.UuidShapes;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
-import io.floci.aws.core.storage.StorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
 import io.floci.aws.services.s3.PreSignedUrlGenerator;
 import io.floci.aws.services.s3.S3Service;
 import io.floci.aws.services.ses.model.ExportJob;
 import io.floci.aws.services.ses.model.SentEmail;
+import io.floci.core.storage.StorageBackend;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
+import tools.jackson.core.JacksonException;
+import tools.jackson.core.type.TypeReference;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.time.Clock;
 import java.time.Instant;
@@ -140,7 +141,7 @@ public class SesExportJobService implements Resettable {
         if (!exportDestination.isObject()) {
             throw SmithyValidationErrors.badRequest(SmithyValidationErrors.notNullWithoutValue("exportDestination"));
         }
-        String dataFormat = exportDestination.path("DataFormat").textValue();
+        String dataFormat = exportDestination.path("DataFormat").stringValue(null);
         if (dataFormat == null) {
             throw SmithyValidationErrors.badRequest(
                     SmithyValidationErrors.notNullWithoutValue("exportDestination.dataFormat"));
@@ -336,7 +337,7 @@ public class SesExportJobService implements Resettable {
     private JsonNode readDataSource(ExportJob job) {
         try {
             return objectMapper.readTree(job.getDataSource());
-        } catch (JsonProcessingException e) {
+        } catch (JacksonException e) {
             throw new AwsException("BadRequestException", e.getMessage(), 400);
         }
     }
@@ -597,9 +598,9 @@ public class SesExportJobService implements Resettable {
         if (node.isNumber()) {
             return Instant.ofEpochMilli(Math.round(node.doubleValue() * 1000.0));
         }
-        if (node.isTextual()) {
+        if (node.isString()) {
             try {
-                return Instant.parse(node.asText());
+                return Instant.parse(JsonNodes.asText(node));
             } catch (DateTimeParseException e) {
                 throw new AwsException("SerializationException", e.getMessage(), 400);
             }

@@ -61,7 +61,8 @@ Floci follows a layered design:
 
 - `EmulatorConfig`
 - `ServiceRegistry`
-- `StorageBackend` + `StorageFactory`
+- `StorageBackend` + `StorageFactory`: storage from floci-core (`io.floci.core.storage`); `io.floci.aws.core.storage.StorageFactory` is the facade services inject, with AWS account and Region scoping
+- Docker container labels: floci-core's `FlociLabels` (`io.floci.core.docker`)
 - `AwsJson11Controller`
 - `AwsQueryController`
 - `AwsException` + `AwsExceptionMapper`
@@ -73,7 +74,7 @@ Floci follows a layered design:
 
 - `io.floci.aws.config`
 - `io.floci.aws.core.common`
-- `io.floci.aws.core.storage`
+- `io.floci.aws.core.storage`: AWS account and Region scoping over floci-core's backends
 - `io.floci.aws.lifecycle`
 - `io.floci.aws.services.<service>`
 
@@ -258,6 +259,25 @@ Guidelines:
   `.github/workflows/nightly-checks.yml` sets once a day and on a pull request that adds or changes one.
   Its images go in `.github/ci/prefetch-images.sh` keyed on its own class name, which only that
   workflow's list carries
+- Plain test classes (no `@QuarkusTest`) run four at a time in CI, in a Surefire pass before the
+  Quarkus classes. A plain class that opens a socket declares `@ResourceLock(ParallelLocks.PORTS)`:
+  the default mode when it releases a port and binds or dials it later (`FreePorts`, a port expected
+  to refuse), `mode = ResourceAccessMode.READ` otherwise. A READ class binds its listeners to the
+  loopback address (`new ServerSocket(0, 50, InetAddress.getLoopbackAddress())`): on macOS another
+  class can bind 127.0.0.1 on a wildcard listener's port and take its loopback connections. A plain
+  class that starts a child process declares it in READ mode too: until the child execs it holds a
+  copy of every socket the JVM has open, so a listener closed meanwhile keeps its port bound. A plain class that builds the
+  `EmulatorConfig` mapping with a `SmallRyeConfigBuilder` declares
+  `@ResourceLock(ParallelLocks.CONFIG_MAPPING)`. `ParallelLocksInventoryTest` enforces these. A class
+  that shares other process-wide state takes a lock named in `ParallelLocks` (`TLS_CONFIG` for
+  `TlsConfigSource`)
+- Docker end-to-end checks: `*DockerNightlyIntegrationTest.java`, for an integration test that starts
+  real containers (a k3s node, a database engine, a sidecar, a task) and takes more than a few seconds.
+  It runs in the nightly workflow, and also on a pull request whose change it can reach: its service's
+  `src/main` package, a service it imports, `core/common/docker`, an image pin, or a test helper it names.
+  `.github/ci/select-nightly-checks.sh` picks them and its header lists the rules; a check that exercises
+  another service without importing it goes in that script's `CONSUMERS`. Keep a fast container smoke test
+  of the same path in the shards when one exists
 - Prefer package-private constructors for testability
 - Integration tests may use ordered execution when stateful behavior requires it
 
@@ -381,9 +401,12 @@ the registry and stubs what nothing serves; never add type-specific code to it.
     `src/test/resources/cloudformation/getatt-attribute-gaps.tsv` with a reason;
     `CfnSchemaCoverageTest` requires every unset attribute to be fixed or recorded.
     A new type also needs its row in `schema-surface.tsv` (same directory): run
-    `make cfn-schema-surface-sync`. A writable property the provisioner never reads goes in
-    `writable-property-gaps.tsv`. A provisioner arm that calls `droppedProperties` records, for each
-    writable property it reads, what a drop does in `drop-policy.tsv` (same directory).
+    `make cfn-schema-surface-sync`. A provisioner arm that decides drops (reads `ctx.changes(...).dropped()`)
+    records, for each writable property it reads, what a drop does in `drop-policy.tsv` (same
+    directory). A writable property the provisioner never reads goes in
+    `src/main/resources/cloudformation/writable-property-gaps.tsv`, which Floci reads to name it in the
+    resource's stack event; start its reason with "rejected" only when the provisioner refuses it with
+    a ValidationError, which leaves it out of that.
 
 References: `SqsCfnProvisioner` (smallest), `Ec2LaunchTemplateCfnProvisioner`
 (update-in-place and replacement), `LogsCfnProvisioner` (reconcile-vs-replace update).

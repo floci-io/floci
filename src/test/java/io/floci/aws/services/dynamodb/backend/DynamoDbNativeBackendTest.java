@@ -1,13 +1,10 @@
 package io.floci.aws.services.dynamodb.backend;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ObjectNode;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
-import io.floci.aws.core.storage.StorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
 import io.floci.aws.services.dynamodb.DynamoDbJsonHandler;
 import io.floci.aws.services.dynamodb.DynamoDbService;
@@ -26,10 +23,16 @@ import io.floci.aws.services.dynamodb.backend.DynamoDbTableAccess.TimeToLive;
 import io.floci.aws.services.dynamodb.model.AttributeDefinition;
 import io.floci.aws.services.dynamodb.model.KeySchemaElement;
 import io.floci.aws.services.kinesis.KinesisService;
+import io.floci.core.storage.StorageBackend;
 import jakarta.ws.rs.core.Response;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.mockito.InOrder;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.util.ArrayList;
 import java.util.List;
@@ -56,7 +59,7 @@ class DynamoDbNativeBackendTest {
     private static final Scope SCOPE = new Scope(ACCOUNT, REGION);
     private static final String TABLE = "orders";
 
-    private final ObjectMapper mapper = new ObjectMapper();
+    private final ObjectMapper mapper = JacksonConfig.jsonMapper();
     private final List<StorageBackend<?, ?>> stores = new ArrayList<>();
     private final KinesisStreamingForwarder forwarder = mock(KinesisStreamingForwarder.class);
     private final DynamoDbTtlService ttl = mock(DynamoDbTtlService.class);
@@ -160,6 +163,66 @@ class DynamoDbNativeBackendTest {
         assertTrue(backend.findTable(SCOPE, TABLE).isEmpty());
     }
 
+    @ParameterizedTest
+    @CsvSource(delimiter = '|', textBlock = """
+            attribute_not_exist(id) | attribute_not_exist
+            NOT attribute_exist(id) | attribute_exist
+            ATTRIBUTE_EXISTS(id)    | ATTRIBUTE_EXISTS
+            """)
+    void typedScanRefusesAnUnknownFilterFunction(String filter, String function) throws Exception {
+        createTable("");
+        backend.putItem(SCOPE, TABLE, json("{\"id\":{\"S\":\"k\"}}"), null, null, null);
+
+        AwsException refused = assertThrows(AwsException.class,
+                () -> backend.scan(SCOPE, TABLE, filter, null, null, null, null, null));
+
+        assertEquals("ValidationException", refused.getErrorCode());
+        assertEquals("Invalid FilterExpression: Invalid function name; function: " + function, refused.getMessage());
+    }
+
+    @ParameterizedTest
+    @CsvSource(delimiter = '|', textBlock = """
+            putItem    | nope(id)             | nope
+            putItem    | ATTRIBUTE_EXISTS(id) | ATTRIBUTE_EXISTS
+            updateItem | nope(id)             | nope
+            updateItem | ATTRIBUTE_EXISTS(id) | ATTRIBUTE_EXISTS
+            deleteItem | nope(id)             | nope
+            deleteItem | ATTRIBUTE_EXISTS(id) | ATTRIBUTE_EXISTS
+            """)
+    void typedWritesRefuseAnUnknownConditionFunction(String call, String condition, String function)
+            throws Exception {
+        createTable("");
+        JsonNode key = json("{\"id\":{\"S\":\"k\"}}");
+        backend.putItem(SCOPE, TABLE, key, null, null, null);
+
+        AwsException refused = assertThrows(AwsException.class, () -> {
+            switch (call) {
+                case "putItem" -> backend.putItem(SCOPE, TABLE, key, condition, null, null);
+                case "updateItem" -> backend.updateItem(SCOPE, TABLE, key, null, "SET n = :v", null,
+                        json("{\":v\":{\"N\":\"1\"}}"), "NONE", condition);
+                default -> backend.deleteItem(SCOPE, TABLE, key, condition, null, null);
+            }
+        });
+
+        assertEquals("ValidationException", refused.getErrorCode());
+        assertEquals("1 validation error detected: Invalid ConditionExpression: Invalid function name; function: "
+                + function, refused.getMessage());
+    }
+
+    @Test
+    void typedPutRefusesBetweenBoundsOfDifferentTypes() throws Exception {
+        createTable("");
+        JsonNode key = json("{\"id\":{\"S\":\"k\"}}");
+
+        AwsException refused = assertThrows(AwsException.class, () -> backend.putItem(SCOPE, TABLE, key,
+                "n BETWEEN :a AND :b", null, json("{\":a\":{\"N\":\"3\"},\":b\":{\"S\":\"3\"}}")));
+
+        assertEquals("ValidationException", refused.getErrorCode());
+        assertEquals("1 validation error detected: Invalid ConditionExpression: The BETWEEN operator requires "
+                + "same data type for lower and upper bounds; lower bound operand: AttributeValue: {N:3}, "
+                + "upper bound operand: AttributeValue: {S:3}", refused.getMessage());
+    }
+
     @Test
     void typedUpdateItemReturnsOnlyTheRequestedImage() throws Exception {
         backend.createTable(SCOPE, TABLE, List.of(new KeySchemaElement("id", "HASH")),
@@ -182,6 +245,68 @@ class DynamoDbNativeBackendTest {
         assertNull(none);
         assertNull(updatedNew);
         assertEquals(json("{\"id\":{\"S\":\"k\"},\"n\":{\"N\":\"5\"}}"), backend.getItem(SCOPE, TABLE, key));
+    }
+
+    @ParameterizedTest
+    @CsvSource(delimiter = '|', textBlock = """
+            SET parent = :m, parent.child = :v | path one: [parent], path two: [parent, child]
+            ADD tags :a DELETE tags :b         | path one: [tags], path two: [tags]
+            """)
+    void typedUpdateItemRefusesOverlappingPathsAndLeavesTheItemAlone(String expression, String paths)
+            throws Exception {
+        createTable("");
+        JsonNode key = json("{\"id\":{\"S\":\"k\"}}");
+        JsonNode stored = json("{\"id\":{\"S\":\"k\"},\"tags\":{\"SS\":[\"x\"]}}");
+        backend.putItem(SCOPE, TABLE, stored, null, null, null);
+        JsonNode values = json("{\":m\":{\"M\":{}},\":v\":{\"N\":\"1\"},\":a\":{\"SS\":[\"y\"]},\":b\":{\"SS\":[\"x\"]}}");
+
+        AwsException refused = assertThrows(AwsException.class,
+                () -> backend.updateItem(SCOPE, TABLE, key, null, expression.trim(), null, values, "NONE", null));
+
+        assertEquals("ValidationException", refused.getErrorCode());
+        assertEquals("Invalid UpdateExpression: Two document paths overlap with each other; must remove or rewrite "
+                + "one of these paths; " + paths, refused.getMessage());
+        assertEquals(stored, backend.getItem(SCOPE, TABLE, key));
+    }
+
+    @Test
+    void typedUpdateItemAppliesAnExpressionWhoseActionsTargetDifferentPaths() throws Exception {
+        createTable("");
+        JsonNode key = json("{\"id\":{\"S\":\"k\"}}");
+        backend.putItem(SCOPE, TABLE, key, null, null, null);
+
+        backend.updateItem(SCOPE, TABLE, key, null, "SET a = :v, b = :v", null,
+                json("{\":v\":{\"N\":\"1\"}}"), "NONE", null);
+
+        assertEquals(json("{\"id\":{\"S\":\"k\"},\"a\":{\"N\":\"1\"},\"b\":{\"N\":\"1\"}}"),
+                backend.getItem(SCOPE, TABLE, key));
+    }
+
+    @Test
+    void typedWritesStoreMapKeysInCodePointOrder() throws Exception {
+        backend.createTable(SCOPE, TABLE, List.of(new KeySchemaElement("id", "HASH")),
+                List.of(new AttributeDefinition("id", "S")), 5L, 5L, List.of(), List.of());
+        JsonNode key = json("{\"id\":{\"S\":\"k\"}}");
+
+        backend.putItem(SCOPE, TABLE,
+                json("{\"id\":{\"S\":\"k\"},\"m\":{\"M\":{\"z\":{\"S\":\"1\"},\"b\":{\"S\":\"2\"}}}}"),
+                null, null, null);
+        assertEquals("b,z", keys(backend.getItem(SCOPE, TABLE, key).get("m").get("M")));
+
+        backend.updateItem(SCOPE, TABLE, key, null, "SET p = :p", null,
+                json("{\":p\":{\"M\":{\"z\":{\"S\":\"1\"},\"b\":{\"S\":\"2\"}}}}"), "NONE", null);
+        assertEquals("b,z", keys(backend.getItem(SCOPE, TABLE, key).get("p").get("M")));
+
+        backend.updateItem(SCOPE, TABLE, key,
+                json("{\"q\":{\"Action\":\"PUT\",\"Value\":{\"M\":{\"z\":{\"S\":\"1\"},\"b\":{\"S\":\"2\"}}}}}"),
+                null, null, null, "NONE", null);
+        assertEquals("b,z", keys(backend.getItem(SCOPE, TABLE, key).get("q").get("M")));
+    }
+
+    private static String keys(JsonNode node) {
+        List<String> names = new ArrayList<>();
+        node.propertyNames().iterator().forEachRemaining(names::add);
+        return String.join(",", names);
     }
 
     @Test
@@ -228,14 +353,14 @@ class DynamoDbNativeBackendTest {
 
         assertEquals(new TimeToLive(true, "expiresAt"), backend.timeToLive(owner, TABLE));
         JsonNode enabled = backend.execute(new Call(owner, Api.DYNAMODB, "DescribeTimeToLive", describe)).body();
-        assertEquals("ENABLED", enabled.path("TimeToLiveDescription").path("TimeToLiveStatus").asText());
-        assertEquals("expiresAt", enabled.path("TimeToLiveDescription").path("AttributeName").asText());
+        assertEquals("ENABLED", enabled.path("TimeToLiveDescription").path("TimeToLiveStatus").asString());
+        assertEquals("expiresAt", enabled.path("TimeToLiveDescription").path("AttributeName").asString());
 
         backend.updateTimeToLive(owner, TABLE, "expiresAt", false);
 
         assertEquals(new TimeToLive(false, null), backend.timeToLive(owner, TABLE));
         JsonNode disabled = backend.execute(new Call(owner, Api.DYNAMODB, "DescribeTimeToLive", describe)).body();
-        assertEquals("DISABLED", disabled.path("TimeToLiveDescription").path("TimeToLiveStatus").asText());
+        assertEquals("DISABLED", disabled.path("TimeToLiveDescription").path("TimeToLiveStatus").asString());
     }
 
     @Test
@@ -243,8 +368,8 @@ class DynamoDbNativeBackendTest {
         Reply reply = call(Api.DYNAMODB, "NoSuchAction", mapper.createObjectNode());
 
         assertEquals(400, reply.status());
-        assertEquals("UnknownOperationException", reply.body().path("__type").asText());
-        assertEquals("Operation NoSuchAction is not supported.", reply.body().path("message").asText());
+        assertEquals("UnknownOperationException", reply.body().path("__type").asString());
+        assertEquals("Operation NoSuchAction is not supported.", reply.body().path("message").asString());
     }
 
     @Test
@@ -271,7 +396,7 @@ class DynamoDbNativeBackendTest {
 
         assertEquals(200, reply.status());
         assertTrue(reply.body().path("Streams").isArray());
-        assertEquals(TABLE, reply.body().path("Streams").path(0).path("TableName").asText());
+        assertEquals(TABLE, reply.body().path("Streams").path(0).path("TableName").asString());
     }
 
     @Test

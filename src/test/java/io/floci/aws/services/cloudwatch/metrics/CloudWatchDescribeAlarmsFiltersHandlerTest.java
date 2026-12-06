@@ -1,16 +1,17 @@
 package io.floci.aws.services.cloudwatch.metrics;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ObjectNode;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RegionResolver;
-import io.floci.aws.core.storage.InMemoryStorage;
 import io.floci.aws.services.cloudwatch.dashboards.CloudWatchDashboardsService;
 import io.floci.aws.services.cloudwatch.metrics.model.Alarm;
 import io.floci.aws.services.cloudwatch.metrics.model.CompositeAlarm;
 import io.floci.aws.services.cloudwatch.metrics.model.MetricAlarm;
 import io.floci.aws.services.cloudwatch.metricstreams.CloudWatchMetricStreamsService;
+import io.floci.core.storage.InMemoryStorage;
 import org.junit.jupiter.api.Test;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.util.ArrayList;
 import java.util.List;
@@ -23,7 +24,7 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
  */
 class CloudWatchDescribeAlarmsFiltersHandlerTest {
     private static final String REGION = "us-east-1";
-    private static final ObjectMapper MAPPER = new ObjectMapper();
+    private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
 
     private final RegionResolver regionResolver = new RegionResolver(REGION, "000000000000");
     private final InMemoryStorage<String, Alarm> alarms = new InMemoryStorage<>();
@@ -31,7 +32,7 @@ class CloudWatchDescribeAlarmsFiltersHandlerTest {
             regionResolver);
     private final CloudWatchMetricsJsonHandler handler = new CloudWatchMetricsJsonHandler(service,
             new CloudWatchDashboardsService(new InMemoryStorage<>(), regionResolver),
-            new CloudWatchMetricStreamsService(new InMemoryStorage<>(), regionResolver), MAPPER);
+            new CloudWatchMetricStreamsService(new InMemoryStorage<>(), regionResolver), MAPPER, null, null);
 
     @Test
     void anAlarmIsNeverListedAsItsOwnChildOrParent() {
@@ -65,7 +66,7 @@ class CloudWatchDescribeAlarmsFiltersHandlerTest {
 
         JsonNode children = describe("ChildrenOfAlarmName", "aggregate", REGION);
         assertEquals(1, children.path("MetricAlarms").size());
-        assertEquals(arn("shared"), children.path("MetricAlarms").path(0).path("AlarmArn").asText());
+        assertEquals(arn("shared"), children.path("MetricAlarms").path(0).path("AlarmArn").asString());
         assertEquals(List.of(), names(describe("ParentsOfAlarmName", "shared", "us-west-2"), "CompositeAlarms"));
     }
 
@@ -114,7 +115,7 @@ class CloudWatchDescribeAlarmsFiltersHandlerTest {
 
     private static List<String> names(JsonNode response, String kind) {
         List<String> names = new ArrayList<>();
-        response.path(kind).forEach(alarm -> names.add(alarm.path("AlarmName").asText()));
+        response.path(kind).forEach(alarm -> names.add(alarm.path("AlarmName").asString()));
         return names.stream().sorted().toList();
     }
 }

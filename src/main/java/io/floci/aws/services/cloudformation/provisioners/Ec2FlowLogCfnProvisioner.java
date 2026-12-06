@@ -1,15 +1,19 @@
 package io.floci.aws.services.cloudformation.provisioners;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ObjectNode;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JacksonConfig;
+import io.floci.aws.core.common.JsonNodes;
+import io.floci.aws.services.cloudformation.CloudFormationTemplateEngine;
 import io.floci.aws.services.cloudformation.model.StackResource;
 import io.floci.aws.services.ec2.Ec2Service;
 import io.floci.aws.services.ec2.FlowLogService;
 import io.floci.aws.services.ec2.model.FlowLog;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.JsonNodeType;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.util.List;
 import java.util.Map;
@@ -34,7 +38,7 @@ public class Ec2FlowLogCfnProvisioner implements CfnResourceProvisioner {
     /** The defaults createFlowLog applies when the template omits these, kept in step with it. */
     private static final String DEFAULT_RESOURCE_TYPE = "VPC";
     private static final String DEFAULT_TRAFFIC_TYPE = "ALL";
-    private static final ObjectMapper MAPPER = new ObjectMapper();
+    private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
     private static final String SNAPSHOT_ATTR = CfnRollback.FLOW_LOG_UPDATE_SNAPSHOT_ATTR;
 
     /** The tag keys the last deployment wrote, as {@link Ec2Tags#recordKeys} records them. */
@@ -87,17 +91,22 @@ public class Ec2FlowLogCfnProvisioner implements CfnResourceProvisioner {
                 return;
             }
         }
+        JsonNode options = destinationOptionsBlock(props, ctx);
         FlowLog fl = flowLogService.createFlowLog(ctx.region(),
                 ctx.resolveOptional(props, "ResourceId"),
                 ctx.resolveOptional(props, "ResourceType"),
                 ctx.resolveOptional(props, "TrafficType"),
                 ctx.resolveOptional(props, "LogDestinationType"),
                 ctx.resolveOptional(props, "LogDestination"),
+                ctx.resolveOptional(props, "LogGroupName"),
                 ctx.resolveOptional(props, "DeliverLogsPermissionArn"),
                 ctx.resolveOptional(props, "LogFormat"),
                 props != null && props.hasNonNull("MaxAggregationInterval")
-                        ? props.get("MaxAggregationInterval").asInt()
-                        : DEFAULT_MAX_AGGREGATION_INTERVAL);
+                        ? JsonNodes.asInt(props.get("MaxAggregationInterval"), 0)
+                        : DEFAULT_MAX_AGGREGATION_INTERVAL,
+                ctx.resolveOptional(options, "FileFormat"),
+                ctx.resolveOptionalBoolean(options, "HiveCompatiblePartitions"),
+                ctx.resolveOptionalBoolean(options, "PerHourPartition"));
         String flowLogId = fl.getFlowLogId();
         r.setPhysicalId(flowLogId);
         r.getAttributes().put("Id", flowLogId);
@@ -169,7 +178,7 @@ public class Ec2FlowLogCfnProvisioner implements CfnResourceProvisioner {
         if (prior == null) {
             return;
         }
-        Ec2Tags.restoreOwned(ec2Service, prior.path("region").asText(), prior.path("flowLogId").asText(), r,
+        Ec2Tags.restoreOwned(ec2Service, JsonNodes.asText(prior.path("region")), JsonNodes.asText(prior.path("flowLogId")), r,
                 TAG_KEYS_ATTR, prior);
         r.getAttributes().remove(SNAPSHOT_ATTR);
     }
@@ -184,28 +193,61 @@ public class Ec2FlowLogCfnProvisioner implements CfnResourceProvisioner {
         // TrafficType and LogDestinationType when the template omits them, so a re-apply of an
         // unchanged template reads null here against a stored default. Defaulting the requested
         // side the same way keeps a no-op update a no-op, while a genuine add, drop or change
-        // still differs. The other three have no create-time default and stay null on both sides.
+        // still differs. Other properties without a create-time default stay null on both sides.
         rejectIfChanged("ResourceId", existing.getResourceId(),
                 ctx.resolveOptional(props, "ResourceId"));
         rejectIfChanged("ResourceType", existing.getResourceType(),
                 orDefault(ctx.resolveOptional(props, "ResourceType"), DEFAULT_RESOURCE_TYPE));
         rejectIfChanged("TrafficType", existing.getTrafficType(),
                 orDefault(ctx.resolveOptional(props, "TrafficType"), DEFAULT_TRAFFIC_TYPE));
+        String destination = ctx.resolveOptional(props, "LogDestination");
+        String groupName = ctx.resolveOptional(props, "LogGroupName");
         rejectIfChanged("LogDestinationType", existing.getLogDestinationType(),
                 FlowLogService.effectiveLogDestinationType(ctx.resolveOptional(props, "LogDestinationType"),
-                        ctx.resolveOptional(props, "LogDestination"), null));
-        rejectIfChanged("LogDestination", existing.getLogDestination(),
-                ctx.resolveOptional(props, "LogDestination"));
+                        destination, groupName));
+        rejectIfChanged("LogDestination", existing.getLogDestination(), destination);
+        rejectIfChanged("LogGroupName",
+                FlowLogService.effectiveLogGroupName(existing.getLogDestination(), existing.getLogGroupName()),
+                FlowLogService.effectiveLogGroupName(destination, groupName));
         rejectIfChanged("DeliverLogsPermissionArn", existing.getDeliverLogsPermissionArn(),
                 ctx.resolveOptional(props, "DeliverLogsPermissionArn"));
         rejectIfChanged("LogFormat", existing.getLogFormat(), ctx.resolveOptional(props, "LogFormat"));
+        // Only an s3 log stored before its options were kept has none to compare, so any template
+        // reuses it. A non-s3 log stores none unless sent, so its absence is a real default.
+        if (!"s3".equals(existing.getLogDestinationType()) || existing.getDestinationFileFormat() != null) {
+            JsonNode options = destinationOptionsBlock(props, ctx);
+            rejectIfChanged("DestinationOptions", destinationOptions(existing.getDestinationFileFormat(),
+                            existing.getHiveCompatiblePartitions(), existing.getPerHourPartition()),
+                    destinationOptions(ctx.resolveOptional(options, "FileFormat"),
+                            ctx.resolveOptionalBoolean(options, "HiveCompatiblePartitions"),
+                            ctx.resolveOptionalBoolean(options, "PerHourPartition")));
+        }
         int requestedInterval = props != null && props.hasNonNull("MaxAggregationInterval")
-                ? props.get("MaxAggregationInterval").asInt()
+                ? JsonNodes.asInt(props.get("MaxAggregationInterval"), 0)
                 : DEFAULT_MAX_AGGREGATION_INTERVAL;
         if (requestedInterval != existing.getMaxAggregationInterval()) {
             throw new AwsException("ValidationError",
                     "Updating MaxAggregationInterval requires resource replacement, which is not supported.", 400);
         }
+    }
+
+    /** The DestinationOptions block, resolved whole first because an intrinsic such as Fn::If can supply it. */
+    private static JsonNode destinationOptionsBlock(JsonNode props, ProvisionContext ctx) {
+        JsonNode block = ctx.engine().resolvePropertyShape(props == null ? null : props.get("DestinationOptions"));
+        if (block != null && !block.isNull() && !block.isMissingNode()) {
+            // A call left unresolved, such as a Ref to a String parameter, is judged by what it yields.
+            if (CloudFormationTemplateEngine.callsIntrinsic(block)) {
+                block = ctx.engine().resolveNode(block);
+            }
+            CfnPropertyTypes.requireType("DestinationOptions", block, JsonNodeType.OBJECT);
+        }
+        return block;
+    }
+
+    /** The three options with createFlowLog's defaults applied, so omitted and default compare equal. */
+    private static String destinationOptions(String fileFormat, Boolean hive, Boolean perHour) {
+        return FlowLogService.effectiveFileFormat(fileFormat) + "/" + Boolean.TRUE.equals(hive) + "/"
+                + Boolean.TRUE.equals(perHour);
     }
 
     private static String orDefault(String requested, String fallback) {

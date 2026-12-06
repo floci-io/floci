@@ -1,13 +1,14 @@
 package io.floci.aws.services.pricing;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.node.ObjectNode;
 import io.floci.aws.core.common.AwsErrorResponse;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JsonNodes;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import jakarta.ws.rs.core.Response;
 import org.jboss.logging.Logger;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.time.Instant;
 import java.time.OffsetDateTime;
@@ -35,6 +36,7 @@ public class PricingJsonHandler {
 
     public Response handle(String action, JsonNode request, String region) {
         LOG.debugv("Pricing action: {0}", action);
+        PricingRequestShapes.check(action, request);
         return switch (action) {
             case "DescribeServices" -> handleDescribeServices(request);
             case "GetAttributeValues" -> handleGetAttributeValues(request);
@@ -94,47 +96,30 @@ public class PricingJsonHandler {
         return Response.ok(response).build();
     }
 
+    /**
+     * The request's filters. The request was held to the generated shapes first, so each filter has a {@code Type}
+     * of the modeled set, and a {@code Field} and {@code Value} of 1 to 1024 characters.
+     */
     private static List<PricingService.FilterSpec> parseFilters(JsonNode node) {
         List<PricingService.FilterSpec> out = new ArrayList<>();
         if (node == null || !node.isArray()) {
             return out;
         }
         for (JsonNode entry : node) {
-            String field = nonBlankOrNull(entry, "Field");
-            String value = nonBlankOrNull(entry, "Value");
-            if (field == null) {
-                throw new AwsException("InvalidParameterException",
-                        "Filter entries must include a non-empty 'Field'.", 400);
-            }
-            if (value == null) {
-                throw new AwsException("InvalidParameterException",
-                        "Filter entries must include a non-empty 'Value'.", 400);
-            }
-            out.add(new PricingService.FilterSpec(
-                    entry.path("Type").asText("TERM_MATCH"),
-                    field,
-                    value));
+            out.add(new PricingService.FilterSpec(stringOrNull(entry, "Type"), stringOrNull(entry, "Field"),
+                    stringOrNull(entry, "Value")));
         }
         return out;
     }
 
     private static String stringOrNull(JsonNode node, String field) {
         JsonNode value = node == null ? null : node.get(field);
-        return (value != null && !value.isNull()) ? value.asText() : null;
-    }
-
-    private static String nonBlankOrNull(JsonNode node, String field) {
-        JsonNode value = node == null ? null : node.get(field);
-        if (value == null || value.isNull()) {
-            return null;
-        }
-        String text = value.asText();
-        return (text == null || text.isEmpty()) ? null : text;
+        return (value != null && !value.isNull()) ? JsonNodes.asText(value) : null;
     }
 
     private static Integer integerOrNull(JsonNode node, String field) {
         JsonNode value = node == null ? null : node.get(field);
-        return (value != null && value.isNumber()) ? value.asInt() : null;
+        return (value != null && value.isNumber()) ? JsonNodes.asInt(value, 0) : null;
     }
 
     /**
@@ -149,12 +134,12 @@ public class PricingJsonHandler {
         }
         if (value.isNumber()) {
             // AWS encodes epoch seconds (may include fractional part).
-            double seconds = value.asDouble();
+            double seconds = JsonNodes.asDouble(value, 0.0);
             long wholeSeconds = (long) seconds;
             long nanos = (long) Math.round((seconds - wholeSeconds) * 1_000_000_000L);
             return Instant.ofEpochSecond(wholeSeconds, nanos);
         }
-        String text = value.asText();
+        String text = JsonNodes.asText(value);
         if (text == null || text.isEmpty()) {
             return null;
         }

@@ -8,7 +8,6 @@ import io.floci.aws.core.common.Digests;
 import io.floci.aws.core.common.PaginatedResult;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
-import io.floci.aws.core.storage.InMemoryStorage;
 import io.floci.aws.services.ecr.model.AuthorizationData;
 import io.floci.aws.services.ecr.model.Image;
 import io.floci.aws.services.ecr.model.ImageDetail;
@@ -20,10 +19,13 @@ import io.floci.aws.services.ecr.model.Repository;
 import io.floci.aws.services.ecr.model.RepositoryCreationTemplate;
 import io.floci.aws.services.ecr.registry.EcrRegistryManager;
 import io.floci.aws.services.ecr.registry.RegistryHttpClient;
+import io.floci.aws.testing.ParallelLocks;
 import io.floci.aws.testing.ParkingStore;
+import io.floci.core.storage.InMemoryStorage;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.function.Executable;
+import org.junit.jupiter.api.parallel.ResourceLock;
 import org.mockito.Mockito;
 
 import java.io.IOException;
@@ -62,6 +64,7 @@ import static org.mockito.Mockito.when;
  * Unit tests for {@link EcrService}. Uses an in-memory storage backend and a
  * mocked {@link EcrRegistryManager} so the test never touches Docker.
  */
+@ResourceLock(ParallelLocks.PORTS)
 class EcrServiceTest {
 
     private static final String REGION = "us-east-1";
@@ -1602,6 +1605,8 @@ class EcrServiceTest {
         AwsException ex = assertThrows(AwsException.class,
                 () -> service.getLifecyclePolicy(REPO, null, REGION));
         assertEquals("LifecyclePolicyNotFoundException", ex.getErrorCode());
+        assertEquals("Lifecycle policy does not exist for the repository with name '" + REPO
+                + "' in the registry with id '" + ACCOUNT + "'", ex.getMessage());
     }
 
     // ------------------------------------------------------------
@@ -2256,7 +2261,7 @@ class EcrServiceTest {
     private static RegistrySettings.ReplicationRule replicateTo(String region, String registryId, String prefix) {
         return new RegistrySettings.ReplicationRule(
                 List.of(new RegistrySettings.ReplicationDestination(region, registryId)),
-                prefix == null ? null : List.of(new RegistrySettings.RepositoryFilter(prefix, "PREFIX_MATCH")));
+                prefix == null ? null : List.of(new RegistrySettings.RepositoryFilter(prefix, "PREFIX_MATCH")), null);
     }
 
     private static RegistrySettings.ScanningRule scan(String frequency, String filter) {

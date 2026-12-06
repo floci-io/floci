@@ -131,13 +131,18 @@ floci:
     log-max-size: "10m"                      # Max size per container log file before rotation
     log-max-file: "3"                        # Number of rotated log files to retain
     docker-host: unix:///var/run/docker.sock # Docker daemon socket (shared by Lambda, RDS, ElastiCache)
+    # host-override: floci                   # Address containers use to reach Floci instead of the detected one (legacy: floci.services.lambda.docker-host-override)
     max-connections: 1024                    # Docker client connection pool for short calls
     streaming-max-connections: 3072          # Separate pool for streams; each live Lambda container holds 2, plus 1 per extension
+    connect-timeout: 30s                     # Duration opening a connection to the daemon may take, for every pool (e.g. 30s, 500ms)
     pool-gauge-interval-seconds: 60          # Log Docker pool use every N seconds while a pool is busy; 0 = off
     breaker-failure-threshold: 3             # Consecutive Docker call attempts (each retry counts) failing at the transport before Floci pings the daemon and fails calls fast if it is gone; 0 = off
     breaker-probe-interval-seconds: 5        # Seconds between pings while the daemon is unreachable
     max-concurrent-launches: 0               # Most container creates and starts at once; 0 = twice the CPUs, at least 4
+    events-exit-detection: false             # Watch Lambda exits through one Docker events stream instead of a wait per container
     log-poll-interval-millis: 1000           # How often a long-lived service container's log is read (it is not followed)
+    log-driver-mode: false                   # Opt-in: service containers push their logs over GELF; needs a daemon that can reach Floci
+    log-driver-port: 12201                   # Fixed port of the log-driver listener; Docker dials it on every container start
     docker-config-path: ""                   # Path to dir containing Docker's config.json (e.g. /root/.docker)
     registry-credentials: []                 # Per-registry explicit credentials for private registries
 
@@ -214,6 +219,11 @@ floci:
       enforcement-enabled: false        # Set to true to enforce IAM policies on all requests
       seed-deployer-principal: false    # Set to true to create a local floci-deployer admin principal
       seed-deployer-access-key-id: floci  # Access key ID of the seeded deployer's key
+      # outbound-federation-issuer-id: ""  # UUID to fix the default account's outbound web identity
+                                           # federation issuer on, so a relying party and the key set
+                                           # route its UUID keys can be configured before any token
+                                           # exists. Unset mints one, as AWS does for a new account.
+                                           # Env: FLOCI_SERVICES_IAM_OUTBOUND_FEDERATION_ISSUER_ID
 
     networkfirewall:
       enabled: true
@@ -231,6 +241,7 @@ floci:
       default-image: "valkey/valkey:8"
       shell-less-backend: false               # true = image has no shell or CLI: flags as container arguments, snapshots via SAVE over RESP + Docker archive API
       shell-less-backend-dbfilename: dump.rdb # snapshot file the server loads at startup; a restore places the snapshot under it
+      otel-metrics-enabled: false             # true = emit Valkey replication groups' OpenTelemetry metrics to CloudWatch
 
     rds:
       enabled: true
@@ -243,7 +254,7 @@ floci:
       # default-postgres-image: "registry.example.com/postgres:16-alpine"
       # default-mysql-image: "registry.example.com/mysql:8.0"
       # default-mariadb-image: "registry.example.com/mariadb:11"
-      default-sql-server-image: "mcr.microsoft.com/mssql/server:2022-latest"
+      default-sql-server-image: "mcr.microsoft.com/mssql/server:2022-CU27-GDR2-ubuntu-22.04"
 
     rds-data:
       enabled: true
@@ -263,6 +274,7 @@ floci:
 
     cloudwatchmetrics:
       enabled: true
+      max-stored-datapoints: 100000   # per account, in each namespace Floci publishes itself (AWS/SQS, AWS/Redshift); oldest dropped first, 0 keeps all
 
     secretsmanager:
       enabled: true
@@ -349,6 +361,8 @@ floci:
       keep-running-on-shutdown: true
       uri-style: hostname                     # hostname | path
       prefer-local-images: true
+      lifecycle-sweep-enabled: true           # apply repository lifecycle policies in the background
+      lifecycle-sweep-interval-seconds: 60
 ```
 
 ### Initialization hooks
@@ -411,6 +425,8 @@ Per-queue SQS redrive policy (`maxReceiveCount`) is configured at queue creation
 `FLOCI_DEFAULT_AVAILABILITY_ZONE` is declared in `EmulatorConfig` but not in the shipped `application.yml`, so it falls through to the `@WithDefault` value above when unset.
 
 The flat keys `floci.max-request-size` / `FLOCI_MAX_REQUEST_SIZE` and `floci.ecr-base-uri` / `FLOCI_ECR_BASE_URI` moved into sub-structures in 2.x (`floci.protocols.max-request-size` and `floci.services.lambda.ecr-base-uri`). The old names still resolve — a `FlociConfigRelocationsInterceptor` maps them onto the new keys — so existing configs and env vars keep working.
+
+`floci.services.lambda.docker-host-override` / `FLOCI_SERVICES_LAMBDA_DOCKER_HOST_OVERRIDE` moved to `floci.docker.host-override` / `FLOCI_DOCKER_HOST_OVERRIDE`, since every container Floci starts uses it, not only Lambda's. The old key is still read when the new one is unset, with a deprecation warning logged once; when both are set, the new key wins.
 
 ## Disabling Services
 

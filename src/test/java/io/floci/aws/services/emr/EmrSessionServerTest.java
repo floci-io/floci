@@ -4,10 +4,13 @@ import io.floci.aws.core.common.SparkConnectEndpoint;
 import io.floci.aws.core.common.SparkConnectTargets;
 import io.floci.aws.services.emr.model.EmrCluster;
 import io.floci.aws.services.emr.model.EmrSession;
-import io.floci.aws.services.emrserverless.SparkConnectServers;
+import io.floci.aws.services.emrserverless.SessionServers;
+import io.floci.aws.services.emrserverless.SparkConnectSessionOwner;
 import io.floci.aws.services.emrserverless.SparkJobRunner;
 import io.floci.aws.services.iam.IamService;
+import io.floci.aws.testing.ParallelLocks;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.parallel.ResourceLock;
 
 import java.time.Duration;
 import java.util.List;
@@ -34,6 +37,7 @@ import static org.mockito.Mockito.mock;
  * EMR sessions in the docker runner mode, each running a Spark Connect server on its cluster as a step runs: the
  * session's states as its server starts, answers, takes calls and stops, with a runner that stands in for Docker.
  */
+@ResourceLock(ParallelLocks.PORTS)
 class EmrSessionServerTest {
 
     private static final String RELEASE = "emr-spark-8.1.0";
@@ -43,7 +47,7 @@ class EmrSessionServerTest {
 
     private final FakeServerRunner runner = new FakeServerRunner();
     private final AtomicBoolean answering = new AtomicBoolean(true);
-    private final SparkConnectServers.Probe probe = (host, port) ->
+    private final SessionServers.Probe probe = (host, port) ->
             answering.get() && SERVER_HOST.equals(host) && port == SERVER_PORT ? null : "Connection refused";
     private final EmrServiceFixture fixture = EmrServiceFixture.dockerSessions(runner, mock(IamService.class), probe);
     private final EmrService service = fixture.service;
@@ -94,6 +98,74 @@ class EmrSessionServerTest {
         assertTrue(service.route("not-a-token").isEmpty());
     }
 
+    /**
+     * A busy session keeps its cluster from being idle for its AutoTerminationPolicy, however long the cluster's own
+     * wakeups find it so; once idle again, it keeps it up until its own idle timeout ends it, and a wakeup ends the
+     * cluster its idle timeout later, with nothing reading it meanwhile.
+     */
+    @Test
+    void aBusySessionKeepsItsClusterUpAndOnceIdleUntilItsOwnIdleTimeoutEndsIt() {
+        EmrCluster spec = cluster("sessions", true);
+        spec.setReleaseLabel(RELEASE);
+        spec.setApplications("[{\"Name\":\"Spark\"}]");
+        spec.setSessionEnabled(true);
+        spec.setAutoTerminationPolicy("{\"IdleTimeout\":60}");
+        String clusterId = service.runJobFlow(spec, REGION).getId();
+        String sessionId = service.startSession(clusterId, new EmrSessions.Request("notebook", null, null, null, 1L,
+                null, Map.of())).getId();
+        awaitState(clusterId, sessionId, "IDLE");
+        SparkConnectTargets.Route route = service.route(service.sessionEndpoint(clusterId, sessionId).authToken())
+                .orElseThrow();
+
+        fixture.pass(Duration.ofMinutes(5));
+        assertFalse(fixture.states().contains("TERMINATED"), fixture.states().toString());
+        route.ended().run();
+        fixture.pass(Duration.ofSeconds(119));
+        assertFalse(fixture.states().contains("TERMINATED"), fixture.states().toString());
+        fixture.pass(Duration.ofSeconds(1));
+
+        assertEquals("TERMINATED", fixture.states().getLast());
+        EmrCluster terminated = service.describeCluster(clusterId);
+        assertEquals("TERMINATED", terminated.getState());
+        assertEquals("USER_REQUEST", terminated.getStateChangeReasonCode());
+    }
+
+    /**
+     * A restart ends the sessions whose servers the earlier process ran, so their cluster is idle from then: a busy
+     * one keeps it up no longer, and an idle one no longer waits out its own idle timeout.
+     */
+    @Test
+    void aRestartEndsTheSessionsItsServersRanAndTheirClusterIsIdleFromThen() {
+        EmrCluster spec = cluster("sessions", true);
+        spec.setReleaseLabel(RELEASE);
+        spec.setApplications("[{\"Name\":\"Spark\"}]");
+        spec.setSessionEnabled(true);
+        spec.setAutoTerminationPolicy("{\"IdleTimeout\":60}");
+        String clusterId = service.runJobFlow(spec, REGION).getId();
+        String busyId = service.startSession(clusterId, request()).getId();
+        awaitState(clusterId, busyId, "IDLE");
+        service.route(service.sessionEndpoint(clusterId, busyId).authToken()).orElseThrow();
+        String idleId = service.startSession(clusterId, new EmrSessions.Request("notebook", null, null, null, 30L,
+                null, Map.of())).getId();
+        awaitState(clusterId, idleId, "IDLE");
+        fixture.pass(Duration.ofMinutes(5));
+        assertFalse(fixture.states().contains("TERMINATED"), fixture.states().toString());
+
+        EmrServiceFixture restarted = fixture.restart();
+        // The wakeups the restarted service sets at once, run as its timer runs them.
+        restarted.pass(Duration.ZERO);
+        restarted.pass(Duration.ofSeconds(59));
+        assertFalse(restarted.states().contains("TERMINATED"), restarted.states().toString());
+        restarted.pass(Duration.ofSeconds(1));
+
+        assertEquals("TERMINATED", restarted.states().getLast());
+        for (String sessionId : List.of(busyId, idleId)) {
+            EmrSession ended = restarted.service.getSession(clusterId, sessionId);
+            assertEquals("FAILED", ended.getState(), sessionId);
+            assertEquals(EmrSessions.INTERRUPTED, ended.getStateChangeReason());
+        }
+    }
+
     @Test
     void aSessionIsStartingUntilItsServerAnswersAndRefusesCallsMeanwhile() {
         answering.set(false);
@@ -136,7 +208,7 @@ class EmrSessionServerTest {
         runner.end(sessionId).complete(SparkJobRunner.Outcome.exitedWith(1));
         EmrSession failed = awaitState(clusterId, sessionId, "FAILED");
 
-        assertEquals(String.format(SparkConnectServers.SERVER_EXITED, 1), failed.getStateChangeReason());
+        assertEquals(String.format(SparkConnectSessionOwner.SERVER_EXITED, 1), failed.getStateChangeReason());
     }
 
     @Test

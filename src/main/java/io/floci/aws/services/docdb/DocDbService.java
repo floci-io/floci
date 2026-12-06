@@ -1,13 +1,13 @@
 package io.floci.aws.services.docdb;
 
-import com.fasterxml.jackson.core.type.TypeReference;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.BackupWindows;
 import io.floci.aws.core.common.RegionResolver;
+import io.floci.aws.core.common.RequestScopes;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
-import io.floci.aws.core.storage.StorageBackend;
+import io.floci.aws.core.storage.AccountAwareStorageBackend.AccountEntry;
 import io.floci.aws.core.storage.StorageFactory;
 import io.floci.aws.services.docdb.container.DocDbContainerHandle;
 import io.floci.aws.services.docdb.container.DocDbContainerManager;
@@ -22,19 +22,26 @@ import io.floci.aws.services.kms.model.KmsKey;
 import io.floci.aws.services.rds.RdsSecurityGroups;
 import io.floci.aws.services.rds.RdsService;
 import io.floci.aws.services.rds.model.DbClusterParameterGroup;
+import io.floci.aws.services.rds.model.DbSubnetGroup;
+import io.floci.core.storage.StorageBackend;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
+import tools.jackson.core.type.TypeReference;
 
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Collection;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
+import java.util.Set;
 import java.util.UUID;
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.function.Consumer;
 import java.util.function.Function;
@@ -80,6 +87,8 @@ public class DocDbService {
      * writes that can outlive a delete check the record under the key is still theirs.
      */
     private final ConcurrentHashMap<String, Object> writeLocks = new ConcurrentHashMap<>();
+    /** The clusters whose containers the startup restore is bringing back, by account and storage key. */
+    private final Set<String> restoringClusters = ConcurrentHashMap.newKeySet();
 
     /**
      * Storage key for a record: AWS scopes these identifiers per region, so the region is part of
@@ -248,11 +257,22 @@ public class DocDbService {
             } else {
                 String image = config.services().docdb().defaultImage();
                 LOG.infov("Creating DocDB cluster {0}, image={1}", id, image);
+                if (!"memory".equals(config.storage().mode())) {
+                    cluster.setVolumeId(UUID.randomUUID().toString());
+                }
+                cluster.setMasterPassword(masterPassword);
                 // A cluster record is metadata: its identifier, ARN and tags need no Docker, so the
                 // cluster is created and reaches 'available' even when no daemon is reachable. Only
                 // connecting to the database needs the container.
-                DocDbContainerHandle handle = containerManager.tryStart(id, image, masterUsername, masterPassword,
-                        region);
+                DocDbContainerHandle handle;
+                try {
+                    handle = containerManager.tryStart(id, image, masterUsername, masterPassword,
+                            region, cluster.getVolumeId());
+                } catch (RuntimeException e) {
+                    // The cluster is not created, so the volume made for it goes too.
+                    containerManager.discardStorage(cluster.getVolumeId());
+                    throw e;
+                }
                 if (handle != null) {
                     cluster.setEndpoint(handle.getHost());
                     cluster.setReaderEndpoint(handle.getHost());
@@ -290,12 +310,13 @@ public class DocDbService {
                                                         String engineVersion, String region) {
         boolean create = current == null;
         String subnetGroup = settings.dbSubnetGroupName();
+        DbSubnetGroup namedSubnetGroup = null;
         if (subnetGroup != null && !subnetGroup.isBlank()) {
             if (rdsService == null) {
                 throw new IllegalStateException("DocDbService was built without an RdsService");
             }
             try {
-                rdsService.getDbSubnetGroup(subnetGroup, region);
+                namedSubnetGroup = rdsService.getDbSubnetGroup(subnetGroup, region);
             } catch (AwsException e) {
                 throw new AwsException("DBSubnetGroupNotFoundFault",
                         "DB subnet group '" + subnetGroup + "' does not exist.", 404);
@@ -339,8 +360,10 @@ public class DocDbService {
             }
             RdsSecurityGroups.requireInVpc(ec2Service, region, securityGroups, null);
         } else if (create) {
-            securityGroups = List.of(resolveDefaultSecurityGroupId(ec2Service, region));
+            securityGroups = List.of(resolveDefaultSecurityGroupId(ec2Service, region, regionResolver.getAccountId()));
         }
+        List<String> zones = create
+                ? resolveAvailabilityZones(settings.availabilityZones(), namedSubnetGroup, region) : null;
         String kmsKeyArn = resolveKmsKeyArn(settings.kmsKeyId(), region);
         String[] windows = BackupWindows.effectiveWindows(create, settings.preferredBackupWindow(),
                 settings.preferredMaintenanceWindow(),
@@ -348,17 +371,85 @@ public class DocDbService {
                 create ? null : current.getPreferredMaintenanceWindow());
         return new DocDbClusterSettings(subnetGroup, parameterGroup, securityGroups,
                 settings.storageEncrypted(), kmsKeyArn, settings.backupRetentionPeriod(),
-                windows[0], windows[1], settings.deletionProtection());
+                windows[0], windows[1], settings.deletionProtection(), zones);
+    }
+
+    /**
+     * A live account reports the region's zones for every cluster, whatever the request names and
+     * whatever its subnet group holds. The zones a request names are only checked: each must be a
+     * zone of the region and of the subnet group, the default group's being the default VPC's subnets,
+     * and the refusal lists the ones that are not.
+     */
+    private List<String> resolveAvailabilityZones(List<String> requested, DbSubnetGroup namedSubnetGroup,
+                                                  String region) {
+        if (requested != null && !requested.isEmpty()) {
+            List<String> allowed = namedSubnetGroup != null ? subnetGroupZones(namedSubnetGroup, region)
+                    : subnetGroupZones("default", region);
+            // A HashSet on purpose: a live account lists the zones in a HashSet's iteration order.
+            Set<String> unavailable = new HashSet<>();
+            for (String zone : requested) {
+                if (!Ec2Service.isModelledAvailabilityZone(region, zone) || !allowed.contains(zone)) {
+                    unavailable.add(zone);
+                }
+            }
+            if (!unavailable.isEmpty()) {
+                String subject = unavailable.size() == 1 ? "Availability zone '" + unavailable + "' is"
+                        : "Availability zones '" + unavailable + "' are";
+                throw new AwsException("InvalidVPCNetworkStateFault",
+                        subject + " unavailable in this region, please choose another zone set.", 400);
+            }
+        }
+        return Ec2Service.modelledAvailabilityZones(region);
+    }
+
+    /** The distinct zones of a subnet group's subnets, in subnet order; the region's for a group with none. */
+    private static List<String> subnetGroupZones(DbSubnetGroup subnetGroup, String region) {
+        if (subnetGroup != null && subnetGroup.getSubnetIds() != null) {
+            Map<String, String> subnetZones = subnetGroup.getSubnetAvailabilityZones();
+            Set<String> zones = new LinkedHashSet<>();
+            for (String subnetId : subnetGroup.getSubnetIds()) {
+                String zone = subnetZones.get(subnetId);
+                if (zone != null && !zone.isBlank()) {
+                    zones.add(zone);
+                }
+            }
+            if (!zones.isEmpty()) {
+                return List.copyOf(zones);
+            }
+        }
+        return Ec2Service.modelledAvailabilityZones(region);
+    }
+
+    /**
+     * The zones of a cluster's subnet group as RDS holds it, the default group included, which RDS
+     * builds from the default VPC's subnets; the region's when the group cannot be read.
+     */
+    private List<String> subnetGroupZones(String subnetGroupName, String region) {
+        if (rdsService == null) {
+            return Ec2Service.modelledAvailabilityZones(region);
+        }
+        String name = subnetGroupName == null || subnetGroupName.isBlank() ? "default" : subnetGroupName;
+        try {
+            return subnetGroupZones(rdsService.getDbSubnetGroup(name, region), region);
+        } catch (AwsException e) {
+            LOG.debugv("Subnet group {0} of a DocDB cluster cannot be read ({1}); its zones are taken as the "
+                    + "region's", name, e.getErrorCode());
+            return Ec2Service.modelledAvailabilityZones(region);
+        }
+    }
+
+    /** A snapshot's zones; one persisted before they were recorded reads as the region's. */
+    public List<String> availabilityZonesOf(DocDbClusterSnapshot snapshot) {
+        return snapshot.getAvailabilityZones().isEmpty()
+                ? Ec2Service.modelledAvailabilityZones(regionResolver.getRegion())
+                : snapshot.getAvailabilityZones();
     }
 
     /** The security group a cluster's VPC security group ids fall back to: the service's
-     *  resolved default when it is up, the region's computed default otherwise. */
-    private static String resolveDefaultSecurityGroupId(Ec2Service ec2Service, String region) {
-        if (ec2Service == null) {
-            return Ec2Service.defaultSecurityGroupId(region);
-        }
-        String resolved = ec2Service.resolveDefaultSecurityGroupId(region);
-        return resolved != null ? resolved : Ec2Service.defaultSecurityGroupId(region);
+     *  resolved default when it is up, the account and region's computed default otherwise (#7307). */
+    private static String resolveDefaultSecurityGroupId(Ec2Service ec2Service, String region, String accountId) {
+        String resolved = ec2Service != null ? ec2Service.resolveDefaultSecurityGroupId(region) : null;
+        return resolved != null ? resolved : Ec2Service.defaultSecurityGroupId(region, accountId);
     }
 
     /** The family of the group a cluster is on; a group deleted since is judged by nothing. */
@@ -471,7 +562,12 @@ public class DocDbService {
             changed = true;
         }
         if (cluster.getVpcSecurityGroupIds() == null || cluster.getVpcSecurityGroupIds().isEmpty()) {
-            cluster.setVpcSecurityGroupIds(List.of(resolveDefaultSecurityGroupId(ec2Service, region)));
+            cluster.setVpcSecurityGroupIds(List.of(
+                    resolveDefaultSecurityGroupId(ec2Service, region, regionResolver.getAccountId())));
+            changed = true;
+        }
+        if (cluster.getAvailabilityZones().isEmpty()) {
+            cluster.setAvailabilityZones(Ec2Service.modelledAvailabilityZones(region));
             changed = true;
         }
         if (cluster.getPreferredBackupWindow() == null) {
@@ -615,13 +711,24 @@ public class DocDbService {
                 throw new AwsException("InvalidDBClusterStateFault",
                         "Cannot delete DocDB cluster " + id + " — it still has DB instances.", 400);
             }
+            if (restoringClusters.contains(regionResolver.getAccountId() + "/" + key(region, id))) {
+                // Its container is starting again after a restart: the restore removes the cluster once it has.
+                cluster.setStatus("deleting");
+                clusters.put(key(region, id), cluster);
+                LOG.infov("DocDB cluster {0} is deleted once its container has started", id);
+                return;
+            }
 
-            removeCluster(region, cluster);
+            removeCluster(region, cluster, false);
         }
     }
 
-    /** Stops a cluster's container and removes its record; the caller holds the cluster's lock. */
-    private void removeCluster(String region, DocDbCluster cluster) {
+    /**
+     * Stops a cluster's container and removes its record and its data volume; the caller holds the
+     * cluster's lock. A deleted cluster's volume stays when the storage policy keeps volumes on
+     * delete; a discarded one's, which never reached the caller, goes whatever the policy.
+     */
+    private void removeCluster(String region, DocDbCluster cluster, boolean discarded) {
         String id = cluster.getDbClusterIdentifier();
         cluster.setStatus("deleting");
         clusters.put(key(region, id), cluster);
@@ -631,10 +738,314 @@ public class DocDbService {
                     cluster.getContainerId(), id,
                     cluster.getContainerHost(), cluster.getContainerPort()));
         }
+        if (discarded) {
+            containerManager.discardStorage(cluster.getVolumeId());
+        } else {
+            containerManager.removeStorage(cluster.getVolumeId());
+        }
 
         clusters.delete(key(region, id));
         writeLocks.remove("cluster:" + key(region, id));
         LOG.infov("DocDB cluster {0} deleted", id);
+    }
+
+    // ── Restart ───────────────────────────────────────────────────────────────
+
+    /**
+     * Brings the stored clusters' MongoDB containers back after Floci restarts. Shutdown removes them and keeps their
+     * data volumes, so a cluster read back from storage reported itself available with nothing behind its endpoint.
+     * Each cluster reports {@code maintenance}, and its instances {@code starting}, at once, and its container comes
+     * back in the background, so Floci does not wait for Docker or an image pull. The new container starts on the
+     * cluster's volume with the master password its data was set up with, and the cluster and its instances then
+     * report its endpoint and {@code available}. With no Docker daemon reachable they report {@code available} with
+     * no container, as a cluster created then does.
+     *
+     * <p>A cluster recorded before Floci kept the master password reads it from the container it left, if one is
+     * there; one recorded before it kept the data in a volume gets a volume now, its data having gone with its
+     * container. A cluster whose container does not start is left with none and its instances {@code failed}, and is
+     * tried again at the next start; one still {@code deleting} at startup is removed then. A cluster deleted during
+     * its restore is {@code deleting} until its container has started, and goes then. Every cluster is tried, and the
+     * ones that could not be restored fail the returned future together. A shutdown during the restore leaves the
+     * clusters not started yet as they are, for the next start.
+     */
+    public CompletableFuture<Void> restorePersistedRuntime() {
+        if (config.services().docdb().mock()
+                || !(clusters instanceof AccountAwareStorageBackend<DocDbCluster> aware)) {
+            return CompletableFuture.completedFuture(null);
+        }
+        Map<String, RestoringCluster> stored = new LinkedHashMap<>();
+        for (AccountEntry<DocDbCluster> entry : aware.scanAllAccountEntries(storedKey -> true)) {
+            String region = entry.key().contains("::")
+                    ? entry.key().substring(0, entry.key().indexOf("::")) : regionResolver.getDefaultRegion();
+            String id = entry.value().getDbClusterIdentifier();
+            stored.putIfAbsent(entry.accountId() + "/" + key(region, id),
+                    new RestoringCluster(entry.accountId(), region, id, null, false));
+        }
+        List<RestoringCluster> pending = new ArrayList<>();
+        List<RuntimeException> prepareFailures = new ArrayList<>();
+        // Marking is quick and calls no Docker, so it runs before startup goes on; Docker work is all in the background.
+        for (RestoringCluster candidate : stored.values()) {
+            try {
+                RestoringCluster restoring = RequestScopes.callAs(candidate.accountId(), candidate.region(),
+                        () -> prepareRestore(candidate));
+                if (restoring != null) {
+                    pending.add(restoring);
+                }
+            } catch (RuntimeException e) {
+                prepareFailures.add(restoreFailure(candidate, e));
+            }
+        }
+        return CompletableFuture.runAsync(() -> {
+            List<RuntimeException> failures = new ArrayList<>(prepareFailures);
+            for (RestoringCluster restoring : pending) {
+                if (containerManager.isShuttingDown()) {
+                    // Clusters not reached yet stay as they are, which the next start restores; a delete meanwhile
+                    // removes one at once, as no container of it is starting.
+                    pending.forEach(left -> restoringClusters.remove(left.restoringKey()));
+                    break;
+                }
+                try {
+                    RequestScopes.runAs(restoring.accountId(), restoring.region(), () -> {
+                        if (restoring.deleting()) {
+                            finishDelete(restoring);
+                        } else {
+                            restoreCluster(restoring);
+                        }
+                    });
+                } catch (RuntimeException e) {
+                    failures.add(restoreFailure(restoring, e));
+                }
+            }
+            if (!failures.isEmpty()) {
+                RuntimeException failure = failures.getFirst();
+                failures.subList(1, failures.size()).forEach(failure::addSuppressed);
+                throw failure;
+            }
+        });
+    }
+
+    private static RuntimeException restoreFailure(RestoringCluster restoring, RuntimeException cause) {
+        return new IllegalStateException("Could not restore DocumentDB cluster " + restoring.id() + " of account "
+                + restoring.accountId() + " in " + restoring.region(), cause);
+    }
+
+    /**
+     * Marks a stored cluster as being restored, under its lock, or, for a delete Floci did not live to finish, as
+     * one to remove; null for one gone meanwhile. A cluster recorded before its data was kept in a volume is given
+     * one here, kept before any Docker call, so a failed start leaves no volume behind that nothing names.
+     */
+    private RestoringCluster prepareRestore(RestoringCluster candidate) {
+        String region = candidate.region();
+        String key = key(region, candidate.id());
+        RestoringCluster restoring;
+        List<String> members;
+        synchronized (lockFor("cluster:" + key)) {
+            // Read as DescribeDBClusters reads it, which moves a record stored under a legacy key onto its key.
+            DocDbCluster cluster = findCluster(region, candidate.id()).orElse(null);
+            if (cluster == null) {
+                return null;
+            }
+            boolean deleting = "deleting".equals(cluster.getStatus());
+            restoring = new RestoringCluster(candidate.accountId(), region, candidate.id(),
+                    cluster.getDbClusterResourceId(), deleting);
+            if (deleting) {
+                return restoring;
+            }
+            members = List.copyOf(cluster.getDbClusterMembers());
+            if (cluster.getVolumeId() == null && !"memory".equals(config.storage().mode())) {
+                cluster.setVolumeId(UUID.randomUUID().toString());
+            }
+            cluster.setStatus("maintenance");
+            clusters.put(key, cluster);
+        }
+        updateInstances(region, candidate.id(), members, "starting", null, 0);
+        // Owned by the restore only once nothing here can fail, so one that did leaves no delete waiting on a restore
+        // that never runs. Nothing is started before the restore runs, so a delete before this removes the cluster.
+        restoringClusters.add(restoring.restoringKey());
+        return restoring;
+    }
+
+    /** Removes a cluster a delete Floci did not live to finish left behind, its container and volume with it. */
+    private void finishDelete(RestoringCluster restoring) {
+        synchronized (lockFor("cluster:" + key(restoring.region(), restoring.id()))) {
+            DocDbCluster cluster = restoreTarget(restoring);
+            if (cluster != null) {
+                removeCluster(restoring.region(), cluster, false);
+            }
+        }
+    }
+
+    private void restoreCluster(RestoringCluster restoring) {
+        DocDbContainerHandle handle = null;
+        try {
+            DocDbCluster cluster = restoreTarget(restoring);
+            if (cluster == null) {
+                restoringClusters.remove(restoring.restoringKey());
+                return;
+            }
+            String password = cluster.getMasterPassword() != null ? cluster.getMasterPassword()
+                    : containerManager.survivingMasterPassword(cluster.getContainerId());
+            if (password == null) {
+                throw new IllegalStateException("DocumentDB cluster " + restoring.id() + " was created before Floci"
+                        + " kept master passwords, and no container of it is left to read its password from;"
+                        + " delete the cluster and create it again");
+            }
+            if (cluster.getMasterPassword() == null) {
+                // Kept before the container it was read from is replaced, so a failed start does not lose it.
+                keepPassword(restoring, password);
+            }
+            handle = containerManager.tryStart(restoring.id(), config.services().docdb().defaultImage(),
+                    cluster.getMasterUsername(), password, restoring.region(), cluster.getVolumeId());
+            finishRestore(restoring, handle);
+        } catch (RuntimeException e) {
+            if (handle != null) {
+                try {
+                    containerManager.stop(handle);
+                } catch (RuntimeException cleanup) {
+                    e.addSuppressed(cleanup);
+                }
+            }
+            if (containerManager.isShuttingDown()) {
+                // Left as it is, which the next start restores.
+                restoringClusters.remove(restoring.restoringKey());
+                LOG.debugv("DocDB cluster {0} not restored: {1}", restoring.id(), e.getMessage());
+                return;
+            }
+            try {
+                failRestore(restoring);
+            } catch (RuntimeException recordFailure) {
+                e.addSuppressed(recordFailure);
+            }
+            throw e;
+        }
+    }
+
+    /**
+     * Gives the cluster and its instances the container started for it, or none when no Docker daemon is reachable,
+     * and makes them available; a cluster deleted while it started is removed now.
+     */
+    private void finishRestore(RestoringCluster restoring, DocDbContainerHandle handle) {
+        String region = restoring.region();
+        String key = key(region, restoring.id());
+        DocDbCluster cluster;
+        List<String> members;
+        synchronized (lockFor("cluster:" + key)) {
+            // The restore ends here: from now on a delete removes the cluster itself.
+            restoringClusters.remove(restoring.restoringKey());
+            cluster = restoreTarget(restoring);
+            if (cluster == null) {
+                if (handle != null) {
+                    containerManager.stop(handle);
+                }
+                return;
+            }
+            if (handle != null) {
+                cluster.setEndpoint(handle.getHost());
+                cluster.setReaderEndpoint(handle.getHost());
+                cluster.setPort(handle.getPort());
+                cluster.setContainerId(handle.getContainerId());
+                cluster.setContainerHost(handle.getHost());
+                cluster.setContainerPort(handle.getPort());
+            } else {
+                clearContainer(cluster);
+            }
+            if ("deleting".equals(cluster.getStatus())) {
+                removeCluster(region, cluster, false);
+                return;
+            }
+            cluster.setStatus("available");
+            clusters.put(key, cluster);
+            members = List.copyOf(cluster.getDbClusterMembers());
+        }
+        updateInstances(region, restoring.id(), members, "available", cluster.getEndpoint(), cluster.getPort());
+    }
+
+    /** Puts the master password read from a container left behind into the cluster's record. */
+    private void keepPassword(RestoringCluster restoring, String password) {
+        String key = key(restoring.region(), restoring.id());
+        synchronized (lockFor("cluster:" + key)) {
+            DocDbCluster cluster = restoreTarget(restoring);
+            if (cluster != null) {
+                cluster.setMasterPassword(password);
+                clusters.put(key, cluster);
+            }
+        }
+    }
+
+    /** Leaves a cluster whose container did not start with none, and its instances failed, for the next start. */
+    private void failRestore(RestoringCluster restoring) {
+        String region = restoring.region();
+        String key = key(region, restoring.id());
+        DocDbCluster cluster;
+        List<String> members;
+        synchronized (lockFor("cluster:" + key)) {
+            restoringClusters.remove(restoring.restoringKey());
+            cluster = restoreTarget(restoring);
+            if (cluster == null) {
+                return;
+            }
+            if ("deleting".equals(cluster.getStatus())) {
+                removeCluster(region, cluster, false);
+                return;
+            }
+            clearContainer(cluster);
+            cluster.setStatus("available");
+            clusters.put(key, cluster);
+            members = List.copyOf(cluster.getDbClusterMembers());
+        }
+        updateInstances(region, restoring.id(), members, "failed", cluster.getEndpoint(), cluster.getPort());
+    }
+
+    /** The cluster the restore is for, or null when it is gone or another cluster has taken its identifier. */
+    private DocDbCluster restoreTarget(RestoringCluster restoring) {
+        return findCluster(restoring.region(), restoring.id())
+                .filter(cluster -> Objects.equals(cluster.getDbClusterResourceId(), restoring.resourceId()))
+                .orElse(null);
+    }
+
+    /** What a cluster with no container reports, as one created with no Docker daemon reachable does. */
+    private void clearContainer(DocDbCluster cluster) {
+        cluster.setEndpoint(resolveEndpointHost());
+        cluster.setReaderEndpoint(resolveEndpointHost());
+        cluster.setPort(MONGO_PORT);
+        cluster.setContainerId(null);
+        cluster.setContainerHost(null);
+        cluster.setContainerPort(0);
+    }
+
+    /**
+     * Sets the status of a cluster's instances and, when given, the endpoint they report, each under its own lock,
+     * which every path that holds both takes before the cluster's.
+     */
+    private void updateInstances(String region, String clusterId, List<String> members, String status,
+                                 String endpoint, int port) {
+        for (String instanceId : members) {
+            String key = key(region, instanceId);
+            synchronized (lockFor("instance:" + key)) {
+                findInstance(region, instanceId)
+                        .filter(instance -> clusterId.equals(instance.getDbClusterIdentifier()))
+                        .ifPresent(instance -> {
+                            instance.setStatus(status);
+                            if (endpoint != null) {
+                                instance.setEndpoint(endpoint);
+                                instance.setPort(port);
+                            }
+                            instances.put(key, instance);
+                        });
+            }
+        }
+    }
+
+    /**
+     * A cluster the startup restore brings back, or removes when {@code deleting}, by the account and Region it is
+     * stored in and the resource ID it had when marked.
+     */
+    private record RestoringCluster(String accountId, String region, String id, String resourceId,
+                                    boolean deleting) {
+        /** The key a cluster's restore owns it under, its account's and storage key. */
+        String restoringKey() {
+            return accountId + "/" + DocDbService.key(region, id);
+        }
     }
 
     // ── Cluster snapshots ─────────────────────────────────────────────────────
@@ -668,6 +1079,7 @@ public class DocDbService {
             snapshot.setMasterUsername(cluster.getMasterUsername());
             snapshot.setMasterPassword(archive.masterPassword());
             snapshot.setPort(cluster.getPort());
+            snapshot.setAvailabilityZones(cluster.getAvailabilityZones());
             snapshot.setStorageEncrypted(cluster.isStorageEncrypted());
             snapshot.setKmsKeyId(cluster.getKmsKeyId());
             snapshot.setSnapshotCreateTime(Instant.now());
@@ -856,18 +1268,22 @@ public class DocDbService {
         return new DocDbClusterSettings(requested.dbSubnetGroupName(), requested.dbClusterParameterGroupName(),
                 requested.vpcSecurityGroupIds(), encrypted, kmsKeyId, requested.backupRetentionPeriod(),
                 requested.preferredBackupWindow(), requested.preferredMaintenanceWindow(),
-                requested.deletionProtection());
+                requested.deletionProtection(), requested.availabilityZones());
     }
 
     private void loadInto(DocDbCluster cluster, String data) {
-        if (config.services().docdb().mock() || data.isEmpty() || cluster.getContainerId() == null) {
+        if (config.services().docdb().mock() || data.isEmpty()) {
             return;
         }
         try {
-            containerManager.restoreCluster(cluster.getContainerId(), data);
+            String containerId = cluster.getContainerId();
+            if (containerId == null) {
+                throw new IllegalStateException("No running MongoDB backend is available for the restored cluster");
+            }
+            containerManager.restoreCluster(containerId, data);
         } catch (RuntimeException e) {
             try {
-                discardRestoredCluster(cluster.getDbClusterIdentifier());
+                discardRestoredCluster(cluster);
             } catch (RuntimeException cleanup) {
                 LOG.warnv(cleanup, "Could not remove DocDB cluster {0} after its failed restore",
                         cluster.getDbClusterIdentifier());
@@ -882,10 +1298,13 @@ public class DocDbService {
      * Removes a cluster this restore just created and could not load. It bypasses deletion
      * protection, which the request may have asked for: the caller never received the cluster.
      */
-    private void discardRestoredCluster(String id) {
+    private void discardRestoredCluster(DocDbCluster restored) {
+        String id = restored.getDbClusterIdentifier();
         String region = regionResolver.getRegion();
         synchronized (lockFor("cluster:" + key(region, id))) {
-            findCluster(region, id).ifPresent(cluster -> removeCluster(region, cluster));
+            findCluster(region, id)
+                    .filter(cluster -> Objects.equals(cluster.getDbClusterResourceId(), restored.getDbClusterResourceId()))
+                    .ifPresent(cluster -> removeCluster(region, cluster, true));
         }
     }
 
@@ -908,6 +1327,14 @@ public class DocDbService {
                                           String dbInstanceClass, String engineVersion,
                                           boolean iamEnabled, DocDbInstanceSettings settings,
                                           Map<String, String> tags) {
+        return createDbInstance(id, dbClusterIdentifier, dbInstanceClass, engineVersion, iamEnabled, null,
+                settings, tags);
+    }
+
+    public DocDbInstance createDbInstance(String id, String dbClusterIdentifier,
+                                          String dbInstanceClass, String engineVersion,
+                                          boolean iamEnabled, String availabilityZone,
+                                          DocDbInstanceSettings settings, Map<String, String> tags) {
         String region = regionResolver.getRegion();
         settings.validate();
         // Instance monitor before cluster monitor, the one order every path that holds both uses.
@@ -919,11 +1346,18 @@ public class DocDbService {
                 }
 
                 DocDbCluster cluster = getDbCluster(dbClusterIdentifier);
+                if (cluster.getStatus() != null && !"available".equals(cluster.getStatus())) {
+                    throw new AwsException("InvalidDBClusterStateFault",
+                            "DB cluster is not available for member creation.", 400);
+                }
+                String instanceClass = dbInstanceClass != null ? dbInstanceClass : "db.r5.large";
+                String zone = resolveInstanceAvailabilityZone(availabilityZone, instanceClass, cluster, region);
 
                 DocDbInstance instance = new DocDbInstance();
                 instance.setDbInstanceIdentifier(id);
                 instance.setDbClusterIdentifier(dbClusterIdentifier);
-                instance.setDbInstanceClass(dbInstanceClass != null ? dbInstanceClass : "db.r5.large");
+                instance.setDbInstanceClass(instanceClass);
+                instance.setAvailabilityZone(zone);
                 instance.setEngineVersion(engineVersion != null ? engineVersion : cluster.getEngineVersion());
                 instance.setStatus("available");
                 instance.setEndpoint(cluster.getEndpoint());
@@ -950,6 +1384,36 @@ public class DocDbService {
         }
     }
 
+    /** The zone must be one of the cluster's and have a subnet in the cluster's subnet group. */
+    private String resolveInstanceAvailabilityZone(String requested, String instanceClass, DocDbCluster cluster,
+                                                   String region) {
+        if (requested == null || requested.isBlank()) {
+            return defaultInstanceAvailabilityZone(cluster, region);
+        }
+        List<String> clusterZones = filled(cluster, region).getAvailabilityZones();
+        if (!clusterZones.contains(requested)) {
+            throw new AwsException("InvalidParameterCombination", "The availability zone requested is not "
+                    + "supported by the DB Cluster.  Available options: " + clusterZones, 400);
+        }
+        List<String> subnetZones = subnetGroupZones(cluster.getDbSubnetGroupName(), region);
+        if (!subnetZones.contains(requested)) {
+            throw new AwsException("InvalidVPCNetworkStateFault", "You can't create a " + instanceClass
+                    + " database instance because there are no subnets with available IP addresses in the "
+                    + "specified Availability Zone " + requested + ". Create a new subnet in " + requested
+                    + " and target that Availability Zone again, or retry the launch with no availability zone, "
+                    + "or choose from these Availability Zones: " + String.join(", ", subnetZones) + ".", 400);
+        }
+        return requested;
+    }
+
+    /**
+     * A live account picks the zone itself; the first of the subnet group's zones keeps the answer the
+     * same every time and is always one an instance can be placed in.
+     */
+    private String defaultInstanceAvailabilityZone(DocDbCluster cluster, String region) {
+        return subnetGroupZones(cluster.getDbSubnetGroupName(), region).getFirst();
+    }
+
     public DocDbInstance getDbInstance(String id) {
         return getDbInstance(id, regionResolver.getRegion());
     }
@@ -973,6 +1437,12 @@ public class DocDbService {
             instance.setPreferredMaintenanceWindow(findCluster(region, instance.getDbClusterIdentifier())
                     .map(c -> filled(c, region).getPreferredMaintenanceWindow())
                     .orElse(BackupWindows.DEFAULT_MAINTENANCE_WINDOW));
+            changed = true;
+        }
+        if (instance.getAvailabilityZone() == null) {
+            instance.setAvailabilityZone(findCluster(region, instance.getDbClusterIdentifier())
+                    .map(c -> defaultInstanceAvailabilityZone(c, region))
+                    .orElse(Ec2Service.modelledAvailabilityZones(region).getFirst()));
             changed = true;
         }
         if (changed) {

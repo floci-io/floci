@@ -14,7 +14,19 @@ public interface ReleaseImages {
      * Hadoop's services alone, and with Pig or without, made first when the Docker daemon does not have it, which may
      * take as long as pulling the two, and downloading Pig; a failure is thrown.
      */
-    String image(String releaseLabel, String sparkImage, String hiveImage, boolean withHive, boolean withPig);
+    default String image(String releaseLabel, String sparkImage, String hiveImage, boolean withHive,
+                         boolean withPig) {
+        return image(releaseLabel, sparkImage, hiveImage, withHive, withPig, false, false, null, null);
+    }
+
+    /**
+     * {@link #image(String, String, String, boolean, boolean)}, with Apache HBase and ZooKeeper where {@code
+     * withHbase}, and Apache Phoenix with its Query Server too where {@code withPhoenix}, which downloading them may
+     * take long too, and EMR's command for the CLI of {@code engine}, the query engine of {@code engineImage}, unless
+     * that is null, which pulling that image may take long too.
+     */
+    String image(String releaseLabel, String sparkImage, String hiveImage, boolean withHive, boolean withPig,
+                 boolean withHbase, boolean withPhoenix, EmrQueryEngine engine, String engineImage);
 
     /**
      * The step or the bootstrap that {@link #image} gave {@code imageId} to has ended, so a newer image of its kind may

@@ -1,10 +1,7 @@
 package io.floci.aws.services.eventbridgev2;
 
-import com.fasterxml.jackson.core.JsonToken;
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.dataformat.cbor.CBORFactory;
-import com.fasterxml.jackson.dataformat.cbor.CBORParser;
+import io.floci.aws.core.common.JacksonConfig;
+import io.floci.aws.testing.AwsTestClients;
 import io.quarkus.test.junit.QuarkusTest;
 import io.restassured.RestAssured;
 import org.junit.jupiter.api.Test;
@@ -13,16 +10,26 @@ import software.amazon.awssdk.auth.credentials.StaticCredentialsProvider;
 import software.amazon.awssdk.http.urlconnection.UrlConnectionHttpClient;
 import software.amazon.awssdk.regions.Region;
 import software.amazon.awssdk.services.eventbridgev2.EventBridgeV2Client;
+import software.amazon.awssdk.services.eventbridgev2.model.AccessDeniedException;
 import software.amazon.awssdk.services.eventbridgev2.model.BusState;
 import software.amazon.awssdk.services.eventbridgev2.model.CreateEventBusResponse;
+import software.amazon.awssdk.services.eventbridgev2.model.DeduplicationType;
 import software.amazon.awssdk.services.eventbridgev2.model.DescribeEventBusResponse;
 import software.amazon.awssdk.services.eventbridgev2.model.EventBridgeV2Exception;
 import software.amazon.awssdk.services.eventbridgev2.model.EventBusSummary;
 import software.amazon.awssdk.services.eventbridgev2.model.IdempotentParameterMismatchException;
 import software.amazon.awssdk.services.eventbridgev2.model.InvalidInputException;
 import software.amazon.awssdk.services.eventbridgev2.model.ListEventBusesResponse;
+import software.amazon.awssdk.services.eventbridgev2.model.PutEventsResponse;
 import software.amazon.awssdk.services.eventbridgev2.model.ResourceAlreadyExistsException;
 import software.amazon.awssdk.services.eventbridgev2.model.ResourceNotFoundException;
+import software.amazon.awssdk.services.eventbridgev2.model.SuccessCode;
+import software.amazon.awssdk.services.kms.KmsClient;
+import software.amazon.awssdk.services.kms.model.KeyMetadata;
+import tools.jackson.core.JsonToken;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.dataformat.cbor.CBORParser;
 
 import java.net.URI;
 import java.time.Duration;
@@ -40,17 +47,19 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 @QuarkusTest
 class EventBridgeV2IntegrationTest {
 
-    private static final ObjectMapper CBOR_MAPPER = new ObjectMapper(new CBORFactory());
+    private static final ObjectMapper CBOR_MAPPER = JacksonConfig.cborMapper();
 
     @Test
     void sdkCreatesAnEventBusAndReadsItsResponse() {
         String name = "orders-" + suffix();
+        String key = "alias/orders-" + name;
         Instant before = Instant.now().minusSeconds(1);
         try (EventBridgeV2Client client = client()) {
+            createKeyAlias(key);
             CreateEventBusResponse response = client.createEventBus(request -> request.name(name)
                     .description("Order events")
                     .storageConfiguration(storage -> storage.retentionPeriodInDays(30))
-                    .encryptionConfiguration(encryption -> encryption.kmsKeyIdentifier("alias/orders"))
+                    .encryptionConfiguration(encryption -> encryption.kmsKeyIdentifier(key))
                     .tags(Map.of("team", "orders")));
 
             assertTrue(response.eventBusArn().matches(
@@ -58,7 +67,7 @@ class EventBridgeV2IntegrationTest {
             assertEquals(name, response.name());
             assertEquals("Order events", response.description());
             assertEquals(30, response.storageConfiguration().retentionPeriodInDays());
-            assertEquals("alias/orders", response.encryptionConfiguration().kmsKeyIdentifier());
+            assertEquals(key, response.encryptionConfiguration().kmsKeyIdentifier());
             assertEquals(BusState.ACTIVE, response.state());
             // The SDK decodes CreationTime only from a CBOR timestamp.
             assertTrue(!response.creationTime().isBefore(before)
@@ -89,6 +98,7 @@ class EventBridgeV2IntegrationTest {
             ResourceAlreadyExistsException e = assertThrows(ResourceAlreadyExistsException.class,
                     () -> client.createEventBus(request -> request.name(name)));
             assertEquals(409, e.statusCode());
+            assertEquals("Resource already exists", e.awsErrorDetails().errorMessage());
         }
     }
 
@@ -104,11 +114,13 @@ class EventBridgeV2IntegrationTest {
     @Test
     void sdkDescribesTheBusItCreated() {
         String name = "describe-" + suffix();
+        String key = "alias/describe-" + name;
         try (EventBridgeV2Client client = client()) {
+            createKeyAlias(key);
             CreateEventBusResponse created = client.createEventBus(request -> request.name(name)
                     .description("Order events")
                     .storageConfiguration(storage -> storage.retentionPeriodInDays(30))
-                    .encryptionConfiguration(encryption -> encryption.kmsKeyIdentifier("alias/orders")));
+                    .encryptionConfiguration(encryption -> encryption.kmsKeyIdentifier(key)));
 
             DescribeEventBusResponse described = client.describeEventBus(request -> request
                     .eventBusArn(created.eventBusArn()));
@@ -116,7 +128,7 @@ class EventBridgeV2IntegrationTest {
             assertEquals(name, described.name());
             assertEquals("Order events", described.description());
             assertEquals(30, described.storageConfiguration().retentionPeriodInDays());
-            assertEquals("alias/orders", described.encryptionConfiguration().kmsKeyIdentifier());
+            assertEquals(key, described.encryptionConfiguration().kmsKeyIdentifier());
             assertEquals(BusState.ACTIVE, described.state());
             // The SDK decodes these only from CBOR timestamps.
             assertEquals(created.creationTime(), described.creationTime());
@@ -127,6 +139,56 @@ class EventBridgeV2IntegrationTest {
             ResourceNotFoundException missing = assertThrows(ResourceNotFoundException.class,
                     () -> client.describeEventBus(request -> request.eventBusArn(unknown)));
             assertEquals(404, missing.statusCode());
+        }
+    }
+
+    @Test
+    void sdkMissingKmsKeyFailsWithAccessDeniedKeyNotFound() {
+        try (EventBridgeV2Client client = client()) {
+            AccessDeniedException e = assertThrows(AccessDeniedException.class,
+                    () -> client.createEventBus(request -> request.name("nokey-" + suffix())
+                            .encryptionConfiguration(encryption -> encryption
+                                    .kmsKeyIdentifier("alias/missing-" + suffix()))));
+            assertEquals(403, e.statusCode());
+            assertEquals("KMS_KEY_NOT_FOUND: The event bus's KMS key does not exist.", e.awsErrorDetails().errorMessage());
+        }
+    }
+
+    @Test
+    void sdkKmsKeyArnOfAnotherRegionFailsWithAccessDeniedKeyNotFound() {
+        String keyArn = createKeyAlias("alias/west-" + suffix()).replace(":us-east-1:", ":us-west-2:");
+        try (EventBridgeV2Client client = client()) {
+            AccessDeniedException e = assertThrows(AccessDeniedException.class,
+                    () -> client.createEventBus(request -> request.name("west-" + suffix())
+                            .encryptionConfiguration(encryption -> encryption.kmsKeyIdentifier(keyArn))));
+            assertEquals(403, e.statusCode());
+            assertEquals("KMS_KEY_NOT_FOUND: The event bus's KMS key does not exist.", e.awsErrorDetails().errorMessage());
+        }
+    }
+
+    @Test
+    void sdkKmsKeyArnOfAnotherAccountFailsWithAccessDeniedKeyAccessDenied() {
+        String keyArn = createKeyAlias("alias/theirs-" + suffix()).replace(":000000000000:", ":111111111111:");
+        try (EventBridgeV2Client client = client()) {
+            AccessDeniedException e = assertThrows(AccessDeniedException.class,
+                    () -> client.createEventBus(request -> request.name("theirs-" + suffix())
+                            .encryptionConfiguration(encryption -> encryption.kmsKeyIdentifier(keyArn))));
+            assertEquals(403, e.statusCode());
+            assertEquals("KMS_ACCESS_DENIED: The caller is not authorized to use the event bus's KMS key.",
+                    e.awsErrorDetails().errorMessage());
+        }
+    }
+
+    @Test
+    void sdkAwsManagedKmsKeyFailsWithAccessDeniedKeyAccessDenied() {
+        try (EventBridgeV2Client client = client()) {
+            AccessDeniedException e = assertThrows(AccessDeniedException.class,
+                    () -> client.createEventBus(request -> request.name("managed-" + suffix())
+                            .encryptionConfiguration(encryption -> encryption
+                                    .kmsKeyIdentifier("alias/aws/secretsmanager"))));
+            assertEquals(403, e.statusCode());
+            assertEquals("KMS_ACCESS_DENIED: The caller is not authorized to use the event bus's KMS key.",
+                    e.awsErrorDetails().errorMessage());
         }
     }
 
@@ -160,7 +222,7 @@ class EventBridgeV2IntegrationTest {
     @Test
     void sdkUnsupportedOperationFailsAsSuch() {
         try (EventBridgeV2Client client = client()) {
-            EventBridgeV2Exception e = assertThrows(EventBridgeV2Exception.class, () -> client.listTagsForResource(
+            EventBridgeV2Exception e = assertThrows(EventBridgeV2Exception.class, () -> client.getResourcePolicy(
                     request -> request.resourceArn("arn:aws:events:us-east-1:000000000000:subscriber/x/"
                             + "abcdefghijklmnopqrstuvwxy")));
             assertEquals("UnsupportedOperation", e.awsErrorDetails().errorCode());
@@ -176,18 +238,110 @@ class EventBridgeV2IntegrationTest {
                 .post("/service/AWSEventsV2/operation/CreateEventBus")
                 .then().statusCode(200).header("smithy-protocol", "rpc-v2-cbor").extract().asByteArray();
         JsonNode response = CBOR_MAPPER.readTree(body);
-        assertEquals(name, response.path("Name").asText());
-        assertEquals("ACTIVE", response.path("State").asText());
+        assertEquals(name, response.path("Name").asString());
+        assertEquals("ACTIVE", response.path("State").asString());
         assertNull(response.get("Description"));
         assertNull(response.get("StorageConfiguration"));
         assertEquals(1, tagOf(body, "CreationTime"), "CreationTime is not a CBOR timestamp (tag 1)");
     }
 
+    @Test
+    void sdkPutEventsAnswersARepeatedGroupAndIdAsDeduplicated() {
+        try (EventBridgeV2Client client = client()) {
+            String bus = client.createEventBus(request -> request.name("dedup-" + suffix())).eventBusArn();
+
+            PutEventsResponse first = client.putEvents(request -> request.eventBusArn(bus).entries(
+                    entry -> entry.source("a").detailType("t").detail("{}")
+                            .systemMetadata(m -> m.eventGroupId("g1").deduplicationId("d1"))));
+            PutEventsResponse second = client.putEvents(request -> request.eventBusArn(bus).entries(
+                    entry -> entry.source("b").detailType("u").detail("{\"x\":1}")
+                            .systemMetadata(m -> m.eventGroupId("g1").deduplicationId("d1"))));
+
+            assertEquals(SuccessCode.PUBLISHED, first.entries().getFirst().successCode());
+            assertEquals(0, second.failedEntryCount());
+            assertEquals(SuccessCode.DEDUPLICATED, second.entries().getFirst().successCode());
+            assertEquals(first.entries().getFirst().eventId(), second.entries().getFirst().eventId());
+            assertEquals(first.entries().getFirst().sequenceNumber(), second.entries().getFirst().sequenceNumber());
+        }
+    }
+
+    @Test
+    void sdkPutEventsContentBasedDeduplicatesIdenticalEntriesOfOneCall() {
+        try (EventBridgeV2Client client = client()) {
+            String bus = client.createEventBus(request -> request.name("dedup-" + suffix())).eventBusArn();
+
+            PutEventsResponse response = client.putEvents(request -> request.eventBusArn(bus)
+                    .deduplicationConfiguration(c -> c.deduplicationType(DeduplicationType.CONTENT_BASED))
+                    .entries(entry -> entry.source("a").detailType("t").detail("{}"),
+                            entry -> entry.source("a").detailType("t").detail("{}")));
+
+            assertEquals(0, response.failedEntryCount());
+            assertEquals(SuccessCode.PUBLISHED, response.entries().get(0).successCode());
+            assertEquals(SuccessCode.DEDUPLICATED, response.entries().get(1).successCode());
+            assertEquals(response.entries().get(0).eventId(), response.entries().get(1).eventId());
+        }
+    }
+
+    @Test
+    void sdkPutEventsEntryWithoutDetailFailsAlone() {
+        try (EventBridgeV2Client client = client()) {
+            String bus = client.createEventBus(request -> request.name("nodetail-" + suffix())).eventBusArn();
+
+            PutEventsResponse response = client.putEvents(request -> request.eventBusArn(bus).entries(
+                    entry -> entry.source("a").detailType("t"),
+                    entry -> entry.source("a").detailType("t").detail("{}")));
+
+            assertEquals(1, response.failedEntryCount());
+            assertEquals("ValidationError", response.entries().get(0).errorCode());
+            assertEquals("PutEvents entry requires Detail", response.entries().get(0).errorMessage());
+            assertEquals(SuccessCode.PUBLISHED, response.entries().get(1).successCode());
+        }
+    }
+
+    @Test
+    void sdkPutEventsRejectsAnUnknownDeduplicationType() {
+        try (EventBridgeV2Client client = client()) {
+            String bus = client.createEventBus(request -> request.name("dedup-" + suffix())).eventBusArn();
+
+            InvalidInputException e = assertThrows(InvalidInputException.class, () -> client.putEvents(
+                    request -> request.eventBusArn(bus).deduplicationConfiguration(c -> c.deduplicationType("X"))
+                            .entries(entry -> entry.source("a").detailType("t"))));
+
+            assertEquals("1 validation error detected: Value 'X' at 'deduplicationConfiguration.deduplicationType' "
+                    + "failed to satisfy constraint: Member must satisfy enum value set: [CONTENT_BASED]",
+                    e.awsErrorDetails().errorMessage());
+        }
+    }
+
+    @Test
+    void sdkPutEventsWordsEveryEntryViolationAsAwsDoes() {
+        try (EventBridgeV2Client client = client()) {
+            String bus = client.createEventBus(request -> request.name("violations-" + suffix())).eventBusArn();
+
+            InvalidInputException e = assertThrows(InvalidInputException.class, () -> client.putEvents(
+                    request -> request.eventBusArn(bus).entries(
+                            entry -> entry.source("a").detailType("t").detail("{}")
+                                    .systemMetadata(m -> m.deduplicationId("")),
+                            entry -> entry.detailType("t").detail("{}"))));
+
+            assertEquals(400, e.statusCode());
+            assertEquals("3 validation errors detected: "
+                    + "Value '' at 'entries.1.member.systemMetadata.deduplicationId' failed to satisfy constraint: "
+                    + "Member must have length greater than or equal to 1; "
+                    + "Value '' at 'entries.1.member.systemMetadata.deduplicationId' failed to satisfy constraint: "
+                    + "Member must satisfy regular expression pattern: "
+                    + "[\\s\\S]*[^\\u0009-\\u000D\\u001C-\\u0020\\u1680\\u2000-\\u2006\\u2008-\\u200A"
+                    + "\\u2028\\u2029\\u205F\\u3000][\\s\\S]*; "
+                    + "Value null at 'entries.2.member.source' failed to satisfy constraint: "
+                    + "Member must not be null", e.awsErrorDetails().errorMessage());
+        }
+    }
+
     /** The CBOR tag of a top-level member's value; -1 for none. */
     private static int tagOf(byte[] body, String member) throws Exception {
-        try (CBORParser parser = (CBORParser) CBOR_MAPPER.getFactory().createParser(body)) {
+        try (CBORParser parser = (CBORParser) CBOR_MAPPER.createParser(body)) {
             parser.nextToken();
-            while (parser.nextToken() == JsonToken.FIELD_NAME) {
+            while (parser.nextToken() == JsonToken.PROPERTY_NAME) {
                 String field = parser.currentName();
                 parser.nextToken();
                 if (member.equals(field)) {
@@ -206,6 +360,15 @@ class EventBridgeV2IntegrationTest {
                 .region(Region.US_EAST_1)
                 .credentialsProvider(StaticCredentialsProvider.create(AwsBasicCredentials.create("test", "test")))
                 .build();
+    }
+
+    /** Creates a customer managed key under {@code alias} and returns the key's ARN. */
+    private static String createKeyAlias(String alias) {
+        try (KmsClient kms = AwsTestClients.create(KmsClient.builder(), "000000000000", Region.US_EAST_1)) {
+            KeyMetadata key = kms.createKey(request -> request.description("event bus key")).keyMetadata();
+            kms.createAlias(request -> request.aliasName(alias).targetKeyId(key.keyId()));
+            return key.arn();
+        }
     }
 
     private static String suffix() {

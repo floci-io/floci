@@ -1,11 +1,9 @@
 package io.floci.aws.services.iot;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ObjectNode;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.config.FlociCertificateAuthority;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.services.acm.CertificateGenerator;
@@ -28,10 +26,17 @@ import io.floci.aws.services.lambda.model.InvocationType;
 import io.floci.aws.services.s3.S3Service;
 import io.floci.aws.services.sns.SnsService;
 import io.floci.aws.services.sqs.SqsService;
+import io.floci.aws.testing.ParallelLocks;
+import io.floci.core.storage.InMemoryStorage;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.function.Executable;
+import org.junit.jupiter.api.parallel.ResourceAccessMode;
+import org.junit.jupiter.api.parallel.ResourceLock;
 import org.mockito.ArgumentCaptor;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
@@ -81,6 +86,7 @@ import static org.mockito.Mockito.when;
  * DeleteThing treat the attributes, the thing type and the expected version, including racing merges
  * and racing versioned updates and deletes.
  */
+@ResourceLock(value = ParallelLocks.PORTS, mode = ResourceAccessMode.READ)
 class IotServiceTest {
 
     private static final String REGION = "us-east-1";
@@ -107,7 +113,7 @@ class IotServiceTest {
     private static final String TEOS_SENSOR_UPDATE =
             "{\"state\":{\"reported\":{\"sensors\":{\"IDT_O1\":26.3},\"tz\":\"Europe/Stockholm\"}}}";
 
-    private final ObjectMapper mapper = new ObjectMapper();
+    private final ObjectMapper mapper = JacksonConfig.jsonMapper();
     private final SqsService sqs = mock(SqsService.class);
     private final LambdaService lambda = mock(LambdaService.class);
     private final DynamoDbItemAccess dynamoDb = mock(DynamoDbItemAccess.class);
@@ -115,7 +121,9 @@ class IotServiceTest {
     private final CloudWatchLogsService logs = mock(CloudWatchLogsService.class);
     private final IotPublishEventRecorder recorder = new IotPublishEventRecorder();
     private final IotMqttBrokerService broker = mock(IotMqttBrokerService.class);
-    private final AccountAwareStorageBackend<IotShadow> shadows = AccountAwareStorageBackend.inMemory(ACCOUNT);
+    private final InMemoryStorage<String, IotShadow> shadowEntries = new InMemoryStorage<>();
+    private final AccountAwareStorageBackend<IotShadow> shadows =
+            new AccountAwareStorageBackend<>(shadowEntries, null, ACCOUNT);
     private IotService service;
 
     @BeforeEach
@@ -152,6 +160,48 @@ class IotServiceTest {
                 logs,
                 inlineMock(FlociCertificateAuthority.class),
                 new IamPolicyEvaluator(mapper));
+    }
+
+    /**
+     * A shadow saved before stores kept accounts apart sits under its bare key. It belongs to the default account,
+     * so the shadow paths, which now name their account, still read, update and delete it.
+     */
+    @Test
+    void aShadowSavedBeforeAccountsWereKeptApartIsStillTheDefaultAccountsShadow() throws Exception {
+        service.updateThingShadow("sensor-legacy", null, json("{\"state\":{\"reported\":{\"on\":true}}}"), REGION);
+        String stored = shadowEntries.keys().stream().filter(key -> key.contains("sensor-legacy")).findFirst()
+                .orElseThrow();
+        String bare = stored.substring(stored.indexOf("shadow:"));
+        shadowEntries.put(bare, shadowEntries.get(stored).orElseThrow());
+        shadowEntries.delete(stored);
+
+        assertEquals(json("{\"on\":true}"), service.getThingShadow("sensor-legacy", null, REGION)
+                .get("state").get("reported"));
+        assertEquals(2, service.updateThingShadow("sensor-legacy", null,
+                json("{\"state\":{\"reported\":{\"on\":false}}}"), REGION).get("version").asLong());
+        service.deleteThingShadow("sensor-legacy", null, REGION);
+        assertTrue(shadowEntries.keys().stream().noneMatch(key -> key.contains("sensor-legacy")),
+                shadowEntries.keys().toString());
+    }
+
+    /**
+     * A bare-key shadow belongs to the default account only: another account asking for the same thing must not
+     * read it, nor move it into its own partition, and the default account must still find it afterwards.
+     */
+    @Test
+    void anotherAccountNeitherReadsNorTakesTheDefaultAccountsLegacyShadow() throws Exception {
+        service.updateThingShadow("sensor-owned", null, json("{\"state\":{\"reported\":{\"on\":true}}}"), REGION);
+        String stored = shadowEntries.keys().stream().filter(key -> key.contains("sensor-owned")).findFirst()
+                .orElseThrow();
+        String bare = stored.substring(stored.indexOf("shadow:"));
+        shadowEntries.put(bare, shadowEntries.get(stored).orElseThrow());
+        shadowEntries.delete(stored);
+
+        AwsException notFound = assertThrows(AwsException.class,
+                () -> service.getThingShadow("sensor-owned", null, "999999999999", REGION));
+        assertEquals(404, notFound.getHttpStatus());
+        assertEquals(json("{\"on\":true}"), service.getThingShadow("sensor-owned", null, REGION)
+                .get("state").get("reported"));
     }
 
     private IotTopicRule createRule(String name, String payloadJson) throws Exception {
@@ -261,15 +311,15 @@ class IotServiceTest {
         publish("{\"v\":1}");
 
         JsonNode document = capturedInvocationPayload(ERROR_FUNCTION_ARN);
-        assertEquals("metricsRule", document.get("ruleName").asText());
-        assertEquals(TOPIC, document.get("topic").asText());
+        assertEquals("metricsRule", document.get("ruleName").asString());
+        assertEquals(TOPIC, document.get("topic").asString());
         assertEquals(Base64.getEncoder().encodeToString("{\"v\":1}".getBytes(StandardCharsets.UTF_8)),
-                document.get("base64OriginalPayload").asText());
+                document.get("base64OriginalPayload").asString());
         assertEquals(1, document.get("failures").size());
         JsonNode failure = document.get("failures").get(0);
-        assertEquals("SqsAction", failure.get("failedAction").asText());
-        assertEquals(QUEUE_URL, failure.get("failedResource").asText());
-        assertTrue(failure.get("errorMessage").asText().contains("does not exist"), failure.toString());
+        assertEquals("SqsAction", failure.get("failedAction").asString());
+        assertEquals(QUEUE_URL, failure.get("failedResource").asString());
+        assertTrue(failure.get("errorMessage").asString().contains("does not exist"), failure.toString());
     }
 
     @Test
@@ -312,9 +362,9 @@ class IotServiceTest {
 
         JsonNode failures = capturedInvocationPayload(ERROR_FUNCTION_ARN).get("failures");
         assertEquals(2, failures.size());
-        assertEquals("SqsAction", failures.get(0).get("failedAction").asText());
-        assertEquals("DynamoDBv2Action", failures.get(1).get("failedAction").asText());
-        assertEquals("metrics", failures.get(1).get("failedResource").asText());
+        assertEquals("SqsAction", failures.get(0).get("failedAction").asString());
+        assertEquals("DynamoDBv2Action", failures.get(1).get("failedAction").asString());
+        assertEquals("metrics", failures.get(1).get("failedResource").asString());
     }
 
     private static String firehoseRule(String separator, boolean batchMode) {
@@ -411,8 +461,8 @@ class IotServiceTest {
         publish("{\"v\":1}");
 
         JsonNode failure = capturedInvocationPayload(ERROR_FUNCTION_ARN).get("failures").get(0);
-        assertEquals("FirehoseAction", failure.get("failedAction").asText());
-        assertEquals("metrics", failure.get("failedResource").asText());
+        assertEquals("FirehoseAction", failure.get("failedAction").asString());
+        assertEquals("metrics", failure.get("failedResource").asString());
     }
 
     private static String cloudwatchLogsRule(boolean batchMode) {
@@ -500,8 +550,8 @@ class IotServiceTest {
         assertDoesNotThrow(() -> publish("{\"v\":1}"));
 
         JsonNode failure = capturedInvocationPayload(ERROR_FUNCTION_ARN).get("failures").get(0);
-        assertEquals("CloudwatchLogsAction", failure.get("failedAction").asText());
-        assertEquals("/iot/missing", failure.get("failedResource").asText());
+        assertEquals("CloudwatchLogsAction", failure.get("failedAction").asString());
+        assertEquals("/iot/missing", failure.get("failedResource").asString());
         verify(logs, never()).putLogEvents(anyString(), anyString(), any(), anyString());
     }
 
@@ -519,7 +569,7 @@ class IotServiceTest {
         IotTopicRule rule = service.getTopicRule("versionedRule", REGION);
 
         assertEquals("2016-03-23", rule.getAwsIotSqlVersion());
-        assertEquals(QUEUE_URL, mapper.readTree(rule.getErrorActionJson()).at("/sqs/queueUrl").asText());
+        assertEquals(QUEUE_URL, mapper.readTree(rule.getErrorActionJson()).at("/sqs/queueUrl").asString());
     }
 
     @Test
@@ -563,10 +613,10 @@ class IotServiceTest {
         publish("{\"device\": {\"id\": \"d1\", \"ok\": true}, \"readings\": [1.5, \"x\", null]}");
 
         JsonNode item = capturedDynamoDbItem("metrics");
-        assertEquals("d1", item.at("/device/M/id/S").asText());
+        assertEquals("d1", item.at("/device/M/id/S").asString());
         assertTrue(item.at("/device/M/ok/BOOL").asBoolean());
-        assertEquals("1.5", item.at("/readings/L/0/N").asText());
-        assertEquals("x", item.at("/readings/L/1/S").asText());
+        assertEquals("1.5", item.at("/readings/L/0/N").asString());
+        assertEquals("x", item.at("/readings/L/1/S").asString());
         assertTrue(item.at("/readings/L/2/NULL").asBoolean());
     }
 
@@ -582,11 +632,11 @@ class IotServiceTest {
         publish("{\"v\":1}");
 
         JsonNode item = capturedDynamoDbItem("rule-errors");
-        assertEquals("metricsRule", item.at("/ruleName/S").asText());
-        assertEquals(TOPIC, item.at("/topic/S").asText());
-        assertEquals("SqsAction", item.at("/failures/L/0/M/failedAction/S").asText());
-        assertEquals(QUEUE_URL, item.at("/failures/L/0/M/failedResource/S").asText());
-        assertTrue(item.at("/failures/L/0/M/errorMessage/S").asText().contains("does not exist"));
+        assertEquals("metricsRule", item.at("/ruleName/S").asString());
+        assertEquals(TOPIC, item.at("/topic/S").asString());
+        assertEquals("SqsAction", item.at("/failures/L/0/M/failedAction/S").asString());
+        assertEquals(QUEUE_URL, item.at("/failures/L/0/M/failedResource/S").asString());
+        assertTrue(item.at("/failures/L/0/M/errorMessage/S").asString().contains("does not exist"));
     }
 
     @Test
@@ -816,7 +866,7 @@ class IotServiceTest {
 
     private static Set<String> fieldNames(JsonNode node) {
         Set<String> names = new LinkedHashSet<>();
-        node.fieldNames().forEachRemaining(names::add);
+        node.propertyNames().iterator().forEachRemaining(names::add);
         return names;
     }
 
@@ -864,7 +914,7 @@ class IotServiceTest {
              "reported": %1$s}
             """.formatted(leaf(timestamp))), reparse(accepted.get("metadata")));
         assertEquals(1, accepted.get("version").asLong());
-        assertEquals("tok-1", accepted.get("clientToken").asText());
+        assertEquals("tok-1", accepted.get("clientToken").asString());
         assertTrue(Math.abs(System.currentTimeMillis() / 1000 - timestamp) <= 5, "timestamp is in epoch seconds");
 
         JsonNode second = service.updateThingShadow("sensor-1", null, json("{\"state\":{\"reported\":{\"color\":\"blue\"}}}"), REGION);
@@ -878,7 +928,7 @@ class IotServiceTest {
         JsonNode accepted = service.updateThingShadow("sensor-15", null,
                 json("{\"state\":{\"desired\":{\"c\":\"x\"}},\"clientToken\":\" \"}"), REGION);
 
-        assertEquals(" ", accepted.path("clientToken").asText());
+        assertEquals(" ", accepted.path("clientToken").asString());
     }
 
     @Test
@@ -898,13 +948,13 @@ class IotServiceTest {
         assertTrue(documents.get("previous").isNull(), "previous is JSON null on the first update");
         assertEquals(currentAfterFirst, documents.get("current"));
         assertEquals(first, documents.get("timestamp").asLong());
-        assertEquals("tok-1", documents.get("clientToken").asText());
+        assertEquals("tok-1", documents.get("clientToken").asString());
         assertEquals(json("""
             {"version": 1, "timestamp": %d, "state": {"color": "blue"}, "metadata": {"color": %s}, "clientToken": "tok-1"}
             """.formatted(first, leaf(first))), recordedPayload(BUILDING_UPDATE + "/delta"));
         for (String topic : recordedTopics()) {
             ArgumentCaptor<byte[]> fannedOut = ArgumentCaptor.forClass(byte[].class);
-            verify(broker, times(1)).publish(eq(topic), fannedOut.capture());
+            verify(broker, times(1)).publishInAccount(eq(ACCOUNT), eq(REGION), eq(topic), fannedOut.capture());
             assertEquals(recordedPayload(topic), mapper.readTree(fannedOut.getValue()));
         }
 
@@ -1190,7 +1240,7 @@ class IotServiceTest {
         service.updateThingShadow("sensor-6", "", json("{\"state\":{\"desired\":{\"color\":\"blue\"}}}"), REGION);
 
         assertEquals("$aws/things/sensor-6/shadow/update/accepted", recordedTopics().get(0));
-        assertEquals("blue", service.getThingShadow("sensor-6", null, REGION).at("/state/desired/color").asText());
+        assertEquals("blue", service.getThingShadow("sensor-6", null, REGION).at("/state/desired/color").asString());
     }
 
     @Test
@@ -1211,7 +1261,7 @@ class IotServiceTest {
         }
 
         JsonNode classic = service.getThingShadow("sensor-6", null, REGION);
-        assertEquals("blue", classic.at("/state/desired/color").asText());
+        assertEquals("blue", classic.at("/state/desired/color").asString());
         assertEquals(1, classic.get("version").asLong());
     }
 
@@ -1233,7 +1283,7 @@ class IotServiceTest {
                 json("{\"state\":{\"reported\":{\"samplePackage\":{\"version\":\"1.0.0\"}}}}"), REGION);
 
         assertEquals("1.0.0", service.getThingShadow("sensor-14", "$package", REGION)
-                .at("/state/reported/samplePackage/version").asText());
+                .at("/state/reported/samplePackage/version").asString());
         assertEquals(1, service.deleteThingShadow("sensor-14", "$package", REGION).get("version").asLong());
         assertThrows(AwsException.class, () -> service.getThingShadow("sensor-14", "$package", REGION));
     }
@@ -1248,9 +1298,9 @@ class IotServiceTest {
         ArgumentCaptor<String> body = ArgumentCaptor.forClass(String.class);
         verify(sqs).sendMessage(eq(SHADOW_QUEUE_URL), body.capture(), eq(0), eq(REGION));
         JsonNode message = mapper.readTree(body.getValue());
-        assertEquals(BUILDING_UPDATE + "/accepted", message.get("topic").asText());
-        assertEquals("N/A", message.get("cid").asText());
-        assertEquals("job:inbound", message.get("clientToken").asText());
+        assertEquals(BUILDING_UPDATE + "/accepted", message.get("topic").asString());
+        assertEquals("N/A", message.get("cid").asString());
+        assertEquals("job:inbound", message.get("clientToken").asString());
         assertEquals(21, message.at("/state/desired/temp").asInt());
         assertEquals(accepted.get("version").asLong(), message.get("version").asLong());
         assertEquals(accepted.get("timestamp").asLong(), message.get("timestamp").asLong());
@@ -1268,7 +1318,7 @@ class IotServiceTest {
         verify(sqs, times(6)).sendMessage(eq(SHADOW_QUEUE_URL), body.capture(), eq(0), eq(REGION));
         List<String> topics = new ArrayList<>();
         for (String message : body.getAllValues()) {
-            topics.add(mapper.readTree(message).get("topic").asText());
+            topics.add(mapper.readTree(message).get("topic").asString());
         }
         String update = "$aws/things/sensor-13/shadow/update";
         assertEquals(List.of(update + "/accepted", update + "/accepted", update + "/delta", update + "/delta",
@@ -1324,7 +1374,7 @@ class IotServiceTest {
         assertEquals(2, deleted.get("version").asLong());
         assertEquals(List.of("$aws/things/sensor-4/shadow/delete/accepted"), recordedTopics());
         assertEquals(reparse(deleted), recordedPayload("$aws/things/sensor-4/shadow/delete/accepted"));
-        verify(broker, times(1)).publish(eq("$aws/things/sensor-4/shadow/delete/accepted"), any());
+        verify(broker, times(1)).publishInAccount(eq(ACCOUNT), eq(REGION), eq("$aws/things/sensor-4/shadow/delete/accepted"), any());
         AwsException e = assertThrows(AwsException.class, () -> service.getThingShadow("sensor-4", null, REGION));
         assertEquals(404, e.getHttpStatus());
     }
@@ -1448,13 +1498,13 @@ class IotServiceTest {
 
     private void mqttShadowRequest(String topic, String payload) {
         Executor inline = Runnable::run;
-        service.handleReservedMqttPublish(topic, payload.getBytes(StandardCharsets.UTF_8), inline);
+        service.handleReservedMqttPublish(topic, payload.getBytes(StandardCharsets.UTF_8), ACCOUNT, REGION, inline);
     }
 
     /** The payload fanned out on the topic, verifying the broker received exactly one publish on it. */
     private JsonNode fannedOut(String topic) throws Exception {
         ArgumentCaptor<byte[]> payload = ArgumentCaptor.forClass(byte[].class);
-        verify(broker, times(1)).publish(eq(topic), payload.capture());
+        verify(broker, times(1)).publishInAccount(eq(ACCOUNT), eq(REGION), eq(topic), payload.capture());
         return mapper.readTree(payload.getValue());
     }
 
@@ -1468,10 +1518,10 @@ class IotServiceTest {
         assertEquals(topics, recordedTopics());
         for (String topic : topics) {
             assertEquals(recordedPayload(topic), fannedOut(topic));
-            assertEquals("c-1", recordedPayload(topic).get("clientToken").asText());
+            assertEquals("c-1", recordedPayload(topic).get("clientToken").asString());
         }
-        verify(broker, times(3)).publish(anyString(), any());
-        assertEquals("blue", service.getThingShadow("sensor-7", "building", REGION).at("/state/desired/color").asText());
+        verify(broker, times(3)).publishInAccount(eq(ACCOUNT), eq(REGION), anyString(), any());
+        assertEquals("blue", service.getThingShadow("sensor-7", "building", REGION).at("/state/desired/color").asString());
     }
 
     @Test
@@ -1481,7 +1531,8 @@ class IotServiceTest {
         List<Runnable> deferred = new ArrayList<>();
 
         service.handleReservedMqttPublish("$aws/things/sensor-10/shadow/update",
-                "{\"state\":{\"desired\":{\"color\":\"blue\"}}}".getBytes(StandardCharsets.UTF_8), deferred::add);
+                "{\"state\":{\"desired\":{\"color\":\"blue\"}}}".getBytes(StandardCharsets.UTF_8), ACCOUNT, REGION,
+                deferred::add);
 
         verifyNoInteractions(sqs);
         assertEquals(3, deferred.size(), "one rule evaluation per event");
@@ -1502,8 +1553,8 @@ class IotServiceTest {
 
         JsonNode accepted = fannedOut("$aws/things/sensor-8/shadow/get/accepted");
         assertEquals(Set.of("state", "metadata", "version", "timestamp", "clientToken"), fieldNames(accepted));
-        assertEquals("blue", accepted.at("/state/delta/color").asText());
-        assertEquals("g-1", accepted.get("clientToken").asText());
+        assertEquals("blue", accepted.at("/state/delta/color").asString());
+        assertEquals("g-1", accepted.get("clientToken").asString());
         assertEquals(List.of("$aws/things/sensor-8/shadow/get/accepted"), recordedTopics());
     }
 
@@ -1519,7 +1570,7 @@ class IotServiceTest {
         JsonNode accepted = fannedOut("$aws/things/sensor-8/shadow/delete/accepted");
         assertEquals(Set.of("version", "timestamp", "clientToken"), fieldNames(accepted));
         assertEquals(2, accepted.get("version").asLong());
-        assertEquals("d-1", accepted.get("clientToken").asText());
+        assertEquals("d-1", accepted.get("clientToken").asString());
         assertEquals(List.of("$aws/things/sensor-8/shadow/delete/accepted"), recordedTopics());
     }
 
@@ -1535,7 +1586,7 @@ class IotServiceTest {
         assertEquals(json("{\"code\":409,\"message\":\"Version conflict\",\"clientToken\":\"c-9\"}"),
                 fannedOut("$aws/things/sensor-9/shadow/update/rejected"));
         assertEquals(List.of("$aws/things/sensor-9/shadow/update/rejected"), recordedTopics());
-        verify(broker, times(1)).publish(anyString(), any());
+        verify(broker, times(1)).publishInAccount(eq(ACCOUNT), eq(REGION), anyString(), any());
     }
 
     @Test
@@ -1567,7 +1618,7 @@ class IotServiceTest {
         JsonNode rejected = fannedOut("$aws/things/nobody/shadow/name/building/get/rejected");
         assertEquals(Set.of("code", "message", "clientToken"), fieldNames(rejected));
         assertEquals(404, rejected.get("code").asInt());
-        assertEquals("g-2", rejected.get("clientToken").asText());
+        assertEquals("g-2", rejected.get("clientToken").asString());
     }
 
     @Test
@@ -1603,7 +1654,7 @@ class IotServiceTest {
         assertEquals(List.of(), recordedTopics());
         verifyNoInteractions(broker);
         JsonNode classic = service.getThingShadow("sensor-12", null, REGION);
-        assertEquals("blue", classic.at("/state/desired/color").asText());
+        assertEquals("blue", classic.at("/state/desired/color").asString());
         assertEquals(1, classic.get("version").asLong());
     }
 
@@ -1615,7 +1666,7 @@ class IotServiceTest {
 
         assertEquals(1, fannedOut(update + "/accepted").get("version").asLong());
         assertEquals("1.0.0", service.getThingShadow("sensor-14", "$package", REGION)
-                .at("/state/reported/samplePackage/version").asText());
+                .at("/state/reported/samplePackage/version").asString());
     }
 
     @Test

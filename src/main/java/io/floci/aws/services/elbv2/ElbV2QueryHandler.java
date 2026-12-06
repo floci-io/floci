@@ -301,7 +301,7 @@ public class ElbV2QueryHandler {
 
         TargetGroup tg = service.createTargetGroup(region, name, protocol, protocolVersion, port, vpcId,
                 targetType, hcProtocol, hcPort, hcEnabled, hcPath, hcInterval, hcTimeout,
-                healthyThreshold, unhealthyThreshold, matcher, ipAddressType, tags);
+                healthyThreshold, unhealthyThreshold, matcher, p.getFirst("Matcher.GrpcCode"), ipAddressType, tags);
 
         String xml = new XmlBuilder()
                 .start("CreateTargetGroupResponse", AwsNamespaces.ELB_V2)
@@ -357,7 +357,7 @@ public class ElbV2QueryHandler {
         String matcher = p.getFirst("Matcher.HttpCode");
 
         service.modifyTargetGroup(region, arn, hcProtocol, hcPort, hcEnabled, hcPath,
-                hcInterval, hcTimeout, healthyThreshold, unhealthyThreshold, matcher);
+                hcInterval, hcTimeout, healthyThreshold, unhealthyThreshold, matcher, p.getFirst("Matcher.GrpcCode"));
 
         TargetGroup tg = service.describeTargetGroups(region, null, List.of(arn), null).get(0);
         String xml = new XmlBuilder()
@@ -860,7 +860,7 @@ public class ElbV2QueryHandler {
         xml.elem("TargetGroupArn", tg.getTargetGroupArn());
         xml.elem("TargetGroupName", tg.getTargetGroupName());
         xml.elem("Protocol", safe(tg.getProtocol()));
-        if (isHttpProtocol(tg.getProtocol())) {
+        if (ElbV2Service.isHttpProtocol(tg.getProtocol())) {
             xml.elem("ProtocolVersion", safe(tg.getProtocolVersion()));
         }
         if (tg.getPort() != null) xml.elem("Port", String.valueOf(tg.getPort()));
@@ -872,9 +872,15 @@ public class ElbV2QueryHandler {
         if (tg.getHealthCheckTimeoutSeconds() != null) xml.elem("HealthCheckTimeoutSeconds", String.valueOf(tg.getHealthCheckTimeoutSeconds()));
         if (tg.getHealthyThresholdCount() != null) xml.elem("HealthyThresholdCount", String.valueOf(tg.getHealthyThresholdCount()));
         if (tg.getUnhealthyThresholdCount() != null) xml.elem("UnhealthyThresholdCount", String.valueOf(tg.getUnhealthyThresholdCount()));
-        if (isHttpProtocol(tg.getHealthCheckProtocol())) {
+        if (ElbV2Service.isHttpProtocol(tg.getHealthCheckProtocol())) {
             xml.elem("HealthCheckPath", safe(tg.getHealthCheckPath()));
-            xml.start("Matcher").elem("HttpCode", safe(tg.getMatcher())).end("Matcher");
+            xml.start("Matcher");
+            if (ElbV2Service.usesGrpcMatcher(tg)) {
+                xml.elem("GrpcCode", ElbV2Service.effectiveGrpcMatcher(tg));
+            } else {
+                xml.elem("HttpCode", safe(tg.getMatcher()));
+            }
+            xml.end("Matcher");
         }
         xml.start("LoadBalancerArns");
         for (String lbArn : tg.getLoadBalancerArns()) {
@@ -884,10 +890,6 @@ public class ElbV2QueryHandler {
         xml.elem("TargetType", safe(tg.getTargetType()));
         xml.elem("IpAddressType", safe(tg.getIpAddressType()));
         return xml.build();
-    }
-
-    private static boolean isHttpProtocol(String protocol) {
-        return "HTTP".equals(protocol) || "HTTPS".equals(protocol);
     }
 
     private String listenerXml(Listener l) {
@@ -1048,33 +1050,46 @@ public class ElbV2QueryHandler {
         XmlBuilder xml = new XmlBuilder();
         xml.elem("Field", safe(c.getField()));
         xml.start("Values");
-        for (String v : c.getValues()) xml.start("member").raw(v).end("member");
+        for (String v : c.getValues()) xml.elem("member", v);
         xml.end("Values");
         if (!c.getHostHeaderValues().isEmpty()) {
             xml.start("HostHeaderConfig").start("Values");
-            for (String v : c.getHostHeaderValues()) xml.start("member").raw(v).end("member");
+            for (String v : c.getHostHeaderValues()) xml.elem("member", v);
             xml.end("Values").end("HostHeaderConfig");
         }
-        if (!c.getPathPatternValues().isEmpty()) {
-            xml.start("PathPatternConfig").start("Values");
-            for (String v : c.getPathPatternValues()) xml.start("member").raw(v).end("member");
-            xml.end("Values").end("PathPatternConfig");
+        if (!c.getPathPatternValues().isEmpty() || !c.getPathPatternRegexValues().isEmpty()) {
+            xml.start("PathPatternConfig");
+            if (!c.getPathPatternValues().isEmpty()) {
+                xml.start("Values");
+                for (String value : c.getPathPatternValues()) {
+                    xml.elem("member", value);
+                }
+                xml.end("Values");
+            }
+            if (!c.getPathPatternRegexValues().isEmpty()) {
+                xml.start("RegexValues");
+                for (String value : c.getPathPatternRegexValues()) {
+                    xml.elem("member", value);
+                }
+                xml.end("RegexValues");
+            }
+            xml.end("PathPatternConfig");
         }
         if (c.getHttpHeaderName() != null) {
             xml.start("HttpHeaderConfig")
                .elem("HttpHeaderName", c.getHttpHeaderName())
                .start("Values");
-            for (String v : c.getHttpHeaderValues()) xml.start("member").raw(v).end("member");
+            for (String v : c.getHttpHeaderValues()) xml.elem("member", v);
             xml.end("Values").end("HttpHeaderConfig");
         }
         if (!c.getHttpMethodValues().isEmpty()) {
             xml.start("HttpRequestMethodConfig").start("Values");
-            for (String v : c.getHttpMethodValues()) xml.start("member").raw(v).end("member");
+            for (String v : c.getHttpMethodValues()) xml.elem("member", v);
             xml.end("Values").end("HttpRequestMethodConfig");
         }
         if (!c.getSourceIpValues().isEmpty()) {
             xml.start("SourceIpConfig").start("Values");
-            for (String v : c.getSourceIpValues()) xml.start("member").raw(v).end("member");
+            for (String v : c.getSourceIpValues()) xml.elem("member", v);
             xml.end("Values").end("SourceIpConfig");
         }
         if (!c.getQueryStringValues().isEmpty()) {
@@ -1365,6 +1380,8 @@ public class ElbV2QueryHandler {
                 v++;
             }
             c.setValues(legacyValues);
+            String pathConfig = "Conditions.member." + i + ".PathPatternConfig.";
+            c.setPathPatternRegexValues(readMembers(p, pathConfig + "RegexValues.member."));
 
             switch (field) {
                 case "host-header" -> {
@@ -1380,16 +1397,12 @@ public class ElbV2QueryHandler {
                     else c.setHostHeaderValues(new ArrayList<>(legacyValues));
                 }
                 case "path-pattern" -> {
-                    List<String> vals = new ArrayList<>();
-                    int j = 1;
-                    while (true) {
-                        String val = p.getFirst("Conditions.member." + i + ".PathPatternConfig.Values.member." + j);
-                        if (val == null) break;
-                        vals.add(val);
-                        j++;
+                    List<String> vals = readMembers(p, pathConfig + "Values.member.");
+                    if (!vals.isEmpty()) {
+                        c.setPathPatternValues(vals);
+                    } else {
+                        c.setPathPatternValues(new ArrayList<>(legacyValues));
                     }
-                    if (!vals.isEmpty()) c.setPathPatternValues(vals);
-                    else c.setPathPatternValues(new ArrayList<>(legacyValues));
                 }
                 case "http-header" -> {
                     c.setHttpHeaderName(p.getFirst("Conditions.member." + i + ".HttpHeaderConfig.HttpHeaderName"));
@@ -1444,7 +1457,19 @@ public class ElbV2QueryHandler {
             result.add(c);
             i++;
         }
+        PathPatternRegexValues.validateConditions(result);
         return result;
+    }
+
+    private static List<String> readMembers(MultivaluedMap<String, String> parameters, String prefix) {
+        List<String> values = new ArrayList<>();
+        for (int i = 1; ; i++) {
+            String value = parameters.getFirst(prefix + i);
+            if (value == null) {
+                return values;
+            }
+            values.add(value);
+        }
     }
 
     private List<TargetDescription> parseTargets(MultivaluedMap<String, String> p) {

@@ -1,8 +1,7 @@
 package io.floci.aws.services.cognito;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ObjectNode;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.MediaTypes;
 import io.floci.aws.services.cognito.model.CognitoUser;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
@@ -16,6 +15,8 @@ import jakarta.ws.rs.core.Context;
 import jakarta.ws.rs.core.MediaType;
 import jakarta.ws.rs.core.Response;
 import org.jboss.logging.Logger;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.util.List;
 import java.util.Map;
@@ -40,7 +41,7 @@ import java.util.Map;
  */
 @ApplicationScoped
 @Path("/")
-@Produces(MediaType.APPLICATION_JSON)
+@Produces(MediaTypes.APPLICATION_JSON_UTF8)
 public class CognitoUserInfoController {
 
     private static final Logger LOG = Logger.getLogger(CognitoUserInfoController.class);
@@ -68,7 +69,9 @@ public class CognitoUserInfoController {
             verified = cognitoService.verifyAccessToken(token);
         } catch (AwsException e) {
             LOG.debug("Access token verification failed", e);
-            return bearerError(401, "invalid_token", e.getMessage());
+            // The userinfo endpoint keeps its own wording; only the IDP JSON API says 'Invalid Access Token'.
+            return bearerError(401, "invalid_token",
+                    CognitoErrors.INVALID_ACCESS_TOKEN.equals(e.getMessage()) ? "Invalid access token" : e.getMessage());
         }
 
         String sub = verified.subject();

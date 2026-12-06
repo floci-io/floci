@@ -1,6 +1,6 @@
 package io.floci.aws.services.cloudformation;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.services.apigatewayv2.ApiGatewayV2Service;
 import io.floci.aws.services.apigatewayv2.ApiGatewayV2ServiceFixture;
 import io.floci.aws.services.apigatewayv2.model.Authorizer;
@@ -14,6 +14,7 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
+import tools.jackson.databind.ObjectMapper;
 
 import java.util.List;
 import java.util.Map;
@@ -47,7 +48,7 @@ class ApiGatewayV2RouteAuthorizerDropTest {
     private static final String AUTHORIZER_BASE =
             "\"ApiId\":\"%s\",\"Name\":\"auth\",\"AuthorizerType\":\"REQUEST\"," + LAMBDA_SETTINGS;
 
-    private final ObjectMapper mapper = new ObjectMapper();
+    private final ObjectMapper mapper = JacksonConfig.jsonMapper();
     private ApiGatewayV2Service service;
     private CfnResourceDispatcher provisioner;
     private String apiId;
@@ -259,14 +260,19 @@ class ApiGatewayV2RouteAuthorizerDropTest {
     // ── Authorizer ───────────────────────────────────────────────────────────
 
     @Test
-    void authorizerResultTtlDroppedFromTheTemplateReadsBackAbsent() throws Exception {
+    void droppingAuthorizerResultTtlPreservesCredentialsSetThroughTheApi() throws Exception {
         String declared = ",\"AuthorizerResultTtlInSeconds\":300";
         StackResource created = createAuthorizer(declared);
         assertEquals(300, authorizer(created).getAuthorizerResultTtlInSeconds());
+        String externalRole = "arn:aws:iam::000000000000:role/external";
+        service.updateAuthorizer(REGION, apiId, created.getPhysicalId(),
+                Map.of("authorizerCredentialsArn", externalRole));
 
         updateAuthorizer(created, declared, "");
 
-        assertNull(authorizer(created).getAuthorizerResultTtlInSeconds());
+        Authorizer updated = authorizer(created);
+        assertNull(updated.getAuthorizerResultTtlInSeconds());
+        assertEquals(externalRole, updated.getAuthorizerCredentialsArn());
     }
 
     @Test

@@ -136,6 +136,13 @@ on teardown; a container that does not ask for one gets 5 seconds rather than AW
 `StopTask` here answers synchronously and most containers ignore SIGTERM as PID 1. A container
 still running when its grace period is up is killed, so its exit code is always reported.
 
+A container's `healthCheck` is its Docker health check, with ECS's defaults for the members it leaves
+out (`interval` 30, `timeout` 5, `retries` 3), and it is what `healthStatus` and a `HEALTHY`
+dependency go by. As on ECS, a `HEALTHCHECK` in the image is not used: a container with no
+`healthCheck` in its definition runs none and reports `UNKNOWN`, so a `HEALTHY` dependency on it is
+never met. A definition without a `startPeriod`, or with `0`, keeps the one an image's `HEALTHCHECK`
+declares, because Docker reads zero as unset.
+
 A container's `linuxParameters` reach Docker as ECS documents them. `initProcessEnabled` runs an
 init process as PID 1 (`docker run --init`) that forwards signals and reaps orphaned processes;
 `capabilities` are added and dropped (`--cap-add`, `--cap-drop`); each of `devices` is exposed
@@ -322,7 +329,10 @@ converging reports none. Each `deployments` entry carries the placement it runs 
 `networkConfiguration`, not only its id and counts.
 
 `RunTask` places at most 10 tasks per call and rejects `propagateTags: SERVICE`, which is a
-service-only option; `TASK_DEFINITION` copies the task definition's tags onto each task.
+service-only option; `TASK_DEFINITION` copies the task definition's tags onto each task beside the
+request's own `tags`, the request's value winning on a key in both; a request whose tasks would carry more than
+50 tags that way is refused with `InvalidParameterException` before any task is launched. Under IAM enforcement only the request's
+`tags` are checked (`aws:RequestTag`, `aws:TagKeys` and `ecs:TagResource`), not the propagated ones.
 `StartTask` requires the `containerInstances` it places onto, at most 10 of them.
 
 `RunTask` and `StartTask` answer before the task's images are pulled, as AWS does. An `awsvpc` task

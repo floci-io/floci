@@ -1,7 +1,5 @@
 package io.floci.aws.services.s3;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.AccountResolver;
 import io.floci.aws.core.common.AwsArnUtils;
@@ -9,13 +7,17 @@ import io.floci.aws.core.common.AwsCanonicalUserId;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.AwsNamespaces;
 import io.floci.aws.core.common.AwsRegions;
+import io.floci.aws.core.common.ClosedAccountLookup;
 import io.floci.aws.core.common.Digests;
 import io.floci.aws.core.common.IamEnforcementFilter;
+import io.floci.aws.core.common.JacksonConfig;
+import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.MultipartFormParser;
 import io.floci.aws.core.common.PaginatedResult;
 import io.floci.aws.core.common.Pagination;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.RequestContext;
+import io.floci.aws.core.common.RequestSourceAddress;
 import io.floci.aws.core.common.ResteasyRequests;
 import io.floci.aws.core.common.StreamingResponses;
 import io.floci.aws.core.common.UuidShapes;
@@ -47,6 +49,7 @@ import io.floci.aws.services.s3.model.S3Object;
 import io.floci.aws.services.s3.model.TopicNotification;
 import io.floci.aws.services.s3.model.WebsiteConfiguration;
 import io.floci.aws.services.sns.SnsQueryHandler;
+import jakarta.enterprise.inject.Instance;
 import jakarta.inject.Inject;
 import jakarta.ws.rs.*;
 import jakarta.ws.rs.core.Context;
@@ -58,11 +61,14 @@ import jakarta.ws.rs.core.StreamingOutput;
 import jakarta.ws.rs.core.UriInfo;
 import org.jboss.logging.Logger;
 import org.jboss.resteasy.reactive.server.ServerExceptionMapper;
+import org.w3c.dom.Element;
+import org.w3c.dom.Node;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
 
 import javax.xml.stream.XMLStreamConstants;
 import javax.xml.stream.XMLStreamException;
 import javax.xml.stream.XMLStreamReader;
-
 import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
 import java.io.Closeable;
@@ -70,7 +76,10 @@ import java.io.IOException;
 import java.io.InputStream;
 import java.io.UncheckedIOException;
 import java.math.BigInteger;
+import java.net.URI;
+import java.net.URISyntaxException;
 import java.net.URLDecoder;
+import java.net.URLEncoder;
 import java.nio.charset.StandardCharsets;
 import java.time.Clock;
 import java.time.Instant;
@@ -133,7 +142,7 @@ public class S3Controller {
     private static final String[] DAY_NAMES = {"Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"};
     private static final String[] MONTH_NAMES = {
         "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"};
-    private static final ObjectMapper OBJECT_MAPPER = new ObjectMapper();
+    private static final ObjectMapper OBJECT_MAPPER = JacksonConfig.jsonMapper();
 
     private final S3Service s3Service;
     private final S3SelectService s3SelectService;
@@ -146,6 +155,7 @@ public class S3Controller {
     private final RequestContext requestContext;
     private final IamService iamService;
     private final IamEnforcementFilter iamEnforcementFilter;
+    private final Instance<ClosedAccountLookup> closedAccountLookup;
     private final EmulatorConfig config;
     private final S3VirtualHostFilter virtualHostFilter;
     private final Clock clock;
@@ -161,6 +171,7 @@ public class S3Controller {
                         RequestContext requestContext,
                         IamService iamService,
                         IamEnforcementFilter iamEnforcementFilter,
+                        Instance<ClosedAccountLookup> closedAccountLookup,
                         EmulatorConfig config,
                         S3VirtualHostFilter virtualHostFilter,
                         Clock clock) {
@@ -175,6 +186,7 @@ public class S3Controller {
         this.requestContext = requestContext;
         this.iamService = iamService;
         this.iamEnforcementFilter = iamEnforcementFilter;
+        this.closedAccountLookup = closedAccountLookup;
         this.config = config;
         this.virtualHostFilter = virtualHostFilter;
         this.clock = clock;
@@ -197,13 +209,7 @@ public class S3Controller {
                     if (req != null) {
                         authHeader = req.getHeader("Authorization");
                         userAgent = req.getHeader("User-Agent");
-                        String fwd = req.getHeader("X-Forwarded-For");
-                        if (fwd != null && !fwd.isBlank()) {
-                            int comma = fwd.indexOf(',');
-                            sourceIp = (comma > 0 ? fwd.substring(0, comma) : fwd).trim();
-                        } else if (req.remoteAddress() != null) {
-                            sourceIp = req.remoteAddress().host();
-                        }
+                        sourceIp = RequestSourceAddress.of(req);
                     }
                 }
             } catch (Exception e) {
@@ -266,9 +272,15 @@ public class S3Controller {
         try {
             boolean includeRegion = List.of("bucket-region", "continuation-token", "max-buckets", "prefix")
                     .stream().anyMatch(queryParams::containsKey);
+            String prefix = queryParams.getFirst("prefix");
+            String bucketRegion = queryParams.getFirst("bucket-region");
+            if (bucketRegion != null && !bucketRegion.isBlank()) {
+                requireBucketRegion(bucketRegion, regionResolver.getRegion());
+            }
             PaginatedResult<Bucket> page = s3Service.listBuckets(
                     Pagination.parseMaxResults(queryParams.getFirst("max-buckets"), "InvalidArgument"),
-                    queryParams.getFirst("continuation-token"));
+                    queryParams.getFirst("continuation-token"),
+                    prefix, bucketRegion);
             XmlBuilder xml = new XmlBuilder()
                     .raw("<?xml version=\"1.0\" encoding=\"UTF-8\"?>")
                     .start("ListAllMyBucketsResult", AwsNamespaces.S3)
@@ -282,8 +294,7 @@ public class S3Controller {
                    .elem("Name", b.getName())
                    .elem("CreationDate", ISO_FORMAT.format(b.getCreationDate()));
                 if (includeRegion) {
-                    String region = b.getRegion();
-                    xml.elem("BucketRegion", region == null || region.isBlank() ? regionResolver.getDefaultRegion() : region);
+                    xml.elem("BucketRegion", s3Service.listedBucketRegion(b));
                 }
                 xml.end("Bucket");
             }
@@ -291,10 +302,32 @@ public class S3Controller {
             if (page.nextToken() != null) {
                 xml.elem("ContinuationToken", page.nextToken());
             }
+            if (prefix != null) {
+                xml.elem("Prefix", prefix);
+            }
             xml.end("ListAllMyBucketsResult");
             return Response.ok(xml.build()).type(MediaType.APPLICATION_XML).build();
         } catch (AwsException e) {
             return xmlErrorResponse(e);
+        }
+    }
+
+    /**
+     * AWS answers a {@code bucket-region} outside the Regions it publishes, and one naming a Region other
+     * than the endpoint the request reached, with {@code InvalidArgument} before it lists anything. The
+     * filter can only narrow what this endpoint's account has, so a mismatch is a caller mistake rather than
+     * an empty page. {@code requestRegion} is the Region {@code AccountContextFilter} resolved for the
+     * request, which for a presigned URL comes from its {@code X-Amz-Credential} because it sends no
+     * {@code Authorization} header. An empty value stays the no-filter the request without it sends.
+     */
+    private void requireBucketRegion(String bucketRegion, String requestRegion) {
+        if (!RegionResolver.isKnownRegion(bucketRegion) && !config.partitions().allowUnknownRegions()) {
+            throw new AwsException("InvalidArgument",
+                    "Argument value " + bucketRegion + " is not a valid AWS Region", 400);
+        }
+        if (!bucketRegion.equals(requestRegion)) {
+            throw new AwsException("InvalidArgument", "Requests with bucket-region specified must be made to"
+                    + " the corresponding regional endpoint", 400);
         }
     }
 
@@ -315,10 +348,7 @@ public class S3Controller {
             rejectUnservedSubresource("HEAD", uriInfo);
             s3Service.authorizeBucketRead(bucket, "s3:ListBucket", authorization);
             s3Service.headBucket(bucket);
-            String bucketRegion = s3Service.getBucketRegion(bucket);
-            if (bucketRegion == null || bucketRegion.isBlank()) {
-                bucketRegion = regionResolver.getDefaultRegion();
-            }
+            String bucketRegion = s3Service.findBucketRegion(bucket).orElse(regionResolver.getDefaultRegion());
             return Response.ok()
                     .header("x-amz-bucket-region", bucketRegion)
                     .build();
@@ -346,6 +376,10 @@ public class S3Controller {
                 s3Service.authorizeBucketWrite(bucket, "s3:PutBucketVersioning", authorization);
                 return handlePutBucketVersioning(bucket, body);
             }
+            if (hasQueryParam(uriInfo, "abac")) {
+                s3Service.authorizeBucketWrite(bucket, "s3:PutBucketAbac", authorization);
+                return handlePutBucketAbac(bucket, body);
+            }
             if (hasQueryParam(uriInfo, "tagging")) {
                 s3Service.authorizeBucketWrite(bucket, "s3:PutBucketTagging", authorization);
                 return handlePutBucketTagging(bucket, body);
@@ -365,7 +399,8 @@ public class S3Controller {
             }
             if (hasQueryParam(uriInfo, "policy")) {
                 s3Service.authorizeBucketWrite(bucket, "s3:PutBucketPolicy", authorization);
-                s3Service.putBucketPolicy(bucket, new String(body, StandardCharsets.UTF_8));
+                s3Service.putBucketPolicy(bucket, new String(body, StandardCharsets.UTF_8),
+                        requestContext.getAccessKeyId());
                 return Response.ok().build();
             }
             if (hasQueryParam(uriInfo, "cors")) {
@@ -497,12 +532,10 @@ public class S3Controller {
                     httpHeaders.getHeaderString("x-amz-grant-write"),
                     httpHeaders.getHeaderString("x-amz-grant-full-control"),
                     httpHeaders.getHeaderString("x-amz-grant-read-acp"),
-                    httpHeaders.getHeaderString("x-amz-grant-write-acp"));
-            // CreateBucketConfiguration may carry a <Tags> array; AWS applies those tags to the
-            // new bucket, so a follow-up GetBucketTagging / ListTagsForResource must return them.
-            if (!creationTags.isEmpty()) {
-                s3Service.putBucketTagging(bucket, creationTags);
-            }
+                    httpHeaders.getHeaderString("x-amz-grant-write-acp"),
+                    // CreateBucketConfiguration may carry a <Tags> array; AWS applies those tags to the new
+                    // bucket, so a follow-up GetBucketTagging / ListTagsForResource must return them.
+                    creationTags);
             String lockEnabled = httpHeaders.getHeaderString("x-amz-bucket-object-lock-enabled");
             if ("true".equalsIgnoreCase(lockEnabled)) {
                 s3Service.enableObjectLockOnCreate(bucket);
@@ -526,7 +559,7 @@ public class S3Controller {
                     s3Service.isAuthEnforced(), httpHeaders, uriInfo);
             if (hasQueryParam(uriInfo, "tagging")) {
                 s3Service.authorizeBucketWrite(bucket, "s3:PutBucketTagging", authorization);
-                s3Service.deleteBucketTagging(bucket);
+                s3Service.deleteBucketTaggingOutsideAbac(bucket);
                 return Response.noContent().build();
             }
             if (hasQueryParam(uriInfo, "website")) {
@@ -631,6 +664,10 @@ public class S3Controller {
             if (params.has("versioning")) {
                 s3Service.authorizeBucketRead(bucket, "s3:GetBucketVersioning", authorization);
                 return handleGetBucketVersioning(bucket);
+            }
+            if (params.has("abac")) {
+                s3Service.authorizeBucketRead(bucket, "s3:GetBucketAbac", authorization);
+                return handleGetBucketAbac(bucket);
             }
             if (params.has("versions")) {
                 s3Service.authorizeBucketRead(bucket, "s3:ListBucketVersions", authorization);
@@ -949,10 +986,12 @@ public class S3Controller {
                         httpHeaders.getHeaderString("x-amz-server-side-encryption-customer-key-MD5"));
                 Response.ResponseBuilder response = Response.ok().header("ETag", part.getETag());
                 // S3 echoes the part checksum only when the upload declared an algorithm.
-                ChecksumAlgorithm declared = s3Service.getMultipartUpload(bucket, key, uploadId).getChecksumAlgorithm();
+                MultipartUpload upload = s3Service.getMultipartUpload(bucket, key, uploadId);
+                ChecksumAlgorithm declared = upload.getChecksumAlgorithm();
                 if (declared != null) {
                     response.header(declared.headerName(), part.getChecksum().valueFor(declared));
                 }
+                appendServerSideEncryptionHeaders(response, upload);
                 appendSseCustomerHeaders(response,
                         httpHeaders.getHeaderString("x-amz-server-side-encryption-customer-algorithm"),
                         httpHeaders.getHeaderString("x-amz-server-side-encryption-customer-key-MD5"));
@@ -1633,7 +1672,14 @@ public class S3Controller {
                 return handleDeleteObjects(bucket, body, httpHeaders, uriInfo);
             }
             if (contentType != null && contentType.startsWith("multipart/form-data")) {
-                return handlePresignedPost(bucket, contentType, body);
+                String effectiveHost = S3VirtualHostFilter.resolveHost(
+                        httpHeaders.getHeaderString("Host"),
+                        httpHeaders.getHeaderString("X-Forwarded-Host"),
+                        uriInfo.getRequestUri());
+                boolean virtualHosted = bucket.equalsIgnoreCase(requestContext.getS3VirtualHostBucket());
+                return handlePresignedPost(bucket, contentType, body,
+                        postObjectBaseUrl(uriInfo, effectiveScheme(httpHeaders, uriInfo), effectiveHost,
+                                bucket, virtualHosted));
             }
             if (hasQueryParam(uriInfo, "uploads") || hasQueryParam(uriInfo, "uploadId")) {
                 String actualBucket = resolveActualBucket(httpHeaders, uriInfo);
@@ -1723,6 +1769,7 @@ public class S3Controller {
                     response.header("x-amz-checksum-algorithm", upload.getChecksumAlgorithm().name());
                     response.header("x-amz-checksum-type", upload.getChecksumType().name());
                 }
+                appendServerSideEncryptionHeaders(response, upload);
                 appendSseCustomerHeaders(response, upload);
                 return response.build();
             }
@@ -2171,6 +2218,52 @@ public class S3Controller {
         }
         s3Service.putBucketVersioning(bucket, status);
         return Response.ok().build();
+    }
+
+    private Response handlePutBucketAbac(String bucket, byte[] body) {
+        s3Service.putBucketAbac(bucket, abacStatus(body));
+        return Response.ok().build();
+    }
+
+    /**
+     * The {@code Status} of a PutBucketAbac body, which must be a whole XML document whose root is {@code AbacStatus}
+     * holding one {@code Status} of text alone; anything else, a broken document or markup inside {@code Status}
+     * among it, is {@code MalformedXML}, the bucket's status left as it was.
+     */
+    private static String abacStatus(byte[] body) {
+        Element root;
+        try {
+            root = XmlParser.parseDocument(body).getDocumentElement();
+        } catch (Exception malformed) {
+            // A body no parser reads whole is not the document PutBucketAbac takes; AWS answers it MalformedXML.
+            throw S3Service.malformedAbacXml();
+        }
+        List<Element> statuses = new ArrayList<>();
+        for (Node child = root.getFirstChild(); child != null; child = child.getNextSibling()) {
+            if (child instanceof Element element && "Status".equals(element.getLocalName())) {
+                statuses.add(element);
+            }
+        }
+        if (!"AbacStatus".equals(root.getLocalName()) || statuses.size() != 1) {
+            throw S3Service.malformedAbacXml();
+        }
+        Element status = statuses.getFirst();
+        for (Node child = status.getFirstChild(); child != null; child = child.getNextSibling()) {
+            if (child instanceof Element) {
+                throw S3Service.malformedAbacXml();
+            }
+        }
+        return status.getTextContent();
+    }
+
+    private Response handleGetBucketAbac(String bucket) {
+        String xml = new XmlBuilder()
+                .raw("<?xml version=\"1.0\" encoding=\"UTF-8\"?>")
+                .start("AbacStatus", AwsNamespaces.S3)
+                .elem("Status", s3Service.getBucketAbac(bucket))
+                .end("AbacStatus")
+                .build();
+        return Response.ok(xml).type(MediaType.APPLICATION_XML).build();
     }
 
     private Response handleGetBucketVersioning(String bucket) {
@@ -2719,7 +2812,7 @@ public class S3Controller {
     private Response handlePutBucketTagging(String bucket, byte[] body) {
         String xml = new String(body, StandardCharsets.UTF_8);
         Map<String, String> tags = XmlParser.extractPairs(xml, "Tag", "Key", "Value");
-        s3Service.putBucketTagging(bucket, tags);
+        s3Service.putBucketTaggingOutsideAbac(bucket, tags);
         return Response.noContent().build();
     }
 
@@ -3260,6 +3353,15 @@ public class S3Controller {
         appendSseCustomerHeaders(resp, obj.getSseCustomerAlgorithm(), obj.getSseCustomerKeyMd5());
     }
 
+    private static void appendServerSideEncryptionHeaders(Response.ResponseBuilder response, MultipartUpload upload) {
+        if (upload.effectiveServerSideEncryption() != null) {
+            response.header("x-amz-server-side-encryption", upload.effectiveServerSideEncryption());
+        }
+        if (upload.effectiveSseKmsKeyId() != null) {
+            response.header("x-amz-server-side-encryption-aws-kms-key-id", upload.effectiveSseKmsKeyId());
+        }
+    }
+
     private void appendSseCustomerHeaders(Response.ResponseBuilder resp, MultipartUpload upload) {
         appendSseCustomerHeaders(resp, upload.getSseCustomerAlgorithm(), upload.getSseCustomerKeyMd5());
     }
@@ -3411,12 +3513,7 @@ public class S3Controller {
         }
         Response.ResponseBuilder response = Response.ok(xml.end("CopyPartResult").build())
                 .type(MediaType.APPLICATION_XML);
-        if (destinationUpload.getServerSideEncryption() != null) {
-            response.header("x-amz-server-side-encryption", destinationUpload.getServerSideEncryption());
-        }
-        if (destinationUpload.getSseKmsKeyId() != null) {
-            response.header("x-amz-server-side-encryption-aws-kms-key-id", destinationUpload.getSseKmsKeyId());
-        }
+        appendServerSideEncryptionHeaders(response, destinationUpload);
         appendSseCustomerHeaders(response,
                 httpHeaders.getHeaderString("x-amz-server-side-encryption-customer-algorithm"),
                 httpHeaders.getHeaderString("x-amz-server-side-encryption-customer-key-MD5"));
@@ -4111,9 +4208,9 @@ public class S3Controller {
         }
     }
 
-    private Response handlePresignedPost(String bucket, String contentType, byte[] body) {
+    private Response handlePresignedPost(String bucket, String contentType, byte[] body, String objectBaseUrl) {
         try {
-            return doHandlePresignedPost(bucket, contentType, body);
+            return doHandlePresignedPost(bucket, contentType, body, objectBaseUrl);
         } catch (AwsException e) {
             // Presigned POST errors must be returned as XML (matching LocalStack/AWS),
             // not JSON which is what the global AwsExceptionMapper would produce.
@@ -4121,7 +4218,7 @@ public class S3Controller {
         }
     }
 
-    private Response doHandlePresignedPost(String bucket, String contentType, byte[] body) {
+    private Response doHandlePresignedPost(String bucket, String contentType, byte[] body, String objectBaseUrl) {
         String boundary = MultipartFormParser.extractBoundary(contentType).orElseThrow(() ->
                 new AwsException("InvalidArgument",
                         "Could not determine multipart boundary from Content-Type.", 400));
@@ -4153,7 +4250,7 @@ public class S3Controller {
         String encryption = S3Service.normalizeServerSideEncryption(
             lcFields.get("x-amz-server-side-encryption"));
         String kmsKeyId = lcFields.get("x-amz-server-side-encryption-aws-kms-key-id");
-        if (kmsKeyId != null && !"aws:kms".equals(encryption) && !"aws:kms:dsse".equals(encryption)) {
+        if (S3Service.kmsKeyIdWithoutKmsEncryption(encryption, kmsKeyId)) {
             throw new AwsException("InvalidArgument",
                 "KMS key ID requires aws:kms or aws:kms:dsse server-side encryption.", 400);
         }
@@ -4171,6 +4268,7 @@ public class S3Controller {
          */
         String credential = lcFields.get("x-amz-credential");
         rejectUnknownPostRegion(credential);
+        rejectClosedPostAccount(credential);
         if (credential != null && !credential.isEmpty()) {
             iamEnforcementFilter.authorizePostObject(AccountResolver.SIGV4_SCHEME + " Credential=" + credential,
                     S3ResourceArns.object(s3Service.bucketPartition(bucket), bucket, key),
@@ -4210,21 +4308,33 @@ public class S3Controller {
         S3Object obj = s3Service.postObject(bucket, key, fileData, objectContentType,
             metadata.isEmpty() ? null : metadata, new PutObjectOptions()
                 .withServerSideEncryption(encryption)
-                .withSseKmsKeyId(kmsKeyId));
+                .withSseKmsKeyId(kmsKeyId)
+                .withSseCustomerAlgorithm(lcFields.get("x-amz-server-side-encryption-customer-algorithm"))
+                .withSseCustomerKey(lcFields.get("x-amz-server-side-encryption-customer-key"))
+                .withSseCustomerKeyMd5(lcFields.get("x-amz-server-side-encryption-customer-key-md5")));
         LOG.infov("Presigned POST upload: {0}/{1} ({2} bytes)", bucket, key, fileData.length);
 
-        String xml = new XmlBuilder()
-                .raw("<?xml version=\"1.0\" encoding=\"UTF-8\"?>")
-                .start("PostResponse")
-                .elem("Location", bucket + "/" + key)
-                .elem("Bucket", bucket)
-                .elem("Key", key)
-                .elem("ETag", obj.getETag())
-                .end("PostResponse")
-                .build();
-        var response = Response.status(204)
-                .header("ETag", obj.getETag())
-                .header("Location", bucket + "/" + key);
+        String redirectLocation = successRedirectLocation(lcFields, bucket, key, obj.getETag());
+        int status = redirectLocation != null
+                ? 303
+                : successActionStatusCode(lcFields.get("success_action_status"));
+        Response.ResponseBuilder response = Response.status(status).header("ETag", obj.getETag());
+        if (status == 201) {
+            String location = objectBaseUrl + "/" + PreSignedUrlGenerator.awsUriEncodePath(key);
+            response.header("Location", location)
+                    .entity(new XmlBuilder()
+                            .raw("<?xml version=\"1.0\" encoding=\"UTF-8\"?>")
+                            .start("PostResponse")
+                            .elem("Location", location)
+                            .elem("Bucket", bucket)
+                            .elem("Key", key)
+                            .elem("ETag", obj.getETag())
+                            .end("PostResponse")
+                            .build())
+                    .type(MediaType.APPLICATION_XML);
+        } else {
+            response.header("Location", redirectLocation != null ? redirectLocation : bucket + "/" + key);
+        }
         if (obj.getServerSideEncryption() != null) {
             response.header("x-amz-server-side-encryption", obj.getServerSideEncryption());
         }
@@ -4254,6 +4364,127 @@ public class S3Controller {
                     + "' must not contain ':'." : "The authorization header is malformed; "
                     + "the region '" + region + "' is wrong; expecting a region AWS publishes.";
             throw new AwsException("AuthorizationHeaderMalformed", message, 400);
+        }
+    }
+
+    /**
+     * The scheme the client used when a proxy forwards the upload over a different one. Only
+     * http and https are trusted; anything else falls back to the request's own scheme.
+     */
+    private static String effectiveScheme(HttpHeaders httpHeaders, UriInfo uriInfo) {
+        String forwarded = httpHeaders.getHeaderString("X-Forwarded-Proto");
+        if (forwarded != null && !forwarded.isBlank()) {
+            String first = forwarded.split(",", -1)[0].trim();
+            if ("https".equalsIgnoreCase(first) || "http".equalsIgnoreCase(first)) {
+                return first.toLowerCase(Locale.ROOT);
+            }
+        }
+        return uriInfo.getBaseUri().getScheme();
+    }
+
+    /**
+     * The URL an object is reachable at, without the key: the request's own host for a
+     * virtual-hosted request, whose host already names the bucket, and the bucket as the
+     * first path segment otherwise.
+     */
+    private static String postObjectBaseUrl(UriInfo uriInfo, String scheme, String effectiveHost, String bucket,
+                                            boolean virtualHosted) {
+        String authority = effectiveHost != null ? effectiveHost : uriInfo.getBaseUri().getAuthority();
+        String baseUrl = scheme + "://" + authority;
+        return virtualHosted ? baseUrl : baseUrl + "/" + SigV4Canonicalization.uriEncode(bucket);
+    }
+
+    /**
+     * The {@code Location} a successful POST answers with when the form carries
+     * {@code success_action_redirect} or the deprecated {@code redirect}: the client's
+     * absolute URL with {@code bucket}, {@code key} and {@code etag} appended, per the
+     * POST Object reference. Null when the field is absent or not an interpretable
+     * absolute URL, which S3 treats as if the field were not present.
+     */
+    private static String successRedirectLocation(Map<String, String> fields, String bucket, String key, String eTag) {
+        String redirect = fields.get("success_action_redirect");
+        if (redirect == null || redirect.isBlank()) {
+            redirect = fields.get("redirect");
+        }
+        if (redirect == null || redirect.isBlank()) {
+            return null;
+        }
+        String url = escapeIllegalUriCharacters(redirect.trim());
+        try {
+            URI parsed = new URI(url);
+            // The authority need not be a DNS name: a Docker Compose service such as
+            // http://my_app:3000/done is a URL a browser follows, and so does S3.
+            if (!parsed.isAbsolute() || parsed.getRawAuthority() == null) {
+                return null;
+            }
+        } catch (URISyntaxException expected) {
+            // "If Amazon S3 cannot interpret the URL, it acts as if the field is not present."
+            return null;
+        }
+        String fragment = null;
+        int fragmentStart = url.indexOf('#');
+        if (fragmentStart >= 0) {
+            fragment = url.substring(fragmentStart + 1);
+            url = url.substring(0, fragmentStart);
+        }
+        int queryStart = url.indexOf('?');
+        String separator = "?";
+        if (queryStart >= 0) {
+            separator = queryStart == url.length() - 1 || url.charAt(url.length() - 1) == '&' ? "" : "&";
+        }
+        StringBuilder location = new StringBuilder(url)
+                .append(separator)
+                .append("bucket=").append(formEncode(bucket))
+                .append("&key=").append(formEncode(key))
+                .append("&etag=").append(formEncode(eTag));
+        if (fragment != null) {
+            location.append('#').append(fragment);
+        }
+        return location.toString();
+    }
+
+    /**
+     * A browser escapes characters it cannot send literally in a URL before following it, and so
+     * does S3 when interpreting a {@code success_action_redirect} form value.
+     */
+    private static String escapeIllegalUriCharacters(String value) {
+        return SigV4Canonicalization.percentEncode(value,
+                b -> b > 0x20 && b < 0x7F && "\"<>\\^`{|}".indexOf(b) < 0);
+    }
+
+    private static String formEncode(String value) {
+        return URLEncoder.encode(value, StandardCharsets.UTF_8).replace("+", "%20");
+    }
+
+    /**
+     * The status a successful POST answers with when no redirect applies. The POST Object
+     * reference accepts {@code 200}, {@code 201} or {@code 204}, the default; any other
+     * value is treated as absent and answers 204 with an empty body.
+     */
+    private static int successActionStatusCode(String successActionStatus) {
+        if (successActionStatus == null) {
+            return 204;
+        }
+        return switch (successActionStatus) {
+            case "200" -> 200;
+            case "201" -> 201;
+            case "204" -> 204;
+            default -> 204;
+        };
+    }
+
+    /**
+     * A presigned POST carries its credential in the form, which AccountContextFilter never sees, so a closed
+     * account's POST is refused here as the filter refuses its other requests.
+     */
+    private void rejectClosedPostAccount(String credential) {
+        if (credential == null || credential.isEmpty() || !closedAccountLookup.isResolvable()) {
+            return;
+        }
+        String akid = accountResolver.extractPresignedAccessKeyId(credential);
+        String accountId = AccountResolver.isAccountId(akid) ? akid : iamService.resolveAccountId(akid).orElse(null);
+        if (closedAccountLookup.get().isClosed(accountId)) {
+            throw IamEnforcementFilter.unrecognizedClientException("s3");
         }
     }
 
@@ -4328,7 +4559,7 @@ public class S3Controller {
                 throw new AwsException("AccessDenied",
                         "Invalid according to Policy: Policy is missing required field expiration.", 403);
             }
-            Instant expiration = Instant.parse(expirationNode.asText());
+            Instant expiration = Instant.parse(JsonNodes.asText(expirationNode));
             if (Instant.now().isAfter(expiration)) {
                 throw new AwsException("AccessDenied",
                         "Invalid according to Policy: Policy expired.", 403);
@@ -4365,11 +4596,11 @@ public class S3Controller {
     }
 
     private void validateExactMatchCondition(JsonNode condition, String bucket, Map<String, String> fields) {
-        Iterator<Map.Entry<String, JsonNode>> fieldIter = condition.fields();
+        Iterator<Map.Entry<String, JsonNode>> fieldIter = condition.properties().iterator();
         while (fieldIter.hasNext()) {
             Map.Entry<String, JsonNode> entry = fieldIter.next();
             String fieldName = entry.getKey();
-            String expectedValue = entry.getValue().asText();
+            String expectedValue = JsonNodes.asText(entry.getValue());
             String actualValue;
             String lookupKey = fieldName.toLowerCase(Locale.ROOT);
             if ("bucket".equals(lookupKey)) {
@@ -4388,7 +4619,7 @@ public class S3Controller {
         if (condition.size() < 3) {
             return;
         }
-        String operator = condition.get(0).asText().toLowerCase(Locale.ROOT);
+        String operator = JsonNodes.asText(condition.get(0)).toLowerCase(Locale.ROOT);
         if ("content-length-range".equals(operator)) {
             long min = contentLengthBound(condition, 1);
             long max = contentLengthBound(condition, 2);
@@ -4399,16 +4630,16 @@ public class S3Controller {
                 throw S3Service.entityTooLarge(contentLength, max);
             }
         } else if ("eq".equals(operator)) {
-            String fieldRef = condition.get(1).asText();
-            String expectedValue = condition.get(2).asText();
+            String fieldRef = JsonNodes.asText(condition.get(1));
+            String expectedValue = JsonNodes.asText(condition.get(2));
             String fieldName = fieldRef.startsWith("$") ? fieldRef.substring(1) : fieldRef;
             String actualValue = resolveFieldValue(fieldName.toLowerCase(Locale.ROOT), bucket, fields);
             if (actualValue == null || !actualValue.equals(expectedValue)) {
                 throw policyConditionFailed("[\"eq\", \"$" + fieldName + "\", \"" + expectedValue + "\"]");
             }
         } else if ("starts-with".equals(operator)) {
-            String fieldRef = condition.get(1).asText();
-            String prefix = condition.get(2).asText();
+            String fieldRef = JsonNodes.asText(condition.get(1));
+            String prefix = JsonNodes.asText(condition.get(2));
             String fieldName = fieldRef.startsWith("$") ? fieldRef.substring(1) : fieldRef;
             String actualValue = resolveFieldValue(fieldName.toLowerCase(Locale.ROOT), bucket, fields);
             if (actualValue == null || !actualValue.startsWith(prefix)) {
@@ -4424,12 +4655,12 @@ public class S3Controller {
      */
     private static long contentLengthBound(JsonNode condition, int index) {
         JsonNode bound = condition.get(index);
-        if (bound.isNumber() && bound.canConvertToLong()) {
-            return bound.longValue();
+        if (bound.isNumber() && JsonNodes.canConvertToLong(bound)) {
+            return JsonNodes.longValue(bound);
         }
-        if (bound.isTextual()) {
+        if (bound.isString()) {
             try {
-                return Long.parseLong(bound.textValue());
+                return Long.parseLong(bound.stringValue(null));
             } catch (NumberFormatException e) {
                 throw policyConditionFailed(policyConditionText(condition));
             }

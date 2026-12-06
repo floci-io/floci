@@ -1,12 +1,13 @@
 package io.floci.aws.services.appsync.graphql.datasource;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.services.appsync.model.DataSource;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
+import tools.jackson.databind.ObjectMapper;
 
 import java.util.Map;
 
@@ -18,7 +19,7 @@ class HttpDataSourceAwsTargetTest {
     private static final String ACCOUNT = "724600001234";
     private static final String API_REGION = "us-east-1";
     private static final String REGION = "us-west-2";
-    private final ObjectMapper mapper = new ObjectMapper();
+    private final ObjectMapper mapper = JacksonConfig.jsonMapper();
     private final RegionResolver regions = new RegionResolver(API_REGION, ACCOUNT);
 
     @Test

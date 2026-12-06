@@ -116,6 +116,20 @@ public class PortAllocator {
         return OptionalInt.of(port);
     }
 
+    /**
+     * Keeps {@code port}, which the caller already holds, when no container publishes it and nothing binds it, and
+     * answers empty, releasing it, otherwise. The reservation stays in place while the port is checked, so no other
+     * caller can take it meanwhile, as one could between a {@link #release} and an {@link #allocateIfFree}.
+     */
+    public synchronized OptionalInt keepIfFree(int port) {
+        if (!publishedHostPorts(null).contains(port) && isPortFree(port)) {
+            reserved.add(port);
+            return OptionalInt.of(port);
+        }
+        reserved.remove(port);
+        return OptionalInt.empty();
+    }
+
     private boolean available(int port, Set<Integer> published) {
         return !reserved.contains(port) && !published.contains(port) && isPortFree(port);
     }

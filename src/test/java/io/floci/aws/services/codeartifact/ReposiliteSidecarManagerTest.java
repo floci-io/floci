@@ -1,15 +1,18 @@
 package io.floci.aws.services.codeartifact;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
 import com.github.dockerjava.api.DockerClient;
 import com.github.dockerjava.api.command.RemoveContainerCmd;
 import com.github.dockerjava.api.command.StopContainerCmd;
 import com.sun.net.httpserver.HttpServer;
 import io.floci.aws.config.EmulatorConfig;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.docker.ContainerBuilder;
 import io.floci.aws.core.common.docker.ContainerLifecycleManager;
+import io.floci.aws.testing.ParallelLocks;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.parallel.ResourceAccessMode;
+import org.junit.jupiter.api.parallel.ResourceLock;
 
 import java.io.IOException;
 import java.io.OutputStream;
@@ -34,6 +37,7 @@ import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 
+@ResourceLock(value = ParallelLocks.PORTS, mode = ResourceAccessMode.READ)
 class ReposiliteSidecarManagerTest {
 
     private final ContainerBuilder containerBuilder = mock(ContainerBuilder.class);
@@ -149,7 +153,7 @@ class ReposiliteSidecarManagerTest {
         ReposiliteSidecarManager manager = manager();
         setField(manager, "containerId", "removed-reposilite");
         setField(manager, "resolvedUrl", "http://127.0.0.1:" + fakeSidecar.getAddress().getPort());
-        ReposiliteSidecarClient client = new ReposiliteSidecarClient(manager, new ObjectMapper());
+        ReposiliteSidecarClient client = new ReposiliteSidecarClient(manager, JacksonConfig.jsonMapper());
 
         manager.stopManagedContainers();
         client.releaseRepository("unused-maven-repository");

@@ -1,14 +1,13 @@
 package io.floci.aws.services.s3;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.AccountResolver;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.RequestContext;
 import io.floci.aws.core.common.RequestScopes;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
-import io.floci.aws.core.storage.InMemoryStorage;
 import io.floci.aws.core.storage.StorageFactory;
 import io.floci.aws.services.cloudtrail.CloudTrailService;
 import io.floci.aws.services.firehose.FirehoseLambdaTransformer;
@@ -21,6 +20,8 @@ import io.floci.aws.services.lambda.model.InvocationType;
 import io.floci.aws.services.s3.model.LambdaNotification;
 import io.floci.aws.services.s3.model.NotificationConfiguration;
 import io.floci.aws.services.s3.model.S3Object;
+import io.floci.aws.testing.ParallelLocks;
+import io.floci.core.storage.InMemoryStorage;
 import io.quarkus.vertx.http.runtime.CurrentVertxRequest;
 import jakarta.enterprise.inject.Instance;
 import jakarta.ws.rs.core.HttpHeaders;
@@ -30,6 +31,8 @@ import jakarta.ws.rs.core.UriInfo;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.parallel.ResourceAccessMode;
+import org.junit.jupiter.api.parallel.ResourceLock;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.MockMakers;
@@ -59,6 +62,7 @@ import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 import static org.mockito.Mockito.withSettings;
 
+@ResourceLock(value = ParallelLocks.PORTS, mode = ResourceAccessMode.READ)
 class S3GlobalLegacyListingTest {
     private static final String OWNER = "000000000001";
     private static final String CALLER = "000000000002";
@@ -102,7 +106,7 @@ class S3GlobalLegacyListingTest {
         Instance<LambdaService> provider = mock(Instance.class);
         when(provider.isResolvable()).thenReturn(true);
         when(provider.get()).thenReturn(lambda);
-        s3 = new S3Service(factory, config, null, null, provider, null, null, region, new ObjectMapper(), null);
+        s3 = new S3Service(factory, config, null, null, provider, null, null, region, JacksonConfig.jsonMapper(), null);
         trail = mock(CloudTrailService.class);
         when(trail.hasTrails()).thenReturn(true);
         CurrentVertxRequest vertx = mock(CurrentVertxRequest.class, RETURNS_DEEP_STUBS);
@@ -112,7 +116,7 @@ class S3GlobalLegacyListingTest {
         AccountResolver accounts = mock(AccountResolver.class);
         when(accounts.extractS3AccessKeyId(anyString())).thenAnswer(invocation -> request.getAccountId());
         controller = new S3Controller(s3, null, region, null, vertx, null, trail, accounts,
-                request, null, null, config, new S3VirtualHostFilter(), Clock.systemUTC());
+                request, null, null, null, config, new S3VirtualHostFilter(), Clock.systemUTC());
         headers = mock(HttpHeaders.class);
         uri = mock(UriInfo.class);
         when(uri.getQueryParameters()).thenReturn(new MultivaluedHashMap<>());

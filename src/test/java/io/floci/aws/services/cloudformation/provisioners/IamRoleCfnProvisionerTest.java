@@ -1,8 +1,8 @@
 package io.floci.aws.services.cloudformation.provisioners;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JacksonConfig;
+import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.services.cloudformation.CloudFormationTemplateEngine;
 import io.floci.aws.services.cloudformation.model.StackResource;
 import io.floci.aws.services.iam.IamService;
@@ -14,8 +14,11 @@ import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.ArgumentCaptor;
 import org.mockito.InOrder;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
 
 import java.util.HashMap;
+import java.util.List;
 import java.util.Map;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -26,6 +29,8 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.AdditionalAnswers.returnsFirstArg;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyList;
+import static org.mockito.ArgumentMatchers.anyMap;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.ArgumentMatchers.isNull;
@@ -51,7 +56,7 @@ class IamRoleCfnProvisionerTest {
 
     private final IamService iam = mock(IamService.class);
     private final IamRoleCfnProvisioner provisioner = new IamRoleCfnProvisioner(iam);
-    private final ObjectMapper mapper = new ObjectMapper();
+    private final ObjectMapper mapper = JacksonConfig.jsonMapper();
 
     @BeforeEach
     void configureManagedPolicyLookup() {
@@ -63,7 +68,7 @@ class IamRoleCfnProvisionerTest {
 
         when(engine.resolve(any())).thenAnswer(inv -> {
                 JsonNode node = inv.getArgument(0);
-                return node == null ? null : node.asText();
+                return node == null ? null : JsonNodes.asText(node);
         });
 
         when(engine.resolveNode(any())).thenAnswer(inv -> inv.getArgument(0));
@@ -82,7 +87,7 @@ class IamRoleCfnProvisionerTest {
         if (node == null) {
             return null;
         }
-        return node.isTextual() ? node.asText() : node.toString();
+        return node.isString() ? node.asString() : node.toString();
     }
 
     private StackResource resource() {
@@ -183,7 +188,9 @@ class IamRoleCfnProvisionerTest {
         Map<String, String> originalAttributes = new HashMap<>(r.getAttributes());
         owner.provision(r, props("{\"RoleName\":\"app-role\",\"MaxSessionDuration\":14400}"), ctx());
         assertEquals(14400, realIam.getRole("app-role").getMaxSessionDuration());
-        ObjectMapper storageMapper = new ObjectMapper().findAndRegisterModules();
+        ObjectMapper storageMapper = JacksonConfig.jsonMapperBuilder()
+                .findAndAddModules()
+                .build();
         StackResource restored = storageMapper.readValue(storageMapper.writeValueAsString(r), StackResource.class);
         assertTrue(owner.rollbackUpdate(restored));
         assertEquals(7200, realIam.getRole("app-role").getMaxSessionDuration());
@@ -523,6 +530,181 @@ class IamRoleCfnProvisionerTest {
     }
 
     @Test
+    void createPassesTheTemplateTagsToTheRole() {
+        StackResource r = resource();
+        when(iam.createRole(eq("app-role"), eq("/"), anyString(), any(), eq(3600),
+                eq(Map.of("team", "payments")), any())).thenReturn(new IamRole("AROAapp-role", "app-role", "/",
+                "arn:aws:iam::" + ACCOUNT_ID + ":role/app-role", EMPTY_TRUST));
+
+        provisioner.provision(r, props("""
+                {"RoleName": "app-role", "Tags": [{"Key": "team", "Value": "payments"}]}
+                """), ctx());
+
+        assertEquals("arn:aws:iam::" + ACCOUNT_ID + ":role/app-role", r.getAttributes().get("Arn"));
+        assertEquals("[\"team\"]", r.getAttributes().get("__FlociRoleTagKeys"));
+    }
+
+    @Test
+    void aTagTheTagRoleShapeRefusesFailsTheResourceBeforeTheRoleExists() {
+        // CreateRole fails the whole request when one tag is invalid, so the check runs before
+        // anything is created rather than after the role exists.
+        AwsException failure = assertThrows(AwsException.class, () -> provisioner.provision(resource(),
+                props("""
+                {"RoleName": "app-role",
+                 "Tags": [{"Key": "team", "Value": "payments"}, {"Key": "bad!key", "Value": "v"}]}
+                """), ctx()));
+
+        assertEquals("ValidationError", failure.getErrorCode());
+        verifyNoInteractions(iam);
+    }
+
+    @Test
+    void moreTagsThanTheTagRoleShapeAllowsFailTheResourceBeforeTheRoleExists() {
+        StringBuilder tags = new StringBuilder("[");
+        for (int i = 0; i < 51; i++) {
+            if (i > 0) {
+                tags.append(',');
+            }
+            tags.append("{\"Key\":\"key-").append(i).append("\",\"Value\":\"v\"}");
+        }
+        tags.append(']');
+
+        AwsException failure = assertThrows(AwsException.class, () -> provisioner.provision(resource(),
+                props("{\"RoleName\": \"app-role\", \"Tags\":" + tags + "}"), ctx()));
+
+        assertEquals("ValidationError", failure.getErrorCode());
+        verifyNoInteractions(iam);
+    }
+
+    @Test
+    void updateDrivesTheTagsToWhatTheTemplateDeclares() {
+        // Tags is a no-interruption update: the template's set is applied, a key the template
+        // dropped is taken off the role, and a tag added out of band stays.
+        IamRole existing = new IamRole("AROAapp-role", "app-role", "/",
+                "arn:aws:iam::" + ACCOUNT_ID + ":role/app-role", EMPTY_TRUST);
+        existing.getTags().put("team", "old-value");
+        existing.getTags().put("drop", "goes");
+        existing.getTags().put("extra", "mine");
+        when(iam.createRole(eq("app-role"), eq("/"), anyString(), any(), eq(3600),
+                eq(Map.of("team", "payments", "keep", "stays")), any()))
+                .thenThrow(new AwsException("EntityAlreadyExists", "exists", 409));
+        when(iam.getRole("app-role")).thenReturn(existing);
+
+        StackResource r = resource();
+        r.setPhysicalId("app-role");
+        r.getAttributes().put("RoleId", "AROAapp-role");
+        r.getAttributes().put("__FlociRoleTagKeys", "[\"team\",\"drop\"]");
+
+        provisioner.provision(r, props("""
+                {"RoleName": "app-role",
+                 "Tags": [{"Key": "team", "Value": "payments"}, {"Key": "keep", "Value": "stays"}]}
+                """), ctx());
+
+        verify(iam).untagRole("app-role", List.of("drop"));
+        verify(iam, never()).untagRole("app-role", List.of("extra"));
+        verify(iam).tagRole("app-role", Map.of("team", "payments", "keep", "stays"));
+        assertEquals("[\"team\",\"keep\"]", r.getAttributes().get("__FlociRoleTagKeys"));
+    }
+
+    @Test
+    void updateLeavesTagsTheStackNeverWroteAlone() {
+        IamRole existing = new IamRole("AROAapp-role", "app-role", "/",
+                "arn:aws:iam::" + ACCOUNT_ID + ":role/app-role", EMPTY_TRUST);
+        existing.getTags().put("extra", "mine");
+        when(iam.createRole(eq("app-role"), eq("/"), anyString(), any(), eq(3600), eq(Map.of()), any()))
+                .thenThrow(new AwsException("EntityAlreadyExists", "exists", 409));
+        when(iam.getRole("app-role")).thenReturn(existing);
+
+        StackResource r = resource();
+        r.setPhysicalId("app-role");
+        r.getAttributes().put("RoleId", "AROAapp-role");
+
+        provisioner.provision(r, props("""
+                {"RoleName": "app-role"}
+                """), ctx());
+
+        verify(iam, never()).untagRole(anyString(), anyList());
+        verify(iam, never()).tagRole(anyString(), anyMap());
+    }
+
+    @Test
+    void failedUpdateRestoresThePriorTags() {
+        IamRole existing = new IamRole("AROAapp-role", "app-role", "/",
+                "arn:aws:iam::" + ACCOUNT_ID + ":role/app-role", EMPTY_TRUST);
+        existing.getTags().put("team", "prior");
+        when(iam.createRole(eq("app-role"), eq("/"), anyString(), any(), eq(3600), eq(Map.of("team", "new")), any()))
+                .thenThrow(new AwsException("EntityAlreadyExists", "exists", 409));
+        when(iam.getRole("app-role")).thenReturn(existing);
+        doThrow(new AwsException("NoSuchEntity", "missing policy", 404))
+                .when(iam).attachRolePolicy("app-role", "arn:aws:iam::aws:policy/Missing");
+
+        StackResource r = resource();
+        r.setPhysicalId("app-role");
+        r.getAttributes().put("RoleId", "AROAapp-role");
+
+        assertThrows(AwsException.class, () -> provisioner.provision(r, props("""
+                {"RoleName": "app-role", "Tags": [{"Key": "team", "Value": "new"}],
+                 "ManagedPolicyArns": ["arn:aws:iam::aws:policy/Missing"]}
+                """), ctx()));
+
+        InOrder order = inOrder(iam);
+        order.verify(iam).tagRole("app-role", Map.of("team", "new"));
+        order.verify(iam).tagRole("app-role", Map.of("team", "prior"));
+        verify(iam, never()).untagRole(anyString(), anyList());
+        verify(iam, never()).deleteRole(anyString());
+    }
+
+    @Test
+    void failedUpdateReconcilesOffTheKeysThisUpdateAdded() {
+        IamRole existing = new IamRole("AROAapp-role", "app-role", "/",
+                "arn:aws:iam::" + ACCOUNT_ID + ":role/app-role", EMPTY_TRUST);
+        existing.getTags().put("team", "prior");
+        existing.getTags().put("out-of-band", "theirs");
+        when(iam.createRole(eq("app-role"), eq("/"), anyString(), any(), eq(3600),
+                eq(Map.of("team", "new", "env", "prod")), any()))
+                .thenThrow(new AwsException("EntityAlreadyExists", "exists", 409));
+        when(iam.getRole("app-role")).thenReturn(existing);
+        doThrow(new AwsException("NoSuchEntity", "missing policy", 404))
+                .when(iam).attachRolePolicy("app-role", "arn:aws:iam::aws:policy/Missing");
+
+        StackResource r = resource();
+        r.setPhysicalId("app-role");
+        r.getAttributes().put("RoleId", "AROAapp-role");
+
+        assertThrows(AwsException.class, () -> provisioner.provision(r, props("""
+                {"RoleName": "app-role", "Tags": [{"Key": "team", "Value": "new"},
+                 {"Key": "env", "Value": "prod"}],
+                 "ManagedPolicyArns": ["arn:aws:iam::aws:policy/Missing"]}
+                """), ctx()));
+
+        verify(iam).untagRole("app-role", List.of("env"));
+        verify(iam).tagRole("app-role", Map.of("team", "prior"));
+        verify(iam, never()).untagRole("app-role", List.of("out-of-band"));
+    }
+
+    @Test
+    void stackRollbackRestoresThePriorTags() throws Exception {
+        IamService realIam = IamServiceTestHelper.iamServiceWithUserPolicy("test", "secret", "user", EMPTY_TRUST);
+        IamRoleCfnProvisioner owner = new IamRoleCfnProvisioner(realIam);
+        StackResource r = resource();
+        owner.provision(r, props(
+                "{\"RoleName\":\"app-role\",\"Tags\":[{\"Key\":\"team\",\"Value\":\"prior\"}]}"), ctx());
+        Map<String, String> originalAttributes = new HashMap<>(r.getAttributes());
+        owner.provision(r, props("{\"RoleName\":\"app-role\",\"Tags\":[{\"Key\":\"team\",\"Value\":\"new\"},"
+                + "{\"Key\":\"env\",\"Value\":\"prod\"}]}"), ctx());
+        assertEquals(Map.of("team", "new", "env", "prod"), realIam.listRoleTags("app-role"));
+
+        ObjectMapper storageMapper = JacksonConfig.jsonMapperBuilder()
+                .findAndAddModules()
+                .build();
+        StackResource restored = storageMapper.readValue(storageMapper.writeValueAsString(r), StackResource.class);
+        assertTrue(owner.rollbackUpdate(restored));
+        assertEquals(Map.of("team", "prior"), realIam.listRoleTags("app-role"));
+        assertEquals(originalAttributes, restored.getAttributes());
+        assertFalse(owner.rollbackUpdate(restored));
+    }
+
+    @Test
     void updateAppliesAChangedPermissionsBoundary() {
         StackResource r = adoptExistingRole(BOUNDARY_OLD);
 
@@ -648,6 +830,33 @@ class IamRoleCfnProvisionerTest {
         order.verify(iam).deleteRole("app-role");
     }
 
+    /**
+     * A role an instance profile still holds refuses the delete, and that refusal reaches the
+     * stack rather than being swallowed: AWS answers the same way, and taking a role out of a
+     * profile this stack may not own is not the provisioner's to do. It is asked before anything
+     * is cleared, so the role that stays keeps the policies it had rather than being emptied by a
+     * delete that could not finish.
+     */
+    @Test
+    void deleteLetsAnInstanceProfileConflictReachTheStackWithNothingCleared() {
+        IamRole role = new IamRole("AROAheld-role", "held-role", "/",
+                "arn:aws:iam::" + ACCOUNT_ID + ":role/held-role", EMPTY_TRUST);
+        role.getAttachedPolicyArns().add("arn:aws:iam::aws:policy/ReadOnlyAccess");
+        role.getInlinePolicies().put("bucket-read", EMPTY_TRUST);
+        when(iam.getRole("held-role")).thenReturn(role);
+        doThrow(new AwsException("DeleteConflict",
+                "Cannot delete entity, must remove roles from instance profile first.", 409))
+                .when(iam).requireNotHeldByAnInstanceProfile("held-role");
+
+        AwsException refused = assertThrows(AwsException.class,
+                () -> provisioner.delete("AWS::IAM::Role", "held-role", "us-east-1"));
+
+        assertEquals("DeleteConflict", refused.getErrorCode());
+        verify(iam, never()).detachRolePolicy(anyString(), anyString());
+        verify(iam, never()).deleteRolePolicy(anyString(), anyString());
+        verify(iam, never()).deleteRole(anyString());
+    }
+
     @Test
     void deleteTreatsAnAlreadyMissingRoleAsDeleted() {
         when(iam.getRole("gone-role")).thenThrow(new AwsException("NoSuchEntity", "gone", 404));
@@ -676,7 +885,7 @@ void assumeRolePolicyIntrinsicsAreResolved() {
 
     when(engine.resolve(any())).thenAnswer(inv -> {
         JsonNode node = inv.getArgument(0);
-        return node == null ? null : node.asText();
+        return node == null ? null : JsonNodes.asText(node);
     });
 
     JsonNode assumeRolePolicy = props("""

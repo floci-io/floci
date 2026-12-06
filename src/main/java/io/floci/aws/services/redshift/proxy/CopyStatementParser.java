@@ -142,12 +142,35 @@ public final class CopyStatementParser {
             boolean manifest,
             CopyTransforms transforms,
             boolean defaultIamRoleRequested,
-            AccessKeys accessKeys) implements S3Statement {
+            AccessKeys accessKeys,
+            boolean parquet) implements S3Statement {
 
         public S3CopyFrom {
             if (transforms == null) {
                 transforms = CopyTransforms.NONE;
             }
+        }
+
+        public S3CopyFrom(
+                String targetTable,
+                List<String> columns,
+                String bucket,
+                String keyOrPrefix,
+                String delimiter,
+                int headerLines,
+                boolean gzip,
+                boolean csv,
+                String nullAs,
+                String iamRoleArn,
+                boolean jsonAuto,
+                boolean jsonAutoIgnoreCase,
+                boolean manifest,
+                CopyTransforms transforms,
+                boolean defaultIamRoleRequested,
+                AccessKeys accessKeys) {
+            this(targetTable, columns, bucket, keyOrPrefix, delimiter, headerLines, gzip, csv,
+                    nullAs, iamRoleArn, jsonAuto, jsonAutoIgnoreCase, manifest, transforms,
+                    defaultIamRoleRequested, accessKeys, false);
         }
 
         public S3CopyFrom(
@@ -262,7 +285,35 @@ public final class CopyStatementParser {
             boolean encrypted,
             String sseKmsKeyId,
             boolean defaultIamRoleRequested,
-            boolean parquet) implements S3Statement {
+            boolean parquet,
+            AccessKeys accessKeys) implements S3Statement {
+
+        public S3Unload(
+                String selectQuery,
+                String bucket,
+                String prefix,
+                String delimiter,
+                boolean header,
+                boolean gzip,
+                boolean csv,
+                boolean addQuotes,
+                String nullAs,
+                boolean manifest,
+                boolean allowOverwrite,
+                boolean parallel,
+                long maxFileSizeBytes,
+                String iamRoleArn,
+                String extension,
+                boolean escape,
+                boolean cleanPath,
+                boolean encrypted,
+                String sseKmsKeyId,
+                boolean defaultIamRoleRequested,
+                boolean parquet) {
+            this(selectQuery, bucket, prefix, delimiter, header, gzip, csv, addQuotes, nullAs, manifest,
+                    allowOverwrite, parallel, maxFileSizeBytes, iamRoleArn, extension,
+                    escape, cleanPath, encrypted, sseKmsKeyId, defaultIamRoleRequested, parquet, null);
+        }
 
         public S3Unload(
                 String selectQuery,
@@ -392,7 +443,7 @@ public final class CopyStatementParser {
     private static final Pattern IGNOREALLERRORS_PATTERN = Pattern.compile("(?i)\\bIGNOREALLERRORS\\b");
     private static final int MAX_MAXERROR = 100_000;
     private static final Pattern CREDENTIALS_PATTERN = Pattern.compile(
-            "(?i)\\bCREDENTIALS\\s+(?:AS\\s+)?(?:'((?:[^']|'')*)'|\"([^\"]*)\")");
+            "(?i)(?:\\bWITH\\s+)?\\bCREDENTIALS\\s+(?:AS\\s+)?(?:'((?:[^']|'')*)'|\"([^\"]*)\")");
     private static final Pattern ACCESS_KEY_ID_PATTERN = Pattern.compile(
             "(?i)\\bACCESS_KEY_ID\\s+(?:AS\\s+)?(?:'((?:[^']|'')*)'|\"([^\"]*)\")");
     private static final Pattern SECRET_ACCESS_KEY_PATTERN = Pattern.compile(
@@ -428,7 +479,7 @@ public final class CopyStatementParser {
      * silently loading the data with the wrong framing.
      */
     private static final Pattern UNSUPPORTED_CLAUSE = Pattern.compile(
-            "(?i)\\b(FIXEDWIDTH|PARQUET|AVRO|ORC|SHAPEFILE|BZIP2|LZOP|ZSTD"
+            "(?i)\\b(FIXEDWIDTH|AVRO|ORC|SHAPEFILE|BZIP2|LZOP|ZSTD"
                     + "|ENCRYPTED|ENCODING"
                     + "|MASTER_SYMMETRIC_KEY|KMS_KEY_ID"
                     + "|ESCAPE|EXPLICIT_IDS"
@@ -468,6 +519,7 @@ public final class CopyStatementParser {
         if (!isSafeUnloadSubquery(select)) {
             return null;
         }
+        select = DerivedTableAliases.nameUnnamed(select);
         String bucket = matcher.group(2);
         String prefix = matcher.group(3) != null ? matcher.group(3) : "";
         String options = matcher.group(4) != null ? matcher.group(4) : "";
@@ -705,7 +757,7 @@ public final class CopyStatementParser {
         }
         return new S3Unload(select, bucket, prefix, delimiter, header, gzip, csv,
                 addQuotes, nullAs, manifest, allowOverwrite, parallel, maxFileSizeBytes, iamRoleArn, extension,
-                escape, cleanPath, encrypted, kmsKeyId, auth.defaultIamRoleRequested, parquet);
+                escape, cleanPath, encrypted, kmsKeyId, auth.defaultIamRoleRequested, parquet, auth.accessKeys());
     }
 
     private static S3CopyFrom parseCopy(String cleaned, String defaultIamRoleArn) {
@@ -750,6 +802,7 @@ public final class CopyStatementParser {
             options = options.substring(0, semiIdx);
         }
 
+        boolean parquet = false;
         boolean csv = false;
         boolean gzip = false;
         boolean jsonAuto = false;
@@ -792,6 +845,7 @@ public final class CopyStatementParser {
         boolean seenDelimiter = false;
         boolean seenHeader = false;
 
+        Matcher parquetMatcher = PARQUET_PATTERN.matcher(options);
         Matcher csvMatcher = CSV_PATTERN.matcher(options);
         Matcher gzipMatcher = GZIP_PATTERN.matcher(options);
         Matcher jsonAutoMatcher = JSON_AUTO_PATTERN.matcher(options);
@@ -829,15 +883,21 @@ public final class CopyStatementParser {
                 break;
             }
 
-            if (matchClause(csvMatcher, offset, len)) {
-                if (seenCsv || seenJson) {
+            if (matchClause(parquetMatcher, offset, len)) {
+                if (parquet || seenCsv || seenJson) {
+                    return null;
+                }
+                parquet = true;
+                offset = parquetMatcher.end();
+            } else if (matchClause(csvMatcher, offset, len)) {
+                if (seenCsv || seenJson || parquet) {
                     return null;
                 }
                 seenCsv = true;
                 csv = true;
                 offset = csvMatcher.end();
             } else if (matchClause(jsonAutoMatcher, offset, len)) {
-                if (seenJson || seenCsv) {
+                if (seenJson || seenCsv || parquet) {
                     return null;
                 }
                 seenJson = true;
@@ -1027,6 +1087,10 @@ public final class CopyStatementParser {
                 blanksAsNull, emptyAsNull, removeQuotes, truncateColumns, invalidChar,
                 dateFormat, timeFormat, acceptAnyDate, fillRecord, maxError, trimBlanks,
                 ignoreBlankLines, roundDecimal, ignoreAllErrors);
+        if (parquet && (csv || jsonAuto || gzip || seenHeader || seenDelimiter || seenNull
+                || auth.seenRegion || transforms.any() || transforms.toleratesErrors())) {
+            return null;
+        }
         if (jsonAuto && (blanksAsNull || emptyAsNull || removeQuotes || truncateColumns || invalidChar != null
                 || transforms.temporal() || fillRecord || trimBlanks)) {
             return null;
@@ -1043,7 +1107,7 @@ public final class CopyStatementParser {
 
         return new S3CopyFrom(table, columns, bucket, keyOrPrefix, delimiter, headerLines, gzip, csv,
                 nullAs, iamRoleArn, jsonAuto, jsonAutoIgnoreCase, manifest, transforms, auth.defaultIamRoleRequested,
-                auth.accessKeys());
+                auth.accessKeys(), parquet);
     }
 
     /**

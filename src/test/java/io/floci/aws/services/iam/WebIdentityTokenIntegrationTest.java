@@ -1,18 +1,21 @@
 package io.floci.aws.services.iam;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
+import io.floci.aws.core.common.JacksonConfig;
 import io.quarkus.test.junit.QuarkusTest;
 import io.restassured.response.ExtractableResponse;
 import io.restassured.response.Response;
 import io.restassured.specification.RequestSpecification;
 import org.junit.jupiter.api.Test;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
 
 import java.time.Instant;
 import java.util.Base64;
+import java.util.List;
 
 import static io.restassured.RestAssured.given;
 import static org.hamcrest.Matchers.containsString;
+import static org.hamcrest.Matchers.emptyOrNullString;
 import static org.hamcrest.Matchers.equalTo;
 import static org.hamcrest.Matchers.matchesPattern;
 import static org.hamcrest.Matchers.not;
@@ -54,7 +57,7 @@ class WebIdentityTokenIntegrationTest {
     /** The namespace the IAM User Guide nests the identity claims and the request's tags under. */
     private static final String CLAIM_NAMESPACE = "https://sts.amazonaws.com/";
 
-    private static final ObjectMapper MAPPER = new ObjectMapper();
+    private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
 
     private static RequestSpecification iam(String action) {
         return given().header("Authorization", IAM_AUTH).formParam("Action", action);
@@ -117,25 +120,53 @@ class WebIdentityTokenIntegrationTest {
             .extract().path(TOKEN);
 
         JsonNode header = part(jwt, 0);
-        assertEquals("RS256", header.path("alg").asText());
-        assertEquals("JWT", header.path("typ").asText());
-        assertTrue(header.path("kid").asText().matches("[0-9a-f]{32}"), header.toString());
+        assertEquals("RS256", header.path("alg").asString());
+        assertEquals("JWT", header.path("typ").asString());
+        assertTrue(header.path("kid").asString().matches("[0-9a-f]{32}"), header.toString());
 
         JsonNode claims = part(jwt, 1);
-        assertEquals(issuer, claims.path("iss").asText());
+        assertEquals(issuer, claims.path("iss").asString());
         assertEquals(1, claims.path("aud").size(), claims.toString());
-        assertEquals("app", claims.path("aud").get(0).asText());
-        assertTrue(claims.path("sub").asText().matches("arn:aws[a-z-]*:iam::\\d{12}:.+"),
+        assertEquals("app", claims.path("aud").get(0).asString());
+        assertTrue(claims.path("sub").asString().matches("arn:aws[a-z-]*:iam::\\d{12}:.+"),
                 claims.toString());
         assertEquals(300, claims.path("exp").asLong() - claims.path("iat").asLong());
-        assertNotNull(claims.path("jti").asText());
+        assertNotNull(claims.path("jti").asString());
         assertEquals(256, signature(jwt).length, "RS256 signs with the 2048-bit account key");
 
         JsonNode identity = claims.path(CLAIM_NAMESPACE);
-        assertTrue(identity.path("aws_account").asText().matches("\\d{12}"), claims.toString());
-        assertEquals("us-east-1", identity.path("source_region").asText(), claims.toString());
+        assertTrue(identity.path("aws_account").asString().matches("\\d{12}"), claims.toString());
+        assertEquals("us-east-1", identity.path("source_region").asString(), claims.toString());
         assertTrue(identity.path("request_tags").isMissingNode(),
                 "a request that named no tags carries no request_tags claim");
+    }
+
+    /**
+     * "For a role session, this is the ARN of the role": the subject names the role that was
+     * assumed, path included, rather than the assumed-role session ARN, which names the session
+     * and drops the path. A relying party checks the subject against the role ARN.
+     */
+    @Test
+    void aRoleSessionsTokenNamesTheRoleAsItsSubject() throws Exception {
+        enabledIssuer();
+        String roleArn = iam("CreateRole")
+                .formParam("RoleName", "web-identity-subject-role")
+                .formParam("Path", "/service/")
+                .formParam("AssumeRolePolicyDocument", """
+                    {"Version":"2012-10-17","Statement":[{"Effect":"Allow",\
+                    "Principal":{"AWS":"*"},"Action":"sts:AssumeRole"}]}""")
+            .when().post("/").then().statusCode(200)
+            .extract().path("CreateRoleResponse.CreateRoleResult.Role.Arn");
+        String sessionKey = sts("AssumeRole")
+                .formParam("RoleArn", roleArn)
+                .formParam("RoleSessionName", "local")
+            .when().post("/").then().statusCode(200)
+            .extract().path("AssumeRoleResponse.AssumeRoleResult.Credentials.AccessKeyId");
+
+        String jwt = session(sessionKey).when().post("/").then().statusCode(200).extract().path(TOKEN);
+
+        assertTrue(roleArn.endsWith(":role/service/web-identity-subject-role"), roleArn);
+        assertEquals(roleArn, part(jwt, 1).path("sub").asString());
     }
 
     /**
@@ -149,7 +180,7 @@ class WebIdentityTokenIntegrationTest {
 
         String jwt = token("ES384").when().post("/").then().statusCode(200).extract().path(TOKEN);
 
-        assertEquals("ES384", part(jwt, 0).path("alg").asText());
+        assertEquals("ES384", part(jwt, 0).path("alg").asString());
         assertEquals(96, signature(jwt).length, "ES384 is R || S over P-384, not DER");
     }
 
@@ -172,8 +203,8 @@ class WebIdentityTokenIntegrationTest {
 
         JsonNode claims = part(jwt, 1);
         JsonNode requestTags = claims.path(CLAIM_NAMESPACE).path("request_tags");
-        assertEquals("platform", requestTags.path("Team").asText(), claims.toString());
-        assertEquals("99999999999", requestTags.path("exp").asText(),
+        assertEquals("platform", requestTags.path("Team").asString(), claims.toString());
+        assertEquals("99999999999", requestTags.path("exp").asString(),
                 "a tag named after a claim is a request tag, not that claim");
         assertTrue(claims.path("Team").isMissingNode(), "a tag is not a claim of its own");
         assertEquals(300, claims.path("exp").asLong() - claims.path("iat").asLong(),
@@ -214,6 +245,47 @@ class WebIdentityTokenIntegrationTest {
             .body(not(containsString("FeatureDisabled")));
 
         enabledIssuer();
+    }
+
+    /**
+     * "You can specify Scope only when SubjectMode is OriginIdentity and you request exactly one
+     * audience", so a scope beside the default subject mode, or beside two audiences, is refused.
+     */
+    @Test
+    void aScopeNeedsTheOriginIdentityModeAndOneAudience() {
+        enabledIssuer();
+
+        token("RS256").formParam("Scope", "read write").when().post("/").then().statusCode(400)
+            .body(CODE, equalTo("ValidationError"))
+            .body(MESSAGE, equalTo("You can specify Scope only when SubjectMode is OriginIdentity and you"
+                    + " request exactly one audience."));
+        token("RS256").formParam("Scope", "read").formParam("SubjectMode", "OriginIdentity")
+            .formParam("Audience.member.2", "other")
+        .when().post("/").then().statusCode(400)
+            .body(CODE, equalTo("ValidationError"))
+            .body(MESSAGE, containsString("You can specify Scope only when SubjectMode is OriginIdentity"));
+    }
+
+    /**
+     * OriginIdentity puts the aws:OriginIdentity/Subject key of the calling session's trusted
+     * identity propagation context in the sub claim, and AWS refuses the request with a validation
+     * error when the context lacks it, as every session here does. AWSIdentity, the default, is the
+     * caller's ARN as before.
+     */
+    @Test
+    void theOriginIdentityModeNeedsAnIdentityContextTheSessionDoesNotCarry() {
+        enabledIssuer();
+
+        for (RequestSpecification request : List.of(token("RS256").formParam("SubjectMode", "OriginIdentity"),
+                token("RS256").formParam("SubjectMode", "OriginIdentity").formParam("Scope", "read"))) {
+            request.when().post("/").then().statusCode(400)
+                .body(CODE, equalTo("ValidationError"))
+                .body(MESSAGE, equalTo("To use OriginIdentity, the trusted identity propagation context of the"
+                        + " calling session must contain the aws:OriginIdentity/Subject key and either the"
+                        + " aws:OriginIdentity/Issuer key or the aws:OriginIdentity/FederatedProviderArn key."));
+        }
+        token("RS256").formParam("SubjectMode", "AWSIdentity").when().post("/").then().statusCode(200)
+            .body(TOKEN, not(emptyOrNullString()));
     }
 
     /**

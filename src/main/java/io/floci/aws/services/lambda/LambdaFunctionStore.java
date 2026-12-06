@@ -1,14 +1,14 @@
 package io.floci.aws.services.lambda;
 
-import com.fasterxml.jackson.core.type.TypeReference;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.Resettable;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
-import io.floci.aws.core.storage.StorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
 import io.floci.aws.services.lambda.model.LambdaFunction;
+import io.floci.core.storage.StorageBackend;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
+import tools.jackson.core.type.TypeReference;
 
 import java.util.ArrayList;
 import java.util.Comparator;
@@ -199,19 +199,13 @@ public class LambdaFunctionStore implements Resettable {
     }
 
     /**
-     * Like {@link #list(String)}, but across every account's partition. For async callers
-     * that have no {@code RequestContext} and so would otherwise see only the default
-     * account's functions.
+     * Every function's {@code $LATEST}, across every Region and every account's partition. For
+     * async callers that have no {@code RequestContext} and so would otherwise see only the
+     * default account's functions in one Region.
      */
-    public List<LambdaFunction> listAllAccounts(String region) {
-        String prefix = "lambda::" + region + "::";
-        Predicate<String> filter = key -> key.startsWith(prefix) && key.endsWith("::$LATEST");
-        if (backend instanceof AccountAwareStorageBackend<LambdaFunction> aware) {
-            return aware.scanAllAccountEntries(filter).stream()
-                    .map(AccountAwareStorageBackend.AccountEntry::value)
-                    .toList();
-        }
-        return backend.scan(filter);
+    public List<LambdaFunction> listAllAccounts() {
+        Predicate<String> filter = key -> key.startsWith("lambda::") && key.endsWith("::$LATEST");
+        return AccountAwareStorageBackend.valuesInEveryAccount(backend, filter);
     }
 
     public List<LambdaFunction> listAll() {

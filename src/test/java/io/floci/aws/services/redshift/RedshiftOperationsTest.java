@@ -1,6 +1,5 @@
 package io.floci.aws.services.redshift;
 
-import com.fasterxml.jackson.core.type.TypeReference;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
 import io.floci.aws.services.redshift.container.RedshiftContainerHandle;
@@ -18,6 +17,7 @@ import org.junit.jupiter.api.MethodOrderer;
 import org.junit.jupiter.api.Order;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.TestMethodOrder;
+import tools.jackson.core.type.TypeReference;
 
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -1153,6 +1153,18 @@ public class RedshiftOperationsTest {
 
     private static Response redshift(String action, String... keyValues) {
         return redshiftIn("us-east-1", action, keyValues);
+    }
+
+    /** DeleteClusterParameterGroup refuses the default group with Redshift's fault and message (measured on AWS). */
+    @Test
+    void theDefaultParameterGroupCannotBeDeleted() {
+        Response response = redshift("DeleteClusterParameterGroup", "ParameterGroupName", "default.redshift-1.0");
+
+        assertFault(response, 400, "InvalidParameterValue");
+        assertEquals("The Cluster Parameter Group cannot be deleted: default.redshift-1.0",
+                XmlPath.from(response.asString()).getString("ErrorResponse.Error.Message"));
+        assertEquals(200, redshift("DescribeClusterParameterGroups", "ParameterGroupName", "default.redshift-1.0")
+                .statusCode());
     }
 
     private static void assertFault(Response response, int status, String code) {

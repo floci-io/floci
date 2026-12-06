@@ -1,15 +1,20 @@
 package io.floci.aws.services.lambda;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.services.lambda.model.EventSourceMapping;
+import io.floci.aws.testing.ParallelLocks;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.parallel.ResourceAccessMode;
+import org.junit.jupiter.api.parallel.ResourceLock;
+import tools.jackson.databind.ObjectMapper;
 
 import java.util.List;
 import java.util.Map;
 
 import static org.junit.jupiter.api.Assertions.*;
 
+@ResourceLock(value = ParallelLocks.PORTS, mode = ResourceAccessMode.READ)
 class EventSourceMappingSerializationTest {
 
     private ObjectMapper objectMapper;
@@ -17,8 +22,8 @@ class EventSourceMappingSerializationTest {
 
     @BeforeEach
     void setUp() {
-        objectMapper = new ObjectMapper();
-        controller = new LambdaController(null, null, objectMapper, null);
+        objectMapper = JacksonConfig.jsonMapper();
+        controller = new LambdaController(null, null, objectMapper, null, null);
     }
 
     @Test

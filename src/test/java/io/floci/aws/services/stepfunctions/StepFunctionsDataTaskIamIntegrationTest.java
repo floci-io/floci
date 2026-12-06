@@ -1,7 +1,6 @@
 package io.floci.aws.services.stepfunctions;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.services.rdsdata.RdsDataService;
 import io.floci.aws.services.redshiftdata.RedshiftDataService;
 import io.floci.aws.testing.IamEnforcementProfile;
@@ -23,6 +22,8 @@ import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.MethodSource;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.ArgumentCaptor;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
 
 import java.net.URI;
 import java.util.ArrayList;
@@ -62,7 +63,7 @@ class StepFunctionsDataTaskIamIntegrationTest {
     private static final String ACCOUNT = "000000000461";
     private static final String OTHER_ACCOUNT = "000000000462";
     private static final String REGION = "us-east-1";
-    private static final ObjectMapper MAPPER = new ObjectMapper();
+    private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
     private static final String READ_ONLY = allow("*", "sns:ListTopics");
     private static final String ASSUME = allow("*", "sts:AssumeRole");
     private static final String SECRET = "arn:aws:secretsmanager:" + REGION + ":" + ACCOUNT + ":secret:db-AbCdEf";
@@ -184,7 +185,7 @@ class StepFunctionsDataTaskIamIntegrationTest {
         assertEquals("SUCCEEDED", completed.jsonPath().getString("status"), completed.asString());
         target.reached().check();
         assertEquals(taskRole, eventsOfType(execution, "TaskScheduled").getFirst()
-                .path("taskScheduledEventDetails").path("taskCredentials").path("roleArn").asText());
+                .path("taskScheduledEventDetails").path("taskCredentials").path("roleArn").asString());
     }
 
     @ParameterizedTest
@@ -240,13 +241,21 @@ class StepFunctionsDataTaskIamIntegrationTest {
         assertEquals("SUCCEEDED", completed.jsonPath().getString("status"), completed.asString());
     }
 
+    /**
+     * A refusal is caught under its own error name for every integration. The Retry path in front of
+     * the Catch is the same for all of them and costs a real one-second interval, so one integration
+     * proves it.
+     */
     @ParameterizedTest
     @MethodSource("integrations")
     void aRefusalCanBeRetriedAndCaught(String integration) throws Exception {
         Target target = target(integration);
         Map<String, Object> task = new LinkedHashMap<>(jsonPathTask(target, null));
-        task.put("Retry", List.of(Map.of("ErrorEquals", List.of(target.error()), "IntervalSeconds", 1,
-                "BackoffRate", 1.0, "MaxAttempts", 1)));
+        boolean retried = integrations().findFirst().orElseThrow().equals(integration);
+        if (retried) {
+            task.put("Retry", List.of(Map.of("ErrorEquals", List.of(target.error()), "IntervalSeconds", 1,
+                    "BackoffRate", 1.0, "MaxAttempts", 1)));
+        }
         task.put("Catch", List.of(Map.of("ErrorEquals", List.of(target.error()), "Next", "Recovered")));
         String definition = MAPPER.writeValueAsString(Map.of("StartAt", "Send", "States", Map.of("Send", task,
                 "Recovered", Map.of("Type", "Pass", "End", true))));
@@ -255,9 +264,9 @@ class StepFunctionsDataTaskIamIntegrationTest {
         Response completed = terminal(execution);
 
         assertEquals("SUCCEEDED", completed.jsonPath().getString("status"), completed.asString());
-        assertEquals(2, eventsOfType(execution, "TaskFailed").size());
+        assertEquals(retried ? 2 : 1, eventsOfType(execution, "TaskFailed").size());
         assertEquals(target.error(), eventsOfType(execution, "TaskFailed").getLast()
-                .path("taskFailedEventDetails").path("error").asText());
+                .path("taskFailedEventDetails").path("error").asString());
     }
 
     /** Each optimized API needs its own action: the same role with every other one is refused. */
@@ -404,6 +413,34 @@ class StepFunctionsDataTaskIamIntegrationTest {
         Response allowed = terminal(start(machine(task, role(STATES_TRUST, policy)), "{}"));
 
         assertEquals("SUCCEEDED", allowed.jsonPath().getString("status"), allowed.asString());
+    }
+
+    /**
+     * {@code dynamodb:LeadingKeys} reaches the policy, as it does for a direct request: a role allowed {@code GetItem}
+     * only on its own partition key reads that item and is refused another, in both forms of the task.
+     */
+    @ParameterizedTest
+    @CsvSource({"dynamodb:getItem,DynamoDB.AccessDeniedException", "aws-sdk:dynamodb:getItem,DynamoDb.AccessDeniedException"})
+    void aPolicyOnTheLeadingKeysReachesTheItemsItNames(String integration, String error) throws Exception {
+        String table = table();
+        putItem(table, "mine");
+        putItem(table, "theirs");
+        String policy = MAPPER.writeValueAsString(Map.of("Version", "2012-10-17", "Statement", List.of(
+                Map.of("Effect", "Allow", "Action", "dynamodb:GetItem", "Resource", tableArn(table), "Condition",
+                        Map.of("ForAllValues:StringEquals", Map.of("dynamodb:LeadingKeys", List.of("mine")),
+                                "Null", Map.of("dynamodb:LeadingKeys", "false"))))));
+        String role = role(STATES_TRUST, policy);
+
+        Response allowed = terminal(start(machine(getItemTask(integration, table, "mine"), role), "{}"));
+        Response refused = terminal(start(machine(getItemTask(integration, table, "theirs"), role), "{}"));
+
+        assertEquals("SUCCEEDED", allowed.jsonPath().getString("status"), allowed.asString());
+        assertFailed(refused, error);
+    }
+
+    private static Map<String, Object> getItemTask(String integration, String table, String key) {
+        return Map.of("Type", "Task", "Resource", "arn:aws:states:::" + integration,
+                "Parameters", Map.of("TableName", table, "Key", Map.of("pk", Map.of("S", key))), "End", true);
     }
 
     @Test
@@ -634,6 +671,38 @@ class StepFunctionsDataTaskIamIntegrationTest {
         verify(redshiftDataService, timeout(5000)).executeStatement(any(JsonNode.class), anyString());
     }
 
+    /**
+     * Tags a table is created with need {@code dynamodb:TagResource} on it, as a direct {@code CreateTable}'s do, and
+     * {@code CreateTable} itself is checked with them: a role allowed {@code CreateTable} alone is refused and creates
+     * nothing, and with both the table carries the tags.
+     */
+    @Test
+    void tagsATableIsCreatedWithNeedTagResource() throws Exception {
+        String name = "sfn-iam-" + UUID.randomUUID();
+        cleanup.register(() -> sfn().json(ACCOUNT, "dynamodb", "DynamoDB_20120810.DeleteTable",
+                "application/x-amz-json-1.0", Map.of("TableName", name)));
+        Map<String, Object> task = Map.of("Type", "Task", "Resource", "arn:aws:states:::aws-sdk:dynamodb:createTable",
+                "Parameters", Map.of("TableName", name, "BillingMode", "PAY_PER_REQUEST",
+                        "AttributeDefinitions", List.of(Map.of("AttributeName", "pk", "AttributeType", "S")),
+                        "KeySchema", List.of(Map.of("AttributeName", "pk", "KeyType", "HASH")),
+                        "Tags", List.of(Map.of("Key", "team", "Value", "data"))),
+                "End", true);
+        Map<String, Object> createTable = Map.of("Effect", "Allow", "Action", "dynamodb:CreateTable",
+                "Resource", tableArn(name), "Condition", Map.of("StringEquals", Map.of("aws:RequestTag/team", "data")));
+
+        Response refused = terminal(start(machine(task, role(STATES_TRUST, policy(List.of(createTable)))), "{}"));
+        assertFailed(refused, "DynamoDb.AccessDeniedException");
+        assertTrue(refused.jsonPath().getString("cause").contains("dynamodb:TagResource"), refused.asString());
+        assertEquals(400, sfn().json(ACCOUNT, "dynamodb", "DynamoDB_20120810.DescribeTable",
+                "application/x-amz-json-1.0", Map.of("TableName", name)).statusCode());
+
+        Response allowed = terminal(start(machine(task, role(STATES_TRUST, policy(List.of(createTable,
+                Map.of("Effect", "Allow", "Action", "dynamodb:TagResource", "Resource", tableArn(name)))))), "{}"));
+        assertEquals("SUCCEEDED", allowed.jsonPath().getString("status"), allowed.asString());
+        Response tags = dynamoDb("ListTagsOfResource", Map.of("ResourceArn", tableArn(name)));
+        assertEquals(List.of(Map.of("Key", "team", "Value", "data")), tags.jsonPath().getList("Tags"), tags.asString());
+    }
+
     private static String allow(String resource, String... actions) {
         return allowEach(List.of(resource), actions);
     }
@@ -730,7 +799,7 @@ class StepFunctionsDataTaskIamIntegrationTest {
                 () -> {
                     ArgumentCaptor<JsonNode> sent = ArgumentCaptor.forClass(JsonNode.class);
                     verify(rdsDataService, timeout(5000)).executeStatement(sent.capture(), anyString());
-                    return sent.getValue().path("sql").asText();
+                    return sent.getValue().path("sql").asString();
                 }, null);
     }
 
@@ -745,7 +814,7 @@ class StepFunctionsDataTaskIamIntegrationTest {
                 () -> {
                     ArgumentCaptor<JsonNode> sent = ArgumentCaptor.forClass(JsonNode.class);
                     verify(redshiftDataService, timeout(5000)).executeStatement(sent.capture(), anyString());
-                    return sent.getValue().path("Sql").asText();
+                    return sent.getValue().path("Sql").asString();
                 }, null);
     }
 
@@ -776,7 +845,7 @@ class StepFunctionsDataTaskIamIntegrationTest {
         do {
             JsonNode items = MAPPER.readTree(dynamoDb("Scan", Map.of("TableName", table)).asString()).path("Items");
             if (!items.isEmpty()) {
-                return items.get(0).path("pk").path("S").asText();
+                return items.get(0).path("pk").path("S").asString();
             }
             Thread.sleep(25);
         } while (System.nanoTime() < deadline);

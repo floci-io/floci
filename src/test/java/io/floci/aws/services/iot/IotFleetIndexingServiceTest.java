@@ -1,21 +1,22 @@
 package io.floci.aws.services.iot;
 
-import com.fasterxml.jackson.core.JsonProcessingException;
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ObjectNode;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.Base64Url;
-import io.floci.aws.core.storage.InMemoryStorage;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.services.iot.IotMqttBrokerService.Connectivity;
 import io.floci.aws.services.iot.model.IotIndexingConfiguration;
 import io.floci.aws.services.iot.model.IotIndexingConfiguration.Field;
 import io.floci.aws.services.iot.model.IotIndexingConfiguration.GeoLocation;
 import io.floci.aws.services.iot.model.IotIndexingConfiguration.ThingIndexing;
+import io.floci.core.storage.InMemoryStorage;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
+import tools.jackson.core.JacksonException;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.math.BigDecimal;
 import java.math.BigInteger;
@@ -37,6 +38,9 @@ import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.reset;
+import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 class IotFleetIndexingServiceTest {
@@ -81,7 +85,7 @@ class IotFleetIndexingServiceTest {
     private static final String CONNECTIVITY_NOT_ENABLED = "Query includes one or more constraints for Connectivity "
             + "attribute, but Connectivity indexing is not enabled for AWS_Things index";
 
-    private final ObjectMapper mapper = new ObjectMapper();
+    private final ObjectMapper mapper = JacksonConfig.jsonMapper();
     private final IotServiceTestSupport iot = new IotServiceTestSupport(REGION, null);
     private final IotMqttBrokerService broker = mock(IotMqttBrokerService.class);
     private final IotFleetIndexingService service =
@@ -90,7 +94,7 @@ class IotFleetIndexingServiceTest {
     private JsonNode json(String text) {
         try {
             return mapper.readTree(text);
-        } catch (JsonProcessingException e) {
+        } catch (JacksonException e) {
             throw new IllegalArgumentException(e);
         }
     }
@@ -717,6 +721,24 @@ class IotFleetIndexingServiceTest {
         registry.addThingToThingGroup("north-group", "alpha-2", REGION);
     }
 
+    /**
+     * The group index enabled over three groups, one per member AWS gives a group document: attributes
+     * only, nothing but a name, and a description with an attribute.
+     */
+    private void indexGroups() {
+        update("""
+            {"thingGroupIndexingConfiguration": {"thingGroupIndexingMode": "ON"}}
+            """);
+        iot.service.createThingGroup("north-group", json("""
+            {"attributePayload": {"attributes": {"site": "north"}}}
+            """), REGION);
+        iot.service.createThingGroup("south-group", mapper.createObjectNode(), REGION);
+        iot.service.createThingGroup("release", json("""
+            {"thingGroupDescription": "canary releases",
+             "attributePayload": {"attributes": {"release_channel": "stable"}}}
+            """), REGION);
+    }
+
     private void fleet() {
         fleet("{\"thingIndexingMode\": \"REGISTRY\"}");
     }
@@ -725,12 +747,21 @@ class IotFleetIndexingServiceTest {
         return mapper.createObjectNode().put("queryString", queryString);
     }
 
-    private IotService.Page<ObjectNode> search(ObjectNode request) {
+    private IotFleetIndexingService.SearchPage search(ObjectNode request) {
         return service.searchIndex(request, ACCOUNT, REGION);
     }
 
     private List<String> names(String queryString) {
-        return search(query(queryString)).items().stream().map(thing -> thing.path("thingName").asText()).toList();
+        return search(query(queryString)).items().stream().map(thing -> thing.path("thingName").asString()).toList();
+    }
+
+    /** A search of the thing group index. */
+    private ObjectNode groups(String queryString) {
+        return query(queryString).put("indexName", "AWS_ThingGroups");
+    }
+
+    private static List<String> groupNames(IotFleetIndexingService.SearchPage page) {
+        return page.items().stream().map(group -> group.path("thingGroupName").asString()).toList();
     }
 
     private ObjectNode document(String thingName) {
@@ -866,6 +897,21 @@ class IotFleetIndexingServiceTest {
         assertEquals(json("""
             {"clientId": "beta-1", "connected": false, "timestamp": 0}
             """), document("beta-1").get("connectivity"));
+    }
+
+    @Test
+    void aLaterPageAsksTheBrokerOnlyForThingsAfterItsCursor() {
+        fleet("{\"thingIndexingMode\": \"REGISTRY\", \"thingConnectivityIndexingMode\": \"STATUS\"}");
+        String afterAlpha = search(query("*").put("maxResults", 1)).nextToken();
+
+        reset(broker);
+        assertEquals(List.of("alpha-2", "beta-1", "gamma"),
+                thingNames(search(query("*").put("maxResults", Integer.MAX_VALUE).put("nextToken", afterAlpha))));
+
+        verify(broker, never()).connectivity(ACCOUNT, REGION, "alpha-1");
+        verify(broker).connectivity(ACCOUNT, REGION, "alpha-2");
+        verify(broker).connectivity(ACCOUNT, REGION, "beta-1");
+        verify(broker).connectivity(ACCOUNT, REGION, "gamma");
     }
 
     @Test
@@ -1141,23 +1187,103 @@ class IotFleetIndexingServiceTest {
             {"thingIndexingConfiguration": {"thingIndexingMode": "REGISTRY"},
              "thingGroupIndexingConfiguration": {"thingGroupIndexingMode": "ON"}}
             """);
-        assertSearchFails(query("*").put("indexName", "AWS_ThingGroups"), "InvalidRequestException", 400,
-                "Floci does not support searching AWS_ThingGroups");
+        assertEquals(List.of(), search(query("*").put("indexName", "AWS_ThingGroups")).items());
         assertEquals(List.of(), search(query("*").put("indexName", "AWS_Things").put("queryVersion", "2017-09-30"))
                 .items());
+    }
+
+    /**
+     * AWS_ThingGroups answers with the thing group documents AWS returns for that index, in group name
+     * order and under {@code thingGroups}: the group's own fields only, so a thing field is not a field
+     * of this index and a page continues after the group it stopped at.
+     */
+    @Test
+    void searchOfThingGroupsFindsGroupsByTheirOwnFields() {
+        indexGroups();
+        IotFleetIndexingService.SearchPage all = search(groups("*"));
+
+        assertEquals("thingGroups", all.member());
+        assertEquals(List.of("north-group", "release", "south-group"), groupNames(all));
+        assertNull(all.nextToken());
+        assertEquals(List.of("release"), groupNames(search(groups("attributes.release_channel:stable"))));
+        assertEquals(List.of("release"), groupNames(search(groups("thingGroupDescription:canary*"))));
+        assertEquals(List.of("north-group"), groupNames(search(groups("attributes.site:north"))));
+        assertEquals(List.of("north-group", "south-group"), groupNames(search(groups("thingGroupName:*group"))));
+        assertEquals(List.of("north-group"), groupNames(search(groups("thingGroupName:north-group AND "
+                + "attributes.site:north"))));
+        // Floci models static groups, so no group has a parent and no document carries the field.
+        assertEquals(List.of(), groupNames(search(groups("parentGroupNames:*"))));
+        // A thing's field is not a field of this index.
+        assertSearchFails(groups("thingName:alpha-1"), "InvalidQueryException", 400,
+                "Unable to parse query, invalid field name, field name: thingName, query string: thingName:alpha-1");
+    }
+
+    @Test
+    void aThingGroupDocumentCarriesOnlyTheMembersTheGroupHas() {
+        indexGroups();
+
+        ObjectNode plain = search(groups("thingGroupName:south-group")).items().get(0);
+        assertEquals("south-group", plain.path("thingGroupName").asString());
+        assertTrue(plain.path("thingGroupId").asString().matches("[0-9a-f-]{36}"), plain.toString());
+        assertTrue(plain.path("thingGroupDescription").isMissingNode());
+        assertTrue(plain.path("attributes").isMissingNode());
+        assertTrue(plain.path("parentGroupNames").isMissingNode());
+
+        ObjectNode described = search(groups("thingGroupName:release")).items().get(0);
+        assertEquals("canary releases", described.path("thingGroupDescription").asString());
+        assertEquals("stable", described.path("attributes").path("release_channel").asString());
+    }
+
+    /** The group index has its own cursor and its own token, so neither index's page continues the other's. */
+    @Test
+    void aThingGroupPageCarriesItsGroupNameAndItsOwnToken() {
+        indexGroups();
+        IotFleetIndexingService.SearchPage first = search(groups("*").put("maxResults", 2));
+        assertEquals(List.of("north-group", "release"), groupNames(first));
+        assertNotNull(first.nextToken());
+
+        assertEquals(List.of("south-group"),
+                groupNames(search(groups("*").put("maxResults", 2).put("nextToken", first.nextToken()))));
+
+        update("""
+            {"thingIndexingConfiguration": {"thingIndexingMode": "REGISTRY"}}
+            """);
+        iot.service.createThing("alpha-1", Map.of(), null, REGION);
+        iot.service.createThing("alpha-2", Map.of(), null, REGION);
+        String thingToken = search(query("*").put("maxResults", 1)).nextToken();
+        assertNotNull(thingToken);
+        assertSearchFails(groups("*").put("nextToken", thingToken), "InvalidRequestException", 400,
+                "nextToken was from a request with different parameters");
+        assertSearchFails(query("*").put("nextToken", first.nextToken()), "InvalidRequestException", 400,
+                "nextToken was from a request with different parameters");
+    }
+
+    /** The two indexes are enabled on their own: a group search needs no thing indexing. */
+    @Test
+    void thingGroupsAreSearchableWhileTheThingIndexIsOff() {
+        update("""
+            {"thingGroupIndexingConfiguration": {"thingGroupIndexingMode": "ON"}}
+            """);
+        iot.service.createThingGroup("release", json("""
+            {"attributePayload": {"attributes": {"release_channel": "stable"}}}
+            """), REGION);
+
+        assertEquals(List.of("release"), groupNames(search(groups("attributes.release_channel:stable"))));
+        assertSearchFails(query("*"), "ResourceNotFoundException", 404,
+                "Index AWS_Things does not exist. Please enable index by calling UpdateIndexingConfiguration");
     }
 
     @Test
     void pagesCarryATokenUntilTheLastPage() {
         fleet();
 
-        IotService.Page<ObjectNode> first = search(query("thingName:alpha*").put("maxResults", 1));
-        assertEquals("alpha-1", first.items().get(0).path("thingName").asText());
+        IotFleetIndexingService.SearchPage first = search(query("thingName:alpha*").put("maxResults", 1));
+        assertEquals("alpha-1", first.items().get(0).path("thingName").asString());
         assertEquals(1, first.items().size());
         assertNotNull(first.nextToken());
-        IotService.Page<ObjectNode> second =
+        IotFleetIndexingService.SearchPage second =
                 search(query("thingName:alpha*").put("maxResults", 1).put("nextToken", first.nextToken()));
-        assertEquals("alpha-2", second.items().get(0).path("thingName").asText());
+        assertEquals("alpha-2", second.items().get(0).path("thingName").asString());
         assertNull(second.nextToken());
         assertNull(search(query("thingName:alpha*")).nextToken());
 
@@ -1171,7 +1297,7 @@ class IotFleetIndexingServiceTest {
         fleet();
         String token = search(query("*").put("maxResults", 1)).nextToken();
 
-        IotService.Page<ObjectNode> rest =
+        IotFleetIndexingService.SearchPage rest =
                 search(query("*").put("maxResults", Integer.MAX_VALUE).put("nextToken", token));
 
         assertEquals(List.of("alpha-2", "beta-1", "gamma"), thingNames(rest));
@@ -1181,12 +1307,12 @@ class IotFleetIndexingServiceTest {
     @Test
     void aPageTokenContinuesAfterTheLastThingReturnedWhenEarlierThingsAreDeleted() {
         fleet();
-        IotService.Page<ObjectNode> first = search(query("thingName:alpha*").put("maxResults", 1));
+        IotFleetIndexingService.SearchPage first = search(query("thingName:alpha*").put("maxResults", 1));
         assertEquals(List.of("alpha-1"), thingNames(first));
         assertNotNull(first.nextToken());
 
         iot.service.deleteThing("alpha-1", REGION);
-        IotService.Page<ObjectNode> second =
+        IotFleetIndexingService.SearchPage second =
                 search(query("thingName:alpha*").put("maxResults", 1).put("nextToken", first.nextToken()));
 
         assertEquals(List.of("alpha-2"), thingNames(second));
@@ -1248,7 +1374,7 @@ class IotFleetIndexingServiceTest {
         fleet();
 
         assertEquals(List.of("alpha-1"), thingNames(search(query("*").put("maxResults", 1.5))));
-        IotService.Page<ObjectNode> all = search(query("*").put("maxResults", 2147483648L));
+        IotFleetIndexingService.SearchPage all = search(query("*").put("maxResults", 2147483648L));
         assertEquals(List.of("alpha-1", "alpha-2", "beta-1", "gamma"), thingNames(all));
         assertNull(all.nextToken());
         assertEquals(4, search(query("*").put("maxResults", 500)).items().size());
@@ -1262,7 +1388,7 @@ class IotFleetIndexingServiceTest {
     void maxResultsIsTruncatedAndSaturatedAtTheIntRange() {
         fleet();
 
-        IotService.Page<ObjectNode> all = search(query("*").put("maxResults", new BigInteger("9223372036854775808")));
+        IotFleetIndexingService.SearchPage all = search(query("*").put("maxResults", new BigInteger("9223372036854775808")));
         assertEquals(List.of("alpha-1", "alpha-2", "beta-1", "gamma"), thingNames(all));
         assertNull(all.nextToken());
         assertEquals(4, search(query("*").put("maxResults", new BigDecimal("1e30"))).items().size());
@@ -1316,8 +1442,8 @@ class IotFleetIndexingServiceTest {
         assertEquals(message, failure.getMessage(), body);
     }
 
-    private static List<String> thingNames(IotService.Page<ObjectNode> page) {
-        return page.items().stream().map(thing -> thing.path("thingName").asText()).toList();
+    private static List<String> thingNames(IotFleetIndexingService.SearchPage page) {
+        return page.items().stream().map(thing -> thing.path("thingName").asString()).toList();
     }
 
     @Test
@@ -1333,6 +1459,6 @@ class IotFleetIndexingServiceTest {
             """), "eu-west-1");
         List<ObjectNode> other = service.searchIndex(query("attributes.provider:acme"), ACCOUNT, "eu-west-1").items();
         assertEquals(1, other.size());
-        assertEquals("alpha-9", other.get(0).path("thingName").asText());
+        assertEquals("alpha-9", other.get(0).path("thingName").asString());
     }
 }

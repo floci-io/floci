@@ -1,8 +1,8 @@
 package io.floci.aws.services.stepfunctions;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
 import com.sun.net.httpserver.HttpServer;
+import io.floci.aws.core.common.AwsArnUtils;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.testing.IamEnforcementProfile;
 import io.floci.aws.testing.PartitionCleanup;
 import io.floci.aws.testing.RestAssuredJsonUtils;
@@ -23,12 +23,15 @@ import org.junit.jupiter.params.provider.Arguments;
 import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.MethodSource;
 import org.junit.jupiter.params.provider.ValueSource;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
 
 import java.io.IOException;
 import java.net.InetSocketAddress;
 import java.net.URI;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
+import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -59,14 +62,19 @@ import static org.junit.jupiter.api.Assumptions.assumeTrue;
 class StepFunctionsControlTaskIamIntegrationTest {
     private static final String ACCOUNT = "000000000472";
     private static final String REGION = "us-east-1";
-    private static final ObjectMapper MAPPER = new ObjectMapper();
+    private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
     private static final String READ_ONLY = allow("*", "sns:ListTopics");
+    private static final String CLOUDFORMATION_TRUST = """
+            {"Version":"2012-10-17","Statement":[{"Effect":"Allow","Action":"sts:AssumeRole",
+             "Principal":{"Service":"cloudformation.amazonaws.com"}}]}
+            """;
     private static final String ASSUME = allow("*", "sts:AssumeRole");
     private static final String ANY_RESOURCE = "*";
     private static final String TEMPLATE =
             "{\"Resources\":{\"Handle\":{\"Type\":\"AWS::CloudFormation::WaitConditionHandle\"}}}";
     private static final String CHILD_DEFINITION = "{\"StartAt\":\"Done\",\"States\":{\"Done\":{\"Type\":\"Pass\",\"End\":true}}}";
     private static final Check NOTHING_TO_READ = () -> { };
+    private static final String SCHEDULE_ROLE = "arn:aws:iam::" + ACCOUNT + ":role/scheduler";
     private static final AtomicInteger HTTP_CALLS = new AtomicInteger();
     private static HttpServer httpServer;
 
@@ -213,7 +221,7 @@ class StepFunctionsControlTaskIamIntegrationTest {
         assertAnsweredByTheService(terminal(execution), target);
         target.reached().check();
         assertEquals(taskRole, eventsOfType(execution, "TaskScheduled").getFirst()
-                .path("taskScheduledEventDetails").path("taskCredentials").path("roleArn").asText());
+                .path("taskScheduledEventDetails").path("taskCredentials").path("roleArn").asString());
     }
 
     @ParameterizedTest
@@ -243,13 +251,21 @@ class StepFunctionsControlTaskIamIntegrationTest {
         target.notReached().check();
     }
 
+    /**
+     * A refusal is caught under its own error name for every integration. The Retry path in front of
+     * the Catch is the same for all of them and costs a real one-second interval, so one integration
+     * proves it.
+     */
     @ParameterizedTest
     @MethodSource("eachIntegration")
     void aRefusalCanBeRetriedAndCaught(String integration) throws Exception {
         Target target = target(integration);
         Map<String, Object> task = jsonPathTask(target, null);
-        task.put("Retry", List.of(Map.of("ErrorEquals", List.of(target.error()), "IntervalSeconds", 1,
-                "BackoffRate", 1.0, "MaxAttempts", 1)));
+        boolean retried = eachIntegration().findFirst().orElseThrow().equals(integration);
+        if (retried) {
+            task.put("Retry", List.of(Map.of("ErrorEquals", List.of(target.error()), "IntervalSeconds", 1,
+                    "BackoffRate", 1.0, "MaxAttempts", 1)));
+        }
         task.put("Catch", List.of(Map.of("ErrorEquals", List.of(target.error()), "Next", "Recovered")));
         task.remove("End");
         task.put("Next", "Done");
@@ -258,9 +274,84 @@ class StepFunctionsControlTaskIamIntegrationTest {
         String execution = start(machineWithDefinition(target.machineName(), definition, role(STATES_TRUST, READ_ONLY)), "{}");
 
         assertEquals("SUCCEEDED", terminal(execution).jsonPath().getString("status"));
-        assertEquals(2, eventsOfType(execution, "TaskFailed").size());
+        assertEquals(retried ? 2 : 1, eventsOfType(execution, "TaskFailed").size());
         assertEquals(target.error(), eventsOfType(execution, "TaskFailed").getLast()
-                .path("taskFailedEventDetails").path("error").asText());
+                .path("taskFailedEventDetails").path("error").asString());
+    }
+
+    /**
+     * A schedule passes the role its target runs as, and a stack operation the service role it names, as the same
+     * request made directly does: a role allowed the action alone is refused, which the CDK's grants avoid.
+     */
+    @ParameterizedTest
+    @ValueSource(strings = {"aws-sdk:scheduler:createSchedule", "aws-sdk:scheduler:updateSchedule",
+            "aws-sdk:cloudformation:createStack", "aws-sdk:cloudformation:createStackSet"})
+    void aRoleTheRequestPassesNeedsPassRole(String integration) throws Exception {
+        Target target = passingARole(target(integration));
+
+        Response refused = terminal(start(machine("sfn-control-" + UUID.randomUUID(), jsonPathTask(target, null),
+                role(STATES_TRUST, allow(target.resourceArn(), target.action()))), "{}"));
+        assertFailed(refused, target.error());
+        String cause = refused.jsonPath().getString("cause");
+        assertTrue(cause.contains("iam:PassRole") && cause.contains(target.passedRole()), cause);
+        target.notReached().check();
+
+        Response allowed = terminal(start(machine("sfn-control-" + UUID.randomUUID(), jsonPathTask(target, null),
+                role(STATES_TRUST, target.grant())), "{}"));
+        assertAnsweredByTheService(allowed, target);
+        target.reached().check();
+    }
+
+    /**
+     * Tags a stack is created with need {@code cloudformation:TagResource} on the stack, with {@code CreateStack} as
+     * {@code cloudformation:CreateAction}, as a direct {@code CreateStack} does, and {@code CreateStack} itself is
+     * checked with them: a role allowed {@code CreateStack} alone is refused and creates nothing.
+     */
+    @Test
+    void tagsAStackIsCreatedWithNeedTagResource() throws Exception {
+        Target untagged = target("aws-sdk:cloudformation:createStack");
+        Map<String, Object> arguments = new LinkedHashMap<>(untagged.arguments());
+        arguments.put("Tags", List.of(Map.of("Key", "team", "Value", "data")));
+        Target target = new Target(untagged.integration(), untagged.machineName(), arguments, untagged.action(),
+                untagged.resourceArn(), untagged.error(), untagged.serviceError(), untagged.reached(),
+                untagged.notReached(), untagged.passedRole(), untagged.companions());
+        Map<String, Object> createStack = Map.of("Effect", "Allow", "Action", List.of(target.action()),
+                "Resource", List.of(target.resourceArn()),
+                "Condition", Map.of("StringEquals", Map.of("aws:RequestTag/team", "data")));
+
+        Response refused = terminal(start(machine("sfn-control-" + UUID.randomUUID(), jsonPathTask(target, null),
+                role(STATES_TRUST, target.grantWith(createStack))), "{}"));
+        assertFailed(refused, target.error());
+        assertTrue(refused.jsonPath().getString("cause").contains("cloudformation:TagResource"), refused.asString());
+        target.notReached().check();
+
+        Response allowed = terminal(start(machine("sfn-control-" + UUID.randomUUID(), jsonPathTask(target, null),
+                role(STATES_TRUST, policy(List.of(createStack, Map.of("Effect", "Allow",
+                        "Action", List.of("cloudformation:TagResource"), "Resource", List.of(target.resourceArn()),
+                        "Condition", Map.of("StringEquals", Map.of("cloudformation:CreateAction", "CreateStack"))))))),
+                "{}"));
+        assertAnsweredByTheService(allowed, target);
+        target.reached().check();
+        // The tags checked are the ones the stack gets, as a direct CreateStack's are.
+        Response described = cloudFormation("DescribeStacks",
+                Map.of("StackName", arguments.get("StackName").toString()));
+        described.then().statusCode(200);
+        assertEquals("data", described.xmlPath()
+                .getString("**.find { it.name() == 'Tags' }.member.find { it.Key == 'team' }.Value"),
+                described.asString());
+    }
+
+    /** {@code target} naming a service role when it is a stack it creates, which the others already pass. */
+    private Target passingARole(Target target) {
+        if (!"aws-sdk:cloudformation:createStack".equals(target.integration())) {
+            return target;
+        }
+        String serviceRole = role(CLOUDFORMATION_TRUST, READ_ONLY);
+        Map<String, Object> arguments = new LinkedHashMap<>(target.arguments());
+        arguments.put("RoleARN", serviceRole);
+        return new Target(target.integration(), target.machineName(), arguments, target.action(),
+                target.resourceArn(), target.error(), target.serviceError(), target.reached(), target.notReached(),
+                serviceRole, target.companions());
     }
 
     /** Every integration mapped to a permission serves its callback form, and refuses it the same way. */
@@ -432,9 +523,9 @@ class StepFunctionsControlTaskIamIntegrationTest {
     void anHttpGrantOnAnyResourceIsConditionedOnTheEndpoint(boolean matches, String status) throws Exception {
         Target target = target("http:invoke");
         String pattern = matches ? httpEndpoint() + "*" : "https://elsewhere.example/*";
-        String role = role(STATES_TRUST, policy(List.of(Map.of("Effect", "Allow", "Action",
+        String role = role(STATES_TRUST, target.grantWith(Map.of("Effect", "Allow", "Action",
                 List.of("states:InvokeHTTPEndpoint"), "Resource", List.of("*"),
-                "Condition", Map.of("StringLike", Map.of("states:HTTPEndpoint", pattern))))));
+                "Condition", Map.of("StringLike", Map.of("states:HTTPEndpoint", pattern)))));
 
         Response completed = terminal(start(machine(target, null, role), "{}"));
 
@@ -447,10 +538,10 @@ class StepFunctionsControlTaskIamIntegrationTest {
     @CsvSource({"GET,SUCCEEDED", "POST,FAILED"})
     void anHttpGrantOnTheStateMachineIsConditionedOnTheMethod(String method, String status) throws Exception {
         Target target = target("http:invoke");
-        String role = role(STATES_TRUST, policy(List.of(Map.of("Effect", "Allow", "Action",
+        String role = role(STATES_TRUST, target.grantWith(Map.of("Effect", "Allow", "Action",
                 List.of("states:InvokeHTTPEndpoint"), "Resource", List.of(target.resourceArn()),
                 "Condition", Map.of("StringEquals", Map.of("states:HTTPMethod", method),
-                        "StringLike", Map.of("states:HTTPEndpoint", httpEndpoint() + "*"))))));
+                        "StringLike", Map.of("states:HTTPEndpoint", httpEndpoint() + "*")))));
 
         assertEquals(status, terminal(start(machine(target, null, role), "{}")).jsonPath().getString("status"));
     }
@@ -465,15 +556,31 @@ class StepFunctionsControlTaskIamIntegrationTest {
     }
 
     /**
-     * The task reads its Connection to authorize the request, but the connection's own permissions,
-     * {@code events:RetrieveConnectionCredentials} and its secret's, are not evaluated: a role lacking them succeeds
-     * here and fails on AWS, whose service reference example grants them.
+     * The task reads its connection to authorize the request, so it needs the connection's credentials and the
+     * secret that holds them, as the CDK's {@code HttpInvoke} grants them: a role lacking either is refused before
+     * the endpoint is called.
      */
-    @Test
-    void anHttpTaskDoesNotNeedTheConnectionsPermissions() throws Exception {
+    @ParameterizedTest
+    @CsvSource({"states:InvokeHTTPEndpoint,events:RetrieveConnectionCredentials",
+            "states:InvokeHTTPEndpoint events:RetrieveConnectionCredentials,secretsmanager:GetSecretValue",
+            "states:InvokeHTTPEndpoint events:RetrieveConnectionCredentials secretsmanager:GetSecretValue,"
+                    + "secretsmanager:DescribeSecret"})
+    void anHttpTaskNeedsTheConnectionsPermissions(String granted, String missing) throws Exception {
         Target target = target("http:invoke");
         Response completed = terminal(start(machine(target, null,
-                role(STATES_TRUST, allow("*", "states:InvokeHTTPEndpoint"))), "{}"));
+                role(STATES_TRUST, allow("*", granted.split(" ")))), "{}"));
+
+        assertFailed(completed, "States.Http.AccessDeniedException");
+        assertTrue(completed.jsonPath().getString("cause").contains(missing), completed.asString());
+        assertEquals(0, HTTP_CALLS.get());
+    }
+
+    @Test
+    void anHttpTaskAllowedTheConnectionsPermissionsReachesTheEndpoint() throws Exception {
+        Target target = target("http:invoke");
+        Response completed = terminal(start(machine(target, null, role(STATES_TRUST, allow("*",
+                "states:InvokeHTTPEndpoint", "events:RetrieveConnectionCredentials", "secretsmanager:GetSecretValue",
+                "secretsmanager:DescribeSecret"))), "{}"));
 
         assertEquals("SUCCEEDED", completed.jsonPath().getString("status"), completed.asString());
         assertEquals(1, HTTP_CALLS.get());
@@ -639,14 +746,15 @@ class StepFunctionsControlTaskIamIntegrationTest {
                 yield target(integration, machine, scheduleRequest(name, "rate(1 hour)"), "scheduler:CreateSchedule",
                         scheduleArn(name), "Scheduler.AccessDeniedException", null,
                         () -> assertEquals(200, scheduler("GET", name, null).statusCode()),
-                        () -> assertEquals(404, scheduler("GET", name, null).statusCode()));
+                        () -> assertEquals(404, scheduler("GET", name, null).statusCode()), SCHEDULE_ROLE);
             }
             case "aws-sdk:scheduler:updateSchedule" -> {
                 String name = existingSchedule();
                 yield target(integration, machine, scheduleRequest(name, "rate(2 hours)"), "scheduler:UpdateSchedule",
                         scheduleArn(name), "Scheduler.AccessDeniedException", null,
                         () -> assertEquals("rate(2 hours)", scheduler("GET", name, null).jsonPath().getString("ScheduleExpression")),
-                        () -> assertEquals("rate(1 hour)", scheduler("GET", name, null).jsonPath().getString("ScheduleExpression")));
+                        () -> assertEquals("rate(1 hour)", scheduler("GET", name, null).jsonPath().getString("ScheduleExpression")),
+                        SCHEDULE_ROLE);
             }
             case "aws-sdk:scheduler:deleteSchedule" -> {
                 String name = existingSchedule();
@@ -689,12 +797,17 @@ class StepFunctionsControlTaskIamIntegrationTest {
                 yield target(integration, machine, Map.of("StackSetName", name, "TemplateBody", TEMPLATE),
                         "cloudformation:CreateStackSet", ANY_RESOURCE, "CloudFormation.AccessDeniedException", null,
                         () -> assertEquals(200, cloudFormation("DescribeStackSet", Map.of("StackSetName", name)).statusCode()),
-                        () -> assertEquals(404, cloudFormation("DescribeStackSet", Map.of("StackSetName", name)).statusCode()));
+                        () -> assertEquals(404, cloudFormation("DescribeStackSet", Map.of("StackSetName", name)).statusCode()),
+                        "arn:aws:iam::" + ACCOUNT + ":role/AWSCloudFormationStackSetAdministrationRole");
             }
-            case "http:invoke" -> target(integration, machine, Map.of("ApiEndpoint", httpEndpoint(), "Method", "GET",
-                            "InvocationConfig", Map.of("ConnectionArn", connection())),
-                    "states:InvokeHTTPEndpoint", machineArn(machine), "States.Http.AccessDeniedException", null,
-                    () -> assertEquals(1, HTTP_CALLS.get()), () -> assertEquals(0, HTTP_CALLS.get()));
+            case "http:invoke" -> {
+                String connection = connection();
+                yield new Target(integration, machine, Map.of("ApiEndpoint", httpEndpoint(), "Method", "GET",
+                                "InvocationConfig", Map.of("ConnectionArn", connection)),
+                        "states:InvokeHTTPEndpoint", machineArn(machine), "States.Http.AccessDeniedException", null,
+                        () -> assertEquals(1, HTTP_CALLS.get()), () -> assertEquals(0, HTTP_CALLS.get()),
+                        null, connectionGrants(connection));
+            }
             case "aws-sdk:ec2:describeRegions" -> target(integration, machine, Map.of(), "ec2:DescribeRegions", ANY_RESOURCE,
                     "Ec2.AccessDeniedException", null, NOTHING_TO_READ, NOTHING_TO_READ);
             case "aws-sdk:lambda:listEventSourceMappings" -> target(integration, machine, Map.of(),
@@ -762,14 +875,44 @@ class StepFunctionsControlTaskIamIntegrationTest {
 
     private static Target target(String integration, String machine, Map<String, ?> arguments, String action,
                                  String resourceArn, String error, String serviceError, Check reached, Check notReached) {
-        return new Target(integration, machine, arguments, action, resourceArn, error, serviceError, reached, notReached);
+        return target(integration, machine, arguments, action, resourceArn, error, serviceError, reached, notReached,
+                null);
     }
 
-    private record Target(String integration, String machineName, Map<String, ?> arguments, String action,
-                          String resourceArn, String error, String serviceError, Check reached, Check notReached) {
+    private static Target target(String integration, String machine, Map<String, ?> arguments, String action,
+                                 String resourceArn, String error, String serviceError, Check reached, Check notReached,
+                                 String passedRole) {
+        return new Target(integration, machine, arguments, action, resourceArn, error, serviceError, reached, notReached,
+                passedRole, List.of());
+    }
 
+    /**
+     * @param passedRole the role the request passes, which needs {@code iam:PassRole}; null when it passes none
+     * @param companions the statements the call also needs, on what its resource uses rather than on the resource
+     *                   (an HTTP task's connection and the secret holding its credentials)
+     */
+    private record Target(String integration, String machineName, Map<String, ?> arguments, String action,
+                          String resourceArn, String error, String serviceError, Check reached, Check notReached,
+                          String passedRole, List<Map<String, Object>> companions) {
+
+        /** The action on the resource, with {@link #grantWith}'s additions. */
         String grant() {
-            return allow(resourceArn, action);
+            return grantWith(Map.of("Effect", "Allow", "Action", List.of(action), "Resource", List.of(resourceArn)));
+        }
+
+        /**
+         * {@code statement}, {@code iam:PassRole} on the role the request passes, if any, and the {@link #companions}
+         * the call also needs.
+         */
+        String grantWith(Map<String, Object> statement) {
+            List<Map<String, Object>> statements = new ArrayList<>();
+            statements.add(statement);
+            if (passedRole != null) {
+                statements.add(Map.of("Effect", "Allow", "Action", List.of("iam:PassRole"),
+                        "Resource", List.of(passedRole)));
+            }
+            statements.addAll(companions);
+            return policy(statements);
         }
 
         /** {@link #reached}, for a task whose execution has not finished: the call happens after the task starts. */
@@ -815,8 +958,7 @@ class StepFunctionsControlTaskIamIntegrationTest {
 
     private static Map<String, Object> scheduleRequest(String name, String expression) {
         return Map.of("Name", name, "ScheduleExpression", expression, "FlexibleTimeWindow", Map.of("Mode", "OFF"),
-                "Target", Map.of("Arn", "arn:aws:sqs:" + REGION + ":" + ACCOUNT + ":q",
-                        "RoleArn", "arn:aws:iam::" + ACCOUNT + ":role/scheduler"));
+                "Target", Map.of("Arn", "arn:aws:sqs:" + REGION + ":" + ACCOUNT + ":q", "RoleArn", SCHEDULE_ROLE));
     }
 
     private static String scheduleArn(String name) {
@@ -882,6 +1024,19 @@ class StepFunctionsControlTaskIamIntegrationTest {
                 .header("X-Amz-Target", "AWSEvents.DeleteConnection").contentType("application/x-amz-json-1.1")
                 .body(MAPPER.valueToTree(Map.of("Name", name)).toString()).post("/"));
         return created.jsonPath().getString("ConnectionArn");
+    }
+
+    /** The CDK's {@code HttpInvoke} grants: the connection's credentials and the secret EventBridge keeps them in. */
+    private List<Map<String, Object>> connectionGrants(String connectionArn) {
+        String secret = given().port(baseUri.getPort()).header("Authorization", auth(ACCOUNT, "events"))
+                .header("X-Amz-Target", "AWSEvents.DescribeConnection").contentType("application/x-amz-json-1.1")
+                .body(MAPPER.valueToTree(Map.of("Name", AwsArnUtils.parse(connectionArn).resource().split("/")[1]))
+                        .toString())
+                .post("/").jsonPath().getString("SecretArn");
+        return List.of(Map.of("Effect", "Allow", "Action", List.of("events:RetrieveConnectionCredentials"),
+                        "Resource", connectionArn),
+                Map.of("Effect", "Allow", "Action",
+                        List.of("secretsmanager:GetSecretValue", "secretsmanager:DescribeSecret"), "Resource", secret));
     }
 
     private int executions(String stateMachine) {

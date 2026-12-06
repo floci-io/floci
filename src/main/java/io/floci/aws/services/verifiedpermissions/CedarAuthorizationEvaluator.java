@@ -1,20 +1,24 @@
 package io.floci.aws.services.verifiedpermissions;
 
-import com.fasterxml.jackson.core.JsonProcessingException;
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ArrayNode;
-import com.fasterxml.jackson.databind.node.ObjectNode;
+import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.services.verifiedpermissions.model.EntityIdentifier;
 import io.floci.aws.services.verifiedpermissions.model.Policy;
 import io.floci.aws.services.verifiedpermissions.model.PolicyTemplate;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
+import org.jboss.logging.Logger;
+import tools.jackson.core.JacksonException;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ArrayNode;
+import tools.jackson.databind.node.ObjectNode;
 
+import java.util.HashSet;
 import java.util.Iterator;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 
 /**
  * AVP request adapter for the Cedar sidecar.
@@ -25,6 +29,8 @@ import java.util.Map;
  */
 @ApplicationScoped
 public class CedarAuthorizationEvaluator {
+    private static final Logger LOG = Logger.getLogger(CedarAuthorizationEvaluator.class);
+
     private final ObjectMapper objectMapper;
     private final CedarSidecarClient cedarClient;
 
@@ -36,46 +42,130 @@ public class CedarAuthorizationEvaluator {
 
     public ObjectNode appendTokenPrincipal(JsonNode entitiesDefinition, EntityIdentifier principal,
                                            JsonNode identityClaims, List<EntityIdentifier> parents) {
-        ArrayNode cedarEntities;
-        try {
-            if (entitiesDefinition == null || entitiesDefinition.isNull()) {
-                cedarEntities = objectMapper.createArrayNode();
-            } else if (entitiesDefinition.has("cedarJson")) {
-                JsonNode parsed = objectMapper.readTree(entitiesDefinition.path("cedarJson").asText());
+        ArrayNode cedarEntities = requestCedarEntities(entitiesDefinition);
+        ObjectNode entity = objectMapper.createObjectNode();
+        entity.set("uid", cedarEntity(principal));
+        ObjectNode attrs = entity.putObject("attrs");
+        if (identityClaims != null && identityClaims.isObject()) {
+            identityClaims.properties().iterator().forEachRemaining(entry -> {
+                if (!isGroupClaim(entry.getKey()) && claimCanBeCedar(entry.getValue())) {
+                    attrs.set(entry.getKey(), entry.getValue().deepCopy());
+                }
+            });
+        }
+        ArrayNode parentArray = entity.putArray("parents");
+        parents.forEach(parent -> parentArray.add(cedarEntity(parent)));
+        cedarEntities.add(entity);
+        ObjectNode union = objectMapper.createObjectNode();
+        union.put("cedarJson", cedarEntities.toString());
+        return union;
+    }
+
+    public EvaluationResult evaluate(JsonNode request, String schema, List<Policy> storedPolicies,
+                                     Map<String, PolicyTemplate> templates) {
+        JsonNode withActions = withSchemaActions(request, schema);
+        CedarSidecarClient.EvaluationResult result = cedarClient.authorize(withActions, storedPolicies, templates);
+        return new EvaluationResult(result.decision(), result.determiningPolicyIds(), result.errors());
+    }
+
+    /**
+     * AVP builds the action entities, and their action-group parents, from the store's schema. The sidecar
+     * only sees the request, so without this `action in NS::Action::"Group"` never matches a member action.
+     * The schema's definition replaces a caller entity for the same action: AVP takes actions from the schema,
+     * and a token request may list an action with only its identifier, which would otherwise drop its groups.
+     */
+    JsonNode withSchemaActions(JsonNode request, String schema) {
+        ArrayNode actions = schemaActionEntities(schema);
+        if (actions.isEmpty()) {
+            return request;
+        }
+        Set<String> schemaUids = new HashSet<>();
+        actions.forEach(action -> schemaUids.add(uidKey(action.path("uid"))));
+        ArrayNode cedarEntities = objectMapper.createArrayNode();
+        requestCedarEntities(request.get("entities")).forEach(entity -> {
+            if (!schemaUids.contains(uidKey(entity.path("uid")))) {
+                cedarEntities.add(entity);
+            }
+        });
+        cedarEntities.addAll(actions);
+        ObjectNode out = (ObjectNode) request.deepCopy();
+        out.putObject("entities").put("cedarJson", cedarEntities.toString());
+        return out;
+    }
+
+    private ArrayNode requestCedarEntities(JsonNode entitiesDefinition) {
+        if (entitiesDefinition == null || entitiesDefinition.isNull()) {
+            return objectMapper.createArrayNode();
+        }
+        if (entitiesDefinition.has("cedarJson")) {
+            try {
+                JsonNode parsed = objectMapper.readTree(JsonNodes.asText(entitiesDefinition.path("cedarJson")));
                 if (!parsed.isArray()) {
                     throw VerifiedPermissionsService.validation("entities.cedarJson must encode an array.");
                 }
-                cedarEntities = (ArrayNode) parsed.deepCopy();
-            } else if (entitiesDefinition.has("entityList") && entitiesDefinition.get("entityList").isArray()) {
-                cedarEntities = toCedarEntities((ArrayNode) entitiesDefinition.get("entityList"));
-            } else {
-                throw VerifiedPermissionsService.validation("entities must contain cedarJson or entityList.");
+                return (ArrayNode) parsed.deepCopy();
+            } catch (JacksonException e) {
+                throw VerifiedPermissionsService.validation("entities.cedarJson is invalid JSON.");
             }
-            ObjectNode entity = objectMapper.createObjectNode();
-            entity.set("uid", cedarEntity(principal));
-            ObjectNode attrs = entity.putObject("attrs");
-            if (identityClaims != null && identityClaims.isObject()) {
-                identityClaims.fields().forEachRemaining(entry -> {
-                    if (!isGroupClaim(entry.getKey()) && claimCanBeCedar(entry.getValue())) {
-                        attrs.set(entry.getKey(), entry.getValue().deepCopy());
-                    }
-                });
-            }
-            ArrayNode parentArray = entity.putArray("parents");
-            parents.forEach(parent -> parentArray.add(cedarEntity(parent)));
-            cedarEntities.add(entity);
-            ObjectNode union = objectMapper.createObjectNode();
-            union.put("cedarJson", cedarEntities.toString());
-            return union;
-        } catch (JsonProcessingException e) {
-            throw VerifiedPermissionsService.validation("entities.cedarJson is invalid JSON.");
         }
+        if (entitiesDefinition.has("entityList") && entitiesDefinition.get("entityList").isArray()) {
+            return toCedarEntities((ArrayNode) entitiesDefinition.get("entityList"));
+        }
+        throw VerifiedPermissionsService.validation("entities must contain cedarJson or entityList.");
     }
 
-    public EvaluationResult evaluate(JsonNode request, List<Policy> storedPolicies,
-                                     Map<String, PolicyTemplate> templates) {
-        CedarSidecarClient.EvaluationResult result = cedarClient.authorize(request, storedPolicies, templates);
-        return new EvaluationResult(result.decision(), result.determiningPolicyIds(), result.errors());
+    private ArrayNode schemaActionEntities(String schema) {
+        ArrayNode out = objectMapper.createArrayNode();
+        if (schema == null || schema.isBlank()) {
+            return out;
+        }
+        JsonNode parsed;
+        try {
+            parsed = objectMapper.readTree(schema);
+        } catch (JacksonException e) {
+            LOG.warnv(e, "Stored policy store schema is not valid JSON; authorizing without schema-derived action entities");
+            return out;
+        }
+        if (parsed == null || !parsed.isObject()) {
+            return out;
+        }
+        parsed.properties().iterator().forEachRemaining(namespace -> {
+            JsonNode actions = namespace.getValue().path("actions");
+            if (!actions.isObject()) {
+                return;
+            }
+            String actionType = namespace.getKey().isEmpty() ? "Action" : namespace.getKey() + "::Action";
+            actions.properties().iterator().forEachRemaining(action -> {
+                ObjectNode entity = objectMapper.createObjectNode();
+                entity.set("uid", cedarEntity(new EntityIdentifier(actionType, action.getKey())));
+                entity.putObject("attrs");
+                ArrayNode parents = entity.putArray("parents");
+                JsonNode memberOf = action.getValue().path("memberOf");
+                if (memberOf.isArray()) {
+                    memberOf.forEach(parent -> {
+                        String parentType = parent.hasNonNull("type")
+                                ? qualifiedActionType(namespace.getKey(), JsonNodes.asText(parent.get("type")))
+                                : actionType;
+                        parents.add(cedarEntity(new EntityIdentifier(parentType, JsonNodes.asText(parent.path("id")))));
+                    });
+                }
+                out.add(entity);
+            });
+        });
+        return out;
+    }
+
+    /** A memberOf `type` names an action group in another namespace, e.g. "Other::Action"; a bare "Action" is this one. */
+    private static String qualifiedActionType(String namespace, String type) {
+        if (type.contains("::") || namespace.isEmpty()) {
+            return type;
+        }
+        return namespace + "::" + type;
+    }
+
+    private static String uidKey(JsonNode uid) {
+        JsonNode inner = uid.has("__entity") ? uid.get("__entity") : uid;
+        return JsonNodes.asText(inner.path("type")) + "\u0000" + JsonNodes.asText(inner.path("id"));
     }
 
     private static boolean isGroupClaim(String name) {
@@ -86,19 +176,19 @@ public class CedarAuthorizationEvaluator {
         if (value == null || value.isNull()) {
             return false;
         }
-        if (value.isTextual() || value.isBoolean() || value.isIntegralNumber()) {
+        if (value.isString() || value.isBoolean() || value.isIntegralNumber()) {
             return true;
         }
         if (value.isArray()) {
             for (JsonNode item : value) {
-                if (!claimCanBeCedar(item) || item.isContainerNode()) {
+                if (!claimCanBeCedar(item) || item.isContainer()) {
                     return false;
                 }
             }
             return true;
         }
         if (value.isObject()) {
-            Iterator<JsonNode> iterator = value.elements();
+            Iterator<JsonNode> iterator = value.values().iterator();
             while (iterator.hasNext()) {
                 if (!claimCanBeCedar(iterator.next())) {
                     return false;
@@ -125,7 +215,7 @@ public class CedarAuthorizationEvaluator {
                 if (!attributes.isObject()) {
                     throw VerifiedPermissionsService.validation("entity attributes must be an object.");
                 }
-                attributes.fields().forEachRemaining(entry -> attrs.set(entry.getKey(), cedarAttribute(entry.getValue())));
+                attributes.properties().iterator().forEachRemaining(entry -> attrs.set(entry.getKey(), cedarAttribute(entry.getValue())));
             }
             ArrayNode parents = cedar.putArray("parents");
             JsonNode parentInput = entity.get("parents");
@@ -141,7 +231,7 @@ public class CedarAuthorizationEvaluator {
                 if (!tagInput.isObject()) {
                     throw VerifiedPermissionsService.validation("entity tags must be an object.");
                 }
-                tagInput.fields().forEachRemaining(entry -> tags.set(entry.getKey(), cedarAttribute(entry.getValue())));
+                tagInput.properties().iterator().forEachRemaining(entry -> tags.set(entry.getKey(), cedarAttribute(entry.getValue())));
             }
             lastByUid.put(id.entityType() + "\u0000" + id.entityId(), cedar);
         }
@@ -153,16 +243,16 @@ public class CedarAuthorizationEvaluator {
         if (union == null || !union.isObject() || union.size() != 1) {
             throw VerifiedPermissionsService.validation("Attribute values must contain exactly one union member.");
         }
-        Map.Entry<String, JsonNode> member = union.fields().next();
+        Map.Entry<String, JsonNode> member = union.properties().iterator().next();
         return switch (member.getKey()) {
-            case "boolean" -> objectMapper.getNodeFactory().booleanNode(member.getValue().asBoolean());
-            case "long" -> objectMapper.getNodeFactory().numberNode(member.getValue().asLong());
-            case "string" -> objectMapper.getNodeFactory().textNode(member.getValue().asText());
+            case "boolean" -> objectMapper.getNodeFactory().booleanNode(JsonNodes.asBoolean(member.getValue(), false));
+            case "long" -> objectMapper.getNodeFactory().numberNode(JsonNodes.asLong(member.getValue(), 0L));
+            case "string" -> objectMapper.getNodeFactory().textNode(JsonNodes.asText(member.getValue()));
             case "entityIdentifier" -> explicitEntity(identifier(member.getValue(), "entityIdentifier"));
-            case "ipaddr" -> extension("ip", member.getValue().asText());
-            case "decimal" -> extension("decimal", member.getValue().asText());
-            case "datetime" -> extension("datetime", member.getValue().asText());
-            case "duration" -> extension("duration", member.getValue().asText());
+            case "ipaddr" -> extension("ip", JsonNodes.asText(member.getValue()));
+            case "decimal" -> extension("decimal", JsonNodes.asText(member.getValue()));
+            case "datetime" -> extension("datetime", JsonNodes.asText(member.getValue()));
+            case "duration" -> extension("duration", JsonNodes.asText(member.getValue()));
             case "set" -> {
                 if (!member.getValue().isArray()) {
                     throw VerifiedPermissionsService.validation("set must be an array.");
@@ -176,7 +266,7 @@ public class CedarAuthorizationEvaluator {
                     throw VerifiedPermissionsService.validation("record must be an object.");
                 }
                 ObjectNode record = objectMapper.createObjectNode();
-                member.getValue().fields().forEachRemaining(entry -> record.set(entry.getKey(), cedarAttribute(entry.getValue())));
+                member.getValue().properties().iterator().forEachRemaining(entry -> record.set(entry.getKey(), cedarAttribute(entry.getValue())));
                 yield record;
             }
             default -> throw VerifiedPermissionsService.validation("Unsupported attribute union member: " + member.getKey());

@@ -1,7 +1,5 @@
 package io.floci.aws.services.apigatewayv2;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ObjectNode;
 import com.sun.net.httpserver.HttpExchange;
 import com.sun.net.httpserver.HttpHandler;
 import com.sun.net.httpserver.HttpServer;
@@ -11,7 +9,9 @@ import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.config.FlociCertificateAuthority;
 import io.floci.aws.config.TlsConfigSource;
 import io.floci.aws.core.common.Base64Url;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.testing.LocalHttpsServer;
+import io.floci.aws.testing.ParallelLocks;
 import org.apache.hc.client5.http.DnsResolver;
 import org.apache.hc.client5.http.SystemDefaultDnsResolver;
 import org.bouncycastle.jce.provider.BouncyCastleProvider;
@@ -19,6 +19,9 @@ import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
+import org.junit.jupiter.api.parallel.ResourceLock;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.io.IOException;
 import java.math.BigInteger;
@@ -54,6 +57,8 @@ import static org.mockito.Mockito.when;
  * backend rather than a mock), and a real RS256-signed token - the same shape a real IdP's would
  * take, since this class exists specifically to check tokens against a live issuer's real keys.
  */
+@ResourceLock(ParallelLocks.TLS_CONFIG)
+@ResourceLock(ParallelLocks.PORTS)
 class JwtSignatureVerifierTest {
 
     private HttpServer server;
@@ -62,7 +67,7 @@ class JwtSignatureVerifierTest {
     private RSAPublicKey publicKey;
     private JwtSignatureVerifier verifier;
     private JwtSignatureVerifier strictVerifier;
-    private final ObjectMapper objectMapper = new ObjectMapper();
+    private final ObjectMapper objectMapper = JacksonConfig.jsonMapper();
 
     @BeforeEach
     void setUp() throws Exception {
@@ -103,6 +108,18 @@ class JwtSignatureVerifierTest {
     void verifiesATokenSignedWithTheMatchingKey() throws Exception {
         String token = signToken("test-key-1", privateKey);
         verifier.verify(token, issuer); // does not throw
+    }
+
+    @Test
+    void signingKeyIsThePublishedKeyWithTheTokensKid() throws Exception {
+        Optional<RSAPublicKey> key = verifier.signingKey(issuer, "test-key-1");
+
+        assertEquals(publicKey.getModulus(), key.orElseThrow().getModulus());
+    }
+
+    @Test
+    void signingKeyIsEmptyWhenNoPublishedKeyHasTheKid() throws Exception {
+        assertTrue(verifier.signingKey(issuer, "unknown-kid").isEmpty());
     }
 
     @Test

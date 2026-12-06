@@ -1,13 +1,10 @@
 package io.floci.aws.services.eventbridge;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ArrayNode;
-import com.fasterxml.jackson.databind.node.ObjectNode;
 import io.floci.aws.core.common.AwsErrorResponse;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.AwsJson11Controller;
 import io.floci.aws.core.common.AwsJsonTimestamp;
+import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.PaginatedResult;
 import io.floci.aws.core.common.Pagination;
 import io.floci.aws.services.eventbridge.model.ApiDestination;
@@ -31,6 +28,10 @@ import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import jakarta.ws.rs.core.Response;
 import org.jboss.logging.Logger;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ArrayNode;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.time.Instant;
 import java.util.ArrayList;
@@ -118,10 +119,10 @@ public class EventBridgeHandler {
     }
 
     private Response handleCreateEventBus(JsonNode request, String region) {
-        String name = request.path("Name").asText(null);
-        String eventSourceName = request.path("EventSourceName").asText(null);
-        String description = request.path("Description").asText(null);
-        String kmsKey = request.path("KmsKeyIdentifier").asText(null);
+        String name = JsonNodes.asText(request.path("Name"), null);
+        String eventSourceName = JsonNodes.asText(request.path("EventSourceName"), null);
+        String description = JsonNodes.asText(request.path("Description"), null);
+        String kmsKey = JsonNodes.asText(request.path("KmsKeyIdentifier"), null);
         Map<String, String> tags = parseTagsArray(request.path("Tags"));
         EventBus bus = eventBridgeService.createEventBus(name, eventSourceName, description, kmsKey,
                 configJson(request.path("DeadLetterConfig")), configJson(request.path("LogConfig")), tags, region);
@@ -135,21 +136,21 @@ public class EventBridgeHandler {
     }
 
     private Response handleDeleteEventBus(JsonNode request, String region) {
-        String name = request.path("Name").asText(null);
+        String name = JsonNodes.asText(request.path("Name"), null);
         eventBridgeService.deleteEventBus(name, region);
         return Response.ok(objectMapper.createObjectNode()).build();
     }
 
     private Response handleDescribeEventBus(JsonNode request, String region) {
-        String name = request.path("Name").asText(null);
+        String name = JsonNodes.asText(request.path("Name"), null);
         EventBus bus = eventBridgeService.describeEventBus(name, region);
         return Response.ok(buildBusNode(bus)).build();
     }
 
     private Response handleUpdateEventBus(JsonNode request, String region) {
-        String name = request.path("Name").asText(null);
-        String description = request.path("Description").asText(null);
-        String kmsKey = request.path("KmsKeyIdentifier").asText(null);
+        String name = JsonNodes.asText(request.path("Name"), null);
+        String description = JsonNodes.asText(request.path("Description"), null);
+        String kmsKey = JsonNodes.asText(request.path("KmsKeyIdentifier"), null);
         // Empty {} is treated as "no change", matching how omitted/null inputs flow.
         // Only a populated object triggers a write to the bus's nested config field.
         EventBus bus = eventBridgeService.updateEventBus(name, description, kmsKey,
@@ -163,7 +164,7 @@ public class EventBridgeHandler {
     }
 
     private Response handleListEventBuses(JsonNode request, String region) {
-        String namePrefix = request.path("NamePrefix").asText(null);
+        String namePrefix = JsonNodes.asText(request.path("NamePrefix"), null);
         List<EventBus> buses = eventBridgeService.listEventBuses(namePrefix, region);
         ObjectNode response = objectMapper.createObjectNode();
         ArrayNode busesArray = response.putArray("EventBuses");
@@ -174,13 +175,13 @@ public class EventBridgeHandler {
     }
 
     private Response handlePutRule(JsonNode request, String region) {
-        String name = request.path("Name").asText(null);
-        String busName = request.path("EventBusName").asText(null);
-        String eventPattern = request.path("EventPattern").asText(null);
-        String scheduleExpression = request.path("ScheduleExpression").asText(null);
-        RuleState state = parseRuleState(request.path("State").asText(null));
-        String description = request.path("Description").asText(null);
-        String roleArn = request.path("RoleArn").asText(null);
+        String name = JsonNodes.asText(request.path("Name"), null);
+        String busName = JsonNodes.asText(request.path("EventBusName"), null);
+        String eventPattern = JsonNodes.asText(request.path("EventPattern"), null);
+        String scheduleExpression = JsonNodes.asText(request.path("ScheduleExpression"), null);
+        RuleState state = parseRuleState(JsonNodes.asText(request.path("State"), null));
+        String description = JsonNodes.asText(request.path("Description"), null);
+        String roleArn = JsonNodes.asText(request.path("RoleArn"), null);
         Map<String, String> tags = parseTagsArray(request.path("Tags"));
         Rule rule = eventBridgeService.putRule(name, busName, eventPattern, scheduleExpression,
                 state, description, roleArn, tags, region);
@@ -190,24 +191,24 @@ public class EventBridgeHandler {
     }
 
     private Response handleDeleteRule(JsonNode request, String region) {
-        String name = request.path("Name").asText(null);
-        String busName = request.path("EventBusName").asText(null);
-        eventBridgeService.deleteRule(name, busName, region);
+        String name = JsonNodes.asText(request.path("Name"), null);
+        String busName = JsonNodes.asText(request.path("EventBusName"), null);
+        eventBridgeService.deleteRule(name, busName, JsonNodes.asBoolean(request.path("Force"), false), region);
         return Response.ok(objectMapper.createObjectNode()).build();
     }
 
     private Response handleDescribeRule(JsonNode request, String region) {
-        String name = request.path("Name").asText(null);
-        String busName = request.path("EventBusName").asText(null);
+        String name = JsonNodes.asText(request.path("Name"), null);
+        String busName = JsonNodes.asText(request.path("EventBusName"), null);
         Rule rule = eventBridgeService.describeRule(name, busName, region);
         return Response.ok(buildRuleNode(rule)).build();
     }
 
     private Response handleListRules(JsonNode request, String region) {
-        String busName = request.path("EventBusName").asText(null);
-        String namePrefix = request.path("NamePrefix").asText(null);
+        String busName = JsonNodes.asText(request.path("EventBusName"), null);
+        String namePrefix = JsonNodes.asText(request.path("NamePrefix"), null);
         Integer limit = readLimit(request.path("Limit"));
-        String nextToken = request.path("NextToken").asText(null);
+        String nextToken = JsonNodes.asText(request.path("NextToken"), null);
         PaginatedResult<Rule> page = eventBridgeService.listRules(busName, namePrefix, limit, nextToken, region);
         ObjectNode response = objectMapper.createObjectNode();
         ArrayNode rulesArray = response.putArray("Rules");
@@ -231,44 +232,44 @@ public class EventBridgeHandler {
         }
         if (!limit.isIntegralNumber()) {
             throw new AwsException("SerializationException",
-                    "'" + limit.asText() + "' can not be converted to Integer", 400);
+                    "'" + JsonNodes.asText(limit) + "' can not be converted to Integer", 400);
         }
-        if (!limit.canConvertToInt()) {
-            throw EventBridgeService.limitOutOfRange(limit.asText(), limit.bigIntegerValue().signum() < 0);
+        if (!JsonNodes.canConvertToInt(limit)) {
+            throw EventBridgeService.limitOutOfRange(JsonNodes.asText(limit), limit.bigIntegerValue().signum() < 0);
         }
-        return limit.intValue();
+        return JsonNodes.intValue(limit);
     }
 
     private Response handleEnableRule(JsonNode request, String region) {
-        String name = request.path("Name").asText(null);
-        String busName = request.path("EventBusName").asText(null);
+        String name = JsonNodes.asText(request.path("Name"), null);
+        String busName = JsonNodes.asText(request.path("EventBusName"), null);
         eventBridgeService.enableRule(name, busName, region);
         return Response.ok(objectMapper.createObjectNode()).build();
     }
 
     private Response handleDisableRule(JsonNode request, String region) {
-        String name = request.path("Name").asText(null);
-        String busName = request.path("EventBusName").asText(null);
+        String name = JsonNodes.asText(request.path("Name"), null);
+        String busName = JsonNodes.asText(request.path("EventBusName"), null);
         eventBridgeService.disableRule(name, busName, region);
         return Response.ok(objectMapper.createObjectNode()).build();
     }
 
     private Response handlePutTargets(JsonNode request, String region) {
-        String ruleName = request.path("Rule").asText(null);
-        String busName = request.path("EventBusName").asText(null);
+        String ruleName = JsonNodes.asText(request.path("Rule"), null);
+        String busName = JsonNodes.asText(request.path("EventBusName"), null);
         List<Target> targets = new ArrayList<>();
         JsonNode targetsNode = request.path("Targets");
         if (targetsNode.isArray()) {
             for (JsonNode t : targetsNode) {
-                String input = t.path("Input").asText("");
-                String inputPath = t.path("InputPath").asText("");
+                String input = JsonNodes.asText(t.path("Input"), "");
+                String inputPath = JsonNodes.asText(t.path("InputPath"), "");
                 Target target = new Target(
-                        t.path("Id").asText(null),
-                        t.path("Arn").asText(null),
+                        JsonNodes.asText(t.path("Id"), null),
+                        JsonNodes.asText(t.path("Arn"), null),
                         input.isEmpty() ? null : input,
                         inputPath.isEmpty() ? null : inputPath
                 );
-                target.setRoleArn(t.path("RoleArn").asText(null));
+                target.setRoleArn(JsonNodes.asText(t.path("RoleArn"), null));
                 target.setInputTransformer(InputTransformer.fromJson(t.path("InputTransformer")));
                 JsonNode kinesisParamsNode = t.path("KinesisParameters");
                 if (kinesisParamsNode.isObject()) {
@@ -277,7 +278,7 @@ public class EventBridgeHandler {
                 }
                 JsonNode sqsParamsNode = t.path("SqsParameters");
                 if (!sqsParamsNode.isMissingNode() && sqsParamsNode.isObject()) {
-                    String messageGroupId = sqsParamsNode.path("MessageGroupId").asText(null);
+                    String messageGroupId = JsonNodes.asText(sqsParamsNode.path("MessageGroupId"), null);
                     if (messageGroupId != null) {
                         SqsParameters sqsParameters = new SqsParameters();
                         sqsParameters.setMessageGroupId(messageGroupId);
@@ -325,17 +326,18 @@ public class EventBridgeHandler {
     }
 
     private Response handleRemoveTargets(JsonNode request, String region) {
-        String ruleName = request.path("Rule").asText(null);
-        String busName = request.path("EventBusName").asText(null);
+        String ruleName = JsonNodes.asText(request.path("Rule"), null);
+        String busName = JsonNodes.asText(request.path("EventBusName"), null);
         List<String> ids = new ArrayList<>();
         JsonNode idsNode = request.path("Ids");
         if (idsNode.isArray()) {
             for (JsonNode id : idsNode) {
-                ids.add(id.asText());
+                ids.add(JsonNodes.asText(id));
             }
         }
         EventBridgeService.RemoveTargetsResult result =
-                eventBridgeService.removeTargets(ruleName, busName, ids, region);
+                eventBridgeService.removeTargets(ruleName, busName, ids, JsonNodes.asBoolean(request.path("Force"), false),
+                        region);
         ObjectNode response = objectMapper.createObjectNode();
         response.put("SuccessfulEntryCount", result.successfulCount());
         response.put("FailedEntryCount", result.failedCount());
@@ -364,15 +366,15 @@ public class EventBridgeHandler {
         if (value.isMissingNode() || value.isNull()) {
             return null;
         }
-        if (!value.isTextual()) {
+        if (!value.isString()) {
             throw new AwsException("SerializationException", field + " must be a string.", 400);
         }
-        return value.textValue();
+        return value.stringValue(null);
     }
 
     private Response handleListTargetsByRule(JsonNode request, String region) {
-        String ruleName = request.path("Rule").asText(null);
-        String busName = request.path("EventBusName").asText(null);
+        String ruleName = JsonNodes.asText(request.path("Rule"), null);
+        String busName = JsonNodes.asText(request.path("EventBusName"), null);
         List<Target> targets = eventBridgeService.listTargetsByRule(ruleName, busName, region);
         ObjectNode response = objectMapper.createObjectNode();
         ArrayNode targetsArray = response.putArray("Targets");
@@ -436,16 +438,16 @@ public class EventBridgeHandler {
             for (JsonNode entryNode : entriesNode) {
                 Map<String, Object> entry = new HashMap<>();
                 if (!entryNode.path("EventBusName").isMissingNode()) {
-                    entry.put("EventBusName", entryNode.path("EventBusName").asText(null));
+                    entry.put("EventBusName", JsonNodes.asText(entryNode.path("EventBusName"), null));
                 }
                 if (!entryNode.path("Source").isMissingNode()) {
-                    entry.put("Source", entryNode.path("Source").asText(null));
+                    entry.put("Source", JsonNodes.asText(entryNode.path("Source"), null));
                 }
                 if (!entryNode.path("DetailType").isMissingNode()) {
-                    entry.put("DetailType", entryNode.path("DetailType").asText(null));
+                    entry.put("DetailType", JsonNodes.asText(entryNode.path("DetailType"), null));
                 }
                 if (!entryNode.path("Detail").isMissingNode()) {
-                    entry.put("Detail", entryNode.path("Detail").asText(null));
+                    entry.put("Detail", JsonNodes.asText(entryNode.path("Detail"), null));
                 }
                 if (!entryNode.path("Resources").isMissingNode()) {
                     entry.put("Resources", entryNode.path("Resources"));
@@ -470,8 +472,8 @@ public class EventBridgeHandler {
     }
 
     private Response handleTestEventPattern(JsonNode request) {
-        String eventPattern = request.path("EventPattern").asText(null);
-        String event = request.path("Event").asText(null);
+        String eventPattern = JsonNodes.asText(request.path("EventPattern"), null);
+        String event = JsonNodes.asText(request.path("Event"), null);
         boolean result = eventBridgeService.testEventPattern(eventPattern, event);
         ObjectNode response = objectMapper.createObjectNode();
         response.put("Result", result);
@@ -479,7 +481,7 @@ public class EventBridgeHandler {
     }
 
     private Response handleListTagsForResource(JsonNode request, String region) {
-        String resourceArn = request.path("ResourceARN").asText(null);
+        String resourceArn = JsonNodes.asText(request.path("ResourceARN"), null);
         if (resourceArn == null || resourceArn.isBlank()) {
             throw new AwsException("InvalidParameterValue", "ResourceARN is required.", 400);
         }
@@ -496,7 +498,7 @@ public class EventBridgeHandler {
     }
 
     private Response handleTagResource(JsonNode request, String region) {
-        String resourceArn = request.path("ResourceARN").asText(null);
+        String resourceArn = JsonNodes.asText(request.path("ResourceARN"), null);
         if (resourceArn == null || resourceArn.isBlank()) {
             throw new AwsException("InvalidParameterValue", "ResourceARN is required.", 400);
         }
@@ -506,22 +508,22 @@ public class EventBridgeHandler {
     }
 
     private Response handleUntagResource(JsonNode request, String region) {
-        String resourceArn = request.path("ResourceARN").asText(null);
+        String resourceArn = JsonNodes.asText(request.path("ResourceARN"), null);
         if (resourceArn == null || resourceArn.isBlank()) {
             throw new AwsException("InvalidParameterValue", "ResourceARN is required.", 400);
         }
         List<String> tagKeys = new ArrayList<>();
-        request.path("TagKeys").forEach(k -> tagKeys.add(k.asText()));
+        request.path("TagKeys").forEach(k -> tagKeys.add(JsonNodes.asText(k)));
         eventBridgeService.untagResource(resourceArn, tagKeys, region);
         return Response.ok(objectMapper.createObjectNode()).build();
     }
 
     private Response handlePutPermission(JsonNode request, String region) {
-        String busName = request.path("EventBusName").asText(null);
-        String action = request.path("Action").asText(null);
-        String principal = request.path("Principal").asText(null);
-        String statementId = request.path("StatementId").asText(null);
-        String policy = request.path("Policy").asText(null);
+        String busName = JsonNodes.asText(request.path("EventBusName"), null);
+        String action = JsonNodes.asText(request.path("Action"), null);
+        String principal = JsonNodes.asText(request.path("Principal"), null);
+        String statementId = JsonNodes.asText(request.path("StatementId"), null);
+        String policy = JsonNodes.asText(request.path("Policy"), null);
         JsonNode conditionNode = request.path("Condition");
         String conditionJson = conditionNode.isMissingNode() || conditionNode.isNull()
                 ? null : conditionNode.toString();
@@ -531,9 +533,9 @@ public class EventBridgeHandler {
     }
 
     private Response handleRemovePermission(JsonNode request, String region) {
-        String busName = request.path("EventBusName").asText(null);
-        String statementId = request.path("StatementId").asText(null);
-        boolean removeAll = request.path("RemoveAllPermissions").asBoolean(false);
+        String busName = JsonNodes.asText(request.path("EventBusName"), null);
+        String statementId = JsonNodes.asText(request.path("StatementId"), null);
+        boolean removeAll = JsonNodes.asBoolean(request.path("RemoveAllPermissions"), false);
         eventBridgeService.removePermission(busName, statementId, removeAll, region);
         return Response.ok(objectMapper.createObjectNode()).build();
     }
@@ -541,11 +543,11 @@ public class EventBridgeHandler {
     // ──────────────────────────── Archives ────────────────────────────
 
     private Response handleCreateArchive(JsonNode request, String region) {
-        String archiveName = request.path("ArchiveName").asText(null);
-        String eventSourceArn = request.path("EventSourceArn").asText(null);
-        String description = request.path("Description").asText(null);
-        String eventPattern = request.path("EventPattern").asText(null);
-        int retentionDays = request.path("RetentionDays").asInt(0);
+        String archiveName = JsonNodes.asText(request.path("ArchiveName"), null);
+        String eventSourceArn = JsonNodes.asText(request.path("EventSourceArn"), null);
+        String description = JsonNodes.asText(request.path("Description"), null);
+        String eventPattern = JsonNodes.asText(request.path("EventPattern"), null);
+        int retentionDays = JsonNodes.asInt(request.path("RetentionDays"), 0);
         Archive archive = eventBridgeService.createArchive(
                 archiveName, eventSourceArn, description, eventPattern, retentionDays, region);
         ObjectNode response = objectMapper.createObjectNode();
@@ -556,17 +558,17 @@ public class EventBridgeHandler {
     }
 
     private Response handleDescribeArchive(JsonNode request, String region) {
-        String archiveName = request.path("ArchiveName").asText(null);
+        String archiveName = JsonNodes.asText(request.path("ArchiveName"), null);
         Archive archive = eventBridgeService.describeArchive(archiveName, region);
         return Response.ok(buildArchiveNode(archive, true)).build();
     }
 
     private Response handleUpdateArchive(JsonNode request, String region) {
-        String archiveName = request.path("ArchiveName").asText(null);
-        String description = request.path("Description").asText(null);
-        String eventPattern = request.path("EventPattern").asText(null);
+        String archiveName = JsonNodes.asText(request.path("ArchiveName"), null);
+        String description = JsonNodes.asText(request.path("Description"), null);
+        String eventPattern = JsonNodes.asText(request.path("EventPattern"), null);
         Integer retentionDays = request.hasNonNull("RetentionDays")
-                ? request.get("RetentionDays").asInt() : null;
+                ? JsonNodes.asInt(request.get("RetentionDays"), 0) : null;
         Archive archive = eventBridgeService.updateArchive(
                 archiveName, description, eventPattern, retentionDays, region);
         ObjectNode response = objectMapper.createObjectNode();
@@ -577,15 +579,15 @@ public class EventBridgeHandler {
     }
 
     private Response handleDeleteArchive(JsonNode request, String region) {
-        String archiveName = request.path("ArchiveName").asText(null);
+        String archiveName = JsonNodes.asText(request.path("ArchiveName"), null);
         eventBridgeService.deleteArchive(archiveName, region);
         return Response.ok(objectMapper.createObjectNode()).build();
     }
 
     private Response handleListArchives(JsonNode request, String region) {
-        String namePrefix = request.path("NamePrefix").asText(null);
-        String eventSourceArn = request.path("EventSourceArn").asText(null);
-        ArchiveState state = parseArchiveState(request.path("State").asText(null));
+        String namePrefix = JsonNodes.asText(request.path("NamePrefix"), null);
+        String eventSourceArn = JsonNodes.asText(request.path("EventSourceArn"), null);
+        ArchiveState state = parseArchiveState(JsonNodes.asText(request.path("State"), null));
         List<Archive> archives = eventBridgeService.listArchives(namePrefix, eventSourceArn, state, region);
         ObjectNode response = objectMapper.createObjectNode();
         ArrayNode archivesArray = response.putArray("Archives");
@@ -599,12 +601,12 @@ public class EventBridgeHandler {
 
     private Response handleCreateConnection(JsonNode request, String region) {
         Connection connection = eventBridgeService.createConnection(
-                request.path("Name").asText(null),
-                request.path("Description").asText(null),
-                request.path("AuthorizationType").asText(null),
+                JsonNodes.asText(request.path("Name"), null),
+                JsonNodes.asText(request.path("Description"), null),
+                JsonNodes.asText(request.path("AuthorizationType"), null),
                 objectAsJson(request.path("AuthParameters")),
                 objectAsJson(request.path("InvocationConnectivityParameters")),
-                request.path("KmsKeyIdentifier").asText(null),
+                JsonNodes.asText(request.path("KmsKeyIdentifier"), null),
                 region);
         ObjectNode response = objectMapper.createObjectNode();
         response.put("ConnectionArn", connection.getConnectionArn());
@@ -615,19 +617,19 @@ public class EventBridgeHandler {
     }
 
     private Response handleDescribeConnection(JsonNode request, String region) {
-        String name = request.path("Name").asText(null);
+        String name = JsonNodes.asText(request.path("Name"), null);
         Connection connection = eventBridgeService.describeConnection(name, region);
         return Response.ok(buildConnectionNode(connection, true)).build();
     }
 
     private Response handleUpdateConnection(JsonNode request, String region) {
         Connection connection = eventBridgeService.updateConnection(
-                request.path("Name").asText(null),
-                request.path("Description").asText(null),
-                request.path("AuthorizationType").asText(null),
+                JsonNodes.asText(request.path("Name"), null),
+                JsonNodes.asText(request.path("Description"), null),
+                JsonNodes.asText(request.path("AuthorizationType"), null),
                 objectAsJson(request.path("AuthParameters")),
                 objectAsJson(request.path("InvocationConnectivityParameters")),
-                request.path("KmsKeyIdentifier").asText(null),
+                JsonNodes.asText(request.path("KmsKeyIdentifier"), null),
                 region);
         ObjectNode response = objectMapper.createObjectNode();
         response.put("ConnectionArn", connection.getConnectionArn());
@@ -639,7 +641,7 @@ public class EventBridgeHandler {
     }
 
     private Response handleDeleteConnection(JsonNode request, String region) {
-        String name = request.path("Name").asText(null);
+        String name = JsonNodes.asText(request.path("Name"), null);
         Connection connection = eventBridgeService.deleteConnection(name, region);
         ObjectNode response = objectMapper.createObjectNode();
         response.put("ConnectionArn", connection.getConnectionArn());
@@ -651,8 +653,8 @@ public class EventBridgeHandler {
     }
 
     private Response handleListConnections(JsonNode request, String region) {
-        String namePrefix = request.path("NamePrefix").asText(null);
-        ConnectionState state = parseConnectionState(request.path("ConnectionState").asText(null));
+        String namePrefix = JsonNodes.asText(request.path("NamePrefix"), null);
+        ConnectionState state = parseConnectionState(JsonNodes.asText(request.path("ConnectionState"), null));
         Integer limit = readLimit(request.path("Limit"));
         String nextToken = Pagination.parseNextToken(request, "NextToken", "SerializationException");
         PaginatedResult<Connection> page = eventBridgeService.listConnections(namePrefix, state, limit, nextToken, region);
@@ -670,13 +672,13 @@ public class EventBridgeHandler {
     // ──────────────────────────── Api Destinations ────────────────────────────
 
     private Response handleCreateApiDestination(JsonNode request, String region) {
-        String name = request.path("Name").asText(null);
-        String description = request.path("Description").asText(null);
-        String connectionArn = request.path("ConnectionArn").asText(null);
-        String invocationEndpoint = request.path("InvocationEndpoint").asText(null);
-        String httpMethod = request.path("HttpMethod").asText(null);
+        String name = JsonNodes.asText(request.path("Name"), null);
+        String description = JsonNodes.asText(request.path("Description"), null);
+        String connectionArn = JsonNodes.asText(request.path("ConnectionArn"), null);
+        String invocationEndpoint = JsonNodes.asText(request.path("InvocationEndpoint"), null);
+        String httpMethod = JsonNodes.asText(request.path("HttpMethod"), null);
         Integer invocationRateLimitPerSecond = request.hasNonNull("InvocationRateLimitPerSecond")
-                ? request.path("InvocationRateLimitPerSecond").asInt() : null;
+                ? JsonNodes.asInt(request.path("InvocationRateLimitPerSecond"), 0) : null;
 
         ApiDestination destination = eventBridgeService.createApiDestination(
                 name, description, connectionArn, invocationEndpoint,
@@ -694,19 +696,19 @@ public class EventBridgeHandler {
     }
 
     private Response handleDescribeApiDestination(JsonNode request, String region) {
-        String name = request.path("Name").asText(null);
+        String name = JsonNodes.asText(request.path("Name"), null);
         ApiDestination destination = eventBridgeService.describeApiDestination(name, region);
         return Response.ok(buildApiDestinationNode(destination, true)).build();
     }
 
     private Response handleUpdateApiDestination(JsonNode request, String region) {
-        String name = request.path("Name").asText(null);
-        String description = request.has("Description") ? request.path("Description").asText(null) : null;
-        String connectionArn = request.has("ConnectionArn") ? request.path("ConnectionArn").asText(null) : null;
-        String invocationEndpoint = request.has("InvocationEndpoint") ? request.path("InvocationEndpoint").asText(null) : null;
-        String httpMethod = request.has("HttpMethod") ? request.path("HttpMethod").asText(null) : null;
+        String name = JsonNodes.asText(request.path("Name"), null);
+        String description = request.has("Description") ? JsonNodes.asText(request.path("Description"), null) : null;
+        String connectionArn = request.has("ConnectionArn") ? JsonNodes.asText(request.path("ConnectionArn"), null) : null;
+        String invocationEndpoint = request.has("InvocationEndpoint") ? JsonNodes.asText(request.path("InvocationEndpoint"), null) : null;
+        String httpMethod = request.has("HttpMethod") ? JsonNodes.asText(request.path("HttpMethod"), null) : null;
         Integer invocationRateLimitPerSecond = request.hasNonNull("InvocationRateLimitPerSecond")
-                ? request.path("InvocationRateLimitPerSecond").asInt() : null;
+                ? JsonNodes.asInt(request.path("InvocationRateLimitPerSecond"), 0) : null;
 
         ApiDestination destination = eventBridgeService.updateApiDestination(
                 name, description, connectionArn, invocationEndpoint,
@@ -715,16 +717,16 @@ public class EventBridgeHandler {
     }
 
     private Response handleDeleteApiDestination(JsonNode request, String region) {
-        String name = request.path("Name").asText(null);
+        String name = JsonNodes.asText(request.path("Name"), null);
         eventBridgeService.deleteApiDestination(name, region);
         return Response.ok(objectMapper.createObjectNode()).build();
     }
 
     private Response handleListApiDestinations(JsonNode request, String region) {
-        String namePrefix = request.path("NamePrefix").asText(null);
-        String connectionArn = request.path("ConnectionArn").asText(null);
-        String nextToken = request.path("NextToken").asText(null);
-        int limit = request.hasNonNull("Limit") ? request.path("Limit").asInt() : 100;
+        String namePrefix = JsonNodes.asText(request.path("NamePrefix"), null);
+        String connectionArn = JsonNodes.asText(request.path("ConnectionArn"), null);
+        String nextToken = JsonNodes.asText(request.path("NextToken"), null);
+        int limit = request.hasNonNull("Limit") ? JsonNodes.asInt(request.path("Limit"), 0) : 100;
         if (limit < 1 || limit > 100) {
             throw new AwsException("ValidationException", "Limit must be between 1 and 100.", 400);
         }
@@ -770,12 +772,12 @@ public class EventBridgeHandler {
     // ──────────────────────────── Replays ────────────────────────────
 
     private Response handleStartReplay(JsonNode request, String region) {
-        String replayName = request.path("ReplayName").asText(null);
-        String description = request.path("Description").asText(null);
-        String eventSourceArn = request.path("EventSourceArn").asText(null);
+        String replayName = JsonNodes.asText(request.path("ReplayName"), null);
+        String description = JsonNodes.asText(request.path("Description"), null);
+        String eventSourceArn = JsonNodes.asText(request.path("EventSourceArn"), null);
         Instant eventStartTime = parseTimestamp(request.path("EventStartTime"));
         Instant eventEndTime = parseTimestamp(request.path("EventEndTime"));
-        String destinationArn = request.path("Destination").path("Arn").asText(null);
+        String destinationArn = JsonNodes.asText(request.path("Destination").path("Arn"), null);
         Replay replay = eventBridgeService.startReplay(
                 replayName, description, eventSourceArn,
                 eventStartTime, eventEndTime, destinationArn, region);
@@ -787,13 +789,13 @@ public class EventBridgeHandler {
     }
 
     private Response handleDescribeReplay(JsonNode request, String region) {
-        String replayName = request.path("ReplayName").asText(null);
+        String replayName = JsonNodes.asText(request.path("ReplayName"), null);
         Replay replay = eventBridgeService.describeReplay(replayName, region);
         return Response.ok(buildReplayNode(replay, true)).build();
     }
 
     private Response handleCancelReplay(JsonNode request, String region) {
-        String replayName = request.path("ReplayName").asText(null);
+        String replayName = JsonNodes.asText(request.path("ReplayName"), null);
         Replay replay = eventBridgeService.cancelReplay(replayName, region);
         ObjectNode response = objectMapper.createObjectNode();
         response.put("ReplayArn", replay.getReplayArn());
@@ -805,9 +807,9 @@ public class EventBridgeHandler {
     }
 
     private Response handleListReplays(JsonNode request, String region) {
-        String namePrefix = request.path("NamePrefix").asText(null);
-        String eventSourceArn = request.path("EventSourceArn").asText(null);
-        ReplayState state = parseReplayState(request.path("State").asText(null));
+        String namePrefix = JsonNodes.asText(request.path("NamePrefix"), null);
+        String eventSourceArn = JsonNodes.asText(request.path("EventSourceArn"), null);
+        ReplayState state = parseReplayState(JsonNodes.asText(request.path("State"), null));
         List<Replay> replays = eventBridgeService.listReplays(namePrefix, eventSourceArn, state, region);
         ObjectNode response = objectMapper.createObjectNode();
         ArrayNode replaysArray = response.putArray("Replays");
@@ -876,6 +878,9 @@ public class EventBridgeHandler {
         if (rule.getRoleArn() != null) {
             node.put("RoleArn", rule.getRoleArn());
         }
+        if (rule.getManagedBy() != null) {
+            node.put("ManagedBy", rule.getManagedBy());
+        }
         return node;
     }
 
@@ -893,8 +898,8 @@ public class EventBridgeHandler {
         Map<String, String> tags = new HashMap<>();
         if (tagsNode != null && tagsNode.isArray()) {
             for (JsonNode tag : tagsNode) {
-                String key = tag.path("Key").asText(null);
-                String value = tag.path("Value").asText(null);
+                String key = JsonNodes.asText(tag.path("Key"), null);
+                String value = JsonNodes.asText(tag.path("Value"), null);
                 if (key != null) {
                     tags.put(key, value);
                 }
@@ -1000,7 +1005,7 @@ public class EventBridgeHandler {
         for (String field : List.of("BodyParameters", "HeaderParameters", "QueryStringParameters")) {
             for (JsonNode parameter : httpParameters.path(field)) {
                 // IsValueSecret is optional; an omitted flag means "treat as secret" on AWS.
-                if (parameter instanceof ObjectNode param && param.path("IsValueSecret").asBoolean(true)) {
+                if (parameter instanceof ObjectNode param && JsonNodes.asBoolean(param.path("IsValueSecret"), true)) {
                     param.put("Value", "*");
                 }
             }
@@ -1091,10 +1096,10 @@ public class EventBridgeHandler {
     private Instant parseTimestamp(JsonNode node) {
         if (node == null || node.isMissingNode() || node.isNull()) return null;
         if (node.isNumber()) {
-            return Instant.ofEpochSecond(node.asLong());
+            return Instant.ofEpochSecond(JsonNodes.asLong(node, 0L));
         }
         try {
-            return Instant.parse(node.asText());
+            return Instant.parse(JsonNodes.asText(node));
         } catch (Exception e) {
             return null;
         }

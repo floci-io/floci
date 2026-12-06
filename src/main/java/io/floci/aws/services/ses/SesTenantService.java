@@ -1,19 +1,20 @@
 package io.floci.aws.services.ses;
 
-import com.fasterxml.jackson.core.type.TypeReference;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.PaginatedResult;
 import io.floci.aws.core.common.SmithyValidationErrors;
-import io.floci.aws.core.storage.StorageBackend;
+import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
 import io.floci.aws.services.ses.model.Tag;
 import io.floci.aws.services.ses.model.Tenant;
 import io.floci.aws.services.ses.model.TenantResourceAssociation;
 import io.floci.aws.services.ses.model.TenantSuppressionAttributes;
+import io.floci.core.storage.StorageBackend;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
+import tools.jackson.core.type.TypeReference;
 
 import java.security.SecureRandom;
 import java.time.Clock;
@@ -220,6 +221,16 @@ public class SesTenantService implements SesTaggable {
         LOG.infov("Deleted SES tenant {0} in region {1}", tenantName, region);
     }
 
+    /**
+     * The ARN of the tenant named {@code tenantName} in {@code region} of {@code accountId}, read in place; empty when
+     * there is none. A tenant's ARN ends in the id this service mints, which a request naming the tenant by its name
+     * leaves out, so IAM reads it here, before the request is allowed, and must leave the store as it is.
+     */
+    public Optional<String> storedArn(String tenantName, String region, String accountId) {
+        return AccountAwareStorageBackend.readInAccount(tenantStore, accountId, tenantKey(region, tenantName))
+                .map(Tenant::tenantArn);
+    }
+
     /** Reads a tenant without throwing, so later phases (associations, tenant-scoped send) can check
      * existence through the facade without duplicating the key derivation. */
     public Optional<Tenant> find(String tenantName, String region) {
@@ -276,6 +287,17 @@ public class SesTenantService implements SesTaggable {
             return new TenantTagArn(slash < 0 ? null : resourceRemainder.substring(0, slash),
                     slash < 0 ? resourceRemainder : resourceRemainder.substring(slash + 1));
         }
+    }
+
+    /**
+     * {@inheritDoc}
+     *
+     * <p>A tenant is found by a scan of the caller's own entries, as {@link #listTags} finds it, which moves nothing;
+     * the caller is the account the ARN names, which {@link SesService#storedTags} checks before asking.
+     */
+    @Override
+    public List<Tag> storedTags(String resourceRemainder, String region, String accountId) {
+        return listTags(resourceRemainder, region);
     }
 
     /** The ARN-dispatched tag operations; {@code resourceRemainder} is the ARN's {@code <name>/<tenantId>} part. */

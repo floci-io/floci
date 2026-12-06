@@ -1,14 +1,15 @@
 package io.floci.aws.services.cloudformation.provisioners;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ObjectNode;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.services.cloudformation.model.StackResource;
 import io.floci.aws.services.iot.IotService;
 import io.floci.aws.services.iot.model.IotPolicy;
 import org.junit.jupiter.api.Test;
 import org.mockito.InOrder;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.util.List;
 import java.util.Map;
@@ -52,7 +53,7 @@ class IotPolicyCfnProvisionerTest {
 
     private final IotService iot = mock(IotService.class);
     private final IotCfnProvisioner provisioner = new IotCfnProvisioner(iot);
-    private final ObjectMapper mapper = new ObjectMapper();
+    private final ObjectMapper mapper = JacksonConfig.jsonMapper();
 
     private static IotPolicy policy(String name, String document) {
         IotPolicy policy = new IotPolicy();
@@ -207,8 +208,11 @@ class IotPolicyCfnProvisionerTest {
         when(iot.createPolicy("renamed", DOCUMENT, REGION)).thenReturn(policy("renamed", DOCUMENT));
         when(iot.listTargetsForPolicy("device-policy", REGION)).thenReturn(Set.of("arn:aws:iot:us-east-1:000000000000:cert/abc"));
         StackResource r = resource(TYPE, "Policy");
+        r.setPhysicalId("device-policy");
 
-        provisioner.provision(r, props("renamed", document(), null), ctx("device-policy"));
+        provisioner.provision(r, props("renamed", document(), null),
+                ctx("device-policy", props("device-policy", document(), null)));
+        provisioner.completeUpdate(r);
 
         InOrder inOrder = inOrder(iot);
         inOrder.verify(iot).createPolicy("renamed", DOCUMENT, REGION);
@@ -227,10 +231,14 @@ class IotPolicyCfnProvisionerTest {
         when(iot.createPolicy("renamed", DOCUMENT, REGION)).thenReturn(policy("renamed", DOCUMENT));
         doThrow(new AwsException("InternalFailureException", "storage", 500)).when(iot).deletePolicy("device-policy", REGION);
         StackResource r = resource(TYPE, "Policy");
+        r.setPhysicalId("device-policy");
 
-        assertDoesNotThrow(() -> provisioner.provision(r, props("renamed", document(), null), ctx("device-policy")));
+        assertDoesNotThrow(() -> provisioner.provision(r, props("renamed", document(), null),
+                ctx("device-policy", props("device-policy", document(), null))));
+        assertDoesNotThrow(() -> provisioner.completeUpdate(r));
 
         assertEquals("renamed", r.getPhysicalId());
+        verify(iot).deletePolicy("device-policy", REGION);
         verify(iot, never()).deletePolicy("renamed", REGION);
     }
 
@@ -241,7 +249,8 @@ class IotPolicyCfnProvisionerTest {
         StackResource r = resource(TYPE, "Policy");
         ObjectNode props = props("renamed", document(), Map.of("env", "test"));
 
-        AwsException e = assertThrows(AwsException.class, () -> provisioner.provision(r, props, ctx("device-policy")));
+        AwsException e = assertThrows(AwsException.class, () -> provisioner.provision(r, props,
+                ctx("device-policy", props("device-policy", document(), null))));
 
         assertEquals("InternalFailureException", e.getErrorCode());
         verify(iot).deletePolicy("renamed", REGION);
@@ -256,7 +265,8 @@ class IotPolicyCfnProvisionerTest {
         StackResource r = resource(TYPE, "Policy");
         ObjectNode props = props("renamed", document(), Map.of("env", "test"));
 
-        AwsException e = assertThrows(AwsException.class, () -> provisioner.provision(r, props, ctx("device-policy")));
+        AwsException e = assertThrows(AwsException.class, () -> provisioner.provision(r, props,
+                ctx("device-policy", props("device-policy", document(), null))));
 
         assertEquals("InternalFailureException", e.getErrorCode());
         assertEquals(1, e.getSuppressed().length);

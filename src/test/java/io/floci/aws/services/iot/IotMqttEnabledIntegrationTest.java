@@ -1,8 +1,6 @@
 package io.floci.aws.services.iot;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ObjectNode;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.testing.IotDataRequests;
 import io.floci.aws.testing.IotMqttTlsProfile;
 import io.floci.aws.testing.PartitionCleanup;
@@ -28,6 +26,9 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.RegisterExtension;
 import software.amazon.awssdk.core.SdkBytes;
 import software.amazon.awssdk.services.iotdataplane.IotDataPlaneClient;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
@@ -38,6 +39,7 @@ import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.Comparator;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
@@ -63,7 +65,7 @@ class IotMqttEnabledIntegrationTest {
 
     static final int AWS_MAX_PAYLOAD = 128 * 1024;
     private static final String BROKER_URI = "tcp://127.0.0.1:" + IotMqttTlsProfile.PLAIN_PORT;
-    private static final ObjectMapper OBJECT_MAPPER = new ObjectMapper();
+    private static final ObjectMapper OBJECT_MAPPER = JacksonConfig.jsonMapper();
     private static final String BUILDING_RULE_SQL = "SELECT *, topic() AS topic, clientid() AS cid "
             + "FROM '$aws/things/+/shadow/name/building/update/accepted' WHERE endswith(clientToken, 'inbound')";
     private static final String TKLOCAL_CONNECTED_SQL =
@@ -210,6 +212,87 @@ class IotMqttEnabledIntegrationTest {
         awaitPublishedEvent(topic, payload);
     }
 
+    /** As documented for AWS IoT: one member of a shared subscription group gets each message. */
+    @Test
+    void sharedSubscriptionGroupGetsEachPublishOnceWhileAPlainSubscriberGetsEveryOne() throws Exception {
+        String topic = "shared/" + uniqueClientId("group") + "/events";
+        String sharedFilter = "$share/workers/" + topic;
+        String markerTopic = topic + "/done";
+        List<String> sent = new ArrayList<>();
+        for (int i = 0; i < 20; i++) {
+            sent.add(Integer.toString(i));
+        }
+
+        try (MqttTestClient first = connectMqtt("shared-first");
+             MqttTestClient second = connectMqtt("shared-second");
+             MqttTestClient plain = connectMqtt("shared-plain")) {
+            for (MqttTestClient member : List.of(first, second)) {
+                member.subscribe(sharedFilter);
+                member.subscribe(markerTopic);
+            }
+            plain.subscribe(topic);
+
+            try (MqttTestClient publisher = connectMqtt("shared-pub")) {
+                for (String message : sent) {
+                    publisher.publish(topic, json(message));
+                }
+                publisher.publish(markerTopic, json("done"));
+            }
+
+            for (String message : sent) {
+                plain.assertNextPublish(topic, json(message));
+            }
+            // Each member's copies arrive in publish order, so its marker comes after its share.
+            List<String> shared = new ArrayList<>();
+            for (MqttTestClient member : List.of(first, second)) {
+                for (MqttPublish publish : member.takePublishesUntil(markerTopic)) {
+                    assertEquals(topic, publish.topic());
+                    shared.add(new String(publish.payload(), StandardCharsets.UTF_8));
+                }
+            }
+            shared.sort(Comparator.comparingInt(Integer::parseInt));
+            assertEquals(sent, shared);
+        }
+    }
+
+    @Test
+    void eachSharedSubscriptionGroupGetsItsOwnCopy() throws Exception {
+        String topic = "shared/" + uniqueClientId("groups") + "/events";
+        byte[] payload = json("{}");
+
+        try (MqttTestClient alpha = connectMqtt("shared-alpha");
+             MqttTestClient beta = connectMqtt("shared-beta")) {
+            alpha.subscribe("$share/alpha/shared/+/events");
+            beta.subscribe("$share/beta/" + topic);
+
+            try (MqttTestClient publisher = connectMqtt("shared-groups-pub")) {
+                publisher.publish(topic, payload);
+            }
+
+            alpha.assertNextPublish(topic, payload);
+            beta.assertNextPublish(topic, payload);
+        }
+    }
+
+    /**
+     * As documented for AWS IoT: a share name is required and is at most 128 characters. Paho refuses a
+     * + or # in it before sending, so {@code IotMqttBrokerServiceTest} covers those.
+     */
+    @Test
+    void subscribeRefusesASharedSubscriptionWithoutAValidShareName() throws Exception {
+        List<String> invalid = List.of(
+                "$share/devices",
+                "$share//devices/#",
+                "$share/" + "s".repeat(129) + "/devices/#");
+
+        try (MqttTestClient client = connectMqtt("shared-invalid")) {
+            for (String filter : invalid) {
+                assertThrows(MqttException.class, () -> client.subscribe(filter), filter);
+            }
+            client.subscribe("$share/" + "s".repeat(128) + "/devices/#");
+        }
+    }
+
     /** Measured on AWS IoT: a data plane Publish reaches every matching subscriber and runs the matching rule once. */
     @Test
     void dataPlanePublishReachesAWildcardSubscriberAndFiresItsRuleOnce() throws Exception {
@@ -230,7 +313,7 @@ class IotMqttEnabledIntegrationTest {
             assertFalse(received.retained(), "a live copy carries RETAIN 0");
             List<JsonNode> fired = awaitMessages(queueUrl, 1);
             assertEquals(1, fired.size(), "the rule fired once: " + fired);
-            assertEquals("on", fired.get(0).path("cmd").asText());
+            assertEquals("on", fired.get(0).path("cmd").asString());
         } finally {
             deleteRule(rule);
         }
@@ -387,8 +470,8 @@ class IotMqttEnabledIntegrationTest {
             MqttPublish accepted = subscriber.takePublish();
             JsonNode payload = readJson(accepted.payload());
             assertEquals("$aws/things/phase7Thing/shadow/update/accepted", accepted.topic());
-            assertEquals("blue", payload.path("state").path("desired").path("color").asText());
-            assertEquals("token-1", payload.path("clientToken").asText());
+            assertEquals("blue", payload.path("state").path("desired").path("color").asString());
+            assertEquals("token-1", payload.path("clientToken").asString());
         }
     }
 
@@ -406,8 +489,8 @@ class IotMqttEnabledIntegrationTest {
             MqttPublish accepted = subscriber.takePublish();
             JsonNode payload = readJson(accepted.payload());
             assertEquals("$aws/things/phase7Mqtt5Thing/shadow/update/accepted", accepted.topic());
-            assertEquals("purple", payload.path("state").path("desired").path("color").asText());
-            assertEquals("mqtt5-token", payload.path("clientToken").asText());
+            assertEquals("purple", payload.path("state").path("desired").path("color").asString());
+            assertEquals("mqtt5-token", payload.path("clientToken").asString());
         }
     }
 
@@ -426,7 +509,7 @@ class IotMqttEnabledIntegrationTest {
             assertEquals("$aws/things/phase7Thing/shadow/update/rejected", rejected.topic());
             assertEquals(400, payload.path("code").asInt());
             assertTrue(payload.path("code").isInt(), payload.toString());
-            assertEquals("Invalid JSON", payload.path("message").asText());
+            assertEquals("Invalid JSON", payload.path("message").asString());
         }
     }
 
@@ -444,7 +527,7 @@ class IotMqttEnabledIntegrationTest {
                 JsonNode getPayload = readJson(getAccepted.payload());
                 assertEquals("$aws/things/phase7GetDelete/shadow/get/accepted", getAccepted.topic());
                 assertTrue(getPayload.path("state").path("reported").path("online").asBoolean());
-                assertEquals("get-token", getPayload.path("clientToken").asText());
+                assertEquals("get-token", getPayload.path("clientToken").asString());
 
                 publisher.publish("$aws/things/phase7GetDelete/shadow/delete", json("{\"clientToken\":\"delete-token\"}"));
                 MqttPublish deleteAccepted = subscriber.takePublish();
@@ -452,7 +535,7 @@ class IotMqttEnabledIntegrationTest {
                 assertEquals("$aws/things/phase7GetDelete/shadow/delete/accepted", deleteAccepted.topic());
                 assertEquals(getPayload.path("version").asLong(), deletePayload.path("version").asLong());
                 assertTrue(deletePayload.path("timestamp").isNumber(), deletePayload.toString());
-                assertEquals("delete-token", deletePayload.path("clientToken").asText());
+                assertEquals("delete-token", deletePayload.path("clientToken").asString());
                 assertTrue(deletePayload.path("state").isMissingNode(), deletePayload.toString());
             }
         }
@@ -484,9 +567,9 @@ class IotMqttEnabledIntegrationTest {
                 JsonNode deltaPayload = readJson(delta.payload());
                 assertEquals("$aws/things/phase7Documents/shadow/update/documents", documents.topic());
                 assertEquals("$aws/things/phase7Documents/shadow/update/delta", delta.topic());
-                assertEquals("red", documentsPayload.path("previous").path("state").path("reported").path("color").asText());
-                assertEquals("blue", documentsPayload.path("current").path("state").path("desired").path("color").asText());
-                assertEquals("blue", deltaPayload.path("state").path("color").asText());
+                assertEquals("red", documentsPayload.path("previous").path("state").path("reported").path("color").asString());
+                assertEquals("blue", documentsPayload.path("current").path("state").path("desired").path("color").asString());
+                assertEquals("blue", deltaPayload.path("state").path("color").asString());
             }
         }
     }
@@ -509,15 +592,15 @@ class IotMqttEnabledIntegrationTest {
                 MqttPublish updateAccepted = subscriber.takePublish();
                 JsonNode updatePayload = readJson(updateAccepted.payload());
                 assertEquals(updateTopic + "/accepted", updateAccepted.topic());
-                assertEquals("auto", updatePayload.path("state").path("desired").path("mode").asText());
-                assertEquals("named-update", updatePayload.path("clientToken").asText());
+                assertEquals("auto", updatePayload.path("state").path("desired").path("mode").asString());
+                assertEquals("named-update", updatePayload.path("clientToken").asString());
 
                 publisher.publish(getTopic, json("{\"clientToken\":\"named-get\"}"));
                 MqttPublish getAccepted = subscriber.takePublish();
                 JsonNode getPayload = readJson(getAccepted.payload());
                 assertEquals(getTopic + "/accepted", getAccepted.topic());
-                assertEquals("auto", getPayload.path("state").path("desired").path("mode").asText());
-                assertEquals("named-get", getPayload.path("clientToken").asText());
+                assertEquals("auto", getPayload.path("state").path("desired").path("mode").asString());
+                assertEquals("named-get", getPayload.path("clientToken").asString());
             }
         }
     }
@@ -611,9 +694,9 @@ class IotMqttEnabledIntegrationTest {
             List<String> bodies = receiveMessages(queueUrl);
             assertEquals(1, bodies.size(), "one message per matching update: " + bodies);
             JsonNode message = OBJECT_MAPPER.readTree(bodies.get(0));
-            assertEquals("$aws/things/" + thing + "/shadow/name/building/update/accepted", message.path("topic").asText());
-            assertEquals("N/A", message.path("cid").asText());
-            assertEquals("x:inbound", message.path("clientToken").asText());
+            assertEquals("$aws/things/" + thing + "/shadow/name/building/update/accepted", message.path("topic").asString());
+            assertEquals("N/A", message.path("cid").asString());
+            assertEquals("x:inbound", message.path("clientToken").asString());
             assertEquals(21, message.at("/state/desired/temp").asInt());
             assertTrue(message.at("/metadata/desired/temp/timestamp").isNumber(), message.toString());
             assertEquals(1, message.path("version").asInt());
@@ -644,9 +727,9 @@ class IotMqttEnabledIntegrationTest {
             List<String> bodies = awaitMessages(queueUrl);
             assertEquals(1, bodies.size(), "one message per matching update: " + bodies);
             JsonNode message = OBJECT_MAPPER.readTree(bodies.get(0));
-            assertEquals("$aws/things/" + thing + "/shadow/name/building/update/accepted", message.path("topic").asText());
-            assertEquals("N/A", message.path("cid").asText());
-            assertEquals("x:inbound", message.path("clientToken").asText());
+            assertEquals("$aws/things/" + thing + "/shadow/name/building/update/accepted", message.path("topic").asString());
+            assertEquals("N/A", message.path("cid").asString());
+            assertEquals("x:inbound", message.path("clientToken").asString());
             assertEquals(21, message.at("/state/desired/temp").asInt());
             assertEquals(2, message.path("version").asInt());
             assertEquals(List.of(), receiveMessages(queueUrl), "a nonmatching clientToken reaches no rule");
@@ -677,7 +760,7 @@ class IotMqttEnabledIntegrationTest {
             Map<String, JsonNode> byTopic = new HashMap<>();
             for (String body : receiveMessages(queueUrl)) {
                 JsonNode message = OBJECT_MAPPER.readTree(body);
-                byTopic.put(message.path("topic").asText(), message);
+                byTopic.put(message.path("topic").asString(), message);
             }
             JsonNode updated = byTopic.get("$aws/things/" + thing + "/shadow/update/accepted");
             JsonNode deleted = byTopic.get("$aws/things/" + thing + "/shadow/delete/accepted");
@@ -714,18 +797,18 @@ class IotMqttEnabledIntegrationTest {
             assertEquals(2, messages.size(), "only the tklocal client's two events: " + messages);
             Map<String, JsonNode> byType = new HashMap<>();
             for (JsonNode message : messages) {
-                assertEquals(clientId, message.path("clientId").asText(), message.toString());
-                byType.put(message.path("eventType").asText(), message);
+                assertEquals(clientId, message.path("clientId").asString(), message.toString());
+                byType.put(message.path("eventType").asString(), message);
             }
             JsonNode connected = byType.get("connected");
             JsonNode disconnected = byType.get("disconnected");
             assertEquals(Set.of("connected", "disconnected"), byType.keySet());
-            assertEquals(connected.path("sessionIdentifier").asText(), disconnected.path("sessionIdentifier").asText());
+            assertEquals(connected.path("sessionIdentifier").asString(), disconnected.path("sessionIdentifier").asString());
             assertEquals(0, connected.path("versionNumber").asLong());
             assertEquals(0, disconnected.path("versionNumber").asLong());
-            assertEquals("127.0.0.1", connected.path("ipAddress").asText());
+            assertEquals("127.0.0.1", connected.path("ipAddress").asString());
             assertTrue(disconnected.path("clientInitiatedDisconnect").asBoolean(), disconnected.toString());
-            assertEquals("CLIENT_INITIATED_DISCONNECT", disconnected.path("disconnectReason").asText());
+            assertEquals("CLIENT_INITIATED_DISCONNECT", disconnected.path("disconnectReason").asString());
         } finally {
             deleteRule(connectedRule);
             deleteRule(disconnectedRule);
@@ -746,7 +829,7 @@ class IotMqttEnabledIntegrationTest {
             JsonNode payload = readJson(received.payload());
             assertEquals(accepted, received.topic());
             assertEquals(21, payload.at("/state/desired/temp").asInt());
-            assertEquals("rest-token", payload.path("clientToken").asText());
+            assertEquals("rest-token", payload.path("clientToken").asString());
             assertEquals(1, payload.path("version").asInt());
         }
     }
@@ -765,8 +848,8 @@ class IotMqttEnabledIntegrationTest {
             List<JsonNode> messages = awaitMessages(queueUrl, 1);
             assertEquals(1, messages.size(), messages.toString());
             JsonNode disconnected = messages.get(0);
-            assertEquals(clientId, disconnected.path("clientId").asText());
-            assertEquals("CONNECTION_LOST", disconnected.path("disconnectReason").asText());
+            assertEquals(clientId, disconnected.path("clientId").asString());
+            assertEquals("CONNECTION_LOST", disconnected.path("disconnectReason").asString());
             assertTrue(disconnected.path("clientInitiatedDisconnect").isBoolean(), disconnected.toString());
             assertFalse(disconnected.path("clientInitiatedDisconnect").asBoolean());
         } finally {
@@ -785,8 +868,8 @@ class IotMqttEnabledIntegrationTest {
 
             assertEquals(1, messages.size(), messages.toString());
             JsonNode disconnected = messages.get(0);
-            assertEquals("tklocal-silent-" + suffix, disconnected.path("clientId").asText());
-            assertEquals("MQTT_KEEP_ALIVE_TIMEOUT", disconnected.path("disconnectReason").asText());
+            assertEquals("tklocal-silent-" + suffix, disconnected.path("clientId").asString());
+            assertEquals("MQTT_KEEP_ALIVE_TIMEOUT", disconnected.path("disconnectReason").asString());
             assertTrue(disconnected.path("clientInitiatedDisconnect").isBoolean(), disconnected.toString());
             assertFalse(disconnected.path("clientInitiatedDisconnect").asBoolean());
         } finally {
@@ -812,7 +895,7 @@ class IotMqttEnabledIntegrationTest {
 
             List<JsonNode> messages = awaitMessages(queueUrl, 1);
             assertEquals(1, messages.size(), messages.toString());
-            assertEquals("CONNECTION_LOST", messages.get(0).path("disconnectReason").asText());
+            assertEquals("CONNECTION_LOST", messages.get(0).path("disconnectReason").asString());
             assertFalse(messages.get(0).path("clientInitiatedDisconnect").asBoolean());
         } finally {
             deleteRule(disconnectedRule);
@@ -1191,6 +1274,16 @@ class IotMqttEnabledIntegrationTest {
         MqttPublish takePublish() throws InterruptedException {
             return Optional.ofNullable(publishes.poll(2, TimeUnit.SECONDS))
                     .orElseThrow(() -> new AssertionError("No MQTT publish received"));
+        }
+
+        /** Every publish before the first one on {@code markerTopic}, which is consumed. */
+        List<MqttPublish> takePublishesUntil(String markerTopic) throws InterruptedException {
+            List<MqttPublish> taken = new ArrayList<>();
+            MqttPublish next;
+            while (!(next = takePublish()).topic().equals(markerTopic)) {
+                taken.add(next);
+            }
+            return taken;
         }
 
         void assertNextPublish(String topic, byte[] payload) throws InterruptedException {

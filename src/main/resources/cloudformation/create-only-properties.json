@@ -28,6 +28,15 @@
     "ResourceId",
     "HttpMethod"
   ],
+  "AWS::ApiGateway::Model": [
+    "ContentType",
+    "Name",
+    "RestApiId"
+  ],
+  "AWS::ApiGateway::RequestValidator": [
+    "Name",
+    "RestApiId"
+  ],
   "AWS::ApiGateway::Resource": [
     "PathPart",
     "ParentId",
@@ -200,8 +209,16 @@
     "PermissionModel",
     "StackSetName"
   ],
+  "AWS::CloudFormation::WaitCondition": [],
+  "AWS::CloudFormation::WaitConditionHandle": [],
   "AWS::CloudFront::CachePolicy": [],
+  "AWS::CloudFront::ConnectionGroup": [
+    "Name"
+  ],
   "AWS::CloudFront::Distribution": [],
+  "AWS::CloudFront::DistributionTenant": [
+    "Name"
+  ],
   "AWS::CloudFront::Function": [
     "Name"
   ],
@@ -222,12 +239,23 @@
   "AWS::CloudWatch::Dashboard": [
     "DashboardName"
   ],
+  "AWS::CloudWatch::OTelEnrichment": [],
+  "AWS::CloudWatch::ResourceMetricsConfiguration": [
+    "ResourceArn"
+  ],
   "AWS::CodeBuild::Project": [
     "Name"
   ],
   "AWS::CodeDeploy::Application": [
     "ApplicationName",
     "ComputePlatform"
+  ],
+  "AWS::CodeDeploy::DeploymentConfig": [
+    "DeploymentConfigName",
+    "MinimumHealthyHosts",
+    "ComputePlatform",
+    "ZonalConfig",
+    "TrafficRoutingConfig"
   ],
   "AWS::CodePipeline::CustomActionType": [
     "Category",
@@ -314,6 +342,7 @@
   ],
   "AWS::EC2::Instance": [
     "AvailabilityZone",
+    "AvailabilityZoneId",
     "CpuOptions",
     "ElasticGpuSpecifications",
     "ElasticInferenceAccelerators",
@@ -847,6 +876,9 @@
   "AWS::Logs::MetricFilter": [
     "FilterName",
     "LogGroupName"
+  ],
+  "AWS::ObservabilityAdmin::TelemetryEnrichment": [
+    "Scope"
   ],
   "AWS::Organizations::Account": [],
   "AWS::Organizations::Organization": [],

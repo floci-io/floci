@@ -1,8 +1,8 @@
 package io.floci.aws.services.ssoadmin;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.AwsRegions;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.services.iam.IamService;
 import io.floci.aws.services.iam.model.IamRole;
 import io.floci.aws.services.ssoadmin.model.PermissionSet;
@@ -11,6 +11,7 @@ import io.floci.aws.services.ssoadmin.model.SsoInstance;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
+import tools.jackson.databind.ObjectMapper;
 
 import java.util.List;
 import java.util.Map;
@@ -28,6 +29,7 @@ import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.ArgumentMatchers.isNull;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
@@ -109,9 +111,30 @@ class SsoPermissionSetRoleProvisionerTest {
         assertEquals(List.of(cleanupFailure), List.of(thrown.getSuppressed()));
     }
 
+    /**
+     * Removing an assignment empties the role before deleting it, so a role an instance profile
+     * holds has to be refused before that: otherwise the delete it cannot finish would leave the
+     * assignment's role in place with nothing on it.
+     */
+    @Test
+    void anAssignmentWhoseRoleAProfileHoldsKeepsItsPolicies() {
+        PermissionSetProvisioning provisioning = new PermissionSetProvisioning("permission-set", ACCOUNT, STATUS,
+                ARN, "role-id");
+        when(iam.findRole(ACCOUNT, NAME)).thenReturn(Optional.of(new IamRole("role-id", NAME, PATH, ARN, "{}")));
+        doThrow(new AwsException("DeleteConflict",
+                "Cannot delete entity, must remove roles from instance profile first.", 409))
+                .when(iam).requireNotHeldByAnInstanceProfile(NAME);
+
+        assertEquals("DeleteConflict", assertThrows(AwsException.class,
+                () -> provisioner.remove(provisioning, "us-east-1")).getErrorCode());
+
+        verify(iam, never()).replaceRolePolicies(anyString(), anyString(), any(), any(), any(), anyInt());
+        verify(iam, never()).deleteRole(anyString(), anyString());
+    }
+
     @Test
     void provisioningJsonPreservesRoleIdentityAndAcceptsLegacyRecords() throws Exception {
-        ObjectMapper mapper = new ObjectMapper();
+        ObjectMapper mapper = JacksonConfig.jsonMapper();
         PermissionSetProvisioning original = new PermissionSetProvisioning("permission-set", ACCOUNT, STATUS,
                 ARN, "original-role-id");
 

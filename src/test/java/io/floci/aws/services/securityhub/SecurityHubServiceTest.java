@@ -1,15 +1,18 @@
 package io.floci.aws.services.securityhub;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JacksonConfig;
+import io.floci.aws.core.common.PaginatedResult;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
-import io.floci.aws.core.storage.InMemoryStorage;
 import io.floci.aws.services.organizations.OrganizationsService;
 import io.floci.aws.services.securityhub.model.SecurityHubState;
+import io.floci.core.storage.InMemoryStorage;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import tools.jackson.databind.ObjectMapper;
 
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -24,7 +27,7 @@ class SecurityHubServiceTest {
     private static final String REGION = "us-east-1";
     private static final String ACCOUNT_ID = "222222222222";
 
-    private final ObjectMapper objectMapper = new ObjectMapper();
+    private final ObjectMapper objectMapper = JacksonConfig.jsonMapper();
     private SecurityHubService service;
 
     @BeforeEach
@@ -32,6 +35,26 @@ class SecurityHubServiceTest {
         service = new SecurityHubService(AccountAwareStorageBackend.inMemory(ACCOUNT_ID),
                 new RegionResolver(REGION, ACCOUNT_ID),
                 mock(OrganizationsService.class));
+    }
+
+    @Test
+    void standardsPagesWalkEveryStandardOnce() {
+        List<String> seen = new ArrayList<>();
+        String token = null;
+        do {
+            PaginatedResult<SecurityHubService.Standard> page = service.standardsPage(4, token);
+            assertTrue(page.items().size() <= 4);
+            page.items().forEach(standard -> seen.add(standard.name()));
+            token = page.nextToken();
+        } while (token != null);
+
+        assertEquals(SecurityHubService.STANDARDS.stream().map(SecurityHubService.Standard::name).toList(), seen);
+    }
+
+    @Test
+    void standardsPageRefusesMaxResultsOutsideOneToOneHundred() {
+        assertThrows(AwsException.class, () -> service.standardsPage(0, null));
+        assertThrows(AwsException.class, () -> service.standardsPage(101, null));
     }
 
     @Test

@@ -2,6 +2,10 @@ package io.floci.aws.services.iam;
 
 import io.floci.aws.core.common.AccountResolver;
 import io.floci.aws.core.common.AwsArnUtils;
+import tools.jackson.core.JacksonException;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.util.List;
 import java.util.Optional;
@@ -30,6 +34,44 @@ public interface ResourcePolicyProvider {
             return Optional.empty();
         }
         return Optional.of(arn);
+    }
+
+    /**
+     * The policy with {@code resourceArn} as the {@code Resource} of each statement that names none. A resource
+     * policy is attached to its one resource, and AWS's own examples leave {@code Resource} out (a Redshift
+     * Serverless {@code PutResourcePolicy}'s; a CodeArtifact repository policy's, "Because the resource is
+     * implied"), which the evaluator would read as a statement that matches nothing. The document as it is when it
+     * is no JSON the mapper reads, which a policy stored as a JSON object is not expected to be.
+     */
+    static String withResource(ObjectMapper objectMapper, String document, String resourceArn) {
+        try {
+            JsonNode root = objectMapper.readTree(document);
+            JsonNode statements = root.path("Statement");
+            boolean changed = false;
+            for (JsonNode statement : statements.isArray() ? statements : List.of(statements)) {
+                if (statement instanceof ObjectNode object && !object.has("Resource") && !object.has("NotResource")) {
+                    object.put("Resource", resourceArn);
+                    changed = true;
+                }
+            }
+            return changed ? objectMapper.writeValueAsString(root) : document;
+        } catch (JacksonException e) {
+            return document;
+        }
+    }
+
+    /**
+     * What a provider supplies for a resource whose policy is attached to it: {@code document}, with the resource as
+     * the {@code Resource} of each statement that names none ({@link #withResource}), owned by the account the ARN
+     * names; nothing when the resource has no policy ({@code document} null or blank), whose owner
+     * {@link ResourcePolicyProviders#ownerAccount} then reads from the ARN all the same.
+     */
+    static List<ResourcePolicy> attached(ObjectMapper objectMapper, String resourceArn, String document) {
+        if (document == null || document.isBlank()) {
+            return List.of();
+        }
+        return List.of(new ResourcePolicy(withResource(objectMapper, document, resourceArn),
+                AwsArnUtils.parse(resourceArn).accountId()));
     }
 
     /**

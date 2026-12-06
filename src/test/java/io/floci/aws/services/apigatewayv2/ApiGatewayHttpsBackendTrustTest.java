@@ -1,8 +1,8 @@
 package io.floci.aws.services.apigatewayv2;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
 import com.sun.net.httpserver.HttpsServer;
 import io.floci.aws.config.FlociCertificateAuthority;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.services.apigateway.AwsServiceRouter;
 import io.floci.aws.services.apigateway.VtlTemplateEngine;
 import io.floci.aws.services.apigatewayv2.model.Integration;
@@ -15,10 +15,13 @@ import io.floci.aws.services.apigatewayv2.websocket.WebSocketIntegrationInvoker.
 import io.floci.aws.services.lambda.LambdaService;
 import io.floci.aws.testing.ExtraCaConfigs;
 import io.floci.aws.testing.LocalHttpsServer;
+import io.floci.aws.testing.ParallelLocks;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
+import org.junit.jupiter.api.parallel.ResourceAccessMode;
+import org.junit.jupiter.api.parallel.ResourceLock;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
 
@@ -38,6 +41,7 @@ import static org.mockito.Mockito.mock;
  * HTTP and HTTP_PROXY integrations reach an https:// backend through Floci's outbound trust, so a certificate from
  * a CA in floci.tls.extra-ca-path is accepted, with TLS off.
  */
+@ResourceLock(value = ParallelLocks.PORTS, mode = ResourceAccessMode.READ)
 class ApiGatewayHttpsBackendTrustTest {
 
     @TempDir
@@ -132,9 +136,9 @@ class ApiGatewayHttpsBackendTrustTest {
     // Calls the backend as a WebSocket integration of integrationType, through an invoker built the way CDI builds it.
     private IntegrationResult webSocket(String integrationType, Optional<String> extraCaPath) {
         WebSocketIntegrationInvoker invoker = new WebSocketIntegrationInvoker(mock(LambdaService.class),
-                mock(AwsServiceRouter.class), new ObjectMapper(), mock(VtlTemplateEngine.class),
-                ExtraCaConfigs.config(false, extraCaPath));
-        return invoker.invoke("us-east-1", integration(integrationType), "{}", Map.of(), Map.of(), Map.of());
+                mock(AwsServiceRouter.class), JacksonConfig.jsonMapper(), mock(VtlTemplateEngine.class),
+                ExtraCaConfigs.config(false, extraCaPath), null, null, null);
+        return invoker.invoke("us-east-1", integration(integrationType), "$default", "{}", Map.of(), Map.of(), Map.of());
     }
 
     private Integration integration(String integrationType) {

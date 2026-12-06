@@ -1,9 +1,8 @@
 package io.floci.aws.services.cloudformation.provisioners;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ObjectNode;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JacksonConfig;
+import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.services.cloudformation.CloudFormationTemplateEngine;
 import io.floci.aws.services.cloudformation.model.StackResource;
 import io.floci.aws.services.ecr.EcrService;
@@ -19,6 +18,9 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.ArgumentCaptor;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.util.List;
 import java.util.Map;
@@ -29,6 +31,7 @@ import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyBoolean;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.mock;
@@ -46,7 +49,7 @@ import static org.mockito.Mockito.when;
  */
 class LeafCfnProvisionerTest {
 
-    private static final ObjectMapper MAPPER = new ObjectMapper();
+    private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
     private static final String REGION = "us-east-1";
 
     private CloudFormationTemplateEngine engine;
@@ -57,9 +60,10 @@ class LeafCfnProvisionerTest {
         engine = mock(CloudFormationTemplateEngine.class);
         when(engine.resolve(any())).thenAnswer(i -> {
             JsonNode node = i.getArgument(0);
-            return node == null || node.isMissingNode() || node.isNull() ? null : node.asText();
+            return node == null || node.isMissingNode() || node.isNull() ? null : JsonNodes.asText(node);
         });
         when(engine.resolveNode(any())).thenAnswer(i -> i.getArgument(0));
+        when(engine.resolveJsonAttribute(any())).thenCallRealMethod();
         when(engine.resolveNodeOmittingNoValue(any())).thenAnswer(i -> i.getArgument(0));
         ctx = new ProvisionContext(engine, REGION, "000000000000", "my-stack");
     }
@@ -296,6 +300,11 @@ class LeafCfnProvisionerTest {
             return repository;
         }
 
+        @BeforeEach
+        void priorRepository() {
+            when(ecr.describeRepositories(any(), any(), anyString())).thenReturn(List.of(repo("arn", "uri")));
+        }
+
         @Test
         void servesNothingWhileTheEcrServiceIsDisabled() {
             assertFalse(provisioner.serviceDisabled());
@@ -401,6 +410,77 @@ class LeafCfnProvisionerTest {
             verify(ecr, never()).putImageTagMutability(anyString(), any(), any(), anyString());
             verify(ecr, never()).putLifecyclePolicy(anyString(), any(), any(), anyString());
             verify(ecr, never()).deleteLifecyclePolicy(anyString(), any(), anyString());
+        }
+
+        @Test
+        void imageScanningConfigurationReachesCreateRepository() {
+            when(ecr.createRepository(eq("app"), eq(null), eq(null), eq(Boolean.TRUE),
+                    eq(null), eq(null), any(), eq(REGION)))
+                    .thenReturn(repo("arn:app", "uri:app"));
+
+            provisioner.provision(resource("Repo", "AWS::ECR::Repository"), props("""
+                    {"RepositoryName": "app", "ImageScanningConfiguration": {"ScanOnPush": true}}
+                    """), ctx);
+
+            verify(ecr).createRepository(eq("app"), eq(null), eq(null), eq(Boolean.TRUE),
+                    eq(null), eq(null), any(), eq(REGION));
+        }
+
+        @Test
+        void imageScanningConfigurationStringTrueFromRefReachesCreateRepository() {
+            when(ecr.createRepository(eq("app"), eq(null), eq(null), eq(Boolean.TRUE),
+                    eq(null), eq(null), any(), eq(REGION)))
+                    .thenReturn(repo("arn:app", "uri:app"));
+
+            provisioner.provision(resource("Repo", "AWS::ECR::Repository"), props("""
+                    {"RepositoryName": "app", "ImageScanningConfiguration": {"ScanOnPush": "true"}}
+                    """), ctx);
+
+            verify(ecr).createRepository(eq("app"), eq(null), eq(null), eq(Boolean.TRUE),
+                    eq(null), eq(null), any(), eq(REGION));
+        }
+
+        @Test
+        void omittedImageScanningConfigurationPassesNullToCreateRepository() {
+            when(ecr.createRepository(eq("app"), eq(null), eq(null), eq(null),
+                    eq(null), eq(null), any(), eq(REGION)))
+                    .thenReturn(repo("arn:app", "uri:app"));
+
+            provisioner.provision(resource("Repo", "AWS::ECR::Repository"), props("""
+                    {"RepositoryName": "app"}
+                    """), ctx);
+
+            verify(ecr).createRepository(eq("app"), eq(null), eq(null), eq(null),
+                    eq(null), eq(null), any(), eq(REGION));
+        }
+
+        @Test
+        void updatingImageScanningConfigurationCallsPutImageScanningConfiguration() {
+            Repository updated = repo("arn:updated", "uri:updated");
+            when(ecr.putImageTagMutability("app", null, "MUTABLE", REGION))
+                    .thenReturn(repo("arn:existing", "uri:existing"));
+            when(ecr.putImageScanningConfiguration("app", null, true, REGION))
+                    .thenReturn(updated);
+
+            StackResource r = resource("Repo", "AWS::ECR::Repository");
+            provisioner.provision(r, props("""
+                    {"RepositoryName": "app", "ImageScanningConfiguration": {"ScanOnPush": true}}
+                    """), new ProvisionContext(engine, REGION, "000000000000", "my-stack", "app"));
+
+            verify(ecr).putImageScanningConfiguration("app", null, true, REGION);
+            assertEquals("arn:updated", r.getAttributes().get("Arn"));
+        }
+
+        @Test
+        void droppingImageScanningConfigurationOnUpdateLeavesItUnchanged() {
+            when(ecr.putImageTagMutability("app", null, "MUTABLE", REGION))
+                    .thenReturn(repo("arn:existing", "uri:existing"));
+
+            provisioner.provision(resource("Repo", "AWS::ECR::Repository"), props("""
+                    {"RepositoryName": "app"}
+                    """), new ProvisionContext(engine, REGION, "000000000000", "my-stack", "app"));
+
+            verify(ecr, never()).putImageScanningConfiguration(anyString(), any(), anyBoolean(), anyString());
         }
 
         @Test

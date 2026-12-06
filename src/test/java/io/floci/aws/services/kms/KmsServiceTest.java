@@ -1,19 +1,17 @@
 package io.floci.aws.services.kms;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ObjectNode;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.Digests;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.ReservedTags;
-import io.floci.aws.core.storage.InMemoryStorage;
 import io.floci.aws.services.kms.model.KmsAlias;
 import io.floci.aws.services.kms.model.KmsGrant;
 import io.floci.aws.services.kms.model.KmsKey;
 import io.floci.aws.services.kms.model.KmsKeySpec;
 import io.floci.aws.services.kms.model.KmsKeyUsage;
 import io.floci.aws.services.kms.model.KmsMessageType;
+import io.floci.core.storage.InMemoryStorage;
 import jakarta.ws.rs.core.Response;
 import org.bouncycastle.asn1.ASN1Encodable;
 import org.bouncycastle.asn1.ASN1EncodableVector;
@@ -41,6 +39,9 @@ import org.junit.jupiter.api.parallel.ExecutionMode;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ObjectNode;
 
 import javax.crypto.Cipher;
 import javax.crypto.Mac;
@@ -306,7 +307,7 @@ class KmsServiceTest {
         KmsKey replica = kmsService.replicateKey(primary.getKeyId(), "replica", null, Map.of(), "us-west-2", REGION);
         keyStore.delete(REGION + "::" + primary.getKeyId());
 
-        ObjectMapper objectMapper = new ObjectMapper();
+        ObjectMapper objectMapper = JacksonConfig.jsonMapper();
         KmsJsonHandler handler = new KmsJsonHandler(kmsService, objectMapper,
                 new RegionResolver("us-east-1", "000000000000"));
         ObjectNode request = objectMapper.createObjectNode();
@@ -316,9 +317,9 @@ class KmsServiceTest {
         JsonNode body = (JsonNode) response.getEntity();
         JsonNode primaryKey = body.path("KeyMetadata").path("MultiRegionConfiguration").path("PrimaryKey");
 
-        assertEquals("us-east-1", primaryKey.path("Region").asText());
+        assertEquals("us-east-1", primaryKey.path("Region").asString());
         assertEquals("arn:aws:kms:us-east-1:000000000000:key/" + primary.getKeyId(),
-                primaryKey.path("Arn").asText());
+                primaryKey.path("Arn").asString());
     }
 
     @Test

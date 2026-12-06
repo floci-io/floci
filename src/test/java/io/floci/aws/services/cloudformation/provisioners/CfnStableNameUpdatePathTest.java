@@ -1,10 +1,8 @@
 package io.floci.aws.services.cloudformation.provisioners;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ArrayNode;
-import com.fasterxml.jackson.databind.node.ObjectNode;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JacksonConfig;
+import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.services.cloudformation.CloudFormationTemplateEngine;
 import io.floci.aws.services.cloudformation.model.StackResource;
 import io.floci.aws.services.ecr.EcrService;
@@ -20,6 +18,10 @@ import io.floci.aws.services.scheduler.model.ScheduleGroup;
 import io.floci.aws.services.sqs.SqsService;
 import io.floci.aws.services.sqs.model.Queue;
 import org.junit.jupiter.api.Test;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ArrayNode;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.time.Instant;
 import java.util.HashMap;
@@ -57,15 +59,16 @@ import static org.mockito.Mockito.when;
  */
 class CfnStableNameUpdatePathTest {
 
-    private final ObjectMapper mapper = new ObjectMapper();
+    private final ObjectMapper mapper = JacksonConfig.jsonMapper();
 
     private ProvisionContext ctx(String priorPhysicalId) {
         CloudFormationTemplateEngine engine = mock(CloudFormationTemplateEngine.class);
         when(engine.resolve(any())).thenAnswer(inv -> {
             JsonNode node = inv.getArgument(0);
-            return node == null ? null : node.asText();
+            return node == null ? null : JsonNodes.asText(node);
         });
         when(engine.resolveNode(any())).thenAnswer(inv -> inv.getArgument(0));
+        when(engine.resolveJsonAttribute(any())).thenCallRealMethod();
         return priorPhysicalId == null
                 ? new ProvisionContext(engine, "us-east-1", "000000000000", "my-stack")
                 : new ProvisionContext(engine, "us-east-1", "000000000000", "my-stack", priorPhysicalId);
@@ -331,6 +334,8 @@ class CfnStableNameUpdatePathTest {
         when(ecr.putImageTagMutability(anyString(), isNull(), eq("IMMUTABLE"), anyString()))
                 .thenReturn(existingRepo);
         EcrCfnProvisioner provisioner = new EcrCfnProvisioner(ecr);
+        // The update reads the repository once for its rollback snapshot; the Arn still comes from the write.
+        when(ecr.describeRepositories(anyList(), isNull(), anyString())).thenReturn(List.of(describedRepository()));
 
         ObjectNode createProps = mapper.createObjectNode().put("ImageTagMutability", "MUTABLE");
         createProps.set("LifecyclePolicy", mapper.createObjectNode().put("LifecyclePolicyText", """
@@ -362,7 +367,6 @@ class CfnStableNameUpdatePathTest {
         verify(ecr).tagResource(generatedName, null, Map.of("env", "prod"), "us-east-1");
         verify(ecr).deleteLifecyclePolicy(generatedName, null, "us-east-1");
         verify(ecr).deleteRepositoryPolicy(generatedName, null, "us-east-1");
-        verify(ecr, never()).describeRepositories(anyList(), isNull(), anyString());
     }
 
     @Test
@@ -379,6 +383,8 @@ class CfnStableNameUpdatePathTest {
         when(ecr.putImageTagMutability(anyString(), isNull(), anyString(), anyString()))
                 .thenReturn(existingRepo);
         EcrCfnProvisioner provisioner = new EcrCfnProvisioner(ecr);
+        // The update reads the repository once for its rollback snapshot; the Arn still comes from the write.
+        when(ecr.describeRepositories(anyList(), isNull(), anyString())).thenReturn(List.of(describedRepository()));
 
         StackResource created = resource("AWS::ECR::Repository", "Repo");
         provisioner.provision(created, mapper.createObjectNode().put("ImageTagMutability", "IMMUTABLE"),
@@ -393,7 +399,12 @@ class CfnStableNameUpdatePathTest {
         assertEquals("arn:aws:ecr:us-east-1:000000000000:repository/existing",
                 updated.getAttributes().get("Arn"));
         verify(ecr).putImageTagMutability(generatedName, null, "MUTABLE", "us-east-1");
-        verify(ecr, never()).describeRepositories(anyList(), isNull(), anyString());
+    }
+
+    private static Repository describedRepository() {
+        Repository repository = new Repository();
+        repository.setRepositoryArn("arn:aws:ecr:us-east-1:000000000000:repository/described");
+        return repository;
     }
 
     @Test

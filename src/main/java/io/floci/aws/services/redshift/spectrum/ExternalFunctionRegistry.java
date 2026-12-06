@@ -1,10 +1,10 @@
 package io.floci.aws.services.redshift.spectrum;
 
-import com.fasterxml.jackson.core.type.TypeReference;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
+import tools.jackson.core.type.TypeReference;
 
 import java.util.List;
 import java.util.Optional;
@@ -25,6 +25,12 @@ public class ExternalFunctionRegistry extends SchemaBindingRegistry<ExternalFunc
                                                           String functionName, List<String> argumentTypes) {
         return find(session.accountId(), session.clusterKey(), session.databaseName(),
                 ExternalFunctionBinding.nameOf(schemaName, functionName, argumentTypes));
+    }
+
+    public boolean hasFunctionNamed(SpectrumSession session, String functionName, List<String> argumentTypes) {
+        return list(session.accountId(), session.clusterKey(), session.databaseName()).stream()
+                .anyMatch(binding -> binding.functionName().equals(functionName)
+                        && binding.argumentTypes().equals(argumentTypes));
     }
 
     public void unbindFunction(ExternalFunctionBinding binding) {

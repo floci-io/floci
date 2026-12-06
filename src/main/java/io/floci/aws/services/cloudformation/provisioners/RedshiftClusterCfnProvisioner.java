@@ -1,17 +1,19 @@
 package io.floci.aws.services.cloudformation.provisioners;
 
-import com.fasterxml.jackson.databind.JsonNode;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.Digests;
+import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.services.cloudformation.model.StackResource;
 import io.floci.aws.services.redshift.RedshiftService;
 import io.floci.aws.services.redshift.model.Cluster;
 import io.floci.aws.services.redshift.model.ClusterParameterGroup;
+import io.floci.aws.services.redshift.model.ClusterSubnetGroup;
 import io.floci.aws.services.redshift.model.Parameter;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
+import tools.jackson.databind.JsonNode;
 
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
@@ -184,7 +186,7 @@ public class RedshiftClusterCfnProvisioner implements CfnResourceProvisioner {
                 }
             }
         } else if (manageMasterPassword) {
-            String kmsKeyId = props.path("MasterPasswordSecretKmsKeyId").asText(null);
+            String kmsKeyId = JsonNodes.asText(props.path("MasterPasswordSecretKmsKeyId"), null);
             cluster = redshiftService.createClusterWithManagedMasterPassword(id, nodeType, masterUsername,
                     subnetGroup, securityGroups, List.of(), kmsKeyId, ctx.region());
         } else {
@@ -193,15 +195,13 @@ public class RedshiftClusterCfnProvisioner implements CfnResourceProvisioner {
         }
 
         Map<String, String> tags = ctx.resolveTags(props, "Tags");
-        if (!tags.isEmpty()) {
-            try {
-                redshiftService.createTags(id, tags);
-            } catch (RuntimeException failure) {
-                if (snapshotIdentifier != null && !ctx.reusesPriorEntity(id)) {
-                    cleanupRestoredCluster(id, failure);
-                }
-                throw failure;
+        try {
+            reconcileTags(redshiftService.clusterArn(id), cluster.getTags(), tags);
+        } catch (RuntimeException failure) {
+            if (snapshotIdentifier != null && !ctx.reusesPriorEntity(id)) {
+                cleanupRestoredCluster(id, failure);
             }
+            throw failure;
         }
 
         r.setPhysicalId(id);
@@ -300,12 +300,22 @@ public class RedshiftClusterCfnProvisioner implements CfnResourceProvisioner {
             redshiftService.modifyClusterParameterGroup(id, parameters);
         }
 
-        Map<String, String> tags = ctx.resolveTags(props, "Tags");
-        if (!tags.isEmpty()) {
-            redshiftService.createTags(id, tags);
-        }
+        reconcileTags(redshiftService.parameterGroupArn(id),
+                redshiftService.getClusterParameterGroup(id).map(ClusterParameterGroup::getTags).orElse(null),
+                ctx.resolveTags(props, "Tags"));
 
         r.setPhysicalId(id);
+    }
+
+    /** Drives the stored tags to the template's, since CreateTags alone never removes a key. */
+    private void reconcileTags(String resourceArn, Map<String, String> current, Map<String, String> desired) {
+        List<String> stale = ProvisionContext.staleTagKeys(current, desired);
+        if (!stale.isEmpty()) {
+            redshiftService.deleteTags(resourceArn, stale);
+        }
+        if (!desired.isEmpty()) {
+            redshiftService.createTags(resourceArn, desired);
+        }
     }
 
     private ClusterParameterGroup findExistingParameterGroup(String parameterGroupName) {
@@ -322,11 +332,11 @@ public class RedshiftClusterCfnProvisioner implements CfnResourceProvisioner {
         }
         List<Parameter> parsed = new ArrayList<>();
         for (JsonNode p : params) {
-            String name = p.path("ParameterName").asText(null);
+            String name = JsonNodes.asText(p.path("ParameterName"), null);
             if (name == null || name.isBlank()) {
                 continue;
             }
-            parsed.add(new Parameter(name, p.path("ParameterValue").asText(null)));
+            parsed.add(new Parameter(name, JsonNodes.asText(p.path("ParameterValue"), null)));
         }
         return parsed;
     }
@@ -336,11 +346,13 @@ public class RedshiftClusterCfnProvisioner implements CfnResourceProvisioner {
         String id = ctx.stablePhysicalName(explicitName, r.getLogicalId(), METADATA_NAME_MAX_LENGTH, false);
         String description = ctx.resolveOptional(props, "Description");
         List<String> subnetIds = ctx.resolveStringList(props, "SubnetIds");
+        Map<String, String> tags = ctx.resolveTags(props, "Tags");
 
         if (ctx.reusesPriorEntity(id)) {
-            redshiftService.modifyClusterSubnetGroup(id, description, subnetIds);
+            ClusterSubnetGroup group = redshiftService.modifyClusterSubnetGroup(id, description, subnetIds);
+            reconcileTags(redshiftService.subnetGroupArn(id), group.getTags(), tags);
         } else {
-            redshiftService.createClusterSubnetGroup(id, description, null, subnetIds);
+            redshiftService.createClusterSubnetGroup(id, description, null, subnetIds, tags);
         }
 
         r.setPhysicalId(id);

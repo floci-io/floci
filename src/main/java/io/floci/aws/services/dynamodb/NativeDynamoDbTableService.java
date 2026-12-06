@@ -435,6 +435,16 @@ public class NativeDynamoDbTableService {
                 warm(change.table().warm())), region);
     }
 
+    /** The UpdateTable that turns server-side encryption on, with the checks of the API. */
+    public TableDefinition enableServerSideEncryption(String tableName, String sseType, String kmsMasterKeyId,
+                                                      String region) {
+        requireValidSseSpecification(sseType, kmsMasterKeyId);
+        TableSettings settings = new TableSettings(null, null, null, null, null, null, true, sseType,
+                kmsMasterKeyId);
+        return updateTable(new UpdateTableRequest(tableName, null, List.of(), List.of(), List.of(), List.of(),
+                List.of(), List.of(), List.of(), List.of(), List.of(), settings, null), region);
+    }
+
     private static Throughput throughput(CapacityUnits capacity) {
         return capacity == null ? null : new Throughput(capacity.readCapacityUnits(), capacity.writeCapacityUnits());
     }
@@ -480,6 +490,7 @@ public class NativeDynamoDbTableService {
         }
 
         requireUpdateWarmThroughput(request, region);
+        requireStreamStatusChange(settings, tableName, region);
 
         Throughput throughput = request.provisionedThroughput();
         TableDefinition table = dynamoDbService.updateTable(tableName,
@@ -847,6 +858,45 @@ public class NativeDynamoDbTableService {
 
     private static String kmsMasterKeyArn(String kmsMasterKeyId, String region) {
         return kmsMasterKeyId != null ? kmsMasterKeyId : defaultKmsMasterKeyArn(region);
+    }
+
+    /** CreateTable's checks on the members of {@code SSESpecification}, in the order DynamoDB reports them. */
+    static List<String> sseSpecificationViolations(String sseType, String kmsMasterKeyId) {
+        List<String> violations = new ArrayList<>();
+        if (kmsMasterKeyId != null) {
+            String keyViolation = SmithyValidationErrors.lengthOutOfRange("sSESpecification.kMSMasterKeyId",
+                    kmsMasterKeyId, 1, 2048);
+            if (keyViolation != null) {
+                violations.add(keyViolation);
+            }
+        }
+        if (sseType != null && !SSE_TYPES.contains(sseType)) {
+            violations.add(SmithyValidationErrors.notInEnum(sseType, "sSESpecification.sSEType", SSE_TYPES));
+        }
+        return violations;
+    }
+
+    /** Refuses an {@code SSESpecification} that CreateTable would refuse, whichever engine keeps the table. */
+    public static void requireValidSseSpecification(String sseType, String kmsMasterKeyId) {
+        List<String> violations = sseSpecificationViolations(sseType, kmsMasterKeyId);
+        if (!violations.isEmpty()) {
+            throw SmithyValidationErrors.validationException(violations);
+        }
+    }
+
+    private void requireStreamStatusChange(TableSettings settings, String tableName, String region) {
+        if (settings.streamEnabled() == null) {
+            return;
+        }
+        TableDefinition current = dynamoDbService.describeTable(tableName, region);
+        if (settings.streamEnabled() && current.isStreamEnabled()) {
+            throw new AwsException("ValidationException",
+                    "Table already has an enabled stream: TableName: " + current.getTableName(), 400);
+        }
+        if (!settings.streamEnabled() && !current.isStreamEnabled()) {
+            throw new AwsException("ValidationException",
+                    "Table has no stream to disable: TableName: " + current.getTableName(), 400);
+        }
     }
 
     private static void validateSseType(String sseType) {

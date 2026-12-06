@@ -1,10 +1,10 @@
 package io.floci.aws.services.eventbridge;
 
-import com.fasterxml.jackson.core.type.TypeReference;
-import io.floci.aws.core.storage.PersistentStorage;
 import io.floci.aws.services.eventbridge.model.Target;
+import io.floci.core.storage.PersistentStorage;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
+import tools.jackson.core.type.TypeReference;
 
 import java.nio.file.Files;
 import java.nio.file.Path;

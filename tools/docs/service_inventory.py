@@ -62,12 +62,14 @@ NON_AWS_CONFIG_KEYS = {"duck", "ui"}
 # added without being registered in the catalog.
 PACKAGE_NOTES = {
     "cloudwatch": "one package, two descriptors: cloudwatchlogs and cloudwatchmetrics",
+    "common": "helpers shared by several services, not an AWS service",
     "floci": "Floci's own control surface, not an AWS service",
     "lambdamicrovms": "controllers attached to the lambda descriptor",
     "lambdaweb": "controller attached to the lambda descriptor",
     "resourcegroupstagging": "registered under the AWS signing name, tagging",
     "securityadmin": "shared admin-accounts endpoint over GuardDuty and Macie",
     "signin": "controller attached to the signin descriptor, which is keyed iam",
+    "ssmmessages": "shared data-channel routing and message framing used by ECS Exec",
     "ssoportal": "controller attached to the sso descriptor, which is keyed ssoadmin",
 }
 

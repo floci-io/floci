@@ -20,11 +20,13 @@ import static io.floci.aws.services.stepfunctions.JsonataSymbolReader.read;
  * {@code UNSUPPORTED_JSONATA_EXPRESSION: Reference to 'phone' at the top level is not supported.}
  *
  * <p>Only the first step of a path is evaluated against the top-level context. Every later step,
- * every predicate, every sort term and every grouping expression runs against the value the step
- * before it produced, so a name there is legal and this walk never descends into one. A lambda
- * body, on the other hand, keeps the context of the expression that defines it, so
- * {@code $map($states.input.a, function($x){ b })} does name {@code b} at the top level. Both
- * halves are measured against AWS in {@code JsonataTopLevelReferencesTest}.
+ * every predicate, every sort term and every grouping expression on that path runs against the
+ * value the step before it produced, so a name there is legal and this walk never descends into
+ * one. A grouping expression on a bare variable is different: AWS reads its keys and values from
+ * the top-level context, so {@code $p{$string(user_id): $max(id)}} names {@code user_id} and
+ * {@code id}. A lambda body, on the other hand, keeps the context of the expression that defines
+ * it, so {@code $map($states.input.a, function($x){ b })} does name {@code b} at the top level.
+ * All of these are measured against AWS in {@code JsonataTopLevelReferencesTest}.
  *
  * <p>Nonpublic parse-tree fields are read through {@link JsonataSymbolReader}.
  */
@@ -89,7 +91,12 @@ final class JsonataTopLevelReferences {
                 }
             }
             case "name" -> names.add(String.valueOf(read(node, "value")));
-            case "variable" -> collectContextItem(node, names);
+            case "variable" -> {
+                collectContextItem(node, names);
+                if (node.group != null) {
+                    collectEachPair(node.group.lhsObject, names);
+                }
+            }
             case "unary" -> collectUnary(node, names);
             case "binary", "apply" -> {
                 collect(child(node, "lhs"), names);

@@ -1,8 +1,8 @@
 package io.floci.aws.services.autoscaling;
 
-import com.fasterxml.jackson.core.type.TypeReference;
-import com.fasterxml.jackson.databind.ObjectMapper;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RegionResolver;
+import io.floci.aws.core.common.docker.ContainerLiveness;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
 import io.floci.aws.services.autoscaling.model.AsgInstance;
@@ -21,6 +21,7 @@ import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
+import tools.jackson.core.type.TypeReference;
 
 import java.io.IOException;
 import java.nio.file.Files;
@@ -139,8 +140,8 @@ class AutoScalingStandbyStorageTest {
     /** One reconcile pass in which EC2 reports every instance running, except {@code stopped}. */
     private Ec2Service reconcile(AutoScalingService service, Set<String> stopped) {
         Ec2Service ec2 = mock(Ec2Service.class);
-        when(ec2.isInstanceContainerRunning(anyString())).thenAnswer(invocation ->
-                !stopped.contains(invocation.<String>getArgument(0)));
+        when(ec2.instanceContainerLiveness(anyString())).thenAnswer(invocation ->
+                stopped.contains(invocation.<String>getArgument(0)) ? ContainerLiveness.NOT_RUNNING : ContainerLiveness.RUNNING);
         when(ec2.describeInstances(eq(REGION), anyList(), isNull())).thenAnswer(invocation -> {
             List<Instance> found = new ArrayList<>();
             for (String id : invocation.<List<String>>getArgument(1)) {
@@ -171,7 +172,7 @@ class AutoScalingStandbyStorageTest {
                 + "\"healthStatus\":\"Healthy\"}]}";
         AccountAwareStorageBackend<AutoScalingGroup> store = service.storageFactory.create("autoscaling",
                 "autoscaling-groups.json", new TypeReference<Map<String, AutoScalingGroup>>() {});
-        store.put(REGION + "::" + GROUP, new ObjectMapper().readValue(json, AutoScalingGroup.class));
+        store.put(REGION + "::" + GROUP, JacksonConfig.jsonMapper().readValue(json, AutoScalingGroup.class));
     }
 
     private static List<String> memberIds(AutoScalingService service) {

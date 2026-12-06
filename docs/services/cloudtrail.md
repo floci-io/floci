@@ -3,7 +3,7 @@
 **Protocol:** JSON 1.1 (`X-Amz-Target: com.amazonaws.cloudtrail.v20131101.CloudTrail_20131101.*`)
 **Endpoint:** `POST http://localhost:4566/`
 
-Floci emulates a CloudTrail trail's full life cycle and emits S3 data events
+Floci emulates a CloudTrail trail's full life cycle and emits S3 data events, IAM API calls
 and selected Secrets Manager management writes to the trail's destination bucket as gzipped JSON log files at the
 AWS-shaped key path:
 
@@ -40,6 +40,53 @@ and `AWS::S3::Object` data resource ARNs in any of these forms:
 - `arn:aws:s3:::bucket/prefix` — keys with the given prefix
 - `arn:aws:s3:::bucket/prefix/key` — exact key match
 
+## Source address
+
+`sourceIPAddress` is "the IP address that the request was made from"
+([CloudTrail record contents](https://docs.aws.amazon.com/awscloudtrail/latest/userguide/cloudtrail-event-reference-record-contents.html)):
+the address of the connection Floci received the request on. An `X-Forwarded-For` header is not read on its own,
+since any client can send one. Behind a reverse proxy, Quarkus's own proxy settings make the address it forwards
+the source address, from the proxies they name only:
+
+```bash
+QUARKUS_HTTP_PROXY_PROXY_ADDRESS_FORWARDING=true
+QUARKUS_HTTP_PROXY_ALLOW_X_FORWARDED=true
+QUARKUS_HTTP_PROXY_TRUSTED_PROXIES=10.0.0.5   # the proxy's address or range
+```
+
+Quarkus takes the first address in `X-Forwarded-For`, so the proxy must set the header to the address its own
+connection came from, replacing any the client sent (nginx's `proxy_set_header X-Forwarded-For $remote_addr`). A
+proxy that appends to the client's header (nginx's `$proxy_add_x_forwarded_for`) leaves the client's choice first,
+and that is what gets recorded.
+
+With `floci.tls.enabled`, Floci's own TCP proxy relays every connection to Quarkus, so the source address is the
+loopback address.
+
+## Caller identity
+
+Each record's `userIdentity` describes the caller as CloudTrail's
+[userIdentity element](https://docs.aws.amazon.com/awscloudtrail/latest/userguide/cloudtrail-event-reference-user-identity.html)
+types it:
+
+- `Root` for the account's own credentials (the `test` credential, or an access key ID that is the account ID), and
+  for the credentials the root's `GetSessionToken` issued: `principalId` is the account ID, `arn` the account's
+  `root` ARN, and `userName` the account's alias, absent when it has none, since "the userName field can't contain
+  Root".
+- `IAMUser` for a user's access key, and for the credentials a user's `GetSessionToken` issued, with `userName`.
+- `AssumedRole` for a role session: `principalId` is the role ID and the session name, `arn` the session's
+  `assumed-role` ARN, and `sessionContext.sessionIssuer` the role (`type: Role`). A session opened with
+  `AssumeRoleWithWebIdentity` names its identity provider in `sessionContext.webIdFederationData.federatedProvider`:
+  the IAM OIDC identity provider's ARN when the role's account has one for the token's issuer, the issuer's name
+  otherwise.
+- `FederatedUser` for a federation token, with the root or the IAM user that called `GetFederationToken` as its
+  `sessionContext.sessionIssuer`.
+
+Temporary credentials carry a `sessionContext` with the session's `attributes`: `creationDate`, when they were
+issued, and `mfaAuthenticated`, `true` for a `GetSessionToken` session opened with an MFA code. A session opened with a source
+identity names it in `sessionContext.sourceIdentity`. A long-term key carries no `sessionContext`.
+
+A request IAM enforcement refuses names the same caller in its `errorMessage`.
+
 ## Encryption and CloudWatch Logs settings
 
 `CreateTrail` and `UpdateTrail` record `KmsKeyId`, `CloudWatchLogsLogGroupArn` and `CloudWatchLogsRoleArn`, and `DescribeTrails` returns them, so a Terraform `aws_cloudtrail` with encryption or log delivery reads back what it declared. `UpdateTrail` with an empty value clears one, as on AWS. A log group without a role is refused with `InvalidCloudWatchLogsRoleArnException`, and a role without a log group with `InvalidCloudWatchLogsLogGroupArnException`. The settings are recorded only: log files are not encrypted, events are not delivered to the log group, and `KmsKeyId` is stored as sent (an alias is not resolved to the key ARN, and an unknown key is not refused).
@@ -56,27 +103,70 @@ Both success and `AwsException` paths emit; the latter populates
 `errorCode` / `errorMessage` (`NoSuchKey`, `NoSuchBucketPolicy`, etc.).
 
 If `floci.services.iam.enforcement-enabled` is set, IAM-deny responses also
-emit records with `errorCode: "AccessDenied"`, named after the operation that
-was refused. Besides the ops above, that covers the object ACL and tagging
-operations, `PutObjectRetention`, `GetObjectAttributes`, and the `POST`
-operations `CreateMultipartUpload`, `CompleteMultipartUpload`, `RestoreObject`
-and `SelectObjectContent`. A `POST` is named from the request's
-sub-resource, since `CreateMultipartUpload` and `CompleteMultipartUpload` are
-both checked as `s3:PutObject` and `SelectObjectContent` as `s3:GetObject`. A request
-refused for a permission it needs besides its own, such as
-`s3:PutObjectTagging` for an upload that sets tags, is recorded as the
-operation. A browser `POST` upload, whose credential is in its form fields, is
-recorded as `PostObject` when IAM refuses it.
+emit records with `errorCode: "AccessDenied"`, for every operation CloudTrail
+records as a data event on an object of a general purpose bucket, named as
+CloudTrail names it and marked `readOnly` as it does. The operations, their
+names and their flags come from `src/main/resources/aws/cloudtrail-s3-data-events.json`,
+which `make cloudtrail-s3-data-events-sync` generates from botocore's S3 model,
+the S3 user guide's [data events table](https://docs.aws.amazon.com/AmazonS3/latest/userguide/cloudtrail-logging-s3-info.html)
+(vendored by `tools/aws/fetch_cloudtrail_s3_data_events.py`) and AWS's S3 service
+reference. A request is named after the operation it matched, so `HeadBucket`,
+`CopyObject`, `UploadPart` and `CreateMultipartUpload` are recorded as themselves
+although they are checked as `s3:ListBucket` or `s3:PutObject`. `ListObjectsV2`
+is recorded as `ListObjects`, the only name the guide lists for a general
+purpose bucket, and `PutObjectRetention` as `PutObjectLockRetention`, as the
+guide says. A request refused for a permission it needs besides its own, such
+as `s3:PutObjectTagging` for an upload that sets tags, is recorded as the
+operation. An operation CloudTrail records as a management event, such as
+`ListBuckets` or `GetBucketPolicy`, is not recorded as a data event. A browser
+`POST` upload, whose credential is in its form fields, is recorded as
+`PostObject` when IAM refuses it.
+
+## IAM Coverage
+
+Every IAM API call is recorded as a management event, as CloudTrail
+["logs all authenticated API requests to IAM"](https://docs.aws.amazon.com/IAM/latest/UserGuide/cloudtrail-integration.html):
+one IAM ran, one IAM answered with an error, and, with `floci.services.iam.enforcement-enabled`, one IAM enforcement
+refused.
+
+- `eventSource` is `iam.amazonaws.com` and `awsRegion` the Region IAM signs for in the request's partition
+  (`us-east-1` in `aws`). IAM is a global service, so only a trail with `IncludeGlobalServiceEvents` (the default)
+  records its calls, and only a multi-Region trail or one whose home Region is that Region.
+- `readOnly` is `true` for the actions AWS's service reference
+  ([`iam.json`](https://servicereference.us-east-1.amazonaws.com/v1/iam/iam.json)) gives the Read or List access
+  level, vendored as `readOnlyActions` in `iam-action-resources.json` by `make iam-action-resources-sync`.
+- `requestParameters` holds the request's members, named with a lower first letter (`userName`, `policyArn`,
+  `tags: [{"key": ..., "value": ...}]`), numbers and booleans typed as botocore's IAM model types them. A member the
+  model marks sensitive (a password, a private key) is left out, and a request whose only members are sensitive
+  (`ChangePassword`) has `"requestParameters": null`.
+- `responseElements` is `null` for a failed call and for a read-only one, as CloudTrail
+  "redacts the responseElements information" of a read-only event. Otherwise it holds the call's result
+  (`{"accessKey": {...}}` for `CreateAccessKey`), numbers, booleans and timestamps typed as the model types them,
+  timestamps written as CloudTrail writes them (`Oct 29, 2024 2:43:20 PM`), and without the members the model marks
+  sensitive (`secretAccessKey`, a service-specific credential's password or secret, a virtual MFA device's seed).
+- An error IAM models is recorded under its error shape's name: `NoSuchEntity` as `NoSuchEntityException`,
+  `DeleteConflict` as `DeleteConflictException`, with IAM's message. A call IAM enforcement refuses, on its
+  policies or because a `GetSessionToken` session without MFA cannot make it, is recorded as
+  `errorCode: "AccessDenied"` and `"requestParameters": null`, with the message and the request ID the refusal
+  answered with.
+- `sourceIPAddress` is the address the request came from and `userAgent` its `User-Agent`; `requestID` is the one
+  IAM answered with. `userIdentity` is the caller as it was before the call ran, so a key that deletes itself is
+  still recorded as its user's.
+- Like every management event, an IAM call also reaches the account's event history, which `LookupEvents` reads,
+  whether or not a trail records it.
+
+How each member is typed, which members are sensitive and each error's shape name are read from
+`iam-cloudtrail-shapes.json`, which `make aws-data-sync` generates from the pinned botocore.
 
 ## Management Write Coverage
 
 Successful Secrets Manager `PutSecretValue` and `UpdateSecret` API calls produce management
 records when a logging trail selects them. New trails include management events by default.
-Basic selectors honor `IncludeManagementEvents`, `ReadWriteType`, and source exclusions.
+Basic selectors honor `IncludeManagementEvents`, `ReadWriteType` (against each event's `readOnly`), and source exclusions.
 Advanced selectors evaluate `eventCategory`, `eventSource`, `eventName`, `readOnly`, `eventType`,
 and `userIdentity.arn`; unsupported fields do not match these records.
 
-Records have `eventCategory: Management`, `managementEvent: true`, and `readOnly: false`.
+Records have `eventCategory: Management` and `managementEvent: true`; the Secrets Manager writes have `readOnly: false`.
 Sensitive secret values are omitted. Buffers and background S3 delivery retain the originating
 account, including when different accounts use the same trail name. Multi-region trails cover
 regions within their own partition.

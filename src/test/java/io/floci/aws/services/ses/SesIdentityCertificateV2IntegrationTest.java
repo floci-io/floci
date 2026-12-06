@@ -128,7 +128,7 @@ class SesIdentityCertificateV2IntegrationTest {
     void deleteEmailIdentityIsRefusedWhileACertificateIsAssociated() {
         String identity = "smime-delete@floci.test";
         createIdentity(identity);
-        given().contentType("application/json").header("Authorization", SesV2Requests.AUTH)
+        SesV2Requests.v2()
                 .body("{\"EmailIdentity\":\"" + identity + "\",\"CertificateArn\":\"" + MISSING_CERT_ARN + "\"}")
         .when().post("/v2/email/identity/certificates").then().statusCode(200);
 
@@ -163,33 +163,33 @@ class SesIdentityCertificateV2IntegrationTest {
 
     private static Response v1Delete(String action, String member, String identity) {
         return given().contentType("application/x-www-form-urlencoded")
-                .header("Authorization", "AWS4-HMAC-SHA256 Credential=AKID/20260101/us-east-1/email/aws4_request")
+                .header("Authorization", SesV1Requests.AUTH)
                 .formParam("Action", action)
                 .formParam(member, identity)
                 .when().post("/");
     }
 
     private static void createIdentity(String identity) {
-        given().contentType("application/json").header("Authorization", SesV2Requests.AUTH)
+        SesV2Requests.v2()
                 .body("{\"EmailIdentity\":\"" + identity + "\"}")
         .when().post("/v2/email/identities").then().statusCode(200);
     }
 
     private static Response associate(String identity, String fromAddress, String certificateArn) {
         String from = fromAddress == null ? "" : ",\"FromAddress\":\"" + fromAddress + "\"";
-        return given().contentType("application/json").header("Authorization", SesV2Requests.AUTH)
+        return SesV2Requests.v2()
                 .body("{\"EmailIdentity\":\"" + identity + "\"" + from
                         + ",\"CertificateArn\":\"" + certificateArn + "\"}")
                 .when().post("/v2/email/identity/certificates");
     }
 
     private static Response disassociate(String body) {
-        return given().contentType("application/json").header("Authorization", SesV2Requests.AUTH)
+        return SesV2Requests.v2()
                 .body(body).when().post("/v2/email/identity/certificates/delete");
     }
 
     private static Response list(String body) {
-        return given().contentType("application/json").header("Authorization", SesV2Requests.AUTH)
+        return SesV2Requests.v2()
                 .body(body).when().post("/v2/email/identity/certificates/list");
     }
 

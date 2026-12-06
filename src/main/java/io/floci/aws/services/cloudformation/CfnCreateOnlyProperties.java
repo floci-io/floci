@@ -1,9 +1,10 @@
 package io.floci.aws.services.cloudformation;
 
-import com.fasterxml.jackson.core.type.TypeReference;
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
+import io.floci.aws.core.common.JacksonConfig;
 import org.jboss.logging.Logger;
+import tools.jackson.core.type.TypeReference;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
 
 import java.io.InputStream;
 import java.util.ArrayList;
@@ -34,7 +35,7 @@ public final class CfnCreateOnlyProperties {
                 LOG.warnv("Resource {0} not found on classpath", resourceName);
                 return Collections.emptyMap();
             }
-            ObjectMapper mapper = new ObjectMapper();
+            ObjectMapper mapper = JacksonConfig.jsonMapper();
             return mapper.readValue(in, new TypeReference<Map<String, Set<String>>>() {});
         } catch (Exception e) {
             LOG.warnv(e, "Failed to load {0}", resourceName);
@@ -96,8 +97,14 @@ public final class CfnCreateOnlyProperties {
      * element's subtree.
      */
     public static boolean createOnlyValueChanged(String resourceType, JsonNode oldProps, JsonNode newProps) {
+        return createOnlyValueChanged(resourceType, oldProps, newProps, null);
+    }
+
+    /** As above, only the pointers at and under {@code property}; null means every property. */
+    public static boolean createOnlyValueChanged(String resourceType, JsonNode oldProps, JsonNode newProps,
+                                                 String property) {
         for (String pointer : replacementPointers(resourceType)) {
-            if (createOnlyPointerChanged(pointer, oldProps, newProps)) {
+            if (isUnder(pointer, property) && createOnlyPointerChanged(pointer, oldProps, newProps)) {
                 return true;
             }
         }
@@ -119,11 +126,23 @@ public final class CfnCreateOnlyProperties {
 
     /** The subtrees of the new properties that sit under a create-only pointer of the type. */
     public static List<JsonNode> createOnlySubtrees(String resourceType, JsonNode props) {
+        return createOnlySubtrees(resourceType, props, null);
+    }
+
+    /** As above, only the pointers at and under {@code property}; null means every property. */
+    public static List<JsonNode> createOnlySubtrees(String resourceType, JsonNode props, String property) {
         List<JsonNode> out = new ArrayList<>();
         for (String pointer : replacementPointers(resourceType)) {
-            collect(props, pointer.split("/"), 0, out);
+            if (isUnder(pointer, property)) {
+                collect(props, pointer.split("/"), 0, out);
+            }
         }
         return out;
+    }
+
+    /** Whether the pointer is at or under the top-level property; a null property matches every pointer. */
+    static boolean isUnder(String pointer, String property) {
+        return property == null || pointer.equals(property) || pointer.startsWith(property + "/");
     }
 
     private static boolean pointerChanged(JsonNode oldNode, JsonNode newNode, String[] segments, int index) {
@@ -182,7 +201,7 @@ public final class CfnCreateOnlyProperties {
         if (node == null || !node.isObject() || node.size() != 1) {
             return false;
         }
-        String key = node.fieldNames().next();
+        String key = node.propertyNames().iterator().next();
         return "Ref".equals(key) || key.startsWith("Fn::");
     }
 }

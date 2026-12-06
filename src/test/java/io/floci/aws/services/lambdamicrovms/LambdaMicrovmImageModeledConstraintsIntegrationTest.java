@@ -1,13 +1,14 @@
 package io.floci.aws.services.lambdamicrovms;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ObjectNode;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.testing.PartitionCleanup;
 import io.quarkus.test.junit.QuarkusTest;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.RegisterExtension;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.MethodSource;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.util.UUID;
 import java.util.stream.Stream;
@@ -18,7 +19,7 @@ import static io.restassured.RestAssured.given;
 class LambdaMicrovmImageModeledConstraintsIntegrationTest {
 
     private static final String IMAGES = "/2025-09-09/microvm-images";
-    private static final ObjectMapper MAPPER = new ObjectMapper();
+    private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
 
     @RegisterExtension
     final PartitionCleanup cleanup = new PartitionCleanup();
@@ -50,8 +51,8 @@ class LambdaMicrovmImageModeledConstraintsIntegrationTest {
         return Stream.of(
                 "\"additionalOsCapabilities\":[\"SYS_ADMIN\"]",
                 "\"egressNetworkConnectors\":[\"one\",\"two\"]",
-                "\"cpuConfigurations\":[{\"architecture\":\"X86_64\"}]",
-                environment(51, "KEY", "value"),
+                "\"cpuConfigurations\":[{\"architecture\":\"RISCV_64\"}]",
+                environment(101, "KEY", "value"),
                 environment(1, "", "value"),
                 environment(1, "k".repeat(257), "value"),
                 environment(1, "bad key", "value"),

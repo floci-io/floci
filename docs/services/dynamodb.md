@@ -15,8 +15,29 @@ This resource matching was checked against live AWS with isolated role sessions.
 Pagination and ignored table selectors do not change the collection being authorized.
 Other DynamoDB operations retain their own authorization resources.
 The Service Reference lists no resource type for the action, so the collection comes from that
-measurement, the one thing the generated table of request resources states by hand. Other DynamoDB
-operations keep their existing resource builders, including batch, transaction and PartiQL table extraction.
+measurement, the one thing the generated table of request resources states by hand.
+
+## IAM enforcement
+
+With IAM enforcement enabled, every DynamoDB request is checked as AWS checks it, read from the generated
+tables like other services' requests. A request is checked on the table, index, stream, backup, export,
+import or global table it names, by name or ARN. A table ARN is checked as given and as the caller's own
+table of that name, the one DynamoDB acts on.
+
+- `BatchGetItem` and `BatchWriteItem` are checked on every table their `RequestItems` keys.
+- Each item of a `TransactWriteItems` or `TransactGetItems` is checked on its own table as the action the
+  developer guide's [transactions page](https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/transaction-apis-iam.html)
+  gives its kind: `Put` as `dynamodb:PutItem`, `Update` as `dynamodb:UpdateItem`, `Delete` as
+  `dynamodb:DeleteItem`, `Get` as `dynamodb:GetItem` and `ConditionCheck` as `dynamodb:ConditionCheckItem`, with
+  `dynamodb:EnclosingOperation` naming the transaction.
+- Each PartiQL statement of an `ExecuteStatement`, `BatchExecuteStatement` or `ExecuteTransaction` is checked as
+  the action the [PartiQL IAM page](https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/ql-iam.html)
+  gives its verb (`dynamodb:PartiQLSelect`, `PartiQLInsert`, `PartiQLUpdate`, `PartiQLDelete`) on the table or
+  index it names, as DynamoDB parses it; a transaction's with `dynamodb:EnclosingOperation` `ExecuteTransaction`.
+  An `EXISTS` statement is checked as the
+  [SELECT statement it evaluates](https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/ql-functions.exists.html),
+  and the index of a statement with `?` placeholders is read before they are bound. A request naming nothing is
+  checked as its own operation on `*`; a state machine's task naming nothing is left to DynamoDB to answer.
 
 ## Supported Actions
 
@@ -219,6 +240,10 @@ Floci does the same on the `ReturnValues` of `PutItem`, `UpdateItem` and `Delete
 `TransactWriteItems` cancellation reason. Each map is shuffled on its own. Lists and sets keep their order.
 
 `GetItem`, `Query`, `Scan`, `BatchGetItem`, PartiQL and Streams return the same order on every call, as on AWS.
+As on AWS, a map written through `PutItem`, `BatchWriteItem`, `TransactWriteItems` or the values of `UpdateItem`
+is stored with its keys sorted by code point. A PartiQL literal keeps the order it is written in. An update sorts
+each map on its document path again and leaves the other maps as they are. A value copied from another attribute
+keeps the order of that attribute.
 Set `FLOCI_SERVICES_DYNAMODB_RANDOMIZE_ATTRIBUTE_ORDER=false` to turn the shuffle off. The setting works with the native backend only. With the `local` backend, responses keep the order DynamoDB Local returns.
 
 ## Time to Live
@@ -509,6 +534,11 @@ first, `DOT_PRODUCT` the highest. The vector attribute is left out of a result u
 `--projection-expression` names it, and when it is named the values returned are the index's own
 32 bit copies, so a `1` written to the table comes back as `1.0`.
 
+`--search-condition-expression` takes one `=` condition on the `HASH` attribute, joined to the rest
+with `AND`. An `INLINE_FILTER` attribute takes `=`, `<>`, `IN`, `attribute_exists`,
+`attribute_not_exists`, `AND`, `OR` and `NOT`. A Number one also takes `<`, `<=`, `>`, `>=` and
+`BETWEEN`.
+
 Deviations from AWS:
 
 - **The search is exact, not approximate.** AWS may return a slightly different set or order on a
@@ -564,7 +594,7 @@ aws dynamodb list-exports \
 
 The export writes `_started`, `manifest-summary.json`, `manifest-files.json` and an `.md5` file for each manifest to `s3://<bucket>/<prefix>/AWSDynamoDB/<exportId>/`, and the items to a `.json.gz` or `.ion.gz` file in its `data/` folder, the layout AWS uses. AWS writes one data file per partition. Floci writes one. An Ion line is `$ion_1_0 {Item:{...}}`, with sets annotated as `$dynamodb_SS`, `$dynamodb_NS` and `$dynamodb_BS`, and numbers as Ion decimals. As on AWS, every file is a multipart upload of one part, so its ETag ends in `-1`. As on AWS, an `S3Prefix` shorter than 3 characters or longer than 948 UTF-8 bytes is refused, and no slash is added after a prefix that ends with one.
 
-The export holds the items as they were at `ExportTime`, or at the request time when `ExportTime` is not set. As on AWS, `ExportTime` must not be before `EarliestRestorableDateTime` or the table creation, and must not be in the future. A time after `LatestRestorableDateTime` is accepted.
+The export holds the items as they were at `ExportTime`, or at the request time when `ExportTime` is not set. As on AWS, `ExportTime` must not be before `EarliestRestorableDateTime` or the table creation, and must not be in the future. A time after `LatestRestorableDateTime` is accepted. As on AWS, a repeated request with the same `ClientToken` returns the export it started instead of starting another, and a reused `ClientToken` with different parameters returns `ExportConflictException`. Unlike AWS, a token does not expire after 8 hours.
 
 An incremental export writes the items that changed in a period:
 

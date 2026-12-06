@@ -2,7 +2,7 @@
   "_source": {
     "page": "https://docs.aws.amazon.com/AmazonS3/latest/userguide/using-with-s3-policy-actions.html",
     "fetcher": "tools/aws/fetch_s3_required_actions.py",
-    "retrieved": "2026-11-21",
+    "retrieved": "2026-11-29",
     "note": "Each heading's '(Required)' rows of the page, under the heading as it stands (one naming several operations kept whole): its single required actions, and an Either row's two actions with the sentence it gives each, copied as they stand."
   },
   "operations": {
@@ -469,6 +469,12 @@
         "s3:GetBucketCORS"
       ]
     },
+    "GetBucketDefaultStorageClass": {
+      "section": "Bucket operations and permissions",
+      "required": [
+        "s3:GetBucketDefaultStorageClass"
+      ]
+    },
     "GetBucketEncryption": {
       "section": "Bucket operations and permissions",
       "required": [
@@ -891,6 +897,12 @@
       "section": "Bucket operations and permissions",
       "required": [
         "s3:PutBucketCORS"
+      ]
+    },
+    "PutBucketDefaultStorageClass": {
+      "section": "Bucket operations and permissions",
+      "required": [
+        "s3:PutBucketDefaultStorageClass"
       ]
     },
     "PutBucketEncryption": {

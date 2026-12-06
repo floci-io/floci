@@ -5,6 +5,7 @@ import org.jboss.logmanager.ExtLogRecord;
 import org.junit.jupiter.api.Test;
 
 import java.time.Duration;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Set;
 import java.util.concurrent.CompletionException;
@@ -60,6 +61,49 @@ class LogCaptureTest {
             logger.setLevel(originalLevel);
         }
     }
+
+    @Test
+    void captureFromThisThreadLeavesOutWhatAnotherThreadLogs() {
+        Logger logger = Logger.getLogger(LogCaptureTest.class.getName());
+
+        List<LogRecord> records = LogCapture.captureFromThisThread(LogCaptureTest.class, () -> {
+            Thread other = new Thread(() -> logger.info("from another thread"));
+            other.start();
+            try {
+                other.join(5000);
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+                throw new IllegalStateException(e);
+            }
+            logger.info("from this thread");
+        });
+
+        assertEquals(List.of("from this thread"), records.stream().map(LogRecord::getMessage).toList());
+    }
+
+    @Test
+    void listenFromThisThreadHandsOverEachRecordAsItIsLoggedAndLeavesOutAnotherThread() {
+        Logger logger = Logger.getLogger(LogCaptureTest.class.getName());
+        List<String> events = new ArrayList<>();
+
+        LogCapture.listenFromThisThread(LogCaptureTest.class, record -> events.add("log " + record.getMessage()), () -> {
+            events.add("before");
+            logger.info("first");
+            Thread other = new Thread(() -> logger.info("from another thread"));
+            other.start();
+            try {
+                other.join(5000);
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+                throw new IllegalStateException(e);
+            }
+            events.add("between");
+            logger.info("second");
+        });
+
+        assertEquals(List.of("before", "log first", "between", "log second"), events);
+    }
+
     @Test
     void awaitsMatchingRecordAfterActionReturns() throws Exception {
         Logger logger = Logger.getLogger(LogCaptureTest.class.getName());

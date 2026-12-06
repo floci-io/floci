@@ -1,7 +1,5 @@
 package io.floci.aws.services.codepipeline;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ObjectNode;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsRegionFacts;
 import io.floci.aws.core.common.AwsRegions;
@@ -13,6 +11,8 @@ import io.floci.aws.services.sns.SnsService;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.time.Instant;
 import java.time.ZoneOffset;
@@ -141,8 +141,8 @@ public class CodePipelineEventPublisher {
     /**
      * The CodePipeline console page on the console host of the pipeline's partition, derived
      * from the execution's region because this runs with no request context. The user guides
-     * state the host for the commercial, China and GovCloud partitions; the ISO and EUSC
-     * partitions have no published one and keep the commercial host. The path is the commercial
+     * state the host for the commercial, China, GovCloud and EUSC partitions; the ISO partitions
+     * have no published one and keep the commercial host. The path is the commercial
      * console's in every partition: no source gives the per-service path per partition.
      */
     private static String consoleUrl(String region) {

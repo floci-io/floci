@@ -1,7 +1,6 @@
 package io.floci.aws.services.iot;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ObjectNode;
+import io.floci.aws.core.common.MediaTypes;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.services.iot.model.IotIndexingConfiguration;
 import io.floci.aws.services.iot.model.IotIndexingConfiguration.Field;
@@ -17,6 +16,8 @@ import jakarta.ws.rs.core.Context;
 import jakarta.ws.rs.core.HttpHeaders;
 import jakarta.ws.rs.core.MediaType;
 import jakarta.ws.rs.core.Response;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.util.List;
 
@@ -25,7 +26,7 @@ import java.util.List;
  * GetIndexingConfiguration, DescribeIndex and SearchIndex, on the paths and shapes the AWS SDKs use.
  */
 @Path("/")
-@Produces(MediaType.APPLICATION_JSON)
+@Produces(MediaTypes.APPLICATION_JSON_UTF8)
 @Consumes(MediaType.APPLICATION_JSON)
 public class IotFleetIndexingController {
 
@@ -82,6 +83,15 @@ public class IotFleetIndexingController {
         return Response.ok(response).build();
     }
 
+    @POST
+    @Path("/things/{thingName}/connectivity-data")
+    public Response getThingConnectivityData(@Context HttpHeaders headers, @PathParam("thingName") String thingName,
+                                             String body) {
+        return Response.ok(fleetIndexingService.getThingConnectivityData(thingName,
+                IotRequestBody.read(objectMapper, body), regionResolver.getAccountId(),
+                regionResolver.resolveRegion(headers))).build();
+    }
+
     @GET
     @Path("/indices/{indexName}")
     public Response describeIndex(@Context HttpHeaders headers, @PathParam("indexName") String indexName) {
@@ -97,10 +107,11 @@ public class IotFleetIndexingController {
     @POST
     @Path("/indices/search")
     public Response searchIndex(@Context HttpHeaders headers, String body) {
-        IotService.Page<ObjectNode> page = fleetIndexingService.searchIndex(IotRequestBody.read(objectMapper, body),
-                regionResolver.getAccountId(), regionResolver.resolveRegion(headers));
+        IotFleetIndexingService.SearchPage page = fleetIndexingService.searchIndex(
+                IotRequestBody.read(objectMapper, body), regionResolver.getAccountId(),
+                regionResolver.resolveRegion(headers));
         ObjectNode response = objectMapper.createObjectNode();
-        response.putArray("things").addAll(page.items());
+        response.putArray(page.member()).addAll(page.items());
         if (page.nextToken() != null) {
             response.put("nextToken", page.nextToken());
         }

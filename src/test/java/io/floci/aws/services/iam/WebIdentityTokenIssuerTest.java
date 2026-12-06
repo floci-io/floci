@@ -1,14 +1,15 @@
 package io.floci.aws.services.iam;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
-import io.floci.aws.core.storage.InMemoryStorage;
-import io.floci.aws.core.storage.StorageBackend;
 import io.floci.aws.services.iam.model.WebIdentityTokenKey;
+import io.floci.core.storage.InMemoryStorage;
+import io.floci.core.storage.StorageBackend;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.EnumSource;
+import tools.jackson.databind.ObjectMapper;
 
 import java.nio.charset.StandardCharsets;
 import java.security.KeyFactory;
@@ -42,7 +43,7 @@ class WebIdentityTokenIssuerTest {
     private static final WebIdentityTokenIssuer.CustomClaims CUSTOM_CLAIMS =
             new WebIdentityTokenIssuer.CustomClaims("000000000000", "us-east-1", Map.of());
 
-    private static final ObjectMapper MAPPER = new ObjectMapper();
+    private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
 
     private StorageBackend<String, WebIdentityTokenKey> keyStore;
     private WebIdentityTokenIssuer issuer;
@@ -72,7 +73,7 @@ class WebIdentityTokenIssuerTest {
 
     private static String keyId(String jwt) throws Exception {
         return MAPPER.readTree(Base64.getUrlDecoder().decode(segment(jwt, 0)))
-                .path("kid").asText();
+                .path("kid").asString();
     }
 
     private static String keyAlgorithm(WebIdentityTokenIssuer.Algorithm algorithm) {

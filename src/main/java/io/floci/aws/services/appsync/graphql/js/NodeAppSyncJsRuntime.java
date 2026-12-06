@@ -1,12 +1,11 @@
 package io.floci.aws.services.appsync.graphql.js;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
 import com.github.dockerjava.api.model.Container;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.ContainerTeardown;
 import io.floci.aws.core.common.Digests;
+import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.docker.ContainerBuilder;
 import io.floci.aws.core.common.docker.ContainerDetector;
@@ -20,6 +19,8 @@ import jakarta.annotation.PreDestroy;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
 
 import java.io.Closeable;
 import java.io.IOException;
@@ -66,6 +67,12 @@ public class NodeAppSyncJsRuntime implements AppSyncJsRuntime, ContainerTeardown
      * Adoption compares this and replaces the container when it differs.
      */
     private static final String SCRIPT_LABEL = "io.floci.appsync.js-runtime.script";
+    /**
+     * Label marking a container started under Docker's init process. The script digest cannot tell a
+     * sidecar from before the init process apart, and one adopted without it waits out the whole stop
+     * timeout on every reset and shutdown, so adoption replaces a container without this label.
+     */
+    private static final String INIT_LABEL = "io.floci.appsync.js-runtime.init";
 
     private final ContainerBuilder containerBuilder;
     private final ContainerLifecycleManager lifecycleManager;
@@ -166,8 +173,13 @@ public class NodeAppSyncJsRuntime implements AppSyncJsRuntime, ContainerTeardown
                     .withEntrypoint(List.of("sh", "-c"))
                     .withCmd(List.of(startCommand()))
                     .withLabel(SCRIPT_LABEL, scriptDigest())
+                    .withLabel(INIT_LABEL, "true")
                     .withDockerNetwork(jsRuntimeConfig().dockerNetwork())
-                    .withLogRotation();
+                    .withLogRotation()
+                    // The server script installs no SIGTERM handler, and node exec'd as PID 1
+                    // ignores the stop request, so every reset and shutdown would wait out the
+                    // whole stop timeout before Docker sends SIGKILL.
+                    .withInit();
             int configuredPort = jsRuntimeConfig().port();
             if (configuredPort > 0) {
                 specBuilder.withPortBinding(CONTAINER_INTERNAL_PORT, configuredPort);
@@ -211,6 +223,10 @@ public class NodeAppSyncJsRuntime implements AppSyncJsRuntime, ContainerTeardown
         if (!scriptDigest().equals(ranWith)) {
             LOG.infov("Existing AppSync JS runtime sidecar was started from a different server "
                     + "script ({0}); replacing it", ranWith == null ? "unlabelled" : ranWith);
+            return false;
+        }
+        if (!"true".equals(labels.get(INIT_LABEL))) {
+            LOG.info("Existing AppSync JS runtime sidecar was started without an init process; replacing it");
             return false;
         }
         try {
@@ -335,12 +351,12 @@ public class NodeAppSyncJsRuntime implements AppSyncJsRuntime, ContainerTeardown
                         ? response.get("stash")
                         : objectMapper.createObjectNode(),
                 Map.class);
-        if (response.path("ok").asBoolean(false)) {
+        if (JsonNodes.asBoolean(response.path("ok"), false)) {
             return new JsEvaluation(unwrap(response.get("result")), stash,
-                    response.path("earlyReturn").asBoolean(false), appended, null, false);
+                    JsonNodes.asBoolean(response.path("earlyReturn"), false), appended, null, false);
         }
         return new JsEvaluation(null, stash, false, appended, toError(response.path("error")),
-                response.path("missingHandler").asBoolean(false));
+                JsonNodes.asBoolean(response.path("missingHandler"), false));
     }
 
     private JsEvaluation.JsError toError(JsonNode node) {
@@ -348,8 +364,8 @@ public class NodeAppSyncJsRuntime implements AppSyncJsRuntime, ContainerTeardown
             return null;
         }
         return new JsEvaluation.JsError(
-                node.path("message").asText(null),
-                node.path("type").isNull() ? null : node.path("type").asText(null),
+                JsonNodes.asText(node.path("message"), null),
+                node.path("type").isNull() ? null : JsonNodes.asText(node.path("type"), null),
                 unwrap(node.get("data")),
                 unwrap(node.get("errorInfo")));
     }

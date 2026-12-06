@@ -1,7 +1,6 @@
 package io.floci.aws.services.cloudformation;
 
-import com.fasterxml.jackson.core.JsonProcessingException;
-import com.fasterxml.jackson.databind.ObjectMapper;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.XmlParser;
 import io.floci.aws.testing.AwsTestClients;
 import io.floci.aws.testing.CfnStackWaits;
@@ -17,7 +16,10 @@ import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
 import software.amazon.awssdk.regions.Region;
 import software.amazon.awssdk.services.cloudformation.CloudFormationClient;
+import tools.jackson.databind.ObjectMapper;
 
+import java.net.URLEncoder;
+import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -45,7 +47,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 @QuarkusTest
 class CloudFormationAppConfigIntegrationTest {
 
-    private static final ObjectMapper MAPPER = new ObjectMapper();
+    private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
     private static final String ALARM = "arn:aws:cloudwatch:us-east-1:000000000000:alarm:configuration-errors";
     private static final List<String> RESOURCES = List.of("App", "Env", "Profile", "Strategy");
 
@@ -265,7 +267,7 @@ class CloudFormationAppConfigIntegrationTest {
         return resources;
     }
 
-    private static String template(Map<String, Object> resources, boolean failAfter) throws JsonProcessingException {
+    private static String template(Map<String, Object> resources, boolean failAfter) {
         Map<String, Object> all = new LinkedHashMap<>(resources);
         if (failAfter) {
             all.put("Failure", Map.of("Type", "AWS::SecretsManager::Secret", "DependsOn", RESOURCES,
@@ -373,7 +375,10 @@ class CloudFormationAppConfigIntegrationTest {
     }
 
     private static Map<String, String> applicationTags(String applicationId) {
-        JsonPath body = appconfig().get("/tags/arn:aws:appconfig:us-east-1:000000000000:application/" + applicationId)
+        // The modeled `/tags/{ResourceArn}`, the ARN encoded as one path segment as an SDK sends it.
+        String arn = "arn:aws:appconfig:us-east-1:000000000000:application/" + applicationId;
+        JsonPath body = appconfig().urlEncodingEnabled(false)
+                .get("/tags/" + URLEncoder.encode(arn, StandardCharsets.UTF_8))
                 .then().statusCode(200).extract().jsonPath();
         return body.getMap("Tags", String.class, String.class);
     }

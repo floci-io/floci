@@ -1,7 +1,7 @@
 {
   "_source": {
     "generator": "tools/aws/regen_eks_shapes.py",
-    "botocore": "botocore 1.43.118 (installed package)"
+    "botocore": "botocore 1.44.18 (local/aws/botocore)"
   },
   "operations": {
     "ActivateCertificateAuthority": "ActivateCertificateAuthorityRequest",
@@ -275,6 +275,12 @@
         "tier": "ProvisionedControlPlaneTier"
       }
     },
+    "CrdManagementConfiguration": {
+      "type": "structure",
+      "members": {
+        "managed": "BoxedBoolean"
+      }
+    },
     "CreateAccessConfigRequest": {
       "type": "structure",
       "members": {
@@ -409,7 +415,8 @@
         "tags": "TagMap",
         "disableSessionTags": "BoxedBoolean",
         "targetRoleArn": "String",
-        "policy": "String"
+        "policy": "String",
+        "workloadIdentityConfig": "WorkloadIdentityConfigRequest"
       }
     },
     "DeleteAccessEntryRequest": {
@@ -548,7 +555,8 @@
     "ElasticLoadBalancing": {
       "type": "structure",
       "members": {
-        "enabled": "BoxedBoolean"
+        "enabled": "BoxedBoolean",
+        "gatewayApi": "GatewayApiConfiguration"
       }
     },
     "EncryptionConfig": {
@@ -582,6 +590,12 @@
     "FargateProfileSelectors": {
       "type": "list",
       "member": "FargateProfileSelector"
+    },
+    "GatewayApiConfiguration": {
+      "type": "structure",
+      "members": {
+        "crds": "CrdManagementConfiguration"
+      }
     },
     "HorizontalPodAutoscalerControllerConfigRequest": {
       "type": "structure",
@@ -1124,7 +1138,8 @@
         "clientRequestToken": "String",
         "disableSessionTags": "BoxedBoolean",
         "targetRoleArn": "String",
-        "policy": "String"
+        "policy": "String",
+        "workloadIdentityConfig": "WorkloadIdentityConfigRequest"
       }
     },
     "UpdateRoleMappings": {
@@ -1170,6 +1185,14 @@
     },
     "WarmPoolState": {
       "type": "string"
+    },
+    "WorkloadIdentityConfigRequest": {
+      "type": "structure",
+      "members": {
+        "enabled": "BoxedBoolean",
+        "templateArn": "String",
+        "providerArn": "String"
+      }
     },
     "ZeroCapacity": {
       "type": "integer"

@@ -12,10 +12,12 @@ import io.floci.aws.core.common.docker.ContainerLifecycleManager.EndpointInfo;
 import io.floci.aws.core.common.docker.ContainerSpec;
 import io.floci.aws.core.common.docker.DockerHostResolver;
 import io.floci.aws.core.common.docker.PortAllocator;
+import io.floci.aws.testing.ParallelLocks;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
+import org.junit.jupiter.api.parallel.ResourceLock;
 import org.mockito.ArgumentCaptor;
 import org.mockito.InOrder;
 import org.mockito.Mock;
@@ -52,6 +54,7 @@ import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 @ExtendWith(MockitoExtension.class)
+@ResourceLock(ParallelLocks.PORTS)
 class KarapaceManagerTest {
 
     private static final int REST_PORT = 8082;
@@ -77,7 +80,7 @@ class KarapaceManagerTest {
         lenient().when(services.pipes()).thenReturn(pipes);
         lenient().when(services.dockerNetwork()).thenReturn(Optional.empty());
         lenient().when(pipes.kafkaRestBridge()).thenReturn(bridge);
-        lenient().when(bridge.defaultImage()).thenReturn("ghcr.io/aiven-open/karapace:latest");
+        lenient().when(bridge.defaultImage()).thenReturn("ghcr.io/aiven-open/karapace:6.2.4");
         lenient().when(bridge.hostPortBase()).thenReturn(9500);
         lenient().when(bridge.hostPortMax()).thenReturn(9599);
         lenient().when(config.docker()).thenReturn(docker);

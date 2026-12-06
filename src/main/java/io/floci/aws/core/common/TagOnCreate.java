@@ -1,10 +1,11 @@
 package io.floci.aws.core.common;
 
-import com.fasterxml.jackson.databind.JsonNode;
 import jakarta.ws.rs.container.ContainerRequestContext;
+import tools.jackson.databind.JsonNode;
 
 import java.util.ArrayList;
 import java.util.Collections;
+import java.util.Comparator;
 import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
@@ -18,15 +19,16 @@ import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
 /**
- * The tagging action a request that tags what it creates also needs, and the tags it attaches.
+ * The tagging actions a request that tags what it creates also needs, and the tags it attaches.
  *
  * <p>AWS checks the service's tagging action as well as the operation's own when the request carries
  * tags: the SNS API reference has "To be able to tag a topic on creation, you must have the
  * {@code sns:CreateTopic} and {@code sns:TagResource} permissions." Which action each operation needs and
  * where its request carries the tags come from {@link TagOnCreateMembers}, generated from AWS's Service
  * Reference and botocore. The operation's own action is checked with the tags too, where the Service
- * Reference lists {@code aws:RequestTag} or {@code aws:TagKeys} for it. The operations in {@link #BY_HAND}
- * need one of several tagging actions, and {@code IamEnforcementFilter} checks them itself.
+ * Reference lists {@code aws:RequestTag} or {@code aws:TagKeys} for it. An operation the table gives several
+ * tagging actions needs every one of them, each checked as the one action of any other is, unless the table says any
+ * one will do ({@link Tagging#anyTagging}), as CreateLogGroup's API reference says of its two.
  *
  * <p>The tags are read as the Floci handler that applies them reads them, so the check sees the tags the
  * resource gets: a form's tag list from 1 to the first number with no key, under the spellings the
@@ -34,9 +36,6 @@ import java.util.regex.Pattern;
  * checked apart: a member's, or a tag specification's for each type of resource it names.
  */
 final class TagOnCreate {
-
-    /** Operations the enforcement filter checks itself: CloudWatch Logs takes either of two tagging actions. */
-    static final Set<String> BY_HAND = Set.of("logs:CreateLogGroup");
 
     /** CloudWatch's handler reads an alarm's tags from {@code tags} when the body has no {@code Tags}. */
     private static final Set<String> LOWER_CASE_TAGS = Set.of("cloudwatch:PutMetricAlarm", "cloudwatch:PutCompositeAlarm");
@@ -48,14 +47,17 @@ final class TagOnCreate {
     }
 
     /**
-     * The tagging action a request needs, each set of tags it attaches as its handler reads them, the further
-     * sets it carries under spellings another handler might read, whether the action takes the CreateAction key,
-     * and whether the operation's own action takes the tags as well.
+     * The tagging actions a request needs, every one of them, each set of tags it attaches as its handler reads
+     * them, the further sets it carries under spellings another handler might read, whether a tagging action takes
+     * the CreateAction key, whether the operation's own action takes the tags as well, the keys naming a resource
+     * type's tags that take them too ({@code s3tables:TableBucketTag/} for a table bucket's create), whether AWS
+     * grants the tagging actions on any resource ({@code *}), and whether any one of the actions allowing every set
+     * will do ({@code anyTagging}) rather than every one of them.
      */
-    record Tagging(String action, List<TagSet> sets, List<TagSet> otherSpellings, boolean createAction,
-                   boolean requestTags) {
+    record Tagging(List<String> actions, List<TagSet> sets, List<TagSet> otherSpellings, boolean createAction,
+                   boolean requestTags, List<String> requestTagKeys, boolean anyResource, boolean anyTagging) {
 
-        /** Every set the tagging action is checked for, so no tag a handler might apply goes unchecked. */
+        /** Every set each tagging action is checked for, so no tag a handler might apply goes unchecked. */
         List<TagSet> checked() {
             List<TagSet> checked = new ArrayList<>(sets);
             checked.addAll(otherSpellings);
@@ -100,6 +102,15 @@ final class TagOnCreate {
         return entry == null ? Optional.empty() : of(operation, entry, Map.of(), body);
     }
 
+    /**
+     * As {@link #of(String, ContainerRequestContext)}, for a Query request an operation reads itself from its form (an
+     * AssumeRole whose role's trust policy STS evaluates).
+     */
+    static Optional<Tagging> ofForm(String operation, Map<String, String> form) {
+        TagOnCreateMembers.Entry entry = TagOnCreateMembers.of(operation);
+        return entry == null ? Optional.empty() : of(operation, entry, form, null);
+    }
+
     private static Optional<Tagging> of(String operation, TagOnCreateMembers.Entry entry, Map<String, String> form,
                                         JsonNode body) {
         Set<TagSet> sets = new LinkedHashSet<>();
@@ -122,7 +133,8 @@ final class TagOnCreate {
                 other.resourceType()) && set.tags().entrySet().containsAll(other.tags().entrySet())));
         return sets.isEmpty() && otherSpellings.isEmpty() ? Optional.empty()
                 : Optional.of(new Tagging(entry.tagging(), List.copyOf(sets), List.copyOf(otherSpellings),
-                        entry.createAction(), entry.requestTags()));
+                        entry.createAction(), entry.requestTags(), entry.requestTagKeys(), entry.anyResource(),
+                        entry.anyTagging()));
     }
 
     /**
@@ -226,7 +238,7 @@ final class TagOnCreate {
                     continue;
                 }
                 JsonNode key = field(tag, member.key() == null ? "key" : member.key());
-                tags.put(key == null || key.isNull() ? "" : key.asText(),
+                tags.put(key == null || key.isNull() ? "" : JsonNodes.asText(key),
                         text(field(tag, member.value() == null ? "value" : member.value())));
             }
             // An object's members are a map's tags, a set of their own: in one with its elements, a member named as
@@ -234,7 +246,7 @@ final class TagOnCreate {
             if (value.isObject()) {
                 Map<String, String> map = asMap.computeIfAbsent(type, ignored -> new LinkedHashMap<>());
                 value.properties().forEach(tag -> map.put(tag.getKey(), tag.getValue().isNull() ? ""
-                        : tag.getValue().asText()));
+                        : JsonNodes.asText(tag.getValue())));
             }
             return;
         }
@@ -243,7 +255,7 @@ final class TagOnCreate {
             for (JsonNode element : value) {
                 JsonNode kind = member.resourceType() == null ? null : field(element, member.resourceType());
                 anySpelling(field(element, next), member, index + 1,
-                        kind != null && kind.isTextual() ? kind.asText() : type, asTags, asMap);
+                        kind != null && kind.isString() ? JsonNodes.asText(kind) : type, asTags, asMap);
             }
         } else if (value.isObject()) {
             anySpelling(field(step(value, steps.get(index)), next), member, index + 1, type, asTags, asMap);
@@ -257,7 +269,7 @@ final class TagOnCreate {
 
     /** A tag's value as text, empty when it has none. */
     private static String text(JsonNode value) {
-        return value == null || value.isNull() ? "" : value.asText();
+        return value == null || value.isNull() ? "" : JsonNodes.asText(value);
     }
 
     /** The object's member {@code name} in any case; null for no such member, or no object. */
@@ -317,9 +329,10 @@ final class TagOnCreate {
      */
     private static List<Reading> readings(String operation, TagOnCreateMembers.Member member, boolean ec2) {
         PassedRoleMembers.Step first = member.querySteps().getFirst();
-        // IamQueryHandler reads every list it serves through AwsQueryLists, so this reads the member the table
-        // names by that same rule rather than restating it: nothing here to keep in step with that handler.
-        if (operation.startsWith("iam:")) {
+        // IamQueryHandler reads every list it serves through AwsQueryLists, and StsQueryHandler its tags, so this
+        // reads the member the table names by that same rule rather than restating it: nothing here to keep in step
+        // with either handler.
+        if (operation.startsWith("iam:") || operation.startsWith("sts:")) {
             return List.of(sharedReader(member, first.name()));
         }
         return switch (operation.substring(0, operation.indexOf(':') + 1) + first.name()) {
@@ -340,6 +353,8 @@ final class TagOnCreate {
             case "redshift:Tags" -> List.of(gap(member, "Tags.member", "Tags.Tag"));
             case "redshift:TagList" -> List.of(new Reading(List.of("TagList.Tag"), Numbering.EVERY,
                     member.key(), member.value()));
+            // CloudWatchMetricsQueryHandler.parseTags, through AwsQueryLists
+            case "cloudwatch:Tags" -> List.of(sharedReader(member, first.name()));
             default -> List.of(gap(member, sdkPrefix(first, ec2)));
         };
     }
@@ -396,20 +411,19 @@ final class TagOnCreate {
                 }
             }
             // The members AwsQueryLists reads, so a handler that reads a list through it needs nothing modelled
-            // here: the spellings it accepts and the indices it takes are read from the one rule both follow.
+            // here: the spellings it accepts and the indices it takes are read from the one rule both follow, in the
+            // order of their indices as it gives them, so a key sent twice keeps the value the handler keeps.
             case AS_THE_SHARED_READER -> {
                 for (String prefix : reading.prefixes()) {
                     Pattern members = AwsQueryLists.memberKeys(prefix, null);
                     String suffix = "." + reading.key();
-                    form.forEach((parameter, key) -> {
-                        if (key == null || !parameter.endsWith(suffix)) {
-                            return;
-                        }
-                        String numbered = parameter.substring(0, parameter.length() - suffix.length());
-                        if (members.matcher(numbered).matches()) {
-                            tags.put(key, form.getOrDefault(numbered + "." + reading.value(), ""));
-                        }
-                    });
+                    form.keySet().stream()
+                            .filter(parameter -> parameter.endsWith(suffix) && form.get(parameter) != null)
+                            .map(parameter -> parameter.substring(0, parameter.length() - suffix.length()))
+                            .filter(numbered -> members.matcher(numbered).matches())
+                            .sorted(Comparator.comparingInt(AwsQueryLists::memberIndex))
+                            .forEach(numbered -> tags.put(form.get(numbered + suffix),
+                                    form.getOrDefault(numbered + "." + reading.value(), "")));
                 }
             }
             case EITHER_AT_EACH -> {
@@ -446,16 +460,16 @@ final class TagOnCreate {
                 for (JsonNode tag : value) {
                     JsonNode key = tag.get(member.key());
                     if (key != null && key.isValueNode() && !key.isNull()) {
-                        tags.put(key.asText(), text(tag.get(member.value())));
+                        tags.put(JsonNodes.asText(key), text(tag.get(member.value())));
                     }
                 }
             } else if (step.into() == PassedRoleMembers.Into.MAP && value != null && value.isObject()) {
                 value.properties().forEach(tag -> tags.put(tag.getKey(), tag.getValue().isNull() ? ""
-                        : tag.getValue().asText()));
+                        : JsonNodes.asText(tag.getValue())));
             }
             return;
         }
-        if (value == null || !value.isContainerNode()) {
+        if (value == null || !value.isContainer()) {
             return;
         }
         String next = steps.get(index + 1).name();
@@ -467,7 +481,7 @@ final class TagOnCreate {
                     for (JsonNode element : value) {
                         JsonNode kind = member.resourceType() == null ? null : element.get(member.resourceType());
                         collect(element.get(next), member, index + 1,
-                                kind != null && kind.isTextual() ? kind.asText() : type, byType);
+                                kind != null && kind.isString() ? JsonNodes.asText(kind) : type, byType);
                     }
                 }
             }
@@ -483,14 +497,15 @@ final class TagOnCreate {
     }
 
     /**
-     * The condition keys a set of tags is checked with on the tagging action: each tag as
-     * {@code aws:RequestTag/<key>}, their keys as {@code aws:TagKeys}, and, when the tagging action takes it,
-     * the operation as its namespace's {@code CreateAction} key.
+     * The condition keys a set of tags is checked with on one of the tagging actions, {@code action}: each tag as
+     * {@code aws:RequestTag/<key>} and under each of {@link Tagging#requestTagKeys()}, their keys as
+     * {@code aws:TagKeys}, and, when a tagging action takes it, the operation as the action's namespace's
+     * {@code CreateAction} key.
      */
-    static Map<String, List<String>> conditionContext(Tagging tagging, TagSet set, String operation) {
-        Map<String, List<String>> context = requestTagContext(set);
+    static Map<String, List<String>> conditionContext(Tagging tagging, String action, TagSet set, String operation) {
+        Map<String, List<String>> context = requestTagContext(tagging.requestTagKeys(), set);
         if (tagging.createAction()) {
-            String namespace = tagging.action().substring(0, tagging.action().indexOf(':'));
+            String namespace = action.substring(0, action.indexOf(':'));
             context.put(namespace + ":CreateAction", List.of(operation.substring(operation.indexOf(':') + 1)));
         }
         return context;
@@ -498,10 +513,11 @@ final class TagOnCreate {
 
     /**
      * The request's tags as condition keys, once for each reading of them: each tag as {@code aws:RequestTag/<key>}
-     * and their keys as {@code aws:TagKeys}. The operation's own action is checked with each when it takes them, as
-     * {@link Tagging#requestTags()} says, and refused if any is denied: the sets its handler reads, the sets under
-     * any other spelling, and no tags where its handler reads none. So a deny on a tag holds whichever reading a
-     * handler applies, and a create that requires a tag gets it only where the handler applies it.
+     * and under each of {@link Tagging#requestTagKeys()}, and their keys as {@code aws:TagKeys}. The operation's own
+     * action is checked with each when it takes them, as {@link Tagging#requestTags()} says, and refused if any is
+     * denied: the sets its handler reads, the sets under any other spelling, and no tags where its handler reads none.
+     * So a deny on a tag holds whichever reading a handler applies, and a create that requires a tag gets it only
+     * where the handler applies it.
      */
     static List<Map<String, List<String>>> requestTagContexts(Tagging tagging) {
         List<Map<String, List<String>>> contexts = new ArrayList<>();
@@ -510,25 +526,45 @@ final class TagOnCreate {
             contexts.add(new HashMap<>());
         }
         for (TagSet set : tagging.checked()) {
-            contexts.add(requestTagContext(set));
+            contexts.add(requestTagContext(tagging.requestTagKeys(), set));
         }
         return contexts;
     }
 
-    private static Map<String, List<String>> requestTagContext(TagSet set) {
+    /**
+     * {@code tags} as the keys a request passing them carries, {@code aws:RequestTag/<key>} and {@code aws:TagKeys}.
+     */
+    static Map<String, List<String>> requestTagContext(Map<String, String> tags) {
+        return requestTagContext(List.of(), new TagSet(null, tags));
+    }
+
+    /**
+     * {@code set}'s tags as {@code aws:RequestTag/<key>} and {@code aws:TagKeys}, and as each of {@code typedKeys}, the
+     * keys naming a resource type's tags that act on the request's tags when it creates that resource
+     * ({@code s3tables:TableBucketTag/<key>}).
+     */
+    private static Map<String, List<String>> requestTagContext(List<String> typedKeys, TagSet set) {
         Map<String, List<String>> context = new HashMap<>();
-        set.tags().forEach((key, value) -> context.put("aws:RequestTag/" + key, List.of(value)));
+        set.tags().forEach((key, value) -> {
+            context.put("aws:RequestTag/" + key, List.of(value));
+            typedKeys.forEach(prefix -> context.put(prefix + key, List.of(value)));
+        });
         context.put("aws:TagKeys", List.copyOf(set.tags().keySet()));
         return context;
     }
 
     /**
-     * The resources a set of tags goes to: for a tag specification's, the ARN the table gives its type, in the
-     * request's partition, Region and account, as AWS checks the tagging action on the resource being tagged;
-     * otherwise {@code resources}, the ones the operation itself is checked on.
+     * The resources a set of tags goes to for {@code tagging}'s actions: {@code *} where AWS grants them on any
+     * resource ({@link Tagging#anyResource}), as the Aurora User Guide grants the two a data group's create needs;
+     * for a tag specification's, the ARN the table gives its type, in the request's partition, Region and account, as
+     * AWS checks the tagging action on the resource being tagged; otherwise {@code resources}, the ones the operation
+     * itself is checked on.
      */
-    static List<String> resources(String operation, TagSet set, String partition, String region, String accountId,
-                                  List<String> resources) {
+    static List<String> resources(Tagging tagging, String operation, TagSet set, String partition, String region,
+                                  String accountId, List<String> resources) {
+        if (tagging.anyResource()) {
+            return List.of("*");
+        }
         if (set.resourceType() == null) {
             return resources;
         }

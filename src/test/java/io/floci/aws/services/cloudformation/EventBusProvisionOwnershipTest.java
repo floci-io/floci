@@ -1,15 +1,16 @@
 package io.floci.aws.services.cloudformation;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ObjectNode;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.services.cloudformation.model.StackResource;
 import io.floci.aws.services.cloudformation.provisioners.CfnResourceDispatcher;
 import io.floci.aws.services.eventbridge.EventBridgeService;
 import io.floci.aws.services.eventbridge.model.EventBus;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.time.Instant;
 import java.util.HashMap;
@@ -45,7 +46,7 @@ class EventBusProvisionOwnershipTest {
     private static final String MANAGED_TAG_KEYS_ATTR = "FlociEventBusManagedTagKeys";
     private static final String MANAGED_POLICY_ATTR = "FlociEventBusManagedPolicy";
     private static final String ROLLBACK_OWNED_ATTR = "__FlociRollbackOwned";
-    private static final ObjectMapper MAPPER = new ObjectMapper();
+    private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
 
     private EventBridgeService eventBridgeService;
     private CfnResourceDispatcher provisioner;
@@ -115,6 +116,24 @@ class EventBusProvisionOwnershipTest {
                 MAPPER.readTree(r.getAttributes().get(MANAGED_POLICY_ATTR)));
         verify(eventBridgeService, never())
                 .putPermission(anyString(), any(), any(), any(), any(), anyString(), anyString());
+    }
+
+    @Test
+    void unchangedStringPolicyFromAnOlderStackCanBeUpdated() throws Exception {
+        JsonNode policy = props(true).get("Policy");
+        String legacyPolicy = MAPPER.writeValueAsString(policy.toString());
+        when(eventBridgeService.createEventBus(eq(BUS), any(), any(), any(), eq(REGION)))
+                .thenThrow(new AwsException("ResourceAlreadyExistsException", "exists", 400));
+        EventBus existingBus = bus(Instant.parse("2026-01-01T00:00:00Z"));
+        existingBus.setPolicy(legacyPolicy);
+        when(eventBridgeService.describeEventBus(BUS, REGION)).thenReturn(existingBus);
+        ObjectNode properties = MAPPER.createObjectNode().put("Name", BUS).put("Policy", policy.toString());
+
+        StackResource updated = provisionExisting(Map.of(MANAGED_POLICY_ATTR, legacyPolicy), properties);
+
+        assertEquals("CREATE_COMPLETE", updated.getStatus(), updated.getStatusReason());
+        assertEquals(policy, MAPPER.readTree(updated.getAttributes().get(MANAGED_POLICY_ATTR)));
+        verify(eventBridgeService, never()).putPermission(any(), any(), any(), any(), any(), any(), any());
     }
 
     @Test

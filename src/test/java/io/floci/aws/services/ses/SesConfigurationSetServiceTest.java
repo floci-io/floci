@@ -1,19 +1,19 @@
 package io.floci.aws.services.ses;
 
-import com.fasterxml.jackson.core.type.TypeReference;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.RegionResolver;
-import io.floci.aws.core.storage.InMemoryStorage;
-import io.floci.aws.core.storage.PersistentStorage;
 import io.floci.aws.services.ses.model.ConfigurationSet;
 import io.floci.aws.services.ses.model.DeliveryOptions;
 import io.floci.aws.services.ses.model.MessageSecurityOptions;
 import io.floci.aws.services.ses.model.SigningScheme;
 import io.floci.aws.services.ses.model.Tag;
 import io.floci.aws.services.ses.model.TrackingOptions;
+import io.floci.core.storage.InMemoryStorage;
+import io.floci.core.storage.PersistentStorage;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
+import tools.jackson.core.type.TypeReference;
 
 import java.nio.file.Path;
 import java.time.Instant;
@@ -155,6 +155,55 @@ class SesConfigurationSetServiceTest {
         badPolicy.setHttpsPolicy("REQUIRE");
         service.validateTrackingOptions(badPolicy, domain -> true);
         service.validateTrackingOptions(null, domain -> { throw new AssertionError("not called"); });
+    }
+
+    @Test
+    void setDeliveryOptions_omittedSharedPoolDeliveryModeKeepsStoredValue() {
+        service.create(cs("my-cs"), REGION);
+        DeliveryOptions regional = new DeliveryOptions();
+        regional.setSharedPoolDeliveryMode("REGIONAL");
+        regional.setTlsPolicy("REQUIRE");
+        service.setDeliveryOptions("my-cs", regional, REGION, pool -> true);
+
+        DeliveryOptions tlsOnly = new DeliveryOptions();
+        tlsOnly.setTlsPolicy("OPTIONAL");
+        service.setDeliveryOptions("my-cs", tlsOnly, REGION, pool -> true);
+        DeliveryOptions stored = service.get("my-cs", REGION).getDeliveryOptions();
+        assertEquals("OPTIONAL", stored.getTlsPolicy());
+        assertEquals("REGIONAL", stored.getSharedPoolDeliveryMode());
+
+        service.setDeliveryOptions("my-cs", null, REGION, pool -> true);
+        stored = service.get("my-cs", REGION).getDeliveryOptions();
+        assertNull(stored.getTlsPolicy());
+        assertEquals("REGIONAL", stored.getSharedPoolDeliveryMode());
+
+        DeliveryOptions global = new DeliveryOptions();
+        global.setSharedPoolDeliveryMode("GLOBAL");
+        service.setDeliveryOptions("my-cs", global, REGION, pool -> true);
+        assertEquals("GLOBAL", service.get("my-cs", REGION).getDeliveryOptions().getSharedPoolDeliveryMode());
+    }
+
+    @Test
+    void setDeliveryOptions_withoutStoredModeClearsAsBefore() {
+        service.create(cs("my-cs"), REGION);
+        DeliveryOptions tls = new DeliveryOptions();
+        tls.setTlsPolicy("REQUIRE");
+        service.setDeliveryOptions("my-cs", tls, REGION, pool -> true);
+
+        service.setDeliveryOptions("my-cs", null, REGION, pool -> true);
+        assertNull(service.get("my-cs", REGION).getDeliveryOptions());
+    }
+
+    @Test
+    void validateDeliveryOptions_rejectsUnknownSharedPoolDeliveryMode() {
+        DeliveryOptions bad = new DeliveryOptions();
+        bad.setSharedPoolDeliveryMode("EVERYWHERE");
+        assertTrue(assertThrows(AwsException.class, () -> service.validateDeliveryOptions(bad, pool -> true))
+                .getMessage().contains("enum value set: [GLOBAL, REGIONAL, ACCOUNT]"));
+
+        DeliveryOptions account = new DeliveryOptions();
+        account.setSharedPoolDeliveryMode("ACCOUNT");
+        service.validateDeliveryOptions(account, pool -> true);
     }
 
     @Test

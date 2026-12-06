@@ -1,0 +1,283 @@
+{
+  "_source": {
+    "namespace": "ecs",
+    "pages": [
+      "https://docs.aws.amazon.com/AmazonECS/latest/APIReference/API_CreateExpressGatewayService.html",
+      "https://docs.aws.amazon.com/AmazonECS/latest/developerguide/task_execution_IAM_role.html",
+      "https://docs.aws.amazon.com/AmazonECS/latest/developerguide/infrastructure_IAM_role.html",
+      "https://docs.aws.amazon.com/AmazonECS/latest/developerguide/task-iam-roles.html",
+      "https://docs.aws.amazon.com/AmazonECS/latest/APIReference/API_UpdateExpressGatewayService.html",
+      "https://docs.aws.amazon.com/AmazonECS/latest/APIReference/API_TaskOverride.html",
+      "https://docs.aws.amazon.com/AmazonECS/latest/APIReference/API_CreateService.html",
+      "https://docs.aws.amazon.com/AmazonECS/latest/developerguide/using-service-linked-roles-for-clusters.html",
+      "https://docs.aws.amazon.com/AmazonECS/latest/APIReference/API_AdvancedConfiguration.html",
+      "https://docs.aws.amazon.com/AmazonECS/latest/developerguide/AmazonECSInfrastructureRolePolicyForLoadBalancers.html",
+      "https://docs.aws.amazon.com/AmazonECS/latest/APIReference/API_TaskManagedEBSVolumeConfiguration.html",
+      "https://docs.aws.amazon.com/AmazonECS/latest/APIReference/API_ServiceManagedEBSVolumeConfiguration.html",
+      "https://docs.aws.amazon.com/AmazonECS/latest/APIReference/API_ServiceConnectTlsConfiguration.html",
+      "https://docs.aws.amazon.com/AmazonECS/latest/APIReference/API_VpcLatticeConfiguration.html",
+      "https://docs.aws.amazon.com/AmazonECS/latest/APIReference/API_DeploymentLifecycleHook.html",
+      "https://docs.aws.amazon.com/AmazonECS/latest/developerguide/blue-green-permissions.html",
+      "https://docs.aws.amazon.com/AmazonECS/latest/APIReference/API_RunTask.html",
+      "https://docs.aws.amazon.com/AmazonECS/latest/developerguide/CWE_IAM_role.html",
+      "https://docs.aws.amazon.com/AmazonECS/latest/APIReference/API_StartTask.html",
+      "https://docs.aws.amazon.com/AmazonECS/latest/APIReference/API_UpdateService.html",
+      "https://docs.aws.amazon.com/AmazonECS/latest/APIReference/API_CreateTaskSet.html"
+    ],
+    "fetcher": "tools/aws/fetch_member_roles.py",
+    "retrieved": "2026-12-06",
+    "note": "Each member's description on its API reference page, copied as it stands, and the sentence of it saying what the member names (sentence), with the sentence of another page or entry it joins (guideSentence): a member naming no role the request passes (passesNone), one naming a role the rule does not read (namesRole), or one whose role goes to the services the trust policies on its role's page name (trustedBy), with that page's title and its sentence joining the description. A member naming a task definition, whose roles are the ones passed, to the services the trust policies on its roles' page name (namesTaskDefinition)."
+  },
+  "members": [
+    {
+      "operation": "CreateExpressGatewayService",
+      "member": "executionRoleArn",
+      "page": "https://docs.aws.amazon.com/AmazonECS/latest/APIReference/API_CreateExpressGatewayService.html",
+      "description": "The Amazon Resource Name (ARN) of the task execution role that grants the Amazon ECS container agent permission to make AWS API calls on your behalf. This role is required for Amazon ECS to pull container images from Amazon ECR, send container logs to Amazon CloudWatch Logs, and retrieve sensitive data from AWS Systems Manager Parameter Store or AWS Secrets Manager. The execution role must include the AmazonECSTaskExecutionRolePolicy managed policy or equivalent permissions. For Express services, this role is used during task startup and runtime for container management operations.",
+      "sentence": "The Amazon Resource Name (ARN) of the task execution role",
+      "rolePage": "https://docs.aws.amazon.com/AmazonECS/latest/developerguide/task_execution_IAM_role.html",
+      "title": "Amazon ECS task execution IAM role - Amazon Elastic Container Service",
+      "trustedBy": [
+        "ecs-tasks.amazonaws.com"
+      ]
+    },
+    {
+      "operation": "CreateExpressGatewayService",
+      "member": "infrastructureRoleArn",
+      "page": "https://docs.aws.amazon.com/AmazonECS/latest/APIReference/API_CreateExpressGatewayService.html",
+      "description": "The Amazon Resource Name (ARN) of the infrastructure role that grants Amazon ECS permission to create and manage AWS resources on your behalf for the Express service. This role is used to provision and manage Application Load Balancers, target groups, security groups, auto-scaling policies, and other AWS infrastructure components. The infrastructure role must include permissions for Elastic Load Balancing, Application Auto Scaling, Amazon EC2 (for security groups), and other services required for managed infrastructure. This role is only used during Express service creation, updates, and deletion operations.",
+      "sentence": "The Amazon Resource Name (ARN) of the infrastructure role that grants Amazon ECS permission to create and manage AWS resources on your behalf for the Express service.",
+      "rolePage": "https://docs.aws.amazon.com/AmazonECS/latest/developerguide/infrastructure_IAM_role.html",
+      "title": "Amazon ECS infrastructure IAM role - Amazon Elastic Container Service",
+      "roleSentence": "The infrastructure role allows Amazon ECS to provision and manage the infrastructure components required for Express Mode services",
+      "trustedBy": [
+        "ecs.amazonaws.com"
+      ]
+    },
+    {
+      "operation": "CreateExpressGatewayService",
+      "member": "taskRoleArn",
+      "page": "https://docs.aws.amazon.com/AmazonECS/latest/APIReference/API_CreateExpressGatewayService.html",
+      "description": "The Amazon Resource Name (ARN) of the IAM role that containers in this task can assume. This role allows your application code to access other AWS services securely. The task role is different from the execution role. While the execution role is used by the Amazon ECS agent to set up the task, the task role is used by your application code running inside the container to make AWS API calls. If your application doesn't need to access AWS services, you can omit this parameter.",
+      "sentence": "the task role is used by your application code running inside the container",
+      "rolePage": "https://docs.aws.amazon.com/AmazonECS/latest/developerguide/task-iam-roles.html",
+      "title": "Amazon ECS task IAM role - Amazon Elastic Container Service",
+      "trustedBy": [
+        "ecs-tasks.amazonaws.com"
+      ]
+    },
+    {
+      "operation": "UpdateExpressGatewayService",
+      "member": "executionRoleArn",
+      "page": "https://docs.aws.amazon.com/AmazonECS/latest/APIReference/API_UpdateExpressGatewayService.html",
+      "description": "The Amazon Resource Name (ARN) of the task execution role for the Express service.",
+      "sentence": "The Amazon Resource Name (ARN) of the task execution role for the Express service.",
+      "rolePage": "https://docs.aws.amazon.com/AmazonECS/latest/developerguide/task_execution_IAM_role.html",
+      "title": "Amazon ECS task execution IAM role - Amazon Elastic Container Service",
+      "trustedBy": [
+        "ecs-tasks.amazonaws.com"
+      ]
+    },
+    {
+      "operation": "UpdateExpressGatewayService",
+      "member": "taskRoleArn",
+      "page": "https://docs.aws.amazon.com/AmazonECS/latest/APIReference/API_UpdateExpressGatewayService.html",
+      "description": "The Amazon Resource Name (ARN) of the IAM role for containers in this task.",
+      "sentence": "The Amazon Resource Name (ARN) of the IAM role for containers in this task.",
+      "rolePage": "https://docs.aws.amazon.com/AmazonECS/latest/developerguide/task-iam-roles.html",
+      "title": "Amazon ECS task IAM role - Amazon Elastic Container Service",
+      "roleSentence": "The permissions granted in the IAM role are vended to containers running in the task.",
+      "trustedBy": [
+        "ecs-tasks.amazonaws.com"
+      ]
+    },
+    {
+      "type": "TaskOverride",
+      "member": "executionRoleArn",
+      "page": "https://docs.aws.amazon.com/AmazonECS/latest/APIReference/API_TaskOverride.html",
+      "description": "The Amazon Resource Name (ARN) of the task execution role override for the task. For more information, see Amazon ECS task execution IAM role in the Amazon Elastic Container Service Developer Guide .",
+      "sentence": "The Amazon Resource Name (ARN) of the task execution role override for the task.",
+      "rolePage": "https://docs.aws.amazon.com/AmazonECS/latest/developerguide/task_execution_IAM_role.html",
+      "title": "Amazon ECS task execution IAM role - Amazon Elastic Container Service",
+      "trustedBy": [
+        "ecs-tasks.amazonaws.com"
+      ]
+    },
+    {
+      "type": "TaskOverride",
+      "member": "taskRoleArn",
+      "page": "https://docs.aws.amazon.com/AmazonECS/latest/APIReference/API_TaskOverride.html",
+      "description": "The Amazon Resource Name (ARN) of the role that containers in this task can assume. All containers in this task are granted the permissions that are specified in this role. For more information, see IAM Role for Tasks in the Amazon Elastic Container Service Developer Guide .",
+      "sentence": "The Amazon Resource Name (ARN) of the role that containers in this task can assume.",
+      "rolePage": "https://docs.aws.amazon.com/AmazonECS/latest/developerguide/task-iam-roles.html",
+      "title": "Amazon ECS task IAM role - Amazon Elastic Container Service",
+      "trustedBy": [
+        "ecs-tasks.amazonaws.com"
+      ]
+    },
+    {
+      "operation": "CreateService",
+      "member": "role",
+      "page": "https://docs.aws.amazon.com/AmazonECS/latest/APIReference/API_CreateService.html",
+      "description": "The name or full Amazon Resource Name (ARN) of the IAM role that allows Amazon ECS to make calls to your load balancer on your behalf. This parameter is only permitted if you are using a load balancer with your service and your task definition doesn't use the awsvpc network mode. If you specify the role parameter, you must also specify a load balancer object with the loadBalancers parameter. Important If your account has already created the Amazon ECS service-linked role, that role is used for your service unless you specify a role here. The service-linked role is required if your task definition uses the awsvpc network mode or if the service is configured to use service discovery, an external deployment controller, multiple target groups, or Elastic Inference accelerators in which case you don't specify a role here. For more information, see Using service-linked roles for Amazon ECS in the Amazon Elastic Container Service Developer Guide . If your specified role has a path other than / , then you must either specify the full role ARN (this is recommended) or prefix the role name with the path. For example, if a role with the name bar has a path of /foo/ then you would specify /foo/bar as the role name. For more information, see Friendly names and paths in the IAM User Guide .",
+      "sentence": "The name or full Amazon Resource Name (ARN) of the IAM role that allows Amazon ECS to make calls to your load balancer on your behalf.",
+      "rolePage": "https://docs.aws.amazon.com/AmazonECS/latest/developerguide/using-service-linked-roles-for-clusters.html",
+      "title": "Using roles to allow Amazon ECS to manage clusters - Amazon Elastic Container Service",
+      "roleSentence": "When using a load balancer with your Amazon ECS service, Amazon ECS manages the registration and deregistration of resources with the load balancer.",
+      "trustedBy": [
+        "ecs.amazonaws.com"
+      ]
+    },
+    {
+      "type": "AdvancedConfiguration",
+      "member": "roleArn",
+      "page": "https://docs.aws.amazon.com/AmazonECS/latest/APIReference/API_AdvancedConfiguration.html",
+      "description": "The Amazon Resource Name (ARN) of the IAM role that grants Amazon ECS permission to call the Elastic Load Balancing APIs for you.",
+      "sentence": "The Amazon Resource Name (ARN) of the IAM role that grants Amazon ECS permission to call the Elastic Load Balancing APIs for you.",
+      "rolePage": "https://docs.aws.amazon.com/AmazonECS/latest/developerguide/AmazonECSInfrastructureRolePolicyForLoadBalancers.html",
+      "title": "Amazon ECS infrastructure IAM role for load balancers - Amazon Elastic Container Service",
+      "trustedBy": [
+        "ecs.amazonaws.com"
+      ]
+    },
+    {
+      "type": "TaskManagedEBSVolumeConfiguration",
+      "member": "roleArn",
+      "page": "https://docs.aws.amazon.com/AmazonECS/latest/APIReference/API_TaskManagedEBSVolumeConfiguration.html",
+      "description": "The ARN of the IAM role to associate with this volume. This is the Amazon ECS infrastructure IAM role that is used to manage your AWS infrastructure. We recommend using the Amazon ECS-managed AmazonECSInfrastructureRolePolicyForVolumes IAM policy with this role. For more information, see Amazon ECS infrastructure IAM role in the Amazon ECS Developer Guide .",
+      "sentence": "This is the Amazon ECS infrastructure IAM role that is used to manage your AWS infrastructure.",
+      "rolePage": "https://docs.aws.amazon.com/AmazonECS/latest/developerguide/infrastructure_IAM_role.html",
+      "title": "Amazon ECS infrastructure IAM role - Amazon Elastic Container Service",
+      "roleSentence": "The infrastructure role allows Amazon ECS to manage Amazon EBS volumes for your tasks.",
+      "trustedBy": [
+        "ecs.amazonaws.com"
+      ]
+    },
+    {
+      "type": "ServiceManagedEBSVolumeConfiguration",
+      "member": "roleArn",
+      "page": "https://docs.aws.amazon.com/AmazonECS/latest/APIReference/API_ServiceManagedEBSVolumeConfiguration.html",
+      "description": "The ARN of the IAM role to associate with this volume. This is the Amazon ECS infrastructure IAM role that is used to manage your AWS infrastructure. We recommend using the Amazon ECS-managed AmazonECSInfrastructureRolePolicyForVolumes IAM policy with this role. For more information, see Amazon ECS infrastructure IAM role in the Amazon ECS Developer Guide .",
+      "sentence": "This is the Amazon ECS infrastructure IAM role that is used to manage your AWS infrastructure.",
+      "rolePage": "https://docs.aws.amazon.com/AmazonECS/latest/developerguide/infrastructure_IAM_role.html",
+      "title": "Amazon ECS infrastructure IAM role - Amazon Elastic Container Service",
+      "roleSentence": "The infrastructure role allows Amazon ECS to manage Amazon EBS volumes for your tasks.",
+      "trustedBy": [
+        "ecs.amazonaws.com"
+      ]
+    },
+    {
+      "type": "ServiceConnectTlsConfiguration",
+      "member": "roleArn",
+      "page": "https://docs.aws.amazon.com/AmazonECS/latest/APIReference/API_ServiceConnectTlsConfiguration.html",
+      "description": "The Amazon Resource Name (ARN) of the IAM role that's associated with the Service Connect TLS.",
+      "sentence": "The Amazon Resource Name (ARN) of the IAM role that's associated with the Service Connect TLS.",
+      "rolePage": "https://docs.aws.amazon.com/AmazonECS/latest/developerguide/infrastructure_IAM_role.html",
+      "title": "Amazon ECS infrastructure IAM role - Amazon Elastic Container Service",
+      "roleSentence": "You want to use Transport Layer Security (TLS) to encrypt traffic between your Amazon ECS Service Connect services.",
+      "trustedBy": [
+        "ecs.amazonaws.com"
+      ]
+    },
+    {
+      "type": "VpcLatticeConfiguration",
+      "member": "roleArn",
+      "page": "https://docs.aws.amazon.com/AmazonECS/latest/APIReference/API_VpcLatticeConfiguration.html",
+      "description": "The ARN of the IAM role to associate with this VPC Lattice configuration. This is the Amazon ECS infrastructure IAM role that is used to manage your VPC Lattice infrastructure.",
+      "sentence": "This is the Amazon ECS infrastructure IAM role that is used to manage your VPC Lattice infrastructure.",
+      "rolePage": "https://docs.aws.amazon.com/AmazonECS/latest/developerguide/infrastructure_IAM_role.html",
+      "title": "Amazon ECS infrastructure IAM role - Amazon Elastic Container Service",
+      "roleSentence": "You want to create Amazon VPC Lattice target groups.",
+      "trustedBy": [
+        "ecs.amazonaws.com"
+      ]
+    },
+    {
+      "type": "DeploymentLifecycleHook",
+      "member": "roleArn",
+      "page": "https://docs.aws.amazon.com/AmazonECS/latest/APIReference/API_DeploymentLifecycleHook.html",
+      "description": "The Amazon Resource Name (ARN) of the IAM role that grants Amazon ECS permission to call Lambda functions on your behalf. For more information, see Permissions required for Lambda functions in Amazon ECS blue/green deployments in the Amazon Elastic Container Service Developer Guide .",
+      "sentence": "The Amazon Resource Name (ARN) of the IAM role that grants Amazon ECS permission to call Lambda functions on your behalf.",
+      "rolePage": "https://docs.aws.amazon.com/AmazonECS/latest/developerguide/blue-green-permissions.html",
+      "title": "Permissions required for Lambda functions in Amazon ECS blue/green deployments - Amazon Elastic Container Service",
+      "trustedBy": [
+        "ecs.amazonaws.com"
+      ]
+    },
+    {
+      "operation": "RunTask",
+      "member": "taskDefinition",
+      "page": "https://docs.aws.amazon.com/AmazonECS/latest/APIReference/API_RunTask.html",
+      "description": "The family and revision ( family:revision ) or full ARN of the task definition to run. If a revision isn't specified, the latest ACTIVE revision is used. The full ARN value must match the value that you specified as the Resource of the principal's permissions policy. When you specify a task definition, you must either specify a specific revision, or all revisions in the ARN. To specify a specific revision, include the revision number in the ARN. For example, to specify revision 2, use arn:aws:ecs:us-east-1:111122223333:task-definition/TaskFamilyName:2 . To specify all revisions, use the wildcard (*) in the ARN. For example, to specify all revisions, use arn:aws:ecs:us-east-1:111122223333:task-definition/TaskFamilyName:* . For more information, see Policy Resources for Amazon ECS in the Amazon Elastic Container Service Developer Guide.",
+      "sentence": "The family and revision ( family:revision ) or full ARN of the task definition to run.",
+      "guidePage": "https://docs.aws.amazon.com/AmazonECS/latest/developerguide/CWE_IAM_role.html",
+      "guideSentence": "If your scheduled tasks require the use of the task execution role, a task role, or a task role override, then you must add iam:PassRole permissions for each task execution role, task role, or task role override to the EventBridge IAM role.",
+      "rolePage": "https://docs.aws.amazon.com/AmazonECS/latest/developerguide/task-iam-roles.html",
+      "title": "Amazon ECS task IAM role - Amazon Elastic Container Service",
+      "trustedBy": [
+        "ecs-tasks.amazonaws.com"
+      ],
+      "namesTaskDefinition": true
+    },
+    {
+      "operation": "StartTask",
+      "member": "taskDefinition",
+      "page": "https://docs.aws.amazon.com/AmazonECS/latest/APIReference/API_StartTask.html",
+      "description": "The family and revision ( family:revision ) or full ARN of the task definition to start. If a revision isn't specified, the latest ACTIVE revision is used.",
+      "sentence": "The family and revision ( family:revision ) or full ARN of the task definition to start.",
+      "guidePage": "https://docs.aws.amazon.com/AmazonECS/latest/developerguide/CWE_IAM_role.html",
+      "guideSentence": "If your scheduled tasks require the use of the task execution role, a task role, or a task role override, then you must add iam:PassRole permissions for each task execution role, task role, or task role override to the EventBridge IAM role.",
+      "rolePage": "https://docs.aws.amazon.com/AmazonECS/latest/developerguide/task-iam-roles.html",
+      "title": "Amazon ECS task IAM role - Amazon Elastic Container Service",
+      "trustedBy": [
+        "ecs-tasks.amazonaws.com"
+      ],
+      "namesTaskDefinition": true
+    },
+    {
+      "operation": "CreateService",
+      "member": "taskDefinition",
+      "page": "https://docs.aws.amazon.com/AmazonECS/latest/APIReference/API_CreateService.html",
+      "description": "The family and revision ( family:revision ) or full ARN of the task definition to run in your service. If a revision isn't specified, the latest ACTIVE revision is used. A task definition must be specified if the service uses either the ECS or CODE_DEPLOY deployment controllers. For more information about deployment types, see Amazon ECS deployment types .",
+      "sentence": "The family and revision ( family:revision ) or full ARN of the task definition to run in your service.",
+      "guidePage": "https://docs.aws.amazon.com/AmazonECS/latest/developerguide/CWE_IAM_role.html",
+      "guideSentence": "If your scheduled tasks require the use of the task execution role, a task role, or a task role override, then you must add iam:PassRole permissions for each task execution role, task role, or task role override to the EventBridge IAM role.",
+      "rolePage": "https://docs.aws.amazon.com/AmazonECS/latest/developerguide/task-iam-roles.html",
+      "title": "Amazon ECS task IAM role - Amazon Elastic Container Service",
+      "trustedBy": [
+        "ecs-tasks.amazonaws.com"
+      ],
+      "namesTaskDefinition": true
+    },
+    {
+      "operation": "UpdateService",
+      "member": "taskDefinition",
+      "page": "https://docs.aws.amazon.com/AmazonECS/latest/APIReference/API_UpdateService.html",
+      "description": "The family and revision ( family:revision ) or full ARN of the task definition to run in your service. If a revision is not specified, the latest ACTIVE revision is used. If you modify the task definition with UpdateService , Amazon ECS spawns a task with the new version of the task definition and then stops an old task after the new version is running. This parameter triggers a new service deployment.",
+      "sentence": "The family and revision ( family:revision ) or full ARN of the task definition to run in your service.",
+      "guidePage": "https://docs.aws.amazon.com/AmazonECS/latest/developerguide/CWE_IAM_role.html",
+      "guideSentence": "If your scheduled tasks require the use of the task execution role, a task role, or a task role override, then you must add iam:PassRole permissions for each task execution role, task role, or task role override to the EventBridge IAM role.",
+      "rolePage": "https://docs.aws.amazon.com/AmazonECS/latest/developerguide/task-iam-roles.html",
+      "title": "Amazon ECS task IAM role - Amazon Elastic Container Service",
+      "trustedBy": [
+        "ecs-tasks.amazonaws.com"
+      ],
+      "namesTaskDefinition": true
+    },
+    {
+      "operation": "CreateTaskSet",
+      "member": "taskDefinition",
+      "page": "https://docs.aws.amazon.com/AmazonECS/latest/APIReference/API_CreateTaskSet.html",
+      "description": "The task definition for the tasks in the task set to use. If a revision isn't specified, the latest ACTIVE revision is used.",
+      "sentence": "The task definition for the tasks in the task set to use.",
+      "guidePage": "https://docs.aws.amazon.com/AmazonECS/latest/developerguide/CWE_IAM_role.html",
+      "guideSentence": "If your scheduled tasks require the use of the task execution role, a task role, or a task role override, then you must add iam:PassRole permissions for each task execution role, task role, or task role override to the EventBridge IAM role.",
+      "rolePage": "https://docs.aws.amazon.com/AmazonECS/latest/developerguide/task-iam-roles.html",
+      "title": "Amazon ECS task IAM role - Amazon Elastic Container Service",
+      "trustedBy": [
+        "ecs-tasks.amazonaws.com"
+      ],
+      "namesTaskDefinition": true
+    }
+  ]
+}

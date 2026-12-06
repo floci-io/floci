@@ -1,6 +1,5 @@
 package io.floci.aws.services.lambda;
 
-import com.fasterxml.jackson.core.type.TypeReference;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
@@ -10,18 +9,19 @@ import io.floci.aws.core.common.Resettable;
 import io.floci.aws.core.common.SignedMarkers;
 import io.floci.aws.core.common.SmithyValidationErrors;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
-import io.floci.aws.core.storage.StorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
 import io.floci.aws.services.lambda.launcher.ContainerHandle;
 import io.floci.aws.services.lambda.launcher.LambdaRuntimeLauncher;
 import io.floci.aws.services.lambda.model.ContainerState;
 import io.floci.aws.services.lambda.model.LambdaAlias;
 import io.floci.aws.services.lambda.model.LambdaFunction;
+import io.floci.core.storage.StorageBackend;
 import io.quarkus.runtime.annotations.RegisterForReflection;
 import jakarta.annotation.PostConstruct;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
+import tools.jackson.core.type.TypeReference;
 
 import java.time.Clock;
 import java.time.Instant;
@@ -42,6 +42,7 @@ import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.TimeUnit;
 
+import static io.floci.aws.core.storage.AccountAwareStorageBackend.deleteInAccount;
 import static io.floci.aws.core.storage.AccountAwareStorageBackend.putInAccount;
 
 /**
@@ -383,7 +384,7 @@ public class ProvisionedConcurrencyPool implements Resettable {
                 Configuration value = entry.configuration;
                 if (value.functionArn().equals(functionArn)
                         && (qualifier == null || qualifier.equals(value.qualifier()))) {
-                    erase(value);
+                    deleteInAccount(storage, value.account(), value.key());
                     allocations.remove(value.key());
                     retired.addAll(retire(entry));
                 }
@@ -823,14 +824,6 @@ public class ProvisionedConcurrencyPool implements Resettable {
         AwsArnUtils.Arn arn = AwsArnUtils.parse(fn.getFunctionArn());
         return new AwsArnUtils.Arn(arn.partition(), "lambda", arn.region(), arn.accountId(),
                 "function:" + fn.getFunctionName()).toString();
-    }
-
-    private void erase(Configuration value) {
-        if (storage instanceof AccountAwareStorageBackend<Configuration> aware) {
-            aware.deleteForAccount(value.account(), value.key());
-        } else {
-            storage.delete(value.key());
-        }
     }
 
     @Override

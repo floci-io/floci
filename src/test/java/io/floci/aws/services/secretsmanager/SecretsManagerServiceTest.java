@@ -1,11 +1,9 @@
 package io.floci.aws.services.secretsmanager;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
-import io.floci.aws.core.storage.InMemoryStorage;
 import io.floci.aws.services.kms.KmsService;
 import io.floci.aws.services.kms.model.KmsKey;
 import io.floci.aws.services.lambda.LambdaService;
@@ -13,6 +11,7 @@ import io.floci.aws.services.lambda.model.InvocationType;
 import io.floci.aws.services.lambda.model.InvokeResult;
 import io.floci.aws.services.secretsmanager.model.Secret;
 import io.floci.aws.services.secretsmanager.model.SecretVersion;
+import io.floci.core.storage.InMemoryStorage;
 import org.apache.commons.lang3.RandomStringUtils;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -20,6 +19,7 @@ import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
 import org.mockito.ArgumentMatchers;
 import org.mockito.Mockito;
+import tools.jackson.databind.JsonNode;
 
 import java.time.Instant;
 import java.util.ArrayList;
@@ -125,6 +125,31 @@ class SecretsManagerServiceTest {
 
         SecretVersion previous = service.getSecretValue("my-secret", null, "AWSPREVIOUS", REGION);
         assertEquals("v1", previous.getSecretString());
+    }
+
+    @Test
+    void putSecretValueExplicitCurrentAndPreviousKeepsPreviousOnNewVersionOnly() {
+        String v1Id = service.createSecret("my-secret", "v1", null, null, null, null, REGION).getCurrentVersionId();
+        SecretVersion v2 = service.putSecretValue("my-secret", "v2", null, null, REGION,
+                List.of("AWSCURRENT", "AWSPREVIOUS"));
+
+        Secret described = service.describeSecret("my-secret", REGION);
+        long previousCount = described.getVersions().values().stream()
+                .filter(v -> v.getVersionStages().contains("AWSPREVIOUS")).count();
+        assertEquals(1, previousCount);
+        assertTrue(described.getVersions().get(v2.getVersionId()).getVersionStages().contains("AWSCURRENT"));
+        assertTrue(described.getVersions().get(v2.getVersionId()).getVersionStages().contains("AWSPREVIOUS"));
+        assertFalse(described.getVersions().get(v1Id).getVersionStages().contains("AWSPREVIOUS"));
+    }
+
+    @Test
+    void putSecretValueDefaultMovesPreviousToOldCurrent() {
+        String v1Id = service.createSecret("my-secret", "v1", null, null, null, null, REGION).getCurrentVersionId();
+        SecretVersion v2 = service.putSecretValue("my-secret", "v2", null, null, REGION, null);
+
+        Secret described = service.describeSecret("my-secret", REGION);
+        assertEquals(List.of("AWSPREVIOUS"), described.getVersions().get(v1Id).getVersionStages());
+        assertEquals(List.of("AWSCURRENT"), described.getVersions().get(v2.getVersionId()).getVersionStages());
     }
 
     @Test
@@ -398,7 +423,7 @@ class SecretsManagerServiceTest {
         SecretsManagerService svc = new SecretsManagerService(
                 new InMemoryStorage<String, Secret>(), 30,
                 new RegionResolver("us-east-1", "000000000000"),
-                mockLambda, new ObjectMapper());
+                mockLambda, JacksonConfig.jsonMapper());
 
         svc.createSecret("my-secret", "value", null, null, null, null, REGION);
         
@@ -429,7 +454,7 @@ class SecretsManagerServiceTest {
         SecretsManagerService svc = new SecretsManagerService(
                 new InMemoryStorage<>(), 30,
                 new RegionResolver("us-east-1", "000000000000"),
-                mockLambda, new ObjectMapper());
+                mockLambda, JacksonConfig.jsonMapper());
 
         svc.createSecret("my-secret", "value", null, null, null, null, REGION);
         Secret.RotationRules rules = new Secret.RotationRules(30, null, null);
@@ -463,7 +488,7 @@ class SecretsManagerServiceTest {
         SecretsManagerService svc = new SecretsManagerService(
                 new InMemoryStorage<>(), 30,
                 new RegionResolver("us-east-1", "000000000000"),
-                mockLambda, new ObjectMapper());
+                mockLambda, JacksonConfig.jsonMapper());
 
         // The secret RDS manages: rotated by RDS itself, so it carries no rotation Lambda.
         svc.createSecret("rds!db-1234", "value", null, null, null, null, "rds", REGION);
@@ -724,6 +749,18 @@ class SecretsManagerServiceTest {
         long currentCount = versions.values().stream()
                 .filter(stages -> stages.contains("AWSCURRENT")).count();
         assertEquals(1, currentCount);
+    }
+
+    @Test
+    void listSecretVersionIds_valuelessPendingVersion_isExcluded() {
+        String pendingToken = "a1b2c3d4-e5f6-7890-abcd-ef1234567890";
+        service.createSecret("my-secret", "v1", null, null, null, null, REGION);
+        service.putSecretValue("my-secret", null, null, pendingToken, REGION, List.of("AWSPENDING"));
+
+        Map<String, List<String>> versions = service.listSecretVersionIds("my-secret", REGION);
+
+        assertEquals(1, versions.size());
+        assertFalse(versions.containsKey(pendingToken));
     }
 
     @Test
@@ -1108,7 +1145,7 @@ class SecretsManagerServiceTest {
         SecretsManagerService svc = new SecretsManagerService(
                 new InMemoryStorage<>(), 30,
                 new RegionResolver("us-east-1", "000000000000"),
-                mockLambda, new ObjectMapper());
+                mockLambda, JacksonConfig.jsonMapper());
 
         svc.createSecret("my-secret", "value", null, null, null, null, REGION);
         Secret.RotationRules rules = new Secret.RotationRules(30, null, null);
@@ -1133,16 +1170,16 @@ class SecretsManagerServiceTest {
         SecretsManagerService svc = new SecretsManagerService(
                 new InMemoryStorage<>(), 30,
                 new RegionResolver("us-east-1", "000000000000"),
-                mockLambda, new ObjectMapper());
+                mockLambda, JacksonConfig.jsonMapper());
 
         svc.createSecret("my-secret", "old-value", null, null, null, null, REGION);
 
         Mockito.when(mockLambda.invoke(Mockito.anyString(), Mockito.anyString(), Mockito.any(byte[].class), Mockito.any()))
                 .thenAnswer(invocation -> {
                     byte[] payloadBytes = invocation.getArgument(2);
-                    JsonNode payload = new ObjectMapper().readTree(payloadBytes);
-                    String step = payload.get("Step").asText();
-                    String token = payload.get("ClientRequestToken").asText();
+                    JsonNode payload = JacksonConfig.jsonMapper().readTree(payloadBytes);
+                    String step = payload.get("Step").asString();
+                    String token = payload.get("ClientRequestToken").asString();
 
                     switch (step) {
                         case "createSecret" ->
@@ -1184,7 +1221,7 @@ class SecretsManagerServiceTest {
         SecretsManagerService svc = new SecretsManagerService(
                 new InMemoryStorage<String, Secret>(), 30,
                 new RegionResolver("us-east-1", "000000000000"),
-                mockLambda, new ObjectMapper());
+                mockLambda, JacksonConfig.jsonMapper());
 
         svc.createSecret("my-secret", "old-value", null, null, null, null, REGION);
 
@@ -1206,7 +1243,7 @@ class SecretsManagerServiceTest {
         SecretsManagerService svc = new SecretsManagerService(
                 new InMemoryStorage<String, Secret>(), 30,
                 new RegionResolver("us-east-1", "000000000000"),
-                mockLambda, new ObjectMapper());
+                mockLambda, JacksonConfig.jsonMapper());
 
         svc.createSecret("my-secret", "old-value", null, null, null, null, REGION);
         
@@ -1216,9 +1253,9 @@ class SecretsManagerServiceTest {
                 .thenAnswer(invocation -> {
                     // Create secret and hold the lock on executor to simulate delay
                     byte[] payloadBytes = invocation.getArgument(2);
-                    JsonNode payload = new ObjectMapper().readTree(payloadBytes);
-                    String step = payload.get("Step").asText();
-                    String token = payload.get("ClientRequestToken").asText();
+                    JsonNode payload = JacksonConfig.jsonMapper().readTree(payloadBytes);
+                    String step = payload.get("Step").asString();
+                    String token = payload.get("ClientRequestToken").asString();
 
                     if ("createSecret".equals(step)) {
                         svc.putSecretValue("my-secret", "new-rotated-value", null, token, REGION, List.of("AWSPENDING"));
@@ -1284,6 +1321,18 @@ class SecretsManagerServiceTest {
 
         assertFalse(result.secret().isRotationEnabled());
         assertFalse(service.describeSecret("rotating", REGION).isRotationEnabled());
+    }
+
+    @Test
+    void rotationConfiguredIsFalseUntilRotateSecretAndSurvivesCancel() {
+        service.createSecret("rotating", "v1", null, null, null, null, REGION);
+        assertFalse(service.describeSecret("rotating", REGION).isRotationConfigured());
+
+        enableRotation("rotating");
+        assertTrue(service.describeSecret("rotating", REGION).isRotationConfigured());
+
+        service.cancelRotateSecret("rotating", REGION);
+        assertTrue(service.describeSecret("rotating", REGION).isRotationConfigured());
     }
 
     @Test
@@ -1432,7 +1481,7 @@ class SecretsManagerServiceTest {
      */
     private SecretsManagerService serviceWithKms(KmsService kms) {
         return new SecretsManagerService(new InMemoryStorage<>(), 30,
-                new RegionResolver(REGION, "000000000000"), null, new ObjectMapper(), kms);
+                new RegionResolver(REGION, "000000000000"), null, JacksonConfig.jsonMapper(), kms);
     }
 
     private static KmsKey kmsKey(boolean enabled, String state) {

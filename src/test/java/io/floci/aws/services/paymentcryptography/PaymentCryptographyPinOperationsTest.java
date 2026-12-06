@@ -1,17 +1,18 @@
 package io.floci.aws.services.paymentcryptography;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ObjectNode;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RegionResolver;
-import io.floci.aws.core.storage.InMemoryStorage;
 import io.floci.aws.services.paymentcryptography.crypto.DukptCrypto;
 import io.floci.aws.services.paymentcryptography.crypto.PinBlockFormat;
 import io.floci.aws.services.paymentcryptography.crypto.PinCrypto;
 import io.floci.aws.services.paymentcryptography.model.PaymentCryptographyKey;
+import io.floci.core.storage.InMemoryStorage;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.security.SecureRandom;
 import java.util.HexFormat;
@@ -19,7 +20,6 @@ import java.util.LinkedHashMap;
 import java.util.Map;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
-import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -38,6 +38,10 @@ class PaymentCryptographyPinOperationsTest {
     /** The account number the PIN belongs to. */
     private static final String PAN = "5081470082639564";
 
+    /** The account field of the account number: its twelve right-most digits without the
+     * check digit. It is what a caller that holds the PIN block holds. */
+    private static final String ACCOUNT_FIELD = "147008263956";
+
     /** The PIN the account holds. */
     private static final String PIN = "1234";
 
@@ -48,7 +52,7 @@ class PaymentCryptographyPinOperationsTest {
 
     private PaymentCryptographyPinOperations pin;
 
-    private final ObjectMapper mapper = new ObjectMapper();
+    private final ObjectMapper mapper = JacksonConfig.jsonMapper();
 
     @BeforeEach
     void setUp() {
@@ -83,7 +87,7 @@ class PaymentCryptographyPinOperationsTest {
     }
 
     private static JsonNode request(Map<String, Object> members) {
-        ObjectNode node = new ObjectMapper().createObjectNode();
+        ObjectNode node = JacksonConfig.jsonMapper().createObjectNode();
         members.forEach((name, value) -> {
             if (value instanceof JsonNode json) {
                 node.set(name, json);
@@ -97,7 +101,7 @@ class PaymentCryptographyPinOperationsTest {
     }
 
     private static JsonNode nested(String member, String... pairs) {
-        ObjectMapper mapper = new ObjectMapper();
+        ObjectMapper mapper = JacksonConfig.jsonMapper();
         ObjectNode node = mapper.createObjectNode();
         for (int i = 0; i < pairs.length; i += 2) {
             node.put(pairs[i], pairs[i + 1]);
@@ -108,7 +112,7 @@ class PaymentCryptographyPinOperationsTest {
     }
 
     private static JsonNode visaPin(int pvki) {
-        ObjectMapper mapper = new ObjectMapper();
+        ObjectMapper mapper = JacksonConfig.jsonMapper();
         ObjectNode visa = mapper.createObjectNode();
         visa.put("PinVerificationKeyIndex", pvki);
         ObjectNode outer = mapper.createObjectNode();
@@ -117,7 +121,7 @@ class PaymentCryptographyPinOperationsTest {
     }
 
     private static JsonNode visaPin(int pvki, String value) {
-        ObjectMapper mapper = new ObjectMapper();
+        ObjectMapper mapper = JacksonConfig.jsonMapper();
         ObjectNode visa = mapper.createObjectNode();
         visa.put("PinVerificationKeyIndex", pvki);
         visa.put("VerificationValue", value);
@@ -127,28 +131,33 @@ class PaymentCryptographyPinOperationsTest {
     }
 
     @Test
-    void theAccountFieldAndTheBlocksAreTheOnesTheStandardGives() {
+    void theBlocksFollowTheStandardAndTheFormat4PanFieldFollowsTheReference() {
         assertEquals("147008263956", PinCrypto.account12(PAN));
         assertEquals("0412208FF7D9C6A9", PinCrypto.iso0PinBlock(PIN, PAN));
         assertEquals("441234AAAAAAAAAA0102030405060708",
                 HexFormat.of().withUpperCase().formatHex(PinCrypto.iso4PinField(PIN,
                         new byte[] {1, 2, 3, 4, 5, 6, 7, 8})));
-        assertEquals("45081470082639564000000000000000",
+        // The reference builds the format 4 block with the legacy PAN length, the twelve
+        // right-most digits without the check digit, so the PAN field is the account field.
+        assertEquals("01470082639560000000000000000000",
                 HexFormat.of().withUpperCase().formatHex(PinCrypto.iso4PanField(PAN)));
+        assertEquals("01470082639560000000000000000000",
+                HexFormat.of().withUpperCase().formatHex(PinCrypto.iso4PanField(ACCOUNT_FIELD)));
     }
 
     @Test
-    void aPanOfTwelveDigitsIsAPanAndNotAnAccountField() {
-        // The API takes a primary account number, which carries its own check digit, so a
-        // twelve-digit one leaves eleven digits and the account field is padded with a
-        // zero on the left.
-        assertEquals("014700826395", PinCrypto.account12("147008263956"));
+    void aTwelveDigitAccountNumberIsTheAccountField() {
+        // The account field is the twelve right-most digits of the account number, and the
+        // account number is the PAN without its check digit. Every format binds the PIN to
+        // the field, so a twelve-digit account number carries no check digit and is the
+        // field itself.
+        assertEquals("147008263956", PinCrypto.account12(ACCOUNT_FIELD));
         // A longer PAN gives the twelve right-most digits without its check digit.
         assertEquals("147008263956", PinCrypto.account12(PAN));
-        // The verification value follows the account field, so the twelve-digit PAN does
-        // not give the one its own account field would.
-        assertNotEquals(PinCrypto.computePvv(PAN, 1, PIN, PVK),
-                PinCrypto.computePvv("147008263956", 1, PIN, PVK));
+        // The verification value follows the account number, so the two forms of it give
+        // the same value: one party may hold the PAN and another the field.
+        assertEquals(PinCrypto.computePvv(PAN, 1, PIN, PVK),
+                PinCrypto.computePvv(ACCOUNT_FIELD, 1, PIN, PVK));
     }
 
     @Test
@@ -157,7 +166,7 @@ class PaymentCryptographyPinOperationsTest {
     }
 
     private static JsonNode visaPinVerificationValue(String block) {
-        ObjectMapper mapper = new ObjectMapper();
+        ObjectMapper mapper = JacksonConfig.jsonMapper();
         ObjectNode value = mapper.createObjectNode();
         value.put("EncryptedPinBlock", block);
         value.put("PinVerificationKeyIndex", 1);
@@ -258,7 +267,8 @@ class PaymentCryptographyPinOperationsTest {
         String block = PinCrypto.encipherPinBlock(PinBlockFormat.ISO_FORMAT_0, "12345", PAN, key,
                 new SecureRandom());
         // The verification value is over the four-digit PIN the issuer holds.
-        String pvv = PinCrypto.computePvv(PAN, 1, PIN, pvk.getKeyMaterialHex());
+        String pvv = PinCrypto.computePvv(PAN, 1, PIN,
+                pvk.getKeyMaterialHex());
         AwsException refused = assertThrows(AwsException.class, () -> pin.verifyPinData(request(Map.of(
                 "EncryptionKeyIdentifier", pek.getArn(),
                 "VerificationKeyIdentifier", pvk.getArn(),
@@ -363,6 +373,36 @@ class PaymentCryptographyPinOperationsTest {
     }
 
     @Test
+    void aFormatZeroBlockIsTranslatedWhenTheAccountNumberIsTheAccountField() {
+        // The translation attributes carry the account field, which is the twelve right-most
+        // digits of the account number without its check digit: a caller that holds the PIN
+        // block holds the field, not the whole PAN.
+        PaymentCryptographyKey inPek = pinEncryptionKey();
+        PaymentCryptographyKey outPek = pinEncryptionKey();
+        // The block the acquirer sends is bound to the account field of the account number.
+        String block = PinCrypto.encipherPinBlock(PinBlockFormat.ISO_FORMAT_0, PIN, PAN,
+                HexFormat.of().parseHex(inPek.getKeyMaterialHex()), new SecureRandom());
+
+        Map<String, Object> translated = pin.translatePinData(request(Map.of(
+                "EncryptedPinBlock", block,
+                "IncomingKeyIdentifier", inPek.getArn(),
+                "OutgoingKeyIdentifier", outPek.getArn(),
+                "IncomingTranslationAttributes", nested("IsoFormat0",
+                        "PrimaryAccountNumber", ACCOUNT_FIELD),
+                "OutgoingTranslationAttributes", nested("IsoFormat0",
+                        "PrimaryAccountNumber", ACCOUNT_FIELD))),
+                "us-east-1");
+        // The answer names the outgoing key, which is the key the block is enciphered under.
+        assertEquals(outPek.getArn(), translated.get("KeyArn"));
+
+        // The PIN survived the translation: the outgoing block carries it under the outgoing
+        // key, bound to the same account field.
+        assertEquals(PIN, PinCrypto.decipherPinBlock(PinBlockFormat.ISO_FORMAT_0,
+                (String) translated.get("PinBlock"), ACCOUNT_FIELD,
+                HexFormat.of().parseHex(outPek.getKeyMaterialHex())));
+    }
+
+    @Test
     void aFormatThatNeedsAnAesKeyRefusesATdesKey() {
         PaymentCryptographyKey tdesPek = pinEncryptionKey();
         PaymentCryptographyKey pvk = visaVerificationKey();
@@ -402,7 +442,7 @@ class PaymentCryptographyPinOperationsTest {
         // The Visa PIN verification value is computed under a Visa PIN verification key, and
         // the usage is what says which key that is.
         PaymentCryptographyKey pek = pinEncryptionKey();
-        PaymentCryptographyKey pvk = createKey("TDES_2KEY", "TR31_P1_PIN_GENERATION_KEY",
+        PaymentCryptographyKey pvk = createKey("TDES_2KEY", "TR31_C0_CARD_VERIFICATION_KEY",
                 "Generate", "Verify");
         AwsException refused = assertThrows(AwsException.class,
                 () -> pin.generatePinData(request(Map.of(
@@ -645,6 +685,28 @@ class PaymentCryptographyPinOperationsTest {
     }
 
     @Test
+    void aTranslationWhoseAttributesCarryANullFormatIsRefused() {
+        // The model's translation attributes carry the account number, and a member that
+        // is null is absent as far as the service is concerned. A request that names no
+        // account number is refused with the refusal the caller can read, not with an
+        // error the service did not map.
+        PaymentCryptographyKey tdesPek = pinEncryptionKey();
+        ObjectNode incoming = mapper.createObjectNode();
+        incoming.putNull("IsoFormat0");
+        ObjectNode outgoing = mapper.createObjectNode();
+        outgoing.putNull("IsoFormat0");
+        AwsException refused = assertThrows(AwsException.class,
+                () -> pin.translatePinData(request(Map.of(
+                        "EncryptedPinBlock", "0000000000000000",
+                        "IncomingKeyIdentifier", tdesPek.getArn(),
+                        "OutgoingKeyIdentifier", tdesPek.getArn(),
+                        "IncomingTranslationAttributes", incoming,
+                        "OutgoingTranslationAttributes", outgoing)),
+                        "us-east-1"));
+        assertEquals("ValidationException", refused.getErrorCode());
+    }
+
+    @Test
     void aDukptPinKeyIsDerivedFromTheBaseDerivationKey() {
         // A DUKPT PIN key is derived from the base derivation key, so that is what the
         // identifier names, and the key has to allow the derivation.
@@ -671,7 +733,8 @@ class PaymentCryptographyPinOperationsTest {
                 "EncryptedPinBlock", block,
                 "DukptAttributes", attributes,
                 "VerificationAttributes", visaPin(1,
-                        PinCrypto.computePvv(PAN, 1, PIN, pvk.getKeyMaterialHex())))),
+                        PinCrypto.computePvv(PAN, 1, PIN,
+                                pvk.getKeyMaterialHex())))),
                 "us-east-1");
         assertEquals(bdk.getArn(), verified.get("EncryptionKeyArn"));
     }

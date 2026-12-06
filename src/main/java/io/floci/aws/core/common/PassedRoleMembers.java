@@ -1,7 +1,7 @@
 package io.floci.aws.core.common;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
 
 import java.io.IOException;
 import java.io.InputStream;
@@ -32,19 +32,29 @@ final class PassedRoleMembers {
 
     static final String RESOURCE_NAME = "aws/iam-passed-roles.json";
 
-    private static final ObjectMapper MAPPER = new ObjectMapper();
+    private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
 
-    /** One step of a member path: a member, then each element of a list, each value of a map, or one key's value. */
+    /**
+     * One step of a member path: a member, then each element of a list, each element of a list whose field holds a
+     * value ({@code [path=/credentials]}), each value of a map, or one key's value, one after another where a list or
+     * map holds lists or maps ({@code Actions{}[]}, each element of each value).
+     */
     private static final Pattern STEP = Pattern.compile(
-            "([A-Za-z][A-Za-z0-9_]*)(?:\\[([A-Za-z0-9_]*)]|\\{([A-Za-z0-9_]*)})?");
+            "([A-Za-z][A-Za-z0-9_]*)((?:\\[[A-Za-z0-9_]*]|\\[[A-Za-z0-9_]+=/[A-Za-z0-9_]+]|\\{[A-Za-z0-9_]*})*)");
+
+    /** One step into a list's elements or a map's values, of those {@link #STEP} gives after a member's name. */
+    private static final Pattern INTO = Pattern.compile(
+            "\\[([A-Za-z0-9_]*)]|\\[([A-Za-z0-9_]+=/[A-Za-z0-9_]+)]|\\{([A-Za-z0-9_]*)}");
 
     /** How a member path goes on from a member. */
-    enum Into { NONE, LIST, MAP, KEY }
+    enum Into { NONE, LIST, MATCH, MAP, KEY }
 
     /**
      * A step of a member path: the member {@code name}, then for {@link Into#LIST} each element, named
-     * {@code key} in the Query protocol when its shape names it, for {@link Into#MAP} each value, and for
-     * {@link Into#KEY} the value under {@code key}.
+     * {@code key} in the Query protocol when its shape names it, for {@link Into#MATCH} each element whose field
+     * holds the value {@code key} gives as {@code field=value}, for {@link Into#MAP} each value, and for
+     * {@link Into#KEY} the value under {@code key}. A null {@code name} names no member: the step goes on into the
+     * value the step before reached, each element or value of a list or map that holds lists or maps.
      */
     record Step(String name, Into into, String key) {
     }
@@ -52,9 +62,36 @@ final class PassedRoleMembers {
     /**
      * A member of a request that names a role, the service it is passed to (null when the Service Reference
      * names none) and whether the member takes the role by name as well as by ARN. {@code queryKeys} matches
-     * the form parameters the Query protocol sends the member as; null for a member it cannot carry.
+     * the form parameters the Query protocol sends the member as; null for a member it cannot carry. A member
+     * that names an instance profile ({@code instanceProfile}), by its name or its ARN, passes the profile's roles, and
+     * one that names an ECS task definition ({@code taskDefinition}) the task definition's. A member holding an OpenAPI
+     * definition ({@code openApi}) passes the roles its API Gateway extensions name, and is
+     * the request's whole body when it is its payload ({@code payload}). A member holding a CloudWatch pipeline
+     * configuration ({@code pipeline}) passes the roles its parameters name, each to the services the configuration's
+     * source gives it.
      */
-    record Member(String path, List<Step> steps, Pattern queryKeys, String passedTo, boolean byName) {
+    record Member(String path, List<Step> steps, Pattern queryKeys, String passedTo, boolean byName,
+                  boolean instanceProfile, boolean taskDefinition, OpenApi openApi, boolean payload,
+                  Pipeline pipeline) {
+    }
+
+    /**
+     * Where an OpenAPI definition names roles: each extension of an Operation object, each of a security scheme, with
+     * the property of it naming the role, and the extension standing for the ANY method's Operation object.
+     */
+    record OpenApi(Map<String, String> operation, Map<String, String> securityScheme, String anyMethod) {
+    }
+
+    /**
+     * Where a pipeline configuration names roles and the services each goes to: the parameters of its source
+     * ({@code sourceRoles}) and of its extension ({@code extensionRoles}) that name one, as paths below each; the
+     * service each source type's role goes to, the one for a source type it does not name ({@code otherSources}, null
+     * for none) and the source types with no role; and the service the roles also go to ({@code alsoPassedTo}) when
+     * the configuration has the processor {@code alsoProcessor} or a sink setting {@code alsoRouteKey}.
+     */
+    record Pipeline(List<List<Step>> sourceRoles, List<List<Step>> extensionRoles, Map<String, String> sources,
+                    String otherSources, Set<String> withoutRole, String alsoPassedTo, String alsoProcessor,
+                    String alsoRouteKey) {
     }
 
     /** The file: the members of each operation read from it, and the operations read by hand. */
@@ -107,18 +144,57 @@ final class PassedRoleMembers {
         return new Table(Map.copyOf(members), Set.copyOf(byHand), Set.copyOf(notRead),
                 Set.copyOf(document.path("namespaces").propertyStream().map(Map.Entry::getKey).toList()),
                 Set.copyOf(document.path("notCovered").propertyStream().map(Map.Entry::getKey).toList()),
-                Set.copyOf(document.path("otherNamespaces").valueStream().map(JsonNode::asText).toList()));
+                Set.copyOf(document.path("otherNamespaces").valueStream().map(JsonNodes::asText).toList()));
     }
 
     private static Member member(String operation, JsonNode role) {
-        String path = role.path("member").asText("");
+        String path = JsonNodes.asText(role.path("member"), "");
         List<Step> steps = steps(path);
         if (steps == null) {
             throw new IllegalStateException(RESOURCE_NAME + " reads " + operation + " at " + path
                     + ", which is no member path");
         }
-        String passedTo = role.hasNonNull("passedTo") ? role.get("passedTo").asText() : null;
-        return new Member(path, steps, queryKeys(steps), passedTo, role.path("byName").asBoolean(false));
+        String passedTo = role.hasNonNull("passedTo") ? JsonNodes.asText(role.get("passedTo")) : null;
+        JsonNode openApi = role.path("openApi");
+        JsonNode pipeline = role.path("pipeline");
+        // A form carries no OpenAPI definition and no pipeline configuration.
+        return new Member(path, steps, openApi.isObject() || pipeline.isObject() ? null : queryKeys(steps), passedTo,
+                JsonNodes.asBoolean(role.path("byName"), false),
+                JsonNodes.asBoolean(role.path("instanceProfile"), false),
+                JsonNodes.asBoolean(role.path("taskDefinition"), false), openApi.isObject() ? new OpenApi(
+                        textMap(openApi.path("operation")), textMap(openApi.path("securityScheme")),
+                        JsonNodes.asText(openApi.path("anyMethod"), null)) : null,
+                JsonNodes.asBoolean(role.path("payload"), false),
+                pipeline.isObject() ? pipeline(operation, pipeline) : null);
+    }
+
+    private static Pipeline pipeline(String operation, JsonNode pipeline) {
+        JsonNode also = pipeline.path("also");
+        return new Pipeline(stepLists(operation, pipeline.path("sourceRoles")),
+                stepLists(operation, pipeline.path("extensionRoles")), textMap(pipeline.path("sources")),
+                JsonNodes.asText(pipeline.path("otherSources"), null),
+                Set.copyOf(pipeline.path("withoutRole").valueStream().map(JsonNodes::asText).toList()),
+                JsonNodes.asText(also.path("passedTo"), null), JsonNodes.asText(also.path("processor"), null),
+                JsonNodes.asText(also.path("routeKey"), null));
+    }
+
+    private static List<List<Step>> stepLists(String operation, JsonNode paths) {
+        List<List<Step>> found = new ArrayList<>();
+        for (JsonNode path : paths) {
+            List<Step> steps = steps(JsonNodes.asText(path, ""));
+            if (steps == null) {
+                throw new IllegalStateException(RESOURCE_NAME + " reads " + operation + "'s pipeline configuration at "
+                        + path + ", which is no member path");
+            }
+            found.add(steps);
+        }
+        return List.copyOf(found);
+    }
+
+    private static Map<String, String> textMap(JsonNode node) {
+        Map<String, String> map = new LinkedHashMap<>();
+        node.properties().forEach(entry -> map.put(entry.getKey(), JsonNodes.asText(entry.getValue())));
+        return Map.copyOf(map);
     }
 
     /** The steps of a vendored member path; null when {@code path} is none. */
@@ -129,10 +205,19 @@ final class PassedRoleMembers {
             if (!matcher.matches()) {
                 return null;
             }
-            Into into = matcher.group(2) != null ? Into.LIST : matcher.group(3) == null ? Into.NONE
-                    : matcher.group(3).isEmpty() ? Into.MAP : Into.KEY;
-            String key = into == Into.LIST ? matcher.group(2) : into == Into.KEY ? matcher.group(3) : null;
-            steps.add(new Step(matcher.group(1), into, key));
+            String name = matcher.group(1);
+            Matcher into = INTO.matcher(matcher.group(2));
+            if (!into.find()) {
+                steps.add(new Step(name, Into.NONE, null));
+                continue;
+            }
+            do {
+                steps.add(into.group(1) != null ? new Step(name, Into.LIST, into.group(1))
+                        : into.group(2) != null ? new Step(name, Into.MATCH, into.group(2))
+                        : new Step(name, into.group(3).isEmpty() ? Into.MAP : Into.KEY,
+                                into.group(3).isEmpty() ? null : into.group(3)));
+                name = null;
+            } while (into.find());
         }
         return List.copyOf(steps);
     }
@@ -146,13 +231,15 @@ final class PassedRoleMembers {
     private static Pattern queryKeys(List<Step> steps) {
         StringBuilder regex = new StringBuilder();
         for (Step step : steps) {
-            if (step.into() == Into.KEY) {
+            if (step.into() == Into.KEY || step.into() == Into.MATCH) {
                 return null;
             }
-            if (!regex.isEmpty()) {
-                regex.append("\\.");
+            if (step.name() != null) {
+                if (!regex.isEmpty()) {
+                    regex.append("\\.");
+                }
+                regex.append(Pattern.quote(step.name()));
             }
-            regex.append(Pattern.quote(step.name()));
             if (step.into() == Into.LIST) {
                 regex.append(step.key().isEmpty() ? "(\\.member)?" : "(\\.member|\\." + Pattern.quote(step.key()) + ")?")
                         .append("\\.\\d+");

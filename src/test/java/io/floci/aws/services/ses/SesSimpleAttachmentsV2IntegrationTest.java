@@ -1,5 +1,6 @@
 package io.floci.aws.services.ses;
 
+import io.floci.aws.core.common.MimeMessages;
 import io.floci.aws.services.ses.mime.SesMimeParser;
 import io.floci.aws.services.ses.mime.SesTestSignature;
 import io.quarkus.test.junit.QuarkusTest;
@@ -24,6 +25,7 @@ import java.util.Base64;
 import java.util.List;
 
 import static io.floci.aws.services.ses.SesV2Requests.AUTH;
+import static io.floci.aws.services.ses.SesV2Requests.v2;
 import static io.restassured.RestAssured.given;
 import static org.hamcrest.Matchers.*;
 import static org.junit.jupiter.api.Assertions.*;
@@ -43,7 +45,7 @@ class SesSimpleAttachmentsV2IntegrationTest {
     @Test
     @Order(1)
     void createSender() {
-        given().contentType("application/json").header("Authorization", AUTH)
+        v2()
                 .body("{\"EmailIdentity\": \"" + SENDER + "\"}")
         .when().post("/v2/email/identities").then().statusCode(200);
     }
@@ -292,13 +294,31 @@ class SesSimpleAttachmentsV2IntegrationTest {
 
     @Test
     @Order(14)
+    void simpleSend_moreAttachmentsThanTheMimeLimit_isRefusedNotSentUnscreened() {
+        // The assembled message is over the parser's part limit, so its attachments cannot be screened;
+        // the executable among them must not go out.
+        StringBuilder attachments = new StringBuilder("[");
+        for (int i = 0; i <= MimeMessages.MAX_PART_COUNT; i++) {
+            attachments.append("{\"FileName\": \"part").append(i).append(".pdf\", \"RawContent\": \"")
+                    .append(b64(PDF_BYTES)).append("\"},");
+        }
+        attachments.append("{\"FileName\": \"Setup.EXE\", \"RawContent\": \"").append(b64(PDF_BYTES)).append("\"}]");
+
+        sendWithAttachments(attachments.toString())
+                .then().statusCode(400)
+                .body("__type", equalTo("BadRequestException"))
+                .body("message", equalTo("Message could not be parsed."));
+    }
+
+    @Test
+    @Order(15)
     void cleanUp() {
         given().header("Authorization", AUTH)
         .when().delete("/v2/email/identities/" + SENDER).then().statusCode(200);
     }
 
     private static Response send(String body) {
-        return given().contentType("application/json").header("Authorization", AUTH)
+        return v2()
                 .body(body)
                 .when().post("/v2/email/outbound-emails");
     }

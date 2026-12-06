@@ -234,12 +234,6 @@ public class PostgresProtocolHandler {
                 null);
     }
 
-    /**
-     * {@code handoverLogin} is the superuser an IAM session for a role other than the master is opened as and
-     * handed over from, {@code rdsadmin} in an instance initialized as RDS initializes one, since only a
-     * superuser may {@code SET SESSION AUTHORIZATION}; null when the master user is that superuser. No client
-     * may log in as it.
-     */
     public static AuthenticatedSession authenticate(Socket client, BackendConnector backendConnector,
                                       String masterUsername, String masterPassword, String dbName,
                                       boolean iamEnabled, RdsSigV4Validator sigV4,
@@ -249,6 +243,35 @@ public class PostgresProtocolHandler {
                                       StartupObserver startupObserver,
                                       SessionRoleHandover roleHandover,
                                       boolean requireSsl, BackendLogin handoverLogin) throws IOException {
+        return authenticate(client, backendConnector, masterUsername, masterPassword, dbName,
+                iamEnabled, sigV4, binding, tlsCertificates, passwordValidator, handshakeTimeoutMillis,
+                forwardStartupParameters, databaseIamAuthentication, startupObserver, roleHandover, requireSsl,
+                handoverLogin, null);
+    }
+
+    /**
+     * {@code handoverLogin} is the superuser an IAM session for a role other than the master is opened as and
+     * handed over from, {@code rdsadmin} in an instance initialized as RDS initializes one, since only a
+     * superuser may {@code SET SESSION AUTHORIZATION}; null when the master user is that superuser. No client
+     * may log in as it.
+     *
+     * <p>{@code databaseFunctionsSql}, when not null, is run in the session's database before the session is
+     * handed to the client, over a connection of its own as that superuser, wherever the built-in
+     * {@code pg_create_logical_replication_slot} is still in place or the extension privilege trigger is missing:
+     * in a database created from {@code template0} after the instance started, for one. A replication connection
+     * skips the check. A failure of the check or of the install, whether PostgreSQL reports it or the connection
+     * fails or times out, is logged and the session goes ahead.
+     */
+    public static AuthenticatedSession authenticate(Socket client, BackendConnector backendConnector,
+                                      String masterUsername, String masterPassword, String dbName,
+                                      boolean iamEnabled, RdsSigV4Validator sigV4,
+                                      RdsProxyBinding binding, RdsProxyTlsCertificates tlsCertificates,
+                                      PasswordValidator passwordValidator, int handshakeTimeoutMillis,
+                                      boolean forwardStartupParameters, boolean databaseIamAuthentication,
+                                      StartupObserver startupObserver,
+                                      SessionRoleHandover roleHandover,
+                                      boolean requireSsl, BackendLogin handoverLogin,
+                                      String databaseFunctionsSql) throws IOException {
 
         client.setSoTimeout(handshakeTimeoutMillis);
 
@@ -628,6 +651,14 @@ public class PostgresProtocolHandler {
                     closeQuietly(backend);
                     return null;
                 }
+            }
+
+            if (databaseFunctionsSql != null && !endsWithErrorResponse(bufferedMessages)
+                    && !requestsReplication(startup.parameters())
+                    && lacksDatabaseFunctions(backendIn, backendOut, effectiveDbName)) {
+                installDatabaseFunctions(backendConnector, handoverLogin != null ? handoverLogin
+                                : new BackendLogin(masterUsername, masterPassword),
+                        effectiveDbName, databaseFunctionsSql, handshakeTimeoutMillis);
             }
 
             if (handoverOutcome != null) {
@@ -1311,6 +1342,48 @@ public class PostgresProtocolHandler {
     private static boolean hasReplicationPrivilege(InputStream in, OutputStream out) throws IOException {
         List<SessionSetting> rows = settingsFromDataRows(runQuery(in, out, replicationPrivilegeQuery()));
         return rows.size() == 1 && "t".equals(rows.getFirst().value());
+    }
+
+    static final String MISSING_DATABASE_FUNCTIONS_QUERY = "SELECT 1 WHERE EXISTS (SELECT FROM pg_catalog.pg_proc "
+            + "WHERE proname OPERATOR(pg_catalog.=) 'pg_create_logical_replication_slot' AND pronamespace "
+            + "OPERATOR(pg_catalog.=) 'pg_catalog'::pg_catalog.regnamespace AND prolang OPERATOR(pg_catalog.=) 12) "
+            + "OR (SELECT pg_catalog.count(*) FROM pg_catalog.pg_event_trigger WHERE evtname OPERATOR(pg_catalog.=) "
+            + "ANY ('{floci_extension_privilege_grant,floci_extension_privilege_revoke}'::pg_catalog.name[])) "
+            + "OPERATOR(pg_catalog.<) 2";
+
+    private static boolean lacksDatabaseFunctions(InputStream in, OutputStream out, String database)
+            throws IOException {
+        List<byte[]> messages = runQuery(in, out, MISSING_DATABASE_FUNCTIONS_QUERY);
+        if (endsWithErrorResponse(messages)) {
+            LOG.warnv("Could not check for the Floci database functions in database {0}: {1}",
+                    SigV4RequestValidator.sanitizeForLog(database), errorMessage(messages.getLast(), "unknown error"));
+            return false;
+        }
+        return messages.stream().anyMatch(message -> message[0] == 'D');
+    }
+
+    private static void installDatabaseFunctions(BackendConnector backendConnector, BackendLogin superuser,
+                                                 String database, String sql, int timeoutMillis) {
+        try (Socket backend = backendConnector.connect()) {
+            backend.setSoTimeout(timeoutMillis);
+            InputStream in = backend.getInputStream();
+            OutputStream out = backend.getOutputStream();
+            byte[] rejection = loginToBackend(in, out, superuser.user(), superuser.password(), database, Map.of());
+            List<byte[]> messages = rejection != null ? List.of(rejection) : readUntilReadyForQuery(in);
+            if (!endsWithErrorResponse(messages)) {
+                messages = runQuery(in, out, sql);
+                PostgresWire.write(out, 'X');
+                out.flush();
+            }
+            if (endsWithErrorResponse(messages)) {
+                LOG.warnv("Could not install the Floci database functions in database {0}: {1}",
+                        SigV4RequestValidator.sanitizeForLog(database),
+                        errorMessage(messages.getLast(), "unknown error"));
+            }
+        } catch (IOException e) {
+            LOG.warnv(e, "Could not install the Floci database functions in database {0}",
+                    SigV4RequestValidator.sanitizeForLog(database));
+        }
     }
 
     /**

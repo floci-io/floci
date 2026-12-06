@@ -53,12 +53,17 @@ Floci Lambda runs your function code locally inside real Docker containers - clo
 | `ListLayerVersions` | List the versions of a layer, optionally by runtime and architecture |
 | `ListLayers` | List layers with their newest version, optionally by runtime and architecture |
 | `DeleteLayerVersion` | Delete a layer version |
-| `ListTags` | List tags on a function or event source mapping |
-| `TagResource` | Tag a function or event source mapping |
-| `UntagResource` | Untag a function or event source mapping |
+| `AddLayerVersionPermission` | Grant an account, an organization or everyone `lambda:GetLayerVersion` on a layer version |
+| `GetLayerVersionPolicy` | Get a layer version's resource-based policy and its revision |
+| `RemoveLayerVersionPermission` | Remove a statement from a layer version's policy |
+| `ListTags` | List tags on a function, event source mapping or code signing configuration |
+| `TagResource` | Tag a function, event source mapping or code signing configuration |
+| `UntagResource` | Untag a function, event source mapping or code signing configuration |
 | `PutFunctionConcurrency` | Set reserved concurrent executions |
 | `GetFunctionConcurrency` | Get reserved concurrent executions |
 | `DeleteFunctionConcurrency` | Clear reserved concurrent executions |
+| `PutFunctionRecursionConfig` | Set the function's `RecursiveLoop` setting (`Allow` lifts the destination chain bound) |
+| `GetFunctionRecursionConfig` | Get the function's `RecursiveLoop` setting, `Terminate` by default |
 | `PutProvisionedConcurrencyConfig` | Initialize Docker environments for a published version or simple alias |
 | `GetProvisionedConcurrencyConfig` | Read the allocation's actual initialization status and capacity |
 | `ListProvisionedConcurrencyConfigs` | List configured versions and aliases with their current capacity |
@@ -104,7 +109,8 @@ provisions it from a stack. A SAM function's `EventInvokeConfig` expands into th
 `sam deploy` does: on `$LATEST`, or on the `AutoPublishAlias` alias, with the inline role policy for
 each destination and the SQS queue or SNS topic SAM creates when a destination gives only its `Type`.
 Asynchronous invocations apply its retry, event age, destination settings, and dead-letter queue
-configurations (`DeadLetterConfig`).
+configurations (`DeadLetterConfig`). `DeleteFunction` on the whole function removes its asynchronous
+invocation settings for every qualifier, so a function recreated under the same name starts without them.
 
 ### Deployment package storage
 
@@ -164,8 +170,9 @@ part in authorizing calls to the function:
   A call to a function that does not exist is refused the same way, since Lambda authorizes a call
   before it looks the function up (not measured through API Gateway); with enforcement off it is
   still answered with `404` and `Function not found`. An integration that names `credentials`
-  invokes the function as that role, so the function policy does not decide it; Floci does not
-  check that role's trust policy or identity policies either, so the call always goes through.
+  invokes the function as that role, which must exist in the API's account, trust
+  `apigateway.amazonaws.com` and be allowed to invoke the function by its own policies together with
+  the function policy; this was not measured on AWS.
   Other services that invoke a function, such as EventBridge rules and Scheduler, event source
   mappings and Pipes, are not checked against the function policy.
 - `aws:PrincipalOrgID` is in the request context for a caller whose account is in an organization,
@@ -188,6 +195,20 @@ version, or an alias is supplied through `Qualifier` or embedded in the function
 Use `GetFunctionConcurrency` to read the function-wide reservation separately.
 Deleting the reservation with `DeleteFunctionConcurrency` removes the `Concurrency` member from
 subsequent unqualified `GetFunction` responses.
+
+### Recursion Config
+
+`PutFunctionRecursionConfig` stores `RecursiveLoop` (`Allow` or `Terminate`) on the function and
+`GetFunctionRecursionConfig` reads it back, `Terminate` until one is put. The setting is
+function-wide: it is read from `$LATEST` whichever version or alias is invoked.
+
+CloudFormation applies `AWS::Lambda::Function.RecursiveLoop` on creation and updates the same
+function when the value changes. In Floci, removing the property restores `Terminate`. If neither
+template declares it, a stack update preserves the setting from `PutFunctionRecursionConfig`.
+
+Under `Terminate`, a chain of Lambda destinations stops at 16 hops (see Asynchronous Invocation
+Destinations below). Under `Allow`, the function is not stopped at that bound, as on AWS, so a
+function that continues itself through a destination runs on until it stops invoking itself.
 
 ### Asynchronous Invocation Retries and Dead-Letter Queues
 
@@ -265,7 +286,8 @@ Two limits are worth knowing:
 - **A chain of Lambda destinations stops at 16 hops, but only a chain of Lambda destinations.** A
   function whose `OnSuccess` names another function would otherwise invoke forever; AWS halts such
   a chain at about the same depth through recursive loop detection, and here the record at the
-  sixteenth hop is dropped with a warning. The bound is keyed on the destination being a Lambda
+  sixteenth hop is dropped with a warning. A function whose `RecursiveLoop` is `Allow` (see
+  Recursion Config above) is not stopped there. The bound is keyed on the destination being a Lambda
   ARN, so a cycle that leaves and re-enters Lambda by another route is **not** bounded: a topic
   that fans back to the function, or a bus rule targeting it, each start a fresh chain at zero.
   Avoid configuring one until this is closed.
@@ -562,9 +584,9 @@ and was checked against live AWS in `us-east-1` on October 12, 2026 at 19:49 UTC
 `DeleteFunction` honours `Qualifier` — it removes that published version only, leaving `$LATEST`,
 the other versions and the function's aliases in place; without a qualifier the whole function
 goes. Matching the live service, deleting `$LATEST` by qualifier and naming an alias are both
-rejected with `InvalidParameterValueException`, a version an alias points at is a
-`ResourceConflictException`, and a version that does not exist is a silent success rather than
-a 404.
+rejected with `InvalidParameterValueException`. A version referenced by an alias, either as its primary
+version or in `AdditionalVersionWeights`, returns `ResourceConflictException`. Deleting a version that
+does not exist succeeds silently.
 
 **Layers:** `PublishLayerVersion`, `GetLayerVersion`, `GetLayerVersionByArn`, `ListLayerVersions`,
 `ListLayers`, and `DeleteLayerVersion` are implemented, with real local storage under
@@ -594,9 +616,9 @@ An ARN naming another account or another partition is answered on the live servi
 resource policy: an AWS-managed public layer resolves, and everything else is
 `AccessDeniedException`. Measured on `CreateFunction` in ap-southeast-1, a foreign-account ARN and
 a cross-partition ARN return the same `AccessDeniedException`, so Floci returns that for both.
-Floci implements no layer permissions and cannot fetch real AWS content, so it cannot tell a
-public layer from a private one; refusing is the faithful default, being the answer AWS gives to
-every foreign ARN except a public one.
+Floci cannot fetch real AWS content, so it cannot tell a public layer from a private one, and it does
+not yet resolve another account's layer its owner granted (see Layer permissions below); refusing is
+the faithful default, being the answer AWS gives to every foreign ARN except a public or granted one.
 
 Set `floci.services.lambda.accept-external-layer-arns: true`
 (`FLOCI_SERVICES_LAMBDA_ACCEPT_EXTERNAL_LAYER_ARNS`) to record a same-partition foreign ARN on the
@@ -610,6 +632,37 @@ name you control if the handler needs it at runtime.
 A layer ARN outside the caller's partition is refused whatever that setting says. Partitions are
 isolated, so no resource policy can ever make such a layer readable, and `GetLayerVersionByArn`
 rejects one outright with `InvalidParameterValueException: Invalid layer version ...`.
+
+**Layer permissions:** `AddLayerVersionPermission`, `GetLayerVersionPolicy` and
+`RemoveLayerVersionPermission` keep a layer version's resource-based policy, the statements granting
+`lambda:GetLayerVersion` to an account (written as its root ARN), to everyone (`*`), or to an
+organization (`*` with `OrganizationId`, as `aws:PrincipalOrgID`), each with a revision that a
+`RevisionId` must match. The answers are AWS's own: a statement id already in the policy is a
+`ResourceConflictException` that leaves the revision as it was, a stale `RevisionId` a
+`PreconditionFailedException`, an organization with an account principal an
+`InvalidParameterValueException`, a policy past 20480 characters a `PolicyLengthExceededException`,
+and a version that never had a policy and one whose every statement was removed answer
+`GetLayerVersionPolicy` differently ("No policy is associated with the given resource." and "Layer
+version ... does not have any resource policy."). The policy goes with the version when it is deleted.
+Under IAM enforcement it is the version's resource policy, owned by the account in its ARN, so a caller
+in another account is refused `lambda:GetLayerVersion` on it until the owner grants that account, as
+AWS's "the owner of that account must grant your account permission in a resource-based policy" says.
+Reading another account's layer version once granted is not served yet: `GetLayerVersionByArn` still
+resolves a layer only in the caller's own account.
+
+**Layers under IAM enforcement:** `CreateFunction` and `UpdateFunctionConfiguration` are also
+checked as `lambda:GetLayerVersion` on each layer version their `Layers` give, as the developer
+guide's "Make sure that you have permission to call the GetLayerVersion API on the layer version"
+says, so a caller allowed to create or update functions but not to read a layer version is refused
+that layer. A request giving no `Layers` is not checked as it. Another account's layer version is
+checked on its own ARN alone, against its owner's policy, never as a same-named layer of the
+caller's, as Lambda never substitutes one.
+
+**GetFunction's tags under IAM enforcement:** `GetFunction` returns `Tags` only to a caller allowed
+`lambda:ListTags` on the function, as the API reference says ("Lambda returns tag data only if you
+have explicit allow permissions for lambda:ListTags"); a caller allowed `GetFunction` alone, or
+denied `lambda:ListTags`, reads the function without them. `TagsError` is not set, as no recording
+of AWS's error for that case gives its code and message.
 
 ## Provisioned concurrency
 
@@ -699,10 +752,6 @@ For a longer drain, explicitly stop with the larger timeout and then start Floci
 
 ## Not Implemented
 
-These AWS Lambda operations have no handler in Floci. Calls will return `404` or an error:
-
-- Layer permissions (`AddLayerVersionPermission`, `RemoveLayerVersionPermission`, `GetLayerVersionPolicy`)
-
 Code signing enforcement is not emulated: an attached configuration never gates a deployment.
 The attachment lifecycle is supported for `$LATEST`: `PutFunctionCodeSigningConfig` attaches or
 replaces a configuration, `GetFunctionCodeSigningConfig` reads it,
@@ -752,7 +801,7 @@ Configuration resource reads and `ListFunctionsByCodeSigningConfig` return
 | `FLOCI_SERVICES_LAMBDA_DOCKER_NETWORK` | *(unset)* | Docker network to attach Lambda containers to (overrides `FLOCI_SERVICES_DOCKER_NETWORK`) |
 | `FLOCI_SERVICES_LAMBDA_DOCKER_FLAGS` | *(unset)* | Additional Docker flags applied to Lambda containers, including `--env`, `--volume`, `--publish`, `--add-host`, `--dns`, `--label`, `--network`, `--user`, `--privileged`, and `--platform`. Explicit `--dns` entries replace automatic embedded DNS and public fallback resolvers. Published ports support `host:container` and `127.0.0.1:host:container` forms |
 | `FLOCI_SERVICES_LAMBDA_EXTRA_HOSTS` | *(unset)* | Comma-separated `hostname:ip` entries added to each Lambda container's `/etc/hosts`; `ip` may be `host-gateway`, mirroring `docker run --add-host` |
-| `FLOCI_SERVICES_LAMBDA_DOCKER_HOST_OVERRIDE` | *(unset)* | Explicit host/IP that spawned Lambda containers use to reach Floci's Runtime API, bypassing auto-detection |
+| `FLOCI_SERVICES_LAMBDA_DOCKER_HOST_OVERRIDE` | *(unset)* | Deprecated: use `FLOCI_DOCKER_HOST_OVERRIDE` (see [Runtime API host override](#runtime-api-host-override)), which wins when both are set |
 | `FLOCI_SERVICES_LAMBDA_CONTAINER_NAME_PREFIX` | `floci` | Base name prefix for spawned Lambda containers and code volumes (e.g. `acme` → `acme-<function>-<id>` containers, `acme-code-<function>-<hash>` volumes; with `FLOCI_DOCKER_RESOURCE_NAMESPACE` set, the namespace follows the prefix and a short hash of it ends the volume name, e.g. `acme-<namespace>-code-<function>-<hash>-<namespace hash>`). Must be a valid Docker name segment (`[A-Za-z0-9][A-Za-z0-9_.-]*`); invalid values are ignored with a warning |
 | `FLOCI_SERVICES_LAMBDA_CODE_VOLUME_POPULATE_CONCURRENCY` | `max(2, cpus/2)` | Maximum concurrent first-time code-volume populates. See the note below |
 | `FLOCI_SERVICES_LAMBDA_EXECUTOR` | `docker` | Execution backend: `docker` (containers), `kubernetes` (pods) or `process` (local processes, see [Process executor](#process-executor)) |
@@ -762,6 +811,7 @@ Configuration resource reads and `ListFunctionsByCodeSigningConfig` return
 | `FLOCI_SERVICES_LAMBDA_KUBERNETES_TOLERATIONS` | *(unset)* | Pod tolerations as comma-separated taints in `kubectl taint` syntax: `key=value:Effect` (operator `Equal`) or `key:Effect` (operator `Exists`); leave out `:Effect` to tolerate every effect |
 | `FLOCI_SERVICES_LAMBDA_KUBERNETES_FLOCI_ADDRESS` | *(unset)* | Host/IP pods use to reach Floci; auto-detected when Floci runs in-cluster |
 | `FLOCI_SERVICES_LAMBDA_KUBERNETES_INIT_IMAGE` | `busybox:1.36` | Init-container image that downloads function code (needs `sh`, `wget`, `unzip`) |
+| `FLOCI_SERVICES_LAMBDA_KUBERNETES_UNSCHEDULABLE_GRACE_SECONDS` | `0` | Seconds a pod the scheduler reports Unschedulable may wait while a cluster autoscaler adds a node, measured from when Floci first observes the reason (the PodScheduled condition's lastTransitionTime records status transitions only, so it is not used); `0` fails the cold start immediately |
 
 !!! note "Changing the container name prefix"
     Code volumes are resolved by name, and a Floci process only manages resources under its
@@ -877,13 +927,19 @@ correct and needs no configuration.
 
 On unusual network topologies, for example rootless Podman, auto-detection
 can pick an address the Lambda container cannot reach, and invocations fail with
-`connect ECONNREFUSED <ip>:12000`. Set `FLOCI_SERVICES_LAMBDA_DOCKER_HOST_OVERRIDE`
-to the host or IP that containers can actually reach Floci on, and Floci uses it
-verbatim instead of auto-detecting:
+`connect ECONNREFUSED <ip>:12000`. Set `FLOCI_DOCKER_HOST_OVERRIDE`
+(`floci.docker.host-override`) to the host or IP that containers can actually
+reach Floci on, and Floci uses it verbatim instead of auto-detecting:
 
 ```bash
-FLOCI_SERVICES_LAMBDA_DOCKER_HOST_OVERRIDE=floci
+FLOCI_DOCKER_HOST_OVERRIDE=floci
 ```
+
+The override applies to every container Floci starts, not only Lambda's. The
+former key `floci.services.lambda.docker-host-override`
+(`FLOCI_SERVICES_LAMBDA_DOCKER_HOST_OVERRIDE`) still works when the new one is
+unset, and Floci logs a deprecation warning the first time it uses it. When both
+are set, `FLOCI_DOCKER_HOST_OVERRIDE` wins.
 
 See [Docker Configuration → Running on Podman (rootless)](../configuration/docker.md#running-on-podman-rootless)
 for a full rootless Podman walkthrough.
@@ -1281,7 +1337,10 @@ being mounted as an empty local volume.
     Docker network is configured, Floci automatically attaches Lambda
     containers to the current Compose network. Floci then injects
     `AWS_ENDPOINT_URL=http://floci:4566` into Lambda containers and returns
-    SQS `QueueUrl` values with the same reachable host.
+    SQS `QueueUrl` values with the same reachable host. With TLS on, a function
+    on a managed runtime gets `https://floci:4566` instead, as
+    [Containers Floci Launches](../configuration/tls.md#containers-floci-launches)
+    describes.
 
     This avoids function-side rewrites from `localhost` or `localhost.floci.io`
     to `floci`, and keeps normal AWS SDK clients pointed at the Docker DNS name
@@ -1602,7 +1661,7 @@ of `{}` or with an empty `Filters` array clears any existing filters.
 
 ## Supported Runtimes
 
-Any runtime that has an official AWS Lambda container image works with Floci (e.g. `nodejs22.x`, `python3.13`, `java21`, `go1.x`, `provided.al2023`).
+Floci runs every runtime in Lambda's [supported runtimes](https://docs.aws.amazon.com/lambda/latest/dg/lambda-runtimes.html) table, each in its AWS Lambda base image from `public.ecr.aws/lambda`. Of the deprecated runtimes, it runs `nodejs20.x`, `nodejs18.x`, `nodejs16.x`, `python3.10`, `python3.9`, `java8`, `ruby3.2`, `dotnet9`, `dotnet8`, `dotnet6`, `go1.x`, `provided.al2` and `provided`. A function with any other runtime fails to start on invoke.
 
 With the Docker and Kubernetes executors, ZIP-based `provided.*` runtimes execute the package's
 `/var/task/bootstrap`, falling back to `/opt/bootstrap` only when the package has

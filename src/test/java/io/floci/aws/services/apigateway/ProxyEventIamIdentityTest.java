@@ -1,17 +1,21 @@
 package io.floci.aws.services.apigateway;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.services.apigatewayv2.proxy.HttpProxyInvoker;
+import io.floci.aws.testing.ParallelLocks;
 import jakarta.ws.rs.core.HttpHeaders;
 import jakarta.ws.rs.core.MultivaluedHashMap;
 import jakarta.ws.rs.core.MultivaluedMap;
 import jakarta.ws.rs.core.UriInfo;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.parallel.ResourceAccessMode;
+import org.junit.jupiter.api.parallel.ResourceLock;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
 
 import java.net.URI;
 import java.util.Map;
@@ -31,9 +35,10 @@ import static org.mockito.Mockito.when;
  * REST Lambda proxy integration when the method is AWS_IAM or the header carries a SigV4 signature
  * ("Amazon API Gateway important notes for REST APIs", header table footnote).
  */
+@ResourceLock(value = ParallelLocks.PORTS, mode = ResourceAccessMode.READ)
 class ProxyEventIamIdentityTest {
 
-    private static final ObjectMapper MAPPER = new ObjectMapper();
+    private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
     private static final ExecuteApiSigV4Authorizer.CallerIdentity CALLER =
             new ExecuteApiSigV4Authorizer.CallerIdentity(
                     "AKIAIOSFODNN7EXAMPLE", "000000000000",
@@ -74,11 +79,11 @@ class ProxyEventIamIdentityTest {
                         headers, uriInfo, null, "req-1", null, null, null, CALLER))
                 .path("requestContext").path("identity");
 
-        assertEquals("AKIAIOSFODNN7EXAMPLE", identity.get("accessKey").asText());
-        assertEquals("000000000000", identity.get("accountId").asText());
-        assertEquals("AIDAEXAMPLEUSERID", identity.get("caller").asText());
-        assertEquals("AIDAEXAMPLEUSERID", identity.get("user").asText());
-        assertEquals("arn:aws:iam::000000000000:user/alice", identity.get("userArn").asText());
+        assertEquals("AKIAIOSFODNN7EXAMPLE", identity.get("accessKey").asString());
+        assertEquals("000000000000", identity.get("accountId").asString());
+        assertEquals("AIDAEXAMPLEUSERID", identity.get("caller").asString());
+        assertEquals("AIDAEXAMPLEUSERID", identity.get("user").asString());
+        assertEquals("arn:aws:iam::000000000000:user/alice", identity.get("userArn").asString());
     }
 
     @ParameterizedTest
@@ -89,8 +94,8 @@ class ProxyEventIamIdentityTest {
                         "us-east-1", "api1", "GET", "/iam", "/iam", "res1", "test", null,
                         headers, uriInfo, null, "req-1", null, null, null, CALLER))
                 .path("requestContext");
-        assertEquals("api1.execute-api.us-east-1.amazonaws.com", context.path("domainName").asText());
-        assertEquals("api1", context.path("domainPrefix").asText());
+        assertEquals("api1.execute-api.us-east-1.amazonaws.com", context.path("domainName").asString());
+        assertEquals("api1", context.path("domainPrefix").asString());
     }
 
     @Test
@@ -114,11 +119,11 @@ class ProxyEventIamIdentityTest {
                         headers, uriInfo, null, "req-3", null, null, null, CALLER))
                 .path("requestContext").path("authorizer").path("iam");
 
-        assertEquals("AKIAIOSFODNN7EXAMPLE", iam.get("accessKey").asText());
-        assertEquals("000000000000", iam.get("accountId").asText());
-        assertEquals("AIDAEXAMPLEUSERID", iam.get("callerId").asText());
-        assertEquals("AIDAEXAMPLEUSERID", iam.get("userId").asText());
-        assertEquals("arn:aws:iam::000000000000:user/alice", iam.get("userArn").asText());
+        assertEquals("AKIAIOSFODNN7EXAMPLE", iam.get("accessKey").asString());
+        assertEquals("000000000000", iam.get("accountId").asString());
+        assertEquals("AIDAEXAMPLEUSERID", iam.get("callerId").asString());
+        assertEquals("AIDAEXAMPLEUSERID", iam.get("userId").asString());
+        assertEquals("arn:aws:iam::000000000000:user/alice", iam.get("userArn").asString());
         assertTrue(iam.get("cognitoIdentity").isNull());
         assertTrue(iam.get("principalOrgId").isNull());
     }
@@ -142,9 +147,9 @@ class ProxyEventIamIdentityTest {
                 "GET", "/iam", "GET /iam", "api1", "us-east-1", "test", Map.of(),
                 headers, uriInfo, null, "req-v1", null, null, null, CALLER));
 
-        assertEquals(SIGV4, event.path("headers").path("authorization").asText());
+        assertEquals(SIGV4, event.path("headers").path("authorization").asString());
         assertEquals(SIGV4,
-                event.path("multiValueHeaders").path("authorization").path(0).asText());
+                event.path("multiValueHeaders").path("authorization").path(0).asString());
     }
 
     @Test
@@ -156,10 +161,10 @@ class ProxyEventIamIdentityTest {
         JsonNode event = restEvent(CALLER);
 
         assertAuthorizationAbsent(event);
-        assertEquals("20260928T120000Z", event.path("headers").path("X-Amz-Date").asText());
-        assertEquals("session-token", event.path("headers").path("X-Amz-Security-Token").asText());
+        assertEquals("20260928T120000Z", event.path("headers").path("X-Amz-Date").asString());
+        assertEquals("session-token", event.path("headers").path("X-Amz-Security-Token").asString());
         assertEquals("session-token",
-                event.path("multiValueHeaders").path("X-Amz-Security-Token").path(0).asText());
+                event.path("multiValueHeaders").path("X-Amz-Security-Token").path(0).asString());
     }
 
     @Test
@@ -184,9 +189,9 @@ class ProxyEventIamIdentityTest {
 
         JsonNode event = restEvent(null);
 
-        assertEquals("Bearer user-token", event.path("headers").path("Authorization").asText());
+        assertEquals("Bearer user-token", event.path("headers").path("Authorization").asString());
         assertEquals("Bearer user-token",
-                event.path("multiValueHeaders").path("Authorization").path(0).asText());
+                event.path("multiValueHeaders").path("Authorization").path(0).asString());
     }
 
     @Test

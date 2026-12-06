@@ -1,10 +1,8 @@
 package io.floci.aws.services.ses;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ArrayNode;
-import com.fasterxml.jackson.databind.node.ObjectNode;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JsonNodes;
+import io.floci.aws.core.common.MediaTypes;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.SmithyValidationErrors;
 import io.floci.aws.services.ses.model.AccountSuppressionAttributes;
@@ -21,6 +19,10 @@ import jakarta.ws.rs.core.HttpHeaders;
 import jakarta.ws.rs.core.MediaType;
 import jakarta.ws.rs.core.Response;
 import org.jboss.logging.Logger;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ArrayNode;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.util.ArrayList;
 import java.util.List;
@@ -39,7 +41,7 @@ import static io.floci.aws.services.ses.SesV2Json.stringMemberOrAbsent;
  * controller does not depend on {@link SesService}.
  */
 @Path("/v2/email")
-@Produces(MediaType.APPLICATION_JSON)
+@Produces(MediaTypes.APPLICATION_JSON_UTF8)
 @Consumes(MediaType.APPLICATION_JSON)
 public class SesAccountController {
 
@@ -78,6 +80,9 @@ public class SesAccountController {
         result.put("EnforcementStatus", "HEALTHY");
         result.put("ProductionAccessEnabled", true);
         result.put("SendingEnabled", sendingEnabled);
+
+        result.putObject("DeliveryAttributes")
+                .put("SharedPoolDeliveryMode", accountService.getSharedPoolDeliveryMode(region));
 
         ObjectNode sendQuota = result.putObject("SendQuota");
         sendQuota.put("Max24HourSend", 200.0);
@@ -182,10 +187,10 @@ public class SesAccountController {
                 }
                 additionalContacts = new ArrayList<>();
                 for (JsonNode node : contacts) {
-                    if (!node.isTextual()) {
+                    if (!node.isString()) {
                         throw new AwsException("SerializationException", null, 400);
                     }
-                    additionalContacts.add(node.textValue());
+                    additionalContacts.add(node.stringValue(null));
                 }
             }
             JsonNode productionAccess = request.path("ProductionAccessEnabled");
@@ -197,6 +202,21 @@ public class SesAccountController {
             accountService.putAccountDetails(region, mailType, websiteUrl, contactLanguage,
                     useCaseDescription, additionalContacts, productionAccessEnabled);
             LOG.infov("SES V2 PutAccountDetails: region={0}, mailType={1}", region, mailType);
+            return Response.ok(objectMapper.createObjectNode()).build();
+        } catch (AwsException e) {
+            throw remapV1Exception(e);
+        }
+    }
+
+    @POST
+    @Path("/account/delivery")
+    public Response putAccountDeliveryAttributes(@Context HttpHeaders headers, String body) {
+        String region = regionResolver.resolveRegion(headers);
+        try {
+            JsonNode request = readOptionBody(objectMapper, body);
+            String mode = stringMemberOrAbsent(request, "SharedPoolDeliveryMode");
+            accountService.putSharedPoolDeliveryMode(region, mode);
+            LOG.infov("SES V2 PutAccountDeliveryAttributes: region={0}, mode={1}", region, mode);
             return Response.ok(objectMapper.createObjectNode()).build();
         } catch (AwsException e) {
             throw remapV1Exception(e);
@@ -235,7 +255,7 @@ public class SesAccountController {
                     throw new AwsException("BadRequestException",
                             "SuppressedReasons entries must be strings.", 400);
                 }
-                reasons.add(r.textValue());
+                reasons.add(r.stringValue(null));
             }
             suppressionService.putAccountSuppressionAttributes(region, reasons);
             LOG.infov("SES V2 PutAccountSuppressionAttributes: {0}", reasons);
@@ -277,8 +297,8 @@ public class SesAccountController {
             }
             return false;
         }
-        if (node.isTextual()) {
-            String value = node.asText();
+        if (node.isString()) {
+            String value = JsonNodes.asText(node);
             if ("ENABLED".equals(value)) {
                 return true;
             }

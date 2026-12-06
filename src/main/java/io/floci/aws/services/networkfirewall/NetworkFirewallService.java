@@ -1,28 +1,40 @@
 package io.floci.aws.services.networkfirewall;
 
-import com.fasterxml.jackson.core.type.TypeReference;
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ArrayNode;
-import com.fasterxml.jackson.databind.node.ObjectNode;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.Digests;
-import io.floci.aws.core.storage.StorageBackend;
+import io.floci.aws.core.common.JsonNodes;
+import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
+import io.floci.core.storage.StorageBackend;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
+import tools.jackson.core.type.TypeReference;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ArrayNode;
+import tools.jackson.databind.node.ObjectNode;
 
+import java.util.ArrayList;
 import java.util.Comparator;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
+import java.util.function.Consumer;
+import java.util.regex.Pattern;
 import java.util.stream.StreamSupport;
 
 @ApplicationScoped
 public class NetworkFirewallService {
 
+    private static final String NOT_FOUND_MESSAGE =
+            "No object with the provided name or resource identifier was found";
+    private static final int MAX_TAGS_PER_RESOURCE = 50;
+    private static final Pattern TAGGABLE_RESOURCE =
+            Pattern.compile("(firewall|firewall-policy|stateless-rulegroup|stateful-rulegroup)/.+");
     private static final int AVAILABILITY_ZONES_PER_REGION = 6;
     private static final Set<String> RULE_GROUP_TYPES =
             Set.of("STATELESS", "STATEFUL", "STATEFUL_DOMAIN");
@@ -73,6 +85,7 @@ public class NetworkFirewallService {
 
     /** @see #updateRuleGroup for why this is synchronized. */
     public synchronized ObjectNode createRuleGroup(JsonNode request, String region, String accountId) {
+        checkCreateTags(request);
         return createNamed(request, "RuleGroupName", "RuleGroup", "RuleGroupResponse",
                 "RuleGroupArn", "RuleGroupId", ruleGroupArn(request, region, accountId), ruleGroups, region);
     }
@@ -94,7 +107,7 @@ public class NetworkFirewallService {
         }
         ObjectNode existing = requireForUpdate(ruleGroups, request, "RuleGroupArn", "RuleGroupName",
                 "RuleGroup", "RuleGroupResponse", region);
-        String storedType = existing.path("RuleGroupResponse").path("Type").asText(null);
+        String storedType = JsonNodes.asText(existing.path("RuleGroupResponse").path("Type"), null);
         if (type != null && storedType != null && !storedType.equals(type)) {
             throw new AwsException("InvalidRequestException",
                     "You can't change the type of a rule group after you create it.", 400);
@@ -115,8 +128,8 @@ public class NetworkFirewallService {
                 response.remove("Rules");
             }
         }
-        if (request.path("DryRun").asBoolean(false)) {
-            replacement.put("UpdateToken", existing.path("UpdateToken").asText());
+        if (JsonNodes.asBoolean(request.path("DryRun"), false)) {
+            replacement.put("UpdateToken", JsonNodes.asText(existing.path("UpdateToken")));
         } else {
             ruleGroups.put(resourceArn(existing), replacement);
         }
@@ -135,6 +148,7 @@ public class NetworkFirewallService {
 
     /** @see #updateRuleGroup for why this is synchronized. */
     public synchronized ObjectNode createFirewallPolicy(JsonNode request, String region, String accountId) {
+        checkCreateTags(request);
         String name = requiredText(request, "FirewallPolicyName");
         String arn = arn(region, accountId, "firewall-policy", name);
         return createNamed(request, "FirewallPolicyName", "FirewallPolicy", "FirewallPolicyResponse",
@@ -152,8 +166,8 @@ public class NetworkFirewallService {
         requireObject(request, "FirewallPolicy");
         ObjectNode replacement = replacementOf(existing, request, "FirewallPolicy", "FirewallPolicyResponse",
                 FIREWALL_POLICY_UPDATE_FIELDS);
-        if (request.path("DryRun").asBoolean(false)) {
-            replacement.put("UpdateToken", existing.path("UpdateToken").asText());
+        if (JsonNodes.asBoolean(request.path("DryRun"), false)) {
+            replacement.put("UpdateToken", JsonNodes.asText(existing.path("UpdateToken")));
         } else {
             firewallPolicies.put(resourceArn(existing), replacement);
         }
@@ -171,6 +185,7 @@ public class NetworkFirewallService {
     }
 
     public ObjectNode createFirewall(JsonNode request, String region, String accountId) {
+        checkCreateTags(request);
         String name = requiredText(request, "FirewallName");
         String firewallArn = arn(region, accountId, "firewall", name);
         ensureUnique(firewalls, firewallArn, name, "Firewall", region);
@@ -180,11 +195,11 @@ public class NetworkFirewallService {
         firewall.put("FirewallArn", firewallArn);
         firewall.put("FirewallId", deterministicHex(firewallArn, 32));
         firewall.put("FirewallName", name);
-        firewall.put("FirewallPolicyChangeProtection", request.path("FirewallPolicyChangeProtection").asBoolean(true));
-        firewall.put("SubnetChangeProtection", request.path("SubnetChangeProtection").asBoolean(true));
-        firewall.put("DeleteProtection", request.path("DeleteProtection").asBoolean(true));
+        firewall.put("FirewallPolicyChangeProtection", JsonNodes.asBoolean(request.path("FirewallPolicyChangeProtection"), true));
+        firewall.put("SubnetChangeProtection", JsonNodes.asBoolean(request.path("SubnetChangeProtection"), true));
+        firewall.put("DeleteProtection", JsonNodes.asBoolean(request.path("DeleteProtection"), true));
         firewall.put("AvailabilityZoneChangeProtection",
-                request.path("AvailabilityZoneChangeProtection").asBoolean(false));
+                JsonNodes.asBoolean(request.path("AvailabilityZoneChangeProtection"), false));
         rotateToken(firewall);
         firewalls.put(firewallArn, firewall);
         return firewallResponse(firewall, region);
@@ -195,7 +210,7 @@ public class NetworkFirewallService {
         requireIdentifier(firewallArn, firewallName);
         ObjectNode firewall = find(firewalls, firewallArn, firewallName, "FirewallArn", "FirewallName", region);
         if (firewall == null) {
-            throw notFound("Firewall", firewallArn == null ? firewallName : firewallArn);
+            throw notFound();
         }
         ObjectNode response = firewallResponse(firewall, region);
         response.put("UpdateToken", ensureToken(firewall));
@@ -245,15 +260,15 @@ public class NetworkFirewallService {
             existing.remove(field);
         }
         String newToken = rotateToken(existing);
-        firewalls.put(existing.path("FirewallArn").asText(), existing);
+        firewalls.put(JsonNodes.asText(existing.path("FirewallArn")), existing);
 
         // Each UpdateFirewall* response is a flat {FirewallArn, FirewallName,
         // <field>, UpdateToken} shape (botocore 2020-11-12) -- distinct from
         // CreateFirewall/DescribeFirewall's nested {Firewall, FirewallStatus}
         // envelope that firewallResponse() builds.
         ObjectNode response = objectMapper.createObjectNode();
-        response.put("FirewallArn", existing.path("FirewallArn").asText());
-        response.put("FirewallName", existing.path("FirewallName").asText());
+        response.put("FirewallArn", JsonNodes.asText(existing.path("FirewallArn")));
+        response.put("FirewallName", JsonNodes.asText(existing.path("FirewallName")));
         // Description and EnabledAnalysisTypes are optional on their own update ops
         // (botocore 2020-11-12 marks no required members), so a firewall created
         // without one has nothing to echo -- omit the member rather than serialising
@@ -266,10 +281,11 @@ public class NetworkFirewallService {
         return response;
     }
 
-    public ObjectNode deleteFirewall(String arn, String name, String region) {
+    /** @see #associateSubnets for why this is synchronized. */
+    public synchronized ObjectNode deleteFirewall(String arn, String name, String region) {
         ObjectNode existing = require(firewalls, arn, name, "Firewall", "FirewallArn", "FirewallName", region);
-        String firewallArn = existing.path("FirewallArn").asText();
-        if (existing.path("DeleteProtection").asBoolean(false)) {
+        String firewallArn = JsonNodes.asText(existing.path("FirewallArn"));
+        if (JsonNodes.asBoolean(existing.path("DeleteProtection"), false)) {
             throw new AwsException("InvalidOperationException",
                     "Firewall has delete protection enabled: " + firewallArn, 400);
         }
@@ -302,7 +318,7 @@ public class NetworkFirewallService {
         ArrayNode requestedIds = requiredArray(request, "SubnetIds");
         ArrayNode mappings = mappingsOf(firewall, "SubnetMappings");
         for (JsonNode subnetId : requestedIds) {
-            removeMapping(mappings, "SubnetId", subnetId.asText());
+            removeMapping(mappings, "SubnetId", JsonNodes.asText(subnetId));
         }
         return storeAndRespond(firewall, "SubnetMappings", mappings);
     }
@@ -336,10 +352,10 @@ public class NetworkFirewallService {
         ObjectNode firewall = require(firewalls, textOrNull(request, "FirewallArn"),
                 textOrNull(request, "FirewallName"), "Firewall", "FirewallArn", "FirewallName", region);
         requireCurrentToken(firewall, request);
-        if (firewall.path(protectionField).asBoolean(false)) {
+        if (JsonNodes.asBoolean(firewall.path(protectionField), false)) {
             throw new AwsException("InvalidOperationException",
                     "Firewall has " + protectedResource + " change protection enabled: "
-                            + firewall.path("FirewallArn").asText(), 400);
+                            + JsonNodes.asText(firewall.path("FirewallArn")), 400);
         }
         return firewall;
     }
@@ -359,7 +375,7 @@ public class NetworkFirewallService {
     }
 
     private static void requireMatchingToken(JsonNode stored, String providedToken) {
-        if (!providedToken.equals(stored.path("UpdateToken").asText(null))) {
+        if (!providedToken.equals(JsonNodes.asText(stored.path("UpdateToken"), null))) {
             throw new AwsException("InvalidTokenException",
                     "The token you provided is stale or isn't valid for the operation.", 400);
         }
@@ -389,10 +405,10 @@ public class NetworkFirewallService {
      * restart and a later conditional call carrying it would be rejected as stale.
      */
     private String ensureToken(ObjectNode firewall) {
-        String token = firewall.path("UpdateToken").asText(null);
+        String token = JsonNodes.asText(firewall.path("UpdateToken"), null);
         if (token == null || token.isEmpty()) {
             token = rotateToken(firewall);
-            firewalls.put(firewall.path("FirewallArn").asText(), firewall);
+            firewalls.put(JsonNodes.asText(firewall.path("FirewallArn")), firewall);
         }
         return token;
     }
@@ -409,7 +425,7 @@ public class NetworkFirewallService {
 
     private void addMapping(ArrayNode mappings, String memberField, String member, JsonNode mapping) {
         for (JsonNode existing : mappings) {
-            if (member.equals(existing.path(memberField).asText(null))) {
+            if (member.equals(JsonNodes.asText(existing.path(memberField), null))) {
                 return;
             }
         }
@@ -418,20 +434,20 @@ public class NetworkFirewallService {
 
     private void removeMapping(ArrayNode mappings, String memberField, String member) {
         for (int index = mappings.size() - 1; index >= 0; index--) {
-            if (member.equals(mappings.get(index).path(memberField).asText(null))) {
+            if (member.equals(JsonNodes.asText(mappings.get(index).path(memberField), null))) {
                 mappings.remove(index);
             }
         }
     }
 
     private ObjectNode storeAndRespond(ObjectNode firewall, String field, ArrayNode mappings) {
-        String firewallArn = firewall.path("FirewallArn").asText();
+        String firewallArn = JsonNodes.asText(firewall.path("FirewallArn"));
         firewall.set(field, mappings);
         String newToken = rotateToken(firewall);
         firewalls.put(firewallArn, firewall);
         ObjectNode response = objectMapper.createObjectNode();
         response.put("FirewallArn", firewallArn);
-        response.put("FirewallName", firewall.path("FirewallName").asText());
+        response.put("FirewallName", JsonNodes.asText(firewall.path("FirewallName")));
         response.set(field, mappings.deepCopy());
         response.put("UpdateToken", newToken);
         return response;
@@ -442,14 +458,14 @@ public class NetworkFirewallService {
         ArrayNode result = response.putArray("Firewalls");
         List<String> vpcIds = request != null && request.path("VpcIds").isArray()
                 ? StreamSupport.stream(request.path("VpcIds").spliterator(), false)
-                        .map(JsonNode::asText).toList()
+                        .map(JsonNodes::asText).toList()
                 : List.of();
         firewalls.scan(key -> inRegion(key, region)).stream()
-                .filter(firewall -> vpcIds.isEmpty() || vpcIds.contains(firewall.path("VpcId").asText()))
-                .sorted(Comparator.comparing(firewall -> firewall.path("FirewallName").asText()))
+                .filter(firewall -> vpcIds.isEmpty() || vpcIds.contains(JsonNodes.asText(firewall.path("VpcId"))))
+                .sorted(Comparator.comparing(firewall -> JsonNodes.asText(firewall.path("FirewallName"))))
                 .forEach(firewall -> result.add(objectMapper.createObjectNode()
-                        .put("FirewallArn", firewall.path("FirewallArn").asText())
-                        .put("FirewallName", firewall.path("FirewallName").asText())));
+                        .put("FirewallArn", JsonNodes.asText(firewall.path("FirewallArn")))
+                        .put("FirewallName", JsonNodes.asText(firewall.path("FirewallName")))));
         return response;
     }
 
@@ -459,13 +475,13 @@ public class NetworkFirewallService {
                 "Firewall", "FirewallArn", "FirewallName", region);
         validateLoggingConfiguration(request.path("LoggingConfiguration"));
         ObjectNode stored = objectMapper.createObjectNode();
-        stored.put("FirewallArn", existing.path("FirewallArn").asText());
-        stored.put("FirewallName", existing.path("FirewallName").asText());
+        stored.put("FirewallArn", JsonNodes.asText(existing.path("FirewallArn")));
+        stored.put("FirewallName", JsonNodes.asText(existing.path("FirewallName")));
         stored.set("LoggingConfiguration", request.path("LoggingConfiguration").deepCopy());
         if (request.has("EnableMonitoringDashboard")) {
             stored.set("EnableMonitoringDashboard", request.get("EnableMonitoringDashboard").deepCopy());
         }
-        loggingConfigurations.put(existing.path("FirewallArn").asText(), stored);
+        loggingConfigurations.put(JsonNodes.asText(existing.path("FirewallArn")), stored);
         return stored.deepCopy();
     }
 
@@ -487,11 +503,11 @@ public class NetworkFirewallService {
 
     public ObjectNode describeLoggingConfiguration(String arn, String name, String region) {
         ObjectNode firewall = require(firewalls, arn, name, "Firewall", "FirewallArn", "FirewallName", region);
-        ObjectNode logging = loggingConfigurations.get(firewall.path("FirewallArn").asText()).orElse(null);
+        ObjectNode logging = loggingConfigurations.get(JsonNodes.asText(firewall.path("FirewallArn"))).orElse(null);
         if (logging == null) {
             ObjectNode empty = objectMapper.createObjectNode();
-            empty.put("FirewallArn", firewall.path("FirewallArn").asText());
-            empty.put("FirewallName", firewall.path("FirewallName").asText());
+            empty.put("FirewallArn", JsonNodes.asText(firewall.path("FirewallArn")));
+            empty.put("FirewallName", JsonNodes.asText(firewall.path("FirewallName")));
             empty.set("LoggingConfiguration", objectMapper.createObjectNode()
                     .set("LogDestinationConfigs", objectMapper.createArrayNode()));
             return empty;
@@ -501,8 +517,160 @@ public class NetworkFirewallService {
 
     public ObjectNode deleteLoggingConfiguration(String arn, String name, String region) {
         ObjectNode firewall = require(firewalls, arn, name, "Firewall", "FirewallArn", "FirewallName", region);
-        loggingConfigurations.delete(firewall.path("FirewallArn").asText());
+        loggingConfigurations.delete(JsonNodes.asText(firewall.path("FirewallArn")));
         return objectMapper.createObjectNode();
+    }
+
+    public synchronized ObjectNode tagResource(String arn, JsonNode tags, String region) {
+        checkTags(tags);
+        return mutateTags(arn, region, list -> {
+            for (JsonNode tag : tags) {
+                removeKey(list, JsonNodes.asText(tag.path("Key")));
+                list.add(tag.deepCopy());
+            }
+        });
+    }
+
+    private static void checkCreateTags(JsonNode request) {
+        if (request.hasNonNull("Tags")) {
+            checkTags(request.get("Tags"));
+            checkTagLimit(request.get("Tags").size());
+        } else if (request instanceof ObjectNode object) {
+            object.remove("Tags"); // a JSON null means no tags, so it must not be stored as a null member
+        }
+    }
+
+    private static void checkTagLimit(int count) {
+        if (count > MAX_TAGS_PER_RESOURCE) {
+            throw new AwsException("InvalidRequestException", "A resource can have at most "
+                    + MAX_TAGS_PER_RESOURCE + " tags; this request would leave it with " + count + ".", 400);
+        }
+    }
+
+    private static void checkTags(JsonNode tags) {
+        if (tags == null || !tags.isArray() || tags.isEmpty() || tags.size() > 200) {
+            throw new AwsException("InvalidRequestException", "Tags is required, with 1 to 200 entries.", 400);
+        }
+        for (JsonNode tag : tags) {
+            JsonNode value = tag.path("Value");
+            if (!validTagString(tag.path("Key"), 1, 128) || !validTagString(value, 0, 256)) {
+                throw new AwsException("InvalidRequestException",
+                        "Each tag needs a Key of 1 to 128 characters and a Value of at most 256.", 400);
+            }
+        }
+    }
+
+    public synchronized ObjectNode untagResource(String arn, JsonNode tagKeys, String region) {
+        if (tagKeys == null || !tagKeys.isArray() || tagKeys.isEmpty() || tagKeys.size() > 200) {
+            throw new AwsException("InvalidRequestException", "TagKeys is required, with 1 to 200 entries.", 400);
+        }
+        for (JsonNode key : tagKeys) {
+            if (!validTagString(key, 1, 128)) {
+                throw new AwsException("InvalidRequestException",
+                        "Each tag key must be 1 to 128 characters.", 400);
+            }
+        }
+        return mutateTags(arn, region, list -> {
+            for (JsonNode key : tagKeys) {
+                removeKey(list, JsonNodes.asText(key));
+            }
+        });
+    }
+
+    private static final Pattern ONE_LINE = Pattern.compile("^.*$");
+
+    private static boolean validTagString(JsonNode node, int min, int max) {
+        return node.isString() && JsonNodes.asText(node).length() >= min && JsonNodes.asText(node).length() <= max
+                && ONE_LINE.matcher(JsonNodes.asText(node)).matches(); // TagKey/TagValue pattern ^.*$
+    }
+
+    private static void removeKey(ArrayNode tags, String key) {
+        for (int i = tags.size() - 1; i >= 0; i--) {
+            if (JsonNodes.asText(tags.get(i).path("Key")).equals(key)) {
+                tags.remove(i);
+            }
+        }
+    }
+
+    // shortcut: no MaxResults/NextToken, the full tag list is returned; no pagination helper exists in this service.
+    public synchronized ObjectNode listTagsForResource(String arn, String region) {
+        requireResourceArn(arn, region);
+        ObjectNode result = objectMapper.createObjectNode();
+        ArrayNode tags = result.putArray("Tags");
+        for (StorageBackend<String, ObjectNode> store : List.of(ruleGroups, firewallPolicies, firewalls)) {
+            ObjectNode stored = store.get(arn).orElse(null);
+            if (stored != null) {
+                tags.addAll((ArrayNode) tagHolder(stored).withArray("Tags").deepCopy());
+                return result;
+            }
+        }
+        throw notFound();
+    }
+
+    /**
+     * The tags Network Firewall keeps on the firewall, firewall policy or rule group {@code arn} names, in the account
+     * and Region the ARN names, as {@link #listTagsForResource} lists them; none for an ARN naming nothing it keeps
+     * tags on. IAM reads them for an {@code aws:ResourceTag} condition, so the read leaves the stores as they are.
+     */
+    public Map<String, String> storedTags(String arn) {
+        if (AwsArnUtils.resourceIfArnFor(arn, "network-firewall")
+                .filter(resource -> TAGGABLE_RESOURCE.matcher(resource).matches()).isEmpty()) {
+            return Map.of();
+        }
+        String accountId = AwsArnUtils.parse(arn).accountId();
+        for (StorageBackend<String, ObjectNode> store : List.of(ruleGroups, firewallPolicies, firewalls)) {
+            Optional<ObjectNode> stored = AccountAwareStorageBackend.readInAccount(store, accountId, arn);
+            if (stored.isPresent()) {
+                Map<String, String> tags = new LinkedHashMap<>();
+                for (JsonNode tag : tagHolder(stored.get()).path("Tags")) {
+                    tags.put(JsonNodes.asText(tag.path("Key")), JsonNodes.asText(tag.path("Value"), ""));
+                }
+                return tags;
+            }
+        }
+        return Map.of();
+    }
+
+    private ObjectNode mutateTags(String arn, String region, Consumer<ArrayNode> change) {
+        requireResourceArn(arn, region);
+        for (StorageBackend<String, ObjectNode> store : List.of(ruleGroups, firewallPolicies, firewalls)) {
+            ObjectNode stored = store.get(arn).orElse(null);
+            if (stored != null) {
+                ObjectNode holder = tagHolder(stored);
+                // edit a copy: in-memory storage returns the live node, and a refused write must leave it untouched
+                ArrayNode tags = holder.withArray("Tags").deepCopy();
+                change.accept(tags);
+                checkTagLimit(tags.size());
+                holder.set("Tags", tags);
+                store.put(arn, stored);
+                return objectMapper.createObjectNode();
+            }
+        }
+        throw notFound();
+    }
+
+    private static void requireResourceArn(String arn, String region) {
+        if (arn == null || arn.isBlank()) {
+            throw new AwsException("InvalidRequestException", "ResourceArn is required.", 400);
+        }
+        if (!AwsArnUtils.resourceIfArnFor(arn, "network-firewall")
+                .filter(resource -> TAGGABLE_RESOURCE.matcher(resource).matches()).isPresent()) {
+            throw new AwsException("InvalidRequestException",
+                    "ResourceArn does not name a firewall, firewall policy or rule group: " + arn, 400);
+        }
+        if (!inRegion(arn, region)) {
+            throw notFound();
+        }
+    }
+
+    /** Rule groups and policies keep tags on their *Response member, a firewall on itself. */
+    private static ObjectNode tagHolder(ObjectNode stored) {
+        for (String field : List.of("RuleGroupResponse", "FirewallPolicyResponse")) {
+            if (stored.path(field) instanceof ObjectNode response) {
+                return response;
+            }
+        }
+        return stored;
     }
 
     public ObjectNode findFirewall(String arn) {
@@ -530,7 +698,7 @@ public class NetworkFirewallService {
         }
         stored.set(responseField, responseInfo);
         stored.put("UpdateToken", UUID.randomUUID().toString());
-        if (!request.path("DryRun").asBoolean(false)) {
+        if (!JsonNodes.asBoolean(request.path("DryRun"), false)) {
             store.put(resourceArn, stored);
         }
         return stored.deepCopy();
@@ -548,7 +716,7 @@ public class NetworkFirewallService {
         String requestedName = textOrNull(request, nameField);
         ObjectNode existing = require(store, textOrNull(request, arnField), requestedName, kind,
                 "ResourceArn", "ResourceName", region);
-        String storedName = existing.path(responseField).path(nameField).asText(null);
+        String storedName = JsonNodes.asText(existing.path(responseField).path(nameField), null);
         if (requestedName != null && !requestedName.isBlank() && !requestedName.equals(storedName)) {
             throw new AwsException("InvalidRequestException",
                     "The " + kind + " ARN does not match the requested name.", 400);
@@ -598,11 +766,11 @@ public class NetworkFirewallService {
         ArrayNode array = response.putArray(responseField);
         store.scan(key -> inRegion(key, region)).stream()
                 .map(this::resourceMetadata)
-                .filter(node -> filter == null || filter.equals(node.path(filterField).asText()))
-                .sorted(Comparator.comparing(node -> node.path("ResourceName").asText()))
+                .filter(node -> filter == null || filter.equals(JsonNodes.asText(node.path(filterField))))
+                .sorted(Comparator.comparing(node -> JsonNodes.asText(node.path("ResourceName"))))
                 .forEach(node -> array.add(objectMapper.createObjectNode()
-                        .put(arnField, node.path("ResourceArn").asText())
-                        .put(nameField, node.path("ResourceName").asText())));
+                        .put(arnField, JsonNodes.asText(node.path("ResourceArn")))
+                        .put(nameField, JsonNodes.asText(node.path("ResourceName")))));
         return response;
     }
 
@@ -639,14 +807,14 @@ public class NetworkFirewallService {
             int index = 0;
             for (JsonNode mapping : mappings) {
                 addAttachment(syncStates, region + (char) ('a' + index++),
-                        mapping.path("SubnetId").asText(), firewall.path("FirewallArn").asText());
+                        JsonNodes.asText(mapping.path("SubnetId")), JsonNodes.asText(firewall.path("FirewallArn")));
             }
         } else {
             for (int index = 0; index < AVAILABILITY_ZONES_PER_REGION; index++) {
                 String availabilityZone = region + (char) ('a' + index);
                 String subnetId = "subnet-" + deterministicHex(
-                        firewall.path("FirewallArn").asText() + "|subnet|" + availabilityZone, 17);
-                addAttachment(syncStates, availabilityZone, subnetId, firewall.path("FirewallArn").asText());
+                        JsonNodes.asText(firewall.path("FirewallArn")) + "|subnet|" + availabilityZone, 17);
+                addAttachment(syncStates, availabilityZone, subnetId, JsonNodes.asText(firewall.path("FirewallArn")));
             }
         }
         return response;
@@ -677,7 +845,7 @@ public class NetworkFirewallService {
         requireIdentifier(arn, name);
         ObjectNode result = find(store, arn, name, arnField, nameField, region);
         if (result == null) {
-            throw notFound(kind, arn == null ? name : arn);
+            throw notFound();
         }
         return result;
     }
@@ -702,11 +870,11 @@ public class NetworkFirewallService {
     }
 
     private boolean containsValue(JsonNode node, String field, String expected) {
-        if (expected.equals(node.path(field).asText(null))) {
+        if (expected.equals(JsonNodes.asText(node.path(field), null))) {
             return true;
         }
         for (JsonNode child : node) {
-            if (child.isObject() && expected.equals(child.path(field).asText(null))) {
+            if (child.isObject() && expected.equals(JsonNodes.asText(child.path(field), null))) {
                 return true;
             }
         }
@@ -721,11 +889,11 @@ public class NetworkFirewallService {
 
     private String resourceArn(JsonNode stored) {
         if (stored.hasNonNull("ResourceArn")) {
-            return stored.path("ResourceArn").asText();
+            return JsonNodes.asText(stored.path("ResourceArn"));
         }
         for (JsonNode child : stored) {
             if (child.isObject() && child.hasNonNull("ResourceArn")) {
-                return child.path("ResourceArn").asText();
+                return JsonNodes.asText(child.path("ResourceArn"));
             }
         }
         throw new IllegalStateException("Stored Network Firewall resource has no ARN");
@@ -759,7 +927,7 @@ public class NetworkFirewallService {
         }
         String name = textOrNull(request, "FirewallName");
         ObjectNode firewall = find(firewalls, null, name, "FirewallArn", "FirewallName", region);
-        return firewall == null ? null : firewall.path("FirewallArn").asText();
+        return firewall == null ? null : JsonNodes.asText(firewall.path("FirewallArn"));
     }
 
     private ObjectNode copyObject(JsonNode request) {
@@ -799,8 +967,8 @@ public class NetworkFirewallService {
         }
     }
 
-    private static AwsException notFound(String kind, String identifier) {
-        return new AwsException("ResourceNotFoundException", kind + " not found: " + identifier, 400);
+    private static AwsException notFound() {
+        return new AwsException("ResourceNotFoundException", NOT_FOUND_MESSAGE, 400);
     }
 
     /** Whether a stored resource's key, its ARN, names {@code region}. */
@@ -814,7 +982,7 @@ public class NetworkFirewallService {
 
     static String textOrNull(JsonNode request, String field) {
         JsonNode value = request == null ? null : request.get(field);
-        return value == null || value.isNull() ? null : value.asText();
+        return value == null || value.isNull() ? null : JsonNodes.asText(value);
     }
 
     static String deterministicHex(String value, int length) {
@@ -827,13 +995,13 @@ public class NetworkFirewallService {
         ObjectNode firewall =
                 firewallForChange(request, "FirewallPolicyChangeProtection", "firewall policy", region);
         require(firewallPolicies, policyArn, null, "FirewallPolicy", "ResourceArn", "ResourceName", region);
-        String firewallArn = firewall.path("FirewallArn").asText();
+        String firewallArn = JsonNodes.asText(firewall.path("FirewallArn"));
         firewall.put("FirewallPolicyArn", policyArn);
         String newToken = rotateToken(firewall);
         firewalls.put(firewallArn, firewall);
         ObjectNode response = objectMapper.createObjectNode();
         response.put("FirewallArn", firewallArn);
-        response.put("FirewallName", firewall.path("FirewallName").asText());
+        response.put("FirewallName", JsonNodes.asText(firewall.path("FirewallName")));
         response.put("FirewallPolicyArn", policyArn);
         response.put("UpdateToken", newToken);
         return response;

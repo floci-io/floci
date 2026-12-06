@@ -1,15 +1,17 @@
 package io.floci.aws.services.apigateway;
 
-import com.fasterxml.jackson.core.JsonProcessingException;
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JacksonConfig;
+import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.SmithyValidationErrors;
 import io.floci.aws.services.apigateway.model.UsagePlan;
 import io.floci.aws.services.apigateway.model.UsagePlan.ApiStage;
 import io.floci.aws.services.apigateway.model.UsagePlan.Limits;
 import io.floci.aws.services.apigateway.model.UsagePlan.Quota;
 import io.floci.aws.services.apigateway.model.UsagePlan.Throttle;
+import tools.jackson.core.JacksonException;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
 
 import java.math.BigDecimal;
 import java.math.RoundingMode;
@@ -37,7 +39,7 @@ public final class UsagePlanLimits {
             "Can not define fine grain throttling if usage plan throttle is not defined.";
     private static final String QUOTA_OFFSET_NOT_NUMERIC =
             "Usage Plan quota offset must be numeric and less than the number of time units in the period";
-    private static final ObjectMapper JSON = new ObjectMapper();
+    private static final ObjectMapper JSON = JacksonConfig.jsonMapper();
     private static final String STAGE_THROTTLE_INVALID = "Invalid API Stage throttle specified for usageplan";
     private static final String PLAN_THROTTLE_UNDER_FINE_GRAIN =
             "Can not remove usage plan throttling if fine grain throttling is defined for one or more api-stages.";
@@ -475,7 +477,7 @@ public final class UsagePlanLimits {
         JsonNode root;
         try {
             root = json == null ? null : JSON.readTree(json);
-        } catch (JsonProcessingException e) {
+        } catch (JacksonException e) {
             throw stageThrottleInvalid();
         }
         if (root == null || !root.isObject()) {
@@ -523,12 +525,12 @@ public final class UsagePlanLimits {
     }
 
     private static int stageBurstLimit(JsonNode value) {
-        if (value.isNumber() && value.canConvertToInt()) {
-            return value.intValue();
+        if (value.isNumber() && JsonNodes.canConvertToInt(value)) {
+            return JsonNodes.intValue(value);
         }
-        if (value.isTextual()) {
+        if (value.isString()) {
             try {
-                return Integer.parseInt(value.textValue());
+                return Integer.parseInt(value.stringValue(null));
             } catch (NumberFormatException e) {
                 throw stageThrottleInvalid();
             }
@@ -540,9 +542,9 @@ public final class UsagePlanLimits {
         double rate;
         if (value.isNumber()) {
             rate = value.doubleValue();
-        } else if (value.isTextual()) {
+        } else if (value.isString()) {
             try {
-                rate = Double.parseDouble(value.textValue());
+                rate = Double.parseDouble(value.stringValue(null));
             } catch (NumberFormatException e) {
                 throw stageThrottleInvalid();
             }
@@ -585,8 +587,8 @@ public final class UsagePlanLimits {
         List<String> violations = new ArrayList<>();
         for (int i = 0; i < patchOperations.size(); i++) {
             JsonNode op = patchOperations.get(i).path("op");
-            if (op.isTextual() && !OP_ENUM.contains(op.textValue())) {
-                violations.add(SmithyValidationErrors.notInEnum(op.textValue(),
+            if (op.isString() && !OP_ENUM.contains(op.stringValue(null))) {
+                violations.add(SmithyValidationErrors.notInEnum(op.stringValue(null),
                         "updateUsagePlanInput.patchOperations." + (i + 1) + ".member.op", OP_ENUM));
             }
         }

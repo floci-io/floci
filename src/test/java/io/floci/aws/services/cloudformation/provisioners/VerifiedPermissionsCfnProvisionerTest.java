@@ -1,10 +1,8 @@
 package io.floci.aws.services.cloudformation.provisioners;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ArrayNode;
-import com.fasterxml.jackson.databind.node.ObjectNode;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JacksonConfig;
+import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.services.cloudformation.CloudFormationTemplateEngine;
 import io.floci.aws.services.cloudformation.model.StackResource;
 import io.floci.aws.services.verifiedpermissions.VerifiedPermissionsService;
@@ -15,6 +13,10 @@ import io.floci.aws.services.verifiedpermissions.model.PolicyTemplate;
 import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
 import org.mockito.InOrder;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ArrayNode;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.time.Instant;
 import java.util.HashMap;
@@ -53,7 +55,7 @@ class VerifiedPermissionsCfnProvisionerTest {
 
     private final VerifiedPermissionsService service = mock(VerifiedPermissionsService.class);
     private final VerifiedPermissionsCfnProvisioner provisioner = new VerifiedPermissionsCfnProvisioner(service);
-    private final ObjectMapper mapper = new ObjectMapper();
+    private final ObjectMapper mapper = JacksonConfig.jsonMapper();
 
     private ProvisionContext ctx(String priorPhysicalId) {
         return ctx(priorPhysicalId, null);
@@ -64,7 +66,7 @@ class VerifiedPermissionsCfnProvisionerTest {
         CloudFormationTemplateEngine engine = mock(CloudFormationTemplateEngine.class);
         when(engine.resolve(any())).thenAnswer(inv -> {
             JsonNode node = inv.getArgument(0);
-            return node == null || node.isMissingNode() || node.isNull() ? null : node.asText();
+            return node == null || node.isMissingNode() || node.isNull() ? null : JsonNodes.asText(node);
         });
         when(engine.resolveNode(any())).thenAnswer(inv -> inv.getArgument(0));
         return new ProvisionContext(engine, REGION, ACCOUNT, "authz-stack", priorPhysicalId, event -> { },
@@ -150,21 +152,21 @@ class VerifiedPermissionsCfnProvisionerTest {
 
         ArgumentCaptor<JsonNode> request = ArgumentCaptor.forClass(JsonNode.class);
         verify(service).createPolicyStore(request.capture(), eq(REGION));
-        assertEquals("STRICT", request.getValue().path("validationSettings").path("mode").asText());
-        assertEquals("authz", request.getValue().path("description").asText());
+        assertEquals("STRICT", request.getValue().path("validationSettings").path("mode").asString());
+        assertEquals("authz", request.getValue().path("description").asString());
         // Created unprotected, so a refused schema can still take it away; protection follows the schema.
         assertFalse(request.getValue().has("deletionProtection"));
-        assertEquals("platform", request.getValue().path("tags").path("team").asText());
+        assertEquals("platform", request.getValue().path("tags").path("team").asString());
         assertFalse(request.getValue().has("encryptionSettings"));
         ArgumentCaptor<JsonNode> schema = ArgumentCaptor.forClass(JsonNode.class);
         verify(service).putSchema(schema.capture(), eq(REGION));
-        assertEquals(STORE_ID, schema.getValue().path("policyStoreId").asText());
-        assertEquals(SCHEMA, schema.getValue().path("definition").path("cedarJson").asText());
+        assertEquals(STORE_ID, schema.getValue().path("policyStoreId").asString());
+        assertEquals(SCHEMA, schema.getValue().path("definition").path("cedarJson").asString());
         ArgumentCaptor<JsonNode> protect = ArgumentCaptor.forClass(JsonNode.class);
         verify(service).updatePolicyStore(protect.capture(), eq(REGION));
-        assertEquals(STORE_ID, protect.getValue().path("policyStoreId").asText());
-        assertEquals("ENABLED", protect.getValue().path("deletionProtection").asText());
-        assertEquals("STRICT", protect.getValue().path("validationSettings").path("mode").asText());
+        assertEquals(STORE_ID, protect.getValue().path("policyStoreId").asString());
+        assertEquals("ENABLED", protect.getValue().path("deletionProtection").asString());
+        assertEquals("STRICT", protect.getValue().path("validationSettings").path("mode").asString());
         assertFalse(protect.getValue().has("tags"));
         assertEquals(STORE_ID, r.getPhysicalId());
         assertEquals(STORE_ARN, r.getAttributes().get("Arn"));
@@ -204,8 +206,8 @@ class VerifiedPermissionsCfnProvisionerTest {
         ArgumentCaptor<JsonNode> request = ArgumentCaptor.forClass(JsonNode.class);
         verify(service).createPolicyStore(request.capture(), eq(REGION));
         JsonNode encryption = request.getValue().path("encryptionSettings").path("kmsEncryptionSettings");
-        assertEquals(KEY_ARN, encryption.path("key").asText());
-        assertEquals("acme", encryption.path("encryptionContext").path("tenant").asText());
+        assertEquals(KEY_ARN, encryption.path("key").asString());
+        assertEquals("acme", encryption.path("encryptionContext").path("tenant").asString());
         verify(service, never()).putSchema(any(), any());
         assertEquals("{\"KmsEncryptionState\":{\"Key\":\"" + KEY_ARN + "\",\"EncryptionContext\":{\"tenant\":\"acme\"}}}",
                 r.getAttributes().get("EncryptionState"));
@@ -262,11 +264,11 @@ class VerifiedPermissionsCfnProvisionerTest {
         order.verify(service).updatePolicyStore(request.capture(), eq(REGION));
         ArgumentCaptor<JsonNode> schema = ArgumentCaptor.forClass(JsonNode.class);
         order.verify(service).putSchema(schema.capture(), eq(REGION));
-        assertEquals(STORE_ID, request.getValue().path("policyStoreId").asText());
-        assertEquals("OFF", request.getValue().path("validationSettings").path("mode").asText());
+        assertEquals(STORE_ID, request.getValue().path("policyStoreId").asString());
+        assertEquals("OFF", request.getValue().path("validationSettings").path("mode").asString());
         assertFalse(request.getValue().has("deletionProtection"));
-        assertEquals("authz", request.getValue().path("description").asText());
-        assertEquals("{}", schema.getValue().path("definition").path("cedarJson").asText());
+        assertEquals("authz", request.getValue().path("description").asString());
+        assertEquals("{}", schema.getValue().path("definition").path("cedarJson").asString());
         verify(service).untagResource(STORE_ARN, List.of("stale"), REGION);
         verify(service).tagResource(STORE_ARN, Map.of("team", "data"), REGION);
         verify(service, never()).createPolicyStore(any(), any());
@@ -293,11 +295,11 @@ class VerifiedPermissionsCfnProvisionerTest {
 
         ArgumentCaptor<JsonNode> settings = ArgumentCaptor.forClass(JsonNode.class);
         verify(service).updatePolicyStore(settings.capture(), eq(REGION));
-        assertEquals("STRICT", settings.getValue().path("validationSettings").path("mode").asText());
-        assertEquals("authz", settings.getValue().path("description").asText());
+        assertEquals("STRICT", settings.getValue().path("validationSettings").path("mode").asString());
+        assertEquals("authz", settings.getValue().path("description").asString());
         ArgumentCaptor<JsonNode> schema = ArgumentCaptor.forClass(JsonNode.class);
         verify(service).putSchema(schema.capture(), eq(REGION));
-        assertEquals(SCHEMA, schema.getValue().path("definition").path("cedarJson").asText());
+        assertEquals(SCHEMA, schema.getValue().path("definition").path("cedarJson").asString());
         verify(service).tagResource(STORE_ARN, Map.of("team", "platform", "stale", "yes"), REGION);
         verify(service, never()).untagResource(any(), anyList(), any());
         assertNull(r.getAttributes().get(CfnRollback.VERIFIED_PERMISSIONS_UPDATE_SNAPSHOT_ATTR));
@@ -351,7 +353,7 @@ class VerifiedPermissionsCfnProvisionerTest {
 
         ArgumentCaptor<JsonNode> schema = ArgumentCaptor.forClass(JsonNode.class);
         verify(service).putSchema(schema.capture(), eq(REGION));
-        assertEquals("{}", schema.getValue().path("definition").path("cedarJson").asText());
+        assertEquals("{}", schema.getValue().path("definition").path("cedarJson").asString());
     }
 
     // Catches: a description or deletion protection the template dropped staying on the store.
@@ -371,8 +373,8 @@ class VerifiedPermissionsCfnProvisionerTest {
 
         ArgumentCaptor<JsonNode> request = ArgumentCaptor.forClass(JsonNode.class);
         verify(service).updatePolicyStore(request.capture(), eq(REGION));
-        assertEquals("", request.getValue().path("description").asText(null));
-        assertEquals("DISABLED", request.getValue().path("deletionProtection").asText());
+        assertEquals("", request.getValue().path("description").asString(null));
+        assertEquals("DISABLED", request.getValue().path("deletionProtection").asString());
     }
 
     // Catches: an update writing a description or deletion protection the stack never declared over
@@ -438,9 +440,9 @@ class VerifiedPermissionsCfnProvisionerTest {
 
         ArgumentCaptor<JsonNode> request = ArgumentCaptor.forClass(JsonNode.class);
         verify(service).createPolicyTemplate(request.capture(), eq(REGION));
-        assertEquals(STORE_ID, request.getValue().path("policyStoreId").asText());
-        assertEquals(TEMPLATE_STATEMENT, request.getValue().path("statement").asText());
-        assertEquals("per-document grants", request.getValue().path("description").asText());
+        assertEquals(STORE_ID, request.getValue().path("policyStoreId").asString());
+        assertEquals(TEMPLATE_STATEMENT, request.getValue().path("statement").asString());
+        assertEquals("per-document grants", request.getValue().path("description").asString());
         assertEquals(STORE_ID + "|PT1", r.getPhysicalId());
         assertEquals("PT1", r.getAttributes().get("PolicyTemplateId"));
     }
@@ -461,8 +463,8 @@ class VerifiedPermissionsCfnProvisionerTest {
 
         ArgumentCaptor<JsonNode> request = ArgumentCaptor.forClass(JsonNode.class);
         verify(service).updatePolicyTemplate(request.capture(), eq(REGION));
-        assertEquals("PT1", request.getValue().path("policyTemplateId").asText());
-        assertEquals("", request.getValue().path("description").asText(null));
+        assertEquals("PT1", request.getValue().path("policyTemplateId").asString());
+        assertEquals("", request.getValue().path("description").asString(null));
         assertFalse(request.getValue().has("name"));
         assertEquals(STORE_ID + "|PT1", same.getPhysicalId());
         assertFalse(provisioner.hasReplacementUpdate(same));
@@ -470,8 +472,8 @@ class VerifiedPermissionsCfnProvisionerTest {
         assertTrue(provisioner.rollbackUpdate(same));
         ArgumentCaptor<JsonNode> restored = ArgumentCaptor.forClass(JsonNode.class);
         verify(service).updatePolicyTemplate(restored.capture(), eq(REGION));
-        assertEquals("PT1", restored.getValue().path("policyTemplateId").asText());
-        assertEquals(TEMPLATE_STATEMENT, restored.getValue().path("statement").asText());
+        assertEquals("PT1", restored.getValue().path("policyTemplateId").asString());
+        assertEquals(TEMPLATE_STATEMENT, restored.getValue().path("statement").asString());
 
         props.put("PolicyStoreId", "PS2");
         StackResource moved = resource("AWS::VerifiedPermissions::PolicyTemplate", STORE_ID + "|PT1",
@@ -516,8 +518,8 @@ class VerifiedPermissionsCfnProvisionerTest {
         ArgumentCaptor<JsonNode> request = ArgumentCaptor.forClass(JsonNode.class);
         verify(service).createPolicy(request.capture(), eq(REGION));
         JsonNode definition = request.getValue().path("definition");
-        assertEquals("permit(principal, action, resource);", definition.path("static").path("statement").asText());
-        assertEquals("everyone", definition.path("static").path("description").asText());
+        assertEquals("permit(principal, action, resource);", definition.path("static").path("statement").asString());
+        assertEquals("everyone", definition.path("static").path("description").asString());
         assertEquals("SP1", r.getPhysicalId());
         assertEquals("SP1", r.getAttributes().get("PolicyId"));
         assertEquals("STATIC", r.getAttributes().get("PolicyType"));
@@ -539,9 +541,9 @@ class VerifiedPermissionsCfnProvisionerTest {
 
         ArgumentCaptor<JsonNode> request = ArgumentCaptor.forClass(JsonNode.class);
         verify(service).updatePolicy(request.capture(), eq(REGION));
-        assertEquals("SP1", request.getValue().path("policyId").asText());
-        assertEquals(STORE_ID, request.getValue().path("policyStoreId").asText());
-        assertEquals("", request.getValue().path("definition").path("static").path("description").asText(null));
+        assertEquals("SP1", request.getValue().path("policyId").asString());
+        assertEquals(STORE_ID, request.getValue().path("policyStoreId").asString());
+        assertEquals("", request.getValue().path("definition").path("static").path("description").asString(null));
         verify(service, never()).createPolicy(any(), any());
         assertEquals("SP1", r.getPhysicalId());
         assertFalse(provisioner.hasReplacementUpdate(r));
@@ -550,9 +552,9 @@ class VerifiedPermissionsCfnProvisionerTest {
         assertTrue(provisioner.rollbackUpdate(r));
         ArgumentCaptor<JsonNode> restored = ArgumentCaptor.forClass(JsonNode.class);
         verify(service).updatePolicy(restored.capture(), eq(REGION));
-        assertEquals("SP1", restored.getValue().path("policyId").asText());
+        assertEquals("SP1", restored.getValue().path("policyId").asString());
         assertEquals("permit(principal, action, resource);",
-                restored.getValue().path("definition").path("static").path("statement").asText());
+                restored.getValue().path("definition").path("static").path("statement").asString());
         assertNull(r.getAttributes().get(CfnRollback.VERIFIED_PERMISSIONS_UPDATE_SNAPSHOT_ATTR));
     }
 
@@ -594,9 +596,9 @@ class VerifiedPermissionsCfnProvisionerTest {
         ArgumentCaptor<JsonNode> request = ArgumentCaptor.forClass(JsonNode.class);
         verify(service).createPolicy(request.capture(), eq(REGION));
         JsonNode linked = request.getValue().path("definition").path("templateLinked");
-        assertEquals("PT1", linked.path("policyTemplateId").asText());
-        assertEquals("alice", linked.path("principal").path("entityId").asText());
-        assertEquals("Demo::Doc", linked.path("resource").path("entityType").asText());
+        assertEquals("PT1", linked.path("policyTemplateId").asString());
+        assertEquals("alice", linked.path("principal").path("entityId").asString());
+        assertEquals("Demo::Doc", linked.path("resource").path("entityType").asString());
         assertEquals("LP1", r.getPhysicalId());
         assertEquals("TEMPLATE_LINKED", r.getAttributes().get("PolicyType"));
 

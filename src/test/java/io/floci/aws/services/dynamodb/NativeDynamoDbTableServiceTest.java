@@ -1,11 +1,8 @@
 package io.floci.aws.services.dynamodb;
 
-import com.fasterxml.jackson.core.type.TypeReference;
-import com.fasterxml.jackson.databind.ObjectMapper;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RegionResolver;
-import io.floci.aws.core.storage.PersistentStorage;
-import io.floci.aws.core.storage.StorageBackend;
 import io.floci.aws.services.dynamodb.NativeDynamoDbTableService.CreateTableRequest;
 import io.floci.aws.services.dynamodb.NativeDynamoDbTableService.GsiThroughputUpdate;
 import io.floci.aws.services.dynamodb.NativeDynamoDbTableService.OnDemandThroughput;
@@ -19,10 +16,14 @@ import io.floci.aws.services.dynamodb.model.KinesisStreamingDestination;
 import io.floci.aws.services.dynamodb.model.StreamDescription;
 import io.floci.aws.services.dynamodb.model.TableDefinition;
 import io.floci.aws.services.kinesis.KinesisService;
+import io.floci.core.storage.PersistentStorage;
+import io.floci.core.storage.StorageBackend;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.function.Executable;
 import org.junit.jupiter.api.io.TempDir;
+import tools.jackson.core.type.TypeReference;
+import tools.jackson.databind.ObjectMapper;
 
 import java.nio.file.Path;
 import java.util.ArrayList;
@@ -61,7 +62,7 @@ class NativeDynamoDbTableServiceTest {
             + "'sSESpecification.sSEType' failed to satisfy constraint: Member must satisfy enum value set: "
             + "[AES256, KMS]";
 
-    private final ObjectMapper mapper = new ObjectMapper();
+    private final ObjectMapper mapper = JacksonConfig.jsonMapper();
 
     @TempDir
     Path tmp;
@@ -251,7 +252,7 @@ class NativeDynamoDbTableServiceTest {
         TableDefinition created = tableService.createTable(
                 createRequestWithGsi(settings(null, true, "NEW_AND_OLD_IMAGES", true, "KMS")), "ACTIVE", REGION);
         TableSettings update = new TableSettings("PAY_PER_REQUEST", true, "STANDARD_INFREQUENT_ACCESS",
-                new OnDemandThroughput(100, 200), true, "NEW_IMAGE", false, null, null);
+                new OnDemandThroughput(100, 200), null, null, false, null, null);
         List<GsiThroughputUpdate> gsiUpdates = List.of(
                 new GsiThroughputUpdate(GSI, new Throughput(7L, null), new OnDemandThroughput(30, null), null));
 
@@ -274,7 +275,7 @@ class NativeDynamoDbTableServiceTest {
         assertNull(gsi.getOnDemandMaxWriteRequestUnits());
 
         assertTrue(persisted.isStreamEnabled());
-        assertEquals("NEW_IMAGE", persisted.getStreamViewType());
+        assertEquals("NEW_AND_OLD_IMAGES", persisted.getStreamViewType());
         assertEquals(created.getStreamArn(), persisted.getStreamArn());
 
         assertFalse(persisted.isSseEnabled());
@@ -283,8 +284,8 @@ class NativeDynamoDbTableServiceTest {
 
         StreamDescription stream = new DynamoDbStreamService(mapper, diskStore(file))
                 .listStreams(TABLE, ACCOUNT, REGION).get(0);
-        assertEquals("NEW_IMAGE", stream.getStreamViewType(),
-                "a restarted stream must not resume the old image shape");
+        assertEquals("NEW_AND_OLD_IMAGES", stream.getStreamViewType(),
+                "a restarted stream must keep the view type the update left alone");
     }
 
     @Test

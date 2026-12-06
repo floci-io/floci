@@ -152,16 +152,16 @@ class DelegationRequestServiceTest {
 
     /**
      * The deep link lands on the console host of the request's own partition, so a partner in
-     * China or GovCloud redirects the customer to a console that exists there. The China and
-     * GovCloud user guides state a host; the EUSC and ISO partitions publish none and keep the
-     * commercial one.
+     * China or GovCloud redirects the customer to a console that exists there. The China, GovCloud
+     * and EUSC user guides state a host; the ISO partitions publish none and keep the commercial
+     * one.
      */
     @ParameterizedTest
     @CsvSource({
             "us-east-1,       console.aws.amazon.com",
             "cn-north-1,      console.amazonaws.cn",
             "us-gov-west-1,   console.amazonaws-us-gov.com",
-            "eusc-de-east-1,  console.aws.amazon.com",
+            "eusc-de-east-1,  eusc-de-east-1.console.amazonaws-eusc.eu",
             "us-iso-east-1,   console.aws.amazon.com"})
     void theDeepLinkPointsAtTheConsoleHostOfTheRequestsPartition(String region, String host) {
         DelegationRequestService.Created created = createdIn(region, "workflow-1", null);

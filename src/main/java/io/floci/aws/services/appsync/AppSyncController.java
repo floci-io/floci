@@ -1,8 +1,6 @@
 package io.floci.aws.services.appsync;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ArrayNode;
-import com.fasterxml.jackson.databind.node.ObjectNode;
+import io.floci.aws.core.common.MediaTypes;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.services.appsync.model.*;
 import jakarta.inject.Inject;
@@ -10,6 +8,9 @@ import jakarta.ws.rs.*;
 import jakarta.ws.rs.core.MediaType;
 import jakarta.ws.rs.core.Response;
 import org.jboss.logging.Logger;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ArrayNode;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
@@ -18,7 +19,7 @@ import java.util.List;
 import java.util.Map;
 
 @Path("/")
-@Produces(MediaType.APPLICATION_JSON)
+@Produces(MediaTypes.APPLICATION_JSON_UTF8)
 @Consumes(MediaType.APPLICATION_JSON)
 public class AppSyncController {
     private static final Logger LOG = Logger.getLogger(AppSyncController.class);
@@ -121,8 +122,13 @@ public class AppSyncController {
 
     @GET
     @Path("/v1/apis/{apiId}/schema")
-    public Response getIntrospectionSchema(@PathParam("apiId") String apiId) {
+    public Response getIntrospectionSchema(@PathParam("apiId") String apiId,
+                                           @QueryParam("format") String format) {
         String schema = service.getIntrospectionSchema(apiId);
+        // The schema is the HTTP payload of GetIntrospectionSchema, not a member of a JSON document.
+        if ("SDL".equals(format)) {
+            return Response.ok(schema.getBytes(StandardCharsets.UTF_8), MediaType.APPLICATION_OCTET_STREAM).build();
+        }
         ObjectNode root = objectMapper.createObjectNode();
         ObjectNode schemaNode = objectMapper.createObjectNode();
         schemaNode.put("definition", schema);

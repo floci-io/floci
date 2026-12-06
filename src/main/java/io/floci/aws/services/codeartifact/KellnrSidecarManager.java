@@ -23,7 +23,7 @@ import java.util.concurrent.ConcurrentHashMap;
  * Starts and stops one Kellnr container per CodeArtifact repository backing the {@code cargo}
  * format, the same per-repository shape as Verdaccio (npm), pypiserver (pypi), and BaGetter
  * (nuget) rather than Reposilite's one shared instance. The HTTP protocol lives in {@link
- * KellnrSidecarClient}. Implements {@link ContainerTeardown} so reset, nuke, and shutdown stop
+ * KellnrSidecarClient}. Implements {@link ContainerTeardown} so reset and shutdown stop
  * every container this manager started.
  *
  * <p>Unlike BaGetter, Kellnr has no "leave it fully open" configuration: confirmed directly
@@ -179,6 +179,11 @@ public class KellnrSidecarManager implements ContainerTeardown {
                 .withDockerNetwork(config.services().dockerNetwork())
                 .withEmbeddedDns()
                 .withLogRotation()
+                // The image's entrypoint is `sh -c "update-ca-certificates && ./kellnr"`, and
+                // Kellnr installs no SIGTERM handler. As PID 1 it ignores the stop request, so
+                // every reset, repository delete and shutdown would wait out the whole stop
+                // timeout for each repository's container.
+                .withInit()
                 .build();
         String containerId = lifecycleManager.create(spec);
         try {
@@ -203,6 +208,11 @@ public class KellnrSidecarManager implements ContainerTeardown {
             hex.append(String.format("%02x", b));
         }
         return hex.toString();
+    }
+
+    @Override
+    public void beginShutdown() {
+        lease.beginShutdown();
     }
 
     @Override

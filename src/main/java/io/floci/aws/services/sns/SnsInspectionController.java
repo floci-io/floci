@@ -1,8 +1,6 @@
 package io.floci.aws.services.sns;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ArrayNode;
-import com.fasterxml.jackson.databind.node.ObjectNode;
+import io.floci.aws.core.common.MediaTypes;
 import io.floci.aws.services.sns.model.SentSms;
 import jakarta.inject.Inject;
 import jakarta.ws.rs.DELETE;
@@ -13,6 +11,9 @@ import jakarta.ws.rs.Produces;
 import jakarta.ws.rs.QueryParam;
 import jakarta.ws.rs.core.MediaType;
 import jakarta.ws.rs.core.Response;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ArrayNode;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.util.List;
 
@@ -29,7 +30,7 @@ import java.util.List;
  *     are signed with, the {@code SigningCertURL} of every signed message
  */
 @Path("/_aws/sns")
-@Produces(MediaType.APPLICATION_JSON)
+@Produces(MediaTypes.APPLICATION_JSON_UTF8)
 public class SnsInspectionController {
 
     private static final String PEM_MEDIA_TYPE = "application/x-pem-file";

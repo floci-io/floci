@@ -1,10 +1,8 @@
 package io.floci.aws.services.cloudformation.provisioners;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ArrayNode;
-import com.fasterxml.jackson.databind.node.ObjectNode;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JacksonConfig;
+import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.services.cloudformation.CloudFormationTemplateEngine;
 import io.floci.aws.services.cloudformation.model.StackResource;
 import io.floci.aws.services.ecs.EcsJsonHandler;
@@ -37,6 +35,10 @@ import org.mockito.ArgumentCaptor;
 import org.mockito.InOrder;
 import org.mockito.Mockito;
 import org.mockito.invocation.InvocationOnMock;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ArrayNode;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.util.ArrayList;
 import java.util.HashMap;
@@ -93,7 +95,7 @@ class EcsCfnProvisionerTest {
 
     private final EcsService ecs = mock(EcsService.class);
     private final HostVolumePolicy hostVolumePolicy = mock(HostVolumePolicy.class);
-    private final ObjectMapper mapper = new ObjectMapper();
+    private final ObjectMapper mapper = JacksonConfig.jsonMapper();
     private final EcsCfnProvisioner provisioner = new EcsCfnProvisioner(ecs,
             new EcsJsonHandler(ecs, mapper, hostVolumePolicy));
 
@@ -105,7 +107,7 @@ class EcsCfnProvisionerTest {
         CloudFormationTemplateEngine engine = mock(CloudFormationTemplateEngine.class);
         when(engine.resolve(any())).thenAnswer(inv -> {
             JsonNode node = inv.getArgument(0);
-            return node == null || node.isMissingNode() || node.isNull() ? null : node.asText();
+            return node == null || node.isMissingNode() || node.isNull() ? null : JsonNodes.asText(node);
         });
         when(engine.resolveNode(any())).thenAnswer(inv -> inv.getArgument(0));
         when(engine.omitNoValue(any())).thenAnswer(inv -> inv.getArgument(0));
@@ -114,7 +116,7 @@ class EcsCfnProvisionerTest {
         when(engine.resolveStringList(any())).thenCallRealMethod();
         when(engine.resolveLiteralList(any())).thenAnswer(inv -> {
             List<String> values = new ArrayList<>();
-            ((JsonNode) inv.getArgument(0)).forEach(value -> values.add(value.asText()));
+            ((JsonNode) inv.getArgument(0)).forEach(value -> values.add(value.asString()));
             return values;
         });
         return new ProvisionContext(engine, REGION, "000000000000", "my-stack", priorPhysicalId);
@@ -169,11 +171,13 @@ class EcsCfnProvisionerTest {
         assertTrue(generated.startsWith("my-stack-Cluster-"), generated);
 
         StackResource updated = resource("AWS::ECS::Cluster", "Cluster");
-        provisioner.provision(updated, mapper.createObjectNode(), ctx(generated));
+        updated.setPhysicalId(generated);
+        provisioner.provision(updated, mapper.createObjectNode(), ctx(generated, mapper.createObjectNode()));
 
         // createCluster is idempotent, so the update re-issues it under the same name instead of
         // minting a second cluster.
         assertEquals(generated, updated.getPhysicalId());
+        assertFalse(provisioner.hasReplacementUpdate(updated));
         verify(ecs, times(2)).createCluster(eq(generated), isNull(), anyList(), eq(REGION));
     }
 
@@ -1060,12 +1064,49 @@ class EcsCfnProvisionerTest {
         List<ClusterSetting> enabled = List.of(new ClusterSetting("containerInsights", "enabled"));
         when(ecs.createCluster(eq("web"), isNull(), anyList(), eq(REGION))).thenAnswer(inv -> created(inv));
         StackResource r = resource("AWS::ECS::Cluster", "Cluster");
+        r.setPhysicalId("old");
+        ObjectNode previous = clusterWithInsights("disabled").put("ClusterName", "old");
 
-        provisioner.provision(r, clusterWithInsights("enabled"), ctx("old"));
+        provisioner.provision(r, clusterWithInsights("enabled"), ctx("old", previous));
 
+        assertEquals("web", r.getPhysicalId());
         verify(ecs).createCluster("web", null, enabled, REGION);
         verify(ecs, never()).updateClusterSettings(anyString(), any(), anyString());
         assertFalse(r.getAttributes().containsKey(CfnRollback.ECS_CLUSTER_SETTINGS_SNAPSHOT_ATTR));
+        assertTrue(provisioner.hasReplacementUpdate(r));
+        assertEquals("old", provisioner.updateCleanupPhysicalId(r));
+        verify(ecs, never()).deleteCluster(anyString(), anyString());
+
+        assertTrue(provisioner.completeUpdate(r).complete());
+        verify(ecs).deleteCluster("old", REGION);
+        verify(ecs, never()).deleteCluster("web", REGION);
+    }
+
+    @Test
+    void removingTheDeclaredClusterNameCreatesAReplacementThatCanBeRolledBack() {
+        when(ecs.createCluster(anyString(), isNull(), anyList(), eq(REGION)))
+                .thenAnswer(inv -> created(inv));
+        StackResource r = resource("AWS::ECS::Cluster", "Cluster");
+        r.setPhysicalId("web");
+        r.getAttributes().put("Arn", CLUSTER_ARN);
+        ObjectNode previous = mapper.createObjectNode().put("ClusterName", "web");
+
+        provisioner.provision(r, mapper.createObjectNode(), ctx("web", previous));
+
+        String generated = r.getPhysicalId();
+        assertNotEquals("web", generated, "removing ClusterName replaces the cluster");
+        assertTrue(generated.startsWith("my-stack-Cluster-"), generated);
+        verify(ecs).createCluster(generated, null, List.of(), REGION);
+        assertTrue(provisioner.hasReplacementUpdate(r));
+        assertEquals("web", provisioner.updateCleanupPhysicalId(r));
+        verify(ecs, never()).deleteCluster(anyString(), anyString());
+
+        assertTrue(provisioner.rollbackUpdate(r));
+        assertEquals("web", r.getPhysicalId());
+        assertEquals(CLUSTER_ARN, r.getAttributes().get("Arn"));
+        verify(ecs).deleteCluster(generated, REGION);
+        verify(ecs, never()).deleteCluster("web", REGION);
+        assertFalse(provisioner.hasReplacementUpdate(r));
     }
 
     @Test
@@ -1109,8 +1150,16 @@ class EcsCfnProvisionerTest {
         prior.setSettings(priorSettings);
         when(ecs.createCluster(eq("web"), isNull(), anyList(), eq(REGION))).thenReturn(prior);
         StackResource r = resource("AWS::ECS::Cluster", "Cluster");
+        r.setPhysicalId("web");
+        ObjectNode previous = priorValue == null ? mapper.createObjectNode().put("ClusterName", "web")
+                : clusterWithInsights(priorValue);
 
-        provisioner.provision(r, clusterWithInsights("enhanced"), ctx("web"));
+        provisioner.provision(r, clusterWithInsights("enhanced"), ctx("web", previous));
+
+        assertEquals("web", r.getPhysicalId());
+        assertFalse(provisioner.hasReplacementUpdate(r));
+        assertNull(provisioner.updateCleanupPhysicalId(r));
+        assertTrue(r.getAttributes().containsKey(CfnRollback.ECS_CLUSTER_SETTINGS_SNAPSHOT_ATTR));
         verify(ecs).updateClusterSettings("web", List.of(new ClusterSetting("containerInsights", "enhanced")), REGION);
 
         assertTrue(provisioner.rollbackUpdate(r));
@@ -1465,6 +1514,8 @@ class EcsCfnProvisionerTest {
         assertEquals(REGISTRIES, request.getValue().getServiceRegistries());
         assertEquals(DEPLOYMENT_CONFIGURATION, request.getValue().getDeploymentConfiguration());
         assertEquals(STRATEGY, request.getValue().getCapacityProviderStrategy());
+        verify(ecs).replaceServiceDeploymentConfiguration(
+                eq("web"), eq("front"), eq(DEPLOYMENT_CONFIGURATION), eq(REGION));
     }
 
     @Test
@@ -1556,6 +1607,47 @@ class EcsCfnProvisionerTest {
         verify(ecs).replaceServiceDeploymentConfiguration(eq("web"), eq("front"), isNull(), eq(REGION));
         assertEquals(priorStrategy, restore.getCapacityProviderStrategy());
         assertEquals(List.of(), restore.getServiceRegistries(), "a registry the update added is deregistered");
+        verify(ecs).awaitServiceStable(restored);
+        assertNull(r.getAttributes().get(CfnRollback.UPDATE_ROLLBACK_FAILURE_ATTR));
+    }
+
+    @Test
+    void aFailedDeploymentConfigurationReplacementRestoresThePriorService() {
+        Map<String, Object> priorConfiguration = Map.of("maximumPercent", 100);
+        EcsServiceModel stored = service("front");
+        stored.setTaskDefinition(TASK_DEF_ARN);
+        stored.setDesiredCount(1);
+        stored.setDeploymentConfiguration(priorConfiguration);
+        when(ecs.serviceByArn(SERVICE_ARN)).thenReturn(stored);
+        EcsServiceModel updated = service("front");
+        EcsServiceModel restored = service("front");
+        when(ecs.updateService(any(UpdateServiceRequest.class), eq(REGION))).thenAnswer(inv -> {
+            UpdateServiceRequest request = inv.getArgument(0);
+            if (request.getDesiredCount() != null) {
+                stored.setDesiredCount(request.getDesiredCount());
+            }
+            if (request.getDeploymentConfiguration() != null) {
+                stored.setDeploymentConfiguration(request.getDeploymentConfiguration());
+            }
+            return Integer.valueOf(3).equals(request.getDesiredCount()) ? updated : restored;
+        });
+        AwsException failure = new AwsException("StorageError", "deployment configuration write failed", 500);
+        when(ecs.replaceServiceDeploymentConfiguration(any(), any(), any(), any()))
+                .thenThrow(failure)
+                .thenAnswer(inv -> {
+                    stored.setDeploymentConfiguration(inv.getArgument(2));
+                    return stored;
+                });
+        StackResource r = existingService();
+
+        AwsException thrown = assertThrows(AwsException.class, () -> provisioner.provision(r,
+                declaring(DEPLOYMENT_CONFIGURATION_PROPERTY).put("DesiredCount", "3"),
+                ctx(SERVICE_ARN, declaring(DEPLOYMENT_CONFIGURATION_PROPERTY))));
+
+        assertSame(failure, thrown);
+        assertEquals(1, stored.getDesiredCount());
+        assertEquals(priorConfiguration, stored.getDeploymentConfiguration());
+        verify(ecs, times(2)).updateService(any(UpdateServiceRequest.class), eq(REGION));
         verify(ecs).awaitServiceStable(restored);
         assertNull(r.getAttributes().get(CfnRollback.UPDATE_ROLLBACK_FAILURE_ATTR));
     }
@@ -1729,7 +1821,7 @@ class EcsCfnProvisionerTest {
         UpdateServiceRequest request = updateFrom(declaring(DEPLOYMENT_CONFIGURATION_PROPERTY), props);
 
         assertEquals(Map.of(), request.getDeploymentConfiguration());
-        verifyNoDeploymentConfigurationReplacement();
+        verify(ecs).replaceServiceDeploymentConfiguration(eq("web"), eq("front"), eq(Map.of()), eq(REGION));
     }
 
     @Test
@@ -1755,7 +1847,8 @@ class EcsCfnProvisionerTest {
         assertEquals(REGISTRIES, request.getServiceRegistries());
         assertEquals(DEPLOYMENT_CONFIGURATION, request.getDeploymentConfiguration());
         assertEquals(STRATEGY, request.getCapacityProviderStrategy());
-        verifyNoDeploymentConfigurationReplacement();
+        verify(ecs).replaceServiceDeploymentConfiguration(
+                eq("web"), eq("front"), eq(DEPLOYMENT_CONFIGURATION), eq(REGION));
     }
 
     @ParameterizedTest
@@ -1772,7 +1865,8 @@ class EcsCfnProvisionerTest {
         if (!DEPLOYMENT_CONFIGURATION_PROPERTY.equals(dropped)) {
             assertEquals(DEPLOYMENT_CONFIGURATION, request.getDeploymentConfiguration(),
                     "deployment configuration stays as declared");
-            verifyNoDeploymentConfigurationReplacement();
+            verify(ecs).replaceServiceDeploymentConfiguration(
+                    eq("web"), eq("front"), eq(DEPLOYMENT_CONFIGURATION), eq(REGION));
         } else {
             verify(ecs).replaceServiceDeploymentConfiguration(eq("web"), eq("front"), isNull(), eq(REGION));
         }

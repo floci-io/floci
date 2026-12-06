@@ -138,7 +138,8 @@ class UnknownAccessKeyEnforcementIntegrationTest {
     }
 
     @ParameterizedTest
-    @ValueSource(strings = {"InitiateAuth", "SignUp", "ForgotPassword", "ConfirmSignUp", "GetUser"})
+    @ValueSource(strings = {"InitiateAuth", "SignUp", "ForgotPassword", "ConfirmSignUp", "GetUser", "ListUserSessions",
+            "RevokeUserSession"})
     void anUnsignedCognitoFlowAwsServesWithoutCredentialsIsNotRefused(String operation) {
         // AWS marks these noAuth: the user has no AWS credentials yet, which is the point of them.
         // They must reach the service and fail on their own merits, not on a missing signature.
@@ -171,7 +172,7 @@ class UnknownAccessKeyEnforcementIntegrationTest {
     @Test
     void aQueryManagementCallSignedWithTheRootStandInIsAllowed() {
         // What a test fixture does when it sets up IAM state under enforcement, and what
-        // EksIrsaDockerIntegrationTest relies on now that an unsigned CreateRole is refused.
+        // EksIrsaDockerNightlyIntegrationTest relies on now that an unsigned CreateRole is refused.
         given()
                 .contentType("application/x-www-form-urlencoded")
                 .header("Authorization", "AWS4-HMAC-SHA256 Credential=test/20260101/us-east-1/iam/aws4_request, "

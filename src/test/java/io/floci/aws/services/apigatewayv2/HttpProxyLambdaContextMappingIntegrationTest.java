@@ -1,9 +1,7 @@
 package io.floci.aws.services.apigatewayv2;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ObjectNode;
 import com.sun.net.httpserver.HttpServer;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.services.lambda.LambdaService;
 import io.quarkus.test.InjectMock;
 import io.quarkus.test.junit.QuarkusTest;
@@ -13,6 +11,9 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.net.InetSocketAddress;
 import java.nio.charset.StandardCharsets;
@@ -29,7 +30,7 @@ import static org.mockito.Mockito.verifyNoInteractions;
 
 @QuarkusTest
 class HttpProxyLambdaContextMappingIntegrationTest {
-    private static final ObjectMapper MAPPER = new ObjectMapper();
+    private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
     private final AtomicReference<JsonNode> received = new AtomicReference<>();
     private final AtomicInteger backendCalls = new AtomicInteger();
     private HttpServer backend;
@@ -68,7 +69,7 @@ class HttpProxyLambdaContextMappingIntegrationTest {
                 response.put("principalId", "verified-user");
                 ObjectNode policy = response.putObject("policyDocument").put("Version", "2012-10-17");
                 policy.putArray("Statement").addObject().put("Action", "execute-api:Invoke")
-                        .put("Effect", allowed ? "Allow" : "Deny").put("Resource", event.path("methodArn").asText());
+                        .put("Effect", allowed ? "Allow" : "Deny").put("Resource", event.path("methodArn").asString());
             }
             if (context != null) {
                 response.set("context", context);
@@ -98,14 +99,14 @@ class HttpProxyLambdaContextMappingIntegrationTest {
         invoke("first");
         JsonNode request = received.get();
         assertNotNull(request);
-        assertEquals("2", request.path("x-tenant").asText());
-        assertEquals("7", request.path("x-count").asText());
-        assertEquals("true", request.path("x-active").asText());
-        assertEquals("fixed", request.path("x-static").asText());
-        assertFalse(request.path("x-request-id").asText().isBlank());
+        assertEquals("2", request.path("x-tenant").asString());
+        assertEquals("7", request.path("x-count").asString());
+        assertEquals("true", request.path("x-active").asString());
+        assertEquals("fixed", request.path("x-static").asString());
+        assertFalse(request.path("x-request-id").asString().isBlank());
         assertTrue(request.path("x-missing").isNull());
-        assertEquals("/tenant/2", request.path("path").asText());
-        assertEquals("tenant=2", request.path("query").asText());
+        assertEquals("/tenant/2", request.path("path").asString());
+        assertEquals("tenant=2", request.path("query").asString());
     }
 
     @Test
@@ -121,10 +122,10 @@ class HttpProxyLambdaContextMappingIntegrationTest {
     void eachRequestUsesItsAuthorizerResultAndPublicRoutesHaveNoContext() {
         configureApi();
         invoke("first");
-        assertEquals("2", received.get().path("x-tenant").asText());
+        assertEquals("2", received.get().path("x-tenant").asString());
         context.put("tenantId", "3");
         invoke("second");
-        assertEquals("3", received.get().path("x-tenant").asText());
+        assertEquals("3", received.get().path("x-tenant").asString());
         given().contentType(ContentType.JSON).body(Map.of("authorizationType", "NONE"))
                 .patch("/v2/apis/" + apiId + "/routes/" + routeId).then().statusCode(200);
         invoke("third");

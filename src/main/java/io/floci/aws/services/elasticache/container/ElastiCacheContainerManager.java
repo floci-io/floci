@@ -1,11 +1,15 @@
 package io.floci.aws.services.elasticache.container;
 
 import com.github.dockerjava.api.DockerClient;
+import com.github.dockerjava.api.async.ResultCallback;
+import com.github.dockerjava.api.command.StatsCmd;
+import com.github.dockerjava.api.model.Statistics;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.docker.ContainerBuilder;
 import io.floci.aws.core.common.docker.ContainerDetector;
 import io.floci.aws.core.common.docker.ContainerExec;
+import io.floci.aws.core.common.docker.ContainerFiles;
 import io.floci.aws.core.common.docker.ContainerLifecycleManager;
 import io.floci.aws.core.common.docker.ContainerLifecycleManager.ContainerInfo;
 import io.floci.aws.core.common.docker.ContainerLifecycleManager.EndpointInfo;
@@ -14,16 +18,16 @@ import io.floci.aws.core.common.docker.ContainerLogStreamer;
 import io.floci.aws.core.common.docker.ContainerSpec;
 import io.floci.aws.core.common.docker.ContainerStorageHelper;
 import io.floci.aws.core.common.docker.RetryingTarCopier;
+import io.floci.aws.lifecycle.ShutdownHook;
+import io.floci.aws.lifecycle.ShutdownOrder;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
-import org.apache.commons.compress.archivers.tar.TarArchiveEntry;
-import org.apache.commons.compress.archivers.tar.TarArchiveInputStream;
 import org.jboss.logging.Logger;
 
 import java.io.Closeable;
 import java.io.IOException;
-import java.io.InputStream;
 import java.io.OutputStream;
+import java.io.UncheckedIOException;
 import java.net.InetSocketAddress;
 import java.net.Socket;
 import java.nio.charset.StandardCharsets;
@@ -33,6 +37,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.function.BooleanSupplier;
+import java.util.function.Consumer;
 
 /**
  * Manages backend Docker container lifecycle for ElastiCache replication groups.
@@ -40,7 +45,7 @@ import java.util.function.BooleanSupplier;
  * In Docker mode, uses the container's internal network IP directly.
  */
 @ApplicationScoped
-public class ElastiCacheContainerManager {
+public class ElastiCacheContainerManager implements ShutdownHook {
 
     private static final Logger LOG = Logger.getLogger(ElastiCacheContainerManager.class);
     private static final int BACKEND_PORT = 6379;
@@ -176,6 +181,7 @@ public class ElastiCacheContainerManager {
                 .withName(containerName)
                 .withDockerNetwork(config.services().elasticache().dockerNetwork())
                 .withLogRotation()
+                .withPushedLogs()
                 .withLabels(ContainerStorageHelper.resourceIdentityLabels(
                         "elasticache", groupId, regionResolver.getAccountId(), region));
         if (shellLess) {
@@ -376,6 +382,85 @@ public class ElastiCacheContainerManager {
     private static final String CLI = "C=$(command -v valkey-cli || command -v redis-cli); ";
 
     /**
+     * The files at {@code paths} in the container, one after the other, as {@code cat} prints them, run with no shell.
+     * The kernel's {@code /proc} files report no size, so they are read this way rather than copied out of the
+     * container.
+     *
+     * @throws IOException when the command cannot run, as in an image with no {@code cat}, or fails
+     */
+    public String readFiles(String containerId, List<String> paths) throws IOException {
+        String[] cmd = new String[paths.size() + 1];
+        cmd[0] = "cat";
+        for (int i = 0; i < paths.size(); i++) {
+            cmd[i + 1] = paths.get(i);
+        }
+        ContainerExec.Result result;
+        try {
+            result = ContainerExec.run(lifecycleManager.getDockerClient(), containerId, cmd, 10);
+        } catch (RuntimeException e) {
+            throw new IOException("cannot run cat in container " + containerId + ": " + e.getMessage(), e);
+        }
+        if (result.timedOut() || result.exitCode() != 0) {
+            throw new IOException("cat in container " + containerId + " exited " + result.exitCode() + ": "
+                    + result.summary());
+        }
+        return result.stdout();
+    }
+
+    /**
+     * The container's Docker stats, streamed to {@code onSample} as Docker sends them, about one sample a second, until
+     * the returned stream is closed. {@code onEnd} runs when Docker ends the stream first, as when the container stops.
+     * The stream stays open for as long as the container runs, so it goes over the streaming client and never holds a
+     * control-plane connection.
+     *
+     * @throws IOException when Docker refuses the stream
+     */
+    public Closeable streamStats(String containerId, Consumer<Statistics> onSample, Runnable onEnd)
+            throws IOException {
+        StatsCmd command = null;
+        try {
+            command = lifecycleManager.getStreamingDockerClient().statsCmd(containerId);
+            ResultCallback.Adapter<Statistics> stream = command.exec(new ResultCallback.Adapter<>() {
+                @Override
+                public void onNext(Statistics statistics) {
+                    onSample.accept(statistics);
+                }
+
+                @Override
+                public void onError(Throwable throwable) {
+                    LOG.debugv("The stats stream of container {0} failed: {1}", containerId, throwable.getMessage());
+                    onEnd.run();
+                    try {
+                        close();
+                    } catch (IOException e) {
+                        LOG.debugv("Could not close the stats stream of container {0}: {1}", containerId,
+                                e.getMessage());
+                    }
+                }
+
+                @Override
+                public void onComplete() {
+                    onEnd.run();
+                    super.onComplete();
+                }
+            });
+            StatsCmd opened = command;
+            return () -> {
+                try {
+                    stream.close();
+                } finally {
+                    opened.close();
+                }
+            };
+        } catch (RuntimeException e) {
+            if (command != null) {
+                command.close();
+            }
+            throw new IOException("cannot stream the stats of container " + containerId + ": " + e.getMessage(), e);
+        }
+    }
+
+    /**
      * A snapshot of the dataset: the server's RDB file, written by SAVE, base64 encoded so it
      * travels through the exec's text output. The CLI exits 0 on an error reply too, so the reply
      * itself must be OK: a SAVE refused while a BGSAVE runs would otherwise hand back the previous
@@ -424,20 +509,15 @@ public class ElastiCacheContainerManager {
             fileName = config.services().elasticache().shellLessBackendDbfilename();
         }
         String path = directory.endsWith("/") ? directory + fileName : directory + "/" + fileName;
-        try (InputStream tar = lifecycleManager.getDockerClient()
-                .copyArchiveFromContainerCmd(containerId, path).exec();
-             TarArchiveInputStream entries = new TarArchiveInputStream(tar)) {
-            TarArchiveEntry entry = entries.getNextEntry();
-            while (entry != null && !entry.isFile()) {
-                entry = entries.getNextEntry();
-            }
-            if (entry == null) {
-                throw new IllegalStateException("the snapshot file " + path + " is not in the backend");
-            }
-            return Base64.getEncoder().encodeToString(entries.readAllBytes());
-        } catch (IOException e) {
-            throw new IllegalStateException("could not read the snapshot file " + path + ": " + e.getMessage(), e);
+        byte[] snapshot;
+        try {
+            snapshot = ContainerFiles.read(lifecycleManager.getDockerClient(), containerId, path).orElseThrow(
+                    () -> new IllegalStateException("the snapshot file " + path + " is not in the backend"));
+        } catch (UncheckedIOException e) {
+            throw new IllegalStateException("could not read the snapshot file " + path + ": "
+                    + e.getCause().getMessage(), e.getCause());
         }
+        return Base64.getEncoder().encodeToString(snapshot);
     }
 
     public void stop(ElastiCacheContainerHandle handle) {
@@ -470,6 +550,21 @@ public class ElastiCacheContainerManager {
 
     private String containerName(String groupId) {
         return ContainerStorageHelper.resourceName(config, "valkey", null, groupId);
+    }
+
+    @Override
+    public String shutdownHookName() {
+        return "ElastiCache container";
+    }
+
+    @Override
+    public int shutdownOrder() {
+        return ShutdownOrder.SIDECAR_CONTAINERS + 10;
+    }
+
+    @Override
+    public void onShutdown() {
+        stopAll();
     }
 
     public void stopAll() {

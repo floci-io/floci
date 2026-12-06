@@ -1,0 +1,129 @@
+#!/usr/bin/env python3
+"""Tests for fetch_tag_member_descriptions.py, on pages in the API references' markup."""
+from __future__ import annotations
+
+import json
+
+import pytest
+
+import fetch_tag_member_descriptions as f
+
+URL = "https://docs.aws.amazon.com/goto/WebAPI/svc-2020-01-01/CreateThing"
+
+
+def parameter(name: str, *paragraphs: str, linked: bool = False) -> str:
+    """A request parameter as an API reference lists it: a JSON API's names link their shape inside the bold."""
+    shown = f'<a href="API_{name}.html">{name}</a>' if linked else name
+    body = "".join(f"<p>{paragraph}</p>" for paragraph in paragraphs)
+    return f'<dt><span class="term"><b>{shown}</b></span></dt><dd>{body}<p>Type: Array</p></dd>'
+
+
+def page(*entries: str, operation: str = "CreateThing", headings: tuple[str, ...] = ("Request Parameters",)) -> str:
+    sections = "".join(f'<h2 id="h{index}">{heading}</h2><div class="variablelist"><dl>{entries[index]}</dl></div>'
+                       for index, heading in enumerate(headings))
+    return (f'<div id="main-col-body"><h1 class="topictitle" id="API_{operation}">{operation}</h1>'
+            f'<p>Creates a thing.</p>{sections}<h2 id="response">Response Elements</h2><div class="variablelist"><dl>'
+            f'{parameter("ResourceTags", "Tags that are required for resources that use the thing.")}</dl></div></div>')
+
+
+def request(parameter_name: str, question: str, operation: str = "svc:CreateThing") -> dict:
+    return {"operation": operation, "parameter": parameter_name, "question": question, "page": URL}
+
+
+ASSIGN = "The tags to assign to the thing. Each tag consists of a key and an optional value."
+EITHER = ("To assign tags when you create a thing, you must have either the svc:TagResource or svc:TagThing "
+          "permission.")
+
+
+def test_a_member_whose_description_gives_its_tags_to_what_the_operation_makes_attaches():
+    found = f.answer(request("ResourceTags", "attaches"),
+                     page(parameter("Name", "The name.") + parameter("ResourceTags", ASSIGN, linked=True)))
+    assert found == {"operation": "svc:CreateThing", "parameter": "ResourceTags", "page": URL, "attaches": True,
+                     "sentence": "The tags to assign to the thing."}
+
+
+@pytest.mark.parametrize("sentence", [
+    "Tags that are required for resources that use CIDRs from this IPAM pool.",
+    "The list of tags that a security profile uses to restrict access to resources in Amazon Connect.",
+])
+def test_a_member_holding_tags_of_something_else_does_not_attach(sentence):
+    found = f.answer(request("AllowedTags", "attaches"), page(parameter("AllowedTags", sentence)))
+    assert found["attaches"] is False
+    assert found["sentence"] == sentence
+
+
+def test_a_member_saying_neither_is_refused():
+    with pytest.raises(ValueError, match="says neither that ResourceTags holds the tags"):
+        f.answer(request("ResourceTags", "attaches"), page(parameter("ResourceTags", "Some tags.")))
+
+
+def test_a_sentence_giving_either_of_two_tagging_actions_is_copied_from_any_paragraph():
+    found = f.answer(request("tags", "eitherOf"),
+                     page(parameter("tags", "The key-value pairs to use for the tags. You can apply tags.", EITHER)))
+    assert found == {"operation": "svc:CreateThing", "parameter": "tags", "page": URL,
+                     "eitherOf": ["svc:TagResource", "svc:TagThing"], "sentence": EITHER}
+
+
+def test_the_tagging_actions_keep_the_order_the_sentence_names_them_in():
+    reversed_order = ("To assign tags when you create a thing, you must have either the svc:TagThing or "
+                      "svc:TagResource permission.")
+    found = f.answer(request("tags", "eitherOf"), page(parameter("tags", reversed_order)))
+    assert found["eitherOf"] == ["svc:TagThing", "svc:TagResource"]
+
+
+def test_a_member_giving_no_tagging_actions_answers_nothing_and_build_leaves_it_out():
+    pages = {URL: page(parameter("tags", ASSIGN))}
+    assert f.answer(request("tags", "eitherOf"), pages[URL]) is None
+    built = f.build([request("tags", "eitherOf")], pages.__getitem__)
+    assert built["tagging"] == [] and built["members"] == []
+    assert built["requests"] == [request("tags", "eitherOf")]
+
+
+def test_a_rest_api_s_body_parameters_and_an_ec2_numbered_name_are_read():
+    rest = page(parameter("thingId", "The thing."), parameter("ResourceTags", ASSIGN),
+                headings=("URI Request Parameters", "Request Body"))
+    assert f.answer(request("ResourceTags", "attaches"), rest)["attaches"] is True
+    ec2 = page(parameter("AllocationResourceTag.N", "Tags that are required for resources that use the pool."))
+    assert f.answer(request("AllocationResourceTag", "attaches"), ec2)["attaches"] is False
+
+
+@pytest.mark.parametrize("text, wanted, problem", [
+    (page(parameter("ResourceTags", ASSIGN), operation="CreateOther"), "ResourceTags", "is about CreateOther"),
+    (page(parameter("ResourceTags", ASSIGN), headings=("Examples",)), "ResourceTags", "no request parameters before"),
+    (page(parameter("Name", "The name.")), "ResourceTags", "describes no parameter ResourceTags"),
+])
+def test_a_page_that_does_not_describe_the_parameter_is_refused(text, wanted, problem):
+    with pytest.raises(ValueError, match=problem):
+        f.answer(request(wanted, "attaches"), text)
+
+
+def test_each_page_is_read_once_and_stale_compares_everything_but_the_date():
+    reads = []
+
+    def fetch(url):
+        reads.append(url)
+        return page(parameter("ResourceTags", ASSIGN, EITHER))
+
+    requests = [request("ResourceTags", "attaches"), request("ResourceTags", "eitherOf")]
+    built = f.build(requests, fetch)
+    assert reads == [URL]
+    assert not f.stale(dict(built, _source={"retrieved": "2000-01-01"}), f.cached(fetch))
+    assert f.stale(built, lambda url: page(parameter("ResourceTags", ASSIGN)))
+
+
+def test_the_vendored_file_is_what_its_fetcher_writes():
+    vendored = json.loads(f.OUTPUT.read_text(encoding="utf-8"))
+    assert vendored["_source"]["fetcher"] == "tools/aws/fetch_tag_member_descriptions.py"
+    assert all(item["page"].startswith("https://docs.aws.amazon.com/goto/WebAPI/") for item in vendored["requests"])
+    answered = {(item["operation"], item["parameter"]) for item in vendored["members"] + vendored["tagging"]}
+    assert answered <= {(item["operation"], item["parameter"]) for item in vendored["requests"]}
+    attaches = {(item["operation"], item["parameter"]): item["attaches"] for item in vendored["members"]}
+    assert attaches[("backup:CreateBackupPlan", "BackupPlanTags")] is True
+    assert attaches[("connect:CreateSecurityProfile", "AllowedAccessControlTags")] is False
+    assert attaches[("ec2:CreateIpamPool", "AllocationResourceTag")] is False
+    assert vendored["tagging"] == [{
+        "operation": "logs:CreateLogGroup", "parameter": "tags",
+        "page": "https://docs.aws.amazon.com/goto/WebAPI/logs-2014-03-28/CreateLogGroup",
+        "eitherOf": ["logs:TagResource", "logs:TagLogGroup"],
+        "sentence": "To assign tags when you create a log group, you must have either the logs:TagResource or "
+                    "logs:TagLogGroup permission."}]

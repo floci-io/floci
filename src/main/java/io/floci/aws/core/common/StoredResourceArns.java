@@ -1,5 +1,6 @@
 package io.floci.aws.core.common;
 
+import java.nio.charset.StandardCharsets;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -23,8 +24,13 @@ import java.util.Optional;
  * <p>Implemented by the service that owns such resources or whose requests name them (EventBridge, for its
  * connections and API destinations; Application Auto Scaling, for its scalable targets and their tags; Redshift
  * Data, for the Redshift Serverless workgroups it runs statements on and the targets of its sessions; Payment
- * Cryptography, for the key an alias names and the tags of a key; EMR, for the clusters of its instance groups and a
- * tag call's resource and the tags of a cluster or a session; IAM Identity Center, for the accounts its permission
+ * Cryptography, for the key an alias names and the tags of a key; KMS, for the key an id, an alias or an
+ * ARN names, the key an alias points at, a grant is on or a ciphertext was encrypted under, and the tags of a key;
+ * EMR, for the clusters of its instance groups and a
+ * tag call's resource and the tags of a cluster or a session; IAM, for the user, group, role, instance profile or
+ * server certificate a name names, path included, the user an access key, an SSH public key or a service-specific
+ * credential belongs to, the role a service-linked role deletion task deleted and the user who signs a request; IAM
+ * Identity Center, for the accounts its permission
  * sets are provisioned to and the tags of an instance,
  * a permission set, an application or a trusted token issuer; Resource Explorer, for its default view and the tags
  * of an index or a view; OAM and RAM, for the sinks, invitations and shares of other accounts they act on, OAM for
@@ -37,14 +43,17 @@ import java.util.Optional;
  * execution of a callback, and the tags of a function, an event source mapping, a web function, a MicroVM image or a
  * network connector; Glue, for the tags of a resource it tags; Step Functions, for the tags of a state machine, its
  * versions and executions, and an activity; CodeBuild, for the project a build belongs to and the tags of a project or
- * a report group; Athena, for the workgroup and the data catalog a request naming none uses and the tags of a
- * workgroup or a data catalog; Redshift Serverless, for the tags of a namespace, a workgroup or a snapshot; DynamoDB,
- * for the tags of a table and its indexes; ECR, for the tags of a repository; Redshift, for the key a snapshot records
+ * a report group; Athena, for the workgroup and the data catalog a request naming none uses, the workgroup a query
+ * execution or a named query runs in, and the tags of a workgroup or a data catalog; Redshift Serverless, for the
+ * tags of a namespace, a workgroup or a snapshot; DynamoDB, for the tags of a table and its indexes; ECR, for the
+ * tags of a repository; Redshift, for the key a snapshot records
  * and the tags of a cluster, a snapshot, a parameter group, a subnet group, a snapshot copy grant, a snapshot
  * schedule, an event subscription or an integration; SSM, for the parameter a legacy ARN names, the document of
  * another account an association runs and the tags of a parameter, a document or an association; CloudFront, for the
- * key value store a name names and the tags of any resource it tags; ECS, for the revision a task definition
- * reference resolves to, its default cluster and the tags of a cluster, a task definition, a service, a capacity
+ * key value store a name names and the tags of any resource it tags; Batch, for the job definition revision a reference
+ * resolves to and the tags of a compute environment, a job queue, a job definition or a job; AppSync, for the tags of a
+ * GraphQL API or a custom domain name; Backup, for the tags of a backup vault or a backup plan; ECS, for the revision a
+ * task definition reference resolves to, its default cluster and the tags of a cluster, a task definition, a service, a capacity
  * provider, a task or a container instance; ACM, for the tags of a certificate; Firehose, for the tags of a delivery
  * stream; Cognito, for the tags of a user pool or an identity pool; OpenSearch, for the tags of a domain; Signer, for
  * the tags of a signing profile; Access Analyzer, for the tags of an analyzer; Managed Service for Apache Flink, for
@@ -59,13 +68,19 @@ import java.util.Optional;
  * of a landing zone or an enabled control; GuardDuty, for the tags of a detector or a Malware Protection plan; Cloud
  * Map, for the tags of a namespace or a service; Elastic Load Balancing, for the tags of a load balancer, a target
  * group, a listener, a rule or a Classic Load Balancer; SQS, for the tags of a queue; SNS, for the tags of a topic;
- * Kinesis Data Streams, for the tags of a stream or a consumer; EventBridge Pipes, for the tags of a pipe; Aurora DSQL,
+ * Kinesis Data Streams, for the tags of a stream or a consumer; Kinesis Video Streams, for the stream a name names,
+ * whose creation time it minted, and the tags of a stream; EventBridge Pipes, for the tags of a pipe; Aurora DSQL,
  * for the tags of a cluster; EKS, for the tags of a cluster, a node group, a Fargate profile, an add-on, a Pod Identity
  * association or an access entry; Resource Groups, for the tags of a group; CloudWatch Logs, for a delivery, the
  * delivery destinations of a delivery source and the tags of a log group, a destination, a delivery source, a
- * delivery destination or a delivery; Pricing Calculator, for the tags of a workload estimate); looked up lazily by
- * {@code ResourceArnBuilder} and {@code IamConditionContextResolver} through {@code Instance<StoredResourceArns>} for
- * the namespace a request or an ARN is of, so IAM never depends on that service directly.</p>
+ * delivery destination or a delivery; Pricing Calculator, for the tags of a workload estimate; Amazon Managed Service
+ * for Prometheus, for the tags of a workspace or a rule groups namespace; AWS Config, for the config rule,
+ * configuration recorder or conformance pack a name names, whose id it minted; Transcribe, for the tags of a
+ * transcription job or a vocabulary; Amazon MSK, for the tags of a cluster; Amazon MWAA, for the tags of an
+ * environment; CloudWatch RUM, for the tags of an app monitor; Amazon AppIntegrations, for the data integration a
+ * name names, whose id it minted, and the tags of an event integration or a data integration); looked up lazily
+ * by {@code ResourceArnBuilder} and {@code IamConditionContextResolver} through {@code Instance<StoredResourceArns>}
+ * for the namespace a request or an ARN is of, so IAM never depends on that service directly.</p>
  *
  * <p>Each answer is a lookup of what the service holds, asked for by an entry of the generated table ({@code find},
  * {@code through}, a default, {@code forwarded}, a type's {@code resourceTagKeys}): never a fact about what an operation acts on, which the table alone
@@ -131,10 +146,73 @@ public interface StoredResourceArns {
      * {@code tags} as {@link #storedTags} answers them: in their order, a copy the caller may keep, and a tag without
      * a value as an empty one, as a resource-tag condition key reads it.
      */
+    /**
+     * The value a request gives a variable the table names {@code Encoded} and a botocore shape's name, as the service
+     * writes it into its ARNs: by default percent-encoded as RFC 3986 encodes a URI's path, every byte but its
+     * unreserved characters and {@code /}, its hex digits in upper case. A service whose ARNs encode it otherwise
+     * says so (CodeArtifact's package group patterns, in lower case).
+     */
+    default String encoded(String variable, String value) {
+        return percentEncoded(value, false);
+    }
+
+    /**
+     * The value percent-encoded as RFC 3986 encodes a URI's path: every UTF-8 byte but its unreserved characters
+     * ({@code A-Z a-z 0-9 - . _ ~}) and {@code /}, the hex digits in lower case when {@code lowerCase}.
+     */
+    static String percentEncoded(String value, boolean lowerCase) {
+        StringBuilder encoded = new StringBuilder();
+        for (byte b : value.getBytes(StandardCharsets.UTF_8)) {
+            int c = b & 0xff;
+            if (c >= 'A' && c <= 'Z' || c >= 'a' && c <= 'z' || c >= '0' && c <= '9'
+                    || c == '-' || c == '.' || c == '_' || c == '~' || c == '/') {
+                encoded.append((char) c);
+            } else {
+                encoded.append('%').append(String.format(lowerCase ? "%02x" : "%02X", c));
+            }
+        }
+        return encoded.toString();
+    }
+
     static Map<String, String> withEmptyValues(Map<String, String> tags) {
         Map<String, String> copy = new LinkedHashMap<>();
         tags.forEach((key, value) -> copy.put(key, value == null ? "" : value));
         return copy;
+    }
+
+    /**
+     * A statement a request carries, as its service's parser reads it: its {@code verb} ({@code SELECT}) and the names
+     * of what it acts on, by the word the table gives each ({@code table}, {@code index}).
+     */
+    record Statement(String verb, Map<String, String> names) {
+    }
+
+    /**
+     * The verb of {@code statement} and the names of what it acts on, as the service's own parser reads the
+     * statement it runs (a DynamoDB PartiQL statement's table and index), which the table checks as the action of
+     * that verb; empty when it reads no such statement, which its handler then refuses.
+     */
+    default Optional<Statement> statement(String statement) {
+        return Optional.empty();
+    }
+
+    /**
+     * The ARN of the user whose access key {@code accessKeyId} is, as the service that issued the key stores the user,
+     * path included, or its account's root user's for a key of the root: the user an operation acting on the user who
+     * signs it acts on (IAM's {@code GetUser} with no {@code UserName}). Empty for a key of no user, as a role
+     * session's, which such an operation refuses, and for one the service did not issue.
+     */
+    default Optional<String> signedBy(String accessKeyId) {
+        return Optional.empty();
+    }
+
+    /**
+     * Whether the service acts on the resource {@code arn} names, one {@link #find} gave, for a request another service
+     * forwards as the caller: false for a KMS key disabled or pending deletion, which KMS refuses such a request with,
+     * as for a resource it does not hold. True for any other.
+     */
+    default boolean usable(String arn) {
+        return true;
     }
 
     /**
@@ -166,12 +244,21 @@ public interface StoredResourceArns {
     }
 
     /**
-     * Whether an ARN naming another account than the caller's, {@code accountId}, names a resource the service holds
-     * in that account and acts on there, never as the caller's resource of that name (the sink an OAM link is made
-     * to, a RAM invitation sent to the caller, a share another account owns or a role STS assumes in its account), so
-     * a request naming it is checked on that ARN alone; false when that account holds no such resource. Whether the
-     * caller may use it is the handler's to answer after the check. Read by the ARN alone, as it runs on every such
-     * request.
+     * The default used for an omitted resource when its rule does not declare a default.
+     * Services whose defaults apply only where declared can return empty.
+     */
+    default Optional<String> findImplicitDefault(String type, String region) {
+        return findDefault(type, region);
+    }
+
+    /**
+     * Whether an ARN naming another account than the caller's, {@code accountId}, names a resource the service acts on
+     * in that account, never as the caller's resource of that name (the sink an OAM link is made to, a RAM invitation
+     * sent to the caller, a share another account owns or a role STS assumes in its account; a CodeArtifact domain, an
+     * ECR repository, a Redshift snapshot or a Signer profile a request names by its owner), so a request naming it
+     * is checked on that ARN alone, as AWS checks it; false when the service may act on the caller's resource of that
+     * name, or holds none such there where it acts only on those it holds. Whether the caller may use it is the
+     * handler's to answer after the check. Read by the ARN alone, as it runs on every such request.
      */
     default boolean reachedInItsAccount(String arn, String accountId) {
         return false;
@@ -184,5 +271,14 @@ public interface StoredResourceArns {
      */
     default Optional<String> findByMembers(String type, List<String> names, String region) {
         return find(type, names, region);
+    }
+
+    /**
+     * As {@link #findByMembers(String, List, String)}, with the paths of the members the values come from, as the
+     * table writes them ({@code AlternateIdentifier.ExternalId.Id}), for a service whose request may name the resource
+     * in more than one way, each the same number of values.
+     */
+    default Optional<String> findByMembers(String type, List<String> members, List<String> names, String region) {
+        return findByMembers(type, names, region);
     }
 }

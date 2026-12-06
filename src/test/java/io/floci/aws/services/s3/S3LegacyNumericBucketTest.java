@@ -1,17 +1,17 @@
 package io.floci.aws.services.s3;
 
-import com.fasterxml.jackson.core.type.TypeReference;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.RequestContext;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
-import io.floci.aws.core.storage.InMemoryStorage;
-import io.floci.aws.core.storage.PersistentStorage;
 import io.floci.aws.services.s3.model.Bucket;
 import io.floci.aws.services.s3.model.S3Object;
+import io.floci.core.storage.InMemoryStorage;
+import io.floci.core.storage.PersistentStorage;
 import jakarta.enterprise.inject.Instance;
 import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
+import tools.jackson.core.type.TypeReference;
 
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -135,7 +135,7 @@ class S3LegacyNumericBucketTest {
         PersistentStorage<String, S3Object> raw = reload();
         S3Object version = new S3Object(BUCKET, KEY, "old-version".getBytes(UTF_8), "text/plain");
         version.setVersionId("old-version-id");
-        String versionKey = STORE_KEY + "#v#old-version-id";
+        String versionKey = S3Service.versionedKey(BUCKET, KEY, "old-version-id");
         raw.put(versionKey, version);
         raw = reload();
         S3Service service = service(raw, global);

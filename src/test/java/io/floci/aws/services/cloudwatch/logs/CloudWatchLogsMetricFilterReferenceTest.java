@@ -1,20 +1,21 @@
 package io.floci.aws.services.cloudwatch.logs;
 
-import com.fasterxml.jackson.core.type.TypeReference;
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RegionResolver;
-import io.floci.aws.core.storage.InMemoryStorage;
 import io.floci.aws.services.cloudwatch.logs.model.MetricFilter;
 import io.floci.aws.services.cloudwatch.logs.model.MetricTransformation;
 import io.floci.aws.services.cloudwatch.metrics.CloudWatchMetricsService;
+import io.floci.core.storage.InMemoryStorage;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.Arguments;
 import org.junit.jupiter.params.provider.MethodSource;
 import org.junit.jupiter.params.provider.ValueSource;
+import tools.jackson.core.type.TypeReference;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
 
 import java.io.InputStream;
 import java.util.ArrayList;
@@ -34,7 +35,7 @@ class CloudWatchLogsMetricFilterReferenceTest {
     private static final String GROUP = "/synthetic/reference-validation";
     private static final String SCALAR_PATTERN = "{ $.probe = \"yes\" }";
     private static final String WILDCARD_PATTERN = "{ $.values[*] = * }";
-    private static final ObjectMapper MAPPER = new ObjectMapper();
+    private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
 
     private CloudWatchLogsMetricFilterService service;
     private CloudWatchMetricsService metrics;
@@ -53,10 +54,10 @@ class CloudWatchLogsMetricFilterReferenceTest {
         try (InputStream input = CloudWatchLogsMetricFilterReferenceTest.class.getResourceAsStream(
                 "/cloudwatchlogs/metric-filter-reference-validation-aws.json")) {
             JsonNode fixture = MAPPER.readTree(input);
-            assertEquals("Verified on Live AWS", fixture.path("provenance").path("verification").textValue());
+            assertEquals("Verified on Live AWS", fixture.path("provenance").path("verification").stringValue());
             List<Arguments> cases = new ArrayList<>();
             for (JsonNode example : fixture.path("cases")) {
-                cases.add(Arguments.of(example.path("id").textValue(), example));
+                cases.add(Arguments.of(example.path("id").stringValue(), example));
             }
             return cases.stream();
         }
@@ -65,8 +66,8 @@ class CloudWatchLogsMetricFilterReferenceTest {
     @ParameterizedTest(name = "{0}")
     @MethodSource("verifiedLiveAwsCases")
     void putMatchesVerifiedLiveAwsReferenceValidation(String id, JsonNode example) {
-        MetricFilter definition = definition(example.path("filterPattern").textValue(),
-                example.path("metricValue").textValue());
+        MetricFilter definition = definition(example.path("filterPattern").stringValue(),
+                example.path("metricValue").stringValue());
         MetricTransformation transformation = definition.getMetricTransformations().getFirst();
         if (example.has("defaultValue")) {
             transformation.setDefaultValue(example.path("defaultValue").doubleValue());
@@ -85,8 +86,8 @@ class CloudWatchLogsMetricFilterReferenceTest {
             assertEquals(transformation.getDimensions(), saved.getDimensions(), id);
         } else {
             AwsException error = assertThrows(AwsException.class, () -> service.putMetricFilter(definition, REGION));
-            assertEquals(expected.path("errorCode").textValue(), error.getErrorCode(), id);
-            assertEquals(expected.path("message").textValue(), error.getMessage(), id);
+            assertEquals(expected.path("errorCode").stringValue(), error.getErrorCode(), id);
+            assertEquals(expected.path("message").stringValue(), error.getMessage(), id);
             assertEquals(400, error.getHttpStatus());
             assertTrue(service.findMetricFilter(GROUP, "reference", REGION).isEmpty());
         }
