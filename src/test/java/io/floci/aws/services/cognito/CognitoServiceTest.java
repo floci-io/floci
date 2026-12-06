@@ -940,8 +940,8 @@ class CognitoServiceTest {
     @Test
     void adminResetUserPasswordDoesNotBypassPasswordHistory() {
         UserPool pool = createPoolWithStrictPasswordPolicy();
-        service.adminCreateUser(
-                pool.getId(), "alice", Map.of("email", "alice@example.com"), "InitialPass1!");
+        service.adminCreateUser(pool.getId(), "alice",
+                Map.of("email", "alice@example.com", "email_verified", "true"), "InitialPass1!");
         service.adminSetUserPassword(pool.getId(), "alice", "Replacement2!", true);
 
         // Resetting must archive the outgoing password into history rather than discarding it,
@@ -963,7 +963,8 @@ class CognitoServiceTest {
                 "PoolName", "ResetHistoryWindowPool",
                 "Policies", Map.of("PasswordPolicy", Map.of("PasswordHistorySize", 2, "MinimumLength", 8))
         ), "us-east-1");
-        service.adminCreateUser(pool.getId(), "alice", Map.of("email", "alice@example.com"), "Pass1word!");
+        service.adminCreateUser(pool.getId(), "alice",
+                Map.of("email", "alice@example.com", "email_verified", "true"), "Pass1word!");
         service.adminSetUserPassword(pool.getId(), "alice", "Pass2word!", true);
         service.adminSetUserPassword(pool.getId(), "alice", "Pass3word!", true);
 
@@ -980,6 +981,42 @@ class CognitoServiceTest {
         // n-1 in history and Pass2 (now two changes back) is free to reuse again.
         service.adminSetUserPassword(pool.getId(), "alice", "Pass4word!", true);
         assertDoesNotThrow(() -> service.adminSetUserPassword(pool.getId(), "alice", "Pass2word!", true));
+    }
+
+    @Test
+    void adminResetUserPasswordRefusesAUserStillOnATemporaryPassword() {
+        UserPool pool = service.createUserPool(Map.of("PoolName", "ResetTemporaryPool"), "us-east-1");
+        service.adminCreateUser(pool.getId(), "alice",
+                Map.of("email", "alice@example.com", "email_verified", "true"), "TempPass1!");
+
+        AwsException refused = assertThrows(AwsException.class,
+                () -> service.adminResetUserPassword(pool.getId(), "alice"));
+        assertEquals("NotAuthorizedException", refused.getErrorCode());
+        assertEquals("User password cannot be reset in the current state.", refused.getMessage());
+        assertEquals("FORCE_CHANGE_PASSWORD", service.adminGetUser(pool.getId(), "alice").getUserStatus());
+
+        service.adminSetUserPassword(pool.getId(), "alice", "PermPass1!", true);
+        service.adminResetUserPassword(pool.getId(), "alice");
+        assertEquals("RESET_REQUIRED", service.adminGetUser(pool.getId(), "alice").getUserStatus());
+    }
+
+    @Test
+    void adminResetUserPasswordRefusesAUserWithNoVerifiedContact() {
+        UserPool pool = service.createUserPool(Map.of(
+                "PoolName", "ResetUnverifiedPool",
+                "AccountRecoverySetting", Map.of("RecoveryMechanisms",
+                        List.of(Map.of("Priority", 1, "Name", "verified_email")))
+        ), "us-east-1");
+        service.adminCreateUser(pool.getId(), "bob",
+                Map.of("email", "bob@example.com", "email_verified", "false"), "TempPass1!");
+        service.adminSetUserPassword(pool.getId(), "bob", "PermPass1!", true);
+
+        AwsException refused = assertThrows(AwsException.class,
+                () -> service.adminResetUserPassword(pool.getId(), "bob"));
+        assertEquals("InvalidParameterException", refused.getErrorCode());
+        assertEquals("Cannot reset password for the user as there is no registered/verified email or phone_number",
+                refused.getMessage());
+        assertEquals("CONFIRMED", service.adminGetUser(pool.getId(), "bob").getUserStatus());
     }
 
     @Test
