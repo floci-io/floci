@@ -17,9 +17,12 @@ import static org.hamcrest.Matchers.notNullValue;
 import static org.hamcrest.Matchers.nullValue;
 
 @QuarkusTest
-class DynamoDbPartiQLTupleKeyIntegrationTest {
+class DynamoDbPartiQLTupleIntegrationTest {
 
     private static final String KEY_TYPE = "Tuple keys must be of type String. Actual type: ";
+    private static final String UDT = "Unsupported data type: ";
+    private static final String BAG = "Unsupported data type in Bag. DynamoDB only supports either numbers or "
+            + "strings in bags";
 
     @RegisterExtension
     final PartitionCleanup cleanup = new PartitionCleanup();
@@ -123,6 +126,103 @@ class DynamoDbPartiQLTupleKeyIntegrationTest {
             .body("message", equalTo("Validation failed in TransactStatements[0]: " + KEY_TYPE
                     + "Id under root at " + position(statement, "foo", 3)));
         getItem(table, "transaction").body("Item", nullValue());
+    }
+
+    @Test
+    void refusesAWordAsAValueAndStoresNothing() {
+        String table = table();
+        String statement = insert(table, "'sk': 'word', 'v': yes");
+
+        executeStatement(statement)
+            .statusCode(400)
+            .body("__type", endsWith("ValidationException"))
+            .body("message", equalTo(UDT + "yes under key root at " + position(statement, "yes", 3)));
+        getItem(table, "word").body("Item", nullValue());
+    }
+
+    @Test
+    void countsTheQuotesOfADoubleQuotedValue() {
+        String table = table();
+        String statement = insert(table, "'sk': 'quoted', 'v': \"foo\"");
+
+        executeStatement(statement)
+            .statusCode(400)
+            .body("message", equalTo(UDT + "foo under key root at " + position(statement, "\"foo\"", 5)));
+        getItem(table, "quoted").body("Item", nullValue());
+    }
+
+    @Test
+    void refusesAWordAsAMemberOfAMapOrAList() {
+        String table = table();
+        String map = insert(table, "'sk': 'map', 'm': {'a': foo}");
+        String list = insert(table, "'sk': 'list', 'l': [1, foo]");
+
+        executeStatement(map)
+            .statusCode(400)
+            .body("message", equalTo(UDT + "Id under key root.a at " + position(map, "foo", 3)));
+        executeStatement(list)
+            .statusCode(400)
+            .body("message", equalTo(UDT + "Id under key root[1] at " + position(list, "foo", 3)));
+        getItem(table, "map").body("Item", nullValue());
+        getItem(table, "list").body("Item", nullValue());
+    }
+
+    @Test
+    void refusesAPathAndMissingAsAMember() {
+        String table = table();
+        String path = insert(table, "'sk': 'path', 'm': {'a': foo.bar}");
+        String missing = insert(table, "'sk': 'absent', 'm': {'a': missing}");
+
+        executeStatement(path)
+            .statusCode(400)
+            .body("message", equalTo(UDT + "Path under key root.a at " + position(path, "foo.bar", 3)));
+        executeStatement(missing)
+            .statusCode(400)
+            .body("message", equalTo(UDT + "Missing under key root.a at " + position(missing, "missing", 7)));
+        getItem(table, "path").body("Item", nullValue());
+        getItem(table, "absent").body("Item", nullValue());
+    }
+
+    @Test
+    void reportsWhereASetMemberIsNotALiteral() {
+        String table = table();
+        String first = insert(table, "'sk': 'first', 's': <<foo>>");
+        String later = insert(table, "'sk': 'later', 's': <<'a', foo>>");
+
+        executeStatement(first)
+            .statusCode(400)
+            .body("message", equalTo(BAG + " at " + position(first, "foo", 3)));
+        executeStatement(later)
+            .statusCode(400)
+            .body("message", equalTo(UDT + "Id under key root at " + position(later, "foo", 3)));
+        getItem(table, "first").body("Item", nullValue());
+        getItem(table, "later").body("Item", nullValue());
+    }
+
+    @Test
+    void refusesAWordAsAMemberInABatch() {
+        String table = table();
+        String statement = insert(table, "'sk': 'batch-member', 'm': {'a': foo}");
+
+        ddb("BatchExecuteStatement", "{\"Statements\":[{\"Statement\":\"" + escaped(statement) + "\"}]}")
+            .statusCode(200)
+            .body("Responses[0].Error.Code", equalTo("ValidationError"))
+            .body("Responses[0].Error.Message",
+                    equalTo(UDT + "Id under key root.a at " + position(statement, "foo", 3)));
+        getItem(table, "batch-member").body("Item", nullValue());
+    }
+
+    @Test
+    void refusesAWordAsAMemberInATransaction() {
+        String table = table();
+        String statement = insert(table, "'sk': 'transaction-member', 'm': {'a': foo}");
+
+        ddb("ExecuteTransaction", "{\"TransactStatements\":[{\"Statement\":\"" + escaped(statement) + "\"}]}")
+            .statusCode(400)
+            .body("__type", endsWith("ValidationException"))
+            .body("message", equalTo("Validation failed in TransactStatements[0]: " + UDT
+                    + "Id under key root.a at " + position(statement, "foo", 3)));
+        getItem(table, "transaction-member").body("Item", nullValue());
     }
 
     private static String insert(String table, String members) {
