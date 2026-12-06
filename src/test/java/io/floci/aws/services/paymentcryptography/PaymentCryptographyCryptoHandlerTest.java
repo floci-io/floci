@@ -638,7 +638,7 @@ class PaymentCryptographyCryptoHandlerTest {
     @ParameterizedTest
     @CsvSource({
             "TDES_2KEY, 00112233445566778899ab, 8 bytes (one TDES block)",
-            "AES_256, 000000000000000000000000000000, 16 bytes"})
+            "AES_256, 000000000000000000000000000000, 16 bytes (one AES block)"})
     void aPlaintextThatDoesNotFillWholeBlocksIsRefused(String algorithm, String plaintext,
             String expected) {
         // The cipher pads no data, so the caller supplies whole blocks: a plaintext that

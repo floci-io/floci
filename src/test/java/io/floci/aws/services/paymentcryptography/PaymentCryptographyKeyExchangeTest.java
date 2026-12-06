@@ -122,9 +122,14 @@ class PaymentCryptographyKeyExchangeTest {
     /** The parameters of the operation, for the operation the row names. */
     private Map<String, Object> parametersFor(String operation, String materialType,
             String algorithm) {
-        return "Import".equals(operation)
-                ? service.parametersForImport(materialType, algorithm, false)
-                : service.parametersForExport(materialType, algorithm, false);
+        if ("Import".equals(operation)) {
+            return service.parametersForImport(materialType, algorithm, false);
+        }
+        if ("Export".equals(operation)) {
+            return service.parametersForExport(materialType, algorithm, false);
+        }
+        throw new IllegalArgumentException("the operation is not one of Import or Export: "
+                + operation);
     }
 
     @Test
@@ -1339,10 +1344,11 @@ class PaymentCryptographyKeyExchangeTest {
     @ParameterizedTest
     @ValueSource(strings = {"TERMINAL_MINOR_KEY_VARIANT_01", MAJOR_VARIANT})
     void aCryptogramUnderAVariantThatCannotBeExportedIsRefused(String variant) {
-        // The variant says what the key is for, so a key exported under another variant
-        // would come back with the other variant's usage, and the export would change what
-        // the key is for. The model's union names four variants, and the service serves
-        // every one of them, so a variant outside the four names no variant at all.
+        // A variant the model does not name names no variant at all: the model's union
+        // names four, and the service serves every one of them. A variant it does name is
+        // refused too when it is not the key's purpose, because the variant says what the
+        // key is for, and a key exported under another one would come back with the other
+        // variant's usage.
         PaymentCryptographyKey kek = createKey("TDES_3KEY", "TR31_K0_KEY_ENCRYPTION_KEY");
         PaymentCryptographyKey key = createKey("TDES_3KEY", "TR31_P0_PIN_ENCRYPTION_KEY");
 

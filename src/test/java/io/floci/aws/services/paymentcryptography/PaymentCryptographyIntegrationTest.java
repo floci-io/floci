@@ -182,7 +182,7 @@ class PaymentCryptographyIntegrationTest {
                     .body("WrappedKey.WrappingKeyArn", equalTo(protection));
     }
 
-    @ParameterizedTest
+    @ParameterizedTest(name = "{index}: the parameters of {0}")
     @MethodSource("theParametersThatAreServedOverTheWire")
     void theParametersAreServedOverTheWire(String action, String body, String tokenMember,
             String tokenPattern, String algorithmMember, String certificateMember,
@@ -338,7 +338,7 @@ class PaymentCryptographyIntegrationTest {
      * refused by it, before the operation does any work. The refusal a caller sees is
      * therefore the shape check's, and the service does not repeat the check.
      */
-    @ParameterizedTest
+    @ParameterizedTest(name = "{index}: the request names no {2}")
     @MethodSource("theRequestsTheModelRefuses")
     void theModelCheckRefusesARequestThatNamesNoMember(String action, String body, String member) {
         // A key of the request is made for it, and the body names it with the %s the
@@ -356,7 +356,9 @@ class PaymentCryptographyIntegrationTest {
      * value for.
      *
      * <p>The body of a request carries the key it names as the %s the source cannot fill,
-     * because the source is read before the emulator runs.
+     * because the source is read before the emulator runs. A body that names a key in
+     * more than one role names the same key in each of them, which the shape check does
+     * not look at.
      */
     static Stream<Arguments> theRequestsTheModelRefuses() {
         return Stream.of(
@@ -465,11 +467,13 @@ class PaymentCryptographyIntegrationTest {
                                 + "\"Exportable\":true,"
                                 + "\"WrappingKeyIdentifier\":\"%s\"}}}",
                         "WrappedKeyCryptogram"),
+                // The model names the digests, so the service does not check them again.
                 Arguments.of("GetCertificateSigningRequest",
                         """
                         {"KeyIdentifier":"%s","SigningAlgorithm":"SHA1",
                          "CertificateSubject":{"CommonName":"floci"}}""",
                         "SigningAlgorithm"),
+                // The model requires the common name of the subject.
                 Arguments.of("GetCertificateSigningRequest",
                         """
                         {"KeyIdentifier":"%s","SigningAlgorithm":"SHA256",
@@ -773,7 +777,7 @@ class PaymentCryptographyIntegrationTest {
                     .body("__type", containsString("ResourceNotFoundException"));
     }
 
-    @ParameterizedTest
+    @ParameterizedTest(name = "{index}: the policy is refused with a {1}")
     @MethodSource("thePoliciesThatAreRefused")
     void aPolicyThatIsNotServedIsRefused(String policy, String expected) {
         // The reference says the resource of a policy must be every resource or the ARN of
@@ -783,36 +787,55 @@ class PaymentCryptographyIntegrationTest {
         // action or no principal, or is not one document, is refused as well.
         String arn = keyArn();
 
-        call("PutResourcePolicy", putPolicyBody(arn, policy))
+        call("PutResourcePolicy", putPolicyBody(arn, policy.replace("%s", arn)))
                 .then().statusCode(400)
                     .body("__type", containsString(expected));
     }
 
-    /** The policies the service refuses, and the error each of them is refused with. */
+    /**
+     * The policies the service refuses, and the error each of them is refused with.
+     *
+     * <p>A policy of this source names no key, so it carries no %s.
+     */
     static Stream<Arguments> thePoliciesThatAreRefused() {
         return Stream.of(
+                // The resource of a policy must be every resource or the ARN of the key
+                // the policy is on.
                 Arguments.of(policyThatNamesAnotherKey(), "ValidationException"),
+                // A grant to everyone is a public policy.
                 Arguments.of("{\"Version\":\"2012-10-17\",\"Statement\":[{\"Effect\":\"Allow\","
                         + "\"Principal\":\"*\",\"Action\":[\"payment-cryptography:EncryptData\"],"
                         + "\"Resource\":\"*\"}]}", "PublicPolicyException"),
+                // A policy that is not a document is not a policy.
                 Arguments.of("not json", "ValidationException"),
+                // A policy with no statement grants nothing.
                 Arguments.of("{\"Version\":\"2012-10-17\"}", "ValidationException"),
+                // The principal may be written as a list of principals, and a wildcard
+                // among them is everyone.
                 Arguments.of("{\"Version\":\"2012-10-17\",\"Statement\":[{\"Effect\":\"Allow\","
                         + "\"Principal\":{\"AWS\":[\"arn:aws:iam::111122223333:role/ExampleRole\","
                         + "\"*\"]},"
                         + "\"Action\":[\"payment-cryptography:GenerateCardValidationData\"],"
                         + "\"Resource\":\"*\"}]}", "PublicPolicyException"),
+                // A grant that names the principals it excludes reaches everyone else, and
+                // a wildcard among them is everyone.
                 Arguments.of("{\"Version\":\"2012-10-17\",\"Statement\":[{\"Effect\":\"Allow\","
                         + "\"NotPrincipal\":{\"AWS\":\"arn:aws:iam::111122223333:role/ExampleRole\"},"
                         + "\"Action\":[\"payment-cryptography:GenerateCardValidationData\"],"
                         + "\"Resource\":\"*\"}]}", "PublicPolicyException"),
+                // A policy that grants nothing is not a policy.
                 Arguments.of("{\"Version\":\"2012-10-17\",\"Statement\":[]}", "ValidationException"),
+                // A grant names an effect, a principal, an action and a resource, and one
+                // that names no action grants nothing.
                 Arguments.of("{\"Version\":\"2012-10-17\",\"Statement\":[{\"Effect\":\"Allow\","
                         + "\"Principal\":{\"AWS\":\"arn:aws:iam::111122223333:role/ExampleRole\"},"
                         + "\"Resource\":\"*\"}]}", "ValidationException"),
+                // A grant names a principal too.
                 Arguments.of("{\"Version\":\"2012-10-17\",\"Statement\":[{\"Effect\":\"Allow\","
                         + "\"Action\":[\"payment-cryptography:GenerateCardValidationData\"],"
                         + "\"Resource\":\"*\"}]}", "ValidationException"),
+                // The whole string is what the key keeps, so a string that is not one
+                // document is not a policy.
                 Arguments.of("{\"Version\":\"2012-10-17\",\"Statement\":[]} "
                         + "{\"Version\":\"2012-10-17\"}", "ValidationException"));
     }
@@ -826,7 +849,7 @@ class PaymentCryptographyIntegrationTest {
                 + "key/1234abcd1234abcd\"}]}";
     }
 
-    @ParameterizedTest
+    @ParameterizedTest(name = "{index}: the policy is attached")
     @MethodSource("thePoliciesThatAreAttached")
     void aPolicyThatIsServedIsAttached(String policy) {
         // The resource may be the key's own ARN as well as every resource. The statement
@@ -843,20 +866,24 @@ class PaymentCryptographyIntegrationTest {
     /** The policies the service attaches, the one that names the key carrying it with %s. */
     static Stream<Arguments> thePoliciesThatAreAttached() {
         return Stream.of(
+                // The resource may be the key's own ARN as well as every resource.
                 Arguments.of("{\"Version\":\"2012-10-17\",\"Statement\":[{\"Effect\":\"Allow\","
                         + "\"Principal\":{\"AWS\":\"arn:aws:iam::111122223333:role/ExampleRole\"},"
                         + "\"Action\":[\"payment-cryptography:GenerateCardValidationData\"],"
                         + "\"Resource\":\"%s\"}]}"),
+                // The statement may stand alone rather than in a list.
                 Arguments.of("{\"Version\":\"2012-10-17\",\"Statement\":{\"Effect\":\"Allow\","
                         + "\"Principal\":{\"AWS\":\"arn:aws:iam::111122223333:role/ExampleRole\"},"
                         + "\"Action\":[\"payment-cryptography:GenerateCardValidationData\"],"
                         + "\"Resource\":\"*\"}}"),
+                // A condition narrows the grant, so the grant is not to everyone.
                 Arguments.of("{\"Version\":\"2012-10-17\",\"Statement\":[{\"Effect\":\"Allow\","
                         + "\"Principal\":\"*\","
                         + "\"Action\":[\"payment-cryptography:GenerateCardValidationData\"],"
                         + "\"Resource\":\"*\","
                         + "\"Condition\":{\"StringEquals\":{\"aws:PrincipalAccount\":"
                         + "\"111122223333\"}}}]}"),
+                // A grant that excludes everyone reaches nobody, so it opens nothing.
                 Arguments.of("{\"Version\":\"2012-10-17\",\"Statement\":[{\"Effect\":\"Allow\","
                         + "\"NotPrincipal\":\"*\","
                         + "\"Action\":[\"payment-cryptography:GenerateCardValidationData\"],"
@@ -878,20 +905,6 @@ class PaymentCryptographyIntegrationTest {
                 .then().statusCode(200)
                     .body("Policy", equalTo(PaymentCryptographyTestFixtures.CROSS_ACCOUNT_POLICY));
     }
-
-
-
-
-
-
-
-
-
-
-
-
-
-
 
     @Test
     void aKeyIsStoppedAndStartedAgain() {

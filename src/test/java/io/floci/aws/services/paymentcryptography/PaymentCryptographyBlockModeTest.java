@@ -17,9 +17,10 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 /**
  * The block cipher modes the reference names, and the bytes each of them produces.
  *
- * <p>The values are the ones the standard's own examples give: the key, the vector and the
- * plain text are the ones NIST SP 800-38A uses for its AES-128 examples, so a mode that
- * agrees with them agrees with every other implementation of the standard.
+ * <p>The values are the ones the standard's own examples give, except the two the standard
+ * does not give an example of, which another implementation computes. The key, the vector
+ * and the plain text are the ones NIST SP 800-38A uses for its AES-128 examples, so a mode
+ * that agrees with them agrees with every other implementation of the standard.
  */
 class PaymentCryptographyBlockModeTest {
 
@@ -89,26 +90,33 @@ class PaymentCryptographyBlockModeTest {
     }
 
     @ParameterizedTest
-    @MethodSource("theModesTheVectorsGive")
-    void theModeIsTheOneTheVectorGives(BlockMode mode, String vector, String expected) {
+    @MethodSource("theModesTheStandardGives")
+    void theModeIsTheOneTheStandardGives(BlockMode mode, String vector, String expected) {
         assertEquals(expected, cipherText(mode, vector));
     }
 
-    /**
-     * The modes the vectors give, and the cipher text each of them gives.
-     *
-     * <p>The standard gives an example of most of them, and the two it does not are the
-     * ones another implementation computes.
-     */
-    static Stream<Arguments> theModesTheVectorsGive() {
+    /** The modes the standard gives an example of, and the cipher text it gives. */
+    static Stream<Arguments> theModesTheStandardGives() {
         return Stream.of(
                 Arguments.of(BlockMode.ECB, null, ECB),
                 Arguments.of(BlockMode.CBC, VECTOR, CBC),
                 Arguments.of(BlockMode.CFB128, VECTOR, CFB128),
                 Arguments.of(BlockMode.OFB, VECTOR, OFB),
-                Arguments.of(BlockMode.CFB8, VECTOR, CFB8),
-                Arguments.of(BlockMode.CFB64, VECTOR, CFB64),
                 Arguments.of(BlockMode.CFB1, VECTOR, CFB1));
+    }
+
+    @ParameterizedTest
+    @MethodSource("theModesAnotherImplementationComputes")
+    void theModeIsTheOneAnotherImplementationComputes(BlockMode mode, String vector,
+            String expected) {
+        assertEquals(expected, cipherText(mode, vector));
+    }
+
+    /** The modes the standard does not give an example of, and what another gives. */
+    static Stream<Arguments> theModesAnotherImplementationComputes() {
+        return Stream.of(
+                Arguments.of(BlockMode.CFB8, VECTOR, CFB8),
+                Arguments.of(BlockMode.CFB64, VECTOR, CFB64));
     }
 
     @Test

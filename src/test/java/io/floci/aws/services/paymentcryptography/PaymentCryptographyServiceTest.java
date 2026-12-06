@@ -1884,10 +1884,10 @@ class PaymentCryptographyServiceTest {
     @MethodSource("theKeyPairsThatSignACertificateSigningRequest")
     void aKeyPairSignsACertificateSigningRequest(String algorithm, String usage,
             Map<String, Boolean> modes, String digest) {
-        // The model names four digests, and each of them signs. The reference's own import
-        // flow signs the request with a key pair of the TR-34 usage, whose modes of use are
-        // unwrapping and decrypting, so the mode of use of the key does not narrow the
-        // operation, and a key pair on a curve signs as well.
+        // The model names four digests, and each of them signs. The key pair of the TR-34
+        // usage signs as well: the reference's own import flow signs the request with one,
+        // whose modes of use are unwrapping and decrypting, so the mode of use of the key
+        // does not narrow the operation. So does a key pair on a curve.
         PaymentCryptographyKey pair = signingKeyPair(algorithm, usage, modes);
 
         String answer = service.certificateSigningRequest(pair, digest, CSR_SUBJECT);
