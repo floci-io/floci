@@ -3392,7 +3392,7 @@ by operation, as the Service Reference lists it, so S3's `PutBucketReplication`,
 `ReplicationConfiguration` names, and S3 Access Grants' `CreateAccessGrantsLocation` on its
 `IAMRoleArn`, with no `iam:PassedToService`. That covers Athena, CloudTrail, CloudWatch metric streams (to
 `streams.metrics.cloudwatch.amazonaws.com`), CodeBuild, CodeDeploy, CodePipeline, Cognito, Config,
-DataSync, ECR, Firehose, Glue, Kinesis Analytics, CloudWatch Logs, SageMaker, Secrets Manager,
+DataSync, ECR, Firehose, Glue, Kinesis Analytics, CloudWatch Logs, OpenSearch, SageMaker, Secrets Manager,
 Budgets actions, SES, SSM, Service Catalog, SWF, Textract, Transcribe and Transfer Family, among
 others. The table lists an operation whether or not Floci serves it, so one Floci serves later is
 checked from the start; one it does not serve answers `AccessDenied` rather than its usual error
@@ -3403,16 +3403,40 @@ when the caller may not pass the role.
 - A role the Service Reference passes to no named service, as it does Cognito's group, user pool and
   identity pool roles, is checked with no `iam:PassedToService`, so a grant conditioned on that key
   does not cover it.
-- Members that name no role passed to the service are left out: the roles a Budgets IAM action
-  attaches a policy to, a CodePipeline action's `roleArn`, which the pipeline's role assumes, the
-  execution role of each SSM target account, the roles a Glue job's code-generated nodes assume with
-  STS, a role a Redshift cluster already holds, and Firehose's Snowflake role.
-- Members the rule does not see are added: a Cognito user pool's SMS caller roles, a Glue
-  connection's `ROLE_ARN` property ("The role to be used for running queries"), the role that
-  defines a Glue view, `TableInput.ViewDefinition.Definer` (Lake Formation's view prerequisites ask
-  for "The iam:PassRole permission for AWS Glue and Lake Formation"), and the Service Catalog
-  `AssumeRole` and `LAUNCH_ROLE` keys of a service action's definition and a provisioned product's
-  properties.
+- What the rule gets wrong for a member comes from the sentence of the service's API reference or
+  guide that says so, copied for each namespace into `tools/aws/sources/<namespace>-roles.json` by
+  `tools/aws/fetch_member_roles.py`. Members that name no role passed to the service are left out:
+  the roles a Budgets IAM action attaches a policy to ("A list of roles to be attached"), a
+  CodePipeline action's `roleArn` ("This is assumed through the roleArn for the pipeline"), the
+  execution role of each SSM target account ("You must create this role in every account that you
+  want to target"), the roles a Glue job's code-generated nodes assume with STS, the role of a Glue
+  Redshift node's temporary directory, which the Glue guide associates with the Redshift cluster, the
+  role attached to the Redshift cluster a SageMaker dataset is generated from, the EMR roles a
+  SageMaker domain's execution role assumes or passes itself ("The SageMaker AI execution role also
+  has the special permission called iam:PassRole which allows SageMaker AI to pass temporary runtime
+  execution roles"), a SageMaker Partner AI App's in-app roles, Firehose's Snowflake role, and an
+  OpenSearch domain's SAML master backend role, an identity provider's group ("If you add admins to
+  the SAML master backend role field, any user that belongs to the admins group receives full
+  permissions"). So is a SageMaker Canvas `CrossAccountModelRegisterRoleArn`, "The Amazon Resource
+  Name (ARN) of the SageMaker model registry account", which is another account than Canvas's, while
+  the IAM user guide says "You can only use the PassRole permission to pass an IAM role to a service
+  that shares the same AWS account".
+- Members the rule does not see are added from the same sources: a Cognito user pool's SMS caller
+  roles, a Glue connection's `ROLE_ARN` property ("The role to be used for running queries"), the
+  role that defines a Glue view, `TableInput.ViewDefinition.Definer` (Lake Formation's view
+  prerequisites ask for "The iam:PassRole permission for AWS Glue and Lake Formation"), and the
+  Service Catalog `AssumeRole` and `LAUNCH_ROLE` keys of a service action's definition and a
+  provisioned product's properties.
+- Where the Service Reference passes an operation's roles to several services, the same sources say
+  which goes where: a CodePipeline pipeline's `roleArn` and its rules' go to
+  `codepipeline.amazonaws.com`, the service the trust policy of "a CodePipeline service role for your
+  pipeline" names, and an ECS Express service's task and task execution roles to
+  `ecs-tasks.amazonaws.com` and its infrastructure role to `ecs.amazonaws.com`, by the trust policies
+  of the ECS developer guide's pages of those roles.
+- OpenSearch's `AssociatePackage` is read from the `opensearch` client, which signs its requests as
+  `es`, as the `es` client the Service Reference lists does: only its request names the role
+  `AssociationConfiguration.KeyStoreAccessOption.KeyAccessRoleArn` passes. A namespace is read from
+  every client signing as the ones the reference lists that models one of its operations.
 - Some operations are read by hand instead. SNS names its roles in attributes: a topic's
   `<ENDPOINT>SuccessFeedbackRoleArn` and `<ENDPOINT>FailureFeedbackRoleArn`, which "are used to give
   Amazon SNS write access to use CloudWatch Logs on your behalf", a platform application's
@@ -3434,8 +3458,7 @@ when the caller may not pass the role.
   its roles in EC2's own protocol, one of them as an instance profile. A REST service is read once
   Floci routes its requests by operation, as Access Analyzer, AppConfig, Bedrock, Bedrock AgentCore, CloudFront (its XML body,
   the `RoleARN` of each realtime log endpoint), FIS, GuardDuty and Macie are; one it does not route
-  yet is not read, nor OpenSearch's `AssociatePackage`, whose role is in the `opensearch` client's
-  request while the Service Reference lists only the `es` client for it.
+  yet is not read.
 
 A request that names a Lambda network connector also needs `lambda:PassNetworkConnector` on it. The
 Lambda developer guide has "The caller must have `lambda:PassNetworkConnector` on the referenced

@@ -829,6 +829,32 @@ class IamPassRoleEnforcementIntegrationTest {
     }
 
     @Test
+    void anElasticsearchDomainNeedsPassRoleOnItsCognitoRoleButNotOnItsSamlMasterBackendRole() {
+        // The Service Reference passes CreateElasticsearchDomain's role to OpenSearch Service alone. Its SAML master
+        // backend role is the identity provider's group the master user is mapped to, so no role is passed for it,
+        // even one written as a role's ARN.
+        String role = role("es-cognito");
+        String backend = role("es-saml-backend");
+        User user = user("passrole-es");
+        String name = "passrole-es-" + suffix();
+        String domain = """
+                {"DomainName":"%s","ElasticsearchVersion":"7.10",
+                 "CognitoOptions":{"Enabled":true,"UserPoolId":"us-east-1_passrole","IdentityPoolId":
+                  "us-east-1:00000000-0000-0000-0000-000000000000","RoleArn":"%s"},
+                 "AdvancedSecurityOptions":{"Enabled":true,"InternalUserDatabaseEnabled":false,
+                  "SAMLOptions":{"Enabled":true,"MasterBackendRole":"%s"}}}""".formatted(name, role, backend);
+        String create = allow("es:CreateElasticsearchDomain", "*");
+
+        user.policy(create);
+        denied(user.rest("es").body(domain).post("/2015-01-01/es/domain").then());
+        user.policy(create + "," + passRole(role, "ec2.amazonaws.com"));
+        denied(user.rest("es").body(domain).post("/2015-01-01/es/domain").then());
+        user.policy(create + "," + passRole(role, "es.amazonaws.com"));
+        user.rest("es").body(domain).post("/2015-01-01/es/domain").then().statusCode(200);
+        cleanup.register(() -> admin("es").delete("/2015-01-01/es/domain/" + name));
+    }
+
+    @Test
     void aGuardDutyMalwareProtectionPlanNeedsPassRoleOnItsRoleForThePlan() {
         String role = role("malware-plan");
         String other = role("malware-plan-other");

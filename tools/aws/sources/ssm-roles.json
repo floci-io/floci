@@ -1,0 +1,24 @@
+{
+  "_source": {
+    "namespace": "ssm",
+    "pages": [
+      "https://docs.aws.amazon.com/systems-manager/latest/APIReference/API_TargetLocation.html",
+      "https://docs.aws.amazon.com/systems-manager/latest/userguide/running-automations-multiple-accounts-regions.html"
+    ],
+    "fetcher": "tools/aws/fetch_member_roles.py",
+    "retrieved": "2026-12-06",
+    "note": "Each member's description on its API reference page, copied as it stands, and the sentence of it saying what the member names (sentence), with the sentence of another page or entry it joins (guideSentence): a member naming no role the request passes (passesNone), one naming a role the rule does not read (namesRole), or one whose role goes to the services the trust policies on its role's page name (trustedBy), with that page's title and its sentence joining the description."
+  },
+  "members": [
+    {
+      "type": "TargetLocation",
+      "member": "ExecutionRoleName",
+      "page": "https://docs.aws.amazon.com/systems-manager/latest/APIReference/API_TargetLocation.html",
+      "description": "The Automation execution role used by the currently running Automation. If not specified, the default value is AWS-SystemsManager-AutomationExecutionRole .",
+      "sentence": "If not specified, the default value is AWS-SystemsManager-AutomationExecutionRole .",
+      "guidePage": "https://docs.aws.amazon.com/systems-manager/latest/userguide/running-automations-multiple-accounts-regions.html",
+      "guideSentence": "This procedure also describes how to create the AWS-SystemsManager-AutomationExecutionRole role. You must create this role in every account that you want to target to run multi-Region and multi-account automations.",
+      "passesNone": true
+    }
+  ]
+}

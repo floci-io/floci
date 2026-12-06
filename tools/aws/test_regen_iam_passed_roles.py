@@ -40,7 +40,7 @@ def structure(**members) -> dict:
 @pytest.fixture
 def corrections(monkeypatch):
     """No corrections at all, so a test sees the rule alone and sets what it needs."""
-    for name in ("BY_HAND", "NOT_READ", "EXCLUDED_MEMBERS", "EXTRA_MEMBERS", "MEMBER_SERVICES", "ROLE_SOURCES"):
+    for name in ("BY_HAND", "NOT_READ", "ROLE_SOURCES"):
         monkeypatch.setattr(r, name, {})
     r._role_document.cache_clear()
     monkeypatch.setattr(r, "NAMESPACES", ("svc",))
@@ -186,11 +186,11 @@ def test_a_map_of_lists_is_written_one_step_after_another_and_read_back():
               "Action": structure(Name="String", RoleArn="String")}
     m = model({"Op": "In"}, shapes)
     assert r.role_members(m, "Op") == {"Actions{}[].RoleArn": False}
-    assert r.member_exists(m, "Op", "Actions{}[].RoleArn")
-    assert r.member_exists(m, "Op", "Actions{ON_DEPLOYMENT_START}[].RoleArn")
-    assert not r.member_exists(m, "Op", "Actions{OTHER}[].RoleArn")
-    assert not r.member_exists(m, "Op", "Actions[]{}.RoleArn")
-    assert not r.member_exists(m, "Op", "Actions{}[][].RoleArn")
+    assert r._walk(m, "Op", "Actions{}[].RoleArn") is not None
+    assert r._walk(m, "Op", "Actions{ON_DEPLOYMENT_START}[].RoleArn") is not None
+    assert r._walk(m, "Op", "Actions{OTHER}[].RoleArn") is None
+    assert r._walk(m, "Op", "Actions[]{}.RoleArn") is None
+    assert r._walk(m, "Op", "Actions{}[][].RoleArn") is None
 
 
 def test_an_xml_role_member_reached_through_a_list_of_lists_fails():
@@ -201,14 +201,34 @@ def test_an_xml_role_member_reached_through_a_list_of_lists_fails():
     assert r.role_members(model({"Op": "In"}, shapes), "Op") == {"Grid[][].RoleArn": False}
 
 
+DEFINITION = model({"Op": "In"}, {"In": structure(Definition="Definition", Holder="Holder"),
+                                  "Definition": {"type": "map", "key": {"shape": "Key"}, "value": {"shape": "String"}},
+                                  "Key": {"type": "string", "enum": ["Name", "AssumeRole"]},
+                                  "Holder": structure(SnsCallerArn="String", Name="String")})
+
+
 def test_a_member_path_with_a_map_key_exists_only_for_a_key_the_enum_lists():
-    m = model({"Op": "In"}, {"In": structure(Definition="Definition"),
-                             "Definition": {"type": "map", "key": {"shape": "Key"}, "value": {"shape": "String"}},
-                             "Key": {"type": "string", "enum": ["Name", "AssumeRole"]}})
-    assert r.member_exists(m, "Op", "Definition{AssumeRole}")
-    assert not r.member_exists(m, "Op", "Definition{Missing}")
-    assert not r.member_exists(m, "Op", "Definition[]")
-    assert not r.member_exists(m, "Op", "Other")
+    assert r._walk(DEFINITION, "Op", "Definition{AssumeRole}") is not None
+    assert r._walk(DEFINITION, "Op", "Definition{Missing}") is None
+    assert r._walk(DEFINITION, "Op", "Definition[]") is None
+    assert r._walk(DEFINITION, "Op", "Other") is None
+
+
+def test_a_member_a_vendored_source_says_names_a_role_is_read_by_the_structure_holding_it():
+    # Service Catalog's "The LAUNCH_ROLE key accepts role ARNs", one key of a map, and Cognito's SnsCallerArn, "the ARN
+    # of the IAM role ... that Amazon Cognito will use", a member the rule's names do not reach.
+    vendored = {("In", "Definition"): "AssumeRole", ("Holder", "SnsCallerArn"): ""}
+    assert r.role_members(DEFINITION, "Op", vendored=vendored) == {"Definition{AssumeRole}": False,
+                                                                   "Holder.SnsCallerArn": False}
+    # Held by another structure, the same member is not read.
+    assert r.role_members(DEFINITION, "Op", vendored={("Other", "SnsCallerArn"): ""}) == {}
+
+
+@pytest.mark.parametrize("vendored", [{("In", "Definition"): "Missing"}, {("In", "Holder"): ""},
+                                      {("Holder", "Name"): "AssumeRole"}])
+def test_a_vendored_role_member_that_is_no_string_or_misses_its_key_fails(vendored):
+    with pytest.raises(ValueError, match="its vendored role source"):
+        r.role_members(DEFINITION, "Op", vendored=vendored)
 
 
 # --------------------------------------------------------------------------- #
@@ -485,11 +505,14 @@ def test_a_pipeline_configuration_naming_a_service_the_reference_does_not_or_one
         "svc:CreatePipeline: its pipeline configuration's extensionRoles are not member paths"]
 
 
-def test_several_services_need_a_member_service(corrections):
-    with pytest.raises(ValueError, match="MEMBER_SERVICES"):
+def test_several_services_need_a_vendored_role_source_saying_which(corrections, tmp_path):
+    with pytest.raises(ValueError, match="ROLE_SOURCES"):
         r.entry_for("svc:CreateThing", ["svc", "other"], SIMPLE)
-    corrections.setattr(r, "MEMBER_SERVICES", {"svc:*": {"*": "other"}})
-    assert {role["passedTo"] for role in r.entry_for("svc:CreateThing", ["svc", "other"], SIMPLE)["roles"]} == {"other"}
+    role_source(corrections, tmp_path, [
+        {"operation": "CreateThing", "member": "RoleArn", "rolePage": "role", "trustedBy": ["other.amazonaws.com"]},
+        {"operation": "CreateThing", "member": "Roles", "rolePage": "role", "trustedBy": ["svc.amazonaws.com"]}])
+    assert r.entry_for("svc:CreateThing", ["svc", "other"], SIMPLE)["roles"] == [
+        {"member": "RoleArn", "passedTo": "other"}, {"member": "Roles[]", "passedTo": "svc"}]
 
 
 def test_hand_and_unread_operations_carry_their_reason_and_no_members(corrections):
@@ -501,17 +524,44 @@ def test_hand_and_unread_operations_carry_their_reason_and_no_members(correction
     assert r.entry_for("svc:CreateThing", ["svc"], SIMPLE)["notRead"] == "no member of the request names a role"
 
 
-def test_an_exclusion_drops_a_member_and_an_extra_one_adds_it(corrections):
-    corrections.setattr(r, "EXCLUDED_MEMBERS", {"svc:*": {"Roles[]": "roles a policy is attached to"}})
-    corrections.setattr(r, "EXTRA_MEMBERS", {"svc:CreateThing": {"RoleArn": (True, "takes a name")}})
-    assert r.entry_for("svc:CreateThing", ["svc"], SIMPLE)["roles"] == [
-        {"member": "RoleArn", "passedTo": "svc", "byName": True}]
+ACTION = {"svc": model({"CreateThing": "In"}, {"In": structure(Action="Action", Caller="Caller"),
+                                               "Action": structure(Roles="RoleList", PolicyArn="String"),
+                                               "Caller": structure(SnsCallerArn="String"),
+                                               "RoleList": {"type": "list", "member": {"shape": "String"}}})}
 
 
-def test_an_extra_member_the_request_does_not_have_fails(corrections):
-    corrections.setattr(r, "EXTRA_MEMBERS", {"svc:CreateThing": {"Missing.RoleArn": (False, "a typo")}})
-    with pytest.raises(ValueError, match="does not have"):
-        r.entry_for("svc:CreateThing", ["svc"], SIMPLE)
+def test_a_vendored_source_drops_a_member_naming_no_passed_role_and_adds_one_the_rule_does_not_read(corrections,
+                                                                                                    tmp_path):
+    # Budgets' "A list of roles to be attached", the roles its policy is attached to, and Cognito's SMS caller.
+    role_source(corrections, tmp_path, [
+        {"type": "Action", "member": "Roles", "passesNone": True},
+        {"type": "Caller", "member": "SnsCallerArn", "namesRole": True}])
+    assert r.entry_for("svc:CreateThing", ["svc"], ACTION)["roles"] == [
+        {"member": "Caller.SnsCallerArn", "passedTo": "svc"}]
+    covered = {"svc:CreateThing": {"passedTo": ["svc"], "clients": ["svc"]}}
+    corrections.setattr(r, "load_models", lambda data, clients: ACTION)
+    assert r._unmatched_corrections(covered, {"svc": ["svc"]}, tmp_path) == []
+
+
+def test_a_vendored_key_of_the_requests_own_map_is_read_for_its_operation_alone(corrections, tmp_path):
+    # Service Catalog's UpdateProvisionedProductProperties: "The LAUNCH_ROLE key accepts role ARNs".
+    models = {"svc": model({"CreateThing": "In", "UpdateThing": "In"}, DEFINITION["shapes"])}
+    role_source(corrections, tmp_path, [
+        {"operation": "CreateThing", "member": "Definition", "key": "AssumeRole", "namesRole": True}])
+    assert r.entry_for("svc:CreateThing", ["svc"], models)["roles"] == [
+        {"member": "Definition{AssumeRole}", "passedTo": "svc"}]
+    with pytest.raises(ValueError, match="no request member names a role"):
+        r.entry_for("svc:UpdateThing", ["svc"], models)
+
+
+def test_a_vendored_role_member_the_request_does_not_have_is_reported(corrections, tmp_path):
+    corrections.setattr(r, "load_models", lambda data, clients: ACTION)
+    covered = {"svc:CreateThing": {"passedTo": ["svc"], "clients": ["svc"]}}
+    role_source(corrections, tmp_path, [{"type": "Caller", "member": "EumsCallerArn", "namesRole": True},
+                                        {"type": "Gone", "member": "Roles", "passesNone": True}])
+    assert r._unmatched_corrections(covered, {"svc": ["svc"]}, tmp_path) == [
+        "ROLE_SOURCES gives svc's Caller.EumsCallerArn, which no operation there reads a role from",
+        "ROLE_SOURCES gives svc's Gone.Roles, which no operation there reads a role from"]
 
 
 def test_an_operation_naming_no_role_must_say_why(corrections):
@@ -565,11 +615,48 @@ def test_a_correction_naming_an_operation_the_reference_does_not_list_fails(corr
         r.build([reference("svc", {"CreateThing": ["svc"]})], "test", tmp_path, "botocore test")
 
 
-def test_an_exclusion_no_operation_has_fails(corrections, tmp_path):
+def test_a_vendored_exclusion_no_operation_has_fails(corrections, tmp_path):
     write_models(tmp_path, SIMPLE)
-    corrections.setattr(r, "EXCLUDED_MEMBERS", {"svc:*": {"Missing": "no longer there"}})
-    with pytest.raises(ValueError, match="no operation there has"):
+    role_source(corrections, tmp_path, [{"operation": "CreateThing", "member": "Missing", "passesNone": True}])
+    with pytest.raises(ValueError, match="no operation there reads a role from"):
         r.build([reference("svc", {"CreateThing": ["svc"]})], "test", tmp_path, "botocore test")
+
+
+def signed(m: dict, name: str) -> dict:
+    return {**m, "metadata": {**m["metadata"], "signingName": name}}
+
+
+SIBLINGS = {"svc": signed(model({"CreateThing": "In"}, {"In": structure(Name="String")}), "svc"),
+            "svcnext": signed(model({"CreateThing": "In", "Other": "In"},
+                                    {"In": structure(Config="Config"), "Config": structure(KeyRoleArn="String")}),
+                              "svc"),
+            "unrelated": signed(model({"CreateThing": "In"}, {"In": structure(RoleArn="String")}), "elsewhere")}
+
+
+def test_a_namespace_is_also_read_from_a_client_signing_as_its_listed_one(corrections, tmp_path):
+    # OpenSearch's AssociatePackage: the reference lists the es client, whose request names no role, while the
+    # opensearch client, which signs as es too, names the role its AssociationConfiguration passes.
+    write_models(tmp_path, SIBLINGS)
+    r._client_operations.cache_clear()
+    document = r.build([reference("svc", {"CreateThing": ["svc"]})], "test", tmp_path, "botocore test")
+    assert document["namespaces"] == {"svc": ["svc", "svcnext"]}
+    assert document["operations"]["svc:CreateThing"]["roles"] == [{"member": "Config.KeyRoleArn", "passedTo": "svc"}]
+    assert r.derive(document, tmp_path) == []
+    # A file read from the listed client alone leaves out the one signing as it.
+    document["namespaces"]["svc"] = ["svc"]
+    assert r.derive(document, tmp_path)[0] == ("svc is read from ['svc'], but ['svcnext'] signs as one of them and "
+                                               "models one of its operations; regenerate it")
+
+
+def test_a_client_signing_by_its_endpoint_prefix_alone_is_a_sibling_too(tmp_path):
+    prefixed = model({"CreateThing": "In"}, {"In": structure(Name="String")})
+    prefixed["metadata"]["endpointPrefix"] = "svc"
+    write_models(tmp_path, {"svc": signed(model({"CreateThing": "In"}, {"In": structure(Name="String")}), "svc"),
+                            "prefixed": prefixed})
+    r._client_operations.cache_clear()
+    assert r.signing_siblings(tmp_path, ["svc"], ["CreateThing"]) == {"prefixed"}
+    # One modelling none of the namespace's operations is not.
+    assert r.signing_siblings(tmp_path, ["svc"], ["Other"]) == set()
 
 
 def good_document() -> dict:
