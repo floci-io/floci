@@ -1786,7 +1786,15 @@ public class EmrServerlessSparkRunner implements SparkJobRunner, ContainerTeardo
 
     // The name a step's container has on its cluster's network, which a client-mode driver is reached at.
     static String driverHost(Job job) {
-        return job.runId().toLowerCase(Locale.ROOT);
+        return driverHost(job.runId());
+    }
+
+    /**
+     * The name the container of the run {@code runId} has on its cluster's network, which a client-mode driver in it
+     * is reached at.
+     */
+    public static String driverHost(String runId) {
+        return runId.toLowerCase(Locale.ROOT);
     }
 
     // A step's Spark on its cluster's YARN: the ResourceManager on the primary node; Spark's jars from the node's image,

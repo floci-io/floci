@@ -792,6 +792,10 @@ floci:
         # sha512: c46b2af0aa688a5ca3517fe386706532b9e5818f0d6b85d0cd9dbbd2c3353e81093815701a16ee927bb612f6321c2c2c7b785a0a62d353f0837c75ac177286ed
         # query-server-urls: https://archive.apache.org/dist/phoenix/phoenix-queryserver-6.0.0/phoenix-queryserver-6.0.0-bin.tar.gz
         # query-server-sha512: 6e63be6784cd3613719b41c25d6e767c44bcc1d899081d92d49afce7e5e1a7bed4351521f1b385448770a45605ec73ba8af115f4b875d4140aa792142b840d59
+      livy:
+        enabled: false                      # true = run Apache Livy's server on a docker cluster that installs Livy
+        # urls: https://archive.apache.org/dist/incubator/livy/0.8.0-incubating/apache-livy-0.8.0-incubating_2.12-bin.zip
+        # sha512: 467c977d4c72c67c2f7fa08134b9d0eeb5123b843cba67b5840620dba521e7f8cd532e7ab00b97b3e73cd737658f8937b0fea6e8179242a5f1a6ce29ba7b1d4f
       presto:
         enabled: false                      # true = run PrestoDB on a docker cluster that installs Presto
         # image: prestodb/presto:%s         # %s = the release's Presto version

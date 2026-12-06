@@ -240,6 +240,34 @@ class EmrSparkStepsTest {
     }
 
     @Test
+    void aClusterInstallsLivyWhereItsApplicationsNameItOnANumberedRelease() {
+        assertTrue(EmrSparkSteps.installsLivy(RELEASE, "[{\"Name\": \"Spark\"}, {\"Name\": \"Livy\"}]",
+                objectMapper));
+        assertTrue(EmrSparkSteps.installsLivy(RELEASE, "[{\"Name\": \"livy\"}]", objectMapper));
+        assertFalse(EmrSparkSteps.installsLivy(RELEASE, "[{\"Name\": \"Spark\"}]", objectMapper));
+        // The AWS runtime for Apache Spark, whose Spark's Scala Floci's Livy does not run on.
+        assertFalse(EmrSparkSteps.installsLivy("emr-spark-8.2.0", "[{\"Name\": \"Livy\"}]", objectMapper));
+    }
+
+    @Test
+    void livysConfEnvAndLog4jAreTheClustersLivyClassifications() {
+        String configurations = """
+                [{"Classification": "livy-conf", "Properties": {"livy.server.session.timeout": "2h"}},
+                 {"Classification": "livy-env", "Configurations": [{"Classification": "export",
+                  "Properties": {"LIVY_SERVER_JAVA_OPTS": "-Xmx1g"}}]},
+                 {"Classification": "livy-log4j", "Properties": {"log4j.rootCategory": "DEBUG, console"}},
+                 {"Classification": "spark-defaults", "Properties": {"spark.executor.memory": "1g"}}]""";
+
+        assertEquals(Map.of("livy.server.session.timeout", "2h"),
+                EmrSparkSteps.livyConf(configurations, objectMapper));
+        assertEquals(Map.of("LIVY_SERVER_JAVA_OPTS", "-Xmx1g"),
+                EmrSparkSteps.livyEnvironment(configurations, objectMapper));
+        assertEquals(Map.of("log4j.rootCategory", "DEBUG, console"),
+                EmrSparkSteps.livyLog4j(configurations, objectMapper));
+        assertEquals(Map.of(), EmrSparkSteps.livyConf(null, objectMapper));
+    }
+
+    @Test
     void aClusterInstallsTrinoWhereItsApplicationsNameItOnANumberedRelease() {
         assertTrue(EmrSparkSteps.installsTrino(RELEASE, "[{\"Name\": \"Trino\"}]", objectMapper));
         assertTrue(EmrSparkSteps.installsTrino(RELEASE, "[{\"Name\": \"Spark\"}, {\"Name\": \"trino\"}]",

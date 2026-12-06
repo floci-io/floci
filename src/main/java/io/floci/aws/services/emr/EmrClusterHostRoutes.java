@@ -5,6 +5,7 @@ import io.floci.aws.core.common.AppUiRoutes;
 import io.floci.aws.core.common.RequestScopes;
 import io.floci.aws.core.common.docker.ContainerLifecycleManager;
 
+import java.net.URI;
 import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
@@ -13,6 +14,7 @@ import java.util.Map;
 import java.util.Optional;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.function.BiFunction;
+import java.util.function.Consumer;
 import java.util.function.Function;
 import java.util.regex.Pattern;
 
@@ -23,9 +25,9 @@ import java.util.regex.Pattern;
  * application asks for those the cluster's configuration sets, and where it sets none, whoever reaches Floci's port
  * reaches the application. The request keeps the host it was asked on, and the scheme it was reached over goes on as
  * {@code X-Forwarded-Proto}, as a query engine names a query's next pages by both. A cluster whose application is not
- * reachable yet has its primary node started, as an application UI link does, and the request answered with a
- * {@code 503}, which a query engine's clients try again on. One of these serves each host label, for the bean of its
- * routes: a query engine's ({@link #of}, {@link EmrQueryEngine#address}) for {@link EmrTrinoRoutes} and
+ * reachable yet has it started, for most its primary node, as an application UI link does, and the request answered
+ * with a {@code 503}, which a query engine's clients try again on. One of these serves each host label, for the bean
+ * of its routes: a query engine's ({@link #of}, {@link EmrQueryEngine#address}) for {@link EmrTrinoRoutes} and
  * {@link EmrPrestoRoutes}.
  */
 final class EmrClusterHostRoutes implements AppUiRoutes {
@@ -47,7 +49,7 @@ final class EmrClusterHostRoutes implements AppUiRoutes {
     private final String application;
     private final Function<String, Optional<HostedCluster>> clusterOf;
     private final BiFunction<String, Integer, Optional<ContainerLifecycleManager.EndpointInfo>> endpointOf;
-    private final EmrService clusters;
+    private final Consumer<String> start;
     private final Clock clock;
     // Where Floci found each cluster's application, and when, by account and cluster.
     private final Map<String, Found> endpoints = new ConcurrentHashMap<>();
@@ -55,18 +57,30 @@ final class EmrClusterHostRoutes implements AppUiRoutes {
     /**
      * The routes of hosts labelled {@code hostLabel} to {@code application}, as messages name it: on the cluster
      * {@code clusterOf} gives for an id, empty where it runs none, at the address {@code endpointOf} gives for the
-     * cluster's id and the application's port, empty until it answers; {@code clusters} starts a cluster's primary
-     * node.
+     * cluster's id and the application's port, empty until it answers; {@code start} starts the application of a
+     * cluster, by its id, as the cluster's account: {@link EmrService#startPrimaryNode} where the primary node runs
+     * it.
      */
     EmrClusterHostRoutes(String hostLabel, String application, Function<String, Optional<HostedCluster>> clusterOf,
                          BiFunction<String, Integer, Optional<ContainerLifecycleManager.EndpointInfo>> endpointOf,
-                         EmrService clusters, Clock clock) {
+                         Consumer<String> start, Clock clock) {
         this.hostLabel = hostLabel;
         this.application = application;
         this.clusterOf = clusterOf;
         this.endpointOf = endpointOf;
-        this.clusters = clusters;
+        this.start = start;
         this.clock = clock;
+    }
+
+    /**
+     * The address clients outside the cluster reach the application of the hosts labelled {@code hostLabel} at,
+     * through Floci at {@code baseUrl}: a host of the cluster's own under the label, as EMR's clients reach the
+     * primary node's.
+     */
+    static String address(String hostLabel, String baseUrl, String clusterId) {
+        URI base = URI.create(baseUrl);
+        return base.getScheme() + "://" + clusterId.toLowerCase(Locale.ROOT) + "." + hostLabel + "."
+                + base.getRawAuthority();
     }
 
     /**
@@ -81,7 +95,7 @@ final class EmrClusterHostRoutes implements AppUiRoutes {
                                 found.state(), found.port(), found.refusal() != null
                                 ? String.format(NOT_RUN, found.clusterId(), engine.application(), found.refusal())
                                 : null)),
-                clusters::queryEngineInterface, clusters, clock);
+                clusters::queryEngineInterface, clusters::startPrimaryNode, clock);
     }
 
     /**
@@ -143,8 +157,7 @@ final class EmrClusterHostRoutes implements AppUiRoutes {
                     .orElse(null);
             if (endpoint == null) {
                 endpoints.remove(key);
-                RequestScopes.runAs(cluster.accountId(), cluster.region(),
-                        () -> clusters.startPrimaryNode(cluster.clusterId()));
+                RequestScopes.runAs(cluster.accountId(), cluster.region(), () -> start.accept(cluster.clusterId()));
                 return AppUiRoute.refused(503, String.format(NOT_READY, cluster.clusterId(), application));
             }
             found = new Found(endpoint, now);

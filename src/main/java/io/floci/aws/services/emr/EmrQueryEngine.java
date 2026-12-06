@@ -1,8 +1,6 @@
 package io.floci.aws.services.emr;
 
-import java.net.URI;
 import java.util.List;
-import java.util.Locale;
 import java.util.Map;
 import java.util.regex.Pattern;
 import java.util.stream.Collectors;
@@ -162,9 +160,7 @@ interface EmrQueryEngine {
      * cluster's own under {@link #hostLabel}, as EMR's clients reach the primary node's.
      */
     default String address(String baseUrl, String clusterId) {
-        URI base = URI.create(baseUrl);
-        return base.getScheme() + "://" + clusterId.toLowerCase(Locale.ROOT) + "." + hostLabel() + "."
-                + base.getRawAuthority();
+        return EmrClusterHostRoutes.address(hostLabel(), baseUrl, clusterId);
     }
 
     /** Every engine Floci runs. */

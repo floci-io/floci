@@ -2549,6 +2549,9 @@ public interface EmulatorConfig {
         /** Apache Phoenix on a {@code docker} cluster's HBase, which no AWS image carries; off unless enabled. */
         EmrPhoenixConfig phoenix();
 
+        /** Apache Livy's server on a {@code docker} cluster, which no AWS image carries; off unless enabled. */
+        EmrLivyConfig livy();
+
         /**
          * When true, Floci removes, in the {@code docker} runner mode, every EMR step driver and bootstrap
          * container a previous run of <em>this same</em> Floci left on the daemon (matched by the
@@ -2737,6 +2740,38 @@ public interface EmulatorConfig {
         @WithDefault("6e63be6784cd3613719b41c25d6e767c44bcc1d899081d92d49afce7e5e1a7bed4351521f1b385448770a45605ec73ba"
                 + "8af115f4b875d4140aa792142b840d59")
         String queryServerSha512();
+    }
+
+    interface EmrLivyConfig {
+        /**
+         * When true, a {@code docker} cluster whose {@code Applications} name Livy runs Apache Livy's server, its
+         * sessions and batches YARN applications on the cluster, downloaded once per cluster image. Off by default, as
+         * the download is about 60 MB.
+         *
+         * Env var: FLOCI_SERVICES_EMR_LIVY_ENABLED
+         */
+        @WithDefault("false")
+        boolean enabled();
+
+        /**
+         * Where Floci downloads Apache Livy's binary distribution for Scala 2.12 from, the first that answers: Apache's
+         * archive, which keeps every release, 0.8.0-incubating being the newest release's Livy.
+         *
+         * Env var: FLOCI_SERVICES_EMR_LIVY_URLS
+         */
+        @WithDefault("https://archive.apache.org/dist/incubator/livy/0.8.0-incubating/"
+                + "apache-livy-0.8.0-incubating_2.12-bin.zip")
+        List<String> urls();
+
+        /**
+         * The SHA-512 of the distribution {@link #urls()} name; one downloaded with another fails what needs the
+         * cluster's image, its steps and Livy's server, and no image is made of it.
+         *
+         * Env var: FLOCI_SERVICES_EMR_LIVY_SHA512
+         */
+        @WithDefault("467c977d4c72c67c2f7fa08134b9d0eeb5123b843cba67b5840620dba521e7f8cd532e7ab00b97b3e73cd737658f89"
+                + "37b0fea6e8179242a5f1a6ce29ba7b1d4f")
+        String sha512();
     }
 
     interface EmrPrestoConfig {

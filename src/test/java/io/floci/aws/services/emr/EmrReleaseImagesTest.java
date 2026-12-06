@@ -30,6 +30,7 @@ import org.apache.commons.compress.archivers.tar.TarArchiveEntry;
 import org.apache.commons.compress.archivers.tar.TarArchiveInputStream;
 import org.apache.commons.compress.archivers.tar.TarArchiveOutputStream;
 import org.apache.commons.compress.archivers.tar.TarConstants;
+import org.apache.commons.compress.archivers.zip.ZipArchiveOutputStream;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import org.mockito.ArgumentCaptor;
@@ -92,8 +93,9 @@ class EmrReleaseImagesTest {
     private final PigDistribution pig = mock(PigDistribution.class);
     private final HbaseDistribution hbase = mock(HbaseDistribution.class);
     private final PhoenixDistribution phoenix = mock(PhoenixDistribution.class);
+    private final LivyDistribution livy = mock(LivyDistribution.class);
     private final EmrReleaseImages images = new EmrReleaseImages(lifecycle, containerBuilder, imageCache, config,
-            pig, hbase, phoenix);
+            pig, hbase, phoenix, livy);
 
     @Test
     void aCopyPutsItsSourceUnderItsNameInItsFolderAndTezsGoodiesLinksLeadToTheHiveImagesCopy() throws IOException {
@@ -235,10 +237,36 @@ class EmrReleaseImagesTest {
         assertFalse(Files.exists(queryServerDownload));
         // An image with Phoenix is another than one with HBase alone.
         ArgumentCaptor<String> tags = ArgumentCaptor.forClass(String.class);
-        images.image("emr-7.5.0", SPARK, HIVE, true, false, true, false, null, null);
+        images.image("emr-7.5.0", SPARK, HIVE, true, false, true, false, false, null, null);
         verify(lifecycle, times(2)).commit(eq("target"), anyString(), tags.capture(), anyString(), any());
         assertNotEquals(tags.getAllValues().get(0), tags.getAllValues().get(1));
         verify(phoenix).identity();
+    }
+
+    @Test
+    void anImageForAClusterWithLivyDownloadsLivysServer() throws IOException {
+        Path livyDownload = emptyZip();
+        when(livy.identity()).thenReturn("livy e");
+        when(livy.download()).thenReturn(livyDownload);
+
+        makesMissing("emr-7.5.0", true, false, null, false, false, true);
+
+        verify(livy).download();
+        // The download goes once the image is made of it.
+        assertFalse(Files.exists(livyDownload));
+        // An image with Livy is another than one without.
+        ArgumentCaptor<String> tags = ArgumentCaptor.forClass(String.class);
+        images.image("emr-7.5.0", SPARK, HIVE, true, false);
+        verify(lifecycle, times(2)).commit(eq("target"), anyString(), tags.capture(), anyString(), any());
+        assertNotEquals(tags.getAllValues().get(0), tags.getAllValues().get(1));
+        verify(livy).identity();
+    }
+
+    @Test
+    void livyIsNotDownloadedForAReleaseOfTheRuntimeForApacheSpark() {
+        makesMissing("emr-spark-8.2.0", false, false, null, false, false, true);
+
+        verifyNoInteractions(livy);
     }
 
     @Test
@@ -584,7 +612,7 @@ class EmrReleaseImagesTest {
         when(lifecycle.getDockerClient()).thenReturn(daemon);
         when(containerBuilder.resolveImage(anyString())).thenAnswer(invocation -> invocation.getArgument(0));
         EmrReleaseImages cached = new EmrReleaseImages(lifecycle, containerBuilder,
-                new ImageCacheService(daemon, cacheConfig), config, pig, hbase, phoenix);
+                new ImageCacheService(daemon, cacheConfig), config, pig, hbase, phoenix, livy);
 
         cached.image("emr-7.5.0", SPARK, HIVE, true, false);
         tags.put(HIVE, "sha256:newer-hive");
@@ -618,10 +646,16 @@ class EmrReleaseImagesTest {
         return makesMissing(release, withHive, withPig, trino, withHbase, false);
     }
 
-    // What the image made copies, a path of the Trino image's container as cli:<path>, with Trino's CLI of trino, with
-    // HBase and ZooKeeper where withHbase, and with Phoenix and its Query Server where withPhoenix.
     private List<String> makesMissing(String release, boolean withHive, boolean withPig, String trino,
                                       boolean withHbase, boolean withPhoenix) {
+        return makesMissing(release, withHive, withPig, trino, withHbase, withPhoenix, false);
+    }
+
+    // What the image made copies, a path of the Trino image's container as cli:<path>, with Trino's CLI of trino, with
+    // HBase and ZooKeeper where withHbase, with Phoenix and its Query Server where withPhoenix, and with Livy's server
+    // where withLivy.
+    private List<String> makesMissing(String release, boolean withHive, boolean withPig, String trino,
+                                      boolean withHbase, boolean withPhoenix, boolean withLivy) {
         when(lifecycle.getDockerClient()).thenReturn(docker);
         String repository = ContainerStorageHelper.dockerName(config, "emr-release");
         // The two are pulled as a container's image would be, from the image-registry-base it names.
@@ -668,7 +702,7 @@ class EmrReleaseImagesTest {
         when(docker.listImagesCmd()).thenReturn(listImages);
 
         assertEquals("sha256:made", images.image(release, SPARK, HIVE, withHive, withPig, withHbase, withPhoenix,
-                trino != null ? EmrTrino.ENGINE : null, trino));
+                withLivy, trino != null ? EmrTrino.ENGINE : null, trino));
         return copied;
     }
 
@@ -683,6 +717,14 @@ class EmrReleaseImagesTest {
     }
 
     // A download of an empty distribution, a gzipped tar with nothing in it.
+    private static Path emptyZip() throws IOException {
+        Path download = Files.createTempFile("floci-livy-", ".zip");
+        try (ZipArchiveOutputStream zip = new ZipArchiveOutputStream(Files.newOutputStream(download))) {
+            zip.finish();
+        }
+        return download;
+    }
+
     private static Path emptyDownload(String prefix) throws IOException {
         Path download = Files.createTempFile(prefix, ".tar.gz");
         ByteArrayOutputStream empty = new ByteArrayOutputStream();

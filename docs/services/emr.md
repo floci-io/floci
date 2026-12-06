@@ -1097,6 +1097,34 @@ holding the driver and its executors, or a command or a script. The cluster itse
   account; steps still reach it. `phoenix-metrics`, `phoenix-hbase-metrics` and `phoenix-log4j`, which releases before
   `emr-6.8.0` name, are not applied, and there is no `phoenix-connectors` (see **Known limitations**). No nightly check
   covers Phoenix.
+* **Livy**: "Livy enables interaction over a REST interface with an EMR cluster running Spark", and "is included in
+  Amazon EMR release version 5.9.0 and later". No AWS image carries Livy's server, so Floci runs it only with
+  `livy.enabled` on (`FLOCI_SERVICES_EMR_LIVY_ENABLED=true`), off by default, on a cluster whose `Applications` name
+  Livy and that runs YARN (see **YARN**): its image then takes Apache's Livy, downloaded as it is made, checked by the
+  SHA-512 Apache publishes, from `livy.urls`, Apache's archive by default, which keeps Livy 0.8.0-incubating, in its
+  build for Scala 2.12, the version `emr-7.14.0` ships; it is about 60 MB to download, and goes into
+  `/usr/lib/livy-server`, as the image's `/usr/lib/livy` holds other Livy jars of its own. The server runs as a step's
+  command does, in a container of its own from the cluster's image on the cluster's network, with the cluster's Spark
+  settings and its instance profile's credentials, so each of its sessions and batches is a YARN application on the
+  cluster, in Livy's own default deploy mode, `client`, unless the cluster's `livy-conf` sets
+  `livy.spark.deploy-mode`. It runs on Java 8, as from `emr-7.0.0` EMR runs its applications on Corretto 17 "with
+  the exception of Apache Livy". Floci starts it as the cluster becomes ready, and its `livy.conf` is Floci's, YARN as
+  its Spark's master, then the cluster's `livy-conf`, then the address and port it listens on; its `livy-env.sh` takes
+  the variables the cluster's `livy-env` exports, and its `log4j.properties` the cluster's `livy-log4j` properties
+  after Livy's own. It listens on 8998, the Management Guide's `http://master-public-dns-name:8998/`, or the
+  `livy.server.port` the cluster's `livy-conf` names; a value that is not a port from 1 to 65535 gives way to 8998.
+  Livy's own YARN client, which looks its sessions' applications up, gets the cluster's `yarn-site.xml` with the
+  timeline service's client off, as Livy's Hadoop 2.7.3 client cannot make one and its sessions would stay `starting`
+  (measured on Livy 0.8.0). Clients outside the cluster reach the server at
+  `http://<cluster-id>.emr-livy.<floci-host>:<port>`, a REST client's `POST /sessions` or `POST /batches` included,
+  which Floci's certificate covers with `*.emr-livy.localhost` and `*.emr-livy.localhost.floci.io`, as for HBase; until
+  the server answers, the host answers with a `503`. A server that ends while its cluster runs, as a `livy-conf`
+  setting that stops it would make it, does not start again, and the host then answers with a `403` saying how it
+  ended. The server takes no credentials, and on AWS only those who reach the primary node's network reach it, so with
+  `FLOCI_SERVICES_IAM_ENFORCEMENT_ENABLED=true` Floci starts none and the host answers with a `403`, as whoever reaches
+  Floci's port would otherwise run code on a cluster of any account. The server keeps no cluster busy for its
+  `AutoTerminationPolicy`; its sessions' and batches' YARN applications do. `livy-log4j2`, which releases from
+  `emr-6.8.0` name, is not applied (see **Known limitations**). No nightly check covers Livy.
 * **S3DistCp**: the image has no `s3-dist-cp`, so a `command-runner.jar` step whose
   first argument is `s3-dist-cp`, the Release Guide's form, runs Floci's own program instead, through
   `spark-submit` in the step's container, copying through Hadoop's file systems: `--src` and `--dest` take
@@ -1342,6 +1370,13 @@ holding the driver and its executors, or a command or a script. The cluster itse
   publishes no binary of. Floci starts the Query Server with a launcher of its own, not Phoenix's `queryserver.py`.
   Other clients a step runs reach the Query Server by the primary node's name, as only `sqlline-thin.py` maps
   `localhost` to it.
+- **Livy is Apache's 0.8.0 build, in a container of its own, and only with `livy.enabled`.** Floci downloads Apache's
+  Livy 0.8.0-incubating for every release (see **Livy**), where EMR ships each release's own, and runs none on a
+  release of the AWS runtime for Apache Spark, whose Spark's Scala this build is not for. Its server runs beside the
+  primary node rather than on it, so a step does not reach it at the primary node's port 8998. `livy-log4j2` is not
+  applied, as Apache's Livy logs through Log4j 1, where `livy-log4j` is. The server serves plain HTTP: EMR serves it
+  over HTTPS from `emr-7.4.0` with a security configuration's in-transit encryption, which Floci does not apply, so a
+  client reaches it over HTTPS only through Floci with its TLS on.
 - **Tez's intermediate data is not compressed on YARN.** The images name the LZO codec for it, whose native library they
   lack, so Floci turns that compression off, which a `tez-site` classification can turn back on with a codec they have.
 - **No Hive metastore service in a network namespace the steps share.** With `docker-network` set to `host` or
@@ -1432,6 +1467,9 @@ its `STARTING` event, has its events sent after the rest of that call's.
 | `FLOCI_SERVICES_EMR_PHOENIX_SHA512` | `c46b2af0aa688a5ca3517fe386706532b9e5818f0d6b85d0cd9dbbd2c3353e81093815701a16ee927bb612f6321c2c2c7b785a0a62d353f0837c75ac177286ed`, `phoenix-hbase-2.6-5.3.0-bin.tar.gz`'s | The SHA-512 the Phoenix download must have; set it with another distribution |
 | `FLOCI_SERVICES_EMR_PHOENIX_QUERY_SERVER_URLS` | `https://archive.apache.org/dist/phoenix/phoenix-queryserver-6.0.0/phoenix-queryserver-6.0.0-bin.tar.gz` | Where Floci downloads the Phoenix Query Server's binary distribution from, the first that answers |
 | `FLOCI_SERVICES_EMR_PHOENIX_QUERY_SERVER_SHA512` | `6e63be6784cd3613719b41c25d6e767c44bcc1d899081d92d49afce7e5e1a7bed4351521f1b385448770a45605ec73ba8af115f4b875d4140aa792142b840d59`, `phoenix-queryserver-6.0.0-bin.tar.gz`'s | The SHA-512 the Query Server download must have |
+| `FLOCI_SERVICES_EMR_LIVY_ENABLED` | `false` | Run Apache Livy's server on a `docker` cluster whose `Applications` name Livy, in a container of its own on the cluster's network, its sessions and batches on the cluster's YARN (see [Running steps](#running-steps)) |
+| `FLOCI_SERVICES_EMR_LIVY_URLS` | `https://archive.apache.org/dist/incubator/livy/0.8.0-incubating/apache-livy-0.8.0-incubating_2.12-bin.zip` | Where Floci downloads Livy's binary distribution for Scala 2.12 from, the first that answers; a mirror names its own |
+| `FLOCI_SERVICES_EMR_LIVY_SHA512` | `467c977d4c72c67c2f7fa08134b9d0eeb5123b843cba67b5840620dba521e7f8cd532e7ab00b97b3e73cd737658f8937b0fea6e8179242a5f1a6ce29ba7b1d4f`, `apache-livy-0.8.0-incubating_2.12-bin.zip`'s | The SHA-512 the Livy download must have; set it with another distribution |
 | `FLOCI_SERVICES_EMR_RECONCILE_CONTAINERS_ON_STARTUP` | `true` | Remove the step drivers and bootstrap containers a previous run of this Floci left on the Docker daemon, and the images bootstrap actions left for clusters that are gone or have ended, when the EMR service starts; turn it off when two Floci instances share a daemon with the same port and no resource namespace |
 
 ## Release catalogue

@@ -6,6 +6,7 @@ import io.floci.aws.core.common.AwsEndpoints;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.AwsRegions;
 import io.floci.aws.core.common.ContainerTeardown;
+import io.floci.aws.core.common.HttpProbes;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.MemoizedSupplier;
@@ -57,6 +58,7 @@ import tools.jackson.databind.node.ArrayNode;
 import tools.jackson.databind.node.ObjectNode;
 
 import java.net.URI;
+import java.net.http.HttpClient;
 import java.security.SecureRandom;
 import java.time.Clock;
 import java.time.Duration;
@@ -130,6 +132,9 @@ public class EmrService implements Resettable, StoredResourceArns, ContainerTear
     // How long the command that starts a cluster's primary node for its application UIs or its Trino may run: it runs
     // nothing.
     private static final Duration PRIMARY_NODE_START = Duration.ofMinutes(5);
+    // How long Floci waits for a cluster's Livy server to answer it, as a client outside the cluster reaches it; a
+    // server that does not is starting, and the client is told to try again.
+    private static final Duration LIVY_PROBE_TIMEOUT = Duration.ofSeconds(2);
     // AWS's answer to a change on a terminated cluster, for AddJobFlowSteps and ModifyInstanceFleet; Floci
     // gives it to AddInstanceGroups and AddInstanceFleet too, for one shutting down.
     private static final String JOB_FLOW_SHUT_DOWN =
@@ -207,6 +212,17 @@ public class EmrService implements Resettable, StoredResourceArns, ContainerTear
     private final boolean hbaseEnabled;
     // Whether a cluster whose Applications name Phoenix runs it on its HBase (floci.services.emr.phoenix.enabled).
     private final boolean phoenixEnabled;
+    // Whether a cluster whose Applications name Livy runs Apache Livy's server (floci.services.emr.livy.enabled).
+    private final boolean livyEnabled;
+    // The Livy servers of the clusters that run Floci's Livy, by account and cluster id, from their start until their
+    // command ends; a reset drops them, which stops each that still runs.
+    private final Map<String, LivyServer> livyServers = new ConcurrentHashMap<>();
+    private final AtomicLong livyServerCount = new AtomicLong();
+    // How the Livy server of each cluster ended where it ended while its cluster ran, by account and cluster id: none
+    // starts again for it, as it would end again, a container each time a client asks; a reset drops them.
+    private final Map<String, String> livyEnds = new ConcurrentHashMap<>();
+    // What asks a cluster's Livy server whether it answers; null where Floci runs no Livy.
+    private final HttpClient livyProbes;
     // Whether IAM policies are enforced (floci.services.iam.enforcement-enabled), where a host of a cluster's own whose
     // application takes no credentials would let any caller of any account in.
     private final boolean iamEnforced;
@@ -426,6 +442,8 @@ public class EmrService implements Resettable, StoredResourceArns, ContainerTear
         this.pigEnabled = config.services().emr().pig().enabled();
         this.hbaseEnabled = config.services().emr().hbase().enabled();
         this.phoenixEnabled = config.services().emr().phoenix().enabled();
+        this.livyEnabled = config.services().emr().livy().enabled();
+        this.livyProbes = livyEnabled ? HttpClient.newBuilder().connectTimeout(LIVY_PROBE_TIMEOUT).build() : null;
         this.iamEnforced = config.services().iam().enforcementEnabled();
         Map<EmrQueryEngine, EngineSettings> engines = new LinkedHashMap<>();
         EmulatorConfig.EmrTrinoConfig trino = config.services().emr().trino();
@@ -530,6 +548,9 @@ public class EmrService implements Resettable, StoredResourceArns, ContainerTear
             executor.shutdownNow();
         }
         sessionServers.shutdown();
+        if (livyProbes != null) {
+            livyProbes.shutdownNow();
+        }
     }
 
     /**
@@ -569,6 +590,8 @@ public class EmrService implements Resettable, StoredResourceArns, ContainerTear
         executing.clear();
         bootstrapping.clear();
         clusterRuns.clear();
+        livyServers.clear();
+        livyEnds.clear();
         sessionServers.reset();
         if (bootstrapRunner != null) {
             bootstrapRunner.removeImages(Set.of());
@@ -1018,6 +1041,14 @@ public class EmrService implements Resettable, StoredResourceArns, ContainerTear
         /** The command's container runs. */
         void started();
 
+        /**
+         * The port the command listens on ({@link #runOnCluster(String, String, String, List, Map, Duration, int,
+         * ClusterRun)}) is reachable from Floci at {@code host} and {@code port}, now its container runs; what listens
+         * there may not be ready yet.
+         */
+        default void listening(String host, int port) {
+        }
+
         /** The command has ended, as {@code outcome} says; the cluster's end stops it, which says it was stopped. */
         void ended(SparkJobRunner.Outcome outcome);
 
@@ -1040,9 +1071,20 @@ public class EmrService implements Resettable, StoredResourceArns, ContainerTear
      */
     public void runOnCluster(String clusterId, String runId, String role, List<String> command,
                              Map<String, String> environment, Duration limit, ClusterRun run) {
+        runOnCluster(clusterId, runId, role, command, environment, limit, 0, run);
+    }
+
+    /**
+     * {@link #runOnCluster(String, String, String, List, Map, Duration, ClusterRun)}, for a command that listens on
+     * {@code listenPort} for Floci, which {@code run} is told where it reaches once the command's container runs
+     * ({@link ClusterRun#listening}); none where it is 0. A cluster's Livy server runs so.
+     */
+    public void runOnCluster(String clusterId, String runId, String role, List<String> command,
+                             Map<String, String> environment, Duration limit, int listenPort, ClusterRun run) {
         CommandLaunch launch;
         try {
-            launch = call(() -> commandLaunch(clusterId, runId, role, command, environment, limit, run.work()));
+            launch = call(() -> commandLaunch(clusterId, runId, role, command, environment, limit, listenPort,
+                    run.work()));
         } catch (RuntimeException e) {
             run.ended(SparkJobRunner.Outcome.couldNotStart(reasonOf(e)));
             return;
@@ -1087,7 +1129,8 @@ public class EmrService implements Resettable, StoredResourceArns, ContainerTear
     // A command's launch, under the service's lock, its cluster keeping its storage from now; null where the cluster
     // has shut down or a teardown has begun, which would stop it at once.
     private CommandLaunch commandLaunch(String clusterId, String runId, String role, List<String> command,
-                                        Map<String, String> environment, Duration limit, boolean work) {
+                                        Map<String, String> environment, Duration limit, int listenPort,
+                                        boolean work) {
         EmrCluster cluster = requireCluster(clusterId);
         if (tornDown || shutDownAt(cluster, now()) != null) {
             return null;
@@ -1108,7 +1151,8 @@ public class EmrService implements Resettable, StoredResourceArns, ContainerTear
                 EmrSparkSteps.sparkLog4j2(cluster.getConfigurations(), SNAPSHOT_MAPPER),
                 EmrSparkSteps.mapredSite(cluster.getConfigurations(), SNAPSHOT_MAPPER),
                 EmrSparkSteps.hadoopLog4j(cluster.getConfigurations(), SNAPSHOT_MAPPER),
-                EmrSparkSteps.hadoopEnvironment(cluster.getConfigurations(), SNAPSHOT_MAPPER), null);
+                EmrSparkSteps.hadoopEnvironment(cluster.getConfigurations(), SNAPSHOT_MAPPER), null)
+                .listeningOn(listenPort);
         ClusterPreparation preparation = new ClusterPreparation(cluster.getId(), accountId, region,
                 onCluster.releaseImage(), onCluster.hdfs(), onCluster.primary());
         clusterRuns.put(runId, cluster.getId());
@@ -1241,6 +1285,136 @@ public class EmrService implements Resettable, StoredResourceArns, ContainerTear
                                     EmrPhoenix.APPLICATION, notRun)
                                     : iamEnforced ? String.format(EmrPhoenix.SERVER_REFUSED, cluster.getId()) : null);
                 });
+    }
+
+    /**
+     * The cluster of that id, whichever account and Region holds it, as the host of its Livy server names it ({@link
+     * EmrLivyRoutes}), at the port its {@code livy-conf} names, refused with IAM enforcement on ({@link
+     * EmrLivy#SERVER_REFUSED}), and, while it runs, where its server has ended, saying how; empty where there is none,
+     * or it runs no Livy of Floci's.
+     */
+    Optional<EmrClusterHostRoutes.HostedCluster> livyCluster(String clusterId) {
+        return locatedCluster(clusterId)
+                .filter(located -> runsOnClusters() && withLivy(located.cluster()))
+                .map(located -> {
+                    EmrCluster cluster = located.cluster();
+                    String ended = EmrClusterLifecycle.RUNNING.equals(cluster.getState())
+                            || EmrClusterLifecycle.WAITING.equals(cluster.getState())
+                            ? livyEnds.get(located.accountId() + "/" + cluster.getId()) : null;
+                    return new EmrClusterHostRoutes.HostedCluster(located.accountId(), located.region(),
+                            cluster.getId(), cluster.getState(),
+                            EmrLivy.port(EmrSparkSteps.livyConf(cluster.getConfigurations(), SNAPSHOT_MAPPER)),
+                            iamEnforced ? String.format(EmrLivy.SERVER_REFUSED, cluster.getId())
+                                    : ended != null ? String.format(EmrClusterHostRoutes.NOT_RUN, cluster.getId(),
+                                            EmrLivy.APPLICATION, ended) : null);
+                });
+    }
+
+    /**
+     * Where Floci reaches the Livy server of the cluster of that id, in the account of the request, once it answers;
+     * empty while none runs, or it is starting.
+     */
+    public Optional<ContainerLifecycleManager.EndpointInfo> livyInterface(String clusterId) {
+        LivyServer server = livyServers.get(regionResolver.getAccountId() + "/" + clusterId);
+        ContainerLifecycleManager.EndpointInfo endpoint = server != null ? server.endpoint : null;
+        if (endpoint == null || livyProbes == null) {
+            return Optional.empty();
+        }
+        String unanswered = HttpProbes.unanswered(livyProbes,
+                URI.create("http://" + endpoint.host() + ":" + endpoint.port() + "/version"), LIVY_PROBE_TIMEOUT);
+        if (unanswered != null) {
+            LOG.debugv("The Livy server of EMR cluster {0} does not answer yet: {1}", clusterId, unanswered);
+            return Optional.empty();
+        }
+        return Optional.of(endpoint);
+    }
+
+    /**
+     * Starts the Livy server of the cluster of that id, in the account of the request, unless one runs or is starting
+     * already, or the cluster runs no Livy of Floci's: a command on the cluster ({@link #runOnCluster}), with no time
+     * limit, which the cluster's end stops. It is no work that keeps the cluster from being idle; its sessions' and
+     * batches' YARN applications are. A cluster with Livy starts it as it becomes ready, and a client of its host
+     * where none has run, after Floci restarts; one that has ended while its cluster runs, a {@code livy-conf} setting
+     * that stops it for one, does not start again, and its host says how it ended. With IAM enforcement on, which its
+     * host refuses, none starts.
+     */
+    public void startLivyServer(String clusterId) {
+        if (iamEnforced) {
+            return;
+        }
+        String key = regionResolver.getAccountId() + "/" + clusterId;
+        // Each request a starting server answers with a 503 asks again, and takes no run id.
+        if (livyServers.containsKey(key) || livyEnds.containsKey(key)) {
+            return;
+        }
+        LivyServer server = new LivyServer("livy-" + clusterId + "-" + livyServerCount.incrementAndGet());
+        if (livyServers.putIfAbsent(key, server) != null) {
+            return;
+        }
+        EmrCluster cluster = findDescribedCluster(clusterId).orElse(null);
+        if (cluster == null || !withLivy(cluster)) {
+            livyServers.remove(key, server);
+            return;
+        }
+        String configurations = cluster.getConfigurations();
+        Map<String, String> livyConf = EmrSparkSteps.livyConf(configurations, SNAPSHOT_MAPPER);
+        runOnCluster(clusterId, server.runId, null, List.of(EmrLivy.COMMAND_FOLDER + "/" + EmrLivy.COMMAND_NAME),
+                EmrLivy.environment(livyConf, EmrSparkSteps.livyEnvironment(configurations, SNAPSHOT_MAPPER),
+                        EmrSparkSteps.livyLog4j(configurations, SNAPSHOT_MAPPER), server.runId),
+                Duration.ZERO, EmrLivy.port(livyConf), new ClusterRun() {
+                    @Override
+                    public void started() {
+                        // Where it listens follows.
+                    }
+
+                    @Override
+                    public void listening(String host, int port) {
+                        server.endpoint = new ContainerLifecycleManager.EndpointInfo(host, port);
+                    }
+
+                    // One stopped, by its cluster's end or a reset, has not ended of itself.
+                    @Override
+                    public void ended(SparkJobRunner.Outcome outcome) {
+                        if (livyServers.remove(key, server) && !outcome.stopped()) {
+                            String ended = livyEnd(outcome);
+                            livyEnds.put(key, ended);
+                            LOG.warnv("The Livy server of EMR cluster {0} has ended, and does not start again: {1}",
+                                    clusterId, ended);
+                        }
+                    }
+
+                    @Override
+                    public boolean cancelled() {
+                        return false;
+                    }
+
+                    @Override
+                    public boolean work() {
+                        return false;
+                    }
+                });
+    }
+
+    // How a cluster's Livy server ended of itself, as the message of its host completes it
+    // (EmrClusterHostRoutes.NOT_RUN).
+    private static String livyEnd(SparkJobRunner.Outcome outcome) {
+        if (outcome.failure() != null) {
+            String failure = outcome.failure().strip();
+            return failure.endsWith(".") ? failure.substring(0, failure.length() - 1) : failure;
+        }
+        return outcome.exitCode() != null ? "its server exited with code " + outcome.exitCode()
+                : "its server ended";
+    }
+
+    // A cluster's Livy server: the run id of its command, and where Floci reaches it once its container runs.
+    private static final class LivyServer {
+
+        private final String runId;
+        private volatile ContainerLifecycleManager.EndpointInfo endpoint;
+
+        private LivyServer(String runId) {
+            this.runId = runId;
+        }
     }
 
     // A cluster with the account and Region that hold it.
@@ -1407,6 +1581,11 @@ public class EmrService implements Resettable, StoredResourceArns, ContainerTear
             @Override
             public void started() {
                 RequestScopes.runAs(job.accountId(), job.region(), run::started);
+            }
+
+            @Override
+            public void listening(String host, int port) {
+                RequestScopes.runAs(job.accountId(), job.region(), () -> run.listening(host, port));
             }
 
             @Override
@@ -3505,15 +3684,30 @@ public class EmrService implements Resettable, StoredResourceArns, ContainerTear
         }
 
         // A cluster with a query engine starts its primary node, and the engine on it, as it becomes ready, steps or
-        // none.
+        // none; one with Livy its Livy server.
         @Override
         public void ready(EmrCluster cluster, String region) {
-            EmrQueryEngine engine = !tornDown && runsQueryEngine(cluster) ? runningEngineOf(cluster) : null;
-            if (tornDown || engine == null && !withHbase(cluster)) {
+            if (tornDown) {
                 return;
             }
             String accountId = regionResolver.getAccountId();
             String clusterId = cluster.getId();
+            if (withLivy(cluster) && !iamEnforced) {
+                LOG.infov("EMR cluster {0} starts its {1} server, which clients outside the cluster reach at {2}",
+                        clusterId, EmrLivy.APPLICATION,
+                        EmrClusterHostRoutes.address(EmrLivy.HOST_LABEL, baseUrl, clusterId));
+                try {
+                    stepExecutor.execute(() -> RequestScopes.runAs(accountId, region,
+                            () -> startLivyServer(clusterId)));
+                } catch (RuntimeException e) {
+                    LOG.warnv(e, "Could not start the Livy server of EMR cluster {0}: {1}", clusterId,
+                            e.getMessage());
+                }
+            }
+            EmrQueryEngine engine = runsQueryEngine(cluster) ? runningEngineOf(cluster) : null;
+            if (engine == null && !withHbase(cluster)) {
+                return;
+            }
             String application = engine != null ? engine.application() : EmrHbase.APPLICATION;
             if (engine != null) {
                 LOG.infov("EMR cluster {0} starts its {1}, which clients outside the cluster reach at {2}", clusterId,
@@ -3723,8 +3917,9 @@ public class EmrService implements Resettable, StoredResourceArns, ContainerTear
         String engineImage = engineImage(cluster);
         boolean withHbase = withHbase(cluster);
         boolean withPhoenix = withPhoenix(cluster);
-        return () -> releaseImages.image(release, spark, hive, withHive, withPig, withHbase, withPhoenix, engine,
-                engineImage);
+        boolean withLivy = withLivy(cluster);
+        return () -> releaseImages.image(release, spark, hive, withHive, withPig, withHbase, withPhoenix, withLivy,
+                engine, engineImage);
     }
 
     // Whether a cluster's image has Hive, and its primary node Hive's metastore service: it installs Hive or HCatalog,
@@ -3825,6 +4020,13 @@ public class EmrService implements Resettable, StoredResourceArns, ContainerTear
     private boolean withPhoenix(EmrCluster cluster) {
         return phoenixEnabled && EmrSparkSteps.installsPhoenix(cluster.getReleaseLabel(), cluster.getApplications(),
                 SNAPSHOT_MAPPER) && withHbase(cluster);
+    }
+
+    // Whether a cluster runs Floci's Livy: it installs Livy, floci.services.emr.livy.enabled adds it, and the cluster
+    // runs YARN, which Livy's sessions and batches run on.
+    private boolean withLivy(EmrCluster cluster) {
+        return livyEnabled && EmrSparkSteps.installsLivy(cluster.getReleaseLabel(), cluster.getApplications(),
+                SNAPSHOT_MAPPER) && runsYarn(cluster);
     }
 
     // What a cluster's HBase runs with, its classifications and, for HBase on S3, its instance profile's role, and
