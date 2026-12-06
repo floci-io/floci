@@ -763,7 +763,7 @@ final class CognitoAuthFlowHandler {
                     "UserMigration_Authentication");
             if (user == null) {
                 if ("ENABLED".equals(client.getPreventUserExistenceErrors())) {
-                    throw new AwsException("NotAuthorizedException", CognitoErrors.INCORRECT_CREDENTIALS, 400);
+                    throw CognitoErrors.incorrectCredentials();
                 }
                 throw ae;
             }
@@ -776,7 +776,7 @@ final class CognitoAuthFlowHandler {
             if (recordAuthEvent) {
                 service.recordSignInEvent(pool, user, false);
             }
-            throw new AwsException("NotAuthorizedException", CognitoErrors.INCORRECT_CREDENTIALS, 400);
+            throw CognitoErrors.incorrectCredentials();
         }
         return user;
     }
@@ -1080,7 +1080,7 @@ final class CognitoAuthFlowHandler {
             if (srp.recordAuthEvent()) {
                 service.recordSignInEvent(pool, user, false);
             }
-            throw new AwsException("NotAuthorizedException", CognitoErrors.INCORRECT_CREDENTIALS, 400);
+            throw CognitoErrors.incorrectCredentials();
         }
         return user;
     }
@@ -1404,7 +1404,7 @@ final class CognitoAuthFlowHandler {
 
     private void rejectSimulatedUser(UserAuthSession session) {
         if (!session.userExists()) {
-            throw new AwsException("NotAuthorizedException", CognitoErrors.INCORRECT_CREDENTIALS, 400);
+            throw CognitoErrors.incorrectCredentials();
         }
     }
 
@@ -1417,7 +1417,7 @@ final class CognitoAuthFlowHandler {
                                                            String preferred) {
         List<String> available = configuredUserAuthChallenges(pool);
         if (available.isEmpty()) {
-            throw new AwsException("NotAuthorizedException", CognitoErrors.INCORRECT_CREDENTIALS, 400);
+            throw CognitoErrors.incorrectCredentials();
         }
         String challenge;
         if (preferred == null) {
@@ -1723,7 +1723,7 @@ final class CognitoAuthFlowHandler {
         }
         if (!passwordOK) {
             customAuthSessions.remove(session);
-            throw new AwsException("NotAuthorizedException", CognitoErrors.INCORRECT_CREDENTIALS, 400);
+            throw CognitoErrors.incorrectCredentials();
         }
 
         Map<String, Object> defineResp = defineAuthChallenge(pool, client, user, state);

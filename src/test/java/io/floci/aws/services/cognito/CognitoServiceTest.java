@@ -91,6 +91,59 @@ import static org.mockito.Mockito.*;
 class CognitoServiceTest {
 
     @Test
+    void adminListDevicesListsNoDevicesOnAPoolThatTracksThem() {
+        UserPool pool = service.createUserPool(Map.of("PoolName", "Devices", "DeviceConfiguration",
+                Map.of("ChallengeRequiredOnNewDevice", false, "DeviceOnlyRememberedOnUserPrompt", false)),
+                "us-east-1");
+        service.adminCreateUser(pool.getId(), "alice", Map.of(), "TempPass1!");
+
+        for (Integer limit : Arrays.asList(null, 0, 60)) {
+            assertEquals(Map.of("Devices", List.of()), service.adminListDevices(pool.getId(), "alice", limit, null));
+        }
+        AwsException unknown = assertThrows(AwsException.class,
+                () -> service.adminListDevices(pool.getId(), "nobody", null, null));
+        assertEquals("UserNotFoundException", unknown.getErrorCode());
+        assertEquals("User does not exist.", unknown.getMessage());
+        // No page ever carries a token, so a token sent back cannot be decoded.
+        AwsException token = assertThrows(AwsException.class,
+                () -> service.adminListDevices(pool.getId(), "alice", 5, "x"));
+        assertEquals("InvalidParameterException", token.getErrorCode());
+        assertEquals("Pagination token exception in operation 'ListDevices': decoding error; possible tampering "
+                + "detected", token.getMessage());
+    }
+
+    @Test
+    void adminListDevicesRefusesAPoolThatDoesNotTrackDevices() {
+        UserPool pool = service.createUserPool(Map.of("PoolName", "NoDevices"), "us-east-1");
+        service.adminCreateUser(pool.getId(), "alice", Map.of(), "TempPass1!");
+
+        AwsException error = assertThrows(AwsException.class,
+                () -> service.adminListDevices(pool.getId(), "alice", 10, null));
+        assertEquals("InvalidUserPoolConfigurationException", error.getErrorCode());
+        assertEquals("Device tracking not currently enabled for this pool.", error.getMessage());
+    }
+
+    @Test
+    void adminListDevicesValidatesLimitAndPaginationTokenBeforeThePool() {
+        AwsException tooMany = assertThrows(AwsException.class,
+                () -> service.adminListDevices("us-east-1_missing", "alice", 61, null));
+        assertEquals("InvalidParameterException", tooMany.getErrorCode());
+        assertEquals("1 validation error detected: Value '61' at 'limit' failed to satisfy constraint: Member must "
+                + "have value less than or equal to 60", tooMany.getMessage());
+        assertEquals("1 validation error detected: Value '-1' at 'limit' failed to satisfy constraint: Member must "
+                + "have value greater than or equal to 0", assertThrows(AwsException.class,
+                () -> service.adminListDevices("us-east-1_missing", "alice", -1, null)).getMessage());
+        assertEquals("2 validation errors detected: Value '' at 'paginationToken' failed to satisfy constraint: "
+                + "Member must satisfy regular expression pattern: [\\S]+; Value '' at 'paginationToken' failed to "
+                + "satisfy constraint: Member must have length greater than or equal to 1",
+                assertThrows(AwsException.class,
+                        () -> service.adminListDevices("us-east-1_missing", "alice", 5, "")).getMessage());
+        assertEquals("1 validation error detected: Value 'a b' at 'paginationToken' failed to satisfy constraint: "
+                + "Member must satisfy regular expression pattern: [\\S]+", assertThrows(AwsException.class,
+                () -> service.adminListDevices("us-east-1_missing", "alice", 1, "a b")).getMessage());
+    }
+
+    @Test
     void adminUpdateUserAttributesRejectsUndeclaredCustomAttribute() {
         UserPool pool = service.createUserPool(Map.of("PoolName", "CustomAttributeValidation"), "us-east-1");
         service.adminCreateUser(pool.getId(), "alice", Map.of(), "TempPass1!");

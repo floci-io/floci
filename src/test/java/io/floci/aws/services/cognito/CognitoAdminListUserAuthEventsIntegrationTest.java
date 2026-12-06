@@ -49,7 +49,9 @@ class CognitoAdminListUserAuthEventsIntegrationTest {
             String username = createUser(poolId);
             listEvents(poolId, username, "")
                     .then().statusCode(400)
-                    .body("__type", equalTo("UserPoolAddOnNotEnabledException"));
+                    .body("__type", equalTo("UserPoolAddOnNotEnabledException"))
+                    .body("message", equalTo("This is an add on feature. Please update AdvancedSecurityMode for "
+                            + "your user pool to access this API."));
         }
     }
 
@@ -390,6 +392,45 @@ class CognitoAdminListUserAuthEventsIntegrationTest {
         assertEquals(1, event.path("ChallengeResponses").size());
         assertEquals(name, event.path("ChallengeResponses").get(0).path("ChallengeName").asString());
         assertEquals(response, event.path("ChallengeResponses").get(0).path("ChallengeResponse").asString());
+    }
+
+    @Test
+    void adminFeedbackIsListedOnTheEventAndUserFeedbackTokensAreRefused() throws Exception {
+        String poolId = createEligiblePool("AUDIT");
+        String clientId = createClient(poolId);
+        String username = createUser(poolId);
+        cognitoJson("InitiateAuth", passwordAuth(clientId, username, PASSWORD));
+        String eventId = cognitoJson("AdminListUserAuthEvents", listBody(poolId, username, ""))
+                .path("AuthEvents").get(0).path("EventId").asString();
+
+        cognitoAction("AdminUpdateAuthEventFeedback", feedbackBody(poolId, username, eventId, "")
+                + ",\"FeedbackValue\":\"Invalid\"}")
+                .then().statusCode(200);
+        JsonNode feedback = cognitoJson("AdminListUserAuthEvents", listBody(poolId, username, ""))
+                .path("AuthEvents").get(0).path("EventFeedback");
+        assertEquals("Invalid", feedback.path("FeedbackValue").asString());
+        assertEquals("Admin", feedback.path("Provider").asString());
+        assertTrue(feedback.path("FeedbackDate").isNumber());
+
+        cognitoAction("AdminUpdateAuthEventFeedback", feedbackBody(poolId, "stranger-" + UUID.randomUUID(), eventId,
+                "") + ",\"FeedbackValue\":\"Valid\"}")
+                .then().statusCode(400)
+                .body("__type", equalTo("NotAuthorizedException"))
+                .body("message", equalTo("Incorrect username or password."));
+        cognitoAction("UpdateAuthEventFeedback", feedbackBody(poolId, username, eventId,
+                ",\"FeedbackToken\":\"fabricated-feedback-token\"") + ",\"FeedbackValue\":\"Valid\"}")
+                .then().statusCode(400)
+                .body("__type", equalTo("NotAuthorizedException"))
+                .body("message", equalTo("Invalid session provided"));
+        cognitoAction("UpdateAuthEventFeedback", feedbackBody(poolId, username, eventId, "") + "}")
+                .then().statusCode(400)
+                .body("__type", equalTo("InvalidParameterException"))
+                .body("message", containsString("'feedbackToken' failed to satisfy constraint: Member must not be null"));
+    }
+
+    private static String feedbackBody(String poolId, String username, String eventId, String extra) {
+        return "{\"UserPoolId\":\"" + poolId + "\",\"Username\":\"" + username + "\",\"EventId\":\"" + eventId
+                + "\"" + extra;
     }
 
     private static String createEligiblePool(String mode) throws Exception {
