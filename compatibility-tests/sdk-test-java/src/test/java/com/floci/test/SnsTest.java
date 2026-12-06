@@ -52,11 +52,7 @@ import software.amazon.awssdk.services.sqs.model.QueueAttributeName;
 import software.amazon.awssdk.services.sqs.model.ReceiveMessageRequest;
 import software.amazon.awssdk.services.sqs.model.ReceiveMessageResponse;
 
-import java.net.URI;
-import java.net.URLEncoder;
-import java.net.http.HttpRequest;
-import java.net.http.HttpResponse;
-import java.nio.charset.StandardCharsets;
+import java.util.List;
 import java.util.Map;
 import java.util.concurrent.ThreadLocalRandom;
 import java.util.regex.Matcher;
@@ -735,14 +731,9 @@ class SnsTest {
     }
 
     private static String textedCode(String phoneNumber) throws Exception {
-        URI uri = URI.create(TestFixtures.endpoint() + "/_aws/sns?phone="
-                + URLEncoder.encode(phoneNumber, StandardCharsets.UTF_8));
-        HttpResponse<String> response = TestFixtures.emulatorHttpClient().send(
-                HttpRequest.newBuilder(uri).GET().build(), HttpResponse.BodyHandlers.ofString());
-        assertThat(response.statusCode()).isEqualTo(200);
-        JsonNode messages = new ObjectMapper().readTree(response.body()).path("messages");
+        List<String> messages = TestFixtures.textedMessages(phoneNumber);
         assertThat(messages).hasSize(1);
-        Matcher code = Pattern.compile("[0-9]{6}").matcher(messages.get(0).path("Message").asText());
+        Matcher code = Pattern.compile("[0-9]{6}").matcher(messages.get(0));
         assertThat(code.find()).isTrue();
         return code.group();
     }

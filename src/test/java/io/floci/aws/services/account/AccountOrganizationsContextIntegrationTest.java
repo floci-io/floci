@@ -11,16 +11,20 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.time.Instant;
 
 import static io.floci.aws.services.account.AccountNameRequests.accountNameRequest;
 import static io.floci.aws.services.account.AccountRequests.account;
+import static io.floci.aws.services.account.AccountRequests.textedMessages;
 import static io.floci.aws.services.account.AlternateContactRequests.alternateContactRequest;
 import static io.floci.aws.services.account.ContactInformationRequests.contactInformationRequest;
+import static io.floci.aws.services.account.ContactInformationRequests.contactOf;
 import static org.hamcrest.Matchers.containsString;
 import static org.hamcrest.Matchers.equalTo;
 import static org.hamcrest.Matchers.hasKey;
+import static org.hamcrest.Matchers.hasSize;
 import static org.hamcrest.Matchers.not;
 
 /** Requests that name an {@code AccountId}, sent by the accounts of one organization. */
@@ -59,6 +63,27 @@ class AccountOrganizationsContextIntegrationTest {
 
         account(member, "/getAlternateContact", "{\"AlternateContactType\":\"SECURITY\"}")
                 .statusCode(200).body("AlternateContact.EmailAddress", equalTo("security@example.com"));
+    }
+
+    @Test
+    void delegatedAdministratorVerifiesAMemberAccountsPhoneNumber() {
+        String phoneNumber = "+1206555" + member.substring(member.length() - 4);
+        ObjectNode contact = contactInformationRequest().put("AccountId", member);
+        contactOf(contact).put("PhoneNumber", phoneNumber);
+        account(delegatedAdministrator, "/putContactInformation", contact.toString()).statusCode(200);
+
+        account(delegatedAdministrator, "/sendPhoneNumberVerification", "{\"AccountId\":\"" + member + "\"}")
+                .statusCode(200).body("Status", equalTo("PENDING"));
+        // The SMS is kept for the member account whose contact it is, not for the account that asked for it.
+        textedMessages(delegatedAdministrator, phoneNumber).body("messages", hasSize(0));
+        String message = textedMessages(member, phoneNumber).body("messages", hasSize(1))
+                .extract().path("messages[0].Message");
+        account(delegatedAdministrator, "/verifyPhoneNumber", "{\"AccountId\":\"" + member + "\",\"Otp\":\""
+                + message.substring(message.length() - 6) + "\"}")
+                .statusCode(200).body("Status", equalTo("VERIFIED"));
+
+        account(member, "/getContactInformation", "{}").statusCode(200)
+                .body("VerificationStatus", equalTo("VERIFIED"));
     }
 
     @Test
