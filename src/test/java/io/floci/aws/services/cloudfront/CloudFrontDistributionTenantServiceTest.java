@@ -21,6 +21,7 @@ import io.floci.aws.services.cloudfront.model.DomainConflict;
 import io.floci.aws.services.cloudfront.model.Invalidation;
 import io.floci.aws.services.cloudfront.model.ManagedCertificateDetails;
 import io.floci.aws.services.cloudfront.model.ManagedCertificateRequest;
+import io.floci.aws.services.cloudfront.model.Origin;
 import io.floci.aws.services.cloudfront.model.TenantCustomizations;
 import io.floci.aws.services.route53.Route53Service;
 import io.floci.aws.services.route53.model.AliasTarget;
@@ -216,6 +217,168 @@ class CloudFrontDistributionTenantServiceTest {
         assertEquals(List.of(wildcardAlias, otherAccount), firstPage);
         assertEquals(List.of("target.example.com", "www.example.com"),
                 secondPage.stream().map(DomainConflict::domain).toList());
+    }
+
+    @Test
+    void aTenantDomainIsServedByItsDistributionWithTheTenantsParametersInTheOrigins() {
+        CloudFrontService service = service();
+        Distribution parent = service.createDistribution(parameterized("{{customer}}.example-bucket.s3.us-east-1"
+                + ".amazonaws.com", "/{{theme}}/{{undefined}}"), Map.of());
+        DistributionTenant acme = service.createDistributionTenant(parent.getId(), "acme", List.of("acme.example.com"),
+                Map.of(), null, Map.of("customer", "acme"), null, null);
+        service.createDistributionTenant(parent.getId(), "globex", List.of("globex.example.com"), Map.of(), null,
+                Map.of("customer", "globex", "theme", "dark"), null, null);
+        String routingEndpoint = service.getConnectionGroup(acme.getConnectionGroupId()).getRoutingEndpoint();
+
+        Distribution acmeView = service.findByHost("ACME.example.com:443");
+        Distribution globexView = service.findByHost("globex.example.com");
+
+        assertEquals(parent.getId(), acmeView.getId());
+        assertEquals(parent.getArn(), acmeView.getArn());
+        assertEquals(routingEndpoint, acmeView.getDomainName());
+        assertTrue(acmeView.getConfig().isEnabled());
+        assertEquals("acme.example-bucket.s3.us-east-1.amazonaws.com",
+                acmeView.getConfig().getOrigins().getFirst().getDomainName());
+        assertEquals("/basic/{{undefined}}", acmeView.getConfig().getOrigins().getFirst().getOriginPath());
+        assertEquals("globex.example-bucket.s3.us-east-1.amazonaws.com",
+                globexView.getConfig().getOrigins().getFirst().getDomainName());
+        assertEquals("/dark/{{undefined}}", globexView.getConfig().getOrigins().getFirst().getOriginPath());
+        Distribution stored = service.getDistribution(parent.getId());
+        assertEquals("-", stored.getDomainName());
+        assertEquals("{{customer}}.example-bucket.s3.us-east-1.amazonaws.com",
+                stored.getConfig().getOrigins().getFirst().getDomainName());
+        assertNull(service.findByHost(parent.getId().toLowerCase() + ".cloudfront.localhost"));
+        assertNull(service.findByHost(routingEndpoint));
+    }
+
+    @Test
+    void aDisabledTenantOrDistributionStopsServingAndAnInactiveDomainIsNotServed() {
+        Map<String, Certificate> certificates = new HashMap<>();
+        CloudFrontService service = service(acm(certificates, CertificateStatus.PENDING_VALIDATION),
+                mock(Route53Service.class));
+        Distribution parent = service.createDistribution(parameterized("origin.example.com", ""), Map.of());
+        service.createDistributionTenant(parent.getId(), "disabled", List.of("disabled.example.com"), Map.of(), null,
+                Map.of(), null, false);
+        DistributionTenant pending = create(service, parent.getId(), "pending", selfHosted(null),
+                "pending.example.com");
+        create(service, parent.getId(), "enabled", "enabled.example.com");
+
+        Distribution disabledView = service.findByHost("disabled.example.com");
+        Distribution inactive = service.findByHost("pending.example.com");
+        certificates.get(pending.getManagedCertificateArn()).setStatus(CertificateStatus.ISSUED);
+        Distribution issued = service.findByHost("pending.example.com");
+        Distribution update = service.getDistribution(parent.getId());
+        update.getConfig().setEnabled(false);
+        service.updateDistribution(parent.getId(), update.getEtag(), update);
+
+        assertEquals(parent.getId(), disabledView.getId());
+        assertFalse(disabledView.getConfig().isEnabled());
+        assertNull(inactive);
+        assertTrue(issued.getConfig().isEnabled());
+        assertEquals("issued", service.getDistributionTenant(pending.getId()).getManagedCertificateStatus());
+        assertFalse(service.findByHost("enabled.example.com").getConfig().isEnabled());
+    }
+
+    @Test
+    void aDisabledConnectionGroupStopsServingAndATenantOfADistributionThatLeftTenantOnlyIsNotServed() {
+        CloudFrontService service = service();
+        Distribution parent = service.createDistribution(parameterized("origin.example.com", ""), Map.of());
+        ConnectionGroup group = service.createConnectionGroup("edge", null, true, true, null, null);
+        service.createDistributionTenant(parent.getId(), "edge", List.of("edge.example.com"), Map.of(), null, Map.of(),
+                group.getId(), null);
+        create(service, parent.getId(), "left", "left.example.com");
+
+        boolean enabledBefore = service.findByHost("edge.example.com").getConfig().isEnabled();
+        service.updateConnectionGroup(group.getId(), service.getConnectionGroup(group.getId()).getEtag(), null, false,
+                null, null);
+        Distribution disabledGroup = service.findByHost("edge.example.com");
+        Distribution direct = service.getDistribution(parent.getId());
+        direct.getConfig().setConnectionMode("direct");
+        String ownName = service.updateDistribution(parent.getId(), direct.getEtag(), direct).getDomainName();
+
+        assertTrue(enabledBefore);
+        assertEquals(group.getRoutingEndpoint(), disabledGroup.getDomainName());
+        assertFalse(disabledGroup.getConfig().isEnabled());
+        assertNull(service.findByHost("left.example.com"));
+        assertEquals(parent.getId(), service.findByHost(ownName).getId());
+    }
+
+    @Test
+    void anAcmFailureWhileSettlingAPendingClaimFailsTheLookupInsteadOfDroppingTheDomain() {
+        AcmService acm = acm(new HashMap<>(), CertificateStatus.PENDING_VALIDATION);
+        CloudFrontService service = service(acm, mock(Route53Service.class));
+        Distribution parent = service.createDistribution(parameterized("origin.example.com", ""), Map.of());
+        create(service, parent.getId(), "pending", selfHosted(null), "pending.example.com");
+        doThrow(new AwsException("ThrottlingException", "Rate exceeded", 400))
+                .when(acm).describeCertificate(anyString(), anyString());
+
+        AwsException failure = assertThrows(AwsException.class, () -> service.findByHost("pending.example.com"));
+
+        assertEquals("ThrottlingException", failure.getErrorCode());
+    }
+
+    @Test
+    void anExactTenantDomainBeatsAWildcardAliasAndAWildcardTenantDomainIsServed() {
+        CloudFrontService service = service();
+        Distribution parent = service.createDistribution(parameterized("origin.example.com", ""), Map.of());
+        String direct = service.createDistribution(distribution("direct", "*.example.com"), Map.of()).getId();
+        create(service, parent.getId(), "shop", "shop.example.com");
+        create(service, parent.getId(), "api", "*.api.example.com");
+        DistributionTenant elsewhere = new DistributionTenant();
+        elsewhere.setId("dt_" + "E".repeat(27));
+        elsewhere.setDistributionId(parent.getId());
+        elsewhere.setDomains(List.of("other.example.com"));
+        @SuppressWarnings("unchecked")
+        AccountAwareStorageBackend<DistributionTenant> tenants =
+                (AccountAwareStorageBackend<DistributionTenant>) stores.get("cloudfront-distribution-tenants.json");
+        tenants.putForAccount("111122223333", elsewhere.getId(), elsewhere);
+
+        assertEquals(parent.getId(), service.findByHost("shop.example.com").getId());
+        assertEquals(parent.getId(), service.findByHost("v1.api.example.com").getId());
+        assertEquals(direct, service.findByHost("www.example.com").getId());
+        assertEquals(direct, service.findByHost("other.example.com").getId());
+        assertNull(service.findByHost("deep.v1.api.example.org"));
+    }
+
+    @Test
+    void aDistributionReportsTheDashDomainNameOnlyWhileItIsTenantOnly() {
+        CloudFrontService service = service();
+        Distribution direct = service.createDistribution(distribution("direct"), Map.of());
+        String directName = direct.getDomainName();
+
+        Distribution toTenantOnly = service.getDistribution(direct.getId());
+        toTenantOnly.getConfig().setConnectionMode("tenant-only");
+        String tenantOnlyName = service.updateDistribution(direct.getId(), toTenantOnly.getEtag(), toTenantOnly)
+                .getDomainName();
+        Distribution backToDirect = service.getDistribution(direct.getId());
+        backToDirect.getConfig().setConnectionMode("direct");
+        String mintedName = service.updateDistribution(direct.getId(), backToDirect.getEtag(), backToDirect)
+                .getDomainName();
+
+        assertEquals("-", service.createDistribution(distribution("tenant-only"), Map.of()).getDomainName());
+        assertEquals("-", tenantOnlyName);
+        assertTrue(directName.startsWith(direct.getId().toLowerCase() + "."), directName);
+        assertTrue(mintedName.startsWith(direct.getId().toLowerCase() + "."), mintedName);
+        assertEquals(direct.getId(), service.findByHost(mintedName).getId());
+    }
+
+    /**
+     * An enabled {@code tenant-only} distribution with one origin at {@code domainName} and {@code originPath}, whose
+     * {@code TenantConfig} defines {@code customer} (required) and {@code theme} (default {@code basic}).
+     */
+    private static Distribution parameterized(String domainName, String originPath) {
+        Origin origin = new Origin();
+        origin.setId("origin1");
+        origin.setDomainName(domainName);
+        origin.setOriginPath(originPath);
+        origin.setCustomOriginConfig(Map.of("HTTPPort", 80, "HTTPSPort", 443, "OriginProtocolPolicy", "https-only"));
+        Distribution dist = distribution("tenant-only");
+        dist.getConfig().setEnabled(true);
+        dist.getConfig().setOrigins(List.of(origin));
+        dist.getConfig().setTenantConfig(CloudFrontTenantFixtures.tenantConfig(
+                CloudFrontTenantFixtures.parameter("customer", true, null),
+                CloudFrontTenantFixtures.parameter("theme", false, "basic")));
+        return dist;
     }
 
     private static final String ACCOUNT = "000000000000";

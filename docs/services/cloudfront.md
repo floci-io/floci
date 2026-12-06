@@ -57,7 +57,7 @@ and answer `InvalidIfMatchVersion` without it, `PreconditionFailed` on a stale v
 
 A distribution tenant is a customer of a multi-tenant distribution: it carries its own domains, a
 connection group, and optional parameters and customizations, and may ask CloudFront for a managed
-certificate. The tenants' data plane (serving by tenant domain) is not implemented.
+certificate. Viewer requests for a tenant's domains are served by its distribution, as set out below.
 
 | Operation | Method | Path |
 |---|---|---|
@@ -144,6 +144,21 @@ The service model does not spell every outcome out, so these are Floci's reading
   `ValidationTokenDetail` per covered domain with the HTTP redirect ACM expects. A tenant that never
   requested a certificate answers with none of these members, and an unknown one is `EntityNotFound`
   ("The specified distribution tenant doesn't exist.").
+- A viewer request whose `Host` is one of a tenant's domains is served by the tenant's distribution, its cache
+  behaviors and its origins, with each `{{name}}` in an origin's domain name and origin path replaced by the
+  tenant's parameter of that name, or by the default the distribution's `TenantConfig` defines when the tenant
+  leaves it out (a placeholder with neither stays as written). The stored distribution keeps its placeholders.
+  A wildcard domain covers one label, and an exact domain wins over any wildcard, a distribution alias's as a
+  tenant's. A disabled tenant, distribution or connection group answers 404. The API Reference has a disabled
+  tenant "won't serve traffic"; it doesn't say what disabling a connection group does, and Floci treats it the
+  same way. A tenant whose distribution has left `tenant-only` isn't served. A domain stays inactive while the
+  tenant's managed certificate is pending, and Floci, like CloudFront, doesn't respond to it: the request is not
+  routed to the distribution. ACM issues the certificate after its validation wait without fetching the
+  well-known validation path, so Floci doesn't answer that path either.
+- A `tenant-only` distribution reports `-` as its `DomainName`, as AWS does, and is not served by its own
+  `{id}.cloudfront.net` or local delivery host names: it is reached only through its tenants' domains. A
+  distribution that leaves the mode gets a domain name back. Neither is a request for a connection group's
+  `RoutingEndpoint` itself served; a tenant's domain points at it.
 - `VerifyDnsConfiguration` takes the tenant's id, name or ARN and reports each of its domains, or only
   the `Domain` named, by what Floci's public Route 53 hosted zones hold for it, read from the zone Floci's
   DNS server answers the name from. A CNAME naming the routing endpoint of the tenant's connection group, or
@@ -387,7 +402,7 @@ These operations store what they are given and return it, so code that manages t
 - All distributions are immediately set to `Deployed` state (no async `InProgress` delay).
 - Distribution IDs are 14 uppercase alphanumeric characters starting with `E` (e.g. `E1Z2X3C4V5B6N7`).
 - Distribution domain names follow the pattern `{id}.cloudfront.net`, with the id lower-cased as AWS
-  writes it in a host name.
+  writes it in a host name. A `tenant-only` distribution's is `-` (see [Distribution Tenants](#distribution-tenants)).
 - Public key IDs are `K` followed by 13 uppercase alphanumeric characters (e.g. `K2JCJMDEHXQW5F`),
   the value a signed URL carries as `Key-Pair-Id`. Key group, cache policy, origin request policy and
   response headers policy IDs are UUIDs, as they are on AWS.
@@ -430,7 +445,7 @@ These operations store what they are given and return it, so code that manages t
   applies to them like any other method. Request bodies are bounded by the emulator-wide
   `floci.protocols.max-request-size` limit (`FLOCI_PROTOCOLS_MAX_REQUEST_SIZE`, 2048 MB by default);
   CloudFront accepts up to 64 GB, so raise it for larger uploads.
-- Every distribution is also served as `{id}.cloudfront.{host}` for each endpoint host Floci
+- Every distribution but a `tenant-only` one is also served as `{id}.cloudfront.{host}` for each endpoint host Floci
   resolves: `localhost`, `localhost.floci.io`, `localhost.localstack.cloud`, `FLOCI_HOSTNAME` and
   every `FLOCI_DNS_EXTRA_SUFFIXES` entry. `{id}.cloudfront.localhost.floci.io` and
   `{id}.cloudfront.localhost` reach loopback with no host-file edit and are covered by the generated
@@ -879,7 +894,6 @@ signatures must still return 403. Verify those cases through the proxy after con
 - `TestFunction` execution (function is stored, not executed)
 - Serving RTMP for a streaming distribution (deprecated by AWS)
 - VPC origins, Anycast IP lists
-- Serving a `tenant-only` distribution by a tenant's domain
 - Importing keys into a key value store from S3: `CreateKeyValueStore` with an `ImportSource` is rejected with
   `InvalidArgument`
 - Running CloudFront Functions, so the key value store can only be read and written through its API, not

@@ -22,6 +22,7 @@ import io.quarkus.vertx.http.runtime.CurrentVertxRequest;
 import io.vertx.core.http.HttpServerRequest;
 import io.vertx.core.http.HttpVersion;
 import io.vertx.core.net.SocketAddress;
+import io.vertx.ext.web.RoutingContext;
 import jakarta.annotation.PreDestroy;
 import jakarta.inject.Inject;
 import jakarta.ws.rs.Consumes;
@@ -285,6 +286,17 @@ public class CloudFrontServingController {
         return new ViewerBody(peekable, -1);
     }
 
+    /**
+     * The distribution {@link CloudFrontDistributionFilter} resolved for this request, a tenant's copy for a tenant's
+     * domain, or a fresh lookup when the filter did not route it.
+     */
+    private Distribution resolvedDistribution(String viewerHost) {
+        RoutingContext routingContext = currentVertxRequest.getCurrent();
+        Object resolved = routingContext == null ? null
+                : routingContext.get(CloudFrontDistributionFilter.DISTRIBUTION_KEY);
+        return resolved instanceof Distribution dist ? dist : service.findByHost(viewerHost);
+    }
+
     private Response serve(String distId, String rawViewerPath, String decodedViewerPath,
                            String viewerScheme, String viewerHost,
                            String viewerAuthorization,
@@ -297,7 +309,7 @@ public class CloudFrontServingController {
         boolean preflightRequest = "OPTIONS".equals(method)
                 && viewerOrigin != null && !viewerOrigin.isBlank()
                 && accessControlRequestMethod != null && !accessControlRequestMethod.isBlank();
-        Distribution dist = service.findByHost(viewerHost);
+        Distribution dist = resolvedDistribution(viewerHost);
         if (dist == null || !distId.equals(dist.getId())) {
             return textError(404, "Distribution not found.");
         }
