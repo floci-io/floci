@@ -43,6 +43,7 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.security.SecureRandom;
 import java.time.Duration;
+import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Base64;
 import java.util.Collection;
@@ -158,24 +159,45 @@ public class EmrClusterStorage implements ClusterStorage, ContainerTeardown {
     // "Amazon EMR versions 6.4.0 and later support an on-cluster file for detecting activity on the primary node:
     // /emr/metricscollector/isbusy."
     private static final String IS_BUSY_FILE = SparkJobRunner.Storage.METRICS_COLLECTOR + "/isbusy";
+    // The start of what is read of the primary node's daemons, once the node is ready, a node not ready exiting with
+    // ON_CLUSTER_NOT_READY: the ResourceManager's cluster metrics, as $yarn, where it runs YARN, a ResourceManager that
+    // does not answer exiting with 4, and what follows them where it does, then the NameNode's FSNamesystem, as $hdfs,
+    // where it runs HDFS, one that does not answer exiting with 5.
+    private static String primaryReads(String withYarn) {
+        return String.join("; ",
+                "test -f " + HDFS_READY + " || exit 3",
+                "if [ -n \"$" + YARN_MEMORY_VARIABLE + "\" ]; then yarn=$(curl -sf -m 5 \"" + RESOURCE_MANAGER_METRICS
+                        + "\") || exit 4" + withYarn + "; fi",
+                "if [ -z \"$" + NO_HDFS_VARIABLE + "\" ]; then hdfs=$(curl -sf -m 5 \"" + NAMENODE_JMX
+                        + "FSNamesystem\") || exit 5; fi");
+    }
+
+    // Prints a variable holding JSON as a line of its own, key=value, its line breaks taken out.
+    private static String printLine(String key, String variable) {
+        return "printf '" + key + "=%s\\n' \"$(printf %s \"$" + variable + "\" | tr -d '\\n')\"";
+    }
+
     // What keeps the cluster busy on its primary node, a line each: the ResourceManager's cluster metrics where the
-    // node runs YARN, the NameNode's FSNamesystemState where it runs HDFS, and the node's clock and isbusy's time, in
-    // seconds since the epoch. A node not ready exits with ON_CLUSTER_NOT_READY; a daemon that does not answer, with
-    // another.
-    private static final String ON_CLUSTER_WORK = String.join("; ",
-            "test -f " + HDFS_READY + " || exit 3",
-            "if [ -n \"$" + YARN_MEMORY_VARIABLE + "\" ]; then yarn=$(curl -sf -m 5 \"" + RESOURCE_MANAGER_METRICS
-                    + "\") || exit 4; fi",
-            "if [ -z \"$" + NO_HDFS_VARIABLE + "\" ]; then hdfs=$(curl -sf -m 5 \"" + NAMENODE_JMX
-                    + "FSNamesystemState\") || exit 5; fi",
-            "printf 'yarn=%s\\nhdfs=%s\\nnow=%s\\nisbusy=%s\\n' \"$(printf %s \"$yarn\" | tr -d '\\n')\""
-                    + " \"$(printf %s \"$hdfs\" | tr -d '\\n')\" \"$(date +%s)\" \"$(stat -c %Y " + IS_BUSY_FILE
-                    + " 2>/dev/null)\"");
+    // node runs YARN, the NameNode's FSNamesystem where it runs HDFS, and the node's clock and isbusy's time, in
+    // seconds since the epoch.
+    private static final String ON_CLUSTER_WORK = String.join("; ", primaryReads(""),
+            printLine("yarn", "yarn"), printLine("hdfs", "hdfs"),
+            "printf 'now=%s\\nisbusy=%s\\n' \"$(date +%s)\" \"$(stat -c %Y " + IS_BUSY_FILE + " 2>/dev/null)\"");
     private static final int ON_CLUSTER_NOT_READY = 3;
     private static final int ON_CLUSTER_WORK_SECONDS = 30;
+    // How long the read for the metrics may take, and by when, in seconds since it began, it stops reading job
+    // counters: each of the five reads before them may take five seconds.
+    private static final int ON_CLUSTER_METRICS_SECONDS = 60;
+    private static final int JOB_COUNTERS_UNTIL_SECONDS = 40;
     // The MapReduce JobHistory server's information on its web port, which says it has started.
     private static final String JOB_HISTORY_INFO = "http://" + BIND + ":"
             + EmrServerlessSparkRunner.JOB_HISTORY_WEB_PORT + "/ws/v1/history/info";
+    // The MapReduce jobs the JobHistory server has finished, and under each one's id its counters.
+    private static final String JOB_HISTORY_JOBS = "http://" + BIND + ":"
+            + EmrServerlessSparkRunner.JOB_HISTORY_WEB_PORT + "/ws/v1/history/mapreduce/jobs";
+    // The ResourceManager's applications, without what each still asks for, which a query narrows.
+    private static final String RESOURCE_MANAGER_APPS = "http://" + BIND + ":" + RESOURCE_MANAGER_WEB_PORT
+            + "/ws/v1/cluster/apps?deSelects=resourceRequests";
     /** The YARN timeline server's web port, Hadoop's default {@code yarn.timeline-service.webapp.address}'s. */
     static final int TIMELINE_WEB_PORT = 8188;
     /** The port the Tez UI is served on, at {@link #TEZ_UI_PATH}: "Tez | http://master-public-dns-name:8080/tez-ui". */
@@ -2356,27 +2378,152 @@ public class EmrClusterStorage implements ClusterStorage, ContainerTeardown {
      */
     @Override
     public OnClusterWork onClusterWork(String clusterId) {
+        return askPrimary(clusterId, ON_CLUSTER_WORK, ON_CLUSTER_WORK_SECONDS, EmrClusterStorage::readOnClusterWork,
+                OnClusterWork.NONE, "did not say what keeps it busy");
+    }
+
+    /**
+     * What EMR's CloudWatch metrics read on the cluster's primary node, once the node is ready, for the window from
+     * {@code from} to {@code to}: its ResourceManager's cluster metrics and the applications submitted and ended in the
+     * window, and the counters of the MapReduce jobs its JobHistory server finished in it, where it runs YARN; its
+     * NameNode's FSNamesystem where it runs HDFS. A node that is not running, or not ready, gives none; one Docker
+     * cannot tell the state of, or whose daemons do not answer, throws.
+     */
+    @Override
+    public OnClusterMetrics onClusterMetrics(String clusterId, Instant from, Instant to) {
+        return askPrimary(clusterId, onClusterMetricsCommand(from, to), ON_CLUSTER_METRICS_SECONDS,
+                EmrClusterStorage::readOnClusterMetrics, null, "gave no metrics");
+    }
+
+    /**
+     * Runs a command of {@link #primaryReads} on the cluster's primary node, for at most {@code seconds}, and reads
+     * what it printed with {@code read}: {@code none} where the node is not running, or not ready. Where Docker cannot
+     * tell whether it runs, or its daemons do not answer while it runs, throws, saying the node {@code failed}.
+     */
+    private <T> T askPrimary(String clusterId, String command, int seconds, Function<String, T> read, T none,
+                             String failed) {
         String name = hdfsName(clusterId);
         if (running(name, clusterId)) {
             ContainerExec.Result printed;
             try {
                 printed = ContainerExec.run(lifecycleManager.getDockerClient(), name,
-                        new String[]{"bash", "-c", ON_CLUSTER_WORK}, ON_CLUSTER_WORK_SECONDS);
+                        new String[]{"bash", "-c", command}, seconds);
             } catch (RuntimeException e) {
                 if (running(name, clusterId)) {
                     throw e;
                 }
-                return OnClusterWork.NONE;
+                return none;
             }
             if (printed.exitCode() == 0 && !printed.timedOut()) {
-                return readOnClusterWork(printed.stdout());
+                return read.apply(printed.stdout());
             }
             if (printed.exitCode() != ON_CLUSTER_NOT_READY && running(name, clusterId)) {
-                throw new IllegalStateException("The primary node of EMR cluster " + clusterId
-                        + " did not say what keeps it busy: " + printed.summary());
+                throw new IllegalStateException("The primary node of EMR cluster " + clusterId + " " + failed + ": "
+                        + printed.summary());
             }
         }
-        return OnClusterWork.NONE;
+        return none;
+    }
+
+    /**
+     * What {@link #onClusterMetrics} runs on the primary node for the window from {@code from}, inclusive, to {@code
+     * to}, exclusive, a line each: the ResourceManager's cluster metrics, the applications submitted in the window and
+     * those that finished in it, and the JobHistory server's MapReduce jobs finished in it, each line of its counters
+     * following, where the node runs YARN; the NameNode's FSNamesystem where it runs HDFS. The REST APIs' bounds,
+     * {@code startedTimeEnd} and {@code finishedTimeEnd}, are taken as inclusive, so each window ends a millisecond
+     * before the next begins. Job counters it could not read, as one fails or the read has taken
+     * {@value #JOB_COUNTERS_UNTIL_SECONDS} seconds, it says it missed ({@code missed=counters}) and reads no more.
+     */
+    static String onClusterMetricsCommand(Instant from, Instant to) {
+        long begin = from.toEpochMilli();
+        long end = to.toEpochMilli() - 1;
+        String started = "startedTimeBegin=" + begin + "&startedTimeEnd=" + end;
+        String finished = "finishedTimeBegin=" + begin + "&finishedTimeEnd=" + end;
+        return String.join("; ",
+                primaryReads("; submitted=$(curl -sf -m 5 \"" + RESOURCE_MANAGER_APPS + "&" + started
+                        + "\") || exit 4; ended=$(curl -sf -m 5 \"" + RESOURCE_MANAGER_APPS + "&" + finished
+                        + "\") || exit 4; jobs=$(curl -sf -m 5 \"" + JOB_HISTORY_JOBS + "?" + finished
+                        + "\") || exit 4"),
+                printLine("yarn", "yarn"), printLine("submitted", "submitted"), printLine("ended", "ended"),
+                printLine("jobs", "jobs"), printLine("hdfs", "hdfs"),
+                "for job in $(printf %s \"$jobs\" | grep -o '\"id\" *: *\"job_[0-9_]*\"' | grep -o 'job_[0-9_]*'); do "
+                        + "if [ \"$SECONDS\" -ge " + JOB_COUNTERS_UNTIL_SECONDS + " ] || ! counters=$(curl -sf -m 5 \""
+                        + JOB_HISTORY_JOBS + "/$job/counters\"); then printf 'missed=counters\\n'; break; fi; "
+                        + printLine("counters", "counters") + "; done");
+    }
+
+    /**
+     * What {@link #onClusterMetricsCommand} printed, each part as its REST API gives it, where it printed it: the
+     * ResourceManager's {@code clusterMetrics}, the applications submitted and ended, the counters of each MapReduce
+     * job ({@code jobCounters}), null where it missed some, and the NameNode's FSNamesystem bean. One that cannot be
+     * read throws.
+     */
+    static OnClusterMetrics readOnClusterMetrics(String printed) {
+        Map<String, List<String>> parts = printedParts(printed);
+        JsonNode yarn = null;
+        List<JsonNode> submitted = List.of();
+        List<JsonNode> ended = List.of();
+        List<JsonNode> jobCounters = List.of();
+        if (parts.containsKey("yarn")) {
+            yarn = readPart(parts, "yarn").path("clusterMetrics");
+            if (!yarn.isObject()) {
+                throw new IllegalStateException("No cluster metrics from the ResourceManager: "
+                        + parts.get("yarn").get(0));
+            }
+            submitted = applications(parts, "submitted");
+            ended = applications(parts, "ended");
+            List<JsonNode> counters = new ArrayList<>();
+            for (String line : parts.getOrDefault("counters", List.of())) {
+                JsonNode jobCounter = EmrService.SNAPSHOT_MAPPER.readTree(line).path("jobCounters");
+                if (!jobCounter.isObject()) {
+                    throw new IllegalStateException("No job counters from the JobHistory server: " + line);
+                }
+                counters.add(jobCounter);
+            }
+            jobCounters = parts.containsKey("missed") ? null : List.copyOf(counters);
+        }
+        JsonNode hdfs = parts.containsKey("hdfs") ? fsNamesystem(parts.get("hdfs").get(0)) : null;
+        return new OnClusterMetrics(yarn, submitted, ended, jobCounters, hdfs);
+    }
+
+    // The applications a part lists, {"apps":{"app":[...]}}, none where it lists none ({"apps":{}}).
+    private static List<JsonNode> applications(Map<String, List<String>> parts, String key) {
+        if (!parts.containsKey(key)) {
+            return List.of();
+        }
+        JsonNode apps = readPart(parts, key).path("apps");
+        if (!apps.isObject()) {
+            throw new IllegalStateException("No applications from the ResourceManager: " + parts.get(key).get(0));
+        }
+        List<JsonNode> listed = new ArrayList<>();
+        apps.path("app").forEach(listed::add);
+        return List.copyOf(listed);
+    }
+
+    private static JsonNode readPart(Map<String, List<String>> parts, String key) {
+        return EmrService.SNAPSHOT_MAPPER.readTree(parts.get(key).get(0));
+    }
+
+    // The NameNode's FSNamesystem bean, the first of the beans its JMX gives.
+    private static JsonNode fsNamesystem(String printed) {
+        JsonNode bean = EmrService.SNAPSHOT_MAPPER.readTree(printed).path("beans").path(0);
+        if (!bean.isObject()) {
+            throw new IllegalStateException("No FSNamesystem from the NameNode: " + printed);
+        }
+        return bean;
+    }
+
+    // The lines key=value a command on the primary node printed, by key, in order, a line with no value left out.
+    private static Map<String, List<String>> printedParts(String printed) {
+        Map<String, List<String>> parts = new LinkedHashMap<>();
+        for (String line : printed == null ? new String[0] : printed.split("\n")) {
+            int at = line.indexOf('=');
+            if (at > 0 && !line.substring(at + 1).isBlank()) {
+                parts.computeIfAbsent(line.substring(0, at), key -> new ArrayList<>())
+                        .add(line.substring(at + 1).trim());
+            }
+        }
+        return parts;
     }
 
     // Whether the container is running: not where Docker says it is not, and not known where Docker cannot tell.
@@ -2396,12 +2543,7 @@ public class EmrClusterStorage implements ClusterStorage, ContainerTeardown {
      */
     static OnClusterWork readOnClusterWork(String printed) {
         Map<String, String> parts = new LinkedHashMap<>();
-        for (String line : printed == null ? new String[0] : printed.split("\n")) {
-            int at = line.indexOf('=');
-            if (at > 0 && !line.substring(at + 1).isBlank()) {
-                parts.put(line.substring(0, at), line.substring(at + 1).trim());
-            }
-        }
+        printedParts(printed).forEach((key, values) -> parts.put(key, values.get(values.size() - 1)));
         int applications = 0;
         double hdfsUsed = 0;
         Duration isBusyAge = null;
@@ -2414,10 +2556,7 @@ public class EmrClusterStorage implements ClusterStorage, ContainerTeardown {
                     + JsonNodes.asInt(metrics.path("appsRunning"), 0);
         }
         if (parts.containsKey("hdfs")) {
-            JsonNode state = EmrService.SNAPSHOT_MAPPER.readTree(parts.get("hdfs")).path("beans").path(0);
-            if (!state.isObject()) {
-                throw new IllegalStateException("No FSNamesystemState from the NameNode: " + parts.get("hdfs"));
-            }
+            JsonNode state = fsNamesystem(parts.get("hdfs"));
             long total = JsonNodes.asLong(state.path("CapacityTotal"), 0L);
             hdfsUsed = total > 0 ? (double) JsonNodes.asLong(state.path("CapacityUsed"), 0L) / total : 0;
         }

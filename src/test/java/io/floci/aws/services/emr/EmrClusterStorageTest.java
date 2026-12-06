@@ -66,6 +66,7 @@ import java.io.InputStream;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Duration;
+import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.HashMap;
@@ -905,7 +906,7 @@ class EmrClusterStorageTest {
         when(lifecycle.probeContainer(hdfsName)).thenReturn(ContainerLiveness.RUNNING);
         List<List<String>> looks = ContainerExecStubs.completeEveryExec(docker, hdfsName, 0L, String.join("\n",
                 "yarn={\"clusterMetrics\":{\"appsSubmitted\":5,\"appsPending\":1,\"appsRunning\":2}}",
-                "hdfs={\"beans\":[{\"name\":\"Hadoop:service=NameNode,name=FSNamesystemState\","
+                "hdfs={\"beans\":[{\"name\":\"Hadoop:service=NameNode,name=FSNamesystem\","
                         + "\"CapacityTotal\":1000,\"CapacityUsed\":150}]}",
                 "now=1767225630", "isbusy=1767225600", ""), "");
 
@@ -916,7 +917,7 @@ class EmrClusterStorageTest {
         assertTrue(script.contains("if [ -n \"$FLOCI_YARN_MEMORY_MB\" ]; then yarn=$(curl -sf -m 5 \"http://"), script);
         assertTrue(script.contains(":8088/ws/v1/cluster/metrics\") || exit 4; fi"), script);
         assertTrue(script.contains("if [ -z \"$FLOCI_NO_HDFS\" ]; then hdfs=$(curl -sf -m 5 \"http://"), script);
-        assertTrue(script.contains(":9870/jmx?qry=Hadoop:service=NameNode,name=FSNamesystemState\") || exit 5; fi"),
+        assertTrue(script.contains(":9870/jmx?qry=Hadoop:service=NameNode,name=FSNamesystem\") || exit 5; fi"),
                 script);
         // The isbusy file's time by the node's own clock.
         assertTrue(script.contains("\"$(date +%s)\" \"$(stat -c %Y /emr/metricscollector/isbusy 2>/dev/null)\""),
@@ -967,6 +968,105 @@ class EmrClusterStorageTest {
                 () -> EmrClusterStorage.readOnClusterWork("yarn={\"RemoteException\":{}}\n"));
         assertThrows(IllegalStateException.class,
                 () -> EmrClusterStorage.readOnClusterWork("hdfs={\"beans\":[]}\n"));
+    }
+
+    @Test
+    void thePrimaryNodesMetricsAreReadAsItsRestApisGiveThem() {
+        ClusterStorage.OnClusterMetrics read = EmrClusterStorage.readOnClusterMetrics(String.join("\n",
+                "yarn={\"clusterMetrics\":{\"appsRunning\":1,\"totalMB\":4096}}",
+                "submitted={\"apps\":{\"app\":[{\"id\":\"application_1_0002\",\"state\":\"RUNNING\"}]}}",
+                "ended={\"apps\":{\"app\":[{\"id\":\"application_1_0001\",\"state\":\"FINISHED\"},"
+                        + "{\"id\":\"application_1_0000\",\"state\":\"KILLED\"}]}}",
+                "jobs={\"jobs\":{\"job\":[{\"id\":\"job_1_0001\",\"finishTime\":1796568485541}]}}",
+                "hdfs={  \"beans\" : [ {    \"name\" : \"Hadoop:service=NameNode,name=FSNamesystem\","
+                        + "    \"MissingBlocks\" : 0  } ]}",
+                "counters={\"jobCounters\":{\"id\":\"job_1_0001\",\"counterGroup\":[]}}", ""));
+
+        assertEquals(4096, read.yarn().path("totalMB").asInt());
+        assertEquals(List.of("application_1_0002"), read.submitted().stream().map(app -> app.path("id").asString())
+                .toList());
+        assertEquals(List.of("FINISHED", "KILLED"), read.ended().stream().map(app -> app.path("state").asString())
+                .toList());
+        assertEquals(List.of("job_1_0001"), read.jobCounters().stream().map(job -> job.path("id").asString())
+                .toList());
+        assertEquals(0, read.hdfs().path("MissingBlocks").asInt());
+    }
+
+    @Test
+    void aNodeWithoutYarnOrHdfsSaysNoneOfThemAndWhatCannotBeReadThrows() {
+        ClusterStorage.OnClusterMetrics hdfsOnly = EmrClusterStorage.readOnClusterMetrics(
+                "yarn=\nsubmitted=\nended=\njobs=\nhdfs={\"beans\":[{\"MissingBlocks\":0}]}\n");
+        assertNull(hdfsOnly.yarn());
+        assertEquals(List.of(), hdfsOnly.submitted());
+        assertEquals(List.of(), hdfsOnly.jobCounters());
+        // An empty window lists no applications: {"apps":{}}.
+        ClusterStorage.OnClusterMetrics none = EmrClusterStorage.readOnClusterMetrics(
+                "yarn={\"clusterMetrics\":{}}\nsubmitted={\"apps\":{}}\nended={\"apps\":{}}\njobs={\"jobs\":{}}\n");
+        assertEquals(List.of(), none.ended());
+        assertNull(none.hdfs());
+        assertThrows(IllegalStateException.class, () -> EmrClusterStorage.readOnClusterMetrics(
+                "yarn={\"clusterMetrics\":{}}\nended={\"RemoteException\":{}}\n"));
+        assertThrows(IllegalStateException.class, () -> EmrClusterStorage.readOnClusterMetrics(
+                "yarn={\"clusterMetrics\":{}}\ncounters={\"RemoteException\":{}}\n"));
+        assertThrows(IllegalStateException.class,
+                () -> EmrClusterStorage.readOnClusterMetrics("hdfs={\"beans\":[]}\n"));
+    }
+
+    /** Counters the node could not all read leave the jobs' counters unknown, and the rest read as given. */
+    @Test
+    void jobCountersTheNodeMissedAreNotKnown() {
+        ClusterStorage.OnClusterMetrics read = EmrClusterStorage.readOnClusterMetrics(String.join("\n",
+                "yarn={\"clusterMetrics\":{\"totalMB\":4096}}", "submitted={\"apps\":{}}", "ended={\"apps\":{}}",
+                "jobs={\"jobs\":{\"job\":[{\"id\":\"job_1_0001\"},{\"id\":\"job_1_0002\"}]}}",
+                "hdfs={\"beans\":[{\"MissingBlocks\":0}]}",
+                "counters={\"jobCounters\":{\"id\":\"job_1_0001\",\"counterGroup\":[]}}", "missed=counters", ""));
+
+        assertNull(read.jobCounters());
+        assertEquals(4096, read.yarn().path("totalMB").asInt());
+        assertEquals(0, read.hdfs().path("MissingBlocks").asInt());
+    }
+
+    /**
+     * A node not running, or not ready, gives no metrics, as EMR reports none of a cluster it cannot reach; one whose
+     * daemons do not answer throws.
+     */
+    @Test
+    void aPrimaryNodeNotUpGivesNoMetricsAndOneNotAnsweringThrows() {
+        Instant from = Instant.parse("2026-12-06T15:00:00Z");
+        Instant to = Instant.parse("2026-12-06T15:05:00Z");
+        when(lifecycle.probeContainer(hdfsName)).thenReturn(ContainerLiveness.NOT_RUNNING);
+        assertNull(storage.onClusterMetrics("j-1", from, to));
+        verify(docker, never()).execCreateCmd(anyString());
+
+        when(lifecycle.probeContainer(hdfsName)).thenReturn(ContainerLiveness.RUNNING);
+        ContainerExecStubs.completeEveryExec(docker, hdfsName, 3L, "", "");
+        assertNull(storage.onClusterMetrics("j-1", from, to));
+
+        ContainerExecStubs.completeEveryExec(docker, hdfsName, 4L, "", "");
+        assertThrows(IllegalStateException.class, () -> storage.onClusterMetrics("j-1", from, to));
+    }
+
+    /**
+     * The window's bounds go to the ResourceManager and the JobHistory server as inclusive milliseconds, the last a
+     * millisecond before the next window's first, and the NameNode is asked for its FSNamesystem, as the look at the
+     * cluster's work asks it too.
+     */
+    @Test
+    void theMetricsCommandAsksForTheWindowsApplicationsAndJobs() {
+        String command = EmrClusterStorage.onClusterMetricsCommand(Instant.parse("2026-12-06T15:00:00Z"),
+                Instant.parse("2026-12-06T15:05:00Z"));
+
+        assertTrue(command.contains("/ws/v1/cluster/apps?deSelects=resourceRequests"
+                + "&startedTimeBegin=1796569200000&startedTimeEnd=1796569499999\""), command);
+        assertTrue(command.contains("/ws/v1/cluster/apps?deSelects=resourceRequests"
+                + "&finishedTimeBegin=1796569200000&finishedTimeEnd=1796569499999\""), command);
+        assertTrue(command.contains(":19888/ws/v1/history/mapreduce/jobs"
+                + "?finishedTimeBegin=1796569200000&finishedTimeEnd=1796569499999\""), command);
+        assertTrue(command.contains("name=FSNamesystem\")"), command);
+        // Each job's counters until one fails or the read has taken 40 seconds, then a line saying some were missed.
+        assertTrue(command.contains("if [ \"$SECONDS\" -ge 40 ] || ! counters=$(curl -sf -m 5 \"http://"), command);
+        assertTrue(command.contains("/ws/v1/history/mapreduce/jobs/$job/counters\"); then printf 'missed=counters\\n';"
+                + " break; fi; "), command);
     }
 
     @Test
