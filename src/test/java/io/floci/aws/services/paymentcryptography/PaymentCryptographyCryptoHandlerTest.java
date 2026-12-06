@@ -635,31 +635,23 @@ class PaymentCryptographyCryptoHandlerTest {
         assertEquals(plaintext, decrypted.get("PlainText"));
     }
 
-    @Test
-    void aTripleDesPlaintextThatDoesNotFillWholeBlocksIsRefused() {
-        // The block of a Triple DES key is eight bytes, so twelve bytes do not fill one.
-        PaymentCryptographyKey key = createTdesDataKey("TDES_2KEY", "Encrypt", "Decrypt");
+    @ParameterizedTest
+    @CsvSource({
+            "TDES_2KEY, 00112233445566778899ab, 8 bytes (one TDES block)",
+            "AES_256, 000000000000000000000000000000, 16 bytes"})
+    void aPlaintextThatDoesNotFillWholeBlocksIsRefused(String algorithm, String plaintext,
+            String expected) {
+        // The cipher pads no data, so the caller supplies whole blocks: a plaintext that
+        // does not fill a block of the key's own cipher is refused rather than padded.
+        PaymentCryptographyKey key = createKeyOf(algorithm, "TR31_D0_SYMMETRIC_DATA_ENCRYPTION_KEY",
+                "Encrypt", "Decrypt");
 
         AwsException refused = assertThrows(AwsException.class, () -> handler.encryptData(request(Map.of(
-                "KeyIdentifier", key.getArn(), "PlainText", "00112233445566778899ab",
+                "KeyIdentifier", key.getArn(), "PlainText", plaintext,
                 "EncryptionAttributes", cbc())), "us-east-1"));
 
         assertEquals("ValidationException", refused.getErrorCode());
-        assertTrue(refused.getMessage().contains("8 bytes (one TDES block)"), refused.getMessage());
-    }
-
-    @Test
-    void aPlaintextThatDoesNotFillWholeBlocksIsRefused() {
-        // The cipher pads no data, so the caller supplies whole blocks: a plaintext of
-        // fifteen bytes does not fill an AES block and is refused rather than padded.
-        PaymentCryptographyKey key = createKey("Encrypt", "Decrypt");
-
-        AwsException refused = assertThrows(AwsException.class, () -> handler.encryptData(request(Map.of(
-                "KeyIdentifier", key.getArn(), "PlainText", "00".repeat(15),
-                "EncryptionAttributes", cbc())), "us-east-1"));
-
-        assertEquals("ValidationException", refused.getErrorCode());
-        assertTrue(refused.getMessage().contains("16 bytes"), refused.getMessage());
+        assertTrue(refused.getMessage().contains(expected), refused.getMessage());
     }
 
     @Test

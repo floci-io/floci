@@ -19,6 +19,9 @@ import org.bouncycastle.crypto.params.KeyParameter;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.Arguments;
+import org.junit.jupiter.params.provider.CsvSource;
+import org.junit.jupiter.params.provider.MethodSource;
 import org.junit.jupiter.params.provider.ValueSource;
 import tools.jackson.databind.ObjectMapper;
 import tools.jackson.databind.node.ObjectNode;
@@ -37,6 +40,7 @@ import java.util.HexFormat;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.stream.Stream;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -91,30 +95,36 @@ class PaymentCryptographyKeyExchangeTest {
     }
 
 
-    @Test
-    void theImportParametersCarryACertificateAndAToken() {
-        Map<String, Object> parameters = service.parametersForImport("KEY_CRYPTOGRAM", "RSA_2048", false);
+    @ParameterizedTest
+    @MethodSource("theOperationsThatIssueParameters")
+    void theParametersCarryACertificateAndAToken(String operation, String materialType,
+            String tokenMember, String algorithmMember, String certificateMember,
+            String chainMember) {
+        Map<String, Object> parameters = parametersFor(operation, materialType, "RSA_2048");
 
-        assertNotNull(parameters.get("ImportToken"));
-        assertNotNull(parameters.get("WrappingKeyCertificate"));
-        assertNotNull(parameters.get("WrappingKeyCertificateChain"));
-        assertEquals("RSA_2048", parameters.get("WrappingKeyAlgorithm"));
+        assertNotNull(parameters.get(tokenMember));
+        assertNotNull(parameters.get(certificateMember));
+        assertNotNull(parameters.get(chainMember));
+        assertEquals("RSA_2048", parameters.get(algorithmMember));
         assertNotNull(parameters.get("ParametersValidUntilTimestamp"));
-        assertNotNull(Certificates
-                .parseCertificate((String) parameters.get("WrappingKeyCertificate")));
+        assertNotNull(Certificates.parseCertificate((String) parameters.get(certificateMember)));
     }
 
-    @Test
-    void theExportParametersCarryACertificateAndAToken() {
-        Map<String, Object> parameters = service.parametersForExport("TR34_KEY_BLOCK", "RSA_2048", false);
+    /** The operations that issue parameters, and the members each of them fills. */
+    static Stream<Arguments> theOperationsThatIssueParameters() {
+        return Stream.of(
+                Arguments.of("Import", "KEY_CRYPTOGRAM", "ImportToken", "WrappingKeyAlgorithm",
+                        "WrappingKeyCertificate", "WrappingKeyCertificateChain"),
+                Arguments.of("Export", "TR34_KEY_BLOCK", "ExportToken", "SigningKeyAlgorithm",
+                        "SigningKeyCertificate", "SigningKeyCertificateChain"));
+    }
 
-        assertNotNull(parameters.get("ExportToken"));
-        assertNotNull(parameters.get("SigningKeyCertificate"));
-        assertNotNull(parameters.get("SigningKeyCertificateChain"));
-        assertEquals("RSA_2048", parameters.get("SigningKeyAlgorithm"));
-        assertNotNull(parameters.get("ParametersValidUntilTimestamp"));
-        assertNotNull(Certificates
-                .parseCertificate((String) parameters.get("SigningKeyCertificate")));
+    /** The parameters of the operation, for the operation the row names. */
+    private Map<String, Object> parametersFor(String operation, String materialType,
+            String algorithm) {
+        return "Import".equals(operation)
+                ? service.parametersForImport(materialType, algorithm, false)
+                : service.parametersForExport(materialType, algorithm, false);
     }
 
     @Test
@@ -128,26 +138,20 @@ class PaymentCryptographyKeyExchangeTest {
         assertTrue(exportToken.startsWith("export-token-"), exportToken);
     }
 
-    @Test
-    void aMaterialTypeThatTakesNoParametersIsRefused() {
+    @ParameterizedTest
+    @CsvSource({
+            "Import, TR31_KEY_BLOCK, RSA_2048",
+            "Export, KEY_CRYPTOGRAM, RSA_2048",
+            "Import, TR34_KEY_BLOCK, AES_256",
+            "Export, TR34_KEY_BLOCK, AES_256"})
+    void parametersThatAreNotServedAreRefused(String operation, String materialType,
+            String algorithm) {
+        // A material type that takes no parameters has none to give, and an algorithm that
+        // is not a key algorithm names no key to sign with.
         AwsException refused = assertThrows(AwsException.class,
-                () -> service.parametersForImport("TR31_KEY_BLOCK", "RSA_2048", false));
-        AwsException refusedExport = assertThrows(AwsException.class,
-                () -> service.parametersForExport("KEY_CRYPTOGRAM", "RSA_2048", false));
+                () -> parametersFor(operation, materialType, algorithm));
 
         assertEquals("ValidationException", refused.getErrorCode());
-        assertEquals("ValidationException", refusedExport.getErrorCode());
-    }
-
-    @Test
-    void anAlgorithmThatIsNotAKeyAlgorithmIsRefused() {
-        AwsException refused = assertThrows(AwsException.class,
-                () -> service.parametersForImport("TR34_KEY_BLOCK", "AES_256", false));
-        AwsException refusedExport = assertThrows(AwsException.class,
-                () -> service.parametersForExport("TR34_KEY_BLOCK", "AES_256", false));
-
-        assertEquals("ValidationException", refused.getErrorCode());
-        assertEquals("ValidationException", refusedExport.getErrorCode());
     }
 
 
@@ -1332,17 +1336,20 @@ class PaymentCryptographyKeyExchangeTest {
         return new String(characters);
     }
 
-    @Test
-    void aCryptogramUnderAVariantTheServiceDoesNotServeIsRefused() {
-        // The model's union names four variants, and the service serves every one of them,
-        // so a variant outside the four names no variant at all.
+    @ParameterizedTest
+    @ValueSource(strings = {"TERMINAL_MINOR_KEY_VARIANT_01", MAJOR_VARIANT})
+    void aCryptogramUnderAVariantThatCannotBeExportedIsRefused(String variant) {
+        // The variant says what the key is for, so a key exported under another variant
+        // would come back with the other variant's usage, and the export would change what
+        // the key is for. The model's union names four variants, and the service serves
+        // every one of them, so a variant outside the four names no variant at all.
         PaymentCryptographyKey kek = createKey("TDES_3KEY", "TR31_K0_KEY_ENCRYPTION_KEY");
         PaymentCryptographyKey key = createKey("TDES_3KEY", "TR31_P0_PIN_ENCRYPTION_KEY");
 
         AwsException refused = assertThrows(AwsException.class,
                 () -> service.exportKey("us-east-1", key.getKeyId(), "As2805KeyCryptogram",
                         Map.of(
-                                "As2805KeyVariant", "TERMINAL_MINOR_KEY_VARIANT_01",
+                                "As2805KeyVariant", variant,
                                 "WrappingKeyIdentifier", kek.getKeyId()), "", ""));
         assertEquals("ValidationException", refused.getErrorCode());
     }
@@ -1372,23 +1379,6 @@ class PaymentCryptographyKeyExchangeTest {
 
         assertEquals("ValidationException", refused.getErrorCode());
         assertTrue(refused.getMessage().contains("signed with RSA_2048"), refused.getMessage());
-    }
-
-    @Test
-    void aCryptogramUnderAVariantThatIsNotTheKeysPurposeIsRefused() {
-        // The variant says what the key is for, so a key exported under another variant
-        // would come back with the other variant's usage, and the export would change what
-        // the key is for.
-        PaymentCryptographyKey kek = createKey("TDES_3KEY", "TR31_K0_KEY_ENCRYPTION_KEY");
-        PaymentCryptographyKey key = createKey("TDES_3KEY", "TR31_P0_PIN_ENCRYPTION_KEY");
-
-        AwsException refused = assertThrows(AwsException.class,
-                () -> service.exportKey("us-east-1", key.getKeyId(), "As2805KeyCryptogram",
-                        Map.of(
-                                "As2805KeyVariant", MAJOR_VARIANT,
-                                "WrappingKeyIdentifier", kek.getKeyId()), "", ""));
-
-        assertEquals("ValidationException", refused.getErrorCode());
     }
 
     @Test
