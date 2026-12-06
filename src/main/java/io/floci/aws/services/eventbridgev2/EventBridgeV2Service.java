@@ -762,6 +762,7 @@ public class EventBridgeV2Service implements Resettable {
                     .filter(subscriber -> RUNNING.equals(subscriber.getState()) && !subscriber.isRevoked())
                     .toList();
             Map<DeduplicationKey, PutEventsResult> publishedInCall = new LinkedHashMap<>();
+            long block = 0;
             for (int i = 0; i < entries.size(); i++) {
                 JsonNode entry = entries.get(i);
                 if (!entry.hasNonNull("Detail")) {
@@ -795,9 +796,12 @@ public class EventBridgeV2Service implements Resettable {
                     results.add(first.deduplicated());
                     continue;
                 }
-                PublishedEvent event = accept(bus, running, deliveries,
-                        sequenceNumber -> envelope(bus, entry, time, detail, sequenceNumber, deduplicationId,
-                                eventGroupId));
+                if (publishedInCall.isEmpty()) {
+                    block = nextSequenceBlock(bus);
+                }
+                String sequenceNumber = sequenceNumberOf(block + publishedInCall.size());
+                PublishedEvent event = accept(running, deliveries,
+                        envelope(bus, entry, time, detail, sequenceNumber, deduplicationId, eventGroupId));
                 PutEventsResult published = new PutEventsResult(
                         JsonNodes.asText(event.systemMetadata().get("aws:EventId")),
                         JsonNodes.asText(event.systemMetadata().get("aws:SequenceNumber")), "PUBLISHED", null, null);
@@ -825,7 +829,7 @@ public class EventBridgeV2Service implements Resettable {
             List<SubscriberV2> running = subscribersOf(bus, region).stream()
                     .filter(subscriber -> RUNNING.equals(subscriber.getState()) && !subscriber.isRevoked())
                     .toList();
-            event = accept(bus, running, deliveries, build);
+            event = accept(running, deliveries, build.apply(sequenceNumberOf(nextSequenceBlock(bus))));
             ordered = enqueue(bus, region, deliveries);
         }
         send(ordered);
@@ -881,11 +885,19 @@ public class EventBridgeV2Service implements Resettable {
         return new PublishedEvent(data, JsonNodeFactory.instance.objectNode(), system);
     }
 
-    private PublishedEvent accept(EventBusV2 bus, List<SubscriberV2> running,
-                                  List<Map.Entry<SubscriberV2, PublishedEvent>> deliveries,
-                                  Function<String, PublishedEvent> build) {
-        bus.setSequenceNumber(bus.getSequenceNumber() + 1);
-        PublishedEvent event = build.apply(Long.toString(bus.getSequenceNumber()));
+    /** AWS starts a new bus at 3000 and moves it by 1000 per publish. */
+    private static long nextSequenceBlock(EventBusV2 bus) {
+        long block = Math.max(bus.getSequenceNumber() + 1000, 3000);
+        bus.setSequenceNumber(block);
+        return block;
+    }
+
+    private static String sequenceNumberOf(long counter) {
+        return "1" + String.format(Locale.ROOT, "%019d", counter);
+    }
+
+    private PublishedEvent accept(List<SubscriberV2> running,
+                                  List<Map.Entry<SubscriberV2, PublishedEvent>> deliveries, PublishedEvent event) {
         for (SubscriberV2 subscriber : running) {
             if (SubscriberFilters.matches(subscriber.getFilterConfiguration(), event)) {
                 deliveries.add(Map.entry(subscriber, event));

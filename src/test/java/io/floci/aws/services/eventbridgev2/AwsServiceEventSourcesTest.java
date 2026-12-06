@@ -620,7 +620,25 @@ class AwsServiceEventSourcesTest {
         assertEquals("aws.ssm", published.systemMetadata().path("aws:Source").stringValue());
         assertEquals("Parameter Store Change", published.systemMetadata().path("aws:DetailType").stringValue());
         assertEquals("LIVE", published.systemMetadata().path("aws:DeliveryType").stringValue());
-        assertEquals("1", published.systemMetadata().path("aws:SequenceNumber").stringValue());
+        assertEquals("10000000000000003000",
+                published.systemMetadata().path("aws:SequenceNumber").stringValue());
+    }
+
+    @Test
+    void aServiceEventTakesABlockOfItsOwnAndAPutEventsFollows() {
+        EventSourceV2 source = service.createEventSource(create("svc", "{\"AwsService\":\"aws.ssm\"}"), REGION);
+        subscribe();
+
+        service.forwardServiceEvent(bus, ruleArn(source),
+                "{\"id\":\"e1\",\"source\":\"aws.ssm\",\"detail-type\":\"x\",\"detail\":{}}");
+        service.putEvents(json("{\"EventBusArn\":\"" + bus + "\",\"Entries\":["
+                + "{\"Source\":\"a\",\"DetailType\":\"t\",\"Detail\":\"{}\"}]}"), REGION);
+
+        ArgumentCaptor<List<PublishedEvent>> delivered = ArgumentCaptor.captor();
+        verify(delivery, times(2)).deliver(any(), delivered.capture());
+        assertEquals(List.of("10000000000000003000", "10000000000000004000"), delivered.getAllValues().stream()
+                .flatMap(List::stream)
+                .map(event -> event.systemMetadata().path("aws:SequenceNumber").stringValue()).toList());
     }
 
     @Test

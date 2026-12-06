@@ -21,6 +21,7 @@ import software.amazon.awssdk.services.eventbridgev2.model.IdempotentParameterMi
 import software.amazon.awssdk.services.eventbridgev2.model.InvalidInputException;
 import software.amazon.awssdk.services.eventbridgev2.model.ListEventBusesResponse;
 import software.amazon.awssdk.services.eventbridgev2.model.PutEventsResponse;
+import software.amazon.awssdk.services.eventbridgev2.model.PutEventsResultEntry;
 import software.amazon.awssdk.services.eventbridgev2.model.ResourceAlreadyExistsException;
 import software.amazon.awssdk.services.eventbridgev2.model.ResourceNotFoundException;
 import software.amazon.awssdk.services.eventbridgev2.model.SuccessCode;
@@ -262,6 +263,23 @@ class EventBridgeV2IntegrationTest {
             assertEquals(SuccessCode.DEDUPLICATED, second.entries().getFirst().successCode());
             assertEquals(first.entries().getFirst().eventId(), second.entries().getFirst().eventId());
             assertEquals(first.entries().getFirst().sequenceNumber(), second.entries().getFirst().sequenceNumber());
+        }
+    }
+
+    @Test
+    void sdkPutEventsNumbersEventsAsAwsDoes() {
+        try (EventBridgeV2Client client = client()) {
+            String bus = client.createEventBus(request -> request.name("seq-" + suffix())).eventBusArn();
+
+            PutEventsResponse first = client.putEvents(request -> request.eventBusArn(bus).entries(
+                    entry -> entry.source("a").detailType("t").detail("{}"),
+                    entry -> entry.source("a").detailType("t").detail("{}")));
+            PutEventsResponse second = client.putEvents(request -> request.eventBusArn(bus).entries(
+                    entry -> entry.source("a").detailType("t").detail("{}")));
+
+            assertEquals(List.of("10000000000000003000", "10000000000000003001"),
+                    first.entries().stream().map(PutEventsResultEntry::sequenceNumber).toList());
+            assertEquals("10000000000000004000", second.entries().getFirst().sequenceNumber());
         }
     }
 

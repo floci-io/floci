@@ -26,7 +26,7 @@ public class EventBusV2 {
     public EventBusV2() {
     }
 
-    /** The sequence number of the last event the bus accepted; the next is one more. */
+    /** The start of the last block of sequence numbers the bus took. */
     public long getSequenceNumber() {
         return sequenceNumber;
     }
