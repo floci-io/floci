@@ -58,13 +58,16 @@ class TlsProxyPeerAddressesTest {
 
     @AfterEach
     void tearDown() throws Exception {
-        if (proxy != null) {
-            proxy.stop();
+        try {
+            if (proxy != null) {
+                proxy.stop();
+            }
+            for (NetServer backend : backends) {
+                backend.close().toCompletionStage().toCompletableFuture().get(5, TimeUnit.SECONDS);
+            }
+        } finally {
+            vertx.close().toCompletionStage().toCompletableFuture().get(5, TimeUnit.SECONDS);
         }
-        for (NetServer backend : backends) {
-            backend.close().toCompletionStage().toCompletableFuture().get(5, TimeUnit.SECONDS);
-        }
-        vertx.close().toCompletionStage().toCompletableFuture().get(5, TimeUnit.SECONDS);
     }
 
     @ParameterizedTest

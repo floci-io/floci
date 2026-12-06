@@ -20,6 +20,9 @@ import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.ArgumentCaptor;
 
+import java.util.List;
+import java.util.Optional;
+
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.RETURNS_DEEP_STUBS;
@@ -44,6 +47,7 @@ class TlsProxyPeerLifecycleTest {
     private final SocketAddress server = SocketAddress.inetSocketAddress(4510, "127.0.0.1");
     private final SocketAddress original = SocketAddress.inetSocketAddress(41000, "192.0.2.10");
     private final NetClient netClient = mock(NetClient.class);
+    private final TlsProxyServer.ClientHelloDeadline deadline = mock(TlsProxyServer.ClientHelloDeadline.class);
     private TlsProxyServer proxy;
 
     @BeforeEach
@@ -51,6 +55,9 @@ class TlsProxyPeerLifecycleTest {
         EmulatorConfig config = mock(EmulatorConfig.class, RETURNS_DEEP_STUBS);
         when(config.tls().enabled()).thenReturn(true);
         when(config.port()).thenReturn(4566);
+        when(config.tls().awsHttpsPort()).thenReturn(4567);
+        when(config.baseUrl()).thenReturn("http://localhost:4566");
+        when(deadline.arm(any())).thenReturn(42L);
         NetServer listener = mock(NetServer.class);
         when(listener.listen()).thenReturn(Future.succeededFuture(listener));
         Vertx vertx = mock(Vertx.class);
@@ -66,10 +73,12 @@ class TlsProxyPeerLifecycleTest {
         });
         when(front.pipeTo(back)).thenReturn(frontPipe.future());
         when(back.pipeTo(front)).thenReturn(backPipe.future());
-        proxy = new TlsProxyServer(vertx, config, "127.0.0.1", 4510, 4511, peers);
+        proxy = new TlsProxyServer(vertx, config, "127.0.0.1", 4510, 4511, deadline,
+                key -> Optional.empty(), List.of(), peers);
+        proxy.routeServerNames(port -> true, (port, name, aliases) -> null);
         ArgumentCaptor<Handler<NetSocket>> accept = ArgumentCaptor.captor();
-        verify(listener).connectHandler(accept.capture());
-        accept.getValue().handle(front);
+        verify(listener, times(2)).connectHandler(accept.capture());
+        accept.getAllValues().getLast().handle(front);
     }
 
     @AfterEach
@@ -154,5 +163,30 @@ class TlsProxyPeerLifecycleTest {
         proxy.stop();
         verify(front, times(1)).close();
         verify(netClient, never()).connect(4510, "127.0.0.1");
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"error", "stop", "frontClose"})
+    void closingAPartialClientHelloCancelsDispatchBeforeTheCloseEvent(String reason) {
+        ArgumentCaptor<Handler<Buffer>> data = ArgumentCaptor.captor();
+        verify(front).handler(data.capture());
+        data.getValue().handle(Buffer.buffer(new byte[]{TlsProxyServer.TLS_HANDSHAKE}));
+        ArgumentCaptor<Runnable> expired = ArgumentCaptor.captor();
+        verify(deadline).arm(expired.capture());
+        switch (reason) {
+            case "error" -> {
+                ArgumentCaptor<Handler<Throwable>> error = ArgumentCaptor.captor();
+                verify(front).exceptionHandler(error.capture());
+                error.getValue().handle(new IllegalStateException("read failed"));
+            }
+            case "stop" -> proxy.stop();
+            case "frontClose" -> closeFront();
+            default -> throw new IllegalArgumentException(reason);
+        }
+        verify(deadline).cancel(42L);
+        // Model a timer already queued when it was cancelled, without delivering a socket close event.
+        expired.getValue().run();
+        verify(netClient, never()).connect(4511, "127.0.0.1");
+        verify(front).close();
     }
 }
