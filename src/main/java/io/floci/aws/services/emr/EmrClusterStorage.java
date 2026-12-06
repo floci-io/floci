@@ -164,12 +164,18 @@ public class EmrClusterStorage implements ClusterStorage, ContainerTeardown {
     // does not answer exiting with 4, and what follows them where it does, then the NameNode's FSNamesystem, as $hdfs,
     // where it runs HDFS, one that does not answer exiting with 5.
     private static String primaryReads(String withYarn) {
+        return String.join("; ", yarnRead(withYarn),
+                "if [ -z \"$" + NO_HDFS_VARIABLE + "\" ]; then hdfs=$(curl -sf -m 5 \"" + NAMENODE_JMX
+                        + "FSNamesystem\") || exit 5; fi");
+    }
+
+    // The start of primaryReads: a node not ready exits with ON_CLUSTER_NOT_READY, and where it runs YARN, the
+    // ResourceManager's cluster metrics are $yarn, one that does not answer exiting with 4.
+    private static String yarnRead(String withYarn) {
         return String.join("; ",
                 "test -f " + HDFS_READY + " || exit 3",
                 "if [ -n \"$" + YARN_MEMORY_VARIABLE + "\" ]; then yarn=$(curl -sf -m 5 \"" + RESOURCE_MANAGER_METRICS
-                        + "\") || exit 4" + withYarn + "; fi",
-                "if [ -z \"$" + NO_HDFS_VARIABLE + "\" ]; then hdfs=$(curl -sf -m 5 \"" + NAMENODE_JMX
-                        + "FSNamesystem\") || exit 5; fi");
+                        + "\") || exit 4" + withYarn + "; fi");
     }
 
     // Prints a variable holding JSON as a line of its own, key=value, its line breaks taken out.
@@ -185,6 +191,10 @@ public class EmrClusterStorage implements ClusterStorage, ContainerTeardown {
             "printf 'now=%s\\nisbusy=%s\\n' \"$(date +%s)\" \"$(stat -c %Y " + IS_BUSY_FILE + " 2>/dev/null)\"");
     private static final int ON_CLUSTER_NOT_READY = 3;
     private static final int ON_CLUSTER_WORK_SECONDS = 30;
+    // What managed scaling reads of YARN, the ResourceManager's cluster metrics on a line of their own, where the node
+    // runs it, and how long the read may take.
+    private static final String YARN_DEMAND = String.join("; ", yarnRead(""), printLine("yarn", "yarn"));
+    private static final int YARN_DEMAND_SECONDS = 15;
     // How long the read for the metrics may take, and by when, in seconds since it began, it stops reading job
     // counters: each of the five reads before them may take five seconds.
     private static final int ON_CLUSTER_METRICS_SECONDS = 60;
@@ -2383,6 +2393,17 @@ public class EmrClusterStorage implements ClusterStorage, ContainerTeardown {
     }
 
     /**
+     * What managed scaling reads of YARN on the cluster's primary node, once the node is ready: its ResourceManager's
+     * cluster metrics, where it runs YARN. A node that is not running, or not ready, gives none; one Docker cannot tell
+     * the state of, or whose ResourceManager does not answer, throws.
+     */
+    @Override
+    public YarnDemand yarnDemand(String clusterId) {
+        return askPrimary(clusterId, YARN_DEMAND, YARN_DEMAND_SECONDS, EmrClusterStorage::readYarnDemand, null,
+                "did not say what YARN asks for");
+    }
+
+    /**
      * What EMR's CloudWatch metrics read on the cluster's primary node, once the node is ready, for the window from
      * {@code from} to {@code to}: its ResourceManager's cluster metrics and the applications submitted and ended in the
      * window, and the counters of the MapReduce jobs its JobHistory server finished in it, where it runs YARN; its
@@ -2536,6 +2557,28 @@ public class EmrClusterStorage implements ClusterStorage, ContainerTeardown {
         return liveness == ContainerLiveness.RUNNING;
     }
 
+    /** What YARN has of the cluster and asks of it, from {@link #YARN_DEMAND}'s output; none without YARN. */
+    static YarnDemand readYarnDemand(String printed) {
+        List<String> yarn = printedParts(printed).get("yarn");
+        if (yarn == null) {
+            return YarnDemand.NONE;
+        }
+        JsonNode metrics = clusterMetrics(yarn.get(yarn.size() - 1));
+        return new YarnDemand(JsonNodes.asInt(metrics.path("appsPending"), 0),
+                JsonNodes.asInt(metrics.path("appsRunning"), 0), JsonNodes.asInt(metrics.path("containersPending"), 0),
+                JsonNodes.asLong(metrics.path("pendingMB"), 0L), JsonNodes.asLong(metrics.path("totalMB"), 0L),
+                JsonNodes.asInt(metrics.path("activeNodes"), 0));
+    }
+
+    // The ResourceManager's cluster metrics, from what its REST API printed; it throws where they are not there.
+    private static JsonNode clusterMetrics(String printed) {
+        JsonNode metrics = EmrService.SNAPSHOT_MAPPER.readTree(printed).path("clusterMetrics");
+        if (!metrics.isObject()) {
+            throw new IllegalStateException("No cluster metrics from the ResourceManager: " + printed);
+        }
+        return metrics;
+    }
+
     /**
      * What {@link #ON_CLUSTER_WORK} printed: the YARN applications pending or running, the share of HDFS's capacity in
      * use, and how long ago isbusy was touched by the node's own clock; a part not printed counts as none, and one
@@ -2548,10 +2591,7 @@ public class EmrClusterStorage implements ClusterStorage, ContainerTeardown {
         double hdfsUsed = 0;
         Duration isBusyAge = null;
         if (parts.containsKey("yarn")) {
-            JsonNode metrics = EmrService.SNAPSHOT_MAPPER.readTree(parts.get("yarn")).path("clusterMetrics");
-            if (!metrics.isObject()) {
-                throw new IllegalStateException("No cluster metrics from the ResourceManager: " + parts.get("yarn"));
-            }
+            JsonNode metrics = clusterMetrics(parts.get("yarn"));
             applications = JsonNodes.asInt(metrics.path("appsPending"), 0)
                     + JsonNodes.asInt(metrics.path("appsRunning"), 0);
         }

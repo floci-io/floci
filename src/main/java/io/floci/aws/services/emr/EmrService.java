@@ -4122,7 +4122,7 @@ public class EmrService implements Resettable, StoredResourceArns, ContainerTear
         return nodeManager.withHadoopFolder(EmrReleaseImages.hadoopFolder(cluster.getReleaseLabel()))
                 .onNodes(nodes, (int) Math.max(1, Math.min(replication(cluster), coreNodes)),
                         EmrSparkSteps.nodeLogFolder(cluster))
-                .withPrimaryWorking(cluster.getProvisionedCoreNodes() == 0 || coreNodes == 0)
+                .withPrimaryWorking(primaryWorks(cluster, coreNodes))
                 .withSparkHistory(EmrSparkSteps.names(cluster.getApplications(), SNAPSHOT_MAPPER, "Spark"))
                 .withHistories(timeline, timeline && tezImage
                         && EmrSparkSteps.names(cluster.getApplications(), SNAPSHOT_MAPPER, "Tez"))
@@ -4204,17 +4204,14 @@ public class EmrService implements Resettable, StoredResourceArns, ContainerTear
     // clusters to scale core nodes below dfs.replication". A fleet's unit of capacity is one node. Neither kind is
     // built past the setting, however many a cluster asks for.
     List<ClusterStorage.Node> workerNodes(EmrCluster cluster) {
-        int floor = Math.min(cluster.getProvisionedCoreNodes(), replication(cluster));
+        int floor = coreFloor(cluster);
         List<ClusterStorage.Node> core = new ArrayList<>();
         List<ClusterStorage.Node> task = new ArrayList<>();
-        long asked = 0;
         for (EmrInstanceGroup group : cluster.getInstanceGroups()) {
             boolean isCore = "CORE".equals(group.getInstanceGroupType());
             if (isCore || "TASK".equals(group.getInstanceGroupType())) {
-                int count = group.getRequestedInstanceCount();
-                count = isCore ? Math.max(count, floor) : count;
-                asked += Math.max(count, 0);
-                addNodes(cluster, groupNumber(cluster.getInstanceGroups(), group), count, isCore, isCore ? core : task,
+                addNodes(cluster, groupNumber(cluster.getInstanceGroups(), group),
+                        nodesOf(isCore, group.getRequestedInstanceCount(), floor), isCore, isCore ? core : task,
                         maxWorkerNodes, group.getTerminatedOrdinals());
             }
         }
@@ -4222,20 +4219,55 @@ public class EmrService implements Resettable, StoredResourceArns, ContainerTear
             int number = fleetNumber(cluster.getInstanceFleets(), fleet);
             if (number > 0) {
                 boolean isCore = "CORE".equals(fleet.getInstanceFleetType());
-                long capacity = (long) fleet.getTargetOnDemandCapacity() + fleet.getTargetSpotCapacity();
-                long count = isCore ? Math.max(capacity, floor) : capacity;
-                asked += Math.max(count, 0);
-                addNodes(cluster, number, count, isCore, isCore ? core : task, maxWorkerNodes, List.of());
+                addNodes(cluster, number, nodesOf(isCore, fleetCapacity(fleet), floor), isCore, isCore ? core : task,
+                        maxWorkerNodes, List.of());
             }
         }
         List<ClusterStorage.Node> nodes = new ArrayList<>(core);
         nodes.addAll(task);
+        long asked = askedNodes(cluster, false);
         if (asked > maxWorkerNodes) {
             LOG.infov("EMR cluster {0} asks for {1} core and task nodes, and runs the first {2}, as yarn-max-worker-nodes"
                     + " says", cluster.getId(), asked, maxWorkerNodes);
             return List.copyOf(nodes.subList(0, Math.min(nodes.size(), maxWorkerNodes)));
         }
         return nodes;
+    }
+
+    // The core and task nodes a cluster asks for, or its core nodes alone, as workerNodes builds them before
+    // yarn-max-worker-nodes caps them.
+    private long askedNodes(EmrCluster cluster, boolean coreOnly) {
+        int floor = coreFloor(cluster);
+        long asked = 0;
+        for (EmrInstanceGroup group : cluster.getInstanceGroups()) {
+            boolean isCore = "CORE".equals(group.getInstanceGroupType());
+            if (isCore || !coreOnly && "TASK".equals(group.getInstanceGroupType())) {
+                asked += nodesOf(isCore, group.getRequestedInstanceCount(), floor);
+            }
+        }
+        for (EmrInstanceFleet fleet : cluster.getInstanceFleets()) {
+            boolean isCore = "CORE".equals(fleet.getInstanceFleetType());
+            if ((isCore || !coreOnly) && fleetNumber(cluster.getInstanceFleets(), fleet) > 0) {
+                asked += nodesOf(isCore, fleetCapacity(fleet), floor);
+            }
+        }
+        return asked;
+    }
+
+    // Whether the primary node runs a NodeManager too: where the cluster was created without core nodes, or runs none
+    // of the core nodes it has.
+    private static boolean primaryWorks(EmrCluster cluster, long coreNodesRun) {
+        return cluster.getProvisionedCoreNodes() == 0 || coreNodesRun == 0;
+    }
+
+    // The nodes a group or fleet asking for that many has: no fewer than the floor where it is the core's.
+    private static long nodesOf(boolean core, long count, int floor) {
+        return Math.max(core ? Math.max(count, floor) : count, 0);
+    }
+
+    // A fleet's target capacity, a node to a unit.
+    private static long fleetCapacity(EmrInstanceFleet fleet) {
+        return (long) fleet.getTargetOnDemandCapacity() + fleet.getTargetSpotCapacity();
     }
 
     // Up to count nodes of the group, as long as the list holds fewer than limit, none at an ordinal terminated holds.
@@ -4249,6 +4281,12 @@ public class EmrService implements Resettable, StoredResourceArns, ContainerTear
                     AwsRegions.ec2PrivateIpDnsName(privateIpAddress(group, ordinal), cluster.getRegion()), core,
                     cluster.getNodeBootstrapImages().get(id)));
         }
+    }
+
+    // The core nodes a cluster keeps, however few it asks for: as many as HDFS keeps copies, or as it was provisioned
+    // with where that is fewer.
+    private int coreFloor(EmrCluster cluster) {
+        return Math.min(cluster.getProvisionedCoreNodes(), replication(cluster));
     }
 
     // "Amazon EMR sets this value based on the number of core nodes the cluster is provisioned with": 1 "for clusters
@@ -5217,15 +5255,9 @@ public class EmrService implements Resettable, StoredResourceArns, ContainerTear
     // again. With none, whether it is idle is not known where the looks count and none has been answered since the
     // last that was not, as its idle timeout then waits for one.
     private MetricTarget metricTarget(String accountId, String region, EmrCluster cluster) {
-        Instant now = now();
-        Set<String> work = new HashSet<>(cluster.getWorkRunning());
-        cluster.getWorkUntil().forEach((id, until) -> {
-            if (until.isAfter(now)) {
-                work.add(id);
-            }
-        });
+        Set<String> work = workInHand(cluster);
         boolean steps = EmrClusterLifecycle.RUNNING.equals(cluster.getState());
-        boolean working = steps || work.stream().anyMatch(id -> !ON_CLUSTER_WORK.equals(id));
+        boolean working = working(cluster, work);
         int notebookExecutions = (int) work.stream()
                 .filter(id -> id.startsWith(EmrNotebookExecutionService.ID_PREFIX)).count();
         String key = accountId + "/" + cluster.getId();
@@ -5233,6 +5265,121 @@ public class EmrService implements Resettable, StoredResourceArns, ContainerTear
                 : samplesOnClusterWork(cluster) && (!lastLooks.containsKey(key) || unansweredLooks.contains(key))
                 ? null : Boolean.FALSE;
         return new MetricTarget(accountId, region, snapshotOf(cluster), working, inUse, notebookExecutions);
+    }
+
+    // The work Floci has of the cluster in hand besides its steps, by id: what runs until it says it is done, and what
+    // runs until a time after now.
+    private Set<String> workInHand(EmrCluster cluster) {
+        Instant now = now();
+        Set<String> work = new HashSet<>(cluster.getWorkRunning());
+        cluster.getWorkUntil().forEach((id, until) -> {
+            if (until.isAfter(now)) {
+                work.add(id);
+            }
+        });
+        return work;
+    }
+
+    // Whether Floci has work of the cluster in hand: a step running, or of its work besides its steps, any but what was
+    // last found keeping it busy on its primary node, which a look at the node tells again.
+    private static boolean working(EmrCluster cluster, Set<String> work) {
+        return EmrClusterLifecycle.RUNNING.equals(cluster.getState())
+                || work.stream().anyMatch(id -> !ON_CLUSTER_WORK.equals(id));
+    }
+
+    /**
+     * A cluster managed scaling looks at ({@link EmrManagedScaler}): the account and Region that hold it, its id, and
+     * whether its nodes run YARN, which is then asked what it has of the cluster.
+     */
+    record ScalingTarget(String accountId, String region, String clusterId, boolean yarnNodes) {
+    }
+
+    /**
+     * The clusters managed scaling resizes, of every account, each brought up to date: those running or waiting with a
+     * ManagedScalingPolicy their release has in their Region. "Amazon EMR managed scaling only works with YARN
+     * applications", so not one with Trino alone, which runs no YARN.
+     */
+    List<ScalingTarget> scalingTargets() {
+        List<AccountAwareStorageBackend.AccountEntry<EmrCluster>> stored = call(() -> clusterStore
+                .scanAllAccountEntries(k -> true));
+        List<ScalingTarget> targets = new ArrayList<>();
+        for (AccountAwareStorageBackend.AccountEntry<EmrCluster> entry : stored) {
+            String accountId = entry.accountId();
+            String region = regionOf(entry.value());
+            if (EmrClusterLifecycle.isTerminated(entry.value().getState())
+                    || entry.value().getManagedScalingPolicy() == null) {
+                continue;
+            }
+            RequestScopes.callAs(accountId, region, () -> call(() -> findCluster(entry.key())
+                    .filter(cluster -> scalesManaged(cluster, region))
+                    .map(cluster -> new ScalingTarget(accountId, region, cluster.getId(), yarnNodes(cluster)))))
+                    .ifPresent(targets::add);
+        }
+        return targets;
+    }
+
+    // Whether managed scaling resizes the cluster, in that Region, now: it runs or waits, with a ManagedScalingPolicy
+    // its release has there, and YARN.
+    private static boolean scalesManaged(EmrCluster cluster, String region) {
+        return runsOrWaits(cluster) && cluster.getManagedScalingPolicy() != null
+                && EmrClusterLifecycle.scalesManaged(cluster.getReleaseLabel(), region)
+                && !EmrSparkSteps.trinoAlone(cluster.getReleaseLabel(), cluster.getApplications(), SNAPSHOT_MAPPER);
+    }
+
+    /**
+     * What YARN has of the target's cluster and asks of it, on its primary node, asked without holding the service, as
+     * Docker can take seconds to answer: null where its nodes run no YARN, or its node is not up. Throws where the node
+     * does not answer.
+     */
+    ClusterStorage.YarnDemand yarnDemand(ScalingTarget target) {
+        if (clusterStorage == null || !target.yarnNodes()) {
+            return null;
+        }
+        return RequestScopes.callAs(target.accountId(), target.region(),
+                () -> clusterStorage.yarnDemand(target.clusterId()));
+    }
+
+    /**
+     * Resizes the target's cluster as managed scaling would for its load ({@link EmrManagedScaling}), within its
+     * policy's limits, an instance type's vCPUs being {@code vcpus}' count of them: the load is Floci's work of it in
+     * hand, and where its nodes run YARN, what YARN has of it and asks of it ({@code yarn}). Nothing where it no longer
+     * runs or waits with such a policy, or where its nodes run YARN and its node did not say. A resize reaches its
+     * nodes as one by ModifyInstanceGroups or ModifyInstanceFleet does.
+     */
+    void scaleManaged(ScalingTarget target, ClusterStorage.YarnDemand yarn, Function<String, Optional<Integer>> vcpus) {
+        RequestScopes.runAs(target.accountId(), target.region(), () -> run(() -> {
+            EmrCluster cluster = findCluster(target.clusterId()).orElse(null);
+            if (cluster == null || !scalesManaged(cluster, target.region())) {
+                return;
+            }
+            boolean yarnNodes = yarnNodes(cluster);
+            if (yarnNodes && yarn == null) {
+                return;
+            }
+            boolean working = working(cluster, workInHand(cluster));
+            EmrManagedScaling.Demand demand = EmrManagedScaling.Demand.of(working, yarnNodes ? yarn : null,
+                    yarnNodes ? nodesStarting(cluster, yarn) : 0);
+            if (EmrManagedScaling.resize(cluster, EmrManagedScaling.Limits.of(cluster.getManagedScalingPolicy()),
+                    demand, vcpus, coreFloor(cluster))) {
+                clusterStore.put(cluster.getId(), cluster);
+                resizeNodes(cluster);
+            }
+        }));
+    }
+
+    // Whether the cluster's nodes run YARN: it runs it (see runsYarn), and a step has started its nodes.
+    private boolean yarnNodes(EmrCluster cluster) {
+        return runsYarn(cluster) && cluster.isStorageCreated();
+    }
+
+    // The NodeManagers the cluster asks for that YARN does not have active yet: one on each of its core and task nodes,
+    // those past yarn-max-worker-nodes, which never start, among them, so the containers waiting for them do not ask
+    // for more each minute, and one on its primary node where that works too, the core nodes it runs being the first
+    // of those it asks for (workerNodes).
+    private int nodesStarting(EmrCluster cluster, ClusterStorage.YarnDemand yarn) {
+        boolean primary = primaryWorks(cluster, Math.min(askedNodes(cluster, true), maxWorkerNodes));
+        long asked = askedNodes(cluster, false) + (primary ? 1 : 0);
+        return (int) Math.min(Integer.MAX_VALUE, Math.max(0, asked - yarn.activeNodes()));
     }
 
     /**

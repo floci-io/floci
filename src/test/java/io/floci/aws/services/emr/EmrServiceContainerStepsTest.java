@@ -42,6 +42,7 @@ import java.util.function.Function;
 import static io.floci.aws.services.emr.EmrServiceFixture.ACCOUNT;
 import static io.floci.aws.services.emr.EmrServiceFixture.REGION;
 import static io.floci.aws.services.emr.EmrServiceFixture.cluster;
+import static io.floci.aws.services.emr.EmrServiceFixture.group;
 import static io.floci.aws.services.emr.EmrServiceFixture.stepStates;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -3214,14 +3215,6 @@ class EmrServiceContainerStepsTest {
         fleet.setTargetOnDemandCapacity(onDemand);
         fleet.setTargetSpotCapacity(spot);
         return fleet;
-    }
-
-    private static EmrInstanceGroup group(String type, int count) {
-        EmrInstanceGroup group = new EmrInstanceGroup();
-        group.setInstanceGroupType(type);
-        group.setInstanceType("m5.xlarge");
-        group.setRequestedInstanceCount(count);
-        return group;
     }
 
     // A spark-submit step through command-runner.jar, written for a cluster with YARN.

@@ -381,6 +381,27 @@ public interface ClusterStorage {
     }
 
     /**
+     * What managed scaling reads of YARN on {@code clusterId}'s primary node, once the node is ready: its
+     * ResourceManager's cluster metrics; {@link YarnDemand#NONE} where the node runs no YARN, and null where it is not
+     * running or not ready. Throws where its ResourceManager does not answer, or Docker cannot tell whether it runs.
+     */
+    default YarnDemand yarnDemand(String clusterId) {
+        return YarnDemand.NONE;
+    }
+
+    /**
+     * What YARN has of a cluster and asks of it, as its ResourceManager's cluster metrics give it: its applications
+     * pending and running, its containers pending and the memory they ask for, in MB, and the memory its NodeManagers
+     * have, in MB, and how many of them are active.
+     */
+    record YarnDemand(int appsPending, int appsRunning, int containersPending, long pendingMB, long totalMB,
+                      int activeNodes) {
+
+        /** No YARN on the node. */
+        public static final YarnDemand NONE = new YarnDemand(0, 0, 0, 0, 0, 0);
+    }
+
+    /**
      * What EMR's CloudWatch metrics read on {@code clusterId}'s primary node, once the node is ready, for the window
      * from {@code from}, inclusive, to {@code to}, exclusive; {@link OnClusterMetrics#NONE} where no node runs, and
      * null where the node is not running or not ready, as EMR reports nothing of a cluster it cannot reach. Throws

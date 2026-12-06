@@ -274,6 +274,34 @@ values other than these, it results in a validation error." One outside the mode
 framework's `ValidationException`, and another with `ValidationException` in Floci's wording, as the guide gives none.
 The policy is kept and given back as written.
 
+With a managed scaling policy, Floci resizes a `RUNNING` or `WAITING` cluster's core and task nodes once a minute, as
+the Management Guide's "Using managed scaling in Amazon EMR" has it: "If the cluster does not have any load, then Amazon
+EMR cancels the addition of new instances from a previous evaluation and performs scale-down operations. If the cluster
+has a heavy load, Amazon EMR cancels the removal of instances and performs scale-up operations." Scaling up, core nodes
+are added until `MaximumCoreCapacityUnits` and the rest as task nodes, and On-Demand ones until
+`MaximumOnDemandCapacityUnits` and the rest on Spot, both limits defaulting to `MaximumCapacityUnits`. Scaling down,
+"managed scaling removes task nodes and then removes core nodes", never below `MinimumCapacityUnits`, and never below
+the copies HDFS keeps for core nodes. A cluster outside its limits, as under a policy that lowers them, is brought
+within them first, whatever its load; under a maximum below the copies HDFS keeps, the core nodes stay at those copies,
+as EMR documents no error for such a policy. Managed scaling is available "with Amazon EMR versions 5.30.0 and higher
+(except for Amazon EMR 6.0.0)", and from 6.14.0 in the eight Regions where auto-termination comes then; a policy on
+another release is kept and resizes nothing. A cluster with Trino alone, which runs no YARN, is not resized, as "Amazon
+EMR managed scaling only works with YARN applications".
+
+What load is, and how much, is Floci's reading. In the `docker` mode, once a step has started a cluster's nodes, its
+ResourceManager's cluster metrics say: an application pending or running is load, and containers waiting want as many
+nodes as the memory they ask for fills at an active NodeManager's memory, less the nodes asked for that YARN does not
+have yet, those past `yarn-max-worker-nodes` among them, which never start (see **Known limitations**), so the cluster
+grows once by what the containers want rather than each minute up to its maximum. A cluster whose primary node does not
+answer is not resized that minute. Otherwise, and in the `immediate` mode, a step running, or a notebook execution or
+session that has not ended, is load that keeps the nodes, and nothing asks for more. A unit is a node for `Instances`,
+and for `InstanceFleetUnits`, as a fleet's unit is a node in Floci (see **Known limitations**); for `VCPU` each node
+counts its instance type's vCPUs, as for the capacity metrics, a fleet's node those of the fleet's first instance type,
+which Floci gives its instances, and a cluster with a type whose vCPUs are not known is not resized. Nodes are added to
+the first group or fleet the order allows and removed from the last. A cluster of instance groups whose task nodes are
+all On-Demand gets no Spot task group, where EMR "creates a task group using Spot Instances when needed". The
+`ScalingStrategy` and `UtilizationPerformanceIndex` change nothing, as the guide gives no formula for them.
+
 An `AutoTerminationPolicy`, given to `RunJobFlow` or put with `PutAutoTerminationPolicy`, ends a cluster once it has
 been idle for its `IdleTimeout`, or for an hour where the policy gives none ("Idle timeout defaults to 60 minutes (one
 hour) when you don't specify an amount"), as the Management Guide says: "When a cluster's idle time equals the
@@ -1509,6 +1537,7 @@ its `STARTING` event, has its events sent after the rest of that call's.
 |---|---|---|
 | `FLOCI_SERVICES_EMR_ENABLED` | `true` | Enable or disable the service |
 | `FLOCI_SERVICES_EMR_CLOUDWATCH_METRICS_ENABLED` | `true` | Publish the `AWS/ElasticMapReduce` metrics of every running or waiting cluster every five minutes; see [CloudWatch metrics](#cloudwatch-metrics) |
+| `FLOCI_SERVICES_EMR_MANAGED_SCALING_ENABLED` | `true` | Resize the core and task nodes of every running or waiting cluster with a `ManagedScalingPolicy` once a minute, within its limits; see [Cluster lifecycle](#cluster-lifecycle) |
 | `FLOCI_SERVICES_EMR_DEFAULT_RELEASE_LABEL` | `emr-7.5.0` | The release label of a cluster created without one; see [Release catalogue](#release-catalogue) |
 | `FLOCI_SERVICES_EMR_CLUSTER_STARTUP_DELAY_SECONDS` | `0` | Seconds a new cluster takes to be ready to run steps, the first half `STARTING` and the second `BOOTSTRAPPING`; `0` makes it ready as soon as it is created |
 | `FLOCI_SERVICES_EMR_STEP_DURATION_SECONDS` | `0` | Seconds a step stays `RUNNING` before it completes; `0` completes it as soon as it starts |

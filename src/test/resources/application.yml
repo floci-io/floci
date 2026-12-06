@@ -290,6 +290,7 @@ floci:
       enabled: true
     emr:
       enabled: true
+      managed-scaling-enabled: false   # tests scale themselves, so no tick resizes another test's cluster behind its back
     wafv2:
       enabled: true
     scheduler:
