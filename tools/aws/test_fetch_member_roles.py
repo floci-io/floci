@@ -539,3 +539,49 @@ def test_the_vendored_sources_hold_exactly_the_declared_members():
     vendored = json.loads(f.output("rds").read_text(encoding="utf-8"))
     assert [(item["endpoint"], item["service"]) for item in vendored["previews"]] == [
         ("rds-preview.us-east-2.amazonaws.com", "rds-preview")]
+    # An RDS option setting's Value names a role where its Name is IAM_ROLE_ARN, by the SQL Server Audit page's table.
+    assert [(item["type"], item["member"], item["when"]) for item in vendored["members"]] == [
+        ("OptionSetting", "Value", {"Name": "IAM_ROLE_ARN"})]
+
+
+SETTING_PAGE = API + "API_Setting.html"
+AUDIT_PAGE = GUIDE + "audit.html"
+SETTING_PAGES = {
+    SETTING_PAGE: api(entry("svc-Type-Setting-Name", "Name", "The name of the setting."),
+                      entry("svc-Type-Setting-Value", "Value", "The current value of the setting.")),
+    AUDIT_PAGE: guide("Audit", '<div class="table-container" id="audit-settings"><div class="table-contents"><table>'
+                               '<thead><tr><th>Option setting</th><th>Valid values</th><th>Description</th></tr></thead>'
+                               '<tr><td tabindex="-1"><code class="code">IAM_ROLE_ARN</code></td><td>An ARN.</td>'
+                               '<td tabindex="-1">The ARN of the IAM role that grants access to the bucket. For more '
+                               'information, see <a href="arns.html">ARNs</a>.</td></tr>'
+                               '<tr><td tabindex="-1"><code class="code">S3_BUCKET_ARN</code></td><td>An ARN.</td>'
+                               '<td tabindex="-1">The ARN of the bucket.</td></tr></table></div></div>'),
+}
+
+
+def setting_declaration(**changes) -> dict:
+    return {"type": "Setting", "member": "Value", "reads": "namesRole", "page": SETTING_PAGE,
+            "entry": "svc-Type-Setting-Value", "says": r"The current value of the setting\.",
+            "when": {"member": "Name", "value": "IAM_ROLE_ARN", "page": AUDIT_PAGE, "table": "audit-settings",
+                     "says": r"The ARN of the IAM role that grants access to the bucket\.", **changes}}
+
+
+def test_a_value_a_guide_s_table_describes_is_read_with_its_row_s_sentence(monkeypatch):
+    monkeypatch.setattr(f, "DECLARATIONS", {"svc": (setting_declaration(),)})
+    built = f.build("svc", SETTING_PAGES.__getitem__)
+    (member,) = built["members"]
+    assert (member["type"], member["when"], member["whenPage"], member["whenSentence"]) == (
+        "Setting", {"Name": "IAM_ROLE_ARN"}, AUDIT_PAGE, "The ARN of the IAM role that grants access to the bucket.")
+    assert AUDIT_PAGE in built["_source"]["pages"] and "(whenSentence)" in built["_source"]["note"]
+
+
+@pytest.mark.parametrize("changes, refusal", [
+    ({"value": "ROLE_ARN"}, "0 rows for ROLE_ARN, not one"),
+    ({"table": "other-settings"}, "has no table other-settings"),
+    # A row whose description does not say what the member names is not read.
+    ({"value": "S3_BUCKET_ARN"}, "not once"),
+])
+def test_a_value_a_guide_s_table_does_not_give_or_describe_so_is_refused(monkeypatch, changes, refusal):
+    monkeypatch.setattr(f, "DECLARATIONS", {"svc": (setting_declaration(**changes),)})
+    with pytest.raises(ValueError, match=refusal):
+        f.build("svc", SETTING_PAGES.__getitem__)

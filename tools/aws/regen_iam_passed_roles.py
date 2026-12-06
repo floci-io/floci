@@ -54,13 +54,10 @@ configuration.
 
 Only the namespaces in `NAMESPACES` are read, and in them every operation the reference lists with
 `iam:PassRole`, whether Floci serves it or not, so an operation Floci adds is checked from the
-start. Each of those operations ends up in exactly one of three places, and generation fails on an
-operation that would end up in none:
+start. Each of those operations ends up in exactly one of two places, and generation fails on an
+operation that would end up in neither:
 
 - `roles`: the members it reads, each with the service its role is passed to.
-- `byHand`: operations `PassedRoles` reads itself, because their roles are not a request member: an
-  instance profile's roles, a task definition's, a launch template's, or one that depends on the
-  resource the request names. `PassedRolesCoverageTest` holds the two lists to each other.
 - `notRead`: operations whose request names no role this table can read, each with its reason.
 
 The Service Reference is live rather than a pinned dependency, so a fresh generation is not
@@ -163,12 +160,6 @@ OPERATION_RE = re.compile(r"^[a-z0-9-]+:[A-Za-z][A-Za-z0-9]{0,127}$")
 SERVICE_RE = re.compile(r"^[a-z0-9][a-z0-9.-]*$")
 
 BODY_LOCATIONS = (None, "")
-
-# Operations PassedRoles reads itself, and what it reads.
-BY_HAND = {
-    "rds:ModifyOptionGroup": "the role each option takes in its IAM_ROLE_ARN setting",
-}
-
 
 NO_ROLE_MEMBER = "no member of the request names a role"
 # For an operation no botocore release models, as a legacy one the SDKs dropped.
@@ -276,9 +267,12 @@ NOT_READ = {
 # policy names the service it is for ("you must create a CodePipeline service role for your pipeline", "Amazon ECS task
 # execution IAM role"), or gives a service the reference passes roles to as that of a preview environment its own
 # endpoint serves (`previews`: "To create an instance in the Database Preview Environment using the RDS API or the AWS
-# CLI, use the following endpoint. rds-preview.us-east-2.amazonaws.com"), which a request Floci serves passes none to;
-# tools/aws/fetch_member_roles.py vendors those pages and `vendored_named_roles`, `vendored_role`, `vendored_service`
-# and `preview_services` read them. And granted for Auto Scaling too: its API reference describes each member naming a
+# CLI, use the following endpoint. rds-preview.us-east-2.amazonaws.com"), which a request Floci serves passes none to,
+# or that a member names one only where another member of the structure holding it holds a value a guide's table
+# describes so (`when`: RDS's option setting IAM_ROLE_ARN, "The ARN of the IAM role that grants access to the S3 bucket
+# where you want to store your audit logs");
+# tools/aws/fetch_member_roles.py vendors those pages and `vendored_named_roles`, `vendored_role`, `vendored_service`,
+# `vendored_when` and `preview_services` read them. And granted for Auto Scaling too: its API reference describes each member naming a
 # launch template or the instance a launch configuration is made from, its user guide has the permission "needed on the
 # IAM identity (user or role) that creates or updates an Auto Scaling group using a launch template that specifies an
 # instance profile", with a policy letting the role go to ec2, and names the calls checking it, "When a user calls the
@@ -919,9 +913,13 @@ def vendored_when(operation: str, path: str, models: dict[str, dict]) -> dict[st
     `AttributeName` is one of the delivery status roles; empty for a member read whatever the request holds. Both are
     the request's own members, and the other one goes by the name it has on the wire, unless the entry reads the other
     one from the resource a member of the request names (`heldBy`, see `vendored_held_by`), as an update of a launch
-    constraint goes by the constraint's Type, by the name its API gives it. PassedRoles reads the member while every
-    member the result names holds one of its values, so entries reading it beside more than one other member, or one
-    of them reading it whatever the request holds, are refused rather than read as narrower."""
+    constraint goes by the constraint's Type, by the name its API gives it. For a member an entry gives by the type
+    holding it, the other member is a string member of that type, read beside it in each structure of the type the
+    request holds, as an option setting's `Value` names a role where its `Name` is IAM_ROLE_ARN; the member is then the
+    path's last step, a member of its own rather than a list's elements or a map's values, so the structure holding
+    each value is the one the path reaches before it. PassedRoles reads the member while every member the result
+    names holds one of its values, so entries reading it beside more than one other member, or one of them reading it
+    whatever the request holds, are refused rather than read as narrower."""
     name = operation.split(":", 1)[1]
     found: dict[str, set[str]] = {}
     always = False
@@ -930,8 +928,10 @@ def vendored_when(operation: str, path: str, models: dict[str, dict]) -> dict[st
         if walked is None:
             continue
         owner, member, _shape = walked
+        own = PATH_STEP_RE.fullmatch(path) is not None
         for entry in _role_source(namespace_of(operation)):
-            if entry["member"] != member or entry.get("operation") != name:
+            if entry["member"] != member or (entry.get("operation") != name if own or "operation" in entry
+                                             else entry.get("type") != owner):
                 continue
             if "when" not in entry:
                 always = True
@@ -939,6 +939,17 @@ def vendored_when(operation: str, path: str, models: dict[str, dict]) -> dict[st
             if "rest-xml" in protocols(model):
                 raise ValueError(f"{operation}: the role at {path} is read beside another member, which PassedRoles "
                                  f"does not do in an XML body")
+            if "type" in entry:
+                held = model["shapes"][owner].get("members", {})
+                last = PATH_STEP_RE.fullmatch(path.rsplit(".", 1)[-1])
+                for other, value in entry["when"].items():
+                    if last is None or last["into"] or other not in held \
+                            or model["shapes"][held[other]["shape"]]["type"] != "string":
+                        raise ValueError(f"{operation}: the role at {path} is read when {other} holds {value!r}, but "
+                                         f"only a string member of the structure holding a member of its own is read "
+                                         f"so, beside it")
+                    found.setdefault(serialized_name(other, held[other], model), set()).add(value)
+                continue
             spec = model["operations"][name].get("input") or {}
             held = model["shapes"].get(spec.get("shape"), {}).get("members", {})
             for other, value in entry["when"].items():
@@ -1158,8 +1169,6 @@ def entry_for(operation: str, passed_to: list[str], models: dict[str, dict],
               passed: dict[str, list[str]] | None = None) -> dict:
     """What the file says for one operation, from its services, the models of its namespace and the services the
     reference passes each operation's roles to (`passed`)."""
-    if operation in BY_HAND:
-        return {"passedTo": passed_to, "byHand": BY_HAND[operation]}
     name = operation.split(":", 1)[1]
     if operation in NOT_READ:
         return {"passedTo": passed_to, "notRead": NOT_READ[operation]}
@@ -1193,8 +1202,8 @@ def entry_for(operation: str, passed_to: list[str], models: dict[str, dict],
                  or path not in pipelines and passed_elsewhere(operation, path, served, models, passed)]:
         members.pop(path)
     if not members:
-        raise ValueError(f"{operation}: no request member names a role; read it by hand (BY_HAND), name the member "
-                         f"in a vendored role source (ROLE_SOURCES) or say why it is not read (NOT_READ)")
+        raise ValueError(f"{operation}: no request member names a role; name the member in a vendored role source "
+                         f"(ROLE_SOURCES) or say why it is not read (NOT_READ)")
     roles = []
     for path in sorted(members):
         role: dict = {"member": path}
@@ -1284,7 +1293,7 @@ def _unmatched_corrections(covered: dict[str, dict], namespaces: dict[str, list[
     """A vendored role (`ROLE_SOURCES`) that no operation it applies to has, so none outlives its member."""
     found: dict[str, set[str]] = {}
     for operation in covered:
-        if operation in BY_HAND or operation in NOT_READ:
+        if operation in NOT_READ:
             continue
         name = operation.split(":", 1)[1]
         namespace = namespace_of(operation)
@@ -1321,12 +1330,9 @@ def _unmatched_corrections(covered: dict[str, dict], namespaces: dict[str, list[
 def _check_overrides(covered: dict[str, dict]) -> None:
     """Every correction names an operation the reference lists with iam:PassRole, so none outlives it."""
     stale = []
-    for table_name, table in (("BY_HAND", BY_HAND), ("NOT_READ", NOT_READ)):
-        for key in table:
-            if key not in covered:
-                stale.append(f"{table_name} names {key}, which the reference does not list with iam:PassRole")
-    overlap = set(BY_HAND) & set(NOT_READ)
-    stale += [f"{operation} is both read by hand and not read" for operation in sorted(overlap)]
+    for key in NOT_READ:
+        if key not in covered:
+            stale.append(f"NOT_READ names {key}, which the reference does not list with iam:PassRole")
     if stale:
         raise ValueError("; ".join(stale))
 
@@ -1374,9 +1380,9 @@ def validate(document: dict) -> list[str]:
         if not OPERATION_RE.match(operation) or namespace_of(operation) not in namespaces:
             problems.append(f"{operation!r} is not an operation of a namespace the file reads")
             continue
-        kinds = [kind for kind in ("roles", "byHand", "notRead") if kind in entry]
+        kinds = [kind for kind in ("roles", "notRead") if kind in entry]
         if len(kinds) != 1:
-            problems.append(f"{operation} is not exactly one of roles, byHand and notRead")
+            problems.append(f"{operation} is not exactly one of roles and notRead")
             continue
         passed_to = entry.get("passedTo")
         if not isinstance(passed_to, list) or not all(isinstance(s, str) and SERVICE_RE.match(s) for s in passed_to):
@@ -1417,6 +1423,11 @@ def validate(document: dict) -> list[str]:
                              "pipeline", "when", "document", "heldBy", "instance", "unless", "exceptRoles",
                              "launchTemplate", "default"}
                     or ("heldBy" in role and "when" not in role and "default" not in role)
+                    # A resource is named by the request itself, and a member of a structure the request holds is
+                    # read beside that structure's own members, so it is a member of its own (see vendored_when).
+                    or ("heldBy" in role and PATH_STEP_RE.fullmatch(path) is None)
+                    or ("when" in role and "." in path
+                        and re.fullmatch(r"[A-Za-z][A-Za-z0-9_]*", path.rsplit(".", 1)[-1]) is None)
                     or not isinstance(role.get("heldBy", "m"), str)
                     or PATH_STEP_RE.fullmatch(role.get("heldBy", "m")) is None
                     or len(held) > 1 or role.get("instance", True) is not True

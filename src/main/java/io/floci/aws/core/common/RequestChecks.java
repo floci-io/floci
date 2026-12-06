@@ -29,8 +29,7 @@ public final class RequestChecks {
     /**
      * The checks a JSON request for {@code operation}, as {@code <namespace>:<Operation>}, needs in the partition,
      * Region and account given, {@code stored} finding what it names by name ({@link StoredResourceArns}); none for an
-     * operation the request-resource table does not read. A role given by name is the account's of that name. An
-     * operation passing roles read by hand, from a request of its own, is not read here, and fails, as does a tagged
+     * operation the request-resource table does not read. A role given by name is the account's of that name. A tagged
      * request whose tags need any one of several tagging actions ({@link TagOnCreate.Tagging#anyTagging}), which no
      * list of checks that must all pass can say.
      */
@@ -87,8 +86,7 @@ public final class RequestChecks {
      * {@code iam:PassRole} on each role a JSON request for {@code operation} passes (the table is keyed by operation,
      * as the Service Reference lists it, not by the action it is authorized as), with {@code iam:PassedToService} where AWS names the service ({@link PassedRoles}), the
      * roles found by {@code roles} in the partition, Region and account given; without it a role given by name is the
-     * account's of that name and a resource holding roles holds none. An operation passing roles read by hand from a
-     * request of its own, and not from a body, fails.
+     * account's of that name and a resource holding roles holds none.
      */
     public static List<Check> passedRoles(String operation, JsonNode body, String partition, String region,
                                           String accountId, PassedRoleLookups roles) {

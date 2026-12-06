@@ -67,15 +67,18 @@ class RequestChecksTest {
                 .map(RequestChecks.Check::resource).toList());
     }
 
-    /** An operation whose passed roles are read by hand, from a request of its own, is refused rather than misread. */
+    /**
+     * An option group's role is read from a body as from a request of its own: the value of each option's
+     * {@code IAM_ROLE_ARN} setting, and not that of a setting of another name beside it.
+     */
     @Test
-    void anOperationPassingRolesReadByHandIsNotReadFromABody() {
-        IllegalArgumentException refused = assertThrows(IllegalArgumentException.class,
-                () -> checks("rds:ModifyOptionGroup", "{\"OptionGroupName\":\"g\",\"OptionsToInclude\":[{"
-                        + "\"OptionName\":\"SQLSERVER_BACKUP_RESTORE\",\"OptionSettings\":[{\"Name\":\"IAM_ROLE_ARN\","
-                        + "\"Value\":\"arn:aws:iam::000000000000:role/r\"}]}]}"));
-        assertEquals("rds:ModifyOptionGroup passes roles read by hand, from a request of its own",
-                refused.getMessage());
+    void anOptionGroupPassesTheRoleItsIamRoleSettingHoldsFromABody() throws Exception {
+        String role = "arn:aws:iam::000000000000:role/r";
+        assertEquals(List.of(role), checks("rds:ModifyOptionGroup", "{\"OptionGroupName\":\"g\",\"OptionsToInclude\":[{"
+                + "\"OptionName\":\"SQLSERVER_AUDIT\",\"OptionSettings\":[{\"Name\":\"S3_BUCKET_ARN\","
+                + "\"Value\":\"arn:aws:iam::000000000000:role/bucket\"},{\"Name\":\"IAM_ROLE_ARN\",\"Value\":\"" + role
+                + "\"}]}]}").stream().filter(check -> check.action().equals("iam:PassRole"))
+                .map(RequestChecks.Check::resource).toList());
     }
 
     /**

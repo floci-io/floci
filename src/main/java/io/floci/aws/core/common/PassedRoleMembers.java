@@ -71,7 +71,9 @@ final class PassedRoleMembers {
      * source gives it. A member with {@code when} names a role only while each other member of the request it gives
      * holds one of its values, as SNS's {@code AttributeValue} does when its {@code AttributeName} is a delivery status
      * role, or, with {@code heldBy}, while the resource the request names in that member holds one, as a launch
-     * constraint's update goes by the constraint's type. A member with {@code document} holds a JSON document whose
+     * constraint's update goes by the constraint's type; a member of a structure the request holds names one only where
+     * that structure's other members hold them, as an option setting's {@code Value} where its {@code Name} is
+     * {@code IAM_ROLE_ARN}. A member with {@code document} holds a JSON document whose
      * keys name the roles, as a launch constraint's {@code Parameters} does by {@code RoleArn} or
      * {@code LocalRoleName}. A member naming an EC2 instance ({@code instance}) passes the roles of the instance's
      * profile, and one naming a launch template ({@code launchTemplate}) those of the template's, its
@@ -87,6 +89,15 @@ final class PassedRoleMembers {
                   Pipeline pipeline, Map<String, Set<String>> when, String heldBy, List<DocumentKey> document,
                   boolean instance, Set<String> unless, Set<String> exceptRoles, LaunchTemplate launchTemplate,
                   Default fallback) {
+
+        /**
+         * Whether the member's condition is read beside it in each structure of the request holding it, rather than in
+         * the request itself: a member of such a structure, as an option setting's {@code Value} names a role only where
+         * the setting's {@code Name} is {@code IAM_ROLE_ARN}. The member is then one of its own, the path's last step.
+         */
+        boolean inHolder() {
+            return !when.isEmpty() && steps.size() > 1;
+        }
     }
 
     /**
@@ -129,8 +140,8 @@ final class PassedRoleMembers {
                     String alsoRouteKey) {
     }
 
-    /** The file: the members of each operation read from it, and the operations read by hand. */
-    record Table(Map<String, List<Member>> members, Set<String> byHand, Set<String> notRead,
+    /** The file: the members of each operation read from it, and the operations it says are not read. */
+    record Table(Map<String, List<Member>> members, Set<String> notRead,
                  Set<String> namespaces, Set<String> notCovered, Set<String> otherNamespaces) {
     }
 
@@ -158,13 +169,10 @@ final class PassedRoleMembers {
             throw new IllegalStateException(RESOURCE_NAME + " carries no operations");
         }
         Map<String, List<Member>> members = new LinkedHashMap<>();
-        Set<String> byHand = new LinkedHashSet<>();
         Set<String> notRead = new LinkedHashSet<>();
         operations.properties().forEach(operation -> {
             JsonNode entry = operation.getValue();
-            if (entry.has("byHand")) {
-                byHand.add(operation.getKey());
-            } else if (entry.has("notRead")) {
+            if (entry.has("notRead")) {
                 notRead.add(operation.getKey());
             } else if (entry.path("roles").isArray() && !entry.path("roles").isEmpty()) {
                 List<Member> roles = new ArrayList<>();
@@ -176,7 +184,7 @@ final class PassedRoleMembers {
                 throw new IllegalStateException(RESOURCE_NAME + " says nothing usable for " + operation.getKey());
             }
         });
-        return new Table(Map.copyOf(members), Set.copyOf(byHand), Set.copyOf(notRead),
+        return new Table(Map.copyOf(members), Set.copyOf(notRead),
                 Set.copyOf(document.path("namespaces").propertyStream().map(Map.Entry::getKey).toList()),
                 Set.copyOf(document.path("notCovered").propertyStream().map(Map.Entry::getKey).toList()),
                 Set.copyOf(document.path("otherNamespaces").valueStream().map(JsonNodes::asText).toList()));
@@ -194,6 +202,13 @@ final class PassedRoleMembers {
         JsonNode pipeline = role.path("pipeline");
         JsonNode template = role.path("launchTemplate");
         JsonNode fallback = role.path("default");
+        // A member of a structure the request holds is read beside that structure's own members, so it is one of its
+        // own, and a resource is named by the request itself.
+        if (steps.size() > 1 && (role.path("when").isObject() && steps.get(steps.size() - 1).into() != Into.NONE
+                || role.hasNonNull("heldBy"))) {
+            throw new IllegalStateException(RESOURCE_NAME + " reads " + operation + " at " + path
+                    + " beside a structure or resource it cannot be read beside");
+        }
         // A form carries no OpenAPI definition and no pipeline configuration.
         Pattern queryKeys = openApi.isObject() || pipeline.isObject() ? null : queryKeys(steps);
         if (template.isObject() && queryKeys != null) {

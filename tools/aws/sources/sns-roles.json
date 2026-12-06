@@ -14,7 +14,7 @@
     ],
     "fetcher": "tools/aws/fetch_member_roles.py",
     "retrieved": "2026-12-06",
-    "note": "Each member's description on its API reference page, copied as it stands, and the sentence of it saying what the member names (sentence), with the sentence of another page or entry it joins (guideSentence): a member naming no role the request passes (passesNone), one naming a role the rule does not read (namesRole), or one whose role goes to the services the trust policies on its role's page name (trustedBy), with that page's title and its sentence joining the description. A member naming a role only when another member of the request holds the value its entry lists (when)."
+    "note": "Each member's description on its API reference page, copied as it stands, and the sentence of it saying what the member names (sentence), with the sentence of another page or entry it joins (guideSentence): a member naming no role the request passes (passesNone), one naming a role the rule does not read (namesRole), or one whose role goes to the services the trust policies on its role's page name (trustedBy), with that page's title and its sentence joining the description. A member naming a role only when another member of the request, or of the structure holding it, holds the value its entry lists or a guide's table describes (when, whenSentence)."
   },
   "members": [
     {

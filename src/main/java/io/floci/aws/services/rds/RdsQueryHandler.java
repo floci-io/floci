@@ -2166,20 +2166,18 @@ public class RdsQueryHandler {
     }
 
     /**
-     * Parses {@code OptionsToInclude.OptionConfiguration.N.*} (and the legacy
-     * {@code OptionsToInclude.member.N.*} encoding older SDKs emit).
+     * Parses {@code OptionsToInclude.OptionConfiguration.N.*}, and the generic {@code OptionsToInclude.member.N.*} and
+     * bare encodings, as every Query list is read ({@link AwsQueryLists}): every N, in order, past a gap too, as IAM
+     * reads the roles the option settings pass. An option naming no {@code OptionName} is left out.
      */
     private static List<OptionGroupOption> parseOptionConfigurations(
             MultivaluedMap<String, String> params) {
         List<OptionGroupOption> options = new ArrayList<>();
-        for (String prefix : List.of("OptionsToInclude.OptionConfiguration",
-                "OptionsToInclude.member")) {
-            for (int n = 1; ; n++) {
-                String base = prefix + "." + n + ".";
-                String optionName = params.getFirst(base + "OptionName");
-                if (optionName == null) {
-                    break;
-                }
+        for (AwsQueryLists.IndexedMember member
+                : AwsQueryLists.members(params, "OptionsToInclude", "OptionConfiguration")) {
+            String base = member.prefix() + ".";
+            String optionName = params.getFirst(base + "OptionName");
+            if (optionName != null) {
                 OptionGroupOption option = new OptionGroupOption(optionName);
                 option.setOptionVersion(params.getFirst(base + "OptionVersion"));
                 String port = params.getFirst(base + "Port");
@@ -2202,17 +2200,18 @@ public class RdsQueryHandler {
         return options;
     }
 
+    /**
+     * An option's {@code OptionSettings}, read as {@link #parseOptionConfigurations} reads the options: every setting,
+     * past a gap too, the last of a name winning; a setting naming no {@code Name} is left out.
+     */
     private static Map<String, String> parseOptionSettings(
             MultivaluedMap<String, String> params, String optionPrefix) {
         Map<String, String> settings = new LinkedHashMap<>();
-        for (String prefix : List.of("OptionSettings.OptionSetting", "OptionSettings.member")) {
-            for (int n = 1; ; n++) {
-                String settingName = params.getFirst(optionPrefix + prefix + "." + n + ".Name");
-                if (settingName == null) {
-                    break;
-                }
-                settings.put(settingName,
-                        params.getFirst(optionPrefix + prefix + "." + n + ".Value"));
+        for (AwsQueryLists.IndexedMember setting
+                : AwsQueryLists.members(params, optionPrefix + "OptionSettings", "OptionSetting")) {
+            String settingName = params.getFirst(setting.prefix() + ".Name");
+            if (settingName != null) {
+                settings.put(settingName, params.getFirst(setting.prefix() + ".Value"));
             }
         }
         return settings;

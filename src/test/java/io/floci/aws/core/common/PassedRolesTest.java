@@ -521,26 +521,22 @@ class PassedRolesTest {
 
     @Test
     void anOptionGroupPassesTheRoleEachOptionTakesInItsIamRoleSettingToRds() {
-        String backup = "OptionsToInclude.OptionConfiguration.1.";
-        String audit = "OptionsToInclude.OptionConfiguration.2.";
-        String legacy = "OptionsToInclude.member.1.";
-        // Read as the handler reads it: both list forms, up to the first gap, and a setting named twice
-        // as its last value.
-        assertEquals(List.of(passed("audit", RDS), passed("legacy", RDS)), PassedRoles.of("rds:ModifyOptionGroup",
-                form("OptionGroupName=g&" + backup + "OptionName=SQLSERVER_BACKUP_RESTORE&" + backup
-                        + "OptionSettings.OptionSetting.2.Name=IAM_ROLE_ARN&" + backup
-                        + "OptionSettings.OptionSetting.2.Value=" + ROLES + "after-gap&" + audit
-                        + "OptionName=SQLSERVER_AUDIT&" + audit + "OptionSettings.OptionSetting.1.Name=S3_BUCKET_ARN&"
-                        + audit + "OptionSettings.OptionSetting.1.Value=" + ROLES + "bucket&" + audit
-                        + "OptionSettings.OptionSetting.2.Name=IAM_ROLE_ARN&" + audit
-                        + "OptionSettings.OptionSetting.2.Value=" + ROLES + "first&" + audit
-                        + "OptionSettings.member.1.Name=IAM_ROLE_ARN&" + audit + "OptionSettings.member.1.Value="
-                        + ROLES + "audit&" + legacy + "OptionName=SQLSERVER_BACKUP_RESTORE&" + legacy
-                        + "OptionSettings.member.1.Name=IAM_ROLE_ARN&" + legacy + "OptionSettings.member.1.Value="
-                        + ROLES + "legacy&OptionsToInclude.OptionConfiguration.4.OptionName=SQLSERVER_AUDIT&"
-                        + "OptionsToInclude.OptionConfiguration.4.OptionSettings.OptionSetting.1.Name=IAM_ROLE_ARN&"
-                        + "OptionsToInclude.OptionConfiguration.4.OptionSettings.OptionSetting.1.Value=" + ROLES
-                        + "option-after-gap"), LOOKUPS));
+        String audit = "OptionsToInclude.OptionConfiguration.1.OptionSettings.OptionSetting.";
+        String backup = "OptionsToInclude.member.2.OptionSettings.member.";
+        // Each setting named IAM_ROLE_ARN passes its value, in either list form, one after a gap included; a setting of
+        // another name passes nothing.
+        assertEquals(List.of(passed("audit", RDS), passed("after-gap", RDS), passed("backup", RDS)),
+                PassedRoles.of("rds:ModifyOptionGroup", form("OptionGroupName=g&"
+                        + "OptionsToInclude.OptionConfiguration.1.OptionName=SQLSERVER_AUDIT&"
+                        + audit + "1.Name=S3_BUCKET_ARN&" + audit + "1.Value=" + ROLES + "bucket&"
+                        + audit + "2.Name=IAM_ROLE_ARN&" + audit + "2.Value=" + ROLES + "audit&"
+                        + audit + "4.Name=IAM_ROLE_ARN&" + audit + "4.Value=" + ROLES + "after-gap&"
+                        + "OptionsToInclude.member.2.OptionName=SQLSERVER_BACKUP_RESTORE&"
+                        + backup + "1.Name=IAM_ROLE_ARN&" + backup + "1.Value=" + ROLES + "backup"), LOOKUPS));
+        assertEquals(List.of(passed("audit", RDS)), PassedRoles.of("rds:ModifyOptionGroup", json("{\"OptionGroupName\":"
+                + "\"g\",\"OptionsToInclude\":[{\"OptionName\":\"SQLSERVER_AUDIT\",\"OptionSettings\":[{\"Name\":"
+                + "\"S3_BUCKET_ARN\",\"Value\":\"" + ROLES + "bucket\"},{\"Name\":\"IAM_ROLE_ARN\",\"Value\":\"" + ROLES
+                + "audit\"}]}]}"), LOOKUPS));
     }
 
     @Test

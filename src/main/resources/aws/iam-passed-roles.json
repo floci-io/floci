@@ -1292,7 +1292,9 @@
     "rds:ModifyDBProxy": {"passedTo": ["rds"], "roles": [
       {"member": "RoleArn", "passedTo": "rds"}
     ]},
-    "rds:ModifyOptionGroup": {"passedTo": ["rds"], "byHand": "the role each option takes in its IAM_ROLE_ARN setting"},
+    "rds:ModifyOptionGroup": {"passedTo": ["rds"], "roles": [
+      {"member": "OptionsToInclude[OptionConfiguration].OptionSettings[OptionSetting].Value", "passedTo": "rds", "when": {"Name": ["IAM_ROLE_ARN"]}}
+    ]},
     "rds:RemoveRoleFromDBCluster": {"passedTo": ["rds"], "roles": [
       {"member": "RoleArn", "passedTo": "rds"}
     ]},

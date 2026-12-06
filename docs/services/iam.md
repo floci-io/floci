@@ -3399,9 +3399,10 @@ role each passes:
   role, `MonitoringRoleArn`, there too. They, `RestoreDBInstanceFromDBSnapshot` and
   `RestoreDBInstanceToPointInTime` pass the directory role `DomainIAMRoleName` names, checked on the
   ARN IAM holds it under, since the name carries no path. `CreateDBCluster` and the two cluster
-  restores pass each role in `AssociatedRoles`, and `ModifyOptionGroup` passes the role each option
-  it includes takes in its `IAM_ROLE_ARN` setting, as SQL Server's native backup and audit options
-  do. **DMS:** `CreateEndpoint` and `ModifyEndpoint` pass `ServiceAccessRoleArn` and the role
+  restores pass each role in `AssociatedRoles`, and `ModifyOptionGroup` passes the `Value` of each
+  option setting whose `Name` is `IAM_ROLE_ARN`, the setting SQL Server's audit and native backup
+  options take their role in ("The ARN of the IAM role that grants access to the S3 bucket where you
+  want to store your audit logs."), for every option the request includes. **DMS:** `CreateEndpoint` and `ModifyEndpoint` pass `ServiceAccessRoleArn` and the role
   members the DMS model gives each engine's settings structure (`ServiceAccessRoleArn`,
   `SecretsManagerAccessRoleArn`, `SecretsManagerOracleAsmAccessRoleArn`), and
   `CreateReplicationInstance` and `ModifyReplicationInstance` pass
@@ -3512,6 +3513,11 @@ when the caller may not pass the role.
   role under. The API reference gives those keys for a launch constraint alone, so the table reads
   them while a create's `Type` is `LAUNCH` and, for an update, which names no type, while the
   constraint it changes is one. The type is matched in any case, since Floci keeps it as given.
+- An RDS option setting names a role in its `Value` where its `Name` is `IAM_ROLE_ARN`, as the SQL
+  Server Audit page's table of option settings describes that one: "The ARN of the IAM role that
+  grants access to the S3 bucket where you want to store your audit logs." The table reads the
+  `Value` of each such setting beside its `Name`, every setting of every option a `ModifyOptionGroup`
+  request includes, in either list form.
 - Not read: an operation whose request names no role (SSM `CreateDocument` and CloudWatch Logs
   `StartQuery`, for two); one whose role is a parameter of the runbook it runs (SSM
   `StartAutomationExecution`, Config `PutRemediationConfigurations`); one the Service Reference
