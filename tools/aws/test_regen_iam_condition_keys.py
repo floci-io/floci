@@ -5,7 +5,7 @@ import subprocess
 import pytest
 
 import regen_iam_condition_keys
-from regen_iam_condition_keys import OUTPUT, action_keys, classify, pairs_of, require_by_hand_listed
+from regen_iam_condition_keys import OUTPUT, action_keys, classify, pairs_of, require_named_listed
 
 MODEL = {"operations": {
     "AttachRolePolicy": {"input": {"shape": "AttachInput"}},
@@ -54,18 +54,50 @@ def test_member_is_matched_ignoring_case_only_on_actions_listing_the_key():
     assert from_target == not_read == []
 
 
+# The entity key the reference gives, and the members the request-resources table names each action's role or user by.
+ENTITIES = {"iam:PermissionsBoundary": ["role", "user"]}
+TARGETS = {"iam:GetRole": {"role": {"RoleName"}}, "iam:DeleteUserPolicy": {"user": {"UserName"}},
+           "iam:ListRoles": {}}
+
+
 def test_permissions_boundary_without_a_request_member_is_read_from_the_named_role_or_user():
     pairs = [("iam:GetRole", "iam:PermissionsBoundary"), ("iam:DeleteUserPolicy", "iam:PermissionsBoundary")]
-    read, from_target, _, _, not_read = classify(pairs, {"iam:PermissionsBoundary": ["ARN"]}, MODEL)
+    read, from_target, _, _, not_read = classify(pairs, {"iam:PermissionsBoundary": ["ARN"]}, MODEL,
+                                                 entities=ENTITIES, targets=TARGETS)
     assert read == not_read == []
     assert from_target == [
         {"action": "iam:DeleteUserPolicy", "key": "iam:PermissionsBoundary", "target": "UserName"},
         {"action": "iam:GetRole", "key": "iam:PermissionsBoundary", "target": "RoleName"}]
 
 
+def test_a_key_the_reference_does_not_give_an_entity_is_not_read_from_one():
+    read, from_target, _, _, not_read = classify([("iam:GetRole", "iam:PermissionsBoundary")],
+                                                 {"iam:PermissionsBoundary": ["ARN"]}, MODEL, targets=TARGETS)
+    assert read == from_target == []
+    assert not_read == [{"action": "iam:GetRole", "key": "iam:PermissionsBoundary",
+                         "reason": "no member named after the key"}]
+
+
 def test_permissions_boundary_on_an_operation_naming_no_role_or_user_fails():
-    with pytest.raises(ValueError, match="iam:ListRoles: no member names the role or user"):
-        classify([("iam:ListRoles", "iam:PermissionsBoundary")], {"iam:PermissionsBoundary": ["ARN"]}, MODEL)
+    with pytest.raises(ValueError, match="iam:ListRoles: the request names no IAM entity"):
+        classify([("iam:ListRoles", "iam:PermissionsBoundary")], {"iam:PermissionsBoundary": ["ARN"]}, MODEL,
+                 entities=ENTITIES, targets=TARGETS)
+
+
+def test_a_request_naming_two_entities_a_key_could_be_read_from_fails():
+    with pytest.raises(ValueError, match="more than one IAM entity"):
+        classify([("iam:GetRole", "iam:PermissionsBoundary")], {"iam:PermissionsBoundary": ["ARN"]}, MODEL,
+                 entities=ENTITIES, targets={"iam:GetRole": {"role": {"RoleName"}, "user": {"UserName"}}})
+
+
+def test_the_target_is_the_member_the_request_resources_table_names_the_resource_by_not_a_new_name():
+    targets = regen_iam_condition_keys.entity_targets({"operations": {
+        "iam:UpdateUser": {"action": "iam:UpdateUser", "resources": [
+            {"type": "user", "fill": {"UserNameWithPath": "UserName"}},
+            {"type": "user", "fill": {"UserNameWithPath": "NewUserName"}, "renames": "UserName"}]},
+        "iam:GetPolicy": {"action": "iam:GetPolicy", "resources": [{"types": ["policy"], "arn": "PolicyArn"}]},
+        "s3:GetObject": {"resources": [{"type": "object", "fill": {"Key": "Key"}}]}}})
+    assert targets == {"iam:UpdateUser": {"user": {"UserName"}}}
 
 
 def test_unread_pairs_name_their_reason():
@@ -77,40 +109,51 @@ def test_unread_pairs_name_their_reason():
     assert read == from_target == []
     assert {(e["action"], e["key"]): e["reason"] for e in not_read} == {
         ("iam:CreateServiceSpecificCredential", "iam:CredentialAgeDays"): "the key's type is Numeric",
-        ("iam:GetRole", "iam:RoleTemplateARN"): "the value is the role template a service acquires the role from",
+        ("iam:GetRole", "iam:RoleTemplateARN"): "no member named after the key",
         ("iam:PassRole", "iam:PassedToService"): "no SDK operation of this name"}
 
 
-BY_HAND_TYPES = {"iam:DelegationDuration": ["String"], "iam:TemplateArn": ["ARN"],
-                 "iam:DelegationRequestOwner": ["ARN"],
-                 "iam:ServiceSpecificCredentialAgeDays": ["Numeric"],
-                 "iam:ServiceSpecificCredentialServiceName": ["String"]}
+# The request members the vendored pages give, and the reference's types of their keys.
+NAMED = {("iam:CreateDelegationRequest", "iam:DelegationDuration"): "SessionDuration",
+         ("iam:CreateDelegationRequest", "iam:TemplateArn"): "Permissions.PolicyTemplateArn",
+         ("iam:CreateServiceSpecificCredential", "iam:ServiceSpecificCredentialAgeDays"): "CredentialAgeDays",
+         ("iam:CreateServiceSpecificCredential", "iam:ServiceSpecificCredentialServiceName"): "ServiceName",
+         ("iam:ListDelegationRequests", "iam:DelegationRequestOwner"): "OwnerId"}
+NAMED_TYPES = {"iam:DelegationDuration": ["String"], "iam:TemplateArn": ["ARN"],
+               "iam:DelegationRequestOwner": ["ARN"],
+               "iam:ServiceSpecificCredentialAgeDays": ["Numeric"],
+               "iam:ServiceSpecificCredentialServiceName": ["String"]}
 
 
-def test_by_hand_pairs_read_their_member_including_a_nested_one():
-    read, from_target, _, _, not_read = classify(sorted(regen_iam_condition_keys.BY_HAND), BY_HAND_TYPES, MODEL)
+def test_a_key_the_vendored_pages_give_a_request_member_reads_it_a_nested_one_included():
+    read, from_target, _, _, not_read = classify(sorted(NAMED), NAMED_TYPES, MODEL, named=NAMED)
     assert from_target == not_read == []
-    assert {(e["action"], e["key"]): e["member"] for e in read} == regen_iam_condition_keys.BY_HAND
+    assert {(e["action"], e["key"]): e["member"] for e in read} == NAMED
 
 
-def test_by_hand_member_missing_from_botocore_fails():
+def test_a_vendored_member_missing_from_botocore_fails():
     model = json.loads(json.dumps(MODEL))
     del model["shapes"]["Permission"]["members"]["PolicyTemplateArn"]
     with pytest.raises(ValueError, match="Permissions.PolicyTemplateArn for iam:TemplateArn is not in botocore"):
-        classify(sorted(regen_iam_condition_keys.BY_HAND), BY_HAND_TYPES, model)
+        classify(sorted(NAMED), NAMED_TYPES, model, named=NAMED)
 
 
-def test_by_hand_member_whose_type_does_not_fit_the_key_fails():
-    types = dict(BY_HAND_TYPES, **{"iam:ServiceSpecificCredentialAgeDays": ["String"],
-                                   "iam:ServiceSpecificCredentialServiceName": ["Numeric"]})
+def test_a_vendored_member_whose_type_does_not_fit_the_key_fails():
+    types = dict(NAMED_TYPES, **{"iam:ServiceSpecificCredentialAgeDays": ["String"],
+                                 "iam:ServiceSpecificCredentialServiceName": ["Numeric"]})
     with pytest.raises(ValueError, match="ServiceName is string, which does not fit"):
-        classify(sorted(regen_iam_condition_keys.BY_HAND), types, MODEL)
+        classify(sorted(NAMED), types, MODEL, named=NAMED)
 
 
-def test_by_hand_pair_the_reference_no_longer_lists_fails():
-    pairs = sorted(regen_iam_condition_keys.BY_HAND)[1:]
-    with pytest.raises(ValueError, match="BY_HAND names pairs the reference does not list"):
-        require_by_hand_listed(pairs)
+def test_a_vendored_pair_the_reference_no_longer_lists_fails():
+    with pytest.raises(ValueError, match="the vendored pages give request members to pairs the reference does not"):
+        require_named_listed(sorted(NAMED)[1:], NAMED)
+
+
+def test_the_vendored_file_gives_each_pair_the_table_reads_by_another_name():
+    named, entities = regen_iam_condition_keys.load_key_members()
+    assert named == NAMED
+    assert entities == ENTITIES
 
 
 def test_vendored_table_reads_ten_keys_on_fifteen_actions_and_the_boundary_of_fifteen_targets():
@@ -217,6 +260,10 @@ def test_verify_fails_when_resource_type_changes_but_condition_keys_do_not(tmp_p
     "tools/aws/fetch_iam_account_property_namespaces.py",
     "tools/aws/sources/iam-account-property-namespaces.json",
     "tools/aws/test_fetch_iam_account_property_namespaces.py",
+    "tools/aws/fetch_iam_condition_key_members.py",
+    "tools/aws/sources/iam-condition-key-members.json",
+    "tools/aws/test_fetch_iam_condition_key_members.py",
+    "tools/aws/fetch_eks_conditions.py",
     "tools/aws/regen_partitions.py",
     "tools/aws/regen_query_services.py",
     "",
@@ -257,9 +304,9 @@ def run_aggregate_gate(tmp_path, changed, fail):
         cwd=OUTPUT.parents[4], capture_output=True, text=True, check=False)
 
 
-def test_resource_tags_use_the_same_target_route_and_keep_reasoned_exceptions():
+def test_resource_tags_use_the_same_target_route():
     model = json.loads(json.dumps(MODEL))
-    for name in ("CreateRole", "PassRole", "AddRoleToInstanceProfile"):
+    for name in ("CreateRole", "AddRoleToInstanceProfile"):
         model["operations"][name] = {"input": {"shape": "GetInput"}}
     for name in ("CreateUser", "CreateAccessKey", "GetUser"):
         model["operations"][name] = {"input": {"shape": "UserInput"}}
@@ -271,13 +318,20 @@ def test_resource_tags_use_the_same_target_route_and_keep_reasoned_exceptions():
                 ("GetUser", "user"), ("CreateUser", "user"), ("CreateAccessKey", "user"),
                 ("AddRoleToInstanceProfile", "instance-profile"))]}
     pairs, types = action_keys(reference)
-    read, targets, _, _, not_read = classify(pairs, types, model, regen_iam_condition_keys.resource_tag_types(reference))
+    named_by = {"iam:" + name: {resource: {resource.capitalize() + "Name"}} for name, resource in (
+        ("GetRole", "role"), ("CreateRole", "role"), ("GetUser", "user"), ("CreateUser", "user"),
+        ("CreateAccessKey", "user"), ("AddRoleToInstanceProfile", "instance-profile"))}
+    read, targets, _, _, not_read = classify(pairs, types, model, regen_iam_condition_keys.resource_tag_types(reference),
+                                             creates={"iam:CreateRole", "iam:CreateUser"}, entities=ENTITIES,
+                                             targets=named_by)
     assert read == []
     assert {(e["action"], e["target"]) for e in targets} == {
         ("iam:GetRole", "RoleName"), ("iam:GetUser", "UserName"), ("iam:CreateAccessKey", "UserName")}
-    assert {e["action"] for e in not_read} == {
-        "iam:PassRole", "iam:CreateRole", "iam:CreateUser", "iam:AddRoleToInstanceProfile"}
-    assert all("reliable results" in e["reason"] for e in not_read if e["action"] == "iam:PassRole")
+    assert {e["action"]: e["reason"].split(";")[0] for e in not_read} == {
+        "iam:PassRole": "no SDK operation of this name",
+        "iam:CreateRole": "the target does not exist before creation",
+        "iam:CreateUser": "the target does not exist before creation",
+        "iam:AddRoleToInstanceProfile": "no member names a stored role or user whose resource tags can be read"}
     reference["Actions"][0]["Resources"][0]["ConditionKeys"] = []
     assert not [pair for pair in action_keys(reference)[0] if pair[0] == "iam:GetRole"]
 
