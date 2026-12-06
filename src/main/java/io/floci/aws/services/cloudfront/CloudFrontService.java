@@ -26,6 +26,8 @@ import io.floci.aws.services.cloudfront.model.DefaultCacheBehavior;
 import io.floci.aws.services.cloudfront.model.Distribution;
 import io.floci.aws.services.cloudfront.model.DistributionConfig;
 import io.floci.aws.services.cloudfront.model.DistributionTenant;
+import io.floci.aws.services.cloudfront.model.DnsConfiguration;
+import io.floci.aws.services.cloudfront.model.DomainConflict;
 import io.floci.aws.services.cloudfront.model.FieldLevelEncryptionConfig;
 import io.floci.aws.services.cloudfront.model.FieldLevelEncryptionProfile;
 import io.floci.aws.services.cloudfront.model.Invalidation;
@@ -128,6 +130,15 @@ public class CloudFrontService implements ServerCertificateReferenceProvider {
     private static final Set<String> TRANSPARENCY_LOGGING_PREFERENCES = Set.of("enabled", "disabled");
     private static final String UNVERIFIED_DOMAIN = "The provided Domain Name is not valid. Could not verify Domain "
             + "Name ownership. It may not be pointing to a valid CloudFront resource.";
+    private static final String DOMAIN_NOT_ON_TENANT = "The specified domain name isn't associated with the "
+            + "distribution tenant. Specify another domain name and try again.";
+    private static final String NO_CERTIFICATE = "There must be at least one certificate in the distribution tenant "
+            + "or distribution, or there must be a managed certificate request";
+    // The model's own explanation of each DnsConfiguration status, which a Reason carries.
+    private static final String DNS_INVALID_REASON = "There is either a missing DNS record or the DNS record exists "
+            + "but it's using an incorrect routing endpoint. Update the DNS record to point to the correct routing "
+            + "endpoint.";
+    private static final String DNS_UNKNOWN_REASON = "CloudFront can't validate your DNS configuration.";
     /** The documented maximum a connection group's Name may reach (AWS's own limit). */
     private static final int CONNECTION_GROUP_NAME_MAX_LENGTH = 256;
     /**
@@ -1550,6 +1561,12 @@ public class CloudFrontService implements ServerCertificateReferenceProvider {
         }
     }
 
+    /** Whether a CNAME of {@code domain} in Floci's public Route 53 DNS names {@code target}, a {@link #dnsName}. */
+    private boolean cnameNames(String domain, String target) {
+        return route53.publicRecordSets(domain, "CNAME").stream()
+                .anyMatch(cname -> recordValues(cname).contains(target));
+    }
+
     /**
      * Whether {@code domain}'s public DNS in Floci's Route 53 points at {@code routingEndpoint}, by the records the
      * CloudFront Developer Guide lists: a CNAME of the domain naming the endpoint, or a TXT record naming it, at
@@ -1561,10 +1578,8 @@ public class CloudFrontService implements ServerCertificateReferenceProvider {
             return false;
         }
         String target = dnsName(routingEndpoint);
-        for (ResourceRecordSet cname : route53.publicRecordSets(domain, "CNAME")) {
-            if (recordValues(cname).contains(target)) {
-                return true;
-            }
+        if (cnameNames(domain, target)) {
+            return true;
         }
         String typed = route53.isPublicZoneApex(domain) ? "_." + domain : "_" + domain;
         for (String name : List.of("_cf-challenge." + domain, typed)) {
@@ -1593,6 +1608,146 @@ public class CloudFrontService implements ServerCertificateReferenceProvider {
     private static String dnsName(String name) {
         String trimmed = name.strip().toLowerCase(Locale.ROOT);
         return trimmed.endsWith(".") ? trimmed.substring(0, trimmed.length() - 1) : trimmed;
+    }
+
+    /**
+     * VerifyDnsConfiguration: whether {@code domain}, or each of the tenant's domains when it is null, points at the
+     * routing endpoint of the tenant's connection group in Floci's public Route 53 DNS. A CNAME naming the endpoint,
+     * or an A or AAAA alias record targeting it, is {@code valid-configuration}. Any other answer of the zone Floci's
+     * DNS server is authoritative for, a missing record included, is {@code invalid-configuration}. A name no zone
+     * answers for is {@code unknown-configuration}, which is what AWS answers for a domain no DNS knows.
+     */
+    public List<DnsConfiguration> verifyDnsConfiguration(String identifier, String domain) {
+        DistributionTenant tenant = getDistributionTenant(identifier);
+        List<String> verified = tenant.getDomains() == null ? List.of() : tenant.getDomains();
+        if (domain != null) {
+            verified = verified.stream().filter(held -> held.equalsIgnoreCase(domain)).toList();
+            if (verified.isEmpty()) {
+                throw new AwsException("InvalidArgument", DOMAIN_NOT_ON_TENANT, 400);
+            }
+        }
+        String routingEndpoint = getConnectionGroup(tenant.getConnectionGroupId()).getRoutingEndpoint();
+        return verified.stream().map(name -> dnsConfiguration(name, routingEndpoint)).toList();
+    }
+
+    private DnsConfiguration dnsConfiguration(String domain, String routingEndpoint) {
+        if (route53 == null || routingEndpoint == null || !route53.hasAuthoritativePublicZone(domain)) {
+            return new DnsConfiguration(domain, "unknown-configuration", DNS_UNKNOWN_REASON);
+        }
+        String target = dnsName(routingEndpoint);
+        boolean routed = cnameNames(domain, target);
+        for (String type : List.of("A", "AAAA")) {
+            for (ResourceRecordSet alias : route53.publicRecordSets(domain, type)) {
+                routed |= alias.getAliasTarget() != null && alias.getAliasTarget().getDnsName() != null
+                        && dnsName(alias.getAliasTarget().getDnsName()).equals(target);
+            }
+        }
+        return routed ? new DnsConfiguration(domain, "valid-configuration", null)
+                : new DnsConfiguration(domain, "invalid-configuration", DNS_INVALID_REASON);
+    }
+
+    /**
+     * ListDomainConflicts: the distribution aliases and tenant domains, in every account of the validation resource's
+     * partition, that overlap {@code domain}: the same name, a wildcard that covers it, or a name its wildcard covers.
+     * Exactly one validation resource is named, and it must carry a certificate (its own, its distribution's or an
+     * issued managed one), which AWS checks before the domain. IDs and account IDs come back with their first half
+     * hidden, as AWS shows them.
+     */
+    public synchronized List<DomainConflict> listDomainConflicts(String domain, String distributionId,
+                                                                 String tenantId, String marker, int maxItems) {
+        if ((distributionId == null) == (tenantId == null)) {
+            throw new AwsException("InvalidArgument", "An argument is invalid.", 400);
+        }
+        String partition;
+        boolean certified;
+        if (tenantId != null) {
+            DistributionTenant tenant = getDistributionTenant(tenantId);
+            partition = partitionOf(tenant.getArn());
+            certified = tenantHasCertificate(tenant);
+        } else {
+            Distribution distribution = distStore.get(distributionId).orElseThrow(() ->
+                    new AwsException("EntityNotFound", "The specified distribution does not exist.", 404));
+            partition = partitionOf(distribution.getArn());
+            certified = distributionHasCertificate(distribution);
+        }
+        if (!certified) {
+            throw new AwsException("InvalidArgument", NO_CERTIFICATE, 400);
+        }
+        if (domain == null || domain.isBlank()) {
+            throw new AwsException("InvalidArgument", "The Domain specified is not valid.", 400);
+        }
+        List<DomainConflict> conflicts = new ArrayList<>();
+        for (AccountAwareStorageBackend.AccountEntry<Distribution> entry : distStore.scanAllAccountEntries(k -> true)) {
+            if (!partition.equals(partitionOf(entry.value().getArn()))) {
+                continue;
+            }
+            DistributionConfig config = entry.value().getConfig();
+            for (String alias : config == null || config.getAliases() == null ? List.<String>of()
+                    : config.getAliases()) {
+                if (domainsOverlap(domain, alias)) {
+                    conflicts.add(new DomainConflict(alias, "distribution", entry.value().getId(), entry.accountId()));
+                }
+            }
+        }
+        for (AccountAwareStorageBackend.AccountEntry<DistributionTenant> entry
+                : tenantStore.scanAllAccountEntries(k -> true)) {
+            if (!partition.equals(partitionOf(entry.value().getArn()))) {
+                continue;
+            }
+            List<String> domains = entry.value().getDomains();
+            for (String held : domains == null ? List.<String>of() : domains) {
+                if (domainsOverlap(domain, held)) {
+                    conflicts.add(new DomainConflict(held, "distribution-tenant", entry.value().getId(),
+                            entry.accountId()));
+                }
+            }
+        }
+        conflicts.sort(Comparator.comparing(DomainConflict::domain, String.CASE_INSENSITIVE_ORDER)
+                .thenComparing(DomainConflict::resourceType)
+                .thenComparing(DomainConflict::resourceId)
+                .thenComparing(DomainConflict::accountId));
+        List<DomainConflict> shown = conflicts.stream()
+                .map(conflict -> new DomainConflict(conflict.domain(), conflict.resourceType(),
+                        halfHidden(conflict.resourceId()), halfHidden(conflict.accountId())))
+                .toList();
+        return paginate(shown, marker, maxItems, DomainConflict::marker);
+    }
+
+    /** The partition a stored resource was created in, read from its ARN, or the request's for a record without one. */
+    private String partitionOf(String arn) {
+        return AwsArnUtils.partitionOrDefault(arn, regionResolver.getPartition());
+    }
+
+    private boolean tenantHasCertificate(DistributionTenant tenant) {
+        syncManagedCertificate(tenant);
+        if (tenant.getCustomizations() != null && tenant.getCustomizations().getCertificateArn() != null) {
+            return true;
+        }
+        // A pending managed certificate does not count yet: AWS refused a tenant holding only that.
+        if (tenant.getManagedCertificateArn() != null && "issued".equals(tenant.getManagedCertificateStatus())) {
+            return true;
+        }
+        return distributionHasCertificate(distStore.get(tenant.getDistributionId()).orElse(null));
+    }
+
+    /**
+     * Whether a distribution names a certificate of its own. The default CloudFront certificate doesn't count: AWS
+     * refused a distribution created without a {@code ViewerCertificate}, which is on that certificate.
+     */
+    private static boolean distributionHasCertificate(Distribution distribution) {
+        return distribution != null && (acmCertificateArn(distribution.getConfig()) != null
+                || iamCertificateId(distribution.getConfig()) != null);
+    }
+
+    /** Whether two domains claim a name in common: equal, or one a wildcard that covers the other. */
+    private static boolean domainsOverlap(String asked, String held) {
+        return asked.equalsIgnoreCase(held) || wildcardAliasMatches(held, asked) || wildcardAliasMatches(asked, held);
+    }
+
+    /** {@code value} with its first half hidden, the way ListDomainConflicts shows resource and account IDs. */
+    private static String halfHidden(String value) {
+        int hidden = value.length() / 2;
+        return "*".repeat(hidden) + value.substring(hidden);
     }
 
     /**

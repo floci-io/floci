@@ -412,6 +412,55 @@ public class CloudFrontController {
         }
     }
 
+    @POST
+    @Path("/verify-dns-configuration")
+    public Response verifyDnsConfiguration(String body) {
+        try {
+            XmlParser.XmlElement request = XmlParser.extractElementTree(body, "VerifyDnsConfigurationRequest");
+            List<DnsConfiguration> configurations = service.verifyDnsConfiguration(
+                    tenantText(request, "Identifier"), tenantText(request, "Domain"));
+            XmlBuilder xml = new XmlBuilder().start("VerifyDnsConfigurationResult", NS).start("DnsConfigurationList");
+            for (DnsConfiguration configuration : configurations) {
+                xml.start("DnsConfiguration")
+                        .elem("Domain", configuration.domain())
+                        .elem("Reason", configuration.reason())
+                        .elem("Status", configuration.status())
+                        .end("DnsConfiguration");
+            }
+            xml.end("DnsConfigurationList");
+            return Response.ok(xml.end("VerifyDnsConfigurationResult").build(), XML).build();
+        } catch (AwsException e) {
+            return xmlErrorResponse(e);
+        }
+    }
+
+    @POST
+    @Path("/domain-conflicts")
+    public Response listDomainConflicts(String body) {
+        try {
+            XmlParser.XmlElement request = XmlParser.extractElementTree(body, "ListDomainConflictsRequest");
+            XmlParser.XmlElement resource = request == null ? null : request.child("DomainControlValidationResource");
+            int pageSize = pageSizeOf(parseMaxItems(tenantText(request, "MaxItems")));
+            Page<DomainConflict> page = page(service.listDomainConflicts(tenantText(request, "Domain"),
+                            tenantText(resource, "DistributionId"), tenantText(resource, "DistributionTenantId"),
+                            tenantText(request, "Marker"), paginationFetchLimit(pageSize)),
+                    pageSize, DomainConflict::marker);
+            XmlBuilder xml = new XmlBuilder().start("ListDomainConflictsResult", NS).start("DomainConflicts");
+            for (DomainConflict conflict : page.items()) {
+                xml.start("DomainConflicts")
+                        .elem("AccountId", conflict.accountId())
+                        .elem("Domain", conflict.domain())
+                        .elem("ResourceId", conflict.resourceId())
+                        .elem("ResourceType", conflict.resourceType())
+                        .end("DomainConflicts");
+            }
+            xml.end("DomainConflicts").elem("NextMarker", page.nextMarker());
+            return Response.ok(xml.end("ListDomainConflictsResult").build(), XML).build();
+        } catch (AwsException e) {
+            return xmlErrorResponse(e);
+        }
+    }
+
     @PUT
     @Path("/distribution-tenant/{Id}")
     public Response updateDistributionTenant(@PathParam("Id") String id,

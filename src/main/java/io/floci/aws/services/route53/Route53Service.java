@@ -994,6 +994,11 @@ public class Route53Service implements Resettable, RequestConditionSpelling {
                 .isPresent();
     }
 
+    /** Whether a public hosted zone is authoritative for {@code name}: the zone {@link #publicRecordSets} reads. */
+    public boolean hasAuthoritativePublicZone(String name) {
+        return authoritativePublicZone(name).isPresent();
+    }
+
     private Optional<PublicDnsZone> authoritativePublicZone(String name) {
         List<PublicDnsZone> zones = publicDnsZones(name);
         if (zones.size() != 1 || isDelegated(zones.getFirst(), name)) {
