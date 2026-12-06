@@ -913,6 +913,14 @@ public class DynamoDbPartiQLParser {
             defer("Unsupported data type: SELECT under key root at " + position(keyword));
             return new PVal.Null();
         }
+        Token start = peek();
+        if (start.type() == TType.MISSING || !peekCall() && isAliasName(start)) {
+            advance();
+            String type = start.type() == TType.MISSING ? "MISSING"
+                    : addPathSteps(new ArrayList<>()) ? "PATH" : start.value();
+            defer("Unsupported data type: " + type + " under key root at " + position(start));
+            return new PVal.Null();
+        }
         if (!peekCall()) {
             return parseValue();
         }
@@ -1950,7 +1958,7 @@ public class DynamoDbPartiQLParser {
                 default -> parseCallValue(t, parent, path);
             };
             if (parent != null && parent.close == TType.RBAG) {
-                checkBagMember(parent, value);
+                checkBagMember(parent, value, t);
             }
             while (true) {
                 OpenCollection top = open.peek();
@@ -1981,11 +1989,18 @@ public class DynamoDbPartiQLParser {
 
     private PVal parseCallValue(Token name, OpenCollection parent, String path) {
         String expectedValue = "Expected value literal or ?, got: " + name.value();
+        if (name.type() == TType.MISSING && parent != null) {
+            defer(refusedMember("Missing", parent, path) + " at " + position(name));
+            return new PVal.Null();
+        }
         if (name.type() != TType.IDENT) {
             throw validationEx(expectedValue);
         }
         if (!isCall(pos - 1)) {
-            addPathSteps(new ArrayList<>());
+            boolean steps = addPathSteps(new ArrayList<>());
+            if (parent != null && isAliasName(name)) {
+                defer(refusedMember(steps ? "Path" : "Id", parent, path) + " at " + position(name));
+            }
             deferExpression(expectedValue);
             return new PVal.Null();
         }
@@ -2240,14 +2255,15 @@ public class DynamoDbPartiQLParser {
             "Unsupported data type in Bag. DynamoDB only supports either numbers or strings in bags";
 
     // A collection member is refused before DynamoDB looks inside it.
-    private void checkBagMember(OpenCollection bag, PVal member) {
+    private void checkBagMember(OpenCollection bag, PVal member, Token start) {
         String type = member == null ? null : typeCode(member);
-        if (bag.items.isEmpty() && ("S".equals(type) || "N".equals(type))) {
+        boolean first = bag.items.isEmpty();
+        if (first && ("S".equals(type) || "N".equals(type))) {
             bag.memberType = type;
         }
         if (type == null || !type.equals(bag.memberType)) {
             bag.invalid = true;
-            defer(BAG_MEMBER_TYPES);
+            defer(first ? BAG_MEMBER_TYPES + " at " + position(start) : BAG_MEMBER_TYPES);
         }
     }
 
