@@ -23,8 +23,8 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 /**
  * {@code LoadBalancerAttributes} and {@code TargetGroupAttributes} on the ELBv2 resources, read back
  * through the AWS SDK's DescribeLoadBalancerAttributes and DescribeTargetGroupAttributes: the stack
- * applies the declared attributes, an update changes them, an attribute the update drops goes back to
- * its original value, a failed update puts them back, an attribute the template names no value for is
+ * applies the declared attributes, an update changes them, an attribute the update stops listing keeps
+ * its value, a failed update puts them back, an attribute the template names no value for is
  * left out, and a load balancer or group another stack owns is not changed.
  */
 @QuarkusTest
@@ -50,15 +50,15 @@ class CloudFormationElbV2AttributesIntegrationTest {
     }
 
     @Test
-    void anAttributeTheUpdateDropsGoesBackToItsOriginalValue() {
+    void anAttributeTheUpdateStopsListingKeepsItsValue() {
         Stack created = stack.create(template("true", "45"));
         String lbArn = output(created, "LbArn");
         String tgArn = output(created, "TgArn");
 
         stack.update(templateWithoutAttributes(), "UPDATE_COMPLETE");
 
-        assertEquals("false", loadBalancerAttributes(lbArn).get("deletion_protection.enabled"));
-        assertEquals("300", targetGroupAttributes(tgArn).get("deregistration_delay.timeout_seconds"));
+        assertEquals("true", loadBalancerAttributes(lbArn).get("deletion_protection.enabled"));
+        assertEquals("45", targetGroupAttributes(tgArn).get("deregistration_delay.timeout_seconds"));
     }
 
     @Test

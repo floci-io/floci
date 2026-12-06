@@ -62,11 +62,6 @@ public class ElbV2CfnProvisioner implements CfnResourceProvisioner {
      */
     private static final String LISTENER_CERTIFICATES_ATTR = "__FlociListenerCertificates";
     static final String HEALTH_UPDATE_SNAPSHOT_ATTR = "__FlociTargetGroupHealthUpdateSnapshot";
-    /**
-     * The value each attribute a template declares had before the template first set it, a JSON object
-     * of key to value. An update that drops the attribute from the template puts that value back.
-     */
-    private static final String ATTRIBUTE_ORIGINALS_ATTR = "__FlociElbV2AttributeOriginals";
     /** The values the attributes an update changed had before it, a JSON object of key to value. */
     static final String ATTRIBUTES_UPDATE_SNAPSHOT_ATTR = "__FlociElbV2AttributesUpdateSnapshot";
     /** Prefixes one uses attribute per subnet a load balancer is on, numbered from 1. */
@@ -530,11 +525,10 @@ public class ElbV2CfnProvisioner implements CfnResourceProvisioner {
     }
 
     /**
-     * Applies a template's attributes to an entity this stack created or already owns, and puts back
-     * the original value of one a previous update declared and this one drops. An entity that only
-     * shares the name of another stack's is left alone. What the call changed is kept as a snapshot,
-     * so a failed update can restore it, and the value each declared attribute had before the template
-     * first set it is kept, so dropping it from the template restores that.
+     * Applies a template's attributes to an entity this stack created or already owns, as AWS does:
+     * an attribute the template does not list keeps the value it has. An entity that only shares the
+     * name of another stack's is left alone. What the call changed is kept as a snapshot, so a failed
+     * update can restore it.
      */
     private void applyDeclaredAttributes(StackResource r, JsonNode props, String property, ProvisionContext ctx,
                                          boolean created, String arn, Supplier<Map<String, String>> describe,
@@ -543,49 +537,18 @@ public class ElbV2CfnProvisioner implements CfnResourceProvisioner {
             return;
         }
         Map<String, String> declared = declaredAttributes(props, property, ctx);
-        ObjectNode originals = recordedObjectAttribute(r, ATTRIBUTE_ORIGINALS_ATTR);
-        Set<String> dropped = new LinkedHashSet<>();
-        originals.propertyNames().forEach(key -> {
-            if (!declared.containsKey(key)) {
-                dropped.add(key);
-            }
-        });
-        if (declared.isEmpty() && dropped.isEmpty()) {
+        if (declared.isEmpty()) {
             return;
         }
         Map<String, String> current = describe.get();
-        Map<String, String> changes = new LinkedHashMap<>(declared);
-        for (String key : dropped) {
-            changes.put(key, originals.path(key).asString());
-        }
         ObjectNode snapshot = MAPPER.createObjectNode();
-        for (String key : changes.keySet()) {
+        for (String key : declared.keySet()) {
             if (current.containsKey(key)) {
                 snapshot.put(key, current.get(key));
             }
         }
         r.getAttributes().put(ATTRIBUTES_UPDATE_SNAPSHOT_ATTR, snapshot.toString());
-        modify.accept(changes);
-        for (String key : dropped) {
-            originals.remove(key);
-        }
-        for (String key : declared.keySet()) {
-            if (!originals.has(key) && current.containsKey(key)) {
-                originals.put(key, current.get(key));
-            }
-        }
-        r.getAttributes().put(ATTRIBUTE_ORIGINALS_ATTR, originals.toString());
-    }
-
-    private static ObjectNode recordedObjectAttribute(StackResource r, String attribute) {
-        String recorded = r.getAttributes().get(attribute);
-        if (recorded != null) {
-            JsonNode parsed = MAPPER.readTree(recorded);
-            if (parsed instanceof ObjectNode object) {
-                return object;
-            }
-        }
-        return MAPPER.createObjectNode();
+        modify.accept(declared);
     }
 
     /**
