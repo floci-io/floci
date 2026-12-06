@@ -6,12 +6,14 @@ import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.services.secretsmanager.model.Secret;
 import io.floci.aws.services.secretsmanager.model.SecretVersion;
+import io.floci.aws.testing.ThreadStates;
 import io.floci.core.storage.InMemoryStorage;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
 import tools.jackson.databind.ObjectMapper;
 
+import java.time.Duration;
 import java.util.List;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
@@ -177,18 +179,9 @@ class SecretsManagerManagedSecretRestoreTest {
             thread.setDaemon(true);
         }
 
-        boolean awaitBlocked() throws InterruptedException {
-            long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
-            while (System.nanoTime() < deadline) {
-                if (thread.getState() == Thread.State.BLOCKED) {
-                    return true;
-                }
-                if (!thread.isAlive()) {
-                    return false;
-                }
-                Thread.sleep(5);
-            }
-            return false;
+        boolean awaitBlocked() {
+            return ThreadStates.awaitBlockedOrTerminated(thread, Duration.ofSeconds(5), thread.getName())
+                    == Thread.State.BLOCKED;
         }
 
         void awaitSuccess() throws InterruptedException {
