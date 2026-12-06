@@ -575,7 +575,7 @@ check is `NotAuthorizedException`.
 
 | Action | Description |
 |--------|-------------|
-| ListUsers | Lists users stored in a user pool. |
+| ListUsers | Lists users stored in a user pool, ordered by username. Returns up to `Limit` users (0 to 60; 60 when omitted or 0) and a `PaginationToken` while more remain. |
 
 ## Supported AuthFlow Values
 

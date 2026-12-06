@@ -3,6 +3,7 @@ package io.floci.aws.services.cognito;
 import io.floci.aws.core.common.AwsErrorResponse;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JsonNodes;
+import io.floci.aws.core.common.PaginatedResult;
 import io.floci.aws.core.common.Pagination;
 import io.floci.aws.core.common.SmithyValidationErrors;
 import io.floci.aws.services.cognito.CognitoService.UserPoolDomainNames;
@@ -903,10 +904,15 @@ public class CognitoJsonHandler {
 
     private Response handleListUsers(JsonNode request) {
         String filter = request.path("Filter").isMissingNode() ? null : JsonNodes.asText(request.path("Filter"), null);
-        List<CognitoUser> users = service.listUsers(JsonNodes.asText(request.path("UserPoolId")), filter);
+        PaginatedResult<CognitoUser> page = service.listUsers(JsonNodes.asText(request.path("UserPoolId")), filter,
+                Pagination.parseMaxResults(request, "Limit", "SerializationException"),
+                Pagination.parseNextToken(request, "PaginationToken", "SerializationException"));
         ObjectNode response = objectMapper.createObjectNode();
         ArrayNode items = response.putArray("Users");
-        users.forEach(u -> items.add(userToNode(u)));
+        page.items().forEach(u -> items.add(userToNode(u)));
+        if (page.nextToken() != null) {
+            response.put("PaginationToken", page.nextToken());
+        }
         return Response.ok(response).build();
     }
 
