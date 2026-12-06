@@ -790,7 +790,9 @@
       {"member": "volumeConfigurations[].managedEBSVolume.roleArn", "passedTo": "ecs"},
       {"member": "vpcLatticeConfigurations[].roleArn", "passedTo": "ecs"}
     ]},
-    "eks:CreateAccessEntry": {"passedTo": ["ec2"], "byHand": "the principal, for the node types alone"},
+    "eks:CreateAccessEntry": {"passedTo": ["ec2"], "roles": [
+      {"member": "principalArn", "passedTo": "ec2", "when": {"type": ["EC2_LINUX", "EC2_WINDOWS"]}}
+    ]},
     "eks:CreateAddon": {"passedTo": ["eks"], "roles": [
       {"member": "podIdentityAssociations[].roleArn", "passedTo": "eks"},
       {"member": "serviceAccountRoleArn", "passedTo": "eks"}
@@ -1598,13 +1600,38 @@
       {"member": "Rules[].Actions[].Send.RoleArn", "passedTo": "ses"},
       {"member": "Rules[].Actions[].WriteToS3.RoleArn", "passedTo": "ses"}
     ]},
-    "sns:CreatePlatformApplication": {"passedTo": ["sns"], "byHand": "the delivery status roles among its attributes"},
-    "sns:CreateTopic": {"passedTo": ["sns"], "byHand": "the delivery status roles among its attributes"},
-    "sns:SetPlatformApplicationAttributes": {"passedTo": ["sns"], "byHand": "the delivery status roles among its attributes"},
-    "sns:SetSMSAttributes": {"passedTo": ["sns"], "byHand": "the delivery status role among its attributes"},
-    "sns:SetSubscriptionAttributes": {"passedTo": ["sns"], "byHand": "the subscription role, when it is the attribute set"},
-    "sns:SetTopicAttributes": {"passedTo": ["sns"], "byHand": "a delivery status role, when it is the attribute set"},
-    "sns:Subscribe": {"passedTo": ["sns"], "byHand": "the subscription role among its attributes"},
+    "sns:CreatePlatformApplication": {"passedTo": ["sns"], "roles": [
+      {"member": "Attributes{FailureFeedbackRoleArn}", "passedTo": "sns"},
+      {"member": "Attributes{SuccessFeedbackRoleArn}", "passedTo": "sns"}
+    ]},
+    "sns:CreateTopic": {"passedTo": ["sns"], "roles": [
+      {"member": "Attributes{ApplicationFailureFeedbackRoleArn}", "passedTo": "sns"},
+      {"member": "Attributes{ApplicationSuccessFeedbackRoleArn}", "passedTo": "sns"},
+      {"member": "Attributes{FirehoseFailureFeedbackRoleArn}", "passedTo": "sns"},
+      {"member": "Attributes{FirehoseSuccessFeedbackRoleArn}", "passedTo": "sns"},
+      {"member": "Attributes{HTTPFailureFeedbackRoleArn}", "passedTo": "sns"},
+      {"member": "Attributes{HTTPSuccessFeedbackRoleArn}", "passedTo": "sns"},
+      {"member": "Attributes{LambdaFailureFeedbackRoleArn}", "passedTo": "sns"},
+      {"member": "Attributes{LambdaSuccessFeedbackRoleArn}", "passedTo": "sns"},
+      {"member": "Attributes{SQSFailureFeedbackRoleArn}", "passedTo": "sns"},
+      {"member": "Attributes{SQSSuccessFeedbackRoleArn}", "passedTo": "sns"}
+    ]},
+    "sns:SetPlatformApplicationAttributes": {"passedTo": ["sns"], "roles": [
+      {"member": "Attributes{FailureFeedbackRoleArn}", "passedTo": "sns"},
+      {"member": "Attributes{SuccessFeedbackRoleArn}", "passedTo": "sns"}
+    ]},
+    "sns:SetSMSAttributes": {"passedTo": ["sns"], "roles": [
+      {"member": "attributes{DeliveryStatusIAMRole}", "passedTo": "sns"}
+    ]},
+    "sns:SetSubscriptionAttributes": {"passedTo": ["sns"], "roles": [
+      {"member": "AttributeValue", "passedTo": "sns", "when": {"AttributeName": ["SubscriptionRoleArn"]}}
+    ]},
+    "sns:SetTopicAttributes": {"passedTo": ["sns"], "roles": [
+      {"member": "AttributeValue", "passedTo": "sns", "when": {"AttributeName": ["ApplicationFailureFeedbackRoleArn", "ApplicationSuccessFeedbackRoleArn", "FirehoseFailureFeedbackRoleArn", "FirehoseSuccessFeedbackRoleArn", "HTTPFailureFeedbackRoleArn", "HTTPSuccessFeedbackRoleArn", "LambdaFailureFeedbackRoleArn", "LambdaSuccessFeedbackRoleArn", "SQSFailureFeedbackRoleArn", "SQSSuccessFeedbackRoleArn"]}}
+    ]},
+    "sns:Subscribe": {"passedTo": ["sns"], "roles": [
+      {"member": "Attributes{SubscriptionRoleArn}", "passedTo": "sns"}
+    ]},
     "ssm:CreateActivation": {"passedTo": ["ssm"], "roles": [
       {"member": "IamRole", "passedTo": "ssm", "byName": true}
     ]},

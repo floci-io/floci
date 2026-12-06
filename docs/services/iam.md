@@ -3246,9 +3246,9 @@ role each passes:
   and the user guide's page of target roles "The EKS Pod Identity role must be in your EKS cluster's
   account due to IAM PassRole requirements, while the Target IAM Role can be in any AWS account."
   `CreateAccessEntry` passes `principalArn`
-  to `ec2.amazonaws.com` when its `type` is `EC2_LINUX` or `EC2_WINDOWS`: "If you create an access
-  entry with type EC2_LINUX or EC2_WINDOWS, the IAM principal creating the access entry must have
-  the iam:PassRole permission." `CreateCapability`, `UpdateCapability` and `RegisterCluster`, which
+  to `ec2.amazonaws.com` when its `type` is `EC2_LINUX` or `EC2_WINDOWS`, as the same source gives it
+  from the user guide's "If you create an access entry with type EC2_LINUX or EC2_WINDOWS, the IAM
+  principal creating the access entry must have the iam:PassRole permission." `CreateCapability`, `UpdateCapability` and `RegisterCluster`, which
   Floci does not serve, are checked from the table below.
 - **EMR:** `RunJobFlow` passes `ServiceRole` to `elasticmapreduce.amazonaws.com`, `AutoScalingRole`
   to `application-autoscaling.amazonaws.com`, each by its name or its ARN, and the roles of the
@@ -3487,12 +3487,15 @@ when the caller may not pass the role.
   `es`, as the `es` client the Service Reference lists does: only its request names the role
   `AssociationConfiguration.KeyStoreAccessOption.KeyAccessRoleArn` passes. A namespace is read from
   every client signing as the ones the reference lists that models one of its operations.
-- Some operations are read by hand instead. SNS names its roles in attributes: a topic's
-  `<ENDPOINT>SuccessFeedbackRoleArn` and `<ENDPOINT>FailureFeedbackRoleArn`, which "are used to give
-  Amazon SNS write access to use CloudWatch Logs on your behalf", a platform application's
-  `SuccessFeedbackRoleArn` and `FailureFeedbackRoleArn`, a Firehose subscription's
-  `SubscriptionRoleArn` and the SMS `DeliveryStatusIAMRole`, read as the SNS handlers read the map.
-  A CloudWatch Logs subscription filter policy names its `RoleArn` in its document. A Service
+- SNS names its roles in attributes: a topic's `<ENDPOINT>SuccessFeedbackRoleArn` and
+  `<ENDPOINT>FailureFeedbackRoleArn`, which "are used to give Amazon SNS write access to use
+  CloudWatch Logs on your behalf", a platform application's `SuccessFeedbackRoleArn` and
+  `FailureFeedbackRoleArn`, a Firehose subscription's `SubscriptionRoleArn` and the SMS
+  `DeliveryStatusIAMRole`. The table reads each as a key of the request's attributes map, every
+  entry holding that key, or as `AttributeValue` when `AttributeName` names it, as the API reference
+  lists each attribute.
+- Some operations are read by hand instead. A CloudWatch Logs subscription filter policy names its
+  `RoleArn` in its document. A Service
   Catalog launch constraint names its role in its `Parameters` document, by `RoleArn` or by
   `LocalRoleName`, which is checked on the ARN IAM holds the role under, and an update goes by the
   type of the constraint it changes. The type is matched in any case, since Floci keeps it as given.

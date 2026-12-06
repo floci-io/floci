@@ -670,8 +670,10 @@ class PassedRolesTest {
     @Test
     void snsPassesTheRolesItsAttributesNameToSns() {
         String sns = "sns.amazonaws.com";
-        // Read as the Query handler reads the map: up to the first entry with no key, a key's last value.
-        assertEquals(List.of(passed("lambda-success", sns), passed("sqs-failure", sns)), PassedRoles.of("sns:CreateTopic",
+        // Every entry whose key is a role attribute is read, wherever it sits and however often its key comes, in the
+        // table's order of the attributes.
+        assertEquals(List.of(passed("after-gap", sns), passed("first", sns), passed("lambda-success", sns),
+                passed("sqs-failure", sns)), PassedRoles.of("sns:CreateTopic",
                 form("Name=t&Attributes.entry.1.key=LambdaSuccessFeedbackRoleArn&Attributes.entry.1.value=" + ROLES
                         + "first&Attributes.entry.2.key=DisplayName&Attributes.entry.2.value=" + ROLES + "display"
                         + "&Attributes.entry.3.key=SQSFailureFeedbackRoleArn&Attributes.entry.3.value=" + ROLES

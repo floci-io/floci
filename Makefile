@@ -686,7 +686,8 @@ IAM_PASSED_ROLES_PATHS := src/main/resources/aws/iam-passed-roles.json $(IAM_PAS
 	tools/aws/sources/rds-roles.json \
 	tools/aws/sources/redshift-roles.json tools/aws/sources/redshift-serverless-roles.json \
 	tools/aws/sources/sagemaker-roles.json \
-	tools/aws/sources/servicecatalog-roles.json tools/aws/sources/ssm-roles.json tools/aws/fetch_member_roles.py \
+	tools/aws/sources/servicecatalog-roles.json tools/aws/sources/sns-roles.json tools/aws/sources/ssm-roles.json \
+	tools/aws/fetch_member_roles.py \
 	tools/aws/test_fetch_member_roles.py
 IAM_PASSED_NETWORK_CONNECTORS_PATHS := src/main/resources/aws/iam-passed-network-connectors.json \
 	tools/aws/regen_iam_passed_network_connectors.py $(IAM_PASSED_ROLES_GENERATOR) \

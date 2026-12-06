@@ -174,7 +174,6 @@ BY_HAND = {
                                           "service-linked and lifecycle hook roles",
     "cloudformation:CreateStackSet": "the administration role, named or the default one",
     "cloudformation:UpdateStackSet": "the administration role, by the StackSet's permission model",
-    "eks:CreateAccessEntry": "the principal, for the node types alone",
     "rds:ModifyOptionGroup": "the role each option takes in its IAM_ROLE_ARN setting",
 }
 
@@ -182,13 +181,6 @@ BY_HAND.update({
     "logs:PutAccountPolicy": "the role a subscription filter policy's document names",
     "servicecatalog:CreateConstraint": "a launch constraint's role, from its parameters document",
     "servicecatalog:UpdateConstraint": "a launch constraint's role, by the type the constraint holds",
-    "sns:CreatePlatformApplication": "the delivery status roles among its attributes",
-    "sns:CreateTopic": "the delivery status roles among its attributes",
-    "sns:SetPlatformApplicationAttributes": "the delivery status roles among its attributes",
-    "sns:SetSMSAttributes": "the delivery status role among its attributes",
-    "sns:SetSubscriptionAttributes": "the subscription role, when it is the attribute set",
-    "sns:SetTopicAttributes": "a delivery status role, when it is the attribute set",
-    "sns:Subscribe": "the subscription role among its attributes",
 })
 
 NO_ROLE_MEMBER = "no member of the request names a role"
@@ -398,9 +390,13 @@ def _step(shape: dict) -> str:
 
 def _key_step(model: dict, shape_name: str, key: str) -> str | None:
     """The path step into the value of one key of a map, `{KEY}`; None for a shape that is no map, or a key its key
-    enum does not list."""
+    enum does not list. A Query request sends a map as `entry.N.key` and `entry.N.value` pairs, which PassedRoles
+    matches by the key, so a map the Query protocol flattens or names otherwise is none it reads."""
     shape = model["shapes"][shape_name]
     if shape["type"] != "map":
+        return None
+    renamed = (shape["key"].get("locationName", "key"), shape["value"].get("locationName", "value")) != ("key", "value")
+    if {"query", "ec2"} & protocols(model) and (shape.get("flattened") or renamed):
         return None
     keys = model["shapes"][shape["key"]["shape"]].get("enum")
     return None if keys is not None and key not in keys else "{" + key + "}"
@@ -438,10 +434,10 @@ def serialized_name(name: str, member: dict, model: dict) -> str:
 
 
 def role_members(model: dict, operation: str, named: frozenset[str] = frozenset(),
-                 vendored: dict[tuple[str, str], str] | None = None) -> dict[str, bool]:
+                 vendored: dict[tuple[str, str], tuple[str, ...]] | None = None) -> dict[str, bool]:
     """The members of the operation's request the rule reads, as vendored paths, each with whether
     it takes a role by name: those it names, those `named` names, and those a vendored role source says name a role
-    (`vendored`, by the structure holding each and its name, with the key of the map whose value names it, "" for a
+    (`vendored`, by the structure holding each and its name, with each key of the map whose value names one, "" for a
     member naming one itself). An XML body is read by the elements botocore names, a list's elements by
     the name of its member or as `member`, so a role member reached through a map, a flattened list or a list of
     lists, which do not nest as these paths do, fails rather than being read wrong."""
@@ -479,20 +475,22 @@ def role_members(model: dict, operation: str, named: frozenset[str] = frozenset(
                 spellings = (serialized, name) if by_member_name and name != serialized else (serialized,)
                 paths = tuple(dict.fromkeys(f"{prefix}.{spelling}" if prefix else spelling
                                             for prefix in prefixes for spelling in spellings))
-                key = vendored.get((shape_name, name))
-                if key is not None or _is_role_member(name, model, member["shape"]) or (
+                keys = vendored.get((shape_name, name), ())
+                if keys or _is_role_member(name, model, member["shape"]) or (
                         serialized in named and _leaf(model, member["shape"]) is not None):
                     if through or unnested(model["shapes"][member["shape"]]):
                         raise ValueError(f"{operation}'s {paths[0]} reaches the elements of a map, a flattened list "
                                          "or a list of lists, which PassedRoles does not read in an XML body")
-                    step = _key_step(model, member["shape"], key) if key else _step(model["shapes"][member["shape"]])
-                    if key is not None and (step is None or _leaf(model, member["shape"]) is None):
-                        raise ValueError(f"{operation}'s {paths[0]} is not the string or map of strings with the key "
-                                         f"{key!r} its vendored role source (ROLE_SOURCES) names")
-                    by_name = _takes_name(name, member, model)
-                    for path in paths:
-                        leaf = path + step
-                        found[leaf] = found.get(leaf, False) or by_name
+                    for key in keys or ("",):
+                        step = (_key_step(model, member["shape"], key) if key
+                                else _step(model["shapes"][member["shape"]]))
+                        if keys and (step is None or _leaf(model, member["shape"]) is None):
+                            raise ValueError(f"{operation}'s {paths[0]} is not the string or map of strings with the "
+                                             f"key {key!r} its vendored role source (ROLE_SOURCES) names")
+                        by_name = _takes_name(name, member, model)
+                        for path in paths:
+                            leaf = path + step
+                            found[leaf] = found.get(leaf, False) or by_name
                 else:
                     walk(member["shape"], paths, False, seen, through)
 
@@ -576,13 +574,14 @@ def vendored_role_names(namespace: str, client: str) -> frozenset[str]:
                      if entry["model"] == client)
 
 
-def vendored_named_roles(namespace: str, model: dict, operation: str) -> dict[tuple[str, str], str]:
+def vendored_named_roles(namespace: str, model: dict, operation: str) -> dict[tuple[str, str], tuple[str, ...]]:
     """The members the namespace's vendored role source says name a role the rule does not read (`namesRole`), an
     instance profile whose role is the one passed (`namesInstanceProfile`), or a task definition whose roles are the
-    ones passed (`namesTaskDefinition`), by the structure holding each in the operation's request, the request's own by its input shape, each with the key of the
-    map whose value names the role, "" for a member naming one itself: a Cognito user pool's `SnsCallerArn`, "the ARN
-    of the IAM role in your AWS account that Amazon Cognito will use to send SMS messages", or a provisioned product's
-    `ProvisionedProductProperties` for "The LAUNCH_ROLE key accepts role ARNs"."""
+    ones passed (`namesTaskDefinition`), by the structure holding each in the operation's request, the request's own
+    by its input shape, each with the key of the map whose value names the role, "" for a member naming one itself: a
+    Cognito user pool's `SnsCallerArn`, "the ARN of the IAM role in your AWS account that Amazon Cognito will use to
+    send SMS messages", or a provisioned product's `ProvisionedProductProperties` for "The LAUNCH_ROLE key accepts
+    role ARNs"."""
     spec = model["operations"].get(operation) or {}
     found = {}
     for entry in _role_source(namespace):
@@ -594,7 +593,8 @@ def vendored_named_roles(namespace: str, model: dict, operation: str) -> dict[tu
             holder = spec["input"]["shape"]
         else:
             holder = entry["type"]
-        found[(holder, entry["member"])] = entry.get("key", "")
+        found[(holder, entry["member"])] = tuple(dict.fromkeys(found.get((holder, entry["member"]), ())
+                                                               + (entry.get("key", ""),)))
     return found
 
 
@@ -789,6 +789,46 @@ def vendored_role(operation: str, path: str, models: dict[str, dict]) -> dict | 
     return None
 
 
+def vendored_when(operation: str, path: str, models: dict[str, dict]) -> dict[str, list[str]]:
+    """The values another member of the request must hold for the member at `path` to name a role, by the namespace's
+    vendored role source (`when`), each entry giving one, as SetTopicAttributes' `AttributeValue` names a role when its
+    `AttributeName` is one of the delivery status roles; empty for a member read whatever the request holds. Both are
+    the request's own members, and the other one goes by the name it has on the wire. PassedRoles reads the member
+    while every member the result names holds one of its values, so entries reading it beside more than one other
+    member, or one of them reading it whatever the request holds, are refused rather than read as narrower."""
+    name = operation.split(":", 1)[1]
+    found: dict[str, set[str]] = {}
+    always = False
+    for model in models.values():
+        walked = _walk(model, name, path)
+        if walked is None:
+            continue
+        owner, member, _shape = walked
+        for entry in _role_source(namespace_of(operation)):
+            if entry["member"] != member or entry.get("operation") != name:
+                continue
+            if "when" not in entry:
+                always = True
+                continue
+            if "rest-xml" in protocols(model):
+                raise ValueError(f"{operation}: the role at {path} is read beside another member, which PassedRoles "
+                                 f"does not do in an XML body")
+            spec = model["operations"][name].get("input") or {}
+            held = model["shapes"].get(spec.get("shape"), {}).get("members", {})
+            for other, value in entry["when"].items():
+                if PATH_STEP_RE.fullmatch(path) is None or other not in held:
+                    raise ValueError(f"{operation}: the role at {path} is read when {other} holds {value!r}, but "
+                                     f"only a member of the request itself is read so, beside another")
+                found.setdefault(serialized_name(other, held[other], model), set()).add(value)
+    if found and always:
+        raise ValueError(f"{operation}: the role at {path} is read whatever the request holds by one entry of its "
+                         f"vendored role source, and only when {sorted(found)} holds a value by another")
+    if len(found) > 1:
+        raise ValueError(f"{operation}: the role at {path} is read when any of {sorted(found)} holds a value, which "
+                         f"PassedRoles would read as each of them holding one")
+    return {other: sorted(values) for other, values in sorted(found.items())}
+
+
 def vendored_service(operation: str, path: str, passed_to: list[str], models: dict[str, dict],
                      passed: dict[str, list[str]] | None = None) -> str | None:
     """The one of `passed_to` the role at `path` is for, by the namespace's vendored role source (`ROLE_SOURCES`):
@@ -981,6 +1021,9 @@ def entry_for(operation: str, passed_to: list[str], models: dict[str, dict],
             role["instanceProfile"] = True
         if vendored.get("namesTaskDefinition"):
             role["taskDefinition"] = True
+        when = vendored_when(operation, path, models)
+        if when:
+            role["when"] = when
         role.update(fields.get(path, {}))
         roles.append(role)
     return {"passedTo": passed_to, "roles": roles}
@@ -1151,8 +1194,12 @@ def validate(document: dict) -> list[str]:
             if service is not None and service not in passed_to:
                 problems.append(f"{operation}: the role at {path} goes to {service}, which the reference "
                                 f"does not name")
+            when = role.get("when", {"member": ["value"]})
             if (set(role) - {"member", "passedTo", "byName", "instanceProfile", "taskDefinition", "openApi", "payload",
-                             "pipeline"}
+                             "pipeline", "when"}
+                    or not isinstance(when, dict) or not when
+                    or any(not isinstance(values, list) or not values or values != sorted(set(values))
+                           or not all(isinstance(value, str) for value in values) for values in when.values())
                     or role.get("byName", True) is not True or role.get("instanceProfile", True) is not True
                     or role.get("taskDefinition", True) is not True
                     or ("instanceProfile" in role and "taskDefinition" in role)

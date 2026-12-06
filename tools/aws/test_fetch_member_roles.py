@@ -224,6 +224,39 @@ def test_a_member_naming_a_task_definition_takes_its_roles_services_from_their_p
     assert "namesTaskDefinition" in built["_source"]["note"]
 
 
+def sns_like(name: str, items: str) -> str:
+    """An entry with no id, listing each name a map or a member takes with a dash, as SNS's API reference does."""
+    return (f'<div id="main-col-body"><dl><dt><span class="term"><b>{name}</b></span></dt>'
+            f'<dt><span class="term">{name}.entry.N.key (key)</span></dt><dd><p>The attributes:</p><ul>{items}</ul>'
+            '<p>Type: String to string map</p></dd></dl></div>')
+
+
+ROLE_ITEM = "<li><p><code class=\"code\">RoleArn</code> – The ARN of the IAM role that writes the logs.</p></li>"
+OTHER_ITEM = "<li><p><code class=\"code\">DisplayName</code> – The display name.</p></li>"
+
+
+def test_a_key_or_a_value_an_entry_lists_with_a_dash_is_read(monkeypatch):
+    pages = {API + "API_CreateThing.html": sns_like("Attributes", OTHER_ITEM + ROLE_ITEM),
+             API + "API_SetThing.html": sns_like("AttributeName", OTHER_ITEM + ROLE_ITEM)}
+    says = r"RoleArn – The ARN of the IAM role that writes the logs\."
+    monkeypatch.setattr(f, "DECLARATIONS", {"svc": (
+        {"operation": "CreateThing", "member": "Attributes", "key": "RoleArn", "keyListed": True, "reads": "namesRole",
+         "page": API + "API_CreateThing.html", "term": "Attributes", "says": says},
+        {"operation": "SetThing", "member": "AttributeValue", "when": {"member": "AttributeName", "value": "RoleArn"},
+         "reads": "namesRole", "page": API + "API_SetThing.html", "term": "AttributeName", "says": says})})
+    built = f.build("svc", pages.__getitem__)
+    keyed, beside = built["members"]
+    assert keyed["key"] == "RoleArn" and keyed["sentence"] == "RoleArn – The ARN of the IAM role that writes the logs."
+    assert beside["when"] == {"AttributeName": "RoleArn"}
+    assert "(when)" in built["_source"]["note"]
+    # A name the entry does not list fails, as a page whose layout changed does.
+    monkeypatch.setattr(f, "DECLARATIONS", {"svc": (
+        {"operation": "SetThing", "member": "AttributeValue", "when": {"member": "AttributeName", "value": "Missing"},
+         "reads": "namesRole", "page": API + "API_SetThing.html", "term": "AttributeName", "says": says},)})
+    with pytest.raises(ValueError, match="does not list Missing"):
+        f.build("svc", pages.__getitem__)
+
+
 def test_a_declaration_reading_an_unknown_kind_is_refused(monkeypatch):
     monkeypatch.setattr(f, "DECLARATIONS", {"svc": ({**DECLARATIONS["svc"][0], "reads": "excluded"},)})
     with pytest.raises(ValueError, match="none of"):

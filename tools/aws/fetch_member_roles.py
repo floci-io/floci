@@ -28,6 +28,9 @@ reference cannot:
   by its description ("The family and revision (family:revision) or full ARN of the task definition to run") and the
   ECS developer guide's "you must add iam:PassRole permissions for each task execution role, task role, or task role
   override", with the services its roles go to as a member's whose role goes to a service (`trustedBy`).
+- A member naming a role only when another member of the request holds a value its entry lists (`when`), as
+  SetTopicAttributes' `AttributeValue` does when its `AttributeName` is one of the delivery status roles the
+  AttributeName entry lists ("HTTPSuccessFeedbackRoleArn – Indicates successful message delivery status").
 - The service a member's role goes to, where the reference passes an operation's roles to several (`trustedBy`): the
   service principals the trust policies on the guide's page of that role name ("Create the CodePipeline service role
   (CLI)", `"Service": "codepipeline.amazonaws.com"`).
@@ -87,6 +90,8 @@ REDSHIFT_SERVERLESS = "https://docs.aws.amazon.com/redshift-serverless/latest/AP
 SAGEMAKER = "https://docs.aws.amazon.com/sagemaker/latest/APIReference/"
 SAGEMAKER_GUIDE = "https://docs.aws.amazon.com/sagemaker/latest/dg/"
 SERVICE_CATALOG = "https://docs.aws.amazon.com/servicecatalog/latest/dg/"
+SNS = "https://docs.aws.amazon.com/sns/latest/api/"
+SNS_GUIDE = "https://docs.aws.amazon.com/sns/latest/dg/"
 SSM = "https://docs.aws.amazon.com/systems-manager/latest/APIReference/"
 SSM_GUIDE = "https://docs.aws.amazon.com/systems-manager/latest/userguide/"
 VPC_GUIDE = "https://docs.aws.amazon.com/vpc/latest/userguide/"
@@ -394,6 +399,48 @@ DECLARATIONS: dict[str, tuple[dict, ...]] = {
          "entry": "servicecatalog-UpdateProvisionedProductProperties-request-ProvisionedProductProperties",
          "says": r"The LAUNCH_ROLE key accepts role ARNs\."},
     ),
+    "sns": (
+        *({"operation": operation, "member": member, **reading, "reads": "namesRole",
+           "page": SNS + f"API_{operation}.html", "term": term,
+           "says": re.escape(role) + r" – Indicates (?:successful|failed) message delivery status for an Amazon SNS "
+                                     r"topic that is subscribed to an? [^.]+ endpoint\.",
+           "guide": {"page": SNS_GUIDE + "msg-status-sdk.html",
+                     "says": r"The <ENDPOINT>SuccessFeedbackRoleArn and <ENDPOINT>FailureFeedbackRoleArn attributes "
+                             r"are used to give Amazon SNS write access to use CloudWatch Logs on your behalf\."}}
+          for role in (f"{endpoint}{outcome}FeedbackRoleArn"
+                       for endpoint in ("Application", "Firehose", "HTTP", "Lambda", "SQS")
+                       for outcome in ("Success", "Failure"))
+          for operation, member, term, reading in (
+              ("CreateTopic", "Attributes", "Attributes", {"key": role, "keyListed": True}),
+              ("SetTopicAttributes", "AttributeValue", "AttributeName",
+               {"when": {"member": "AttributeName", "value": role}}))),
+        *({"operation": operation, "member": member, **reading, "reads": "namesRole",
+           "page": SNS + f"API_{operation}.html", "term": term,
+           "says": r"SubscriptionRoleArn – The ARN of the IAM role that has the following:"}
+          for operation, member, term, reading in (
+              ("Subscribe", "Attributes", "Attributes", {"key": "SubscriptionRoleArn", "keyListed": True}),
+              ("SetSubscriptionAttributes", "AttributeValue", "AttributeName",
+               {"when": {"member": "AttributeName", "value": "SubscriptionRoleArn"}}))),
+        *({"operation": "SetPlatformApplicationAttributes", "member": "Attributes", "key": role, "keyListed": True,
+           "reads": "namesRole", "page": SNS + "API_SetPlatformApplicationAttributes.html", "term": "Attributes",
+           "says": re.escape(role) + r" – IAM role ARN used to give Amazon SNS write access to use CloudWatch "
+                                     r"Logs on your behalf\."}
+          for role in ("SuccessFeedbackRoleArn", "FailureFeedbackRoleArn")),
+        # CreatePlatformApplication's attributes are SetPlatformApplicationAttributes': "For a list of attributes, see
+        # SetPlatformApplicationAttributes".
+        *({"operation": "CreatePlatformApplication", "member": "Attributes", "key": role, "keyListed": True,
+           "keysIn": {"page": SNS + "API_SetPlatformApplicationAttributes.html", "term": "Attributes"},
+           "reads": "namesRole", "page": SNS + "API_CreatePlatformApplication.html", "term": "Attributes",
+           "says": r"For a list of attributes, see SetPlatformApplicationAttributes\s*\.",
+           "guide": {"page": SNS_GUIDE + "sns-msg-status.html",
+                     "says": r"The SuccessFeedbackRoleArn and FailureFeedbackRoleArn attributes are used to give "
+                             r"Amazon SNS write access to use CloudWatch Logs on your behalf\."}}
+          for role in ("SuccessFeedbackRoleArn", "FailureFeedbackRoleArn")),
+        {"operation": "SetSMSAttributes", "member": "attributes", "key": "DeliveryStatusIAMRole", "keyListed": True,
+         "reads": "namesRole", "page": SNS + "API_SetSMSAttributes.html", "term": "attributes",
+         "says": r"DeliveryStatusIAMRole – The ARN of the IAM role that allows Amazon SNS to write logs about SMS "
+                 r"deliveries in CloudWatch Logs\."},
+    ),
     "ssm": (
         {"type": "TargetLocation", "member": "ExecutionRoleName", "reads": "passesNone",
          "page": SSM + "API_TargetLocation.html", "entry": "systemsmanager-Type-TargetLocation-ExecutionRoleName",
@@ -430,12 +477,20 @@ def description(page: str, url: str, entry: str | None = None, term: str | None 
     return text(re.split(r"<p>\s*Type:", entry_markup(page, url, entry, term), maxsplit=1)[0])
 
 
-def valid_keys(page: str, url: str, entry: str) -> list[str]:
-    """The keys the entry lists as valid for its map."""
-    match = re.search(r"Valid Keys:\s*(?P<keys>[A-Za-z0-9_]+(?:\s*\|\s*[A-Za-z0-9_]+)*)",
-                      text(entry_markup(page, url, entry)))
+def valid_keys(page: str, url: str, entry: str | None = None, term: str | None = None,
+               listed: bool = False) -> list[str]:
+    """The keys the entry lists as valid for its map: under "Valid Keys", or, for an entry that lists each in its
+    description as the name it takes and a dash (`listed`), as SNS's attribute maps do ("SubscriptionRoleArn – The ARN
+    of the IAM role"), each name listed so."""
+    shown = text(entry_markup(page, url, entry, term))
+    if listed:
+        keys = re.findall(r"(?<![A-Za-z0-9<>])([A-Za-z][A-Za-z0-9_]*) –", shown)
+        if not keys:
+            raise ValueError(f"{url}'s entry {entry or term} lists no names: its layout changed")
+        return keys
+    match = re.search(r"Valid Keys:\s*(?P<keys>[A-Za-z0-9_]+(?:\s*\|\s*[A-Za-z0-9_]+)*)", shown)
     if match is None:
-        raise ValueError(f"{url}'s entry {entry} lists no valid keys: its layout changed")
+        raise ValueError(f"{url}'s entry {entry or term} lists no valid keys: its layout changed")
     return re.split(r"\s*\|\s*", match.group("keys"))
 
 
@@ -482,11 +537,22 @@ def read_member(declared: dict, fetch) -> dict:
     found: dict = {scope: declared[scope], "member": declared["member"]}
     if "key" in declared:
         found["key"] = declared["key"]
-        keys = declared.get("keysIn", {"page": url, "entry": declared["entry"]})
-        if declared["key"] not in valid_keys(fetch(keys["page"]), keys["page"], keys["entry"]):
-            raise ValueError(f"{keys['page']}'s entry {keys['entry']} does not list the key {declared['key']}")
+        keys = declared.get("keysIn", {"page": url, "entry": declared.get("entry"), "term": declared.get("term")})
+        listed = declared.get("keyListed", False)
+        if declared["key"] not in valid_keys(fetch(keys["page"]), keys["page"], keys.get("entry"), keys.get("term"),
+                                             listed):
+            raise ValueError(f"{keys['page']}'s entry {keys.get('entry') or keys.get('term')} does not list the key "
+                             f"{declared['key']}")
         if "keysIn" in declared:
             found["keysPage"] = keys["page"]
+    if "when" in declared:
+        # The member is read when another member of the request holds a value the entry lists, as SetTopicAttributes'
+        # AttributeValue is when its AttributeName is one the AttributeName entry describes.
+        when = declared["when"]
+        if when["value"] not in valid_keys(fetch(url), url, declared.get("entry"), declared.get("term"), True):
+            raise ValueError(f"{url}'s entry {declared.get('entry') or declared.get('term')} does not list "
+                             f"{when['value']}")
+        found["when"] = {when["member"]: when["value"]}
     found.update({"page": url, "description": described, "sentence": said.group(0)})
     guide = declared.get("guide")
     if guide is not None:
@@ -537,6 +603,9 @@ def build(namespace: str, fetch) -> dict:
     if any(member.get("namesInstanceProfile") for member in members):
         built["_source"]["note"] += (" A member naming an instance profile the rule does not read, whose role is the one "
                                      "passed (namesInstanceProfile).")
+    if any("when" in member for member in members):
+        built["_source"]["note"] += (" A member naming a role only when another member of the request holds the value "
+                                     "its entry lists (when).")
     if any(member.get("namesTaskDefinition") for member in members):
         built["_source"]["note"] += (" A member naming a task definition, whose roles are the ones passed, to the services "
                                      "the trust policies on its roles' page name (namesTaskDefinition).")
