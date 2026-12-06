@@ -14,6 +14,7 @@ import software.amazon.awssdk.services.elasticloadbalancingv2.model.TargetGroupA
 
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.stream.Collectors;
 
 import static io.floci.aws.testing.CfnStackWaits.output;
@@ -106,8 +107,48 @@ class CloudFormationElbV2AttributesIntegrationTest {
         }
     }
 
+    @Test
+    void aFailedAttributeMovesTheLoadBalancerBackToItsSubnets() {
+        String name = "cfn-attr-subnets-" + Long.toString(System.nanoTime(), 36);
+        Stack created = stack.create(subnetTemplate(name, "SubnetA", "SubnetB", "false"));
+        String lbArn = output(created, "LbArn");
+        Set<String> before = subnetIds(lbArn);
+
+        stack.update(subnetTemplate(name, "SubnetA", "SubnetC", "bogus"), "UPDATE_ROLLBACK_COMPLETE");
+
+        assertEquals(before, subnetIds(lbArn));
+        assertEquals(2, before.size());
+    }
+
     private ElasticLoadBalancingV2Client elb() {
         return stack.client(ElasticLoadBalancingV2Client.builder());
+    }
+
+    private Set<String> subnetIds(String lbArn) {
+        return elb().describeLoadBalancers(r -> r.loadBalancerArns(lbArn)).loadBalancers().get(0)
+                .availabilityZones().stream().map(zone -> zone.subnetId()).collect(Collectors.toSet());
+    }
+
+    /**
+     * A named load balancer on two of three subnets that declares {@code xffMode}, so an update that
+     * moves it and declares a refused mode fails after the move.
+     */
+    private static String subnetTemplate(String name, String first, String second, String xffMode) {
+        return """
+                {"Resources": {
+                  "Vpc": {"Type": "AWS::EC2::VPC", "Properties": {"CidrBlock": "10.96.0.0/16"}},
+                  "SubnetA": {"Type": "AWS::EC2::Subnet", "Properties": {"VpcId": {"Ref": "Vpc"},
+                    "CidrBlock": "10.96.1.0/24", "AvailabilityZone": "us-east-1a"}},
+                  "SubnetB": {"Type": "AWS::EC2::Subnet", "Properties": {"VpcId": {"Ref": "Vpc"},
+                    "CidrBlock": "10.96.2.0/24", "AvailabilityZone": "us-east-1b"}},
+                  "SubnetC": {"Type": "AWS::EC2::Subnet", "Properties": {"VpcId": {"Ref": "Vpc"},
+                    "CidrBlock": "10.96.3.0/24", "AvailabilityZone": "us-east-1c"}},
+                  "Lb": {"Type": "AWS::ElasticLoadBalancingV2::LoadBalancer",
+                    "Properties": {"Name": "%s", "Subnets": [{"Ref": "%s"}, {"Ref": "%s"}],
+                      "LoadBalancerAttributes": [
+                        {"Key": "routing.http.xff_header_processing.mode", "Value": "%s"}]}}
+                }, "Outputs": {"LbArn": {"Value": {"Ref": "Lb"}}}}
+                """.formatted(name, first, second, "bogus".equals(xffMode) ? "bogus" : "append");
     }
 
     private Map<String, String> loadBalancerAttributes(String arn) {

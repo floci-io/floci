@@ -226,8 +226,7 @@ public class ElbV2CfnProvisioner implements CfnResourceProvisioner {
             return true;
         }
         if (LOAD_BALANCER.equals(resource.getResourceType())) {
-            restorePriorAttributes(resource);
-            return restorePriorSubnets(resource);
+            return restorePriorLoadBalancer(resource);
         }
         if (TARGET_GROUP.equals(resource.getResourceType())) {
             restorePriorAttributes(resource);
@@ -239,6 +238,33 @@ public class ElbV2CfnProvisioner implements CfnResourceProvisioner {
             return true;
         }
         return false;
+    }
+
+    /**
+     * Puts back what an update changed on a kept load balancer: the attributes, and the subnets it
+     * was moved off. Both are tried, and a failure of either propagates once the other has run, as
+     * for a target group.
+     */
+    private boolean restorePriorLoadBalancer(StackResource resource) {
+        RuntimeException failure = null;
+        try {
+            restorePriorAttributes(resource);
+        } catch (RuntimeException e) {
+            failure = e;
+        }
+        try {
+            restorePriorSubnets(resource);
+        } catch (RuntimeException e) {
+            if (failure == null) {
+                failure = e;
+            } else if (failure != e) {
+                failure.addSuppressed(e);
+            }
+        }
+        if (failure != null) {
+            throw failure;
+        }
+        return true;
     }
 
     private void restorePriorTargetGroup(StackResource resource) {
@@ -370,7 +396,7 @@ public class ElbV2CfnProvisioner implements CfnResourceProvisioner {
         boolean createdBalancer = created;
         CfnRollback.guarded(r, ctx, created,
                 () -> elbV2Service.deleteLoadBalancer(ctx.region(), arn),
-                () -> restorePriorAttributes(r),
+                () -> restorePriorLoadBalancer(r),
                 () -> applyDeclaredAttributes(r, props, "LoadBalancerAttributes", ctx, createdBalancer, arn,
                         () -> elbV2Service.describeLoadBalancerAttributes(ctx.region(), arn),
                         changes -> elbV2Service.modifyLoadBalancerAttributes(ctx.region(), arn, changes)));
@@ -578,7 +604,7 @@ public class ElbV2CfnProvisioner implements CfnResourceProvisioner {
     /**
      * A template's {@code LoadBalancerAttributes} or {@code TargetGroupAttributes}: key and value
      * pairs that ModifyLoadBalancerAttributes and ModifyTargetGroupAttributes take. A member that
-     * an Fn::If drops with AWS::NoValue, or one without a key, is left out.
+     * an Fn::If drops with AWS::NoValue, or one without a key or without a value, is left out.
      */
     private static Map<String, String> declaredAttributes(JsonNode props, String property, ProvisionContext ctx) {
         Map<String, String> attributes = new LinkedHashMap<>();
