@@ -401,6 +401,29 @@ public class SsoAdminService implements Resettable, StoredResourceArns {
         return instances.get(callerAccountId).map(List::of).orElseGet(List::of);
     }
 
+    /**
+     * The ARN of the identity store belonging to {@code instanceArn} in {@code accountId}, or empty
+     * when that account holds no matching IAM Identity Center instance.
+     */
+    public synchronized Optional<String> resolveIdentityStoreArn(String accountId, String instanceArn) {
+        if (accountId == null || accountId.isBlank() || instanceArn == null || instanceArn.isBlank()) {
+            return Optional.empty();
+        }
+        if (accountId.equals(defaultAccountId)
+                && AccountAwareStorageBackend.getInAccount(instances, accountId, accountId).isEmpty()) {
+            ensureBootstrapInstance(accountId, defaultRegion);
+        }
+        return AccountAwareStorageBackend.getInAccount(instances, accountId, accountId)
+                .filter(instance -> instanceArn.equals(instance.instanceArn()))
+                .map(instance -> {
+                    String ownerAccountId = instance.ownerAccountId() == null ? accountId : instance.ownerAccountId();
+                    String partition = AwsArnUtils.partitionOrDefault(
+                            instance.instanceArn(), AwsRegions.partitionFor(instance.primaryRegion()));
+                    return AwsArnUtils.Arn.global(partition, "identitystore", ownerAccountId,
+                            "identitystore/" + instance.identityStoreId()).toString();
+                });
+    }
+
     public List<RegionMetadata> listRegionsForInstance(SsoInstance instance) {
         List<RegionMetadata> result = new ArrayList<>();
         result.add(new RegionMetadata(instance.primaryRegion(), "ACTIVE",
