@@ -4,6 +4,7 @@ import io.floci.aws.config.ContainerCaBundle;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.config.FlociCertificateAuthority;
 import io.floci.aws.config.FlociVersion;
+import io.floci.aws.core.common.CleanupFailures;
 import io.floci.aws.core.common.ContainerTeardown;
 import io.floci.aws.core.common.ContainerTeardowns;
 import io.floci.aws.core.common.MediaTypes;
@@ -265,12 +266,20 @@ public class EmulatorInfoController {
                 service.beforeReset();
             }
             // Storage still precedes clear(): services recreate their bootstrap state there.
-            storageFactory.clearAll();
+            try {
+                storageFactory.clearAll();
+            } catch (RuntimeException e) {
+                failure = e;
+            }
             for (Resettable service : services) {
-                service.clear();
+                try {
+                    service.clear();
+                } catch (RuntimeException e) {
+                    failure = CleanupFailures.append(failure, e);
+                }
             }
         } catch (RuntimeException e) {
-            failure = e;
+            failure = CleanupFailures.append(failure, e);
         } finally {
             // Every service, not only those whose beforeReset() ran: the teardowns above already
             // shut down the pools that afterReset() restores, and a beforeReset() that throws
@@ -279,11 +288,7 @@ public class EmulatorInfoController {
                 try {
                     service.afterReset();
                 } catch (RuntimeException e) {
-                    if (failure == null) {
-                        failure = e;
-                    } else {
-                        failure.addSuppressed(e);
-                    }
+                    failure = CleanupFailures.append(failure, e);
                 }
             }
         }

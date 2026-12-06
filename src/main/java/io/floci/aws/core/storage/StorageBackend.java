@@ -41,6 +41,15 @@ public interface StorageBackend<K, V> {
     void delete(K key);
 
     /**
+     * Revoke a credential immediately, even if the backend cannot persist the deletion.
+     * Backends with write-through durability may override this to remove the in-memory value
+     * and log a failed write without interrupting credential retirement.
+     */
+    default void deleteForRevocation(K key) {
+        delete(key);
+    }
+
+    /**
      * Remove keys as one storage commit, with the same durability guarantees as atomic puts.
      * Same as {@code apply(StorageBatch.deletes(keys))}.
      */

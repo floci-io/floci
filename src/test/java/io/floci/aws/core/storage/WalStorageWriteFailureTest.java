@@ -100,6 +100,28 @@ class WalStorageWriteFailureTest {
         }
     }
 
+    @Test
+    void aFailedRevocationStillRemovesTheCredentialFromMemory() throws IOException {
+        WalStorage<String, String> store = store();
+        store.load();
+        Path log = directory.resolve("data.wal");
+        Path savedLog = directory.resolve("retained.wal");
+        try {
+            store.put("revoked", "credential");
+            Files.move(log, savedLog);
+            Files.createDirectory(log);
+            try {
+                store.deleteForRevocation("revoked");
+                assertTrue(store.get("revoked").isEmpty(), "failed WAL persistence must not keep a live credential");
+            } finally {
+                Files.delete(log);
+                Files.move(savedLog, log);
+            }
+        } finally {
+            store.shutdown();
+        }
+    }
+
     @ParameterizedTest
     @EnumSource(Mutation.class)
     void aClosedWriterDoesNotPublishAndCanBeRetried(Mutation mutation) throws Exception {
