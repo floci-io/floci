@@ -48,6 +48,34 @@ class IamAuthorizedActionsTest {
         assertEquals("budgets:CreateBudgetAction", IamAuthorizedActions.actionFor("budgets", "CreateBudgetAction"));
     }
 
+    /**
+     * CloudWatch's PromQL operations are authorized as the user guide's PromQL permissions say, a query also needing
+     * {@code cloudwatch:ListMetrics} on every request: "To execute PromQL queries, you need both
+     * cloudwatch:GetMetricData and cloudwatch:ListMetrics permissions".
+     */
+    @Test
+    void promQlOperationsAreAuthorizedAsTheUserGuidesPermissionsSay() {
+        assertEquals("cloudwatch:ListMetrics", IamAuthorizedActions.actionFor("cloudwatch", "GetSeries"));
+        assertEquals("cloudwatch:ListMetrics", IamAuthorizedActions.actionFor("cloudwatch", "GetLabels"));
+        assertEquals("cloudwatch:GetMetricData", IamAuthorizedActions.actionFor("cloudwatch", "QueryMetrics"));
+        assertEquals(List.of(new IamAuthorizedActions.Companion("cloudwatch:ListMetrics", null, null, null, null, null,
+                false, true)), IamAuthorizedActions.companions("cloudwatch:QueryMetrics"));
+        assertEquals(List.of(), IamAuthorizedActions.companions("cloudwatch:GetSeries"));
+    }
+
+    @Test
+    void aCompanionEveryRequestNeedsNamesNoSourceOfAValue() throws IOException {
+        String base = "\"authorizedActions\": {\"sqs\": {\"A\": \"sqs:B\"}}, \"actionsWithoutResourceTypes\": {}, "
+                + "\"authorizedByMethod\": {}, ";
+        IamAuthorizedActions.Table parsed = IamAuthorizedActions.parse(json("{" + base + "\"companions\": "
+                + "{\"cloudwatch\": {\"QueryMetrics\": [{\"action\": \"cloudwatch:ListMetrics\", "
+                + "\"always\": true}]}}}"));
+        assertTrue(parsed.companions().get("cloudwatch:QueryMetrics").getFirst().always());
+        assertThrows(IllegalStateException.class, () -> IamAuthorizedActions.parse(json("{" + base + "\"companions\": "
+                + "{\"cloudwatch\": {\"QueryMetrics\": [{\"action\": \"cloudwatch:ListMetrics\", \"always\": true, "
+                + "\"member\": \"Query\"}]}}}")));
+    }
+
     @Test
     void anOperationTheFileDoesNotNameKeepsItsOwnName() {
         assertEquals("sqs:SendMessage", IamAuthorizedActions.actionFor("sqs", "SendMessage"));
@@ -84,6 +112,50 @@ class IamAuthorizedActionsTest {
         assertEquals(Map.of("s3:GetObject", new IamAuthorizedActions.Versioned("versionId", "s3:GetObject",
                 "s3:GetObjectVersion")), parsed.versioned());
         assertEquals(Map.of("memorydb:CreateACL", "memorydb:CreateAcl"), parsed.spellings());
+    }
+
+    /**
+     * The file reads a web identity token's claims as the IAM User Guide's Default mapping gives them, and its
+     * audience from {@code azp} before {@code aud}: "AWS STS will use the value in the azp claim as the aud claim".
+     */
+    @Test
+    void theFileGivesTheDefaultMappingOfAWebIdentityTokensClaims() {
+        IamAuthorizedActions.WebIdentityClaims claims = IamAuthorizedActions.webIdentityClaims();
+        assertEquals(List.of(new IamAuthorizedActions.ClaimKey("amr", "amr", null),
+                new IamAuthorizedActions.ClaimKey("aud", "azp", "aud"),
+                new IamAuthorizedActions.ClaimKey("email", "email", null),
+                new IamAuthorizedActions.ClaimKey("oaud", "aud", null),
+                new IamAuthorizedActions.ClaimKey("sub", "sub", null)), claims.keys());
+        assertEquals(List.of("azp", "aud"), claims.audience());
+    }
+
+    @Test
+    void aMalformedWebIdentityClaimMappingIsRefused() throws IOException {
+        String base = "\"authorizedActions\": {\"sqs\": {\"A\": \"sqs:B\"}}, \"actionsWithoutResourceTypes\": {}, "
+                + "\"authorizedByMethod\": {}, ";
+        assertEquals(new IamAuthorizedActions.WebIdentityClaims(List.of(), List.of()),
+                IamAuthorizedActions.parse(json("{" + base.substring(0, base.length() - 2) + "}")).webIdentityClaims());
+        for (String claims : List.of("{\"default\": [], \"audience\": [\"azp\", \"aud\"]}",
+                "{\"default\": [{\"key\": \"sub\", \"claim\": \"sub\"}], \"audience\": [\"aud\"]}",
+                "{\"default\": [{\"key\": \"sub\", \"claim\": \"sub\"}], \"audience\": [\"aud\", \"aud\"]}",
+                "{\"default\": [{\"key\": \"sub\"}], \"audience\": [\"azp\", \"aud\"]}",
+                "{\"default\": [{\"key\": \"Sub\", \"claim\": \"sub\"}], \"audience\": [\"azp\", \"aud\"]}",
+                "{\"default\": [{\"key\": \"sub\", \"claim\": \"sub\"}, {\"key\": \"sub\", \"claim\": \"aud\"}], "
+                        + "\"audience\": [\"azp\", \"aud\"]}")) {
+            assertThrows(IllegalStateException.class, () -> IamAuthorizedActions.parse(json("{" + base
+                    + "\"webIdentityClaims\": " + claims + "}")), claims);
+        }
+        // One key reads the audience claims in their order: the one holding the audience the token was accepted for.
+        String reader = "{\"key\": \"aud\", \"claim\": \"azp\", \"otherwise\": \"aud\"}";
+        String sub = "{\"key\": \"sub\", \"claim\": \"sub\"}, ";
+        assertEquals(2, IamAuthorizedActions.parse(json("{" + base + "\"webIdentityClaims\": {\"default\": [" + sub
+                + reader + "], \"audience\": [\"azp\", \"aud\"]}}")).webIdentityClaims().keys().size());
+        for (String rows : List.of(sub + "{\"key\": \"aud\", \"claim\": \"aud\"}",
+                sub + "{\"key\": \"aud\", \"claim\": \"aud\", \"otherwise\": \"azp\"}",
+                reader + ", " + reader.replace("\"key\": \"aud\"", "\"key\": \"oaud\""))) {
+            assertThrows(IllegalStateException.class, () -> IamAuthorizedActions.parse(json("{" + base
+                    + "\"webIdentityClaims\": {\"default\": [" + rows + "], \"audience\": [\"azp\", \"aud\"]}}")), rows);
+        }
     }
 
     @Test

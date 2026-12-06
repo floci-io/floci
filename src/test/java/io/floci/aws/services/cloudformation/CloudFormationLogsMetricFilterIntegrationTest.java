@@ -1,8 +1,7 @@
 package io.floci.aws.services.cloudformation;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.XmlParser;
 import io.floci.aws.services.cloudformation.model.StackResource;
 import io.floci.aws.services.cloudformation.provisioners.CfnRollback;
@@ -22,6 +21,8 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
 
 import java.time.Duration;
 import java.util.ArrayList;
@@ -432,7 +433,7 @@ class CloudFormationLogsMetricFilterIntegrationTest {
                 assertNotNull(snapshot);
                 String address = "uncertainReplacement".equals(fault) ? "target" : "prior";
                 assertEquals(uncertain ? "UNKNOWN" : "OWNED",
-                        new ObjectMapper().readTree(snapshot).path(address).path("ownership").asText(), snapshot);
+                        JacksonConfig.jsonMapper().readTree(snapshot).path(address).path("ownership").asString(), snapshot);
             }
             assertNotNull(backingFilter(group, faultName), "the failed write really created a backing filter");
 
@@ -489,7 +490,7 @@ class CloudFormationLogsMetricFilterIntegrationTest {
         String suffix = Long.toString(System.nanoTime(), 36);
         String stack = "cfn-delete-outcome-" + suffix;
         String group = "/cfn/external-delete-outcome/" + suffix;
-        ObjectMapper mapper = new ObjectMapper();
+        ObjectMapper mapper = JacksonConfig.jsonMapper();
         given().contentType(LOGS_CONTENT_TYPE).header("Authorization", LOGS_AUTH)
                 .header("X-Amz-Target", "Logs_20140328.CreateLogGroup")
                 .body(Map.of("logGroupName", group)).post("/").then().statusCode(200);
@@ -546,7 +547,7 @@ class CloudFormationLogsMetricFilterIntegrationTest {
             if ("forward".equals(phase)) {
                 state = state.path("prior");
             }
-            assertEquals(unknown ? "UNKNOWN" : "UNOWNED", state.path("ownership").asText());
+            assertEquals(unknown ? "UNKNOWN" : "UNOWNED", state.path("ownership").asString());
             if (unknown) {
                 for (int attempt = 0; attempt < 2; attempt++) {
                     assertThrows(ExecutionException.class, () -> cloudFormationService

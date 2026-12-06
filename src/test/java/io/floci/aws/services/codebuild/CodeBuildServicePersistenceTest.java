@@ -1,6 +1,5 @@
 package io.floci.aws.services.codebuild;
 
-import com.fasterxml.jackson.core.type.TypeReference;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.InMemoryStorage;
@@ -14,6 +13,7 @@ import io.floci.aws.services.codebuild.model.ProjectSource;
 import io.floci.aws.services.codebuild.model.ReportGroup;
 import io.floci.aws.services.codebuild.model.SourceCredential;
 import org.junit.jupiter.api.Test;
+import tools.jackson.core.type.TypeReference;
 
 import java.util.HashMap;
 import java.util.List;

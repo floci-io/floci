@@ -1,10 +1,11 @@
 package io.floci.aws.services.cognito;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.testing.RestAssuredJsonUtils;
 import io.restassured.response.Response;
 import io.restassured.specification.RequestSpecification;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
 
 import java.nio.charset.StandardCharsets;
 import java.util.Base64;
@@ -26,13 +27,13 @@ final class CognitoCustomDomainFixtures {
     static final String FLOCI_URL = "http://localhost:4566";
     static final String COGNITO = "AWSCognitoIdentityProviderService";
     static final String PASSWORD = "Perm1234!";
-    private static final ObjectMapper OBJECT_MAPPER = new ObjectMapper();
+    private static final ObjectMapper OBJECT_MAPPER = JacksonConfig.jsonMapper();
 
     private CognitoCustomDomainFixtures() {
     }
 
     static String createPool(String name) throws Exception {
-        return cognitoJson("CreateUserPool", "{\"PoolName\": \"" + name + "\"}").path("UserPool").path("Id").asText();
+        return cognitoJson("CreateUserPool", "{\"PoolName\": \"" + name + "\"}").path("UserPool").path("Id").asString();
     }
 
     static String confidentialClient(String poolId) {
@@ -60,12 +61,12 @@ final class CognitoCustomDomainFixtures {
 
     static String requestCertificate(String domainName) throws Exception {
         return RestAssuredJsonUtils.awsActionJson("CertificateManager", "RequestCertificate",
-                certificateRequest(domainName)).path("CertificateArn").asText();
+                certificateRequest(domainName)).path("CertificateArn").asString();
     }
 
     static String requestCertificateAs(String accountId, String domainName) throws Exception {
         return awsJsonAs(accountId, "CertificateManager", "RequestCertificate", certificateRequest(domainName))
-                .path("CertificateArn").asText();
+                .path("CertificateArn").asString();
     }
 
     private static String certificateRequest(String domainName) {
@@ -102,7 +103,7 @@ final class CognitoCustomDomainFixtures {
                   "ClientName": "routing-user-client",
                   "ExplicitAuthFlows": ["ALLOW_USER_PASSWORD_AUTH", "ALLOW_REFRESH_TOKEN_AUTH"]
                 }
-                """.formatted(poolId)).path("UserPoolClient").path("ClientId").asText();
+                """.formatted(poolId)).path("UserPoolClient").path("ClientId").asString();
         String username = "user-" + System.nanoTime() + "@example.com";
         cognitoAction("AdminCreateUser", """
                 {
@@ -124,8 +125,8 @@ final class CognitoCustomDomainFixtures {
                   "AuthParameters": {"USERNAME": "%s", "PASSWORD": "%s"}
                 }
                 """.formatted(publicClient, username, PASSWORD)).path("AuthenticationResult");
-        return new SignedInUser(publicClient, tokens.path("AccessToken").asText(),
-                tokens.path("RefreshToken").asText());
+        return new SignedInUser(publicClient, tokens.path("AccessToken").asString(),
+                tokens.path("RefreshToken").asString());
     }
 
     /** The REFRESH_TOKEN_AUTH call that renews a signed-in user's tokens. */

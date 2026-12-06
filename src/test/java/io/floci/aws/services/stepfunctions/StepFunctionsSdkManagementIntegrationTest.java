@@ -1,8 +1,6 @@
 package io.floci.aws.services.stepfunctions;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ObjectNode;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.testing.RestAssuredJsonUtils;
 import io.quarkus.test.junit.QuarkusTest;
 import io.restassured.RestAssured;
@@ -18,6 +16,9 @@ import software.amazon.awssdk.http.urlconnection.UrlConnectionHttpClient;
 import software.amazon.awssdk.regions.Region;
 import software.amazon.awssdk.services.sfn.SfnClient;
 import software.amazon.awssdk.services.sfn.model.DescribeExecutionResponse;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.net.URI;
 import java.time.Duration;
@@ -33,7 +34,7 @@ import static org.junit.jupiter.api.Assertions.*;
 @QuarkusTest
 class StepFunctionsSdkManagementIntegrationTest {
 
-    private static final ObjectMapper MAPPER = new ObjectMapper();
+    private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
     private static final String ACCOUNT = "771661200001";
 
     @BeforeAll
@@ -58,26 +59,26 @@ class StepFunctionsSdkManagementIntegrationTest {
             }
             JsonNode page = task("ecs", "listServices", Map.of("Cluster", cluster, "MaxResults", 1), region, partition);
             assertEquals(1, page.path("ServiceArns").size());
-            assertTrue(page.path("NextToken").isTextual());
+            assertTrue(page.path("NextToken").isString());
             JsonNode next = task("ecs", "listServices", Map.of("Cluster", cluster, "MaxResults", 1,
-                    "NextToken", page.path("NextToken").asText()), region, partition);
+                    "NextToken", page.path("NextToken").asString()), region, partition);
             assertEquals(1, next.path("ServiceArns").size());
             assertNotEquals(page.path("ServiceArns"), next.path("ServiceArns"));
 
             JsonNode updated = task("ecs", "updateService", Map.of("Cluster", cluster, "Service", "first",
                     "ForceNewDeployment", true, "DeploymentConfiguration",
                     Map.of("MinimumHealthyPercent", 0, "MaximumPercent", 100)), region, partition);
-            assertEquals("first", updated.path("Service").path("ServiceName").asText());
+            assertEquals("first", updated.path("Service").path("ServiceName").asString());
             assertEquals(0, updated.path("Service").path("DeploymentConfiguration").path("MinimumHealthyPercent").asInt(-1));
-            assertTrue(updated.path("Service").path("CreatedAt").isTextual());
+            assertTrue(updated.path("Service").path("CreatedAt").isString());
             JsonNode described = task("ecs", "describeServices", Map.of("Cluster", cluster,
                     "Services", List.of("first", "missing")), region, partition);
-            assertEquals("first", described.path("Services").get(0).path("ServiceName").asText());
-            assertEquals("MISSING", described.path("Failures").get(0).path("Reason").asText());
+            assertEquals("first", described.path("Services").get(0).path("ServiceName").asString());
+            assertEquals("MISSING", described.path("Failures").get(0).path("Reason").asString());
 
             JsonNode otherAccount = runTask("ecs", "listServices", Map.of("Cluster", cluster), region, partition,
                     "771661200002", true);
-            assertTrue(otherAccount.path("Error").asText().startsWith("Ecs."));
+            assertTrue(otherAccount.path("Error").asString().startsWith("Ecs."));
         } finally {
             for (String name : List.of("first", "second")) {
                 call("ecs", target + "DeleteService", Map.of("cluster", cluster, "service", name, "force", true), region, ACCOUNT);
@@ -97,13 +98,13 @@ class StepFunctionsSdkManagementIntegrationTest {
                 "SecretString", "synthetic", "ClientRequestToken", version), region, ACCOUNT).path("ARN");
         try {
             JsonNode described = task("secretsmanager", "describeSecret", Map.of("SecretId", arn), region, "aws");
-            assertEquals(arn, described.path("ARN").asText());
-            assertEquals("AWSCURRENT", described.path("VersionIdsToStages").path(version).get(0).asText());
-            assertTrue(described.path("CreatedDate").isTextual());
+            assertEquals(arn, described.path("ARN").asString());
+            assertEquals("AWSCURRENT", described.path("VersionIdsToStages").path(version).get(0).asString());
+            assertTrue(described.path("CreatedDate").isString());
             assertFalse(described.has("SecretString"));
             JsonNode error = runTask("secretsmanager", "describeSecret", Map.of("SecretId", name), region, "aws",
                     "771661200002", true);
-            assertEquals("SecretsManager.ResourceNotFoundException", error.path("Error").asText());
+            assertEquals("SecretsManager.ResourceNotFoundException", error.path("Error").asString());
         } finally {
             call("secretsmanager", "secretsmanager.DeleteSecret", Map.of("SecretId", arn,
                     "ForceDeleteWithoutRecovery", true), region, ACCOUNT);
@@ -125,18 +126,18 @@ class StepFunctionsSdkManagementIntegrationTest {
                 "EventSourceArn", source, "Enabled", false), region).path("UUID");
         try {
             JsonNode listed = task("lambda", "listEventSourceMappings", Map.of("FunctionName", function), region, "aws");
-            assertEquals(uuid, listed.path("EventSourceMappings").get(0).path("UUID").asText());
+            assertEquals(uuid, listed.path("EventSourceMappings").get(0).path("UUID").asString());
             boolean jsonata = "JSONata".equals(queryLanguage);
             for (boolean enabled : List.of(true, false)) {
                 JsonNode updated = runTask("lambda", "updateEventSourceMapping", Map.of(
                         jsonata ? "Uuid" : "Uuid.$", jsonata ? "{% $states.input.mappingId %}" : "$.mappingId",
                         "Enabled", enabled, "BatchSize", 3), region, "aws", ACCOUNT, false,
                         queryLanguage, Map.of("mappingId", uuid));
-                assertEquals(uuid, updated.path("UUID").asText());
+                assertEquals(uuid, updated.path("UUID").asString());
                 assertEquals(3, updated.path("BatchSize").asInt());
                 String state = enabled ? "Enabled" : "Disabled";
-                assertEquals(state, updated.path("State").asText());
-                assertTrue(updated.path("LastModified").isTextual());
+                assertEquals(state, updated.path("State").asString());
+                assertTrue(updated.path("LastModified").isString());
                 Response mapping = lambda("get", "/2015-03-31/event-source-mappings/" + uuid, Map.of(), region);
                 assertEquals(uuid, mapping.path("UUID"));
                 assertEquals(3, mapping.<Integer>path("BatchSize"));
@@ -144,10 +145,10 @@ class StepFunctionsSdkManagementIntegrationTest {
             }
             JsonNode pagination = runTask("lambda", "listEventSourceMappings", Map.of("FunctionName", function,
                     "MaxItems", 1), region, "aws", ACCOUNT, true);
-            assertEquals("Lambda.InvalidParameterValueException", pagination.path("Error").asText());
+            assertEquals("Lambda.InvalidParameterValueException", pagination.path("Error").asString());
             JsonNode error = runTask("lambda", "updateEventSourceMapping", Map.of("Uuid", uuid,
                     "Enabled", true), region, "aws", "771661200002", true);
-            assertEquals("Lambda.ResourceNotFoundException", error.path("Error").asText());
+            assertEquals("Lambda.ResourceNotFoundException", error.path("Error").asString());
         } finally {
             lambda("delete", "/2015-03-31/event-source-mappings/" + uuid, Map.of(), region);
             lambda("delete", "/2015-03-31/functions/" + name, Map.of(), region);

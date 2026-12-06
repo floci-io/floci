@@ -1,11 +1,12 @@
 package io.floci.aws.testing;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
 import io.floci.aws.config.CertificateMetadata;
 import io.floci.aws.config.FlociCertificateAuthority;
+import io.floci.aws.core.common.JacksonConfig;
+import io.floci.aws.core.common.tls.TlsKeyAlgorithm;
 import io.floci.aws.services.acm.CertificateGenerator;
-import io.floci.aws.services.acm.model.KeyAlgorithm;
 import io.quarkus.test.junit.QuarkusTestProfile;
+import tools.jackson.core.JacksonException;
 
 import java.io.IOException;
 import java.nio.file.Files;
@@ -84,12 +85,12 @@ public class IotMqttTlsProfile implements QuarkusTestProfile {
             FlociCertificateAuthority ca = FlociCertificateAuthority.loadOrCreate(tlsDir);
             List<String> sans = List.of("localhost", "127.0.0.1", "localhost.floci.io", "*.localhost.floci.io");
             CertificateGenerator.GeneratedCertificate leaf =
-                    ca.issueServerCertificate("localhost", sans, KeyAlgorithm.RSA_2048, null);
+                    ca.issueServerCertificate("localhost", sans, TlsKeyAlgorithm.RSA_2048, null);
             Files.writeString(tlsDir.resolve("floci-server.crt"), leaf.certificatePem());
             Files.writeString(tlsDir.resolve("floci-server.key"), leaf.privateKeyPem());
             Files.writeString(tlsDir.resolve("floci-server.metadata.json"),
-                    new ObjectMapper().writeValueAsString(CertificateMetadata.create(sans, "dev")));
-        } catch (IOException e) {
+                    JacksonConfig.jsonMapper().writeValueAsString(CertificateMetadata.create(sans, "dev")));
+        } catch (JacksonException | IOException e) {
             throw new IllegalStateException("Could not prepare the TLS fixtures in " + tlsDir, e);
         }
     }

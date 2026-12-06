@@ -1,7 +1,7 @@
 package io.floci.aws.services.appsync.graphql.datasource;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.services.appsync.model.DataSource;
 import io.floci.aws.services.appsync.model.DataSourceType;
 import io.floci.aws.services.lambda.LambdaService;
@@ -11,6 +11,7 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.ArgumentCaptor;
+import tools.jackson.databind.ObjectMapper;
 
 import java.nio.charset.StandardCharsets;
 import java.util.List;
@@ -32,7 +33,7 @@ class LambdaDataSourceInvokerTest {
     private static final String FN_ARN = "arn:aws:lambda:eu-west-1:000000000000:function:resolver-fn";
 
     private final LambdaService lambda = mock(LambdaService.class);
-    private final ObjectMapper mapper = new ObjectMapper();
+    private final ObjectMapper mapper = JacksonConfig.jsonMapper();
     private final LambdaDataSourceInvoker invoker = new LambdaDataSourceInvoker(lambda, mapper);
 
     private DataSource dataSource() {

@@ -1,14 +1,14 @@
 package io.floci.aws.services.cloudwatch.metrics;
 
-import com.fasterxml.jackson.core.JsonProcessingException;
-import com.fasterxml.jackson.databind.ObjectMapper;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsPartition;
 import io.floci.aws.core.common.AwsPartitions;
+import io.floci.aws.services.cloudwatch.metrics.model.AlarmContributor;
 import io.floci.aws.services.cloudwatch.metrics.model.MetricAlarm;
 import io.floci.aws.services.sns.SnsService;
 import jakarta.enterprise.context.ApplicationScoped;
 import org.jboss.logging.Logger;
+import tools.jackson.databind.ObjectMapper;
 
 import java.time.Instant;
 import java.time.ZoneOffset;
@@ -18,6 +18,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.function.Supplier;
 
 /** Publishes SNS actions once per state transition, independently of scaling action retries. */
 @ApplicationScoped
@@ -40,7 +41,33 @@ public class AlarmSnsNotifier {
         if (!alarm.isActionsEnabled() || alarm.getStateValue().equals(oldState)) {
             return List.of();
         }
-        List<String> actions = switch (alarm.getStateValue()) {
+        return notifications(alarm, alarm.getStateValue(), () -> message(alarm, oldState));
+    }
+
+    /**
+     * The notifications of a PromQL alarm's contributor that changed state from {@code oldState}: the guide's alarm
+     * actions page says a PromQL alarm notifies at contributor level, with no state reason or state reason data, and
+     * its sample carries the contributor's id and attributes after the old state.
+     */
+    List<Notification> prepareContributorTransition(MetricAlarm alarm, AlarmContributor contributor, String oldState) {
+        if (!alarm.isActionsEnabled()) {
+            return List.of();
+        }
+        return notifications(alarm, contributor.state(), () -> {
+            Map<String, Object> payload = new LinkedHashMap<>();
+            AwsArnUtils.Arn arn = header(payload, alarm, contributor.state());
+            payload.put("StateChangeTime", TIMESTAMP_FORMAT.format(Instant.ofEpochMilli(contributor.transitionedAt())));
+            footer(payload, alarm, arn, oldState);
+            payload.put("AlarmContributorId", contributor.id());
+            payload.put("AlarmContributorAttributes", contributor.attributes());
+            actions(payload, alarm);
+            return objectMapper.writeValueAsString(payload);
+        });
+    }
+
+    /** One notification of {@code message} to each SNS topic among the actions of {@code state}. */
+    private List<Notification> notifications(MetricAlarm alarm, String state, Supplier<String> message) {
+        List<String> actions = switch (state) {
             case "ALARM" -> alarm.getAlarmActions();
             case "OK" -> alarm.getOkActions();
             case "INSUFFICIENT_DATA" -> alarm.getInsufficientDataActions();
@@ -56,14 +83,14 @@ public class AlarmSnsNotifier {
             }
             try {
                 AwsArnUtils.Arn topic = AwsArnUtils.parse(action);
-                String subject = alarm.getStateValue() + ": \"" + alarm.getAlarmName() + "\"";
+                String subject = state + ": \"" + alarm.getAlarmName() + "\"";
                 if (subject.length() > 100) {
                     subject = subject.substring(0, 100);
                 }
-                notifications.add(new Notification(action, message(alarm, oldState), subject, topic.region()));
+                notifications.add(new Notification(action, message.get(), subject, topic.region()));
             } catch (Exception e) {
                 LOG.warnv(e, "Unable to publish alarm {0} state {1} to SNS action {2}",
-                        alarm.getAlarmName(), alarm.getStateValue(), action);
+                        alarm.getAlarmName(), state, action);
             }
         }
         return notifications;
@@ -81,26 +108,13 @@ public class AlarmSnsNotifier {
         }
     }
 
-    private String message(MetricAlarm alarm, String oldState) throws JsonProcessingException {
-        AwsArnUtils.Arn arn = AwsArnUtils.parse(alarm.getAlarmArn());
+    private String message(MetricAlarm alarm, String oldState) {
         Map<String, Object> payload = new LinkedHashMap<>();
-        payload.put("AlarmName", alarm.getAlarmName());
-        payload.put("AlarmDescription", alarm.getAlarmDescription());
-        payload.put("AWSAccountId", arn.accountId());
-        payload.put("AlarmConfigurationUpdatedTimestamp", timestamp(alarm.getAlarmConfigurationUpdatedTimestamp()));
-        payload.put("NewStateValue", alarm.getStateValue());
+        AwsArnUtils.Arn arn = header(payload, alarm, alarm.getStateValue());
         payload.put("NewStateReason", alarm.getStateReason());
         payload.put("StateChangeTime", timestamp(alarm.getStateUpdatedTimestamp()));
-        String regionName = AwsPartitions.forRegion(arn.region()).stream()
-                .flatMap(partition -> partition.regions().stream())
-                .filter(region -> region.id().equals(arn.region()))
-                .map(AwsPartition.Region::description).findFirst().orElse(arn.region());
-        payload.put("Region", regionName);
-        payload.put("AlarmArn", alarm.getAlarmArn());
-        payload.put("OldStateValue", oldState);
-        payload.put("OKActions", alarm.getOkActions());
-        payload.put("AlarmActions", alarm.getAlarmActions());
-        payload.put("InsufficientDataActions", alarm.getInsufficientDataActions());
+        footer(payload, alarm, arn, oldState);
+        actions(payload, alarm);
         Map<String, Object> trigger = new LinkedHashMap<>();
         trigger.put("MetricName", alarm.getMetricName());
         trigger.put("Namespace", alarm.getNamespace());
@@ -121,6 +135,35 @@ public class AlarmSnsNotifier {
                 ? alarm.getEvaluateLowSampleCountPercentile() : "");
         payload.put("Trigger", trigger);
         return objectMapper.writeValueAsString(payload);
+    }
+
+    /** The members every notification opens with, up to the new state; the alarm's ARN, parsed. */
+    private static AwsArnUtils.Arn header(Map<String, Object> payload, MetricAlarm alarm, String state) {
+        AwsArnUtils.Arn arn = AwsArnUtils.parse(alarm.getAlarmArn());
+        payload.put("AlarmName", alarm.getAlarmName());
+        payload.put("AlarmDescription", alarm.getAlarmDescription());
+        payload.put("AWSAccountId", arn.accountId());
+        payload.put("AlarmConfigurationUpdatedTimestamp", TIMESTAMP_FORMAT.format(
+                Instant.ofEpochSecond(alarm.getAlarmConfigurationUpdatedTimestamp())));
+        payload.put("NewStateValue", state);
+        return arn;
+    }
+
+    /** The region's name, the alarm's ARN and the old state, which follow the state change time. */
+    private static void footer(Map<String, Object> payload, MetricAlarm alarm, AwsArnUtils.Arn arn, String oldState) {
+        String regionName = AwsPartitions.forRegion(arn.region()).stream()
+                .flatMap(partition -> partition.regions().stream())
+                .filter(region -> region.id().equals(arn.region()))
+                .map(AwsPartition.Region::description).findFirst().orElse(arn.region());
+        payload.put("Region", regionName);
+        payload.put("AlarmArn", alarm.getAlarmArn());
+        payload.put("OldStateValue", oldState);
+    }
+
+    private static void actions(Map<String, Object> payload, MetricAlarm alarm) {
+        payload.put("OKActions", alarm.getOkActions());
+        payload.put("AlarmActions", alarm.getAlarmActions());
+        payload.put("InsufficientDataActions", alarm.getInsufficientDataActions());
     }
 
     private String timestamp(long epochSeconds) {

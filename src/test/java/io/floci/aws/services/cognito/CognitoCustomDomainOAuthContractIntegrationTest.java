@@ -1,7 +1,6 @@
 package io.floci.aws.services.cognito;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.services.cognito.CognitoCustomDomainFixtures.SignedInUser;
 import io.floci.aws.testing.RestAssuredJsonUtils;
 import io.quarkus.test.junit.QuarkusTest;
@@ -11,6 +10,8 @@ import org.junit.jupiter.api.MethodOrderer;
 import org.junit.jupiter.api.Order;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.TestMethodOrder;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
 
 import java.util.ArrayList;
 import java.util.List;
@@ -54,7 +55,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 class CognitoCustomDomainOAuthContractIntegrationTest {
 
     private static final String DOMAIN = "auth-c-" + System.nanoTime() + ".teos.localhost.floci.io";
-    private static final ObjectMapper OBJECT_MAPPER = new ObjectMapper();
+    private static final ObjectMapper OBJECT_MAPPER = JacksonConfig.jsonMapper();
 
     private static String poolA;
     private static String poolB;
@@ -75,11 +76,11 @@ class CognitoCustomDomainOAuthContractIntegrationTest {
         poolB = createPool("ContractPoolB");
 
         JsonNode a = cognitoJson("CreateUserPoolClient", confidentialClient(poolA)).path("UserPoolClient");
-        clientA = a.path("ClientId").asText();
-        secretA = a.path("ClientSecret").asText();
+        clientA = a.path("ClientId").asString();
+        secretA = a.path("ClientSecret").asString();
         JsonNode b = cognitoJson("CreateUserPoolClient", confidentialClient(poolB)).path("UserPoolClient");
-        clientB = b.path("ClientId").asText();
-        secretB = b.path("ClientSecret").asText();
+        clientB = b.path("ClientId").asString();
+        secretB = b.path("ClientSecret").asString();
 
         cognitoJson("CreateUserPoolDomain", customDomain(DOMAIN, poolA, requestCertificate(DOMAIN)));
     }
@@ -152,10 +153,10 @@ class CognitoCustomDomainOAuthContractIntegrationTest {
                 .header("Pragma", equalTo("no-cache"));
 
         JsonNode claims = jwtPayload(response.path("access_token"));
-        assertEquals(FLOCI_URL + "/" + poolA, claims.path("iss").asText());
-        assertEquals(clientA, claims.path("client_id").asText());
-        assertEquals("access", claims.path("token_use").asText());
-        assertEquals("aws.cognito.signin.user.admin", claims.path("scope").asText());
+        assertEquals(FLOCI_URL + "/" + poolA, claims.path("iss").asString());
+        assertEquals(clientA, claims.path("client_id").asString());
+        assertEquals("access", claims.path("token_use").asString());
+        assertEquals("aws.cognito.signin.user.admin", claims.path("scope").asString());
     }
 
     /** A client-credentials token carries no user, so userInfo cannot serve it. */
@@ -362,8 +363,8 @@ class CognitoCustomDomainOAuthContractIntegrationTest {
                 .body("token_type", equalTo("Bearer"))
                 .body("$", not(hasKey("refresh_token")));
         JsonNode claims = jwtPayload(response.path("access_token"));
-        assertEquals(FLOCI_URL + "/" + poolA, claims.path("iss").asText());
-        assertEquals(user.clientId(), claims.path("client_id").asText());
+        assertEquals(FLOCI_URL + "/" + poolA, claims.path("iss").asString());
+        assertEquals(user.clientId(), claims.path("client_id").asString());
     }
 
     /** AWS: a client of another pool does not exist on a pool's custom domain. */

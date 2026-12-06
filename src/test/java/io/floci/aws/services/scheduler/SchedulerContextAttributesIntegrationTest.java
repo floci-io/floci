@@ -1,8 +1,7 @@
 package io.floci.aws.services.scheduler;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
 import io.floci.aws.config.EmulatorConfig;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.services.scheduler.model.DeadLetterConfig;
 import io.floci.aws.services.scheduler.model.RetryPolicy;
 import io.floci.aws.services.scheduler.model.Schedule;
@@ -15,6 +14,8 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
 
 import java.time.Instant;
 import java.time.temporal.ChronoUnit;
@@ -37,7 +38,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 class SchedulerContextAttributesIntegrationTest {
 
     private static final String ACCOUNT = "000000000000";
-    private static final ObjectMapper MAPPER = new ObjectMapper();
+    private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
     private static final String CONTEXT_INPUT = "{\"arn\":\"<aws.scheduler.schedule-arn>\","
             + "\"time\":\"<aws.scheduler.scheduled-time>\","
             + "\"executionId\":\"<aws.scheduler.execution-id>\","
@@ -83,11 +84,11 @@ class SchedulerContextAttributesIntegrationTest {
         harness.dispatcherFor(scheduleName).tick(fireAt.plusSeconds(5));
 
         JsonNode body = singleBody(queueUrl);
-        assertEquals(schedule.getArn(), body.path("arn").asText());
-        assertEquals(fireAt.toString(), body.path("time").asText());
-        assertTrue(body.path("time").asText().matches("\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}Z"),
+        assertEquals(schedule.getArn(), body.path("arn").asString());
+        assertEquals(fireAt.toString(), body.path("time").asString());
+        assertTrue(body.path("time").asString().matches("\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}Z"),
                 body.toString());
-        assertTrue(body.path("executionId").asText().matches("[0-9a-f]{16}"), body.toString());
+        assertTrue(body.path("executionId").asString().matches("[0-9a-f]{16}"), body.toString());
         assertEquals(1, body.path("attempt").asInt());
         assertTrue(body.path("attempt").isInt(), body.toString());
     }
@@ -105,9 +106,9 @@ class SchedulerContextAttributesIntegrationTest {
         dispatcher.tick(firstFire.plusSeconds(1));
 
         JsonNode body = singleBody(queueUrl);
-        assertEquals(schedule.getArn(), body.path("arn").asText());
-        assertEquals(firstFire.toString(), body.path("time").asText());
-        assertTrue(body.path("executionId").asText().matches("[0-9a-f]{16}"), body.toString());
+        assertEquals(schedule.getArn(), body.path("arn").asString());
+        assertEquals(firstFire.toString(), body.path("time").asString());
+        assertTrue(body.path("executionId").asString().matches("[0-9a-f]{16}"), body.toString());
         assertEquals(1, body.path("attempt").asInt());
     }
 
@@ -126,8 +127,8 @@ class SchedulerContextAttributesIntegrationTest {
 
         JsonNode body = singleBody(queueUrl);
         assertEquals(2, body.path("attempt").asInt());
-        assertEquals(fireAt.toString(), body.path("time").asText());
-        assertTrue(body.path("executionId").asText().matches("[0-9a-f]{16}"), body.toString());
+        assertEquals(fireAt.toString(), body.path("time").asString());
+        assertTrue(body.path("executionId").asString().matches("[0-9a-f]{16}"), body.toString());
     }
 
     @ParameterizedTest
@@ -154,13 +155,13 @@ class SchedulerContextAttributesIntegrationTest {
         assertEquals(1, messages.size());
         Message message = messages.get(0);
         JsonNode request = MAPPER.readTree(message.getBody());
-        JsonNode input = MAPPER.readTree(request.path("MessageBody").asText());
+        JsonNode input = MAPPER.readTree(request.path("MessageBody").asString());
         assertEquals(2, input.path("attempt").asInt());
-        assertEquals(schedule.getArn(), input.path("arn").asText());
-        assertEquals(fireAt.toString(), input.path("time").asText());
-        assertEquals(input.path("executionId").asText(),
+        assertEquals(schedule.getArn(), input.path("arn").asString());
+        assertEquals(fireAt.toString(), input.path("time").asString());
+        assertEquals(input.path("executionId").asString(),
                 message.getMessageAttributes().get("EXECUTION_ID").getStringValue());
-        assertEquals(input.path("time").asText(),
+        assertEquals(input.path("time").asString(),
                 message.getMessageAttributes().get("SCHEDULED_TIME").getStringValue());
         assertEquals("1", message.getMessageAttributes().get("RETRY_ATTEMPTS").getStringValue());
         assertEquals(expiresByAge ? "MaximumEventAgeInSeconds" : "MaximumRetryAttempts",
@@ -197,8 +198,8 @@ class SchedulerContextAttributesIntegrationTest {
 
         List<Message> messages = sqsService.receiveMessage(queueUrl, 10, 30, 0, REGION);
         assertEquals(2, messages.size());
-        String first = MAPPER.readTree(messages.get(0).getBody()).path("executionId").asText();
-        String second = MAPPER.readTree(messages.get(1).getBody()).path("executionId").asText();
+        String first = MAPPER.readTree(messages.get(0).getBody()).path("executionId").asString();
+        String second = MAPPER.readTree(messages.get(1).getBody()).path("executionId").asString();
         assertNotEquals(first, second);
     }
 

@@ -1,11 +1,7 @@
 package io.floci.aws.services.globalaccelerator;
 
-import com.fasterxml.jackson.core.type.TypeReference;
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ArrayNode;
-import com.fasterxml.jackson.databind.node.ObjectNode;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.PaginatedResult;
 import io.floci.aws.services.globalaccelerator.model.Accelerator;
 import io.floci.aws.services.globalaccelerator.model.EndpointGroup;
@@ -14,6 +10,11 @@ import io.floci.aws.services.globalaccelerator.model.PortRange;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import jakarta.ws.rs.core.Response;
+import tools.jackson.core.type.TypeReference;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ArrayNode;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
@@ -62,11 +63,11 @@ public class GlobalAcceleratorJsonHandler {
             case "ListAccelerators" -> {
                 JsonNode maxResults = request.get("MaxResults");
                 if (maxResults != null && !maxResults.isNull()
-                        && (!maxResults.isIntegralNumber() || !maxResults.canConvertToInt())) {
+                        && (!maxResults.isIntegralNumber() || !JsonNodes.canConvertToInt(maxResults))) {
                     throw new AwsException("InvalidArgumentException", "MaxResults must be between 1 and 100", 400);
                 }
                 JsonNode nextToken = request.get("NextToken");
-                if (nextToken != null && !nextToken.isNull() && !nextToken.isTextual()) {
+                if (nextToken != null && !nextToken.isNull() && !nextToken.isString()) {
                     throw new AwsException("InvalidNextTokenException", "Invalid NextToken", 400);
                 }
                 PaginatedResult<Accelerator> page = service.listAccelerators(
@@ -167,22 +168,22 @@ public class GlobalAcceleratorJsonHandler {
 
     private static String text(JsonNode request, String field) {
         JsonNode node = request.path(field);
-        return node.isMissingNode() || node.isNull() ? null : node.asText();
+        return node.isMissingNode() || node.isNull() ? null : JsonNodes.asText(node);
     }
 
     private static Boolean bool(JsonNode request, String field) {
         JsonNode node = request.path(field);
-        return node.isMissingNode() || node.isNull() ? null : node.asBoolean();
+        return node.isMissingNode() || node.isNull() ? null : JsonNodes.asBoolean(node, false);
     }
 
     private static Integer integer(JsonNode request, String field) {
         JsonNode node = request.path(field);
-        return node.isMissingNode() || node.isNull() ? null : node.asInt();
+        return node.isMissingNode() || node.isNull() ? null : JsonNodes.asInt(node, 0);
     }
 
     private static Float floatValue(JsonNode request, String field) {
         JsonNode node = request.path(field);
-        return node.isMissingNode() || node.isNull() ? null : (float) node.asDouble();
+        return node.isMissingNode() || node.isNull() ? null : (float) JsonNodes.asDouble(node, 0.0);
     }
 
     private static JsonNode nodeOrNull(JsonNode request, String field) {
@@ -195,7 +196,7 @@ public class GlobalAcceleratorJsonHandler {
             return null;
         }
         List<String> values = new ArrayList<>();
-        node.forEach(element -> values.add(element.asText()));
+        node.forEach(element -> values.add(JsonNodes.asText(element)));
         return values;
     }
 
@@ -204,7 +205,7 @@ public class GlobalAcceleratorJsonHandler {
             return null;
         }
         List<String> endpointIds = new ArrayList<>();
-        node.forEach(element -> endpointIds.add(element.path("EndpointId").asText()));
+        node.forEach(element -> endpointIds.add(JsonNodes.asText(element.path("EndpointId"))));
         return endpointIds;
     }
 
@@ -228,11 +229,11 @@ public class GlobalAcceleratorJsonHandler {
         }
         Map<String, String> tags = new LinkedHashMap<>();
         for (JsonNode tag : node) {
-            String key = tag.path("Key").asText(null);
+            String key = JsonNodes.asText(tag.path("Key"), null);
             if (key == null) {
                 throw new AwsException("InvalidArgumentException", "Every tag must carry a Key.", 400);
             }
-            tags.put(key, tag.path("Value").asText(""));
+            tags.put(key, JsonNodes.asText(tag.path("Value"), ""));
         }
         return tags;
     }

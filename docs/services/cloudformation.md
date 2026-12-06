@@ -98,6 +98,14 @@ A template can declare `AWS::CloudFormation::StackSet` with required `StackSetNa
 
 Operation IDs are recorded and validated. Duplicate IDs return `OperationIdAlreadyExistsException`, missing stack sets return `StackSetNotFoundException`, and missing operation IDs return `OperationNotFoundException`. Invalid targets and request shapes use the CloudFormation query-protocol validation errors. Operations complete locally, so `OperationInProgressException` is only reachable when local operation state actually overlaps; Floci does not inject concurrency failures solely to exercise an error code.
 
+## CloudWatch Logs log groups
+
+`AWS::Logs::LogGroup` creates the group with its `LogGroupClass` (`STANDARD`, `INFREQUENT_ACCESS` or
+`DELIVERY`); an omitted or `AWS::NoValue` class is `STANDARD`, and any other value, a blank included,
+fails resource creation. The class cannot be updated: an update that keeps the group's name but asks
+for another class fails before the retention or tags change, and the stack rolls back. A rename
+creates the new group with the class the template declares.
+
 ## CloudWatch Logs log streams
 
 `AWS::Logs::LogStream` creates a stream in the required `LogGroupName`. `LogStreamName` is optional;
@@ -217,7 +225,7 @@ cross-resource references.
 | S3 Vectors | `VectorBucket`, `Index` |
 | SQS | `Queue`, `QueuePolicy` (accepted; policy not enforced) |
 | SNS | `Topic`, `Subscription`, `TopicPolicy` |
-| SES | `ConfigurationSet` (only `Name` is supported; option and tag properties fail validation instead of being silently ignored; Ref returns the set name), `ConfigurationSetEventDestination`, `EmailIdentity` (BYODKIM is not supported by this resource; Easy DKIM DNS attributes use the shared emulator signing zone `dkim.amazonses.com` rather than AWS's region- and identity-specific zone assignment), `ReceiptRule` (stored in an existing SES receipt rule set; Ref and RuleName return the rule name; management plane only, with no inbound mail delivery) |
+| SES | `ConfigurationSet` (Ref returns the set name; `Tags` and every option property are applied on create and updated in place, a dropped option goes back to its default and only the tag keys the stack declared are removed; `SuppressionOptions.ValidationOptions` is accepted and not stored), `ConfigurationSetEventDestination`, `EmailIdentity` (BYODKIM is not supported by this resource; Easy DKIM DNS attributes use the shared emulator signing zone `dkim.amazonses.com` rather than AWS's region- and identity-specific zone assignment), `ReceiptRule` (stored in an existing SES receipt rule set; Ref and RuleName return the rule name; management plane only, with no inbound mail delivery) |
 | DynamoDB | `Table` (`TimeToLiveSpecification` applied on create and update; to rename an enabled TTL attribute, disable TTL in one update and enable the new attribute in a later one. `KinesisStreamSpecification` applied on create and update; with the DynamoDB Local backend, `StreamArn` is checked as on AWS but nothing is forwarded. `SSESpecification` applied on create, not on update; the DynamoDB Local backend keeps no encryption setting), `GlobalTable` (`SSESpecification` applied on create, not on update, with the AWS managed key; a replica's own `SSESpecification` is not read) |
 | Lambda | `Function` (Zip via S3/inline `ZipFile`, Image, and the `hot-reload` bind-mount bucket), `LayerVersion`, `EventSourceMapping` (SQS, Kinesis, DynamoDB Streams; `ParallelizationFactor` and `TumblingWindowInSeconds` are ignored), `Version`, `Alias` (also what SAM's `AutoPublishAlias` expands into), `Permission`, `CodeSigningConfig`, `EventInvokeConfig` (also what a SAM function's `EventInvokeConfig` expands into), `MicrovmImage`, `NetworkConnector`, `Url`, `WebFunction` (control plane only; the endpoint domain does not serve requests yet), `WebFunctionEndpoint`, `WebFunctionRevision` (every property is createOnly, so a change mints a new revision). Inline `ZipFile` packages include the `cfn-response` (Node.js) / `cfnresponse` (Python) module AWS injects for that code path, so Solutions-style custom-resource handlers work. |
 | Signer | `SigningProfile` (identifiers only; Floci has no Signer API) |
@@ -267,8 +275,9 @@ cross-resource references.
 | Kinesis Data Firehose | `DeliveryStream` (`DeliveryStreamName`, `Tags` and, from an S3 destination, `BucketARN`, `RoleARN`, `Prefix`, `ErrorOutputPrefix`, `CompressionFormat`, `BufferingHints`, `CloudWatchLoggingOptions` and `ProcessingConfiguration` are applied; other properties are ignored, and a destination member the template drops on update keeps its stored value, as on AWS) |
 | IoT Core | `Authorizer`, `DomainConfiguration` (`ServerCertificates` resolves to a JSON string), `Policy` (deleted after detaching it from its principals; on AWS the delete fails with `DeleteConflictException` while the policy is attached), `Thing`, `TopicRule` |
 | CloudFront | `CachePolicy`, `ConnectionGroup`, `Distribution`, `DistributionTenant`, `Function` (`KeyValueStoreAssociations` is ignored), `KeyGroup`, `OriginAccessControl`, `OriginRequestPolicy`, `PublicKey`, `ResponseHeadersPolicy` |
-| CloudWatch | `Alarm`, `CompositeAlarm`, `Dashboard`. Composite alarms have backing definitions with name Ref and Arn GetAtt, rollback, and replacement cleanup. Composite actions are stored only; suppression properties are rejected. |
+| CloudWatch | `Alarm`, `CompositeAlarm`, `Dashboard`, `OTelEnrichment` (one per account and Region; Ref returns the account ID; a create while enrichment runs fails with `AlreadyExists`, and a failed update puts the previous filters back), `ResourceMetricsConfiguration` (Ref returns the monitored resource's ARN; a create for an ARN that has a configuration fails with `AlreadyExists`, and a failed update puts the previous metric selections back). Composite alarms have backing definitions with name Ref and Arn GetAtt, rollback, and replacement cleanup. Composite actions are stored only; suppression properties are rejected. |
 | CloudWatch Logs | `LogGroup`, `LogStream`, `MetricFilter` |
+| CloudWatch Observability Admin | `TelemetryEnrichment` (Ref returns the scope, `ACCOUNT`; starts and stops resource tags for telemetry in the stack's Region) |
 | WAFv2 | `IPSet`, `LoggingConfiguration`, `WebACL`, `WebACLAssociation` |
 | Config | `ConfigRule` |
 | Amazon Bedrock | `ApplicationInferenceProfile` (Ref returns the profile id; InferenceProfileArn and InferenceProfileId are available through GetAtt) |
@@ -500,10 +509,9 @@ reference whose value moved is. A `Ref` or `Fn::GetAtt` of a resource, `Fn::Impo
 `Fn::GetStackOutput` are compared as written. A new `Description`, template `Metadata` or `Rules`,
 an unused parameter, mapping or condition, a `DependsOn`, a `CreationPolicy`, or an output whose
 condition is false is not an update; tags that differ from the stack's are, and a template with a
-nested stack is always updated, since its child template is read again. The template is processed
-as CloudFormation processes it: `AWS::Include` fragments are read again and merged and the SAM
-transform is applied with the stack's parameter values. The same comparison decides which resources
-a change set modifies.
+nested stack is always updated, since its child template is read again. Each new stack update or
+change set reads its `AWS::Include` fragments from S3 and applies the SAM transform with the
+stack's parameter values. The same comparison decides which resources a change set modifies.
 
 What each dynamic reference resolved to is kept on the stack when an operation completes, as an
 HMAC-SHA256 under a random key of the stack's own, so no resolved value is stored. An update that
@@ -809,6 +817,21 @@ host source paths use the same allowlist check as `RegisterTaskDefinition`. Dock
 File Server and S3 Files volume settings survive the describe round trip but have no local mount
 backend. EFS uses a local named volume rather than a real NFS data plane.
 
+## Resource model validation
+
+For `AWS::CloudWatch::OTelEnrichment`, `AWS::CloudWatch::ResourceMetricsConfiguration`,
+`AWS::ObservabilityAdmin::TelemetryEnrichment`, `AWS::Events::Connection`,
+`AWS::SES::ConfigurationSetEventDestination` and the EMR, EMR on EKS and EMR Serverless types, the
+resource schema's model validation runs before anything is created or changed, as the resource
+handler's does on AWS, and fails with `InvalidRequest`. It checks the members the schema requires,
+a string's length and pattern, and a list's size and, where the schema asks for it, that no two of
+its items are the same, in the schema validator's words:
+`Model validation failed (#/MetricSelections: expected maximum item count: 1, found: 2)`,
+`expected minimum item count: 1, found: 0` and `array items are not unique`. Items are compared once
+intrinsic functions are resolved. Several violations are counted where their paths meet, a list's
+own ahead of its items'. `AWS::ECS::TaskDefinition` checks no list constraint, as described
+[above](#ecs-task-definitions).
+
 ## Account-Aware Provisioning
 
 Resources provisioned by `CreateStack` / `UpdateStack` land in the **caller's account** namespace
@@ -1029,6 +1052,12 @@ the underlying S3 error naming it, for example `NoSuchKey` at HTTP 404, instead 
 `ValidationError`, since that error is what S3 itself already reports and floci has no more specific
 answer to give.
 
+`CreateChangeSet` stores the expanded snippet with the change set. `DescribeChangeSet` and
+`ExecuteChangeSet` use that copy even if the S3 object is overwritten or deleted. Create a new
+change set to pick up an edited snippet. With `UsePreviousTemplate`, Floci reads the snippet
+from S3 when it creates the new change set from the stack's original template. If Floci cannot
+read the snippet at creation, the change set reports `FAILED` and gives the reason in `StatusReason`.
+
 A snippet may not itself use `AWS::Include`; nesting is rejected rather than expanded or looped.
 `Location` must be a plain string; a `Ref` or another intrinsic in its place is rejected, naming
 the rejected node, rather than resolved.
@@ -1059,10 +1088,9 @@ floci expands neither `AWS::LanguageExtensions`, nor a third-party macro, nor th
 `Transform: {Name: AWS::Include, Parameters: {Location: ...}}` form. A template carrying only one of
 those three keeps `Processed` equal to `Original`, byte for byte.
 
-Two triggers break that equality, because `executeTemplate` re-serializes the persisted body when
-either one fires: an embedded `Fn::Transform` that merges, and a SAM transform. A SAM transform goes
-further, because `SamTransformProcessor` removes the whole `Transform` section unconditionally, so a
-macro co-declared beside SAM is absent from `Processed` as well.
+`Processed` differs from `Original` when an embedded `Fn::Transform` merges a snippet or a SAM
+transform expands the template. `SamTransformProcessor` removes the whole `Transform` section,
+so a macro declared alongside SAM is also absent from `Processed`.
 
 Real AWS's answer for these shapes is unmeasured, co-declared with SAM or not. `StagesAvailable`
 always lists both stages, matching AWS.

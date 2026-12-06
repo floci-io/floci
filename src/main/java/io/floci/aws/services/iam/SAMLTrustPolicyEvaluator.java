@@ -1,9 +1,10 @@
 package io.floci.aws.services.iam;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
+import io.floci.aws.core.common.JsonNodes;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
 
 import java.util.HashMap;
 import java.util.List;
@@ -67,7 +68,7 @@ public class SAMLTrustPolicyEvaluator {
                 return false;
             }
             Map<String, List<String>> context = context(claims, roleSessionName, roleTags);
-            String version = root.path("Version").asText(null);
+            String version = JsonNodes.asText(root.path("Version"), null);
             if (statements.isArray()) {
                 boolean allowed = false;
                 for (JsonNode statement : statements) {
@@ -121,12 +122,12 @@ public class SAMLTrustPolicyEvaluator {
     }
 
     private boolean action(JsonNode node, String action) {
-        if (node.isTextual()) {
-            return matches(node.asText(), action);
+        if (node.isString()) {
+            return matches(JsonNodes.asText(node), action);
         }
         if (node.isArray()) {
             for (JsonNode value : node) {
-                if (value.isTextual() && matches(value.asText(), action)) {
+                if (value.isString() && matches(JsonNodes.asText(value), action)) {
                     return true;
                 }
             }
@@ -140,15 +141,15 @@ public class SAMLTrustPolicyEvaluator {
     private boolean principal(JsonNode node, String providerArn) {
         JsonNode federated = node.isObject() ? node.get("Federated") : null;
         if (federated == null) {
-            return "*".equals(node.asText());
+            return "*".equals(JsonNodes.asText(node));
         }
-        if (federated.isTextual()) {
-            return "*".equals(federated.asText()) || providerArn.equals(federated.asText());
+        if (federated.isString()) {
+            return "*".equals(JsonNodes.asText(federated)) || providerArn.equals(JsonNodes.asText(federated));
         }
         if (federated.isArray()) {
             for (JsonNode value : federated) {
-                if (value.isTextual()
-                        && ("*".equals(value.asText()) || providerArn.equals(value.asText()))) {
+                if (value.isString()
+                        && ("*".equals(JsonNodes.asText(value)) || providerArn.equals(JsonNodes.asText(value)))) {
                     return true;
                 }
             }

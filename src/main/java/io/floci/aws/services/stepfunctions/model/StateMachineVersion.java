@@ -1,8 +1,8 @@
 package io.floci.aws.services.stepfunctions.model;
 
 import com.fasterxml.jackson.annotation.JsonIgnoreProperties;
-import com.fasterxml.jackson.databind.JsonNode;
 import io.quarkus.runtime.annotations.RegisterForReflection;
+import tools.jackson.databind.JsonNode;
 
 /** A published version of a state machine ({@code <stateMachineArn>:<version>}). */
 @RegisterForReflection

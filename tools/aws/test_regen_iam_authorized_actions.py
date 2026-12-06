@@ -883,6 +883,90 @@ def test_a_member_companion_carrying_no_key_is_valid_and_a_provider_one_is_not()
     assert any("companions sts:AssumeRoleWithSAML" in problem for problem in r.validate(document, []))
 
 
+ENDPOINTS = {
+    "permissions": [
+        {"path": "/api/v1/query", "methods": ["GET", "POST"],
+         "actions": ["cloudwatch:GetMetricData", "cloudwatch:ListMetrics"]},
+        {"path": "/api/v1/query_range", "methods": ["GET", "POST"],
+         "actions": ["cloudwatch:GetMetricData", "cloudwatch:ListMetrics"]},
+        {"path": "/api/v1/series", "methods": ["GET", "POST"], "actions": ["cloudwatch:ListMetrics"]},
+        {"path": "/api/v1/labels", "methods": ["GET", "POST"], "actions": ["cloudwatch:ListMetrics"]},
+        {"path": "/api/v1/label/{label_name}/values", "methods": ["GET"], "actions": ["cloudwatch:ListMetrics"]}],
+    "operations": [
+        {"operation": "QueryMetrics", "page": "q", "uris": ["/api/v1/query", "/api/v1/query_range"]},
+        {"operation": "GetSeries", "page": "s", "uris": ["/api/v1/series"]},
+        {"operation": "GetLabels", "page": "l", "uris": ["/api/v1/labels", "/api/v1/label/{label_name}/values"]}]}
+CLOUDWATCH = service("cloudwatch", {"PutMetricData": ["cloudwatch:PutMetricData"]},
+                     ["GetMetricData", "ListMetrics", "PutMetricData"])
+
+
+def endpoints(**changes) -> dict:
+    changed = json.loads(json.dumps(ENDPOINTS))
+    changed.update(changes)
+    return changed
+
+
+def test_an_endpoint_operation_is_authorized_as_the_first_action_its_paths_require_and_needs_the_rest_always():
+    authorized, always = r.endpoint_operations([CLOUDWATCH], ENDPOINTS)
+    assert authorized == {"cloudwatch": {"QueryMetrics": "cloudwatch:GetMetricData",
+                                         "GetSeries": "cloudwatch:ListMetrics",
+                                         "GetLabels": "cloudwatch:ListMetrics"}}
+    assert always == {"cloudwatch": {"QueryMetrics": [
+        {"action": "cloudwatch:ListMetrics", "always": True, "callerPolicyWhenChained": False}]}}
+    assert r.companions([CLOUDWATCH], None, endpoints=ENDPOINTS) == always
+
+
+def test_endpoint_operations_join_the_file_sorted_and_validate():
+    renamed = r.with_endpoint_operations({"cloudwatch": {"GetLookupData": "cloudwatch:GetLookup"},
+                                          "sqs": {"SendMessageBatch": "sqs:SendMessage"}}, [CLOUDWATCH], ENDPOINTS)
+    assert list(renamed["cloudwatch"]) == ["GetLabels", "GetLookupData", "GetSeries", "QueryMetrics"]
+    document = anchored({"cloudwatch": r.endpoint_operations([CLOUDWATCH], ENDPOINTS)[0]["cloudwatch"]})
+    document["companions"] = r.companions([CLOUDWATCH], None, endpoints=ENDPOINTS)
+    assert r.validate(document, []) == []
+
+
+def test_an_endpoint_operation_the_reference_already_gives_is_left_to_it():
+    listed = service("cloudwatch", {"GetSeries": ["cloudwatch:GetSeries"]},
+                     ["GetMetricData", "GetLabels", "ListMetrics"])
+    authorized, _ = r.endpoint_operations([listed], ENDPOINTS)
+    # GetSeries is an operation of the reference, and GetLabels the name of one of its actions.
+    assert authorized == {"cloudwatch": {"QueryMetrics": "cloudwatch:GetMetricData"}}
+    # A namespace the documents do not carry gives nothing.
+    assert r.endpoint_operations([], ENDPOINTS) == ({}, {})
+    assert r.endpoint_operations([CLOUDWATCH], None) == ({}, {})
+
+
+@pytest.mark.parametrize(("changes", "message"), [
+    ({"operations": [{"operation": "GetSeries", "page": "s", "uris": ["/api/v1/series2"]}]},
+     "gives no actions for"),
+    ({"operations": [{"operation": "QueryMetrics", "page": "q", "uris": ["/api/v1/query", "/api/v1/series"]}]},
+     "requires different actions on the paths of QueryMetrics"),
+    ({"permissions": [{"path": "/api/v1/series", "methods": ["GET"],
+                       "actions": ["cloudwatch:ListMetrics", "logs:StartQuery"]}],
+      "operations": [{"operation": "GetSeries", "page": "s", "uris": ["/api/v1/series"]}]},
+     "not actions of one namespace"),
+    ({"permissions": [{"path": "/api/v1/series", "methods": ["GET"], "actions": ["cloudwatch:ListSeries"]}],
+      "operations": [{"operation": "GetSeries", "page": "s", "uris": ["/api/v1/series"]}]},
+     "which the reference does not list"),
+])
+def test_endpoint_permissions_that_no_longer_say_one_thing_fail_the_generation(changes, message):
+    with pytest.raises(ValueError, match=message):
+        r.endpoint_operations([CLOUDWATCH], endpoints(**changes))
+
+
+@pytest.mark.parametrize("companion", [
+    {"action": "cloudwatch:ListMetrics", "always": False, "callerPolicyWhenChained": False},
+    {"action": "cloudwatch:ListMetrics", "always": True, "member": "Query", "callerPolicyWhenChained": False},
+    {"action": "cloudwatch:ListMetrics", "always": True, "carried": "aws:SourceIdentity",
+     "callerPolicyWhenChained": False},
+    {"action": "logs:StartQuery", "always": True, "callerPolicyWhenChained": False},
+])
+def test_a_malformed_always_companion_is_rejected(companion):
+    document = anchored()
+    document["companions"] = {"cloudwatch": {"QueryMetrics": [companion]}}
+    assert any("companions cloudwatch:QueryMetrics" in problem for problem in r.validate(document, []))
+
+
 FEDERATED_PAGE = {**SOURCE_IDENTITY,
                   "federated": [{"operation": "AssumeRoleWithSAML", "key": "sts:SourceIdentity",
                                  "attribute": "https://aws.amazon.com/SAML/Attributes/SourceIdentity"},
@@ -982,3 +1066,50 @@ def test_both_pages_give_a_federated_operation_its_companions_source_identity_fi
     found = r.companions([document], FEDERATED_PAGE, STS_REQUESTS, SESSION_TAGS_PAGE)["sts"]
     assert [companion["action"] for companion in found["AssumeRoleWithSAML"]] == [
         "sts:SetSourceIdentity", "sts:TagSession"]
+
+
+# --------------------------------------------------------------------------- #
+# webIdentityClaims: a web identity token's claims as the keys of a trust policy
+# --------------------------------------------------------------------------- #
+CLAIM_KEYS = {
+    "default": {"sentence": "Use this mapping if your IdP is not listed in the tab options.", "keys": [
+        {"key": "amr", "claim": "amr", "inSession": True},
+        {"key": "aud", "claim": "azp", "inSession": True, "otherwise": "aud",
+         "otherwiseSentence": "If no value is set for azp, the aud condition key maps to the aud claim."},
+        {"key": "oaud", "claim": "aud", "inSession": False}]},
+    "audience": {"claim": "aud", "preferred": "azp", "sentence": "If your OIDC identity provider is setting both aud "
+                 "and azp claims in the token, AWS STS will use the value in the azp claim as the aud claim."},
+}
+
+
+def test_a_web_identity_token_s_claims_are_the_keys_the_guide_maps_them_to():
+    assert r.web_identity_claims(CLAIM_KEYS) == {
+        "default": [{"key": "amr", "claim": "amr"}, {"key": "aud", "claim": "azp", "otherwise": "aud"},
+                    {"key": "oaud", "claim": "aud"}],
+        "audience": ["azp", "aud"]}
+    assert r.web_identity_claims(None) == {}
+
+
+@pytest.mark.parametrize("broken", [
+    {"default": [], "audience": ["azp", "aud"]},
+    {"default": [{"key": "sub", "claim": "sub"}]},
+    {"default": [{"key": "sub", "claim": "sub"}], "audience": ["aud", "aud"]},
+    {"default": [{"key": "sub", "claim": "sub", "inSession": True}], "audience": ["azp", "aud"]},
+    {"default": [{"key": "sub"}], "audience": ["azp", "aud"]},
+    {"default": [{"key": "sub", "claim": "Sub"}], "audience": ["azp", "aud"]},
+    {"default": [{"key": "sub", "claim": "sub"}, {"key": "sub", "claim": "aud"}], "audience": ["azp", "aud"]},
+    # A key that is no name is refused, not hashed.
+    {"default": [{"key": [], "claim": "sub"}, {"key": "aud", "claim": "azp", "otherwise": "aud"}],
+     "audience": ["azp", "aud"]},
+    # Exactly one key reads the audience claims, in their order.
+    {"default": [{"key": "aud", "claim": "aud"}], "audience": ["azp", "aud"]},
+    {"default": [{"key": "aud", "claim": "aud", "otherwise": "azp"}], "audience": ["azp", "aud"]},
+    {"default": [{"key": "aud", "claim": "azp", "otherwise": "aud"}, {"key": "oaud", "claim": "azp", "otherwise": "aud"}],
+     "audience": ["azp", "aud"]},
+])
+def test_the_built_document_carries_the_vendored_mapping_and_a_malformed_one_is_refused(broken):
+    document = r.build(ANCHOR_SERVICES, "a test", [])
+    assert document["webIdentityClaims"] == r.web_identity_claims(r.load_web_identity_claims())
+    assert r.validate(document, []) == []
+    assert ("webIdentityClaims is not each key with the claim it is read from, and the claims a token's audience is "
+            "read from, which one key reads") in r.validate(dict(document, webIdentityClaims=broken), [])

@@ -1,7 +1,7 @@
 {
   "_source": {
     "generator": "tools/aws/regen_athena_shapes.py",
-    "botocore": "botocore 1.44.14 (local/aws/botocore)"
+    "botocore": "botocore 1.44.18 (local/aws/botocore)"
   },
   "operations": {
     "BatchGetNamedQuery": "BatchGetNamedQueryInput",
@@ -35,6 +35,7 @@
     "GetNotebookMetadata": "GetNotebookMetadataInput",
     "GetPreparedStatement": "GetPreparedStatementInput",
     "GetQueryExecution": "GetQueryExecutionInput",
+    "GetQueryResultStream": "GetQueryResultStreamInput",
     "GetQueryResults": "GetQueryResultsInput",
     "GetQueryRuntimeStatistics": "GetQueryRuntimeStatisticsInput",
     "GetResourceDashboard": "GetResourceDashboardRequest",
@@ -639,6 +640,16 @@
         "QueryExecutionId": "QueryExecutionId"
       }
     },
+    "GetQueryResultStreamInput": {
+      "type": "structure",
+      "required": [
+        "QueryExecutionId"
+      ],
+      "members": {
+        "QueryExecutionId": "QueryExecutionId",
+        "Range": "RangeHeaderString"
+      }
+    },
     "GetQueryResultsInput": {
       "type": "structure",
       "required": [
@@ -1222,6 +1233,12 @@
       "min": 1,
       "max": 262144
     },
+    "RangeHeaderString": {
+      "type": "string",
+      "min": 0,
+      "max": 256,
+      "pattern": "^bytes=[0-9]+-[0-9]*$"
+    },
     "ResultConfiguration": {
       "type": "structure",
       "members": {
@@ -1349,7 +1366,8 @@
         "WorkGroup": "WorkGroupName",
         "ExecutionParameters": "ExecutionParameters",
         "ResultReuseConfiguration": "ResultReuseConfiguration",
-        "EngineConfiguration": "EngineConfiguration"
+        "EngineConfiguration": "EngineConfiguration",
+        "EngineVersion": "NameString"
       }
     },
     "StartSessionRequest": {

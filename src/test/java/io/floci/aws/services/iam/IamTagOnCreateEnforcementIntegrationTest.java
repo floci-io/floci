@@ -1,8 +1,6 @@
 package io.floci.aws.services.iam;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.dataformat.cbor.CBORFactory;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.testing.EnforcementFixtures;
 import io.floci.aws.testing.IamEnforcementProfile;
 import io.floci.aws.testing.PartitionCleanup;
@@ -18,6 +16,8 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.RegisterExtension;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
 
 import java.io.IOException;
 import java.net.URI;
@@ -46,7 +46,7 @@ class IamTagOnCreateEnforcementIntegrationTest {
     private static final String IMAGE = "ami-0abcdef1234567890";
     private static final String TRUST = "{\"Version\":\"2012-10-17\",\"Statement\":[{\"Effect\":\"Allow\","
             + "\"Principal\":{\"Service\":\"lambda.amazonaws.com\"},\"Action\":\"sts:AssumeRole\"}]}";
-    private static final ObjectMapper CBOR_MAPPER = new ObjectMapper(new CBORFactory());
+    private static final ObjectMapper CBOR_MAPPER = JacksonConfig.cborMapper();
 
     @TestHTTPResource("/")
     static URI baseUri;
@@ -579,7 +579,7 @@ class IamTagOnCreateEnforcementIntegrationTest {
         Response denied = user.cbor("monitoring").body(body)
                 .post("/service/GraniteServiceVersion20100801/operation/PutMetricAlarm");
         JsonNode error = CBOR_MAPPER.readTree(denied.then().statusCode(403).extract().asByteArray());
-        assertTrue(error.path("message").asText().contains("cloudwatch:TagResource"), error.toString());
+        assertTrue(error.path("message").asString().contains("cloudwatch:TagResource"), error.toString());
 
         user.policy(allow("cloudwatch:PutMetricAlarm") + "," + allow("cloudwatch:TagResource"));
         user.cbor("monitoring").body(body).post("/service/GraniteServiceVersion20100801/operation/PutMetricAlarm")

@@ -1,7 +1,9 @@
 package io.floci.aws.config;
 
 import io.floci.aws.core.common.DomainNames;
+import io.floci.aws.core.common.dns.DnsSuffixSource;
 import io.floci.aws.core.common.dns.EmbeddedDnsServer;
+import io.floci.aws.core.common.tls.TlsHostnameContributor;
 import io.quarkus.runtime.Startup;
 import io.vertx.core.Future;
 import io.vertx.core.Handler;
@@ -14,17 +16,18 @@ import io.vertx.core.net.NetSocket;
 import io.vertx.core.net.SocketAddress;
 import jakarta.annotation.PreDestroy;
 import jakarta.enterprise.context.ApplicationScoped;
+import jakarta.enterprise.inject.Instance;
 import jakarta.inject.Inject;
 import org.eclipse.microprofile.config.Config;
 import org.jboss.logging.Logger;
 
 import java.net.URI;
-import java.net.URISyntaxException;
 import java.util.ArrayList;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Optional;
 import java.util.Set;
 import java.util.concurrent.CompletionException;
 import java.util.concurrent.ConcurrentHashMap;
@@ -111,6 +114,8 @@ public class TlsProxyServer {
     private volatile ServerNameRouting serverNameRouting;
     private final Map<BackendConnection, Pin> pins = new ConcurrentHashMap<>();
     private final ClientHelloDeadline clientHelloDeadline;
+    private final TlsHostnameContributor.ConfigLookup configLookup;
+    private final Iterable<DnsSuffixSource> suffixSources;
 
     /** Picks the local port that serves a TLS server name arriving on a proxy port. */
     @FunctionalInterface
@@ -170,8 +175,11 @@ public class TlsProxyServer {
     }
 
     @Inject
-    public TlsProxyServer(Vertx vertx, EmulatorConfig config, Config mpConfig) {
-        this(vertx, config, NetworkExposureGuard.publicHost(mpConfig), HTTP_BACKEND_PORT, HTTPS_BACKEND_PORT);
+    public TlsProxyServer(Vertx vertx, EmulatorConfig config, Config mpConfig, Instance<DnsSuffixSource> suffixSources) {
+        this(vertx, config, NetworkExposureGuard.publicHost(mpConfig), HTTP_BACKEND_PORT, HTTPS_BACKEND_PORT,
+                ClientHelloDeadline.after(vertx, CLIENT_HELLO_TIMEOUT_MILLIS),
+                key -> mpConfig.getOptionalValue(key, String.class).filter(value -> !value.isBlank()),
+                suffixSources);
     }
 
     /** Visible for testing: lets tests point the proxy at backends on non-default ports. */
@@ -183,12 +191,25 @@ public class TlsProxyServer {
     /** Visible for testing: lets tests fire the ClientHello deadline themselves. */
     TlsProxyServer(Vertx vertx, EmulatorConfig config, String host, int httpBackendPort, int httpsBackendPort,
                    ClientHelloDeadline clientHelloDeadline) {
+        this(vertx, config, host, httpBackendPort, httpsBackendPort, clientHelloDeadline, key -> Optional.empty(),
+                List.of());
+    }
+
+    /**
+     * Visible for testing: {@code configLookup} is what the {@link TlsHostnameContributor}s read their
+     * settings from, and {@code suffixSources} the DNS suffixes Floci claims beyond its own.
+     */
+    TlsProxyServer(Vertx vertx, EmulatorConfig config, String host, int httpBackendPort, int httpsBackendPort,
+                   ClientHelloDeadline clientHelloDeadline, TlsHostnameContributor.ConfigLookup configLookup,
+                   Iterable<DnsSuffixSource> suffixSources) {
         this.vertx = vertx;
         this.config = config;
         this.host = host;
         this.httpBackendPort = httpBackendPort;
         this.httpsBackendPort = httpsBackendPort;
         this.clientHelloDeadline = clientHelloDeadline;
+        this.configLookup = configLookup;
+        this.suffixSources = suffixSources;
         startIfTlsEnabled();
     }
 
@@ -249,7 +270,7 @@ public class TlsProxyServer {
 
     private void configureEndpointNames() {
         endpointHosts.addAll(TlsConfigSource.defaultEndpointHostnames());
-        Set<String> suffixes = new LinkedHashSet<>(EmbeddedDnsServer.emulatorSuffixes(config));
+        Set<String> suffixes = new LinkedHashSet<>(EmbeddedDnsServer.emulatorSuffixes(config, suffixSources));
         suffixes.add("localhost");
         try {
             String baseHost = URI.create(config.baseUrl()).getHost();
@@ -259,18 +280,11 @@ public class TlsProxyServer {
         } catch (IllegalArgumentException e) {
             LOG.debugv(e, "TLS proxy: cannot read the hostname from floci.base-url");
         }
-        config.services().lambda().dockerHostOverride().map(TlsProxyServer::normalizeHost).ifPresent(endpointHosts::add);
-        config.services().iot().endpointAddress().filter(address -> !address.isBlank()).ifPresent(address -> {
-            try {
-                String iotHost = TlsConfigSource.iotEndpointHost(address);
-                if (iotHost != null) {
-                    endpointHosts.add(normalizeHost(iotHost));
-                }
-            } catch (URISyntaxException e) {
-                LOG.debugv("TLS proxy: cannot read the hostname from floci.services.iot.endpoint-address: {0}",
-                        e.getReason());
-            }
-        });
+        config.effectiveDockerHostOverride().map(TlsProxyServer::normalizeHost).ifPresent(endpointHosts::add);
+        for (TlsHostnameContributor contributor : TlsHostnameContributor.discover()) {
+            contributor.endpointHosts(configLookup).stream().map(TlsProxyServer::normalizeHost)
+                    .forEach(endpointHosts::add);
+        }
         suffixes.stream().map(TlsProxyServer::normalizeHost).filter(suffix -> !suffix.isEmpty())
                 .forEach(endpointSuffixes::add);
         endpointHosts.addAll(endpointSuffixes);

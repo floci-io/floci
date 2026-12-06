@@ -826,6 +826,47 @@ class PaymentCryptographyServiceTest {
         assertEquals("ValidationException", bad.getErrorCode());
     }
 
+    /**
+     * A key that carries no usage says nothing about what it is for, so an operation that
+     * needs one refuses it rather than run under a key of an unknown purpose.
+     */
+    @Test
+    void aKeyWithoutAUsageIsRefusedWhereAnOperationNeedsOne() {
+        PaymentCryptographyKey key = new PaymentCryptographyKey();
+        key.setArn("arn:aws:payment-cryptography:us-east-1:000000000000:key/without-a-usage");
+
+        AwsException refused = assertThrows(AwsException.class,
+                () -> PaymentCryptographyKeyRules.requireUsage(key,
+                        List.of("TR31_D0_SYMMETRIC_DATA_ENCRYPTION_KEY"), "encrypt data"));
+
+        assertEquals("ValidationException", refused.getErrorCode());
+        // The refusal names the key and says what the operation needs.
+        assertTrue(refused.getMessage().contains(key.getArn()), refused.getMessage());
+        assertTrue(refused.getMessage().contains("no usage"), refused.getMessage());
+        assertTrue(refused.getMessage().contains("encrypt data"), refused.getMessage());
+    }
+
+    /**
+     * A key that carries no modes says nothing about what it may be used for, so it may be
+     * used for nothing: the same answer a key of an empty map of modes gives.
+     */
+    @Test
+    void aKeyThatCarriesNoModesMayDoNothing() {
+        PaymentCryptographyKey key = new PaymentCryptographyKey();
+        key.setArn("arn:aws:payment-cryptography:us-east-1:000000000000:key/without-modes");
+        key.setKeyModesOfUse(null);
+
+        AwsException refused = assertThrows(AwsException.class,
+                () -> PaymentCryptographyKeyRules.requireMode(key, "Encrypt", "encrypt data"));
+
+        assertEquals("ValidationException", refused.getErrorCode());
+        assertTrue(refused.getMessage().contains("does not have the mode of use Encrypt"),
+                refused.getMessage());
+        // And it may not wrap or unwrap another key either.
+        assertFalse(PaymentCryptographyService.mayWrap(key));
+        assertFalse(PaymentCryptographyService.mayUnwrap(key));
+    }
+
     /** A request naming a state is answered with the keys in that state only. */
     @Test
     void theKeysAreListedByTheirState() {

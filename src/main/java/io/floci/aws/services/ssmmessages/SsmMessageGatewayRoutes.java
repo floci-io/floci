@@ -1,10 +1,8 @@
 package io.floci.aws.services.ssmmessages;
 
-import com.fasterxml.jackson.core.JsonProcessingException;
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.XmlBuilder;
 import io.vertx.core.http.ServerWebSocket;
 import io.vertx.core.json.JsonObject;
@@ -15,8 +13,10 @@ import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.enterprise.event.Observes;
 import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
+import tools.jackson.core.JacksonException;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
 
-import java.io.IOException;
 import java.util.function.Consumer;
 
 @ApplicationScoped
@@ -145,7 +145,7 @@ public class SsmMessageGatewayRoutes implements DataChannelHandler {
             ChannelAuthentication.AgentIdentity identity = authentication.authenticateAgent(
                     context.request(), body, "ssmmessages:CreateDataChannel");
             JsonNode clientId = readRequest(body).path("ClientId");
-            if (!clientId.isMissingNode() && !clientId.isNull() && !clientId.isTextual()) {
+            if (!clientId.isMissingNode() && !clientId.isNull() && !clientId.isString()) {
                 throw invalidRequest();
             }
             String sessionId = context.pathParam("sessionId");
@@ -154,7 +154,7 @@ public class SsmMessageGatewayRoutes implements DataChannelHandler {
             if (!target.node().equals(node(identity))) {
                 throw accessDenied();
             }
-            created(context, gateway.createAgentGrant(node(identity), sessionId, clientId.textValue())
+            created(context, gateway.createAgentGrant(node(identity), sessionId, clientId.stringValue(null))
                     .orElseThrow(SsmMessageGatewayRoutes::closedSession));
         } catch (AwsException e) {
             error(context, e);
@@ -164,15 +164,13 @@ public class SsmMessageGatewayRoutes implements DataChannelHandler {
     private JsonNode readRequest(byte[] body) {
         try {
             JsonNode request = mapper.readTree(body);
-            if (request == null || !"1.0".equals(request.path("MessageSchemaVersion").textValue())
-                    || request.path("RequestId").asText("").isBlank()) {
+            if (request == null || !"1.0".equals(request.path("MessageSchemaVersion").stringValue(null))
+                    || JsonNodes.asText(request.path("RequestId"), "").isBlank()) {
                 throw invalidRequest();
             }
             return request;
-        } catch (JsonProcessingException e) {
+        } catch (JacksonException e) {
             throw invalidRequest();
-        } catch (IOException e) {
-            throw new IllegalStateException("In-memory request body could not be read", e);
         }
     }
 

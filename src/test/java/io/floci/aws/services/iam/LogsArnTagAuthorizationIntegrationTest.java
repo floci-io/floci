@@ -1,6 +1,5 @@
 package io.floci.aws.services.iam;
 
-import com.fasterxml.jackson.core.type.TypeReference;
 import io.floci.aws.core.common.RequestScopes;
 import io.floci.aws.core.storage.StorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
@@ -21,6 +20,7 @@ import org.junit.jupiter.api.extension.RegisterExtension;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
+import tools.jackson.core.type.TypeReference;
 
 import java.net.URI;
 import java.util.List;
@@ -112,7 +112,10 @@ class LogsArnTagAuthorizationIntegrationTest {
             default -> throw new IllegalArgumentException(dimension);
         };
         ValidatableResponse response = invoke(caller, action, foreign);
-        response.statusCode(400).body(containsString("ResourceNotFoundException"));
+        // Another account's log group is that account's to grant on, and it grants nothing, so a user's allow of its
+        // own does not reach it; the account's root user is not checked, and Logs finds no such group.
+        response.statusCode(400).body(containsString("account".equals(dimension) && !root
+                ? "AccessDeniedException" : "ResourceNotFoundException"));
         if (action.equals("ListTagsForResource")) {
             Map<String, String> returned = response.extract().path("tags");
             assertTrue(returned == null || !"blue".equals(returned.get("team")),

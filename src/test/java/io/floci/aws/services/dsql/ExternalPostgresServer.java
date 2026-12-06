@@ -7,6 +7,7 @@ import com.github.dockerjava.api.model.ExposedPort;
 import com.github.dockerjava.api.model.HostConfig;
 import com.github.dockerjava.api.model.PortBinding;
 import com.github.dockerjava.api.model.Ports;
+import io.floci.aws.core.common.jdbc.JdbcConnections;
 import io.floci.aws.services.dsql.dataplane.DsqlDatabases;
 import io.floci.aws.testing.DockerAvailability;
 import io.floci.aws.testing.SidecarContainersProfile;
@@ -15,7 +16,6 @@ import org.jboss.logging.Logger;
 
 import java.io.IOException;
 import java.sql.Connection;
-import java.sql.DriverManager;
 import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.sql.Statement;
@@ -65,7 +65,7 @@ public final class ExternalPostgresServer implements AutoCloseable {
         }
 
         public Connection connect(String database) throws SQLException {
-            return DriverManager.getConnection(url(database), "postgres", password);
+            return JdbcConnections.open(url(database), "postgres", password);
         }
 
         /** The first column of the one row {@code sql} returns in {@code database}. */
@@ -138,7 +138,7 @@ public final class ExternalPostgresServer implements AutoCloseable {
             InspectContainerResponse inspected = dockerClient.inspectContainerCmd(containerId).exec();
             int port = Integer.parseInt(
                     inspected.getNetworkSettings().getPorts().getBindings().get(exposed)[0].getHostPortSpec());
-            DsqlDatabases.awaitConnection(() -> DriverManager.getConnection(jdbcUrl(port, "postgres"), "postgres",
+            DsqlDatabases.awaitConnection(() -> JdbcConnections.open(jdbcUrl(port, "postgres"), "postgres",
                     password), READY_TIMEOUT, DsqlDatabases.READY_INTERVAL, false, "The test's PostgreSQL").close();
             return new ExternalPostgresServer(dockerClient, containerId, port, password);
         } catch (DockerUnavailableException | SQLException | InterruptedException | RuntimeException e) {

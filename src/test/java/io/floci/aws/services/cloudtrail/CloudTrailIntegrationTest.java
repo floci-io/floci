@@ -1,13 +1,14 @@
 package io.floci.aws.services.cloudtrail;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.testing.RestAssuredJsonUtils;
 import io.quarkus.test.junit.QuarkusTest;
 import io.restassured.response.Response;
 import jakarta.inject.Inject;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
 
 import java.io.ByteArrayInputStream;
 import java.util.UUID;
@@ -148,7 +149,7 @@ class CloudTrailIntegrationTest {
         }
 
         // 9. Verify record shape.
-        ObjectMapper mapper = new ObjectMapper();
+        ObjectMapper mapper = JacksonConfig.jsonMapper();
         JsonNode envelope = mapper.readTree(json);
         JsonNode records = envelope.get("Records");
         assertNotNull(records, "Missing Records[] in log file:\n" + new String(json));
@@ -160,29 +161,29 @@ class CloudTrailIntegrationTest {
         boolean sawPut = false, sawGet = false, sawDelete = false, sawNoSuchKey = false;
         boolean sawRangedGet = false, sawGetInvalidRange = false, sawHeadInvalidRange = false;
         for (JsonNode rec : records) {
-            assertEquals("1.11", rec.path("eventVersion").asText(),
+            assertEquals("1.11", rec.path("eventVersion").asString(),
                     "Bad eventVersion: " + rec);
-            assertEquals("s3.amazonaws.com", rec.path("eventSource").asText(),
+            assertEquals("s3.amazonaws.com", rec.path("eventSource").asString(),
                     "Bad eventSource: " + rec);
-            assertEquals("Data", rec.path("eventCategory").asText(),
+            assertEquals("Data", rec.path("eventCategory").asString(),
                     "Bad eventCategory: " + rec);
-            assertEquals("AwsApiCall", rec.path("eventType").asText(),
+            assertEquals("AwsApiCall", rec.path("eventType").asString(),
                     "Bad eventType: " + rec);
-            assertNotNull(rec.path("eventID").asText(null), "Missing eventID");
-            assertNotNull(rec.path("requestID").asText(null), "Missing requestID");
-            assertEquals("IAMUser", rec.path("userIdentity").path("type").asText(),
+            assertNotNull(rec.path("eventID").asString(null), "Missing eventID");
+            assertNotNull(rec.path("requestID").asString(null), "Missing requestID");
+            assertEquals("IAMUser", rec.path("userIdentity").path("type").asString(),
                     "Bad userIdentity.type: " + rec);
 
-            String name = rec.path("eventName").asText();
+            String name = rec.path("eventName").asString();
             if ("PutObject".equals(name)) sawPut = true;
             if ("GetObject".equals(name) && rec.path("errorCode").isMissingNode()) sawGet = true;
             if ("DeleteObject".equals(name)) sawDelete = true;
-            if ("NoSuchKey".equals(rec.path("errorCode").asText(null))) sawNoSuchKey = true;
+            if ("NoSuchKey".equals(rec.path("errorCode").asString(null))) sawNoSuchKey = true;
             if ("GetObject".equals(name) && rec.path("errorCode").isMissingNode()
                     && rec.path("additionalEventData").path("bytesTransferredOut").asLong() == 5) {
                 sawRangedGet = true;
             }
-            if ("InvalidRange".equals(rec.path("errorCode").asText(null))) {
+            if ("InvalidRange".equals(rec.path("errorCode").asString(null))) {
                 sawGetInvalidRange |= "GetObject".equals(name);
                 sawHeadInvalidRange |= "HeadObject".equals(name);
             }

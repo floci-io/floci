@@ -1,11 +1,11 @@
 package io.floci.aws.services.floci.ui;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
 import com.github.dockerjava.api.exception.DockerClientException;
 import com.github.dockerjava.api.exception.NotFoundException;
 import com.github.dockerjava.api.model.Container;
 import com.sun.net.httpserver.HttpServer;
 import io.floci.aws.config.EmulatorConfig;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.docker.ContainerBuilder;
 import io.floci.aws.core.common.docker.ContainerDetector;
@@ -18,7 +18,7 @@ import io.floci.aws.core.common.docker.ContainerReachableEndpoint;
 import io.floci.aws.core.common.docker.ContainerSpec;
 import io.floci.aws.core.common.docker.CurrentContainerNetworkResolver;
 import io.floci.aws.core.common.docker.DockerHostResolver;
-import io.floci.aws.core.common.docker.LaunchedContainerAwsEnv;
+import io.floci.aws.services.common.container.LaunchedContainerAwsEnv;
 import io.floci.aws.services.iam.model.SessionCreds;
 import io.floci.aws.testing.ParallelLocks;
 import org.junit.jupiter.api.Test;
@@ -100,7 +100,7 @@ class FlociUiManagerTest {
                 new LaunchedContainerAwsEnv(mock(ContainerReachableEndpoint.class)),
                 config,
                 regionResolver,
-                new ObjectMapper());
+                JacksonConfig.jsonMapper());
     }
 
     @Test
@@ -539,7 +539,7 @@ class FlociUiManagerTest {
                 new LaunchedContainerAwsEnv(mock(ContainerReachableEndpoint.class)),
                 config,
                 regionResolver,
-                new ObjectMapper());
+                JacksonConfig.jsonMapper());
 
         manager.ensureStartedAsync();
         await().atMost(2, TimeUnit.SECONDS)
@@ -593,7 +593,7 @@ class FlociUiManagerTest {
                 new LaunchedContainerAwsEnv(mock(ContainerReachableEndpoint.class)),
                 config,
                 regionResolver,
-                new ObjectMapper());
+                JacksonConfig.jsonMapper());
 
         manager.ensureStarted();
 
@@ -647,7 +647,7 @@ class FlociUiManagerTest {
                 new LaunchedContainerAwsEnv(mock(ContainerReachableEndpoint.class)),
                 config,
                 regionResolver,
-                new ObjectMapper());
+                JacksonConfig.jsonMapper());
 
         manager.ensureStarted();
 
@@ -724,7 +724,7 @@ class FlociUiManagerTest {
         FlociUiManager manager = new FlociUiManager(
                 mock(ContainerBuilder.class), lifecycleManager, logStreamer, containerDetector,
                 mock(CurrentContainerNetworkResolver.class), dockerHostResolver,
-                awsEnv, config, regionResolver, new ObjectMapper());
+                awsEnv, config, regionResolver, JacksonConfig.jsonMapper());
 
         List<String> env = manager.injectedEnv(ConsoleProfileResolver.contractV1());
 
@@ -983,7 +983,7 @@ class FlociUiManagerTest {
                 mock(ContainerBuilder.class), lifecycleManager, logStreamer, containerDetector,
                 mock(CurrentContainerNetworkResolver.class), dockerHostResolver,
                 new LaunchedContainerAwsEnv(mock(ContainerReachableEndpoint.class)),
-                config, regionResolver, new ObjectMapper());
+                config, regionResolver, JacksonConfig.jsonMapper());
         manager.ensureStarted();
 
         assertFalse(manager.status().started());

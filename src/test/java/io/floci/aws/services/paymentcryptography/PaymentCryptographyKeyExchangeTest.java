@@ -1,8 +1,7 @@
 package io.floci.aws.services.paymentcryptography;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ObjectNode;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.storage.InMemoryStorage;
 import io.floci.aws.services.acm.CertificateGenerator;
@@ -21,6 +20,8 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.nio.charset.StandardCharsets;
 import java.security.KeyPair;
@@ -227,6 +228,73 @@ class PaymentCryptographyKeyExchangeTest {
         PaymentCryptographyKey imported = service.importKey("us-east-1", "KeyCryptogram", incoming, "", true, Map.of());
 
         assertEquals(key.getKeyMaterialHex(), imported.getKeyMaterialHex());
+    }
+
+    /**
+     * A key that comes in under a cryptogram says what it is for, so attributes that name
+     * no usage are refused rather than made into a key of no purpose.
+     */
+    @Test
+    void aCryptogramWithoutAUsageIsRefused() {
+        Map<String, Object> importParameters = service.parametersForImport("KEY_CRYPTOGRAM",
+                "RSA_2048", false);
+
+        PaymentCryptographyKey key = createKey("TDES_2KEY", "TR31_D0_SYMMETRIC_DATA_ENCRYPTION_KEY");
+        PaymentCryptographyKey authority = createAuthority(
+                (String) importParameters.get("WrappingKeyCertificate"));
+
+        Map<String, Object> material = new LinkedHashMap<>();
+        material.put("WrappingKeyCertificate", importParameters.get("WrappingKeyCertificate"));
+        material.put("CertificateAuthorityPublicKeyIdentifier", authority.getKeyId());
+        material.put("WrappingSpec", "RSA_OAEP_SHA_256");
+        Map<?, ?> wrapped = (Map<?, ?>) service.exportKey("us-east-1", key.getKeyId(),
+                "KeyCryptogram", material, "", "").get("WrappedKey");
+
+        Map<String, Object> incoming = new LinkedHashMap<>();
+        incoming.put("ImportToken", importParameters.get("ImportToken"));
+        incoming.put("WrappedKeyCryptogram", wrapped.get("KeyMaterial"));
+        incoming.put("WrappingKeyIdentifier", authority.getKeyId());
+        incoming.put("WrappingSpec", "RSA_OAEP_SHA_256");
+        // The attributes name no usage, so the key that comes in says nothing about what
+        // it is for.
+        incoming.put("KeyAttributes", Map.of(
+                "KeyAlgorithm", "TDES_2KEY",
+                "KeyClass", "SYMMETRIC_KEY",
+                "KeyModesOfUse", Map.of("Encrypt", true, "Decrypt", true)));
+
+        AwsException refused = assertThrows(AwsException.class,
+                () -> service.importKey("us-east-1", "KeyCryptogram", incoming, "", true, Map.of()));
+
+        assertEquals("ValidationException", refused.getErrorCode());
+        assertTrue(refused.getMessage().contains("KeyUsage"), refused.getMessage());
+    }
+
+    /**
+     * A key that comes in under a public key certificate says what it is for, so attributes
+     * that name no usage are refused rather than made into a key of no purpose.
+     */
+    @Test
+    void aPublicKeyWithoutAUsageIsRefused() {
+        SecureRandom random = new SecureRandom();
+        KeyPair subject = PaymentCryptographyKeyPairs.rsa(2048, random);
+        Certificates.Minted certificate = CertificatesTest.mint(subject.getPublic(), "floci root",
+                subject.getPrivate(), "floci root");
+
+        Map<String, Object> attributes = new LinkedHashMap<>();
+        attributes.put("KeyAlgorithm", "RSA_2048");
+        attributes.put("KeyClass", "PUBLIC_KEY");
+        attributes.put("KeyModesOfUse", Map.of("Verify", Boolean.TRUE));
+        // The attributes name no usage, so the key that comes in says nothing about what it
+        // is for.
+
+        AwsException refused = assertThrows(AwsException.class,
+                () -> service.importKey("us-east-1", "RootCertificatePublicKey",
+                        Map.of("PublicKeyCertificate", certificate.pem(),
+                                "KeyAttributes", attributes),
+                        "", true, Map.of()));
+
+        assertEquals("ValidationException", refused.getErrorCode());
+        assertTrue(refused.getMessage().contains("KeyUsage"), refused.getMessage());
     }
 
 
@@ -521,7 +589,7 @@ class PaymentCryptographyKeyExchangeTest {
         Map<String, Object> material = new LinkedHashMap<>(exchange.material());
         material.put("PrivateKeyIdentifier", exchange.agreement().getArn());
         material.put("CertificateAuthorityPublicKeyIdentifier", exchange.authority().getArn());
-        ObjectMapper mapper = new ObjectMapper();
+        ObjectMapper mapper = JacksonConfig.jsonMapper();
         return mapper.valueToTree(translateRequest(material, block, wrappingKey.getArn()));
     }
 
@@ -756,7 +824,7 @@ class PaymentCryptographyKeyExchangeTest {
         // a secret on disk.
         PaymentCryptographyKey pair = createKeyPair("RSA_2048");
 
-        String written = new ObjectMapper().writeValueAsString(pair);
+        String written = JacksonConfig.jsonMapper().writeValueAsString(pair);
 
         assertFalse(written.contains(pair.getKeyPrivateKeyBase64()),
                 "the private key was written to the store");

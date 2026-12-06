@@ -2,6 +2,7 @@ package io.floci.aws.config;
 
 import com.sun.net.httpserver.HttpsServer;
 import io.floci.aws.core.common.Pem;
+import io.floci.aws.core.common.tls.TlsKeyAlgorithm;
 import io.floci.aws.services.acm.CertificateGenerator;
 import io.floci.aws.services.acm.model.KeyAlgorithm;
 import io.floci.aws.services.lambda.launcher.BootstrapProcess;
@@ -77,7 +78,7 @@ class ContainerCaBundleTest {
     void endpointTrustIsTheConfiguredCertificatesThenTheLocalCa() throws Exception {
         FlociCertificateAuthority configured = FlociCertificateAuthority.loadOrCreate(tempDir.resolve("configured"));
         CertificateGenerator.GeneratedCertificate leaf = configured.issueServerCertificate("localhost",
-                List.of("localhost"), KeyAlgorithm.RSA_2048, null);
+                List.of("localhost"), TlsKeyAlgorithm.RSA_2048, null);
         Path chain = Files.writeString(tempDir.resolve("chain.pem"),
                 leaf.certificatePem() + leaf.privateKeyPem() + configured.caPem());
         EmulatorConfig config = mock(EmulatorConfig.class, RETURNS_DEEP_STUBS);
@@ -157,7 +158,7 @@ class ContainerCaBundleTest {
         Path tlsDir = tempDir.resolve("tls");
         FlociCertificateAuthority ca = FlociCertificateAuthority.loadOrCreate(tlsDir);
         CertificateGenerator.GeneratedCertificate leaf = ca.issueServerCertificate("floci", List.of("floci"),
-                KeyAlgorithm.RSA_2048, null);
+                TlsKeyAlgorithm.RSA_2048, null);
         Path chainFile = Files.writeString(tempDir.resolve("user-chain.pem"),
                 leaf.certificatePem() + leaf.privateKeyPem() + ca.caPem());
 

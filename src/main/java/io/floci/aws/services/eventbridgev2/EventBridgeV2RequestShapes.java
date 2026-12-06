@@ -1,10 +1,10 @@
 package io.floci.aws.services.eventbridgev2;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.node.ObjectNode;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.RequestConstraintCheck;
 import io.floci.aws.core.common.SmithyValidationErrors;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.util.List;
 
@@ -74,10 +74,10 @@ final class EventBridgeV2RequestShapes {
         JsonNode hmac = request.path("Configuration").path(WebhookEventsConfigurations.WEBHOOK)
                 .path("AuthConfiguration").path(WebhookEventsConfigurations.HMAC);
         String secret = WebhookEventsConfigurations.hmacSecretValue(hmac);
-        if (secret == null || secret.equals(hmac.path("SecretValue").textValue())) {
+        if (secret == null || secret.equals(hmac.path("SecretValue").stringValue(null))) {
             return request;
         }
-        ObjectNode copy = request.deepCopy();
+        ObjectNode copy = (ObjectNode) request.deepCopy();
         ((ObjectNode) copy.path("Configuration").path(WebhookEventsConfigurations.WEBHOOK)
                 .path("AuthConfiguration").path(WebhookEventsConfigurations.HMAC)).put("SecretValue", secret);
         return copy;

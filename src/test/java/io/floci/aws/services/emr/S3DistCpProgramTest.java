@@ -1,7 +1,6 @@
 package io.floci.aws.services.emr;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.services.lambda.launcher.BootstrapProcess;
 import io.floci.aws.testing.ParallelLocks;
 import org.junit.jupiter.api.BeforeAll;
@@ -9,6 +8,8 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.api.parallel.ResourceAccessMode;
 import org.junit.jupiter.api.parallel.ResourceLock;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
 
 import java.io.IOException;
 import java.io.InputStream;
@@ -31,7 +32,7 @@ import static org.junit.jupiter.api.Assumptions.assumeTrue;
 @ResourceLock(value = ParallelLocks.PORTS, mode = ResourceAccessMode.READ)
 class S3DistCpProgramTest {
 
-    private static final ObjectMapper MAPPER = new ObjectMapper();
+    private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
     // Loads the program, the file named first, as a module; each driver below goes on to print its answers as JSON.
     private static final String LOAD_PROGRAM = """
             import importlib.util, json, sys
@@ -134,9 +135,9 @@ class S3DistCpProgramTest {
                 new Case(concat(argv, "--requirePreviousManifest=maybe"))));
 
         assertEquals(List.of("false", "true", "true"), answers.subList(0, 3).stream()
-                .map(answer -> answer.path("options").path("requirePreviousManifest").asText()).toList());
+                .map(answer -> answer.path("options").path("requirePreviousManifest").asString()).toList());
         assertTrue(answers.get(2).path("options").path("deleteOnSuccess").asBoolean());
-        assertEquals("--requirePreviousManifest takes true or false, not maybe", answers.get(3).path("error").asText());
+        assertEquals("--requirePreviousManifest takes true or false, not maybe", answers.get(3).path("error").asString());
     }
 
     @Test
@@ -153,11 +154,11 @@ class S3DistCpProgramTest {
                         "--outputCodec=gzip"), LOGS, ".gz")));
 
         assertEquals("2017-02-22/05/c.log and 2017-02-22/05/c.log.gz would both be written to"
-                + " hdfs:///output/2017-02-22/05/c.log.gz", answers.get(0).path("error").asText());
+                + " hdfs:///output/2017-02-22/05/c.log.gz", answers.get(0).path("error").asString());
         assertEquals("2017-02-22/05/a.log would be written over its source s3a://bucket/logs/2017-02-22/05/a.log",
-                answers.get(1).path("error").asText());
+                answers.get(1).path("error").asString());
         assertEquals("2017-02-22/06/d.log and the manifest would both be written to"
-                + " hdfs:///output/2017-02-22/06/d.log", answers.get(2).path("error").asText());
+                + " hdfs:///output/2017-02-22/06/d.log", answers.get(2).path("error").asString());
         // The same folder is fine when every output has a name of its own.
         assertEquals(List.of("2017-02-22/05/a.log.gz", "2017-02-22/05/b.log.gz"), targets(answers.get(3)));
     }
@@ -174,7 +175,7 @@ class S3DistCpProgramTest {
 
         assertEquals(List.of("2017-02-22/../../victim leads out of --dest hdfs:///output",
                 "../manifest.gz leads out of --dest hdfs:///output"),
-                answers.stream().map(answer -> answer.path("error").asText()).toList());
+                answers.stream().map(answer -> answer.path("error").asString()).toList());
     }
 
     @Test
@@ -188,7 +189,7 @@ class S3DistCpProgramTest {
         assertEquals(List.of("2017-02-22/05/a.log, 2017-02-22/05/b.log would be written to"
                         + " hdfs:///output/2017-02-22/05/, which names no file",
                 "the manifest would be written to hdfs:///output/, which names no file"),
-                answers.stream().map(answer -> answer.path("error").asText()).toList());
+                answers.stream().map(answer -> answer.path("error").asString()).toList());
     }
 
     @Test
@@ -210,7 +211,7 @@ class S3DistCpProgramTest {
                 "--outputCodec takes gzip, gz, lzo, lzop, snappy or none, not zip",
                 "--targetSize takes a whole number, not ten",
                 "--deleteOnSuccess takes no value",
-                "Unknown option --srcPatern"), answers.stream().map(answer -> answer.path("error").asText()).toList());
+                "Unknown option --srcPatern"), answers.stream().map(answer -> answer.path("error").asString()).toList());
     }
 
     @Test
@@ -306,10 +307,10 @@ class S3DistCpProgramTest {
                 List.of("s3://bucket/logs/day/", "/logs/day"),
                 List.of("s3://bucket/logs/day", "/logs/day")));
 
-        assertEquals("/logs/day/", answers.get(0).asText());
-        assertFalse("/logs/day-old/a.log".startsWith(answers.get(0).asText()));
-        assertEquals("/logs/day", answers.get(1).asText());
-        assertTrue("/logs/day-old/a.log".startsWith(answers.get(1).asText()));
+        assertEquals("/logs/day/", answers.get(0).asString());
+        assertFalse("/logs/day-old/a.log".startsWith(answers.get(0).asString()));
+        assertEquals("/logs/day", answers.get(1).asString());
+        assertTrue("/logs/day-old/a.log".startsWith(answers.get(1).asString()));
     }
 
     @Test
@@ -374,7 +375,7 @@ class S3DistCpProgramTest {
 
     private static List<String> targets(JsonNode answer) {
         List<String> targets = new ArrayList<>();
-        answer.path("outputs").forEach(output -> targets.add(output.get(0).asText()));
+        answer.path("outputs").forEach(output -> targets.add(output.get(0).asString()));
         return targets;
     }
 }

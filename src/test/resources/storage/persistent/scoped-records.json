@@ -1,0 +1,8 @@
+{
+  "legacy-regional" : "written before Regions",
+  "111111111111/account-record" : "other account",
+  "000000000000/us-east-1/regional" : "default Region",
+  "000000000000/eu-west-1/regional" : "other Region",
+  "000000000000/account-record" : "default account",
+  "legacy-record" : "written before accounts"
+}

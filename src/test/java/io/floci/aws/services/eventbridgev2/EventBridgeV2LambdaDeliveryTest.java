@@ -1,12 +1,9 @@
 package io.floci.aws.services.eventbridgev2;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.JsonNodeFactory;
-import com.fasterxml.jackson.databind.node.ObjectNode;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.config.TlsCertificateManager;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.services.eventbridge.EventBridgeService;
@@ -23,6 +20,10 @@ import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.ArgumentCaptor;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.JsonNodeFactory;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.nio.charset.StandardCharsets;
 import java.time.Clock;
@@ -52,7 +53,7 @@ import static org.mockito.Mockito.when;
 class EventBridgeV2LambdaDeliveryTest {
     private static final String REGION = "us-east-1";
     private static final String ACCOUNT = "000000000000";
-    private static final ObjectMapper MAPPER = new ObjectMapper();
+    private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
     private static final String FUNCTION = "arn:aws:lambda:us-east-1:000000000000:function:handler";
     private static final String QUEUE = "arn:aws:sqs:us-east-1:000000000000:orders";
     private static final String ROLE = "arn:aws:iam::000000000000:role/EventBusDelivery";
@@ -88,9 +89,9 @@ class EventBridgeV2LambdaDeliveryTest {
         SubscriberV2 subscriber = service.createSubscriber(json(request("s", invoke(FUNCTION,
                 ",\"LambdaParameters\":{\"InvocationType\":\"EVENT\",\"InvocationTimeoutSeconds\":\"30\"}"))), REGION);
 
-        assertEquals(FUNCTION, subscriber.getInvokeConfiguration().path("TargetArn").asText());
+        assertEquals(FUNCTION, subscriber.getInvokeConfiguration().path("TargetArn").asString());
         assertEquals("EVENT", subscriber.getInvokeConfiguration().path("LambdaParameters").path("InvocationType")
-                .asText());
+                .asString());
         assertNull(subscriber.getInvokeConfiguration().get("SqsParameters"));
     }
 
@@ -186,7 +187,7 @@ class EventBridgeV2LambdaDeliveryTest {
         assertEquals(patternMessage(slashed), e.getMessage());
         assertEquals("arn:aws:sqs:us-east-1:000000000000:dead",
                 service.describeSubscriber(json("{\"SubscriberArn\":\"" + created.getArn() + "\"}"), REGION)
-                        .getOnFailureConfiguration().path("Arn").asText());
+                        .getOnFailureConfiguration().path("Arn").asString());
     }
 
     @ParameterizedTest
@@ -201,7 +202,7 @@ class EventBridgeV2LambdaDeliveryTest {
     void createSubscriber_deadLetterQueueNameAtTheLimit_accepted(int length) {
         String arn = "arn:aws:sqs:us-east-1:000000000000:" + "q".repeat(length) + (length == 75 ? ".fifo" : "");
         SubscriberV2 subscriber = service.createSubscriber(json(request("s", invoke(FUNCTION, ""), arn)), REGION);
-        assertEquals(arn, subscriber.getOnFailureConfiguration().path("Arn").asText());
+        assertEquals(arn, subscriber.getOnFailureConfiguration().path("Arn").asString());
     }
 
     @Test
@@ -218,7 +219,7 @@ class EventBridgeV2LambdaDeliveryTest {
         SubscriberV2 subscriber = service.createSubscriber(json(request("s", invoke(FUNCTION, ""),
                 "arn:aws:sqs:us-east-1:000000000000:dead.fifo")), REGION);
         assertEquals("arn:aws:sqs:us-east-1:000000000000:dead.fifo",
-                subscriber.getOnFailureConfiguration().path("Arn").asText());
+                subscriber.getOnFailureConfiguration().path("Arn").asString());
     }
 
     @Test
@@ -235,7 +236,7 @@ class EventBridgeV2LambdaDeliveryTest {
                 + "'000000000000'", e.getMessage());
         assertEquals("arn:aws:sqs:us-east-1:000000000000:dead",
                 service.describeSubscriber(json("{\"SubscriberArn\":\"" + created.getArn() + "\"}"), REGION)
-                        .getOnFailureConfiguration().path("Arn").asText());
+                        .getOnFailureConfiguration().path("Arn").asString());
     }
 
     @Test
@@ -308,15 +309,15 @@ class EventBridgeV2LambdaDeliveryTest {
         SubscriberV2 updated = service.updateSubscriber(json("{\"SubscriberArn\":\"" + created.getArn()
                 + "\",\"InvokeConfiguration\":{\"RoleArn\":\"" + ROLE
                 + "\",\"LambdaParameters\":{\"InvocationType\":\"EVENT\"}}}"), REGION);
-        assertEquals(FUNCTION, updated.getInvokeConfiguration().path("TargetArn").asText());
-        assertEquals("EVENT", updated.getInvokeConfiguration().path("LambdaParameters").path("InvocationType").asText());
+        assertEquals(FUNCTION, updated.getInvokeConfiguration().path("TargetArn").asString());
+        assertEquals("EVENT", updated.getInvokeConfiguration().path("LambdaParameters").path("InvocationType").asString());
     }
 
     @Test
     void deliver_raw_batchesAnArrayOfTheEventData() {
         SubscriberV2 subscriber = lambdaSubscriber("", null);
 
-        List<EventBridgeV2Delivery.LambdaBatch> batches = delivery.deliver(subscriber,
+        List<EventBridgeV2Delivery.LambdaBatch> batches = deliver(subscriber,
                 List.of(event("1", "{\"detail\":{\"n\":1}}")));
 
         assertEquals(List.of("[{\"detail\":{\"n\":1}}]"), eventsOf(batches));
@@ -327,7 +328,7 @@ class EventBridgeV2LambdaDeliveryTest {
     void deliver_withMetadata_batchesDataMetadataAndSystemMetadata() {
         SubscriberV2 subscriber = lambdaSubscriber("", "WITH_METADATA");
 
-        List<EventBridgeV2Delivery.LambdaBatch> batches = delivery.deliver(subscriber,
+        List<EventBridgeV2Delivery.LambdaBatch> batches = deliver(subscriber,
                 List.of(event("1", "{\"detail\":{\"n\":1}}")));
 
         assertEquals(List.of("[{\"Data\":{\"detail\":{\"n\":1}},\"Metadata\":{},\"SystemMetadata\":"
@@ -338,7 +339,7 @@ class EventBridgeV2LambdaDeliveryTest {
     void deliver_threeEventsOfOnePublish_oneBatchInSequenceOrder() {
         SubscriberV2 subscriber = lambdaSubscriber("", null);
 
-        List<EventBridgeV2Delivery.LambdaBatch> batches = delivery.deliver(subscriber,
+        List<EventBridgeV2Delivery.LambdaBatch> batches = deliver(subscriber,
                 List.of(event("1", "{\"n\":1}"), event("2", "{\"n\":2}"), event("3", "{\"n\":3}")));
 
         assertEquals(List.of("[{\"n\":1},{\"n\":2},{\"n\":3}]"), eventsOf(batches));
@@ -349,7 +350,7 @@ class EventBridgeV2LambdaDeliveryTest {
         SubscriberV2 subscriber = lambdaSubscriber("", null);
         subscriber.setBatchConfiguration(json("{\"MaxBatchSize\":2,\"MaxBatchWindowInSeconds\":5}"));
 
-        List<EventBridgeV2Delivery.LambdaBatch> batches = delivery.deliver(subscriber,
+        List<EventBridgeV2Delivery.LambdaBatch> batches = deliver(subscriber,
                 List.of(event("1", "{\"n\":1}"), event("2", "{\"n\":2}"), event("3", "{\"n\":3}"),
                         event("4", "{\"n\":4}"), event("5", "{\"n\":5}")));
 
@@ -364,7 +365,7 @@ class EventBridgeV2LambdaDeliveryTest {
             events.add(event(Integer.toString(i), "{\"n\":" + i + "}"));
         }
 
-        List<EventBridgeV2Delivery.LambdaBatch> batches = delivery.deliver(subscriber, events);
+        List<EventBridgeV2Delivery.LambdaBatch> batches = deliver(subscriber, events);
 
         assertEquals(2, batches.size());
         assertEquals(10, batches.get(0).events().size());
@@ -376,7 +377,7 @@ class EventBridgeV2LambdaDeliveryTest {
         SubscriberV2 subscriber = lambdaSubscriber(
                 ",\"LambdaParameters\":{\"Qualifier\":\"{% $events.Data.q %}\"}", null);
 
-        List<EventBridgeV2Delivery.LambdaBatch> batches = delivery.deliver(subscriber,
+        List<EventBridgeV2Delivery.LambdaBatch> batches = deliver(subscriber,
                 List.of(event("1", "{\"q\":\"a\"}"), event("2", "{\"q\":\"a\"}"), event("3", "{\"q\":\"b\"}"),
                         event("4", "{\"q\":\"a\"}")));
 
@@ -389,7 +390,7 @@ class EventBridgeV2LambdaDeliveryTest {
         SubscriberV2 subscriber = lambdaSubscriber(
                 ",\"LambdaParameters\":{\"Qualifier\":\"{% $events.Data.q %}\"}", null);
 
-        List<EventBridgeV2Delivery.LambdaBatch> batches = delivery.deliver(subscriber,
+        List<EventBridgeV2Delivery.LambdaBatch> batches = deliver(subscriber,
                 List.of(event("1", "{\"n\":1}"), event("2", "{\"q\":\"a\",\"n\":2}")));
 
         assertEquals(List.of("[{\"q\":\"a\",\"n\":2}]"), eventsOf(batches));
@@ -399,7 +400,7 @@ class EventBridgeV2LambdaDeliveryTest {
     void invoke_rawBatch_sendsTheArrayAsRequestResponse() {
         SubscriberV2 subscriber = lambdaSubscriber("", null);
 
-        invokeAll(delivery.deliver(subscriber, List.of(event("1", "{\"detail\":{\"n\":1}}"))));
+        invokeAll(deliver(subscriber, List.of(event("1", "{\"detail\":{\"n\":1}}"))));
 
         assertEquals("[{\"detail\":{\"n\":1}}]", payloads(1).getFirst());
         verify(lambdaService).invoke(eq(REGION), eq(FUNCTION), any(), any(), eq(InvocationType.RequestResponse),
@@ -411,7 +412,7 @@ class EventBridgeV2LambdaDeliveryTest {
         SubscriberV2 subscriber = lambdaSubscriber("", null);
         subscriber.setBatchConfiguration(json("{\"MaxBatchSize\":1}"));
 
-        invokeAll(delivery.deliver(subscriber, List.of(event("1", "{\"n\":1}"), event("2", "{\"n\":2}"))));
+        invokeAll(deliver(subscriber, List.of(event("1", "{\"n\":1}"), event("2", "{\"n\":2}"))));
 
         assertEquals(List.of("{\"n\":1}", "{\"n\":2}"), payloads(2));
     }
@@ -421,7 +422,7 @@ class EventBridgeV2LambdaDeliveryTest {
         SubscriberV2 subscriber = lambdaSubscriber("", "WITH_METADATA");
         subscriber.setBatchConfiguration(json("{\"MaxBatchSize\":1}"));
 
-        invokeAll(delivery.deliver(subscriber, List.of(event("1", "{\"detail\":{\"n\":1}}"))));
+        invokeAll(deliver(subscriber, List.of(event("1", "{\"detail\":{\"n\":1}}"))));
 
         assertEquals("{\"Data\":{\"detail\":{\"n\":1}},\"Metadata\":{},\"SystemMetadata\":"
                 + "{\"aws:SequenceNumber\":\"1\"}}", payloads(1).getFirst());
@@ -432,7 +433,7 @@ class EventBridgeV2LambdaDeliveryTest {
         SubscriberV2 subscriber = lambdaSubscriber("", null);
         subscriber.setBatchConfiguration(json("{\"MaxBatchSize\":2}"));
 
-        invokeAll(delivery.deliver(subscriber, List.of(event("1", "{\"n\":1}"))));
+        invokeAll(deliver(subscriber, List.of(event("1", "{\"n\":1}"))));
 
         assertEquals("[{\"n\":1}]", payloads(1).getFirst());
     }
@@ -440,7 +441,7 @@ class EventBridgeV2LambdaDeliveryTest {
     @Test
     void invoke_maxBatchSizeChangedToOneAfterBatching_keepsTheArray() {
         SubscriberV2 subscriber = lambdaSubscriber("", null);
-        List<EventBridgeV2Delivery.LambdaBatch> batches = delivery.deliver(subscriber,
+        List<EventBridgeV2Delivery.LambdaBatch> batches = deliver(subscriber,
                 List.of(event("1", "{\"n\":1}"), event("2", "{\"n\":2}")));
         subscriber.setBatchConfiguration(json("{\"MaxBatchSize\":1}"));
 
@@ -453,7 +454,7 @@ class EventBridgeV2LambdaDeliveryTest {
     void invoke_literalQualifier_isPassedToInvoke() {
         SubscriberV2 subscriber = lambdaSubscriber(",\"LambdaParameters\":{\"Qualifier\":\"live\"}", null);
 
-        invokeAll(delivery.deliver(subscriber, List.of(event("1", "{\"n\":1}"))));
+        invokeAll(deliver(subscriber, List.of(event("1", "{\"n\":1}"))));
 
         ArgumentCaptor<String> qualifier = ArgumentCaptor.forClass(String.class);
         verify(lambdaService).invoke(any(), any(), qualifier.capture(), any(), any(), any(), any());
@@ -465,7 +466,7 @@ class EventBridgeV2LambdaDeliveryTest {
         SubscriberV2 subscriber = lambdaSubscriber(
                 ",\"LambdaParameters\":{\"Qualifier\":\"{% $events.Data.q %}\"}", null);
 
-        invokeAll(delivery.deliver(subscriber, List.of(event("1", "{\"q\":\"a\"}"), event("2", "{\"q\":\"b\"}"))));
+        invokeAll(deliver(subscriber, List.of(event("1", "{\"q\":\"a\"}"), event("2", "{\"q\":\"b\"}"))));
 
         ArgumentCaptor<String> qualifier = ArgumentCaptor.forClass(String.class);
         verify(lambdaService, times(2)).invoke(any(), any(), qualifier.capture(), any(), any(), any(), any());
@@ -476,19 +477,19 @@ class EventBridgeV2LambdaDeliveryTest {
     void invoke_durableExecutionName_isPassedToInvoke() {
         SubscriberV2 subscriber = lambdaSubscriber(",\"LambdaParameters\":{\"DurableExecutionName\":\"run-1\"}", null);
 
-        invokeAll(delivery.deliver(subscriber, List.of(event("1", "{\"n\":1}"))));
+        invokeAll(deliver(subscriber, List.of(event("1", "{\"n\":1}"))));
 
         verify(lambdaService).invoke(eq(REGION), eq(FUNCTION), any(), any(), any(), any(), eq("run-1"));
     }
 
     @Test
     void invoke_invocationType_eventIsAsynchronousAndTheDefaultAndRequestResponseAreSynchronous() {
-        invokeAll(delivery.deliver(lambdaSubscriber(",\"LambdaParameters\":{\"InvocationType\":\"EVENT\"}", null),
+        invokeAll(deliver(lambdaSubscriber(",\"LambdaParameters\":{\"InvocationType\":\"EVENT\"}", null),
                 List.of(event("1", "{}"))));
-        invokeAll(delivery.deliver(
+        invokeAll(deliver(
                 lambdaSubscriber(",\"LambdaParameters\":{\"InvocationType\":\"REQUEST_RESPONSE\"}", null),
                 List.of(event("1", "{}"))));
-        invokeAll(delivery.deliver(lambdaSubscriber("", null), List.of(event("1", "{}"))));
+        invokeAll(deliver(lambdaSubscriber("", null), List.of(event("1", "{}"))));
 
         verify(lambdaService, times(1)).invoke(any(), any(), any(), any(), eq(InvocationType.Event), any(), any());
         verify(lambdaService, times(2)).invoke(any(), any(), any(), any(), eq(InvocationType.RequestResponse), any(),
@@ -504,22 +505,24 @@ class EventBridgeV2LambdaDeliveryTest {
                 .thenThrow(new AwsException("ResourceNotFoundException", "Function not found", 404))
                 .thenReturn(new InvokeResult(200, "Unhandled", new byte[0], null, "request"));
 
-        invokeAll(delivery.deliver(subscriber,
+        invokeAll(deliver(subscriber,
                 List.of(event("1", "{\"n\":1}"), event("2", "{\"n\":2}"), event("3", "{\"n\":3}"))));
 
         assertEquals(List.of("{\"n\":1}", "{\"n\":2}", "{\"n\":3}"), payloads(3));
     }
 
     @Test
-    void deliver_queueTarget_sendsOneMessagePerEventAndReturnsNoBatches() {
+    void deliver_queueTarget_returnsOneBatchAndItsAttemptSendsOneMessagePerEvent() {
         SubscriberV2 subscriber = new SubscriberV2();
         subscriber.setArn("arn:aws:events:us-east-1:000000000000:subscriber/q/abc");
         subscriber.setInvokeConfiguration(json("{\"TargetArn\":\"" + QUEUE + "\",\"RoleArn\":\"" + ROLE + "\"}"));
 
-        List<EventBridgeV2Delivery.LambdaBatch> batches = delivery.deliver(subscriber,
+        List<EventBridgeV2Delivery.Batch> batches = delivery.deliver(subscriber,
                 List.of(event("1", "{\"n\":1}"), event("2", "{\"n\":2}")));
 
-        assertTrue(batches.isEmpty());
+        assertEquals(1, batches.size());
+        verify(sqsService, never()).sendMessage(any(), any(), any(), any(), any(), any(), any());
+        assertNull(delivery.attempt(batches.get(0)));
         verify(sqsService, times(2)).sendMessage(any(), any(), any(), any(), any(), any(), any());
         verify(lambdaService, never()).invoke(any(), any(), any(), any(), any(), any(), any());
     }
@@ -536,9 +539,9 @@ class EventBridgeV2LambdaDeliveryTest {
         });
 
         List<EventBridgeV2Service.PutEventsResult> results = service.putEvents(json("{\"EventBusArn\":\"" + bus
-                + "\",\"Entries\":[{\"Source\":\"a\",\"DetailType\":\"t\"}]}"), REGION);
+                + "\",\"Entries\":[{\"Source\":\"a\",\"DetailType\":\"t\",\"Detail\":\"{}\"}]}"), REGION);
         List<EventBridgeV2Service.PutEventsResult> second = service.putEvents(json("{\"EventBusArn\":\"" + bus
-                + "\",\"Entries\":[{\"Source\":\"a\",\"DetailType\":\"t\"}]}"), REGION);
+                + "\",\"Entries\":[{\"Source\":\"a\",\"DetailType\":\"t\",\"Detail\":\"{}\"}]}"), REGION);
 
         assertEquals(1, results.size());
         assertEquals(1, second.size());
@@ -553,8 +556,10 @@ class EventBridgeV2LambdaDeliveryTest {
     void putEvents_oneCallWithThreeEvents_oneInvocation() {
         service.createSubscriber(json(request("s", invoke(FUNCTION, ""))), REGION);
 
-        service.putEvents(json("{\"EventBusArn\":\"" + bus + "\",\"Entries\":[{\"Source\":\"a\",\"DetailType\":\"t\"},"
-                + "{\"Source\":\"a\",\"DetailType\":\"t\"},{\"Source\":\"a\",\"DetailType\":\"t\"}]}"), REGION);
+        service.putEvents(json("{\"EventBusArn\":\"" + bus + "\",\"Entries\":["
+                + "{\"Source\":\"a\",\"DetailType\":\"t\",\"Detail\":\"{}\"},"
+                + "{\"Source\":\"a\",\"DetailType\":\"t\",\"Detail\":\"{}\"},"
+                + "{\"Source\":\"a\",\"DetailType\":\"t\",\"Detail\":\"{}\"}]}"), REGION);
 
         ArgumentCaptor<byte[]> payload = ArgumentCaptor.forClass(byte[].class);
         await().atMost(5, TimeUnit.SECONDS).untilAsserted(() -> verify(lambdaService).invoke(any(), any(), any(),
@@ -570,7 +575,7 @@ class EventBridgeV2LambdaDeliveryTest {
         awaitInvocations(1);
         putOneEvent();
         putOneEvent();
-        OrderedQueue<EventBridgeV2Delivery.LambdaBatch> waiting = service.waitingInvocations(subscriber.getArn());
+        OrderedQueue<EventBridgeV2Delivery.Batch> waiting = service.waitingInvocations(subscriber.getArn());
         assertEquals(2, waiting.size());
 
         service.clear();
@@ -589,7 +594,7 @@ class EventBridgeV2LambdaDeliveryTest {
         awaitInvocations(1);
         putOneEvent();
         putOneEvent();
-        OrderedQueue<EventBridgeV2Delivery.LambdaBatch> waiting = service.waitingInvocations(subscriber.getArn());
+        OrderedQueue<EventBridgeV2Delivery.Batch> waiting = service.waitingInvocations(subscriber.getArn());
         assertEquals(2, waiting.size());
 
         service.deleteSubscriber(subscriber.getArn(), REGION);
@@ -630,13 +635,18 @@ class EventBridgeV2LambdaDeliveryTest {
     }
 
     private void putOneEvent() {
-        service.putEvents(json("{\"EventBusArn\":\"" + bus + "\",\"Entries\":[{\"Source\":\"a\",\"DetailType\":\"t\"}]}"),
+        service.putEvents(json("{\"EventBusArn\":\"" + bus + "\",\"Entries\":["
+                + "{\"Source\":\"a\",\"DetailType\":\"t\",\"Detail\":\"{}\"}]}"),
                 REGION);
     }
 
     private void awaitInvocations(int count) {
         await().atMost(10, TimeUnit.SECONDS).untilAsserted(() -> verify(lambdaService, atLeast(count)).invoke(any(),
                 any(), any(), any(), any(), any(), any()));
+    }
+
+    private List<EventBridgeV2Delivery.LambdaBatch> deliver(SubscriberV2 subscriber, List<PublishedEvent> events) {
+        return delivery.deliver(subscriber, events).stream().map(EventBridgeV2Delivery.LambdaBatch.class::cast).toList();
     }
 
     private void invokeAll(List<EventBridgeV2Delivery.LambdaBatch> batches) {

@@ -18,7 +18,7 @@ class CloudWatchMetricFilterQueryNamespaceTest {
     void metricFilterReadApisUseTheCloudWatchQueryNamespace(String action) throws Exception {
         CloudWatchMetricsService metrics = new CloudWatchMetricsService(new InMemoryStorage<>(),
                 new InMemoryStorage<>(), new RegionResolver("us-east-1", "000000000000"));
-        CloudWatchMetricsQueryHandler handler = new CloudWatchMetricsQueryHandler(metrics, null, null);
+        CloudWatchMetricsQueryHandler handler = new CloudWatchMetricsQueryHandler(metrics, null, null, null, null);
         MultivaluedMap<String, String> params = new MultivaluedHashMap<>();
         params.putSingle("Namespace", "MetricFilters");
         params.putSingle("MetricName", "Count");

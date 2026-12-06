@@ -1,18 +1,22 @@
 package io.floci.aws.services.cloudformation.provisioners;
 
-import com.fasterxml.jackson.core.JsonProcessingException;
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ObjectNode;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JacksonConfig;
+import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.services.cloudformation.model.StackResource;
+import io.floci.aws.services.cloudformation.provisioners.ProvisionContext.NamedChange;
 import io.floci.aws.services.eventbridge.EventBridgeService;
 import io.floci.aws.services.eventbridge.model.Archive;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
+import tools.jackson.core.JacksonException;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.util.Map;
 import java.util.Set;
+import java.util.function.UnaryOperator;
 import java.util.regex.Pattern;
 
 /**
@@ -21,9 +25,10 @@ import java.util.regex.Pattern;
  * can wire it from that service.
  *
  * <p>The archive name is the physical id and {@code Ref}, generated when the template gives none
- * and kept across updates; {@code Fn::GetAtt Arn} is the archive ARN. The name and the source are
- * create-only. An update that keeps both changes the archive in place through UpdateArchive, sending
- * only the properties the template declares, so a property dropped from the template keeps its
+ * and kept across in-place updates; {@code Fn::GetAtt Arn} is the archive ARN. The engine compares
+ * the template properties {@code ArchiveName} and {@code SourceArn} to decide replacement because
+ * both are create-only. An update that keeps both changes the archive in place through UpdateArchive,
+ * sending only the properties the template declares, so a property dropped from the template keeps its
  * stored value, and keeps the description, pattern and retention it replaces on the resource so a
  * failed stack update can put them back. An update that changes either, or drops an explicit name
  * for a generated one, creates the new archive and leaves the displaced one to the
@@ -35,18 +40,10 @@ import java.util.regex.Pattern;
 public class EventsArchiveCfnProvisioner implements CfnResourceProvisioner {
 
     private static final String TYPE = "AWS::Events::Archive";
-    private static final ObjectMapper MAPPER = new ObjectMapper();
+    private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
     private static final int ARCHIVE_NAME_MAX_LENGTH = 48;
     /** The registry schema's {@code ArchiveName} constraint: its pattern within lengths 1 to 48. */
     private static final Pattern ARCHIVE_NAME = Pattern.compile("[.\\-_A-Za-z0-9]{1,48}");
-    /**
-     * Records whether the archive's name came from the template or was generated, so a later
-     * update can tell an explicit name being dropped, which replaces the archive on AWS, from an
-     * unnamed archive keeping the name it was given. Read back off the stored attributes.
-     */
-    private static final String NAME_MODE_ATTR = "FlociArchiveNameMode";
-    private static final String NAME_MODE_EXPLICIT = "explicit";
-    private static final String NAME_MODE_GENERATED = "generated";
 
     private final EventBridgeService eventBridgeService;
 
@@ -66,8 +63,7 @@ public class EventsArchiveCfnProvisioner implements CfnResourceProvisioner {
         r.getAttributes().remove(CfnRollback.ARCHIVE_UPDATE_SNAPSHOT_ATTR);
         Map<String, String> attributesBefore = Map.copyOf(r.getAttributes());
         String explicitName = resolvePresent(props, "ArchiveName", ctx);
-        boolean hasExplicitName = explicitName != null;
-        if (hasExplicitName && !ARCHIVE_NAME.matcher(explicitName).matches()) {
+        if (explicitName != null && !ARCHIVE_NAME.matcher(explicitName).matches()) {
             throw new AwsException("ValidationError", TYPE + " ArchiveName must be 1 to 48 characters from "
                     + "[.\\-_A-Za-z0-9], got " + explicitName, 400);
         }
@@ -86,22 +82,16 @@ public class EventsArchiveCfnProvisioner implements CfnResourceProvisioner {
         Integer retentionDays = retentionDays(props, ctx);
 
         // A stack from before this type had a provisioner holds the dispatcher's stub here, which
-        // names no archive and never recorded a name mode, so the archive is created as on a first deploy.
-        boolean updatesArchive = ctx.isUpdate() && attributesBefore.containsKey(NAME_MODE_ATTR);
-        Archive prior = updatesArchive
-                ? eventBridgeService.describeArchive(ctx.priorPhysicalId(), ctx.region())
-                : null;
-        boolean sourceChanged = prior != null && !sourceArn.equals(prior.getEventSourceArn());
-        boolean nameWasGenerated = NAME_MODE_GENERATED.equals(attributesBefore.get(NAME_MODE_ATTR));
-        if ((sourceChanged || nameWasGenerated) && hasExplicitName && explicitName.equals(ctx.priorPhysicalId())) {
-            throw new AwsException("ValidationError",
-                    "CloudFormation cannot update a stack when a custom-named resource requires "
-                            + "replacing. Rename " + explicitName + " and update the stack again.", 400);
-        }
-        String name = physicalName(r, ctx, explicitName, hasExplicitName, updatesArchive, sourceChanged);
+        // names no archive, so the archive is created as on a first deploy.
+        boolean priorIsStub = CfnResourceDispatcher.isStub(ctx.priorPhysicalId(), attributesBefore);
+        NamedChange change = ctx.changes(TYPE, props, explicitName, r.getLogicalId(),
+                ARCHIVE_NAME_MAX_LENGTH, false, UnaryOperator.identity(), priorIsStub);
+        String name = change.name();
+        boolean inPlace = ctx.isUpdate() && !change.replaces() && !priorIsStub;
 
         Archive archive;
-        if (updatesArchive && ctx.reusesPriorEntity(name)) {
+        if (inPlace) {
+            Archive prior = eventBridgeService.describeArchive(name, ctx.region());
             snapshotBeforeUpdate(r, prior, ctx.region());
             archive = eventBridgeService.updateArchive(name, description, eventPattern, retentionDays, ctx.region());
         } else {
@@ -110,8 +100,7 @@ public class EventsArchiveCfnProvisioner implements CfnResourceProvisioner {
         }
         r.setPhysicalId(name);
         r.getAttributes().put("Arn", archive.getArchiveArn());
-        r.getAttributes().put(NAME_MODE_ATTR, hasExplicitName ? NAME_MODE_EXPLICIT : NAME_MODE_GENERATED);
-        ReplacementCleanup.record(r, ctx, attributesBefore);
+        ReplacementCleanup.record(r, ctx, attributesBefore, change.replaces());
     }
 
     /**
@@ -120,7 +109,7 @@ public class EventsArchiveCfnProvisioner implements CfnResourceProvisioner {
      */
     private static String resolvePresent(JsonNode props, String name, ProvisionContext ctx) {
         String value = ctx.resolveOptional(props, name);
-        boolean literal = props != null && props.path(name).isTextual();
+        boolean literal = props != null && props.path(name).isString();
         return literal || (value != null && !value.isBlank()) ? value : null;
     }
 
@@ -136,24 +125,6 @@ public class EventsArchiveCfnProvisioner implements CfnResourceProvisioner {
             throw new AwsException("ValidationError",
                     TYPE + " RetentionDays must be an integer, got " + raw, 400);
         }
-    }
-
-    /**
-     * The template's name when it gives one; otherwise the generated name the archive already has,
-     * unless the previous name was explicit or the source changed, since either replaces the
-     * archive on AWS, or the prior resource names no archive; and a fresh generated name otherwise.
-     */
-    private static String physicalName(StackResource r, ProvisionContext ctx, String explicitName,
-                                       boolean hasExplicitName, boolean updatesArchive, boolean sourceChanged) {
-        if (hasExplicitName) {
-            return explicitName;
-        }
-        boolean explicitNameRemoved = ctx.isUpdate()
-                && NAME_MODE_EXPLICIT.equals(r.getAttributes().get(NAME_MODE_ATTR));
-        if (updatesArchive && !explicitNameRemoved && !sourceChanged) {
-            return ctx.priorPhysicalId();
-        }
-        return ctx.generatePhysicalName(r.getLogicalId(), ARCHIVE_NAME_MAX_LENGTH, false);
     }
 
     /**
@@ -221,20 +192,20 @@ public class EventsArchiveCfnProvisioner implements CfnResourceProvisioner {
         JsonNode snapshot;
         try {
             snapshot = MAPPER.readTree(raw);
-        } catch (JsonProcessingException e) {
+        } catch (JacksonException e) {
             throw new IllegalStateException("Could not read the archive update snapshot for "
                     + resource.getLogicalId(), e);
         }
-        eventBridgeService.updateArchive(snapshot.path("name").asText(),
+        eventBridgeService.updateArchive(JsonNodes.asText(snapshot.path("name")),
                 textOrEmpty(snapshot.path("description")),
                 textOrEmpty(snapshot.path("eventPattern")),
-                snapshot.path("retentionDays").asInt(),
-                snapshot.path("region").asText());
+                JsonNodes.asInt(snapshot.path("retentionDays"), 0),
+                JsonNodes.asText(snapshot.path("region")));
         resource.getAttributes().remove(CfnRollback.ARCHIVE_UPDATE_SNAPSHOT_ATTR);
         return true;
     }
 
     private static String textOrEmpty(JsonNode value) {
-        return value.isTextual() ? value.textValue() : "";
+        return value.isString() ? value.stringValue(null) : "";
     }
 }

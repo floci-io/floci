@@ -1,16 +1,19 @@
 package io.floci.aws.core.common.docker;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
 import com.github.dockerjava.api.DockerClient;
 import com.github.dockerjava.api.model.LogConfig;
 import com.github.dockerjava.api.model.StreamType;
 import io.floci.aws.config.EmulatorConfig;
+import io.floci.aws.core.common.JacksonConfig;
+import io.floci.aws.core.common.JsonNodes;
 import io.quarkus.runtime.ShutdownEvent;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.enterprise.event.Observes;
 import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
+import tools.jackson.core.JacksonException;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
 
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
@@ -48,7 +51,7 @@ import java.util.function.BiConsumer;
 public class GelfLogListener {
 
     private static final Logger LOG = Logger.getLogger(GelfLogListener.class);
-    private static final ObjectMapper JSON = new ObjectMapper();
+    private static final ObjectMapper JSON = JacksonConfig.jsonMapper();
     private static final int MAX_MESSAGE_BYTES = 1024 * 1024;
     private static final int STDERR_LEVEL = 3;
     private static final int MAX_PENDING_LINES = 1000;
@@ -310,13 +313,13 @@ public class GelfLogListener {
         JsonNode gelf;
         try {
             gelf = JSON.readTree(document);
-        } catch (IOException e) {
+        } catch (JacksonException e) {
             LOG.debugv("Dropped a GELF message that is not JSON: {0}", e.getMessage());
             return;
         }
-        String token = gelf.path("_tag").asText("");
-        StreamType stream = gelf.path("level").asInt(6) == STDERR_LEVEL ? StreamType.STDERR : StreamType.STDOUT;
-        String line = gelf.path("short_message").asText("");
+        String token = JsonNodes.asText(gelf.path("_tag"), "");
+        StreamType stream = JsonNodes.asInt(gelf.path("level"), 6) == STDERR_LEVEL ? StreamType.STDERR : StreamType.STDOUT;
+        String line = JsonNodes.asText(gelf.path("short_message"), "");
         BiConsumer<StreamType, String> sink = sinks.get(token);
         if (sink == null) {
             Pending waiting = pending.get(token);

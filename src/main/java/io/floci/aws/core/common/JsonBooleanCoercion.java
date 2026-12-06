@@ -1,6 +1,6 @@
 package io.floci.aws.core.common;
 
-import com.fasterxml.jackson.databind.JsonNode;
+import tools.jackson.databind.JsonNode;
 
 import java.util.Locale;
 
@@ -39,8 +39,8 @@ public final class JsonBooleanCoercion {
         if (node.isBoolean()) {
             return node.booleanValue();
         }
-        if (node.isTextual()) {
-            return fromString(node.textValue());
+        if (node.isString()) {
+            return fromString(node.stringValue(null));
         }
         String message = node.isIntegralNumber() ? "NUMBER_VALUE can not be converted to a Boolean"
                 : node.isNumber() ? decimalMessage

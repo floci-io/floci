@@ -25,8 +25,10 @@ That leaves out `RoleSessionName` and `AmbiguousRoleResolution`, which name no r
 own documentation says it takes a role by name as well as by ARN is marked `byName`, and Floci
 resolves the name in the request's account, as the services do. A REST-XML request's members are
 read from its XML body by the elements botocore serializes them as (S3's `PutBucketReplication`, the
-`Role` of its `ReplicationConfiguration`), and one reached through a map or a flattened list, which
-`PassedRoles` does not read there, fails generation. What the rule gets wrong for an
+`Role` of its `ReplicationConfiguration`), and one reached through a map, a flattened list or a list
+of lists, which `PassedRoles` does not read there, fails generation. In a JSON body a member path steps
+into a list or map one container after another (AppConfig's `Actions{}[].RoleArn`, the role of each
+action under each action point). What the rule gets wrong for an
 operation is corrected here, each with its reason: a role member it does not see (`EXTRA_MEMBERS`),
 a member it sees that passes no role (`EXCLUDED_MEMBERS`), and which service a member's role goes to
 when the reference names several (`MEMBER_SERVICES`). Where a namespace's documentation says it, which
@@ -35,7 +37,10 @@ role each member takes, and its user guide the service each role's trust policy 
 management guide names the default role of each role RunJobFlow takes and the service its full access
 policy passes each to, and its API reference which member names an instance profile, whose roles are
 the ones passed (`instanceProfile`), and which names a runtime role, whose access a condition key
-controls instead, so it passes none.
+controls instead, so it passes none. Observability Admin's API reference and the CloudWatch user guide
+say a telemetry pipeline's request names its roles in the configuration it carries as YAML, which of
+that configuration's parameters name one, and the service each goes to by the pipeline's source type
+(`pipeline`), which `PassedRoles` reads from the configuration.
 
 Only the namespaces in `NAMESPACES` are read, and in them every operation the reference lists with
 `iam:PassRole`, whether Floci serves it or not, so an operation Floci adds is checked from the
@@ -81,8 +86,10 @@ from pathlib import Path
 import fetch_apigateway_roles
 import fetch_backup_roles
 import fetch_batch_roles
+import fetch_bedrock_agentcore_roles
 import fetch_eks_roles
 import fetch_emr_roles
+import fetch_observabilityadmin_roles
 from regen_iam_authorized_actions import fetch_references
 from regen_partitions import resolve_botocore_data
 from regen_query_services import latest_model_dir, load_model
@@ -96,14 +103,16 @@ SERVICE_SUFFIX = ".amazonaws.com"
 # The IAM namespaces whose operations this file reads: those Floci serves over the JSON and Query
 # protocols and Smithy RPC v2 CBOR, and the REST ones whose routes Floci authorizes by operation.
 NAMESPACES = (
-    "apigateway", "application-autoscaling", "aps", "appsync", "athena", "autoscaling", "backup", "batch",
-    "budgets", "cloudformation", "cloudtrail",
+    "access-analyzer", "airflow", "apigateway", "appconfig", "application-autoscaling", "aps", "appsync", "athena",
+    "autoscaling", "backup", "batch", "bedrock", "bedrock-agentcore", "budgets", "cloudformation", "cloudfront",
+    "cloudtrail",
     "cloudwatch", "codebuild", "codedeploy", "codepipeline", "cognito-identity", "cognito-idp",
-    "comprehend", "config", "datasync", "dms", "dsql", "ec2", "ecr", "ecs", "eks",
+    "comprehend", "config", "datasync", "dlm", "dms", "dsql", "ec2", "ecr", "ecs", "eks",
     "elasticfilesystem", "elasticloadbalancing", "elasticmapreduce",
-    "emr-containers", "emr-serverless", "events", "firehose", "glue", "iam", "kinesis", "kinesisanalytics", "lambda",
-    "logs", "pipes",
-    "rds", "redshift", "redshift-serverless", "rekognition", "resource-groups", "s3", "s3tables", "sagemaker",
+    "emr-containers", "emr-serverless", "events", "firehose", "fis", "glue", "guardduty", "iam", "kafka", "kinesis",
+    "kinesisanalytics", "lambda", "macie2",
+    "logs", "mq", "observabilityadmin", "pipes",
+    "rds", "redshift", "redshift-serverless", "rekognition", "resource-groups", "rum", "s3", "s3tables", "sagemaker",
     "scheduler", "secretsmanager", "servicecatalog", "ses", "sns", "ssm", "states", "swf", "textract",
     "transcribe", "transfer", "translate", "wafv2",
 )
@@ -111,24 +120,12 @@ NAMESPACES = (
 # Namespaces Floci serves whose operations list iam:PassRole but are not read here yet, each with
 # why. `PassedRolesCoverageTest` fails for a namespace Floci serves that is in neither list.
 NOT_COVERED = {
-    "access-analyzer": "REST routes no rule maps yet",
-    "airflow": "REST routes no rule maps yet",
-    "appconfig": "CreateExtension and UpdateExtension pass a role in Actions{}[].RoleArn, a map of lists, which this file "
-                 "does not read yet",
     "aws-marketplace": "REST routes no rule maps yet",
-    "bedrock": "REST routes no rule maps yet",
-    "bedrock-agentcore": "REST routes no rule maps yet",
-    "cloudfront": "REST routes no rule maps yet",
-    "dlm": "REST routes no rule maps yet",
-    "es": "REST routes no rule maps yet",
-    "fis": "REST routes no rule maps yet",
-    "guardduty": "REST routes no rule maps yet",
+    "es": "AssociatePackage passes a role in the opensearch client's AssociationConfiguration.KeyStoreAccessOption."
+          "KeyAccessRoleArn, while the Service Reference lists only the es client for it, and this file reads an "
+          "operation's members from the clients the reference lists for the namespace's role-passing operations",
     "iot": "REST routes no rule maps yet",
-    "kafka": "REST routes no rule maps yet",
-    "macie2": "REST routes no rule maps yet",
-    "mq": "REST routes no rule maps yet",
     "quicksight": "metadata-only REST subset; role passing and iam:PassRole checks are not implemented",
-    "rum": "REST routes no rule maps yet",
 }
 
 # A member that names a role: Role, RoleArn, RoleName, their plurals, and an Update or Override of one.
@@ -146,11 +143,12 @@ BY_NAME_DOC_RE = re.compile(r"\bname or (the |its )?(full )?(ARN|Amazon Resource
 # The protocols whose requests PassedRoles reads: form parameters, or a JSON, CBOR or XML body.
 READ_PROTOCOLS = {"json", "query", "rest-json", "rest-xml", "smithy-rpc-v2-cbor"}
 # How a vendored member path is written: dotted segments, a list step as `[]` or `[Name]` when its
-# shape names its members, a map step as `{}` for every value or `{KEY}` for one key's.
+# shape names its members, a map step as `{}` for every value or `{KEY}` for one key's, one step after another
+# where a list or map holds lists or maps (`Actions{}[]`, each element of each value).
 MEMBER_PATH_RE = re.compile(r"^[A-Za-z][A-Za-z0-9_]*(\[[A-Za-z0-9_]*\]|\[[A-Za-z0-9_]+=/[A-Za-z0-9_]+\]"
-                            r"|\{[A-Za-z0-9_]*\})?"
+                            r"|\{[A-Za-z0-9_]*\})*"
                             r"(\.[A-Za-z][A-Za-z0-9_]*(\[[A-Za-z0-9_]*\]|\[[A-Za-z0-9_]+=/[A-Za-z0-9_]+\]"
-                            r"|\{[A-Za-z0-9_]*\})?)*$")
+                            r"|\{[A-Za-z0-9_]*\})*)*$")
 NAMESPACE_RE = re.compile(r"^[a-z0-9][a-z0-9-]{0,63}$")
 OPERATION_RE = re.compile(r"^[a-z0-9-]+:[A-Za-z][A-Za-z0-9]{0,127}$")
 SERVICE_RE = re.compile(r"^[a-z0-9][a-z0-9.-]*$")
@@ -433,22 +431,42 @@ MEMBER_SERVICES = {
 # developer guide's malware protection page names the two roles StartScanJob takes, the scanner role, which "trusts
 # malware-protection.guardduty.amazonaws.com", and the backup role, "the same role found in ... the BackupSelection
 # API", linking CreateBackupSelection, whose role the reference passes to backup alone;
-# tools/aws/fetch_backup_roles.py vendors that page and `vendored_service` reads it. Each file is written by its own
-# script from the pages, unchanged, and nothing about an operation is stated here.
+# tools/aws/fetch_backup_roles.py vendors that page and `vendored_service` reads it. And granted for Observability
+# Admin: the CloudWatch user guide's page on confused deputy prevention says a dataset integration's execution role is
+# one "that CloudWatch Logs assumes on your behalf", its trust policy naming "logs.amazonaws.com"; the Observability
+# Admin API reference says a telemetry pipeline's Configuration holds the configuration in its Body ("The
+# configuration is specified in YAML format"), and the guide's pipeline pages which parameters of a configuration's
+# source and extension name a role ("The ARN of the IAM role to assume"), the source type of each use case with the
+# section of its source role's policies, whose trust policy names the service the role is for, and that "For
+# third-party pipelines that use a lookup processor or conditional routing, also allow logs.amazonaws.com in
+# iam:PassedToService"; tools/aws/fetch_observabilityadmin_roles.py vendors those pages and `vendored_service` and
+# `pipeline_members` read them. And granted for Bedrock AgentCore: its Control API reference describes
+# CreateCapacityProvider's PermissionsConfiguration.capacityProviderOperatorRoleArn as "the IAM role that AgentCore
+# assumes to manage the capacity provider", and AWS's AgentCore capacity provider sample says that role, the one "Passed
+# to `create_capacity_provider(permissionsConfiguration=…)`", and the runtime's execution role "Both must trust
+# `bedrock-agentcore.amazonaws.com`"; LaunchParameters.instanceProfileArn as "the IAM instance profile to associate with
+# launched instances", whose role's trust policy the IAM user guide's page on roles for EC2 instances gives as naming
+# "ec2.amazonaws.com"; tools/aws/fetch_bedrock_agentcore_roles.py vendors those pages and `vendored_role_names` and
+# `vendored_service` read them. Each file is written by its own script from the pages, unchanged, and nothing about an
+# operation is stated here.
 ROLE_SOURCES: dict[str, Path] = {
     "apigateway": REPO_ROOT / "tools/aws/sources/apigateway-roles.json",
     "backup": REPO_ROOT / "tools/aws/sources/backup-roles.json",
     "batch": REPO_ROOT / "tools/aws/sources/batch-roles.json",
+    "bedrock-agentcore": REPO_ROOT / "tools/aws/sources/bedrock-agentcore-roles.json",
     "eks": REPO_ROOT / "tools/aws/sources/eks-roles.json",
     "elasticmapreduce": REPO_ROOT / "tools/aws/sources/emr-roles.json",
+    "observabilityadmin": REPO_ROOT / "tools/aws/sources/observabilityadmin-roles.json",
 }
 # The script that writes each namespace's role source, whose pages `verify_role_sources` reads it against.
 ROLE_FETCHERS = {
     "apigateway": fetch_apigateway_roles,
     "backup": fetch_backup_roles,
     "batch": fetch_batch_roles,
+    "bedrock-agentcore": fetch_bedrock_agentcore_roles,
     "eks": fetch_eks_roles,
     "elasticmapreduce": fetch_emr_roles,
+    "observabilityadmin": fetch_observabilityadmin_roles,
 }
 
 
@@ -542,8 +560,8 @@ def readable(model: dict) -> bool:
 def role_members(model: dict, operation: str, named: frozenset[str] = frozenset()) -> dict[str, bool]:
     """The members of the operation's request the rule reads, as vendored paths, each with whether
     it takes a role by name. An XML body is read by the elements botocore names, a list's elements by
-    the name of its member or as `member`, so a role member reached through a map or a flattened list,
-    which do not nest as these paths do, fails rather than being read wrong."""
+    the name of its member or as `member`, so a role member reached through a map, a flattened list or a list of
+    lists, which do not nest as these paths do, fails rather than being read wrong."""
     spec = model["operations"].get(operation)
     if spec is None or "input" not in spec or not readable(model):
         return {}
@@ -568,7 +586,7 @@ def role_members(model: dict, operation: str, named: frozenset[str] = frozenset(
         if shape["type"] in ("list", "map"):
             nested = shape["member" if shape["type"] == "list" else "value"]["shape"]
             walk(nested, tuple(prefix + _step(shape) for prefix in prefixes), False, seen,
-                 through or unnested(shape))
+                 through or unnested(shape) or xml and model["shapes"][nested]["type"] == "list")
         elif shape["type"] == "structure":
             for name, member in shape.get("members", {}).items():
                 if top and member.get("location") not in BODY_LOCATIONS:
@@ -580,8 +598,8 @@ def role_members(model: dict, operation: str, named: frozenset[str] = frozenset(
                 if _is_role_member(name, model, member["shape"]) or (
                         serialized in named and _leaf(model, member["shape"]) is not None):
                     if through or unnested(model["shapes"][member["shape"]]):
-                        raise ValueError(f"{operation}'s {paths[0]} reaches the elements of a map or a flattened "
-                                         "list, which PassedRoles does not read in an XML body")
+                        raise ValueError(f"{operation}'s {paths[0]} reaches the elements of a map, a flattened list "
+                                         "or a list of lists, which PassedRoles does not read in an XML body")
                     by_name = _takes_name(name, member, model)
                     for path in paths:
                         leaf = path + _step(model["shapes"][member["shape"]])
@@ -597,7 +615,9 @@ def role_members(model: dict, operation: str, named: frozenset[str] = frozenset(
     return found
 
 
-PATH_STEP_RE = re.compile(r"^(?P<name>[A-Za-z][A-Za-z0-9_]*)(?:\[(?P<list>[A-Za-z0-9_]*)\]|\{(?P<key>[A-Za-z0-9_]*)\})?$")
+PATH_STEP_RE = re.compile(r"^(?P<name>[A-Za-z][A-Za-z0-9_]*)(?P<into>(?:\[[A-Za-z0-9_]*\]|\{[A-Za-z0-9_]*\})*)$")
+# One step into a list's elements or a map's values, of those `PATH_STEP_RE` matches after a member's name.
+INTO_RE = re.compile(r"\[(?P<list>[A-Za-z0-9_]*)\]|\{(?P<key>[A-Za-z0-9_]*)\}")
 
 
 def _walk(model: dict, operation: str, path: str) -> tuple[str, str, dict] | None:
@@ -622,18 +642,19 @@ def _walk(model: dict, operation: str, path: str) -> tuple[str, str, dict] | Non
         walked = (owner, name)
         owner = member["shape"]
         shape = model["shapes"][owner]
-        if match["list"] is not None:
-            if shape["type"] != "list":
-                return None
-            owner = shape["member"]["shape"]
-        elif match["key"] is not None:
-            if shape["type"] != "map":
-                return None
-            keys = model["shapes"][shape["key"]["shape"]].get("enum")
-            if match["key"] and keys is not None and match["key"] not in keys:
-                return None
-            owner = shape["value"]["shape"]
-        shape = model["shapes"][owner]
+        for into in INTO_RE.finditer(match["into"]):
+            if into["list"] is not None:
+                if shape["type"] != "list":
+                    return None
+                owner = shape["member"]["shape"]
+            else:
+                if shape["type"] != "map":
+                    return None
+                keys = model["shapes"][shape["key"]["shape"]].get("enum")
+                if into["key"] and keys is not None and into["key"] not in keys:
+                    return None
+                owner = shape["value"]["shape"]
+            shape = model["shapes"][owner]
     return None if walked is None else (*walked, shape)
 
 
@@ -725,6 +746,117 @@ def document_members(namespace: str, client: str, model: dict, operation: str) -
         for spelling in dict.fromkeys((member.get("locationName", name), name)):
             found[spelling] = field
     return found
+
+
+# A step of a pipeline configuration's parameter standing for any name: `<secret-name>` in
+# `aws.secrets.<secret-name>.sts_role_arn`.
+PIPELINE_ANY_STEP_RE = re.compile(r"^<[^<>]+>$")
+PIPELINE_STEP_RE = re.compile(r"^[A-Za-z][A-Za-z0-9_]*$")
+# The sections of a pipeline configuration whose parameters PassedRoles reads a role from, and the key of the table's
+# field giving those parameters for each.
+PIPELINE_SECTIONS = {"source": "sourceRoles", "extension": "extensionRoles"}
+
+
+def pipeline_members(namespace: str, model: dict, operation: str, passed_to: list[str]) -> dict[str, dict]:
+    """The member of the operation's request the namespace's vendored role source says holds a pipeline configuration,
+    as the path to the member of its type holding the configuration itself, with where that configuration names roles
+    and the service each goes to (`pipeline`): the parameters of its source and of its extension that name one
+    (`sourceRoles`, `extensionRoles`, a step standing for any name read as each value of a map), the service each source
+    type's source role is for (`sources`), the one for a source type no use case names where a use case stands for
+    others it does not name ("and so on", `otherSources`), the source types whose use case has no source role
+    (`withoutRole`), and the service the roles also go to when the configuration has a lookup processor or a
+    conditional route, with the keys naming each (`also`). Each service is one of `passed_to`, the services the
+    reference passes the operation's roles to."""
+    document = _role_document(namespace)
+    entries = [entry for entry in document.get("pipelines", ()) if entry["operation"] == operation]
+    if not entries or operation not in model["operations"]:
+        return {}
+    configuration = document["configuration"]
+    path = f"{entries[0]['member']}.{configuration['member']}"
+    walked = _walk(model, operation, path)
+    if walked is None or walked[0] != configuration["type"] or walked[2]["type"] != "string":
+        raise ValueError(f"{namespace}:{operation}: the vendored role source says {path} holds a pipeline "
+                         f"configuration, which its request does not have as the string of a {configuration['type']}")
+
+    def service(principals: list[str], said: str) -> str:
+        chosen = [principal.removesuffix(SERVICE_SUFFIX) for principal in principals]
+        if len(chosen) != 1 or chosen[0] not in passed_to:
+            raise ValueError(f"{namespace}:{operation}: {said} is for {principals}, not one of {passed_to} the "
+                             f"reference passes its roles to")
+        return chosen[0]
+
+    pipeline: dict = {}
+    for parameter in document["roleParameters"]:
+        key = PIPELINE_SECTIONS.get(parameter["under"])
+        steps: list[str] = []
+        for step in parameter["parameter"].split("."):
+            if PIPELINE_ANY_STEP_RE.match(step) and steps and not steps[-1].endswith("{}"):
+                steps[-1] += "{}"
+            elif PIPELINE_STEP_RE.match(step):
+                steps.append(step)
+            else:
+                steps = []
+                break
+        if key is None or not steps or steps[-1].endswith("{}"):
+            raise ValueError(f"{namespace}:{operation}: {parameter['page']} names a role in a pipeline "
+                             f"configuration's {parameter['under']} at {parameter['parameter']}, which PassedRoles "
+                             f"does not read")
+        read = pipeline.setdefault(key, [])
+        if ".".join(steps) not in read:
+            read.append(".".join(steps))
+    sources: dict[str, str] = {}
+    other = None
+    without: set[str] = set()
+    for use in document["sources"]:
+        if "trustedBy" not in use:
+            without.update(use["sourceTypes"])
+            continue
+        chosen = service(use["trustedBy"], f"the source role of {use['useCase']}")
+        for source_type in use["sourceTypes"]:
+            if sources.setdefault(source_type, chosen) != chosen:
+                raise ValueError(f"{namespace}:{operation}: the source role of {source_type} is for "
+                                 f"{sources[source_type]} and {chosen}")
+        if use.get("andSoOn"):
+            if other not in (None, chosen):
+                raise ValueError(f"{namespace}:{operation}: the use cases standing for source types they do not name "
+                                 f"give their source roles to {other} and {chosen}")
+            other = chosen
+    if without & set(sources):
+        raise ValueError(f"{namespace}:{operation}: the source types {sorted(without & set(sources))} have a source "
+                         f"role in one use case and none in another")
+    pipeline["sources"] = dict(sorted(sources.items()))
+    if other is not None:
+        pipeline["otherSources"] = other
+    if without:
+        pipeline["withoutRole"] = sorted(without)
+    also = document["also"]
+    pipeline["also"] = {"passedTo": service(also["passedToService"], also["text"]),
+                        "processor": also["processor"], "routeKey": also["routeKey"]}
+    return {path: {"pipeline": pipeline}}
+
+
+def _pipeline_problems(pipeline: object, passed_to: list[str]) -> list[str]:
+    """Where a pipeline configuration's field (`pipeline_members`) is unusable: a field it does not have, a parameter
+    that is no member path, or a service the reference does not pass the operation's roles to."""
+    if not isinstance(pipeline, dict):
+        return ["its pipeline configuration's field is not an object"]
+    problems = []
+    if set(pipeline) - {"sourceRoles", "extensionRoles", "sources", "otherSources", "withoutRole", "also"}:
+        problems.append("its pipeline configuration carries an unknown field")
+    for key in PIPELINE_SECTIONS.values():
+        paths = pipeline.get(key, [])
+        if not isinstance(paths, list) or not all(isinstance(p, str) and MEMBER_PATH_RE.match(p) for p in paths):
+            problems.append(f"its pipeline configuration's {key} are not member paths")
+    sources = pipeline.get("sources")
+    also = pipeline.get("also")
+    if not isinstance(sources, dict) or not isinstance(also, dict):
+        return problems + ["its pipeline configuration gives no sources or no also"]
+    named = list(sources.values()) + [pipeline.get("otherSources"), also.get("passedTo")]
+    problems += [f"its pipeline configuration passes a role to {service}, which the reference does not name"
+                 for service in named if service is not None and service not in passed_to]
+    if not isinstance(also.get("processor"), str) or not isinstance(also.get("routeKey"), str):
+        problems.append("its pipeline configuration's also names no processor or no route key")
+    return problems
 
 
 def vendored_role(operation: str, path: str, models: dict[str, dict]) -> dict | None:
@@ -833,6 +965,7 @@ def entry_for(operation: str, passed_to: list[str], models: dict[str, dict],
         return {"passedTo": passed_to, "notRead": NOT_IN_BOTOCORE}
     members: dict[str, bool] = {}
     fields: dict[str, dict] = {}
+    pipelines: dict[str, dict] = {}
     namespace = namespace_of(operation)
     for client, model in models.items():
         named = vendored_role_names(namespace, client)
@@ -842,6 +975,9 @@ def entry_for(operation: str, passed_to: list[str], models: dict[str, dict],
         for path, field in document_members(namespace, client, model, name).items():
             members[path] = False
             fields[path] = field
+        for path, field in pipeline_members(namespace, model, name, passed_to).items():
+            members[path] = False
+            pipelines[path] = field
     excluded = _overrides_for(EXCLUDED_MEMBERS, operation)
     for path in excluded:
         members.pop(path, None)
@@ -860,6 +996,11 @@ def entry_for(operation: str, passed_to: list[str], models: dict[str, dict],
     roles = []
     for path in sorted(members):
         role: dict = {"member": path}
+        if path in pipelines:
+            # A pipeline configuration's roles go to the services it gives by the pipeline's source.
+            role.update(pipelines[path])
+            roles.append(role)
+            continue
         if path in services or "*" in services:
             role["passedTo"] = services.get(path, services.get("*"))
         elif len(passed_to) == 1:
@@ -927,8 +1068,10 @@ def _unmatched_corrections(covered: dict[str, dict], namespaces: dict[str, list[
         if operation in BY_HAND or operation in NOT_READ:
             continue
         name = operation.split(":", 1)[1]
-        for model in load_models(data, set(namespaces[namespace_of(operation)])).values():
-            found.setdefault(operation, set()).update(role_members(model, name))
+        namespace = namespace_of(operation)
+        for client, model in load_models(data, set(namespaces[namespace])).items():
+            found.setdefault(operation, set()).update(
+                role_members(model, name, vendored_role_names(namespace, client)))
     problems = []
     for table_name, table in (("EXCLUDED_MEMBERS", EXCLUDED_MEMBERS), ("MEMBER_SERVICES", MEMBER_SERVICES)):
         for key, paths in table.items():
@@ -954,6 +1097,10 @@ def _unmatched_corrections(covered: dict[str, dict], namespaces: dict[str, list[
             if (kind, entry[kind], entry["member"]) not in held:
                 problems.append(f"ROLE_SOURCES gives {namespace}'s {entry[kind]}.{entry['member']}, which no "
                                 f"operation there reads a role from")
+        for entry in _role_document(namespace).get("pipelines", ()):
+            if f"{namespace}:{entry['operation']}" not in covered:
+                problems.append(f"ROLE_SOURCES gives {namespace}'s {entry['operation']} a pipeline configuration, "
+                                f"but the reference does not list it with iam:PassRole")
     return problems
 
 
@@ -1040,12 +1187,17 @@ def validate(document: dict) -> list[str]:
                 problems.append(f"{operation} reads {role!r}, which is no member path")
                 continue
             service = role.get("passedTo")
-            if service is None and passed_to:
+            pipeline = role.get("pipeline")
+            if pipeline is not None:
+                problems += [f"{operation}: {problem}" for problem in _pipeline_problems(pipeline, passed_to)]
+                if service is not None:
+                    problems.append(f"{operation}: the pipeline configuration at {path} goes to one service")
+            elif service is None and passed_to:
                 problems.append(f"{operation}: the role at {path} goes to no service")
             if service is not None and service not in passed_to:
                 problems.append(f"{operation}: the role at {path} goes to {service}, which the reference "
                                 f"does not name")
-            if (set(role) - {"member", "passedTo", "byName", "instanceProfile", "openApi", "payload"}
+            if (set(role) - {"member", "passedTo", "byName", "instanceProfile", "openApi", "payload", "pipeline"}
                     or role.get("byName", True) is not True or role.get("instanceProfile", True) is not True
                     or role.get("payload", True) is not True
                     or not isinstance(role.get("openApi", {}), dict)):
@@ -1071,10 +1223,16 @@ def derive(document: dict, data: Path) -> list[str]:
 
 def verify_role_sources() -> list[str]:
     """A vendored role source (`ROLE_SOURCES`) whose pages AWS has changed."""
+    return verify_vendored_sources(ROLE_SOURCES, ROLE_FETCHERS)
+
+
+def verify_vendored_sources(sources: dict[str, Path], fetchers: dict) -> list[str]:
+    """A vendored source whose pages AWS has changed: each namespace's file in `sources`, read against its pages by the
+    script in `fetchers` that writes it."""
     untrue: list[str] = []
-    for namespace, path in sorted(ROLE_SOURCES.items()):
+    for namespace, path in sorted(sources.items()):
         source = json.loads(path.read_text(encoding="utf-8"))
-        fetcher = ROLE_FETCHERS[namespace]
+        fetcher = fetchers[namespace]
         try:
             changed = fetcher.stale(source, *fetcher.fetch_all())
         except (OSError, ValueError) as e:

@@ -14,6 +14,7 @@ import io.restassured.specification.RequestSpecification;
 import jakarta.inject.Inject;
 import org.junit.jupiter.api.Test;
 
+import java.time.Duration;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -26,6 +27,7 @@ import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.stream.Collectors;
 
+import static io.floci.aws.testing.ThreadStates.awaitBlockedIn;
 import static io.restassured.RestAssured.given;
 import static org.hamcrest.Matchers.equalTo;
 import static org.hamcrest.xml.HasXPath.hasXPath;
@@ -686,7 +688,7 @@ class Ec2DeregisterAndCopyImageIntegrationTest {
 
         synchronized (service.imageRegistryLock()) {
             launcher.start();
-            awaitParkedOnTheRegistryLock(launcher);
+            awaitBlockedIn(launcher, Ec2Service.class, "runInstances", Duration.ofSeconds(30));
             service.deregisterImage(EAST, image.getImageId(), false);
         }
         launcher.join(TimeUnit.SECONDS.toMillis(30));
@@ -703,27 +705,6 @@ class Ec2DeregisterAndCopyImageIntegrationTest {
                 "a rejected launch must not leave the caller's ENI attached to an instance that does not exist");
         assertEquals("available", after.getStatus(),
                 "a rejected launch must return the caller's ENI, not strand it in-use");
-    }
-
-    /**
-     * Blocks until the launch thread is waiting to enter the registry-lock section of
-     * {@code runInstances}, which is the only point at which the tombstone can be landed
-     * mid-launch on purpose. Matching on the frame as well as the state keeps a thread blocked
-     * somewhere else from being mistaken for a parked launch, which would deregister too early
-     * and let the launch fail its *first* check instead, proving nothing.
-     */
-    private static void awaitParkedOnTheRegistryLock(Thread thread) throws InterruptedException {
-        long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(30);
-        while (System.nanoTime() - deadline < 0) {
-            StackTraceElement[] stack = thread.getStackTrace();
-            if (thread.getState() == Thread.State.BLOCKED && stack.length > 0
-                    && "runInstances".equals(stack[0].getMethodName())
-                    && Ec2Service.class.getName().equals(stack[0].getClassName())) {
-                return;
-            }
-            Thread.sleep(1);
-        }
-        throw new AssertionError("the launch never parked on the image registry lock");
     }
 
     // ─── Helpers ──────────────────────────────────────────────────────────────

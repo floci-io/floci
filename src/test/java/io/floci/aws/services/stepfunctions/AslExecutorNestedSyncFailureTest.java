@@ -1,6 +1,6 @@
 package io.floci.aws.services.stepfunctions;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.services.stepfunctions.model.Execution;
 import io.floci.aws.services.stepfunctions.model.HistoryEvent;
 import io.floci.aws.services.stepfunctions.model.StateMachine;
@@ -10,6 +10,7 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.Arguments;
 import org.junit.jupiter.params.provider.MethodSource;
+import tools.jackson.databind.ObjectMapper;
 
 import java.util.ArrayList;
 import java.util.List;
@@ -44,7 +45,7 @@ class AslExecutorNestedSyncFailureTest {
             "RedriveCount":0,"RedriveStatus":"REDRIVABLE","StartDate":1790676767025,\
             "StateMachineArn":"%s",""".formatted(CHILD_ARN, CHILD_SM_ARN);
 
-    private final ObjectMapper objectMapper = new ObjectMapper();
+    private final ObjectMapper objectMapper = JacksonConfig.jsonMapper();
     private StepFunctionsService sfnService;
     private List<HistoryEvent> history;
 
@@ -178,7 +179,7 @@ class AslExecutorNestedSyncFailureTest {
                 ],""");
 
         assertEquals("SUCCEEDED", execution.getStatus(), execution.getCause());
-        assertEquals("CaughtAsTaskFailed", objectMapper.readTree(execution.getOutput()).path("caughtBy").asText());
+        assertEquals("CaughtAsTaskFailed", objectMapper.readTree(execution.getOutput()).path("caughtBy").asString());
     }
 
     @Test
@@ -192,7 +193,7 @@ class AslExecutorNestedSyncFailureTest {
                 ],""");
 
         assertEquals("SUCCEEDED", execution.getStatus(), execution.getCause());
-        assertEquals("CaughtAsTaskFailed", objectMapper.readTree(execution.getOutput()).path("caughtBy").asText());
+        assertEquals("CaughtAsTaskFailed", objectMapper.readTree(execution.getOutput()).path("caughtBy").asString());
     }
 
     private static Execution child(String status, String error, String cause) {

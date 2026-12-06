@@ -51,6 +51,7 @@ import software.amazon.awssdk.services.databasemigration.DatabaseMigrationClient
 import software.amazon.awssdk.services.datasync.DataSyncClient;
 import software.amazon.awssdk.services.detective.DetectiveClient;
 import software.amazon.awssdk.services.dlm.DlmClient;
+import software.amazon.awssdk.services.docdb.DocDbClient;
 import software.amazon.awssdk.services.dsql.DsqlClient;
 import software.amazon.awssdk.services.dynamodb.DynamoDbClient;
 import software.amazon.awssdk.services.dynamodb.streams.DynamoDbStreamsClient;
@@ -110,6 +111,7 @@ import software.amazon.awssdk.services.mq.MqClient;
 import software.amazon.awssdk.services.neptune.NeptuneClient;
 import software.amazon.awssdk.services.networkfirewall.NetworkFirewallClient;
 import software.amazon.awssdk.services.oam.OamClient;
+import software.amazon.awssdk.services.observabilityadmin.ObservabilityAdminClient;
 import software.amazon.awssdk.services.opensearch.OpenSearchClient;
 import software.amazon.awssdk.services.organizations.OrganizationsClient;
 import software.amazon.awssdk.services.paymentcryptography.PaymentCryptographyClient;
@@ -1221,6 +1223,14 @@ public final class TestFixtures {
                 .build();
     }
 
+    public static ObservabilityAdminClient observabilityAdminClient() {
+        return ObservabilityAdminClient.builder()
+                .endpointOverride(ENDPOINT)
+                .region(REGION)
+                .credentialsProvider(CREDENTIALS)
+                .build();
+    }
+
     public static KinesisAsyncClient kinesisAsyncClient() {
         return KinesisAsyncClient.builder()
                 .endpointOverride(ENDPOINT)
@@ -1543,6 +1553,14 @@ public final class TestFixtures {
 
     public static CodeartifactClient codeArtifactClient() {
         return CodeartifactClient.builder()
+                .endpointOverride(ENDPOINT)
+                .region(REGION)
+                .credentialsProvider(CREDENTIALS)
+                .build();
+    }
+
+    public static DocDbClient docDbClient() {
+        return DocDbClient.builder()
                 .endpointOverride(ENDPOINT)
                 .region(REGION)
                 .credentialsProvider(CREDENTIALS)

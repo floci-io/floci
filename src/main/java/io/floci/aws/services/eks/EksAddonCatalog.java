@@ -1,13 +1,15 @@
 package io.floci.aws.services.eks;
 
 import com.fasterxml.jackson.annotation.JsonIgnoreProperties;
-import com.fasterxml.jackson.databind.ObjectMapper;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.services.eks.model.AddonInfo;
 import io.floci.aws.services.eks.model.AddonVersionInfo;
 import io.floci.aws.services.eks.model.Compatibility;
 import io.quarkus.runtime.annotations.RegisterForReflection;
 import jakarta.enterprise.context.ApplicationScoped;
 import org.jboss.logging.Logger;
+import tools.jackson.core.JacksonException;
+import tools.jackson.databind.ObjectMapper;
 
 import java.io.IOException;
 import java.io.InputStream;
@@ -20,7 +22,7 @@ public class EksAddonCatalog {
 
     private static final Logger LOG = Logger.getLogger(EksAddonCatalog.class);
     private static final String CATALOG_RESOURCE_NAME = "eks/addon-versions.json";
-    private static final ObjectMapper MAPPER = new ObjectMapper();
+    private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
 
     private volatile List<AddonInfo> addons;
 
@@ -55,7 +57,7 @@ public class EksAddonCatalog {
             }
             CatalogWrapper wrapper = MAPPER.readValue(is, CatalogWrapper.class);
             return wrapper.addons() != null ? List.copyOf(wrapper.addons()) : List.of();
-        } catch (IOException e) {
+        } catch (JacksonException | IOException e) {
             LOG.errorv(e, "Failed to load EKS addon versions catalog from {0}", CATALOG_RESOURCE_NAME);
             return List.of();
         }

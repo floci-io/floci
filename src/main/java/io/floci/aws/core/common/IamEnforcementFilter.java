@@ -1,11 +1,11 @@
 package io.floci.aws.core.common;
 
-import com.fasterxml.jackson.databind.JsonNode;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.RequestOperationResolver.ResolvedOperation;
 import io.floci.aws.services.cloudtrail.CloudTrailService;
 import io.floci.aws.services.cloudtrail.S3DataEvents;
 import io.floci.aws.services.cloudwatch.metrics.OtlpMetricsController;
+import io.floci.aws.services.cloudwatch.metrics.PromQlController;
 import io.floci.aws.services.iam.AccessDeniedMessages;
 import io.floci.aws.services.iam.IamActionRegistry;
 import io.floci.aws.services.iam.IamAuthorizedActions;
@@ -44,6 +44,7 @@ import jakarta.ws.rs.core.MultivaluedMap;
 import jakarta.ws.rs.core.Response;
 import jakarta.ws.rs.ext.Provider;
 import org.jboss.logging.Logger;
+import tools.jackson.databind.JsonNode;
 
 import java.time.Clock;
 import java.time.Duration;
@@ -133,6 +134,12 @@ public class IamEnforcementFilter implements ContainerRequestFilter {
     /** AWS's wording for a request that carries no credentials at all. */
     private static final String MISSING_AUTHENTICATION_TOKEN =
             "The request must contain a valid AWS access key ID or X.509 certificate.";
+
+    /**
+     * Endpoints AWS serves only to a request signed with Signature Version 4, which CloudWatch's OTLP and PromQL
+     * endpoints are: "Requests must be signed with AWS Signature Version 4 using monitoring as the service name".
+     */
+    private static final Set<Class<?>> SIGV4_ONLY = Set.of(OtlpMetricsController.class, PromQlController.class);
 
     /**
      * Operations AWS itself serves without credentials, so an unsigned call on one is a normal
@@ -378,7 +385,7 @@ public class IamEnforcementFilter implements ContainerRequestFilter {
         if (auth == null || emptyHeader) {
             auth = requestAuthorization(null, ctx.getUriInfo().getQueryParameters());
         }
-        if (resourceInfo != null && resourceInfo.getResourceClass() == OtlpMetricsController.class
+        if (resourceInfo != null && SIGV4_ONLY.contains(resourceInfo.getResourceClass())
                 && (auth == null || !claimsSigV4(auth))) {
             ctx.abortWith(AwsProtocolClaimFilter.errorResponse(403, "MissingAuthenticationTokenException",
                     "Request is missing Authentication Token"));
@@ -676,14 +683,16 @@ public class IamEnforcementFilter implements ContainerRequestFilter {
         // (IAM users and roles) must have permissions to sts:SetSourceIdentity", and when chaining it is "required in
         // both the permissions policy of the principal who is assuming the role and in the role trust policy".
         // A caller that is itself a role session needs it of its own permissions as well, a trust policy naming its
-        // role not standing in for them, when the table says so (Companion#callerPolicyWhenChained).
+        // role not standing in for them, when the table says so (Companion#callerPolicyWhenChained). One the table
+        // gives every request of the operation is checked whatever the request sets (Companion#always): a PromQL
+        // query needs cloudwatch:ListMetrics beside cloudwatch:GetMetricData.
         boolean roleSession = callerArns.map(arns -> CallerArns.TYPE_ASSUMED_ROLE.equals(arns.principalType()))
                 .orElse(false);
         for (Companion companion : companions) {
-            if (companion.member() == null) {
+            if (companion.member() == null && !companion.always()) {
                 continue;
             }
-            boolean sets = IamConditionContextResolver.namesMember(ctx, companion.member())
+            boolean sets = companion.always() || IamConditionContextResolver.namesMember(ctx, companion.member())
                     || (conditionContext != null && companion.carried() != null
                     && conditionContext.containsKey(companion.carried()));
             if (sets && roleSession && companion.callerPolicyWhenChained()
@@ -812,7 +821,7 @@ public class IamEnforcementFilter implements ContainerRequestFilter {
         if (body == null) {
             return null;
         }
-        String policyType = body.path("policyType").asText();
+        String policyType = JsonNodes.asText(body.path("policyType"));
         if ("logs:DescribeAccountPolicies".equals(action)) {
             // The reference names no read action for metric extraction policies.
             return switch (policyType) {
@@ -1122,7 +1131,7 @@ public class IamEnforcementFilter implements ContainerRequestFilter {
     }
 
     /**
-     * A request that tags what it creates also needs the service's tagging action (see {@link TagOnCreate}),
+     * A request that tags what it creates also needs the service's tagging actions (see {@link TagOnCreate}), each
      * checked as the caller for each set of tags, under any spelling a handler might read: on the resource a
      * tag specification names, else on the resource a create makes, under a parent its action acts on or of the type
      * it is named after where it names others too, else on the resources the operation is checked on, with the set's tags as {@code aws:RequestTag/<key>} and
@@ -1134,19 +1143,22 @@ public class IamEnforcementFilter implements ContainerRequestFilter {
                                              String operation, TagOnCreate.Tagging tagging,
                                              String credentialScope, List<String> resources,
                                              String region, String accountId, String akid) {
-        // A create tags the resource it makes, not the parent it makes it in (see RequestResources.created).
-        List<String> created = RequestResources.created(operation, tagging.action(), ctx,
-                requestPartition(), region, accountId, IamActionRegistry.pathLabels(credentialScope, ctx));
-        List<String> made = created.isEmpty() ? resources : created;
-        for (TagOnCreate.TagSet set : tagging.checked()) {
-            Map<String, List<String>> context = TagOnCreate.conditionContext(tagging, set, operation);
-            if (callerArns != null) {
-                callerArns.putPrincipalKeys(context);
-            }
-            List<String> tagged = TagOnCreate.resources(operation, set, requestPartition(), region, accountId, made);
-            if (abortIfDenied(ctx, caller, principal, tagging.action(), action, credentialScope, tagged,
-                    List.of(context), region, accountId, akid)) {
-                return true;
+        for (String tagAction : tagging.actions()) {
+            // A create tags the resource it makes, not the parent it makes it in (see RequestResources.created).
+            List<String> created = RequestResources.created(operation, tagAction, ctx,
+                    requestPartition(), region, accountId, IamActionRegistry.pathLabels(credentialScope, ctx));
+            List<String> made = created.isEmpty() ? resources : created;
+            for (TagOnCreate.TagSet set : tagging.checked()) {
+                Map<String, List<String>> context = TagOnCreate.conditionContext(tagging, tagAction, set, operation);
+                if (callerArns != null) {
+                    callerArns.putPrincipalKeys(context);
+                }
+                List<String> tagged = TagOnCreate.resources(tagging, operation, set, requestPartition(), region,
+                        accountId, made);
+                if (abortIfDenied(ctx, caller, principal, tagAction, action, credentialScope, tagged,
+                        List.of(context), region, accountId, akid)) {
+                    return true;
+                }
             }
         }
         return false;
@@ -1231,7 +1243,7 @@ public class IamEnforcementFilter implements ContainerRequestFilter {
             String resource = resources.get(resourceIndex);
             List<ResourcePolicyProvider.ResourcePolicy> resourcePolicies =
                     resolveResourcePolicies(credentialScope, operationAction, resource);
-            String resourceOwnerAccountId = resourcePolicies.isEmpty() ? null : resourcePolicies.getFirst().ownerAccountId();
+            String resourceOwnerAccountId = resourceOwner(credentialScope, resourcePolicies, resource, accountId);
             List<String> policyDocs = resourcePolicies.stream()
                     .map(ResourcePolicyProvider.ResourcePolicy::policyDocument)
                     .filter(doc -> doc != null && !doc.isBlank())
@@ -1269,8 +1281,9 @@ public class IamEnforcementFilter implements ContainerRequestFilter {
                 Map<String, List<String>> taggedContext = targetContext;
                 if ("ec2".equals(credentialScope) && !RequestResources.hasIndividualTargets(operationAction)
                         && AwsArnUtils.isArn(resource)) {
-                    taggedContext = conditionContextResolver.withEc2ResourceContext(
-                            credentialScope, operationAction, resource, region, accountId, targetContext);
+                    taggedContext = conditionContextResolver.withEc2ResourceContext(credentialScope, operationAction,
+                            resource, region, accountId, IamConditionContextResolver.formParameters(ctx),
+                            targetContext);
                 }
                 taggedContext = IamConditionContextResolver.withResourceTags(taggedContext,
                         conditionContextResolver.resourceTags(action, resource));
@@ -1702,6 +1715,19 @@ public class IamEnforcementFilter implements ContainerRequestFilter {
     }
 
     /**
+     * The account that owns {@code resource}, as {@link ResourcePolicyProviders#ownerAccount} answers, except for
+     * another account's resource that supplies no policy and that the service of {@code namespace} acts on in that
+     * account (a RAM invitation sent to the caller, an SSM document another account owns): whether the caller may use
+     * it is then the handler's to answer after the check, as {@link StoredResourceArns#reachedInItsAccount} says, so
+     * the request is judged within the caller's account.
+     */
+    private String resourceOwner(String namespace, List<ResourcePolicyProvider.ResourcePolicy> policies,
+                                 String resource, String accountId) {
+        return policies.isEmpty() && arnBuilder.reachedInItsAccount(namespace, resource, accountId)
+                ? null : ResourcePolicyProviders.ownerAccount(policies, resource);
+    }
+
+    /**
      * The decision on {@code action} on {@code resource} for {@code caller}, and the context it was made in: the
      * resource's own policy decides beside the caller's, both having to allow across accounts. Without a
      * {@code resourcePolicyDecision} of the caller's own, the policies are resolved here through
@@ -1721,8 +1747,7 @@ public class IamEnforcementFilter implements ContainerRequestFilter {
             String resourcePolicyScope = catalog.canonicalCredentialScope(action.split(":", 2)[0]);
             List<ResourcePolicyProvider.ResourcePolicy> resourcePolicies = resolveResourcePolicies(
                     resourcePolicyScope, action, resource);
-            effectiveOwnerAccountId = resourcePolicies.isEmpty()
-                    ? null : resourcePolicies.getFirst().ownerAccountId();
+            effectiveOwnerAccountId = resourceOwner(resourcePolicyScope, resourcePolicies, resource, accountId);
             policyDocs = resourcePolicies.stream()
                     .map(ResourcePolicyProvider.ResourcePolicy::policyDocument)
                     .filter(doc -> doc != null && !doc.isBlank())

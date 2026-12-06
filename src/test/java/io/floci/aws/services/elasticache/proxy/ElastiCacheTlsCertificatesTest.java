@@ -2,6 +2,7 @@ package io.floci.aws.services.elasticache.proxy;
 
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.config.FlociCertificateAuthority;
+import io.floci.aws.core.common.tls.TlsKeyAlgorithm;
 import io.floci.aws.services.acm.CertificateGenerator;
 import io.floci.aws.services.acm.model.KeyAlgorithm;
 import org.junit.jupiter.api.Test;
@@ -47,7 +48,7 @@ class ElastiCacheTlsCertificatesTest {
                 "localhost", List.of("localhost"), KeyAlgorithm.RSA_2048, null, authority.issuer(),
                 CertificateGenerator.LeafUsage.SERVER, Instant.now().plusSeconds(120));
         doReturn(expiring).doCallRealMethod().when(generator)
-                .generateIssuedCertificate(anyString(), anyList(), eq(KeyAlgorithm.RSA_2048), isNull(),
+                .generateIssuedCertificate(anyString(), anyList(), eq(TlsKeyAlgorithm.RSA_2048), isNull(),
                         any(CertificateGenerator.Issuer.class), eq(CertificateGenerator.LeafUsage.SERVER), any(Instant.class));
         Clock clock = mock(Clock.class);
         when(clock.instant()).thenReturn(expiring.notAfter().minusSeconds(120));
@@ -65,7 +66,7 @@ class ElastiCacheTlsCertificatesTest {
             assertSame(renewed, context.get(10, TimeUnit.SECONDS));
         }
         assertSame(renewed, certificates.sslContext());
-        verify(generator, times(2)).generateIssuedCertificate(anyString(), anyList(), eq(KeyAlgorithm.RSA_2048), isNull(),
+        verify(generator, times(2)).generateIssuedCertificate(anyString(), anyList(), eq(TlsKeyAlgorithm.RSA_2048), isNull(),
                 any(CertificateGenerator.Issuer.class), eq(CertificateGenerator.LeafUsage.SERVER), any(Instant.class));
     }
 
@@ -75,13 +76,13 @@ class ElastiCacheTlsCertificatesTest {
         CertificateGenerator generator = spy(new CertificateGenerator());
         IllegalStateException failure = new IllegalStateException("certificate setup failed");
         doThrow(failure).doCallRealMethod().when(generator)
-                .generateIssuedCertificate(anyString(), anyList(), eq(KeyAlgorithm.RSA_2048), isNull(),
+                .generateIssuedCertificate(anyString(), anyList(), eq(TlsKeyAlgorithm.RSA_2048), isNull(),
                         any(CertificateGenerator.Issuer.class), eq(CertificateGenerator.LeafUsage.SERVER), any(Instant.class));
         ElastiCacheTlsCertificates certificates = new ElastiCacheTlsCertificates(authority, config(), generator);
 
         assertSame(failure, assertThrows(IllegalStateException.class, certificates::sslContext).getCause());
         assertNotNull(certificates.sslContext());
-        verify(generator, times(2)).generateIssuedCertificate(anyString(), anyList(), eq(KeyAlgorithm.RSA_2048), isNull(),
+        verify(generator, times(2)).generateIssuedCertificate(anyString(), anyList(), eq(TlsKeyAlgorithm.RSA_2048), isNull(),
                 any(CertificateGenerator.Issuer.class), eq(CertificateGenerator.LeafUsage.SERVER), any(Instant.class));
     }
 

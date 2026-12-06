@@ -1,13 +1,14 @@
 package io.floci.aws.services.stepfunctions;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.BooleanNode;
-import com.fasterxml.jackson.databind.node.IntNode;
-import com.fasterxml.jackson.databind.node.MissingNode;
-import com.fasterxml.jackson.databind.node.ObjectNode;
-import com.fasterxml.jackson.databind.node.TextNode;
+import io.floci.aws.core.common.JacksonConfig;
 import org.junit.jupiter.api.Test;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.BooleanNode;
+import tools.jackson.databind.node.IntNode;
+import tools.jackson.databind.node.MissingNode;
+import tools.jackson.databind.node.ObjectNode;
+import tools.jackson.databind.node.StringNode;
 
 import java.util.ArrayList;
 import java.util.List;
@@ -28,7 +29,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  */
 class ChoiceOperatorsTest {
 
-    private static final ObjectMapper OM = new ObjectMapper();
+    private static final ObjectMapper OM = JacksonConfig.jsonMapper();
 
     /** Single-quoted JSON -> double-quoted, for readable literals (no test datum contains a single quote). */
     private static String j(String singleQuoted) {
@@ -88,18 +89,18 @@ class ChoiceOperatorsTest {
             return BooleanNode.TRUE;
         }
         if (op.endsWith("Path")) {
-            return TextNode.valueOf("$.b");
+            return StringNode.valueOf("$.b");
         }
         if (ChoiceOperators.NUMERIC_OPERATORS.contains(op)) {
             return IntNode.valueOf(1);
         }
         if (ChoiceOperators.TIMESTAMP_OPERATORS.contains(op)) {
-            return TextNode.valueOf("2016-08-18T17:33:00Z");
+            return StringNode.valueOf("2016-08-18T17:33:00Z");
         }
         if (ChoiceOperators.BOOLEAN_OPERATORS.contains(op)) {
             return BooleanNode.TRUE;
         }
-        return TextNode.valueOf("x"); // String family incl. StringMatches
+        return StringNode.valueOf("x"); // String family incl. StringMatches
     }
 
     // ──────────────────────────── Numeric ────────────────────────────
@@ -325,18 +326,18 @@ class ChoiceOperatorsTest {
         String TS = "2016-08-18T17:33:00Z";
         String TS0 = "2016-08-18T17:32:59Z";
         String TS1 = "2016-08-18T17:33:01Z";
-        JsonNode m = TextNode.valueOf("m");
+        JsonNode m = StringNode.valueOf("m");
         JsonNode five = IntNode.valueOf(5);
         JsonNode t = BooleanNode.TRUE;
-        JsonNode pb = TextNode.valueOf("$.b");
-        JsonNode pts = TextNode.valueOf(TS);
+        JsonNode pb = StringNode.valueOf("$.b");
+        JsonNode pts = StringNode.valueOf(TS);
         // String (non-path)
         assertOpEval("StringEquals", m, "{'a':'m'}", "{'a':'n'}");
         assertOpEval("StringLessThan", m, "{'a':'a'}", "{'a':'z'}");
         assertOpEval("StringGreaterThan", m, "{'a':'z'}", "{'a':'a'}");
         assertOpEval("StringLessThanEquals", m, "{'a':'m'}", "{'a':'z'}");
         assertOpEval("StringGreaterThanEquals", m, "{'a':'m'}", "{'a':'a'}");
-        assertOpEval("StringMatches", TextNode.valueOf("f*"), "{'a':'foo'}", "{'a':'bar'}");
+        assertOpEval("StringMatches", StringNode.valueOf("f*"), "{'a':'foo'}", "{'a':'bar'}");
         // String (path, operand -> $.b = "m")
         assertOpEval("StringEqualsPath", pb, "{'a':'m','b':'m'}", "{'a':'n','b':'m'}");
         assertOpEval("StringLessThanPath", pb, "{'a':'a','b':'m'}", "{'a':'z','b':'m'}");

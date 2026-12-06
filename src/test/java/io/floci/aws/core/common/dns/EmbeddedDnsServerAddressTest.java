@@ -16,6 +16,7 @@ import org.junit.jupiter.api.parallel.ResourceLock;
 
 import java.net.InetAddress;
 import java.net.SocketException;
+import java.util.Collections;
 import java.util.List;
 import java.util.Optional;
 import java.util.OptionalInt;
@@ -79,8 +80,10 @@ class EmbeddedDnsServerAddressTest {
         CurrentContainerNetworkResolver currentContainer = mock(CurrentContainerNetworkResolver.class);
         when(currentContainer.resolveContainerIp()).thenReturn(Optional.of("172.19.0.2"));
         when(vertx.createDatagramSocket(any())).thenReturn(socket);
+        Instance<DnsSuffixSource> noSuffixSources = mock(Instance.class);
+        when(noSuffixSources.iterator()).thenReturn(Collections.emptyIterator());
         return new EmbeddedDnsServer(config, containerDetector, vertx, mock(Instance.class),
-                mock(Instance.class), mock(Instance.class), currentContainer, dockerBridge);
+                mock(Instance.class), mock(Instance.class), noSuffixSources, currentContainer, dockerBridge);
     }
 
     @Test

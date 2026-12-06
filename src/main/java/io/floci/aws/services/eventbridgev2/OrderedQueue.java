@@ -73,6 +73,11 @@ final class OrderedQueue<T> {
         return closed.await(timeout.toNanos(), TimeUnit.NANOSECONDS);
     }
 
+    /** Whether a background drain is scheduled or items wait. */
+    boolean isBusy() {
+        return scheduled.get() || !pending.isEmpty();
+    }
+
     int size() {
         return pending.size();
     }

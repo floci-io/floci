@@ -71,13 +71,15 @@ public class Ec2QueryHandler {
     private final Ec2IpamService ipamService;
     private final RegionResolver regionResolver;
     private final Ec2ClientVpnHandler clientVpnHandler;
+    private final Ec2PrivateLinkService privateLink;
+    private final Ec2PrivateLinkHandler privateLinkHandler;
 
     @Inject
     public Ec2QueryHandler(Ec2Service service, EmulatorConfig config, FlowLogService flowLogService,
                            Ec2EbsEncryptionService ebsEncryptionService,
                            Ec2BlockPublicAccessService blockPublicAccessService,
                            Ec2IpamService ipamService, RegionResolver regionResolver,
-                           Ec2ClientVpnService clientVpnService) {
+                           Ec2ClientVpnService clientVpnService, Ec2PrivateLinkService privateLink) {
         this.service = service;
         this.config = config;
         this.flowLogService = flowLogService;
@@ -86,15 +88,17 @@ public class Ec2QueryHandler {
         this.ipamService = ipamService;
         this.regionResolver = regionResolver;
         this.clientVpnHandler = clientVpnService == null ? null : new Ec2ClientVpnHandler(clientVpnService, service);
+        this.privateLink = privateLink;
+        this.privateLinkHandler = privateLink == null ? null : new Ec2PrivateLinkHandler(privateLink, service);
     }
 
-    /** For unit tests that exercise no Client VPN operation. */
+    /** For unit tests that exercise no Client VPN or VPC endpoint service operation. */
     public Ec2QueryHandler(Ec2Service service, EmulatorConfig config, FlowLogService flowLogService,
                            Ec2EbsEncryptionService ebsEncryptionService,
                            Ec2BlockPublicAccessService blockPublicAccessService,
                            Ec2IpamService ipamService, RegionResolver regionResolver) {
         this(service, config, flowLogService, ebsEncryptionService, blockPublicAccessService, ipamService,
-                regionResolver, null);
+                regionResolver, null, null);
     }
 
     public Response handle(String action, MultivaluedMap<String, String> params, String region) {
@@ -149,6 +153,14 @@ public class Ec2QueryHandler {
                 case "AssociateDhcpOptions" -> handleAssociateDhcpOptions(params, region);
                 case "DeleteDhcpOptions" -> handleDeleteDhcpOptions(params, region);
                 case "DescribeVpcEndpointServices" -> handleDescribeVpcEndpointServices(params, region);
+                case "CreateVpcEndpointServiceConfiguration" -> privateLinkHandler.create(params, region,
+                        parseTagsForResource(params, "vpc-endpoint-service"));
+                case "DescribeVpcEndpointServiceConfigurations" -> privateLinkHandler.describe(params, region);
+                case "ModifyVpcEndpointServiceConfiguration" -> privateLinkHandler.modify(params, region);
+                case "DeleteVpcEndpointServiceConfigurations" -> privateLinkHandler.delete(params, region);
+                case "DescribeVpcEndpointServicePermissions" ->
+                        privateLinkHandler.describePermissions(params, region);
+                case "ModifyVpcEndpointServicePermissions" -> privateLinkHandler.modifyPermissions(params, region);
                 case "CreateVpcEndpoint" -> handleCreateVpcEndpoint(params, region);
                 case "DescribeVpcEndpoints" -> handleDescribeVpcEndpoints(params, region);
                 case "ModifyVpcEndpoint" -> handleModifyVpcEndpoint(params, region);
@@ -582,6 +594,23 @@ public class Ec2QueryHandler {
         return parseTagsForResource(p, resourceType, Set.of());
     }
 
+    /**
+     * A launch template's tags for one resource type with the request's for the same type over them: a launch gets
+     * both, and a request tag replaces the template's tag of the same key. The two together count toward the
+     * resource's tag limit, so the merged list is checked here, before the launch creates anything.
+     */
+    private static List<Tag> withTemplateTags(List<Tag> templateTags, List<Tag> requestTags) {
+        if (templateTags.isEmpty()) {
+            return requestTags;
+        }
+        Map<String, Tag> merged = new LinkedHashMap<>();
+        templateTags.forEach(tag -> merged.put(tag.getKey(), tag));
+        requestTags.forEach(tag -> merged.put(tag.getKey(), tag));
+        List<Tag> effective = new ArrayList<>(merged.values());
+        Ec2Service.validateNewResourceTags(effective);
+        return effective;
+    }
+
     private List<Tag> parseTagsForResource(MultivaluedMap<String, String> p, String resourceType,
                                          Set<String> allowedResourceTypes) {
         List<Tag> tags = new ArrayList<>();
@@ -861,10 +890,12 @@ public class Ec2QueryHandler {
         }
 
         // Parse TagSpecifications. AWS applies each specification to exactly the resource
-        // type it names, so the interfaces RunInstances creates are tagged only by a
-        // ResourceType=network-interface specification - never by the instance's own tags.
+        // type it names, so the interfaces and volumes RunInstances creates are tagged only by a
+        // ResourceType=network-interface or ResourceType=volume specification - never by the
+        // instance's own tags.
         List<Tag> instanceTags = parseTagsForResource(p, "instance");
         List<Tag> networkInterfaceTags = parseTagsForResource(p, "network-interface");
+        List<Tag> volumeTags = parseTagsForResource(p, "volume");
         // Resolved after tag parsing so reserved tags are refused before any service call.
         String iamInstanceProfileArn = service.resolveLaunchIamInstanceProfileArn(
                 p.getFirst("IamInstanceProfile.Name"), p.getFirst("IamInstanceProfile.Arn"));
@@ -940,12 +971,10 @@ public class Ec2QueryHandler {
             if (sgIds.isEmpty()) {
                 sgIds = new ArrayList<>(launchTemplateData.effectiveSecurityGroupIds());
             }
-            if (!launchTemplateData.getInstanceTags().isEmpty()) {
-                Map<String, Tag> mergedTags = new LinkedHashMap<>();
-                launchTemplateData.getInstanceTags().forEach(tag -> mergedTags.put(tag.getKey(), tag));
-                instanceTags.forEach(tag -> mergedTags.put(tag.getKey(), tag));
-                instanceTags = new ArrayList<>(mergedTags.values());
-            }
+            instanceTags = withTemplateTags(launchTemplateData.getInstanceTags(), instanceTags);
+            networkInterfaceTags = withTemplateTags(launchTemplateData.tagsForResource("network-interface"),
+                    networkInterfaceTags);
+            volumeTags = withTemplateTags(launchTemplateData.tagsForResource("volume"), volumeTags);
         }
 
         LaunchTemplateData.CapacityReservationSpecification capacitySpecification = launchTemplateData == null
@@ -1011,6 +1040,9 @@ public class Ec2QueryHandler {
             if (!eniIds.isEmpty()) {
                 service.createTags(region, eniIds, networkInterfaceTags);
             }
+        }
+        if (!volumeTags.isEmpty() && !res.getLaunchVolumeIds().isEmpty()) {
+            service.createTags(region, res.getLaunchVolumeIds(), volumeTags);
         }
 
         XmlBuilder xml = new XmlBuilder()
@@ -1279,13 +1311,7 @@ public class Ec2QueryHandler {
                                     String overrideInstanceType, String overrideImageId,
                                     String overrideSubnetId, String overrideAvailabilityZone,
                                     List<Tag> fleetInstanceTags) {
-        Map<String, Tag> tags = new LinkedHashMap<>();
-        for (Tag tag : template.getInstanceTags()) {
-            tags.put(tag.getKey(), tag);
-        }
-        for (Tag tag : fleetInstanceTags) {
-            tags.put(tag.getKey(), tag);
-        }
+        List<Tag> tags = withTemplateTags(template.getInstanceTags(), fleetInstanceTags);
         // The primary (device index 0) interface's subnet first; only when that names none does a
         // fleet fall back, as it always has, to the first interface that names one.
         LaunchTemplateData.NetworkInterface primary = template.primaryNetworkInterface();
@@ -1315,7 +1341,7 @@ public class Ec2QueryHandler {
                 template.effectiveAssociatePublicIpAddress(),
                 template.getMetadataOptions(),
                 template.effectiveSecurityGroupIds(),
-                new ArrayList<>(tags.values()),
+                new ArrayList<>(tags),
                 template.getBlockDeviceMappings(), template.getCapacityReservationSpecification());
     }
 
@@ -2075,6 +2101,7 @@ public class Ec2QueryHandler {
         for (ServiceDetail svc : services) {
             xml.start("item")
                     .elem("serviceName", svc.serviceName)
+                    .elem("serviceId", svc.serviceId)
                     .start("serviceType");
             for (String serviceType : svc.serviceTypes) {
                 xml.start("item").elem("serviceType", serviceType).end("item");
@@ -2085,8 +2112,15 @@ public class Ec2QueryHandler {
             xml.end("availabilityZoneSet")
                     .elem("owner", svc.owner)
                     .elem("acceptanceRequired", svc.acceptanceRequired)
-                    .elem("managesVpcEndpoints", svc.managesVpcEndpoints)
-                    .end("item");
+                    .elem("managesVpcEndpoints", svc.managesVpcEndpoints);
+            if (svc.serviceId != null) {
+                xml.start("baseEndpointDnsNameSet")
+                        .elem("item", Ec2PrivateLinkService.baseEndpointDnsName(region, svc.serviceId))
+                        .end("baseEndpointDnsNameSet")
+                        .elem("privateDnsName", svc.privateDnsName)
+                        .raw(Ec2QueryProtocol.tagSetXml(svc.tags));
+            }
+            xml.end("item");
         }
         xml.end("serviceDetailSet").end("DescribeVpcEndpointServicesResponse");
         return xmlResponse(xml.build());
@@ -2103,7 +2137,35 @@ public class Ec2QueryHandler {
             String acceptanceRequired,
             String managesVpcEndpoints,
             String serviceRegion,
-            List<String> supportedIpAddressTypes) {
+            List<String> supportedIpAddressTypes,
+            String serviceId,
+            String privateDnsName,
+            List<Tag> tags) {
+    }
+
+    /** The caller's own endpoint services, by service name. */
+    private Map<String, ServiceDetail> ownServiceDetails(String region) {
+        Map<String, ServiceDetail> own = new LinkedHashMap<>();
+        if (privateLink == null) {
+            return own;
+        }
+        for (VpcEndpointServiceConfiguration configuration : privateLink.describe(region, List.of())) {
+            String serviceId = configuration.serviceId();
+            String serviceName = Ec2PrivateLinkService.serviceName(region, serviceId);
+            own.put(serviceName, new ServiceDetail(
+                    serviceName,
+                    List.of(configuration.gatewayLoadBalancerArns().isEmpty() ? "Interface" : "GatewayLoadBalancer"),
+                    privateLink.availabilityZones(region, configuration),
+                    regionResolver.getAccountId(),
+                    String.valueOf(configuration.acceptanceRequired()),
+                    "false",
+                    region,
+                    configuration.supportedIpAddressTypes(),
+                    serviceId,
+                    configuration.privateDnsName(),
+                    service.resourceTags(region, serviceId)));
+        }
+        return own;
     }
 
     private List<ServiceDetail> buildServiceDetails(String region, List<String> requested, List<String> azNames) {
@@ -2116,6 +2178,8 @@ public class Ec2QueryHandler {
             gatewayInterfaces.put("com.amazonaws." + region + "." + name,
                     AwsRegionFacts.vpcEndpointServiceName(region, name));
         }
+
+        Map<String, ServiceDetail> own = ownServiceDetails(region);
 
         // Requested service names are echoed verbatim, exactly as AWS does. The emulator
         // supports any interface service in every AZ, so a requested (often custom) name
@@ -2136,7 +2200,16 @@ public class Ec2QueryHandler {
             }
         }
 
+        if (requested.isEmpty()) {
+            fullNames.addAll(own.keySet());
+        }
+
         for (String full : fullNames) {
+            ServiceDetail ownService = own.get(full);
+            if (ownService != null) {
+                services.add(ownService);
+                continue;
+            }
             List<String> serviceTypes;
             String gatewayInterface = gatewayInterfaces.get(full);
             if (gatewayInterface == null) {
@@ -2154,7 +2227,10 @@ public class Ec2QueryHandler {
                     "false",
                     "false",
                     region,
-                    List.of("ipv4", "ipv6")));
+                    List.of("ipv4", "ipv6"),
+                    null,
+                    null,
+                    List.of()));
         }
 
         return services;
@@ -2211,11 +2287,11 @@ public class Ec2QueryHandler {
             case "service-type" -> svc.serviceTypes.stream().anyMatch(t -> values.contains(t));
             case "supported-ip-address-types" -> svc.supportedIpAddressTypes.stream()
                     .anyMatch(t -> values.contains(t));
-            case String n when n.startsWith("tag:") -> {
-                // VPC endpoint services don't have user tags, so no tag filters match
-                yield false;
-            }
-            case "tag-key" -> false; // No tags on these services
+            // Only the caller's own services carry tags.
+            case String n when n.startsWith("tag:") -> Ec2Service.matchesTagFilter(svc.tags, n, values,
+                    Ec2Service::matchesFilterValue);
+            case "tag-key" -> Ec2Service.matchesTagFilter(svc.tags, filterName, values,
+                    Ec2Service::matchesFilterValue);
             default -> throw new AwsException("InvalidFilter",
                     "The filter '" + filterName + "' is invalid.", 400);
         };
@@ -2254,6 +2330,11 @@ public class Ec2QueryHandler {
         String deliverLogsPermissionArn = p.getFirst("DeliverLogsPermissionArn");
         String logFormat = p.getFirst("LogFormat");
         int maxAgg = parseIntParam(p, "MaxAggregationInterval", 600);
+        String fileFormat = p.getFirst("DestinationOptions.FileFormat");
+        Boolean hive = parseOptionalBoolean(p.getFirst("DestinationOptions.HiveCompatiblePartitions"),
+                "DestinationOptions.HiveCompatiblePartitions");
+        Boolean perHour = parseOptionalBoolean(p.getFirst("DestinationOptions.PerHourPartition"),
+                "DestinationOptions.PerHourPartition");
 
         if (resourceIds.isEmpty()) {
             // Some SDKs send ResourceIds.member.N — fall back to that prefix.
@@ -2270,7 +2351,8 @@ public class Ec2QueryHandler {
         List<Tag> flowLogTags = parseTagsForResource(p, "vpc-flow-log");
         for (String resourceId : resourceIds) {
             FlowLog fl = flowLogService.createFlowLog(region, resourceId, resourceType, trafficType,
-                    logDestinationType, logDestination, logGroupName, deliverLogsPermissionArn, logFormat, maxAgg);
+                    logDestinationType, logDestination, logGroupName, deliverLogsPermissionArn, logFormat, maxAgg,
+                    fileFormat, hive, perHour);
             if (!flowLogTags.isEmpty()) {
                 service.createTags(region, List.of(fl.getFlowLogId()), flowLogTags);
             }
@@ -2306,8 +2388,15 @@ public class Ec2QueryHandler {
                             ? fl.getLogFormat() : FlowLogService.DEFAULT_LOG_FORMAT)
                     .elem("deliverLogsStatus", fl.getDeliverLogsStatus())
                     .elem("maxAggregationInterval", String.valueOf(fl.getMaxAggregationInterval()))
-                    .elem("creationTime", ISO_FMT.format(fl.getCreationTime()))
-                    .raw(tagSetXml(service.resourceTags(region, fl.getFlowLogId())))
+                    .elem("creationTime", ISO_FMT.format(fl.getCreationTime()));
+            if (fl.getDestinationFileFormat() != null) {
+                xml.start("destinationOptions")
+                        .elem("fileFormat", fl.getDestinationFileFormat())
+                        .elem("hiveCompatiblePartitions", String.valueOf(fl.getHiveCompatiblePartitions()))
+                        .elem("perHourPartition", String.valueOf(fl.getPerHourPartition()))
+                        .end("destinationOptions");
+            }
+            xml.raw(tagSetXml(service.resourceTags(region, fl.getFlowLogId())))
                     .end("item");
         }
         xml.end("flowLogSet").end("DescribeFlowLogsResponse");
@@ -4185,6 +4274,9 @@ public class Ec2QueryHandler {
     /** The account behind the {@code aws-marketplace} owner alias. */
     private static final String AWS_MARKETPLACE_OWNER_ID = "679593333241";
 
+    /** Canonical's account, which publishes the Ubuntu images as a verified partner under the amazon alias. */
+    private static final String CANONICAL_OWNER_ID = "099720109477";
+
     /**
      * The owner the synthesized image should carry. {@code Owner.N} takes the aliases {@code self},
      * {@code amazon} and {@code aws-marketplace} as well as bare account ids, and an alias written
@@ -4215,12 +4307,13 @@ public class Ec2QueryHandler {
 
     /**
      * The alias that belongs to a resolved owner account, or null when the account has none. AWS
-     * only sets imageOwnerAlias for its own published images, so defaulting it to amazon reported
-     * ownership contradicting the owner id whenever the scope named anything else.
+     * sets imageOwnerAlias only for the public images of Amazon and its verified partners, so
+     * defaulting it to amazon reported ownership contradicting the owner id whenever the scope named
+     * anything else.
      */
     private static String aliasForOwner(String ownerId) {
         return switch (ownerId) {
-            case AMAZON_OWNER_ID -> "amazon";
+            case AMAZON_OWNER_ID, CANONICAL_OWNER_ID -> "amazon";
             case AWS_MARKETPLACE_OWNER_ID -> "aws-marketplace";
             default -> null;
         };
@@ -4581,8 +4674,7 @@ public class Ec2QueryHandler {
     }
 
     private Response handleDisassociateRouteTable(MultivaluedMap<String, String> p, String region) {
-        checkDryRun(p);
-        service.disassociateRouteTable(region, p.getFirst("AssociationId"));
+        service.disassociateRouteTable(region, p.getFirst("AssociationId"), dryRun(p));
         return booleanResponse("DisassociateRouteTable");
     }
 

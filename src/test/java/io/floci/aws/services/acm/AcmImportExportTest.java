@@ -1,7 +1,7 @@
 package io.floci.aws.services.acm;
 
 import io.floci.aws.config.FlociCertificateAuthority;
-import io.floci.aws.services.acm.model.KeyAlgorithm;
+import io.floci.aws.core.common.tls.TlsKeyAlgorithm;
 import io.floci.aws.testing.RestAssuredJsonUtils;
 import io.quarkus.test.junit.QuarkusTest;
 import org.junit.jupiter.api.BeforeAll;
@@ -41,7 +41,7 @@ class AcmImportExportTest {
         CertificateGenerator.GeneratedCertificate generated = otherCa.issueServerCertificate(
             "test-import.example.com",
             List.of("www.test-import.example.com"),
-            KeyAlgorithm.RSA_2048,
+            TlsKeyAlgorithm.RSA_2048,
             null
         );
 

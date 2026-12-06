@@ -99,6 +99,34 @@ public class AccountAwareStorageBackend<V> implements StorageBackend<String, V> 
     }
 
     /**
+     * The values in {@code accountId} whose key {@code keyFilter} accepts; the scanning counterpart of
+     * {@link #getInAccount}, with the same fallback to {@link StorageBackend#scan}.
+     */
+    public static <V> List<V> scanInAccount(StorageBackend<String, V> store, String accountId,
+                                            Predicate<String> keyFilter) {
+        if (accountId != null && store instanceof AccountAwareStorageBackend<V> aware) {
+            return aware.scanForAccount(accountId, keyFilter);
+        }
+        return store.scan(keyFilter);
+    }
+
+    /**
+     * As {@link #scanInAccount}, also finding the default account's pre-multi-account entries, each read in place
+     * ({@link #readInAccount}); the scanning counterpart of {@link #readInAccount}, for a scan that must leave the
+     * store as it is, as IAM's reads of the resource a request names must.
+     */
+    public static <V> List<V> readAllInAccount(StorageBackend<String, V> store, String accountId,
+                                               Predicate<String> keyFilter) {
+        if (accountId != null && store instanceof AccountAwareStorageBackend<V> aware) {
+            return aware.keysIncludingLegacyForAccount(accountId, keyFilter).stream()
+                    .map(key -> readInAccount(store, accountId, key))
+                    .flatMap(Optional::stream)
+                    .toList();
+        }
+        return store.scan(keyFilter);
+    }
+
+    /**
      * Every account's entries whose key {@code keyFilter} accepts, for a caller outside any request (a background
      * worker, a cross-account index). A store that is not account-aware holds a single account's entries, which are
      * reported as {@code defaultAccountId}'s.
@@ -155,16 +183,41 @@ public class AccountAwareStorageBackend<V> implements StorageBackend<String, V> 
         putAllForAccount(prefix(), entries);
     }
 
+    /** Applies the batch in the request's account: both halves are prefixed and applied as one delegate batch. */
     @Override
-    public void putAllAtomically(Map<String, V> entries) {
-        putAllAtomicallyForAccount(prefix(), entries);
+    public void apply(StorageBatch<String, V> batch) {
+        applyForAccount(prefix(), batch);
+    }
+
+    /**
+     * Applies the batch in the request's account, as {@link #apply} does, and in the same delegate batch deletes
+     * {@code legacyKeys} as they are stored: entries of the default account kept under their raw key from before
+     * accounts ({@link #getLegacyForAccount}). For a view that replaces a key and must drop its pre-account copy too,
+     * without moving that copy into the account first, so a batch the delegate refuses changes nothing.
+     */
+    public void applyRemovingLegacy(StorageBatch<String, V> batch, Set<String> legacyKeys) {
+        applyForAccount(prefix(), batch, legacyKeys);
+    }
+
+    private void applyForAccount(String accountId, StorageBatch<String, V> batch) {
+        applyForAccount(accountId, batch, Set.of());
+    }
+
+    private void applyForAccount(String accountId, StorageBatch<String, V> batch, Set<String> legacyKeys) {
+        String prefix = accountId + "/";
+        Map<String, V> prefixedPuts = new LinkedHashMap<>();
+        batch.puts().forEach((key, value) -> prefixedPuts.put(prefix + key, value));
+        Set<String> prefixedDeletes = new LinkedHashSet<>();
+        batch.deletes().forEach(key -> prefixedDeletes.add(prefix + key));
+        prefixedDeletes.addAll(legacyKeys);
+        delegate.apply(StorageBatch.of(prefixedPuts, prefixedDeletes));
+        if (!prefixedPuts.isEmpty()) {
+            trackOwner(accountId);
+        }
     }
 
     public void putAllAtomicallyForAccount(String accountId, Map<String, V> entries) {
-        Map<String, V> prefixedEntries = new LinkedHashMap<>();
-        entries.forEach((key, value) -> prefixedEntries.put(accountId + "/" + key, value));
-        delegate.putAllAtomically(prefixedEntries);
-        trackOwner(accountId);
+        applyForAccount(accountId, StorageBatch.puts(entries));
     }
 
     @Override
@@ -631,11 +684,6 @@ public class AccountAwareStorageBackend<V> implements StorageBackend<String, V> 
         delegate.delete(accountId + "/" + key);
     }
 
-    @Override
-    public void deleteAllAtomically(Set<String> keys) {
-        deleteAllAtomicallyForAccounts(Map.of(prefix(), keys));
-    }
-
     /**
      * Deletes matching values in one commit, including unprefixed legacy
      * keys only for the configured default account. Does not migrate or rewrite survivors.
@@ -663,13 +711,13 @@ public class AccountAwareStorageBackend<V> implements StorageBackend<String, V> 
                 }
             }
         }
-        delegate.deleteAllAtomically(rawKeys);
+        delegate.apply(StorageBatch.deletes(rawKeys));
     }
 
     public void deleteAllAtomicallyForAccounts(Map<String, Set<String>> keysByAccount) {
         Set<String> rawKeys = new LinkedHashSet<>();
         keysByAccount.forEach((account, keys) -> keys.forEach(key -> rawKeys.add(account + "/" + key)));
-        delegate.deleteAllAtomically(rawKeys);
+        delegate.apply(StorageBatch.deletes(rawKeys));
     }
 
     /** Whether the delegate only retains values in memory, without persistence or serialization. */

@@ -1,6 +1,5 @@
 package io.floci.aws.services.paymentcryptography;
 
-import com.fasterxml.jackson.core.type.TypeReference;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.PaginatedResult;
@@ -20,6 +19,7 @@ import io.floci.aws.services.paymentcryptography.model.PaymentCryptographyKey;
 import io.floci.aws.services.paymentcryptography.model.PaymentCryptographyMpaTeamAssociation;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
+import tools.jackson.core.type.TypeReference;
 
 import java.security.KeyPair;
 import java.security.PrivateKey;
@@ -255,7 +255,7 @@ public class PaymentCryptographyService implements Resettable, StoredResourceArn
         }
         // The usage says what the key is for, so a key without one is not a key: the service
         // refuses it rather than guessing a purpose for it.
-        String usage = usage(attributes);
+        String usage = PaymentCryptographyKeyRules.usageOf(attributes);
         // A key created by the service must carry a usage the reference lists; an imported
         // key keeps the usage its block carries, which is not gated here.
         if (ORIGIN_SERVICE.equals(origin)
@@ -1386,9 +1386,9 @@ public class PaymentCryptographyService implements Resettable, StoredResourceArn
         return modeCode(key.getKeyModesOfUse(), isKeyEncryptionKey(key.getKeyUsage()));
     }
 
-    /** Whether a mode of use is on. A key with no modes at all has every one of them. */
+    /** Whether a mode of use is on. A key with no modes at all has none of them. */
     private static boolean enabled(Map<String, Boolean> modes, String mode) {
-        return modes == null || Boolean.TRUE.equals(modes.get(mode));
+        return Boolean.TRUE.equals(modes.get(mode));
     }
 
     /** Whether a usage is a key encryption key's, whose modes wrap and unwrap. */
@@ -1400,14 +1400,14 @@ public class PaymentCryptographyService implements Resettable, StoredResourceArn
     /** Whether a key may wrap another key. */
     static boolean mayWrap(PaymentCryptographyKey key) {
         Map<String, Boolean> modes = key.getKeyModesOfUse();
-        return modes == null || Boolean.TRUE.equals(modes.get("Wrap"))
+        return Boolean.TRUE.equals(modes.get("Wrap"))
                 || Boolean.TRUE.equals(modes.get("Encrypt"));
     }
 
     /** Whether a key may unwrap another key. */
     static boolean mayUnwrap(PaymentCryptographyKey key) {
         Map<String, Boolean> modes = key.getKeyModesOfUse();
-        return modes == null || Boolean.TRUE.equals(modes.get("Unwrap"))
+        return Boolean.TRUE.equals(modes.get("Unwrap"))
                 || Boolean.TRUE.equals(modes.get("Decrypt"));
     }
 
@@ -1463,19 +1463,8 @@ public class PaymentCryptographyService implements Resettable, StoredResourceArn
      */
     @Override
     public Map<String, String> storedTags(String arn) {
-        if (!AwsArnUtils.isArnFor(arn, SERVICE)) {
-            return Map.of();
-        }
-        AwsArnUtils.Arn parsed = AwsArnUtils.parse(arn);
-        String account = parsed.accountId();
-        if (account.isEmpty() || !parsed.resource().startsWith("key/")) {
-            return Map.of();
-        }
-        String keyId = parsed.resource().substring("key/".length());
         Map<String, String> held = new LinkedHashMap<>();
-        AccountAwareStorageBackend.readInAccount(keyStore, account, storageKey(parsed.region(), keyId))
-                .or(() -> AccountAwareStorageBackend.readInAccount(keyStore, account, keyId))
-                .filter(key -> arn.equals(key.getArn()))
+        storedKey(arn)
                 .map(PaymentCryptographyKey::getTags)
                 .ifPresent(tags -> tags.forEach((tagKey, value) -> {
                     if (tagKey != null && value != null) {
@@ -1483,6 +1472,31 @@ public class PaymentCryptographyService implements Resettable, StoredResourceArn
                     }
                 }));
         return held;
+    }
+
+    /**
+     * The resource policy of the key {@code arn} names, found as {@link #storedTags} finds it, in the account and
+     * Region the ARN names, whichever account asks; empty for another ARN, a key the service does not hold, or one with
+     * no policy.
+     */
+    public Optional<String> storedResourcePolicy(String arn) {
+        return storedKey(arn).map(PaymentCryptographyKey::getResourcePolicy);
+    }
+
+    /** The key {@code arn} names in the account and Region it names, a pre-Region one read in place. */
+    private Optional<PaymentCryptographyKey> storedKey(String arn) {
+        if (!AwsArnUtils.isArnFor(arn, SERVICE)) {
+            return Optional.empty();
+        }
+        AwsArnUtils.Arn parsed = AwsArnUtils.parse(arn);
+        String account = parsed.accountId();
+        if (account.isEmpty() || !parsed.resource().startsWith("key/")) {
+            return Optional.empty();
+        }
+        String keyId = parsed.resource().substring("key/".length());
+        return AccountAwareStorageBackend.readInAccount(keyStore, account, storageKey(parsed.region(), keyId))
+                .or(() -> AccountAwareStorageBackend.readInAccount(keyStore, account, keyId))
+                .filter(key -> arn.equals(key.getArn()));
     }
 
     /**
@@ -1544,20 +1558,6 @@ public class PaymentCryptographyService implements Resettable, StoredResourceArn
     private static String string(Map<String, Object> attributes, String name, String fallback) {
         Object value = attributes.get(name);
         return value == null ? fallback : String.valueOf(value);
-    }
-
-    /**
-     * The usage of the key the attributes name.
-     *
-     * <p>The service requires it, as the reference does: a key's usage says
-     * what the key is for, and a key without one is not a key.
-     */
-    private static String usage(Map<String, Object> attributes) {
-        Object value = attributes.get("KeyUsage");
-        if (value == null || String.valueOf(value).isBlank()) {
-            throw new AwsException("ValidationException", "KeyUsage is required", 400);
-        }
-        return String.valueOf(value);
     }
 
     @Override

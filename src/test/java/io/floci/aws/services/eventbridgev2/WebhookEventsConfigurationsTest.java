@@ -1,11 +1,12 @@
 package io.floci.aws.services.eventbridgev2;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JacksonConfig;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
 
 import java.util.HashMap;
 import java.util.List;
@@ -18,7 +19,7 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 class WebhookEventsConfigurationsTest {
-    private static final ObjectMapper MAPPER = new ObjectMapper();
+    private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
     private static final String BUS = "arn:aws:events:us-east-1:000000000000:event-busv2/orders/abcdefghijklmnopqrstuvwxy";
     private static final String ROLE = "arn:aws:iam::000000000000:role/Hook";
     private static final String PATH = "configuration.webhookEventsConfiguration";
@@ -196,7 +197,7 @@ class WebhookEventsConfigurationsTest {
                 + ",\"SecretEncoding\":\"BASE64\",\"SecretValue\":\"whsec_abcdef\"}},\"RoleArn\":\"" + ROLE + "\"}}}");
         EventBridgeV2RequestShapes.check("CreateEventSource", request);
         assertEquals("whsec_abcdef", request.at("/Configuration/WebhookEventsConfiguration/AuthConfiguration"
-                + "/HmacAuthConfiguration/SecretValue").asText());
+                + "/HmacAuthConfiguration/SecretValue").asString());
     }
 
     @Test
@@ -414,7 +415,7 @@ class WebhookEventsConfigurationsTest {
         JsonNode echoed = WebhookEventsConfigurations.echo(hmac).path("WebhookEventsConfiguration")
                 .path("AuthConfiguration").path("HmacAuthConfiguration");
         assertFalse(echoed.has("SecretValue"));
-        assertEquals("RAW", echoed.path("SecretEncoding").asText());
+        assertEquals("RAW", echoed.path("SecretEncoding").asString());
         assertNull(WebhookEventsConfigurations.echo(hmac).path("WebhookEventsConfiguration").get("Description"));
     }
 

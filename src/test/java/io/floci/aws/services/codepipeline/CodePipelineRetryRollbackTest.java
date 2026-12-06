@@ -1,11 +1,7 @@
 package io.floci.aws.services.codepipeline;
 
-import com.fasterxml.jackson.core.type.TypeReference;
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ArrayNode;
-import com.fasterxml.jackson.databind.node.ObjectNode;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
 import io.floci.aws.services.codebuild.CodeBuildService;
@@ -21,8 +17,14 @@ import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
+import tools.jackson.core.JacksonException;
+import tools.jackson.core.type.TypeReference;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ArrayNode;
+import tools.jackson.databind.node.ObjectNode;
 
-import java.io.IOException;
+import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Collections;
@@ -53,7 +55,9 @@ class CodePipelineRetryRollbackTest {
     private static final String ACCOUNT = "000000000000";
     private static final String REGION = "us-east-1";
 
-    private final ObjectMapper mapper = new ObjectMapper();
+    private final ObjectMapper mapper = JacksonConfig.jsonMapper();
+    private final PipelineExecutionWaits executions = new PipelineExecutionWaits(mapper, REGION, ACCOUNT,
+            Duration.ofSeconds(10));
     private LambdaService lambdaService;
     private CodePipelineService service;
     private S3Service s3;
@@ -109,12 +113,12 @@ class CodePipelineRetryRollbackTest {
                         .put("stageName", "Deploy")
                         .put("targetPipelineExecutionId", firstId),
                 REGION, ACCOUNT);
-        String rollbackId = result.path("pipelineExecutionId").asText();
+        String rollbackId = result.path("pipelineExecutionId").asString();
         assertNotEquals(firstId, rollbackId);
 
         JsonNode rollback = awaitStatus("rollable", rollbackId, "Succeeded");
-        assertEquals("ROLLBACK", rollback.path("executionType").asText());
-        assertEquals(firstId, rollback.path("rollbackMetadata").path("rollbackTargetPipelineExecutionId").asText());
+        assertEquals("ROLLBACK", rollback.path("executionType").asString());
+        assertEquals(firstId, rollback.path("rollbackMetadata").path("rollbackTargetPipelineExecutionId").asString());
         // ListActionExecutions orders by start time, and Fetch and Deploy can share a millisecond,
         // so compare which stages ran, not their order.
         assertEquals(Set.of("Fetch", "Deploy"), Set.copyOf(ranStages("rollable", rollbackId)));
@@ -171,7 +175,8 @@ class CodePipelineRetryRollbackTest {
                                 .put("retryMode", "ALL_STAGES"),
                         REGION, ACCOUNT));
         assertEquals("ValidationException", error.getErrorCode());
-        assertEquals("Failed", getExecution("retry-mode-enum", executionId).path("status").asText());
+        JsonNode failedExecution = executions.getExecution(service, "retry-mode-enum", executionId);
+        assertEquals("Failed", failedExecution.path("status").asString());
     }
 
     // Catches: a ROLLBACK execution resumed after a restart re-running every stage, including the
@@ -188,7 +193,7 @@ class CodePipelineRetryRollbackTest {
                         .put("pipelineName", "restartable")
                         .put("stageName", "Deploy")
                         .put("targetPipelineExecutionId", firstId),
-                REGION, ACCOUNT).path("pipelineExecutionId").asText();
+                REGION, ACCOUNT).path("pipelineExecutionId").asString();
         awaitStatus("restartable", rollbackId, "Succeeded");
 
         // Crash mid-run: the persisted record says InProgress, and the process restarts.
@@ -218,7 +223,7 @@ class CodePipelineRetryRollbackTest {
                         .put("pipelineName", "retry-rollback")
                         .put("stageName", "Deploy")
                         .put("targetPipelineExecutionId", firstId),
-                REGION, ACCOUNT).path("pipelineExecutionId").asText();
+                REGION, ACCOUNT).path("pipelineExecutionId").asString();
         awaitStatus("retry-rollback", rollbackId, "Failed");
 
         lambdaReturns(null);
@@ -292,11 +297,11 @@ class CodePipelineRetryRollbackTest {
                         .put("pipelineName", "trigger-type")
                         .put("stageName", "Deploy")
                         .put("targetPipelineExecutionId", firstId),
-                REGION, ACCOUNT).path("pipelineExecutionId").asText();
+                REGION, ACCOUNT).path("pipelineExecutionId").asString();
 
         JsonNode rollback = awaitStatus("trigger-type", rollbackId, "Succeeded");
-        assertEquals("ManualRollback", rollback.path("trigger").path("triggerType").asText());
-        assertEquals("manual", rollback.path("trigger").path("triggerDetail").asText());
+        assertEquals("ManualRollback", rollback.path("trigger").path("triggerType").asString());
+        assertEquals("manual", rollback.path("trigger").path("triggerDetail").asString());
     }
 
     // Catches: a rollback execution that never publishes the pipeline STARTED state-change event.
@@ -313,7 +318,7 @@ class CodePipelineRetryRollbackTest {
                         .put("pipelineName", "started-event")
                         .put("stageName", "Deploy")
                         .put("targetPipelineExecutionId", firstId),
-                REGION, ACCOUNT).path("pipelineExecutionId").asText();
+                REGION, ACCOUNT).path("pipelineExecutionId").asString();
         awaitStatus("started-event", rollbackId, "Succeeded");
 
         // The terminal status becomes visible before the runner publishes its final event.
@@ -347,8 +352,8 @@ class CodePipelineRetryRollbackTest {
             for (Map<String, Object> entry : batch) {
                 JsonNode detail = parseDetail((String) entry.get("Detail"));
                 if ("CodePipeline Pipeline Execution State Change".equals(entry.get("DetailType"))
-                        && !firstId.equals(detail.path("execution-id").asText())) {
-                    states.add(detail.path("state").asText());
+                        && !firstId.equals(detail.path("execution-id").asString())) {
+                    states.add(detail.path("state").asString());
                 }
             }
         }
@@ -369,7 +374,7 @@ class CodePipelineRetryRollbackTest {
                         .put("pipelineName", "orphaned")
                         .put("stageName", "Deploy")
                         .put("targetPipelineExecutionId", firstId),
-                REGION, ACCOUNT).path("pipelineExecutionId").asText();
+                REGION, ACCOUNT).path("pipelineExecutionId").asString();
         awaitStatus("orphaned", rollbackId, "Succeeded");
 
         for (CodePipelineExecution persisted : storage.executions().scanAllAccounts()) {
@@ -446,7 +451,7 @@ class CodePipelineRetryRollbackTest {
                         .put("pipelineName", "chained")
                         .put("stageName", "Deploy")
                         .put("targetPipelineExecutionId", firstId),
-                REGION, ACCOUNT).path("pipelineExecutionId").asText();
+                REGION, ACCOUNT).path("pipelineExecutionId").asString();
         awaitStatus("chained", rollbackId, "Succeeded");
 
         AwsException error = assertThrows(AwsException.class, () ->
@@ -599,7 +604,7 @@ class CodePipelineRetryRollbackTest {
     private JsonNode parseDetail(String detail) {
         try {
             return mapper.readTree(detail);
-        } catch (IOException e) {
+        } catch (JacksonException e) {
             return fail("Unparseable event detail: " + detail);
         }
     }
@@ -613,8 +618,8 @@ class CodePipelineRetryRollbackTest {
             for (Map<String, Object> entry : batch) {
                 JsonNode detail = parseDetail((String) entry.get("Detail"));
                 if ("CodePipeline Pipeline Execution State Change".equals(entry.get("DetailType"))
-                        && executionId.equals(detail.path("execution-id").asText())) {
-                    states.add(detail.path("state").asText());
+                        && executionId.equals(detail.path("execution-id").asString())) {
+                    states.add(detail.path("state").asString());
                 }
             }
         }
@@ -624,31 +629,11 @@ class CodePipelineRetryRollbackTest {
     private String startExecution(String pipelineName) {
         return service.handle("StartPipelineExecution",
                 mapper.createObjectNode().put("name", pipelineName), REGION, ACCOUNT)
-                .path("pipelineExecutionId").asText();
-    }
-
-    private JsonNode getExecution(String pipelineName, String executionId) {
-        return service.handle("GetPipelineExecution", mapper.createObjectNode()
-                        .put("pipelineName", pipelineName)
-                        .put("pipelineExecutionId", executionId),
-                REGION, ACCOUNT).path("pipelineExecution");
+                .path("pipelineExecutionId").asString();
     }
 
     private JsonNode awaitStatus(String pipelineName, String executionId, String expected) {
-        long deadline = System.currentTimeMillis() + TimeUnit.SECONDS.toMillis(10);
-        while (System.currentTimeMillis() < deadline) {
-            JsonNode execution = getExecution(pipelineName, executionId);
-            if (expected.equals(execution.path("status").asText())
-                    && !service.activeRuns.contains(ACCOUNT + ":" + executionId)) {
-                return execution;
-            }
-            try {
-                TimeUnit.MILLISECONDS.sleep(50);
-            } catch (InterruptedException e) {
-                Thread.currentThread().interrupt();
-            }
-        }
-        return fail("Execution " + executionId + " did not reach " + expected + " in time");
+        return executions.awaitStatusAndWorkerExit(service, pipelineName, executionId, expected);
     }
 
     private List<JsonNode> actionDetails(String pipelineName, String executionId) {
@@ -665,15 +650,15 @@ class CodePipelineRetryRollbackTest {
 
     private List<String> ranStages(String pipelineName, String executionId) {
         return actionDetails(pipelineName, executionId).stream()
-                .map(detail -> detail.path("stageName").asText())
+                .map(detail -> detail.path("stageName").asString())
                 .distinct()
                 .toList();
     }
 
     private List<String> actionStatuses(String pipelineName, String executionId, String stageName) {
         return actionDetails(pipelineName, executionId).stream()
-                .filter(detail -> stageName.equals(detail.path("stageName").asText()))
-                .map(detail -> detail.path("status").asText())
+                .filter(detail -> stageName.equals(detail.path("stageName").asString()))
+                .map(detail -> detail.path("status").asString())
                 .toList();
     }
 

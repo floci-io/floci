@@ -333,8 +333,8 @@ public class CloudFormationQueryHandler {
         // The CreateChangeSet operation, unlike the change sets CreateStack/UpdateStack build
         // internally, may attach a CREATE change set to a stack still in REVIEW_IN_PROGRESS.
         ChangeSet cs = usePreviousTemplate
-                ? cfnService.createChangeSetFromPreviousTemplate(stackName, changeSetName,
-                        parameters, capabilities, tags, region, null)
+                ? cfnService.createChangeSetForRequestUsingPreviousTemplate(stackName, changeSetName,
+                        parameters, capabilities, tags, region)
                 : cfnService.createChangeSetForRequest(stackName, changeSetName, changeSetType,
                         templateBody, templateUrl, parameters, capabilities, tags, region);
 

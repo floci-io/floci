@@ -1,12 +1,13 @@
 package io.floci.aws.services.codeartifact;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ObjectNode;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JsonNodes;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.io.IOException;
 import java.io.UncheckedIOException;
@@ -183,11 +184,11 @@ public class CodeArtifactNpmUpstreamRepositoryImporter {
             addedAnything = true;
         }
         for (Map.Entry<String, JsonNode> tag : external.path("dist-tags").properties()) {
-            String tagVersion = tag.getValue().asText(null);
+            String tagVersion = JsonNodes.asText(tag.getValue(), null);
             if (tagVersion == null || !versions.has(tagVersion)) {
                 continue;
             }
-            String currentLocalVersion = distTags.path(tag.getKey()).asText(null);
+            String currentLocalVersion = JsonNodes.asText(distTags.path(tag.getKey()), null);
             boolean currentlyUnset = currentLocalVersion == null;
             boolean currentlyPointsAtARetainedVersion = currentLocalVersion != null
                     && (service.retainedVersionOriginConnection(region, domain, owner, repository, "npm", namespace,
@@ -317,7 +318,7 @@ public class CodeArtifactNpmUpstreamRepositoryImporter {
                         upstreamRepository);
                 return false;
             }
-            String readme = candidateDocument.path("readme").asText("");
+            String readme = JsonNodes.asText(candidateDocument.path("readme"), "");
             Optional<RepositorySidecarManager.StreamedAsset> fetched = verdaccio.fetchPackageVersionAssetStreamed(
                     upstreamRepoId, domain, upstreamRepository, namespace, packageName, version, assetName);
             if (fetched.isEmpty()) {

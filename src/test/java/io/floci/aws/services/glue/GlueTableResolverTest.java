@@ -239,7 +239,6 @@ class GlueTableResolverTest {
 
         assertThat(GlueTableResolver.buildProjection(table), equalTo("\"id\" AS \"id\", "
                 + parquetTimestamp("\"created_at\"", "created_at") + " AS \"created_at\", \"day\" AS \"day\""));
-        assertThat(GlueTableResolver.readsParquetTimestamps(table), is(true));
     }
 
     /** A name declared twice, in two cases, resolves to its first declaration, which is the column projected. */
@@ -249,7 +248,6 @@ class GlueTableResolverTest {
                 List.of(column("ts", "string"), column("TS", "timestamp")));
 
         assertThat(GlueTableResolver.buildProjection(table), equalTo("\"ts\" AS \"ts\""));
-        assertThat(GlueTableResolver.readsParquetTimestamps(table), is(false));
     }
 
     /** A table read through its registered partitions types its data columns the same way; its keys come from Glue. */
@@ -276,7 +274,6 @@ class GlueTableResolverTest {
 
         assertThat(GlueTableResolver.buildProjection(table), equalTo("TRY_CAST(\"id\" AS INTEGER) AS \"id\", "
                 + "date_trunc('millisecond', TRY_CAST(\"created_at\" AS TIMESTAMP)) AS \"created_at\""));
-        assertThat(GlueTableResolver.readsParquetTimestamps(table), is(false));
     }
 
     /** JSON, Iceberg tables and partition keys keep their projection. */
@@ -293,7 +290,6 @@ class GlueTableResolverTest {
 
         for (Table table : List.of(json, iceberg, partitioned)) {
             assertThat(GlueTableResolver.buildProjection(table), not(containsString("date_trunc")));
-            assertThat(GlueTableResolver.readsParquetTimestamps(table), is(false));
         }
     }
 

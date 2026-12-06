@@ -1,8 +1,8 @@
 package io.floci.aws.services.codeartifact;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.ContainerTeardown;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.dns.EmbeddedDnsServer;
 import io.floci.aws.core.common.docker.ContainerBuilder;
 import io.floci.aws.core.common.docker.ContainerLifecycleManager;
@@ -62,7 +62,7 @@ class PypiserverSidecarManagerTest {
     void releaseDefersContainerStopUntilAnInFlightUseEnds() throws Exception {
         PypiserverSidecarManager manager = manager();
         seedPooledContainer(manager, "pypi-repo-1", "tracked-pypiserver-1", "http://127.0.0.1:1");
-        PypiserverSidecarClient client = new PypiserverSidecarClient(manager, new ObjectMapper());
+        PypiserverSidecarClient client = new PypiserverSidecarClient(manager, JacksonConfig.jsonMapper());
         client.registerRepository("pypi-repo-1");
         client.beginUse("pypi-repo-1");
 

@@ -51,7 +51,6 @@ class Ec2LaunchIpv6MetadataIntegrationTest {
         String describedMac = fixture.client().describeInstances(request -> request.instanceIds(ids.getFirst()))
                 .reservations().getFirst().instances().getFirst().networkInterfaces().getFirst().macAddress();
         assertEquals(mac, describedMac);
-        assertEquals(mac + "/", Ec2MetadataServer.macListing(first));
         assertMetadata(fixture, first, mac);
         assertNotEquals(Ec2MetadataServer.primaryIpv6(first), Ec2MetadataServer.primaryIpv6(second));
     }
@@ -132,13 +131,7 @@ class Ec2LaunchIpv6MetadataIntegrationTest {
     }
 
     private void assertMetadata(Fixture fixture, Instance instance, String mac) throws Exception {
-        assertEquals(Ec2MetadataServer.primaryIpv6(instance), Ec2MetadataServer.interfaceValues(
-                instance, mac, InstanceNetworkInterface::getIpv6Addresses).orElseThrow());
-        assertEquals(fixture.subnetBlock(), Ec2MetadataServer.interfaceValues(
-                instance, mac, InstanceNetworkInterface::getSubnetIpv6CidrBlocks).orElseThrow());
-        assertEquals(fixture.vpcBlock(), Ec2MetadataServer.interfaceValues(
-                instance, mac, InstanceNetworkInterface::getVpcIpv6CidrBlocks).orElseThrow());
-        try (Ec2MetadataTestFixture metadata = new Ec2MetadataTestFixture()) {
+        try (Ec2MetadataTestFixture metadata = new Ec2MetadataTestFixture().withEc2(service)) {
             metadata.start(null, mock(EmulatorConfig.class, RETURNS_DEEP_STUBS), instance);
             HttpResponse<String> token = metadata.putToken("60");
             assertEquals(200, token.statusCode());

@@ -105,7 +105,17 @@ public class PaymentCryptographyKey {
     public String getDeriveKeyUsage() { return deriveKeyUsage; }
     public void setDeriveKeyUsage(String deriveKeyUsage) { this.deriveKeyUsage = deriveKeyUsage; }
 
-    public Map<String, Boolean> getKeyModesOfUse() { return keyModesOfUse; }
+    /**
+     * The modes of use the key has.
+     *
+     * <p>The modes say what a key may be used for, so a key that carries none may be used
+     * for nothing. A record that names no modes is a key of no purpose, the way a record
+     * that names no usage is, so the modes are read as an empty map rather than as none at
+     * all: every gate on a mode reads the same answer.
+     */
+    public Map<String, Boolean> getKeyModesOfUse() {
+        return keyModesOfUse == null ? Map.of() : keyModesOfUse;
+    }
     public void setKeyModesOfUse(Map<String, Boolean> keyModesOfUse) { this.keyModesOfUse = keyModesOfUse; }
 
     public String getKeyOrigin() { return keyOrigin; }

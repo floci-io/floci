@@ -1,8 +1,5 @@
 package io.floci.aws.services.backup;
 
-import com.fasterxml.jackson.core.JsonProcessingException;
-import com.fasterxml.jackson.core.type.TypeReference;
-import com.fasterxml.jackson.databind.ObjectMapper;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
@@ -30,6 +27,9 @@ import jakarta.annotation.PreDestroy;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
+import tools.jackson.core.JacksonException;
+import tools.jackson.core.type.TypeReference;
+import tools.jackson.databind.ObjectMapper;
 
 import java.time.Instant;
 import java.time.format.DateTimeFormatter;
@@ -395,7 +395,7 @@ public class BackupService {
                 throw new AwsException("InvalidParameterValueException",
                         "Policy must be a JSON object", 400);
             }
-        } catch (JsonProcessingException e) {
+        } catch (JacksonException e) {
             throw new AwsException("InvalidParameterValueException",
                     "Policy is not a valid JSON document: " + e.getOriginalMessage(), 400);
         }
@@ -1086,6 +1086,24 @@ public class BackupService {
         synchronized (lockFor(planLockKey(planId))) {
             return new HashMap<>(getBackupPlan(planId).getTags());
         }
+    }
+
+    /**
+     * The access policy Backup holds on the vault {@code arn} names, read in the account and Region the ARN names,
+     * whichever account asks; empty for another ARN, a vault Backup does not hold, or one with no policy.
+     */
+    public Optional<String> storedAccessPolicy(String arn) {
+        return AwsArnUtils.resourceIfArnFor(arn, "backup")
+                .filter(resource -> resource.startsWith("backup-vault:"))
+                .flatMap(resource -> {
+                    AwsArnUtils.Arn parsed = AwsArnUtils.parse(arn);
+                    String region = parsed.region();
+                    return AccountAwareStorageBackend.readInAccount(vaultStore, parsed.accountId(),
+                                    vaultKey(region, resource.substring("backup-vault:".length())))
+                            .filter(vault -> arn.equals(vault.getBackupVaultArn()))
+                            .flatMap(vault -> AccountAwareStorageBackend.readInAccount(accessPolicyStore,
+                                    parsed.accountId(), subResourceKey(region, vault)));
+                });
     }
 
     /** The vault {@code arn} names, when it is of the request's Region. */

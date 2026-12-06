@@ -1,7 +1,6 @@
 package io.floci.aws.services.stepfunctions;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.services.sqs.SqsService;
 import io.floci.aws.testing.EnforcementFixtures;
 import io.floci.aws.testing.IamEnforcementProfile;
@@ -20,6 +19,8 @@ import org.junit.jupiter.api.extension.RegisterExtension;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
 
 import java.net.URI;
 import java.time.Duration;
@@ -45,7 +46,7 @@ class StepFunctionsMessagingTaskIamIntegrationTest {
     private static final String ACCOUNT = "000000000451";
     private static final String OTHER_ACCOUNT = "000000000452";
     private static final String REGION = "us-east-1";
-    private static final ObjectMapper MAPPER = new ObjectMapper();
+    private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
     private static final String READ_ONLY = allow("*", "sns:ListTopics", "events:ListRules");
     private static final String ASSUME = allow("*", "sts:AssumeRole");
     private static final String PUBLISH_ANY = allow("*", "sns:Publish", "events:PutEvents");
@@ -149,7 +150,7 @@ class StepFunctionsMessagingTaskIamIntegrationTest {
         assertEquals("SUCCEEDED", completed.jsonPath().getString("status"), completed.asString());
         assertDelivered(target);
         JsonNode scheduled = eventsOfType(execution, "TaskScheduled").getFirst();
-        assertEquals(taskRole, scheduled.path("taskScheduledEventDetails").path("taskCredentials").path("roleArn").asText());
+        assertEquals(taskRole, scheduled.path("taskScheduledEventDetails").path("taskCredentials").path("roleArn").asString());
     }
 
     @ParameterizedTest
@@ -223,8 +224,8 @@ class StepFunctionsMessagingTaskIamIntegrationTest {
         String execution = start(machine(task, executionRole), "{}");
         JsonNode delivered = target.sink().awaitJson(Duration.ofSeconds(5));
         String token = integration.contains("sns")
-                ? MAPPER.readTree(delivered.path("Message").asText()).path("token").asText()
-                : delivered.path("detail").path("token").asText();
+                ? MAPPER.readTree(delivered.path("Message").asString()).path("token").asString()
+                : delivered.path("detail").path("token").asString();
         request("SendTaskSuccess", Map.of("taskToken", token, "output", "{\"done\":true}")).then().statusCode(200);
         Response completed = terminal(execution);
 
@@ -256,7 +257,7 @@ class StepFunctionsMessagingTaskIamIntegrationTest {
         assertEquals("SUCCEEDED", completed.jsonPath().getString("status"), completed.asString());
         assertEquals(retried ? 2 : 1, eventsOfType(execution, "TaskFailed").size());
         assertEquals(target.error(), eventsOfType(execution, "TaskFailed").getLast()
-                .path("taskFailedEventDetails").path("error").asText());
+                .path("taskFailedEventDetails").path("error").asString());
     }
 
     /** The retry decides again, so a role granted the action between attempts then delivers. */

@@ -1,10 +1,8 @@
 package io.floci.aws.services.cloudformation.provisioners;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.JsonNodeType;
-import com.fasterxml.jackson.databind.node.ObjectNode;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JacksonConfig;
+import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.ReservedTags;
 import io.floci.aws.services.apigateway.ApiGatewayService;
 import io.floci.aws.services.apigateway.UsagePlanLimits;
@@ -14,6 +12,10 @@ import io.floci.aws.services.cloudformation.model.StackResource;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.JsonNodeType;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.util.ArrayList;
 import java.util.HashMap;
@@ -45,7 +47,7 @@ public class ApiGatewayUsagePlanCfnProvisioner implements CfnResourceProvisioner
     private static final String USAGE_PLAN = "AWS::ApiGateway::UsagePlan";
     private static final String USAGE_PLAN_KEY = "AWS::ApiGateway::UsagePlanKey";
     private static final String NOT_FOUND = "NotFoundException";
-    private static final ObjectMapper MAPPER = new ObjectMapper();
+    private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
     private static final String KEY_ID_SEPARATOR = ":";
     /** The registry schema's only allowed KeyType. */
     private static final String API_KEY_TYPE = "API_KEY";
@@ -410,13 +412,13 @@ public class ApiGatewayUsagePlanCfnProvisioner implements CfnResourceProvisioner
                 (createdId, region) -> delete(USAGE_PLAN, createdId, region))) {
             return true;
         }
-        String region = snapshot.path("region").asText();
-        String id = snapshot.path("id").asText();
+        String region = JsonNodes.asText(snapshot.path("region"));
+        String id = JsonNodes.asText(snapshot.path("id"));
         String name = CfnRollback.snapshotText(snapshot, "name");
         String description = CfnRollback.snapshotText(snapshot, "description");
         UsagePlan.Limits limits = MAPPER.convertValue(snapshot.path("limits"), UsagePlan.Limits.class);
         Map<String, String> tags = new HashMap<>();
-        snapshot.path("tags").properties().forEach(tag -> tags.put(tag.getKey(), tag.getValue().asText()));
+        snapshot.path("tags").properties().forEach(tag -> tags.put(tag.getKey(), JsonNodes.asText(tag.getValue())));
         apiGatewayService.restoreUsagePlan(region, id, name, description, limits, tags);
         resource.getAttributes().remove(CfnRollback.USAGE_PLAN_UPDATE_SNAPSHOT_ATTR);
         return true;

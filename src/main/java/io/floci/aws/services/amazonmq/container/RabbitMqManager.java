@@ -12,6 +12,8 @@ import io.floci.aws.core.common.docker.ContainerLogStreamer;
 import io.floci.aws.core.common.docker.ContainerSpec;
 import io.floci.aws.core.common.docker.ContainerStorageHelper;
 import io.floci.aws.core.common.docker.PortAllocator;
+import io.floci.aws.lifecycle.ShutdownHook;
+import io.floci.aws.lifecycle.ShutdownOrder;
 import io.floci.aws.services.amazonmq.model.Broker;
 import io.floci.aws.services.amazonmq.model.BrokerInstance;
 import io.floci.aws.services.amazonmq.model.MqUser;
@@ -44,7 +46,7 @@ import java.util.concurrent.ConcurrentHashMap;
  * container as a startup argument.
  */
 @ApplicationScoped
-public class RabbitMqManager {
+public class RabbitMqManager implements ShutdownHook {
 
     private static final Logger LOG = Logger.getLogger(RabbitMqManager.class);
     private static final int AMQP_PORT = 5672;
@@ -337,6 +339,21 @@ public class RabbitMqManager {
             // removes a container left running from a previous run.
             ContainerStorageHelper.removeStaleContainer(config, lifecycleManager, containerName(broker.getBrokerId()));
         }
+    }
+
+    @Override
+    public String shutdownHookName() {
+        return "RabbitMQ";
+    }
+
+    @Override
+    public int shutdownOrder() {
+        return ShutdownOrder.SIDECAR_CONTAINERS + 70;
+    }
+
+    @Override
+    public void onShutdown() {
+        stopAll();
     }
 
     /**

@@ -506,9 +506,16 @@ public class Route53Controller {
     public Response listResourceRecordSets(@PathParam("Id") String id,
                                             @QueryParam("name") String startName,
                                             @QueryParam("type") String startType,
+                                            @QueryParam("identifier") String startIdentifier,
                                             @QueryParam("maxitems") @DefaultValue("300") int maxItems) {
         try {
-            List<ResourceRecordSet> fetched = service.listResourceRecordSets(id, startName, startType, maxItems + 1);
+            // The reference reads a type as a refinement of a name, so a type alone has nothing to refine and is
+            // refused. AWS answers this one with a code and no message, which is what the empty string carries.
+            if (startType != null && !startType.isEmpty() && (startName == null || startName.isEmpty())) {
+                throw new AwsException("InvalidInput", "", 400);
+            }
+            List<ResourceRecordSet> fetched =
+                    service.listResourceRecordSets(id, startName, startType, startIdentifier, maxItems + 1);
             boolean truncated = fetched.size() > maxItems;
             List<ResourceRecordSet> records = truncated ? fetched.subList(0, maxItems) : fetched;
 
@@ -522,8 +529,12 @@ public class Route53Controller {
                .elem("IsTruncated", String.valueOf(truncated));
             if (truncated) {
                 ResourceRecordSet next = fetched.get(maxItems);
-                xml.elem("NextRecordName", Route53Service.normalizeRecordName(next.getName()))
-                   .elem("NextRecordType", next.getType());
+                String nextName = Route53Service.normalizeRecordName(next.getName());
+                xml.elem("NextRecordName", nextName).elem("NextRecordType", next.getType());
+                // Name and type only place the next record set on its own when the page did not cut its group.
+                if (!records.isEmpty() && sameGroup(records.get(records.size() - 1), next, nextName)) {
+                    xml.elem("NextRecordIdentifier", next.getSetIdentifier());
+                }
             }
             xml.elem("MaxItems", String.valueOf(maxItems))
                .end("ListResourceRecordSetsResponse");
@@ -532,6 +543,13 @@ public class Route53Controller {
         } catch (AwsException e) {
             return xmlErrorResponse(e);
         }
+    }
+
+    /** Whether the next record set shares the last listed one's name and type, so paging needs its identifier. */
+    private static boolean sameGroup(ResourceRecordSet listed, ResourceRecordSet next, String nextName) {
+        return Route53Service.normalizeRecordName(listed.getName()).equals(nextName)
+                && listed.getType().equals(next.getType())
+                && next.getSetIdentifier() != null && !next.getSetIdentifier().isBlank();
     }
 
     // ── Changes ───────────────────────────────────────────────────────────────

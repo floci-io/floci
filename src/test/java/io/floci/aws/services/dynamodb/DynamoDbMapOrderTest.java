@@ -1,9 +1,10 @@
 package io.floci.aws.services.dynamodb;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ObjectNode;
+import io.floci.aws.core.common.JacksonConfig;
 import org.junit.jupiter.api.Test;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ObjectNode;
 
 import static io.floci.aws.services.dynamodb.DynamoDbAttributeOrderFixture.order;
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -11,7 +12,7 @@ import static org.junit.jupiter.api.Assertions.assertSame;
 
 class DynamoDbMapOrderTest {
 
-    private static final ObjectMapper MAPPER = new ObjectMapper();
+    private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
 
     private static JsonNode json(String text) throws Exception {
         return MAPPER.readTree(text);
@@ -98,7 +99,7 @@ class DynamoDbMapOrderTest {
         JsonNode sorted = DynamoDbMapOrder.sortedAttributeUpdates(updates);
 
         assertEquals("b,z", order(sorted.get("m").get("Value").get("M")));
-        assertEquals("PUT", sorted.get("m").get("Action").asText());
+        assertEquals("PUT", sorted.get("m").get("Action").asString());
         assertEquals("z,b", order(updates.get("m").get("Value").get("M")));
     }
 
@@ -122,7 +123,7 @@ class DynamoDbMapOrderTest {
         JsonNode result = DynamoDbMapOrder.withSortedMember(request, "Put", "Item");
 
         assertEquals("b,z", order(result.get("Put").get("Item").get("m").get("M")));
-        assertEquals("t", result.get("Put").get("TableName").asText());
+        assertEquals("t", result.get("Put").get("TableName").asString());
         assertEquals(1, result.get("Other").asInt());
         assertEquals("z,b", order(request.get("Put").get("Item").get("m").get("M")));
     }

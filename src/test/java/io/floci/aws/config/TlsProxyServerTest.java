@@ -2,6 +2,7 @@ package io.floci.aws.config;
 
 import io.floci.aws.config.TlsProxyServer.ServerNameTarget;
 import io.floci.aws.testing.ParallelLocks;
+import io.floci.aws.testing.TcpListenerProbe;
 import io.floci.aws.testutil.FreePorts;
 import io.vertx.core.Context;
 import io.vertx.core.Vertx;
@@ -12,7 +13,6 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
 import org.junit.jupiter.api.parallel.ResourceLock;
 
-import java.io.IOException;
 import java.net.Inet4Address;
 import java.net.InetAddress;
 import java.net.InetSocketAddress;
@@ -21,6 +21,8 @@ import java.net.Socket;
 import java.net.SocketException;
 import java.nio.charset.StandardCharsets;
 import java.util.Collections;
+import java.util.HashSet;
+import java.util.List;
 import java.util.Optional;
 import java.util.Set;
 import java.util.concurrent.CompletableFuture;
@@ -28,6 +30,7 @@ import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 
+import static org.awaitility.Awaitility.await;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
@@ -35,6 +38,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.junit.jupiter.api.Assertions.fail;
 import static org.junit.jupiter.api.Assumptions.assumeTrue;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 
 /**
@@ -81,7 +85,8 @@ class TlsProxyServerTest {
         when(config.dns()).thenReturn(mock(EmulatorConfig.DnsConfig.class));
         when(config.services()).thenReturn(mock(EmulatorConfig.ServicesConfig.class));
         when(config.services().lambda()).thenReturn(mock(EmulatorConfig.LambdaServiceConfig.class));
-        when(config.services().iot()).thenReturn(mock(EmulatorConfig.IotServiceConfig.class));
+        when(config.docker()).thenReturn(mock(EmulatorConfig.DockerConfig.class));
+        when(config.effectiveDockerHostOverride()).thenCallRealMethod();
         when(config.tls()).thenReturn(tls);
         when(tls.enabled()).thenReturn(tlsEnabled);
         when(tls.awsHttpsPort()).thenReturn(awsHttpsPort);
@@ -117,20 +122,20 @@ class TlsProxyServerTest {
         proxy = new TlsProxyServer(vertx, configWith(true, publicPort, 0), "127.0.0.1", 4510, 4511);
 
         awaitListening(publicPort);
-        assertFalse(accepts(external, publicPort),
+        assertFalse(TcpListenerProbe.accepts(new InetSocketAddress(external, publicPort)),
                 "a proxy configured for 127.0.0.1 must not be reachable on " + external.getHostAddress());
     }
 
     @Test
     @Timeout(20)
-    void nonLoopbackHostWithoutConsent_refusesToListen() throws Exception {
-        int publicPort = FreePorts.anyInterfacePort();
+    void nonLoopbackHostWithoutConsent_refusesToListen() {
+        Vertx network = mock(Vertx.class);
 
         IllegalStateException e = assertThrows(IllegalStateException.class,
-                () -> new TlsProxyServer(vertx, configWith(true, publicPort, 0), "0.0.0.0", 4510, 4511));
+                () -> new TlsProxyServer(network, configWith(true, 4566, 0), "0.0.0.0", 4510, 4511));
 
         assertTrue(e.getMessage().contains("FLOCI_SECURITY_ALLOW_UNSAFE_NETWORK_EXPOSURE"), e.getMessage());
-        assertFalse(portAccepts(publicPort), "a refused proxy must not listen");
+        verifyNoInteractions(network);
     }
 
     @Test
@@ -176,9 +181,13 @@ class TlsProxyServerTest {
             int publicPort = ports[0];
             int awsHttpsPort = ports[1];
             EmulatorConfig config = configWith(true, publicPort, awsHttpsPort);
-            when(config.services().iot().endpointAddress()).thenReturn(Optional.of("  MQTT.example.test:8443  "));
+            // The IoT endpoint host reaches the proxy through IoT's TlsHostnameContributor.
             proxy = new TlsProxyServer(vertx, config, "127.0.0.1",
-                    httpBackend.actualPort(), httpsBackend.actualPort());
+                    httpBackend.actualPort(), httpsBackend.actualPort(),
+                    TlsProxyServer.ClientHelloDeadline.after(vertx, 5_000),
+                    key -> "floci.services.iot.endpoint-address".equals(key)
+                            ? Optional.of("  MQTT.example.test:8443  ") : Optional.empty(),
+                    List.of());
             proxy.routeServerNames(port -> true, (port, name, allowAliases) -> port == awsHttpsPort && allowAliases
                     && !name.equals("other.example.test") ? new ServerNameTarget(albBackend.actualPort(), "listener") : null);
 
@@ -328,10 +337,11 @@ class TlsProxyServerTest {
 
     @Test
     @Timeout(20)
-    void tlsDisabled_bindsNothing() throws Exception {
-        int publicPort = FreePorts.anyInterfacePort();
-        proxy = new TlsProxyServer(vertx, configWith(false, publicPort, 443), "127.0.0.1", 4510, 4511);
-        assertFalse(portAccepts(publicPort), "no proxy should listen when TLS is disabled");
+    void tlsDisabled_bindsNothing() {
+        Vertx network = mock(Vertx.class);
+
+        proxy = new TlsProxyServer(network, configWith(false, 4566, 443), "127.0.0.1", 4510, 4511);
+        verifyNoInteractions(network);
     }
 
     // ---- helpers ----
@@ -369,6 +379,51 @@ class TlsProxyServerTest {
         }
     }
 
+    /** The Docker host override is a name Floci serves, read from either key, the Docker key first. */
+    @Test
+    @Timeout(30)
+    void awsHttpsPort_servesTheDockerHostOverrideFromEitherKey() throws Exception {
+        assertEquals(Set.of("docker.override.test"), overridesFlociServes("docker.override.test", null));
+        assertEquals(Set.of("lambda.override.test"), overridesFlociServes(null, "lambda.override.test"));
+        assertEquals(Set.of("docker.override.test"),
+                overridesFlociServes("docker.override.test", "lambda.override.test"));
+    }
+
+    private Set<String> overridesFlociServes(String dockerHostOverride, String lambdaDockerHostOverride)
+            throws Exception {
+        httpBackend = startMarkerBackend("PLAIN");
+        httpsBackend = startMarkerBackend("TLS");
+        NetServer albBackend = startMarkerBackend("ALB");
+        try {
+            int[] ports = FreePorts.anyInterfacePorts(2);
+            int awsHttpsPort = ports[1];
+            EmulatorConfig config = configWith(true, ports[0], awsHttpsPort);
+            when(config.docker().hostOverride()).thenReturn(Optional.ofNullable(dockerHostOverride));
+            when(config.services().lambda().dockerHostOverride())
+                    .thenReturn(Optional.ofNullable(lambdaDockerHostOverride));
+            proxy = new TlsProxyServer(vertx, config, "127.0.0.1",
+                    httpBackend.actualPort(), httpsBackend.actualPort());
+            proxy.routeServerNames(port -> true, (port, name, allowAliases) -> port == awsHttpsPort
+                    ? new ServerNameTarget(albBackend.actualPort(), "listener") : null);
+
+            Set<String> served = new HashSet<>();
+            for (String name : List.of("docker.override.test", "lambda.override.test")) {
+                if ("TLS".equals(roundTrip(awsHttpsPort, TlsClientHelloTest.clientHello(name).getBytes()))) {
+                    served.add(name);
+                }
+            }
+            return served;
+        } finally {
+            proxy.stop();
+            proxy = null;
+            closeBackend(albBackend);
+            closeBackend(httpBackend);
+            closeBackend(httpsBackend);
+            httpBackend = null;
+            httpsBackend = null;
+        }
+    }
+
     private NetServer startMarkerBackend(String marker) throws Exception {
         NetServer server = vertx.createNetServer();
         server.connectHandler(sock -> sock.write(marker));
@@ -400,35 +455,12 @@ class TlsProxyServerTest {
         }
     }
 
-    private void awaitListening(int port) throws Exception {
-        long deadline = System.currentTimeMillis() + 10_000;
-        while (System.currentTimeMillis() < deadline) {
-            try (Socket s = new Socket("127.0.0.1", port)) {
-                return;
-            } catch (IOException e) {
-                Thread.sleep(50);
-            }
-        }
-        fail("port " + port + " not listening within timeout");
-    }
-
-    private boolean portAccepts(int port) throws Exception {
-        // Give any (unexpected) async bind a brief chance to come up, then probe once.
-        Thread.sleep(500);
-        try (Socket s = new Socket("127.0.0.1", port)) {
-            return true;
-        } catch (IOException e) {
-            return false;
-        }
-    }
-
-    private static boolean accepts(InetAddress address, int port) {
-        try (Socket s = new Socket()) {
-            s.connect(new InetSocketAddress(address, port), 1000);
-            return true;
-        } catch (IOException e) {
-            return false;
-        }
+    private void awaitListening(int port) {
+        InetSocketAddress listener = new InetSocketAddress("127.0.0.1", port);
+        await("TLS proxy on 127.0.0.1:" + port)
+                .pollInterval(50, TimeUnit.MILLISECONDS)
+                .atMost(10, TimeUnit.SECONDS)
+                .until(() -> TcpListenerProbe.accepts(listener));
     }
 
     private static InetAddress nonLoopbackIpv4() throws SocketException {

@@ -1,10 +1,6 @@
 package io.floci.aws.services.eventbridgev2;
 
-import com.fasterxml.jackson.core.JsonToken;
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.dataformat.cbor.CBORFactory;
-import com.fasterxml.jackson.dataformat.cbor.CBORParser;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.testing.AwsTestClients;
 import io.quarkus.test.junit.QuarkusTest;
 import io.restassured.RestAssured;
@@ -17,16 +13,23 @@ import software.amazon.awssdk.services.eventbridgev2.EventBridgeV2Client;
 import software.amazon.awssdk.services.eventbridgev2.model.AccessDeniedException;
 import software.amazon.awssdk.services.eventbridgev2.model.BusState;
 import software.amazon.awssdk.services.eventbridgev2.model.CreateEventBusResponse;
+import software.amazon.awssdk.services.eventbridgev2.model.DeduplicationType;
 import software.amazon.awssdk.services.eventbridgev2.model.DescribeEventBusResponse;
 import software.amazon.awssdk.services.eventbridgev2.model.EventBridgeV2Exception;
 import software.amazon.awssdk.services.eventbridgev2.model.EventBusSummary;
 import software.amazon.awssdk.services.eventbridgev2.model.IdempotentParameterMismatchException;
 import software.amazon.awssdk.services.eventbridgev2.model.InvalidInputException;
 import software.amazon.awssdk.services.eventbridgev2.model.ListEventBusesResponse;
+import software.amazon.awssdk.services.eventbridgev2.model.PutEventsResponse;
 import software.amazon.awssdk.services.eventbridgev2.model.ResourceAlreadyExistsException;
 import software.amazon.awssdk.services.eventbridgev2.model.ResourceNotFoundException;
+import software.amazon.awssdk.services.eventbridgev2.model.SuccessCode;
 import software.amazon.awssdk.services.kms.KmsClient;
 import software.amazon.awssdk.services.kms.model.KeyMetadata;
+import tools.jackson.core.JsonToken;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.dataformat.cbor.CBORParser;
 
 import java.net.URI;
 import java.time.Duration;
@@ -44,7 +47,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 @QuarkusTest
 class EventBridgeV2IntegrationTest {
 
-    private static final ObjectMapper CBOR_MAPPER = new ObjectMapper(new CBORFactory());
+    private static final ObjectMapper CBOR_MAPPER = JacksonConfig.cborMapper();
 
     @Test
     void sdkCreatesAnEventBusAndReadsItsResponse() {
@@ -235,18 +238,86 @@ class EventBridgeV2IntegrationTest {
                 .post("/service/AWSEventsV2/operation/CreateEventBus")
                 .then().statusCode(200).header("smithy-protocol", "rpc-v2-cbor").extract().asByteArray();
         JsonNode response = CBOR_MAPPER.readTree(body);
-        assertEquals(name, response.path("Name").asText());
-        assertEquals("ACTIVE", response.path("State").asText());
+        assertEquals(name, response.path("Name").asString());
+        assertEquals("ACTIVE", response.path("State").asString());
         assertNull(response.get("Description"));
         assertNull(response.get("StorageConfiguration"));
         assertEquals(1, tagOf(body, "CreationTime"), "CreationTime is not a CBOR timestamp (tag 1)");
     }
 
+    @Test
+    void sdkPutEventsAnswersARepeatedGroupAndIdAsDeduplicated() {
+        try (EventBridgeV2Client client = client()) {
+            String bus = client.createEventBus(request -> request.name("dedup-" + suffix())).eventBusArn();
+
+            PutEventsResponse first = client.putEvents(request -> request.eventBusArn(bus).entries(
+                    entry -> entry.source("a").detailType("t").detail("{}")
+                            .systemMetadata(m -> m.eventGroupId("g1").deduplicationId("d1"))));
+            PutEventsResponse second = client.putEvents(request -> request.eventBusArn(bus).entries(
+                    entry -> entry.source("b").detailType("u").detail("{\"x\":1}")
+                            .systemMetadata(m -> m.eventGroupId("g1").deduplicationId("d1"))));
+
+            assertEquals(SuccessCode.PUBLISHED, first.entries().getFirst().successCode());
+            assertEquals(0, second.failedEntryCount());
+            assertEquals(SuccessCode.DEDUPLICATED, second.entries().getFirst().successCode());
+            assertEquals(first.entries().getFirst().eventId(), second.entries().getFirst().eventId());
+            assertEquals(first.entries().getFirst().sequenceNumber(), second.entries().getFirst().sequenceNumber());
+        }
+    }
+
+    @Test
+    void sdkPutEventsContentBasedDeduplicatesIdenticalEntriesOfOneCall() {
+        try (EventBridgeV2Client client = client()) {
+            String bus = client.createEventBus(request -> request.name("dedup-" + suffix())).eventBusArn();
+
+            PutEventsResponse response = client.putEvents(request -> request.eventBusArn(bus)
+                    .deduplicationConfiguration(c -> c.deduplicationType(DeduplicationType.CONTENT_BASED))
+                    .entries(entry -> entry.source("a").detailType("t").detail("{}"),
+                            entry -> entry.source("a").detailType("t").detail("{}")));
+
+            assertEquals(0, response.failedEntryCount());
+            assertEquals(SuccessCode.PUBLISHED, response.entries().get(0).successCode());
+            assertEquals(SuccessCode.DEDUPLICATED, response.entries().get(1).successCode());
+            assertEquals(response.entries().get(0).eventId(), response.entries().get(1).eventId());
+        }
+    }
+
+    @Test
+    void sdkPutEventsEntryWithoutDetailFailsAlone() {
+        try (EventBridgeV2Client client = client()) {
+            String bus = client.createEventBus(request -> request.name("nodetail-" + suffix())).eventBusArn();
+
+            PutEventsResponse response = client.putEvents(request -> request.eventBusArn(bus).entries(
+                    entry -> entry.source("a").detailType("t"),
+                    entry -> entry.source("a").detailType("t").detail("{}")));
+
+            assertEquals(1, response.failedEntryCount());
+            assertEquals("ValidationError", response.entries().get(0).errorCode());
+            assertEquals("PutEvents entry requires Detail", response.entries().get(0).errorMessage());
+            assertEquals(SuccessCode.PUBLISHED, response.entries().get(1).successCode());
+        }
+    }
+
+    @Test
+    void sdkPutEventsRejectsAnUnknownDeduplicationType() {
+        try (EventBridgeV2Client client = client()) {
+            String bus = client.createEventBus(request -> request.name("dedup-" + suffix())).eventBusArn();
+
+            InvalidInputException e = assertThrows(InvalidInputException.class, () -> client.putEvents(
+                    request -> request.eventBusArn(bus).deduplicationConfiguration(c -> c.deduplicationType("X"))
+                            .entries(entry -> entry.source("a").detailType("t"))));
+
+            assertEquals("1 validation error detected: Value 'X' at 'deduplicationConfiguration.deduplicationType' "
+                    + "failed to satisfy constraint: Member must satisfy enum value set: [CONTENT_BASED]",
+                    e.awsErrorDetails().errorMessage());
+        }
+    }
+
     /** The CBOR tag of a top-level member's value; -1 for none. */
     private static int tagOf(byte[] body, String member) throws Exception {
-        try (CBORParser parser = (CBORParser) CBOR_MAPPER.getFactory().createParser(body)) {
+        try (CBORParser parser = (CBORParser) CBOR_MAPPER.createParser(body)) {
             parser.nextToken();
-            while (parser.nextToken() == JsonToken.FIELD_NAME) {
+            while (parser.nextToken() == JsonToken.PROPERTY_NAME) {
                 String field = parser.currentName();
                 parser.nextToken();
                 if (member.equals(field)) {

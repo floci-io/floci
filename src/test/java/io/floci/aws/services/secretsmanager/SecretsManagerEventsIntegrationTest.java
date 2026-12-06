@@ -1,8 +1,7 @@
 package io.floci.aws.services.secretsmanager;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
 import com.sun.net.httpserver.HttpServer;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RequestScopes;
 import io.floci.aws.services.cloudtrail.CloudTrailService;
 import io.floci.aws.services.cloudtrail.model.EventSelector;
@@ -25,6 +24,8 @@ import software.amazon.awssdk.services.eventbridge.model.ConnectionAuthorization
 import software.amazon.awssdk.services.eventbridge.model.Target;
 import software.amazon.awssdk.services.secretsmanager.SecretsManagerClient;
 import software.amazon.awssdk.services.secretsmanager.model.ResourceNotFoundException;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
 
 import java.net.InetSocketAddress;
 import java.net.URI;
@@ -46,7 +47,7 @@ import static org.junit.jupiter.api.Assertions.*;
 class SecretsManagerEventsIntegrationTest {
     private static final String ACCOUNT = "661100000001";
     private static final String REGION = "eu-west-1";
-    private static final ObjectMapper MAPPER = new ObjectMapper();
+    private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
 
     @Inject
     CloudTrailService trails;
@@ -115,11 +116,11 @@ class SecretsManagerEventsIntegrationTest {
         assertEquals(2, messages.size(), "both SDK writes must reach the rule through service-originated events");
         for (Message message : messages) {
             JsonNode event = MAPPER.readTree(message.getBody());
-            assertEquals("aws.secretsmanager", event.path("source").asText());
-            assertEquals("AWS API Call via CloudTrail", event.path("detail-type").asText());
-            assertEquals(ACCOUNT, event.path("account").asText());
-            assertEquals(REGION, event.path("region").asText());
-            assertEquals(arn, event.path("detail").path("responseElements").path("arn").asText());
+            assertEquals("aws.secretsmanager", event.path("source").asString());
+            assertEquals("AWS API Call via CloudTrail", event.path("detail-type").asString());
+            assertEquals(ACCOUNT, event.path("account").asString());
+            assertEquals(REGION, event.path("region").asString());
+            assertEquals(arn, event.path("detail").path("responseElements").path("arn").asString());
             assertFalse(message.getBody().contains("sensitive-"));
             assertFalse(message.getBody().contains("SecretString"));
             assertFalse(message.getBody().contains("secretString"));
@@ -141,7 +142,7 @@ class SecretsManagerEventsIntegrationTest {
             List<Message> messages = receive(2);
             assertEquals(1, messages.size());
             JsonNode detail = MAPPER.readTree(messages.getFirst().getBody()).path("detail");
-            assertEquals("UpdateSecret", detail.path("eventName").asText());
+            assertEquals("UpdateSecret", detail.path("eventName").asString());
             assertFalse(detail.path("responseElements").has("versionId"));
         } finally {
             secrets.deleteSecret(r -> r.secretId(other).forceDeleteWithoutRecovery(true));
@@ -193,9 +194,9 @@ class SecretsManagerEventsIntegrationTest {
             assertEquals(1, release.getCount(), "HTTP targets are still waiting for a response");
             for (String payload : payloads) {
                 JsonNode event = MAPPER.readTree(payload);
-                assertEquals(ACCOUNT, event.path("account").asText());
-                assertEquals(REGION, event.path("region").asText());
-                assertEquals(arn, event.path("detail").path("responseElements").path("arn").asText());
+                assertEquals(ACCOUNT, event.path("account").asString());
+                assertEquals(REGION, event.path("region").asString());
+                assertEquals(arn, event.path("detail").path("responseElements").path("arn").asString());
                 assertFalse(payload.contains("sensitive-"));
             }
         } finally {

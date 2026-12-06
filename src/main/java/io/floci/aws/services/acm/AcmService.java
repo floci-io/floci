@@ -1,6 +1,5 @@
 package io.floci.aws.services.acm;
 
-import com.fasterxml.jackson.core.type.TypeReference;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.config.FlociCertificateAuthority;
 import io.floci.aws.core.common.AwsArnUtils;
@@ -31,6 +30,7 @@ import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.enterprise.inject.Instance;
 import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
+import tools.jackson.core.type.TypeReference;
 
 import java.nio.charset.StandardCharsets;
 import java.security.cert.X509Certificate;
@@ -192,7 +192,7 @@ public class AcmService implements ResourceProvider, StoredResourceArns {
         // A server leaf signed by the local CA, so Certificate plus CertificateChain from
         // GetCertificate validate the way an ACM certificate and its chain do on AWS.
         CertificateGenerator.GeneratedCertificate generated = certificateAuthority.issueServerCertificate(
-            domainName, sans, alg, null);
+            domainName, sans, alg.toCore(), null);
 
         Instant now = Instant.now();
 
@@ -683,7 +683,7 @@ public class AcmService implements ResourceProvider, StoredResourceArns {
                 }
             }
             CertificateGenerator.GeneratedCertificate generated = certificateAuthority.issueServerCertificate(
-                cert.getDomainName(), sans, alg, null);
+                cert.getDomainName(), sans, alg.toCore(), null);
 
             renewed = new Certificate();
             renewed.setArn(cert.getArn());

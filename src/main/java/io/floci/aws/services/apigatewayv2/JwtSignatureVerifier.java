@@ -1,9 +1,8 @@
 package io.floci.aws.services.apigatewayv2;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
 import io.floci.aws.config.ContainerCaBundle;
 import io.floci.aws.config.EmulatorConfig;
+import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.PublicKeys;
 import io.floci.aws.core.common.SsrfProtection;
 import jakarta.annotation.PreDestroy;
@@ -22,10 +21,11 @@ import org.apache.hc.core5.http.io.entity.EntityUtils;
 import org.apache.hc.core5.http.io.support.ClassicRequestBuilder;
 import org.apache.hc.core5.util.Timeout;
 import org.jboss.logging.Logger;
+import tools.jackson.core.JacksonException;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
 
 import javax.net.ssl.SSLContext;
-
-import java.io.IOException;
 import java.math.BigInteger;
 import java.net.InetAddress;
 import java.net.URI;
@@ -166,12 +166,12 @@ public class JwtSignatureVerifier implements AutoCloseable {
 
         JsonNode header = decodeJson(parts[0])
                 .orElseThrow(() -> new JwtVerificationException("Token header is not valid JSON"));
-        String alg = header.path("alg").asText("");
+        String alg = JsonNodes.asText(header.path("alg"), "");
         if (!"RS256".equals(alg)) {
             throw new JwtVerificationException(
                     "Unsupported token signing algorithm: " + (alg.isEmpty() ? "none" : alg));
         }
-        String kid = header.path("kid").asText(null);
+        String kid = JsonNodes.asText(header.path("kid"), null);
         if (kid == null || kid.isBlank()) {
             throw new JwtVerificationException("Token header has no kid");
         }
@@ -224,13 +224,13 @@ public class JwtSignatureVerifier implements AutoCloseable {
 
         Map<String, RSAPublicKey> result = new ConcurrentHashMap<>();
         for (JsonNode jwk : keys) {
-            String kty = jwk.path("kty").asText("");
-            String kid = jwk.path("kid").asText(null);
+            String kty = JsonNodes.asText(jwk.path("kty"), "");
+            String kid = JsonNodes.asText(jwk.path("kid"), null);
             if (!"RSA".equals(kty) || kid == null || kid.isBlank()) {
                 continue; // non-RSA or unidentifiable keys can't back an RS256 check
             }
-            String n = jwk.path("n").asText(null);
-            String e = jwk.path("e").asText(null);
+            String n = JsonNodes.asText(jwk.path("n"), null);
+            String e = JsonNodes.asText(jwk.path("e"), null);
             if (n == null || e == null) {
                 continue;
             }
@@ -247,7 +247,7 @@ public class JwtSignatureVerifier implements AutoCloseable {
     String fetchJwksUri(String issuer) throws JwtVerificationException {
         String discoveryUrl = issuer.replaceAll("/+$", "") + "/.well-known/openid-configuration";
         JsonNode discovery = httpGetJson(discoveryUrl, "OIDC discovery document");
-        String jwksUri = discovery.path("jwks_uri").asText(null);
+        String jwksUri = JsonNodes.asText(discovery.path("jwks_uri"), null);
         if (jwksUri == null || jwksUri.isBlank()) {
             throw new JwtVerificationException(
                     "OIDC discovery document at " + discoveryUrl + " has no jwks_uri");
@@ -373,7 +373,7 @@ public class JwtSignatureVerifier implements AutoCloseable {
             byte[] decoded = Base64.getUrlDecoder().decode(padBase64(base64UrlSegment));
             JsonNode node = objectMapper.readTree(decoded);
             return node != null && node.isObject() ? Optional.of(node) : Optional.empty();
-        } catch (IllegalArgumentException | IOException e) {
+        } catch (IllegalArgumentException | JacksonException e) {
             return Optional.empty();
         }
     }

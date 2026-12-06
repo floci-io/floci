@@ -1,7 +1,7 @@
 package io.floci.aws.config;
 
+import io.floci.aws.core.common.tls.TlsKeyAlgorithm;
 import io.floci.aws.services.acm.CertificateGenerator;
-import io.floci.aws.services.acm.model.KeyAlgorithm;
 import io.floci.aws.testing.TlsTrust;
 
 import javax.net.ssl.SNIHostName;
@@ -28,7 +28,7 @@ final class TlsTestSupport {
     // Writes the certificate of ca and then a private key to file, as a combined certificate-and-key file holds.
     static Path caWithPrivateKey(FlociCertificateAuthority ca, Path file) throws Exception {
         CertificateGenerator.GeneratedCertificate leaf = ca.issueServerCertificate("floci", List.of("floci"),
-                KeyAlgorithm.RSA_2048, null);
+                TlsKeyAlgorithm.RSA_2048, null);
         return Files.writeString(file, ca.caPem() + leaf.privateKeyPem());
     }
 

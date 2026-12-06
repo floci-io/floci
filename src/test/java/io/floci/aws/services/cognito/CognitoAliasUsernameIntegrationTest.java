@@ -1,7 +1,6 @@
 package io.floci.aws.services.cognito;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.testing.RestAssuredJsonUtils;
 import io.quarkus.test.junit.QuarkusTest;
 import io.restassured.response.Response;
@@ -11,6 +10,8 @@ import org.junit.jupiter.api.MethodOrderer;
 import org.junit.jupiter.api.Order;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.TestMethodOrder;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
 
 import java.util.Base64;
 import java.util.UUID;
@@ -34,7 +35,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 @TestMethodOrder(MethodOrderer.OrderAnnotation.class)
 class CognitoAliasUsernameIntegrationTest {
 
-    private static final ObjectMapper OBJECT_MAPPER = new ObjectMapper();
+    private static final ObjectMapper OBJECT_MAPPER = JacksonConfig.jsonMapper();
 
     private static final String EMAIL = "alias+" + UUID.randomUUID() + "@example.com";
     private static final String NEW_EMAIL = "changed+" + UUID.randomUUID() + "@example.com";
@@ -60,7 +61,7 @@ class CognitoAliasUsernameIntegrationTest {
                   "AutoVerifiedAttributes": ["email"]
                 }
                 """);
-        poolId = poolResponse.path("UserPool").path("Id").asText();
+        poolId = poolResponse.path("UserPool").path("Id").asString();
 
         JsonNode clientResponse = cognitoJson("CreateUserPoolClient", """
                 {
@@ -74,8 +75,8 @@ class CognitoAliasUsernameIntegrationTest {
                   ]
                 }
                 """.formatted(poolId));
-        clientId = clientResponse.path("UserPoolClient").path("ClientId").asText();
-        clientSecret = clientResponse.path("UserPoolClient").path("ClientSecret").asText();
+        clientId = clientResponse.path("UserPoolClient").path("ClientId").asString();
+        clientSecret = clientResponse.path("UserPoolClient").path("ClientSecret").asString();
         assertTrue(clientSecret != null && !clientSecret.isBlank(), "client secret must be generated");
 
         JsonNode createResponse = cognitoJson("AdminCreateUser", """
@@ -90,7 +91,7 @@ class CognitoAliasUsernameIntegrationTest {
                 """.formatted(poolId, EMAIL, EMAIL));
 
         JsonNode user = createResponse.path("User");
-        uuidUsername = user.path("Username").asText();
+        uuidUsername = user.path("Username").asString();
 
         assertTrue(isUuid(uuidUsername), "canonical Username must be a generated UUID, was: " + uuidUsername);
         assertNotEquals(EMAIL, uuidUsername, "Username must not be the email");
@@ -118,7 +119,7 @@ class CognitoAliasUsernameIntegrationTest {
 
         JsonNode users = response.path("Users");
         assertEquals(1, users.size());
-        assertEquals(uuidUsername, users.get(0).path("Username").asText());
+        assertEquals(uuidUsername, users.get(0).path("Username").asString());
         assertEquals(EMAIL, attribute(users.get(0).path("Attributes"), "email"));
     }
 
@@ -128,12 +129,12 @@ class CognitoAliasUsernameIntegrationTest {
         JsonNode byUuid = cognitoJson("AdminGetUser", """
                 { "UserPoolId": "%s", "Username": "%s" }
                 """.formatted(poolId, uuidUsername));
-        assertEquals(uuidUsername, byUuid.path("Username").asText());
+        assertEquals(uuidUsername, byUuid.path("Username").asString());
 
         JsonNode byEmail = cognitoJson("AdminGetUser", """
                 { "UserPoolId": "%s", "Username": "%s" }
                 """.formatted(poolId, EMAIL));
-        assertEquals(uuidUsername, byEmail.path("Username").asText());
+        assertEquals(uuidUsername, byEmail.path("Username").asString());
     }
 
     @Test
@@ -147,8 +148,8 @@ class CognitoAliasUsernameIntegrationTest {
 
         // AWS token split: access token has `username` (not `cognito:username`, not `email`).
         JsonNode access = decodeJwtPayload(accessToken);
-        assertEquals(uuidUsername, access.path("sub").asText());
-        assertEquals(uuidUsername, access.path("username").asText());
+        assertEquals(uuidUsername, access.path("sub").asString());
+        assertEquals(uuidUsername, access.path("username").asString());
         assertTrue(access.path("cognito:username").isMissingNode(),
                 "access token must not carry cognito:username (AWS emits it only in the id token)");
         assertTrue(access.path("email").isMissingNode(),
@@ -156,9 +157,9 @@ class CognitoAliasUsernameIntegrationTest {
 
         // ID token has `cognito:username` and `email` (not `username`).
         JsonNode id = decodeJwtPayload(idToken);
-        assertEquals(uuidUsername, id.path("sub").asText());
-        assertEquals(uuidUsername, id.path("cognito:username").asText());
-        assertEquals(EMAIL, id.path("email").asText());
+        assertEquals(uuidUsername, id.path("sub").asString());
+        assertEquals(uuidUsername, id.path("cognito:username").asString());
+        assertEquals(EMAIL, id.path("email").asString());
     }
 
     @Test
@@ -225,7 +226,7 @@ class CognitoAliasUsernameIntegrationTest {
         JsonNode user = cognitoJson("AdminGetUser", """
                 { "UserPoolId": "%s", "Username": "%s" }
                 """.formatted(poolId, uuidUsername));
-        assertEquals(uuidUsername, user.path("Username").asText());
+        assertEquals(uuidUsername, user.path("Username").asString());
         assertEquals(uuidUsername, attribute(user.path("UserAttributes"), "sub"));
         assertEquals(NEW_EMAIL, attribute(user.path("UserAttributes"), "email"));
     }
@@ -257,8 +258,8 @@ class CognitoAliasUsernameIntegrationTest {
 
     private static String attribute(JsonNode attributesArray, String name) {
         for (JsonNode attr : attributesArray) {
-            if (name.equals(attr.path("Name").asText())) {
-                return attr.path("Value").asText();
+            if (name.equals(attr.path("Name").asString())) {
+                return attr.path("Value").asString();
             }
         }
         return null;

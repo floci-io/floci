@@ -1,14 +1,15 @@
 package io.floci.aws.services.accessanalyzer;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.JsonNodeFactory;
-import com.fasterxml.jackson.databind.node.ObjectNode;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JacksonConfig;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.JsonNodeFactory;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.util.Collections;
 import java.util.concurrent.atomic.AtomicInteger;
@@ -19,7 +20,7 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 class PolicyValidationServiceTest {
-    private final ObjectMapper mapper = new ObjectMapper();
+    private final ObjectMapper mapper = JacksonConfig.jsonMapper();
     private final PolicyValidationService service = new PolicyValidationService(mapper);
 
     @ParameterizedTest
@@ -45,7 +46,7 @@ class PolicyValidationServiceTest {
     void reportsDocumentAndStatementGrammarFindings(String policy, String code) {
         JsonNode result = validate(policy);
         assertTrue(StreamSupport.stream(result.path("findings").spliterator(), false)
-                .anyMatch(finding -> code.equals(finding.path("issueCode").asText())), result::toString);
+                .anyMatch(finding -> code.equals(finding.path("issueCode").asString())), result::toString);
     }
 
     @ParameterizedTest
@@ -67,7 +68,7 @@ class PolicyValidationServiceTest {
                 {"Version":"2012-10-17","Statement":{"Effect":"Allow","Action":"s3:GetObject","Resource":"*",
                   "Condition":{"%s":{"aws:PrincipalTag/team":"false"}}}}
                 """.formatted(operator));
-        assertEquals(code, result.at("/findings/0/issueCode").asText(), result::toString);
+        assertEquals(code, result.at("/findings/0/issueCode").asString(), result::toString);
     }
 
     @Test
@@ -82,15 +83,15 @@ class PolicyValidationServiceTest {
                 }
                 """;
         JsonNode finding = StreamSupport.stream(validate(policy).path("findings").spliterator(), false)
-                .filter(item -> "INVALID_EFFECT".equals(item.path("issueCode").asText())).findFirst().orElseThrow();
+                .filter(item -> "INVALID_EFFECT".equals(item.path("issueCode").asString())).findFirst().orElseThrow();
         JsonNode location = finding.path("locations").get(0);
         int start = policy.indexOf("\"Permit\"");
         assertEquals(start, location.at("/span/start/offset").asInt());
         assertEquals(start + 8, location.at("/span/end/offset").asInt());
         assertEquals(4, location.at("/span/start/line").asInt());
-        assertEquals("Statement", location.at("/path/0/value").asText());
+        assertEquals("Statement", location.at("/path/0/value").asString());
         assertEquals(0, location.at("/path/1/index").asInt());
-        assertEquals("Effect", location.at("/path/2/value").asText());
+        assertEquals("Effect", location.at("/path/2/value").asString());
     }
 
     @ParameterizedTest
@@ -101,11 +102,11 @@ class PolicyValidationServiceTest {
         JsonNode result = validate(policy);
         assertEquals(1, result.path("findings").size(), result::toString);
         JsonNode finding = result.at("/findings/0");
-        assertEquals("JSON_SYNTAX_ERROR", finding.path("issueCode").asText());
-        assertEquals("ERROR", finding.path("findingType").asText());
+        assertEquals("JSON_SYNTAX_ERROR", finding.path("issueCode").asString());
+        assertEquals("ERROR", finding.path("findingType").asString());
         JsonNode location = finding.at("/locations/0");
-        assertEquals("Statement", location.at("/path/0/value").asText());
-        assertEquals("Effect", location.at("/path/1/key").asText());
+        assertEquals("Statement", location.at("/path/0/value").asString());
+        assertEquals("Effect", location.at("/path/1/key").asString());
         int keyStart = policy.indexOf(effects) + effects.indexOf(',') + 1;
         assertEquals(keyStart, location.at("/span/start/offset").asInt());
         assertEquals(policy.indexOf('"', keyStart + 1) + 1, location.at("/span/end/offset").asInt());
@@ -123,14 +124,14 @@ class PolicyValidationServiceTest {
     void reportsPolicyTypeAndConditionGrammar(String type, String policy, String code) {
         JsonNode result = service.validate(mapper.createObjectNode().put("policyType", type).put("policyDocument", policy), null, null);
         assertTrue(StreamSupport.stream(result.path("findings").spliterator(), false)
-                .anyMatch(finding -> code.equals(finding.path("issueCode").asText())), result::toString);
+                .anyMatch(finding -> code.equals(finding.path("issueCode").asString())), result::toString);
     }
 
     @Test
     void sourcePositionsCountCarriageReturnLineBreaks() {
         String policy = "{\r\"Version\":\"2012-10-17\",\r\"Statement\":{\"Effect\":\"Permit\"}}";
         JsonNode finding = StreamSupport.stream(validate(policy).path("findings").spliterator(), false)
-                .filter(item -> "INVALID_EFFECT".equals(item.path("issueCode").asText())).findFirst().orElseThrow();
+                .filter(item -> "INVALID_EFFECT".equals(item.path("issueCode").asString())).findFirst().orElseThrow();
         assertEquals(3, finding.at("/locations/0/span/start/line").asInt());
     }
 
@@ -164,7 +165,7 @@ class PolicyValidationServiceTest {
                         {"Version":"2012-10-17","Statement":{"Effect":"Allow","Action":"s3:GetObject",
                           "Resource":"*","Principal":{"Aws":"123456789012"}}}
                         """), null, null);
-        assertEquals("INVALID_PRINCIPAL_KEY", result.at("/findings/0/issueCode").asText());
+        assertEquals("INVALID_PRINCIPAL_KEY", result.at("/findings/0/issueCode").asString());
     }
 
     @Test
@@ -176,7 +177,7 @@ class PolicyValidationServiceTest {
         JsonNode result = service.validate(mapper.createObjectNode().put("policyType", "RESOURCE_POLICY")
                 .put("policyDocument", policy), null, null);
         JsonNode location = result.at("/findings/0/locations/0");
-        assertEquals("Aws", location.at("/path/2/key").asText());
+        assertEquals("Aws", location.at("/path/2/key").asString());
         assertEquals(policy.indexOf("\"Aws\""), location.at("/span/start/offset").asInt());
         assertEquals(policy.indexOf("\"Aws\"") + 5, location.at("/span/end/offset").asInt());
     }
@@ -186,7 +187,7 @@ class PolicyValidationServiceTest {
         String policy = "{\"A\\u0077s\":0}";
         JsonNode result = validate(policy);
         JsonNode location = result.at("/findings/0/locations/0");
-        assertEquals("Aws", location.at("/path/0/key").asText());
+        assertEquals("Aws", location.at("/path/0/key").asString());
         assertEquals(1, location.at("/span/start/offset").asInt());
         assertEquals(11, location.at("/span/end/offset").asInt());
     }
@@ -204,7 +205,7 @@ class PolicyValidationServiceTest {
     @Test
     void paginationTokensAreBoundToThePolicyAndPageSizeIsValidated() {
         ObjectNode request = mapper.createObjectNode().put("policyType", "IDENTITY_POLICY").put("policyDocument", "{}");
-        String token = service.validate(request, 1, null).path("nextToken").asText();
+        String token = service.validate(request, 1, null).path("nextToken").asString();
         ObjectNode changed = request.deepCopy().put("policyDocument", "{\"Statement\":[]}");
         assertThrows(AwsException.class, () -> service.validate(changed, 1, token));
         assertThrows(AwsException.class, () -> service.validate(request, 0, null));
@@ -215,7 +216,7 @@ class PolicyValidationServiceTest {
     void paginationDistinguishesUnpairedSurrogatesFromReplacementCharacters() {
         ObjectNode request = mapper.createObjectNode().put("policyType", "IDENTITY_POLICY")
                 .put("policyDocument", "{\"" + (char) 0xD800 + "\":0}");
-        String token = service.validate(request, 1, null).path("nextToken").asText();
+        String token = service.validate(request, 1, null).path("nextToken").asString();
         ObjectNode changed = request.deepCopy().put("policyDocument", "{\"?\":0}");
         AwsException error = assertThrows(AwsException.class, () -> service.validate(changed, 1, token));
         assertEquals("ValidationException", error.getErrorCode());
@@ -233,13 +234,15 @@ class PolicyValidationServiceTest {
     @Test
     void findingJsonIsMaterializedOnlyForTheRequestedPage() {
         AtomicInteger objects = new AtomicInteger();
-        ObjectMapper counting = new ObjectMapper().setNodeFactory(new JsonNodeFactory(false) {
-            @Override
-            public ObjectNode objectNode() {
-                objects.incrementAndGet();
-                return super.objectNode();
-            }
-        });
+        ObjectMapper counting = JacksonConfig.jsonMapperBuilder()
+                .nodeFactory(new JsonNodeFactory() {
+                    @Override
+                    public ObjectNode objectNode() {
+                        objects.incrementAndGet();
+                        return super.objectNode();
+                    }
+                })
+                .build();
         String policy = "{\"Statement\":[" + String.join(",", Collections.nCopies(1000, "{}")) + "]}";
         JsonNode result = new PolicyValidationService(counting).validate(counting.createObjectNode()
                 .put("policyType", "IDENTITY_POLICY").put("policyDocument", policy), 1, null);

@@ -85,6 +85,24 @@ provider (IdP) passing tags must have the sts:TagSession permission", for the ta
 `https://aws.amazon.com/SAML/Attributes/PrincipalTag:{TagKey}` attributes or the token's `https://aws.amazon.com/tags`
 claim pass, where the reference's action of the operation's name takes `aws:RequestTag/${TagKey}`.
 
+A web identity token's claims are read as the condition keys of the role's trust policy, under the issuer's host and
+path (`token.actions.githubusercontent.com:sub`), as the IAM user guide's page on condition keys maps them in its
+Default tab, which it says to "use ... if your IdP is not listed in the tab options": each key, the claim it is read
+from and, where the row's own sentence names one, the claim it is read from when that claim has no value ("If no value
+is set for azp, the aud condition key maps to the aud claim"). The guide's page on creating an OIDC identity provider
+names the claim the token's audience, which the provider's client IDs are checked against, is read from: "AWS STS will
+use the value in the azp claim as the aud claim". Both are copied unchanged into
+tools/aws/sources/sts-oidc-claim-keys.json by tools/aws/fetch_sts_oidc_claim_keys.py (`webIdentityClaims`).
+
+CloudWatch's Prometheus-compatible PromQL endpoints are operations neither botocore nor the reference model. The
+CloudWatch user guide's "IAM permissions for PromQL" table gives each endpoint path's required actions, and each
+operation's page the paths its "Valid URIs" give, both copied unchanged into
+tools/aws/sources/cloudwatch-promql-permissions.json by tools/aws/fetch_cloudwatch_promql_permissions.py
+(`endpoint_operations`). Each operation is authorized as the first action its paths require, where the reference lists
+the action and no operation or action of the operation's own name: GetSeries and GetLabels as `cloudwatch:ListMetrics`,
+QueryMetrics as `cloudwatch:GetMetricData`. A further action its paths require is a companion every request needs
+(`always`): "To execute PromQL queries, you need both cloudwatch:GetMetricData and cloudwatch:ListMetrics permissions".
+
 The file also lists, for each credential scope whose REST routes `rest-routes.json` reads, the actions
 of that namespace the reference gives no resource type, from its `Actions`. A REST request
 `IamActionRegistry` maps is checked as the operation whose route it matches only when that operation's
@@ -153,12 +171,17 @@ S3_REQUIRED = REPO_ROOT / "tools/aws/sources/s3-required-actions.json"
 SOURCE_IDENTITY = REPO_ROOT / "tools/aws/sources/sts-source-identity.json"
 # The IAM user guide's page on session tags, as tools/aws/fetch_sts_session_tags.py copies it.
 SESSION_TAGS = REPO_ROOT / "tools/aws/sources/sts-session-tags.json"
+# The IAM user guide's Default mapping of OIDC claims to condition keys, and its sentence naming the claim a token's
+# audience is read from, as tools/aws/fetch_sts_oidc_claim_keys.py copies them.
+WEB_IDENTITY_CLAIMS = REPO_ROOT / "tools/aws/sources/sts-oidc-claim-keys.json"
+CLAIM_RE = re.compile(r"^[a-z][a-z0-9_]*$")
 # The AWS Secrets Manager API reference's required permissions of each operation the Service Reference lists as
 # authorized by another of its actions, as tools/aws/fetch_secretsmanager_required_permissions.py copies them.
 REQUIRED_PERMISSIONS = REPO_ROOT / "tools/aws/sources/secretsmanager-required-permissions.json"
 # The response elements the AWS Lambda API reference says an operation returns only with a permission, as
 # tools/aws/fetch_lambda_response_permissions.py copies them.
 RESPONSE_PERMISSIONS = REPO_ROOT / "tools/aws/sources/lambda-response-permissions.json"
+ENDPOINT_PERMISSIONS = REPO_ROOT / "tools/aws/sources/cloudwatch-promql-permissions.json"
 CARRIED_KEY_RE = re.compile(r"^aws:[A-Za-z]+(?:/\$\{TagKey\})?$")
 LEVEL_RE = re.compile(r"^([A-Z][A-Za-z0-9]+)(?: \((Bucket|Account)-level\))?$")
 SPECIFYING_RE = re.compile(r"\bspecifying (\w+) in the request")
@@ -591,6 +614,23 @@ def load_session_tags(source: Path = SESSION_TAGS) -> dict | None:
     return json.loads(source.read_text(encoding="utf-8")) if source.exists() else None
 
 
+def load_web_identity_claims(source: Path = WEB_IDENTITY_CLAIMS) -> dict | None:
+    """The vendored IAM user guide's mapping of OIDC claims to condition keys, none when the file is missing."""
+    return json.loads(source.read_text(encoding="utf-8")) if source.exists() else None
+
+
+def web_identity_claims(source: dict | None) -> dict:
+    """The `webIdentityClaims` section, from the IAM user guide's pages (`source`, `load_web_identity_claims`): under
+    `default`, each condition key a token's claims are read as when the guide gives its issuer no tab of its own, the
+    claim it is read from, and the claim the row's sentence reads it from when that claim has no value (`otherwise`);
+    under `audience`, the claims a token's audience is read from, the one AWS STS uses in place of the other first."""
+    if not source:
+        return {}
+    keys = [{"key": row["key"], "claim": row["claim"],
+             **({"otherwise": row["otherwise"]} if "otherwise" in row else {})} for row in source["default"]["keys"]]
+    return {"default": keys, "audience": [source["audience"]["preferred"], source["audience"]["claim"]]}
+
+
 def load_required_permissions(source: Path = REQUIRED_PERMISSIONS) -> dict | None:
     """The vendored API reference's required permissions, none when the file is missing."""
     return json.loads(source.read_text(encoding="utf-8")) if source.exists() else None
@@ -600,6 +640,65 @@ def load_response_permissions(source: Path = RESPONSE_PERMISSIONS) -> dict | Non
     """The vendored API reference's response elements returned only with a permission, none when the file is
     missing."""
     return json.loads(source.read_text(encoding="utf-8")) if source.exists() else None
+
+
+def load_endpoint_permissions(source: Path = ENDPOINT_PERMISSIONS) -> dict | None:
+    """The vendored user guide's endpoint permissions, none when the file is missing."""
+    return json.loads(source.read_text(encoding="utf-8")) if source.exists() else None
+
+
+def endpoint_operations(documents: list[dict], source: dict | None
+                        ) -> tuple[dict[str, dict[str, str]], dict[str, dict[str, list[dict]]]]:
+    """The operations a user guide's endpoint permissions give (`source`, `load_endpoint_permissions`), which neither
+    botocore nor the reference model: for each operation the guide's pages name with the paths of its valid URIs, the
+    actions the permissions table requires on those paths, all of one namespace the reference lists them in. The
+    operation is authorized as the first, and needs each further one on every request (`always`). An operation the
+    reference lists, or one an action of whose name it lists, is the reference's and left alone, as is one of a
+    namespace none of `documents` is. A path the table does not give, paths of one operation requiring different
+    actions, actions of several namespaces, or an action the reference does not list fails the generation: the pages
+    no longer say one thing."""
+    if not source:
+        return {}, {}
+    required = {row["path"]: row["actions"] for row in source["permissions"]}
+    documents_by_name = {document.get("Name"): document for document in documents}
+    authorized: dict[str, dict[str, str]] = {}
+    always: dict[str, dict[str, list[dict]]] = {}
+    for entry in source["operations"]:
+        missing = [uri for uri in entry["uris"] if uri not in required]
+        if missing or not entry["uris"]:
+            raise ValueError(f"the PromQL permissions table gives no actions for {missing or entry['uris']}, which "
+                             f"{entry['operation']}'s page gives as its valid URIs")
+        actions = required[entry["uris"][0]]
+        if any(required[uri] != actions for uri in entry["uris"]):
+            raise ValueError(f"the PromQL permissions table requires different actions on the paths of "
+                             f"{entry['operation']}")
+        namespace = actions[0].split(":", 1)[0]
+        if any(action.split(":", 1)[0] != namespace for action in actions):
+            raise ValueError(f"{entry['operation']} requires {actions}, not actions of one namespace")
+        document = documents_by_name.get(namespace)
+        if document is None:
+            continue
+        listed = {action.get("Name") for action in document.get("Actions") or []}
+        unknown = [action for action in actions if action.split(":", 1)[1] not in listed]
+        if unknown:
+            raise ValueError(f"{entry['operation']} requires {unknown}, which the reference does not list")
+        operations = {operation.get("Name") for operation in document.get("Operations") or []}
+        if entry["operation"] in operations or entry["operation"] in listed:
+            continue
+        authorized.setdefault(namespace, {})[entry["operation"]] = actions[0]
+        if len(actions) > 1:
+            always.setdefault(namespace, {})[entry["operation"]] = [
+                {"action": action, "always": True, "callerPolicyWhenChained": False} for action in actions[1:]]
+    return authorized, always
+
+
+def with_endpoint_operations(renamed: dict[str, dict[str, str]], documents: list[dict],
+                             source: dict | None) -> dict[str, dict[str, str]]:
+    """`renamed` with the operations the endpoint permissions give (`endpoint_operations`), sorted as the file is."""
+    merged = {namespace: dict(operations) for namespace, operations in renamed.items()}
+    for namespace, operations in endpoint_operations(documents, source)[0].items():
+        merged.setdefault(namespace, {}).update(operations)
+    return {namespace: dict(sorted(operations.items())) for namespace, operations in sorted(merged.items())}
 
 
 def response_members(namespace: str) -> dict[str, set[str]]:
@@ -651,7 +750,8 @@ def request_members(namespace: str) -> dict[str, set[str]]:
 
 def companions(documents: list[dict], page: dict | None,
                requests: dict[str, dict[str, set[str]]] | None = None,
-               session_tags: dict | None = None, required: dict | None = None) -> dict[str, dict[str, list[dict]]]:
+               session_tags: dict | None = None, required: dict | None = None,
+               endpoints: dict | None = None) -> dict[str, dict[str, list[dict]]]:
     """The actions an operation needs beside its own only when it sets a value, from the IAM user guide's page on source
     identity (`page`, `load_source_identity`): for each operation the page names the request member passing the value
     in, the action the page says setting one needs, where the reference lists it among the operation's actions, with
@@ -664,8 +764,13 @@ def companions(documents: list[dict], page: dict | None,
     provider is connected to needs of its trust policy, with the reference's spelling of the key the tags are present
     in the request as and the key the session's requests carry them as. And from an API reference's required
     permissions (`required`, `load_required_permissions`), the actions its clauses say a request needs when it does
-    something (`_required_permission_companions`)."""
+    something (`_required_permission_companions`). And from a user guide's endpoint permissions (`endpoints`,
+    `load_endpoint_permissions`), the actions every request of an operation needs beside its own
+    (`endpoint_operations`)."""
     found = _session_tag_companions(documents, session_tags)
+    for namespace, operations in endpoint_operations(documents, endpoints)[1].items():
+        for operation, needed in operations.items():
+            found.setdefault(namespace, {}).setdefault(operation, []).extend(needed)
     for namespace, operations in _required_permission_companions(documents, required, requests).items():
         for operation, needed in operations.items():
             found.setdefault(namespace, {}).setdefault(operation, []).extend(needed)
@@ -839,7 +944,8 @@ def build(documents: list[dict], provenance: str, routed: list[str],
     (`request_members`, unless given) and `session_tags` its page on session tags (`load_session_tags`)."""
     if query is None and any(document.get("Name") == "s3" for document in documents):
         query = s3_query_parameters()
-    renamed = authorized_actions(documents, page, models, query)
+    renamed = with_endpoint_operations(authorized_actions(documents, page, models, query), documents,
+                                       load_endpoint_permissions())
     return {
         "_source": {
             "generator": "tools/aws/regen_iam_authorized_actions.py",
@@ -851,9 +957,11 @@ def build(documents: list[dict], provenance: str, routed: list[str],
         "actionsWithoutResourceTypes": actions_without_resource_types(documents, routed),
         "authorizedByMethod": authorized_by_method(documents, methods or {}, renamed),
         **vendored_sections(documents, page, models, query, renamed),
-        "companions": companions(documents, source_identity, requests, session_tags, load_required_permissions()),
+        "companions": companions(documents, source_identity, requests, session_tags, load_required_permissions(),
+                                 load_endpoint_permissions()),
         "perEntry": per_entry_actions(documents, load_required_permissions()),
         "returnedOnlyIf": returned_only_if(documents, load_response_permissions()),
+        "webIdentityClaims": web_identity_claims(load_web_identity_claims()),
     }
 
 
@@ -925,7 +1033,8 @@ def _section_problems(document: dict) -> list[str]:
             for companion in (needed if isinstance(needed, list) else [None]):
                 # A companion a request member sets may carry no key into the session; one an identity provider
                 # sets always does.
-                carries = isinstance(companion, dict) and ("carried" in companion or "member" not in companion)
+                carries = isinstance(companion, dict) and ("carried" in companion
+                                                           or "member" not in companion and "always" not in companion)
                 if not isinstance(companion, dict) or not _companion_source_holds(namespace, companion) \
                         or not action_of(namespace, companion.get("action")) \
                         or (carries and not CARRIED_KEY_RE.match(str(companion.get("carried")))) \
@@ -946,13 +1055,36 @@ def _section_problems(document: dict) -> list[str]:
                         or not action_of(namespace, gate.get("action")) or not NAME_RE.match(str(gate.get("member"))):
                     problems.append(f"returnedOnlyIf {namespace}:{operation} is not a response member and an "
                                     f"action of {namespace}")
+    claims = document.get("webIdentityClaims")
+    if claims is not None and not _web_identity_claims_hold(claims):
+        problems.append("webIdentityClaims is not each key with the claim it is read from, and the claims a token's "
+                        "audience is read from, which one key reads")
     return problems
+
+
+def _web_identity_claims_hold(claims: object) -> bool:
+    """Whether the web identity claims are keys named once, each with the claim it is read from and the one it falls
+    back to, and the two claims a token's audience is read from, which exactly one key reads in their order."""
+    if not isinstance(claims, dict) or set(claims) != {"default", "audience"}:
+        return False
+    rows, audience = claims["default"], claims["audience"]
+    if not isinstance(rows, list) or not rows or not isinstance(audience, list) or len(audience) != 2 \
+            or not all(isinstance(claim, str) and CLAIM_RE.match(claim) for claim in audience) \
+            or audience[0] == audience[1]:
+        return False
+    if not all(isinstance(row, dict) and set(row) <= {"key", "claim", "otherwise"} and {"key", "claim"} <= set(row)
+               and all(isinstance(value, str) and CLAIM_RE.match(value) for value in row.values()) for row in rows):
+        return False
+    keys = [row["key"] for row in rows]
+    return len(set(keys)) == len(keys) and [[row["claim"], row.get("otherwise")] for row in rows].count(audience) == 1
 
 
 def _companion_source_holds(namespace: str, companion: dict) -> bool:
     """Whether a companion names where its value comes from: a request member, or a SAML attribute or a token claim
     with the namespace's key the value is present in the request as."""
     fields = set(companion) - {"action", "carried", "callerPolicyWhenChained"}
+    if fields == {"always"}:
+        return companion["always"] is True and "carried" not in companion
     if fields == {"member"}:
         return bool(NAME_RE.match(str(companion["member"])))
     source = fields - {"key"}
@@ -1148,6 +1280,13 @@ def main(argv: list[str] | None = None) -> int:
                           f"{fetch_sts_session_tags.PAGE} does (run tools/aws/fetch_sts_session_tags.py)",
                           file=sys.stderr)
                     return 1
+            claim_keys = load_web_identity_claims()
+            if args.source_dir is None and claim_keys is not None:
+                import fetch_sts_oidc_claim_keys
+                if fetch_sts_oidc_claim_keys.stale(claim_keys, *fetch_sts_oidc_claim_keys.fetch_all()):
+                    print(f"error: {WEB_IDENTITY_CLAIMS.relative_to(REPO_ROOT)} no longer says what the IAM user "
+                          f"guide does (run tools/aws/fetch_sts_oidc_claim_keys.py)", file=sys.stderr)
+                    return 1
             response_permissions = load_response_permissions()
             if args.source_dir is None and response_permissions is not None:
                 import fetch_lambda_response_permissions
@@ -1164,9 +1303,19 @@ def main(argv: list[str] | None = None) -> int:
                           f"{fetch_sts_source_identity.PAGE} does (run tools/aws/fetch_sts_source_identity.py)",
                           file=sys.stderr)
                     return 1
+            endpoint_permissions = load_endpoint_permissions()
+            if args.source_dir is None and endpoint_permissions is not None:
+                import fetch_cloudwatch_promql_permissions
+                if fetch_cloudwatch_promql_permissions.stale(endpoint_permissions,
+                                                             *fetch_cloudwatch_promql_permissions.fetch_all()):
+                    print(f"error: {ENDPOINT_PERMISSIONS.relative_to(REPO_ROOT)} no longer says what the Amazon "
+                          f"CloudWatch user guide does (run tools/aws/fetch_cloudwatch_promql_permissions.py)",
+                          file=sys.stderr)
+                    return 1
             models = _routes(args.routes)["models"]
             query = s3_query_parameters()
-            upstream = authorized_actions(documents, page, models, query)
+            upstream = with_endpoint_operations(authorized_actions(documents, page, models, query), documents,
+                                                endpoint_permissions)
             upstream_unscoped = actions_without_resource_types(documents, list(unscoped))
             methods = route_methods(_routes(args.routes)) if by_method else {}
             upstream_by_method = authorized_by_method(
@@ -1179,9 +1328,10 @@ def main(argv: list[str] | None = None) -> int:
         untrue, added = verify_against(vendored, upstream)
         sections = {**vendored_sections(documents, page, models, query, upstream),
                     "companions": companions(documents, source_identity, None, session_tags,
-                                             load_required_permissions()),
+                                             load_required_permissions(), endpoint_permissions),
                     "perEntry": per_entry_actions(documents, load_required_permissions()),
-                    "returnedOnlyIf": returned_only_if(documents, load_response_permissions())}
+                    "returnedOnlyIf": returned_only_if(documents, load_response_permissions()),
+                    "webIdentityClaims": web_identity_claims(claim_keys)}
         for section, value in sections.items():
             if vendored_document.get(section, {}) != value:
                 untrue.append(f"{section} differs from what AWS gives: expected {json.dumps(value)}")

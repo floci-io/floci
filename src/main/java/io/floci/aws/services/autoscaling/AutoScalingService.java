@@ -1,6 +1,5 @@
 package io.floci.aws.services.autoscaling;
 
-import com.fasterxml.jackson.core.type.TypeReference;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.PaginatedResult;
@@ -26,6 +25,7 @@ import jakarta.annotation.PostConstruct;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
+import tools.jackson.core.type.TypeReference;
 
 import java.nio.charset.StandardCharsets;
 import java.time.Instant;
@@ -1585,6 +1585,20 @@ public class AutoScalingService implements PassedRoleLookup {
         return requireGroup(region, name).getTargetGroupARNs();
     }
 
+    // The group's load balancer names. A missing group describes as empty, as it did before paging was checked.
+    public List<String> describeLoadBalancers(String region, String name, Integer maxRecords, String nextToken) {
+        requireMaxRecordsForNextToken(maxRecords, nextToken);
+        return describeAutoScalingGroups(region, List.of(name)).stream().findFirst()
+                .map(AutoScalingGroup::getLoadBalancerNames).orElse(List.of());
+    }
+
+    // These two calls take no real page, so a NextToken is refused unless MaxRecords came with it.
+    private static void requireMaxRecordsForNextToken(Integer maxRecords, String nextToken) {
+        if (nextToken != null && maxRecords == null) {
+            throw new AwsException("ValidationError", "Cannot specify NextToken without MaxRecords", 400);
+        }
+    }
+
     public void attachLoadBalancers(String region, String name, List<String> lbNames) {
         changeAttachments(region, name, asg -> {
             for (String lb : lbNames) {
@@ -1627,7 +1641,9 @@ public class AutoScalingService implements PassedRoleLookup {
         });
     }
 
-    public Map<String, String> describeTrafficSources(String region, String name, String trafficSourceType) {
+    public Map<String, String> describeTrafficSources(String region, String name, String trafficSourceType,
+                                                      Integer maxRecords, String nextToken) {
+        requireMaxRecordsForNextToken(maxRecords, nextToken);
         Map<String, String> all = requireGroup(region, name).getTrafficSourceTypeByIdentifier();
         if (trafficSourceType == null || trafficSourceType.isBlank()) {
             return all;

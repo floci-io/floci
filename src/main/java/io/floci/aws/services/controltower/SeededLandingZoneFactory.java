@@ -1,9 +1,9 @@
 package io.floci.aws.services.controltower;
 
-import com.fasterxml.jackson.databind.node.JsonNodeFactory;
-import com.fasterxml.jackson.databind.node.ObjectNode;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.services.controltower.model.LandingZone;
+import tools.jackson.databind.node.JsonNodeFactory;
+import tools.jackson.databind.node.ObjectNode;
 
 /**
  * Builds the single pre-seeded active landing zone {@link ControlTowerService} lazily creates on

@@ -6,6 +6,8 @@ import com.github.dockerjava.api.command.ExecCreateCmd;
 import com.github.dockerjava.api.command.ExecCreateCmdResponse;
 import com.github.dockerjava.api.command.ExecStartCmd;
 import com.github.dockerjava.api.command.InfoCmd;
+import com.github.dockerjava.api.command.InspectContainerCmd;
+import com.github.dockerjava.api.command.InspectContainerResponse;
 import com.github.dockerjava.api.command.InspectExecCmd;
 import com.github.dockerjava.api.command.InspectExecResponse;
 import com.github.dockerjava.api.command.InspectImageCmd;
@@ -17,6 +19,7 @@ import com.github.dockerjava.api.model.ContainerNetwork;
 import com.github.dockerjava.api.model.ContainerNetworkSettings;
 import com.github.dockerjava.api.model.ContainerPort;
 import com.github.dockerjava.api.model.Frame;
+import com.github.dockerjava.api.model.HostConfig;
 import com.github.dockerjava.api.model.Info;
 import com.github.dockerjava.api.model.StreamType;
 import io.floci.aws.config.EmulatorConfig;
@@ -125,6 +128,7 @@ class EcrRegistryManagerTest {
         when(lifecycleManager.getDockerClient()).thenReturn(dockerClient);
         when(dockerClient.inspectImageCmd(anyString())).thenReturn(inspectImage);
         Mockito.doThrow(new NotFoundException("No such image")).when(inspectImage).exec();
+        registryRunsInit(true);
 
         logStreamer = Mockito.mock(ContainerLogStreamer.class);
         when(logStreamer.generateLogStreamName(anyString())).thenReturn("registry-log-stream");
@@ -515,6 +519,44 @@ class EcrRegistryManagerTest {
         verify(lifecycleManager).adopt("container-id", List.of(5000), Optional.of("resolved:floci_net"));
         verify(lifecycleManager).createAndStart(any());
         assertTrue(manager.isStarted());
+    }
+
+    @Test
+    void ensureStartedCreatesTheRegistryWithAnInit() {
+        when(lifecycleManager.createAndStart(any())).thenReturn(
+                new ContainerLifecycleManager.ContainerInfo("container-id", Map.of()));
+
+        manager.ensureStarted();
+
+        verify(builder).withInit();
+    }
+
+    @Test
+    void ensureStarted_recreatesARunningRegistryThatHasNoInit() {
+        Container existing = Mockito.mock(Container.class);
+        when(existing.getId()).thenReturn("old-id");
+        when(existing.getPorts()).thenReturn(new ContainerPort[] {
+                new ContainerPort().withIp("127.0.0.1").withPrivatePort(5000).withPublicPort(BASE_PORT)
+        });
+        when(lifecycleManager.findByName(REGISTRY_NAME)).thenReturn(Optional.of(existing));
+        registryRunsInit(false);
+        when(lifecycleManager.createAndStart(any())).thenReturn(
+                new ContainerLifecycleManager.ContainerInfo("container-id", Map.of()));
+
+        manager.ensureStarted();
+
+        verify(lifecycleManager).stopAndRemove("old-id", null);
+        verify(lifecycleManager, never()).adopt(anyString(), any(), any());
+        verify(builder).withInit();
+        assertTrue(manager.isStarted());
+    }
+
+    private void registryRunsInit(boolean init) {
+        InspectContainerCmd inspectContainer = Mockito.mock(InspectContainerCmd.class);
+        InspectContainerResponse response = Mockito.mock(InspectContainerResponse.class);
+        when(dockerClient.inspectContainerCmd(anyString())).thenReturn(inspectContainer);
+        when(inspectContainer.exec()).thenReturn(response);
+        when(response.getHostConfig()).thenReturn(new HostConfig().withInit(init));
     }
 
     @Test

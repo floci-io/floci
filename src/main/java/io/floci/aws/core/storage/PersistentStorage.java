@@ -1,9 +1,11 @@
 package io.floci.aws.core.storage;
 
-import com.fasterxml.jackson.core.type.TypeReference;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.SerializationFeature;
+import io.floci.aws.core.common.JacksonExceptions;
 import org.jboss.logging.Logger;
+import tools.jackson.core.JacksonException;
+import tools.jackson.core.type.TypeReference;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.SerializationFeature;
 
 import java.io.IOException;
 import java.io.UncheckedIOException;
@@ -36,7 +38,7 @@ public class PersistentStorage<K, V> implements StorageBackend<K, V> {
     public PersistentStorage(Path filePath, TypeReference<Map<K, V>> typeReference) {
         this.filePath = filePath;
         this.typeReference = typeReference;
-        this.objectMapper = StorageJson.mapper().enable(SerializationFeature.INDENT_OUTPUT);
+        this.objectMapper = StorageJson.builder().enable(SerializationFeature.INDENT_OUTPUT).build();
     }
 
     @Override
@@ -55,17 +57,20 @@ public class PersistentStorage<K, V> implements StorageBackend<K, V> {
     }
 
     @Override
-    public synchronized void putAllAtomically(Map<K, V> entries) {
-        Map<K, V> replacements = Map.copyOf(entries);
-        if (replacements.isEmpty()) {
+    public synchronized void apply(StorageBatch<K, V> batch) {
+        if (batch.isEmpty()) {
             return;
         }
         ConcurrentHashMap<K, V> candidate = new ConcurrentHashMap<>(store);
-        candidate.putAll(replacements);
+        // Applied in Map.copyOf / Set.copyOf order, so the file written from the map is laid out as before.
+        candidate.keySet().removeAll(Set.copyOf(batch.deletes()));
+        candidate.putAll(Map.copyOf(batch.puts()));
         try {
             StorageFiles.writeAtomically(filePath, tempFile -> objectMapper.writeValue(tempFile.toFile(), candidate));
-        } catch (IOException exception) {
-            throw new UncheckedIOException("Failed to commit atomic batch to " + filePath, exception);
+        } catch (JacksonException | IOException exception) {
+            String what = batch.puts().isEmpty() ? "atomic deletions" : "atomic batch";
+            throw new UncheckedIOException("Failed to commit " + what + " to " + filePath,
+                    JacksonExceptions.asIOException(exception));
         }
         store = candidate;
     }
@@ -79,21 +84,6 @@ public class PersistentStorage<K, V> implements StorageBackend<K, V> {
     public synchronized void delete(K key) {
         store.remove(key);
         persistToDisk();
-    }
-
-    @Override
-    public synchronized void deleteAllAtomically(Set<K> keys) {
-        if (keys.isEmpty()) {
-            return;
-        }
-        ConcurrentHashMap<K, V> candidate = new ConcurrentHashMap<>(store);
-        candidate.keySet().removeAll(Set.copyOf(keys));
-        try {
-            StorageFiles.writeAtomically(filePath, tempFile -> objectMapper.writeValue(tempFile.toFile(), candidate));
-        } catch (IOException exception) {
-            throw new UncheckedIOException("Failed to commit atomic deletions to " + filePath, exception);
-        }
-        store = candidate;
     }
 
     @Override
@@ -130,12 +120,12 @@ public class PersistentStorage<K, V> implements StorageBackend<K, V> {
             store.clear();
             store.putAll(data);
             LOG.infov("Loaded {0} entries from {1}", store.size(), filePath);
-        } catch (IOException e) {
+        } catch (JacksonException e) {
             // Starting empty here silently drops all persisted state for this store, which can leave
             // other services (e.g. CloudFormation) referencing resources that now appear missing
             // (see issue #1634). Quarantine the unreadable file and log loudly so the data loss is
             // detectable rather than masquerading as an empty store.
-            StorageQuarantine.quarantine(filePath, e, LOG);
+            StorageQuarantine.quarantine(filePath, JacksonExceptions.asIOException(e), LOG);
         }
     }
 
@@ -148,7 +138,7 @@ public class PersistentStorage<K, V> implements StorageBackend<K, V> {
     private synchronized void persistToDisk() {
         try {
             StorageFiles.writeAtomically(filePath, tempFile -> objectMapper.writeValue(tempFile.toFile(), store));
-        } catch (IOException e) {
+        } catch (JacksonException | IOException e) {
             LOG.errorv(e, "Failed to persist data to {0}", filePath);
         }
     }

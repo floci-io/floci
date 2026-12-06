@@ -1,10 +1,7 @@
 package io.floci.aws.services.iam;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ObjectNode;
-import com.fasterxml.jackson.databind.node.TextNode;
 import io.floci.aws.core.common.Base64Url;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RequestScopes;
 import io.floci.aws.services.apigatewayv2.JwtSignatureVerifier;
 import io.floci.aws.services.iam.model.IamRole;
@@ -28,6 +25,10 @@ import software.amazon.awssdk.services.iam.model.Role;
 import software.amazon.awssdk.services.sts.StsClient;
 import software.amazon.awssdk.services.sts.model.AssumeRoleWithWebIdentityResponse;
 import software.amazon.awssdk.services.sts.model.StsException;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ObjectNode;
+import tools.jackson.databind.node.StringNode;
 
 import java.net.URI;
 import java.nio.charset.StandardCharsets;
@@ -63,7 +64,7 @@ class StsRegisteredOidcProviderIntegrationTest {
     private static final String KEY_ID = "registered-key";
     private static final String SUBJECT = "repro";
 
-    private final ObjectMapper objectMapper = new ObjectMapper();
+    private final ObjectMapper objectMapper = JacksonConfig.jsonMapper();
     private final List<String> sessions = new ArrayList<>();
 
     @TestHTTPResource("/")
@@ -255,7 +256,7 @@ class StsRegisteredOidcProviderIntegrationTest {
     @Test
     void aTokensSourceIdentityIsTheSessionsWhereTheTrustPolicyAllowsSettingIt() throws Exception {
         StsException refused = assertThrows(StsException.class, () -> assume(token(issuer, "sts.amazonaws.com",
-                privateKey, KEY_ID, sourceIdentity(TextNode.valueOf("Admin")))));
+                privateKey, KEY_ID, sourceIdentity(StringNode.valueOf("Admin")))));
         assertEquals(403, refused.statusCode());
         assertTrue(refused.awsErrorDetails().errorMessage().contains("sts:SetSourceIdentity"), refused.getMessage());
 
@@ -268,12 +269,12 @@ class StsRegisteredOidcProviderIntegrationTest {
                 .assumeRolePolicyDocument(trust)).role();
         try {
             AssumeRoleWithWebIdentityResponse response = assume(permitting, token(issuer, "sts.amazonaws.com",
-                    privateKey, KEY_ID, sourceIdentity(TextNode.valueOf("Admin"))));
+                    privateKey, KEY_ID, sourceIdentity(StringNode.valueOf("Admin"))));
             assertEquals("Admin", response.sourceIdentity());
             assertEquals(Map.of("aws:SourceIdentity", "Admin"),
                     iamService.callerCarriedKeys(response.credentials().accessKeyId()));
             StsException other = assertThrows(StsException.class, () -> assume(permitting, token(issuer,
-                    "sts.amazonaws.com", privateKey, KEY_ID, sourceIdentity(TextNode.valueOf("Other")))));
+                    "sts.amazonaws.com", privateKey, KEY_ID, sourceIdentity(StringNode.valueOf("Other")))));
             assertEquals(403, other.statusCode());
         } finally {
             iam.deleteRole(b -> b.roleName(permitting.roleName()));
@@ -286,7 +287,7 @@ class StsRegisteredOidcProviderIntegrationTest {
      */
     @Test
     void aSourceIdentityClaimThatIsNotOneValidStringIsRefused() throws Exception {
-        for (JsonNode value : List.of(objectMapper.createArrayNode().add("Admin"), TextNode.valueOf("bad identity"))) {
+        for (JsonNode value : List.of(objectMapper.createArrayNode().add("Admin"), StringNode.valueOf("bad identity"))) {
             StsException refused = assertThrows(StsException.class, () -> assume(token(issuer, "sts.amazonaws.com",
                     privateKey, KEY_ID, sourceIdentity(value))));
             assertEquals(400, refused.statusCode());
@@ -341,6 +342,76 @@ class StsRegisteredOidcProviderIntegrationTest {
             iam.deleteRole(b -> b.roleName(requiring.roleName()));
             iam.deleteRole(b -> b.roleName(excluding.roleName()));
         }
+    }
+
+    /**
+     * A token's {@code oaud} key holds every audience its {@code aud} lists, whether or not it sets {@code azp}, while
+     * its {@code aud} key holds the one audience it was accepted for: a trust policy denying a token that lists another
+     * client refuses the token listing it beside the accepted one, and allows a token listing the accepted one alone.
+     */
+    @Test
+    void theOriginalAudienceKeyHoldsEveryAudienceTheTokenLists() throws Exception {
+        String host = issuer.substring("https://".length());
+        String federated = "\"Principal\":{\"Federated\":\"" + providerArn + "\"},"
+                + "\"Action\":\"sts:AssumeRoleWithWebIdentity\",";
+        String trust = "{\"Version\":\"2012-10-17\",\"Statement\":[{\"Effect\":\"Allow\"," + federated
+                + "\"Condition\":{\"StringEquals\":{\"" + host + ":aud\":\"sts.amazonaws.com\"}}},"
+                + "{\"Effect\":\"Deny\"," + federated + "\"Condition\":{\"ForAnyValue:StringEquals\":{\"" + host
+                + ":oaud\":\"web-client\"}}}]}";
+        Role role = iam.createRole(b -> b.roleName("web-oaud-" + UUID.randomUUID().toString().substring(0, 8))
+                .assumeRolePolicyDocument(trust)).role();
+        try {
+            ObjectNode listing = objectMapper.createObjectNode();
+            listing.putArray("aud").add("web-client").add("sts.amazonaws.com");
+            StsException refused = assertThrows(StsException.class, () -> assume(role, token(issuer,
+                    "sts.amazonaws.com", privateKey, KEY_ID, listing)));
+            assertEquals(403, refused.statusCode());
+            assertEquals("sts.amazonaws.com", assume(role, token(issuer, "sts.amazonaws.com", privateKey)).audience());
+        } finally {
+            iam.deleteRole(b -> b.roleName(role.roleName()));
+        }
+    }
+
+    /**
+     * A token's claims are the keys the IAM User Guide's Default mapping gives them. A token setting {@code azp}, as a
+     * hybrid app's does, is accepted for that client ID, which the provider lists, whatever its {@code aud}, and its
+     * keys are those of the guide's example: "The azp field value matches the accounts.google.com:aud condition key
+     * value", while "the Google ID Token aud field value matches only the accounts.google.com:oaud condition key
+     * value". Its {@code email} is read as the claim gives it, and its {@code amr}, which the guide says "is
+     * multivalued", with a set operator. A token whose {@code azp} the provider does not list is refused though its
+     * {@code aud} is listed, and one passing another email is refused by the trust policy.
+     */
+    @Test
+    void aTokensClaimsAreTheKeysTheGuidesDefaultMappingGivesThem() throws Exception {
+        String host = issuer.substring("https://".length());
+        String trust = "{\"Version\":\"2012-10-17\",\"Statement\":[{\"Effect\":\"Allow\",\"Principal\":{"
+                + "\"Federated\":\"" + providerArn + "\"},\"Action\":\"sts:AssumeRoleWithWebIdentity\","
+                + "\"Condition\":{\"StringEquals\":{\"" + host + ":aud\":\"sts.amazonaws.com\",\"" + host
+                + ":oaud\":\"web-client\",\"" + host + ":email\":\"dev@example.test\"},"
+                + "\"ForAnyValue:StringEquals\":{\"" + host + ":amr\":\"authenticated\"}}}]}";
+        Role mapped = iam.createRole(b -> b.roleName("web-claims-" + UUID.randomUUID().toString().substring(0, 8))
+                .assumeRolePolicyDocument(trust)).role();
+        try {
+            assertEquals("sts.amazonaws.com", assume(mapped, token(issuer, "web-client", privateKey, KEY_ID,
+                    claims("sts.amazonaws.com", "dev@example.test"))).audience());
+            StsException otherAzp = assertThrows(StsException.class, () -> assume(mapped, token(issuer,
+                    "sts.amazonaws.com", privateKey, KEY_ID, claims("web-client", "dev@example.test"))));
+            assertEquals("InvalidIdentityToken", otherAzp.awsErrorDetails().errorCode());
+            StsException otherEmail = assertThrows(StsException.class, () -> assume(mapped, token(issuer,
+                    "web-client", privateKey, KEY_ID, claims("sts.amazonaws.com", "ops@example.test"))));
+            assertEquals(403, otherEmail.statusCode());
+        } finally {
+            iam.deleteRole(b -> b.roleName(mapped.roleName()));
+        }
+    }
+
+    /** A hybrid app's claims: {@code azp}, an authenticated {@code amr} and {@code email}. */
+    private ObjectNode claims(String azp, String email) {
+        ObjectNode claims = objectMapper.createObjectNode();
+        claims.put("azp", azp);
+        claims.putArray("amr").add("authenticated").add("accounts.google.com");
+        claims.put("email", email);
+        return claims;
     }
 
     private Role audienceRole(String host, String operator) {

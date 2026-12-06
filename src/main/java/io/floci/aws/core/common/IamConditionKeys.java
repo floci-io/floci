@@ -1,7 +1,6 @@
 package io.floci.aws.core.common;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
+import tools.jackson.databind.JsonNode;
 
 import java.util.HashSet;
 import java.util.LinkedHashMap;
@@ -50,7 +49,7 @@ final class IamConditionKeys {
 
     private static final Table TABLE = VendoredResources.read(
             "aws/iam-condition-keys.json", "IAM condition keys", input -> {
-                JsonNode document = new ObjectMapper().readTree(input);
+                JsonNode document = JacksonConfig.jsonMapper().readTree(input);
                 return new Table(section(document.path("read"), entry -> text(entry, "member")),
                         section(document.path("fromTarget"), entry -> text(entry, "target")),
                         section(document.path("fromResource"), entry -> new Resource(text(entry, "type"),
@@ -108,10 +107,10 @@ final class IamConditionKeys {
     }
 
     private static String text(JsonNode entry, String field) {
-        if (!entry.path(field).isTextual()) {
+        if (!entry.path(field).isString()) {
             throw new IllegalStateException("Malformed IAM condition key entry: " + entry);
         }
-        return entry.get(field).asText();
+        return JsonNodes.asText(entry.get(field));
     }
 
     /** Each condition key a request for {@code action} carries, to the member that holds it; empty when none. */

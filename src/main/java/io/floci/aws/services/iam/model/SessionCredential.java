@@ -107,6 +107,13 @@ public class SessionCredential {
      * for a session minted with none and for one stored before Floci recorded them.
      */
     private Map<String, String> carriedKeys = new LinkedHashMap<>();
+    /**
+     * The identity provider a web identity session was opened through, as CloudTrail names it in
+     * {@code webIdFederationData.federatedProvider}: the IAM OIDC identity provider's ARN when the
+     * role's account has one for the token's issuer, and the issuer's name otherwise. Null for every
+     * other session, and for one stored before Floci recorded it.
+     */
+    private String webIdentityProvider;
 
     public SessionCredential() {}
 
@@ -254,5 +261,13 @@ public class SessionCredential {
 
     public void setCarriedKeys(Map<String, String> carriedKeys) {
         this.carriedKeys = carriedKeys == null ? new LinkedHashMap<>() : new LinkedHashMap<>(carriedKeys);
+    }
+
+    public String getWebIdentityProvider() {
+        return webIdentityProvider;
+    }
+
+    public void setWebIdentityProvider(String webIdentityProvider) {
+        this.webIdentityProvider = webIdentityProvider;
     }
 }

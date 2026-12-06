@@ -1,11 +1,11 @@
 package io.floci.aws.services.iam;
 
-import com.fasterxml.jackson.databind.node.ObjectNode;
 import jakarta.ws.rs.core.MultivaluedHashMap;
 import jakarta.ws.rs.core.MultivaluedMap;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
+import tools.jackson.databind.node.ObjectNode;
 
 import static org.hamcrest.MatcherAssert.assertThat;
 import static org.hamcrest.Matchers.equalTo;
@@ -29,13 +29,13 @@ class IamCloudTrailShapesTest {
                 "Version", "2010-05-08", "RoleName", "ops", "AssumeRolePolicyDocument", "{\"Version\":\"2012-10-17\"}",
                 "MaxSessionDuration", "7200", "Tags.member.1.Key", "team", "Tags.member.1.Value", "it",
                 "Tags.member.2.Key", "env", "Tags.member.2.Value", "prod"));
-        assertThat(read.path("roleName").asText(), equalTo("ops"));
-        assertThat(read.path("assumeRolePolicyDocument").asText(), equalTo("{\"Version\":\"2012-10-17\"}"));
+        assertThat(read.path("roleName").asString(), equalTo("ops"));
+        assertThat(read.path("assumeRolePolicyDocument").asString(), equalTo("{\"Version\":\"2012-10-17\"}"));
         assertThat(read.path("maxSessionDuration").isNumber(), equalTo(true));
         assertThat(read.path("maxSessionDuration").asInt(), equalTo(7200));
         assertThat(read.path("tags").size(), equalTo(2));
-        assertThat(read.path("tags").get(1).path("key").asText(), equalTo("env"));
-        assertThat(read.path("tags").get(1).path("value").asText(), equalTo("prod"));
+        assertThat(read.path("tags").get(1).path("key").asString(), equalTo("env"));
+        assertThat(read.path("tags").get(1).path("value").asString(), equalTo("prod"));
         assertThat(read.has("action"), equalTo(false));
         assertThat(read.has("version"), equalTo(false));
     }
@@ -44,9 +44,9 @@ class IamCloudTrailShapesTest {
     void aListOfStringsIsAnArrayOfThem() {
         ObjectNode read = SHAPES.requestParameters("UntagUser", params("Action", "UntagUser",
                 "UserName", "alice", "TagKeys.member.1", "team", "TagKeys.member.2", "env"));
-        assertThat(read.path("userName").asText(), equalTo("alice"));
+        assertThat(read.path("userName").asString(), equalTo("alice"));
         assertThat(read.path("tagKeys").size(), equalTo(2));
-        assertThat(read.path("tagKeys").get(0).asText(), equalTo("team"));
+        assertThat(read.path("tagKeys").get(0).asString(), equalTo("team"));
     }
 
     @Test
@@ -60,7 +60,7 @@ class IamCloudTrailShapesTest {
         ObjectNode read = SHAPES.requestParameters("CreateLoginProfile", params("Action", "CreateLoginProfile",
                 "UserName", "alice", "Password", "s3cr3t-P@ss", "PasswordResetRequired", "true"));
         assertThat(read.has("password"), equalTo(false));
-        assertThat(read.path("userName").asText(), equalTo("alice"));
+        assertThat(read.path("userName").asString(), equalTo("alice"));
         assertThat(read.path("passwordResetRequired").isBoolean(), equalTo(true));
     }
 
@@ -81,9 +81,9 @@ class IamCloudTrailShapesTest {
                   <ResponseMetadata><RequestId>7a62c49f-347e-4fc4-9331-6e8eEXAMPLE</RequestId></ResponseMetadata>
                 </CreateAccessKeyResponse>""";
         ObjectNode result = SHAPES.result("CreateAccessKey", xml);
-        assertThat(result.path("accessKey").path("accessKeyId").asText(), equalTo("AKIAIOSFODNN7EXAMPLE"));
+        assertThat(result.path("accessKey").path("accessKeyId").asString(), equalTo("AKIAIOSFODNN7EXAMPLE"));
         assertThat(result.path("accessKey").has("secretAccessKey"), equalTo(false));
-        assertThat(result.path("accessKey").path("createDate").asText(), equalTo("Jul 19, 2023 9:25:09 PM"));
+        assertThat(result.path("accessKey").path("createDate").asString(), equalTo("Jul 19, 2023 9:25:09 PM"));
     }
 
     @Test
@@ -100,7 +100,7 @@ class IamCloudTrailShapesTest {
         ObjectNode credential = (ObjectNode) SHAPES.result("CreateServiceSpecificCredential", xml)
                 .path("serviceSpecificCredential");
         assertThat(credential.has("servicePassword"), equalTo(false));
-        assertThat(credential.path("serviceUserName").asText(), equalTo("alice-at-123456789012"));
+        assertThat(credential.path("serviceUserName").asString(), equalTo("alice-at-123456789012"));
     }
 
     @ParameterizedTest
@@ -125,8 +125,8 @@ class IamCloudTrailShapesTest {
         assertThat(policy.path("attachmentCount").isNumber(), equalTo(true));
         assertThat(policy.path("permissionsBoundaryUsageCount").isNumber(), equalTo(true));
         assertThat(policy.path("isAttachable").isBoolean(), equalTo(true));
-        assertThat(policy.path("defaultVersionId").asText(), equalTo("v1"));
-        assertThat(policy.path("description").isTextual(), equalTo(true));
+        assertThat(policy.path("defaultVersionId").asString(), equalTo("v1"));
+        assertThat(policy.path("description").isString(), equalTo(true));
     }
 
     @Test
@@ -142,8 +142,8 @@ class IamCloudTrailShapesTest {
                   <Tags><member><Key>a</Key><Value>1</Value></member></Tags>
                 </Role></CreateRoleResult></CreateRoleResponse>""";
         ObjectNode role = (ObjectNode) SHAPES.result("CreateRole", listed).path("role");
-        assertThat(role.path("tags").get(0).path("key").asText(), equalTo("a"));
-        assertThat(role.path("tags").get(0).path("value").asText(), equalTo("1"));
+        assertThat(role.path("tags").get(0).path("key").asString(), equalTo("a"));
+        assertThat(role.path("tags").get(0).path("value").asString(), equalTo("1"));
         assertThat(role.path("maxSessionDuration").isNumber(), equalTo(true));
     }
 }

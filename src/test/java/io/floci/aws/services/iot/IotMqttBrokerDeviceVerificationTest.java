@@ -1,12 +1,11 @@
 package io.floci.aws.services.iot;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.config.FlociCertificateAuthority;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.Pem;
+import io.floci.aws.core.common.tls.TlsKeyAlgorithm;
 import io.floci.aws.services.acm.CertificateGenerator;
-import io.floci.aws.services.acm.model.KeyAlgorithm;
 import io.floci.aws.services.iot.IotService.RegisteredDevice;
 import io.floci.aws.services.iot.model.IotCertificate;
 import io.floci.aws.testing.ParallelLocks;
@@ -31,6 +30,7 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.api.parallel.ResourceLock;
 import org.mockito.ArgumentCaptor;
+import tools.jackson.databind.JsonNode;
 
 import javax.net.ssl.KeyManager;
 import javax.net.ssl.KeyManagerFactory;
@@ -94,7 +94,7 @@ class IotMqttBrokerDeviceVerificationTest {
     static void keyMaterial(@TempDir Path dir) {
         vertx = Vertx.vertx();
         ca = FlociCertificateAuthority.loadOrCreate(dir);
-        serverLeaf = ca.issueServerCertificate("localhost", List.of("localhost", "127.0.0.1"), KeyAlgorithm.RSA_2048, null);
+        serverLeaf = ca.issueServerCertificate("localhost", List.of("localhost", "127.0.0.1"), TlsKeyAlgorithm.RSA_2048, null);
         deviceLeaf = ca.issueClientCertificate("device");
         otherLeaf = ca.issueClientCertificate("other");
     }
@@ -213,8 +213,8 @@ class IotMqttBrokerDeviceVerificationTest {
         JsonNode disconnected = publishedEvent("$aws/events/presence/disconnected/sensor-1");
         assertEquals(List.of("clientId", "timestamp", "eventType", "sessionIdentifier", "principalIdentifier",
                 "versionNumber", "ipAddress"), fieldNames(connected));
-        assertEquals(device.certificate().getCertificateId(), connected.get("principalIdentifier").asText());
-        assertEquals(device.certificate().getCertificateId(), disconnected.get("principalIdentifier").asText());
+        assertEquals(device.certificate().getCertificateId(), connected.get("principalIdentifier").asString());
+        assertEquals(device.certificate().getCertificateId(), disconnected.get("principalIdentifier").asString());
     }
 
     /**
@@ -367,12 +367,12 @@ class IotMqttBrokerDeviceVerificationTest {
     private JsonNode publishedEvent(String topic) throws IOException {
         ArgumentCaptor<byte[]> payload = ArgumentCaptor.forClass(byte[].class);
         verify(service, timeout(10_000)).publish(eq(topic), payload.capture(), eq(false), eq(0), isNull(), eq("sensor-1"), any());
-        return new ObjectMapper().readTree(payload.getValue());
+        return JacksonConfig.jsonMapper().readTree(payload.getValue());
     }
 
     private static List<String> fieldNames(JsonNode node) {
         List<String> names = new ArrayList<>();
-        node.fieldNames().forEachRemaining(names::add);
+        node.propertyNames().iterator().forEachRemaining(names::add);
         return names;
     }
 

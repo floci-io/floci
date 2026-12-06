@@ -1,8 +1,7 @@
 package io.floci.aws.services.dynamodb.backend;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.resource.ExplorerResource;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.services.dynamodb.backend.DynamoDbItemAccess.ScanPage;
@@ -24,6 +23,8 @@ import org.junit.jupiter.api.parallel.ResourceAccessMode;
 import org.junit.jupiter.api.parallel.ResourceLock;
 import org.mockito.ArgumentCaptor;
 import org.mockito.InOrder;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
 
 import java.io.IOException;
 import java.net.ConnectException;
@@ -65,7 +66,9 @@ class DynamoDbLocalBackendTest {
     private static final String STREAM_RESOURCE = "table/orders/stream/2026-09-27T00:03:07.048";
     private static final String REPLICAS_UNSUPPORTED = "Replicas are not supported by the DynamoDB Local backend";
 
-    private final ObjectMapper mapper = new ObjectMapper().findAndRegisterModules();
+    private final ObjectMapper mapper = JacksonConfig.jsonMapperBuilder()
+            .findAndAddModules()
+            .build();
     private final DynamoDbLocalClient client = mock(DynamoDbLocalClient.class);
     private final KinesisService kinesisService = mock(KinesisService.class);
     private final AccountAwareStorageBackend<Map<String, String>> tags =
@@ -149,7 +152,7 @@ class DynamoDbLocalBackendTest {
 
         JsonNode requestItems = sent("BatchWriteItem").path("RequestItems");
         List<String> names = new ArrayList<>();
-        requestItems.fieldNames().forEachRemaining(names::add);
+        requestItems.propertyNames().iterator().forEachRemaining(names::add);
         assertEquals(List.of("orders", "users"), names);
         assertEquals(json("[{\"PutRequest\":{\"Item\":{\"pk\":{\"S\":\"a\"}}}}]"), requestItems.path("orders"));
     }
@@ -165,9 +168,9 @@ class DynamoDbLocalBackendTest {
                 + "{\"Delete\":{\"TableName\":\"audit\",\"Key\":{\"pk\":{\"S\":\"c\"}}}}]}");
 
         JsonNode items = sent("TransactWriteItems").path("TransactItems");
-        assertEquals("orders", items.path(0).path("Put").path("TableName").asText());
-        assertEquals("users", items.path(1).path("ConditionCheck").path("TableName").asText());
-        assertEquals("audit", items.path(2).path("Delete").path("TableName").asText());
+        assertEquals("orders", items.path(0).path("Put").path("TableName").asString());
+        assertEquals("users", items.path(1).path("ConditionCheck").path("TableName").asString());
+        assertEquals("audit", items.path(2).path("Delete").path("TableName").asString());
     }
 
     @Test
@@ -209,7 +212,7 @@ class DynamoDbLocalBackendTest {
 
         Reply reply = execute("CreateTable", "{\"TableName\":\"" + ORDERS_ARN + "\"}");
 
-        assertEquals(ORDERS_ARN, sent("CreateTable").path("TableName").asText());
+        assertEquals(ORDERS_ARN, sent("CreateTable").path("TableName").asString());
         assertEquals(400, reply.status());
     }
 
@@ -219,7 +222,7 @@ class DynamoDbLocalBackendTest {
 
         execute(Api.DYNAMODB_STREAMS, "DescribeStream", "{\"StreamArn\":\"" + PUBLIC + STREAM_RESOURCE + "\"}");
 
-        assertEquals(LOCAL + STREAM_RESOURCE, sent(Api.DYNAMODB_STREAMS, "DescribeStream").path("StreamArn").asText());
+        assertEquals(LOCAL + STREAM_RESOURCE, sent(Api.DYNAMODB_STREAMS, "DescribeStream").path("StreamArn").asString());
     }
 
     @Test
@@ -231,8 +234,8 @@ class DynamoDbLocalBackendTest {
                 "{\"ExclusiveStartStreamArn\":\"" + PUBLIC + STREAM_RESOURCE + "\"}");
 
         assertEquals(LOCAL + STREAM_RESOURCE,
-                sent(Api.DYNAMODB_STREAMS, "ListStreams").path("ExclusiveStartStreamArn").asText());
-        assertEquals(PUBLIC + STREAM_RESOURCE, reply.body().path("LastEvaluatedStreamArn").asText());
+                sent(Api.DYNAMODB_STREAMS, "ListStreams").path("ExclusiveStartStreamArn").asString());
+        assertEquals(PUBLIC + STREAM_RESOURCE, reply.body().path("LastEvaluatedStreamArn").asString());
     }
 
     @Test
@@ -259,9 +262,9 @@ class DynamoDbLocalBackendTest {
 
         JsonNode table = execute("DescribeTable", "{\"TableName\":\"orders\"}").body().path("Table");
 
-        assertEquals(ORDERS_ARN, table.path("TableArn").asText());
-        assertEquals(ORDERS_ARN + "/index/g", table.path("GlobalSecondaryIndexes").path(0).path("IndexArn").asText());
-        assertEquals(PUBLIC + STREAM_RESOURCE, table.path("LatestStreamArn").asText());
+        assertEquals(ORDERS_ARN, table.path("TableArn").asString());
+        assertEquals(ORDERS_ARN + "/index/g", table.path("GlobalSecondaryIndexes").path(0).path("IndexArn").asString());
+        assertEquals(PUBLIC + STREAM_RESOURCE, table.path("LatestStreamArn").asString());
     }
 
     @Test
@@ -272,7 +275,7 @@ class DynamoDbLocalBackendTest {
         Reply reply = execute("DescribeTable", "{\"TableName\":\"orders\"}");
 
         assertEquals("Requested resource not found: Table: " + ORDERS_ARN + " not found",
-                reply.body().path("message").asText());
+                reply.body().path("message").asString());
     }
 
     @Test
@@ -282,7 +285,7 @@ class DynamoDbLocalBackendTest {
 
         Reply reply = execute(Api.DYNAMODB_STREAMS, "GetRecords", "{\"ShardIterator\":\"it\"}");
 
-        assertEquals(REGION, reply.body().path("Records").path(0).path("awsRegion").asText());
+        assertEquals(REGION, reply.body().path("Records").path(0).path("awsRegion").asString());
     }
 
     @Test
@@ -294,10 +297,10 @@ class DynamoDbLocalBackendTest {
         Reply reply = execute(Api.DYNAMODB_STREAMS, "GetRecords", "{\"ShardIterator\":\"it\"}");
 
         JsonNode record = reply.body().path("Records").path(0);
-        assertEquals("REMOVE", record.path("eventName").asText());
+        assertEquals("REMOVE", record.path("eventName").asString());
         assertEquals(json("{\"Type\":\"Service\",\"PrincipalId\":\"dynamodb.amazonaws.com\"}"),
                 record.path("userIdentity"));
-        assertEquals("a", record.path("dynamodb").path("OldImage").path("pk").path("S").asText());
+        assertEquals("a", record.path("dynamodb").path("OldImage").path("pk").path("S").asString());
     }
 
     @Test

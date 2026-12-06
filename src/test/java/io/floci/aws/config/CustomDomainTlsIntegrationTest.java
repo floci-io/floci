@@ -1,6 +1,5 @@
 package io.floci.aws.config;
 
-import com.fasterxml.jackson.databind.JsonNode;
 import io.floci.aws.testing.RestAssuredJsonUtils;
 import io.quarkus.test.junit.QuarkusTest;
 import io.quarkus.test.junit.TestProfile;
@@ -8,6 +7,7 @@ import io.restassured.http.ContentType;
 import org.eclipse.microprofile.config.inject.ConfigProperty;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
+import tools.jackson.databind.JsonNode;
 
 import javax.net.ssl.SNIHostName;
 import javax.net.ssl.SSLContext;
@@ -61,9 +61,9 @@ class CustomDomainTlsIntegrationTest {
     void customDomainsAreServedUnderTheAcmChainAsSoonAsTheyExist() throws Exception {
         JsonNode requested = awsActionJson("CertificateManager", "RequestCertificate",
                 "{\"DomainName\": \"*.custom-domain-it.localhost.floci.io\", \"ValidationMethod\": \"DNS\"}");
-        String certificateArn = requested.path("CertificateArn").asText();
+        String certificateArn = requested.path("CertificateArn").asString();
         String chain = awsActionJson("CertificateManager", "GetCertificate",
-                "{\"CertificateArn\": \"" + certificateArn + "\"}").path("CertificateChain").asText();
+                "{\"CertificateArn\": \"" + certificateArn + "\"}").path("CertificateChain").asString();
         assertTrue(chain.contains("BEGIN CERTIFICATE"), chain);
 
         for (String domain : List.of(API_DOMAIN, IOT_DOMAIN, AUTH_DOMAIN)) {
@@ -79,10 +79,10 @@ class CustomDomainTlsIntegrationTest {
                 .body("{\"domainName\":\"" + IOT_DOMAIN + "\",\"serverCertificateArns\":[\"" + certificateArn + "\"]}")
                 .when().post("/domainConfigurations/custom-domain-it").then().statusCode(200);
         String poolId = cognitoJson("CreateUserPool", "{\"PoolName\": \"custom-domain-it\"}")
-                .path("UserPool").path("Id").asText();
+                .path("UserPool").path("Id").asString();
         JsonNode created = cognitoJson("CreateUserPoolDomain", "{\"Domain\": \"" + AUTH_DOMAIN + "\", \"UserPoolId\": \""
                 + poolId + "\", \"CustomDomainConfig\": {\"CertificateArn\": \"" + certificateArn + "\"}}");
-        assertTrue(created.path("CloudFrontDomain").asText().endsWith(".cloudfront.net"), created.toString());
+        assertTrue(created.path("CloudFrontDomain").asString().endsWith(".cloudfront.net"), created.toString());
 
         for (String domain : List.of(API_DOMAIN, IOT_DOMAIN, AUTH_DOMAIN)) {
             X509Certificate served = handshake(chain, domain, true);

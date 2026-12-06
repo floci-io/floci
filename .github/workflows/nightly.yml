@@ -6,7 +6,7 @@ name: Nightly
 # org have reached several hours. The schedule is a target, not a guarantee.
 # Can also be triggered manually.
 #
-# Published tags:
+# Published tags, on Docker Hub and, copied by digest, on public.ecr.aws/floci/floci:
 #   Native:  floci/floci:nightly   floci/floci:nightly-mmddyyyy
 #   Compat:  floci/floci:nightly-compat   floci/floci:nightly-mmddyyyy-compat
 #
@@ -230,7 +230,9 @@ jobs:
         with:
           registry-type: public
 
+      # Docker Hub only: the step after the pushes copies each image to public ECR by digest.
       - name: Build and push native nightly image
+        id: native
         uses: ./.github/actions/push-zstd-image
         with:
           source-date-epoch: ${{ steps.source_date.outputs.epoch }}
@@ -239,8 +241,6 @@ jobs:
           tags: |
             floci/floci:nightly
             floci/floci:nightly-${{ needs.prepare.outputs.version }}
-            public.ecr.aws/floci/floci:nightly
-            public.ecr.aws/floci/floci:nightly-${{ needs.prepare.outputs.version }}
           build-args: |
             VERSION=nightly-${{ needs.prepare.outputs.version }}
           labels: |
@@ -252,6 +252,7 @@ jobs:
             vcs-ref=${{ github.sha }}
 
       - name: Build and push compat nightly image
+        id: compat
         uses: ./.github/actions/push-zstd-image
         with:
           source-date-epoch: ${{ steps.source_date.outputs.epoch }}
@@ -260,8 +261,6 @@ jobs:
           tags: |
             floci/floci:nightly-compat
             floci/floci:nightly-${{ needs.prepare.outputs.version }}-compat
-            public.ecr.aws/floci/floci:nightly-compat
-            public.ecr.aws/floci/floci:nightly-${{ needs.prepare.outputs.version }}-compat
           build-args: |
             VERSION=nightly-${{ needs.prepare.outputs.version }}
           labels: |
@@ -271,3 +270,14 @@ jobs:
             version=nightly-${{ needs.prepare.outputs.version }}
             build-date=${{ steps.created.outputs.created }}
             vcs-ref=${{ github.sha }}
+
+      # Runs when either push produced a digest, so a failed compat push still leaves the native
+      # nightly on public ECR. It copies from Docker Hub by digest, so both registries serve the
+      # same image.
+      - name: Copy the images to public ECR by digest
+        if: ${{ !cancelled() && (steps.native.outputs.digest != '' || steps.compat.outputs.digest != '') }}
+        env:
+          VERSION: ${{ needs.prepare.outputs.version }}
+          NATIVE_DIGEST: ${{ steps.native.outputs.digest }}
+          COMPAT_DIGEST: ${{ steps.compat.outputs.digest }}
+        run: .github/scripts/nightly-images-mirror.sh

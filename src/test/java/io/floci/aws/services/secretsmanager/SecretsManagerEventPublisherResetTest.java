@@ -1,11 +1,10 @@
 package io.floci.aws.services.secretsmanager;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ObjectNode;
 import io.floci.aws.core.common.AccountResolver;
 import io.floci.aws.core.common.ContainerTeardown;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.Resettable;
-import io.floci.aws.core.storage.StorageFactory;
+import io.floci.aws.core.storage.base.StorageFactory;
 import io.floci.aws.lifecycle.EmulatorInfoController;
 import io.floci.aws.services.cloudtrail.CloudTrailService;
 import io.floci.aws.services.eventbridge.EventBridgeService;
@@ -13,6 +12,8 @@ import jakarta.enterprise.inject.Instance;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.util.ArrayDeque;
 import java.util.Deque;
@@ -34,7 +35,7 @@ class SecretsManagerEventPublisherResetTest {
     private static final String ACCOUNT = "661100000003";
     private static final String REGION = "us-east-1";
     private static final String ARN = "arn:aws:secretsmanager:us-east-1:661100000003:secret:example";
-    private final ObjectMapper mapper = new ObjectMapper();
+    private final ObjectMapper mapper = JacksonConfig.jsonMapper();
     private final CloudTrailService trails = mock(CloudTrailService.class);
     private final EventBridgeService events = mock(EventBridgeService.class);
     private final StorageFactory storage = mock(StorageFactory.class);
@@ -47,7 +48,7 @@ class SecretsManagerEventPublisherResetTest {
         when(trails.emitManagementEvent(any())).thenAnswer(call -> {
             CloudTrailService.ManagementEventInput input = call.getArgument(0);
             return Optional.of(mapper.createObjectNode().put("recipientAccountId", ACCOUNT).put("awsRegion", REGION)
-                    .put("eventID", input.requestParameters().path("clientRequestToken").asText()));
+                    .put("eventID", input.requestParameters().path("clientRequestToken").asString()));
         });
     }
 
@@ -79,7 +80,7 @@ class SecretsManagerEventPublisherResetTest {
         CountDownLatch fresh = new CountDownLatch(1);
         List<String> stored = new CopyOnWriteArrayList<>();
         doAnswer(call -> {
-            String id = mapper.readTree((String) call.getArgument(2)).path("eventID").asText();
+            String id = mapper.readTree((String) call.getArgument(2)).path("eventID").asString();
             if (id.startsWith("active-")) {
                 active.countDown();
                 assertTrue(release.await(5, TimeUnit.SECONDS), "blocked targets must be released by the test");

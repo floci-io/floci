@@ -12,22 +12,17 @@ import io.floci.aws.core.common.docker.CurrentContainerNetworkResolver;
 import io.floci.aws.core.common.docker.HostBlindPortAllocator;
 import io.floci.aws.core.common.docker.PortAllocator;
 import io.floci.aws.core.common.docker.SidecarHealthHelper;
-import io.floci.aws.testing.TestImages;
+import io.floci.aws.testing.DockerAvailability;
 import io.quarkus.test.junit.QuarkusTest;
 import jakarta.inject.Inject;
 import org.junit.jupiter.api.Assumptions;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
-import org.mockito.Mockito;
-
-import java.util.Optional;
-import java.util.UUID;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
-import static org.mockito.Mockito.when;
 
 /**
  * Several emulators sharing one Docker daemon and one ECR port range, whose allocators cannot see
@@ -60,7 +55,8 @@ class EcrRegistryPortConflictDockerIntegrationTest {
 
     @BeforeEach
     void requireDocker() {
-        Assumptions.assumeTrue(isDockerAvailable(), "Docker daemon must be available for the ECR port conflict test");
+        Assumptions.assumeTrue(DockerAvailability.answers(dockerClient),
+                "Docker daemon must be available for the ECR port conflict test");
     }
 
     @Test
@@ -106,19 +102,7 @@ class EcrRegistryPortConflictDockerIntegrationTest {
     }
 
     private static EmulatorConfig config(int basePort) {
-        EmulatorConfig config = Mockito.mock(EmulatorConfig.class, Mockito.RETURNS_DEEP_STUBS);
-        when(config.docker().resourceNamespace())
-                .thenReturn(Optional.of("ecrport" + UUID.randomUUID().toString().substring(0, 8)));
-        // Empty host-persistent-path selects a named volume, which memory mode removes on shutdown.
-        when(config.storage().hostPersistentPath()).thenReturn("");
-        when(config.storage().mode()).thenReturn("memory");
-        when(config.services().ecr().enabled()).thenReturn(true);
-        when(config.services().ecr().registryContainerName()).thenReturn("ecr-registry");
-        when(config.services().ecr().registryImage()).thenReturn(TestImages.REGISTRY);
-        when(config.services().ecr().registryBasePort()).thenReturn(basePort);
-        when(config.services().ecr().registryMaxPort()).thenReturn(basePort + 1);
-        when(config.services().ecr().dockerNetwork()).thenReturn(Optional.empty());
-        return config;
+        return EcrRegistryTestConfig.memoryRegistry("ecrport", basePort, basePort + 1);
     }
 
     private int freePortPair() {
@@ -128,15 +112,5 @@ class EcrRegistryPortConflictDockerIntegrationTest {
             port = next;
         }
         return port;
-    }
-
-    private boolean isDockerAvailable() {
-        try {
-            dockerClient.pingCmd().exec();
-            return true;
-        } catch (Exception ignored) {
-            // The assumption in requireDocker reports Docker as unavailable.
-            return false;
-        }
     }
 }

@@ -1,13 +1,14 @@
 package io.floci.aws.services.apigateway;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
+import io.floci.aws.core.common.JacksonConfig;
 import io.quarkus.test.junit.QuarkusTest;
 import io.restassured.http.ContentType;
 import org.junit.jupiter.api.MethodOrderer;
 import org.junit.jupiter.api.Order;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.TestMethodOrder;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
 
 import static io.restassured.RestAssured.given;
 import static org.hamcrest.Matchers.equalTo;
@@ -33,7 +34,7 @@ import static org.junit.jupiter.api.Assertions.assertNotNull;
 @TestMethodOrder(MethodOrderer.OrderAnnotation.class)
 class ApiGatewayOpenApiAnyMethodImportTest {
 
-    private static final ObjectMapper mapper = new ObjectMapper();
+    private static final ObjectMapper mapper = JacksonConfig.jsonMapper();
     private static String apiId;
     private static String anyResourceId;
 
@@ -87,7 +88,7 @@ class ApiGatewayOpenApiAnyMethodImportTest {
                 .extract().body().asString();
 
         JsonNode node = mapper.readTree(body);
-        apiId = node.get("id").asText();
+        apiId = node.get("id").asString();
     }
 
     @Test
@@ -103,8 +104,8 @@ class ApiGatewayOpenApiAnyMethodImportTest {
 
         JsonNode resources = mapper.readTree(body).get("item");
         for (JsonNode r : resources) {
-            if ("/echo".equals(r.get("path").asText())) {
-                anyResourceId = r.get("id").asText();
+            if ("/echo".equals(r.get("path").asString())) {
+                anyResourceId = r.get("id").asString();
             }
         }
         assertNotNull(anyResourceId, "Should have /echo resource");
@@ -159,7 +160,7 @@ class ApiGatewayOpenApiAnyMethodImportTest {
                     .statusCode(200)
                     .extract().body().asString();
             JsonNode node = mapper.readTree(responseBody);
-            assertEquals("any", node.get("matched").asText(), verb + " should hit the imported ANY method");
+            assertEquals("any", node.get("matched").asString(), verb + " should hit the imported ANY method");
         }
     }
 
@@ -408,8 +409,8 @@ class ApiGatewayOpenApiAnyMethodImportTest {
                 .statusCode(200)
                 .extract().body().asString();
         for (JsonNode resource : mapper.readTree(body).get("item")) {
-            if (path.equals(resource.get("path").asText())) {
-                return resource.get("id").asText();
+            if (path.equals(resource.get("path").asString())) {
+                return resource.get("id").asString();
             }
         }
         throw new AssertionError("No resource with path " + path + " in " + body);

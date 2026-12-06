@@ -88,10 +88,14 @@ final class AthenaSidecarFixture implements AutoCloseable {
         return new GlueViewDdlBuilder(glue, s3Service);
     }
 
-    /** Runs {@code sql} with the views Athena builds for it, each value as text ({@code "null"} for NULL). */
+    /**
+     * Runs {@code sql} with the function macros and the views Athena builds for it, each value as text
+     * ({@code "null"} for NULL).
+     */
     List<Map<String, String>> query(String sql) {
         List<Map<String, String>> rows = new ArrayList<>();
-        for (Map<String, Object> row : duck.query(sql, builder().build(null, sql))) {
+        for (Map<String, Object> row : duck.query(sql,
+                TrinoSqlCompatibility.FUNCTION_MACROS + builder().build(null, sql))) {
             Map<String, String> values = new LinkedHashMap<>();
             row.forEach((column, value) -> values.put(column, String.valueOf(value)));
             rows.add(values);

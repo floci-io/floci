@@ -1,10 +1,5 @@
 package io.floci.aws.services.rds;
 
-import com.fasterxml.jackson.core.JsonProcessingException;
-import com.fasterxml.jackson.core.type.TypeReference;
-import com.fasterxml.jackson.databind.DeserializationFeature;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.datatype.jsr310.JavaTimeModule;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsEndpoints;
@@ -12,6 +7,7 @@ import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.AwsRegions;
 import io.floci.aws.core.common.BackupWindows;
 import io.floci.aws.core.common.ContainerTeardown;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.RequestScopes;
 import io.floci.aws.core.common.Resettable;
@@ -29,6 +25,7 @@ import io.floci.aws.core.storage.StorageFactory;
 import io.floci.aws.services.cloudwatch.metrics.CloudWatchMetricsService;
 import io.floci.aws.services.cloudwatch.metrics.model.Dimension;
 import io.floci.aws.services.cloudwatch.metrics.model.MetricDatum;
+import io.floci.aws.services.cloudwatch.metrics.model.VendedResource;
 import io.floci.aws.services.ec2.Ec2Service;
 import io.floci.aws.services.ec2.model.Subnet;
 import io.floci.aws.services.kms.KmsService;
@@ -80,6 +77,10 @@ import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.enterprise.inject.Instance;
 import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
+import tools.jackson.core.JacksonException;
+import tools.jackson.core.type.TypeReference;
+import tools.jackson.databind.DeserializationFeature;
+import tools.jackson.databind.ObjectMapper;
 
 import java.io.UncheckedIOException;
 import java.security.SecureRandom;
@@ -119,13 +120,13 @@ import java.util.stream.Collectors;
 public class RdsService implements ContainerTeardown, Resettable, ResourceProvider {
 
     private static final Logger LOG = Logger.getLogger(RdsService.class);
-    private static final ObjectMapper JSON = new ObjectMapper();
+    private static final ObjectMapper JSON = JacksonConfig.jsonMapper();
     // Copies a record for a response that must report a transitional status ("stopping",
     // "starting") while the stored record settles to the final one in the same call. The
     // records already round-trip through Jackson for persistence.
-    private static final ObjectMapper RESPONSE_COPIER = new ObjectMapper()
-            .registerModule(new JavaTimeModule())
-            .configure(DeserializationFeature.FAIL_ON_UNKNOWN_PROPERTIES, false);
+    private static final ObjectMapper RESPONSE_COPIER = JacksonConfig.jsonMapperBuilder()
+            .disable(DeserializationFeature.FAIL_ON_UNKNOWN_PROPERTIES)
+            .build();
     private static final Duration EVENT_RETENTION = Duration.ofDays(14);
     /** Value AWS reports as the OwningService of a secret RDS manages. */
     private static final String MANAGED_SECRET_OWNING_SERVICE = "rds";
@@ -244,6 +245,9 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
     private static final int SERVERLESS_V2_MAX_AUTO_PAUSE_SECONDS = 86_400;
     /** Only Aurora Serverless v2 instances pause; a provisioned one keeps its whole cluster awake. */
     private static final String SERVERLESS_V2_INSTANCE_CLASS = "db.serverless";
+    /** A cluster and an instance, as the user guide's page of the metrics OTel enrichment supports names them. */
+    private static final String CLUSTER_RESOURCE_TYPE = "AWS::RDS::DBCluster";
+    private static final String INSTANCE_RESOURCE_TYPE = "AWS::RDS::DBInstance";
     private static final List<String> AUTO_PAUSE_EVENT_CATEGORIES = List.of("notification", "serverless");
     private static final Pattern DB_PROXY_NAME_PATTERN =
             Pattern.compile("[a-zA-Z](?:-?[a-zA-Z0-9]+)*");
@@ -4169,7 +4173,7 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
                     "port", connectablePort(instance),
                     "dbname", instance.getDbName() == null ? "" : instance.getDbName(),
                     "dbInstanceIdentifier", instance.getDbInstanceIdentifier()));
-        } catch (JsonProcessingException e) {
+        } catch (JacksonException e) {
             throw new IllegalStateException("Unable to serialize RDS master user secret", e);
         }
     }
@@ -4319,7 +4323,7 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
                     "port", connectablePort(cluster),
                     "dbname", cluster.getDatabaseName() == null ? "" : cluster.getDatabaseName(),
                     "dbClusterIdentifier", cluster.getDbClusterIdentifier()));
-        } catch (JsonProcessingException e) {
+        } catch (JacksonException e) {
             throw new IllegalStateException("Unable to serialize RDS master user secret", e);
         }
     }
@@ -6750,20 +6754,26 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
         if (metricsService == null) {
             return;
         }
-        publishZeroCapacity(accountId, region, new Dimension("DBClusterIdentifier", clusterId), at);
+        DbCluster cluster = findClusterForScope(accountId, region, clusterId);
+        publishZeroCapacity(accountId, region, new Dimension("DBClusterIdentifier", clusterId), at,
+                cluster == null ? null : new VendedResource(CLUSTER_RESOURCE_TYPE, cluster.getDbClusterArn(),
+                        cluster.getTags()));
         for (DbInstance member : members) {
             publishZeroCapacity(accountId, region,
-                    new Dimension("DBInstanceIdentifier", member.getDbInstanceIdentifier()), at);
+                    new Dimension("DBInstanceIdentifier", member.getDbInstanceIdentifier()), at,
+                    new VendedResource(INSTANCE_RESOURCE_TYPE, member.getDbInstanceArn(), member.getTags()));
         }
     }
 
-    private void publishZeroCapacity(String accountId, String region, Dimension dimension, Instant at) {
+    private void publishZeroCapacity(String accountId, String region, Dimension dimension, Instant at,
+                                     VendedResource resource) {
         for (String metricName : List.of("ServerlessDatabaseCapacity", "ACUUtilization", "CPUUtilization")) {
             MetricDatum datum = MetricDatum.of(metricName,
                     "ServerlessDatabaseCapacity".equals(metricName) ? "Count" : "Percent", 0.0, List.of(dimension),
                     at.getEpochSecond());
             metricsService.publishMetricForAccount(accountId, "AWS/RDS", datum, region,
-                    "rds-auto-pause:" + dimension.name() + "=" + dimension.value() + ":" + metricName + ":" + at);
+                    "rds-auto-pause:" + dimension.name() + "=" + dimension.value() + ":" + metricName + ":" + at,
+                    resource);
         }
     }
 
@@ -11163,7 +11173,7 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
                 fields.put("port", port);
                 secretsManagerService.putSecretValue(secretArn, JSON.writeValueAsString(fields),
                         null, null, region, null);
-            } catch (JsonProcessingException e) {
+            } catch (JacksonException e) {
                 throw new IllegalStateException("Unable to update managed RDS secret endpoint");
             }
         });

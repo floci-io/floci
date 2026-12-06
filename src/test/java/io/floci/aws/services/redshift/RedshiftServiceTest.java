@@ -1,11 +1,11 @@
 package io.floci.aws.services.redshift;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
 import com.github.dockerjava.api.exception.DockerException;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.AwsRegions;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.PaginatedResult;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.ServiceCallAuthorizer;
@@ -50,6 +50,7 @@ import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.ArgumentCaptor;
 import org.mockito.InOrder;
+import tools.jackson.databind.ObjectMapper;
 
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -490,7 +491,7 @@ class RedshiftServiceTest {
         RegionResolver resolver = spy(new RegionResolver("us-east-1", "111111111111"));
         doReturn(region).when(resolver).getRegion();
         return new RedshiftService(sf, cm, config, resolver, proxyManager, dockerHostResolver,
-                credentialBroker, secretsManagerService, new ObjectMapper(), null, null);
+                credentialBroker, secretsManagerService, JacksonConfig.jsonMapper(), null, null);
     }
 
     @ParameterizedTest
@@ -500,7 +501,7 @@ class RedshiftServiceTest {
         cluster.setClusterIdentifier("warehouse");
         cluster.setClusterStatus("available");
         when(clusterBackend.get("warehouse")).thenReturn(Optional.of(cluster));
-        ObjectMapper mapper = new ObjectMapper();
+        ObjectMapper mapper = JacksonConfig.jsonMapper();
         EmulatorConfig config = mock(EmulatorConfig.class);
         RedshiftService original = new RedshiftService(sf, cm, config,
                 new RegionResolver("us-west-2", "111111111111"), proxyManager, dockerHostResolver,
@@ -1038,7 +1039,7 @@ class RedshiftServiceTest {
         service.modifyClusterIamRoles("c1", List.of(), List.of(first));
         assertEquals(second, cluster.getDefaultIamRoleArn());
 
-        ObjectMapper mapper = new ObjectMapper();
+        ObjectMapper mapper = JacksonConfig.jsonMapper();
         Cluster restored = mapper.readValue(mapper.writeValueAsBytes(cluster), Cluster.class);
         assertEquals(second, restored.getDefaultIamRoleArn());
         assertEquals(List.of(second), restored.getIamRoleArns());
@@ -1178,10 +1179,10 @@ class RedshiftServiceTest {
         credentialBroker = new RedshiftCredentialBroker();
         secretsManagerService = mock(SecretsManagerService.class);
         events = mock(RedshiftEventService.class);
-        ObjectMapper mapper = new ObjectMapper();
+        ObjectMapper mapper = JacksonConfig.jsonMapper();
         // Answers DescribeStream the way the native handler does: it throws for an unknown stream.
         DynamoDbOperations streams = call -> {
-            String streamArn = call.body().path("StreamArn").asText();
+            String streamArn = call.body().path("StreamArn").asString();
             if (!existingStreams.contains(streamArn)) {
                 throw new AwsException("ResourceNotFoundException", "Stream not found: " + streamArn, 400);
             }
@@ -2031,7 +2032,7 @@ class RedshiftServiceTest {
         verify(proxyManager).updateMasterPassword(eq("111111111111:managed-cluster"),
                 argThat(password -> !"OldPassword123".equals(password)));
         assertNotNull(secretValue.get());
-        String rotatedPassword = new ObjectMapper().readTree(secretValue.get()).path("password").asText();
+        String rotatedPassword = JacksonConfig.jsonMapper().readTree(secretValue.get()).path("password").asString();
         assertEquals(cluster.getMasterPassword(), rotatedPassword);
         assertFalse(rotatedPassword.chars().anyMatch(character -> "'\"/@\\".indexOf(character) >= 0));
     }
@@ -3261,7 +3262,7 @@ class RedshiftServiceTest {
 
     private RedshiftService s3Service(S3Service s3, ServiceCallAuthorizer authorizer) {
         return new RedshiftService(sf, cm, config, regionResolver, proxyManager,
-                dockerHostResolver, credentialBroker, secretsManagerService, new ObjectMapper(),
+                dockerHostResolver, credentialBroker, secretsManagerService, JacksonConfig.jsonMapper(),
                 null, null, events, integrationEvents, null, null, s3, authorizer);
     }
 
@@ -3659,7 +3660,7 @@ class RedshiftServiceTest {
         ArgumentCaptor<String> secretValue = ArgumentCaptor.forClass(String.class);
         verify(secretsManagerService).createSecret(eq("redshift/restored-managed"), secretValue.capture(), isNull(),
                 anyString(), eq("alias/restore-key"), anyList(), eq("redshift"), eq("us-east-1"));
-        assertEquals(cluster.getMasterPassword(), new ObjectMapper().readTree(secretValue.getValue()).path("password").asText());
+        assertEquals(cluster.getMasterPassword(), JacksonConfig.jsonMapper().readTree(secretValue.getValue()).path("password").asString());
         verify(cm).alterUserPassword("111111111111", "restored-managed", "admin", cluster.getMasterPassword());
     }
 
@@ -4162,7 +4163,7 @@ class RedshiftServiceTest {
 
     @Test
     void describeLegacyClusterParametersInfersSourceWithoutChangingStoredValues() throws Exception {
-        ObjectMapper mapper = new ObjectMapper();
+        ObjectMapper mapper = JacksonConfig.jsonMapper();
         ClusterParameterGroup group = mapper.readValue("""
                 {"parameterGroupName":"legacy", "parameters":[
                     {"parameterName":"max_cursor_result_set_size","parameterValue":"0"},
@@ -4185,7 +4186,7 @@ class RedshiftServiceTest {
         service.modifyClusterParameterGroup("reset-pg", List.of(new Parameter("max_cursor_result_set_size", "0")));
         assertEquals("user", service.describeClusterParameters("reset-pg").getFirst().getSource());
         service.resetClusterParameterGroup("reset-pg", true, List.of());
-        ObjectMapper mapper = new ObjectMapper();
+        ObjectMapper mapper = JacksonConfig.jsonMapper();
 
         ClusterParameterGroup reloaded = mapper.readValue(mapper.writeValueAsString(group), ClusterParameterGroup.class);
 

@@ -1,9 +1,11 @@
 package io.floci.aws.core.storage;
 
-import com.fasterxml.jackson.core.type.TypeReference;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.SerializationFeature;
+import io.floci.aws.core.common.JacksonExceptions;
 import org.jboss.logging.Logger;
+import tools.jackson.core.JacksonException;
+import tools.jackson.core.type.TypeReference;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.SerializationFeature;
 
 import java.io.IOException;
 import java.nio.file.Files;
@@ -38,7 +40,7 @@ public class HybridStorage<K, V> implements StorageBackend<K, V> {
     public HybridStorage(Path filePath, TypeReference<Map<K, V>> typeReference, long flushIntervalMs) {
         this.filePath = filePath;
         this.typeReference = typeReference;
-        this.objectMapper = StorageJson.mapper().enable(SerializationFeature.INDENT_OUTPUT);
+        this.objectMapper = StorageJson.builder().enable(SerializationFeature.INDENT_OUTPUT).build();
 
         this.scheduler = StorageFiles.scheduleEvery("hybrid-storage-flush", flushIntervalMs, this::flushIfDirty);
     }
@@ -50,9 +52,14 @@ public class HybridStorage<K, V> implements StorageBackend<K, V> {
     }
 
     @Override
-    public synchronized void putAllAtomically(Map<K, V> entries) {
+    public synchronized void apply(StorageBatch<K, V> batch) {
+        if (batch.isEmpty()) {
+            return;
+        }
         ConcurrentHashMap<K, V> candidate = new ConcurrentHashMap<>(store);
-        candidate.putAll(Map.copyOf(entries));
+        // Applied in Map.copyOf / Set.copyOf order, so the file written from the map is laid out as before.
+        candidate.keySet().removeAll(Set.copyOf(batch.deletes()));
+        candidate.putAll(Map.copyOf(batch.puts()));
         store = candidate;
         dirty.set(true);
     }
@@ -65,17 +72,6 @@ public class HybridStorage<K, V> implements StorageBackend<K, V> {
     @Override
     public synchronized void delete(K key) {
         store.remove(key);
-        dirty.set(true);
-    }
-
-    @Override
-    public synchronized void deleteAllAtomically(Set<K> keys) {
-        if (keys.isEmpty()) {
-            return;
-        }
-        ConcurrentHashMap<K, V> candidate = new ConcurrentHashMap<>(store);
-        candidate.keySet().removeAll(Set.copyOf(keys));
-        store = candidate;
         dirty.set(true);
     }
 
@@ -113,8 +109,8 @@ public class HybridStorage<K, V> implements StorageBackend<K, V> {
             store.clear();
             store.putAll(data);
             LOG.infov("Loaded {0} entries from {1}", store.size(), filePath);
-        } catch (IOException e) {
-            StorageQuarantine.quarantine(filePath, e, LOG);
+        } catch (JacksonException e) {
+            StorageQuarantine.quarantine(filePath, JacksonExceptions.asIOException(e), LOG);
         }
     }
 
@@ -141,7 +137,7 @@ public class HybridStorage<K, V> implements StorageBackend<K, V> {
             try {
                 StorageFiles.writeAtomically(filePath, tempFile -> objectMapper.writeValue(tempFile.toFile(), snapshot));
                 LOG.debugv("Flushed {0} entries to {1}", snapshot.size(), filePath);
-            } catch (IOException e) {
+            } catch (JacksonException | IOException e) {
                 LOG.errorv(e, "Failed to persist data to {0}", filePath);
                 dirty.set(true);
             }

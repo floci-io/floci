@@ -1,8 +1,8 @@
 package io.floci.aws.services.codeartifact;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.ContainerTeardown;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.dns.EmbeddedDnsServer;
 import io.floci.aws.core.common.docker.ContainerBuilder;
 import io.floci.aws.core.common.docker.ContainerLifecycleManager;
@@ -103,7 +103,7 @@ class KellnrSidecarManagerTest {
     void releaseWaitsForTheLastCargoRequestBeforeStoppingItsContainer() throws Exception {
         KellnrSidecarManager manager = manager();
         seedPooledContainer(manager, "cargo-repo-1", "tracked-kellnr-1", "http://127.0.0.1:1");
-        RepositorySidecarManager client = new KellnrSidecarClient(manager, new ObjectMapper(),
+        RepositorySidecarManager client = new KellnrSidecarClient(manager, JacksonConfig.jsonMapper(),
                 HttpClient.newHttpClient());
         client.registerRepository("cargo-repo-1");
         client.beginUse("cargo-repo-1");

@@ -8,10 +8,10 @@ import org.junit.jupiter.api.Test;
 
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
-import java.time.Instant;
 import java.util.Arrays;
 
 import static io.restassured.RestAssured.given;
+import static org.awaitility.Awaitility.await;
 import static org.hamcrest.Matchers.containsString;
 import static org.hamcrest.Matchers.equalTo;
 import static org.hamcrest.Matchers.hasItem;
@@ -122,7 +122,7 @@ class IotTopicRuleIntegrationTest {
     }
 
     @Test
-    void matchingTopicRuleRepublishesOnlyMatchingPublishes() throws Exception {
+    void matchingTopicRuleRepublishesOnlyMatchingPublishes() {
         given()
             .contentType("application/json")
             .body("""
@@ -335,7 +335,7 @@ class IotTopicRuleIntegrationTest {
     }
 
     @Test
-    void topicRuleMatchesOnlyPublishesInItsOwnRegion() throws Exception {
+    void topicRuleMatchesOnlyPublishesInItsOwnRegion() {
         createEuWest1RepublishRule("regionalMatchRule", "devices/regional/match", "devices/regional/match-republished");
 
         given()
@@ -364,7 +364,7 @@ class IotTopicRuleIntegrationTest {
     }
 
     @Test
-    void unsignedPublishEvaluatesRulesInEveryRegion() throws Exception {
+    void unsignedPublishEvaluatesRulesInEveryRegion() {
         createEuWest1RepublishRule("regionalUnsignedRule", "devices/regional/unsigned", "devices/regional/unsigned-republished");
 
         given()
@@ -379,7 +379,7 @@ class IotTopicRuleIntegrationTest {
     }
 
     @Test
-    void regionlessPublishFiresEveryMatchingRegionsRule() throws Exception {
+    void regionlessPublishFiresEveryMatchingRegionsRule() {
         createRepublishRule("eu-west-1", "fanoutRuleEu", "devices/regional/fanout", "devices/regional/fanout-eu");
         createRepublishRule("ap-south-1", "fanoutRuleAp", "devices/regional/fanout", "devices/regional/fanout-ap");
 
@@ -396,7 +396,7 @@ class IotTopicRuleIntegrationTest {
     }
 
     @Test
-    void nonSigV4AuthorizationPublishEvaluatesRulesInEveryRegion() throws Exception {
+    void nonSigV4AuthorizationPublishEvaluatesRulesInEveryRegion() {
         createRepublishRule("eu-west-1", "bearerRule", "devices/regional/bearer", "devices/regional/bearer-republished");
 
         given()
@@ -608,16 +608,10 @@ class IotTopicRuleIntegrationTest {
             .statusCode(200);
     }
 
-    private void awaitPublishedEvent(String topic, byte[] payload) throws InterruptedException {
-        Instant deadline = Instant.now().plus(Duration.ofSeconds(2));
-        while (Instant.now().isBefore(deadline)) {
-            boolean found = eventRecorder.recentEvents().stream()
-                    .anyMatch(event -> topic.equals(event.topic()) && Arrays.equals(payload, event.payload()));
-            if (found) {
-                return;
-            }
-            Thread.sleep(25);
-        }
-        throw new AssertionError("IoT publish event was not recorded for topic " + topic);
+    private void awaitPublishedEvent(String topic, byte[] payload) {
+        await("the recorded IoT publish event for topic " + topic).atMost(Duration.ofSeconds(2))
+                .pollDelay(Duration.ZERO).pollInterval(Duration.ofMillis(25))
+                .until(() -> eventRecorder.recentEvents().stream()
+                        .anyMatch(event -> topic.equals(event.topic()) && Arrays.equals(payload, event.payload())));
     }
 }

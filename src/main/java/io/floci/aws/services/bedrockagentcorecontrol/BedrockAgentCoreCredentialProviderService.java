@@ -1,12 +1,9 @@
 package io.floci.aws.services.bedrockagentcorecontrol;
 
-import com.fasterxml.jackson.core.type.TypeReference;
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.node.JsonNodeFactory;
-import com.fasterxml.jackson.databind.node.ObjectNode;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsEndpoints;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.PaginatedResult;
 import io.floci.aws.core.common.Pagination;
 import io.floci.aws.core.common.RegionResolver;
@@ -14,6 +11,10 @@ import io.floci.aws.core.storage.StorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
+import tools.jackson.core.type.TypeReference;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.node.JsonNodeFactory;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.time.Instant;
 import java.util.List;
@@ -63,8 +64,8 @@ public class BedrockAgentCoreCredentialProviderService {
                 throw new AwsException("ValidationException",
                         "apiKeySecretConfig with secretId and jsonKey is required for EXTERNAL source", 400);
             }
-            String secretId = secretConfig.path("secretId").asText();
-            String jsonKey = secretConfig.path("jsonKey").asText();
+            String secretId = JsonNodes.asText(secretConfig.path("secretId"));
+            String jsonKey = JsonNodes.asText(secretConfig.path("jsonKey"));
             if (secretId.length() < 1 || secretId.length() > 2048) {
                 throw new AwsException("ValidationException", "secretId must be between 1 and 2048 characters", 400);
             }
@@ -79,8 +80,8 @@ public class BedrockAgentCoreCredentialProviderService {
         item.put("credentialProviderArn", credentialProviderArn(region, name));
         item.put("apiKeySecretSource", source);
         if (source.equals("EXTERNAL")) {
-            String secretId = secretConfig.path("secretId").asText();
-            String jsonKey = secretConfig.path("jsonKey").asText();
+            String secretId = JsonNodes.asText(secretConfig.path("secretId"));
+            String jsonKey = JsonNodes.asText(secretConfig.path("jsonKey"));
             item.putObject("apiKeySecretArn").put("secretArn", secretId);
             item.put("apiKeySecretJsonKey", jsonKey);
         } else {
@@ -108,7 +109,7 @@ public class BedrockAgentCoreCredentialProviderService {
         List<ObjectNode> items = storage.scan(k -> k.startsWith(prefix("apikey", region))).stream()
                 .map(ObjectNode::deepCopy)
                 .toList();
-        return Pagination.paginate(items, node -> node.path("name").asText(),
+        return Pagination.paginate(items, node -> JsonNodes.asText(node.path("name")),
                 maxResults, nextToken, 100, 100, "ValidationException");
     }
 
@@ -127,7 +128,7 @@ public class BedrockAgentCoreCredentialProviderService {
             }
             item.put("apiKeySecretSource", source);
         } else {
-            source = item.path("apiKeySecretSource").asText("MANAGED");
+            source = JsonNodes.asText(item.path("apiKeySecretSource"), "MANAGED");
         }
         if (source.equals("EXTERNAL")) {
             if (secretConfig == null || !secretConfig.isObject()
@@ -137,8 +138,8 @@ public class BedrockAgentCoreCredentialProviderService {
             }
         }
         if (secretConfig != null && secretConfig.isObject()) {
-            String secretId = secretConfig.path("secretId").asText();
-            String jsonKey = secretConfig.path("jsonKey").asText();
+            String secretId = JsonNodes.asText(secretConfig.path("secretId"));
+            String jsonKey = JsonNodes.asText(secretConfig.path("jsonKey"));
             if (secretId.length() < 1 || secretId.length() > 2048) {
                 throw new AwsException("ValidationException", "secretId must be between 1 and 2048 characters", 400);
             }
@@ -174,7 +175,7 @@ public class BedrockAgentCoreCredentialProviderService {
             throw new AwsException("ValidationException",
                     "oauth2ProviderConfigInput must contain exactly one provider configuration", 400);
         }
-        Map.Entry<String, JsonNode> configEntry = configInput.fields().next();
+        Map.Entry<String, JsonNode> configEntry = configInput.properties().iterator().next();
         if (!configEntry.getKey().equals(expectedOauthConfigKey(vendor))) {
             throw new AwsException("ValidationException",
                     "oauth2ProviderConfigInput does not match credentialProviderVendor", 400);
@@ -209,8 +210,8 @@ public class BedrockAgentCoreCredentialProviderService {
         item.put("callbackUrl", "https://" + AwsEndpoints.host("bedrock-agentcore", region) + "/oauth2/callback");
         item.put("clientSecretSource", source);
         if (source.equals("EXTERNAL")) {
-            item.putObject("clientSecretArn").put("secretArn", secretConfig.path("secretId").asText());
-            item.put("clientSecretJsonKey", secretConfig.path("jsonKey").asText());
+            item.putObject("clientSecretArn").put("secretArn", JsonNodes.asText(secretConfig.path("secretId")));
+            item.put("clientSecretJsonKey", JsonNodes.asText(secretConfig.path("jsonKey")));
         } else {
             item.putObject("clientSecretArn").put("secretArn", managedOauthSecretArn(region, name));
             item.put("clientSecretJsonKey", "clientSecret");
@@ -239,7 +240,7 @@ public class BedrockAgentCoreCredentialProviderService {
         List<ObjectNode> items = storage.scan(k -> k.startsWith(prefix("oauth2", region))).stream()
                 .map(ObjectNode::deepCopy)
                 .toList();
-        return Pagination.paginate(items, node -> node.path("name").asText(),
+        return Pagination.paginate(items, node -> JsonNodes.asText(node.path("name")),
                 maxResults, nextToken, 20, 20, "ValidationException");
     }
 
@@ -253,7 +254,7 @@ public class BedrockAgentCoreCredentialProviderService {
             throw new AwsException("ValidationException",
                     "oauth2ProviderConfigInput must contain exactly one provider configuration", 400);
         }
-        Map.Entry<String, JsonNode> configEntry = configInput.fields().next();
+        Map.Entry<String, JsonNode> configEntry = configInput.properties().iterator().next();
         if (!configEntry.getKey().equals(expectedOauthConfigKey(vendor)) || !configEntry.getValue().isObject()) {
             throw new AwsException("ValidationException",
                     "oauth2ProviderConfigInput does not match credentialProviderVendor", 400);
@@ -262,7 +263,7 @@ public class BedrockAgentCoreCredentialProviderService {
         validateOauthProviderConfig(vendor, config);
         String source = text(config, "clientSecretSource");
         if (source == null) {
-            source = item.path("clientSecretSource").asText("MANAGED");
+            source = JsonNodes.asText(item.path("clientSecretSource"), "MANAGED");
         }
         if (!source.equals("MANAGED") && !source.equals("EXTERNAL")) {
             throw new AwsException("ValidationException", "clientSecretSource must be MANAGED or EXTERNAL", 400);
@@ -278,8 +279,8 @@ public class BedrockAgentCoreCredentialProviderService {
         item.put("credentialProviderVendor", vendor);
         item.put("clientSecretSource", source);
         if (source.equals("EXTERNAL")) {
-            item.putObject("clientSecretArn").put("secretArn", secretConfig.path("secretId").asText());
-            item.put("clientSecretJsonKey", secretConfig.path("jsonKey").asText());
+            item.putObject("clientSecretArn").put("secretArn", JsonNodes.asText(secretConfig.path("secretId")));
+            item.put("clientSecretJsonKey", JsonNodes.asText(secretConfig.path("jsonKey")));
         } else {
             item.putObject("clientSecretArn").put("secretArn", managedOauthSecretArn(region, name));
             item.put("clientSecretJsonKey", "clientSecret");
@@ -321,7 +322,7 @@ public class BedrockAgentCoreCredentialProviderService {
     private static ObjectNode oauthOutputConfig(String vendor, ObjectNode config) {
         ObjectNode output = JsonNodeFactory.instance.objectNode();
         if (config.hasNonNull("clientId")) {
-            output.put("clientId", config.get("clientId").asText());
+            output.put("clientId", JsonNodes.asText(config.get("clientId")));
         }
         if ("CustomOauth2".equals(vendor)) {
             if (config.has("oauthDiscovery")) {
@@ -383,7 +384,7 @@ public class BedrockAgentCoreCredentialProviderService {
                         "custom OAuth2 configuration requires exactly one oauthDiscovery member", 400);
             }
             if (discovery.has("discoveryUrl")) {
-                String discoveryUrl = discovery.path("discoveryUrl").asText();
+                String discoveryUrl = JsonNodes.asText(discovery.path("discoveryUrl"));
                 if (!discoveryUrl.matches(".+/\\.well-known/(openid-configuration|oauth-authorization-server)")) {
                     throw new AwsException("ValidationException", "oauthDiscovery.discoveryUrl is invalid", 400);
                 }
@@ -417,8 +418,8 @@ public class BedrockAgentCoreCredentialProviderService {
             throw new AwsException("ValidationException",
                     fieldName + " with secretId and jsonKey is required", 400);
         }
-        String secretId = secretConfig.path("secretId").asText();
-        String jsonKey = secretConfig.path("jsonKey").asText();
+        String secretId = JsonNodes.asText(secretConfig.path("secretId"));
+        String jsonKey = JsonNodes.asText(secretConfig.path("jsonKey"));
         if (secretId.length() < 1 || secretId.length() > 2048) {
             throw new AwsException("ValidationException", "secretId must be between 1 and 2048 characters", 400);
         }
@@ -441,7 +442,7 @@ public class BedrockAgentCoreCredentialProviderService {
 
     private static String text(JsonNode node, String field) {
         JsonNode value = node.get(field);
-        return value == null || value.isNull() ? null : value.asText();
+        return value == null || value.isNull() ? null : JsonNodes.asText(value);
     }
 
     private static String key(String type, String region, String name) {

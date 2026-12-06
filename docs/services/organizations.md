@@ -159,6 +159,22 @@ call `LeaveOrganization`. An account in no organization gets
 | `ListHandshakesForOrganization` | Lists the handshakes associated with the organization. |
 <!-- floci:actions:end -->
 
+With IAM enforcement on, each action is checked on the resources the AWS Service Authorization
+Reference lists for it, read from the request. An account, OU, root, policy or handshake a request
+names by its id alone is checked on the ARN its organization holds for it, such as
+`arn:aws:organizations::<management account>:account/o-<organization id>/<account id>`, which carries
+the organization's id beside the one the request gives: Floci finds it in the caller's organization,
+and a handshake where the caller sent it or receives it (the account it invites, any account for an
+invitation by email naming none, each member for one enabling all features). An organization's
+resources belong to its management account, so a member's request on one is judged across accounts,
+the organization's resource policy (`PutResourcePolicy`) deciding beside the member's own policies;
+a handshake's recipient reads, accepts or declines it on its own policies alone, whatever that
+policy grants. `TagResource`, `UntagResource` and `ListTagsForResource`, and the calls naming a
+parent or a target by its id (`ListChildren`, `ListPoliciesForTarget`), are checked on `*`, and
+`AttachPolicy` and `DetachPolicy` on the policy alone, as the generated table reads them. An
+`aws:ResourceTag` condition reads the tags Floci keeps on an account, root, OU, policy or resource
+policy.
+
 ## Configuration
 
 | Environment variable | Default | Description |

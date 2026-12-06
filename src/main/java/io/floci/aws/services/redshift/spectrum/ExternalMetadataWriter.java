@@ -1,7 +1,5 @@
 package io.floci.aws.services.redshift.spectrum;
 
-import com.fasterxml.jackson.core.JsonProcessingException;
-import com.fasterxml.jackson.databind.ObjectMapper;
 import io.floci.aws.core.common.PostgresWire;
 import io.floci.aws.core.common.RequestScopes;
 import io.floci.aws.services.glue.GlueService;
@@ -11,6 +9,8 @@ import io.floci.aws.services.glue.model.StorageDescriptor;
 import io.floci.aws.services.glue.model.Table;
 import jakarta.enterprise.context.ApplicationScoped;
 import org.jboss.logging.Logger;
+import tools.jackson.core.JacksonException;
+import tools.jackson.databind.ObjectMapper;
 
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
@@ -210,7 +210,7 @@ public class ExternalMetadataWriter {
     private String json(Object value) {
         try {
             return objectMapper.writeValueAsString(value == null ? new LinkedHashMap<>() : value);
-        } catch (JsonProcessingException exception) {
+        } catch (JacksonException exception) {
             throw new IllegalStateException("Unable to serialize external table metadata", exception);
         }
     }
@@ -218,7 +218,7 @@ public class ExternalMetadataWriter {
     private String jsonValues(List<String> values) {
         try {
             return objectMapper.writeValueAsString(values == null ? List.of() : values);
-        } catch (JsonProcessingException exception) {
+        } catch (JacksonException exception) {
             throw new IllegalStateException("Unable to serialize external partition values", exception);
         }
     }

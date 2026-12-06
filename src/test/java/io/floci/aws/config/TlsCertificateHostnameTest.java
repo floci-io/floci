@@ -1,7 +1,7 @@
 package io.floci.aws.config;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
 import io.floci.aws.core.common.AwsRegions;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.Pem;
 import io.floci.aws.services.acm.CertificateGenerator;
 import io.floci.aws.services.acm.model.KeyAlgorithm;
@@ -20,11 +20,13 @@ import org.junit.jupiter.params.provider.MethodSource;
 
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.nio.file.attribute.FileTime;
 import java.nio.file.attribute.PosixFilePermissions;
 import java.security.KeyPair;
 import java.security.KeyPairGenerator;
 import java.security.Security;
 import java.security.cert.X509Certificate;
+import java.time.Instant;
 import java.util.*;
 import java.util.stream.Stream;
 
@@ -334,10 +336,9 @@ class TlsCertificateHostnameTest {
         new TlsConfigSource();
 
         Path certFile = tempDir.resolve("tls/floci-server.crt");
+        Files.setLastModifiedTime(certFile, FileTime.from(Instant.EPOCH));
         long initialModifiedTime = Files.getLastModifiedTime(certFile).toMillis();
         String initialMetadata = Files.readString(tempDir.resolve("tls/floci-server.metadata.json"));
-
-        Thread.sleep(100);
 
         // Act: Restart with same configuration
         new TlsConfigSource();
@@ -420,7 +421,7 @@ class TlsCertificateHostnameTest {
         Files.writeString(tlsDir.resolve("floci-server.crt"), legacy.certificatePem());
         Files.writeString(tlsDir.resolve("floci-server.key"), legacy.privateKeyPem());
         Files.writeString(tlsDir.resolve("floci-server.metadata.json"),
-                new ObjectMapper().writeValueAsString(
+                JacksonConfig.jsonMapper().writeValueAsString(
                         CertificateMetadata.create(sans, "dev")));
 
         new TlsConfigSource();
@@ -449,7 +450,7 @@ class TlsCertificateHostnameTest {
         Files.writeString(tlsDir.resolve("floci-server.crt"), gen.toPem(expired));
         Files.writeString(tlsDir.resolve("floci-server.key"), gen.toPem(keyPair.getPrivate()));
         Files.writeString(tlsDir.resolve("floci-server.metadata.json"),
-                new ObjectMapper().writeValueAsString(CertificateMetadata.create(sans, "dev")));
+                JacksonConfig.jsonMapper().writeValueAsString(CertificateMetadata.create(sans, "dev")));
         assertTrue(ca.isIssuedByUs(expired), "the expired leaf is ours, so only validity can reject it");
 
         new TlsConfigSource();

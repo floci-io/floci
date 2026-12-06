@@ -1,6 +1,5 @@
 package io.floci.aws.services.backup;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
 import io.floci.aws.core.common.RequestScopes;
 import io.floci.aws.services.backup.model.BackupPlan;
 import io.floci.aws.testing.AwsTestClients;
@@ -19,6 +18,7 @@ import software.amazon.awssdk.services.backup.BackupClient;
 import software.amazon.awssdk.services.backup.model.BackupRuleInput;
 import software.amazon.awssdk.services.backup.model.CreateBackupPlanResponse;
 import software.amazon.awssdk.services.backup.model.ResourceNotFoundException;
+import tools.jackson.databind.ObjectMapper;
 
 import java.util.ArrayList;
 import java.util.List;
@@ -91,7 +91,7 @@ class BackupPlanTagsIntegrationTest {
         BackupPlan stored = RequestScopes.callAs(ACCOUNT, REGION, () -> service.getBackupPlan(plan.backupPlanId()));
         String json = mapper.writeValueAsString(stored);
         assertEquals("kept", mapper.readTree(mapper.writeValueAsString(mapper.readValue(json, BackupPlan.class)))
-                .path("Tags").path("initial").asText());
+                .path("Tags").path("initial").asString());
     }
 
     @Test
@@ -146,7 +146,7 @@ class BackupPlanTagsIntegrationTest {
         assertTrue(restored.getTags().isEmpty());
         restored.getTags().put("after-restart", "kept");
         assertEquals("kept", mapper.readTree(mapper.writeValueAsString(restored))
-                .path("Tags").path("after-restart").asText());
+                .path("Tags").path("after-restart").asString());
     }
 
     private CreateBackupPlanResponse create(Map<String, String> tags) {

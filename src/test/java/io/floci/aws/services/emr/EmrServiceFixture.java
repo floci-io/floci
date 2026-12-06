@@ -1,8 +1,7 @@
 package io.floci.aws.services.emr;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
 import io.floci.aws.config.EmulatorConfig;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.docker.ContainerLifecycleManager;
 import io.floci.aws.services.ec2.model.Instance;
@@ -14,6 +13,8 @@ import io.floci.aws.services.eventbridge.EventBridgeService;
 import io.floci.aws.services.iam.IamService;
 import io.floci.aws.testing.InMemoryStorageFactory;
 import io.floci.aws.testing.MutableClock;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
 
 import java.time.Duration;
 import java.time.Instant;
@@ -265,15 +266,18 @@ final class EmrServiceFixture {
         final List<List<String>> asked = new ArrayList<>();
         // The Trino image each one asked for has the CLI of, null for none, in the same order.
         final List<String> trinoImages = new ArrayList<>();
+        // Whether each one asked for HBase, in the same order.
+        final List<Boolean> hbase = new ArrayList<>();
         // Each image released, by id.
         final List<String> released = new ArrayList<>();
         RuntimeException failure;
 
         @Override
         public String image(String releaseLabel, String sparkImage, String hiveImage, boolean withHive,
-                            boolean withPig, EmrQueryEngine engine, String trinoImage) {
+                            boolean withPig, boolean withHbase, EmrQueryEngine engine, String trinoImage) {
             asked.add(List.of(releaseLabel, sparkImage, hiveImage, String.valueOf(withHive), String.valueOf(withPig)));
             trinoImages.add(trinoImage);
+            hbase.add(withHbase);
             if (failure != null) {
                 throw failure;
             }
@@ -286,7 +290,7 @@ final class EmrServiceFixture {
         }
     }
 
-    final ObjectMapper objectMapper = new ObjectMapper();
+    final ObjectMapper objectMapper = JacksonConfig.jsonMapper();
     final List<JsonNode> published = new ArrayList<>();
     final MutableClock clock;
     final EmrEventPublisher publisher;
@@ -466,6 +470,24 @@ final class EmrServiceFixture {
                 iam);
     }
 
+    /**
+     * A new service on the same storage and clock, as {@link #restart} builds, with Floci's HBase on, its steps'
+     * threads this fixture's, and its events not delivered.
+     */
+    EmrService withHbase() {
+        return withHbase(false);
+    }
+
+    /** A new service on the same storage and clock, with Floci's HBase on, and IAM enforcement as given. */
+    EmrService withHbase(boolean iamEnforced) {
+        EmulatorConfig config = config(false);
+        when(config.services().emr().hbase().enabled()).thenReturn(true);
+        when(config.services().iam().enforcementEnabled()).thenReturn(iamEnforced);
+        return new EmrService(storage, config, new RegionResolver(REGION, ACCOUNT), publisher, clock,
+                mock(EmrService.Wakeups.class), runner, bootstrap, clusterStorage, releaseImages, this::handToThread,
+                iam);
+    }
+
     /** A new service on the same storage and clock, as {@link #restart} builds, with this default release label. */
     EmrService withDefaultReleaseLabel(String label) {
         EmulatorConfig config = config(false);
@@ -543,8 +565,8 @@ final class EmrServiceFixture {
         return published.stream().map(event -> {
             JsonNode detail = event.path("detail");
             return detail.has("stepId")
-                    ? detail.path("state").asText() + " " + detail.path("name").asText()
-                    : detail.path("state").asText();
+                    ? detail.path("state").asString() + " " + detail.path("name").asString()
+                    : detail.path("state").asString();
         }).toList();
     }
 

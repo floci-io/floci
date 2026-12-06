@@ -81,6 +81,56 @@ class LambdaResourceTagIamIntegrationTest {
         }
     }
 
+    @Test
+    void aResourceTagConditionReadsTheTagsOfACodeSigningConfig() throws Exception {
+        Region region = Region.US_EAST_1;
+        try (LambdaClient owner = AwsTestClients.create(LambdaClient.builder(), ACCOUNT, region, endpoint)) {
+            String taggedOnCreate = codeSigningConfig(owner, Map.of("team", "data"));
+            String taggedLater = codeSigningConfig(owner, Map.of("team", "web"));
+            owner.tagResource(request -> request.resource(taggedLater).tags(Map.of("team", "data")));
+            String otherTeam = codeSigningConfig(owner, Map.of("team", "web"));
+            assertEquals(Map.of("team", "data"), owner.listTags(request -> request.resource(taggedOnCreate)).tags());
+
+            String authorization = auth(ACCOUNT, region.id(), "iam");
+            String user = "csc-tag-reader-" + UUID.randomUUID();
+            UserCredentials credentials = EnforcementFixtures.createUser(cleanup, endpoint.getPort(), authorization, user);
+            EnforcementFixtures.putUserPolicy(endpoint.getPort(), authorization, user, "team-data",
+                    """
+                    {
+                      "Version": "2012-10-17",
+                      "Statement": [{
+                        "Effect": "Allow",
+                        "Action": "lambda:GetCodeSigningConfig",
+                        "Resource": "*",
+                        "Condition": {"StringEquals": {"aws:ResourceTag/team": "data"}}
+                      }]
+                    }
+                    """);
+            try (LambdaClient reader = AwsTestClients.create(LambdaClient.builder(),
+                    credentials.accessKeyId(), credentials.secretAccessKey(), region, endpoint)) {
+                for (String arn : List.of(taggedOnCreate, taggedLater)) {
+                    assertEquals(arn, reader.getCodeSigningConfig(request -> request.codeSigningConfigArn(arn))
+                            .codeSigningConfig().codeSigningConfigArn());
+                }
+                denied(() -> reader.getCodeSigningConfig(request -> request.codeSigningConfigArn(otherTeam)));
+            }
+        }
+    }
+
+    private String codeSigningConfig(LambdaClient owner, Map<String, String> tags) {
+        String arn = owner.createCodeSigningConfig(request -> request.tags(tags).allowedPublishers(publishers ->
+                publishers.signingProfileVersionArns(
+                        "arn:aws:signer:us-east-1:" + ACCOUNT + ":/signing-profiles/prof/AbCdEfGhIj")))
+                .codeSigningConfig().codeSigningConfigArn();
+        cleanup.register(() -> {
+            try (LambdaClient client = AwsTestClients.create(LambdaClient.builder(), ACCOUNT, Region.US_EAST_1,
+                    endpoint)) {
+                client.deleteCodeSigningConfig(request -> request.codeSigningConfigArn(arn));
+            }
+        });
+        return arn;
+    }
+
     /** A disabled self-managed Kafka mapping of the function, so nothing polls the endpoint it names. */
     private String mapping(LambdaClient owner, String function, Map<String, String> tags) {
         String uuid = owner.createEventSourceMapping(request -> request.functionName(function)

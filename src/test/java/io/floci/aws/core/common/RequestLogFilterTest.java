@@ -1,6 +1,5 @@
 package io.floci.aws.core.common;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
 import io.floci.aws.core.common.RequestLogFilter.Body;
 import io.floci.aws.testing.ParallelLocks;
 import jakarta.ws.rs.core.MultivaluedHashMap;
@@ -39,7 +38,7 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 @ResourceLock(ParallelLocks.PORTS)
 class RequestLogFilterTest {
 
-    private final RequestLogFilter filter = new RequestLogFilter(new ObjectMapper(), () -> null);
+    private final RequestLogFilter filter = new RequestLogFilter(JacksonConfig.jsonMapper(), () -> null);
 
     // ---- bodies ----
 

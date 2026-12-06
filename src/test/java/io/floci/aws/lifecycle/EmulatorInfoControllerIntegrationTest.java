@@ -1,8 +1,7 @@
 package io.floci.aws.lifecycle;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
 import io.floci.aws.config.FlociVersion;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.testing.RestAssuredJsonUtils;
 import io.quarkus.test.junit.QuarkusTest;
 import io.restassured.response.ValidatableResponse;
@@ -10,12 +9,15 @@ import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
 
 import java.io.ByteArrayInputStream;
 import java.nio.charset.StandardCharsets;
 import java.security.cert.CertificateFactory;
 import java.security.cert.X509Certificate;
 import java.util.List;
+import java.util.Map;
 import java.util.UUID;
 
 import static io.restassured.RestAssured.given;
@@ -25,7 +27,7 @@ import static org.junit.jupiter.api.Assertions.*;
 @QuarkusTest
 class EmulatorInfoControllerIntegrationTest {
 
-    private static final ObjectMapper MAPPER = new ObjectMapper();
+    private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
 
     @BeforeAll
     static void configureRestAssured() {
@@ -58,14 +60,14 @@ class EmulatorInfoControllerIntegrationTest {
                 .extract().body().asString();
 
         JsonNode tree = MAPPER.readTree(body);
-        assertEquals("community", tree.get("edition").asText());
-        assertEquals("floci-always-free", tree.get("original_edition").asText());
-        assertEquals(FlociVersion.current(), tree.get("version").asText());
+        assertEquals("community", tree.get("edition").asString());
+        assertEquals("floci-always-free", tree.get("original_edition").asString());
+        assertEquals(FlociVersion.current(), tree.get("version").asString());
 
         JsonNode services = tree.get("services");
         assertNotNull(services, "services field must be present");
         for (String service : CORE_SERVICES) {
-            assertEquals("running", services.path(service).asText(),
+            assertEquals("running", services.path(service).asString(),
                     "Service '" + service + "' must be running");
         }
     }
@@ -88,6 +90,19 @@ class EmulatorInfoControllerIntegrationTest {
                 .body("ui.port", equalTo(4500))
                 .body("version", equalTo(FlociVersion.current()))
                 .body("dynamodb_backend", notNullValue());
+    }
+
+    // Catches: the contributed fields (dynamodb_backend, ui) landing elsewhere in the manifest once real CDI
+    // wiring, rather than a test's hand-built list, supplies the contributors.
+    @Test
+    void info_keepsItsFieldOrderWithTheRealContributors() throws Exception {
+        String body = given().when().get("/_floci/info").then().statusCode(200).extract().body().asString();
+
+        List<String> fields = MAPPER.readTree(body).properties().stream().map(Map.Entry::getKey).toList();
+
+        assertEquals(List.of("manifest_version", "console_contract", "cloud", "emulator", "version", "edition",
+                "original_edition", "dynamodb_backend", "endpoint", "health_url", "tls", "services", "defaults",
+                "ui"), fields);
     }
 
     @ParameterizedTest

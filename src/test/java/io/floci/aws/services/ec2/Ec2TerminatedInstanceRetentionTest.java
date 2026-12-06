@@ -1,7 +1,5 @@
 package io.floci.aws.services.ec2;
 
-import com.fasterxml.jackson.core.type.TypeReference;
-import com.fasterxml.jackson.databind.JsonNode;
 import com.github.dockerjava.api.DockerClient;
 import com.github.dockerjava.api.command.RemoveContainerCmd;
 import com.github.dockerjava.api.command.StopContainerCmd;
@@ -15,15 +13,20 @@ import io.floci.aws.services.ec2.model.Tag;
 import io.floci.aws.services.ec2.model.Volume;
 import io.floci.aws.services.ec2.model.VolumeAttachment;
 import io.floci.aws.services.ec2.portforward.Ec2PortForwardManager;
+import io.floci.aws.testing.ManualClock;
 import io.floci.aws.testing.StorageFactories;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
+import tools.jackson.core.type.TypeReference;
+import tools.jackson.databind.JsonNode;
 
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
+import java.time.ZoneOffset;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
@@ -152,7 +155,7 @@ class Ec2TerminatedInstanceRetentionTest {
         service.pruneTerminatedInstances(NOW);
 
         JsonNode volume = persistedRecord(dir, "ec2-volumes.json", "vol-left-attached");
-        assertEquals("available", volume.path("state").asText());
+        assertEquals("available", volume.path("state").asString());
         assertEquals(0, volume.path("attachments").size(), "no attachment may point at a removed instance");
     }
 
@@ -191,6 +194,25 @@ class Ec2TerminatedInstanceRetentionTest {
     }
 
     @Test
+    void scheduledRetentionUsesTheInstanceLifecycleClock() throws Exception {
+        EmulatorConfig config = config(dir, true, true);
+        ManualClock clock = new ManualClock(NOW);
+        seed(config, ACCOUNT, terminated("i-clock-owned", NOW));
+        Ec2TerminatedInstanceScheduler scheduler =
+                new Ec2TerminatedInstanceScheduler(service(config, clock), config);
+        Instant workerTime = NOW.plus(Duration.ofDays(365));
+
+        scheduler.tick(workerTime);
+        assertNotNull(persisted("i-clock-owned"), "a different worker clock must not expire a fresh instance");
+        clock.advance(Duration.ofHours(1));
+        scheduler.tick(workerTime);
+        assertNotNull(persisted("i-clock-owned"), "the exact one-hour boundary remains retained");
+        clock.advance(Duration.ofMillis(1));
+        scheduler.tick(workerTime);
+        assertNull(persisted("i-clock-owned"), "the lifecycle clock releases the record after one hour");
+    }
+
+    @Test
     void theSchedulerHasNoBackgroundSweepWhileEc2IsDisabled() {
         EmulatorConfig config = config(dir, true, false);
 
@@ -220,6 +242,20 @@ class Ec2TerminatedInstanceRetentionTest {
         assertEquals(List.of(launching), written, "the terminal state must be handed to the store");
         assertEquals("terminated", written.getFirst().getState().getName());
         assertTrue(written.getFirst().getTerminatedAt() > 0);
+    }
+
+    @Test
+    void aCancelledNativeLaunchUsesTheSameLifecycleClock() {
+        Ec2ContainerManager manager = manager(config(dir, true, false), mock(DockerClient.class),
+                mock(ContainerLifecycleManager.class), mock(Ec2PortForwardManager.class),
+                Clock.fixed(NOW, ZoneOffset.UTC));
+        Instance launching = instance("i-clock-cancelled", InstanceState.pending(), null);
+        try {
+            assertTrue(manager.cancelLaunch(launching));
+            assertEquals(NOW.toEpochMilli(), launching.getTerminatedAt());
+        } finally {
+            manager.stop();
+        }
     }
 
     @Test
@@ -293,9 +329,13 @@ class Ec2TerminatedInstanceRetentionTest {
     }
 
     private Ec2Service service(EmulatorConfig config) {
+        return service(config, Clock.fixed(NOW, ZoneOffset.UTC));
+    }
+
+    private Ec2Service service(EmulatorConfig config, Clock clock) {
         return new Ec2Service(config, mock(Ec2ContainerManager.class), mock(Ec2PortForwardManager.class),
                 mock(AmiImageResolver.class), mock(Ec2ImageCatalog.class), new Ec2InstanceTypeCatalog(),
-                StorageFactories.open(config, "persistent"));
+                StorageFactories.open(config, "persistent"), clock);
     }
 
     private void seedVolume(String volumeId, String instanceId) {

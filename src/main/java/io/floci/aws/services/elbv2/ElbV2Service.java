@@ -1,6 +1,5 @@
 package io.floci.aws.services.elbv2;
 
-import com.fasterxml.jackson.core.type.TypeReference;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
@@ -28,6 +27,7 @@ import jakarta.annotation.PostConstruct;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
+import tools.jackson.core.type.TypeReference;
 
 import java.io.IOException;
 import java.net.InetAddress;
@@ -43,6 +43,7 @@ import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.function.BooleanSupplier;
 import java.util.function.Function;
 import java.util.function.Supplier;
+import java.util.regex.Pattern;
 import java.util.stream.Collectors;
 
 @ApplicationScoped
@@ -50,6 +51,8 @@ public class ElbV2Service implements ResourceProvider, ServerCertificateReferenc
 
     private static final Logger LOG = Logger.getLogger(ElbV2Service.class);
     private static final String DEFAULT_SSL_POLICY = "ELBSecurityPolicy-2016-08";
+    private static final String DEFAULT_GRPC_MATCHER = "12";
+    private static final Pattern GRPC_MATCHER = Pattern.compile("[0-9]{1,2}(?:-[0-9]{1,2})?(?:,[0-9]{1,2}(?:-[0-9]{1,2})?)*");
     /**
      * "Certificates per Application Load Balancer (excluding default certificates)", the one
      * certificate quota the reference publishes a number for, and the number
@@ -232,7 +235,7 @@ public class ElbV2Service implements ResourceProvider, ServerCertificateReferenc
 
     /**
      * Brings the data plane and health checks back up for state restored from disk. Invoked from
-     * {@code EmulatorLifecycle} once the bean is fully constructed, alongside the other services that
+     * {@link ElbV2StartupHook} once the bean is fully constructed, alongside the other services that
      * restore persisted runtime after {@code storageFactory.loadAll()}. Startup has no request, so each
      * account that stored anything is restored as itself rather than as the default account.
      */
@@ -659,6 +662,19 @@ public class ElbV2Service implements ResourceProvider, ServerCertificateReferenc
                                           Integer healthyThreshold, Integer unhealthyThreshold,
                                           String matcher, String ipAddressType,
                                           Map<String, String> initialTags) {
+        return createTargetGroup(region, name, protocol, protocolVersion, port, vpcId, targetType,
+                healthCheckProtocol, healthCheckPort, healthCheckEnabled, healthCheckPath, healthCheckInterval,
+                healthCheckTimeout, healthyThreshold, unhealthyThreshold, matcher, null, ipAddressType, initialTags);
+    }
+
+    public TargetGroup createTargetGroup(String region, String name, String protocol, String protocolVersion,
+                                          Integer port, String vpcId, String targetType,
+                                          String healthCheckProtocol, String healthCheckPort,
+                                          Boolean healthCheckEnabled, String healthCheckPath,
+                                          Integer healthCheckInterval, Integer healthCheckTimeout,
+                                          Integer healthyThreshold, Integer unhealthyThreshold,
+                                          String matcher, String grpcMatcher, String ipAddressType,
+                                          Map<String, String> initialTags) {
         validateHealthCheckTimeout(healthCheckTimeout);
         validateHealthCheckInterval(healthCheckInterval);
         validatePort(port, "port");
@@ -672,7 +688,7 @@ public class ElbV2Service implements ResourceProvider, ServerCertificateReferenc
         validateHealthCheckProtocol(healthCheckProtocol, groupProtocol, groupTargetType);
         String checkProtocol = healthCheckProtocol != null ? healthCheckProtocol
                 : defaultHealthCheckProtocol(groupProtocol, groupTargetType);
-        validateLayer7Members(checkProtocol, healthCheckPath, matcher);
+        validateLayer7Members(checkProtocol, healthCheckPath, matcher != null ? matcher : grpcMatcher);
         boolean layer7Check = isHttpProtocol(checkProtocol);
         validateHealthCheckEnabled(groupTargetType, healthCheckEnabled);
         Map<String, TargetGroup> regionTgs = targetGroups.computeIfAbsent(region, k -> new ConcurrentHashMap<>());
@@ -707,6 +723,9 @@ public class ElbV2Service implements ResourceProvider, ServerCertificateReferenc
         tg.setHealthyThresholdCount(healthyThreshold != null ? healthyThreshold : 5);
         tg.setUnhealthyThresholdCount(unhealthyThreshold != null ? unhealthyThreshold : 2);
         tg.setMatcher(layer7Check ? (matcher != null ? matcher : "200") : null);
+        if (usesGrpcMatcher(tg)) {
+            tg.setGrpcMatcher(grpcMatcher);
+        }
 
         regionTgs.put(arn, tg);
         targetGroups.put(region, regionTgs);
@@ -769,14 +788,24 @@ public class ElbV2Service implements ResourceProvider, ServerCertificateReferenc
                                    Integer healthCheckTimeout, Integer healthyThreshold,
                                    Integer unhealthyThreshold, String matcher) {
         modifyTargetGroup(region, arn, healthCheckProtocol, healthCheckPort, healthCheckEnabled, healthCheckPath,
-                healthCheckInterval, healthCheckTimeout, healthyThreshold, unhealthyThreshold, matcher, true);
+                healthCheckInterval, healthCheckTimeout, healthyThreshold, unhealthyThreshold, matcher, null);
+    }
+
+    public void modifyTargetGroup(String region, String arn, String healthCheckProtocol,
+                                   String healthCheckPort, Boolean healthCheckEnabled,
+                                   String healthCheckPath, Integer healthCheckInterval,
+                                   Integer healthCheckTimeout, Integer healthyThreshold,
+                                   Integer unhealthyThreshold, String matcher, String grpcMatcher) {
+        modifyTargetGroup(region, arn, healthCheckProtocol, healthCheckPort, healthCheckEnabled, healthCheckPath,
+                healthCheckInterval, healthCheckTimeout, healthyThreshold, unhealthyThreshold, matcher, grpcMatcher, true);
     }
 
     private void modifyTargetGroup(String region, String arn, String healthCheckProtocol,
                                    String healthCheckPort, Boolean healthCheckEnabled,
                                    String healthCheckPath, Integer healthCheckInterval,
                                    Integer healthCheckTimeout, Integer healthyThreshold,
-                                   Integer unhealthyThreshold, String matcher, boolean enforceIntervalRange) {
+                                   Integer unhealthyThreshold, String matcher, String grpcMatcher,
+                                   boolean enforceIntervalRange) {
         validateHealthCheckTimeout(healthCheckTimeout);
         if (enforceIntervalRange) {
             validateHealthCheckInterval(healthCheckInterval);
@@ -786,7 +815,7 @@ public class ElbV2Service implements ResourceProvider, ServerCertificateReferenc
         validateHealthCheckEnabled(tg.getTargetType(), healthCheckEnabled);
         validateHealthCheckProtocol(healthCheckProtocol, tg.getProtocol(), tg.getTargetType());
         String checkProtocol = healthCheckProtocol != null ? healthCheckProtocol : tg.getHealthCheckProtocol();
-        validateLayer7Members(checkProtocol, healthCheckPath, matcher);
+        validateLayer7Members(checkProtocol, healthCheckPath, matcher != null ? matcher : grpcMatcher);
         if (isHttpProtocol(healthCheckProtocol) && !isHttpProtocol(tg.getHealthCheckProtocol())
                 && (healthCheckPath == null || matcher == null)) {
             throw new AwsException("ValidationError", "Path and return code are required for layer 7 health checks.",
@@ -806,6 +835,9 @@ public class ElbV2Service implements ResourceProvider, ServerCertificateReferenc
         if (healthyThreshold != null)    tg.setHealthyThresholdCount(healthyThreshold);
         if (unhealthyThreshold != null)  tg.setUnhealthyThresholdCount(unhealthyThreshold);
         if (matcher != null)             tg.setMatcher(matcher);
+        if (grpcMatcher != null && usesGrpcMatcher(tg)) {
+            tg.setGrpcMatcher(grpcMatcher);
+        }
         persistRegion(targetGroups, region);
         if (!Objects.equals(previousInterval, tg.getHealthCheckIntervalSeconds())) {
             healthChecker.startMonitoring(tg);
@@ -819,11 +851,26 @@ public class ElbV2Service implements ResourceProvider, ServerCertificateReferenc
      */
     public void restoreHealthCheck(String region, String arn, TargetGroup prior) {
         boolean layer7Check = isHttpProtocol(prior.getHealthCheckProtocol());
+        String grpcMatcher = layer7Check && usesGrpcMatcher(requireTargetGroup(region, arn))
+                ? effectiveGrpcMatcher(prior) : null;
         modifyTargetGroup(region, arn, prior.getHealthCheckProtocol(), prior.getHealthCheckPort(),
                 prior.getHealthCheckEnabled(), layer7Check ? prior.getHealthCheckPath() : null,
                 prior.getHealthCheckIntervalSeconds(), prior.getHealthCheckTimeoutSeconds(),
                 prior.getHealthyThresholdCount(), prior.getUnhealthyThresholdCount(),
-                layer7Check ? prior.getMatcher() : null, false);
+                layer7Check ? prior.getMatcher() : null, grpcMatcher, false);
+    }
+
+    static boolean usesGrpcMatcher(TargetGroup group) {
+        return isHttpProtocol(group.getProtocol()) && "GRPC".equals(group.getProtocolVersion());
+    }
+
+    static String effectiveGrpcMatcher(TargetGroup group) {
+        if (group.getGrpcMatcher() != null) {
+            return group.getGrpcMatcher();
+        }
+        // Older CloudFormation groups stored GrpcCode in the HTTP matcher slot.
+        String legacy = group.getMatcher();
+        return legacy != null && GRPC_MATCHER.matcher(legacy).matches() ? legacy : DEFAULT_GRPC_MATCHER;
     }
 
     /**

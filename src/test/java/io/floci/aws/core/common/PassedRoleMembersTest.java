@@ -1,9 +1,5 @@
 package io.floci.aws.core.common;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ObjectNode;
-import com.fasterxml.jackson.databind.node.TextNode;
 import io.floci.aws.core.common.PassedRoleMembers.Into;
 import io.floci.aws.core.common.PassedRoleMembers.Member;
 import io.floci.aws.core.common.PassedRoleMembers.Step;
@@ -14,6 +10,10 @@ import jakarta.ws.rs.core.MediaType;
 import org.junit.jupiter.api.DynamicTest;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.TestFactory;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ObjectNode;
+import tools.jackson.databind.node.StringNode;
 
 import java.io.ByteArrayInputStream;
 import java.net.URLEncoder;
@@ -39,7 +39,7 @@ import static org.mockito.Mockito.when;
  */
 class PassedRoleMembersTest {
 
-    private static final ObjectMapper MAPPER = new ObjectMapper();
+    private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
     private static final String ROLE = "arn:aws:iam::111122223333:role/passed";
     private static final String NAMED = "named-role";
     private static final String HELD = "arn:aws:iam::111122223333:role/held/named-role";
@@ -131,6 +131,21 @@ class PassedRoleMembersTest {
         assertNull(key.queryKeys());
     }
 
+    /**
+     * A map of lists is read value by value, then element by element: the step after the member's own steps into the
+     * value it reached, so it names no member.
+     */
+    @Test
+    void aMapOfListsIsReadEachElementOfEachValue() {
+        Member actions = member("Actions{}[].RoleArn", "appconfig");
+        assertEquals(List.of(new Step("Actions", Into.MAP, null), new Step(null, Into.LIST, ""),
+                new Step("RoleArn", Into.NONE, null)), actions.steps());
+        assertTrue(actions.queryKeys().matcher("Actions.entry.1.value.member.2.RoleArn").matches());
+        assertFalse(actions.queryKeys().matcher("Actions.entry.1.value.RoleArn").matches());
+        assertEquals(List.of(new Step("Grid", Into.LIST, ""), new Step(null, Into.LIST, "")),
+                PassedRoleMembers.steps("Grid[][]"));
+    }
+
     @Test
     void aMalformedTableFailsToLoad() {
         assertThrows(IllegalStateException.class, () -> parse("{\"operations\":{}}"));
@@ -194,8 +209,16 @@ class PassedRoleMembersTest {
     }
 
     private static PassedRole expected(Member member) {
+        if (member.pipeline() != null) {
+            return new PassedRole(ROLE, ServicePrincipals.of(member.pipeline().sources().get(pipelineSource(member))));
+        }
         return new PassedRole(member.byName() && !member.instanceProfile() ? HELD : ROLE,
                 member.passedTo() == null ? null : ServicePrincipals.of(member.passedTo()));
+    }
+
+    /** The source type a pipeline configuration is built with: the first the table gives a service. */
+    private static String pipelineSource(Member member) {
+        return member.pipeline().sources().keySet().stream().sorted().findFirst().orElseThrow();
     }
 
     private static JsonNode body(Member member) {
@@ -203,6 +226,17 @@ class PassedRoleMembersTest {
     }
 
     private static JsonNode body(Member member, String value) {
+        if (member.pipeline() != null) {
+            // A pipeline configuration whose source names the role at the first of its parameters naming one.
+            ObjectNode configuration = MAPPER.createObjectNode();
+            ObjectNode at = configuration.putObject("pipeline").putObject("source").putObject(pipelineSource(member));
+            List<Step> parameter = member.pipeline().sourceRoles().getFirst();
+            for (Step step : parameter.subList(0, parameter.size() - 1)) {
+                at = at.putObject(step.name());
+            }
+            at.put(parameter.getLast().name(), value);
+            value = configuration.toString();
+        }
         if (member.openApi() != null) {
             // An OpenAPI definition whose one operation's first role-naming extension names the role.
             Map.Entry<String, String> extension = member.openApi().operation().entrySet().iterator().next();
@@ -214,7 +248,7 @@ class PassedRoleMembersTest {
             }
             value = definition.toString();
         }
-        JsonNode node = TextNode.valueOf(value);
+        JsonNode node = StringNode.valueOf(value);
         List<Step> steps = member.steps();
         for (int i = steps.size() - 1; i >= 0; i--) {
             Step step = steps.get(i);
@@ -228,6 +262,10 @@ class PassedRoleMembersTest {
                 case MAP -> MAPPER.createObjectNode().set("any", node);
                 case KEY -> MAPPER.createObjectNode().set(step.key(), node);
             };
+            if (step.name() == null) {
+                node = inner;
+                continue;
+            }
             ObjectNode outer = MAPPER.createObjectNode();
             outer.set(step.name(), inner);
             node = outer;
@@ -239,7 +277,9 @@ class PassedRoleMembersTest {
     private static String formKey(Member member) {
         List<String> parts = new ArrayList<>();
         for (Step step : member.steps()) {
-            parts.add(step.name());
+            if (step.name() != null) {
+                parts.add(step.name());
+            }
             if (step.into() == Into.LIST) {
                 parts.add("member.1");
             } else if (step.into() == Into.MAP) {

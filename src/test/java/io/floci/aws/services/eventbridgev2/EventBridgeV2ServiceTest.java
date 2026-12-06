@@ -1,11 +1,8 @@
 package io.floci.aws.services.eventbridgev2;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.json.JsonMapper;
-import com.fasterxml.jackson.datatype.jsr310.JavaTimeModule;
 import io.floci.aws.config.TlsCertificateManager;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.PaginatedResult;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
@@ -14,20 +11,25 @@ import io.floci.aws.services.eventbridgev2.model.EventBusV2;
 import io.floci.aws.services.eventbridgev2.model.SubscriberV2;
 import io.floci.aws.services.kms.KmsService;
 import io.floci.aws.services.secretsmanager.SecretsManagerService;
+import io.floci.aws.testing.ManualClock;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.ArgumentCaptor;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
 
 import java.math.BigDecimal;
 import java.time.Clock;
+import java.time.Duration;
 import java.time.Instant;
 import java.time.ZoneOffset;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
 import java.util.Map;
+import java.util.UUID;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
@@ -43,8 +45,11 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.doAnswer;
+import static org.mockito.Mockito.doCallRealMethod;
+import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.spy;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 
@@ -52,10 +57,12 @@ class EventBridgeV2ServiceTest {
     private static final String REGION = "us-east-1";
     private static final String ACCOUNT = "000000000000";
     private static final Instant NOW = Instant.parse("2026-10-28T12:00:00.123Z");
-    private static final ObjectMapper MAPPER = new ObjectMapper();
-    private static final ObjectMapper SNAPSHOTS = JsonMapper.builder().addModule(new JavaTimeModule()).build();
+    private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
+    private static final ObjectMapper SNAPSHOTS = JacksonConfig.jsonMapperBuilder().build();
     private static final String QUEUE = "arn:aws:sqs:us-east-1:000000000000:orders";
     private static final String ROLE = "arn:aws:iam::000000000000:role/EventBusDelivery";
+    private static final String CONTENT_BASED = ",\"DeduplicationConfiguration\":"
+            + "{\"DeduplicationType\":\"CONTENT_BASED\"}";
 
     private EventBridgeV2Service service;
     private EventBridgeV2Delivery delivery;
@@ -68,14 +75,7 @@ class EventBridgeV2ServiceTest {
         kms = mock(KmsService.class);
         keys = new KmsKeyStubs(kms);
         keys.customerKey("alias/orders");
-        RegionResolver regionResolver = new RegionResolver(REGION, ACCOUNT);
-        Clock clock = Clock.fixed(NOW, ZoneOffset.UTC);
-        EventBridgeV2EventSources eventSources = new EventBridgeV2EventSources(
-                AccountAwareStorageBackend.inMemory(ACCOUNT), mock(SecretsManagerService.class), regionResolver, clock,
-                "http://floci.test:4566", mock(TlsCertificateManager.class), mock(EventBridgeService.class),
-                kms);
-        service = new EventBridgeV2Service(AccountAwareStorageBackend.inMemory(ACCOUNT),
-                AccountAwareStorageBackend.inMemory(ACCOUNT), regionResolver, delivery, eventSources, clock, true);
+        service = serviceAt(NOW);
     }
 
     @Test
@@ -383,7 +383,7 @@ class EventBridgeV2ServiceTest {
         assertEquals("RUNNING", subscriber.getState());
         assertEquals("UNORDERED", subscriber.getType());
         assertEquals("LATEST", subscriber.getStartingPosition());
-        assertEquals(QUEUE, subscriber.getInvokeConfiguration().path("TargetArn").asText());
+        assertEquals(QUEUE, subscriber.getInvokeConfiguration().path("TargetArn").asString());
         assertEquals(NOW, subscriber.getCreationTime());
     }
 
@@ -501,7 +501,8 @@ class EventBridgeV2ServiceTest {
     void restoreEventBusKeepsTheSequenceNumbersPublishedSinceTheSnapshot() throws Exception {
         String bus = bus("orders");
         EventBusV2 before = snapshot(service.findEventBus(bus, REGION).orElseThrow(), EventBusV2.class);
-        String event = "{\"EventBusArn\":\"" + bus + "\",\"Entries\":[{\"Source\":\"a\",\"DetailType\":\"t\"}]}";
+        String event = "{\"EventBusArn\":\"" + bus + "\",\"Entries\":["
+                + "{\"Source\":\"a\",\"DetailType\":\"t\",\"Detail\":\"{}\"}]}";
         assertEquals("1", service.putEvents(json(event), REGION).getFirst().sequenceNumber());
 
         service.restoreEventBus(before, REGION);
@@ -556,7 +557,7 @@ class EventBridgeV2ServiceTest {
         assertTrue(pointInTime.path("StartingPoint").isNumber());
         assertEquals(0, new BigDecimal("1767225600.25").compareTo(pointInTime.path("StartingPoint").decimalValue()));
         assertEquals(0, new BigDecimal("1767312000").compareTo(pointInTime.path("EndPoint").decimalValue()));
-        assertEquals("TIMESTAMP", pointInTime.path("PointType").asText());
+        assertEquals("TIMESTAMP", pointInTime.path("PointType").asString());
     }
 
     @Test
@@ -643,11 +644,11 @@ class EventBridgeV2ServiceTest {
         assertEquals("STOPPED", updated.getState());
         assertEquals("d", updated.getDescription());
         assertEquals("{\"source\":[\"a\"]}", updated.getFilterConfiguration().path("Filters").path(0).path("Pattern")
-                .asText());
+                .asString());
         assertEquals(Map.of("team", "orders"), updated.getTags());
-        assertEquals(QUEUE, updated.getInvokeConfiguration().path("TargetArn").asText(), "the target is kept");
-        assertEquals("arn:aws:iam::000000000000:role/Other", updated.getInvokeConfiguration().path("RoleArn").asText());
-        assertEquals("g", updated.getInvokeConfiguration().path("SqsParameters").path("MessageGroupId").asText());
+        assertEquals(QUEUE, updated.getInvokeConfiguration().path("TargetArn").asString(), "the target is kept");
+        assertEquals("arn:aws:iam::000000000000:role/Other", updated.getInvokeConfiguration().path("RoleArn").asString());
+        assertEquals("g", updated.getInvokeConfiguration().path("SqsParameters").path("MessageGroupId").asString());
         assertEquals(createdAt, updated.getCreationTime());
     }
 
@@ -744,17 +745,110 @@ class EventBridgeV2ServiceTest {
         assertEquals(large.getArn(), delivered.getValue().getArn());
         assertEquals(1, events.getValue().size());
         JsonNode data = events.getValue().getFirst().data();
-        assertEquals("0", data.path("version").asText());
-        assertEquals(results.getFirst().eventId(), data.path("id").asText());
-        assertEquals("Order Placed", data.path("detail-type").asText());
-        assertEquals("shop", data.path("source").asText());
-        assertEquals(ACCOUNT, data.path("account").asText());
-        assertEquals(REGION, data.path("region").asText());
-        assertEquals("2026-10-28T12:00:00Z", data.path("time").asText());
+        assertEquals("0", data.path("version").asString());
+        assertEquals(results.getFirst().eventId(), data.path("id").asString());
+        assertEquals("Order Placed", data.path("detail-type").asString());
+        assertEquals("shop", data.path("source").asString());
+        assertEquals(ACCOUNT, data.path("account").asString());
+        assertEquals(REGION, data.path("region").asString());
+        assertEquals("2026-10-28T12:00:00Z", data.path("time").asString());
         assertEquals(750, data.path("detail").path("total").asInt());
         PublishedEvent published = events.getValue().getFirst();
-        assertEquals("application/eventbridge+json", published.systemMetadata().path("ContentType").asText());
-        assertEquals("1", published.systemMetadata().path("aws:SequenceNumber").asText());
+        assertEquals("application/eventbridge+json", published.systemMetadata().path("ContentType").asString());
+        assertEquals("1", published.systemMetadata().path("aws:SequenceNumber").asString());
+    }
+
+    @Test
+    void putEventsWithoutSystemMetadata_usesOneRandomUuidForBothIds() {
+        List<PublishedEvent> published = putAndCapture("");
+
+        JsonNode system = published.getFirst().systemMetadata();
+        String id = system.path("DeduplicationId").asString();
+        assertEquals(id, UUID.fromString(id).toString());
+        assertEquals(id, system.path("EventGroupId").asString());
+        assertNotEquals(published.getFirst().data().path("id").asString(), id);
+    }
+
+    @Test
+    void putEventsWithEmptySystemMetadata_usesOneRandomUuidForBothIds() {
+        JsonNode system = putAndCapture(",\"SystemMetadata\":{}").getFirst().systemMetadata();
+
+        String id = system.path("DeduplicationId").asString();
+        assertEquals(id, UUID.fromString(id).toString());
+        assertEquals(id, system.path("EventGroupId").asString());
+    }
+
+    @Test
+    void putEventsWithOnlyADeduplicationId_usesItForTheGroupToo() {
+        JsonNode system = putAndCapture(",\"SystemMetadata\":{\"DeduplicationId\":\"d1\"}").getFirst()
+                .systemMetadata();
+
+        assertEquals("d1", system.path("DeduplicationId").asString());
+        assertEquals("d1", system.path("EventGroupId").asString());
+    }
+
+    @Test
+    void putEventsWithOnlyAGroupId_getsARandomUuidDeduplicationId() {
+        PublishedEvent published = putAndCapture(",\"SystemMetadata\":{\"EventGroupId\":\"g1\"}").getFirst();
+
+        JsonNode system = published.systemMetadata();
+        String id = system.path("DeduplicationId").asString();
+        assertEquals("g1", system.path("EventGroupId").asString());
+        assertEquals(id, UUID.fromString(id).toString());
+        assertNotEquals(published.data().path("id").asString(), id);
+    }
+
+    @Test
+    void putEventsWithBothIds_keepsThem() {
+        JsonNode system = putAndCapture(",\"SystemMetadata\":{\"EventGroupId\":\"g2\","
+                + "\"DeduplicationId\":\"d2\"}").getFirst().systemMetadata();
+
+        assertEquals("g2", system.path("EventGroupId").asString());
+        assertEquals("d2", system.path("DeduplicationId").asString());
+    }
+
+    @Test
+    void putEvents_twoEntries_getDifferentGeneratedIds() {
+        String bus = bus("orders");
+        service.createSubscriber(json(subscriberRequest("all", bus, "")), REGION);
+
+        service.putEvents(json("{\"EventBusArn\":\"" + bus + "\",\"Entries\":["
+                + "{\"Source\":\"a\",\"DetailType\":\"t\",\"Detail\":\"{}\"},"
+                + "{\"Source\":\"a\",\"DetailType\":\"t\",\"Detail\":\"{}\"}]}"), REGION);
+
+        ArgumentCaptor<List<PublishedEvent>> events = ArgumentCaptor.captor();
+        verify(delivery).deliver(any(), events.capture());
+        List<String> ids = events.getValue().stream()
+                .map(event -> event.systemMetadata().path("DeduplicationId").asString()).toList();
+        assertEquals(2, ids.size());
+        assertNotEquals(ids.get(0), ids.get(1));
+    }
+
+    @Test
+    void putEvents_systemMetadataKeysFollowTheAwsOrder() {
+        JsonNode system = putAndCapture("").getFirst().systemMetadata();
+
+        assertEquals(List.of("EventGroupId", "DeduplicationId", "ContentType", "aws:IngestionTime", "aws:Source",
+                "aws:DetailType", "aws:EventId", "aws:SequenceNumber", "aws:DeliveryType"),
+                system.propertyStream().map(Map.Entry::getKey).toList());
+    }
+
+    @Test
+    void putEvents_ingestionTimeKeepsThreeFractionDigitsAtAWholeSecond() {
+        EventBridgeV2Service at = serviceAt(Instant.parse("2026-12-02T06:13:46Z"));
+
+        JsonNode system = putAndCapture(at, "").getFirst().systemMetadata();
+
+        assertEquals("2026-12-02T06:13:46.000Z", system.path("aws:IngestionTime").asString());
+    }
+
+    @Test
+    void putEvents_ingestionTimeTruncatesToMilliseconds() {
+        EventBridgeV2Service at = serviceAt(Instant.parse("2026-12-02T06:13:46.379987654Z"));
+
+        JsonNode system = putAndCapture(at, "").getFirst().systemMetadata();
+
+        assertEquals("2026-12-02T06:13:46.379Z", system.path("aws:IngestionTime").asString());
     }
 
     @Test
@@ -764,7 +858,7 @@ class EventBridgeV2ServiceTest {
 
         List<EventBridgeV2Service.PutEventsResult> results = service.putEvents(json("{\"EventBusArn\":\"" + bus
                 + "\",\"Entries\":[{\"Source\":\"a\",\"DetailType\":\"t\",\"Detail\":\"not json\"},"
-                + "{\"Source\":\"a\",\"DetailType\":\"t\"}]}"), REGION);
+                + "{\"Source\":\"a\",\"DetailType\":\"t\",\"Detail\":\"{}\"}]}"), REGION);
 
         assertEquals("MalformedDetail", results.getFirst().errorCode());
         assertNull(results.get(1).errorCode());
@@ -777,13 +871,13 @@ class EventBridgeV2ServiceTest {
         service.createSubscriber(json(subscriberRequest("s", bus, "")), REGION);
 
         AwsException e = assertThrows(AwsException.class, () -> service.putEvents(json("{\"EventBusArn\":\"" + bus
-                + "\",\"Entries\":[{\"Source\":\"a\",\"DetailType\":\"t\"},"
-                + "{\"Source\":\"a\",\"DetailType\":\"t\",\"Time\":\"yesterday\"}]}"), REGION));
+                + "\",\"Entries\":[{\"Source\":\"a\",\"DetailType\":\"t\",\"Detail\":\"{}\"},"
+                + "{\"Source\":\"a\",\"DetailType\":\"t\",\"Detail\":\"{}\",\"Time\":\"yesterday\"}]}"), REGION));
         assertEquals("InvalidInputException", e.getErrorCode());
         verify(delivery, never()).deliver(any(), any());
 
         List<EventBridgeV2Service.PutEventsResult> results = service.putEvents(json("{\"EventBusArn\":\"" + bus
-                + "\",\"Entries\":[{\"Source\":\"a\",\"DetailType\":\"t\"}]}"), REGION);
+                + "\",\"Entries\":[{\"Source\":\"a\",\"DetailType\":\"t\",\"Detail\":\"{}\"}]}"), REGION);
         assertEquals("1", results.getFirst().sequenceNumber());
     }
 
@@ -795,7 +889,7 @@ class EventBridgeV2ServiceTest {
         doAnswer(invocation -> {
             List<PublishedEvent> events = invocation.getArgument(1);
             for (PublishedEvent event : events) {
-                delivered.add(Long.parseLong(event.systemMetadata().path("aws:SequenceNumber").asText()));
+                delivered.add(Long.parseLong(event.systemMetadata().path("aws:SequenceNumber").asString()));
             }
             Thread.yield();
             return null;
@@ -811,7 +905,8 @@ class EventBridgeV2ServiceTest {
                 start.await();
                 for (int i = 0; i < requestsPerThread; i++) {
                     service.putEvents(json("{\"EventBusArn\":\"" + bus + "\",\"Entries\":["
-                            + "{\"Source\":\"a\",\"DetailType\":\"t\"},{\"Source\":\"a\",\"DetailType\":\"t\"}]}"), REGION);
+                            + "{\"Source\":\"a\",\"DetailType\":\"t\",\"Detail\":\"{}\"},"
+                            + "{\"Source\":\"a\",\"DetailType\":\"t\",\"Detail\":\"{}\"}]}"), REGION);
                 }
                 return null;
             }));
@@ -827,16 +922,366 @@ class EventBridgeV2ServiceTest {
     }
 
     @Test
+    void putEventsRepeatingAGroupAndId_deduplicatesWithTheFirstIdsAndTakesNoSequenceNumber() {
+        String bus = busWithSubscriber("orders");
+
+        EventBridgeV2Service.PutEventsResult first = putEntries(bus, "", dedupEntry("g1", "d1")).getFirst();
+        EventBridgeV2Service.PutEventsResult second = putEntries(bus, "", "{\"Source\":\"b\","
+                + "\"DetailType\":\"u\",\"Detail\":\"{\\\"x\\\":1}\",\"SystemMetadata\":{\"EventGroupId\":"
+                + "\"g1\",\"DeduplicationId\":\"d1\"}}").getFirst();
+        EventBridgeV2Service.PutEventsResult next = putEntries(bus, "", dedupEntry("g1", "d2")).getFirst();
+
+        assertEquals("PUBLISHED", first.successCode());
+        assertEquals("DEDUPLICATED", second.successCode());
+        assertEquals(first.eventId(), second.eventId());
+        assertEquals(first.sequenceNumber(), second.sequenceNumber());
+        assertNull(second.errorCode());
+        assertEquals("2", next.sequenceNumber());
+        assertEquals(2, delivered(2).size());
+    }
+
+    @Test
+    void putEventsWithAnotherGroupOrOnlyAnId_publishesAgain() {
+        String bus = busWithSubscriber("orders");
+
+        List<EventBridgeV2Service.PutEventsResult> results = putEntries(bus, "", dedupEntry("g1", "d1"),
+                dedupEntry("g2", "d1"), dedupEntry(null, "d1"));
+
+        assertEquals(List.of("PUBLISHED", "PUBLISHED", "PUBLISHED"),
+                results.stream().map(EventBridgeV2Service.PutEventsResult::successCode).toList());
+    }
+
+    @Test
+    void putEventsRepeatingInOneCall_deduplicatesTheSecond() {
+        String bus = busWithSubscriber("orders");
+
+        List<EventBridgeV2Service.PutEventsResult> results = putEntries(bus, "", dedupEntry("g1", "d1"),
+                dedupEntry("g1", "d1"));
+
+        assertEquals("DEDUPLICATED", results.get(1).successCode());
+        assertEquals(results.get(0).eventId(), results.get(1).eventId());
+        assertEquals(1, delivered(1).size());
+    }
+
+    @Test
+    void putEventsMalformedDetail_recordsNothing() {
+        String bus = busWithSubscriber("orders");
+        String malformed = "{\"Source\":\"a\",\"DetailType\":\"t\",\"Detail\":\"[1]\",\"SystemMetadata\":"
+                + "{\"EventGroupId\":\"g1\",\"DeduplicationId\":\"d1\"}}";
+
+        List<EventBridgeV2Service.PutEventsResult> results = putEntries(bus, "", malformed, dedupEntry("g1", "d1"));
+
+        assertEquals("MalformedDetail", results.get(0).errorCode());
+        assertNull(results.get(0).successCode());
+        assertEquals("PUBLISHED", results.get(1).successCode());
+    }
+
+    @Test
+    void putEventsRepeatingOnAnotherBus_publishes() {
+        String first = busWithSubscriber("orders");
+        String second = busWithSubscriber("billing");
+
+        putEntries(first, "", dedupEntry("g1", "d1"));
+
+        assertEquals("PUBLISHED", putEntries(second, "", dedupEntry("g1", "d1")).getFirst().successCode());
+    }
+
+    @Test
+    void putEventsIdsCompareLiterally() {
+        String bus = busWithSubscriber("orders");
+
+        putEntries(bus, "", dedupEntry("g1", "d1"));
+
+        assertEquals("PUBLISHED", putEntries(bus, "", dedupEntry("G1", "d1")).getFirst().successCode());
+        assertEquals("PUBLISHED", putEntries(bus, "", dedupEntry("g1", "d1 ")).getFirst().successCode());
+    }
+
+    @Test
+    void putEventsDeduplicationWindow_endsFiveMinutesAfterTheFirstPublish() {
+        ManualClock clock = new ManualClock(NOW);
+        service = serviceWith(clock);
+        String bus = busWithSubscriber("orders");
+
+        putEntries(bus, "", dedupEntry("g1", "d1"));
+        clock.advance(Duration.ofMinutes(4).plusSeconds(59));
+
+        assertEquals("DEDUPLICATED", putEntries(bus, "", dedupEntry("g1", "d1")).getFirst().successCode());
+
+        clock.advance(Duration.ofSeconds(1));
+
+        assertEquals("PUBLISHED", putEntries(bus, "", dedupEntry("g1", "d1")).getFirst().successCode());
+    }
+
+    @Test
+    void putEventsDuplicateInsideTheWindow_doesNotExtendIt() {
+        ManualClock clock = new ManualClock(NOW);
+        service = serviceWith(clock);
+        String bus = busWithSubscriber("orders");
+
+        putEntries(bus, "", dedupEntry("g1", "d1"));
+        clock.advance(Duration.ofMinutes(2).plusSeconds(30));
+        assertEquals("DEDUPLICATED", putEntries(bus, "", dedupEntry("g1", "d1")).getFirst().successCode());
+        clock.advance(Duration.ofMinutes(2).plusSeconds(30));
+
+        assertEquals("PUBLISHED", putEntries(bus, "", dedupEntry("g1", "d1")).getFirst().successCode());
+    }
+
+    @Test
+    void putEventsContentBased_deduplicatesSameContentWhateverTheTimeOrSuppliedId() {
+        String bus = busWithSubscriber("orders");
+        String content = "\"Source\":\"a\",\"DetailType\":\"t\",\"Detail\":\"{\\\"x\\\":1}\"";
+
+        List<EventBridgeV2Service.PutEventsResult> results = putEntries(bus, CONTENT_BASED,
+                "{" + content + "}",
+                "{" + content + ",\"Time\":1700000000,\"SystemMetadata\":{\"DeduplicationId\":\"other\"}}");
+
+        assertEquals("PUBLISHED", results.get(0).successCode());
+        assertEquals("DEDUPLICATED", results.get(1).successCode());
+        assertEquals(results.get(0).eventId(), results.get(1).eventId());
+    }
+
+    @Test
+    void putEventsContentBased_anyChangeOfContentPublishes() {
+        String bus = busWithSubscriber("orders");
+        String base = "\"Source\":\"a\",\"DetailType\":\"t\",";
+
+        List<EventBridgeV2Service.PutEventsResult> results = putEntries(bus, CONTENT_BASED,
+                "{" + base + "\"Detail\":\"{\\\"x\\\":1}\",\"Resources\":[\"r1\",\"r2\"]}",
+                "{" + base + "\"Detail\":\"{ \\\"x\\\":1}\",\"Resources\":[\"r1\",\"r2\"]}",
+                "{" + base + "\"Detail\":\"{\\\"x\\\":1}\",\"Resources\":[\"r2\",\"r1\"]}",
+                "{" + base + "\"Detail\":\"{\\\"x\\\":1}\",\"Resources\":[]}",
+                "{" + base + "\"Detail\":\"{\\\"x\\\":1}\"}",
+                "{\"Source\":\"b\",\"DetailType\":\"t\",\"Detail\":\"{\\\"x\\\":1}\",\"Resources\":[\"r1\",\"r2\"]}",
+                "{\"Source\":\"a\",\"DetailType\":\"u\",\"Detail\":\"{\\\"x\\\":1}\",\"Resources\":[\"r1\",\"r2\"]}");
+
+        assertEquals(List.of("PUBLISHED", "PUBLISHED", "PUBLISHED", "PUBLISHED", "PUBLISHED", "PUBLISHED",
+                "PUBLISHED"), results.stream().map(EventBridgeV2Service.PutEventsResult::successCode).toList());
+    }
+
+    @Test
+    void putEventsContentBased_setsTheHashAsBothIdsAndKeepsASuppliedGroup() {
+        String bus = busWithSubscriber("orders");
+        String content = "\"Source\":\"a\",\"DetailType\":\"t\",\"Detail\":\"{}\"";
+
+        List<EventBridgeV2Service.PutEventsResult> results = putEntries(bus, CONTENT_BASED, "{" + content + "}",
+                "{" + content + ",\"SystemMetadata\":{\"EventGroupId\":\"g1\"}}",
+                "{" + content + ",\"SystemMetadata\":{\"EventGroupId\":\"g1\"}}");
+
+        assertEquals(List.of("PUBLISHED", "PUBLISHED", "DEDUPLICATED"),
+                results.stream().map(EventBridgeV2Service.PutEventsResult::successCode).toList());
+        List<PublishedEvent> events = delivered(1);
+        JsonNode plain = events.get(0).systemMetadata();
+        assertTrue(plain.path("DeduplicationId").asString().matches("[0-9a-f]{64}"));
+        assertEquals(plain.path("DeduplicationId").asString(), plain.path("EventGroupId").asString());
+        assertEquals("g1", events.get(1).systemMetadata().path("EventGroupId").asString());
+        assertEquals(plain.path("DeduplicationId").asString(),
+                events.get(1).systemMetadata().path("DeduplicationId").asString());
+    }
+
+    @Test
+    void putEventsWithoutDeduplicationConfiguration_publishesSameContentTwice() {
+        String bus = busWithSubscriber("orders");
+        String entry = "{\"Source\":\"a\",\"DetailType\":\"t\",\"Detail\":\"{}\"}";
+
+        List<EventBridgeV2Service.PutEventsResult> results = putEntries(bus, "", entry, entry);
+
+        assertEquals("PUBLISHED", results.get(0).successCode());
+        assertEquals("PUBLISHED", results.get(1).successCode());
+        assertNotEquals(results.get(0).eventId(), results.get(1).eventId());
+    }
+
+    @Test
+    void putEventsFailingToSave_recordsNothing() {
+        AccountAwareStorageBackend<EventBusV2> busStorage = spy(AccountAwareStorageBackend.<EventBusV2>inMemory(ACCOUNT));
+        service = serviceWith(Clock.fixed(NOW, ZoneOffset.UTC), busStorage);
+        String bus = busWithSubscriber("orders");
+        doThrow(new RuntimeException("disk full")).when(busStorage).put(any(), any());
+
+        assertThrows(RuntimeException.class, () -> putEntries(bus, "", dedupEntry("g1", "d1")));
+        doCallRealMethod().when(busStorage).put(any(), any());
+
+        assertEquals("PUBLISHED", putEntries(bus, "", dedupEntry("g1", "d1")).getFirst().successCode());
+    }
+
+    @Test
+    void putEventsReplayingGeneratedIds_deduplicates() {
+        String bus = busWithSubscriber("orders");
+        EventBridgeV2Service.PutEventsResult first = putEntries(bus, "",
+                "{\"Source\":\"a\",\"DetailType\":\"t\",\"Detail\":\"{}\"}").getFirst();
+        JsonNode system = delivered(1).getFirst().systemMetadata();
+
+        EventBridgeV2Service.PutEventsResult second = putEntries(bus, "", dedupEntry(
+                system.path("EventGroupId").asString(), system.path("DeduplicationId").asString())).getFirst();
+
+        assertEquals("DEDUPLICATED", second.successCode());
+        assertEquals(first.eventId(), second.eventId());
+        assertEquals(first.sequenceNumber(), second.sequenceNumber());
+    }
+
+    @Test
+    void putEventsReplayingAContentHash_deduplicates() {
+        String bus = busWithSubscriber("orders");
+        EventBridgeV2Service.PutEventsResult first = putEntries(bus, CONTENT_BASED,
+                "{\"Source\":\"a\",\"DetailType\":\"t\",\"Detail\":\"{}\"}").getFirst();
+        String hash = delivered(1).getFirst().systemMetadata().path("DeduplicationId").asString();
+
+        EventBridgeV2Service.PutEventsResult second = putEntries(bus, "",
+                "{\"Source\":\"a\",\"DetailType\":\"t\",\"Detail\":\"{}\","
+                        + "\"SystemMetadata\":{\"DeduplicationId\":\"" + hash + "\"}}").getFirst();
+
+        assertEquals("DEDUPLICATED", second.successCode());
+        assertEquals(first.eventId(), second.eventId());
+    }
+
+    @Test
+    void putEventsEntryWithoutDetail_failsAloneAndPublishesNothing() {
+        String bus = busWithSubscriber("orders");
+        String valid = "{\"Source\":\"a\",\"DetailType\":\"t\",\"Detail\":\"{}\"}";
+
+        List<EventBridgeV2Service.PutEventsResult> results = putEntries(bus, "", valid,
+                "{\"Source\":\"a\",\"DetailType\":\"t\"}",
+                "{\"Source\":\"a\",\"DetailType\":\"t\",\"Detail\":null}", valid);
+
+        assertEquals("PUBLISHED", results.get(0).successCode());
+        for (int i = 1; i <= 2; i++) {
+            assertEquals("ValidationError", results.get(i).errorCode());
+            assertEquals("PutEvents entry requires Detail", results.get(i).errorMessage());
+            assertNull(results.get(i).eventId());
+            assertNull(results.get(i).sequenceNumber());
+        }
+        assertEquals("PUBLISHED", results.get(3).successCode());
+        assertEquals("1", results.get(0).sequenceNumber());
+        assertEquals("2", results.get(3).sequenceNumber());
+        assertEquals(2, delivered(1).size());
+    }
+
+    @Test
+    void putEventsEntryWithoutDetail_isCheckedBeforeDeduplicationAndRecordsNoId() {
+        String bus = busWithSubscriber("orders");
+        assertEquals("PUBLISHED", putEntries(bus, "", dedupEntry("g1", "d1")).getFirst().successCode());
+
+        assertEquals("ValidationError", putEntries(bus, "", dedupEntry("g1", "d1", null)).getFirst().errorCode());
+
+        List<EventBridgeV2Service.PutEventsResult> results = putEntries(bus, "",
+                dedupEntry("g2", "d2", null), dedupEntry("g2", "d2"));
+        assertEquals("ValidationError", results.get(0).errorCode());
+        assertEquals("PUBLISHED", results.get(1).successCode());
+    }
+
+    @Test
+    void putEventsContentBased_entryWithoutDetail_validationError() {
+        String bus = busWithSubscriber("orders");
+
+        EventBridgeV2Service.PutEventsResult result = putEntries(bus, CONTENT_BASED,
+                "{\"Source\":\"a\",\"DetailType\":\"t\"}").getFirst();
+
+        assertEquals("ValidationError", result.errorCode());
+        assertEquals("PutEvents entry requires Detail", result.errorMessage());
+    }
+
+    @Test
+    void putEvents_deduplicationConfigurationWithoutType_invalidInput() {
+        String bus = busWithSubscriber("orders");
+        String message = "1 validation error detected: Value null at 'deduplicationConfiguration.deduplicationType' "
+                + "failed to satisfy constraint: Member must not be null";
+
+        for (String configuration : List.of("{}", "{\"DeduplicationType\":null}")) {
+            AwsException e = assertThrows(AwsException.class, () -> putEntries(bus,
+                    ",\"DeduplicationConfiguration\":" + configuration, dedupEntry("g1", "d1")));
+            assertEquals("InvalidInputException", e.getErrorCode());
+            assertEquals(400, e.getHttpStatus());
+            assertEquals(message, e.getMessage());
+        }
+    }
+
+    @Test
+    void putEvents_deduplicationTypeNotInTheEnum_invalidInput() {
+        String bus = busWithSubscriber("orders");
+
+        for (String value : List.of("X", "content_based")) {
+            AwsException e = assertThrows(AwsException.class, () -> putEntries(bus,
+                    ",\"DeduplicationConfiguration\":{\"DeduplicationType\":\"" + value + "\"}",
+                    dedupEntry("g1", "d1")));
+            assertEquals("InvalidInputException", e.getErrorCode());
+            assertEquals(400, e.getHttpStatus());
+            assertEquals("1 validation error detected: Value '" + value + "' at "
+                    + "'deduplicationConfiguration.deduplicationType' failed to satisfy constraint: Member must "
+                    + "satisfy enum value set: [CONTENT_BASED]", e.getMessage());
+        }
+    }
+
+    @Test
     void putEvents_unknownBus_resourceNotFound() {
         AwsException e = assertThrows(AwsException.class, () -> service.putEvents(json("{\"EventBusArn\":"
                 + "\"arn:aws:events:us-east-1:000000000000:event-busv2/none/abcdefghijklmnopqrstuvwxy\","
-                + "\"Entries\":[{\"Source\":\"a\",\"DetailType\":\"t\"}]}"), REGION));
+                + "\"Entries\":[{\"Source\":\"a\",\"DetailType\":\"t\",\"Detail\":\"{}\"}]}"), REGION));
         assertEquals("ResourceNotFoundException", e.getErrorCode());
     }
 
     /** A copy of what the service stores, as a CloudFormation update snapshots it before changing it. */
     private static <T> T snapshot(T resource, Class<T> type) throws Exception {
         return SNAPSHOTS.readValue(SNAPSHOTS.writeValueAsString(resource), type);
+    }
+
+    private EventBridgeV2Service serviceAt(Instant instant) {
+        return serviceWith(Clock.fixed(instant, ZoneOffset.UTC));
+    }
+
+    private EventBridgeV2Service serviceWith(Clock clock) {
+        return serviceWith(clock, AccountAwareStorageBackend.inMemory(ACCOUNT));
+    }
+
+    private EventBridgeV2Service serviceWith(Clock clock, AccountAwareStorageBackend<EventBusV2> busStorage) {
+        RegionResolver regionResolver = new RegionResolver(REGION, ACCOUNT);
+        EventBridgeV2EventSources eventSources = new EventBridgeV2EventSources(
+                AccountAwareStorageBackend.inMemory(ACCOUNT), mock(SecretsManagerService.class), regionResolver, clock,
+                "http://floci.test:4566", mock(TlsCertificateManager.class), mock(EventBridgeService.class), kms);
+        return new EventBridgeV2Service(busStorage,
+                AccountAwareStorageBackend.inMemory(ACCOUNT), regionResolver, delivery, eventSources, clock, true);
+    }
+
+    private List<PublishedEvent> putAndCapture(String extraEntryMembers) {
+        return putAndCapture(service, extraEntryMembers);
+    }
+
+    private List<PublishedEvent> putAndCapture(EventBridgeV2Service target, String extraEntryMembers) {
+        String bus = target.createEventBus(json("{\"Name\":\"orders\"}"), REGION).getArn();
+        target.createSubscriber(json(subscriberRequest("all", bus, "")), REGION);
+        target.putEvents(json("{\"EventBusArn\":\"" + bus + "\",\"Entries\":[{\"Source\":\"a\","
+                + "\"DetailType\":\"t\",\"Detail\":\"{}\"" + extraEntryMembers + "}]}"), REGION);
+        ArgumentCaptor<List<PublishedEvent>> events = ArgumentCaptor.captor();
+        verify(delivery).deliver(any(), events.capture());
+        return events.getValue();
+    }
+
+    private List<EventBridgeV2Service.PutEventsResult> putEntries(String bus, String requestMembers,
+                                                                  String... entries) {
+        return service.putEvents(json("{\"EventBusArn\":\"" + bus + "\"" + requestMembers + ",\"Entries\":["
+                + String.join(",", entries) + "]}"), REGION);
+    }
+
+    private static String dedupEntry(String group, String id) {
+        return dedupEntry(group, id, "{}");
+    }
+
+    private static String dedupEntry(String group, String id, String detail) {
+        return "{\"Source\":\"a\",\"DetailType\":\"t\","
+                + (detail == null ? "" : "\"Detail\":\"" + detail + "\",")
+                + "\"SystemMetadata\":{"
+                + (group == null ? "" : "\"EventGroupId\":\"" + group + "\",")
+                + "\"DeduplicationId\":\"" + id + "\"}}";
+    }
+
+    private String busWithSubscriber(String name) {
+        String bus = bus(name);
+        service.createSubscriber(json(subscriberRequest("all", bus, "")), REGION);
+        return bus;
+    }
+
+    private List<PublishedEvent> delivered(int calls) {
+        ArgumentCaptor<List<PublishedEvent>> events = ArgumentCaptor.captor();
+        verify(delivery, times(calls)).deliver(any(), events.capture());
+        return events.getAllValues().stream().flatMap(List::stream).toList();
     }
 
     private String bus(String name) {

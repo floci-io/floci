@@ -1,7 +1,6 @@
 package io.floci.aws.services.apigatewayv2;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.testing.RestAssuredJsonUtils;
 import io.quarkus.test.junit.QuarkusTest;
 import io.restassured.http.ContentType;
@@ -11,6 +10,8 @@ import org.junit.jupiter.api.MethodOrderer;
 import org.junit.jupiter.api.Order;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.TestMethodOrder;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
 
 import static io.restassured.RestAssured.given;
 import static org.hamcrest.Matchers.equalTo;
@@ -314,15 +315,15 @@ class ApiGatewayV2JsonHandlerTest {
                 .when().post("/")
                 .then().statusCode(201).extract().asString();
 
-        ObjectMapper mapper = new ObjectMapper();
+        ObjectMapper mapper = JacksonConfig.jsonMapper();
         JsonNode created = mapper.readTree(createBody);
-        String localIntegrationId = created.get("IntegrationId").asText();
-        Assertions.assertEquals("HTTP_PROXY", created.get("IntegrationType").asText());
+        String localIntegrationId = created.get("IntegrationId").asString();
+        Assertions.assertEquals("HTTP_PROXY", created.get("IntegrationType").asString());
         JsonNode createdRP = created.get("RequestParameters");
         Assertions.assertNotNull(createdRP, "CreateIntegration response should include RequestParameters");
-        Assertions.assertEquals("/public/$request.path.proxy", createdRP.get("overwrite:path").asText());
-        Assertions.assertEquals("wallet.internal", createdRP.get("overwrite:header.Host").asText());
-        Assertions.assertEquals("$context.authorizer.claims.userId", createdRP.get("append:header.x-user-id").asText());
+        Assertions.assertEquals("/public/$request.path.proxy", createdRP.get("overwrite:path").asString());
+        Assertions.assertEquals("wallet.internal", createdRP.get("overwrite:header.Host").asString());
+        Assertions.assertEquals("$context.authorizer.claims.userId", createdRP.get("append:header.x-user-id").asString());
 
         // Get the integration and assert RequestParameters survived persistence
         String getBody = given()
@@ -337,8 +338,8 @@ class ApiGatewayV2JsonHandlerTest {
 
         JsonNode getRP = mapper.readTree(getBody).get("RequestParameters");
         Assertions.assertNotNull(getRP, "GetIntegration response should include RequestParameters");
-        Assertions.assertEquals("/public/$request.path.proxy", getRP.get("overwrite:path").asText());
-        Assertions.assertEquals("$context.authorizer.claims.userId", getRP.get("append:header.x-user-id").asText());
+        Assertions.assertEquals("/public/$request.path.proxy", getRP.get("overwrite:path").asString());
+        Assertions.assertEquals("$context.authorizer.claims.userId", getRP.get("append:header.x-user-id").asString());
 
         // Cleanup
         given().when().delete("/v2/apis/" + localApiId).then().statusCode(204);

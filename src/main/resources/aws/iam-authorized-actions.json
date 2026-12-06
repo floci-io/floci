@@ -2,13 +2,16 @@
   "_source": {
     "generator": "tools/aws/regen_iam_authorized_actions.py",
     "reference": "https://servicereference.us-east-1.amazonaws.com/",
-    "retrieved": "2026-11-30",
+    "retrieved": "2026-12-05",
     "note": "make iam-authorized-actions-verify checks every entry against AWS."
   },
   "authorizedActions": {
     "access-analyzer": {
       "GetFindingV2": "access-analyzer:GetFinding",
       "ListFindingsV2": "access-analyzer:ListFindings"
+    },
+    "acm-pca": {
+      "BatchCreateCertificateAuthorityReplica": "acm-pca:CreateCertificateAuthorityReplica"
     },
     "agent-registry": {
       "BatchGetDiscoverableRegistryRecord": "agent-registry:GetDiscoverableRegistryRecord"
@@ -150,6 +153,7 @@
       "DescribeBudget": "budgets:ViewBudget",
       "DescribeBudgetNotificationsForAccount": "budgets:ViewBudget",
       "DescribeBudgetPerformanceHistory": "budgets:ViewBudget",
+      "DescribeBudgetSpendForPrincipal": "budgets:ViewBudget",
       "DescribeBudgets": "budgets:ViewBudget",
       "DescribeNotificationsForBudget": "budgets:ViewBudget",
       "DescribeSubscribersForNotification": "budgets:ViewBudget",
@@ -177,7 +181,10 @@
       "CreateDistributionWithTags": "cloudfront:CreateDistribution"
     },
     "cloudwatch": {
-      "GetLookupData": "cloudwatch:GetLookup"
+      "GetLabels": "cloudwatch:ListMetrics",
+      "GetLookupData": "cloudwatch:GetLookup",
+      "GetSeries": "cloudwatch:ListMetrics",
+      "QueryMetrics": "cloudwatch:GetMetricData"
     },
     "connect": {
       "UpdateUserConfig": "connect:UpdateUserPhoneConfig"
@@ -227,8 +234,7 @@
     },
     "lakeformation": {
       "GetGlueFunctionSessionContext": "lakeformation:GetDataAccess",
-      "GetTemporaryDataLocationCredentials": "lakeformation:GetDataAccess",
-      "GetTemporaryGlueFunctionCredentials": "lakeformation:GetDataAccess"
+      "GetTemporaryDataLocationCredentials": "lakeformation:GetDataAccess"
     },
     "lambda": {
       "GetLayerVersionByArn": "lambda:GetLayerVersion",
@@ -370,7 +376,18 @@
       "ValidatePolicy"
     ],
     "account": [],
+    "airflow": [
+      "ListEnvironments"
+    ],
     "apigateway": [],
+    "app-integrations": [
+      "ListApplicationAssociations",
+      "ListApplications",
+      "ListDataIntegrationAssociations",
+      "ListDataIntegrations",
+      "ListEventIntegrationAssociations",
+      "ListEventIntegrations"
+    ],
     "appconfig": [
       "CreateApplication",
       "CreateDeploymentStrategy",
@@ -562,6 +579,7 @@
       "ListProvisionedModelThroughputs",
       "ListRetrievalInstructions",
       "ListSessions",
+      "ListSmartRouters",
       "OptimizePrompt",
       "PutAccountDataRetention",
       "PutAccountDataRetentionStorage",
@@ -573,6 +591,60 @@
       "Rerank",
       "RetrieveAndGenerate",
       "ValidateFlowDefinition"
+    ],
+    "bedrock-agentcore": [
+      "ConnectBrowserAutomationStream",
+      "ConnectBrowserLiveViewStream",
+      "CreateABTest",
+      "CreateAgentRuntime",
+      "CreateBrowser",
+      "CreateBrowserProfile",
+      "CreateCapacityProvider",
+      "CreateCodeInterpreter",
+      "CreateConfigurationBundle",
+      "CreateDataset",
+      "CreateEvaluator",
+      "CreateGateway",
+      "CreateHarness",
+      "CreateMemory",
+      "CreateOnlineEvaluationConfig",
+      "CreatePaymentManager",
+      "CreatePolicyEngine",
+      "CreateRegistry",
+      "GatewayListResourcesForWebACL",
+      "GetAgentInsight",
+      "ListABTests",
+      "ListAgentInsightStores",
+      "ListAgentInsights",
+      "ListAgentRuntimeEndpoints",
+      "ListAgentRuntimeVersions",
+      "ListAgentRuntimeVersionsByCapacityProvider",
+      "ListAgentRuntimes",
+      "ListBatchEvaluations",
+      "ListBrowserProfiles",
+      "ListBrowserSessions",
+      "ListBrowsers",
+      "ListCapacityProviders",
+      "ListCodeInterpreters",
+      "ListConfigurationBundles",
+      "ListConsentPortals",
+      "ListDatasets",
+      "ListEvaluators",
+      "ListGateways",
+      "ListHarnessEndpoints",
+      "ListHarnessVersions",
+      "ListHarnesses",
+      "ListMemories",
+      "ListOnlineEvaluationConfigs",
+      "ListPaymentManagers",
+      "ListPolicyEngineSummaries",
+      "ListPolicyEngines",
+      "ListRecommendations",
+      "ListRegistries",
+      "ManageAdminPolicy",
+      "StartBatchEvaluation",
+      "StartRecommendation",
+      "UpdateAgentInsight"
     ],
     "cloudfront": [
       "CreateAnycastIpList",
@@ -664,6 +736,13 @@
       "ListRepositoryAssociations",
       "ListThirdPartyRepositories"
     ],
+    "connect": [
+      "CreateInstance",
+      "ListInstances",
+      "SendChatIntegrationEvent",
+      "SendIntegrationEvent",
+      "StartOutboundVoiceContact"
+    ],
     "controlcatalog": [
       "ListCommonControls",
       "ListControlMappings",
@@ -719,6 +798,20 @@
       "PerformPreLaunchChecks",
       "SetupLandingZone",
       "UpdateAccountFactoryConfig"
+    ],
+    "detective": [
+      "BatchGetMembershipDatasources",
+      "CreateGraph",
+      "DisableOrganizationAdminAccount",
+      "EnableOrganizationAdminAccount",
+      "GetPricingInformation",
+      "ListGraphs",
+      "ListInvitations",
+      "ListOrganizationAdminAccount"
+    ],
+    "dlm": [
+      "CreateLifecyclePolicy",
+      "GetLifecyclePolicies"
     ],
     "dsql": [
       "InjectError",
@@ -1075,6 +1168,18 @@
       "UpdateOrgEc2DeepInspectionConfiguration",
       "UpdateOrganizationConfiguration"
     ],
+    "kafka": [
+      "DescribeClusterOperation",
+      "DescribeClusterOperationV2",
+      "GetBootstrapBrokers",
+      "GetCompatibleKafkaVersions",
+      "ListClusters",
+      "ListClustersV2",
+      "ListConfigurations",
+      "ListKafkaVersions",
+      "ListReplicators",
+      "ListVpcConnections"
+    ],
     "kinesisvideo": [
       "ListEdgeAgentConfigurations",
       "ListSignalingChannels",
@@ -1082,6 +1187,7 @@
     ],
     "lakeformation": [
       "AddLFTagsToResource",
+      "AnalyzeAccess",
       "AttachRLSPolicy",
       "BatchGrantPermissions",
       "BatchRevokePermissions",
@@ -1118,6 +1224,7 @@
       "GetRLSPolicy",
       "GetResourceLFTags",
       "GetTableObjects",
+      "GetTemporaryGlueFunctionCredentials",
       "GetTemporaryGluePartitionCredentials",
       "GetTemporaryGlueTableCredentials",
       "GetWorkUnitResults",
@@ -1234,10 +1341,41 @@
       "UpdateRevealConfiguration",
       "UpdateSensitivityInspectionTemplate"
     ],
+    "mq": [
+      "CreateBroker",
+      "CreateConfiguration",
+      "DescribeBrokerEngineTypes",
+      "DescribeBrokerInstanceOptions",
+      "ListBrokers",
+      "ListConfigurations"
+    ],
     "oam": [
       "CreateSink",
       "ListLinks",
       "ListSinks"
+    ],
+    "observabilityadmin": [
+      "GetTelemetryEnrichmentStatus",
+      "GetTelemetryEvaluationStatus",
+      "GetTelemetryEvaluationStatusForOrganization",
+      "ListCentralizationRulesForOrganization",
+      "ListConnectors",
+      "ListDatasetIntegrations",
+      "ListResourceTelemetry",
+      "ListResourceTelemetryForOrganization",
+      "ListS3TableIntegrations",
+      "ListTelemetryPipelines",
+      "ListTelemetryRules",
+      "ListTelemetryRulesForOrganization",
+      "ListThirdPartyTelemetryEnrichments",
+      "StartTelemetryEnrichment",
+      "StartTelemetryEvaluation",
+      "StartTelemetryEvaluationForOrganization",
+      "StopTelemetryEnrichment",
+      "StopTelemetryEvaluation",
+      "StopTelemetryEvaluationForOrganization",
+      "TestTelemetryPipeline",
+      "ValidateTelemetryPipelineConfiguration"
     ],
     "payment-cryptography": [
       "CreateKey",
@@ -1429,6 +1567,10 @@
       "ListTrafficPolicyInstances",
       "TestDNSAnswer",
       "UpdateIpGuardrailPolicy"
+    ],
+    "rum": [
+      "ListAppMonitors",
+      "ListTagsForResource"
     ],
     "s3": [
       "CreateJob",
@@ -1849,6 +1991,15 @@
     }
   },
   "companions": {
+    "cloudwatch": {
+      "QueryMetrics": [
+        {
+          "action": "cloudwatch:ListMetrics",
+          "always": true,
+          "callerPolicyWhenChained": false
+        }
+      ]
+    },
     "secretsmanager": {
       "BatchGetSecretValue": [
         {
@@ -1927,5 +2078,34 @@
         }
       ]
     }
+  },
+  "webIdentityClaims": {
+    "default": [
+      {
+        "key": "amr",
+        "claim": "amr"
+      },
+      {
+        "key": "aud",
+        "claim": "azp",
+        "otherwise": "aud"
+      },
+      {
+        "key": "email",
+        "claim": "email"
+      },
+      {
+        "key": "oaud",
+        "claim": "aud"
+      },
+      {
+        "key": "sub",
+        "claim": "sub"
+      }
+    ],
+    "audience": [
+      "azp",
+      "aud"
+    ]
   }
 }

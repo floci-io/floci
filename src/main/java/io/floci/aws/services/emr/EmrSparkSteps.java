@@ -1,11 +1,12 @@
 package io.floci.aws.services.emr;
 
-import com.fasterxml.jackson.core.JsonProcessingException;
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
+import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.services.emr.model.EmrCluster;
 import io.floci.aws.services.emr.model.EmrStep;
 import io.floci.aws.services.emrserverless.EmrServerlessSparkRunner;
+import tools.jackson.core.JacksonException;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
 
 import java.io.IOException;
 import java.io.InputStream;
@@ -290,7 +291,7 @@ final class EmrSparkSteps {
             return false;
         }
         for (JsonNode application : stored(applications, objectMapper)) {
-            if (!EmrTrino.APPLICATION.equalsIgnoreCase(application.path("Name").asText())) {
+            if (!EmrTrino.APPLICATION.equalsIgnoreCase(JsonNodes.asText(application.path("Name")))) {
                 return false;
             }
         }
@@ -313,7 +314,7 @@ final class EmrSparkSteps {
         String prefix = engine.prefix() + "-connector-";
         Map<String, Map<String, String>> connectors = new LinkedHashMap<>();
         for (JsonNode configuration : stored(configurations, objectMapper)) {
-            String classification = configuration.path("Classification").asText();
+            String classification = JsonNodes.asText(configuration.path("Classification"));
             if (!classification.startsWith(prefix)) {
                 continue;
             }
@@ -323,7 +324,7 @@ final class EmrSparkSteps {
             }
             Map<String, String> properties = connectors.computeIfAbsent(catalog, name -> new LinkedHashMap<>());
             configuration.path("Properties").properties()
-                    .forEach(property -> properties.put(property.getKey(), property.getValue().asText()));
+                    .forEach(property -> properties.put(property.getKey(), JsonNodes.asText(property.getValue())));
         }
         return connectors;
     }
@@ -374,6 +375,48 @@ final class EmrSparkSteps {
         return exports(configurations, objectMapper, engine.prefix() + "-env");
     }
 
+    /**
+     * Whether a cluster installs HBase: its {@code Applications} name it, unless its release is of the AWS runtime for
+     * Apache Spark, whose applications do not include it.
+     */
+    static boolean installsHbase(String releaseLabel, String applications, ObjectMapper objectMapper) {
+        return installs(releaseLabel, applications, objectMapper, EmrHbase.APPLICATION);
+    }
+
+    /**
+     * The properties of a cluster's {@code hbase} classification, "Amazon EMR-curated settings for Apache HBase", which
+     * say whether HBase's root folder is in S3 ({@link EmrHbase#STORAGE_MODE}).
+     */
+    static Map<String, String> hbaseProperties(String configurations, ObjectMapper objectMapper) {
+        return properties(configurations, objectMapper, "hbase");
+    }
+
+    /** The properties of a cluster's {@code hbase-site}, which "Change values in HBase's hbase-site.xml file". */
+    static Map<String, String> hbaseSite(String configurations, ObjectMapper objectMapper) {
+        return properties(configurations, objectMapper, "hbase-site");
+    }
+
+    /**
+     * The properties of a cluster's {@code hbase-log4j2}, which "Change values in HBase's hbase-log4j2.properties
+     * file".
+     */
+    static Map<String, String> hbaseLog4j2(String configurations, ObjectMapper objectMapper) {
+        return properties(configurations, objectMapper, "hbase-log4j2");
+    }
+
+    /**
+     * The variables a cluster's {@code hbase-env} exports, its nested {@code export} classification's properties, as
+     * "If any classification ends in env, use the export sub-classification", which HBase's environment gets.
+     */
+    static Map<String, String> hbaseEnvironment(String configurations, ObjectMapper objectMapper) {
+        return exports(configurations, objectMapper, "hbase-env");
+    }
+
+    /** The properties of a cluster's {@code zookeeper-config}, which "Change values in ZooKeeper's zoo.cfg file". */
+    static Map<String, String> zookeeperConfig(String configurations, ObjectMapper objectMapper) {
+        return properties(configurations, objectMapper, "zookeeper-config");
+    }
+
     // Whether a cluster's Applications name any of names, in any case, unless its release is of the AWS runtime for
     // Apache Spark, which installs none of Hive, HCatalog, Pig and Trino.
     private static boolean installs(String releaseLabel, String applications, ObjectMapper objectMapper,
@@ -385,7 +428,7 @@ final class EmrSparkSteps {
     /** Whether a cluster's stored {@code Applications} name any of {@code names}, in any case. */
     static boolean names(String applications, ObjectMapper objectMapper, String... names) {
         for (JsonNode application : stored(applications, objectMapper)) {
-            String name = application.path("Name").asText();
+            String name = JsonNodes.asText(application.path("Name"));
             for (String installed : names) {
                 if (installed.equalsIgnoreCase(name)) {
                     return true;
@@ -577,9 +620,9 @@ final class EmrSparkSteps {
         Map<String, String> variables = new LinkedHashMap<>();
         for (JsonNode configuration : classified(configurations, objectMapper, classification)) {
             for (JsonNode nested : configuration.path("Configurations")) {
-                if (EXPORT.equals(nested.path("Classification").asText())) {
+                if (EXPORT.equals(JsonNodes.asText(nested.path("Classification")))) {
                     nested.path("Properties").properties()
-                            .forEach(property -> variables.put(property.getKey(), property.getValue().asText()));
+                            .forEach(property -> variables.put(property.getKey(), JsonNodes.asText(property.getValue())));
                 }
             }
         }
@@ -592,7 +635,7 @@ final class EmrSparkSteps {
         Map<String, String> properties = new LinkedHashMap<>();
         for (JsonNode configuration : classified(configurations, objectMapper, classification)) {
             configuration.path("Properties").properties()
-                    .forEach(property -> properties.put(property.getKey(), property.getValue().asText()));
+                    .forEach(property -> properties.put(property.getKey(), JsonNodes.asText(property.getValue())));
         }
         return properties;
     }
@@ -610,7 +653,7 @@ final class EmrSparkSteps {
                                              String classification) {
         List<JsonNode> matching = new ArrayList<>();
         for (JsonNode configuration : stored(configurations, objectMapper)) {
-            if (classification.equals(configuration.path("Classification").asText())) {
+            if (classification.equals(JsonNodes.asText(configuration.path("Classification")))) {
                 matching.add(configuration);
             }
         }
@@ -625,7 +668,7 @@ final class EmrSparkSteps {
         }
         try {
             return objectMapper.readTree(json);
-        } catch (JsonProcessingException ignored) {
+        } catch (JacksonException ignored) {
             return objectMapper.createArrayNode();
         }
     }

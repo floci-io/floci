@@ -1,9 +1,10 @@
 package io.floci.aws.services.codebuild;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.dataformat.yaml.YAMLFactory;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JacksonConfig;
+import io.floci.aws.core.common.JsonNodes;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
 
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
@@ -15,7 +16,7 @@ import java.util.Map;
  */
 class BuildspecParser {
 
-    private static final ObjectMapper YAML = new ObjectMapper(new YAMLFactory());
+    private static final ObjectMapper YAML = JacksonConfig.yamlMapper();
 
     record ParsedBuildspec(
             Map<String, String> envVariables,
@@ -72,7 +73,7 @@ class BuildspecParser {
         }
         List<String> result = new ArrayList<>();
         for (JsonNode cmd : phaseNode.path("commands")) {
-            result.add(cmd.asText());
+            result.add(JsonNodes.asText(cmd));
         }
         return result;
     }
@@ -82,7 +83,7 @@ class BuildspecParser {
         if (node.isMissingNode() || node.isNull()) {
             return result;
         }
-        node.fields().forEachRemaining(e -> result.put(e.getKey(), e.getValue().asText()));
+        node.properties().iterator().forEachRemaining(e -> result.put(e.getKey(), JsonNodes.asText(e.getValue())));
         return result;
     }
 
@@ -90,15 +91,15 @@ class BuildspecParser {
         if (node.isMissingNode() || node.isNull()) {
             return new ParsedArtifacts("NO_ARTIFACTS", List.of(), null, false, null, "ZIP");
         }
-        String type = node.path("type").asText("NO_ARTIFACTS");
+        String type = JsonNodes.asText(node.path("type"), "NO_ARTIFACTS");
         List<String> files = new ArrayList<>();
         for (JsonNode f : node.path("files")) {
-            files.add(f.asText());
+            files.add(JsonNodes.asText(f));
         }
-        String baseDir = node.has("base-directory") ? node.path("base-directory").asText(null) : null;
-        boolean discardPaths = node.path("discard-paths").asBoolean(false);
-        String name = node.has("name") ? node.path("name").asText(null) : null;
-        String packaging = node.path("packaging").asText("ZIP");
+        String baseDir = node.has("base-directory") ? JsonNodes.asText(node.path("base-directory"), null) : null;
+        boolean discardPaths = JsonNodes.asBoolean(node.path("discard-paths"), false);
+        String name = node.has("name") ? JsonNodes.asText(node.path("name"), null) : null;
+        String packaging = JsonNodes.asText(node.path("packaging"), "ZIP");
         return new ParsedArtifacts(type, files, baseDir, discardPaths, name, packaging);
     }
 }

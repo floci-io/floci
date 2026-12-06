@@ -1,7 +1,6 @@
 package io.floci.aws.services.ses;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.testing.RestAssuredJsonUtils;
 import io.quarkus.test.junit.QuarkusTest;
 import io.restassured.response.Response;
@@ -11,6 +10,8 @@ import org.junit.jupiter.api.MethodOrderer;
 import org.junit.jupiter.api.Order;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.TestMethodOrder;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
 
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
@@ -45,7 +46,7 @@ class SesEmailIdentityConfigurationSetV2IntegrationTest {
     private static final String IDENTITY = "cs-attr-sender@floci.test";
     private static final String CS = "cs-attr-default-cs";
 
-    private static final ObjectMapper MAPPER = new ObjectMapper();
+    private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
 
     private static String topicArn;
     private static String queueUrl;
@@ -134,12 +135,12 @@ class SesEmailIdentityConfigurationSetV2IntegrationTest {
         .when().post("/v2/email/outbound-emails").then().statusCode(200);
 
         List<JsonNode> events = receiveEvents(2);
-        assertTrue(events.stream().anyMatch(e -> "Send".equals(e.path("eventType").asText())),
+        assertTrue(events.stream().anyMatch(e -> "Send".equals(e.path("eventType").asString())),
                 "Send event must publish via the identity's default configuration set");
         JsonNode bounce = events.stream()
-                .filter(e -> "Bounce".equals(e.path("eventType").asText()))
+                .filter(e -> "Bounce".equals(e.path("eventType").asString()))
                 .findFirst().orElseThrow();
-        assertEquals(CS, bounce.path("mail").path("tags").path("ses:configuration-set").get(0).asText());
+        assertEquals(CS, bounce.path("mail").path("tags").path("ses:configuration-set").get(0).asString());
     }
 
     @Test
@@ -184,9 +185,9 @@ class SesEmailIdentityConfigurationSetV2IntegrationTest {
 
         List<JsonNode> events = receiveEvents(2);
         JsonNode bounce = events.stream()
-                .filter(e -> "Bounce".equals(e.path("eventType").asText()))
+                .filter(e -> "Bounce".equals(e.path("eventType").asString()))
                 .findFirst().orElseThrow();
-        assertEquals(CS, bounce.path("mail").path("tags").path("ses:configuration-set").get(0).asText(),
+        assertEquals(CS, bounce.path("mail").path("tags").path("ses:configuration-set").get(0).asString(),
                 "Raw-content sends must also route through the identity default configuration set");
     }
 
@@ -237,9 +238,9 @@ class SesEmailIdentityConfigurationSetV2IntegrationTest {
 
         List<JsonNode> events = receiveEvents(2);
         JsonNode bounce = events.stream()
-                .filter(e -> "Bounce".equals(e.path("eventType").asText()))
+                .filter(e -> "Bounce".equals(e.path("eventType").asString()))
                 .findFirst().orElseThrow();
-        assertEquals(CS, bounce.path("mail").path("tags").path("ses:configuration-set").get(0).asText(),
+        assertEquals(CS, bounce.path("mail").path("tags").path("ses:configuration-set").get(0).asString(),
                 "A Raw send without FromEmailAddress must route through the identity default "
                         + "configuration set resolved from the MIME From header");
     }
@@ -441,7 +442,7 @@ class SesEmailIdentityConfigurationSetV2IntegrationTest {
             }
             for (String body : bodies) {
                 JsonNode wrapper = MAPPER.readTree(body);
-                events.add(MAPPER.readTree(wrapper.path("Message").asText()));
+                events.add(MAPPER.readTree(wrapper.path("Message").asString()));
             }
             deleteMessages(handles);
         }

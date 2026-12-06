@@ -1,15 +1,16 @@
 package io.floci.aws.config;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
-import io.floci.aws.core.common.AwsPartition;
-import io.floci.aws.core.common.AwsPartitions;
 import io.floci.aws.core.common.AwsRegions;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.Pem;
-import io.floci.aws.services.acm.CertificateGenerator;
-import io.floci.aws.services.acm.model.KeyAlgorithm;
+import io.floci.aws.core.common.tls.TlsCertificateGenerator;
+import io.floci.aws.core.common.tls.TlsHostnameContributor;
+import io.floci.aws.core.common.tls.TlsKeyAlgorithm;
 import org.bouncycastle.asn1.x509.Extension;
 import org.eclipse.microprofile.config.spi.ConfigSource;
 import org.jboss.logging.Logger;
+import tools.jackson.core.JacksonException;
+import tools.jackson.databind.ObjectMapper;
 
 import java.io.IOException;
 import java.net.URI;
@@ -22,6 +23,7 @@ import java.util.HashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.Set;
 
 /**
@@ -38,6 +40,11 @@ import java.util.Set;
  * When TLS is enabled without a user certificate, the server certificate is a leaf issued by
  * {@link FlociCertificateAuthority} and persisted under {@code {persistent-path}/tls/}. Clients
  * trust the CA ({@code floci-root-ca.crt}, or {@code GET /_floci/ca.pem}), never the leaf.
+ *
+ * <p>
+ * The certificate names Floci's defaults and configured hostnames, then whatever each
+ * {@link TlsHostnameContributor} adds; contributors are found with {@code ServiceLoader} since no
+ * bean exists yet.
  *
  * <p>
  * It also writes {@link ContainerCaBundle}, the trust bundle every container Floci launches
@@ -64,7 +71,7 @@ public class TlsConfigSource implements ConfigSource {
     private static final String SERVER_KEY_NAME = "floci-server.key";
     private static final String SERVER_METADATA_NAME = "floci-server.metadata.json";
     private static final String TLS_DIR = "tls";
-    private static final ObjectMapper OBJECT_MAPPER = new ObjectMapper();
+    private static final ObjectMapper OBJECT_MAPPER = JacksonConfig.jsonMapper();
 
     // host.docker.internal: how Lambda containers reach Floci when it runs on the host (not in a container).
     // A wildcard SAN covers one label, so every two-label service form needs its own entry.
@@ -81,6 +88,7 @@ public class TlsConfigSource implements ConfigSource {
                 "*.emrappui.localhost.floci.io", "*.emrappui.localhost",
                 "*.emr-trino.localhost.floci.io", "*.emr-trino.localhost",
                 "*.emr-presto.localhost.floci.io", "*.emr-presto.localhost",
+                "*.emr-hbase.localhost.floci.io", "*.emr-hbase.localhost",
                 "*.emr-serverless-ui.localhost.floci.io", "*.emr-serverless-ui.localhost",
                 "host.docker.internal"));
         for (String region : AwsRegions.KNOWN_IDS.stream().sorted().toList()) {
@@ -97,6 +105,7 @@ public class TlsConfigSource implements ConfigSource {
     private static volatile Path resolvedTlsDir;
 
     private final Map<String, String> properties = new HashMap<>();
+    private final List<TlsHostnameContributor> contributors = TlsHostnameContributor.discover();
 
     /**
      * The TLS directory the most recent bootstrap used, or null when that bootstrap ran with TLS
@@ -225,12 +234,13 @@ public class TlsConfigSource implements ConfigSource {
     }
 
     /**
-     * Whether {@code floci.dns.spoof-aws-endpoints} is set where this source can read it (system
-     * property or environment variable). It cannot see application.yml, so a flag set only there
-     * leaves the certificate without the AWS SANs.
+     * {@code key} as this source reads it: a system property, an environment variable, or the
+     * LocalStack variable that means the same thing. It cannot see application.yml, so a setting
+     * made only there is empty here; anything the certificate depends on must be set where this
+     * reads it.
      */
-    public static boolean spoofAwsEndpointsVisibleToTls() {
-        return "true".equalsIgnoreCase(resolveProperty("floci.dns.spoof-aws-endpoints", "false"));
+    public static Optional<String> propertyVisibleToTls(String key) {
+        return Optional.of(resolveProperty(key, "")).filter(value -> !value.isBlank());
     }
 
     /** Whether {@code floci.tls.enabled} is set where this source can read it. */
@@ -240,110 +250,17 @@ public class TlsConfigSource implements ConfigSource {
 
     /**
      * The full SAN list the server certificate must cover for the current configuration:
-     * defaults, custom hostnames, and the AWS endpoint wildcards when
-     * {@code floci.dns.spoof-aws-endpoints} is enabled. Used both for generation and for the
-     * change detection that triggers regeneration, so flipping the spoof flag regenerates the
-     * certificate.
+     * defaults, custom hostnames (including each contributor's endpoint hosts), then each
+     * contributor's further SANs (the AWS endpoint wildcards when
+     * {@code floci.dns.spoof-aws-endpoints} is enabled). Used both for generation and for the
+     * change detection that triggers regeneration, so flipping a setting a contributor reads
+     * regenerates the certificate.
      */
     private List<String> configuredSanHostnames() {
         List<String> sans = new ArrayList<>(DEFAULT_SAN_HOSTNAMES);
         sans.addAll(extractCustomHostnames());
-        sans.addAll(awsSpoofSans());
-        return sans;
-    }
-
-    /**
-     * The suffixes floci.dns.spoof-aws-endpoints intercepts, shared by the embedded DNS server and
-     * the certificate SANs: every partition's DNS and dual-stack suffix. Each covers the suffix
-     * itself and its subdomains at any depth, so explicit SDK endpoints like
-     * {@code sts.us-east-1.<suffix>} resolve to Floci instead of real AWS.
-     */
-    public static Set<String> awsEndpointSuffixes() {
-        Set<String> result = new LinkedHashSet<>();
-        for (AwsPartition partition : AwsPartitions.all()) {
-            result.add(partition.dnsSuffix());
-            result.add(partition.dualStackDnsSuffix());
-        }
-        return result;
-    }
-
-    /** Service infixes that AWS virtual-hosts with an extra resource-id label before the region. */
-    private static final List<String> MULTI_LABEL_REGIONAL_SERVICE_INFIXES = List.of(
-            "ddb", "execute-api", "dkr.ecr", "s3-control", "s3.dualstack", "s3-website",
-            "s3-fips", "s3-fips.dualstack");
-
-    /**
-     * S3 endpoint prefixes that join the region with a hyphen instead of a dot: the legacy
-     * {@code s3-<region>} form and its website counterpart {@code s3-website-<region>}, per
-     * {@code S3VirtualHostFilter#isS3QualifierTail}, the authoritative list of endpoint forms
-     * Floci itself recognizes as S3.
-     */
-    private static final List<String> HYPHEN_JOINED_REGIONAL_S3_PREFIXES = List.of("s3", "s3-website");
-
-    /** Regionless S3 transfer-acceleration endpoints, with and without dualstack. */
-    private static final List<String> REGIONLESS_S3_INFIXES = List.of("s3-accelerate", "s3-accelerate.dualstack");
-
-    /**
-     * SANs covering AWS endpoint hostnames spoofed by the embedded DNS server.
-     * Wildcards match a single label, so {@code *.amazonaws.com} covers global
-     * endpoints ({@code sts.amazonaws.com}) but not regional ones
-     * ({@code sts.us-east-1.amazonaws.com}), which need their own
-     * {@code *.<region>.amazonaws.com} entry. A client can hit an explicit endpoint outside
-     * {@code floci.default-region} (a cross-region call, a Lambda whose own AWS_REGION differs
-     * from the emulator default, or a published region this emulator doesn't advertise via
-     * DescribeRegions); DNS spoofing routes it to Floci regardless of region, so every
-     * {@link AwsRegions#KNOWN_IDS published region id} gets a SAN, not just the configured default.
-     *
-     * <p>A single wildcard label also cannot cover multi-label endpoints, where a resource id
-     * contributes an extra label before the service name:
-     * {@code <api-id>.execute-api.<region>.amazonaws.com},
-     * {@code <account>.dkr.ecr.<region>.amazonaws.com},
-     * {@code <account>.s3-control.<region>.amazonaws.com}, and
-     * {@code <bucket>.s3.dualstack.<region>.amazonaws.com}. Each needs its own
-     * {@code *.<infix>.<region>.amazonaws.com} SAN.
-     *
-     * <p>S3 publishes several more forms: some join the region with a hyphen
-     * ({@code <bucket>.s3-<region>.amazonaws.com}, {@code <bucket>.s3-website-<region>.amazonaws.com}),
-     * and two are regionless transfer-acceleration endpoints
-     * ({@code <bucket>.s3-accelerate.amazonaws.com},
-     * {@code <bucket>.s3-accelerate.dualstack.amazonaws.com}). The set follows
-     * {@code S3VirtualHostFilter#isS3QualifierTail}, which documents every S3 endpoint form Floci
-     * itself routes; keep the two in sync so the SAN list does not drift from what gets spoofed.
-     *
-     * <p>The suffix is never fixed: global names use every partition's DNS suffix from
-     * {@link AwsPartitions#all()}, and each region's names use {@link AwsRegions#dnsSuffixFor}, so
-     * {@code cn-north-1} is named under the China suffix and never under the commercial one. Lambda
-     * function URLs ({@code <url-id>.lambda-url.<region>.on.aws}) live outside the partition suffix
-     * and are not intercepted, so they get no SAN.
-     */
-    private List<String> awsSpoofSans() {
-        if (!spoofAwsEndpointsVisibleToTls()) {
-            return List.of();
-        }
-        List<String> sans = new ArrayList<>();
-        for (String suffix : awsEndpointSuffixes()) {
-            sans.add("*." + suffix);
-            sans.add("*.s3." + suffix);
-            for (String infix : REGIONLESS_S3_INFIXES) {
-                sans.add("*." + infix + "." + suffix);
-            }
-        }
-        for (String region : AwsRegions.KNOWN_IDS.stream().sorted().toList()) {
-            String suffix = AwsRegions.dnsSuffixFor(region);
-            // A wildcard matches exactly one label (RFC 6125 6.4.3), so the two broad
-            // wildcards miss virtual-hosted addressing, where the bucket adds a label:
-            // my-bucket.s3.<suffix> and my-bucket.s3.<region>.<suffix>. The DNS
-            // spoof does route those, so without these the handshake fails on a hostname
-            // mismatch rather than the request reaching Floci.
-            sans.add("*." + region + "." + suffix);
-            sans.add("*.s3." + region + "." + suffix);
-            sans.add("*." + region + "." + AwsPartitions.forRegionOrCommercial(region).dualStackDnsSuffix());
-            for (String infix : MULTI_LABEL_REGIONAL_SERVICE_INFIXES) {
-                sans.add("*." + infix + "." + region + "." + suffix);
-            }
-            for (String prefix : HYPHEN_JOINED_REGIONAL_S3_PREFIXES) {
-                sans.add("*." + prefix + "-" + region + "." + suffix);
-            }
+        for (TlsHostnameContributor contributor : contributors) {
+            sans.addAll(contributor.certificateSans(TlsConfigSource::propertyVisibleToTls));
         }
         return sans;
     }
@@ -360,8 +277,8 @@ public class TlsConfigSource implements ConfigSource {
                 }
             }
 
-            CertificateGenerator.GeneratedCertificate generated = ca.issueServerCertificate("localhost", allSans,
-                    KeyAlgorithm.RSA_2048, null);
+            TlsCertificateGenerator.GeneratedCertificate generated = ca.issueServerCertificate("localhost", allSans,
+                    TlsKeyAlgorithm.RSA_2048, null);
 
             Files.writeString(certFile, generated.certificatePem());
             FlociCertificateAuthority.writePrivateKey(keyFile, generated.privateKeyPem());
@@ -397,7 +314,7 @@ public class TlsConfigSource implements ConfigSource {
                 }
             }
             return new ArrayList<>(learned);
-        } catch (IOException e) {
+        } catch (JacksonException | IOException e) {
             LOG.warnv("TLS: could not read learned hostnames from {0} ({1}); the new certificate starts without them",
                     metadataFile, e.getMessage());
             return List.of();
@@ -474,8 +391,8 @@ public class TlsConfigSource implements ConfigSource {
     }
 
     /**
-     * Extracts custom hostnames from FLOCI_HOSTNAME, FLOCI_BASE_URL and
-     * FLOCI_SERVICES_IOT_ENDPOINT_ADDRESS configuration.
+     * Extracts custom hostnames from FLOCI_HOSTNAME, FLOCI_BASE_URL and each
+     * {@link TlsHostnameContributor}'s endpoint hosts (FLOCI_SERVICES_IOT_ENDPOINT_ADDRESS among them).
      * Filters out default values like "localhost" and "127.0.0.1".
      * Returns a deduplicated list of custom hostnames.
      *
@@ -504,21 +421,12 @@ public class TlsConfigSource implements ConfigSource {
             LOG.warnv("TLS: failed to parse base URL for hostname extraction: {0}", baseUrl);
         }
 
-        // Extract from FLOCI_SERVICES_IOT_ENDPOINT_ADDRESS: devices verify that name on 8883 and 443
-        String iotEndpoint = resolveProperty("floci.services.iot.endpoint-address", "").strip();
-        if (!iotEndpoint.isEmpty()) {
-            try {
-                String host = iotEndpointHost(iotEndpoint);
-                if (host == null) {
-                    LOG.warnv("TLS: floci.services.iot.endpoint-address is not a host or host:port, not added to the certificate: {0}",
-                            iotEndpoint);
-                } else if (!isDefaultHostname(host)) {
+        // Hosts services reach Floci on, such as the IoT endpoint address devices verify
+        for (TlsHostnameContributor contributor : contributors) {
+            for (String host : contributor.endpointHosts(TlsConfigSource::propertyVisibleToTls)) {
+                if (!isDefaultHostname(host)) {
                     hostnames.add(host);
-                    LOG.debugv("TLS: extracted hostname from floci.services.iot.endpoint-address: {0}", host);
                 }
-            } catch (URISyntaxException e) {
-                LOG.warnv("TLS: failed to parse floci.services.iot.endpoint-address for hostname extraction: {0}",
-                        iotEndpoint);
             }
         }
 
@@ -527,13 +435,6 @@ public class TlsConfigSource implements ConfigSource {
             LOG.infov("TLS: detected custom hostnames: {0}", result);
         }
         return result;
-    }
-
-    /** Extracts the host from an IoT endpoint address in host[:port] form. */
-    static String iotEndpointHost(String endpointAddress) throws URISyntaxException {
-        String authority = endpointAddress.strip();
-        URI uri = new URI("//" + authority);
-        return uri.getUserInfo() == null && authority.equals(uri.getRawAuthority()) ? uri.getHost() : null;
     }
 
     /**
@@ -568,7 +469,7 @@ public class TlsConfigSource implements ConfigSource {
             
             Files.writeString(metadataFile, json);
             LOG.debugv("TLS: persisted certificate metadata: {0}", metadataFile);
-        } catch (IOException e) {
+        } catch (JacksonException | IOException e) {
             // Log warning but don't fail startup - metadata is for optimization, not critical
             LOG.warnv("TLS: failed to write certificate metadata (will regenerate on next restart): {0}", e.getMessage());
         }
@@ -617,7 +518,7 @@ public class TlsConfigSource implements ConfigSource {
             LOG.debugv("TLS: hostname configuration unchanged, reusing certificate");
             return false;
             
-        } catch (IOException e) {
+        } catch (JacksonException | IOException e) {
             // Handle read/parse failures gracefully - trigger regeneration
             LOG.warnv("TLS: failed to read metadata file (will regenerate certificate): {0}", e.getMessage());
             return true;

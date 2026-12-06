@@ -1,12 +1,13 @@
 package io.floci.aws.services.ses;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.services.ses.model.BulkEmailEntryResult;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.Arguments;
 import org.junit.jupiter.params.provider.MethodSource;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
 
 import java.util.stream.Stream;
 
@@ -20,7 +21,7 @@ import static org.junit.jupiter.api.Assertions.assertSame;
  */
 class SesServiceHelperTest {
 
-    private static final ObjectMapper MAPPER = new ObjectMapper();
+    private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
 
     @Test
     void bothNull_returnsNull() {
@@ -46,8 +47,8 @@ class SesServiceHelperTest {
         JsonNode defaults = MAPPER.createObjectNode().put("team", "floci").put("name", "default");
         JsonNode replacement = MAPPER.createObjectNode().put("name", "Alice");
         JsonNode merged = SesService.mergeTemplateData(defaults, replacement);
-        assertEquals("Alice", merged.path("name").asText());
-        assertEquals("floci", merged.path("team").asText());
+        assertEquals("Alice", merged.path("name").asString());
+        assertEquals("floci", merged.path("team").asString());
     }
 
     @ParameterizedTest(name = "{0} -> {1}")

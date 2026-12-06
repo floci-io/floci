@@ -1,7 +1,5 @@
 package io.floci.aws.core.common;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.dataformat.cbor.CBORFactory;
 import io.floci.aws.core.common.PassedRoles.PassedRole;
 import io.floci.aws.testing.MockQueryRequests;
 import jakarta.ws.rs.container.ContainerRequestContext;
@@ -12,6 +10,7 @@ import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.NullAndEmptySource;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.ArgumentCaptor;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
@@ -711,6 +710,12 @@ class PassedRolesTest {
         // A member taking only an ARN passes nothing for a name.
         assertEquals(List.of(), PassedRoles.of("codebuild:CreateProject",
                 json("{\"name\":\"p\",\"serviceRole\":\"app-role\"}"), LOOKUPS));
+        // An AppConfig extension's actions are a map of lists: the role of each action under each action point.
+        assertEquals(List.of(passed("first", "appconfig.amazonaws.com"), passed("second", "appconfig.amazonaws.com"),
+                passed("third", "appconfig.amazonaws.com")), PassedRoles.of("appconfig:CreateExtension", json("""
+                {"Name":"e","Actions":{"ON_DEPLOYMENT_START":[{"RoleArn":"%1$sfirst"},{"RoleArn":"%1$ssecond"}],
+                 "ON_DEPLOYMENT_COMPLETE":[{"RoleArn":"%1$sthird"}],"ON_DEPLOYMENT_BAKING":[]}}""".formatted(ROLES)),
+                LOOKUPS));
     }
 
     @Test
@@ -734,7 +739,7 @@ class PassedRolesTest {
                         LOOKUPS));
         // A call that is no request of its own, a state machine's task, passes the same roles.
         assertEquals(PassedRoles.of("elasticmapreduce:RunJobFlow", json(request), LOOKUPS),
-                PassedRoles.ofBody("elasticmapreduce:RunJobFlow", new ObjectMapper().readTree(request), LOOKUPS));
+                PassedRoles.ofBody("elasticmapreduce:RunJobFlow", JacksonConfig.jsonMapper().readTree(request), LOOKUPS));
     }
 
     @Test
@@ -786,7 +791,96 @@ class PassedRolesTest {
         String swagger = "{\"swagger\":\"2.0\",\"securityDefinitions\":{\"auth\":{\"x-amazon-apigateway-authorizer\":"
                 + "{\"authorizerCredentials\":\"" + ROLES + "swagger\"}}}}";
         assertEquals(List.of(passed("swagger", apiGateway)), PassedRoles.of("apigateway:ImportApi",
-                json(new ObjectMapper().createObjectNode().put("body", swagger).toString()), LOOKUPS));
+                json(JacksonConfig.jsonMapper().createObjectNode().put("body", swagger).toString()), LOOKUPS));
+    }
+
+    @Test
+    void aTelemetryPipelinePassesTheRolesItsConfigurationNamesToItsSourcesService() {
+        String logs = "logs.amazonaws.com";
+        String pipelines = "telemetry-pipelines.observabilityadmin.amazonaws.com";
+        // A CloudWatch Logs source's role goes to CloudWatch Logs, which assumes it.
+        assertEquals(List.of(passed("intercept", logs)), PassedRoles.of("observabilityadmin:CreateTelemetryPipeline",
+                pipeline("""
+                        pipeline:
+                          source:
+                            cloudwatch_logs:
+                              log_event_metadata:
+                                data_source_name: "my_data_source"
+                                data_source_type: "default"
+                              aws:
+                                sts_role_arn: "%sintercept"
+                          processor:
+                            - lookup:
+                                lookup_table: "arn:aws:logs:us-east-1:111122223333:lookup-table:assets"
+                          sink:
+                            - cloudwatch_logs:
+                                log_group: "@original"
+                        """), LOOKUPS));
+        // An S3 source's goes to CloudWatch pipelines, and with a conditional route to CloudWatch Logs as well.
+        String s3 = """
+                pipeline:
+                  source:
+                    s3:
+                      aws:
+                        region: "us-east-1"
+                        sts_role_arn: "%ss3"
+                      notification_type: "sqs"
+                  sink:
+                    - cloudwatch_logs:
+                        log_group: "/app/errors"
+                        when: 'level == "ERROR"'
+                    - cloudwatch_logs:
+                        log_group: "/app/all"
+                        is_default: true
+                """;
+        assertEquals(List.of(passed("s3", pipelines), passed("s3", logs)),
+                PassedRoles.of("observabilityadmin:UpdateTelemetryPipeline", pipeline(s3), LOOKUPS));
+        assertEquals(List.of(passed("s3", pipelines)), PassedRoles.of("observabilityadmin:CreateTelemetryPipeline",
+                pipeline(s3.replace("        when: 'level == \"ERROR\"'\n", "")), LOOKUPS));
+        // A third-party source of a type the table does not name passes its Secrets Manager extension's role to
+        // CloudWatch pipelines, and with a lookup processor to CloudWatch Logs as well; a sink given as one object
+        // sets no route.
+        assertEquals(List.of(passed("secrets", pipelines), passed("secrets", logs)),
+                PassedRoles.of("observabilityadmin:CreateTelemetryPipeline", pipeline("""
+                        extension:
+                          aws:
+                            secrets:
+                              jumpcloud_credentials:
+                                secret_id: "arn:aws:secretsmanager:us-east-1:111122223333:secret:jc"
+                                region: "us-east-1"
+                                sts_role_arn: "%ssecrets"
+                        pipeline:
+                          source:
+                            jumpcloud:
+                              hostname: "api.jumpcloud.com"
+                          processor:
+                            - lookup:
+                                lookup_table: "arn:aws:logs:us-east-1:111122223333:lookup-table:assets"
+                          sink:
+                            cloudwatch_logs:
+                              log_group: "/jumpcloud"
+                        """), LOOKUPS));
+        // A metrics source has no source role, a role anywhere else is not read, and a configuration that does not
+        // parse names none.
+        assertEquals(List.of(), PassedRoles.of("observabilityadmin:CreateTelemetryPipeline", pipeline("""
+                pipeline:
+                  source:
+                    cloudwatch_metrics:
+                      aws:
+                        sts_role_arn: "%smetrics"
+                  sink:
+                    - cloudwatch_metrics:
+                        sts_role_arn: "%ssink"
+                """), LOOKUPS));
+        assertEquals(List.of(), PassedRoles.of("observabilityadmin:CreateTelemetryPipeline",
+                pipeline("pipeline: [%s"), LOOKUPS));
+    }
+
+    /** A pipeline's request carrying the configuration, each {@code %s} in it the account's role path. */
+    private static ContainerRequestContext pipeline(String configuration) {
+        ObjectNode body = JacksonConfig.jsonMapper().createObjectNode();
+        body.putObject("Configuration").put("Body", configuration.replace("%s", ROLES));
+        return request("application/json", body.toString().getBytes(StandardCharsets.UTF_8));
     }
 
     @Test
@@ -832,7 +926,7 @@ class PassedRolesTest {
         }
         when(request.getEntityStream()).thenReturn(new ByteArrayInputStream(bytes));
 
-        assertEquals(new ObjectMapper().readTree(body), PassedRoles.jsonBody(request));
+        assertEquals(JacksonConfig.jsonMapper().readTree(body), PassedRoles.jsonBody(request));
         ArgumentCaptor<InputStream> replay = ArgumentCaptor.forClass(InputStream.class);
         verify(request).setEntityStream(replay.capture());
         assertArrayEquals(bytes, replay.getValue().readAllBytes());
@@ -857,13 +951,13 @@ class PassedRolesTest {
 
     private static ContainerRequestContext cbor(String body) throws IOException {
         return request("application/cbor",
-                new ObjectMapper(new CBORFactory()).writeValueAsBytes(new ObjectMapper().readTree(body)));
+                JacksonConfig.cborMapper().writeValueAsBytes(JacksonConfig.jsonMapper().readTree(body)));
     }
 
     private static ContainerRequestContext gzippedCbor(String body) throws IOException {
         ByteArrayOutputStream compressed = new ByteArrayOutputStream();
         try (GZIPOutputStream out = new GZIPOutputStream(compressed)) {
-            out.write(new ObjectMapper(new CBORFactory()).writeValueAsBytes(new ObjectMapper().readTree(body)));
+            out.write(JacksonConfig.cborMapper().writeValueAsBytes(JacksonConfig.jsonMapper().readTree(body)));
         }
         ContainerRequestContext request = request("application/cbor", compressed.toByteArray());
         when(request.getHeaderString("Content-Encoding")).thenReturn("gzip");

@@ -1,15 +1,16 @@
 package io.floci.aws.services.dynamodb;
 
-import com.fasterxml.jackson.core.JsonProcessingException;
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ArrayNode;
-import com.fasterxml.jackson.databind.node.ObjectNode;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.services.dynamodb.DynamoDbPartiQLParser.*;
 import io.floci.aws.services.dynamodb.model.ConditionalCheckFailedException;
 import io.floci.aws.services.dynamodb.model.KeySchemaElement;
 import io.floci.aws.services.dynamodb.model.TableDefinition;
+import tools.jackson.core.JacksonException;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ArrayNode;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
@@ -21,6 +22,8 @@ import java.util.function.UnaryOperator;
 import java.util.stream.Collectors;
 
 class DynamoDbPartiQLHandler {
+
+    static final String DUPLICATE_ITEM_MESSAGE = "Duplicate primary key exists in table";
 
     private final DynamoDbService service;
     private final ObjectMapper mapper;
@@ -319,10 +322,10 @@ class DynamoDbPartiQLHandler {
 
     private static int readIndex(JsonNode cursor, int reads) {
         JsonNode read = cursor.get("r");
-        if (read == null || !read.isInt() || read.intValue() < 0 || reads <= read.intValue()) {
+        if (read == null || !read.isInt() || JsonNodes.intValue(read) < 0 || reads <= JsonNodes.intValue(read)) {
             throw new AwsException("ValidationException", "Invalid NextToken", 400);
         }
-        return read.intValue();
+        return JsonNodes.intValue(read);
     }
 
     private ObjectNode readCursor(int read, JsonNode exclusiveStartKey) {
@@ -488,7 +491,7 @@ class DynamoDbPartiQLHandler {
                 digest.update((byte) 0);
             }
             return HexFormat.of().formatHex(digest.digest());
-        } catch (NoSuchAlgorithmException | JsonProcessingException e) {
+        } catch (NoSuchAlgorithmException | JacksonException e) {
             throw new IllegalStateException("Failed to bind the PartiQL NextToken to its statement", e);
         }
     }
@@ -513,7 +516,7 @@ class DynamoDbPartiQLHandler {
             throw new AwsException("ValidationException", "Invalid NextToken", 400);
         }
         if (!payload.isObject() || !payload.hasNonNull("k")
-                || !tokenBinding.equals(payload.path("b").asText())) {
+                || !tokenBinding.equals(JsonNodes.asText(payload.path("b")))) {
             throw new AwsException("ValidationException", "NextToken does not match request", 400);
         }
         return payload.get("k");
@@ -665,7 +668,7 @@ class DynamoDbPartiQLHandler {
         try {
             previousItem = service.putItem(stmt.table(), item, keyIsNew, ean.toNode(mapper), null, region, "NONE");
         } catch (ConditionalCheckFailedException e) {
-            throw new AwsException("DuplicateItemException", "Duplicate primary key exists in table", 400);
+            throw new AwsException("DuplicateItemException", DUPLICATE_ITEM_MESSAGE, 400);
         }
         return new Result(itemsResponse(null), writeCapacity(table, previousItem, item));
     }
@@ -787,6 +790,7 @@ class DynamoDbPartiQLHandler {
                 ExprAttrNameBuilder ean = new ExprAttrNameBuilder();
                 put.put("ConditionExpression", "attribute_not_exists(" + ean.alias(pkName) + ")");
                 put.set("ExpressionAttributeNames", ean.toNode(mapper));
+                put.put("ReturnValuesOnConditionCheckFailure", returnValuesOnConditionCheckFailure);
                 txItem.set("Put", put);
             }
             case Stmt.Update upd -> {

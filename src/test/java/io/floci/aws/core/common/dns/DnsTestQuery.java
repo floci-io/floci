@@ -2,7 +2,15 @@ package io.floci.aws.core.common.dns;
 
 import com.github.dockerjava.api.DockerClient;
 import io.floci.aws.core.common.docker.ContainerExec;
+import io.vertx.core.datagram.DatagramSocket;
+import software.amazon.awssdk.services.route53.Route53Client;
+import software.amazon.awssdk.services.route53.model.AliasTarget;
+import software.amazon.awssdk.services.route53.model.Change;
+import software.amazon.awssdk.services.route53.model.ChangeAction;
+import software.amazon.awssdk.services.route53.model.ResourceRecordSet;
 
+import java.net.DatagramPacket;
+import java.net.InetAddress;
 import java.nio.ByteBuffer;
 import java.nio.charset.StandardCharsets;
 import java.util.Arrays;
@@ -26,6 +34,35 @@ final class DnsTestQuery {
         }
         query.put((byte) 0).putShort((short) type).putShort((short) 1);
         return Arrays.copyOf(query.array(), query.position());
+    }
+
+    static byte[] query(DatagramSocket listener, String name, int type) throws Exception {
+        byte[] request = query(name, type, 1234);
+        // Vert.x and the JDK both name their UDP socket DatagramSocket.
+        try (java.net.DatagramSocket client = new java.net.DatagramSocket(
+                0, InetAddress.getByName("127.0.0.1"))) {
+            client.connect(InetAddress.getByName(listener.localAddress().host()), listener.localAddress().port());
+            client.setSoTimeout(5000);
+            client.send(new DatagramPacket(request, request.length));
+            DatagramPacket reply = new DatagramPacket(new byte[4096], 4096);
+            client.receive(reply);
+            return Arrays.copyOf(reply.getData(), reply.getLength());
+        }
+    }
+
+    static int rcode(byte[] answer) {
+        return ByteBuffer.wrap(answer).getShort(2) & 15;
+    }
+
+    static ResourceRecordSet alias(String name, String type, String target, String zone,
+                                   boolean evaluateTargetHealth) {
+        return ResourceRecordSet.builder().name(name).type(type).aliasTarget(AliasTarget.builder()
+                .dnsName(target + ".").hostedZoneId(zone).evaluateTargetHealth(evaluateTargetHealth).build()).build();
+    }
+
+    static void change(Route53Client client, String zone, ChangeAction action, ResourceRecordSet record) {
+        client.changeResourceRecordSets(r -> r.hostedZoneId(zone).changeBatch(b -> b.changes(
+                Change.builder().action(action).resourceRecordSet(record).build())));
     }
 
     static byte[] queryGuest(DockerClient docker, String containerId, String name, String address, int port)

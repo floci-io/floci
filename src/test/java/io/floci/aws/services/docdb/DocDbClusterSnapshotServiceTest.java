@@ -141,7 +141,7 @@ class DocDbClusterSnapshotServiceTest {
         doThrow(new IllegalStateException("mongorestore exited 1"))
                 .when(containerManager).restoreCluster("container-restored", ARCHIVE);
         DocDbClusterSettings protectedCluster = new DocDbClusterSettings(null, null, null, null, null, null,
-                null, null, true);
+                null, null, true, null);
 
         AwsException e = assertThrows(AwsException.class, () -> docDbService.restoreDbClusterFromSnapshot(
                 "restored", "snap", null, protectedCluster, Map.of()));
@@ -197,7 +197,7 @@ class DocDbClusterSnapshotServiceTest {
         when(containerManager.tryStart(eq("restored"), anyString(), anyString(), anyString(), anyString(), any()))
                 .thenReturn(null);
         DocDbClusterSettings protectedCluster = new DocDbClusterSettings(null, null, null, null, null, null,
-                null, null, true);
+                null, null, true, null);
 
         AwsException failure = assertThrows(AwsException.class, () -> {
             if (pointInTime) {
@@ -222,7 +222,7 @@ class DocDbClusterSnapshotServiceTest {
 
     @Test
     void bothRestoresKeepTheSourcesEncryptionAndKey() {
-        source(new DocDbClusterSettings(null, null, null, true, KEY_ARN, null, null, null, null));
+        source(new DocDbClusterSettings(null, null, null, true, KEY_ARN, null, null, null, null, null));
         docDbService.createDbClusterSnapshot("snap", "source", Map.of());
 
         DocDbCluster fromSnapshot = docDbService.restoreDbClusterFromSnapshot("restored", "snap", null,
@@ -237,6 +237,47 @@ class DocDbClusterSnapshotServiceTest {
     }
 
     @Test
+    void snapshotsAndRestoresReportTheRegionsZonesWhateverTheRestoreNames() {
+        List<String> regionZones = List.of("us-east-1a", "us-east-1b", "us-east-1c");
+        source(new DocDbClusterSettings(null, null, null, null, null, null, null, null, null,
+                List.of("us-east-1b", "us-east-1c")));
+        DocDbClusterSnapshot snapshot = docDbService.createDbClusterSnapshot("snap", "source", Map.of());
+        assertEquals(regionZones, snapshot.getAvailabilityZones());
+        assertEquals(regionZones, docDbService.availabilityZonesOf(snapshot));
+
+        DocDbCluster inherited = docDbService.restoreDbClusterFromSnapshot("restored", "snap", null,
+                DocDbClusterSettings.defaults(), Map.of());
+        DocDbCluster named = docDbService.restoreDbClusterFromSnapshot("named", "snap", null,
+                new DocDbClusterSettings(null, null, null, null, null, null, null, null, null,
+                        List.of("us-east-1a")), Map.of());
+        DocDbCluster pointInTime = docDbService.restoreDbClusterToPointInTime("copy", "source",
+                DocDbClusterSettings.defaults(), Map.of());
+
+        assertEquals(regionZones, inherited.getAvailabilityZones());
+        assertEquals(regionZones, named.getAvailabilityZones());
+        assertEquals(regionZones, pointInTime.getAvailabilityZones());
+    }
+
+    @Test
+    void aRestoreNamingAZoneOutsideTheRegionIsRefused() {
+        source(DocDbClusterSettings.defaults());
+        docDbService.createDbClusterSnapshot("snap", "source", Map.of());
+
+        AwsException e = assertThrows(AwsException.class, () -> docDbService.restoreDbClusterFromSnapshot(
+                "restored", "snap", null, new DocDbClusterSettings(null, null, null, null, null, null, null, null,
+                        null, List.of("eu-west-1a")), Map.of()));
+
+        assertEquals("InvalidVPCNetworkStateFault", e.getErrorCode());
+    }
+
+    @Test
+    void aSnapshotPersistedWithoutZonesReportsTheRegions() {
+        DocDbClusterSnapshot legacy = new DocDbClusterSnapshot();
+
+        assertEquals(List.of("us-east-1a", "us-east-1b", "us-east-1c"), docDbService.availabilityZonesOf(legacy));
+    }
+
+    @Test
     void anUnencryptedSnapshotRestoresUnencryptedOrEncryptedUnderANamedKey() {
         source(DocDbClusterSettings.defaults());
         docDbService.createDbClusterSnapshot("snap", "source", Map.of());
@@ -247,7 +288,7 @@ class DocDbClusterSnapshotServiceTest {
         assertNull(plain.getKmsKeyId());
 
         DocDbCluster keyed = docDbService.restoreDbClusterFromSnapshot("keyed", "snap", null,
-                new DocDbClusterSettings(null, null, null, null, KEY_ARN, null, null, null, null), Map.of());
+                new DocDbClusterSettings(null, null, null, null, KEY_ARN, null, null, null, null, null), Map.of());
         assertTrue(keyed.isStorageEncrypted());
         assertEquals(KEY_ARN, keyed.getKmsKeyId());
     }
@@ -258,7 +299,7 @@ class DocDbClusterSnapshotServiceTest {
 
         AwsException e = assertThrows(AwsException.class, () -> docDbService.restoreDbClusterToPointInTime(
                 "keyed", "source",
-                new DocDbClusterSettings(null, null, null, null, KEY_ARN, null, null, null, null), Map.of()));
+                new DocDbClusterSettings(null, null, null, null, KEY_ARN, null, null, null, null, null), Map.of()));
         assertEquals("InvalidParameterCombination", e.getErrorCode());
     }
 

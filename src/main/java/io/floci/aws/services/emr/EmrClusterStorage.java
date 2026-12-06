@@ -10,7 +10,6 @@ import com.github.dockerjava.api.model.ContainerNetwork;
 import com.github.dockerjava.api.model.HostConfig;
 import com.github.dockerjava.api.model.Network;
 import io.floci.aws.config.EmulatorConfig;
-import io.floci.aws.config.EmulatorConfig.EcsServiceConfig.ImagePullBehavior;
 import io.floci.aws.core.common.ContainerTeardown;
 import io.floci.aws.core.common.S3Uri;
 import io.floci.aws.core.common.docker.ContainerBuilder;
@@ -20,7 +19,8 @@ import io.floci.aws.core.common.docker.ContainerLifecycleManager;
 import io.floci.aws.core.common.docker.ContainerLiveness;
 import io.floci.aws.core.common.docker.ContainerStorageHelper;
 import io.floci.aws.core.common.docker.CurrentContainerNetworkResolver;
-import io.floci.aws.core.common.docker.LaunchedContainerAwsEnv;
+import io.floci.aws.core.common.docker.ImagePullPolicy;
+import io.floci.aws.services.common.container.LaunchedContainerAwsEnv;
 import io.floci.aws.services.ec2.model.Instance;
 import io.floci.aws.services.emrserverless.EmrServerlessSparkRunner;
 import io.floci.aws.services.emrserverless.SparkJobRunner;
@@ -78,11 +78,11 @@ import java.util.zip.GZIPOutputStream;
  * cluster's network, with its data in a volume of its own. Each node is on the network the cluster's steps run on too,
  * the one Floci's other containers are on, MSK's brokers and RDS's databases among them, from before it starts, with
  * Floci's DNS, so a cluster-mode driver or an executor on it reaches them by the endpoints Floci gives, as a cluster's
- * nodes reach what is in their VPC, and a virtual-hosted bucket name under Floci's host name resolves. Their HDFS and
- * YARN listen on their address on the cluster's network alone (see BIND_SETUP), so that network's other containers
- * reach neither; Hive 3's metastore has no setting for the address it listens on, so the primary node of a cluster with
- * Hive or HCatalog, which runs it, stays off that network, and so does every node where Docker does not say the subnet
- * of the cluster's network.
+ * nodes reach what is in their VPC, and a virtual-hosted bucket name under Floci's host name resolves. Their HDFS,
+ * YARN, HBase and ZooKeeper listen on their address on the cluster's network alone (see BIND_SETUP), so that network's
+ * other containers reach none; Hive 3's metastore has no setting for the address it listens on, so the primary node of
+ * a cluster with Hive or HCatalog, which runs it, stays off that network, and so does every node where Docker does not
+ * say the subnet of the cluster's network.
  */
 @ApplicationScoped
 public class EmrClusterStorage implements ClusterStorage, ContainerTeardown {
@@ -92,6 +92,8 @@ public class EmrClusterStorage implements ClusterStorage, ContainerTeardown {
     private static final String COMPONENT = "emr-storage";
     private static final String HDFS_COMPONENT = SparkJobRunner.Storage.HDFS_COMPONENT;
     private static final String HDFS_CONF = "/tmp/floci-hdfs-conf";
+    // Where the primary node writes ZooKeeper's zoo.cfg, with the image's logback.xml.
+    private static final String ZOOKEEPER_CONF = "/tmp/floci-zookeeper-conf";
     private static final String HDFS_READY = "/tmp/floci-hdfs-ready";
     private static final String HOST_NETWORK = "host";
     private static final String CONTAINER_NETWORK_PREFIX = "container:";
@@ -382,6 +384,23 @@ public class EmrClusterStorage implements ClusterStorage, ContainerTeardown {
             "  export FLOCI_HDFS_BIND",
             "fi",
             "echo \"$FLOCI_HDFS_BIND\" > " + BIND_FILE + " || exit");
+    // On a primary node with Floci's HBase (EmrHbase.DAEMONS_VARIABLE), once its HDFS is up: ZooKeeper, its zoo.cfg
+    // and data in the node's volume, listening where the node's HDFS does unless the cluster's zookeeper-config, after
+    // it, names an address, then, once it takes connections, as HBase's daemons stop if they cannot reach it,
+    // HBase's master, and a region server where the node works, as it runs a DataNode then, each as one of the node's
+    // daemons, which the node ends with if it exits.
+    private static final String HBASE_PRIMARY_DAEMONS = "if [ -n \"$" + EmrHbase.DAEMONS_VARIABLE + "\" ]; then "
+            + "mkdir -p " + ZOOKEEPER_CONF + " /tmp/floci-zookeeper-logs /mnt/zookeeper || exit 1; "
+            + "printf \"%s\\n\" \"clientPortAddress=$FLOCI_HDFS_BIND\" \"$" + EmrHbase.ZOOKEEPER_CONFIG_VARIABLE
+            + "\" > " + ZOOKEEPER_CONF + "/zoo.cfg || exit 1; "
+            + "cp " + EmrHbase.ZOOKEEPER_HOME + "/conf/logback.xml " + ZOOKEEPER_CONF + "/ || exit 1; "
+            + "ZOOCFGDIR=" + ZOOKEEPER_CONF + " ZOO_LOG_DIR=/tmp/floci-zookeeper-logs " + EmrHbase.ZOOKEEPER_HOME
+            + "/bin/zkServer.sh start-foreground & n=$((n + 1)); "
+            + untilReady(EmrHbase.zookeeperReady(BIND))
+            + EmrHbase.COMMAND_NAME + " master start & n=$((n + 1)); "
+            + "if [ -z \"$" + NODE_WORKERS_VARIABLE + "\" ]; then " + EmrHbase.COMMAND_NAME
+            + " regionserver start & n=$((n + 1)); fi; "
+            + "fi; ";
     private static final String HDFS_SCRIPT = String.join("\n",
             BIND_SETUP,
             "address=$FLOCI_HDFS_BIND; [ \"$address\" != 0.0.0.0 ] || address=$(hostname -i | awk '{print $1}')",
@@ -437,6 +456,7 @@ public class EmrClusterStorage implements ClusterStorage, ContainerTeardown {
                             + " | grep -q \"\\\"Safemode\\\" : \\\"\\\"\"")
                     + "hdfs dfs -mkdir -p $dirs || exit 1; "
                     + "fi; "
+                    + HBASE_PRIMARY_DAEMONS
                     + "if [ -n \"$" + SPARK_HISTORY_VARIABLE + "\" ]; then "
                     + "SPARK_LOCAL_IP=$FLOCI_HDFS_BIND SPARK_HISTORY_OPTS=\"-Dspark.history.fs.logDirectory="
                     + "hdfs://$FLOCI_HDFS_HOST:8020" + EmrServerlessSparkRunner.SPARK_EVENT_LOGS
@@ -464,6 +484,9 @@ public class EmrClusterStorage implements ClusterStorage, ContainerTeardown {
                     + "if [ -n \"$tez_ui\" ]; then "
                     + untilReady("curl -sf -m 5 " + TEZ_UI_PAGE + " > /dev/null")
                     + "fi; "
+                    + "if [ -n \"$" + EmrHbase.DAEMONS_VARIABLE + "\" ]; then "
+                    + untilReady(EmrHbase.masterReady(BIND))
+                    + "fi; "
                     + "touch " + HDFS_READY + "; "
                     // Not wait -n: an emr-6.x image's bash, 4.2, does not have it.
                     + "while [ \"$(jobs -rp | wc -l)\" = $n ]; do sleep 1; done; rm -f " + HDFS_READY
@@ -471,7 +494,9 @@ public class EmrClusterStorage implements ClusterStorage, ContainerTeardown {
 
     // A core or task node, started as root: a NodeManager and, on a core node, a DataNode, which reach the primary node
     // by its name on the cluster's network and register under the node's own. It is ready once the ResourceManager, and
-    // on a core node the NameNode, knows it. A daemon that exits ends the container, as on the primary node.
+    // on a core node the NameNode, knows it; a core node of a cluster with Floci's HBase then starts a region server,
+    // once the primary node's ZooKeeper takes connections, and is ready once the master lists it. A daemon that exits
+    // ends the container, as on the primary node.
     private static final String NODE_SCRIPT = String.join("\n",
             BIND_SETUP,
             NODE_SETUP,
@@ -483,6 +508,11 @@ public class EmrClusterStorage implements ClusterStorage, ContainerTeardown {
                     + "if [ -n \"$" + NODE_CORE_VARIABLE + "\" ]; then "
                     + untilReady("curl -sf -m 5 \"http://$FLOCI_HDFS_HOST:9870/jmx?qry=Hadoop:service=NameNode,"
                             + "name=NameNodeInfo\" | grep -q \"$" + NODE_HOST_VARIABLE + ":9866\"")
+                    + "fi; "
+                    + "if [ -n \"$" + EmrHbase.DAEMONS_VARIABLE + "\" ]; then "
+                    + untilReady(EmrHbase.zookeeperReady("$FLOCI_HDFS_HOST"))
+                    + EmrHbase.COMMAND_NAME + " regionserver start & n=$((n + 1)); "
+                    + untilReady(EmrHbase.regionServerReady("$FLOCI_HDFS_HOST", "$" + NODE_HOST_VARIABLE))
                     + "fi; "
                     + "touch " + HDFS_READY + "; "
                     + "while [ \"$(jobs -rp | wc -l)\" = $n ]; do sleep 1; done; rm -f " + HDFS_READY
@@ -563,8 +593,8 @@ public class EmrClusterStorage implements ClusterStorage, ContainerTeardown {
     private final Object sharedNamespaceStarts = new Object();
     // One start at a time for each cluster's HDFS; a step coming while it starts waits, then finds it running.
     private final Map<String, Object> starting = new ConcurrentHashMap<>();
-    // The metastore services this process started, by container name: the session each reaches S3 with, if any, and
-    // the address of Floci's it was given.
+    // The containers this process started that reach Floci's S3, metastore services, query engines and HBase's daemons
+    // on S3, by container name: the session each reaches S3 with, if any, and the address of Floci's it was given.
     private final Map<String, MetastoreSession> sessions = new ConcurrentHashMap<>();
     // For each node, the size of each container log already in S3, by its path under YARN_LOGS.
     private final Map<String, Map<String, Long>> archivedLogs = new ConcurrentHashMap<>();
@@ -887,7 +917,7 @@ public class EmrClusterStorage implements ClusterStorage, ContainerTeardown {
         // HDFS's start, which the deadline gives two minutes from then, a step waiting while another starts it too.
         // It starts from the id that pull resolved, which another pull of the same tag cannot move.
         String imageId = lifecycleManager.resolveImageForLaunch(containerBuilder.resolveImage(image),
-                ImagePullBehavior.PREFER_CACHED, null).imageId();
+                ImagePullPolicy.PREFER_CACHED, null).imageId();
         boolean shared = sharesNamespace(network);
         // Its query engine's too, Trino's about 1 GB at its first pull, where it runs: beside the metastore, on a
         // network of the cluster's own.
@@ -900,7 +930,7 @@ public class EmrClusterStorage implements ClusterStorage, ContainerTeardown {
             queryEngine = null;
         }
         String engineImageId = queryEngine == null ? null : lifecycleManager.resolveImageForLaunch(
-                containerBuilder.resolveImage(queryEngine.image()), ImagePullBehavior.PREFER_CACHED, null).imageId();
+                containerBuilder.resolveImage(queryEngine.image()), ImagePullPolicy.PREFER_CACHED, null).imageId();
         long deadline = nanoTime.getAsLong() + hdfsStartTimeout.toNanos();
         synchronized (starting.computeIfAbsent(clusterId, id -> new Object())) {
             // Read here, so a resize before this took the lock counts, and one after it waits and finds these nodes.
@@ -923,7 +953,7 @@ public class EmrClusterStorage implements ClusterStorage, ContainerTeardown {
                                 shared || hiveMetastore != null || clusterSubnet(clusterId) == null ? null : network,
                                 imageId)
                         && metadataKnown(clusterId, name)
-                        && (shared || hiveMetastore == null || metastoreCurrent(name));
+                        && (shared || hiveMetastore == null && !hbaseOnS3(yarn) || sessionCurrent(name, name));
                 // Known before it starts, so a teardown while it starts removes it.
                 running.add(name);
                 String candidate = found ? name
@@ -1037,7 +1067,8 @@ public class EmrClusterStorage implements ClusterStorage, ContainerTeardown {
                     || !imageOf(request, node).equals(container.getImageId())
                     || !joins(container.getNetworkSettings() != null ? container.getNetworkSettings().getNetworks()
                             : null, clusterSubnet(clusterId) != null ? request.joinedNetwork() : null)
-                    || !metadataKnown(clusterId, name)) {
+                    || !metadataKnown(clusterId, name)
+                    || node.core() && hbaseOnS3(request.yarn()) && !sessionCurrent(name, hdfsName(clusterId))) {
                 startNode(request, node.host(), node.core(), imageOf(request, node), name, teardown);
             } else {
                 runningNodes.add(name);
@@ -1097,6 +1128,7 @@ public class EmrClusterStorage implements ClusterStorage, ContainerTeardown {
         // Known before it starts, so a teardown while it starts removes it.
         runningNodes.add(name);
         lifecycleManager.removeIfExistsStrict(name);
+        releaseSession(name);
         // Its volume says whose it is too, so a shutdown that removes its container leaves it findable.
         Map<String, String> volumeLabels = labels(clusterId, request.accountId(), request.region(), COMPONENT);
         volumeLabels.put(NODE_HOST_LABEL, host);
@@ -1136,16 +1168,60 @@ public class EmrClusterStorage implements ClusterStorage, ContainerTeardown {
         }
         if (core) {
             spec.withEnv(NODE_CORE_VARIABLE, "1");
+            if (yarn.hbase() != null) {
+                hbaseEnvironment(spec, yarn, EmrHbase.daemonSite(EmrHbase.site(yarn.hbase().site(),
+                        request.host(), yarn.hbase().zookeeperPort(), yarn.replication(),
+                        hbaseS3(yarn.hbase(), request.region(), hdfsName(clusterId))), host));
+            }
+            if (hbaseOnS3(yarn)) {
+                // Its region server reaches Floci's S3 with a session of its own of the instance profile's role.
+                String endpoint = flociEndpointOn(hdfsName(clusterId));
+                spec.withEnv(awsEnv.sdkBaselineEnv(request.region(), Optional.empty(), endpoint,
+                        newSession(name, yarn.hbase().role(), request.accountId(), endpoint), request.accountId()));
+            }
         }
         if (yarn.hadoopFolder() != null) {
             spec.withEnv(HADOOP_FOLDER_VARIABLE, yarn.hadoopFolder());
         }
-        lifecycleManager.createAndStart(spec.build());
+        try {
+            lifecycleManager.createAndStart(spec.build());
+        } catch (RuntimeException e) {
+            releaseSession(name);
+            throw e;
+        }
         if (teardowns.get() != teardown) {
             removeNode(name, false);
             return;
         }
         LOG.infov("Started the {0} node {1} of EMR cluster {2}", core ? "core" : "task", host, clusterId);
+    }
+
+    // The settings with which a node's HBase daemons reach Floci's S3, where the cluster's hbase classification puts
+    // HBase's root folder: Floci at its address on the cluster's network, named so, as the metastore reaches it; null
+    // where the cluster's HDFS holds the folder. Their credentials are in the node's environment (hbaseOnS3).
+    private Map<String, String> hbaseS3(ClusterStorage.Hbase hbase, String region, String network) {
+        return hbase.s3() ? EmrServerlessSparkRunner.s3Settings(region, flociEndpointOn(network)) : null;
+    }
+
+    // Whether a cluster's HBase keeps its root folder in S3, so the nodes that run its daemons, its primary node and
+    // core nodes, reach Floci's S3 with a session of the cluster's instance profile's role in their environment, as
+    // EMR's daemons run with the instance profile's credentials: S3A finds them there, as no instance metadata may
+    // serve the nodes.
+    private static boolean hbaseOnS3(Yarn yarn) {
+        return yarn != null && yarn.hbase() != null && yarn.hbase().s3();
+    }
+
+    // What a node's HBase daemons run with: the cluster's hbase-env exports, before Floci's own, site as their
+    // hbase-site.xml and the cluster's hbase-log4j2 after the image's log properties.
+    private static void hbaseEnvironment(ContainerBuilder.Builder spec, Yarn yarn, Map<String, String> site) {
+        spec.withEnv(EmrHbase.environment(yarn.hbase().environment()))
+                .withEnv(EmrHbase.DAEMONS_VARIABLE, "1")
+                .withEnv(EmrHbase.SITE_VARIABLE, EmrHbase.siteLines(site))
+                .withEnv(EmrHbase.ZOOKEEPER_PORT_VARIABLE, String.valueOf(yarn.hbase().zookeeperPort()))
+                .withEnv(EmrHbase.MASTER_UI_PORT_VARIABLE, String.valueOf(EmrHbase.masterUiPort(site)));
+        if (!yarn.hbase().log4j2().isEmpty()) {
+            spec.withEnv(EmrHbase.LOG4J2_VARIABLE, EmrServerlessSparkRunner.propertiesLines(yarn.hbase().log4j2()));
+        }
     }
 
     // Each node ready by the deadline; one that stopped before it was is started again, once.
@@ -1383,6 +1459,7 @@ public class EmrClusterStorage implements ClusterStorage, ContainerTeardown {
         }
         // Its address goes only now, so no other container is given it while this one is there.
         releaseNodeAddress(name);
+        releaseSession(name);
         runningNodes.remove(name);
         archivedLogs.remove(name);
         return !withVolume || lifecycleManager.removeVolume(name);
@@ -1411,14 +1488,15 @@ public class EmrClusterStorage implements ClusterStorage, ContainerTeardown {
         }
     }
 
-    // Whether the metastore service of a primary node found running is one this process started, with a session it
-    // holds, which reaches Floci's S3 at the address it would be given now, Floci's container joining the network again
-    // if it has left. One an earlier process left has a session that process's end took away, and one started while
-    // Floci's container could not join the network has an address there that no join repairs: both start again, on
-    // the data their volume keeps.
-    private boolean metastoreCurrent(String name) {
+    // Whether the container named so, found running, the metastore service or HBase on S3 of a primary node or HBase's
+    // region server on S3 of a node, is one this process started, with a session it holds, which reaches Floci's S3 at
+    // the address it would be given now on network, Floci's container joining the network again if it has left. One an
+    // earlier process left has a session that process's end took away, and one started while Floci's container could
+    // not join the network has an address there that no join repairs: both start again, on the data their volume
+    // keeps.
+    private boolean sessionCurrent(String name, String network) {
         MetastoreSession session = sessions.get(name);
-        return session != null && session.endpoint().equals(flociEndpointOn(name));
+        return session != null && session.endpoint().equals(flociEndpointOn(network));
     }
 
     // Where a step reaches the cluster's HDFS: its container's address on the cluster's own Docker network.
@@ -1619,6 +1697,16 @@ public class EmrClusterStorage implements ClusterStorage, ContainerTeardown {
             if (yarn.tezUi()) {
                 spec.withEnv(TEZ_UI_VARIABLE, "1");
             }
+            if (yarn.hbase() != null && !shared) {
+                // ZooKeeper and HBase's master, and a region server where the node works, named after the node, as the
+                // master's reverse DNS would name it after its container.
+                Map<String, String> site = EmrHbase.daemonSite(EmrHbase.site(yarn.hbase().site(), host,
+                        yarn.hbase().zookeeperPort(), yarn.replication(), hbaseS3(yarn.hbase(), region, name)), host);
+                hbaseEnvironment(spec, yarn, site);
+                spec.withEnv(EmrHbase.ZOOKEEPER_CONFIG_VARIABLE, EmrHbase.zookeeperConfigLines(
+                                EmrHbase.zookeeperConfig(yarn.hbase().zookeeperConfig())))
+                        .withLoopbackPortBinding(EmrHbase.masterUiPort(site), 0);
+            }
         }
         if (hiveMetastore != null && !hiveMetastore.hdfs()) {
             spec.withEnv(NO_HDFS_VARIABLE, "1");
@@ -1628,24 +1716,27 @@ public class EmrClusterStorage implements ClusterStorage, ContainerTeardown {
         if (hiveMetastore != null || yarn != null) {
             spec.withHostDockerInternalOnLinux().withJavaTrustStore();
         }
+        // The metastore and HBase's daemons reach Floci's S3 with a session of the cluster's instance profile's role.
+        boolean reachesS3 = hiveMetastore != null || hbaseOnS3(yarn) && !shared;
         String containerId;
         try {
-            if (hiveMetastore != null) {
+            if (reachesS3) {
                 String endpoint = flociEndpointOn(name);
-                Optional<SessionCreds> credentials = roleCredentials.forRole(hiveMetastore.role(), accountId, name);
-                sessions.put(name, new MetastoreSession(accountId,
-                        credentials.map(SessionCreds::accessKeyId).orElse(null), endpoint));
-                spec.withEnv(awsEnv.sdkBaselineEnv(region, Optional.empty(), endpoint, credentials, accountId))
-                        .withEnv(HIVE_METASTORE_VARIABLE, String.join(" ",
-                                EmrServerlessSparkRunner.hiveMetastoreSettings(region, accountId, endpoint)))
-                        .withEnv(HIVE_METASTORE_SITE_VARIABLE, String.join("\n",
-                                EmrServerlessSparkRunner.hiveSettings(hiveMetastore.settings())));
+                Optional<SessionCreds> credentials = newSession(name,
+                        hiveMetastore != null ? hiveMetastore.role() : yarn.hbase().role(), accountId, endpoint);
+                spec.withEnv(awsEnv.sdkBaselineEnv(region, Optional.empty(), endpoint, credentials, accountId));
+                if (hiveMetastore != null) {
+                    spec.withEnv(HIVE_METASTORE_VARIABLE, String.join(" ",
+                                    EmrServerlessSparkRunner.hiveMetastoreSettings(region, accountId, endpoint)))
+                            .withEnv(HIVE_METASTORE_SITE_VARIABLE, String.join("\n",
+                                    EmrServerlessSparkRunner.hiveSettings(hiveMetastore.settings())));
+                }
             }
             containerId = lifecycleManager.createAndStart(spec.build()).containerId();
         } catch (RuntimeException e) {
             // A start that fails leaves no session, nor Floci's container on a network with no service to reach it.
             releaseSession(name);
-            if (hiveMetastore != null) {
+            if (reachesS3) {
                 detachFloci(name);
             }
             throw e;
@@ -1673,9 +1764,7 @@ public class EmrClusterStorage implements ClusterStorage, ContainerTeardown {
             EngineCluster run = new EngineCluster(accountId, region, host, role, queryEngine, imageId, newSecret());
             engineClusters.put(clusterId, run);
             String endpoint = flociEndpointOn(hdfsName(clusterId));
-            Optional<SessionCreds> credentials = roleCredentials.forRole(role, accountId, name);
-            sessions.put(name, new MetastoreSession(accountId,
-                    credentials.map(SessionCreds::accessKeyId).orElse(null), endpoint));
+            Optional<SessionCreds> credentials = newSession(name, role, accountId, endpoint);
             // Known before it starts, so a teardown while it starts removes it.
             runningEngines.add(name);
             try {
@@ -1775,9 +1864,7 @@ public class EmrClusterStorage implements ClusterStorage, ContainerTeardown {
         QueryEngine queryEngine = run.queryEngine();
         EmrQueryEngine engine = queryEngine.engine();
         String endpoint = flociEndpointOn(hdfsName(clusterId));
-        Optional<SessionCreds> credentials = roleCredentials.forRole(run.role(), run.accountId(), name);
-        sessions.put(name, new MetastoreSession(run.accountId(),
-                credentials.map(SessionCreds::accessKeyId).orElse(null), endpoint));
+        Optional<SessionCreds> credentials = newSession(name, run.role(), run.accountId(), endpoint);
         // Known before it starts, so a teardown while it starts removes it.
         runningEngines.add(name);
         workerStarts.put(name, new WorkerStart(run.secret(), workerImage(run, node)));
@@ -2131,7 +2218,17 @@ public class EmrClusterStorage implements ClusterStorage, ContainerTeardown {
                 .orElse(true);
     }
 
-    // The session the metastore service of the container named so reached S3 with goes with the container.
+    // A session of role for the container named so, which reaches Floci's S3 at endpoint with it, held until the
+    // container goes (releaseSession); empty where IAM holds no such role, the container keeping its account's
+    // credentials then.
+    private Optional<SessionCreds> newSession(String name, String role, String accountId, String endpoint) {
+        Optional<SessionCreds> credentials = roleCredentials.forRole(role, accountId, name);
+        sessions.put(name, new MetastoreSession(accountId, credentials.map(SessionCreds::accessKeyId).orElse(null),
+                endpoint));
+        return credentials;
+    }
+
+    // The session the container named so reached S3 with goes with the container.
     private void releaseSession(String name) {
         MetastoreSession session = sessions.remove(name);
         if (session != null && session.accessKeyId() != null) {

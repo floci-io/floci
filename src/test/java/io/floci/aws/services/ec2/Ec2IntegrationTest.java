@@ -675,7 +675,8 @@ class Ec2IntegrationTest {
         assertSynthesizedOwnership("self", "000000000000", null);
         assertSynthesizedOwnership("amazon", "137112412989", "amazon");
         assertSynthesizedOwnership("aws-marketplace", "679593333241", "aws-marketplace");
-        assertSynthesizedOwnership("099720109477", "099720109477", null);
+        assertSynthesizedOwnership("099720109477", "099720109477", "amazon");
+        assertSynthesizedOwnership("123456789012", "123456789012", null);
     }
 
     @Test
@@ -739,6 +740,25 @@ class Ec2IntegrationTest {
             .statusCode(200)
             .body(containsString("amzn2-ami-hvm"))
             .body(containsString("al2023-ami"));
+    }
+
+    @Test
+    @Order(9)
+    void amazonOwnerScopeFindsCanonicalsUbuntuImages() {
+        // Canonical publishes Ubuntu from its own account as a verified partner, under the amazon alias.
+        given()
+            .formParam("Action", "DescribeImages")
+            .formParam("Owner.1", "amazon")
+            .formParam("Filter.1.Name", "name")
+            .formParam("Filter.1.Value.1", "ubuntu/images/hvm-ssd/ubuntu-jammy-22.04-amd64-server-*")
+            .header("Authorization", AUTH_HEADER)
+        .when()
+            .post("/")
+        .then()
+            .statusCode(200)
+            .body("DescribeImagesResponse.imagesSet.item.imageId", equalTo("ami-ubuntu2204"))
+            .body("DescribeImagesResponse.imagesSet.item.imageOwnerId", equalTo("099720109477"))
+            .body("DescribeImagesResponse.imagesSet.item.imageOwnerAlias", equalTo("amazon"));
     }
 
     @Test
@@ -841,6 +861,29 @@ class Ec2IntegrationTest {
             .body("DescribeImagesResponse.imagesSet.item.imageId",
                     containsInAnyOrder("ami-ubuntu2404-arm64", "ami-ubuntu2404-cloud-arm64"))
             .body("DescribeImagesResponse.imagesSet.item.architecture", everyItem(equalTo("arm64")));
+    }
+
+    @ParameterizedTest
+    @Order(9)
+    @CsvSource({
+        "arm64, arm64, ami-ubuntu2604-arm64",
+        "x86_64, amd64, ami-ubuntu2604-amd64"
+    })
+    void describeImagesFindsUbuntu2604ByCanonicalNamePattern(String arch, String pa, String imageId) {
+        given()
+            .formParam("Action", "DescribeImages")
+            .formParam("Owner.1", "099720109477")
+            .formParam("Filter.1.Name", "name")
+            .formParam("Filter.1.Value.1", "ubuntu/images/hvm-ssd-gp3/ubuntu-resolute-26.04-" + pa + "-server-*")
+            .formParam("Filter.2.Name", "architecture")
+            .formParam("Filter.2.Value.1", arch)
+            .header("Authorization", AUTH_HEADER)
+        .when()
+            .post("/")
+        .then()
+            .statusCode(200)
+            .body("DescribeImagesResponse.imagesSet.item.size()", equalTo(1))
+            .body("DescribeImagesResponse.imagesSet.item.imageId", equalTo(imageId));
     }
 
     @ParameterizedTest

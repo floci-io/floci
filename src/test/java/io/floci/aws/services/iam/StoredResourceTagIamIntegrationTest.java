@@ -38,7 +38,8 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  * the request-resources table gives resource-tag keys: a Config rule, an EFS file system, a Route 53 Resolver rule, a
  * Transfer Family server, an SES configuration set, an SES tenant, a DMS endpoint, a DMS subnet group, a SageMaker
  * model, a BCM Data Exports export and a Rekognition collection. A caller allowed an action only on resources tagged
- * {@code team=blue} may act on the blue one and is refused the red one.
+ * {@code team=blue} may act on the blue one and is refused the red one. A DMS endpoint's tags also fill the key the DMS
+ * User Guide names after its resource type, {@code dms:endpoint-tag/}.
  */
 @QuarkusTest
 @TestProfile(IamEnforcementProfile.class)
@@ -231,6 +232,36 @@ class StoredResourceTagIamIntegrationTest {
     }
 
     /**
+     * A DMS endpoint's tags fill the key the DMS User Guide names after its resource type, as in the guide's example:
+     * a policy denying {@code dms:*} where {@code dms:endpoint-tag/Env} is {@code Desktop} refuses the endpoint carrying
+     * that tag and leaves the one carrying another value alone.
+     */
+    @Test
+    void aDmsEndpointsTagsFillTheKeyTheGuideNamesAfterItsResourceType() {
+        String admin = auth(ACCOUNT, REGION.id(), "dms");
+        String[] arns = new String[2];
+        for (int i = 0; i < 2; i++) {
+            String env = i == 0 ? "Production" : "Desktop";
+            String arn = json("AmazonDMSv20160101.CreateEndpoint", """
+                    {"EndpointIdentifier":"%s","EndpointType":"source","EngineName":"mysql",
+                     "Tags":[{"Key":"Env","Value":"%s"}]}""".formatted(env.toLowerCase(Locale.ROOT) + "-" + suffix(),
+                    env), admin).statusCode(200).extract().path("Endpoint.EndpointArn");
+            cleanup.register(() -> json("AmazonDMSv20160101.DeleteEndpoint",
+                    "{\"EndpointArn\":\"" + arn + "\"}", admin));
+            arns[i] = arn;
+        }
+        String caller = auth(userAllowedBy("""
+                {"Effect":"Allow","Action":"dms:DeleteEndpoint","Resource":"*"},
+                {"Effect":"Deny","Action":["dms:*"],"Resource":"*",
+                 "Condition":{"StringEquals":{"dms:endpoint-tag/Env":["Desktop"]}}}""").accessKeyId(), REGION.id(),
+                "dms");
+        json("AmazonDMSv20160101.DeleteEndpoint", "{\"EndpointArn\":\"" + arns[1] + "\"}", caller)
+                .statusCode(400).body(containsString("not authorized to perform: dms:DeleteEndpoint"));
+        json("AmazonDMSv20160101.DeleteEndpoint", "{\"EndpointArn\":\"" + arns[0] + "\"}", caller)
+                .statusCode(200);
+    }
+
+    /**
      * A DMS subnet group a request names by its identifier, in any case, is the one DMS finds under it, and is checked
      * with its tags.
      */
@@ -335,12 +366,17 @@ class StoredResourceTagIamIntegrationTest {
     }
 
     private UserCredentials user(String action) {
+        return userAllowedBy("""
+                {"Effect":"Allow","Action":"%s","Resource":"*",%s}""".formatted(action, BLUE_ONLY));
+    }
+
+    /** A user whose one policy holds {@code statements}. */
+    private UserCredentials userAllowedBy(String statements) {
         String name = "tags-" + suffix();
         String authorization = auth(ACCOUNT, REGION.id(), "iam");
         UserCredentials credentials = EnforcementFixtures.createUser(cleanup, endpoint.getPort(), authorization, name);
         EnforcementFixtures.putUserPolicy(endpoint.getPort(), authorization, name, "blue", """
-                {"Version":"2012-10-17","Statement":[{"Effect":"Allow","Action":"%s","Resource":"*",%s}]}"""
-                .formatted(action, BLUE_ONLY));
+                {"Version":"2012-10-17","Statement":[%s]}""".formatted(statements));
         return credentials;
     }
 

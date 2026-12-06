@@ -1,13 +1,14 @@
 package io.floci.aws.services.fis;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ObjectNode;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.services.fis.model.ExperimentTemplate;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.time.Clock;
 import java.time.Duration;
@@ -35,7 +36,7 @@ class FisApiFaultsTest {
     private static final String TARGET_ROLE = "arn:aws:iam::" + ACCOUNT_ID + ":role/app/checkout";
     private static final String THROTTLE = "aws:fis:inject-api-throttle-error";
 
-    private final ObjectMapper mapper = new ObjectMapper();
+    private final ObjectMapper mapper = JacksonConfig.jsonMapper();
     private final SteppedClock clock = new SteppedClock();
     private FisStores stores;
     private FisService service;
@@ -106,15 +107,15 @@ class FisApiFaultsTest {
         double started = experiment(id).path("startTime").asDouble();
 
         clock.advance(Duration.ofSeconds(59));
-        assertEquals("running", experiment(id).path("actions").path("api").path("state").path("status").asText());
+        assertEquals("running", experiment(id).path("actions").path("api").path("state").path("status").asString());
         assertEquals(1, service.activeApiFaults(REGION).size());
 
         clock.advance(Duration.ofSeconds(30));
         JsonNode experiment = experiment(id);
         JsonNode action = experiment.path("actions").path("api");
-        assertEquals("completed", action.path("state").path("status").asText());
+        assertEquals("completed", action.path("state").path("status").asString());
         assertEquals(started + 60, action.path("endTime").asDouble(), 0.001);
-        assertEquals("completed", experiment.path("state").path("status").asText());
+        assertEquals("completed", experiment.path("state").path("status").asString());
         assertEquals(started + 60, experiment.path("endTime").asDouble(), 0.001);
         assertTrue(service.activeApiFaults(REGION).isEmpty());
     }
@@ -129,7 +130,7 @@ class FisApiFaultsTest {
 
         clock.advance(Duration.ofSeconds(90));
         JsonNode second = experiment(id).path("actions").path("second");
-        assertEquals("running", second.path("state").path("status").asText());
+        assertEquals("running", second.path("state").path("status").asString());
         assertEquals(started + 60, second.path("startTime").asDouble(), 0.001);
         List<FisApiFault> faults = service.activeApiFaults(REGION);
         assertEquals(1, faults.size());
@@ -137,7 +138,7 @@ class FisApiFaultsTest {
 
         clock.advance(Duration.ofSeconds(90));
         JsonNode experiment = experiment(id);
-        assertEquals("completed", experiment.path("state").path("status").asText());
+        assertEquals("completed", experiment.path("state").path("status").asString());
         assertEquals(started + 180, experiment.path("endTime").asDouble(), 0.001);
     }
 
@@ -150,9 +151,9 @@ class FisApiFaultsTest {
         clock.advance(Duration.ofMinutes(5));
 
         JsonNode experiment = experiment(id);
-        assertEquals("completed", experiment.path("actions").path("api").path("state").path("status").asText());
-        assertEquals("running", experiment.path("actions").path("wait").path("state").path("status").asText());
-        assertEquals("running", experiment.path("state").path("status").asText());
+        assertEquals("completed", experiment.path("actions").path("api").path("state").path("status").asString());
+        assertEquals("running", experiment.path("actions").path("wait").path("state").path("status").asString());
+        assertEquals("running", experiment.path("state").path("status").asString());
     }
 
     @Test
@@ -245,13 +246,13 @@ class FisApiFaultsTest {
                   "actions":%s
                 }
                 """.formatted(UUID.randomUUID(), ROLE_ARN, TARGET_ROLE, actions));
-        return service.createExperimentTemplate(REGION, template).path("experimentTemplate").path("id").asText();
+        return service.createExperimentTemplate(REGION, template).path("experimentTemplate").path("id").asString();
     }
 
     private String start(String templateId) throws Exception {
         return service.startExperiment(REGION, mapper.readTree("""
                 {"clientToken":"%s","experimentTemplateId":"%s"}
-                """.formatted(UUID.randomUUID(), templateId))).path("experiment").path("id").asText();
+                """.formatted(UUID.randomUUID(), templateId))).path("experiment").path("id").asString();
     }
 
     private JsonNode experiment(String id) {

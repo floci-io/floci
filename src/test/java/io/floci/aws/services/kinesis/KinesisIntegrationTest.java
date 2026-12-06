@@ -1,8 +1,6 @@
 package io.floci.aws.services.kinesis;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ObjectNode;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.testing.RestAssuredJsonUtils;
 import io.quarkus.test.junit.QuarkusTest;
 import io.restassured.response.Response;
@@ -12,6 +10,9 @@ import org.junit.jupiter.api.MethodOrderer;
 import org.junit.jupiter.api.Order;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.TestMethodOrder;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.math.BigDecimal;
 import java.nio.ByteBuffer;
@@ -36,7 +37,7 @@ class KinesisIntegrationTest {
     private static final String FIRST_SHARD_ENDING_HASH_KEY = "170141183460469231731687303715884105727";
     private static final String SECOND_SHARD_STARTING_HASH_KEY = "170141183460469231731687303715884105728";
     private static final String MAX_HASH_KEY = "340282366920938463463374607431768211455";
-    private static final ObjectMapper MAPPER = new ObjectMapper();
+    private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
     private static final Pattern CREATION_TIMESTAMP_PATTERN = Pattern.compile(
             "\\\"StreamCreationTimestamp\\\"\\s*:\\s*(-?\\d+(?:\\.\\d+)?)(?=\\s*[,}])");
 
@@ -1225,7 +1226,7 @@ class KinesisIntegrationTest {
         JsonNode event = decodeFirstEventStreamMessage(body);
         assertNotNull(event);
         assertEquals(1, event.path("Records").size());
-        assertEquals("pk1", event.path("Records").get(0).path("PartitionKey").asText());
+        assertEquals("pk1", event.path("Records").get(0).path("PartitionKey").asString());
     }
 
     @Test
@@ -1428,7 +1429,7 @@ class KinesisIntegrationTest {
         buf.position(buf.position() + headersLen); // skip headers
         byte[] payload = new byte[payloadLen];
         buf.get(payload);
-        return new ObjectMapper().readTree(payload);
+        return JacksonConfig.jsonMapper().readTree(payload);
     }
 
     @Test

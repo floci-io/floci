@@ -1,12 +1,9 @@
 package io.floci.aws.services.cloudformation.provisioners;
 
-import com.fasterxml.jackson.core.JsonProcessingException;
-import com.fasterxml.jackson.core.type.TypeReference;
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ObjectNode;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JacksonConfig;
+import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.services.cloudformation.model.StackResource;
 import io.floci.aws.services.elbv2.ElbV2HealthChecker;
 import io.floci.aws.services.elbv2.ElbV2Service;
@@ -23,6 +20,12 @@ import io.floci.aws.services.elbv2.model.TargetGroup;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
+import tools.jackson.core.JacksonException;
+import tools.jackson.core.type.TypeReference;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.MissingNode;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.util.ArrayList;
 import java.util.LinkedHashSet;
@@ -71,7 +74,7 @@ public class ElbV2CfnProvisioner implements CfnResourceProvisioner {
             "__FlociTargetGroupTargets", "__FlociTargetGroupTargetsPrior");
     private static final TypeReference<List<TargetDescription>> TARGET_LIST = new TypeReference<>() { };
     private static final TypeReference<List<String>> CERTIFICATE_LIST = new TypeReference<>() { };
-    private static final ObjectMapper MAPPER = new ObjectMapper();
+    private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
 
     private final ElbV2Service elbV2Service;
 
@@ -253,7 +256,7 @@ public class ElbV2CfnProvisioner implements CfnResourceProvisioner {
         ObjectNode saved = MAPPER.valueToTree(group);
         saved.retain("healthCheckProtocol", "healthCheckPort", "healthCheckEnabled", "healthCheckPath",
                 "healthCheckIntervalSeconds", "healthCheckTimeoutSeconds", "healthyThresholdCount",
-                "unhealthyThresholdCount", "matcher");
+                "unhealthyThresholdCount", "matcher", "grpcMatcher");
         resource.getAttributes().put(HEALTH_UPDATE_SNAPSHOT_ATTR, saved.toString());
     }
 
@@ -442,7 +445,10 @@ public class ElbV2CfnProvisioner implements CfnResourceProvisioner {
         Integer hcTimeout = ctx.resolveOptionalInt(props, "HealthCheckTimeoutSeconds");
         Integer healthyThreshold = ctx.resolveOptionalInt(props, "HealthyThresholdCount");
         Integer unhealthyThreshold = ctx.resolveOptionalInt(props, "UnhealthyThresholdCount");
-        String matcher = parseMatcher(props, ctx);
+        JsonNode matcher = props != null && props.hasNonNull("Matcher")
+                ? ctx.engine().resolveNode(props.path("Matcher")) : MissingNode.getInstance();
+        String httpCode = JsonNodes.asText(matcher.path("HttpCode"), null);
+        String grpcCode = JsonNodes.asText(matcher.path("GrpcCode"), null);
         String ipAddressType = ctx.resolveOptional(props, "IpAddressType");
         Map<String, String> tags = ctx.resolveTags(props, "Tags");
         List<TargetDescription> targets = declaredTargets(props, ctx);
@@ -455,7 +461,7 @@ public class ElbV2CfnProvisioner implements CfnResourceProvisioner {
         try {
             tg = elbV2Service.createTargetGroup(ctx.region(), name, protocol, protocolVersion, port, vpcId, targetType,
                     hcProtocol, hcPort, hcEnabled, hcPath, hcInterval, hcTimeout,
-                    healthyThreshold, unhealthyThreshold, matcher, ipAddressType, tags);
+                    healthyThreshold, unhealthyThreshold, httpCode, grpcCode, ipAddressType, tags);
         } catch (AwsException e) {
             if (!"DuplicateTargetGroupName".equals(e.getErrorCode())) {
                 throw e;
@@ -479,11 +485,11 @@ public class ElbV2CfnProvisioner implements CfnResourceProvisioner {
                     if (ctx.reusesPriorEntity(group.getTargetGroupArn())
                             && (hcProtocol != null || hcPort != null || hcEnabled != null || hcPath != null
                             || hcInterval != null || hcTimeout != null || healthyThreshold != null
-                            || unhealthyThreshold != null || matcher != null)) {
+                            || unhealthyThreshold != null || httpCode != null || grpcCode != null)) {
                         recordPriorHealth(r, group);
                         elbV2Service.modifyTargetGroup(ctx.region(), group.getTargetGroupArn(),
                                 hcProtocol, hcPort, hcEnabled, hcPath, hcInterval, hcTimeout,
-                                healthyThreshold, unhealthyThreshold, matcher);
+                                healthyThreshold, unhealthyThreshold, httpCode, grpcCode);
                     }
                     reconcileTargets(r, group, targets, ctx);
                 });
@@ -574,7 +580,7 @@ public class ElbV2CfnProvisioner implements CfnResourceProvisioner {
         }
         try {
             return MAPPER.readValue(recorded, TARGET_LIST);
-        } catch (JsonProcessingException e) {
+        } catch (JacksonException e) {
             LOG.warnv("Ignoring unreadable Targets record on {0} ({1}): {2}", r.getLogicalId(), e.getMessage(),
                     recorded);
             return List.of();
@@ -796,7 +802,7 @@ public class ElbV2CfnProvisioner implements CfnResourceProvisioner {
 
     /** The Region a record was provisioned in, else {@code fallback}, else the listener ARN's. */
     private static String recordRegion(JsonNode record, String listenerArn, String fallback) {
-        String recorded = record == null ? null : record.path("region").asText(null);
+        String recorded = record == null ? null : JsonNodes.asText(record.path("region"), null);
         if (recorded != null) {
             return recorded;
         }
@@ -823,7 +829,7 @@ public class ElbV2CfnProvisioner implements CfnResourceProvisioner {
         try {
             JsonNode parsed = MAPPER.readTree(recorded);
             return parsed.isObject() ? (ObjectNode) parsed : MAPPER.createObjectNode();
-        } catch (JsonProcessingException e) {
+        } catch (JacksonException e) {
             LOG.warnv("Ignoring unreadable listener certificates record ({0}): {1}", e.getMessage(), recorded);
             return MAPPER.createObjectNode();
         }
@@ -901,20 +907,6 @@ public class ElbV2CfnProvisioner implements CfnResourceProvisioner {
         return AwsArnUtils.parse(tgArn).resource();
     }
 
-    private static String parseMatcher(JsonNode props, ProvisionContext ctx) {
-        if (props == null || !props.has("Matcher") || props.get("Matcher").isNull()) {
-            return null;
-        }
-        JsonNode m = ctx.engine().resolveNode(props.get("Matcher"));
-        if (m.hasNonNull("HttpCode")) {
-            return m.path("HttpCode").asText();
-        }
-        if (m.hasNonNull("GrpcCode")) {
-            return m.path("GrpcCode").asText();
-        }
-        return null;
-    }
-
     private static List<String> parseCertificates(JsonNode props, ProvisionContext ctx) {
         List<String> result = new ArrayList<>();
         if (props == null || !props.has("Certificates") || props.get("Certificates").isNull()) {
@@ -924,7 +916,7 @@ public class ElbV2CfnProvisioner implements CfnResourceProvisioner {
         if (resolved.isArray()) {
             for (JsonNode c : resolved) {
                 if (c.hasNonNull("CertificateArn")) {
-                    result.add(c.path("CertificateArn").asText());
+                    result.add(JsonNodes.asText(c.path("CertificateArn")));
                 }
             }
         }
@@ -944,10 +936,10 @@ public class ElbV2CfnProvisioner implements CfnResourceProvisioner {
             Action action = new Action();
             action.setType(textOrNull(item, "Type"));
             if (item.hasNonNull("Order")) {
-                action.setOrder(item.path("Order").asInt());
+                action.setOrder(JsonNodes.asInt(item.path("Order"), 0));
             }
             if (item.hasNonNull("TargetGroupArn")) {
-                action.setTargetGroupArn(item.path("TargetGroupArn").asText());
+                action.setTargetGroupArn(JsonNodes.asText(item.path("TargetGroupArn")));
             }
             JsonNode forward = item.path("ForwardConfig");
             if (forward.isObject()) {
@@ -957,10 +949,10 @@ public class ElbV2CfnProvisioner implements CfnResourceProvisioner {
                     for (JsonNode t : tgs) {
                         Action.TargetGroupTuple tuple = new Action.TargetGroupTuple();
                         if (t.hasNonNull("TargetGroupArn")) {
-                            tuple.setTargetGroupArn(t.path("TargetGroupArn").asText());
+                            tuple.setTargetGroupArn(JsonNodes.asText(t.path("TargetGroupArn")));
                         }
                         if (t.hasNonNull("Weight")) {
-                            tuple.setWeight(t.path("Weight").asInt());
+                            tuple.setWeight(JsonNodes.asInt(t.path("Weight"), 0));
                         }
                         tuples.add(tuple);
                     }
@@ -969,10 +961,10 @@ public class ElbV2CfnProvisioner implements CfnResourceProvisioner {
                 JsonNode stickiness = forward.path("TargetGroupStickinessConfig");
                 if (stickiness.isObject()) {
                     if (stickiness.hasNonNull("Enabled")) {
-                        action.setStickinessEnabled(stickiness.path("Enabled").asBoolean());
+                        action.setStickinessEnabled(JsonNodes.asBoolean(stickiness.path("Enabled"), false));
                     }
                     if (stickiness.hasNonNull("DurationSeconds")) {
-                        action.setStickinessDurationSeconds(stickiness.path("DurationSeconds").asInt());
+                        action.setStickinessDurationSeconds(JsonNodes.asInt(stickiness.path("DurationSeconds"), 0));
                     }
                 }
             }
@@ -1075,13 +1067,13 @@ public class ElbV2CfnProvisioner implements CfnResourceProvisioner {
     }
 
     private static String textOrNull(JsonNode node, String field) {
-        return node != null && node.hasNonNull(field) ? node.path(field).asText() : null;
+        return node != null && node.hasNonNull(field) ? JsonNodes.asText(node.path(field)) : null;
     }
 
     private static List<String> toStringList(JsonNode node) {
         List<String> result = new ArrayList<>();
         if (node != null && node.isArray()) {
-            node.forEach(v -> result.add(v.asText()));
+            node.forEach(v -> result.add(JsonNodes.asText(v)));
         }
         return result;
     }

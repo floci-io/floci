@@ -1,15 +1,16 @@
 package io.floci.aws.services.redshiftdata;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.node.ObjectNode;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.services.redshift.RedshiftAuditSql.UserChange;
 import io.floci.aws.services.redshift.RedshiftAuditSql.UserChanges;
 import jakarta.annotation.PostConstruct;
 import jakarta.annotation.PreDestroy;
 import jakarta.enterprise.context.ApplicationScoped;
 import org.jboss.logging.Logger;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.sql.Connection;
 import java.sql.SQLException;
@@ -62,7 +63,7 @@ class RedshiftDataSessions implements AutoCloseable {
     static void validate(JsonNode request) {
         keepAlive(request);
         JsonNode id = request.get("SessionId");
-        if (id != null && (!id.isTextual() || !SESSION_ID.matcher(id.textValue()).matches())) {
+        if (id != null && (!id.isString() || !SESSION_ID.matcher(id.stringValue(null)).matches())) {
             throw validation("SessionId must be a valid session identifier");
         }
     }
@@ -72,10 +73,10 @@ class RedshiftDataSessions implements AutoCloseable {
         if (seconds == null) {
             return null;
         }
-        if (!seconds.isIntegralNumber() || !seconds.canConvertToInt() || seconds.intValue() < 0 || seconds.intValue() > 86400) {
+        if (!seconds.isIntegralNumber() || !JsonNodes.canConvertToInt(seconds) || JsonNodes.intValue(seconds) < 0 || JsonNodes.intValue(seconds) > 86400) {
             throw validation("SessionKeepAliveSeconds must be an integer between 0 and 86400");
         }
-        return seconds.intValue();
+        return JsonNodes.intValue(seconds);
     }
 
     Session find(Scope owner, String id) {
@@ -103,7 +104,7 @@ class RedshiftDataSessions implements AutoCloseable {
 
     Reservation reserve(Scope owner, JsonNode request, RedshiftDataResourceResolver.DatabaseTarget target) {
         Integer seconds = keepAlive(request);
-        String id = request.has("SessionId") ? request.get("SessionId").asText() : null;
+        String id = request.has("SessionId") ? JsonNodes.asText(request.get("SessionId")) : null;
         if (id == null && (seconds == null || seconds == 0)) {
             return null;
         }
@@ -358,8 +359,8 @@ class RedshiftDataSessions implements AutoCloseable {
             boolean serverless = "redshift-serverless".equals(arn.service());
             String cluster = serverless ? null : arn.resource().substring("cluster:".length());
             String workgroup = serverless ? target.workgroupName() != null ? target.workgroupName()
-                    : parameters.path("WorkgroupName").asText(target.arn()) : null;
-            String user = parameters.path("DbUser").asText(target.auditUser());
+                    : JsonNodes.asText(parameters.path("WorkgroupName"), target.arn()) : null;
+            String user = JsonNodes.asText(parameters.path("DbUser"), target.auditUser());
             return new SessionInfo(id, owner, target.arn(), cluster, workgroup, target.database(), user,
                     createdAt, updatedAt, closed ? updatedAt : deadline(), busy ? active.seconds : keepAlive,
                     closed ? "CLOSED" : busy ? "BUSY" : "AVAILABLE", busy ? active.statementId : null);
@@ -369,7 +370,7 @@ class RedshiftDataSessions implements AutoCloseable {
             for (String field : TARGET_FIELDS) {
                 JsonNode value = request.get(field);
                 if (value != null && !Objects.equals(value, parameters.get(field))
-                        && !("WorkgroupName".equals(field) && value.isTextual() && target.arn().equals(value.textValue()))) {
+                        && !("WorkgroupName".equals(field) && value.isString() && target.arn().equals(value.stringValue(null)))) {
                     throw validation(field + " does not match the session");
                 }
             }

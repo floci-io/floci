@@ -1,5 +1,6 @@
 package io.floci.aws.services.iot.rules;
 
+import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.services.iot.rules.RuleSql.Aliased;
 import io.floci.aws.services.iot.rules.RuleSql.ArrayLiteral;
 import io.floci.aws.services.iot.rules.RuleSql.Call;
@@ -285,7 +286,7 @@ public final class RuleSqlParser {
     }
 
     private void validateTopicSegment(Expr argument, Token name) {
-        if (!(argument instanceof Literal literal) || !literal.value().isIntegralNumber() || literal.value().asLong() < 1) {
+        if (!(argument instanceof Literal literal) || !literal.value().isIntegralNumber() || JsonNodes.asLong(literal.value(), 0L) < 1) {
             throw fail("topic() takes no argument or a segment number starting at 1", name);
         }
     }

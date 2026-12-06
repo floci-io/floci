@@ -1,13 +1,14 @@
 package io.floci.aws.services.paymentcryptography;
 
-import com.fasterxml.jackson.databind.JsonNode;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.services.paymentcryptography.crypto.DukptCrypto;
 import io.floci.aws.services.paymentcryptography.crypto.PinBlockFormat;
 import io.floci.aws.services.paymentcryptography.crypto.PinCrypto;
 import io.floci.aws.services.paymentcryptography.model.PaymentCryptographyKey;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
+import tools.jackson.databind.JsonNode;
 
 import java.security.SecureRandom;
 import java.util.LinkedHashMap;
@@ -157,7 +158,7 @@ public class PaymentCryptographyPinOperations {
         if (pin.length() != VISA_PIN_LENGTH) {
             throw verificationFailed();
         }
-        if (!PinCrypto.computePvv(pan, pvki, pin, materialHex(pvk)).equals(pvv)) {
+        if (!PinCrypto.computePvv(format, pan, pvki, pin, materialHex(pvk)).equals(pvv)) {
             throw verificationFailed();
         }
 
@@ -244,7 +245,7 @@ public class PaymentCryptographyPinOperations {
             throw validation("the Visa verification value is computed over a four digit PIN, and "
                     + "the PIN block carries " + pin.length() + " digits");
         }
-        String pvv = PinCrypto.computePvv(pan, pvki, pin, materialHex(pvk));
+        String pvv = PinCrypto.computePvv(format, pan, pvki, pin, materialHex(pvk));
 
         // The model's PinData is a union of the PIN offset and the verification value, and a
         // union carries one of them: this is the verification value.
@@ -478,7 +479,7 @@ public class PaymentCryptographyPinOperations {
         if (declared == null || declared.isNull()) {
             return;
         }
-        if (!declared.isIntegralNumber() || declared.asInt() != VISA_PIN_LENGTH) {
+        if (!declared.isIntegralNumber() || JsonNodes.asInt(declared, 0) != VISA_PIN_LENGTH) {
             throw validation("Visa PVV requires a 4-digit PIN (PinDataLength 4)");
         }
     }
@@ -534,7 +535,7 @@ public class PaymentCryptographyPinOperations {
      * @return the index of the verification key
      */
     private static int pvki(JsonNode visa) {
-        return visa.path("PinVerificationKeyIndex").asInt();
+        return JsonNodes.asInt(visa.path("PinVerificationKeyIndex"), 0);
     }
 
     /**

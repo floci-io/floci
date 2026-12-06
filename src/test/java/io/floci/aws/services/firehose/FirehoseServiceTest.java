@@ -1,9 +1,8 @@
 package io.floci.aws.services.firehose;
 
-import com.fasterxml.jackson.core.type.TypeReference;
-import com.fasterxml.jackson.databind.ObjectMapper;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
@@ -15,6 +14,7 @@ import io.floci.aws.services.kinesis.KinesisService;
 import io.floci.aws.services.s3.S3Service;
 import io.floci.aws.services.s3.model.PutObjectOptions;
 import io.floci.aws.testing.MutableClock;
+import io.floci.aws.testing.ThreadStates;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
@@ -22,6 +22,8 @@ import org.junit.jupiter.params.provider.EnumSource;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.ArgumentCaptor;
 import org.mockito.Mockito;
+import tools.jackson.core.type.TypeReference;
+import tools.jackson.databind.ObjectMapper;
 
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
@@ -32,12 +34,12 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
-import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.UnaryOperator;
@@ -141,23 +143,6 @@ class FirehoseServiceTest {
         AccountAwareStorageBackend<Map<String, String>> store =
                 (AccountAwareStorageBackend<Map<String, String>>) backends.get("firehose/source-iterators.json");
         return store.getForAccount("000000000000", "us-east-1/" + deliveryStream);
-    }
-
-    /**
-     * Spin until {@code thread} is parked entering a monitor or {@code task} has finished,
-     * whichever comes first, so the assertions that follow see a settled state rather than
-     * a thread that was merely never scheduled.
-     */
-    private static void awaitParkedOrDone(AtomicReference<Thread> thread, Future<?> task)
-            throws InterruptedException {
-        long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
-        while (System.nanoTime() < deadline && !task.isDone()) {
-            Thread th = thread.get();
-            if (th != null && th.getState() == Thread.State.BLOCKED) {
-                return;
-            }
-            Thread.sleep(5);
-        }
     }
 
     private static S3Destination destination(String bucketArn, String compressionFormat) {
@@ -874,7 +859,7 @@ class FirehoseServiceTest {
         firehoseService.flush("sourced-stream");
         AccountAwareStorageBackend<Map<String, String>> cursors =
                 (AccountAwareStorageBackend<Map<String, String>>) backends.get("firehose/source-iterators.json");
-        ObjectMapper mapper = new ObjectMapper();
+        ObjectMapper mapper = JacksonConfig.jsonMapper();
         for (String key : cursors.keys()) {
             Map<String, String> restored = mapper.readValue(mapper.writeValueAsBytes(cursors.get(key).orElseThrow()),
                     new TypeReference<Map<String, String>>() {});
@@ -1093,13 +1078,13 @@ class FirehoseServiceTest {
 
         // The first S3 write parks until released and then fails, like a slow S3 that
         // eventually answers with an error. Later writes succeed.
-        CountDownLatch firstWriteStarted = new CountDownLatch(1);
+        CompletableFuture<Thread> firstWriter = new CompletableFuture<>();
         CountDownLatch releaseFirstWrite = new CountDownLatch(1);
         AtomicBoolean firstWrite = new AtomicBoolean(true);
         when(s3Service.putObject(anyString(), anyString(), any(byte[].class), anyString(),
                 anyMap(), any(PutObjectOptions.class))).thenAnswer(invocation -> {
             if (firstWrite.getAndSet(false)) {
-                firstWriteStarted.countDown();
+                firstWriter.complete(Thread.currentThread());
                 releaseFirstWrite.await();
                 throw new RuntimeException("s3 unavailable");
             }
@@ -1124,7 +1109,7 @@ class FirehoseServiceTest {
             assertTrue(pollRead.await(2, TimeUnit.SECONDS), "the poll must read its page");
             // A takes "first" with its checkpoint and parks inside the S3 write.
             Future<?> flushA = pool.submit(() -> firehoseService.flush("sourced-stream"));
-            assertTrue(firstWriteStarted.await(2, TimeUnit.SECONDS), "flush A must reach its S3 write");
+            Thread firstFlushThread = firstWriter.get(2, TimeUnit.SECONDS);
             // P buffers "second" and leaves a checkpoint past both records pending.
             resumePoll.countDown();
             poll.get(2, TimeUnit.SECONDS);
@@ -1134,7 +1119,7 @@ class FirehoseServiceTest {
                 bThread.set(Thread.currentThread());
                 firehoseService.flush("sourced-stream");
             });
-            awaitParkedOrDone(bThread, flushB);
+            ThreadStates.awaitBlockedBehind(bThread::get, firstFlushThread, flushB, Duration.ofSeconds(5));
 
             // Committing B's checkpoint now would persist a position past "first" while
             // "first" is not durable: a restart before A's retry would skip it forever.
@@ -1142,13 +1127,13 @@ class FirehoseServiceTest {
                     "no checkpoint may be committed while an earlier batch is unresolved");
             verify(s3Service, times(1)).putObject(anyString(), anyString(), any(byte[].class), anyString(),
                     anyMap(), any(PutObjectOptions.class));
-            assertThrows(TimeoutException.class, () -> flushB.get(500, TimeUnit.MILLISECONDS),
-                    "a later flush must wait for the earlier batch to resolve");
 
             releaseFirstWrite.countDown();
             flushA.get(2, TimeUnit.SECONDS);
             flushB.get(2, TimeUnit.SECONDS);
         } finally {
+            resumePoll.countDown();
+            releaseFirstWrite.countDown();
             pool.shutdownNow();
         }
         // A's failure hands "first" back ahead of "second"; B then delivers both.
