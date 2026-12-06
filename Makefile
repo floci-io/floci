@@ -67,6 +67,9 @@
 # check fails until the actions of no resource type list the model's scope.
 # src/main/resources/aws/iam-paginators.json, what each paged IAM list pages by, is generated
 # from botocore's IAM model and paginators by tools/aws/regen_iam_paginators.py.
+# src/main/resources/aws/iam-no-auth-operations.json, the operations AWS serves without credentials,
+# which IamEnforcementFilter does not refuse an unsigned call on, is generated from every botocore
+# model's noAuth trait by tools/aws/regen_iam_no_auth_operations.py.
 # src/main/resources/aws/iam-cloudtrail-shapes.json, how a CloudTrail record names and types an IAM
 # call's members and errors, is generated from botocore's IAM model by
 # tools/aws/regen_iam_cloudtrail_shapes.py.
@@ -348,6 +351,7 @@ aws-data-sync-botocore: ## Regenerate only the AWS data derived from botocore, s
 	$(PYTHON) tools/aws/regen_query_services.py
 	$(PYTHON) tools/aws/regen_rest_routes.py
 	$(PYTHON) tools/aws/regen_iam_paginators.py
+	$(PYTHON) tools/aws/regen_iam_no_auth_operations.py
 	$(PYTHON) tools/aws/regen_iam_cloudtrail_shapes.py
 
 aws-data-check: aws-data-check-botocore ## CI gate: the vendored AWS data must match a fresh generation
@@ -561,6 +565,12 @@ aws-data-check-botocore: ## The AWS data derived from botocore must match a fres
 		echo "       Run 'make aws-data-sync' and commit the result."; \
 		exit 1; \
 	}
+	@$(PYTHON) tools/aws/regen_iam_no_auth_operations.py --check || { \
+		echo ""; \
+		echo "error: src/main/resources/aws/iam-no-auth-operations.json is out of date."; \
+		echo "       Run 'make aws-data-sync' and commit the result."; \
+		exit 1; \
+	}
 	@$(PYTHON) tools/aws/regen_iam_cloudtrail_shapes.py --check || { \
 		echo ""; \
 		echo "error: src/main/resources/aws/iam-cloudtrail-shapes.json is out of date."; \
@@ -695,6 +705,7 @@ S3CONTROL_TAG_CONDITION_KEYS_PATHS := src/main/resources/aws/s3control-tag-condi
 	tools/aws/regen_iam_tag_on_create.py $(IAM_PASSED_ROLES_GENERATOR)
 REQUEST_CONDITION_KEYS_PATHS := src/main/resources/aws/request-condition-keys.json \
 	tools/aws/regen_request_condition_keys.py tools/aws/test_regen_request_condition_keys.py \
+	tools/aws/regen_iam_no_auth_operations.py \
 	tools/aws/regen_dynamodb_condition_keys.py tools/aws/regen_iam_tag_on_create.py $(IAM_PASSED_ROLES_GENERATOR) \
 	tools/aws/sources/eventbridge-condition-keys.json tools/aws/fetch_eventbridge_conditions.py \
 	tools/aws/test_fetch_eventbridge_conditions.py tools/aws/sources/eks-condition-keys.json \

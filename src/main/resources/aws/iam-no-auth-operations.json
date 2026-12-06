@@ -1,0 +1,71 @@
+{
+  "_source": {
+    "generator": "tools/aws/regen_iam_no_auth_operations.py",
+    "botocore": "botocore 1.44.18 (local/aws/botocore)"
+  },
+  "targets": {
+    "AWSCognitoIdentityProviderService": [
+      "AssociateSoftwareToken",
+      "ChangePassword",
+      "CompleteWebAuthnRegistration",
+      "ConfirmDevice",
+      "ConfirmForgotPassword",
+      "ConfirmSignUp",
+      "DeleteUser",
+      "DeleteUserAttributes",
+      "DeleteWebAuthnCredential",
+      "ForgetDevice",
+      "ForgotPassword",
+      "GetDevice",
+      "GetTokensFromRefreshToken",
+      "GetUser",
+      "GetUserAttributeVerificationCode",
+      "GetUserAuthFactors",
+      "GlobalSignOut",
+      "InitiateAuth",
+      "ListDevices",
+      "ListUserSessions",
+      "ListWebAuthnCredentials",
+      "ResendConfirmationCode",
+      "RespondToAuthChallenge",
+      "RevokeToken",
+      "RevokeUserSession",
+      "SetUserMFAPreference",
+      "SetUserSettings",
+      "SignUp",
+      "StartWebAuthnRegistration",
+      "UpdateAuthEventFeedback",
+      "UpdateDeviceStatus",
+      "UpdateUserAttributes",
+      "VerifySoftwareToken",
+      "VerifyUserAttribute"
+    ],
+    "AWSCognitoIdentityService": [
+      "GetCredentialsForIdentity",
+      "GetId",
+      "GetOpenIdToken",
+      "UnlinkIdentity"
+    ]
+  },
+  "query": [
+    "AssumeRoleWithSAML",
+    "AssumeRoleWithWebIdentity"
+  ],
+  "rest": {
+    "signin": [
+      "CreateOAuth2Token",
+      "CreateOAuth2TokenWithTokenExchange"
+    ],
+    "sso": [
+      "GetRoleCredentials",
+      "ListAccountRoles",
+      "ListAccounts",
+      "Logout"
+    ],
+    "sso-oidc": [
+      "CreateToken",
+      "RegisterClient",
+      "StartDeviceAuthorization"
+    ]
+  }
+}

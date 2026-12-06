@@ -164,6 +164,7 @@ on:
       - 'src/main/resources/aws/request-condition-keys.json'
       - 'tools/aws/regen_request_condition_keys.py'
       - 'tools/aws/test_regen_request_condition_keys.py'
+      - 'tools/aws/regen_iam_no_auth_operations.py'
       - 'tools/aws/sources/eventbridge-condition-keys.json'
       - 'tools/aws/fetch_eventbridge_conditions.py'
       - 'tools/aws/test_fetch_eventbridge_conditions.py'

@@ -37,6 +37,9 @@ def test_a_service_gets_every_operation_and_version_of_its_models():
 def test_the_latest_api_version_is_read(tmp_path):
     for version in ("2014-09-01", "2016-11-15", "2015-10-01"):
         (tmp_path / "ec2" / version).mkdir(parents=True)
+        (tmp_path / "ec2" / version / "service-2.json").write_text("{}")
+    # A version directory holding no service model is not an API version of the model.
+    (tmp_path / "ec2" / "2017-01-01").mkdir()
 
     assert r.latest_model_dir(tmp_path, "ec2").name == "2016-11-15"
 
