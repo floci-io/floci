@@ -174,7 +174,7 @@ class EmrManagedScalingTest {
         EmrInstanceGroup task = group("TASK", 3);
         EmrCluster cluster = groups(core, task);
 
-        EmrManagedScaling.resize(cluster, instances(1, 10, 10, 10), IDLE, VCPUS, 3);
+        resize(cluster, instances(1, 10, 10, 10), IDLE, 3);
 
         assertEquals(0, task.getRequestedInstanceCount());
         assertEquals(3, core.getRequestedInstanceCount());
@@ -211,7 +211,7 @@ class EmrManagedScalingTest {
         EmrInstanceGroup task = group("TASK", 3);
         EmrCluster cluster = groups(core, task);
 
-        EmrManagedScaling.resize(cluster, instances(1, 3, 3, 1), BUSY, VCPUS, 2);
+        resize(cluster, instances(1, 3, 3, 1), BUSY, 2);
 
         assertEquals(2, core.getRequestedInstanceCount());
         assertEquals(1, task.getRequestedInstanceCount());
@@ -224,7 +224,7 @@ class EmrManagedScalingTest {
         EmrInstanceGroup task = group("TASK", 1);
         EmrCluster cluster = groups(core, task);
 
-        EmrManagedScaling.resize(cluster, instances(1, 1, 1, 1), IDLE, VCPUS, 2);
+        resize(cluster, instances(1, 1, 1, 1), IDLE, 2);
 
         assertEquals(2, core.getRequestedInstanceCount());
         assertEquals(0, task.getRequestedInstanceCount());
@@ -338,6 +338,73 @@ class EmrManagedScalingTest {
         assertEquals(1, core.getTargetSpotCapacity());
     }
 
+    /**
+     * "If there is no Spot Instance in the task instance group, Amazon EMR managed scaling creates a task group using
+     * Spot Instances when needed": with the On-Demand limit at 0 and the core nodes at theirs, the rest go to a new
+     * task group of Spot Instances, of the core group's instance type.
+     */
+    @Test
+    void aClusterOfSpotCoreNodesWithNoSpotTaskGroupGetsOneForWhatItsCoreNodesCannotTake() {
+        EmrInstanceGroup core = spot(group("CORE", 1));
+        core.setInstanceType("m5.2xlarge");
+        EmrCluster cluster = groups(core);
+
+        assertTrue(resize(cluster, instances(1, 20, 0, 5), new EmrManagedScaling.Demand(true, 10)));
+
+        assertEquals(5, core.getRequestedInstanceCount());
+        assertEquals(2, cluster.getInstanceGroups().size());
+        EmrInstanceGroup created = cluster.getInstanceGroups().getLast();
+        assertEquals("TASK", created.getInstanceGroupType());
+        assertEquals("SPOT", created.getMarket());
+        assertEquals("m5.2xlarge", created.getInstanceType());
+        assertEquals(6, created.getRequestedInstanceCount());
+        assertEquals(6, created.getRunningInstanceCount());
+    }
+
+    /** The new group counts the core group's vCPUs where the policy is in vCPUs. */
+    @Test
+    void inVcpusTheNewSpotTaskGroupsNodesCountTheCoreGroupsVcpus() {
+        EmrCluster cluster = groups(spot(group("CORE", 1)));
+
+        resize(cluster, new EmrManagedScaling.Limits("VCPU", 4, 20, 0, 4), new EmrManagedScaling.Demand(true, 10));
+
+        assertEquals(4, cluster.getInstanceGroups().getLast().getRequestedInstanceCount());
+    }
+
+    /**
+     * Only with the On-Demand limit at 0 and a core group of Spot Instances, as "To enable this scenario in a cluster
+     * composed of instance groups, the core instance group must use the Spot purchasing option": no group for On-Demand
+     * core nodes kept at the copies HDFS keeps, for Spot core nodes under a limit above 0, or where nodes are to be
+     * added that no group takes.
+     */
+    @Test
+    void noSpotTaskGroupIsCreatedOutsideASpotOnlyClusterOfSpotCoreNodesOrWithoutNodesToAdd() {
+        EmrCluster onDemandCore = groups(group("CORE", 2));
+        resize(onDemandCore, instances(1, 10, 0, 2), new EmrManagedScaling.Demand(true, 3), 2);
+        assertEquals(1, onDemandCore.getInstanceGroups().size());
+        assertEquals(2, onDemandCore.getInstanceGroups().getFirst().getRequestedInstanceCount());
+
+        EmrCluster onDemandLimit = groups(spot(group("CORE", 2)));
+        assertFalse(resize(onDemandLimit, instances(1, 10, 5, 2), new EmrManagedScaling.Demand(true, 3)));
+        assertEquals(1, onDemandLimit.getInstanceGroups().size());
+
+        EmrCluster idle = groups(spot(group("CORE", 2)));
+        assertFalse(resize(idle, instances(1, 10, 0, 2), BUSY));
+        assertEquals(1, idle.getInstanceGroups().size());
+    }
+
+    @Test
+    void aClusterWithATaskGroupOfSpotInstancesGetsNoOther() {
+        EmrInstanceGroup core = spot(group("CORE", 1));
+        EmrInstanceGroup spotTasks = spot(group("TASK", 0));
+        EmrCluster cluster = groups(core, spotTasks);
+
+        resize(cluster, instances(1, 20, 0, 1), new EmrManagedScaling.Demand(true, 3));
+
+        assertEquals(2, cluster.getInstanceGroups().size());
+        assertEquals(3, spotTasks.getRequestedInstanceCount());
+    }
+
     @Test
     void theNodesOfAGroupThatEndedAndThePrimaryAreLeftAlone() {
         EmrInstanceGroup master = group("MASTER", 1);
@@ -355,7 +422,13 @@ class EmrManagedScalingTest {
 
     private static boolean resize(EmrCluster cluster, EmrManagedScaling.Limits limits,
                                   EmrManagedScaling.Demand demand) {
-        return EmrManagedScaling.resize(cluster, limits, demand, VCPUS, 1);
+        return resize(cluster, limits, demand, 1);
+    }
+
+    // Resized with core nodes never fewer than coreFloor, a group created being added to the cluster's.
+    private static boolean resize(EmrCluster cluster, EmrManagedScaling.Limits limits, EmrManagedScaling.Demand demand,
+                                  int coreFloor) {
+        return EmrManagedScaling.resize(cluster, limits, demand, VCPUS, coreFloor, cluster.getInstanceGroups()::add);
     }
 
     private static EmrManagedScaling.Limits instances(int minimum, int maximum, int onDemand, int core) {

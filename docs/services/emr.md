@@ -298,10 +298,14 @@ session that has not ended, is load that keeps the nodes, and nothing asks for m
 and for `InstanceFleetUnits`, as a fleet's unit is a node in Floci (see **Known limitations**); for `VCPU` each node
 counts its instance type's vCPUs, as for the capacity metrics, a fleet's node those of the fleet's first instance type,
 which Floci gives its instances, and a cluster with a type whose vCPUs are not known is not resized. Nodes are added to
-the first group or fleet the order allows and removed from the last. A cluster of instance groups whose task nodes are
-all On-Demand gets no Spot task group, where EMR "creates a task group using Spot Instances when needed". The
-`ScalingStrategy` and `UtilizationPerformanceIndex` change nothing, as the guide gives no formula for them. The
-cluster's capacity and usage metrics are published each minute (see [CloudWatch metrics](#cloudwatch-metrics)).
+the first group or fleet the order allows and removed from the last. With a `MaximumOnDemandCapacityUnits` of 0, a
+cluster of instance groups whose core group is of Spot Instances and with no task group of them gets one once nodes are
+to be added that no group it has can take, as "To enable this scenario in a cluster composed of instance groups, the
+core instance group must use the Spot purchasing option. If there is no Spot Instance in the task instance group, Amazon
+EMR managed scaling creates a task group using Spot Instances when needed": the group is added as `AddInstanceGroups`
+adds one, with no name and its core group's instance type, which the guide does not give. The `ScalingStrategy` and
+`UtilizationPerformanceIndex` change nothing, as the guide gives no formula for them. The cluster's capacity and usage
+metrics are published each minute (see [CloudWatch metrics](#cloudwatch-metrics)).
 
 An `AutoTerminationPolicy`, given to `RunJobFlow` or put with `PutAutoTerminationPolicy`, ends a cluster once it has
 been idle for its `IdleTimeout`, or for an hour where the policy gives none ("Idle timeout defaults to 60 minutes (one

@@ -10,6 +10,7 @@ import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.List;
 import java.util.Optional;
+import java.util.function.Consumer;
 import java.util.function.Function;
 import java.util.function.Predicate;
 import java.util.function.ToLongFunction;
@@ -23,19 +24,22 @@ import java.util.function.ToLongFunction;
  *
  * <p>Scaling up, "Amazon EMR scales core nodes until the core units reach the maximum allowed limit. All the remaining
  * capacity is added to task nodes", and "scales the cluster by using the On-Demand Instances until the On-Demand units
- * reach the maximum allowed limit. All the remaining capacity is added using Spot Instances". Scaling down, "managed
- * scaling removes task nodes and then removes core nodes until it achieves the desired scale-down target capacity",
- * and "never scales down the cluster below the minimum constraints". "Total requested units will always stay at or
- * below your policy's max compute."
+ * reach the maximum allowed limit. All the remaining capacity is added using Spot Instances"; and with the On-Demand
+ * limit at 0, where "the core instance group must use the Spot purchasing option", "If there is no Spot Instance in the
+ * task instance group, Amazon EMR managed scaling creates a task group using Spot Instances when needed". Scaling down,
+ * "managed scaling removes task nodes and then removes core nodes until it achieves the desired scale-down target
+ * capacity", and "never scales down the cluster below the minimum constraints". "Total requested units will always stay
+ * at or below your policy's max compute."
  *
  * <p>Floci's readings, where the guide gives no rule: how many nodes the load wants is as many as the memory YARN's
  * pending containers ask for fills at the memory an active NodeManager has; nodes are added to the first group or fleet
  * the order above allows, and removed from the last first; a node of a fleet is one of its units, and in vCPUs counts
  * those of the fleet's first instance type, which Floci gives its instances; a cluster with an instance type whose
  * vCPUs are not known is not scaled in vCPUs; core nodes stay at the copies HDFS keeps under a maximum below them, as
- * EMR "will not allow clusters to scale core nodes below dfs.replication" and documents no error for such a policy;
- * and the UtilizationPerformanceIndex of an ADVANCED ScalingStrategy, for which the guide gives no formula, changes
- * nothing.
+ * EMR "will not allow clusters to scale core nodes below dfs.replication" and documents no error for such a policy; the
+ * task group of Spot Instances a cluster of instance groups gets is created where nodes are to be added that no group
+ * it has can take, has no name, and runs its core group's instance type, which the guide does not name; and the
+ * UtilizationPerformanceIndex of an ADVANCED ScalingStrategy, for which the guide gives no formula, changes nothing.
  */
 final class EmrManagedScaling {
 
@@ -89,11 +93,13 @@ final class EmrManagedScaling {
      * {@code demand} within {@code limits}: brought within the limits first, whatever the load; then nodes added where
      * the load wants them, removed down to the minimum where there is none, and kept where it has load and wants none;
      * then brought up to the minimum. Core nodes are never fewer than {@code coreFloor}: "Amazon EMR will not allow
-     * clusters to scale core nodes below dfs.replication". True where it changed.
+     * clusters to scale core nodes below dfs.replication". With an On-Demand limit of 0, a cluster of instance groups
+     * whose core group is of Spot Instances and with no task group of them gets one where nodes are added to it, which
+     * {@code addGroup} adds to the cluster, as AddInstanceGroups would. True where it changed.
      */
     static boolean resize(EmrCluster cluster, Limits limits, Demand demand, Function<String, Optional<Integer>> vcpus,
-                          int coreFloor) {
-        List<Slot> slots = slots(cluster, VCPU.equals(limits.unitType()), vcpus);
+                          int coreFloor, Consumer<EmrInstanceGroup> addGroup) {
+        List<Slot> slots = slots(cluster, VCPU.equals(limits.unitType()), vcpus, limits.maximumOnDemand() == 0);
         if (slots.isEmpty()) {
             return false;
         }
@@ -109,14 +115,22 @@ final class EmrManagedScaling {
         capacity.add(Long.MAX_VALUE, limits.minimum());
         boolean changed = false;
         for (Slot slot : slots) {
-            changed |= slot.apply();
+            if (slot.apply()) {
+                changed = true;
+                if (slot.created) {
+                    addGroup.accept(slot.group);
+                }
+            }
         }
         return changed;
     }
 
     // The capacity the cluster can scale, in the order nodes are added: core before task, and of each, On-Demand
-    // before Spot, in the order the cluster lists them; none where an instance type's vCPUs are needed and not known.
-    private static List<Slot> slots(EmrCluster cluster, boolean inVcpus, Function<String, Optional<Integer>> vcpus) {
+    // before Spot, in the order the cluster lists them, and last, where it is to have Spot Instances only, a task group
+    // of them to create for a cluster of instance groups that has none; none where an instance type's vCPUs are needed
+    // and not known.
+    private static List<Slot> slots(EmrCluster cluster, boolean inVcpus, Function<String, Optional<Integer>> vcpus,
+                                    boolean spotOnly) {
         List<Slot> slots = new ArrayList<>();
         if ("INSTANCE_FLEET".equals(cluster.getInstanceCollectionType())) {
             for (EmrInstanceFleet fleet : cluster.getInstanceFleets()) {
@@ -145,9 +159,40 @@ final class EmrManagedScaling {
                     slots.add(new Slot(core, !"SPOT".equals(group.getMarket()), each, group, null));
                 }
             }
+            Slot spotTasks = spotOnly ? spotTaskGroup(slots) : null;
+            if (spotTasks != null) {
+                slots.add(spotTasks);
+            }
         }
         slots.sort(Comparator.comparing((Slot slot) -> !slot.core()).thenComparing(slot -> !slot.onDemand()));
         return slots;
+    }
+
+    // A task group of Spot Instances to create, with no nodes yet, of the instance type of the first core group and
+    // counting its units, where that group is of Spot Instances, as "To enable this scenario in a cluster composed of
+    // instance groups, the core instance group must use the Spot purchasing option", and no task group is; null
+    // otherwise.
+    private static Slot spotTaskGroup(List<Slot> slots) {
+        Slot core = null;
+        for (Slot slot : slots) {
+            if (!slot.core && !slot.onDemand) {
+                return null;
+            }
+            if (slot.core && core == null) {
+                core = slot;
+            }
+        }
+        if (core == null || core.onDemand) {
+            return null;
+        }
+        EmrInstanceGroup group = new EmrInstanceGroup();
+        group.setInstanceGroupType("TASK");
+        group.setMarket("SPOT");
+        group.setInstanceType(core.group.getInstanceType());
+        group.setRequestedInstanceCount(0);
+        Slot slot = new Slot(false, false, core.unitsEach, group, null);
+        slot.created = true;
+        return slot;
     }
 
     // The units a node of that instance type counts: one, or in vCPUs its type's, null where those are not known.
@@ -241,6 +286,8 @@ final class EmrManagedScaling {
         private final EmrInstanceFleet fleet;
         private final int before;
         private int nodes;
+        // Whether its group is one to create, which the cluster gets where nodes are added to it.
+        private boolean created;
 
         Slot(boolean core, boolean onDemand, int unitsEach, EmrInstanceGroup group, EmrInstanceFleet fleet) {
             this.core = core;
