@@ -295,6 +295,17 @@ public class EksController {
     }
 
     @GET
+    @Path("/access-policies")
+    public Response listAccessPolicies(@QueryParam("maxResults") String maxResults,
+                                       @QueryParam("nextToken") String nextToken) {
+        EksAccessEntryService.AvailablePolicyPage page = accessEntries.listAvailableAccessPolicies(
+                eksService.requestPartition(), Pagination.parseMaxResults(maxResults, "InvalidParameterException"),
+                nextToken);
+        return Response.ok(page.nextToken() == null ? Map.of("accessPolicies", page.accessPolicies())
+                : Map.of("accessPolicies", page.accessPolicies(), "nextToken", page.nextToken())).build();
+    }
+
+    @GET
     @Path("/clusters/{name}/access-entries/{principalArn: .+}/access-policies")
     public Response listAssociatedAccessPolicies(@PathParam("name") String name,
                                                  @PathParam("principalArn") String principalArn,
