@@ -1731,14 +1731,35 @@ public class IamQueryHandler {
         return Response.ok(AwsQueryResponse.envelope("GetCredentialReport", AwsNamespaces.IAM, result)).build();
     }
 
-    // Filter is not honored: every user, group, role and relevant policy is listed. MaxItems and
-    // Marker page the four lists as one, in the paginator's order.
+    /**
+     * {@code Filter} names the entity types to answer with, and only those lists come back, so a
+     * request for {@code Role} carries roles alone. Policies are one list of both kinds, so
+     * {@code LocalManagedPolicy} and {@code AWSManagedPolicy} split it by ARN instead of each
+     * naming a list of its own. An absent {@code Filter} is every type, and a type the filter
+     * leaves out contributes nothing to the page, which is what MaxItems and Marker then count
+     * over: a filtered call pages the entities it asked for, in the paginator's order.
+     */
     private Response handleGetAccountAuthorizationDetails(MultivaluedMap<String, String> params) {
         IamService.AccountAuthorizationDetails details = iamService.getAccountAuthorizationDetails();
-        List<Listed> items = new ArrayList<>(Listed.of(0, details.users(), IamUser::getUserName));
-        items.addAll(Listed.of(1, details.groups(), IamGroup::getGroupName));
-        items.addAll(Listed.of(2, details.roles(), IamRole::getRoleName));
-        items.addAll(Listed.of(3, details.policies(), IamPolicy::getArn));
+        Set<String> filter = new HashSet<>(getMemberList(params, "Filter"));
+        boolean every = filter.isEmpty();
+        List<Listed> items = new ArrayList<>();
+        if (every || filter.contains("User")) {
+            items.addAll(Listed.of(0, details.users(), IamUser::getUserName));
+        }
+        if (every || filter.contains("Group")) {
+            items.addAll(Listed.of(1, details.groups(), IamGroup::getGroupName));
+        }
+        if (every || filter.contains("Role")) {
+            items.addAll(Listed.of(2, details.roles(), IamRole::getRoleName));
+        }
+        if (every || filter.contains("LocalManagedPolicy") || filter.contains("AWSManagedPolicy")) {
+            List<IamPolicy> policies = details.policies().stream()
+                    .filter(policy -> every || filter.contains(AwsManagedPolicies
+                            .isManagedPolicyArn(policy.getArn()) ? "AWSManagedPolicy" : "LocalManagedPolicy"))
+                    .toList();
+            items.addAll(Listed.of(3, policies, IamPolicy::getArn));
+        }
         return pagedLists("GetAccountAuthorizationDetails", items, params, (xml, listed) -> {
             String member = switch (listed.item()) {
                 case IamUser user -> userDetailXml(user);

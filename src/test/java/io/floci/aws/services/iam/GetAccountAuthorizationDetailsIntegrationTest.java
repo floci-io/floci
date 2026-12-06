@@ -4,16 +4,21 @@ import io.quarkus.test.junit.QuarkusTest;
 import io.restassured.specification.RequestSpecification;
 import org.junit.jupiter.api.Test;
 
+import java.util.List;
+
 import static io.restassured.RestAssured.given;
 import static org.hamcrest.Matchers.containsString;
 import static org.hamcrest.Matchers.equalTo;
 import static org.hamcrest.Matchers.hasItem;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
  * Verifies GetAccountAuthorizationDetails against the real wire shape (UserDetail, GroupDetail,
- * RoleDetail, ManagedPolicyDetail). IAM state is shared across the whole test suite and this
- * action returns everything unfiltered, so every assertion locates its own entities by name or
- * ARN with a Groovy {@code find}, rather than asserting on the response as a whole.
+ * RoleDetail, ManagedPolicyDetail). IAM state is shared across the whole test suite and the action
+ * lists every account's entities, so every assertion locates its own entities by name or ARN, with
+ * a Groovy {@code find} or through {@link #detailNames}, rather than asserting on the response as a
+ * whole.
  */
 @QuarkusTest
 class GetAccountAuthorizationDetailsIntegrationTest {
@@ -181,5 +186,112 @@ class GetAccountAuthorizationDetailsIntegrationTest {
             .body("GetAccountAuthorizationDetailsResponse.GetAccountAuthorizationDetailsResult"
                     + ".Policies.member.find { it.Arn == '" + arn + "' }.PolicyVersionList.member.Document",
                     hasItem(containsString("PutObject")));
+    }
+
+    @Test
+    void filterLeavesOutTheEntityTypesItDoesNotName() {
+        String s = suffix();
+        String user = "aad-filter-user-" + s;
+        String group = "aad-filter-group-" + s;
+        String role = "aad-filter-role-" + s;
+
+        iam("CreateUser").formParam("UserName", user).when().post("/").then().statusCode(200);
+        iam("CreateGroup").formParam("GroupName", group).when().post("/").then().statusCode(200);
+        iam("CreateRole").formParam("RoleName", role).formParam("Path", "/")
+            .formParam("AssumeRolePolicyDocument", TRUST_POLICY)
+            .when().post("/").then().statusCode(200);
+
+        assertTrue(detailNames(List.of("Role"), "RoleDetailList.member.RoleName").contains(role));
+        assertFalse(detailNames(List.of("Role"), "UserDetailList.member.UserName").contains(user));
+        assertFalse(detailNames(List.of("Role"), "GroupDetailList.member.GroupName").contains(group));
+        assertFalse(detailNames(List.of("User"), "RoleDetailList.member.RoleName").contains(role));
+        assertTrue(detailNames(List.of("User"), "UserDetailList.member.UserName").contains(user));
+    }
+
+    @Test
+    void severalFilterEntriesAnswerWithEachNamedType() {
+        String s = suffix();
+        String user = "aad-multi-user-" + s;
+        String group = "aad-multi-group-" + s;
+        String role = "aad-multi-role-" + s;
+        String policy = "aad-multi-policy-" + s;
+
+        iam("CreateUser").formParam("UserName", user).when().post("/").then().statusCode(200);
+        iam("CreateGroup").formParam("GroupName", group).when().post("/").then().statusCode(200);
+        iam("CreateRole").formParam("RoleName", role).formParam("Path", "/")
+            .formParam("AssumeRolePolicyDocument", TRUST_POLICY)
+            .when().post("/").then().statusCode(200);
+        iam("CreatePolicy").formParam("PolicyName", policy).formParam("PolicyDocument", POLICY_DOCUMENT)
+            .when().post("/").then().statusCode(200);
+
+        List<String> both = List.of("User", "Group");
+        assertTrue(detailNames(both, "UserDetailList.member.UserName").contains(user));
+        assertTrue(detailNames(both, "GroupDetailList.member.GroupName").contains(group));
+        assertFalse(detailNames(both, "RoleDetailList.member.RoleName").contains(role));
+        assertFalse(detailNames(both, "Policies.member.PolicyName").contains(policy));
+    }
+
+    @Test
+    void theTwoPolicyFiltersSplitTheManagedPolicyListByKind() {
+        String s = suffix();
+        String local = "aad-kind-policy-" + s;
+        String user = "aad-kind-user-" + s;
+        String attached = "arn:aws:iam::aws:policy/AmazonS3ReadOnlyAccess";
+
+        String arn = iam("CreatePolicy").formParam("PolicyName", local)
+            .formParam("PolicyDocument", POLICY_DOCUMENT)
+            .when().post("/").then().statusCode(200)
+            .extract().path("CreatePolicyResponse.CreatePolicyResult.Policy.Arn");
+        iam("CreateUser").formParam("UserName", user).when().post("/").then().statusCode(200);
+        iam("AttachUserPolicy").formParam("UserName", user).formParam("PolicyArn", attached)
+            .when().post("/").then().statusCode(200);
+
+        List<String> localArns = detailNames(List.of("LocalManagedPolicy"), "Policies.member.Arn");
+        assertTrue(localArns.contains(arn));
+        assertFalse(localArns.contains(attached));
+
+        List<String> managedArns = detailNames(List.of("AWSManagedPolicy"), "Policies.member.Arn");
+        assertTrue(managedArns.contains(attached));
+        assertFalse(managedArns.contains(arn));
+
+        assertFalse(detailNames(List.of("User"), "Policies.member.Arn").contains(arn));
+        assertFalse(detailNames(List.of("LocalManagedPolicy"), "UserDetailList.member.UserName").contains(user));
+    }
+
+    @Test
+    void anUnfilteredCallStillListsEveryTypeAsOnePage() {
+        String s = suffix();
+        String user = "aad-all-user-" + s;
+        String role = "aad-all-role-" + s;
+        String policy = "aad-all-policy-" + s;
+
+        iam("CreateUser").formParam("UserName", user).when().post("/").then().statusCode(200);
+        iam("CreateRole").formParam("RoleName", role).formParam("Path", "/")
+            .formParam("AssumeRolePolicyDocument", TRUST_POLICY)
+            .when().post("/").then().statusCode(200);
+        iam("CreatePolicy").formParam("PolicyName", policy).formParam("PolicyDocument", POLICY_DOCUMENT)
+            .when().post("/").then().statusCode(200);
+
+        assertTrue(detailNames(List.of(), "UserDetailList.member.UserName").contains(user));
+        assertTrue(detailNames(List.of(), "RoleDetailList.member.RoleName").contains(role));
+        assertTrue(detailNames(List.of(), "Policies.member.PolicyName").contains(policy));
+        assertFalse(detailNames(List.of(), "Policies.member.Arn").isEmpty());
+    }
+
+    /**
+     * The names one list of the response carries, as the request's {@code Filter} entries leave it:
+     * a type the filter drops comes back with no members, which reads here as an empty list rather
+     * than a missing one, since the element is written either way.
+     */
+    private static List<String> detailNames(List<String> filters, String path) {
+        RequestSpecification request = iam("GetAccountAuthorizationDetails");
+        for (int index = 0; index < filters.size(); index++) {
+            request = request.formParam("Filter.member." + (index + 1), filters.get(index));
+        }
+        List<String> names = request.when().post("/").then().statusCode(200)
+                .extract().xmlPath()
+                .getList("GetAccountAuthorizationDetailsResponse.GetAccountAuthorizationDetailsResult." + path,
+                        String.class);
+        return names == null ? List.of() : names;
     }
 }
