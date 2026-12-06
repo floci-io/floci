@@ -3,10 +3,11 @@ package io.floci.aws.services.paymentcryptography;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.storage.StorageFactory;
-import io.floci.aws.core.storage.StorageJson;
 import io.floci.aws.services.acm.CertificateGenerator;
 import io.floci.aws.services.paymentcryptography.model.PaymentCryptographyKey;
 import io.floci.aws.testing.StorageFactories;
+import io.floci.core.storage.StorageJson;
+import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import tools.jackson.core.type.TypeReference;
@@ -38,6 +39,9 @@ class PaymentCryptographyPersistedKeyTest {
     @TempDir
     Path directory;
 
+    /** The factory the last {@link #service} opened: a restart stops it first, as the emulator does. */
+    private StorageFactory running;
+
     @Test
     void aKeyPersistedWithoutAUsageCarriesNoneAndIsRefused() throws Exception {
         // A key the service made, written to the file the service persists to.
@@ -48,6 +52,8 @@ class PaymentCryptographyPersistedKeyTest {
         // The record is written as the key is, so a record that names no usage is a key of
         // no purpose: the member is taken out of the file, the way an older build or a hand
         // would have left it.
+        // Stop the first instance before editing the file: its shutdown flush would write the file back.
+        stopTheRunningFactory();
         Path file = directory.resolve("payment-cryptography-keys.json");
         String written = Files.readString(file);
         Files.writeString(file, written.replace("\"keyUsage\"", "\"anOlderName\""));
@@ -75,6 +81,7 @@ class PaymentCryptographyPersistedKeyTest {
         // The record is written as the key is, so a record that names no modes is a key of
         // no purpose: the member is emptied in the file, the way an older build or a hand
         // would have left it.
+        stopTheRunningFactory();
         Path file = directory.resolve("payment-cryptography-keys.json");
         ObjectMapper mapper = StorageJson.mapper();
         Map<String, Map<String, Object>> records = mapper.readValue(file.toFile(),
@@ -95,10 +102,19 @@ class PaymentCryptographyPersistedKeyTest {
         assertEquals("ValidationException", refused.getErrorCode());
     }
 
-    /** The service over the persistent files of the directory. */
+    @AfterEach
+    void stopTheRunningFactory() {
+        if (running != null) {
+            running.shutdownAll();
+            running = null;
+        }
+    }
+
+    /** The service over the persistent files of the directory; a restart stops the running one first. */
     private PaymentCryptographyService service() {
-        StorageFactory factory = StorageFactories.open(directory, "persistent", ACCOUNT);
-        return new PaymentCryptographyService(factory, new RegionResolver(REGION, ACCOUNT),
+        stopTheRunningFactory();
+        running = StorageFactories.open(directory, "persistent", ACCOUNT);
+        return new PaymentCryptographyService(running, new RegionResolver(REGION, ACCOUNT),
                 new PaymentCryptographyRequestContext(), new CertificateGenerator());
     }
 

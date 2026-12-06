@@ -5,7 +5,6 @@ import io.floci.aws.config.FlociCertificateAuthority;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
-import io.floci.aws.core.storage.InMemoryStorage;
 import io.floci.aws.services.cloudwatch.logs.CloudWatchLogsService;
 import io.floci.aws.services.dynamodb.DynamoDbFacade;
 import io.floci.aws.services.firehose.FirehoseService;
@@ -18,6 +17,7 @@ import io.floci.aws.services.lambda.LambdaService;
 import io.floci.aws.services.s3.S3Service;
 import io.floci.aws.services.sns.SnsService;
 import io.floci.aws.services.sqs.SqsService;
+import io.floci.core.storage.InMemoryStorage;
 import tools.jackson.databind.ObjectMapper;
 
 import java.util.Set;

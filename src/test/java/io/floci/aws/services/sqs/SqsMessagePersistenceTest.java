@@ -1,12 +1,12 @@
 package io.floci.aws.services.sqs;
 
 import io.floci.aws.core.common.JacksonConfig;
-import io.floci.aws.core.storage.HybridStorage;
-import io.floci.aws.core.storage.StorageBackend;
 import io.floci.aws.services.sqs.GuardedMessageQueue.HandleResult;
 import io.floci.aws.services.sqs.GuardedMessageQueue.MessageCounts;
 import io.floci.aws.services.sqs.model.Message;
 import io.floci.aws.testing.StorageTestBackends;
+import io.floci.core.storage.HybridStorage;
+import io.floci.core.storage.StorageBackend;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.params.ParameterizedTest;

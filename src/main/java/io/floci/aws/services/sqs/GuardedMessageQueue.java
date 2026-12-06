@@ -1,9 +1,9 @@
 package io.floci.aws.services.sqs;
 
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
-import io.floci.aws.core.storage.InMemoryStorage;
-import io.floci.aws.core.storage.StorageBackend;
 import io.floci.aws.services.sqs.model.Message;
+import io.floci.core.storage.InMemoryStorage;
+import io.floci.core.storage.StorageBackend;
 
 import java.time.Clock;
 import java.time.Duration;

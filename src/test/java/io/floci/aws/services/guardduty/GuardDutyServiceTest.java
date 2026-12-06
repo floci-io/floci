@@ -3,8 +3,6 @@ package io.floci.aws.services.guardduty;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
-import io.floci.aws.core.storage.InMemoryStorage;
-import io.floci.aws.core.storage.PersistentStorage;
 import io.floci.aws.services.guardduty.model.AdminAccount;
 import io.floci.aws.services.guardduty.model.Detector;
 import io.floci.aws.services.guardduty.model.DetectorAdditionalConfiguration;
@@ -14,6 +12,8 @@ import io.floci.aws.services.guardduty.model.OrganizationAdditionalConfiguration
 import io.floci.aws.services.guardduty.model.OrganizationConfiguration;
 import io.floci.aws.services.guardduty.model.OrganizationFeature;
 import io.floci.aws.services.guardduty.model.PublishingDestination;
+import io.floci.core.storage.InMemoryStorage;
+import io.floci.core.storage.PersistentStorage;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.function.Executable;
 import org.junit.jupiter.api.io.TempDir;

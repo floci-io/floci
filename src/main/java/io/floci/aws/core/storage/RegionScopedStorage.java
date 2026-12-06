@@ -1,6 +1,9 @@
 package io.floci.aws.core.storage;
 
 import io.floci.aws.core.common.RegionResolver;
+import io.floci.core.storage.ScopeKeyCodec;
+import io.floci.core.storage.StorageBackend;
+import io.floci.core.storage.StorageBatch;
 import tools.jackson.core.type.TypeReference;
 
 import java.util.ArrayList;
@@ -26,6 +29,8 @@ import java.util.function.Predicate;
  * reads as that Region's.
  */
 public final class RegionScopedStorage<V> implements StorageBackend<String, V> {
+
+    private static final ScopeKeyCodec REGIONS = AwsRegionKeys.INSTANCE;
 
     private final StorageBackend<String, V> delegate;
     private final RegionResolver regions;
@@ -211,7 +216,7 @@ public final class RegionScopedStorage<V> implements StorageBackend<String, V> {
     }
 
     private static String prefix(String region) {
-        return region + "/";
+        return REGIONS.prefix(region);
     }
 
     private boolean defaultRegion() {
@@ -258,7 +263,6 @@ public final class RegionScopedStorage<V> implements StorageBackend<String, V> {
 
     /** Whether {@code key} starts with a Region and a slash, as every key this view stores does. */
     private static boolean regionPrefixed(String key) {
-        int slash = key.indexOf('/');
-        return slash > 0 && RegionResolver.isKnownRegion(key.substring(0, slash));
+        return REGIONS.scopeOf(key).isPresent();
     }
 }

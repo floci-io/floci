@@ -70,6 +70,7 @@ import io.floci.aws.services.secretsmanager.SecretsManagerService;
 import io.floci.aws.services.secretsmanager.model.SecretVersion;
 import io.floci.aws.services.ssm.SsmService;
 import io.floci.aws.services.ssm.model.Parameter;
+import io.floci.core.docker.LabelAliases;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import org.apache.commons.compress.archivers.tar.TarArchiveEntry;
@@ -1372,7 +1373,7 @@ public class EcsContainerManager implements DnsClientVpcSource {
     /** {@link #removeLeftoverTaskVolumes()} keeping volumes of {@code currentRunId}. */
     public boolean removeLeftoverTaskVolumes(String currentRunId) {
         String owner = ContainerStorageHelper.ownerIdentity(config);
-        ContainerStorageHelper.LabelAliases aliases = ContainerStorageHelper.CONTAINER_LABEL_ALIASES;
+        LabelAliases aliases = ContainerStorageHelper.CONTAINER_LABEL_ALIASES;
         try {
             List<InspectVolumeResponse> volumes = aliases.listByLabels(
                     Map.of(ContainerStorageHelper.SERVICE_LABEL, "ecs", ContainerStorageHelper.OWNER_LABEL, owner),

@@ -2,6 +2,8 @@ package io.floci.aws.core.storage;
 
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.RequestContext;
+import io.floci.core.storage.InMemoryStorage;
+import io.floci.core.storage.StorageBatch;
 import jakarta.enterprise.inject.Instance;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;

@@ -2,9 +2,9 @@ package io.floci.aws.services.iam;
 
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.SshPublicKeys;
-import io.floci.aws.core.storage.InMemoryStorage;
 import io.floci.aws.services.iam.model.IamRole;
 import io.floci.aws.testing.SamlMetadata;
+import io.floci.core.storage.InMemoryStorage;
 import jakarta.enterprise.inject.Instance;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;

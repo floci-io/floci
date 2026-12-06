@@ -1,9 +1,9 @@
 package io.floci.aws.services.dynamodb;
 
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
-import io.floci.aws.core.storage.StorageBackend;
 import io.floci.aws.services.dynamodb.model.PointInTimeChange;
 import io.floci.aws.services.dynamodb.model.TableDefinition;
+import io.floci.core.storage.StorageBackend;
 import tools.jackson.databind.JsonNode;
 
 import java.time.Clock;

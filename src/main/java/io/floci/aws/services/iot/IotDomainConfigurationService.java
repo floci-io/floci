@@ -6,7 +6,6 @@ import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.RegionResolver;
-import io.floci.aws.core.storage.StorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
 import io.floci.aws.services.iot.model.IotDomainConfiguration;
 import io.floci.aws.services.iot.model.IotDomainConfiguration.AuthorizerConfig;
@@ -14,6 +13,7 @@ import io.floci.aws.services.iot.model.IotDomainConfiguration.ClientCertificateC
 import io.floci.aws.services.iot.model.IotDomainConfiguration.ServerCertificateConfig;
 import io.floci.aws.services.iot.model.IotDomainConfiguration.ServerCertificateSummary;
 import io.floci.aws.services.iot.model.IotDomainConfiguration.TlsConfig;
+import io.floci.core.storage.StorageBackend;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import tools.jackson.core.type.TypeReference;

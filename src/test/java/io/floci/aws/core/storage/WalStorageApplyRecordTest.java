@@ -1,5 +1,10 @@
 package io.floci.aws.core.storage;
 
+import io.floci.core.storage.StorageBatch;
+import io.floci.core.storage.StorageJson;
+import io.floci.core.storage.WalDialect;
+import io.floci.core.storage.WalFormat;
+import io.floci.core.storage.WalStorage;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -46,7 +51,7 @@ class WalStorageApplyRecordTest {
     @BeforeEach
     void open() {
         log = directory.resolve("data.wal");
-        store = new WalStorage<>(directory.resolve("data.json"), log, TYPE, Long.MAX_VALUE);
+        store = new WalStorage<>(directory.resolve("data.json"), log, TYPE, Long.MAX_VALUE, WalDialect.AWS_CBOR);
         store.load();
     }
 
@@ -87,15 +92,15 @@ class WalStorageApplyRecordTest {
         ObjectMapper cbor = StorageJson.cborMapper();
 
         byte[] putRecord = appended(() -> store.apply(StorageBatch.puts(puts)));
-        assertEquals(WalStorage.OP_BATCH, putRecord[0]);
+        assertEquals(WalFormat.OP_BATCH, putRecord[0]);
         assertEquals(puts, cbor.readValue(payload(putRecord), TYPE));
-        assertArrayEquals(frame(WalStorage.OP_BATCH, cbor.writeValueAsBytes(Map.copyOf(puts))), putRecord);
+        assertArrayEquals(frame(WalFormat.OP_BATCH, cbor.writeValueAsBytes(Map.copyOf(puts))), putRecord);
         assertArrayEquals(putRecord, appended(() -> store.putAllAtomically(puts)));
 
         byte[] deleteRecord = appended(() -> store.apply(StorageBatch.deletes(deletes)));
-        assertEquals(WalStorage.OP_DELETE_BATCH, deleteRecord[0]);
+        assertEquals(WalFormat.OP_DELETE_BATCH, deleteRecord[0]);
         assertEquals(deletes, Set.copyOf(cbor.readValue(payload(deleteRecord), new TypeReference<List<String>>() {})));
-        assertArrayEquals(frame(WalStorage.OP_DELETE_BATCH, cbor.writeValueAsBytes(Set.copyOf(deletes))), deleteRecord);
+        assertArrayEquals(frame(WalFormat.OP_DELETE_BATCH, cbor.writeValueAsBytes(Set.copyOf(deletes))), deleteRecord);
         assertArrayEquals(deleteRecord, appended(() -> store.deleteAllAtomically(deletes)));
     }
 
@@ -119,10 +124,10 @@ class WalStorageApplyRecordTest {
 
         byte[] putRecord = appended(() -> accounts.putAllAtomically(puts));
         assertEquals(prefixedPuts, cbor.readValue(payload(putRecord), TYPE));
-        assertArrayEquals(frame(WalStorage.OP_BATCH, cbor.writeValueAsBytes(Map.copyOf(prefixedPuts))), putRecord);
+        assertArrayEquals(frame(WalFormat.OP_BATCH, cbor.writeValueAsBytes(Map.copyOf(prefixedPuts))), putRecord);
 
         byte[] deleteRecord = appended(() -> accounts.deleteAllAtomically(deletes));
-        assertArrayEquals(frame(WalStorage.OP_DELETE_BATCH, cbor.writeValueAsBytes(Set.copyOf(prefixedDeletes))),
+        assertArrayEquals(frame(WalFormat.OP_DELETE_BATCH, cbor.writeValueAsBytes(Set.copyOf(prefixedDeletes))),
                 deleteRecord);
     }
 

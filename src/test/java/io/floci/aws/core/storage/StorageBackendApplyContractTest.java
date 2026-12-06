@@ -1,6 +1,13 @@
 package io.floci.aws.core.storage;
 
 import io.floci.aws.core.common.RegionResolver;
+import io.floci.core.storage.HybridStorage;
+import io.floci.core.storage.InMemoryStorage;
+import io.floci.core.storage.PersistentStorage;
+import io.floci.core.storage.StorageBackend;
+import io.floci.core.storage.StorageBatch;
+import io.floci.core.storage.WalDialect;
+import io.floci.core.storage.WalStorage;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
@@ -39,8 +46,8 @@ class StorageBackendApplyContractTest {
 
     /** A backend under test: the raw store it writes to, and the view the test applies batches through. */
     enum Kind {
-        MEMORY(false, true), PERSISTENT(true, true), HYBRID(true, true), WAL(true, false),
-        ACCOUNT_OVER_MEMORY(false, true), ACCOUNT_OVER_WAL(true, false),
+        MEMORY(false, true), PERSISTENT(true, true), HYBRID(true, true), WAL(true, true),
+        ACCOUNT_OVER_MEMORY(false, true), ACCOUNT_OVER_WAL(true, true),
         REGION_OVER_ACCOUNT_OVER_PERSISTENT(true, true);
 
         final boolean persistent;
@@ -270,7 +277,7 @@ class StorageBackendApplyContractTest {
             case MEMORY, ACCOUNT_OVER_MEMORY -> new InMemoryStorage<>();
             case PERSISTENT, REGION_OVER_ACCOUNT_OVER_PERSISTENT -> new PersistentStorage<>(json, TYPE);
             case HYBRID -> new HybridStorage<>(json, TYPE, Long.MAX_VALUE);
-            case WAL, ACCOUNT_OVER_WAL -> new WalStorage<>(json, directory.resolve("data.wal"), TYPE, Long.MAX_VALUE);
+            case WAL, ACCOUNT_OVER_WAL -> new WalStorage<>(json, directory.resolve("data.wal"), TYPE, Long.MAX_VALUE, WalDialect.AWS_CBOR);
         };
     }
 
@@ -282,7 +289,7 @@ class StorageBackendApplyContractTest {
         Path json = directory.resolve("data.json");
         Map<String, Integer> stored;
         if (kind == Kind.WAL || kind == Kind.ACCOUNT_OVER_WAL) {
-            stored = WalStorage.readContents(json, directory.resolve("data.wal"), TYPE);
+            stored = WalStorage.readContents(json, directory.resolve("data.wal"), TYPE, WalDialect.AWS_CBOR);
         } else {
             PersistentStorage<String, Integer> reader = new PersistentStorage<>(json, TYPE);
             reader.load();
