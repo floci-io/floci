@@ -1388,6 +1388,52 @@ holding the driver and its executors, or a command or a script. The cluster itse
 - **In the `immediate` mode, only steps, notebook executions and sessions keep a cluster busy.** No node runs there,
   so for its `AutoTerminationPolicy` nothing on one counts: YARN applications, HDFS use, application UIs in use and
   `/emr/metricscollector/isbusy` count in the `docker` mode alone.
+- **Only the five-minute cluster metrics are published.** The cluster capacity metrics (`TotalUnitsRequested` and the
+  rest, with managed scaling or auto-termination) and auto-termination's one-minute `AutoTerminationIsClusterIdle`
+  and `TotalNotebookKernels` are not (see [CloudWatch metrics](#cloudwatch-metrics)).
+
+## CloudWatch metrics {#cloudwatch-metrics}
+
+Floci publishes the `AWS/ElasticMapReduce` metrics of every `RUNNING` or `WAITING` cluster to CloudWatch every five
+minutes, on the single `JobFlowId` dimension, the cluster's id, as the Management Guide's "Metrics reported by Amazon
+EMR in CloudWatch" lists them for Hadoop 2.x: "All Amazon EMR clusters automatically send metrics in five-minute
+intervals." Each datapoint is published as its five minutes end and stamped with their start, so a five-minute
+statistic puts it in the period it stands for. Alarms, `GetMetricData`, `GetMetricStatistics` and `ListMetrics` see
+them with no `PutMetricData`, and OTel enrichment republishes those its page lists for `AWS::EMR::Cluster`.
+Publication stops when `FLOCI_SERVICES_EMR_CLOUDWATCH_METRICS_ENABLED` is `false` or the CloudWatch Metrics service is
+disabled.
+
+`IsIdle` and the node counts come from what Floci knows of the cluster, in either runner mode. The YARN, HDFS and
+MapReduce metrics come from the cluster's primary node in the `docker` mode, while it runs: its ResourceManager, its
+NameNode's `FSNamesystem` and its MapReduce JobHistory server. In the `docker` mode, a cluster whose node is not up, or
+does not answer, has no datapoints for those five minutes, not even `IsIdle`: "If a cluster becomes unreachable, no
+metrics are reported until the cluster becomes available again." Five minutes whose MapReduce jobs' counters cannot all
+be read, as one fails or reading them takes over 40 seconds, have no `S3Bytes*` or `HDFSBytes*` datapoints.
+
+| Metric | Unit | Value |
+|---|---|---|
+| `IsIdle` | `None` | `0` while a step runs, a notebook execution or a session has not ended, or YARN has an application pending or running; `1` otherwise |
+| `CoreNodesRunning`, `CoreNodesPending` | `Count` | The core instance group's running nodes, and its requested ones not yet running; only for a cluster of instance groups |
+| `TaskNodesRunning`, `TaskNodesPending` | `Count` | The same over the task instance groups, where there is one |
+| `MultiMasterInstanceGroupNodesRunning`, `MultiMasterInstanceGroupNodesRequested`, `MultiMasterInstanceGroupNodesRunningPercentage` | `Count`, `Count`, `Percent` | The primary instance group's running and requested nodes, and the first as a percentage of the second; only with more than one primary node |
+| `AppsPending`, `AppsRunning` | `Count` | YARN's applications pending and running |
+| `AppsSubmitted`, `AppsCompleted`, `AppsFailed`, `AppsKilled` | `Count` | The applications submitted in the five minutes, and those that ended in them `FINISHED`, `FAILED` or `KILLED` |
+| `ContainerAllocated`, `ContainerReserved`, `ContainerPending` | `Count` | YARN's containers allocated, reserved and pending |
+| `ContainerPendingRatio` | `Count` | `ContainerPending / ContainerAllocated`, or `ContainerPending` when none is allocated |
+| `MRTotalNodes`, `MRActiveNodes`, `MRLostNodes`, `MRUnhealthyNodes`, `MRDecommissionedNodes`, `MRRebootedNodes` | `Count` | YARN's nodes: total, active, lost, unhealthy, decommissioned and rebooted |
+| `MemoryTotalMB`, `MemoryReservedMB`, `MemoryAvailableMB`, `MemoryAllocatedMB` | `Count` | YARN's memory, in MB |
+| `YARNMemoryAvailablePercentage` | `Percent` | `MemoryAvailableMB / MemoryTotalMB`, `0` when there is none |
+| `S3BytesRead`, `S3BytesWritten`, `HDFSBytesRead`, `HDFSBytesWritten` | `Count` | The bytes the MapReduce jobs that finished in the five minutes read and wrote, by their `s3`, `s3a` and `s3n` counters for S3 |
+| `HDFSUtilization` | `Percent` | HDFS's capacity in use |
+| `LiveDataNodes` | `Percent` | The live DataNodes, of those the NameNode knows, live or dead |
+| `MissingBlocks`, `CorruptBlocks`, `PendingDeletionBlocks`, `UnderReplicatedBlocks`, `DfsPendingReplicationBlocks`, `TotalLoad` | `Count` | The NameNode's `MissingBlocks`, `CorruptBlocks`, `PendingDeletionBlocks`, `UnderReplicatedBlocks`, `PendingReplicationBlocks` and `TotalLoad` |
+| `CapacityRemainingGB` | `Count` | HDFS's remaining capacity, in GB |
+
+What the guide leaves open is Floci's reading. The applications and bytes are counted over the five minutes, since the
+CloudWatch user guide's OTel enrichment page types them as sums with delta temporality, and the others as histograms.
+`IsIdle` has the unit `None`, since the guide's "Boolean" is not one of CloudWatch's units. `LiveDataNodes` is taken
+as a share of the DataNodes the NameNode knows. A publication that comes late, as when the machine sleeps, publishes
+only the last five minutes that ended, and the first after Floci starts only five minutes ending in its minute.
 
 ## EventBridge events
 
@@ -1433,6 +1479,7 @@ its `STARTING` event, has its events sent after the rest of that call's.
 | Variable | Default | Description |
 |---|---|---|
 | `FLOCI_SERVICES_EMR_ENABLED` | `true` | Enable or disable the service |
+| `FLOCI_SERVICES_EMR_CLOUDWATCH_METRICS_ENABLED` | `true` | Publish the `AWS/ElasticMapReduce` metrics of every running or waiting cluster every five minutes; see [CloudWatch metrics](#cloudwatch-metrics) |
 | `FLOCI_SERVICES_EMR_DEFAULT_RELEASE_LABEL` | `emr-7.5.0` | The release label of a cluster created without one; see [Release catalogue](#release-catalogue) |
 | `FLOCI_SERVICES_EMR_CLUSTER_STARTUP_DELAY_SECONDS` | `0` | Seconds a new cluster takes to be ready to run steps, the first half `STARTING` and the second `BOOTSTRAPPING`; `0` makes it ready as soon as it is created |
 | `FLOCI_SERVICES_EMR_STEP_DURATION_SECONDS` | `0` | Seconds a step stays `RUNNING` before it completes; `0` completes it as soon as it starts |

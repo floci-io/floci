@@ -181,6 +181,18 @@ final class EmrServiceFixture {
             return onClusterWork.getOrDefault(clusterId, OnClusterWork.NONE);
         }
 
+        // What each cluster's primary node says for its CloudWatch metrics, null where it says nothing, and each
+        // window it was asked for, as "<cluster id> <from> <to>".
+        final Map<String, OnClusterMetrics> onClusterMetrics = new HashMap<>();
+        final List<String> metricsAsked = new ArrayList<>();
+
+        @Override
+        public OnClusterMetrics onClusterMetrics(String clusterId, Instant from, Instant to) {
+            assertFalse(service != null && Thread.holdsLock(service), "asked while EmrService was held");
+            metricsAsked.add(clusterId + " " + from + " " + to);
+            return onClusterMetrics.get(clusterId);
+        }
+
         @Override
         public void create(String clusterId, String accountId, String region) {
             created.add(clusterId);

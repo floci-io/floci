@@ -3,8 +3,10 @@ package io.floci.aws.services.emr;
 import io.floci.aws.core.common.docker.ContainerLifecycleManager;
 import io.floci.aws.services.ec2.model.Instance;
 import io.floci.aws.services.emrserverless.SparkJobRunner;
+import tools.jackson.databind.JsonNode;
 
 import java.time.Duration;
+import java.time.Instant;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
@@ -376,6 +378,30 @@ public interface ClusterStorage {
 
         /** Nothing found on the node. */
         public static final OnClusterWork NONE = new OnClusterWork(0, 0, null);
+    }
+
+    /**
+     * What EMR's CloudWatch metrics read on {@code clusterId}'s primary node, once the node is ready, for the window
+     * from {@code from}, inclusive, to {@code to}, exclusive; {@link OnClusterMetrics#NONE} where no node runs, and
+     * null where the node is not running or not ready, as EMR reports nothing of a cluster it cannot reach. Throws
+     * where its daemons do not answer, or Docker cannot tell whether it runs.
+     */
+    default OnClusterMetrics onClusterMetrics(String clusterId, Instant from, Instant to) {
+        return OnClusterMetrics.NONE;
+    }
+
+    /**
+     * What a cluster's primary node says of itself for EMR's CloudWatch metrics: its ResourceManager's cluster metrics,
+     * the applications submitted to it in the window and those that ended in it, and the counters of the MapReduce jobs
+     * its JobHistory server finished in it, each as its REST API gives it, where the node runs YARN, and otherwise
+     * null; and its NameNode's {@code FSNamesystem} bean where it runs HDFS, and otherwise null. The counters are null
+     * where not all of them could be read.
+     */
+    record OnClusterMetrics(JsonNode yarn, List<JsonNode> submitted, List<JsonNode> ended, List<JsonNode> jobCounters,
+                            JsonNode hdfs) {
+
+        /** Nothing read on a node: where no node runs, only what Floci knows of the cluster counts. */
+        public static final OnClusterMetrics NONE = new OnClusterMetrics(null, List.of(), List.of(), List.of(), null);
     }
 
     /** A step stopped while it waited for its cluster's HDFS, by a cancel, its cluster's end or a teardown. */
