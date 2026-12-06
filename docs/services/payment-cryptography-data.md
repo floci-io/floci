@@ -54,8 +54,11 @@ client that talks to the control plane does not reach it by accident.
   SHA-1, OAEP SHA-256 and OAEP SHA-512, are therefore never reached, and neither are the DUKPT
   encryption mode or the EMV encryption mode, which the model names as ECB and CBC.
 - **The MAC is the one the request asks for.** The ISO 9797-1 algorithms 1 and 3 are the ones
-  defined over Triple DES, the CMAC is the AES-CMAC of RFC 4493, which is a whole block
-  wide, and the keyed hash is the hash of RFC 2104. The service fails the request when the
+  defined over Triple DES, the CMAC is the CMAC of RFC 4493 over the block of the cipher the
+  key is for, which is a whole block wide, and the keyed hash is the hash of RFC 2104. The
+  guide says of the CMAC that "it is most commonly used when the keys are AES but it also
+  supports TDES", so the key of the CMAC usage may be a Triple DES one or an AES one, and the
+  mac is eight bytes under the first and sixteen under the second. The service fails the request when the
   MAC is not the one over the message, because the answer of a verification has no verdict in
   it.
 - **The keyed hash takes the hash the key carries.** The reference's guide settles the two
@@ -72,10 +75,15 @@ client that talks to the control plane does not reach it by accident.
 - **The length of a MAC is a number of hexadecimal characters.** The reference counts it that
   way: "a length of 8 refers to 8 hex characters (4 bytes)". The lengths the reference names
   for each algorithm are the ones this service takes: eight or sixteen characters for the
-  Triple DES macs, and eight, sixteen or thirty-two for the CMAC of an AES key. A length that
+  Triple DES macs, and eight, sixteen or thirty-two for the CMAC of an AES key, of which
+  eight or sixteen for the CMAC of a Triple DES key. A length that
   is not a whole number of bytes, or one the algorithm cannot give, is refused. The keyed
   hash ignores the length: "The mac-length parameter has no effect for HMAC. The output MAC
   is always the full hash output", so the mac of a keyed hash is the whole hash.
+- **A mac that a verification carries has a length the algorithm gives.** A request that
+  names no length carries the mac of the algorithm, and one of another length is refused
+  rather than compared with the part of it the service computes, so that a mac of two bytes
+  does not pass a verification against the two bytes of a valid mac it covers.
 - **The MAC attributes are the algorithm or a DUKPT derivation.** The reference's model names
   five shapes for them: the algorithm, the EMV MAC, and the DUKPT derivations of the ISO 9797-1
   algorithm 1, of the algorithm 3 and of the CMAC. This service makes the algorithm and the two
@@ -89,7 +97,8 @@ client that talks to the control plane does not reach it by accident.
   MAC has its own usage, as the reference's guide gives it: the ISO 9797-1 algorithm 1 the
   `TR31_M1_ISO_9797_1_MAC_KEY`, the algorithm 3 the `TR31_M3_ISO_9797_3_MAC_KEY`, the CMAC the
   `TR31_M6_ISO_9797_5_CMAC_KEY` and the keyed hash the `TR31_M7_HMAC_KEY`, so a key of one
-  kind's usage does not compute a MAC of another kind.
+  kind's usage does not compute a MAC of another kind. The key of the CMAC usage may be a
+  Triple DES one or an AES one, as the guide's key types table gives it.
 - **The key's own algorithm is the cipher that runs.** A key of an algorithm this service does
   not cipher with is refused rather than read as bytes it is not.
 - **The PIN operations are the Visa path.** The PIN block is the one of the ISO 9564-1 format
