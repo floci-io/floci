@@ -3015,6 +3015,12 @@ public class CognitoService implements ResourceProvider, StoredResourceArns {
     private void adminResetUserPasswordUnderUserLock(String userPoolId, String username) {
         CognitoUser user = adminGetUser(userPoolId, username);
         UserPool pool = describeUserPool(userPoolId);
+        if ("FORCE_CHANGE_PASSWORD".equals(user.getUserStatus())) {
+            throw new AwsException("NotAuthorizedException", "User password cannot be reset in the current state.",
+                    400);
+        }
+        // AWS sends the reset code where ForgotPassword would, so a user with no verified contact cannot be reset.
+        resolvePasswordResetDeliveryTarget(pool, user);
         String outgoingPasswordHash = user.getPasswordHash();
         user.setUserStatus("RESET_REQUIRED");
         user.setPasswordHash(null);
@@ -4479,7 +4485,7 @@ public class CognitoService implements ResourceProvider, StoredResourceArns {
         }
         CognitoUser user = adminGetUserForClient(client.getUserPoolId(), username);
         ensureVerificationWiring();
-        DeliveryTarget deliveryTarget = resolveForgotPasswordDeliveryTarget(pool, user);
+        DeliveryTarget deliveryTarget = resolvePasswordResetDeliveryTarget(pool, user);
 
         try {
             String code = verificationCodeService.issue(pool.getId(), user.getUsername(),
@@ -6844,7 +6850,7 @@ public class CognitoService implements ResourceProvider, StoredResourceArns {
         }
     }
 
-    private DeliveryTarget resolveForgotPasswordDeliveryTarget(UserPool pool, CognitoUser user) {
+    private DeliveryTarget resolvePasswordResetDeliveryTarget(UserPool pool, CognitoUser user) {
         Map<String, String> attributes = user.getAttributes();
         boolean verifiedEmail =
                 Boolean.parseBoolean(attributes.getOrDefault("email_verified", "false"));

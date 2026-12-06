@@ -1500,6 +1500,56 @@ class CognitoIntegrationTest {
     }
 
     @Test
+    @Order(8)
+    void adminResetUserPasswordRefusesATemporaryPasswordAndAnUnverifiedEmail() throws Exception {
+        String pool = cognitoJson("CreateUserPool", """
+                {
+                  "PoolName": "ResetRefusalsPool",
+                  "UsernameAttributes": ["email"],
+                  "AccountRecoverySetting": {
+                    "RecoveryMechanisms": [ { "Priority": 1, "Name": "verified_email" } ]
+                  }
+                }
+                """).path("UserPool").path("Id").asString();
+        String temporary = "reset-temporary+" + UUID.randomUUID() + "@example.com";
+        String unverified = "reset-unverified+" + UUID.randomUUID() + "@example.com";
+        cognitoAction("AdminCreateUser", """
+                {"UserPoolId": "%s", "Username": "%s", "MessageAction": "SUPPRESS",
+                 "UserAttributes": [{"Name": "email", "Value": "%s"}, {"Name": "email_verified", "Value": "true"}]}
+                """.formatted(pool, temporary, temporary)).then().statusCode(200);
+        cognitoAction("AdminCreateUser", """
+                {"UserPoolId": "%s", "Username": "%s", "MessageAction": "SUPPRESS",
+                 "UserAttributes": [{"Name": "email", "Value": "%s"}, {"Name": "email_verified", "Value": "false"}]}
+                """.formatted(pool, unverified, unverified)).then().statusCode(200);
+        cognitoAction("AdminSetUserPassword", """
+                {"UserPoolId": "%s", "Username": "%s", "Password": "Example-Passw0rd-123!", "Permanent": true}
+                """.formatted(pool, unverified)).then().statusCode(200);
+
+        cognitoAction("AdminResetUserPassword", """
+                {"UserPoolId": "%s", "Username": "%s"}
+                """.formatted(pool, temporary))
+                .then()
+                .statusCode(400)
+                .body("__type", equalTo("NotAuthorizedException"))
+                .body("message", equalTo("User password cannot be reset in the current state."));
+        cognitoAction("AdminResetUserPassword", """
+                {"UserPoolId": "%s", "Username": "%s"}
+                """.formatted(pool, unverified))
+                .then()
+                .statusCode(400)
+                .body("__type", equalTo("InvalidParameterException"))
+                .body("message", equalTo(
+                        "Cannot reset password for the user as there is no registered/verified email or phone_number"));
+
+        assertEquals("FORCE_CHANGE_PASSWORD", cognitoJson("AdminGetUser", """
+                {"UserPoolId": "%s", "Username": "%s"}
+                """.formatted(pool, temporary)).path("UserStatus").asString());
+        assertEquals("CONFIRMED", cognitoJson("AdminGetUser", """
+                {"UserPoolId": "%s", "Username": "%s"}
+                """.formatted(pool, unverified)).path("UserStatus").asString());
+    }
+
+    @Test
     void createUserPoolRejectsAdminOnlyCombinedWithAnotherRecoveryMechanism() {
         cognitoAction("CreateUserPool", """
                 {
