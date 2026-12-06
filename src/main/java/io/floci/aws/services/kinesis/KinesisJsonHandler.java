@@ -36,6 +36,7 @@ import java.util.function.Supplier;
 public class KinesisJsonHandler {
 
     private static final int LIST_SHARDS_MAX_PAGE_SIZE = 1000;
+    private static final int DESCRIBE_STREAM_MAX_PAGE_SIZE = 100;
     private static final String EXPLICIT_HASH_KEY_FIELD = "ExplicitHashKey";
     private static final String EXPLICIT_HASH_KEY_NOT_STRING_MESSAGE =
             "ExplicitHashKey must be a string.";
@@ -283,13 +284,22 @@ public class KinesisJsonHandler {
     private Response handleDescribeStream(JsonNode request, String region) {
         String streamName = resolveStreamName(request);
         KinesisStream stream = service.describeStream(streamName, region);
+        String exclusiveStartShardId = JsonNodes.asText(request.path("ExclusiveStartShardId"), null);
+        int limit = request.hasNonNull("Limit")
+                ? Math.min(JsonNodes.intValue(request.get("Limit")), DESCRIBE_STREAM_MAX_PAGE_SIZE)
+                : DESCRIBE_STREAM_MAX_PAGE_SIZE;
+        List<KinesisShard> afterStart = stream.getShards().stream()
+                .filter(shard -> exclusiveStartShardId == null
+                        || shard.getShardId().compareTo(exclusiveStartShardId) > 0)
+                .toList();
+        List<KinesisShard> page = afterStart.stream().limit(limit).toList();
 
         ObjectNode response = objectMapper.createObjectNode();
         ObjectNode desc = response.putObject("StreamDescription");
         desc.put("StreamName", stream.getStreamName());
         desc.put("StreamARN", stream.getStreamArn());
         desc.put("StreamStatus", service.streamStatus(stream));
-        desc.put("HasMoreShards", false);
+        desc.put("HasMoreShards", afterStart.size() > page.size());
         desc.put("RetentionPeriodHours", stream.getRetentionPeriodHours());
         desc.put("StreamCreationTimestamp", epochSeconds(stream.getStreamCreationTimestamp()));
         desc.put("EncryptionType", stream.getEncryptionType());
@@ -301,7 +311,7 @@ public class KinesisJsonHandler {
         addEnhancedMonitoringNode(desc, stream);
 
         ArrayNode shards = desc.putArray("Shards");
-        for (KinesisShard shard : stream.getShards()) {
+        for (KinesisShard shard : page) {
             ObjectNode sNode = shards.addObject();
             sNode.put("ShardId", shard.getShardId());
             if (shard.getParentShardId() != null) {
