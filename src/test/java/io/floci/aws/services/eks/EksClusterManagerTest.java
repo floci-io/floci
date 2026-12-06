@@ -103,6 +103,7 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.attribute.PosixFilePermission;
 import java.nio.file.attribute.PosixFilePermissions;
+import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Arrays;
@@ -122,6 +123,7 @@ import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.Consumer;
 import java.util.logging.Level;
 import java.util.logging.LogRecord;
 
@@ -134,6 +136,7 @@ import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTimeoutPreemptively;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyInt;
@@ -147,6 +150,7 @@ import static org.mockito.Mockito.doReturn;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.inOrder;
 import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.timeout;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
@@ -6442,6 +6446,8 @@ class EksClusterManagerTest {
 
         /** Numbers the clusters {@link #survivorReplaced} restores, so each has its own name. */
         private int survivors;
+        /** The id of a private cluster's OIDC issuer, which names its private endpoint. */
+        private static final String PRIVATE_ID = "0123456789ABCDEF0123456789ABCDEF";
 
         private EmulatorConfig config;
         private ContainerLifecycleManager lifecycleManager;
@@ -6623,6 +6629,158 @@ class EksClusterManagerTest {
             manager.stopCluster(cluster);
             order.verify(lifecycleManager).stopAndRemoveStrict("cid-1", null, 5, true);
             order.verify(ec2Service).releaseVpcPrivateIp("000000000000", "us-east-1", "subnet-1", "10.0.1.25");
+        }
+
+        /**
+         * A node in its VPC has a certificate for its private endpoint's host name, which Floci's DNS answers with the
+         * node's address while the cluster's private access is on, for any client.
+         */
+        @Test
+        void aNodeInItsVpcAnswersItsPrivateEndpointsHostName() {
+            when(portAllocator.allocate(6440, 6499)).thenReturn(6440);
+            when(lifecycleManager.create(any())).thenReturn("cid-1");
+            when(lifecycleManager.startCreated(eq("cid-1"), any())).thenReturn(new ContainerInfo("cid-1", Map.of()));
+            when(ec2Service.allocateVpcPrivateIp("000000000000", "us-east-1", "subnet-1"))
+                    .thenReturn(Optional.of("10.0.1.25"));
+            when(ec2Service.attachContainerToVpc("000000000000", "us-east-1", "vpc-1", "subnet-1", "cid-1", "10.0.1.25"))
+                    .thenReturn(Optional.of("floci-vpc-1"));
+            Cluster cluster = privateCluster("private-api");
+            String host = PRIVATE_ID + ".gr7.us-east-1.eks.amazonaws.com";
+
+            manager.startCluster(cluster);
+
+            @SuppressWarnings("unchecked")
+            ArgumentCaptor<List<String>> cmd = ArgumentCaptor.forClass(List.class);
+            verify(builder).withCmd(cmd.capture());
+            assertTrue(cmd.getValue().contains("--tls-san=" + host), cmd.getValue().toString());
+            @SuppressWarnings("unchecked")
+            ArgumentCaptor<Map<String, String>> labels = ArgumentCaptor.forClass(Map.class);
+            verify(builder).withLabels(labels.capture());
+            assertEquals(host, labels.getValue().get("io.floci.eks.private-endpoint-host"));
+
+            assertEquals(Optional.of(List.of("10.0.1.25")),
+                    manager.resolveAuthoritative(host.toLowerCase(Locale.ROOT) + ".", 1).map(DnsAnswer::addresses));
+            assertEquals(Optional.of(List.of()), manager.resolveAuthoritative(host, 28).map(DnsAnswer::addresses));
+            assertEquals(Optional.empty(), manager.resolveAuthoritative("other.gr7.us-east-1.eks.amazonaws.com", 1));
+            // UpdateClusterConfig saves another copy of the cluster: its name stops resolving, and resolves again.
+            Cluster updated = privateCluster("private-api");
+            updated.getResourcesVpcConfig().setEndpointPrivateAccess(false);
+            updated.getResourcesVpcConfig().setEndpointPublicAccess(true);
+            manager.endpointAccessChanged(updated);
+            assertEquals(Optional.empty(), manager.resolveAuthoritative(host, 1));
+            updated.getResourcesVpcConfig().setEndpointPrivateAccess(true);
+            manager.endpointAccessChanged(updated);
+            assertEquals(Optional.of(List.of("10.0.1.25")), manager.resolveAuthoritative(host, 1).map(DnsAnswer::addresses));
+        }
+
+        /**
+         * A surviving node whose certificate doesn't name the private endpoint, started before it, is replaced while the
+         * cluster's private access is on, so the endpoint's clients accept the certificate; one that names it is kept.
+         */
+        @Test
+        void aSurvivorIsReplacedWhenItsCertificateDoesNotNameThePrivateEndpoint() {
+            when(ec2Service.reserveVpcPrivateIp("000000000000", "us-east-1", "subnet-1", "10.0.1.25")).thenReturn(true);
+            String host = PRIVATE_ID + ".gr7.us-east-1.eks.amazonaws.com";
+            Consumer<Cluster> privateAccess = cluster -> {
+                cluster.setIdentity(new ClusterIdentity(new OidcIdentity(
+                        "https://oidc.eks.us-east-1.amazonaws.com/id/" + PRIVATE_ID)));
+                cluster.getResourcesVpcConfig().setEndpointPrivateAccess(true);
+            };
+
+            assertTrue(survivorReplaced(Map.of(), null, privateAccess));
+            assertFalse(survivorReplaced(Map.of("io.floci.eks.private-endpoint-host", host), null, privateAccess));
+            assertFalse(survivorReplaced(Map.of(), null, privateAccess.andThen(
+                    cluster -> cluster.getResourcesVpcConfig().setEndpointPrivateAccess(false))));
+        }
+
+        /**
+         * The node forwards port 443 as the active copy of the cluster says when it runs: a guest setup holding the copy
+         * it started with reads the access a later update saved, and a change of access reaches the running node off
+         * the caller's thread.
+         */
+        @Test
+        void theNodeForwardsTheEndpointAsTheClusterIsWhenItRuns() {
+            when(portAllocator.allocate(6440, 6499)).thenReturn(6440);
+            when(lifecycleManager.create(any())).thenReturn("cid-1");
+            when(lifecycleManager.startCreated(eq("cid-1"), any())).thenReturn(new ContainerInfo("cid-1", Map.of()));
+            when(ec2Service.allocateVpcPrivateIp("000000000000", "us-east-1", "subnet-1"))
+                    .thenReturn(Optional.of("10.0.1.25"));
+            when(ec2Service.attachContainerToVpc("000000000000", "us-east-1", "vpc-1", "subnet-1", "cid-1", "10.0.1.25"))
+                    .thenReturn(Optional.of("floci-vpc-1"));
+            manager.startCluster(privateCluster("private-api"));
+            EksClusterManager spyManager = Mockito.spy(manager);
+            doReturn(new ContainerExec.Result(0L, "", "", false)).when(spyManager)
+                    .execInContainerForResult(anyString(), any(), anyInt());
+            String[] answer = EksPodNetworkRouting.buildPrivateEndpointCommand("10.0.1.25", 6443, true);
+            String[] stop = EksPodNetworkRouting.buildPrivateEndpointCommand("10.0.1.25", 6443, false);
+            Cluster started = privateCluster("private-api");
+            started.setNodePrivateIp("10.0.1.25");
+            started.setContainerId("cid-1");
+            Cluster updated = privateCluster("private-api");
+            updated.getResourcesVpcConfig().setEndpointPrivateAccess(false);
+            updated.getResourcesVpcConfig().setEndpointPublicAccess(true);
+            spyManager.endpointAccessChanged(updated);
+
+            spyManager.setUpGuest(started);
+
+            verify(spyManager).execInContainerForResult("cid-1", stop, 30);
+            verify(spyManager, never()).execInContainerForResult("cid-1", answer, 30);
+            updated.getResourcesVpcConfig().setEndpointPrivateAccess(true);
+            spyManager.endpointAccessChanged(updated);
+            verify(spyManager, timeout(5_000)).execInContainerForResult("cid-1", answer, 30);
+
+            // A node replaced since is left alone: its successor sets its own rule.
+            Cluster replaced = privateCluster("private-api");
+            replaced.setNodePrivateIp("10.0.1.25");
+            spyManager.configurePrivateEndpoint(replaced, "cid-old");
+            verify(spyManager, never()).execInContainerForResult(eq("cid-old"), any(), anyInt());
+        }
+
+        /**
+         * A change of access returns while the node's rule is being set, by the guest setup or an earlier change, so
+         * UpdateClusterConfig, which holds EksService's monitor, never waits on an exec into the node.
+         */
+        @Test
+        void aChangeOfAccessDoesNotWaitForTheNodesRule() throws Exception {
+            when(portAllocator.allocate(6440, 6499)).thenReturn(6440);
+            when(lifecycleManager.create(any())).thenReturn("cid-1");
+            when(lifecycleManager.startCreated(eq("cid-1"), any())).thenReturn(new ContainerInfo("cid-1", Map.of()));
+            when(ec2Service.allocateVpcPrivateIp("000000000000", "us-east-1", "subnet-1"))
+                    .thenReturn(Optional.of("10.0.1.25"));
+            when(ec2Service.attachContainerToVpc("000000000000", "us-east-1", "vpc-1", "subnet-1", "cid-1", "10.0.1.25"))
+                    .thenReturn(Optional.of("floci-vpc-1"));
+            Cluster cluster = privateCluster("private-api");
+            manager.startCluster(cluster);
+            EksClusterManager spyManager = Mockito.spy(manager);
+            CountDownLatch execRunning = new CountDownLatch(1);
+            CountDownLatch release = new CountDownLatch(1);
+            doAnswer(call -> {
+                execRunning.countDown();
+                release.await(10, TimeUnit.SECONDS);
+                return new ContainerExec.Result(0L, "", "", false);
+            }).when(spyManager).execInContainerForResult(anyString(), any(), anyInt());
+            Thread setup = Thread.ofVirtual().start(() -> spyManager.configurePrivateEndpoint(cluster, "cid-1"));
+            try {
+                assertTrue(execRunning.await(5, TimeUnit.SECONDS));
+                Cluster updated = privateCluster("private-api");
+                updated.getResourcesVpcConfig().setEndpointPrivateAccess(false);
+
+                assertTimeoutPreemptively(Duration.ofSeconds(2), () -> spyManager.endpointAccessChanged(updated));
+                assertEquals(Optional.empty(), spyManager.resolveAuthoritative(
+                        PRIVATE_ID + ".gr7.us-east-1.eks.amazonaws.com", 1));
+            } finally {
+                release.countDown();
+                setup.join(10_000);
+            }
+        }
+
+        private Cluster privateCluster(String name) {
+            Cluster cluster = vpcCluster(name, "vpc-1", List.of("subnet-1"));
+            cluster.setIdentity(new ClusterIdentity(new OidcIdentity(
+                    "https://oidc.eks.us-east-1.amazonaws.com/id/" + PRIVATE_ID)));
+            cluster.getResourcesVpcConfig().setEndpointPrivateAccess(true);
+            cluster.getResourcesVpcConfig().setEndpointPublicAccess(false);
+            return cluster;
         }
 
         @Test
@@ -7065,12 +7223,20 @@ class EksClusterManagerTest {
 
         /** Restores a cluster whose surviving node carries {@code podNetwork}; whether it was replaced. */
         private boolean survivorReplaced(String podNetwork, List<String> prefixes) {
-            Mockito.clearInvocations(lifecycleManager);
-            String name = "survivor-" + (++survivors);
-            Map<String, String> labels = new HashMap<>(survivingContainer("cid-" + name).getLabels());
+            Map<String, String> labels = new HashMap<>();
             if (podNetwork != null) {
                 labels.put("io.floci.eks.pod-network", podNetwork);
             }
+            return survivorReplaced(labels, prefixes, cluster -> { });
+        }
+
+        /** Whether a surviving node with {@code labels} on top of its own is replaced, its cluster set up by {@code setUp}. */
+        private boolean survivorReplaced(Map<String, String> extraLabels, List<String> prefixes,
+                                         Consumer<Cluster> setUp) {
+            Mockito.clearInvocations(lifecycleManager);
+            String name = "survivor-" + (++survivors);
+            Map<String, String> labels = new HashMap<>(survivingContainer("cid-" + name).getLabels());
+            labels.putAll(extraLabels);
             Container survivor = Mockito.mock(Container.class);
             when(survivor.getId()).thenReturn("cid-" + name);
             when(survivor.getLabels()).thenReturn(labels);
@@ -7084,6 +7250,7 @@ class EksClusterManagerTest {
             cluster.setDockerName("floci-eks-" + name);
             cluster.setNodePrivateIp("10.0.1.25");
             cluster.setNodePodPrefixes(prefixes);
+            setUp.accept(cluster);
             manager.restoreCluster(cluster);
             return Mockito.mockingDetails(lifecycleManager).getInvocations().stream()
                     .anyMatch(invocation -> invocation.getMethod().getName().equals("create"));

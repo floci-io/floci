@@ -160,6 +160,10 @@ public class EksClusterManager
     private static final String NODE_CAPACITY_LABEL = "io.floci.eks.node-capacity";
     private static final String DEFAULT_STORAGE_CLASS_LABEL = "io.floci.eks.default-storage-class";
     private static final String ENDPOINT_HOST_LABEL = "io.floci.eks.endpoint-host";
+    // The private endpoint's host name the API server's certificate names (EksService.privateEndpointHost).
+    private static final String PRIVATE_ENDPOINT_HOST_LABEL = "io.floci.eks.private-endpoint-host";
+    /** The part of every private endpoint's host name between its id and its Region. */
+    private static final String PRIVATE_ENDPOINT_LABEL_INFIX = ".gr7.";
     /** Marks a node started behind {@link #RSHARE_ENTRYPOINT}, whose mounts are shared. */
     private static final String SHARED_MOUNTS_LABEL = "io.floci.eks.shared-mounts";
     /** The pod network a node was started with: {@link #FLANNEL_POD_NETWORK}, or {@code vpc:} and its prefixes. */
@@ -363,6 +367,8 @@ public class EksClusterManager
      * setup is slow must not hold back the others' readiness.
      */
     private final ExecutorService guestSetupExecutor = Executors.newVirtualThreadPerTaskExecutor();
+    /** Orders the changes to a cluster's private endpoint, one lock per cluster resource name. */
+    private final ConcurrentHashMap<String, Object> privateEndpointLocks = new ConcurrentHashMap<>();
 
     /**
      * The setup a k3s container waits for, run once its API server answers. Its monitor is held for the whole setup,
@@ -586,6 +592,35 @@ public class EksClusterManager
         }
         return Optional.ofNullable(clusterNodeVpcs.get(clientAddress.trim()))
                 .map(ClusterNodeVpc::clientVpc);
+    }
+
+    /**
+     * The private endpoint's host name of a cluster with private access ({@link EksService#privateEndpointHost}),
+     * resolved to its node's address in its VPC for every client, as public DNS resolves it on AWS. Authoritative, so
+     * it is answered ahead of a spoofed AWS domain.
+     */
+    @Override
+    public Optional<DnsAnswer> resolveAuthoritative(String name, int type) {
+        if (name == null || name.isBlank()) {
+            return Optional.empty();
+        }
+        String queried = name.endsWith(".") ? name.substring(0, name.length() - 1) : name;
+        // Every name Floci's DNS is asked comes here: only an endpoint's is worth a look at the clusters.
+        if (!queried.toLowerCase(Locale.ROOT).contains(PRIVATE_ENDPOINT_LABEL_INFIX)) {
+            return Optional.empty();
+        }
+        for (Cluster cluster : activeClusters.values()) {
+            String address = cluster.getNodePrivateIp();
+            if (!privateAccess(cluster) || address == null || address.isBlank()) {
+                continue;
+            }
+            Optional<String> host = EksService.privateEndpointHost(cluster);
+            if (host.isPresent() && host.get().equalsIgnoreCase(queried)) {
+                return Optional.of(type == 1 ? DnsAnswer.records(List.of(address), DnsAnswer.DEFAULT_TTL_SECONDS)
+                        : DnsAnswer.noData());
+            }
+        }
+        return Optional.empty();
     }
 
     @Override
@@ -898,6 +933,7 @@ public class EksClusterManager
 
         List<String> serverArgs;
         String endpointHost;
+        String privateEndpointHost = privateEndpointHost(cluster, vpcLease);
         boolean serviceLb = serviceLb(cluster);
         ContainerBuilder.Builder specBuilder;
         String webhookLocalFile = null;
@@ -920,6 +956,9 @@ public class EksClusterManager
             endpointHost = endpointHost();
             if (!"localhost".equals(endpointHost)) {
                 serverArgs.add("--tls-san=" + endpointHost);
+            }
+            if (privateEndpointHost != null) {
+                serverArgs.add("--tls-san=" + privateEndpointHost);
             }
             if (!serviceLb) {
                 serverArgs.add("--disable=servicelb");
@@ -984,6 +1023,9 @@ public class EksClusterManager
             labels.put(EGRESS_SELECTOR_LABEL, "disabled");
             if (!"localhost".equals(endpointHost)) {
                 labels.put(ENDPOINT_HOST_LABEL, endpointHost);
+            }
+            if (privateEndpointHost != null) {
+                labels.put(PRIVATE_ENDPOINT_HOST_LABEL, privateEndpointHost);
             }
             specBuilder = containerBuilder.newContainer(image)
                     .withName(containerName)
@@ -1257,7 +1299,7 @@ public class EksClusterManager
                 || !"disabled".equals(existingLabels.get(EGRESS_SELECTOR_LABEL)));
         if (capacityChanged || privateMounts || serviceLbChanged || egressTunnelled || onAnotherNetwork(existing.get())
                 || !endpointHost.equals(certificateHost(existingLabels)) || podNetworkChanged(cluster, existingLabels)
-                || registryMirrorChanged(cluster, existingLabels)) {
+                || registryMirrorChanged(cluster, existingLabels) || privateEndpointUnnamed(cluster, existingLabels)) {
             replaceClusterContainer(cluster, null);
         }
     }
@@ -1545,6 +1587,7 @@ public class EksClusterManager
                     configureLinkLocalMetadataEndpoint(cluster, containerId);
                     configurePodIdentityForward(cluster, containerId);
                     configureVpcRoutes(cluster, containerId);
+                    configurePrivateEndpoint(cluster, containerId);
                     attachClusterLogs(cluster, setup.logsFromNow, false, true);
                     notifyNodeRegistrationListeners(cluster);
                     LOG.infov("Set up the node of EKS cluster {0} once its API server answered", cluster.getName());
@@ -2342,6 +2385,24 @@ public class EksClusterManager
 
     private static String podNetworkLabel(VpcPodNetwork podNetwork) {
         return podNetwork == null ? FLANNEL_POD_NETWORK : podNetwork.label();
+    }
+
+    /**
+     * The private endpoint's host name a node's certificate names, for a node in its VPC: the only one it answers on
+     * (see {@link #configurePrivateEndpoint}). Null without a VPC, or for a cluster without an issuer.
+     */
+    private static String privateEndpointHost(Cluster cluster, VpcLease vpcLease) {
+        return cluster == null || vpcLease == null ? null : EksService.privateEndpointHost(cluster).orElse(null);
+    }
+
+    /**
+     * Whether a surviving node of a cluster with its private endpoint on has a certificate that doesn't name it, as one
+     * started by a Floci before private endpoints: a client of the endpoint would refuse the certificate.
+     */
+    private boolean privateEndpointUnnamed(Cluster cluster, Map<String, String> existingLabels) {
+        String host = privateEndpointHost(cluster, resolveClusterVpcLease(cluster));
+        return host != null && privateAccess(cluster)
+                && (existingLabels == null || !host.equals(existingLabels.get(PRIVATE_ENDPOINT_HOST_LABEL)));
     }
 
     /**
@@ -3837,6 +3898,77 @@ public class EksClusterManager
     }
 
     /**
+     * Makes the API server answer on port 443 of the node's address in its VPC while the cluster's private access is
+     * on, where the private endpoint's host name resolves (see {@link #resolveAuthoritative}), as an EKS private
+     * endpoint answers, and stop answering there once it is off: NAT rules send the connections to the API server's own
+     * port. Runs whenever the node starts or is adopted, since the rules live in its network namespace, and when the
+     * cluster's endpoint access changes. A node outside a VPC has no private endpoint.
+     */
+    void configurePrivateEndpoint(Cluster cluster, String containerId) {
+        String address = cluster.getNodePrivateIp();
+        if (address == null || address.isBlank()) {
+            return;
+        }
+        String resourceName = clusterResourceName(cluster);
+        // One at a time per cluster, each reading the access as it is then: the guest setup and a change of access
+        // can run together, and the last to run has read the latest.
+        synchronized (privateEndpointLocks.computeIfAbsent(resourceName, key -> new Object())) {
+            Cluster current = activeClusters.get(resourceName);
+            if (current != null && current.getContainerId() != null && !containerId.equals(current.getContainerId())) {
+                return;
+            }
+            boolean answer = privateAccess(current != null ? current : cluster);
+            try {
+                ContainerExec.Result result = execInContainerForResult(containerId,
+                        EksPodNetworkRouting.buildPrivateEndpointCommand(address, K3S_API_SERVER_PORT, answer), 30);
+                if (result.exitCode() != 0) {
+                    LOG.warnv("Could not {0} the private endpoint of EKS cluster {1} on {2}: {3}",
+                            answer ? "answer" : "stop answering", cluster.getName(), address, result.summary());
+                }
+            } catch (RuntimeException e) {
+                LOG.warnv("Could not {0} the private endpoint of EKS cluster {1} on {2}: {3}",
+                        answer ? "answer" : "stop answering", cluster.getName(), address, e.getMessage());
+            }
+        }
+    }
+
+    /**
+     * UpdateClusterConfig, or a stack rollback, changed {@code updated}'s private access: Floci's DNS resolves its
+     * private endpoint's name, or no longer, at once, and the running node answers the endpoint, or stops, off the
+     * caller's thread. A node whose API server has not answered yet reads the access in its guest setup instead.
+     */
+    public void endpointAccessChanged(Cluster updated) {
+        String resourceName = clusterResourceName(updated);
+        Cluster active = activeClusters.get(resourceName);
+        if (active == null || updated.getResourcesVpcConfig() == null) {
+            return;
+        }
+        if (active != updated) {
+            ResourcesVpcConfig vpc = active.getResourcesVpcConfig();
+            if (vpc == null) {
+                return;
+            }
+            // Before the node's rule is set, which reads it under the cluster's lock, so the last change wins.
+            vpc.setEndpointPublicAccess(updated.getResourcesVpcConfig().getEndpointPublicAccess());
+            vpc.setEndpointPrivateAccess(updated.getResourcesVpcConfig().getEndpointPrivateAccess());
+        }
+        String containerId = active.getContainerId();
+        if (containerId != null && guestReachable(containerId)) {
+            guestSetupExecutor.execute(() -> {
+                // Not for a cluster deleted or stopped since; a replaced node is skipped in configurePrivateEndpoint.
+                if (activeClusters.get(resourceName) == active) {
+                    configurePrivateEndpoint(active, containerId);
+                }
+            });
+        }
+    }
+
+    private static boolean privateAccess(Cluster cluster) {
+        return cluster.getResourcesVpcConfig() != null
+                && Boolean.TRUE.equals(cluster.getResourcesVpcConfig().getEndpointPrivateAccess());
+    }
+
+    /**
      * Makes the EKS Pod Identity address, {@code 169.254.170.23:80}, answer in the node while the
      * {@code eks-pod-identity-agent} add-on is stored, as the agent's DaemonSet answers it on EKS
      * while the add-on is installed, and removes the forward otherwise, including one an earlier
@@ -4134,6 +4266,7 @@ public class EksClusterManager
             activeClusters.remove(clusterKey);
             routedClusters.remove(clusterKey);
         }
+        privateEndpointLocks.remove(clusterKey);
         forgetClusterNodeVpcs(clusterKey);
         joinedClusterInstances.remove(clusterKey);
         ClusterNodeRecord record = clusterNodeInstances.remove(clusterKey);

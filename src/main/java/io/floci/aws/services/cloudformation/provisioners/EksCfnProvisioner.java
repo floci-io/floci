@@ -212,7 +212,7 @@ public class EksCfnProvisioner implements CfnResourceProvisioner {
         r.setPhysicalId(cluster.getName());
         r.getAttributes().put("Arn", cluster.getArn());
         if (cluster.getEndpoint() != null) {
-            r.getAttributes().put("Endpoint", cluster.getEndpoint());
+            r.getAttributes().put("Endpoint", EksService.reportedEndpoint(cluster));
         }
         if (cluster.getResourcesVpcConfig() != null
                 && cluster.getResourcesVpcConfig().getClusterSecurityGroupId() != null) {
@@ -268,6 +268,8 @@ public class EksCfnProvisioner implements CfnResourceProvisioner {
                 }, () -> {
                     if (configRequest != null) {
                         applyConfig(live.getName(), configRequest);
+                        // The endpoint follows the access the update set.
+                        publish(r, currentOr(live));
                     }
                     if (unstoredPolicy != null) {
                         eksService.restoreClusterConfig(live.getName(), null, null, null, unstoredPolicy);
@@ -608,6 +610,11 @@ public class EksCfnProvisioner implements CfnResourceProvisioner {
                     snapshot.has("authenticationMode") ? JsonNodes.asText(snapshot.get("authenticationMode")) : null,
                     snapshot.has("upgradePolicy")
                             ? MAPPER.convertValue(snapshot.get("upgradePolicy"), UpgradePolicy.class) : null);
+            // The endpoint follows the access the rollback put back, as an update's follows what it set.
+            Cluster restored = liveCluster(name);
+            if (restored != null && restored.getEndpoint() != null) {
+                r.getAttributes().put("Endpoint", EksService.reportedEndpoint(restored));
+            }
         }
         JsonNode autoMode = snapshot.get("autoMode");
         if (name != null && autoMode != null) {
