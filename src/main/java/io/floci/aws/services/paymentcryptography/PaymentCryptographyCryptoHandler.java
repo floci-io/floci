@@ -671,6 +671,11 @@ public class PaymentCryptographyCryptoHandler {
      * <p>The keyed hash ignores the length: "The mac-length parameter has no effect for
      * HMAC. The output MAC is always the full hash output".
      *
+     * <p>A request that names no length carries a mac whose length is the one the algorithm
+     * gives, and a mac of another length is refused: the service compares the mac it
+     * computes with the mac the caller sends, so a mac that is a part of the right one would
+     * pass if only the part of it the caller sent were compared.
+     *
      * @param request the request, whose MacLength member may be absent
      * @param leg the algorithm the mac is computed with
      * @param fallback the length to use when the request names none
@@ -679,7 +684,7 @@ public class PaymentCryptographyCryptoHandler {
     private static int macLength(JsonNode request, MacLeg leg, int fallback) {
         JsonNode declared = request.get("MacLength");
         if (declared == null || declared.isNull() || leg.ignoresLength) {
-            return fallback;
+            return macLengthOf(leg, fallback);
         }
         int characters = JsonNodes.asInt(declared, -1);
         if (characters < 0) {
@@ -690,15 +695,34 @@ public class PaymentCryptographyCryptoHandler {
                     "MacLength is a number of hexadecimal characters, so it is a whole number "
                             + "of bytes", 400);
         }
-        int bytes = characters / 2;
+        return macLengthOf(leg, characters / 2);
+    }
+
+    /**
+     * The length of a mac the algorithm gives, in bytes.
+     *
+     * @param leg the algorithm the mac is computed with
+     * @param bytes the length of the mac, in bytes
+     * @return the length of the mac, in bytes
+     */
+    private static int macLengthOf(MacLeg leg, int bytes) {
+        if (leg.ignoresLength) {
+            // The keyed hash gives the whole hash, so the mac of one is the whole hash.
+            if (bytes != leg.longest) {
+                throw new AwsException("ValidationException",
+                        "The mac of a keyed hash is the whole hash, so it is " + (leg.longest * 2)
+                                + " hexadecimal characters", 400);
+            }
+            return bytes;
+        }
         if (bytes < SHORTEST_MAC || bytes > leg.longest) {
             throw new AwsException("ValidationException",
-                    "MacLength must be between " + (SHORTEST_MAC * 2) + " and "
+                    "The mac must be between " + (SHORTEST_MAC * 2) + " and "
                             + (leg.longest * 2) + " hexadecimal characters", 400);
         }
         if (bytes != 4 && bytes != 8 && bytes != 16) {
             throw new AwsException("ValidationException",
-                    "MacLength must be 8, 16 or 32 hexadecimal characters", 400);
+                    "The mac must be 8, 16 or 32 hexadecimal characters", 400);
         }
         return bytes;
     }

@@ -80,6 +80,10 @@ client that talks to the control plane does not reach it by accident.
   is not a whole number of bytes, or one the algorithm cannot give, is refused. The keyed
   hash ignores the length: "The mac-length parameter has no effect for HMAC. The output MAC
   is always the full hash output", so the mac of a keyed hash is the whole hash.
+- **A mac that a verification carries has a length the algorithm gives.** A request that
+  names no length carries the mac of the algorithm, and one of another length is refused
+  rather than compared with the part of it the service computes, so that a mac of two bytes
+  does not pass a verification against the two bytes of a valid mac it covers.
 - **The MAC attributes are the algorithm or a DUKPT derivation.** The reference's model names
   five shapes for them: the algorithm, the EMV MAC, and the DUKPT derivations of the ISO 9797-1
   algorithm 1, of the algorithm 3 and of the CMAC. This service makes the algorithm and the two

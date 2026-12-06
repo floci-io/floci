@@ -287,6 +287,88 @@ class PaymentCryptographyCryptoHandlerTest {
         assertTrue(refused.getMessage().contains("16"), refused.getMessage());
     }
 
+    @ParameterizedTest
+    @ValueSource(strings = {"TDES_2KEY", "AES_256"})
+    void aMacOfTwoBytesIsRefusedRatherThanVerifiedAgainstItsPrefix(String algorithm) {
+        // The service compares the mac it computes with the mac the caller sends, so a mac
+        // that is a part of the right one passes if only the part it covers is compared.
+        // A mac of a length the algorithm does not give is refused instead.
+        PaymentCryptographyKey key = createKeyOf(algorithm, "TR31_M6_ISO_9797_5_CMAC_KEY",
+                "Generate", "Verify");
+        String message = hex("a message".getBytes());
+        JsonNode attributes = macAttributes("CMAC");
+        String mac = (String) handler.generateMac(request(Map.of(
+                "KeyIdentifier", key.getArn(), "MessageData", message,
+                "GenerationAttributes", attributes)), "us-east-1").get("Mac");
+
+        // Two bytes of the mac, which is eight bytes long under a Triple DES key.
+        AwsException refused = assertThrows(AwsException.class, () -> handler.verifyMac(request(Map.of(
+                "KeyIdentifier", key.getArn(), "MessageData", message,
+                "Mac", mac.substring(0, 4),
+                "VerificationAttributes", attributes)), "us-east-1"));
+
+        assertEquals("ValidationException", refused.getErrorCode());
+    }
+
+    @Test
+    void aMacOfALengthTheAlgorithmDoesNotGiveIsRefused() {
+        // The reference names the lengths that hold for the cmac of a Triple DES key:
+        // eight or sixteen characters, so four or eight bytes. A mac of another length is
+        // refused rather than compared with the part of it the service computes.
+        PaymentCryptographyKey key = createKeyOf("TDES_2KEY", "TR31_M6_ISO_9797_5_CMAC_KEY",
+                "Generate", "Verify");
+        JsonNode attributes = macAttributes("CMAC");
+
+        AwsException refused = assertThrows(AwsException.class, () -> handler.verifyMac(request(Map.of(
+                "KeyIdentifier", key.getArn(), "MessageData", hex("a message".getBytes()),
+                "Mac", "00".repeat(6),
+                "VerificationAttributes", attributes)), "us-east-1"));
+
+        assertEquals("ValidationException", refused.getErrorCode());
+    }
+
+    @Test
+    void aCmacUnderATripleDesKeyIsVerifiedAtEveryLengthItGives() {
+        // The mac of a Triple DES key is eight bytes, and the caller may ask for a part of
+        // it, so both the four byte and the eight byte mac are verified.
+        PaymentCryptographyKey key = createKeyOf("TDES_2KEY", "TR31_M6_ISO_9797_5_CMAC_KEY",
+                "Generate", "Verify");
+        String message = hex("a message".getBytes());
+        JsonNode attributes = macAttributes("CMAC");
+
+        for (int length : new int[] {8, 16}) {
+            String mac = (String) handler.generateMac(request(Map.of(
+                    "KeyIdentifier", key.getArn(), "MessageData", message, "MacLength", length,
+                    "GenerationAttributes", attributes)), "us-east-1").get("Mac");
+
+            Map<String, Object> verified = handler.verifyMac(request(Map.of(
+                    "KeyIdentifier", key.getArn(), "MessageData", message, "Mac", mac,
+                    "VerificationAttributes", attributes)), "us-east-1");
+            assertEquals(key.getArn(), verified.get("KeyArn"));
+        }
+    }
+
+    @Test
+    void aHashedMacThatIsNotTheWholeHashIsRefused() {
+        // The keyed hash gives the whole hash and the length the request asks for has no
+        // effect for it, so a mac that is a part of it is refused rather than compared
+        // with the part of it the service computes.
+        PaymentCryptographyKey key = createKeyOf("HMAC_SHA256", "TR31_M7_HMAC_KEY",
+                "Generate", "Verify");
+        String message = hex("a message".getBytes());
+        JsonNode attributes = macAttributes("HMAC");
+        String mac = (String) handler.generateMac(request(Map.of(
+                "KeyIdentifier", key.getArn(), "MessageData", message,
+                "GenerationAttributes", attributes)), "us-east-1").get("Mac");
+
+        AwsException refused = assertThrows(AwsException.class, () -> handler.verifyMac(request(Map.of(
+                "KeyIdentifier", key.getArn(), "MessageData", message,
+                "Mac", mac.substring(0, 8),
+                "VerificationAttributes", attributes)), "us-east-1"));
+
+        assertEquals("ValidationException", refused.getErrorCode());
+    }
+
     @Test
     void aMacAlgorithmThisServiceDoesNotMakeIsRefused() {
         // The reference's model names the AS 2805 MAC beside the ones this service makes,
