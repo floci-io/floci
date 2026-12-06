@@ -67,6 +67,11 @@ final class EmrClusterLifecycle {
     static final String IDLE_TIMED_OUT = "The cluster was idle for its auto-termination policy's idle timeout.";
     // "Idle timeout defaults to 60 minutes (one hour) when you don't specify an amount."
     static final long DEFAULT_IDLE_TIMEOUT_SECONDS = Duration.ofHours(1).toSeconds();
+    // How often what keeps a cluster busy on its primary node is looked at, and how far back the first look counts a UI
+    // used or isbusy touched: its auto-termination metrics are emitted "at a one-minute granularity".
+    static final Duration ON_CLUSTER_SAMPLE = Duration.ofMinutes(1);
+    // "HDFS utilization is below 10%" is one of the guide's criteria of idleness.
+    private static final double HDFS_BUSY_SHARE = 0.10;
     // "In the following AWS Regions, Amazon EMR auto-termination is available with Amazon EMR 6.14.0 and higher".
     private static final Set<String> AUTO_TERMINATION_FROM_6_14 = Set.of(
             "ap-east-2", "ap-southeast-4", "ap-southeast-5", "ap-southeast-6", // partition-literal: the guide's list
@@ -131,6 +136,14 @@ final class EmrClusterLifecycle {
          * it runs until it says it is done; null where it has had none.
          */
         Instant endsAt(EmrCluster cluster);
+
+        /**
+         * When a look at what runs on the cluster last found it idle, where its idle timeout ends it only once a look
+         * at or after the end has: {@link Instant#MIN} where none has yet; null where no look is needed.
+         */
+        default Instant foundIdleAt(EmrCluster cluster) {
+            return null;
+        }
     }
 
     EmrClusterLifecycle(int startupDelaySeconds, int stepDurationSeconds, int terminationDelaySeconds,
@@ -256,11 +269,20 @@ final class EmrClusterLifecycle {
         }
     }
 
-    /** Makes every change due by {@code now}, in the order they fall due; true when there was one. */
+    /**
+     * Makes every change due by {@code now}, in the order they fall due; true when there was one. A waiting cluster
+     * whose idle timeout's end waits for a look at its work stays waiting until a look then has found it idle.
+     */
     boolean advance(EmrCluster cluster, Instant now, String region) {
         boolean changed = false;
         Instant due;
         while ((due = nextChange(cluster)) != null && !due.isAfter(now)) {
+            if (WAITING.equals(cluster.getState())) {
+                Instant foundIdle = otherWork.foundIdleAt(cluster);
+                if (foundIdle != null && foundIdle.isBefore(due)) {
+                    break;
+                }
+            }
             change(cluster, due, region);
             changed = true;
         }
@@ -292,10 +314,10 @@ final class EmrClusterLifecycle {
      * it runs until it says it is done.
      */
     private Instant idleTimeoutEnd(EmrCluster cluster) {
-        Long timeout = idleTimeoutSeconds(cluster.getAutoTerminationPolicy());
-        if (timeout == null || !autoTerminates(cluster.getReleaseLabel(), cluster.getRegion())) {
+        if (!endsWhenIdle(cluster)) {
             return null;
         }
+        long timeout = idleTimeoutSeconds(cluster.getAutoTerminationPolicy());
         Instant otherEnds = otherWork.endsAt(cluster);
         if (OtherWork.IN_HAND.equals(otherEnds)) {
             return null;
@@ -342,6 +364,46 @@ final class EmrClusterLifecycle {
         }
         return EmrService.releaseAtLeast(releaseLabel, 6, 1, 0) || EmrService.releaseAtLeast(releaseLabel, 5, 30, 0)
                 && !EmrService.releaseAtLeast(releaseLabel, 6, 0, 0);
+    }
+
+    /** Whether the cluster's AutoTerminationPolicy ends it once it is idle long enough: it has one its release has. */
+    static boolean endsWhenIdle(EmrCluster cluster) {
+        return cluster.getAutoTerminationPolicy() != null
+                && autoTerminates(cluster.getReleaseLabel(), cluster.getRegion());
+    }
+
+    /**
+     * Whether what was found on a cluster's primary node at {@code lookedAt} keeps it busy, by the guide's criteria for
+     * its release: on every release with auto-termination, a YARN application pending or running; from 5.34.0 and
+     * 6.4.0 also HDFS "utilization" of 10% or more and an on-cluster application UI used since the look before, at
+     * {@code lookedBefore}; and from 6.4.0 the isbusy file touched since then too, by the node's own clock, whose
+     * whole seconds are allowed for.
+     */
+    static boolean busyOnCluster(String releaseLabel, ClusterStorage.OnClusterWork work, Instant interfaceUsed,
+                                 Instant lookedBefore, Instant lookedAt) {
+        if (work.yarnApplications() > 0) {
+            return true;
+        }
+        if (!idleByEveryCriterion(releaseLabel)) {
+            return false;
+        }
+        Duration sinceBefore = Duration.between(lookedBefore, lookedAt).plusSeconds(1);
+        return work.hdfsUsed() >= HDFS_BUSY_SHARE
+                || interfaceUsed != null && !interfaceUsed.isBefore(lookedBefore)
+                || hasIsBusyFile(releaseLabel) && work.isBusyAge() != null
+                        && work.isBusyAge().compareTo(sinceBefore) <= 0;
+    }
+
+    // Whether a cluster of that release is idle by every criterion of the guide's, "Amazon EMR versions 5.34.0 and
+    // later, and 6.4.0 and later"; on earlier ones, only its YARN applications and Spark jobs count.
+    private static boolean idleByEveryCriterion(String releaseLabel) {
+        return EmrService.releaseAtLeast(releaseLabel, 6, 4, 0) || EmrService.releaseAtLeast(releaseLabel, 5, 34, 0)
+                && !EmrService.releaseAtLeast(releaseLabel, 6, 0, 0);
+    }
+
+    // "Amazon EMR versions 6.4.0 and later support an on-cluster file for detecting activity on the primary node".
+    private static boolean hasIsBusyFile(String releaseLabel) {
+        return EmrService.releaseAtLeast(releaseLabel, 6, 4, 0);
     }
 
     private void change(EmrCluster cluster, Instant at, String region) {

@@ -159,6 +159,28 @@ final class EmrServiceFixture {
             return new SparkJobRunner.Storage(clusterId + "-home", clusterId + "-mnt");
         }
 
+        // What each cluster's primary node has keeping it busy, and each cluster whose node was asked, in order, by
+        // the service, which asks without holding itself; what asking throws, if anything; and what runs while the
+        // node is next asked, once.
+        final Map<String, OnClusterWork> onClusterWork = new HashMap<>();
+        final List<String> workAsked = new ArrayList<>();
+        Object service;
+        RuntimeException workFailure;
+        Runnable whileAsked = () -> { };
+
+        @Override
+        public OnClusterWork onClusterWork(String clusterId) {
+            assertFalse(service != null && Thread.holdsLock(service), "asked while EmrService was held");
+            workAsked.add(clusterId);
+            Runnable asked = whileAsked;
+            whileAsked = () -> { };
+            asked.run();
+            if (workFailure != null) {
+                throw workFailure;
+            }
+            return onClusterWork.getOrDefault(clusterId, OnClusterWork.NONE);
+        }
+
         @Override
         public void create(String clusterId, String accountId, String region) {
             created.add(clusterId);
@@ -402,6 +424,9 @@ final class EmrServiceFixture {
                         clusterStorage, releaseImages, this::handToThread, iam,
                         new SessionServers(SessionServers.Kind.SPARK_CONNECT, runner,
                                 task -> Thread.ofPlatform().daemon().start(task), null, sessionProbe, clock));
+        if (clusterStorage != null) {
+            clusterStorage.service = service;
+        }
     }
 
     /** A new service on the same storage and clock, as after a restart of Floci with persistent storage. */

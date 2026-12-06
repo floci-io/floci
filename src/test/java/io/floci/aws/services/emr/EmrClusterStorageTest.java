@@ -897,6 +897,76 @@ class EmrClusterStorageTest {
         order.verify(lifecycle).removeVolume(taskName);
         order.verify(lifecycle).removeIfExistsStrict(hdfsName);
         order.verify(lifecycle).removeNetwork(hdfsName);
+        verify(lifecycle).removeVolume(storage.volumes("j-1").metricsCollector());
+    }
+
+    @Test
+    void whatKeepsAClusterBusyIsReadOnItsReadyPrimaryNode() {
+        when(lifecycle.probeContainer(hdfsName)).thenReturn(ContainerLiveness.RUNNING);
+        List<List<String>> looks = ContainerExecStubs.completeEveryExec(docker, hdfsName, 0L, String.join("\n",
+                "yarn={\"clusterMetrics\":{\"appsSubmitted\":5,\"appsPending\":1,\"appsRunning\":2}}",
+                "hdfs={\"beans\":[{\"name\":\"Hadoop:service=NameNode,name=FSNamesystemState\","
+                        + "\"CapacityTotal\":1000,\"CapacityUsed\":150}]}",
+                "now=1767225630", "isbusy=1767225600", ""), "");
+
+        assertEquals(new ClusterStorage.OnClusterWork(3, 0.15, Duration.ofSeconds(30)), storage.onClusterWork("j-1"));
+        String script = looks.getFirst().get(2);
+        assertTrue(script.startsWith("test -f /tmp/floci-hdfs-ready || exit 3; "), script);
+        // Each daemon the node runs, asked where it runs it; one that does not answer fails the look.
+        assertTrue(script.contains("if [ -n \"$FLOCI_YARN_MEMORY_MB\" ]; then yarn=$(curl -sf -m 5 \"http://"), script);
+        assertTrue(script.contains(":8088/ws/v1/cluster/metrics\") || exit 4; fi"), script);
+        assertTrue(script.contains("if [ -z \"$FLOCI_NO_HDFS\" ]; then hdfs=$(curl -sf -m 5 \"http://"), script);
+        assertTrue(script.contains(":9870/jmx?qry=Hadoop:service=NameNode,name=FSNamesystemState\") || exit 5; fi"),
+                script);
+        // The isbusy file's time by the node's own clock.
+        assertTrue(script.contains("\"$(date +%s)\" \"$(stat -c %Y /emr/metricscollector/isbusy 2>/dev/null)\""),
+                script);
+    }
+
+    @Test
+    void aPrimaryNodeNotRunningOrNotReadyHasNothingKeepingItsClusterBusy() {
+        when(lifecycle.probeContainer(hdfsName)).thenReturn(ContainerLiveness.NOT_RUNNING);
+        assertEquals(ClusterStorage.OnClusterWork.NONE, storage.onClusterWork("j-1"));
+        verify(docker, never()).execCreateCmd(anyString());
+
+        when(lifecycle.probeContainer(hdfsName)).thenReturn(ContainerLiveness.RUNNING);
+        ContainerExecStubs.completeEveryExec(docker, hdfsName, 3L, "", "");
+        assertEquals(ClusterStorage.OnClusterWork.NONE, storage.onClusterWork("j-1"));
+    }
+
+    /**
+     * What runs on a primary node whose daemons do not answer, or that Docker cannot tell the state of, is not known,
+     * rather than nothing; unless the node stopped while it was asked.
+     */
+    @Test
+    void whatRunsOnANodeThatCannotSayIsNotKnownUnlessTheNodeStopped() {
+        when(lifecycle.probeContainer(hdfsName)).thenReturn(ContainerLiveness.RUNNING);
+        ContainerExecStubs.completeEveryExec(docker, hdfsName, 4L, "", "curl: (7) Failed to connect");
+        IllegalStateException unanswered = assertThrows(IllegalStateException.class,
+                () -> storage.onClusterWork("j-1"));
+        assertTrue(unanswered.getMessage().contains("Failed to connect"), unanswered.getMessage());
+
+        when(lifecycle.probeContainer(hdfsName)).thenReturn(ContainerLiveness.RUNNING, ContainerLiveness.NOT_RUNNING);
+        assertEquals(ClusterStorage.OnClusterWork.NONE, storage.onClusterWork("j-1"));
+
+        when(lifecycle.probeContainer(hdfsName)).thenReturn(ContainerLiveness.UNKNOWN);
+        assertThrows(IllegalStateException.class, () -> storage.onClusterWork("j-1"));
+    }
+
+    @Test
+    void whatThePrimaryNodeLeavesOutCountsAsNoneAndWhatItCannotSayThrows() {
+        assertEquals(ClusterStorage.OnClusterWork.NONE,
+                EmrClusterStorage.readOnClusterWork("yarn=\nhdfs=\nnow=1767225630\nisbusy=\n"));
+        assertEquals(new ClusterStorage.OnClusterWork(1, 0, null),
+                EmrClusterStorage.readOnClusterWork("yarn={\"clusterMetrics\":{\"appsRunning\":1}}\n"));
+        // A touch the node's clock puts ahead of it is a touch just now.
+        assertEquals(new ClusterStorage.OnClusterWork(0, 0, Duration.ZERO),
+                EmrClusterStorage.readOnClusterWork("now=1767225600\nisbusy=1767225605\n"));
+        assertThrows(RuntimeException.class, () -> EmrClusterStorage.readOnClusterWork("yarn=<html>\n"));
+        assertThrows(IllegalStateException.class,
+                () -> EmrClusterStorage.readOnClusterWork("yarn={\"RemoteException\":{}}\n"));
+        assertThrows(IllegalStateException.class,
+                () -> EmrClusterStorage.readOnClusterWork("hdfs={\"beans\":[]}\n"));
     }
 
     @Test
@@ -1388,6 +1458,13 @@ class EmrClusterStorageTest {
         verify(lifecycle).ensureVolume(eq(hdfsName), argThat(labels ->
                 "emr-storage".equals(labels.get(ContainerStorageHelper.COMPONENT_LABEL))
                         && "j-1".equals(labels.get(ContainerStorageHelper.RESOURCE_ID_LABEL))));
+        // Its isbusy file's folder is on the volume its steps mount there too, the hadoop user's to write.
+        verify(spec).withNamedVolume(volumes.metricsCollector(), "/emr/metricscollector");
+        verify(lifecycle).ensureVolume(eq(volumes.metricsCollector()), argThat(labels ->
+                "emr-storage".equals(labels.get(ContainerStorageHelper.COMPONENT_LABEL))
+                        && "j-1".equals(labels.get(ContainerStorageHelper.RESOURCE_ID_LABEL))));
+        verify(spec).withEntrypoint(argThat(entrypoint -> entrypoint.get(2).contains(
+                ">> /etc/hosts || exit\nchown hadoop:hadoop /emr/metricscollector || exit\n")));
         // On a network of the cluster's own, which only its steps join, not the one they run on, where other
         // clusters' steps would reach it.
         verify(lifecycle).ensureNetwork(eq(hdfsName), argThat(labels ->

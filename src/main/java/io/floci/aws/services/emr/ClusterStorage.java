@@ -4,6 +4,7 @@ import io.floci.aws.core.common.docker.ContainerLifecycleManager;
 import io.floci.aws.services.ec2.model.Instance;
 import io.floci.aws.services.emrserverless.SparkJobRunner;
 
+import java.time.Duration;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
@@ -357,6 +358,25 @@ public interface ClusterStorage {
      * restart, the storage of the clusters that are gone or have ended, and on a reset all of it.
      */
     void removeAllBut(Set<String> kept);
+
+    /**
+     * What keeps {@code clusterId} busy on its primary node, for its AutoTerminationPolicy; none where the node is not
+     * running or not ready. Throws where what runs on it cannot be told, which is then not known.
+     */
+    default OnClusterWork onClusterWork(String clusterId) {
+        return OnClusterWork.NONE;
+    }
+
+    /**
+     * What keeps a cluster busy on its primary node: its YARN applications pending or running, the share of its HDFS's
+     * capacity in use, and how long ago, by the node's own clock in whole seconds, its isbusy file was last touched,
+     * null where it never was.
+     */
+    record OnClusterWork(int yarnApplications, double hdfsUsed, Duration isBusyAge) {
+
+        /** Nothing found on the node. */
+        public static final OnClusterWork NONE = new OnClusterWork(0, 0, null);
+    }
 
     /** A step stopped while it waited for its cluster's HDFS, by a cancel, its cluster's end or a teardown. */
     final class Stopped extends RuntimeException {

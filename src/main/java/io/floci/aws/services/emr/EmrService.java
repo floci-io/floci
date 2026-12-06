@@ -238,6 +238,15 @@ public class EmrService implements Resettable, StoredResourceArns, ContainerTear
     private final Set<String> nodesBootstrapping = ConcurrentHashMap.newKeySet();
     // Raised by each reset, so a step's thread from before it writes nothing back after the wipe.
     private long generation;
+    // When the work on each cluster's primary node is next looked at, by account and id, while it waits with an
+    // AutoTerminationPolicy (see sampleOnClusterWork); when it was last looked at, and last found idle; and when each
+    // one's on-cluster application UIs were last used, which a request through Floci says without holding the service.
+    private final Map<String, Instant> looksDue = new HashMap<>();
+    private final Map<String, Instant> lastLooks = new HashMap<>();
+    private final Map<String, Instant> idleLooks = new HashMap<>();
+    private final ConcurrentHashMap<String, Instant> interfacesUsed = new ConcurrentHashMap<>();
+    // The work kept on a cluster for what was last found keeping it busy on its primary node.
+    private static final String ON_CLUSTER_WORK = "on-cluster";
     // How many teardowns, by a reset or a shutdown, have begun: a step handed to its thread before one starts no HDFS
     // and no driver after it.
     private final AtomicLong teardowns = new AtomicLong();
@@ -292,19 +301,29 @@ public class EmrService implements Resettable, StoredResourceArns, ContainerTear
             delivery.run();
         }
 
+        /** Runs what a wakeup asks of Docker, by default on the wakeup's own thread. */
+        default void probe(Runnable probe) {
+            probe.run();
+        }
+
+        /** How many of what wakeups ask of Docker run at once on {@link #timer}'s threads; the rest wait their turn. */
+        int PROBE_THREADS = 4;
+
         default void close() {
         }
 
         /**
          * Wakeups on a daemon thread, each at its time by {@code clock}, and their events sent on another,
          * in the order they queued: a rule's target can take seconds to answer, and no cluster's change
-         * waits for it.
+         * waits for it. What they ask of Docker runs on threads of its own, for the same reason.
          */
         static Wakeups timer(Clock clock) {
             ScheduledExecutorService executor = Executors.newSingleThreadScheduledExecutor(
                     Thread.ofPlatform().daemon().name("emr-lifecycle").factory());
             ExecutorService deliveries = Executors.newSingleThreadExecutor(
                     Thread.ofPlatform().daemon().name("emr-events").factory());
+            ExecutorService probes = Executors.newFixedThreadPool(PROBE_THREADS,
+                    Thread.ofPlatform().daemon().name("emr-probe-", 0).factory());
             return new Wakeups() {
                 @Override
                 public void at(Instant due, Runnable task) {
@@ -318,9 +337,15 @@ public class EmrService implements Resettable, StoredResourceArns, ContainerTear
                 }
 
                 @Override
+                public void probe(Runnable probe) {
+                    probes.execute(probe);
+                }
+
+                @Override
                 public void close() {
                     executor.shutdownNow();
                     deliveries.shutdownNow();
+                    probes.shutdownNow();
                 }
             };
         }
@@ -421,7 +446,17 @@ public class EmrService implements Resettable, StoredResourceArns, ContainerTear
                 config.services().emr().stepDurationSeconds(),
                 config.services().emr().clusterTerminationDelaySeconds(), eventPublisher,
                 sparkRunner != null ? new ContainerSteps() : null,
-                bootstrapRunner != null ? new ContainerBootstrap() : null, EmrService::otherWorkEndsAt);
+                bootstrapRunner != null ? new ContainerBootstrap() : null, new EmrClusterLifecycle.OtherWork() {
+                    @Override
+                    public Instant endsAt(EmrCluster cluster) {
+                        return otherWorkEndsAt(cluster);
+                    }
+
+                    @Override
+                    public Instant foundIdleAt(EmrCluster cluster) {
+                        return idleFoundAt(cluster);
+                    }
+                });
         this.clock = clock;
         this.wakeups = wakeups;
         // Before any step of this process can start, the next step a restarted cluster's wakeup below starts
@@ -527,6 +562,10 @@ public class EmrService implements Resettable, StoredResourceArns, ContainerTear
     @Override
     public synchronized void beforeReset() {
         generation++;
+        looksDue.clear();
+        lastLooks.clear();
+        idleLooks.clear();
+        interfacesUsed.clear();
         executing.clear();
         bootstrapping.clear();
         clusterRuns.clear();
@@ -3034,6 +3073,12 @@ public class EmrService implements Resettable, StoredResourceArns, ContainerTear
         endSessionsOf(cluster);
         releaseBootstrapImage(cluster);
         releaseStorage(cluster);
+        if (EmrClusterLifecycle.isTerminated(cluster.getState())) {
+            String key = regionResolver.getAccountId() + "/" + cluster.getId();
+            interfacesUsed.remove(key);
+            lastLooks.remove(key);
+            idleLooks.remove(key);
+        }
     }
 
     // A cluster shutting down ends its sessions that have not ended, as "Terminating the cluster also ends any sessions
@@ -4784,10 +4829,142 @@ public class EmrService implements Resettable, StoredResourceArns, ContainerTear
     }
 
     private void wakeForNextChange(EmrCluster cluster) {
+        String accountId = regionResolver.getAccountId();
         Instant due = lifecycle.nextChange(cluster);
-        if (due != null) {
-            wakeAt(regionResolver.getAccountId(), cluster, due);
+        if (samplesOnClusterWork(cluster)) {
+            // Its next change, the end of its idle timeout, waits for a look at its work then.
+            Instant looking = looksDue.get(accountId + "/" + cluster.getId());
+            if (looking == null || due != null && due.isBefore(looking)) {
+                lookAt(accountId, cluster.getId(), regionOf(cluster), looking == null ? now() : due);
+            }
+        } else if (due != null) {
+            wakeAt(accountId, cluster, due);
         }
+    }
+
+    // Whether what keeps the cluster busy on its primary node counts now: it waits, in the docker runner mode, with an
+    // AutoTerminationPolicy its release has.
+    private boolean samplesOnClusterWork(EmrCluster cluster) {
+        return clusterStorage != null && EmrClusterLifecycle.WAITING.equals(cluster.getState())
+                && EmrClusterLifecycle.endsWhenIdle(cluster);
+    }
+
+    // Looks at the cluster's work at {@code due}, in place of any look due later.
+    private void lookAt(String accountId, String clusterId, String region, Instant due) {
+        looksDue.put(accountId + "/" + clusterId, due);
+        long generationThen = generation;
+        wakeups.at(due, () -> wakeups.probe(() -> {
+            sampleOnClusterWork(accountId, clusterId, region, due, generationThen);
+            wakeups.deliver(eventPublisher::publishQueued);
+        }));
+    }
+
+    /**
+     * Looks at what keeps a waiting cluster busy on its primary node, the look due at {@code due}, as of when it is
+     * taken: work found keeps it busy until the next look, a minute after this one ends; found idle, it ends where its
+     * idle timeout has ended by then, else is looked at again a minute on, or at the timeout's end where that is
+     * sooner. Its idle timeout ends it only once a look has found it idle (see {@link #idleFoundAt}). The node is asked
+     * without holding the service, as Docker can take seconds to answer; where it cannot tell, the look is taken again
+     * a minute on.
+     */
+    private void sampleOnClusterWork(String accountId, String clusterId, String region, Instant due,
+                                     long generationThen) {
+        String key = accountId + "/" + clusterId;
+        try {
+            RequestScopes.runAs(accountId, region, () -> {
+                Look look;
+                synchronized (this) {
+                    look = lookDue(clusterId, key, due, generationThen);
+                }
+                if (look == null) {
+                    return;
+                }
+                Instant lookedAt = clock.instant();
+                ClusterStorage.OnClusterWork work = clusterStorage.onClusterWork(clusterId);
+                // The first look counts the minute before it was due.
+                Instant lookedBefore = look.lookedBefore() != null ? look.lookedBefore()
+                        : due.minus(EmrClusterLifecycle.ON_CLUSTER_SAMPLE);
+                boolean busy = EmrClusterLifecycle.busyOnCluster(look.releaseLabel(), work, interfacesUsed.get(key),
+                        lookedBefore, lookedAt);
+                synchronized (this) {
+                    looked(accountId, clusterId, key, generationThen, due, lookedAt, busy);
+                }
+            });
+        } catch (RuntimeException e) {
+            LOG.warnv(e, "EMR could not look at the work on cluster {0}", clusterId);
+            synchronized (this) {
+                if (generation == generationThen && due.equals(looksDue.get(key))) {
+                    lookAt(accountId, clusterId, region, clock.instant().plus(EmrClusterLifecycle.ON_CLUSTER_SAMPLE));
+                }
+            }
+        }
+    }
+
+    // A look due at a cluster: its release, and when it was last looked at, null where it has not been.
+    private record Look(String releaseLabel, Instant lookedBefore) {
+    }
+
+    // The look due at a cluster, as stored, not brought up to date, since its idle timeout's end waits for this look;
+    // null where a later look replaced it, or where the cluster no longer waits with a policy, which then has it
+    // brought up to date.
+    private Look lookDue(String clusterId, String key, Instant due, long generationThen) {
+        if (generation != generationThen || !due.equals(looksDue.get(key))) {
+            return null;
+        }
+        EmrCluster cluster = clusterStore.get(clusterId).orElse(null);
+        if (cluster != null && samplesOnClusterWork(cluster)) {
+            return new Look(cluster.getReleaseLabel() == null ? "" : cluster.getReleaseLabel(), lastLooks.get(key));
+        }
+        looksDue.remove(key);
+        findCluster(clusterId);
+        return null;
+    }
+
+    // What a look found, unless a later look replaced it, or the cluster has stopped waiting with a policy since.
+    private void looked(String accountId, String clusterId, String key, long generationThen, Instant due,
+                        Instant lookedAt, boolean busy) {
+        if (generation != generationThen || !due.equals(looksDue.get(key))) {
+            return;
+        }
+        EmrCluster stored = clusterStore.get(clusterId).orElse(null);
+        if (stored == null || !samplesOnClusterWork(stored)) {
+            looksDue.remove(key);
+            findCluster(clusterId);
+            return;
+        }
+        lastLooks.put(key, lookedAt);
+        // A minute after the look ends, however long Docker took to answer, so what it found is never already past.
+        Instant next = now().plus(EmrClusterLifecycle.ON_CLUSTER_SAMPLE);
+        if (busy) {
+            lookAt(accountId, clusterId, regionOf(stored), next);
+            keepWork(stored, ON_CLUSTER_WORK, next);
+            return;
+        }
+        idleLooks.put(key, lookedAt);
+        Instant ends = lifecycle.nextChange(stored);
+        lookAt(accountId, clusterId, regionOf(stored),
+                ends != null && ends.isAfter(lookedAt) && ends.isBefore(next) ? ends : next);
+        findCluster(clusterId);
+    }
+
+    /**
+     * When a look last found the cluster idle, where its idle timeout ends it only once a look at or after the end has
+     * ({@link EmrClusterLifecycle.OtherWork#foundIdleAt}): a waiting cluster whose work on its primary node is looked
+     * at; {@link Instant#MIN} where none has yet, as after a restart; null for any other.
+     */
+    private Instant idleFoundAt(EmrCluster cluster) {
+        if (!samplesOnClusterWork(cluster)) {
+            return null;
+        }
+        return idleLooks.getOrDefault(regionResolver.getAccountId() + "/" + cluster.getId(), Instant.MIN);
+    }
+
+    /**
+     * Someone used one of the cluster's on-cluster application UIs just now, which keeps it busy for its
+     * AutoTerminationPolicy until the next look at its work. Said without holding the service, on every request.
+     */
+    public void interfaceUsed(String accountId, String clusterId) {
+        interfacesUsed.put(accountId + "/" + clusterId, clock.instant());
     }
 
     /**

@@ -11,6 +11,7 @@ import com.github.dockerjava.api.model.HostConfig;
 import com.github.dockerjava.api.model.Network;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.ContainerTeardown;
+import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.S3Uri;
 import io.floci.aws.core.common.docker.ContainerBuilder;
 import io.floci.aws.core.common.docker.ContainerExec;
@@ -32,6 +33,7 @@ import jakarta.inject.Inject;
 import org.apache.commons.compress.archivers.tar.TarArchiveEntry;
 import org.apache.commons.compress.archivers.tar.TarArchiveInputStream;
 import org.jboss.logging.Logger;
+import tools.jackson.databind.JsonNode;
 
 import java.io.IOException;
 import java.io.InputStream;
@@ -153,6 +155,24 @@ public class EmrClusterStorage implements ClusterStorage, ContainerTeardown {
             + "/ws/v1/cluster/metrics";
     private static final String RESOURCE_MANAGER_NODES = "http://" + BIND + ":" + RESOURCE_MANAGER_WEB_PORT
             + "/ws/v1/cluster/nodes?states=";
+    // "Amazon EMR versions 6.4.0 and later support an on-cluster file for detecting activity on the primary node:
+    // /emr/metricscollector/isbusy."
+    private static final String IS_BUSY_FILE = SparkJobRunner.Storage.METRICS_COLLECTOR + "/isbusy";
+    // What keeps the cluster busy on its primary node, a line each: the ResourceManager's cluster metrics where the
+    // node runs YARN, the NameNode's FSNamesystemState where it runs HDFS, and the node's clock and isbusy's time, in
+    // seconds since the epoch. A node not ready exits with ON_CLUSTER_NOT_READY; a daemon that does not answer, with
+    // another.
+    private static final String ON_CLUSTER_WORK = String.join("; ",
+            "test -f " + HDFS_READY + " || exit 3",
+            "if [ -n \"$" + YARN_MEMORY_VARIABLE + "\" ]; then yarn=$(curl -sf -m 5 \"" + RESOURCE_MANAGER_METRICS
+                    + "\") || exit 4; fi",
+            "if [ -z \"$" + NO_HDFS_VARIABLE + "\" ]; then hdfs=$(curl -sf -m 5 \"" + NAMENODE_JMX
+                    + "FSNamesystemState\") || exit 5; fi",
+            "printf 'yarn=%s\\nhdfs=%s\\nnow=%s\\nisbusy=%s\\n' \"$(printf %s \"$yarn\" | tr -d '\\n')\""
+                    + " \"$(printf %s \"$hdfs\" | tr -d '\\n')\" \"$(date +%s)\" \"$(stat -c %Y " + IS_BUSY_FILE
+                    + " 2>/dev/null)\"");
+    private static final int ON_CLUSTER_NOT_READY = 3;
+    private static final int ON_CLUSTER_WORK_SECONDS = 30;
     // The MapReduce JobHistory server's information on its web port, which says it has started.
     private static final String JOB_HISTORY_INFO = "http://" + BIND + ":"
             + EmrServerlessSparkRunner.JOB_HISTORY_WEB_PORT + "/ws/v1/history/info";
@@ -408,6 +428,7 @@ public class EmrClusterStorage implements ClusterStorage, ContainerTeardown {
             BIND_SETUP,
             "address=$FLOCI_HDFS_BIND; [ \"$address\" != 0.0.0.0 ] || address=$(hostname -i | awk '{print $1}')",
             "echo \"$address $FLOCI_HDFS_HOST\" >> /etc/hosts || exit",
+            "chown hadoop:hadoop " + SparkJobRunner.Storage.METRICS_COLLECTOR + " || exit",
             NODE_SETUP,
             "exec setpriv --reuid=hadoop --regid=hadoop --clear-groups bash -c '"
                     + "n=0; if [ -z \"$" + NO_HDFS_VARIABLE + "\" ]; then "
@@ -710,6 +731,7 @@ public class EmrClusterStorage implements ClusterStorage, ContainerTeardown {
         SparkJobRunner.Storage storage = volumes(clusterId);
         lifecycleManager.ensureVolume(storage.home(), labels);
         lifecycleManager.ensureVolume(storage.mnt(), labels);
+        lifecycleManager.ensureVolume(storage.metricsCollector(), labels);
     }
 
     @Override
@@ -1639,6 +1661,9 @@ public class EmrClusterStorage implements ClusterStorage, ContainerTeardown {
         lifecycleManager.removeIfExistsStrict(name);
         releaseSession(name);
         lifecycleManager.ensureVolume(name, labels(clusterId, accountId, region, COMPONENT));
+        // Its steps touch its isbusy file in their own containers.
+        String metricsCollector = volumes(clusterId).metricsCollector();
+        lifecycleManager.ensureVolume(metricsCollector, labels(clusterId, accountId, region, COMPONENT));
         if (!shared) {
             lifecycleManager.ensureNetwork(name, labels(clusterId, accountId, region, HDFS_COMPONENT));
         }
@@ -1652,6 +1677,7 @@ public class EmrClusterStorage implements ClusterStorage, ContainerTeardown {
                 .withEnv("HADOOP_CONF_DIR", HDFS_CONF)
                 .withEnv("HADOOP_LOG_DIR", "/tmp/floci-hdfs-logs")
                 .withNamedVolume(name, "/mnt")
+                .withNamedVolume(metricsCollector, SparkJobRunner.Storage.METRICS_COLLECTOR)
                 .withDockerNetwork(Optional.of(shared ? network : name))
                 .withLogRotation()
                 .withLabels(labels(clusterId, accountId, region, HDFS_COMPONENT));
@@ -2323,6 +2349,86 @@ public class EmrClusterStorage implements ClusterStorage, ContainerTeardown {
     }
 
     /**
+     * What keeps the cluster busy on its primary node, once the node is ready: its ResourceManager's applications
+     * pending or running, its HDFS's capacity in use, and how long ago its isbusy file was touched. A node that is not
+     * running, or not ready, has nothing on it; one Docker cannot tell the state of, or whose daemons do not answer,
+     * throws, as what runs on it is not known.
+     */
+    @Override
+    public OnClusterWork onClusterWork(String clusterId) {
+        String name = hdfsName(clusterId);
+        if (running(name, clusterId)) {
+            ContainerExec.Result printed;
+            try {
+                printed = ContainerExec.run(lifecycleManager.getDockerClient(), name,
+                        new String[]{"bash", "-c", ON_CLUSTER_WORK}, ON_CLUSTER_WORK_SECONDS);
+            } catch (RuntimeException e) {
+                if (running(name, clusterId)) {
+                    throw e;
+                }
+                return OnClusterWork.NONE;
+            }
+            if (printed.exitCode() == 0 && !printed.timedOut()) {
+                return readOnClusterWork(printed.stdout());
+            }
+            if (printed.exitCode() != ON_CLUSTER_NOT_READY && running(name, clusterId)) {
+                throw new IllegalStateException("The primary node of EMR cluster " + clusterId
+                        + " did not say what keeps it busy: " + printed.summary());
+            }
+        }
+        return OnClusterWork.NONE;
+    }
+
+    // Whether the container is running: not where Docker says it is not, and not known where Docker cannot tell.
+    private boolean running(String name, String clusterId) {
+        ContainerLiveness liveness = lifecycleManager.probeContainer(name);
+        if (liveness == ContainerLiveness.UNKNOWN) {
+            throw new IllegalStateException("Docker could not tell whether the primary node of EMR cluster "
+                    + clusterId + " runs");
+        }
+        return liveness == ContainerLiveness.RUNNING;
+    }
+
+    /**
+     * What {@link #ON_CLUSTER_WORK} printed: the YARN applications pending or running, the share of HDFS's capacity in
+     * use, and how long ago isbusy was touched by the node's own clock; a part not printed counts as none, and one
+     * that cannot be read throws.
+     */
+    static OnClusterWork readOnClusterWork(String printed) {
+        Map<String, String> parts = new LinkedHashMap<>();
+        for (String line : printed == null ? new String[0] : printed.split("\n")) {
+            int at = line.indexOf('=');
+            if (at > 0 && !line.substring(at + 1).isBlank()) {
+                parts.put(line.substring(0, at), line.substring(at + 1).trim());
+            }
+        }
+        int applications = 0;
+        double hdfsUsed = 0;
+        Duration isBusyAge = null;
+        if (parts.containsKey("yarn")) {
+            JsonNode metrics = EmrService.SNAPSHOT_MAPPER.readTree(parts.get("yarn")).path("clusterMetrics");
+            if (!metrics.isObject()) {
+                throw new IllegalStateException("No cluster metrics from the ResourceManager: " + parts.get("yarn"));
+            }
+            applications = JsonNodes.asInt(metrics.path("appsPending"), 0)
+                    + JsonNodes.asInt(metrics.path("appsRunning"), 0);
+        }
+        if (parts.containsKey("hdfs")) {
+            JsonNode state = EmrService.SNAPSHOT_MAPPER.readTree(parts.get("hdfs")).path("beans").path(0);
+            if (!state.isObject()) {
+                throw new IllegalStateException("No FSNamesystemState from the NameNode: " + parts.get("hdfs"));
+            }
+            long total = JsonNodes.asLong(state.path("CapacityTotal"), 0L);
+            hdfsUsed = total > 0 ? (double) JsonNodes.asLong(state.path("CapacityUsed"), 0L) / total : 0;
+        }
+        if (parts.containsKey("isbusy")) {
+            long age = Long.parseLong(parts.get("now")) - Long.parseLong(parts.get("isbusy"));
+            isBusyAge = Duration.ofSeconds(Math.max(0, age));
+        }
+        return new OnClusterWork(applications, hdfsUsed, isBusyAge);
+    }
+
+    /**
      * Where Floci reaches the cluster's query engine on {@code port}, once it has answered queries and while it runs:
      * at the port its primary node's container publishes for it, as for the node's web interfaces
      * ({@link #webInterface}).
@@ -2681,7 +2787,8 @@ public class EmrClusterStorage implements ClusterStorage, ContainerTeardown {
         boolean networkGone = lifecycleManager.removeNetwork(hdfsName(clusterId));
         boolean homeGone = lifecycleManager.removeVolume(storage.home());
         boolean mntGone = lifecycleManager.removeVolume(storage.mnt());
-        return lifecycleManager.removeVolume(hdfsName(clusterId)) && mntGone && homeGone && networkGone
+        boolean metricsGone = lifecycleManager.removeVolume(storage.metricsCollector());
+        return lifecycleManager.removeVolume(hdfsName(clusterId)) && mntGone && homeGone && metricsGone && networkGone
                 && containerGone && engineGone && nodesGone && relayGone;
     }
 

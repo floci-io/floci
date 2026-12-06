@@ -301,6 +301,21 @@ policy on an earlier release is not documented. An `IdleTimeout` outside 60 to 6
 is, and an unknown cluster with `ValidationException` "Cluster id 'j-ZZZZZZZZZZZZZ' is not valid.", by all three policy
 operations, as AWS answers them.
 
+In the `docker` runner mode Floci also looks at the cluster's primary node once a minute while the cluster waits with a
+policy, as the guide's auto-termination metrics are emitted "at a one-minute granularity". On every release with
+auto-termination, a YARN application pending or running there keeps the cluster busy, such as one a step left running
+(`spark.yarn.submit.waitAppCompletion=false`). From 5.34.0 and 6.4.0, whose criteria add "HDFS utilization is below
+10%" and "There are no on-cluster application user interfaces in use", so does its HDFS being 10% full or more, by the
+NameNode's used and total capacity, and a request through an on-cluster application UI link since the look before.
+From 6.4.0, so does a touch of `/emr/metricscollector/isbusy` since the look before, by the node's own clock: "When you
+use a cluster to run shell scripts or non-YARN applications, you can periodically touch or update isbusy to tell Amazon
+EMR that the cluster is not idle". That folder is on a volume the cluster's steps mount there too, as a step on EMR runs
+on the primary node. How recent a touch or a request must be is not documented: since the look before is Floci's
+reading, and the first look counts the minute before it. What a look finds keeps the cluster busy until the next one,
+and the end of its idle timeout waits for a look at it then, so the cluster ends only once a look has found it idle,
+whatever reads it in between. A primary node that is not running has nothing on it keeping the cluster busy; one whose
+daemons do not answer, or that Docker cannot tell the state of, keeps it up, and is looked at again a minute on.
+
 A cluster that is `TERMINATING`, `TERMINATED` or `TERMINATED_WITH_ERRORS` also refuses `ModifyCluster`,
 the four `Set*` setters, and `Put` and `Remove` of its managed scaling, auto-termination and automatic
 scaling policies, with the same "shutting down" message: `ModifyCluster` as `InvalidRequestException`
@@ -1335,10 +1350,9 @@ holding the driver and its executors, or a command or a script. The cluster itse
   namespace, the host's own for `host`. Hive steps there keep an embedded Derby database in the cluster's `/mnt`, so
   only one Hive step at a time can use it, and Spark steps see a Hive step's tables only through the Glue Data
   Catalog. On a cluster's own network, the default, the service runs (see **Storage** and **Hive steps**).
-- **Only steps, notebook executions and sessions keep a cluster busy.** For its `AutoTerminationPolicy`, a cluster is
-  idle even while a YARN application a step left running goes on (`spark.yarn.submit.waitAppCompletion=false`), its HDFS
-  is 10% full or more, an application UI is in use, or a script touches `/emr/metricscollector/isbusy`, all of which the
-  guide's idle criteria count.
+- **In the `immediate` mode, only steps, notebook executions and sessions keep a cluster busy.** No node runs there,
+  so for its `AutoTerminationPolicy` nothing on one counts: YARN applications, HDFS use, application UIs in use and
+  `/emr/metricscollector/isbusy` count in the `docker` mode alone.
 
 ## EventBridge events
 

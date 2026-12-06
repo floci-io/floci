@@ -283,6 +283,8 @@ class EmrServerlessSparkRunnerTest {
         verify(spec).withCmd(EmrServerlessSparkRunner.hiveArguments(step, ENDPOINT, List.of()));
         verify(spec).withNamedVolume("j-1-home", "/home/hadoop");
         verify(spec).withNamedVolume("j-1-mnt", "/mnt");
+        // Its isbusy file is its primary node's.
+        verify(spec).withNamedVolume("j-1-mnt-metricscollector", "/emr/metricscollector");
         // It runs on its cluster's primary node, which its node's files name.
         verify(spec).withEnv("FLOCI_INSTANCE_ROLE", "MASTER");
         verify(spec).withEntrypoint(argThat((List<String> entrypoint) -> entrypoint.get(2).contains(

@@ -631,6 +631,7 @@ public class EmrServerlessSparkRunner implements SparkJobRunner, ContainerTeardo
                 // A step runs on its cluster's primary node, whose files say so.
                 container.withNamedVolume(job.storage().home(), "/home/hadoop")
                         .withNamedVolume(job.storage().mnt(), "/mnt")
+                        .withNamedVolume(job.storage().metricsCollector(), Storage.METRICS_COLLECTOR)
                         .withEnv(INSTANCE_ROLE_VARIABLE, "MASTER");
                 // The primary node's name leads to its HDFS, as the cluster's DNS resolves it.
                 if (job.storage().hdfsHost() != null) {
