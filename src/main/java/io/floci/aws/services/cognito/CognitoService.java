@@ -3243,16 +3243,14 @@ public class CognitoService implements ResourceProvider, StoredResourceArns {
      */
     public PaginatedResult<CognitoUser> listUsers(String userPoolId, String filter, Integer limit,
                                                   String paginationToken) {
-        if (limit != null && (limit < 0 || limit > MAX_LIST_USERS_LIMIT)) {
-            String constraint = limit < 0
-                    ? "greater than or equal to 0"
-                    : "less than or equal to " + MAX_LIST_USERS_LIMIT;
-            throw validationError("Value '" + limit + "' at 'limit' failed to satisfy "
-                    + "constraint: Member must have value " + constraint);
+        if (limit != null) {
+            String violation = SmithyValidationErrors.outOfRange("limit", limit, 0, MAX_LIST_USERS_LIMIT);
+            if (violation != null) {
+                throw validationError(violation);
+            }
         }
         if (paginationToken != null && paginationToken.isEmpty()) {
-            throw validationError("Value '' at 'paginationToken' failed to satisfy "
-                    + "constraint: Member must have length greater than or equal to 1");
+            throw validationError(SmithyValidationErrors.lengthTooShort("paginationToken", paginationToken, 1));
         }
         int pageSize = limit == null || limit == 0 ? MAX_LIST_USERS_LIMIT : limit;
         return Pagination.paginate(listUsers(userPoolId, filter), CognitoUser::getUsername, pageSize,

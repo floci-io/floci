@@ -2212,7 +2212,9 @@ class CognitoIntegrationTest {
         cognitoAction("ListUsers", """
                 { "UserPoolId": "%s", "Limit": 61 }
                 """.formatted(pagedPoolId))
-                .then().statusCode(400).body("__type", equalTo("InvalidParameterException"));
+                .then().statusCode(400).body("__type", equalTo("InvalidParameterException"))
+                .body("message", equalTo("1 validation error detected: Value '61' at 'limit' failed to satisfy "
+                        + "constraint: Member must have value less than or equal to 60"));
         cognitoAction("ListUsers", """
                 { "UserPoolId": "%s", "PaginationToken": "not-a-token" }
                 """.formatted(pagedPoolId))

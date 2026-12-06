@@ -438,7 +438,7 @@ class CognitoFeaturesTest {
     }
 
     @Test
-    @Order(54)
+    @Order(57)
     void listUsersPagesWithLimitAndPaginationToken() {
         String pagedPoolId = cognito.createUserPool(b -> b.poolName("compat-paged-pool")).userPool().id();
         try {
