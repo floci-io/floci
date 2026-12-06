@@ -130,7 +130,7 @@ class PassedRolesTest {
 
     @Test
     void aTaskDefinitionPassesItsTaskAndExecutionRolesToEcsTasksByNameOrArn() {
-        assertEquals(List.of(passed("app", ECS_TASKS), passed("exec", ECS_TASKS)),
+        assertEquals(List.of(passed("exec", ECS_TASKS), passed("app", ECS_TASKS)),
                 PassedRoles.of("ecs:RegisterTaskDefinition",
                         json("{\"taskRoleArn\":\"app\",\"executionRoleArn\":\"" + ROLES + "exec\"}"), LOOKUPS));
     }
@@ -141,8 +141,8 @@ class PassedRolesTest {
                 {"taskDefinition":"web:3","overrides":{"taskRoleArn":"%1$sover-task","executionRoleArn":"%1$sover-exec"},
                  "volumeConfigurations":[{"name":"a","managedEBSVolume":{"roleArn":"%1$sebs"}}]}"""
                 .formatted(ROLES);
-        List<PassedRole> expected = List.of(passed("web-task", ECS_TASKS), passed("web-execution", ECS_TASKS),
-                passed("over-task", ECS_TASKS), passed("over-exec", ECS_TASKS), passed("ebs", ECS));
+        List<PassedRole> expected = List.of(passed("over-exec", ECS_TASKS), passed("over-task", ECS_TASKS),
+                passed("web-task", ECS_TASKS), passed("web-execution", ECS_TASKS), passed("ebs", ECS));
 
         assertEquals(expected, PassedRoles.of("ecs:RunTask", json(body), LOOKUPS));
         assertEquals(expected, PassedRoles.of("ecs:StartTask", json(body), LOOKUPS));
@@ -163,20 +163,22 @@ class PassedRolesTest {
                  "volumeConfigurations":[{"managedEBSVolume":{"roleArn":"%1$sebs"}}],
                  "vpcLatticeConfigurations":[{"roleArn":"%1$slattice"}]}"""
                 .formatted(ROLES);
-        List<PassedRole> expected = List.of(passed("web-task", ECS_TASKS), passed("web-execution", ECS_TASKS),
-                passed("legacy", ECS), passed("lb", ECS), passed("hook", ECS), passed("tls", ECS),
-                passed("ebs", ECS), passed("lattice", ECS));
-
-        assertEquals(expected, PassedRoles.of("ecs:CreateService", json(body), LOOKUPS));
-        assertEquals(expected, PassedRoles.of("ecs:UpdateService", json(body), LOOKUPS));
+        assertEquals(List.of(passed("hook", ECS), passed("lb", ECS), passed("legacy", ECS), passed("tls", ECS),
+                passed("web-task", ECS_TASKS), passed("web-execution", ECS_TASKS), passed("ebs", ECS),
+                passed("lattice", ECS)), PassedRoles.of("ecs:CreateService", json(body), LOOKUPS));
+        // UpdateService's request has no role member.
+        assertEquals(List.of(passed("hook", ECS), passed("lb", ECS), passed("tls", ECS),
+                passed("web-task", ECS_TASKS), passed("web-execution", ECS_TASKS), passed("ebs", ECS),
+                passed("lattice", ECS)), PassedRoles.of("ecs:UpdateService", json(body), LOOKUPS));
         // An update that keeps its task definition passes only the roles it names.
         assertEquals(List.of(passed("lattice", ECS)), PassedRoles.of("ecs:UpdateService",
                 json("{\"vpcLatticeConfigurations\":[{\"roleArn\":\"" + ROLES + "lattice\"}]}"), LOOKUPS));
     }
 
     @Test
-    void aTaskSetPassesItsDefinitionsRolesOnly() {
-        // The Service Reference gives CreateTaskSet ecs-tasks.amazonaws.com alone.
+    void aTaskSetPassesItsDefinitionsRolesButNotItsLoadBalancersRole() {
+        // The load balancer role trusts ecs.amazonaws.com, and the Service Reference passes CreateTaskSet's roles to
+        // ecs-tasks.amazonaws.com alone.
         String body = "{\"taskDefinition\":\"web:3\",\"loadBalancers\":[{\"advancedConfiguration\":{\"roleArn\":\""
                 + ROLES + "lb\"}}]}";
         assertEquals(List.of(passed("web-task", ECS_TASKS), passed("web-execution", ECS_TASKS)),
@@ -652,8 +654,8 @@ class PassedRolesTest {
                 json("{\"name\":\"w\",\"defaultLambdaRole\":\"" + ROLES + "default\"}"), LOOKUPS));
         assertEquals(List.of(passed("execution", swf)), PassedRoles.of("swf:StartWorkflowExecution",
                 json("{\"workflowId\":\"w\",\"lambdaRole\":\"" + ROLES + "execution\"}"), LOOKUPS));
-        // Each decision is read from the attributes its type names, as the SWF handler reads it.
-        assertEquals(List.of(passed("next", swf), passed("child", swf)), PassedRoles.of(
+        // Each decision's attributes are read wherever the request gives them, even beside a decision of another type.
+        assertEquals(List.of(passed("next", swf), passed("beside", swf), passed("child", swf)), PassedRoles.of(
                 "swf:RespondDecisionTaskCompleted", json("{\"taskToken\":\"t\",\"decisions\":["
                         + "{\"decisionType\":\"ContinueAsNewWorkflowExecution\","
                         + "\"continueAsNewWorkflowExecutionDecisionAttributes\":{\"lambdaRole\":\"" + ROLES + "next\"}},"
@@ -661,7 +663,7 @@ class PassedRolesTest {
                         + "\"scheduleLambdaFunctionDecisionAttributes\":{\"id\":\"f\",\"name\":\"f\"}},"
                         + "{\"decisionType\":\"StartChildWorkflowExecution\","
                         + "\"startChildWorkflowExecutionDecisionAttributes\":{\"lambdaRole\":\"" + ROLES + "child\"},"
-                        + "\"continueAsNewWorkflowExecutionDecisionAttributes\":{\"lambdaRole\":\"" + ROLES + "unread\"}}]}"),
+                        + "\"continueAsNewWorkflowExecutionDecisionAttributes\":{\"lambdaRole\":\"" + ROLES + "beside\"}}]}"),
                 LOOKUPS));
     }
 

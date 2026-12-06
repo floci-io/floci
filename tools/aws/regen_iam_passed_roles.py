@@ -41,7 +41,8 @@ does not read (`namesRole`), by itself or as one key of a map (`ConnectionProper
 which service a member's role goes to when the reference names several. Budgets', CodePipeline's,
 Cognito user pools', ECS's, OpenSearch's, Firehose's, Glue's, SageMaker's, Service Catalog's and
 Systems Manager's API references and guides say each of those for the members they describe
-(tools/aws/fetch_member_roles.py). EKS's API reference names the role each member takes, and its user
+(tools/aws/fetch_member_roles.py), and ECS's which member names a task definition, whose roles are the
+ones passed (`taskDefinition`). EKS's API reference names the role each member takes, and its user
 guide the service each role's trust policy is for; EMR's management guide names the default role of
 each role RunJobFlow takes and the service its full access policy passes each to, and its API reference
 which member names an instance profile, whose roles are the ones passed (`instanceProfile`), and which
@@ -173,14 +174,6 @@ BY_HAND = {
                                           "service-linked and lifecycle hook roles",
     "cloudformation:CreateStackSet": "the administration role, named or the default one",
     "cloudformation:UpdateStackSet": "the administration role, by the StackSet's permission model",
-    "ecs:CreateCapacityProvider": "the infrastructure role, by name or ARN",
-    "ecs:CreateService": "the task definition's roles and the service's infrastructure roles",
-    "ecs:CreateTaskSet": "the task definition's roles",
-    "ecs:RegisterTaskDefinition": "the task and task execution roles, by name or ARN",
-    "ecs:RunTask": "the task definition's roles, their overrides and the volumes' infrastructure role",
-    "ecs:StartTask": "the task definition's roles, their overrides and the volumes' infrastructure role",
-    "ecs:UpdateCapacityProvider": "the infrastructure role, by name or ARN",
-    "ecs:UpdateService": "the task definition's roles and the service's infrastructure roles",
     "eks:CreateAccessEntry": "the principal, for the node types alone",
     "rds:ModifyOptionGroup": "the role each option takes in its IAM_ROLE_ARN setting",
 }
@@ -196,8 +189,6 @@ BY_HAND.update({
     "sns:SetSubscriptionAttributes": "the subscription role, when it is the attribute set",
     "sns:SetTopicAttributes": "a delivery status role, when it is the attribute set",
     "sns:Subscribe": "the subscription role among its attributes",
-    "swf:RespondDecisionTaskCompleted": "the Lambda role of each decision that starts an execution, read from "
-                                        "the attributes its decisionType names",
 })
 
 NO_ROLE_MEMBER = "no member of the request names a role"
@@ -586,16 +577,16 @@ def vendored_role_names(namespace: str, client: str) -> frozenset[str]:
 
 
 def vendored_named_roles(namespace: str, model: dict, operation: str) -> dict[tuple[str, str], str]:
-    """The members the namespace's vendored role source says name a role the rule does not read (`namesRole`), or an
-    instance profile whose role is the one passed (`namesInstanceProfile`), by the structure holding each in the
-    operation's request, the request's own by its input shape, each with the key of the
+    """The members the namespace's vendored role source says name a role the rule does not read (`namesRole`), an
+    instance profile whose role is the one passed (`namesInstanceProfile`), or a task definition whose roles are the
+    ones passed (`namesTaskDefinition`), by the structure holding each in the operation's request, the request's own by its input shape, each with the key of the
     map whose value names the role, "" for a member naming one itself: a Cognito user pool's `SnsCallerArn`, "the ARN
     of the IAM role in your AWS account that Amazon Cognito will use to send SMS messages", or a provisioned product's
     `ProvisionedProductProperties` for "The LAUNCH_ROLE key accepts role ARNs"."""
     spec = model["operations"].get(operation) or {}
     found = {}
     for entry in _role_source(namespace):
-        if not (entry.get("namesRole") or entry.get("namesInstanceProfile")):
+        if not (entry.get("namesRole") or entry.get("namesInstanceProfile") or entry.get("namesTaskDefinition")):
             continue
         if "operation" in entry:
             if entry["operation"] != operation or "input" not in spec:
@@ -804,23 +795,47 @@ def vendored_service(operation: str, path: str, passed_to: list[str], models: di
     the service its documentation passes the role its member names to, or else the service a trust policy of that
     role is for, or else, where the source says the role is the one another operation of the namespace takes
     (`sameRoleAs`), the one service the reference passes that operation's roles to (`passed`, by operation). None for a
-    member the source does not give."""
+    member the source does not give, or gives no service for."""
     entry = vendored_role(operation, path, models)
     if entry is None:
         return None
+    services = _vendored_services(operation, path, entry, passed)
+    if services is None:
+        return None
+    chosen = [service for service in services if service in passed_to]
+    if len(chosen) != 1:
+        raise ValueError(f"{operation}: the role at {path} is for {services} by {entry.get('rolePage')}, which "
+                         f"is not one of {passed_to} the reference passes its roles to")
+    return chosen[0]
+
+
+def _vendored_services(operation: str, path: str, entry: dict,
+                       passed: dict[str, list[str]] | None) -> list[str] | None:
+    """The services the vendored role source's `entry` for the member at `path` gives its role to, as `<service>`; None
+    where it gives none."""
     named = entry.get("passedToService", entry.get("trustedBy"))
     same = f"{namespace_of(operation)}:{entry['sameRoleAs']['operation']}" \
         if named is None and "operation" in entry.get("sameRoleAs", {}) else None
     if same is not None and len((passed or {}).get(same, [])) != 1:
         raise ValueError(f"{operation}: the role at {path} is {same}'s by {entry.get('rolePage')}, which the reference "
                          f"passes to {(passed or {}).get(same)}, not one service")
-    services = (passed or {})[same] if same is not None else [service.removesuffix(SERVICE_SUFFIX)
-                                                              for service in named or []]
-    chosen = [service for service in services if service in passed_to]
-    if len(chosen) != 1:
-        raise ValueError(f"{operation}: the role at {path} is for {services} by {entry.get('rolePage')}, which "
-                         f"is not one of {passed_to} the reference passes its roles to")
-    return chosen[0]
+    if same is not None:
+        return (passed or {})[same]
+    return None if named is None else [service.removesuffix(SERVICE_SUFFIX) for service in named]
+
+
+def passed_elsewhere(operation: str, path: str, passed_to: list[str], models: dict[str, dict],
+                     passed: dict[str, list[str]] | None = None) -> bool:
+    """Whether the vendored role source gives the member at `path` by the botocore type holding it, with a role for
+    services none of which is one of `passed_to` the reference passes the operation's roles to. Such a source speaks of
+    the role wherever the type sits, and the reference of what each operation passes, so this operation passes none:
+    ECS's load balancer AdvancedConfiguration holds a role the guide's trust policy has "Principal": { "Service":
+    "ecs.amazonaws.com" } for, CreateService, UpdateService and CreateTaskSet each hold it, and the reference passes
+    CreateTaskSet's roles to ecs-tasks.amazonaws.com alone. A source naming the operation itself must agree with the
+    reference instead (`vendored_service`)."""
+    entry = vendored_role(operation, path, models)
+    services = None if entry is None or "type" not in entry else _vendored_services(operation, path, entry, passed)
+    return services is not None and not set(services) & set(passed_to)
 
 
 def load_models(data: Path, clients: set[str]) -> dict[str, dict]:
@@ -935,10 +950,12 @@ def entry_for(operation: str, passed_to: list[str], models: dict[str, dict],
         for path, field in pipeline_members(namespace, model, name, served).items():
             members[path] = False
             pipelines[path] = field
-    # A member the vendored role source says names no role the request passes, or a role whose access a condition key
-    # controls rather than passing it, passes none.
+    # A member the vendored role source says names no role the request passes, a role whose access a condition key
+    # controls rather than passing it, or a role for a service the reference does not pass this operation's roles to,
+    # passes none.
     for path in [path for path in members
-                 if {"passesNone", "accessControlledBy"} & set(vendored_role(operation, path, models) or {})]:
+                 if {"passesNone", "accessControlledBy"} & set(vendored_role(operation, path, models) or {})
+                 or path not in pipelines and passed_elsewhere(operation, path, served, models, passed)]:
         members.pop(path)
     if not members:
         raise ValueError(f"{operation}: no request member names a role; read it by hand (BY_HAND), name the member "
@@ -951,19 +968,19 @@ def entry_for(operation: str, passed_to: list[str], models: dict[str, dict],
             role.update(pipelines[path])
             roles.append(role)
             continue
-        if len(served) == 1:
-            role["passedTo"] = served[0]
-        elif served:
+        if served:
             vendored = vendored_service(operation, path, served, models, passed)
-            if vendored is None:
+            if vendored is None and len(served) > 1:
                 raise ValueError(f"{operation}: the role at {path} can go to any of {served}; "
                                  f"say which in a vendored role source (ROLE_SOURCES)")
-            role["passedTo"] = vendored
+            role["passedTo"] = vendored or served[0]
         vendored = vendored_role(operation, path, models) or {}
         if members[path] or vendored.get("byName"):
             role["byName"] = True
         if vendored.get("instanceProfile") or vendored.get("namesInstanceProfile"):
             role["instanceProfile"] = True
+        if vendored.get("namesTaskDefinition"):
+            role["taskDefinition"] = True
         role.update(fields.get(path, {}))
         roles.append(role)
     return {"passedTo": passed_to, "roles": roles}
@@ -1134,8 +1151,11 @@ def validate(document: dict) -> list[str]:
             if service is not None and service not in passed_to:
                 problems.append(f"{operation}: the role at {path} goes to {service}, which the reference "
                                 f"does not name")
-            if (set(role) - {"member", "passedTo", "byName", "instanceProfile", "openApi", "payload", "pipeline"}
+            if (set(role) - {"member", "passedTo", "byName", "instanceProfile", "taskDefinition", "openApi", "payload",
+                             "pipeline"}
                     or role.get("byName", True) is not True or role.get("instanceProfile", True) is not True
+                    or role.get("taskDefinition", True) is not True
+                    or ("instanceProfile" in role and "taskDefinition" in role)
                     or role.get("payload", True) is not True
                     or not isinstance(role.get("openApi", {}), dict)):
                 problems.append(f"{operation}: the role at {path} carries an unknown field")

@@ -15,7 +15,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
-import java.util.function.Function;
+import java.util.function.BiFunction;
 import java.util.function.UnaryOperator;
 import java.util.regex.Pattern;
 
@@ -62,11 +62,12 @@ import java.util.regex.Pattern;
  *
  * <p>An ECS request that starts tasks from a task definition passes the definition's task role and
  * task execution role: the ECS developer guide has the role EventBridge runs scheduled tasks with
- * hold {@code iam:PassRole} "for each task execution role, task role, or task role override". A role
- * override is checked as well, not instead, since Floci runs a task with its definition's task role.
- * ECS infrastructure roles go to {@code ecs.amazonaws.com} ("To use an ECS infrastructure IAM role,
- * you must grant your user permission to pass the role to Amazon ECS"), task roles to
- * {@code ecs-tasks.amazonaws.com}.
+ * hold {@code iam:PassRole} "for each task execution role, task role, or task role override". The
+ * table reads that member as naming a task definition ({@code taskDefinition}), as the vendored ECS
+ * role source gives it, and its overrides as well, not instead, since Floci runs a task with its
+ * definition's task role. Each role goes to the service the trust policies on its guide page name:
+ * {@code ecs.amazonaws.com} for an infrastructure, load balancer or lifecycle hook role,
+ * {@code ecs-tasks.amazonaws.com} for a task role.
  *
  * <p>EKS's cluster, node group, Fargate profile, add-on and Pod Identity association roles are read from the
  * table, a cluster's {@code roleArn} going to {@code eks.amazonaws.com} and its EKS Auto Mode
@@ -130,8 +131,7 @@ import java.util.regex.Pattern;
  *
  * <p>A Service Catalog launch constraint names its launch role in its parameters document, by
  * {@code RoleArn} or by {@code LocalRoleName}, which names the role without its path, so it is checked on
- * the ARN IAM holds the role under. An SWF decision that starts a workflow execution names its Lambda role
- * in the attributes its {@code decisionType} names.
+ * the ARN IAM holds the role under.
  */
 final class PassedRoles {
 
@@ -147,15 +147,12 @@ final class PassedRoles {
     private static final Pattern ROLE_ARN = Pattern.compile("^arn:[a-z0-9-]+:iam::\\d{12}:role/.+");
 
     private static final String EC2 = ServicePrincipals.of("ec2");
-    private static final String ECS = ServicePrincipals.of("ecs");
-    private static final String ECS_TASKS = ServicePrincipals.of("ecs-tasks");
     private static final String CLOUDFORMATION = ServicePrincipals.of("cloudformation");
     private static final String AUTOSCALING = ServicePrincipals.of("autoscaling");
     private static final String RDS = ServicePrincipals.of("rds");
     private static final String SNS = ServicePrincipals.of("sns");
     private static final String LOGS = ServicePrincipals.of("logs");
     private static final String SERVICE_CATALOG = ServicePrincipals.of("servicecatalog");
-    private static final String SWF = ServicePrincipals.of("swf");
 
     /** The topic attributes that name a delivery status role, a success and a failure one per kind of endpoint. */
     private static final Set<String> SNS_TOPIC_ROLES = Set.of(
@@ -169,10 +166,6 @@ final class PassedRoles {
     private static final Set<String> SNS_SMS_ROLES = Set.of("DeliveryStatusIAMRole");
     private static final String SUBSCRIPTION_FILTER_POLICY = "SUBSCRIPTION_FILTER_POLICY";
     private static final String LAUNCH_CONSTRAINT = "LAUNCH";
-    /** The SWF decisions that start a workflow execution, and the member each carries its attributes in. */
-    private static final Map<String, String> SWF_EXECUTION_DECISIONS = Map.of(
-            "ContinueAsNewWorkflowExecution", "continueAsNewWorkflowExecutionDecisionAttributes",
-            "StartChildWorkflowExecution", "startChildWorkflowExecutionDecisionAttributes");
 
     /** The option setting SQL Server's backup and audit options take their role in. */
     private static final String OPTION_ROLE_SETTING = "IAM_ROLE_ARN";
@@ -260,9 +253,6 @@ final class PassedRoles {
      */
     static List<PassedRole> byHand(String action, ContainerRequestContext ctx, Lookups lookups) {
         return switch (action) {
-            case "ecs:RegisterTaskDefinition", "ecs:RunTask", "ecs:StartTask", "ecs:CreateService", "ecs:UpdateService",
-                 "ecs:CreateTaskSet", "ecs:CreateCapacityProvider", "ecs:UpdateCapacityProvider" ->
-                    byHandOfBody(action, jsonBody(ctx), lookups);
             case "eks:CreateAccessEntry" -> eksNodeAccessEntry(jsonBody(ctx));
             case "cloudformation:CreateStackSet", "cloudformation:UpdateStackSet" -> {
                 Map<String, String> form = IamConditionContextResolver.formParameters(ctx);
@@ -284,7 +274,6 @@ final class PassedRoles {
             case "logs:PutAccountPolicy" -> subscriptionFilterPolicyRole(jsonBody(ctx));
             case "servicecatalog:CreateConstraint" -> launchConstraintRoles(jsonBody(ctx), lookups, false);
             case "servicecatalog:UpdateConstraint" -> launchConstraintRoles(jsonBody(ctx), lookups, true);
-            case "swf:RespondDecisionTaskCompleted" -> swfDecisionRoles(jsonBody(ctx));
             default -> null;
         };
     }
@@ -292,17 +281,11 @@ final class PassedRoles {
     /**
      * The roles a JSON request for an operation read here passes, for one that is not an HTTP request of its own (a
      * state machine's task to its integrated service), read from the members a direct request's are read from: the
-     * same body for an ECS request, and for a CloudFormation StackSet request the members its form parameters carry.
+     * members a CloudFormation StackSet request's form parameters carry.
      * Null for any other operation.
      */
     private static List<PassedRole> byHandOfBody(String operation, JsonNode body, Lookups lookups) {
         return switch (operation) {
-            case "ecs:RegisterTaskDefinition" -> ecsTaskDefinition(body, lookups);
-            case "ecs:RunTask", "ecs:StartTask" -> ecsTask(body, lookups);
-            case "ecs:CreateService", "ecs:UpdateService" -> ecsService(body, lookups);
-            case "ecs:CreateTaskSet" -> ecsTaskDefinitionRoles(body, lookups);
-            case "ecs:CreateCapacityProvider", "ecs:UpdateCapacityProvider" ->
-                    ecsRoles(values(body, "managedInstancesProvider", "infrastructureRoleArn"), ECS, lookups);
             case "cloudformation:CreateStackSet", "cloudformation:UpdateStackSet" ->
                     stackSetAdministrationRole(text(body, "AdministrationRoleARN"), text(body, "PermissionModel"),
                             text(body, "StackSetName"), lookups, "cloudformation:UpdateStackSet".equals(operation));
@@ -321,17 +304,18 @@ final class PassedRoles {
             return List.of();
         }
         UnaryOperator<String> named = name -> lookups.heldRoleArn(name).orElseGet(() -> lookups.roleArn(name));
-        Function<String, List<String>> profiles = profile -> instanceProfileRoles(lookups, profile);
+        BiFunction<PassedRoleMembers.Member, String, List<String>> held = (member, value) -> heldRoles(lookups, member,
+                value, named);
         Map<String, String> form = IamConditionContextResolver.formParameters(ctx);
         JsonNode body = form.isEmpty() ? jsonBody(ctx) : null;
         // An OpenAPI definition is read from the body's text, JSON or YAML, as the service importing it takes it.
         String raw = form.isEmpty() && members.stream().anyMatch(member -> member.openApi() != null)
                 ? IamConditionContextResolver.bodyText(ctx) : null;
         if (form.isEmpty() && body == null && raw == null) {
-            return fromXml(members, IamConditionContextResolver.bodyText(ctx), named, profiles);
+            return fromXml(members, IamConditionContextResolver.bodyText(ctx), named, held);
         }
         return fromTable(members, form, body, raw, raw == null ? List.of() : lookups.openApiDefinitions(operation, raw),
-                named, profiles);
+                named, held);
     }
 
     /**
@@ -342,7 +326,8 @@ final class PassedRoles {
      * when the body does not parse, which its operation refuses.
      */
     private static List<PassedRole> fromXml(List<PassedRoleMembers.Member> members, String xml,
-                                            UnaryOperator<String> named, Function<String, List<String>> profiles) {
+                                            UnaryOperator<String> named,
+                                            BiFunction<PassedRoleMembers.Member, String, List<String>> held) {
         Map<PassedRoleMembers.Member, String> paths = new LinkedHashMap<>();
         for (PassedRoleMembers.Member member : members) {
             // A pipeline configuration comes in a JSON body, never an XML one.
@@ -357,7 +342,7 @@ final class PassedRoles {
         List<PassedRole> passed = new ArrayList<>();
         paths.forEach((member, path) -> {
             List<String> values = read.getOrDefault(path, List.of()).stream().map(String::strip).toList();
-            passed.addAll(memberRoles(member, values, named, profiles));
+            passed.addAll(memberRoles(member, values, named, held));
         });
         return passed;
     }
@@ -403,7 +388,8 @@ final class PassedRoles {
         return members == null ? List.of() : fromTable(members, Map.of(), body, raw,
                 raw == null ? List.of() : lookups.openApiDefinitions(operation, raw),
                 name -> lookups.heldRoleArn(name).orElseGet(() -> lookups.roleArn(name)),
-                profile -> instanceProfileRoles(lookups, profile));
+                (member, value) -> heldRoles(lookups, member, value,
+                        name -> lookups.heldRoleArn(name).orElseGet(() -> lookups.roleArn(name))));
     }
 
     /**
@@ -415,7 +401,8 @@ final class PassedRoles {
      */
     private static List<PassedRole> fromTable(List<PassedRoleMembers.Member> members, Map<String, String> form,
                                               JsonNode body, String raw, List<String> served,
-                                              UnaryOperator<String> named, Function<String, List<String>> profiles) {
+                                              UnaryOperator<String> named,
+                                              BiFunction<PassedRoleMembers.Member, String, List<String>> held) {
         List<PassedRole> passed = new ArrayList<>();
         boolean servedRead = false;
         for (PassedRoleMembers.Member member : members) {
@@ -454,23 +441,24 @@ final class PassedRoles {
             } else {
                 collect(body, member.steps(), 0, roles);
             }
-            passed.addAll(memberRoles(member, roles, named, profiles));
+            passed.addAll(memberRoles(member, roles, named, held));
         }
         return new ArrayList<>(new LinkedHashSet<>(passed));
     }
 
     /**
-     * The roles a member's values pass, to the service the table gives it: a member naming an instance profile passes
-     * the roles of the profile each value names, by its name or its ARN, as {@code profiles} finds them; one taking a
-     * role by name the role {@code named} gives for a name; any other the role ARNs it holds.
+     * The roles a member's values pass, to the service the table gives it: a member naming an instance profile or a
+     * task definition passes the roles of the one each value names, as {@code held} finds them; one taking a role by
+     * name the role {@code named} gives for a name; any other the role ARNs it holds.
      */
     private static List<PassedRole> memberRoles(PassedRoleMembers.Member member, List<String> values,
-                                                UnaryOperator<String> named, Function<String, List<String>> profiles) {
+                                                UnaryOperator<String> named,
+                                                BiFunction<PassedRoleMembers.Member, String, List<String>> held) {
         List<String> roles;
-        if (member.instanceProfile()) {
+        if (member.instanceProfile() || member.taskDefinition()) {
             roles = new ArrayList<>();
-            for (String profile : values) {
-                roles.addAll(profiles.apply(profile));
+            for (String value : values) {
+                roles.addAll(held.apply(member, value));
             }
         } else {
             roles = member.byName() ? heldOrNamedRoles(values, named) : values;
@@ -729,25 +717,6 @@ final class PassedRoles {
         return passed(roles, SERVICE_CATALOG);
     }
 
-    /**
-     * The roles of the decisions that start a workflow execution, each read from the attributes its
-     * {@code decisionType} names, as the SWF handler reads a decision.
-     */
-    private static List<PassedRole> swfDecisionRoles(JsonNode body) {
-        JsonNode decisions = body == null ? null : body.get("decisions");
-        if (decisions == null || !decisions.isArray()) {
-            return List.of();
-        }
-        List<String> roles = new ArrayList<>();
-        for (JsonNode decision : decisions) {
-            String attributes = SWF_EXECUTION_DECISIONS.get(JsonNodes.asText(decision.path("decisionType"), ""));
-            if (attributes != null) {
-                roles.addAll(values(decision, attributes, "lambdaRole"));
-            }
-        }
-        return passed(roles, SWF);
-    }
-
     /** The JSON document a string member holds; null when the member holds no JSON. */
     private static JsonNode embeddedJson(JsonNode member) {
         if (member == null || !member.isString()) {
@@ -760,60 +729,6 @@ final class PassedRoles {
             LOG.debugv(e, "Embedded document is not JSON, so it passes no role");
             return null;
         }
-    }
-
-    private static List<PassedRole> ecsTaskDefinition(JsonNode body, Lookups lookups) {
-        List<String> roles = new ArrayList<>(values(body, "taskRoleArn"));
-        roles.addAll(values(body, "executionRoleArn"));
-        return ecsRoles(roles, ECS_TASKS, lookups);
-    }
-
-    /** RunTask and StartTask: the task definition's roles and its overrides to the task, and the volumes' infrastructure role. */
-    private static List<PassedRole> ecsTask(JsonNode body, Lookups lookups) {
-        List<String> taskRoles = new ArrayList<>(taskDefinitionRoles(body, lookups));
-        taskRoles.addAll(values(body, "overrides", "taskRoleArn"));
-        taskRoles.addAll(values(body, "overrides", "executionRoleArn"));
-        List<PassedRole> passed = new ArrayList<>(ecsRoles(taskRoles, ECS_TASKS, lookups));
-        passed.addAll(ecsRoles(values(body, "volumeConfigurations", "[]", "managedEBSVolume", "roleArn"), ECS, lookups));
-        return passed;
-    }
-
-    /** CreateService and UpdateService: the task definition's roles, and the infrastructure roles the service uses. */
-    private static List<PassedRole> ecsService(JsonNode body, Lookups lookups) {
-        List<String> infrastructure = new ArrayList<>(values(body, "role"));
-        infrastructure.addAll(values(body, "loadBalancers", "[]", "advancedConfiguration", "roleArn"));
-        infrastructure.addAll(values(body, "deploymentConfiguration", "lifecycleHooks", "[]", "roleArn"));
-        infrastructure.addAll(values(body, "serviceConnectConfiguration", "services", "[]", "tls", "roleArn"));
-        infrastructure.addAll(values(body, "volumeConfigurations", "[]", "managedEBSVolume", "roleArn"));
-        infrastructure.addAll(values(body, "vpcLatticeConfigurations", "[]", "roleArn"));
-        List<PassedRole> passed = new ArrayList<>(ecsTaskDefinitionRoles(body, lookups));
-        passed.addAll(ecsRoles(infrastructure, ECS, lookups));
-        return passed;
-    }
-
-    private static List<PassedRole> ecsTaskDefinitionRoles(JsonNode body, Lookups lookups) {
-        return ecsRoles(taskDefinitionRoles(body, lookups), ECS_TASKS, lookups);
-    }
-
-    /** The roles of the task definition the request names; none when it names none. */
-    private static List<String> taskDefinitionRoles(JsonNode body, Lookups lookups) {
-        List<String> reference = values(body, "taskDefinition");
-        return reference.isEmpty() || reference.get(0).isBlank()
-                ? List.of() : lookups.taskDefinitionRoles(reference.get(0));
-    }
-
-    /**
-     * ECS takes a role by its name as well as by its ARN ({@code taskRoleArn} is "The short name or
-     * full Amazon Resource Name (ARN) of the IAM role"), and a name is the role in the request's account.
-     */
-    private static List<PassedRole> ecsRoles(List<String> roles, String service, Lookups lookups) {
-        List<String> arns = new ArrayList<>();
-        for (String role : roles) {
-            if (!role.isBlank()) {
-                arns.add(AwsArnUtils.looksLikeArn(role) ? role : lookups.roleArn(role));
-            }
-        }
-        return passed(arns, service);
     }
 
     /** An EKS access entry's principal, when its type is one whose nodes run as that role. */
@@ -1003,6 +918,20 @@ final class PassedRoles {
     /** The roles of the instance profile {@code profile}, given by its name or its ARN. */
     private static List<PassedRole> fromInstanceProfile(Lookups lookups, String profile) {
         return passed(instanceProfileRoles(lookups, profile), EC2);
+    }
+
+    /**
+     * The roles the resource a member's {@code value} names holds: an instance profile's, by its name or its ARN, or a
+     * task definition's, which takes a role by its name as well ("The short name or full Amazon Resource Name (ARN) of
+     * the IAM role"), a name being the role {@code named} gives for it.
+     */
+    private static List<String> heldRoles(Lookups lookups, PassedRoleMembers.Member member, String value,
+                                          UnaryOperator<String> named) {
+        if (!member.taskDefinition()) {
+            return instanceProfileRoles(lookups, value);
+        }
+        return value == null || value.isBlank() ? List.of()
+                : heldOrNamedRoles(lookups.taskDefinitionRoles(value), named);
     }
 
     /** The role ARNs of the instance profile {@code profile}, given by its name or its ARN; none for no profile. */
