@@ -101,10 +101,11 @@ import java.util.regex.Pattern;
  *
  * <p>A CloudFormation stack's service role is checked where a request names it, and not on later
  * operations that reuse it: CloudFormation "uses this role even if the users don't have permission
- * to pass it". A self-managed StackSet that names no administration role passes the default one:
- * "Even when you don't specify the AdministrationRoleARN parameter, the IAM principal calling
- * CreateStackSet or UpdateStackSet must have iam:PassRole permission for the
- * AWSCloudFormationStackSetAdministrationRole role."
+ * to pass it". A self-managed StackSet that names no administration role passes the default one, as the table reads
+ * it from the vendored CloudFormation role source: "Even when you don't specify the AdministrationRoleARN parameter,
+ * the IAM principal calling CreateStackSet or UpdateStackSet must have iam:PassRole permission for the
+ * AWSCloudFormationStackSetAdministrationRole role." An update goes by the StackSet's own permission model, which
+ * Floci keeps whatever the request names, and one of a StackSet that does not exist passes nothing.
  *
  * <p>A Redshift request's roles are read from the table, which passes the roles it associates with a cluster to
  * {@code redshift.amazonaws.com} and, as the vendored Redshift role source gives them, not the roles it
@@ -153,15 +154,10 @@ final class PassedRoles {
     /** An IAM role ARN, the only resource {@code iam:PassRole} acts on. */
     private static final Pattern ROLE_ARN = Pattern.compile("^arn:[a-z0-9-]+:iam::\\d{12}:role/.+");
 
-    private static final String CLOUDFORMATION = ServicePrincipals.of("cloudformation");
     private static final String RDS = ServicePrincipals.of("rds");
-
 
     /** The option setting SQL Server's backup and audit options take their role in. */
     private static final String OPTION_ROLE_SETTING = "IAM_ROLE_ARN";
-
-    private static final String STACK_SET_ADMINISTRATION_ROLE = "AWSCloudFormationStackSetAdministrationRole";
-    private static final String SERVICE_MANAGED = "SERVICE_MANAGED";
 
     /** A role a request passes, and the service principal it is passed to; null when AWS names none. */
     record PassedRole(String roleArn, String passedToService) {
@@ -175,9 +171,6 @@ final class PassedRoles {
 
         /** The task role and task execution role of the ECS task definition {@code reference} names. */
         List<String> taskDefinitionRoles(String reference);
-
-        /** The permission model of the StackSet named {@code stackSetName}; empty when there is none. */
-        Optional<String> stackSetPermissionModel(String stackSetName);
 
         /**
          * The instance profile, by its ARN or else its name, of the launch template version an Auto Scaling
@@ -209,8 +202,8 @@ final class PassedRoles {
 
         /**
          * What the member {@code member} of the resource a request for {@code operation} names {@code resource} holds,
-         * as a Service Catalog constraint holds its type; empty when there is no such resource or it holds nothing
-         * there.
+         * as a Service Catalog constraint holds its type and a StackSet its permission model; empty when there is no
+         * such resource or it holds nothing there.
          */
         Optional<String> held(String operation, String resource, String member);
 
@@ -244,27 +237,7 @@ final class PassedRoles {
      */
     static List<PassedRole> byHand(String action, ContainerRequestContext ctx, Lookups lookups) {
         return switch (action) {
-            case "cloudformation:CreateStackSet", "cloudformation:UpdateStackSet" -> {
-                Map<String, String> form = IamConditionContextResolver.formParameters(ctx);
-                yield stackSetAdministrationRole(form.get("AdministrationRoleARN"), form.get("PermissionModel"),
-                        form.get("StackSetName"), lookups, "cloudformation:UpdateStackSet".equals(action));
-            }
             case "rds:ModifyOptionGroup" -> optionGroupRoles(ctx);
-            default -> null;
-        };
-    }
-
-    /**
-     * The roles a JSON request for an operation read here passes, for one that is not an HTTP request of its own (a
-     * state machine's task to its integrated service), read from the members a direct request's are read from: the
-     * members a CloudFormation StackSet request's form parameters carry.
-     * Null for any other operation.
-     */
-    private static List<PassedRole> byHandOfBody(String operation, JsonNode body, Lookups lookups) {
-        return switch (operation) {
-            case "cloudformation:CreateStackSet", "cloudformation:UpdateStackSet" ->
-                    stackSetAdministrationRole(text(body, "AdministrationRoleARN"), text(body, "PermissionModel"),
-                            text(body, "StackSetName"), lookups, "cloudformation:UpdateStackSet".equals(operation));
             default -> null;
         };
     }
@@ -350,17 +323,12 @@ final class PassedRoles {
 
     /**
      * The roles a JSON request for {@code operation} passes, for a call that is not an HTTP request of its own (a
-     * state machine's task to its integrated service), read as a direct request's are: by hand for the operations
-     * {@link #byHandOfBody} reads, and otherwise from the members the table gives the operation, a role given by name
-     * being the one IAM holds under it, or else the one the name gives in the account, and an instance profile
-     * passing the roles it holds. Any other operation whose roles are read by hand here, from a request of its own,
-     * is not read so, and fails.
+     * state machine's task to its integrated service), read as a direct request's are: from the members the table
+     * gives the operation, a role given by name being the one IAM holds under it, or else the one the name gives in
+     * the account, and an instance profile passing the roles it holds. An operation whose roles are read by hand
+     * here, from a request of its own, is not read so, and fails.
      */
     static List<PassedRole> ofBody(String operation, JsonNode body, Lookups lookups) {
-        List<PassedRole> byHand = byHandOfBody(operation, body, lookups);
-        if (byHand != null) {
-            return byHand;
-        }
         if (PassedRoleMembers.table().byHand().contains(operation)) {
             throw new IllegalArgumentException(operation + " passes roles read by hand, from a request of its own");
         }
@@ -433,6 +401,11 @@ final class PassedRoles {
             } else {
                 collect(body, member.steps(), 0, roles);
             }
+            if (member.fallback() != null && roles.stream().allMatch(role -> blankToNull(role) == null)) {
+                passed.addAll(passed(defaultRoles(operation, member, form, body, lookups),
+                        member.passedTo() == null ? null : ServicePrincipals.of(member.passedTo())));
+                continue;
+            }
             passed.addAll(memberRoles(member, roles, named, held));
         }
         return new ArrayList<>(new LinkedHashSet<>(passed));
@@ -501,18 +474,67 @@ final class PassedRoles {
      */
     private static boolean whenHolds(String operation, PassedRoleMembers.Member member, Map<String, String> form,
                                      JsonNode body, Lookups lookups) {
-        String resource = member.heldBy() == null ? null : topLevel(member.heldBy(), form, body);
-        if (member.heldBy() != null && (resource == null || resource.isBlank())) {
+        if (member.when().isEmpty()) {
+            return true;
+        }
+        Optional<Map<String, String>> held = heldValues(operation, member, member.when().keySet(), form, body, lookups);
+        if (held.isEmpty()) {
             return false;
         }
         for (Map.Entry<String, Set<String>> condition : member.when().entrySet()) {
-            String held = resource != null ? lookups.held(operation, resource, condition.getKey()).orElse(null)
-                    : topLevel(condition.getKey(), form, body);
-            if (held == null || condition.getValue().stream().noneMatch(held::equalsIgnoreCase)) {
+            String value = held.get().get(condition.getKey());
+            if (value == null || condition.getValue().stream().noneMatch(value::equalsIgnoreCase)) {
                 return false;
             }
         }
         return true;
+    }
+
+    /**
+     * The value each of {@code names} holds for a member's condition or default: the request's own, read from the
+     * form or the JSON body, or, for a member with {@code heldBy}, the one of the resource the request names there, as
+     * an update of a launch constraint goes by the constraint's type; null for a name holding none, or a resource that
+     * does not exist. Empty when the member has {@code heldBy} and the request names no resource there. Each caller
+     * matches the values its own way.
+     */
+    private static Optional<Map<String, String>> heldValues(String operation, PassedRoleMembers.Member member,
+                                                            Set<String> names, Map<String, String> form,
+                                                            JsonNode body, Lookups lookups) {
+        String resource = member.heldBy() == null ? null : blankToNull(topLevel(member.heldBy(), form, body));
+        if (member.heldBy() != null && resource == null) {
+            return Optional.empty();
+        }
+        Map<String, String> values = new LinkedHashMap<>();
+        for (String name : names) {
+            values.put(name, resource != null ? lookups.held(operation, resource, name).orElse(null)
+                    : topLevel(name, form, body));
+        }
+        return Optional.of(values);
+    }
+
+    /**
+     * The role a member's default passes where the request names none at the member: none while a member of the
+     * request the default gives holds one of its values, read on an update from the resource the request names in the
+     * member's {@code heldBy} instead ({@link #heldValues}), and none when there is no such resource. A value is matched
+     * as given, so one in another case still passes the role, where a condition's is matched in any case: either way
+     * the role is checked rather than skipped on a spelling.
+     */
+    private static List<String> defaultRoles(String operation, PassedRoleMembers.Member member,
+                                             Map<String, String> form, JsonNode body, Lookups lookups) {
+        PassedRoleMembers.Default fallback = member.fallback();
+        Optional<Map<String, String>> held = heldValues(operation, member, fallback.unlessHolds().keySet(), form, body,
+                lookups);
+        if (held.isEmpty()) {
+            return List.of();
+        }
+        for (Map.Entry<String, Set<String>> unless : fallback.unlessHolds().entrySet()) {
+            String value = held.get().get(unless.getKey());
+            // A resource the request names that does not exist passes nothing.
+            if ((value == null && member.heldBy() != null) || (value != null && unless.getValue().contains(value))) {
+                return List.of();
+            }
+        }
+        return List.of(lookups.roleArn(fallback.role()));
     }
 
     /**
@@ -749,31 +771,6 @@ final class PassedRoles {
     }
 
     /**
-     * The administration role a StackSet operation passes: the one it names, or else, unless the
-     * StackSet uses service-managed permissions, the default one. An update goes by the StackSet's
-     * own permission model, which Floci keeps whatever the request names, and one of a StackSet that
-     * does not exist passes nothing.
-     */
-    private static List<PassedRole> stackSetAdministrationRole(String administrationRole, String permissionModel,
-                                                               String stackSetName, Lookups lookups, boolean update) {
-        String named = blankToNull(administrationRole);
-        if (named != null) {
-            return passed(List.of(named), CLOUDFORMATION);
-        }
-        String model = blankToNull(permissionModel);
-        if (update) {
-            String name = blankToNull(stackSetName);
-            Optional<String> stored = name == null ? Optional.empty() : lookups.stackSetPermissionModel(name);
-            if (stored.isEmpty()) {
-                return List.of();
-            }
-            model = stored.get();
-        }
-        return SERVICE_MANAGED.equals(model)
-                ? List.of() : passed(List.of(lookups.roleArn(STACK_SET_ADMINISTRATION_ROLE)), CLOUDFORMATION);
-    }
-
-    /**
      * The role each option of a ModifyOptionGroup request takes in its {@code IAM_ROLE_ARN} setting, read
      * as the RDS handler reads {@code OptionsToInclude}: in either list form, each option from 1 up to the
      * first with no {@code OptionName}, each setting up to the first with no {@code Name}, and of an option
@@ -910,12 +907,6 @@ final class PassedRoles {
                 && "application".equalsIgnoreCase(mediaType.getType())
                 && ("cbor".equalsIgnoreCase(mediaType.getSubtype())
                         || "x-amz-cbor-1.1".equalsIgnoreCase(mediaType.getSubtype()));
-    }
-
-    /** The string {@code member} of {@code body}; null when it is none. */
-    private static String text(JsonNode body, String member) {
-        List<String> found = values(body, member);
-        return found.isEmpty() ? null : found.getFirst();
     }
 
     private static String blankToNull(String value) {

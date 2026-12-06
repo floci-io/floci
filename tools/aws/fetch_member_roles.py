@@ -44,6 +44,13 @@ reference cannot:
   guide's "specify a custom suffix service-linked role in the request require the iam:PassRole permission".
 - A member naming the role another operation's member does, described in the same words (`sameRoleAs`), whose
   service is the one the reference passes that operation's roles to.
+- A role the request passes where a member names none (`absentRole`), by a guide sentence naming the member, the
+  operations and the role ("Even when you don't specify the AdministrationRoleARN parameter, the IAM principal calling
+  CreateStackSet or UpdateStackSet must have iam:PassRole permission for the AWSCloudFormationStackSetAdministrationRole
+  role"), but not while another member holds a value its entry lists and says has the service make the roles itself
+  (`absentUnless`: "With service-managed permissions, StackSets automatically creates the IAM roles required"), read on
+  an update from the resource the request names (`heldBy`) where the entry says the update does not change it ("You
+  cannot modify PermissionModel if there are stack instances associated with your stack set").
 - A member holding a JSON document one of whose keys names a role (`document`): a CloudWatch Logs subscription
   filter policy's "RoleArn The ARN of an IAM role that grants CloudWatch Logs permissions to deliver ingested log
   events to the destination stream", and a Service Catalog launch constraint's `RoleArn` and `LocalRoleName`.
@@ -87,6 +94,8 @@ REPO_ROOT = Path(__file__).resolve().parents[2]
 SOURCES = REPO_ROOT / "tools/aws/sources"
 
 AUTOSCALING = "https://docs.aws.amazon.com/autoscaling/ec2/APIReference/"
+CLOUDFORMATION = "https://docs.aws.amazon.com/AWSCloudFormation/latest/APIReference/"
+CLOUDFORMATION_GUIDE = "https://docs.aws.amazon.com/AWSCloudFormation/latest/UserGuide/"
 AUTOSCALING_GUIDE = "https://docs.aws.amazon.com/autoscaling/ec2/userguide/"
 BUDGETS = "https://docs.aws.amazon.com/aws-cost-management/latest/APIReference/"
 CODEPIPELINE = "https://docs.aws.amazon.com/codepipeline/latest/APIReference/"
@@ -136,6 +145,13 @@ LAUNCH_TEMPLATE_GUIDE = {"page": AUTOSCALING_GUIDE + "us-iam-role.html",
                          "says": r"The iam:PassRole permission is needed on the IAM identity \(user or role\) that creates "
                                  r"or updates an Auto Scaling group using a launch template that specifies an instance "
                                  r"profile\."}
+STACK_SET_DEFAULT = {"page": CLOUDFORMATION_GUIDE + "stacksets-prereqs-self-managed.html",
+                     "says": r"Even when you don't specify the (?P<member>[A-Za-z]+) parameter, the IAM principal calling "
+                             r"(?P<operations>[A-Z][A-Za-z]+(?:,? (?:or )?[A-Z][A-Za-z]+)*) must have iam:PassRole "
+                             r"permission for the (?P<role>[A-Za-z0-9+=,.@_-]+) role\.",
+                     "unlessHolds": {"member": "PermissionModel", "value": "SERVICE_MANAGED", "term": "PermissionModel",
+                                     "says": r"With service-managed permissions, StackSets automatically creates the IAM "
+                                             r"roles required to deploy to accounts managed by AWS Organizations\."}}
 DECLARATIONS: dict[str, tuple[dict, ...]] = {
     "autoscaling": (
         {"operation": "CreateLaunchConfiguration", "member": "IamInstanceProfile", "reads": "namesInstanceProfile",
@@ -205,6 +221,27 @@ DECLARATIONS: dict[str, tuple[dict, ...]] = {
          "guide": {"page": BUDGETS + "API_budgets_IamActionDefinition.html",
                    "entry": "awscostmanagement-Type-budgets_IamActionDefinition-PolicyArn",
                    "says": r"The Amazon Resource Name \(ARN\) of the policy to be attached\."}},
+    ),
+    "cloudformation": (
+        *({"operation": operation, "member": "AdministrationRoleARN", "reads": "namesRole",
+           "page": CLOUDFORMATION + f"API_{operation}.html", "term": "AdministrationRoleARN",
+           "says": r"Specify an IAM role only if you are using customized administrator roles to control which users or "
+                   r"groups can manage specific StackSets within the same administrator account\.",
+           "default": STACK_SET_DEFAULT,
+           # An update goes by the StackSet's own permission model, which it does not change.
+           **({"heldBy": {"member": "StackSetName", "page": CLOUDFORMATION + "API_UpdateStackSet.html",
+                          "term": "PermissionModel",
+                          "says": r"You cannot modify PermissionModel if there are stack instances associated with your "
+                                  r"stack set\."}} if operation == "UpdateStackSet" else {})}
+          for operation in ("CreateStackSet", "UpdateStackSet")),
+        *({"operation": operation, "member": "ExecutionRoleName", "reads": "passesNone",
+           "page": CLOUDFORMATION + f"API_{operation}.html", "term": "ExecutionRoleName",
+           "says": r"The name of the IAM execution role that CloudFormation uses for StackSet operations in your target "
+                   r"accounts\.",
+           "guide": {"page": CLOUDFORMATION_GUIDE + "stacksets-prereqs-self-managed.html",
+                     "says": r"In each target account, create a service role named AWSCloudFormationStackSetExecutionRole "
+                             r"that trusts the administrator account\."}}
+          for operation in ("CreateStackSet", "UpdateStackSet")),
     ),
     "codepipeline": (
         {"type": "ActionDeclaration", "member": "roleArn", "reads": "passesNone",
@@ -735,6 +772,27 @@ def read_member(declared: dict, fetch) -> dict:
         found.update({"appliedTo": applied["member"], "appliedToPage": applied["page"],
                       "appliedToSentence": sentence(applied["says"], shown, f"{applied['page']}'s entry "
                                                     f"{applied.get('entry', applied.get('term'))}").group(0)})
+    if "default" in declared:
+        # A role the request passes where the member names none, by a guide's sentence naming the member, the operations
+        # and the role, as CloudFormation's "Even when you don't specify the AdministrationRoleARN parameter, the IAM
+        # principal calling CreateStackSet or UpdateStackSet must have iam:PassRole permission for the
+        # AWSCloudFormationStackSetAdministrationRole role"; but not while another member holds a value its entry
+        # lists and says has the service make the roles itself (`unlessHolds`), read on an update from the resource the
+        # request names where the declaration says so (`heldBy`).
+        default, unless = declared["default"], declared["default"]["unlessHolds"]
+        said_default = sentence(default["says"], text(body(fetch(default["page"]))), default["page"])
+        if said_default.group("member") != declared["member"] \
+                or declared.get("operation") not in re.findall(r"[A-Z][A-Za-z]+", said_default.group("operations")):
+            raise ValueError(f"{default['page']}'s sentence {said_default.group(0)!r} does not name "
+                             f"{declared.get('operation')}'s {declared['member']}")
+        if unless["value"] not in listed_values(fetch(url), url, unless.get("entry"), unless.get("term")):
+            raise ValueError(f"{url}'s entry {unless.get('entry') or unless.get('term')} does not list "
+                             f"{unless['value']}")
+        shown = description(fetch(url), url, unless.get("entry"), unless.get("term"))
+        found.update({"absentRole": said_default.group("role"), "absentPage": default["page"],
+                      "absentSentence": said_default.group(0), "absentUnless": {unless["member"]: [unless["value"]]},
+                      "absentUnlessSentence": sentence(unless["says"], shown, f"{url}'s entry "
+                                                        f"{unless.get('entry', unless.get('term'))}").group(0)})
     if declared["reads"] == "sameRoleAs":
         # The member names the role another operation's member does, described in the same words, so it goes to the
         # service the reference passes that operation's roles to.
@@ -864,7 +922,7 @@ def build(namespace: str, fetch) -> dict:
         pages += [member["page"]] + [member[key] for key in ("keysPage", "guidePage", "rolePage", "whenPage",
                                                              "heldByPage", "unlessPage", "exceptPage",
                                                              "exceptGuidePage", "appliedToPage", "sameRolePage",
-                                                             "policyPage") if key in member]
+                                                             "policyPage", "absentPage") if key in member]
     pages += [preview["page"] for preview in previews]
     pages += [template["page"]] if template is not None else []
     pages += [check["page"] for check in checks]
@@ -912,6 +970,11 @@ def build(namespace: str, fetch) -> dict:
     if any("exceptRoles" in member for member in members):
         built["_source"]["note"] += (" A role a member names that the request passes no permission for, the default an "
                                      "entry names (exceptRoles).")
+    if any("absentRole" in member for member in members):
+        built["_source"]["note"] += (" A role a guide says the request passes where the member names none "
+                                     "(absentRole), but not while another member holds the value its entry says has "
+                                     "the service make the roles itself (absentUnless), read on an update from the "
+                                     "resource the request names (heldBy).")
     if any("sameRoleAs" in member for member in members):
         built["_source"]["note"] += (" A member naming the role another operation's member does, described in the same "
                                      "words (sameRoleAs).")

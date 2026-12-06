@@ -79,12 +79,22 @@ final class PassedRoleMembers {
      * {@code holder}. A member names nothing while the request names any of the members {@code unless} gives, as a
      * launch configuration made from an instance takes the instance's profile unless it names one, and passes none of
      * the service-linked roles {@code exceptRoles} names under the service-linked path of the service it goes to, as
-     * Auto Scaling's default service-linked role.
+     * Auto Scaling's default service-linked role. A member naming no role passes the one the table's {@code default}
+     * gives ({@code fallback}), as a self-managed StackSet passes its default administration role.
      */
     record Member(String path, List<Step> steps, Pattern queryKeys, String passedTo, boolean byName,
                   boolean instanceProfile, boolean taskDefinition, OpenApi openApi, boolean payload,
                   Pipeline pipeline, Map<String, Set<String>> when, String heldBy, List<DocumentKey> document,
-                  boolean instance, Set<String> unless, Set<String> exceptRoles, LaunchTemplate launchTemplate) {
+                  boolean instance, Set<String> unless, Set<String> exceptRoles, LaunchTemplate launchTemplate,
+                  Default fallback) {
+    }
+
+    /**
+     * The role, by its name in the request's account, a request passes where a member names none, but not while a
+     * member of the request {@code unlessHolds} gives holds one of its values, or, for a member with {@code heldBy},
+     * while the resource the request names there holds one, and none when there is no such resource.
+     */
+    record Default(String role, Map<String, Set<String>> unlessHolds) {
     }
 
     /**
@@ -183,6 +193,7 @@ final class PassedRoleMembers {
         JsonNode openApi = role.path("openApi");
         JsonNode pipeline = role.path("pipeline");
         JsonNode template = role.path("launchTemplate");
+        JsonNode fallback = role.path("default");
         // A form carries no OpenAPI definition and no pipeline configuration.
         Pattern queryKeys = openApi.isObject() || pipeline.isObject() ? null : queryKeys(steps);
         if (template.isObject() && queryKeys != null) {
@@ -202,7 +213,9 @@ final class PassedRoleMembers {
                 texts(role.path("unless")), texts(role.path("exceptRoles")),
                 template.isObject() ? new LaunchTemplate(JsonNodes.asText(template.path("id")),
                         JsonNodes.asText(template.path("name")), JsonNodes.asText(template.path("version")),
-                        JsonNodes.asText(template.path("appliedTo"), null)) : null);
+                        JsonNodes.asText(template.path("appliedTo"), null)) : null,
+                fallback.isObject() ? new Default(JsonNodes.asText(fallback.path("role")),
+                        when(fallback.path("unlessHolds"))) : null);
     }
 
     /** The texts a list holds; none for no list. */

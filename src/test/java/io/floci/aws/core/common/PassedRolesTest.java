@@ -99,15 +99,6 @@ class PassedRolesTest {
         }
 
         @Override
-        public Optional<String> stackSetPermissionModel(String stackSetName) {
-            return switch (stackSetName) {
-                case "own-set" -> Optional.of("SELF_MANAGED");
-                case "org-set" -> Optional.of("SERVICE_MANAGED");
-                default -> Optional.empty();
-            };
-        }
-
-        @Override
         public String roleArn(String roleName) {
             return ROLES + roleName;
         }
@@ -119,13 +110,12 @@ class PassedRolesTest {
 
         @Override
         public Optional<String> held(String operation, String resource, String member) {
-            if (!"Type".equals(member)) {
-                return Optional.empty();
-            }
-            return switch (resource) {
-                case "cons-launch" -> Optional.of("LAUNCH");
-                case "cons-lowercase" -> Optional.of("launch");
-                case "cons-notify" -> Optional.of("NOTIFICATION");
+            return switch (member + " " + resource) {
+                case "Type cons-launch" -> Optional.of("LAUNCH");
+                case "Type cons-lowercase" -> Optional.of("launch");
+                case "Type cons-notify" -> Optional.of("NOTIFICATION");
+                case "PermissionModel own-set" -> Optional.of("SELF_MANAGED");
+                case "PermissionModel org-set" -> Optional.of("SERVICE_MANAGED");
                 default -> Optional.empty();
             };
         }
@@ -303,6 +293,9 @@ class PassedRolesTest {
                 form("StackSetName=new&PermissionModel=SERVICE_MANAGED"), LOOKUPS));
         assertEquals(List.of(passed("admin", CLOUDFORMATION)), PassedRoles.of("cloudformation:CreateStackSet",
                 form("StackSetName=new&AdministrationRoleARN=" + ROLES + "admin"), LOOKUPS));
+        // The execution role is one of the target accounts', "that trusts the administrator account".
+        assertEquals(List.of(defaultRole), PassedRoles.of("cloudformation:CreateStackSet",
+                form("StackSetName=new&ExecutionRoleName=exec"), LOOKUPS));
 
         // An update goes by the StackSet's own permission model, which a PermissionModel it names doesn't change.
         assertEquals(List.of(defaultRole), PassedRoles.of("cloudformation:UpdateStackSet", form("StackSetName=own-set"), LOOKUPS));

@@ -73,11 +73,6 @@ class PassedRoleMembersTest {
         }
 
         @Override
-        public Optional<String> stackSetPermissionModel(String stackSetName) {
-            return Optional.empty();
-        }
-
-        @Override
         public Optional<String> held(String operation, String resource, String member) {
             return resource.startsWith(HOLDS) ? Optional.of(resource.substring(HOLDS.length())) : Optional.empty();
         }
@@ -357,12 +352,13 @@ class PassedRoleMembersTest {
 
     /**
      * The members of the request the member's condition reads, each holding one of its values, or, for a member read
-     * beside a resource ({@code heldBy}), the member naming the resource {@link #HOLDS} that value.
+     * beside a resource ({@code heldBy}), the member naming the resource {@link #HOLDS} that value. A member whose
+     * resource only its default reads ({@code fallback}) needs none to read the role it names.
      */
     private static Map<String, String> conditions(Member member) {
         Map<String, String> conditions = new LinkedHashMap<>();
         member.when().forEach((name, values) -> conditions.put(name, values.iterator().next()));
-        if (member.heldBy() != null) {
+        if (member.heldBy() != null && !conditions.isEmpty()) {
             return Map.of(member.heldBy(), HOLDS + conditions.values().iterator().next());
         }
         return conditions;
