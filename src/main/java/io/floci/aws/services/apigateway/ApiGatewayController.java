@@ -1338,8 +1338,10 @@ public class ApiGatewayController {
                     SmithyValidationErrors.notInEnum(resourceOwner, "resourceOwner", owners));
         }
         String region = regionResolver.resolveRegion(headers);
-        PaginatedResult<CustomDomain> page =
-                service.getDomainNamePage(region, pageLimit(limit), requestedPosition(position, uriInfo));
+        // Cross-account private domain sharing is not modeled by this service.
+        boolean includeOwnedDomains = !"OTHER_ACCOUNTS".equals(resourceOwner);
+        PaginatedResult<CustomDomain> page = service.getDomainNamePage(
+                region, pageLimit(limit), requestedPosition(position, uriInfo), includeOwnedDomains);
         return pageResponse(page, domain -> toDomainNode(region, domain));
     }
 

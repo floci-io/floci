@@ -3070,8 +3070,10 @@ public class ApiGatewayService implements ResourceProvider, Resettable, PassedRo
         return domainStore.scan(k -> k.startsWith(prefix));
     }
 
-    public PaginatedResult<CustomDomain> getDomainNamePage(String region, Integer limit, String position) {
-        return pageById(getDomainNames(region), CustomDomain::getDomainName, limit, position);
+    public PaginatedResult<CustomDomain> getDomainNamePage(String region, Integer limit, String position,
+                                                           boolean includeOwnedDomains) {
+        List<CustomDomain> domains = includeOwnedDomains ? getDomainNames(region) : List.of();
+        return pageById(domains, CustomDomain::getDomainName, limit, position);
     }
 
     public void deleteDomainName(String region, String domainName) {
