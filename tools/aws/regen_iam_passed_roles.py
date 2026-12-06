@@ -177,11 +177,6 @@ BY_HAND = {
     "rds:ModifyOptionGroup": "the role each option takes in its IAM_ROLE_ARN setting",
 }
 
-BY_HAND.update({
-    "logs:PutAccountPolicy": "the role a subscription filter policy's document names",
-    "servicecatalog:CreateConstraint": "a launch constraint's role, from its parameters document",
-    "servicecatalog:UpdateConstraint": "a launch constraint's role, by the type the constraint holds",
-})
 
 NO_ROLE_MEMBER = "no member of the request names a role"
 # For an operation no botocore release models, as a legacy one the SDKs dropped.
@@ -789,13 +784,37 @@ def vendored_role(operation: str, path: str, models: dict[str, dict]) -> dict | 
     return None
 
 
+def vendored_document(operation: str, path: str, models: dict[str, dict]) -> dict[str, bool]:
+    """The keys of the JSON document the member at `path` holds that name a role, by the namespace's vendored role
+    source (`document`), each with whether it takes the role by name, as a key named for a role's name does: a
+    launch constraint's `Parameters` names its launch role by `RoleArn` or by `LocalRoleName`. Empty for a member
+    naming a role itself, which a member holding a document cannot be, so the member must be a string."""
+    name = operation.split(":", 1)[1]
+    found: dict[str, bool] = {}
+    for model in models.values():
+        walked = _walk(model, name, path)
+        if walked is None:
+            continue
+        owner, member, shape = walked
+        for entry in _role_source(namespace_of(operation)):
+            if entry["member"] != member or entry.get("operation") != name or "document" not in entry:
+                continue
+            if shape.get("type") != "string" or PATH_STEP_RE.fullmatch(entry["document"]) is None:
+                raise ValueError(f"{operation}: the role at {path} is read from the document it holds by "
+                                 f"{entry['document']!r}, but only a string holds a document, read by a member path")
+            found[entry["document"]] = bool(ROLE_NAME_MEMBER_RE.search(entry["document"]))
+    return dict(sorted(found.items()))
+
+
 def vendored_when(operation: str, path: str, models: dict[str, dict]) -> dict[str, list[str]]:
     """The values another member of the request must hold for the member at `path` to name a role, by the namespace's
     vendored role source (`when`), each entry giving one, as SetTopicAttributes' `AttributeValue` names a role when its
     `AttributeName` is one of the delivery status roles; empty for a member read whatever the request holds. Both are
-    the request's own members, and the other one goes by the name it has on the wire. PassedRoles reads the member
-    while every member the result names holds one of its values, so entries reading it beside more than one other
-    member, or one of them reading it whatever the request holds, are refused rather than read as narrower."""
+    the request's own members, and the other one goes by the name it has on the wire, unless the entry reads the other
+    one from the resource a member of the request names (`heldBy`, see `vendored_held_by`), as an update of a launch
+    constraint goes by the constraint's Type, by the name its API gives it. PassedRoles reads the member while every
+    member the result names holds one of its values, so entries reading it beside more than one other member, or one
+    of them reading it whatever the request holds, are refused rather than read as narrower."""
     name = operation.split(":", 1)[1]
     found: dict[str, set[str]] = {}
     always = False
@@ -816,6 +835,9 @@ def vendored_when(operation: str, path: str, models: dict[str, dict]) -> dict[st
             spec = model["operations"][name].get("input") or {}
             held = model["shapes"].get(spec.get("shape"), {}).get("members", {})
             for other, value in entry["when"].items():
+                if "heldBy" in entry:
+                    found.setdefault(other, set()).add(value)
+                    continue
                 if PATH_STEP_RE.fullmatch(path) is None or other not in held:
                     raise ValueError(f"{operation}: the role at {path} is read when {other} holds {value!r}, but "
                                      f"only a member of the request itself is read so, beside another")
@@ -827,6 +849,38 @@ def vendored_when(operation: str, path: str, models: dict[str, dict]) -> dict[st
         raise ValueError(f"{operation}: the role at {path} is read when any of {sorted(found)} holds a value, which "
                          f"PassedRoles would read as each of them holding one")
     return {other: sorted(values) for other, values in sorted(found.items())}
+
+
+def vendored_held_by(operation: str, path: str, models: dict[str, dict]) -> str | None:
+    """The member of the request naming the resource whose own members the member at `path` is read beside, by the
+    namespace's vendored role source (`heldBy`), as an update of a launch constraint, which names no type, goes by the
+    type of the constraint its Id names; None for a member read beside the request's own. It is a string member of the
+    request itself, by the name it has on the wire, and every entry for the member names the same one."""
+    name = operation.split(":", 1)[1]
+    found: set[str | None] = set()
+    for model in models.values():
+        walked = _walk(model, name, path)
+        if walked is None:
+            continue
+        _owner, member, _shape = walked
+        for entry in _role_source(namespace_of(operation)):
+            if entry["member"] != member or entry.get("operation") != name:
+                continue
+            if "heldBy" not in entry:
+                found.add(None)
+                continue
+            spec = model["operations"][name].get("input") or {}
+            held = model["shapes"].get(spec.get("shape"), {}).get("members", {})
+            other = entry["heldBy"]
+            if "when" not in entry or other not in held or model["shapes"][held[other]["shape"]]["type"] != "string":
+                raise ValueError(f"{operation}: the role at {path} is read beside the resource {other} names, but only "
+                                 f"a string member of the request itself names it so, for a member read when another "
+                                 f"holds a value")
+            found.add(serialized_name(other, held[other], model))
+    if len(found) > 1:
+        raise ValueError(f"{operation}: the role at {path} is read beside the resources of {sorted(map(str, found))} "
+                         f"by the entries of its vendored role source, not one")
+    return next(iter(found), None)
 
 
 def vendored_service(operation: str, path: str, passed_to: list[str], models: dict[str, dict],
@@ -1024,6 +1078,12 @@ def entry_for(operation: str, passed_to: list[str], models: dict[str, dict],
         when = vendored_when(operation, path, models)
         if when:
             role["when"] = when
+        held_by = vendored_held_by(operation, path, models)
+        if held_by is not None:
+            role["heldBy"] = held_by
+        document = vendored_document(operation, path, models)
+        if document:
+            role["document"] = document
         role.update(fields.get(path, {}))
         roles.append(role)
     return {"passedTo": passed_to, "roles": roles}
@@ -1195,8 +1255,15 @@ def validate(document: dict) -> list[str]:
                 problems.append(f"{operation}: the role at {path} goes to {service}, which the reference "
                                 f"does not name")
             when = role.get("when", {"member": ["value"]})
+            document = role.get("document", {"key": False})
             if (set(role) - {"member", "passedTo", "byName", "instanceProfile", "taskDefinition", "openApi", "payload",
-                             "pipeline", "when"}
+                             "pipeline", "when", "document", "heldBy"}
+                    or ("heldBy" in role and "when" not in role)
+                    or not isinstance(role.get("heldBy", "m"), str)
+                    or PATH_STEP_RE.fullmatch(role.get("heldBy", "m")) is None
+                    or not isinstance(document, dict) or not document
+                    or any(not isinstance(key, str) or PATH_STEP_RE.fullmatch(key) is None or not isinstance(by, bool)
+                           for key, by in document.items())
                     or not isinstance(when, dict) or not when
                     or any(not isinstance(values, list) or not values or values != sorted(set(values))
                            or not all(isinstance(value, str) for value in values) for values in when.values())

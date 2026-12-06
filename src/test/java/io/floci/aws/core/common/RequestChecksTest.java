@@ -71,10 +71,11 @@ class RequestChecksTest {
     @Test
     void anOperationPassingRolesReadByHandIsNotReadFromABody() {
         IllegalArgumentException refused = assertThrows(IllegalArgumentException.class,
-                () -> checks("logs:PutAccountPolicy", "{\"policyName\":\"p\",\"policyType\":"
-                        + "\"SUBSCRIPTION_FILTER_POLICY\",\"policyDocument\":\"{\\\"RoleArn\\\":"
-                        + "\\\"arn:aws:iam::000000000000:role/r\\\"}\"}"));
-        assertEquals("logs:PutAccountPolicy passes roles read by hand, from a request of its own", refused.getMessage());
+                () -> checks("rds:ModifyOptionGroup", "{\"OptionGroupName\":\"g\",\"OptionsToInclude\":[{"
+                        + "\"OptionName\":\"SQLSERVER_BACKUP_RESTORE\",\"OptionSettings\":[{\"Name\":\"IAM_ROLE_ARN\","
+                        + "\"Value\":\"arn:aws:iam::000000000000:role/r\"}]}]}"));
+        assertEquals("rds:ModifyOptionGroup passes roles read by hand, from a request of its own",
+                refused.getMessage());
     }
 
     /**

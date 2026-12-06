@@ -257,6 +257,88 @@ def test_a_key_or_a_value_an_entry_lists_with_a_dash_is_read(monkeypatch):
         f.build("svc", pages.__getitem__)
 
 
+POLICY_PAGE = API + "API_PutPolicy.html"
+POLICY = api(
+    entry("svc-PutPolicy-request-policyDocument", "policyDocument",
+          "A subscription filter policy can include: RoleArn The ARN of an IAM role that delivers the events."),
+    '<dt id="svc-PutPolicy-request-policyType"><b><code class="code">policyType</code></b></dt><dd><p>The type.</p>'
+    "<p>Type: String</p><p>Valid Values: DATA_PROTECTION_POLICY | SUBSCRIPTION_FILTER_POLICY</p></dd>")
+
+
+def policy_declaration(**changes) -> dict:
+    return {"operation": "PutPolicy", "member": "policyDocument", "document": "RoleArn", "reads": "namesRole",
+            "when": {"member": "policyType", "value": "SUBSCRIPTION_FILTER_POLICY",
+                     "entry": "svc-PutPolicy-request-policyType"},
+            "page": POLICY_PAGE, "entry": "svc-PutPolicy-request-policyDocument",
+            "says": r"RoleArn The ARN of an IAM role that delivers the events\.", **changes}
+
+
+def test_a_key_of_a_document_is_read_beside_a_value_another_entry_lists(monkeypatch):
+    # A subscription filter policy's document names its role by RoleArn, for the policy type the policyType entry lists.
+    monkeypatch.setattr(f, "DECLARATIONS", {"svc": (policy_declaration(),)})
+    built = f.build("svc", {POLICY_PAGE: POLICY}.__getitem__)
+    (member,) = built["members"]
+    assert member["document"] == "RoleArn" and member["when"] == {"policyType": "SUBSCRIPTION_FILTER_POLICY"}
+    assert "(document)" in built["_source"]["note"]
+
+
+@pytest.mark.parametrize("changes, refusal", [
+    ({"document": "DestinationArn"}, "does not name the key DestinationArn"),
+    ({"when": {"member": "policyType", "value": "FIELD_INDEX_POLICY", "entry": "svc-PutPolicy-request-policyType"}},
+     "does not list FIELD_INDEX_POLICY"),
+])
+def test_a_document_key_its_sentence_does_not_name_or_a_value_not_listed_is_refused(monkeypatch, changes, refusal):
+    monkeypatch.setattr(f, "DECLARATIONS", {"svc": (policy_declaration(**changes),)})
+    with pytest.raises(ValueError, match=refusal):
+        f.build("svc", {POLICY_PAGE: POLICY}.__getitem__)
+
+
+CREATE_PAGE = API + "API_CreateThing.html"
+UPDATE_PAGE = API + "API_UpdateThing.html"
+THING_PAGES = {
+    CREATE_PAGE: api('<dt id="svc-CreateThing-request-Type"><b><code class="code">Type</code></b></dt><dd><p>The type.'
+                     '</p><ul class="itemizedlist"><li class="listitem"><p><code class="code">LAUNCH</code></p></li>'
+                     '<li class="listitem"><p><code class="code">NOTIFICATION</code></p></li></ul>'
+                     '<p>Type: String</p></dd>'),
+    UPDATE_PAGE: api(entry("svc-UpdateThing-request-Id", "Id", "The identifier of the thing."),
+                     entry("svc-UpdateThing-request-Parameters", "Parameters",
+                           "LAUNCH Specify the RoleArn property as follows: RoleArn")),
+}
+
+
+def thing_declaration(**changes) -> dict:
+    return {"operation": "UpdateThing", "member": "Parameters", "document": "RoleArn", "reads": "namesRole",
+            "page": UPDATE_PAGE, "entry": "svc-UpdateThing-request-Parameters",
+            "says": r"Specify the RoleArn property as follows: RoleArn",
+            "when": {"member": "Type", "value": "LAUNCH", "page": CREATE_PAGE, "entry": "svc-CreateThing-request-Type"},
+            "heldBy": {"member": "Id", "page": UPDATE_PAGE, "entry": "svc-UpdateThing-request-Id",
+                       "says": r"The identifier of the thing\."}, **changes}
+
+
+def test_an_update_naming_no_type_is_read_by_its_resource_s_a_value_another_operation_s_entry_lists(monkeypatch):
+    # Service Catalog's UpdateConstraint goes by the type of the constraint its Id names, which CreateConstraint's Type
+    # entry lists as list items.
+    monkeypatch.setattr(f, "DECLARATIONS", {"svc": (thing_declaration(),)})
+    built = f.build("svc", THING_PAGES.__getitem__)
+    (member,) = built["members"]
+    assert (member["when"], member["whenPage"], member["heldBy"], member["heldBySentence"]) == (
+        {"Type": "LAUNCH"}, CREATE_PAGE, "Id", "The identifier of the thing.")
+    assert CREATE_PAGE in built["_source"]["pages"] and "(heldBy)" in built["_source"]["note"]
+
+
+@pytest.mark.parametrize("changes, refusal", [
+    ({"when": {"member": "Type", "value": "STACKSET", "page": CREATE_PAGE, "entry": "svc-CreateThing-request-Type"}},
+     "does not list STACKSET"),
+    ({"heldBy": {"member": "Id", "page": UPDATE_PAGE, "entry": "svc-UpdateThing-request-Id", "says": r"The name\."}},
+     "not once"),
+])
+def test_a_value_another_operation_s_entry_does_not_list_or_a_resource_its_entry_does_not_name_is_refused(
+        monkeypatch, changes, refusal):
+    monkeypatch.setattr(f, "DECLARATIONS", {"svc": (thing_declaration(**changes),)})
+    with pytest.raises(ValueError, match=refusal):
+        f.build("svc", THING_PAGES.__getitem__)
+
+
 def test_a_declaration_reading_an_unknown_kind_is_refused(monkeypatch):
     monkeypatch.setattr(f, "DECLARATIONS", {"svc": ({**DECLARATIONS["svc"][0], "reads": "excluded"},)})
     with pytest.raises(ValueError, match="none of"):

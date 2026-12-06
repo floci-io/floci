@@ -19,6 +19,7 @@ import java.io.ByteArrayInputStream;
 import java.net.URLEncoder;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
@@ -47,10 +48,13 @@ class PassedRoleMembersTest {
     private static final String PROFILE = "passed-profile";
     private static final String TASK_DEFINITION = "passed-task:1";
 
+    /** The prefix of a resource that holds, at whatever member, the value the rest of its name gives. */
+    private static final String HOLDS = "holds-";
+
     /**
      * IAM holds {@code named-role} under the path {@code /held/}, the instance profile {@code passed-profile}
-     * holding the role {@code passed}, and the task definition {@code passed-task:1} holding it as well; nothing else
-     * is there to look up.
+     * holding the role {@code passed}, and the task definition {@code passed-task:1} holding it as well; a resource
+     * named with {@link #HOLDS} holds the value the rest of its name gives; nothing else is there to look up.
      */
     private static final PassedRoles.Lookups LOOKUPS = new PassedRoles.Lookups() {
         @Override
@@ -66,6 +70,11 @@ class PassedRoleMembersTest {
         @Override
         public Optional<String> stackSetPermissionModel(String stackSetName) {
             return Optional.empty();
+        }
+
+        @Override
+        public Optional<String> held(String operation, String resource, String member) {
+            return resource.startsWith(HOLDS) ? Optional.of(resource.substring(HOLDS.length())) : Optional.empty();
         }
 
         @Override
@@ -92,11 +101,6 @@ class PassedRoleMembersTest {
         @Override
         public Optional<String> heldRoleArn(String roleName) {
             return NAMED.equals(roleName) ? Optional.of(HELD) : Optional.empty();
-        }
-
-        @Override
-        public Optional<String> serviceCatalogConstraintType(String constraintId) {
-            return Optional.empty();
         }
     };
 
@@ -204,10 +208,16 @@ class PassedRoleMembersTest {
     }
 
     /**
-     * The role a request names at the member: the instance profile or task definition holding it where the member
-     * names one, by name where the member takes one, else by ARN.
+     * The role a request names at the member: a JSON document naming it where the member holds one, the instance
+     * profile or task definition holding it where the member names one, by name where the member takes one, else by
+     * ARN.
      */
     private static String value(Member member) {
+        if (!member.document().isEmpty()) {
+            // A JSON document naming the role at its first key.
+            PassedRoleMembers.DocumentKey key = member.document().getFirst();
+            return nest(key.steps(), StringNode.valueOf(key.byName() ? NAMED : ROLE)).toString();
+        }
         if (member.instanceProfile()) {
             return PROFILE;
         }
@@ -221,7 +231,8 @@ class PassedRoleMembersTest {
         if (member.pipeline() != null) {
             return new PassedRole(ROLE, ServicePrincipals.of(member.pipeline().sources().get(pipelineSource(member))));
         }
-        return new PassedRole(member.byName() && !member.instanceProfile() && !member.taskDefinition() ? HELD : ROLE,
+        boolean byName = member.document().isEmpty() ? member.byName() : member.document().getFirst().byName();
+        return new PassedRole(byName && !member.instanceProfile() && !member.taskDefinition() ? HELD : ROLE,
                 member.passedTo() == null ? null : ServicePrincipals.of(member.passedTo()));
     }
 
@@ -257,8 +268,14 @@ class PassedRoleMembersTest {
             }
             value = definition.toString();
         }
-        JsonNode node = StringNode.valueOf(value);
-        List<Step> steps = member.steps();
+        // Each other member the member's condition names holds one of its values, or the resource it is read from does.
+        ObjectNode request = (ObjectNode) nest(member.steps(), StringNode.valueOf(value));
+        conditions(member).forEach(request::put);
+        return request;
+    }
+
+    /** {@code node} at the end of {@code steps}: a list's first element, a map's value or one key's. */
+    private static JsonNode nest(List<Step> steps, JsonNode node) {
         for (int i = steps.size() - 1; i >= 0; i--) {
             Step step = steps.get(i);
             JsonNode inner = switch (step.into()) {
@@ -279,10 +296,7 @@ class PassedRoleMembersTest {
             outer.set(step.name(), inner);
             node = outer;
         }
-        // Each other member the member's condition names holds one of its values.
-        ObjectNode request = (ObjectNode) node;
-        member.when().forEach((name, values) -> request.put(name, values.iterator().next()));
-        return request;
+        return node;
     }
 
     /**
@@ -309,9 +323,22 @@ class PassedRoleMembersTest {
             }
         }
         parameters.addFirst(String.join(".", parts) + "=" + URLEncoder.encode(value, StandardCharsets.UTF_8));
-        member.when().forEach((name, values) -> parameters.add(
-                name + "=" + URLEncoder.encode(values.iterator().next(), StandardCharsets.UTF_8)));
+        conditions(member).forEach((name, held) -> parameters.add(
+                name + "=" + URLEncoder.encode(held, StandardCharsets.UTF_8)));
         return String.join("&", parameters);
+    }
+
+    /**
+     * The members of the request the member's condition reads, each holding one of its values, or, for a member read
+     * beside a resource ({@code heldBy}), the member naming the resource {@link #HOLDS} that value.
+     */
+    private static Map<String, String> conditions(Member member) {
+        Map<String, String> conditions = new LinkedHashMap<>();
+        member.when().forEach((name, values) -> conditions.put(name, values.iterator().next()));
+        if (member.heldBy() != null) {
+            return Map.of(member.heldBy(), HOLDS + conditions.values().iterator().next());
+        }
+        return conditions;
     }
 
     private static Member member(String path, String passedTo) {
