@@ -864,6 +864,7 @@ public class DynamoDbPartiQLParser {
 
     // INSERT INTO "Table" VALUE {'key': val, …}
     private Stmt.Insert parseInsert() {
+        requireTermStart();
         consume(TType.INSERT);
         consume(TType.INTO);
         requireSimplePathStart();
@@ -982,6 +983,7 @@ public class DynamoDbPartiQLParser {
     }
 
     private Stmt.Delete parseDelete() {
+        requireTermStart();
         consume(TType.DELETE);
         consume(TType.FROM);
         requireSimplePathStart();
@@ -1739,9 +1741,27 @@ public class DynamoDbPartiQLParser {
 
     private static final Set<TType> UNARY_OPERATORS = EnumSet.of(TType.PLUS, TType.MINUS, TType.NOT);
 
-    // DML keywords are left out. DynamoDB reads one as the start of a nested statement.
+    private static final Set<String> TERM_WORDS = Set.of("as", "at", "first", "for", "last");
+
+    private static final Set<String> OPERATOR_WORDS = Set.of("like", "union", "intersect", "except");
+
+    private static final Set<String> CAST_WORDS = Set.of("cast", "can_cast", "can_lossless_cast", "coalesce", "nullif");
+
+    private static final Set<String> CALL_WORDS = Set.of("date_add", "date_diff", "extract", "substring", "trim");
+
+    private static final Set<String> CALL_ONLY_WORDS = Set.of("list", "bag", "sexp", "values");
+
+    private static final Set<TType> TIME_KEYWORD_TYPES = EnumSet.of(TType.SELECT, TType.FROM, TType.WHERE,
+            TType.INSERT, TType.INTO, TType.VALUE, TType.UPDATE, TType.SET, TType.REMOVE, TType.DELETE,
+            TType.RETURNING, TType.ALL, TType.MODIFIED, TType.OLD, TType.NEW, TType.ORDER);
+
     private String unexpectedTermStart() {
-        int next = pos;
+        return unexpectedTermStart(pos);
+    }
+
+    // SELECT and UPDATE are left out. DynamoDB reads one as the start of a nested statement.
+    private String unexpectedTermStart(int index) {
+        int next = index;
         while (UNARY_OPERATORS.contains(tokens.get(next).type())) {
             next++;
         }
@@ -1750,10 +1770,118 @@ public class DynamoDbPartiQLParser {
             case EOF, SEMICOLON, RPAREN, RBRACKET, RBRACE, RBAG, COMMA, COLON, DOT, BY, ASC, DESC -> "Unexpected term";
             case WHERE, ORDER, VALUE, INTO, RETURNING, ALL, MODIFIED, OLD, NEW -> "Unexpected keyword";
             case EQ, NE, LT, LE, GT, GE, AND, OR, IS, IN, BETWEEN -> "Unexpected operator";
-            case IDENT -> isStar(t) || isWord(t, "AS") || isWord(t, "AT") ? "Unexpected term"
-                    : isWord(t, "LIKE") ? "Unexpected operator" : null;
+            case FROM -> unexpectedTermStart(next + 1);
+            case SET, REMOVE -> isAliasName(tokens.get(next + 1)) ? null : "Expected identifier for simple path";
+            case INSERT -> tokens.get(next + 1).type() == TType.INTO ? null : "Unexpected keyword";
+            case DELETE -> tokens.get(next + 1).type() == TType.FROM ? null : "Expected FROM after DELETE";
+            case IDENT -> unexpectedWordStart(next);
             default -> null;
         };
+    }
+
+    private String unexpectedWordStart(int index) {
+        Token t = tokens.get(index);
+        if (isStar(t)) {
+            return "Unexpected term";
+        }
+        if (!isKeyword(t)) {
+            return null;
+        }
+        String word = t.value().toLowerCase(Locale.ROOT);
+        boolean call = tokens.get(index + 1).type() == TType.LPAREN;
+        if (TERM_WORDS.contains(word)) {
+            return "Unexpected term";
+        }
+        if (OPERATOR_WORDS.contains(word)) {
+            return "Unexpected operator";
+        }
+        return switch (word) {
+            case "date" -> missingDateTimeString(index + 1, "date string followed by the keyword DATE");
+            case "time" -> unexpectedTime(index + 1);
+            case "case" -> unexpectedTermStart(isWord(tokens.get(index + 1), "when") ? index + 2 : index + 1);
+            case "pivot" -> unexpectedTermStart(index + 1);
+            case "create", "drop" -> unexpectedDefinition(index);
+            case "exec" -> null;
+            default -> call && isCallable(word) ? null : refusedWord(word);
+        };
+    }
+
+    private static boolean isCallable(String word) {
+        return CAST_WORDS.contains(word) || CALL_WORDS.contains(word) || CALL_ONLY_WORDS.contains(word)
+                || KEYWORD_FUNCTIONS.contains(word);
+    }
+
+    private static String refusedWord(String word) {
+        if (CAST_WORDS.contains(word)) {
+            return "Missing left parenthesis after " + word;
+        }
+        if (CALL_WORDS.contains(word)) {
+            return "Expected LEFT_PAREN";
+        }
+        return "values".equals(word) ? "Expected LEFT_PAREN for row value constructor" : "Unexpected keyword";
+    }
+
+    private String unexpectedTime(int index) {
+        int next = index;
+        if (tokens.get(next).type() == TType.LPAREN) {
+            if (tokens.get(next + 1).type() != TType.NUMBER || tokens.get(next + 2).type() != TType.RPAREN) {
+                return null;
+            }
+            next += 3;
+        }
+        if (readsAsTimeKeyword(tokens.get(next))) {
+            if (!isWord(tokens.get(next), "with")) {
+                return "Expected WITH keyword";
+            }
+            if (!isWord(tokens.get(next + 1), "time")) {
+                return "Expected TIME keyword";
+            }
+            if (!isWord(tokens.get(next + 2), "zone")) {
+                return "Expected ZONE keyword";
+            }
+            next += 3;
+        }
+        return missingDateTimeString(next, "time string followed by the keyword TIME OR TIME WITH TIME ZONE");
+    }
+
+    private boolean readsAsTimeKeyword(Token token) {
+        if (TIME_KEYWORD_TYPES.contains(token.type())) {
+            return true;
+        }
+        String word = token.value().toLowerCase(Locale.ROOT);
+        return token.type() == TType.IDENT && isKeyword(token) && !TERM_WORDS.contains(word)
+                && !OPERATOR_WORDS.contains(word);
+    }
+
+    private String missingDateTimeString(int index, String expected) {
+        Token token = tokens.get(index);
+        if (token.type() == TType.STRING) {
+            return null;
+        }
+        String found = switch (token.type()) {
+            case NUMBER -> isDecimalLiteral(token.value()) ? "DECIMAL" : "INT";
+            case QUESTION -> "INT";
+            case BOOL -> "BOOL";
+            case NULL, MISSING -> "NULL";
+            default -> "SYMBOL";
+        };
+        return "Expected " + expected + ", found " + found;
+    }
+
+    private String unexpectedDefinition(int index) {
+        String keyword = tokens.get(index).value().toUpperCase(Locale.ROOT);
+        Token kind = tokens.get(index + 1);
+        if (isWord(kind, "index") && "CREATE".equals(keyword)) {
+            return isWord(tokens.get(index + 2), "on") ? null : "Expected ON";
+        }
+        if (isWord(kind, "table") || isWord(kind, "index")) {
+            if (!isAliasName(tokens.get(index + 2))) {
+                return "Expected identifier!";
+            }
+            boolean dropIndex = "DROP".equals(keyword) && isWord(kind, "index");
+            return dropIndex && !isWord(tokens.get(index + 3), "on") ? "Expected ON" : null;
+        }
+        return "Unexpected token following " + keyword;
     }
 
     private void requireRightHandSide() {
@@ -1763,8 +1891,7 @@ public class DynamoDbPartiQLParser {
     }
 
     private void requireSimplePathStart() {
-        Token t = peek();
-        if (t.type() != TType.IDENT || isStar(t) || isWord(t, "LIKE") || isWord(t, "AS") || isWord(t, "AT")) {
+        if (!isAliasName(peek())) {
             throw validationEx(NOT_WELL_FORMED + "Expected identifier for simple path");
         }
     }
