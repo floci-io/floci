@@ -3845,6 +3845,20 @@ class IamServiceTest {
         assertEquals("InvalidInput", assertThrows(AwsException.class, () ->
                 iamService.updateOpenIDConnectProvider(created.getArn(), null, instanceArn, false, false))
                 .getErrorCode());
+
+        // Missing SubjectSourceKey fails with ValidationError and missing-parameter wording.
+        AwsException missingSubject = assertThrows(AwsException.class, () ->
+                iamService.updateOpenIDConnectProvider(created.getArn(),
+                        new ContextProvider(null, "user", null, List.of()), null, false, false));
+        assertEquals("ValidationError", missingSubject.getErrorCode());
+        assertEquals("The request must contain the parameter ContextProvider.SubjectSourceKey.",
+                missingSubject.getMessage());
+
+        // Parseable but malformed SSO instance ARNs (non-empty region/account or bad instance id) are rejected.
+        assertEquals("InvalidInput", assertThrows(AwsException.class, () ->
+                iamService.updateOpenIDConnectProvider(created.getArn(), null,
+                        "arn:aws:sso:us-east-1:123456789012:instance/not-an-instance", false, false))
+                .getErrorCode());
     }
     // =========================================================================
     // Account Aliases

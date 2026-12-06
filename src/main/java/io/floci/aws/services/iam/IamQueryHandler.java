@@ -863,10 +863,8 @@ public class IamQueryHandler {
         String identityCenterInstanceArn = provider.getIdentityCenterInstanceArn();
         if (identityCenterInstanceArn != null) {
             xml.elem("IdentityCenterInstanceArn", identityCenterInstanceArn);
-            if (ssoAdminService != null && regionResolver != null) {
-                ssoAdminService.resolveIdentityStoreArn(regionResolver.getAccountId(), identityCenterInstanceArn)
-                        .ifPresent(identityStoreArn -> xml.elem("IdentityStoreArn", identityStoreArn));
-            }
+            ssoAdminService.resolveIdentityStoreArn(regionResolver.getAccountId(), identityCenterInstanceArn)
+                    .ifPresent(identityStoreArn -> xml.elem("IdentityStoreArn", identityStoreArn));
         }
         return Response.ok(AwsQueryResponse.envelope("GetOpenIDConnectProvider", AwsNamespaces.IAM, xml.build())).build();
     }

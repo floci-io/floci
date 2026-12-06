@@ -219,6 +219,8 @@ public class IamService implements SessionAccountLookup, ResourceProvider {
     private static final int MAX_OIDC_URL_LENGTH = 255;
     private static final Pattern CONTEXT_PROVIDER_KEY_PATTERN =
             Pattern.compile("[A-Za-z0-9_.:/=+@#-]+(?: [A-Za-z0-9_.:/=+@#-]+)*");
+    private static final Pattern IDENTITY_CENTER_INSTANCE_ARN_PATTERN =
+            Pattern.compile("arn:" + AwsArnUtils.PARTITION_REGEX + ":sso:::instance/(?:sso)?ins-[a-zA-Z0-9-.]{16}");
     private static final String ACCOUNT_PASSWORD_POLICY_KEY = "account-password-policy";
     private static final String STS_PREFERENCES_KEY = "sts-preferences";
     private static final String OUTBOUND_FEDERATION_KEY = "outbound-web-identity-federation";
@@ -5654,39 +5656,38 @@ public class IamService implements SessionAccountLookup, ResourceProvider {
     }
 
     private static void validateIdentityCenterInstanceArn(String arn) {
-        if (!AwsArnUtils.isArn(arn)) {
-            throw new AwsException("InvalidInput",
-                    "IdentityCenterInstanceArn must be the ARN of an IAM Identity Center instance.", 400);
-        }
-        AwsArnUtils.Arn parsed = AwsArnUtils.parse(arn);
-        if (!"sso".equals(parsed.service()) || !parsed.resource().startsWith("instance/")
-                || parsed.resource().length() <= "instance/".length()) {
+        if (!IDENTITY_CENTER_INSTANCE_ARN_PATTERN.matcher(arn).matches()) {
             throw new AwsException("InvalidInput",
                     "IdentityCenterInstanceArn must be the ARN of an IAM Identity Center instance.", 400);
         }
     }
 
     private static void validateContextProvider(ContextProvider contextProvider) {
-        validateContextProviderKey("SubjectSourceKey", contextProvider.getSubjectSourceKey());
+        validateContextProviderKey("ContextProvider.SubjectSourceKey", contextProvider.getSubjectSourceKey());
         if (contextProvider.getSubjectTypeValue() != null && contextProvider.getSubjectTypeSourceKey() != null) {
             throw new AwsException("InvalidInput",
                     "SubjectTypeValue and SubjectTypeSourceKey are mutually exclusive.", 400);
         }
         if (contextProvider.getSubjectTypeSourceKey() != null) {
-            validateContextProviderKey("SubjectTypeSourceKey", contextProvider.getSubjectTypeSourceKey());
+            validateContextProviderKey("ContextProvider.SubjectTypeSourceKey",
+                    contextProvider.getSubjectTypeSourceKey());
         }
         if (contextProvider.getKeyDefinitionList() != null) {
             for (ContextProviderKeyDefinition definition : contextProvider.getKeyDefinitionList()) {
-                validateContextProviderKey("SourceKey", definition.getSourceKey());
+                validateContextProviderKey("ContextProvider.KeyDefinitionList.SourceKey", definition.getSourceKey());
                 if (definition.getTargetKey() != null) {
-                    validateContextProviderKey("TargetKey", definition.getTargetKey());
+                    validateContextProviderKey("ContextProvider.KeyDefinitionList.TargetKey",
+                            definition.getTargetKey());
                 }
             }
         }
     }
 
     private static void validateContextProviderKey(String field, String value) {
-        if (value == null || !CONTEXT_PROVIDER_KEY_PATTERN.matcher(value).matches()) {
+        if (value == null) {
+            throw new AwsException("ValidationError", "The request must contain the parameter " + field + ".", 400);
+        }
+        if (!CONTEXT_PROVIDER_KEY_PATTERN.matcher(value).matches()) {
             throw new AwsException("InvalidInput", field + " contains invalid characters.", 400);
         }
     }
