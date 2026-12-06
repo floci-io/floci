@@ -40,22 +40,20 @@ class IamListEntitiesForPolicyIntegrationTest {
     }
 
     private String listEntities(String policyArn) {
-        return given()
-            .contentType("application/x-www-form-urlencoded")
-            .header("Authorization", IAM_AUTH)
-            .formParam("Action", "ListEntitiesForPolicy")
-            .formParam("PolicyArn", policyArn)
-        .when().post("/").then().statusCode(200).extract().asString();
+        return listEntities(policyArn, null);
     }
 
+    /** An absent {@code entityFilter} leaves out the form parameter, so the request asks for all kinds. */
     private String listEntities(String policyArn, String entityFilter) {
-        return given()
+        RequestSpecification req = given()
             .contentType("application/x-www-form-urlencoded")
             .header("Authorization", IAM_AUTH)
             .formParam("Action", "ListEntitiesForPolicy")
-            .formParam("PolicyArn", policyArn)
-            .formParam("EntityFilter", entityFilter)
-        .when().post("/").then().statusCode(200).extract().asString();
+            .formParam("PolicyArn", policyArn);
+        if (entityFilter != null) {
+            req = req.formParam("EntityFilter", entityFilter);
+        }
+        return req.when().post("/").then().statusCode(200).extract().asString();
     }
 
     /**
@@ -170,32 +168,25 @@ class IamListEntitiesForPolicyIntegrationTest {
         String policyArn = policyAttachedTo("lefp-enum-role-" + suffix, "lefp-enum-user-" + suffix,
                 "lefp-enum-group-" + suffix);
 
-        given()
-            .contentType("application/x-www-form-urlencoded")
-            .header("Authorization", IAM_AUTH)
-            .formParam("Action", "ListEntitiesForPolicy")
-            .formParam("PolicyArn", policyArn)
-            .formParam("EntityFilter", "NotAnEntityKind")
-        .when().post("/").then()
-            .statusCode(400)
-            .body(containsString("must satisfy enum value set"));
-
-        // An empty value fails the same model-driven enum constraint, so no blank reaches the handler.
-        given()
-            .contentType("application/x-www-form-urlencoded")
-            .header("Authorization", IAM_AUTH)
-            .formParam("Action", "ListEntitiesForPolicy")
-            .formParam("PolicyArn", policyArn)
-            .formParam("EntityFilter", "")
-        .when().post("/").then()
-            .statusCode(400)
-            .body(containsString("must satisfy enum value set"));
+        // Both an out-of-enum value and an empty one fail the model-driven enum constraint, so
+        // neither a misspelling nor a blank reaches the handler.
+        for (String entityFilter : List.of("NotAnEntityKind", "")) {
+            given()
+                .contentType("application/x-www-form-urlencoded")
+                .header("Authorization", IAM_AUTH)
+                .formParam("Action", "ListEntitiesForPolicy")
+                .formParam("PolicyArn", policyArn)
+                .formParam("EntityFilter", entityFilter)
+            .when().post("/").then()
+                .statusCode(400)
+                .body(containsString("must satisfy enum value set"));
+        }
     }
 
     /** The name element of each member an EntityFilter returns, so a filtered page is compared by kind. */
     private List<String> memberKeys(String policyArn, String entityFilter, String roleName,
                                     String userName, String groupName) {
-        String body = entityFilter == null ? listEntities(policyArn) : listEntities(policyArn, entityFilter);
+        String body = listEntities(policyArn, entityFilter);
         return XmlParser.extractGroups(body, "member").stream().map(member -> {
             if (roleName.equals(member.get("RoleName"))) {
                 return "RoleName";
@@ -211,7 +202,8 @@ class IamListEntitiesForPolicyIntegrationTest {
     }
 
     @Test
-    void unknownPolicyArnReturnsNoSuchEntity() {        given()
+    void unknownPolicyArnReturnsNoSuchEntity() {
+        given()
             .contentType("application/x-www-form-urlencoded")
             .header("Authorization", IAM_AUTH)
             .formParam("Action", "ListEntitiesForPolicy")
