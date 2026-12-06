@@ -26,7 +26,7 @@ public class EmrHbaseRoutes implements AppUiRoutes {
 
     EmrHbaseRoutes(EmrService clusters, Clock clock) {
         this.routes = new EmrClusterHostRoutes(EmrHbase.HOST_LABEL, EmrHbase.APPLICATION, clusters::hbaseCluster,
-                clusters::webInterface, clusters, clock);
+                clusters::webInterface, clusters::startPrimaryNode, clock);
     }
 
     @Override

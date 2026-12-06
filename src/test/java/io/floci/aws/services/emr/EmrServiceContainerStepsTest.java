@@ -1646,6 +1646,126 @@ class EmrServiceContainerStepsTest {
     }
 
     @Test
+    void aClusterWithLivyRunsItsServerAsItBecomesReadyWithItsClassificationsAndStartsNoOtherWhileItRuns() {
+        fixture.clusterStorage.ownNetwork = true;
+        EmrService withLivy = fixture.withLivy(false);
+        EmrCluster requested = cluster("livy", true);
+        requested.setApplications("[{\"Name\": \"Spark\"}, {\"Name\": \"Livy\"}]");
+        requested.setConfigurations("""
+                [{"Classification": "livy-conf", "Properties": {"livy.server.port": "8999",
+                  "livy.spark.deploy-mode": "cluster"}},
+                 {"Classification": "livy-env", "Configurations": [{"Classification": "export",
+                  "Properties": {"LIVY_SERVER_JAVA_OPTS": "-Xmx1g"}}]},
+                 {"Classification": "livy-log4j", "Properties": {"log4j.logger.org.apache.livy": "DEBUG"}}]""");
+        String id = withLivy.runJobFlow(requested, REGION).getId();
+        AtomicInteger startsWhileRunning = new AtomicInteger(-1);
+        List<Optional<?>> reachedWhileRunning = new ArrayList<>();
+        List<Optional<EmrClusterHostRoutes.HostedCluster>> hostedWhileRunning = new ArrayList<>();
+        runner.whileRunning = () -> {
+            withLivy.startLivyServer(id);
+            startsWhileRunning.set(fixture.stepThreadsWaiting());
+            reachedWhileRunning.add(withLivy.livyInterface(id));
+            hostedWhileRunning.add(withLivy.livyCluster(id));
+        };
+
+        // On a thread of its own, which runs the server as a command on the cluster, on another.
+        assertEquals(1, fixture.stepThreadsWaiting());
+        fixture.runStepThread();
+        fixture.runStepThread();
+
+        SparkJobRunner.Job job = runner.jobs.get(0);
+        assertEquals(List.of(EmrLivy.COMMAND_FOLDER + "/" + EmrLivy.COMMAND_NAME), job.command());
+        assertEquals(List.of(true), fixture.releaseImages.livy);
+        // It listens for Floci at the port its livy-conf names, with no time limit.
+        assertEquals(8999, job.listenPort());
+        assertEquals(Duration.ZERO, job.timeout());
+        Map<String, String> environment = job.environment();
+        assertEquals("livy.server.port = 8999\nlivy.spark.deploy-mode = cluster",
+                environment.get(EmrLivy.CONF_VARIABLE));
+        assertEquals("export LIVY_SERVER_JAVA_OPTS='-Xmx1g'", environment.get(EmrLivy.ENV_VARIABLE));
+        assertEquals("log4j.logger.org.apache.livy = DEBUG", environment.get(EmrLivy.LOG4J_VARIABLE));
+        assertEquals("8999", environment.get(EmrLivy.PORT_VARIABLE));
+        assertEquals(EmrServerlessSparkRunner.driverHost(job.runId()), environment.get(EmrLivy.HOST_VARIABLE));
+        // While it runs another start starts none, and a server that does not answer where it listens is not reached.
+        assertEquals(0, startsWhileRunning.get());
+        assertEquals(List.of(Optional.empty()), reachedWhileRunning);
+        assertEquals(List.of(Optional.of(new EmrClusterHostRoutes.HostedCluster(ACCOUNT, REGION, id, "WAITING", 8999,
+                null))), hostedWhileRunning);
+    }
+
+    @Test
+    void aLivyServerThatEndsWhileItsClusterRunsDoesNotStartAgainAndItsHostSaysHow() {
+        fixture.clusterStorage.ownNetwork = true;
+        EmrService withLivy = fixture.withLivy(false);
+        EmrCluster requested = cluster("livy", true);
+        requested.setApplications("[{\"Name\": \"Livy\"}]");
+        String id = withLivy.runJobFlow(requested, REGION).getId();
+        runner.outcome = SparkJobRunner.Outcome.exitedWith(1);
+
+        fixture.runStepThread();
+        fixture.runStepThread();
+
+        // A client of its host starts none, as it would end again, a container each time.
+        assertEquals(Optional.empty(), withLivy.livyInterface(id));
+        withLivy.startLivyServer(id);
+        assertEquals(0, fixture.stepThreadsWaiting());
+        assertEquals(Optional.of(new EmrClusterHostRoutes.HostedCluster(ACCOUNT, REGION, id, "WAITING",
+                EmrLivy.PORT, String.format(EmrClusterHostRoutes.NOT_RUN, id, "Livy",
+                        "its server exited with code 1"))), withLivy.livyCluster(id));
+        // Once the cluster has ended its host says so instead.
+        withLivy.terminateJobFlows(List.of(id));
+        assertNull(withLivy.livyCluster(id).orElseThrow().refusal());
+    }
+
+    @Test
+    void aLivyServerThatWasStoppedIsNotTakenForOneThatEndedAndStartsAgain() {
+        fixture.clusterStorage.ownNetwork = true;
+        EmrService withLivy = fixture.withLivy(false);
+        EmrCluster requested = cluster("livy", true);
+        requested.setApplications("[{\"Name\": \"Livy\"}]");
+        String id = withLivy.runJobFlow(requested, REGION).getId();
+        runner.outcome = SparkJobRunner.Outcome.halted();
+
+        fixture.runStepThread();
+        fixture.runStepThread();
+
+        assertNull(withLivy.livyCluster(id).orElseThrow().refusal());
+        withLivy.startLivyServer(id);
+        assertEquals(1, fixture.stepThreadsWaiting());
+    }
+
+    @Test
+    void aClusterWithLivyRunsNoServerWhereFlocisLivyIsOffNorWithIamEnforcementOnWhereItsHostRefusesIt() {
+        fixture.clusterStorage.ownNetwork = true;
+        EmrCluster off = cluster("livy-off", true);
+        off.setApplications("[{\"Name\": \"Livy\"}]");
+        String offId = service.runJobFlow(off, REGION).getId();
+        assertEquals(0, fixture.stepThreadsWaiting());
+        assertEquals(Optional.empty(), service.livyCluster(offId));
+
+        // It takes no credentials.
+        EmrService enforced = fixture.withLivy(true);
+        EmrCluster on = cluster("livy-enforced", true);
+        on.setApplications("[{\"Name\": \"Livy\"}]");
+        String onId = enforced.runJobFlow(on, REGION).getId();
+        enforced.startLivyServer(onId);
+        assertEquals(0, fixture.stepThreadsWaiting());
+        assertEquals(Optional.of(new EmrClusterHostRoutes.HostedCluster(ACCOUNT, REGION, onId, "WAITING",
+                EmrLivy.PORT, String.format(EmrLivy.SERVER_REFUSED, onId))), enforced.livyCluster(onId));
+
+        // None on a cluster without Livy, nor on a network its steps share.
+        EmrService withLivy = fixture.withLivy(false);
+        EmrCluster spark = cluster("spark", true);
+        spark.setApplications("[{\"Name\": \"Spark\"}]");
+        String sparkId = withLivy.runJobFlow(spark, REGION).getId();
+        withLivy.startLivyServer(sparkId);
+        assertEquals(0, fixture.stepThreadsWaiting());
+        assertEquals(Optional.empty(), withLivy.livyCluster(sparkId));
+        fixture.clusterStorage.ownNetwork = false;
+        assertEquals(Optional.empty(), withLivy.livyCluster(onId));
+    }
+
+    @Test
     void aClusterWithoutFlocisTrinoStartsNothingAsItBecomesReady() {
         fixture.clusterStorage.ownNetwork = true;
         EmrCluster trino = cluster("trino", true);
@@ -3197,6 +3317,10 @@ class EmrServiceContainerStepsTest {
             }
             driversStarted.add(job.runId());
             progress.started();
+            if (job.listenPort() > 0) {
+                // Where nothing listens, as a server that does not answer yet.
+                progress.listening("127.0.0.1", 1);
+            }
             cancelledAsRunning.add(progress.cancelled());
             whileRunning.run();
             cancelledAsRunning.add(progress.cancelled());

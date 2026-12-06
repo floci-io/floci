@@ -409,6 +409,35 @@ final class EmrSparkSteps {
     }
 
     /**
+     * Whether a cluster installs Livy: its {@code Applications} name it, unless its release is of the AWS runtime for
+     * Apache Spark, whose Spark's Scala Floci's Livy does not run on ({@link LivyDistribution}).
+     */
+    static boolean installsLivy(String releaseLabel, String applications, ObjectMapper objectMapper) {
+        return installs(releaseLabel, applications, objectMapper, EmrLivy.APPLICATION);
+    }
+
+    /** The properties of a cluster's {@code livy-conf}, which "Change values in Livy's livy.conf file". */
+    static Map<String, String> livyConf(String configurations, ObjectMapper objectMapper) {
+        return properties(configurations, objectMapper, "livy-conf");
+    }
+
+    /**
+     * The variables a cluster's {@code livy-env} exports, its nested {@code export} classification's properties, as
+     * "If any classification ends in env, use the export sub-classification", which Livy's {@code livy-env.sh} gets.
+     */
+    static Map<String, String> livyEnvironment(String configurations, ObjectMapper objectMapper) {
+        return exports(configurations, objectMapper, "livy-env");
+    }
+
+    /**
+     * The properties of a cluster's {@code livy-log4j}, which "Change Livy log4j.properties settings" on releases
+     * before 6.8.0, and which Floci's Livy, logging through Log4j 1, reads on any.
+     */
+    static Map<String, String> livyLog4j(String configurations, ObjectMapper objectMapper) {
+        return properties(configurations, objectMapper, "livy-log4j");
+    }
+
+    /**
      * The properties of a cluster's {@code hbase} classification, "Amazon EMR-curated settings for Apache HBase", which
      * say whether HBase's root folder is in S3 ({@link EmrHbase#STORAGE_MODE}).
      */

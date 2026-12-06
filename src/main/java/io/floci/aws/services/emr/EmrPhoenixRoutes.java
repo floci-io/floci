@@ -27,7 +27,7 @@ public class EmrPhoenixRoutes implements AppUiRoutes {
 
     EmrPhoenixRoutes(EmrService clusters, Clock clock) {
         this.routes = new EmrClusterHostRoutes(EmrPhoenix.HOST_LABEL, EmrPhoenix.APPLICATION,
-                clusters::phoenixCluster, clusters::webInterface, clusters, clock);
+                clusters::phoenixCluster, clusters::webInterface, clusters::startPrimaryNode, clock);
     }
 
     @Override
