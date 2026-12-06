@@ -6,6 +6,7 @@ import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.docker.ContainerLifecycleManager;
 import io.floci.aws.services.ec2.model.Instance;
 import io.floci.aws.services.emr.model.EmrCluster;
+import io.floci.aws.services.emr.model.EmrNotebookExecution;
 import io.floci.aws.services.emr.model.EmrStep;
 import io.floci.aws.services.emrserverless.SessionServers;
 import io.floci.aws.services.emrserverless.SparkJobRunner;
@@ -53,6 +54,9 @@ final class EmrServiceFixture {
 
     static final String REGION = "us-east-1";
     static final String ACCOUNT = "000000000000";
+    // The applications a notebook execution needs on its cluster.
+    static final String NOTEBOOK_APPS = "[{\"Name\":\"Hadoop\"},{\"Name\":\"Spark\"},{\"Name\":\"Livy\"},"
+            + "{\"Name\":\"JupyterEnterpriseGateway\"}]";
 
     /** A rule's target, given each event as it is published. */
     @FunctionalInterface
@@ -595,6 +599,16 @@ final class EmrServiceFixture {
         cluster.setKeepJobFlowAliveWhenNoSteps(keepAlive);
         cluster.setSteps(new ArrayList<>(List.of(steps)));
         return cluster;
+    }
+
+    /** A StartNotebookExecution request for the cluster of that id, with only the members it needs. */
+    static EmrNotebookExecution notebookExecution(String clusterId) {
+        EmrNotebookExecution request = new EmrNotebookExecution();
+        request.setEngineId(clusterId);
+        request.setServiceRole("EMR_Notebooks_DefaultRole");
+        request.setRelativePath("test.ipynb");
+        request.setName("run");
+        return request;
     }
 
     static EmrStep step(String name) {

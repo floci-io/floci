@@ -254,6 +254,9 @@ public class EmrService implements Resettable, StoredResourceArns, ContainerTear
     private static final List<String> RECONFIGURATION_TYPES = List.of("OVERWRITE", MERGE);
     private static final long MIN_IDLE_TIMEOUT_SECONDS = 60;
     private static final long MAX_IDLE_TIMEOUT_SECONDS = 604_800;
+    // PutAutoTerminationPolicy's and RunJobFlow's answer to an IdleTimeout outside those bounds, as AWS gives it.
+    static final String IDLE_TIMEOUT_OUT_OF_RANGE = "Auto-termination policy IdleTimeout must be within a minimum of "
+            + MIN_IDLE_TIMEOUT_SECONDS + " seconds, and a maximum of " + MAX_IDLE_TIMEOUT_SECONDS + " seconds.";
     // StepConcurrencyLevel: "You can specify a minimum of 1 step and a maximum of 256 steps" (ModifyCluster), "The
     // maximum value is 256" (RunJobFlow). And "only 256 steps can be RUNNING or PENDING at any given time" (Management
     // Guide), and "With Amazon EMR releases 7.14.0 and later, the maximum number of steps you can cancel per request
@@ -418,7 +421,7 @@ public class EmrService implements Resettable, StoredResourceArns, ContainerTear
                 config.services().emr().stepDurationSeconds(),
                 config.services().emr().clusterTerminationDelaySeconds(), eventPublisher,
                 sparkRunner != null ? new ContainerSteps() : null,
-                bootstrapRunner != null ? new ContainerBootstrap() : null);
+                bootstrapRunner != null ? new ContainerBootstrap() : null, EmrService::otherWorkEndsAt);
         this.clock = clock;
         this.wakeups = wakeups;
         // Before any step of this process can start, the next step a restarted cluster's wakeup below starts
@@ -440,7 +443,21 @@ public class EmrService implements Resettable, StoredResourceArns, ContainerTear
             EmrCluster cluster = entry.value();
             boolean interrupted = cluster.getSteps().stream().anyMatch(this::leftByARestart)
                     || bootstrapRunner != null && bootstrapsInContainer(cluster);
-            Instant due = interrupted ? clock.instant() : lifecycle.nextChange(cluster);
+            // Work on it that a thread of the earlier process ran, a notebook's run or a session's server, ended with
+            // that process; its sessions are settled at once, so one whose server it ran ends now, not when read.
+            if (!cluster.getWorkRunning().isEmpty()) {
+                cluster.getWorkRunning().clear();
+                cluster.setWorkEndedAt(EmrClusterLifecycle.latest(cluster.getWorkEndedAt(), now()));
+                AccountAwareStorageBackend.putInAccount(clusterStore, entry.accountId(), entry.key(), cluster);
+            }
+            if (cluster.isSessionEnabled() && !EmrClusterLifecycle.isTerminated(cluster.getState())) {
+                wakeAtStart.add(() -> settleSessionsAt(entry.accountId(), cluster.getId(), regionOf(cluster)));
+            }
+            // A waiting cluster with an AutoTerminationPolicy works out its end in its own account, as its sessions
+            // are.
+            boolean idleTimed = EmrClusterLifecycle.WAITING.equals(cluster.getState())
+                    && cluster.getAutoTerminationPolicy() != null;
+            Instant due = interrupted || idleTimed ? clock.instant() : lifecycle.nextChange(cluster);
             if (due != null) {
                 wakeAtStart.add(() -> wakeAt(entry.accountId(), cluster, due));
             }
@@ -591,6 +608,9 @@ public class EmrService implements Resettable, StoredResourceArns, ContainerTear
             cluster.setProvisionedCoreNodes(coreNodes(cluster));
             cluster.getSteps().forEach(step -> step.setId("s-" + randomId(13)));
             lifecycle.start(cluster, now(), region);
+            if (cluster.getAutoTerminationPolicy() != null) {
+                cluster.setAutoTerminationSince(cluster.getCreationDateTime());
+            }
             store(cluster);
             return cluster;
         });
@@ -656,7 +676,8 @@ public class EmrService implements Resettable, StoredResourceArns, ContainerTear
                     anyProtected = true;
                     continue;
                 }
-                lifecycle.terminate(cluster, "USER_REQUEST", "Terminated by user request", now(), regionOf(cluster));
+                lifecycle.terminate(cluster, EmrClusterLifecycle.USER_REQUEST, "Terminated by user request", now(),
+                        regionOf(cluster));
                 store(cluster);
             }
             if (anyProtected) {
@@ -846,7 +867,7 @@ public class EmrService implements Resettable, StoredResourceArns, ContainerTear
                             CLUSTER_RESOURCE + cluster.getId() + SESSION_SEGMENT + id),
                     regionResolver.getAccountId(), now(), sequence, parameters);
             session.setContainerSession(runsSessionServers());
-            sessionStore.put(id, session);
+            saveSession(session);
             if (session.isContainerSession()) {
                 launchSessionServer(cluster, session);
             }
@@ -902,11 +923,11 @@ public class EmrService implements Resettable, StoredResourceArns, ContainerTear
             EmrSession session = EmrSessions.find(cluster, settledSessions(cluster), sessionId);
             if (sessionServers.runs(session.getId())) {
                 EmrSessions.terminating(session, now());
-                sessionStore.put(session.getId(), session);
+                saveSession(session);
                 sessionServers.stop(session.getId());
             } else {
                 EmrSessions.terminate(session, now());
-                sessionStore.put(session.getId(), session);
+                saveSession(session);
             }
             return sessionCopy(session);
         });
@@ -963,6 +984,11 @@ public class EmrService implements Resettable, StoredResourceArns, ContainerTear
 
         /** Whether the run is past starting, or going on. */
         boolean cancelled();
+
+        /** Whether the command is work that keeps its cluster from being idle for its AutoTerminationPolicy. */
+        default boolean work() {
+            return true;
+        }
     }
 
     /**
@@ -977,7 +1003,7 @@ public class EmrService implements Resettable, StoredResourceArns, ContainerTear
                              Map<String, String> environment, Duration limit, ClusterRun run) {
         CommandLaunch launch;
         try {
-            launch = call(() -> commandLaunch(clusterId, runId, role, command, environment, limit));
+            launch = call(() -> commandLaunch(clusterId, runId, role, command, environment, limit, run.work()));
         } catch (RuntimeException e) {
             run.ended(SparkJobRunner.Outcome.couldNotStart(reasonOf(e)));
             return;
@@ -994,12 +1020,19 @@ public class EmrService implements Resettable, StoredResourceArns, ContainerTear
         }
     }
 
-    // A command that runs no more no longer holds what its cluster kept.
+    // A command that runs no more no longer holds what its cluster kept, and work no longer keeps it from being idle.
     private void forgetCommand(String runId) {
         run(() -> {
             String clusterId = clusterRuns.remove(runId);
             if (clusterId != null) {
-                clusterStore.get(clusterId).ifPresent(this::releaseEnded);
+                clusterStore.get(clusterId).ifPresent(cluster -> {
+                    if (cluster.getWorkRunning().remove(runId)) {
+                        cluster.setWorkEndedAt(now());
+                        store(cluster);
+                    } else {
+                        releaseEnded(cluster);
+                    }
+                });
             }
         });
     }
@@ -1015,7 +1048,7 @@ public class EmrService implements Resettable, StoredResourceArns, ContainerTear
     // A command's launch, under the service's lock, its cluster keeping its storage from now; null where the cluster
     // has shut down or a teardown has begun, which would stop it at once.
     private CommandLaunch commandLaunch(String clusterId, String runId, String role, List<String> command,
-                                        Map<String, String> environment, Duration limit) {
+                                        Map<String, String> environment, Duration limit, boolean work) {
         EmrCluster cluster = requireCluster(clusterId);
         if (tornDown || shutDownAt(cluster, now()) != null) {
             return null;
@@ -1023,6 +1056,9 @@ public class EmrService implements Resettable, StoredResourceArns, ContainerTear
         String accountId = regionResolver.getAccountId();
         String region = regionOf(cluster);
         OnCluster onCluster = onCluster(cluster, accountId, region, true);
+        if (work) {
+            cluster.getWorkRunning().add(runId);
+        }
         clusterStore.put(cluster.getId(), cluster);
         SparkJobRunner.Job job = new SparkJobRunner.Job(SERVICE, runId, accountId, region,
                 cluster.getReleaseLabel(), SparkJobRunner.Engine.SPARK, onCluster.image(), null, dockerNetwork,
@@ -1222,6 +1258,11 @@ public class EmrService implements Resettable, StoredResourceArns, ContainerTear
                     public boolean cancelled() {
                         return false;
                     }
+
+                    @Override
+                    public boolean work() {
+                        return false;
+                    }
                 });
     }
 
@@ -1395,6 +1436,67 @@ public class EmrService implements Resettable, StoredResourceArns, ContainerTear
     }
 
     /**
+     * Stores a session as it now stands, and keeps it as work on its cluster: while it has not ended the cluster is not
+     * idle for its AutoTerminationPolicy, and an idle one ends by its own idle timeout.
+     */
+    private void saveSession(EmrSession session) {
+        sessionStore.put(session.getId(), session);
+        clusterStore.get(session.getClusterId())
+                .ifPresent(cluster -> keepWork(cluster, session.getId(), EmrSessions.endsBy(session)));
+    }
+
+    /**
+     * When the cluster's work besides its steps ends ({@link EmrClusterLifecycle.OtherWork}), Floci's reading of the
+     * guide's "There are no active YARN applications" and "There are no active EMR notebook or EMR Studio connections":
+     * its notebook executions, by the end of the last that ran and when each that ends by time does, and in hand while
+     * one runs on it in a container; and its sessions, a Spark Connect server being an application on it, by when each
+     * ended or its idle timeout ends it, and in hand while one starts, takes a call or stops.
+     */
+    private static Instant otherWorkEndsAt(EmrCluster cluster) {
+        if (!cluster.getWorkRunning().isEmpty()) {
+            return EmrClusterLifecycle.OtherWork.IN_HAND;
+        }
+        Instant ends = cluster.getWorkEndedAt();
+        for (Instant until : cluster.getWorkUntil().values()) {
+            ends = EmrClusterLifecycle.latest(ends, until);
+        }
+        return ends;
+    }
+
+    /**
+     * A notebook execution that runs by time, with no notebook run, on the cluster of that id, ends at {@code until}:
+     * till then the cluster is not idle for its AutoTerminationPolicy.
+     */
+    public void workUntil(String clusterId, String workId, Instant until) {
+        run(() -> findCluster(clusterId).ifPresent(cluster -> keepWork(cluster, workId, until)));
+    }
+
+    /**
+     * Keeps work of the cluster besides its steps, by id, and works out its next change again: {@code until} is when
+     * the work ends, which may be past, or null while it runs until it says it is done. Work that has ended stays only
+     * as its end.
+     */
+    private void keepWork(EmrCluster cluster, String workId, Instant until) {
+        if (until == null) {
+            cluster.getWorkUntil().remove(workId);
+            cluster.getWorkRunning().add(workId);
+        } else {
+            cluster.getWorkRunning().remove(workId);
+            cluster.getWorkUntil().put(workId, until);
+        }
+        Instant now = now();
+        cluster.getWorkUntil().entrySet().removeIf(entry -> {
+            boolean ended = !entry.getValue().isAfter(now);
+            if (ended) {
+                cluster.setWorkEndedAt(EmrClusterLifecycle.latest(cluster.getWorkEndedAt(), entry.getValue()));
+            }
+            return ended;
+        });
+        clusterStore.put(cluster.getId(), cluster);
+        wakeForNextChange(cluster);
+    }
+
+    /**
      * The cluster's sessions, as stored, oldest first, once the cluster and each of them is brought up to date: kept
      * apart from the cluster, so that its sessions, ended ones included, weigh on no other read or write of it.
      */
@@ -1413,7 +1515,7 @@ public class EmrService implements Resettable, StoredResourceArns, ContainerTear
                 boolean terminating = EmrSessions.TERMINATING.equals(session.getState());
                 EmrSessions.end(session, terminating ? EmrSessions.TERMINATED : EmrSessions.FAILED,
                         terminating ? EmrSessions.USER_REQUEST : EmrSessions.INTERRUPTED, now);
-                sessionStore.put(session.getId(), session);
+                saveSession(session);
                 if (sparkRunner != null) {
                     sparkRunner.removeLeftoverDriver(SERVICE, session.getId());
                 }
@@ -1523,7 +1625,7 @@ public class EmrService implements Resettable, StoredResourceArns, ContainerTear
 
         @Override
         protected void save(EmrSession stored) {
-            sessionStore.put(stored.getId(), stored);
+            saveSession(stored);
         }
 
         @Override
@@ -1534,7 +1636,7 @@ public class EmrService implements Resettable, StoredResourceArns, ContainerTear
         @Override
         protected void end(EmrSession stored, String state, String reason) {
             EmrSessions.end(stored, state, reason, now());
-            sessionStore.put(stored.getId(), stored);
+            saveSession(stored);
         }
 
         /**
@@ -2423,30 +2525,47 @@ public class EmrService implements Resettable, StoredResourceArns, ContainerTear
         });
     }
 
-    /** AutoTerminationPolicy is optional in the request; an absent one is stored as an empty policy. */
+    /**
+     * AutoTerminationPolicy is optional in the request; an absent one is stored as an empty policy, whose idle timeout
+     * is the default hour. The cluster counts its idle time from now, whether or not it had a policy before.
+     */
     public void putAutoTerminationPolicy(String clusterId, JsonNode policy) {
         run(() -> {
-            EmrCluster cluster = requireCluster(clusterId);
+            EmrCluster cluster = autoTerminationCluster(clusterId);
             rejectShutDownCluster(cluster, EmrService::jobFlowShutDownValidation);
             validateAutoTerminationPolicy(policy);
+            cluster.setAutoTerminationSince(now());
             cluster.setAutoTerminationPolicy(
                     policy == null || policy.isMissingNode() || policy.isNull() ? "{}" : policy.toString());
-            clusterStore.put(clusterId, cluster);
+            store(cluster);
         });
     }
 
     /** The cluster's auto termination policy as raw JSON, or null when it has none. */
     public String getAutoTerminationPolicy(String clusterId) {
-        return call(() -> requireCluster(clusterId).getAutoTerminationPolicy());
+        return call(() -> autoTerminationCluster(clusterId).getAutoTerminationPolicy());
     }
 
     public void removeAutoTerminationPolicy(String clusterId) {
         run(() -> {
-            EmrCluster cluster = requireCluster(clusterId);
+            EmrCluster cluster = autoTerminationCluster(clusterId);
             rejectShutDownCluster(cluster, EmrService::jobFlowShutDownValidation);
             cluster.setAutoTerminationPolicy(null);
-            clusterStore.put(clusterId, cluster);
+            cluster.setAutoTerminationSince(null);
+            store(cluster);
         });
+    }
+
+    /**
+     * The cluster an auto-termination policy operation names: an unknown one is refused with ValidationException, as
+     * AWS answers all three, "Cluster id 'j-ZZZZZZZZZZZZZ' is not valid."
+     */
+    private EmrCluster autoTerminationCluster(String clusterId) {
+        if (clusterId == null) {
+            return requireCluster(null);
+        }
+        return findCluster(clusterId).orElseThrow(() -> new AwsException("ValidationException",
+                "Cluster id '" + clusterId + "' is not valid.", 400));
     }
 
     /** Attaches an automatic scaling policy to a core or task instance group and returns the group. */
@@ -2566,10 +2685,16 @@ public class EmrService implements Resettable, StoredResourceArns, ContainerTear
             throw invalid("AutoTerminationPolicy must be an object.");
         }
         JsonNode idle = policy.path("IdleTimeout");
-        if (!idle.isMissingNode() && (!JsonNodes.canConvertToLong(idle)
-                || JsonNodes.asLong(idle, 0L) < MIN_IDLE_TIMEOUT_SECONDS || JsonNodes.asLong(idle, 0L) > MAX_IDLE_TIMEOUT_SECONDS)) {
-            throw invalid("AutoTerminationPolicy.IdleTimeout must be between " + MIN_IDLE_TIMEOUT_SECONDS
-                    + " and " + MAX_IDLE_TIMEOUT_SECONDS + " seconds.");
+        if (idle.isMissingNode() || idle.isNull()) {
+            return;
+        }
+        // A Long member: another JSON type, a fraction included, is refused as the handler refuses one.
+        if (!idle.isIntegralNumber() || !JsonNodes.canConvertToLong(idle)) {
+            throw new AwsException("SerializationException", "IdleTimeout must be an integer", 400);
+        }
+        long seconds = JsonNodes.longValue(idle);
+        if (seconds < MIN_IDLE_TIMEOUT_SECONDS || seconds > MAX_IDLE_TIMEOUT_SECONDS) {
+            throw new AwsException("ValidationException", IDLE_TIMEOUT_OUT_OF_RANGE, 400);
         }
     }
 
@@ -4695,6 +4820,19 @@ public class EmrService implements Resettable, StoredResourceArns, ContainerTear
 
     private String regionOf(EmrCluster cluster) {
         return cluster.getRegion() != null ? cluster.getRegion() : regionResolver.getRegion();
+    }
+
+    // Settles a restarted cluster's sessions on the timer's thread, in its own account, as its wakeup brings it up to
+    // date.
+    private void settleSessionsAt(String accountId, String clusterId, String region) {
+        wakeups.at(clock.instant(), () -> {
+            try {
+                RequestScopes.runAs(accountId, region,
+                        () -> run(() -> clusterStore.get(clusterId).ifPresent(this::settledSessions)));
+            } catch (RuntimeException e) {
+                LOG.warnv(e, "EMR could not settle the sessions of cluster {0}", clusterId);
+            }
+        });
     }
 
     private Instant now() {
