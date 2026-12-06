@@ -910,7 +910,7 @@ public class DynamoDbPartiQLParser {
     private PVal parseFieldValue() {
         if (peekNestedStatement()) {
             Token keyword = parseNestedStatement();
-            defer("Unsupported data type: SELECT under key root at " + position(keyword));
+            defer(unsupportedType("SELECT", "root") + " at " + position(keyword));
             return new PVal.Null();
         }
         Token start = peek();
@@ -918,15 +918,14 @@ public class DynamoDbPartiQLParser {
             advance();
             String type = start.type() == TType.MISSING ? "MISSING"
                     : addPathSteps(new ArrayList<>()) ? "PATH" : start.value();
-            defer("Unsupported data type: " + type + " under key root at " + position(start));
+            defer(unsupportedType(type, "root") + " at " + position(start));
             return new PVal.Null();
         }
         if (!peekCall()) {
             return parseValue();
         }
         Token name = advance();
-        defer("Unsupported data type: " + name.value().toLowerCase(Locale.ROOT) + " under key root at "
-                + position(name));
+        defer(unsupportedType(name.value().toLowerCase(Locale.ROOT), "root") + " at " + position(name));
         parseCall(name, false);
         return new PVal.Null();
     }
@@ -2074,9 +2073,13 @@ public class DynamoDbPartiQLParser {
         return new PVal.Null();
     }
 
+    private static String unsupportedType(String type, String path) {
+        return "Unsupported data type: " + type + " under key " + path;
+    }
+
     private static String refusedMember(String type, OpenCollection parent, String path) {
         boolean firstInBag = parent.close == TType.RBAG && parent.items.isEmpty();
-        return firstInBag ? BAG_MEMBER_TYPES : "Unsupported data type: " + type + " under key " + path;
+        return firstInBag ? BAG_MEMBER_TYPES : unsupportedType(type, path);
     }
 
     private static final class OpenCollection {
