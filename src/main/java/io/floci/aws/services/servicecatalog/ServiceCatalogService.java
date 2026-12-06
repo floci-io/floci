@@ -1075,10 +1075,16 @@ public class ServiceCatalogService implements PassedRoleLookup {
         return require(associationStore, id, "constraint").deepCopy();
     }
 
-    /** The constraint's type, which says whether an update of its parameters sets a launch role. */
+    /**
+     * The type of the constraint a Service Catalog operation names, which says whether its parameters set a launch
+     * role.
+     */
     @Override
-    public Optional<String> serviceCatalogConstraintType(String constraintId) {
-        return associationStore.get(constraintId).map(constraint -> JsonNodes.asText(constraint.path("Type"), ""));
+    public Optional<String> held(String operation, String resource, String member, String region) {
+        if (!operation.startsWith("servicecatalog:") || !"Type".equals(member)) {
+            return Optional.empty();
+        }
+        return associationStore.get(resource).map(constraint -> JsonNodes.asText(constraint.path("Type"), null));
     }
 
     public ObjectNode describeProvisionedProduct(String id, String name) {

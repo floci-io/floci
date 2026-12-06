@@ -61,6 +61,11 @@ public class PassedRoleLookups {
             }
 
             @Override
+            public Optional<String> held(String operation, String resource, String member) {
+                return firstFound(lookup -> lookup.held(operation, resource, member, region));
+            }
+
+            @Override
             public Optional<String> launchTemplateInstanceProfile(String templateId, String templateName,
                                                                   String version) {
                 return firstFound(lookup -> lookup.launchTemplateInstanceProfile(templateId, templateName, version,
@@ -106,11 +111,6 @@ public class PassedRoleLookups {
                     }
                 }
                 return List.of();
-            }
-
-            @Override
-            public Optional<String> serviceCatalogConstraintType(String constraintId) {
-                return firstFound(lookup -> lookup.serviceCatalogConstraintType(constraintId));
             }
         };
     }

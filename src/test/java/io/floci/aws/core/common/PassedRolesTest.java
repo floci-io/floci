@@ -118,8 +118,11 @@ class PassedRolesTest {
         }
 
         @Override
-        public Optional<String> serviceCatalogConstraintType(String constraintId) {
-            return switch (constraintId) {
+        public Optional<String> held(String operation, String resource, String member) {
+            if (!"Type".equals(member)) {
+                return Optional.empty();
+            }
+            return switch (resource) {
                 case "cons-launch" -> Optional.of("LAUNCH");
                 case "cons-lowercase" -> Optional.of("launch");
                 case "cons-notify" -> Optional.of("NOTIFICATION");
@@ -610,10 +613,14 @@ class PassedRolesTest {
         assertEquals(List.of(passed("launch", catalog)), PassedRoles.of("servicecatalog:CreateConstraint",
                 json(constraint("launch", "{\\\"RoleArn\\\":\\\"" + ROLES + "launch\\\"}")), LOOKUPS));
 
-        // An update names no type, so it goes by the constraint's own.
+        // An update names no type, so it goes by the constraint's own: both keys, by ARN and by name.
         String parameters = "\"Parameters\":\"{\\\"RoleArn\\\":\\\"" + ROLES + "launch\\\"}\"";
         assertEquals(List.of(passed("launch", catalog)), PassedRoles.of("servicecatalog:UpdateConstraint",
                 json("{\"Id\":\"cons-launch\"," + parameters + "}"), LOOKUPS));
+        assertEquals(List.of(new PassedRole(ROLES + "app/app-role", catalog), passed("launch", catalog)),
+                PassedRoles.of("servicecatalog:UpdateConstraint", json("{\"Id\":\"cons-launch\",\"Parameters\":\"{"
+                        + "\\\"RoleArn\\\":\\\"" + ROLES + "launch\\\",\\\"LocalRoleName\\\":\\\"app-role\\\"}\"}"),
+                        LOOKUPS));
         assertEquals(List.of(passed("launch", catalog)), PassedRoles.of("servicecatalog:UpdateConstraint",
                 json("{\"Id\":\"cons-lowercase\"," + parameters + "}"), LOOKUPS));
         assertEquals(List.of(), PassedRoles.of("servicecatalog:UpdateConstraint",
