@@ -3341,7 +3341,12 @@ role each passes:
 - **CloudFormation:** `CreateStack`, `UpdateStack`, `DeleteStack`, `CreateChangeSet` and
   `ContinueUpdateRollback` pass `RoleARN` to `cloudformation.amazonaws.com` when the request names
   one. `CreateStackSet` and `UpdateStackSet` pass `AdministrationRoleARN`, or, for a self-managed
-  StackSet, the default `AWSCloudFormationStackSetAdministrationRole`.
+  StackSet, the default `AWSCloudFormationStackSetAdministrationRole`. The table reads both from the
+  CloudFormation role source: a create goes by the `PermissionModel` it names, self-managed when it
+  names none ("With service-managed permissions, StackSets automatically creates the IAM roles
+  required"), and an update by the StackSet's own, which Floci keeps whatever the update names, so an
+  update of a StackSet that does not exist passes nothing. `ExecutionRoleName` names a role of the
+  target accounts, "that trusts the administrator account", and passes nothing.
 - **EC2 Auto Scaling:** `CreateLaunchConfiguration` passes the roles of its `IamInstanceProfile`,
   given by name or ARN, or else of the profile of the instance it is made from (`InstanceId`), to
   `ec2.amazonaws.com`. `CreateAutoScalingGroup`, `UpdateAutoScalingGroup` and `StartInstanceRefresh`

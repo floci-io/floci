@@ -321,7 +321,9 @@
     "cloudformation:CreateStack": {"passedTo": ["cloudformation"], "roles": [
       {"member": "RoleARN", "passedTo": "cloudformation"}
     ]},
-    "cloudformation:CreateStackSet": {"passedTo": ["cloudformation"], "byHand": "the administration role, named or the default one"},
+    "cloudformation:CreateStackSet": {"passedTo": ["cloudformation"], "roles": [
+      {"member": "AdministrationRoleARN", "passedTo": "cloudformation", "default": {"role": "AWSCloudFormationStackSetAdministrationRole", "unlessHolds": {"PermissionModel": ["SERVICE_MANAGED"]}}}
+    ]},
     "cloudformation:DeleteResource": {"passedTo": ["cloudformation"], "roles": [
       {"member": "RoleArn", "passedTo": "cloudformation"}
     ]},
@@ -347,7 +349,9 @@
     "cloudformation:UpdateStack": {"passedTo": ["cloudformation"], "roles": [
       {"member": "RoleARN", "passedTo": "cloudformation"}
     ]},
-    "cloudformation:UpdateStackSet": {"passedTo": ["cloudformation"], "byHand": "the administration role, by the StackSet's permission model"},
+    "cloudformation:UpdateStackSet": {"passedTo": ["cloudformation"], "roles": [
+      {"member": "AdministrationRoleARN", "passedTo": "cloudformation", "heldBy": "StackSetName", "default": {"role": "AWSCloudFormationStackSetAdministrationRole", "unlessHolds": {"PermissionModel": ["SERVICE_MANAGED"]}}}
+    ]},
     "cloudfront:CreateRealtimeLogConfig": {"passedTo": ["cloudfront"], "roles": [
       {"member": "EndPoints[].KinesisStreamConfig.RoleARN", "passedTo": "cloudfront"}
     ]},

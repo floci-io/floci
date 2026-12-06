@@ -254,6 +254,51 @@ def test_a_member_yielding_to_one_not_declared_beside_it_is_refused(templates):
         f.build("svc", TEMPLATE_PAGES.__getitem__)
 
 
+SET_PAGE = API + "API_UpdateSet.html"
+SELF_PAGE = GUIDE + "self-managed.html"
+SET_PAGES = {
+    SET_PAGE: termed(("AdminRoleArn", "Specify a role only if you use customized administrator roles."),
+                     ("PermissionModel", "With service-managed permissions, the service creates the roles. You cannot "
+                                         "modify PermissionModel if there are instances. Valid Values: SERVICE | SELF"),
+                     ("SetName", "The name of the set.")),
+    SELF_PAGE: guide("Self", "<p>Even when you don't specify the AdminRoleArn parameter, the IAM principal calling "
+                             "CreateSet or UpdateSet must have iam:PassRole permission for the DefaultAdmin role.</p>"),
+}
+SET_DEFAULT = {"page": SELF_PAGE,
+               "says": r"Even when you don't specify the (?P<member>[A-Za-z]+) parameter, the IAM principal calling "
+                       r"(?P<operations>[A-Z][A-Za-z]+(?:,? (?:or )?[A-Z][A-Za-z]+)*) must have iam:PassRole permission "
+                       r"for the (?P<role>[A-Za-z]+) role\.",
+               "unlessHolds": {"member": "PermissionModel", "value": "SERVICE", "term": "PermissionModel",
+                               "says": r"With service-managed permissions, the service creates the roles\."}}
+SET_HELD_BY = {"member": "SetName", "page": SET_PAGE, "term": "PermissionModel",
+               "says": r"You cannot modify PermissionModel if there are instances\."}
+
+
+def set_declaration(default: dict, operation: str = "UpdateSet") -> dict:
+    return {"svc": ({"operation": operation, "member": "AdminRoleArn", "reads": "namesRole", "page": SET_PAGE,
+                     "term": "AdminRoleArn", "says": r"Specify a role only if you use customized administrator roles\.",
+                     "default": default, "heldBy": SET_HELD_BY},)}
+
+
+def test_a_default_role_the_guide_names_is_read_with_the_value_that_stops_it_and_the_resource_holding_it(monkeypatch):
+    monkeypatch.setattr(f, "DECLARATIONS", set_declaration(SET_DEFAULT))
+    built = f.build("svc", SET_PAGES.__getitem__)
+    (member,) = built["members"]
+    assert (member["absentRole"], member["absentUnless"], member["heldBy"]) == (
+        "DefaultAdmin", {"PermissionModel": ["SERVICE"]}, "SetName")
+    assert SELF_PAGE in built["_source"]["pages"] and "(absentRole)" in built["_source"]["note"]
+
+
+@pytest.mark.parametrize("declaration, refusal", [
+    (set_declaration(SET_DEFAULT, "PutSet"), "does not name PutSet's AdminRoleArn"),
+    (set_declaration({**SET_DEFAULT, "unlessHolds": {**SET_DEFAULT["unlessHolds"], "value": "ORG"}}), "does not list ORG"),
+])
+def test_a_default_role_for_another_operation_or_an_unlisted_value_is_refused(monkeypatch, declaration, refusal):
+    monkeypatch.setattr(f, "DECLARATIONS", declaration)
+    with pytest.raises(ValueError, match=refusal):
+        f.build("svc", SET_PAGES.__getitem__)
+
+
 PREVIEW_PAGE = GUIDE + "preview.html"
 
 

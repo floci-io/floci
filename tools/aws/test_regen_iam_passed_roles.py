@@ -584,6 +584,35 @@ def test_the_members_a_role_is_read_beside_go_by_their_names_on_the_wire(correct
         {"member": "Desired.LaunchTemplate", "passedTo": "svc", "launchTemplate": {**TEMPLATE_KEYS, "appliedTo": "Group"}}]
 
 
+def test_a_member_s_default_role_is_passed_unless_another_member_holds_a_value_read_from_the_resource_on_an_update(
+        corrections, tmp_path):
+    # CloudFormation's StackSets: "Even when you don't specify the AdministrationRoleARN parameter, ... must have
+    # iam:PassRole permission for the AWSCloudFormationStackSetAdministrationRole role", but not with service-managed
+    # permissions, and an update goes by the StackSet's own.
+    m = model({"CreateSet": "CreateIn", "UpdateSet": "UpdateIn"}, {
+        "CreateIn": structure(AdminRoleArn="String", Model="String", Nested="Nested"),
+        "UpdateIn": structure(AdminRoleArn="String", Model="String", SetName="String"),
+        "Nested": structure(Inner="String")}, protocol="query")
+    m["shapes"]["CreateIn"]["members"]["Model"]["locationName"] = "PermissionModel"
+    corrections.setattr(r, "load_models", lambda data, clients: {"svc": m})
+    default = {"member": "AdminRoleArn", "namesRole": True, "absentRole": "DefaultAdmin",
+               "absentUnless": {"Model": ["SERVICE"]}}
+    role_document(corrections, tmp_path, {"members": [
+        {"operation": "CreateSet", **default}, {"operation": "UpdateSet", **default, "heldBy": "SetName"}]})
+    assert r.entry_for("svc:CreateSet", ["svc"], {"svc": m})["roles"] == [
+        {"member": "AdminRoleArn", "passedTo": "svc",
+         "default": {"role": "DefaultAdmin", "unlessHolds": {"PermissionModel": ["SERVICE"]}}}]
+    # An update reads the value from the resource, by the name its API gives the member.
+    assert r.entry_for("svc:UpdateSet", ["svc"], {"svc": m})["roles"] == [
+        {"member": "AdminRoleArn", "passedTo": "svc", "heldBy": "SetName",
+         "default": {"role": "DefaultAdmin", "unlessHolds": {"Model": ["SERVICE"]}}}]
+    # Only a string member of the request itself is read beside it.
+    for changed in ({"absentUnless": {"Nested": ["SERVICE"]}}, {"absentUnless": {"Missing": ["SERVICE"]}}):
+        role_document(corrections, tmp_path, {"members": [{"operation": "CreateSet", **default, **changed}]})
+        with pytest.raises(ValueError, match="only string members of the request itself"):
+            r.entry_for("svc:CreateSet", ["svc"], {"svc": m})
+
+
 def test_operations_a_source_says_check_pass_role_are_listed_with_its_members_service(corrections, tmp_path):
     # The guide's sentence lists an operation the reference does not, and a service it does not for another.
     role_document(corrections, tmp_path, template_source(
@@ -939,6 +968,13 @@ def test_a_well_formed_document_validates():
     (lambda d: d["operations"]["svc:A"]["roles"][0].update(byName=False), "unknown field"),
     (lambda d: d["operations"]["svc:A"]["roles"][0].update(instanceProfile=True, taskDefinition=True), "unknown field"),
     (lambda d: d["operations"]["svc:A"]["roles"][0].update(when={"Name": ["b", "a"]}), "unknown field"),
+    (lambda d: d["operations"]["svc:A"]["roles"][0].update(default={"role": "r"}), "unknown field"),
+    (lambda d: d["operations"]["svc:A"]["roles"][0].update(default={"role": "a role", "unlessHolds": {"M": ["v"]}}),
+     "unknown field"),
+    (lambda d: d["operations"]["svc:A"]["roles"][0].update(
+        default={"role": "r", "unlessHolds": {"M": ["v"]}, "heldBy": "a.b"}), "unknown field"),
+    (lambda d: d["operations"]["svc:A"]["roles"][0].update(
+        default={"role": "r", "unlessHolds": {"M": ["v"]}, "other": True}), "unknown field"),
     (lambda d: d["operations"]["svc:A"]["roles"][0].update(when={}), "unknown field"),
     (lambda d: d["operations"]["svc:A"]["roles"][0].update(heldBy="Id"), "unknown field"),
     (lambda d: d["operations"]["svc:A"]["roles"][0].update(when={"Type": ["LAUNCH"]}, heldBy="a.b"), "unknown field"),

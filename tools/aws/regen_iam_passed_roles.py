@@ -166,8 +166,6 @@ BODY_LOCATIONS = (None, "")
 
 # Operations PassedRoles reads itself, and what it reads.
 BY_HAND = {
-    "cloudformation:CreateStackSet": "the administration role, named or the default one",
-    "cloudformation:UpdateStackSet": "the administration role, by the StackSet's permission model",
     "rds:ModifyOptionGroup": "the role each option takes in its IAM_ROLE_ARN setting",
 }
 
@@ -285,13 +283,18 @@ NOT_READ = {
 # IAM identity (user or role) that creates or updates an Auto Scaling group using a launch template that specifies an
 # instance profile", with a policy letting the role go to ec2, and names the calls checking it, "When a user calls the
 # CreateAutoScalingGroup , UpdateAutoScalingGroup , or StartInstanceRefresh APIs", which the reference does not list
-# so; `checked_operations`, `launch_template_members` and `vendored_unless` read them. Each file is written by its own
-# script from the pages, unchanged, and nothing about an operation is stated here.
+# so; `checked_operations`, `launch_template_members` and `vendored_unless` read them. And granted for CloudFormation:
+# its user guide has a StackSet request pass its default administration role "Even when you don't specify the
+# AdministrationRoleARN parameter", its API reference has service-managed StackSets make their roles themselves and an
+# update not modify the permission model, and has the execution role one "that CloudFormation uses for StackSet
+# operations in your target accounts"; `vendored_default` reads them. Each file is written by its own script from the
+# pages, unchanged, and nothing about an operation is stated here.
 ROLE_SOURCES: dict[str, Path] = {
     "apigateway": REPO_ROOT / "tools/aws/sources/apigateway-roles.json",
     "backup": REPO_ROOT / "tools/aws/sources/backup-roles.json",
     "batch": REPO_ROOT / "tools/aws/sources/batch-roles.json",
     "bedrock-agentcore": REPO_ROOT / "tools/aws/sources/bedrock-agentcore-roles.json",
+    "cloudformation": REPO_ROOT / "tools/aws/sources/cloudformation-roles.json",
     "eks": REPO_ROOT / "tools/aws/sources/eks-roles.json",
     "elasticmapreduce": REPO_ROOT / "tools/aws/sources/emr-roles.json",
     "observabilityadmin": REPO_ROOT / "tools/aws/sources/observabilityadmin-roles.json",
@@ -496,6 +499,8 @@ def role_members(model: dict, operation: str, named: frozenset[str] = frozenset(
     return found
 
 
+# A role name, as IAM's roleNameType gives it: "[\w+=,.@-]+", from 1 to 64 characters.
+ROLE_NAME_RE = re.compile(r"[\w+=,.@-]{1,64}")
 PATH_STEP_RE = re.compile(r"^(?P<name>[A-Za-z][A-Za-z0-9_]*)(?P<into>(?:\[[A-Za-z0-9_]*\]|\{[A-Za-z0-9_]*\})*)$")
 # One step into a list's elements or a map's values, of those `PATH_STEP_RE` matches after a member's name.
 INTO_RE = re.compile(r"\[(?P<list>[A-Za-z0-9_]*)\]|\{(?P<key>[A-Za-z0-9_]*)\}")
@@ -684,7 +689,9 @@ def vendored_unless(operation: str, path: str, models: dict[str, dict]) -> list[
     name = operation.split(":", 1)[1]
     found: set[str] = set()
     for model in models.values():
-        spec = model["operations"].get(name, {}).get("input") or {}
+        if name not in model["operations"]:
+            continue
+        spec = model["operations"][name].get("input") or {}
         held = model["shapes"].get(spec.get("shape"), {}).get("members", {})
         if PATH_STEP_RE.fullmatch(path) is None or not set(entry["unless"]) <= set(held):
             raise ValueError(f"{operation}: the role at {path} names nothing unless {entry['unless']} is absent, but "
@@ -954,7 +961,8 @@ def vendored_when(operation: str, path: str, models: dict[str, dict]) -> dict[st
 def vendored_held_by(operation: str, path: str, models: dict[str, dict]) -> str | None:
     """The member of the request naming the resource whose own members the member at `path` is read beside, by the
     namespace's vendored role source (`heldBy`), as an update of a launch constraint, which names no type, goes by the
-    type of the constraint its Id names; None for a member read beside the request's own. It is a string member of the
+    type of the constraint its Id names, and an update of a StackSet passes its default administration role by the
+    StackSet's own permission model; None for a member read beside the request's own. It is a string member of the
     request itself, by the name it has on the wire, and every entry for the member names the same one."""
     name = operation.split(":", 1)[1]
     found: set[str | None] = set()
@@ -972,15 +980,45 @@ def vendored_held_by(operation: str, path: str, models: dict[str, dict]) -> str 
             spec = model["operations"][name].get("input") or {}
             held = model["shapes"].get(spec.get("shape"), {}).get("members", {})
             other = entry["heldBy"]
-            if "when" not in entry or other not in held or model["shapes"][held[other]["shape"]]["type"] != "string":
+            if ("when" not in entry and "absentRole" not in entry) or other not in held \
+                    or model["shapes"][held[other]["shape"]]["type"] != "string":
                 raise ValueError(f"{operation}: the role at {path} is read beside the resource {other} names, but only "
                                  f"a string member of the request itself names it so, for a member read when another "
-                                 f"holds a value")
+                                 f"holds a value or defaulting to a role")
             found.add(serialized_name(other, held[other], model))
     if len(found) > 1:
         raise ValueError(f"{operation}: the role at {path} is read beside the resources of {sorted(map(str, found))} "
                          f"by the entries of its vendored role source, not one")
     return next(iter(found), None)
+
+
+def vendored_default(operation: str, path: str, models: dict[str, dict]) -> dict:
+    """The role the request passes where the member at `path` names none, by the namespace's vendored role source
+    (`absentRole`), as CloudFormation's guide has a StackSet request pass AWSCloudFormationStackSetAdministrationRole
+    "Even when you don't specify the AdministrationRoleARN parameter": with the values of another member under which it
+    passes none (`absentUnless`). The other members are the request's own, by the names they have on the wire, or, for
+    an entry reading them from the resource a member of the request names (`heldBy`, see `vendored_held_by`), the
+    resource's, by the names its API gives them; empty for a member with no default."""
+    entry = vendored_role(operation, path, models) or {}
+    if "absentRole" not in entry:
+        return {}
+    name = operation.split(":", 1)[1]
+    unless: dict[str, set[str]] = {}
+    for model in models.values():
+        if name not in model["operations"]:
+            continue
+        spec = model["operations"][name].get("input") or {}
+        members = model["shapes"].get(spec.get("shape"), {}).get("members", {})
+        named = list(entry.get("absentUnless", {}))
+        if PATH_STEP_RE.fullmatch(path) is None or ("heldBy" not in entry and any(
+                other not in members or model["shapes"][members[other]["shape"]]["type"] != "string"
+                for other in named)):
+            raise ValueError(f"{operation}: the role at {path} defaults to {entry['absentRole']} by {named}, but only "
+                             f"string members of the request itself are read so, beside it")
+        for other, values in entry.get("absentUnless", {}).items():
+            key = other if "heldBy" in entry else serialized_name(other, members[other], model)
+            unless.setdefault(key, set()).update(values)
+    return {"role": entry["absentRole"], "unlessHolds": {other: sorted(values) for other, values in unless.items()}}
 
 
 def vendored_service(operation: str, path: str, passed_to: list[str], models: dict[str, dict],
@@ -1191,6 +1229,9 @@ def entry_for(operation: str, passed_to: list[str], models: dict[str, dict],
         held_by = vendored_held_by(operation, path, models)
         if held_by is not None:
             role["heldBy"] = held_by
+        default = vendored_default(operation, path, models)
+        if default:
+            role["default"] = default
         document = vendored_document(operation, path, models)
         if document:
             role["document"] = document
@@ -1366,6 +1407,7 @@ def validate(document: dict) -> list[str]:
                 problems.append(f"{operation}: the role at {path} goes to {service}, which the reference "
                                 f"does not name")
             when = role.get("when", {"member": ["value"]})
+            default = role.get("default", {"role": "r", "unlessHolds": {"member": ["value"]}})
             document = role.get("document", {"key": False})
             template = role.get("launchTemplate", {"id": "i", "name": "n", "version": "v"})
             names = [role.get(field, ["name"]) for field in ("unless", "exceptRoles")]
@@ -1373,8 +1415,8 @@ def validate(document: dict) -> list[str]:
                     if field in role]
             if (set(role) - {"member", "passedTo", "byName", "instanceProfile", "taskDefinition", "openApi", "payload",
                              "pipeline", "when", "document", "heldBy", "instance", "unless", "exceptRoles",
-                             "launchTemplate"}
-                    or ("heldBy" in role and "when" not in role)
+                             "launchTemplate", "default"}
+                    or ("heldBy" in role and "when" not in role and "default" not in role)
                     or not isinstance(role.get("heldBy", "m"), str)
                     or PATH_STEP_RE.fullmatch(role.get("heldBy", "m")) is None
                     or len(held) > 1 or role.get("instance", True) is not True
@@ -1387,6 +1429,12 @@ def validate(document: dict) -> list[str]:
                     or any(not isinstance(key, str) or PATH_STEP_RE.fullmatch(key) is None or not isinstance(by, bool)
                            for key, by in document.items())
                     or not isinstance(when, dict) or not when
+                    or not isinstance(default, dict) or set(default) - {"role", "unlessHolds"}
+                    or not isinstance(default.get("role"), str) or ROLE_NAME_RE.fullmatch(default["role"]) is None
+                    or not isinstance(default.get("unlessHolds"), dict) or not default["unlessHolds"]
+                    or any(not isinstance(values, list) or not values or values != sorted(set(values))
+                           or not all(isinstance(value, str) for value in values)
+                           for values in default["unlessHolds"].values())
                     or any(not isinstance(values, list) or not values or values != sorted(set(values))
                            or not all(isinstance(value, str) for value in values) for values in when.values())
                     or role.get("byName", True) is not True or role.get("instanceProfile", True) is not True

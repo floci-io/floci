@@ -256,10 +256,16 @@ public class StackSetService implements PassedRoleLookup, AccountPlacementListen
                 .orElse(Map.of());
     }
 
-    /** The StackSet's permission model, which says whether an update naming no administration role passes the default one. */
+    /**
+     * The permission model of the StackSet a CloudFormation operation names, the one resource of CloudFormation's
+     * holding one, which says whether an update naming no administration role passes the default one.
+     */
     @Override
-    public Optional<String> stackSetPermissionModel(String stackSetName) {
-        return stackSets.get(stackSetName).map(StackSet::getPermissionModel);
+    public Optional<String> held(String operation, String resource, String member, String region) {
+        if (!operation.startsWith("cloudformation:") || !"PermissionModel".equals(member)) {
+            return Optional.empty();
+        }
+        return stackSets.get(resource).map(StackSet::getPermissionModel);
     }
 
     public List<StackSet> listStackSets() {

@@ -56,11 +56,6 @@ public class PassedRoleLookups {
             }
 
             @Override
-            public Optional<String> stackSetPermissionModel(String stackSetName) {
-                return firstFound(lookup -> lookup.stackSetPermissionModel(stackSetName));
-            }
-
-            @Override
             public Optional<String> held(String operation, String resource, String member) {
                 return firstFound(lookup -> lookup.held(operation, resource, member, region));
             }
