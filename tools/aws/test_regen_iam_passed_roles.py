@@ -40,7 +40,7 @@ def structure(**members) -> dict:
 @pytest.fixture
 def corrections(monkeypatch):
     """No corrections at all, so a test sees the rule alone and sets what it needs."""
-    for name in ("BY_HAND", "NOT_READ", "ROLE_SOURCES"):
+    for name in ("NOT_READ", "ROLE_SOURCES"):
         monkeypatch.setattr(r, name, {})
     r._role_document.cache_clear()
     monkeypatch.setattr(r, "NAMESPACES", ("svc",))
@@ -453,6 +453,30 @@ def test_a_member_read_beside_another_names_it_as_the_wire_does_and_reads_it_onl
             r.entry_for("svc:SetThing", ["svc"], {"svc": m})
 
 
+def test_a_member_of_a_type_is_read_beside_the_type_s_own_members(corrections, tmp_path):
+    # RDS's ModifyOptionGroup: an option setting's Value names a role where the setting's Name is IAM_ROLE_ARN.
+    m = model({"ModifyGroup": "ModifyIn"}, {
+        "ModifyIn": structure(Options="Options", Name="String"),
+        "Options": {"type": "list", "member": {"shape": "Option", "locationName": "Option"}},
+        "Option": structure(Settings="Settings", Nested="Nested"),
+        "Settings": {"type": "list", "member": {"shape": "Setting", "locationName": "Setting"}},
+        "Setting": structure(Name="String", Value="String", Values="Values", Count="Integer"),
+        "Values": {"type": "list", "member": {"shape": "String"}}, "Integer": {"type": "integer"},
+        "Nested": structure(Inner="String")}, protocol="query")
+    m["shapes"]["Setting"]["members"]["Name"]["locationName"] = "SettingName"
+    corrections.setattr(r, "load_models", lambda data, clients: {"svc": m})
+    setting = {"type": "Setting", "member": "Value", "namesRole": True, "when": {"Name": "IAM_ROLE_ARN"}}
+    role_document(corrections, tmp_path, {"members": [setting]})
+    # The other member goes by its name on the wire, the setting's own, not the request's Name.
+    assert r.entry_for("svc:ModifyGroup", ["svc"], {"svc": m})["roles"] == [
+        {"member": "Options[Option].Settings[Setting].Value", "passedTo": "svc", "when": {"SettingName": ["IAM_ROLE_ARN"]}}]
+    # Only a string member of the type is read so, beside a member of its own.
+    for changed in ({"when": {"Count": "1"}}, {"when": {"Missing": "x"}}, {"member": "Values"}):
+        role_document(corrections, tmp_path, {"members": [{**setting, **changed}]})
+        with pytest.raises(ValueError, match="only a string member of the structure holding"):
+            r.entry_for("svc:ModifyGroup", ["svc"], {"svc": m})
+
+
 def test_a_member_read_beside_the_resource_another_names_takes_its_member_by_the_api_s_name(corrections, tmp_path):
     # Service Catalog's UpdateConstraint names no type, so its parameters go by the constraint's, which its Id names.
     m = model({"UpdateThing": "UpdateIn"}, {"UpdateIn": structure(Id="String", Parameters="String", Nested="Nested"),
@@ -805,11 +829,7 @@ def test_several_services_need_a_vendored_role_source_saying_which(corrections, 
         {"member": "RoleArn", "passedTo": "other"}, {"member": "Roles[]", "passedTo": "svc"}]
 
 
-def test_hand_and_unread_operations_carry_their_reason_and_no_members(corrections):
-    corrections.setattr(r, "BY_HAND", {"svc:CreateThing": "an instance profile's roles"})
-    assert r.entry_for("svc:CreateThing", ["svc"], SIMPLE) == {"passedTo": ["svc"],
-                                                               "byHand": "an instance profile's roles"}
-    corrections.setattr(r, "BY_HAND", {})
+def test_unread_operations_carry_their_reason_and_no_members(corrections):
     corrections.setattr(r, "NOT_READ", {"svc:CreateThing": "no member of the request names a role"})
     assert r.entry_for("svc:CreateThing", ["svc"], SIMPLE)["notRead"] == "no member of the request names a role"
 
@@ -952,7 +972,7 @@ def test_a_client_signing_by_its_endpoint_prefix_alone_is_a_sibling_too(tmp_path
 def good_document() -> dict:
     return {"namespaces": {"svc": ["svc"]}, "operations": {
         "svc:A": {"passedTo": ["svc"], "roles": [{"member": "Rule.Actions[].RoleArn", "passedTo": "svc"}]},
-        "svc:B": {"passedTo": ["svc"], "byHand": "an instance profile's roles"},
+        "svc:B": {"passedTo": ["svc"], "roles": [{"member": "RoleArn", "passedTo": "svc"}]},
         "svc:C": {"passedTo": [], "notRead": "no member of the request names a role"}}}
 
 
@@ -961,7 +981,13 @@ def test_a_well_formed_document_validates():
 
 
 @pytest.mark.parametrize("change, problem", [
-    (lambda d: d["operations"]["svc:A"].update(byHand="x"), "exactly one"),
+    (lambda d: d["operations"]["svc:A"].update(notRead="x"), "exactly one"),
+    (lambda d: d["operations"]["svc:C"].pop("notRead"), "exactly one"),
+    # A member of a structure the request holds is read beside that structure's members as a member of its own, and a
+    # resource is named by the request itself.
+    (lambda d: d["operations"]["svc:A"]["roles"][0].update(member="Rule.Actions[]", when={"Name": ["a"]}),
+     "unknown field"),
+    (lambda d: d["operations"]["svc:A"]["roles"][0].update(when={"Name": ["a"]}, heldBy="Id"), "unknown field"),
     (lambda d: d["operations"]["svc:A"]["roles"][0].update(member="Rule..RoleArn"), "no member path"),
     (lambda d: d["operations"]["svc:A"]["roles"][0].update(passedTo="other"), "does not name"),
     (lambda d: d["operations"]["svc:A"]["roles"][0].pop("passedTo"), "goes to no service"),
@@ -1026,7 +1052,11 @@ def test_the_vendored_file_is_well_formed():
     assert document["operations"]["ec2:RunInstances"]["roles"] == [
         {"member": "IamInstanceProfile.Arn", "passedTo": "ec2", "instanceProfile": True},
         {"member": "IamInstanceProfile.Name", "passedTo": "ec2", "instanceProfile": True}]
-    assert document["operations"]["rds:ModifyOptionGroup"].get("byHand")
+    # An option setting's Value names a role where its Name is IAM_ROLE_ARN, by the SQL Server Audit page's table.
+    assert document["operations"]["rds:ModifyOptionGroup"]["roles"] == [
+        {"member": "OptionsToInclude[OptionConfiguration].OptionSettings[OptionSetting].Value", "passedTo": "rds",
+         "when": {"Name": ["IAM_ROLE_ARN"]}}]
+    assert not any("byHand" in entry for entry in document["operations"].values())
     # Auto Scaling's guide names StartInstanceRefresh among the calls checking iam:PassRole for a launch template's
     # instance profile, which the reference does not list; a refresh's desired template is applied to its group.
     assert document["operations"]["autoscaling:StartInstanceRefresh"]["roles"][0] == {

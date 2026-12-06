@@ -28,8 +28,6 @@ import java.util.stream.Stream;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
-import static org.junit.jupiter.api.Assertions.assertNotNull;
-import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.Mockito.mock;
@@ -110,10 +108,9 @@ class PassedRoleMembersTest {
         PassedRoleMembers.Table table = PassedRoleMembers.table();
         assertFalse(table.members().isEmpty());
         for (String operation : table.members().keySet()) {
-            assertFalse(table.byHand().contains(operation) || table.notRead().contains(operation), operation);
+            assertFalse(table.notRead().contains(operation), operation);
             assertTrue(table.namespaces().contains(operation.substring(0, operation.indexOf(':'))), operation);
         }
-        assertFalse(table.byHand().stream().anyMatch(table.notRead()::contains));
         assertTrue(table.otherNamespaces().stream().noneMatch(table.namespaces()::contains));
         assertTrue(table.notCovered().stream().noneMatch(table.namespaces()::contains));
     }
@@ -163,21 +160,6 @@ class PassedRoleMembersTest {
         assertThrows(IllegalStateException.class, () -> parse("{\"operations\":{\"a:B\":{\"passedTo\":[]}}}"));
         assertThrows(IllegalStateException.class, () -> parse(
                 "{\"operations\":{\"a:B\":{\"passedTo\":[],\"roles\":[{\"member\":\"A..B\"}]}}}"));
-    }
-
-    /**
-     * Every operation the table says is read by hand has a case in {@link PassedRoles#byHand}, and no
-     * other operation of the table does, so neither shadows the other.
-     */
-    @Test
-    void exactlyTheOperationsReadByHandHaveACaseOfTheirOwn() {
-        PassedRoleMembers.Table table = PassedRoleMembers.table();
-        for (String operation : table.byHand()) {
-            assertNotNull(PassedRoles.byHand(operation, json("{}"), LOOKUPS), operation + " has no case of its own");
-        }
-        Stream.concat(table.members().keySet().stream(), table.notRead().stream()).forEach(operation ->
-                assertNull(PassedRoles.byHand(operation, json("{}"), LOOKUPS),
-                        operation + " is read by hand; say so in the generator's BY_HAND"));
     }
 
     @TestFactory
@@ -277,6 +259,13 @@ class PassedRoleMembersTest {
             }
             value = definition.toString();
         }
+        if (member.inHolder()) {
+            // A member of a structure the request holds is read beside that structure's own members.
+            List<Step> steps = member.steps();
+            ObjectNode holder = MAPPER.createObjectNode().put(steps.get(steps.size() - 1).name(), value);
+            conditions(member).forEach(holder::put);
+            return nest(steps.subList(0, steps.size() - 1), holder);
+        }
         // A launch template is named by its id, what it leaves out taken from the group the request names.
         PassedRoleMembers.LaunchTemplate template = member.launchTemplate();
         ObjectNode request = (ObjectNode) nest(member.steps(), template == null ? StringNode.valueOf(value)
@@ -317,7 +306,8 @@ class PassedRoleMembersTest {
     /**
      * The form a Query request names {@code value} at the member in: its parameter, a list's first element in the
      * generic form and a map's first value, with the key parameter of each map entry it takes one key of, and each
-     * other member the member's condition names holding one of its values.
+     * other member the member's condition names holding one of its values, beside it in the structure holding it for a
+     * member of one.
      */
     private static String formOf(Member member, String value) {
         List<String> parts = new ArrayList<>();
@@ -345,8 +335,9 @@ class PassedRoleMembersTest {
             }
         }
         parameters.addFirst(String.join(".", parts) + "=" + URLEncoder.encode(value, StandardCharsets.UTF_8));
+        String holder = member.inHolder() ? String.join(".", parts.subList(0, parts.size() - 1)) + "." : "";
         conditions(member).forEach((name, held) -> parameters.add(
-                name + "=" + URLEncoder.encode(held, StandardCharsets.UTF_8)));
+                holder + name + "=" + URLEncoder.encode(held, StandardCharsets.UTF_8)));
         return String.join("&", parameters);
     }
 

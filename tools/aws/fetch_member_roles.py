@@ -58,7 +58,10 @@ reference cannot:
   SetTopicAttributes' `AttributeValue` does when its `AttributeName` is one of the delivery status roles the
   AttributeName entry lists ("HTTPSuccessFeedbackRoleArn – Indicates successful message delivery status"), and, on
   an update naming a resource (`heldBy`), the other member being the resource's, as an update of a launch constraint,
-  whose request names no type, goes by the type of "The identifier of the constraint".
+  whose request names no type, goes by the type of "The identifier of the constraint". For a member of a structure the
+  request holds, the other member is that structure's, and its value may be a row of a guide's table whose description
+  says what the member names, as RDS's guide gives the option setting whose `Value` is a role: "IAM_ROLE_ARN ... The
+  ARN of the IAM role that grants access to the S3 bucket where you want to store your audit logs."
 - The service a member's role goes to, where the reference passes an operation's roles to several (`trustedBy`): the
   service principals the trust policies on the guide's page of that role name ("Create the CodePipeline service role
   (CLI)", `"Service": "codepipeline.amazonaws.com"`).
@@ -115,6 +118,7 @@ OPENSEARCH = "https://docs.aws.amazon.com/opensearch-service/latest/APIReference
 OPENSEARCH_GUIDE = "https://docs.aws.amazon.com/opensearch-service/latest/developerguide/"
 PIPES = "https://docs.aws.amazon.com/eventbridge/latest/pipes-reference/"
 PIPES_GUIDE = "https://docs.aws.amazon.com/eventbridge/latest/userguide/"
+RDS = "https://docs.aws.amazon.com/AmazonRDS/latest/APIReference/"
 RDS_GUIDE = "https://docs.aws.amazon.com/AmazonRDS/latest/UserGuide/"
 REDSHIFT = "https://docs.aws.amazon.com/redshift/latest/APIReference/"
 REDSHIFT_DATABASE_GUIDE = "https://docs.aws.amazon.com/redshift/latest/dg/"
@@ -456,7 +460,16 @@ DECLARATIONS: dict[str, tuple[dict, ...]] = {
             ("TaskRoleArn", r"The Amazon Resource Name \(ARN\) of the IAM role that containers in this task can "
                             r"assume\."))),
     # The rule reads RDS's members itself; its source gives the service of its preview environment (PREVIEWS).
-    "rds": (),
+    "rds": (
+        # An option's settings name a role in the value of the setting named IAM_ROLE_ARN, as SQL Server's audit and
+        # native backup options do.
+        {"type": "OptionSetting", "member": "Value", "reads": "namesRole", "page": RDS + "API_OptionSetting.html",
+         "term": "Value", "says": r"The current value of the option setting\.",
+         "when": {"member": "Name", "value": "IAM_ROLE_ARN", "page": RDS_GUIDE + "Appendix.SQLServer.Options.Audit.html",
+                  "table": "rds-sql-server-audit-reference",
+                  "says": r"The ARN of the IAM role that grants access to the S3 bucket where you want to store your "
+                          r"audit logs\."}},
+    ),
     "redshift": (
         *({"operation": operation, "member": "DefaultIamRoleArn", "reads": "passesNone",
            "page": REDSHIFT + f"API_{operation}.html", "term": "DefaultIamRoleArn",
@@ -664,6 +677,21 @@ def valid_keys(page: str, url: str, entry: str | None = None, term: str | None =
     return re.split(r"\s*\|\s*", match.group("keys"))
 
 
+def table_row(page: str, url: str, table: str, first: str) -> list[str]:
+    """The cells, as text, of the one row of the page's table (by the id of the container holding it) whose first cell
+    is `first`, as RDS's guide gives each option setting by its name, its valid values and its description."""
+    container = re.search(r'<div class="table-container" id="' + re.escape(table) + r'">(?P<table>.*?)</table>', page,
+                          re.S)
+    if container is None:
+        raise ValueError(f"{url} has no table {table}: its layout changed")
+    rows = [[text(cell) for cell in re.findall(r"<td\b[^>]*>(.*?)</td>", row, re.S)]
+            for row in re.findall(r"<tr\b[^>]*>(.*?)</tr>", container.group("table"), re.S)]
+    found = [cells for cells in rows if cells and cells[0] == first]
+    if len(found) != 1:
+        raise ValueError(f"{url}'s table {table} has {len(found)} rows for {first}, not one: its layout changed")
+    return found[0]
+
+
 def sentence(pattern: str, said: str, where: str) -> re.Match:
     """The one match of a declared sentence in the text it is said in."""
     found = list(re.finditer(pattern, said, re.S))
@@ -720,12 +748,19 @@ def read_member(declared: dict, fetch) -> dict:
         # SetTopicAttributes' AttributeValue is when its AttributeName is one the AttributeName entry describes, or
         # the other member's own (`entry` or `term`), as PutAccountPolicy's policyType entry lists its Valid Values.
         # The other member's entry may be another operation's (`page`), as CreateConstraint's Type entry lists the
-        # types an update of a constraint reads by the constraint's own.
+        # types an update of a constraint reads by the constraint's own. Or the value is a row of a guide's table
+        # (`table`) whose description says what the member names, as RDS's guide gives the option setting
+        # IAM_ROLE_ARN: "The ARN of the IAM role that grants access to the S3 bucket where you want to store your
+        # audit logs."
         when = declared["when"]
         where = ({name: when[name] for name in ("entry", "term") if name in when}
                  or {name: declared[name] for name in ("entry", "term") if name in declared})
         listed = when.get("page", url)
-        if when["value"] not in listed_values(fetch(listed), listed, where.get("entry"), where.get("term")):
+        if "table" in when:
+            row = table_row(fetch(listed), listed, when["table"], when["value"])
+            found["whenSentence"] = sentence(when["says"], row[-1], f"{listed}'s table {when['table']} row "
+                                             f"{when['value']}").group(0)
+        elif when["value"] not in listed_values(fetch(listed), listed, where.get("entry"), where.get("term")):
             raise ValueError(f"{listed}'s entry {where.get('entry') or where.get('term')} does not list "
                              f"{when['value']}")
         found["when"] = {when["member"]: when["value"]}
@@ -947,8 +982,10 @@ def build(namespace: str, fetch) -> dict:
         built["_source"]["note"] += (" A member holding a JSON document whose key, which its sentence names, names a "
                                      "role (document).")
     if any("when" in member for member in members):
-        built["_source"]["note"] += (" A member naming a role only when another member of the request holds the value "
-                                     "its entry lists (when).")
+        built["_source"]["note"] += (" A member naming a role only when another member of the request, or of the "
+                                     "structure holding it, holds the value its entry lists (when), or a guide's "
+                                     "table gives in a row whose description says what the member names "
+                                     "(whenSentence).")
     if any("heldBy" in member for member in members):
         built["_source"]["note"] += (" The other member being the one of the resource another member of the request "
                                      "names, by that member's sentence (heldBy).")

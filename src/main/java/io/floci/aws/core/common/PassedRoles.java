@@ -122,7 +122,8 @@ import java.util.regex.Pattern;
  * permission."), the directory role it names by name and a cluster's associated roles. The reference also lists
  * {@code rds-preview.amazonaws.com}, which the vendored RDS role source gives as the service of the Database Preview
  * environment, served at an endpoint of its own. The role an option takes in its {@code IAM_ROLE_ARN} setting, as
- * SQL Server's backup and audit options do, is read here, and goes to {@code rds.amazonaws.com} too.
+ * SQL Server's audit and native backup options do, is the setting's {@code Value}, read beside its {@code Name} as the
+ * vendored RDS role source gives it, and goes to {@code rds.amazonaws.com} too.
  *
  * <p>An SNS topic's delivery status roles are attributes, which "are used to give Amazon SNS write access
  * to use CloudWatch Logs on your behalf": {@code <ENDPOINT>SuccessFeedbackRoleArn} and
@@ -153,11 +154,6 @@ final class PassedRoles {
 
     /** An IAM role ARN, the only resource {@code iam:PassRole} acts on. */
     private static final Pattern ROLE_ARN = Pattern.compile("^arn:[a-z0-9-]+:iam::\\d{12}:role/.+");
-
-    private static final String RDS = ServicePrincipals.of("rds");
-
-    /** The option setting SQL Server's backup and audit options take their role in. */
-    private static final String OPTION_ROLE_SETTING = "IAM_ROLE_ARN";
 
     /** A role a request passes, and the service principal it is passed to; null when AWS names none. */
     record PassedRole(String roleArn, String passedToService) {
@@ -227,19 +223,7 @@ final class PassedRoles {
      * passes none or the request names none.
      */
     static List<PassedRole> of(String operation, ContainerRequestContext ctx, Lookups lookups) {
-        List<PassedRole> byHand = byHand(operation, ctx, lookups);
-        return byHand != null ? byHand : fromTable(operation, PassedRoleMembers.of(operation), ctx, lookups);
-    }
-
-    /**
-     * The roles a request for {@code action} passes, for an operation read here rather than from the table;
-     * null for any other.
-     */
-    static List<PassedRole> byHand(String action, ContainerRequestContext ctx, Lookups lookups) {
-        return switch (action) {
-            case "rds:ModifyOptionGroup" -> optionGroupRoles(ctx);
-            default -> null;
-        };
+        return fromTable(operation, PassedRoleMembers.of(operation), ctx, lookups);
     }
 
     /**
@@ -325,13 +309,9 @@ final class PassedRoles {
      * The roles a JSON request for {@code operation} passes, for a call that is not an HTTP request of its own (a
      * state machine's task to its integrated service), read as a direct request's are: from the members the table
      * gives the operation, a role given by name being the one IAM holds under it, or else the one the name gives in
-     * the account, and an instance profile passing the roles it holds. An operation whose roles are read by hand
-     * here, from a request of its own, is not read so, and fails.
+     * the account, and an instance profile passing the roles it holds.
      */
     static List<PassedRole> ofBody(String operation, JsonNode body, Lookups lookups) {
-        if (PassedRoleMembers.table().byHand().contains(operation)) {
-            throw new IllegalArgumentException(operation + " passes roles read by hand, from a request of its own");
-        }
         List<PassedRoleMembers.Member> members = PassedRoleMembers.of(operation);
         String raw = body == null ? null : body.toString();
         return members == null ? List.of() : fromTable(operation, members, Map.of(), body, raw,
@@ -393,11 +373,19 @@ final class PassedRoles {
                             .map(PassedRoleMembers.Step::key).toList();
                     form.forEach((key, value) -> {
                         Matcher matcher = member.queryKeys().matcher(key);
-                        if (matcher.matches() && keyed(form, matcher, keys)) {
+                        if (matcher.matches() && keyed(form, matcher, keys) && (!member.inHolder()
+                                || holds(member.when(), other -> form.get(holder(member, key) + other)))) {
                             roles.add(value);
                         }
                     });
                 }
+            } else if (member.inHolder()) {
+                List<PassedRoleMembers.Step> steps = member.steps();
+                collect(body, steps.subList(0, steps.size() - 1), 0, (Consumer<JsonNode>) holder -> {
+                    if (holds(member.when(), other -> JsonNodes.asText(holder.path(other), null))) {
+                        collect(holder, steps, steps.size() - 1, roles);
+                    }
+                });
             } else {
                 collect(body, member.steps(), 0, roles);
             }
@@ -469,20 +457,29 @@ final class PassedRoles {
      * Whether each other member of the request the member's {@code when} names holds one of the values it gives, read
      * from the form or the JSON body, as SNS's {@code AttributeValue} names a role only beside an {@code AttributeName}
      * that is a delivery status role, or, for a member with {@code heldBy}, the one of the resource the request names
-     * there, as an update of a launch constraint goes by the constraint's type, and never for no such resource. A value
-     * is matched in any case, as Floci keeps one as given. A member with no condition always holds.
+     * there, as an update of a launch constraint goes by the constraint's type, and never for no such resource. A member
+     * with no condition always holds, and so does one read beside the structure holding it ({@link PassedRoleMembers.Member#inHolder}), whose
+     * condition is read value by value.
      */
     private static boolean whenHolds(String operation, PassedRoleMembers.Member member, Map<String, String> form,
                                      JsonNode body, Lookups lookups) {
-        if (member.when().isEmpty()) {
+        if (member.when().isEmpty() || member.inHolder()) {
             return true;
         }
         Optional<Map<String, String>> held = heldValues(operation, member, member.when().keySet(), form, body, lookups);
         if (held.isEmpty()) {
             return false;
         }
-        for (Map.Entry<String, Set<String>> condition : member.when().entrySet()) {
-            String value = held.get().get(condition.getKey());
+        return holds(member.when(), held.get()::get);
+    }
+
+    /**
+     * Whether each member a condition names holds one of the values it gives, as {@code held} reads them. A value is
+     * matched in any case, as Floci keeps one as given.
+     */
+    private static boolean holds(Map<String, Set<String>> when, UnaryOperator<String> held) {
+        for (Map.Entry<String, Set<String>> condition : when.entrySet()) {
+            String value = held.apply(condition.getKey());
             if (value == null || condition.getValue().stream().noneMatch(value::equalsIgnoreCase)) {
                 return false;
             }
@@ -510,6 +507,15 @@ final class PassedRoles {
                     : topLevel(name, form, body));
         }
         return Optional.of(values);
+    }
+
+    /**
+     * The name a form parameter of a member read beside the structure holding it gives that structure, a dot ending
+     * it: {@code OptionsToInclude.OptionConfiguration.1.OptionSettings.OptionSetting.2.} for the second setting's
+     * {@code Value}.
+     */
+    private static String holder(PassedRoleMembers.Member member, String key) {
+        return key.substring(0, key.length() - member.steps().get(member.steps().size() - 1).name().length());
     }
 
     /**
@@ -768,32 +774,6 @@ final class PassedRoles {
             LOG.debugv(e, "Embedded document is not JSON, so it passes no role");
             return null;
         }
-    }
-
-    /**
-     * The role each option of a ModifyOptionGroup request takes in its {@code IAM_ROLE_ARN} setting, read
-     * as the RDS handler reads {@code OptionsToInclude}: in either list form, each option from 1 up to the
-     * first with no {@code OptionName}, each setting up to the first with no {@code Name}, and of an option
-     * naming the setting twice the last.
-     */
-    private static List<PassedRole> optionGroupRoles(ContainerRequestContext ctx) {
-        Map<String, String> form = IamConditionContextResolver.formParameters(ctx);
-        List<String> roles = new ArrayList<>();
-        for (String options : List.of("OptionsToInclude.OptionConfiguration.", "OptionsToInclude.member.")) {
-            for (int option = 1; form.get(options + option + ".OptionName") != null; option++) {
-                String role = null;
-                for (String settings : List.of(".OptionSettings.OptionSetting.", ".OptionSettings.member.")) {
-                    String setting = options + option + settings;
-                    for (int index = 1; form.get(setting + index + ".Name") != null; index++) {
-                        if (OPTION_ROLE_SETTING.equals(form.get(setting + index + ".Name"))) {
-                            role = form.get(setting + index + ".Value");
-                        }
-                    }
-                }
-                roles.add(role);
-            }
-        }
-        return passed(roles, RDS);
     }
 
     /**
