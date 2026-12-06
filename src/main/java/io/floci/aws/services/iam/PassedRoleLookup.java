@@ -63,11 +63,6 @@ public interface PassedRoleLookup {
         return Optional.empty();
     }
 
-    /** The type of the Service Catalog constraint {@code constraintId}; empty when there is none. */
-    default Optional<String> serviceCatalogConstraintType(String constraintId) {
-        return Optional.empty();
-    }
-
     /**
      * The OpenAPI definitions a request for {@code operation} in {@code region} can import from its {@code body}, as
      * its service takes them from it, each as the service reads it before it reads the roles it names; empty for an

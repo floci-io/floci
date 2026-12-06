@@ -453,6 +453,27 @@ def test_a_member_read_beside_another_names_it_as_the_wire_does_and_reads_it_onl
             r.entry_for("svc:SetThing", ["svc"], {"svc": m})
 
 
+def test_a_member_holding_a_document_takes_each_key_its_entries_give(corrections, tmp_path):
+    # Service Catalog's constraint Parameters: RoleArn by ARN, LocalRoleName by name.
+    m = model({"PutThing": "PutIn"}, {"PutIn": structure(Parameters="String", Type="String", Nested="Nested"),
+                                      "Nested": structure(Inner="String")})
+    corrections.setattr(r, "load_models", lambda data, clients: {"svc": m})
+    role_document(corrections, tmp_path, {"members": [
+        {"operation": "PutThing", "member": "Parameters", "document": key, "namesRole": True}
+        for key in ("RoleArn", "LocalRoleName")]})
+    assert r.entry_for("svc:PutThing", ["svc"], {"svc": m})["roles"] == [
+        {"member": "Parameters", "passedTo": "svc", "document": {"LocalRoleName": True, "RoleArn": False}}]
+    # A structure is no string to hold one, and a key is read by a member path.
+    role_document(corrections, tmp_path, {"members": [
+        {"operation": "PutThing", "member": "Nested", "document": "RoleArn", "namesRole": True}]})
+    with pytest.raises(ValueError, match="is not the string"):
+        r.entry_for("svc:PutThing", ["svc"], {"svc": m})
+    role_document(corrections, tmp_path, {"members": [
+        {"operation": "PutThing", "member": "Parameters", "document": "Role Arn", "namesRole": True}]})
+    with pytest.raises(ValueError, match="read by a member path"):
+        r.entry_for("svc:PutThing", ["svc"], {"svc": m})
+
+
 def test_a_query_map_a_key_step_cannot_match_is_not_read_by_its_key():
     # A flattened map, or one naming its key otherwise, is sent in pairs PassedRoles does not match by the key.
     for spec in ({"flattened": True}, {"key": {"shape": "String", "locationName": "Name"}}):
@@ -789,6 +810,8 @@ def test_a_well_formed_document_validates():
     (lambda d: d["operations"]["svc:A"]["roles"][0].update(instanceProfile=True, taskDefinition=True), "unknown field"),
     (lambda d: d["operations"]["svc:A"]["roles"][0].update(when={"Name": ["b", "a"]}), "unknown field"),
     (lambda d: d["operations"]["svc:A"]["roles"][0].update(when={}), "unknown field"),
+    (lambda d: d["operations"]["svc:A"]["roles"][0].update(document={"Role Arn": False}), "unknown field"),
+    (lambda d: d["operations"]["svc:A"]["roles"][0].update(document={"RoleArn": "no"}), "unknown field"),
     (lambda d: d["operations"].update({"other:D": {"passedTo": [], "notRead": "x"}}), "namespace the file reads"),
 ])
 def test_a_malformed_document_is_rejected(change, problem):
@@ -828,7 +851,10 @@ def test_the_vendored_file_is_well_formed():
     assert document["operations"]["ec2:RunInstances"]["roles"] == [
         {"member": "IamInstanceProfile.Arn", "passedTo": "ec2", "instanceProfile": True},
         {"member": "IamInstanceProfile.Name", "passedTo": "ec2", "instanceProfile": True}]
-    assert document["operations"]["logs:PutAccountPolicy"].get("byHand")
+    assert document["operations"]["rds:ModifyOptionGroup"].get("byHand")
+    # A launch constraint's parameters document names its launch role by ARN or by name.
+    assert document["operations"]["servicecatalog:CreateConstraint"]["roles"] == [
+        {"member": "Parameters", "passedTo": "servicecatalog", "document": {"LocalRoleName": True, "RoleArn": False}}]
     # SNS names a delivery status role as one key of its attributes map, or as the value beside the attribute's name.
     assert {"member": "Attributes{SQSFailureFeedbackRoleArn}", "passedTo": "sns"} in document["operations"][
         "sns:CreateTopic"]["roles"]

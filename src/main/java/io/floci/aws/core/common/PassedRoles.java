@@ -131,11 +131,13 @@ import java.util.regex.Pattern;
  * {@code AttributeName} naming it, as the vendored SNS role source gives them.
  * A CloudWatch Logs subscription filter policy names its role in its document: "To perform a
  * PutAccountPolicy subscription filter operation for any destination except a Lambda function, you must
- * also have the iam:PassRole permission."
+ * also have the iam:PassRole permission." The table reads the document's {@code RoleArn} while the policy's type
+ * is that one, as the vendored CloudWatch Logs role source gives it.
  *
  * <p>A Service Catalog launch constraint names its launch role in its parameters document, by
  * {@code RoleArn} or by {@code LocalRoleName}, which names the role without its path, so it is checked on
- * the ARN IAM holds the role under.
+ * the ARN IAM holds the role under. The table reads both keys of any constraint's parameters, as the vendored
+ * Service Catalog role source gives them.
  */
 final class PassedRoles {
 
@@ -154,11 +156,7 @@ final class PassedRoles {
     private static final String CLOUDFORMATION = ServicePrincipals.of("cloudformation");
     private static final String AUTOSCALING = ServicePrincipals.of("autoscaling");
     private static final String RDS = ServicePrincipals.of("rds");
-    private static final String LOGS = ServicePrincipals.of("logs");
-    private static final String SERVICE_CATALOG = ServicePrincipals.of("servicecatalog");
 
-    private static final String SUBSCRIPTION_FILTER_POLICY = "SUBSCRIPTION_FILTER_POLICY";
-    private static final String LAUNCH_CONSTRAINT = "LAUNCH";
 
     /** The option setting SQL Server's backup and audit options take their role in. */
     private static final String OPTION_ROLE_SETTING = "IAM_ROLE_ARN";
@@ -213,9 +211,6 @@ final class PassedRoles {
          */
         Optional<String> heldRoleArn(String roleName);
 
-        /** The type of the Service Catalog constraint {@code constraintId}; empty when there is none. */
-        Optional<String> serviceCatalogConstraintType(String constraintId);
-
         /**
          * The OpenAPI definitions a request for {@code operation} can import from its {@code body}, as its service takes
          * them and reads them before it reads the roles they name: API Gateway resolves a REST API definition's
@@ -256,9 +251,6 @@ final class PassedRoles {
                     autoScalingGroup(ctx, lookups);
             case "autoscaling:StartInstanceRefresh" -> instanceRefresh(ctx, lookups);
             case "rds:ModifyOptionGroup" -> optionGroupRoles(ctx);
-            case "logs:PutAccountPolicy" -> subscriptionFilterPolicyRole(jsonBody(ctx));
-            case "servicecatalog:CreateConstraint" -> launchConstraintRoles(jsonBody(ctx), lookups, false);
-            case "servicecatalog:UpdateConstraint" -> launchConstraintRoles(jsonBody(ctx), lookups, true);
             default -> null;
         };
     }
@@ -447,7 +439,18 @@ final class PassedRoles {
                                                 UnaryOperator<String> named,
                                                 BiFunction<PassedRoleMembers.Member, String, List<String>> held) {
         List<String> roles;
-        if (member.instanceProfile() || member.taskDefinition()) {
+        if (!member.document().isEmpty()) {
+            roles = new ArrayList<>();
+            for (String value : values) {
+                JsonNode document = embeddedJson(value);
+                for (PassedRoleMembers.DocumentKey key : document == null ? List.<PassedRoleMembers.DocumentKey>of()
+                        : member.document()) {
+                    List<String> found = new ArrayList<>();
+                    collect(document, key.steps(), 0, found);
+                    roles.addAll(key.byName() ? heldOrNamedRoles(found, named) : found);
+                }
+            }
+        } else if (member.instanceProfile() || member.taskDefinition()) {
             roles = new ArrayList<>();
             for (String value : values) {
                 roles.addAll(held.apply(member, value));
@@ -650,52 +653,13 @@ final class PassedRoles {
         return arns;
     }
 
-    /** The role a CloudWatch Logs subscription filter policy's document names; another policy names none. */
-    private static List<PassedRole> subscriptionFilterPolicyRole(JsonNode body) {
-        if (body == null || !SUBSCRIPTION_FILTER_POLICY.equals(JsonNodes.asText(body.path("policyType"), null))) {
-            return List.of();
-        }
-        return passed(values(embeddedJson(body.get("policyDocument")), "RoleArn"), LOGS);
-    }
-
-    /**
-     * The launch role a Service Catalog launch constraint names in its {@code Parameters}, a JSON document,
-     * by {@code RoleArn} or by {@code LocalRoleName}, which names the role of that name in the caller's
-     * account without its path. A constraint of another type names no launch role. An update is read by
-     * the type Floci keeps for the constraint, since its request names none. The type is matched in any
-     * case, since Floci keeps it as given.
-     */
-    private static List<PassedRole> launchConstraintRoles(JsonNode body, Lookups lookups, boolean update) {
-        JsonNode parameters = body == null ? null : embeddedJson(body.get("Parameters"));
-        if (parameters == null) {
-            return List.of();
-        }
-        String type;
-        if (update) {
-            String id = blankToNull(JsonNodes.asText(body.path("Id"), null));
-            type = id == null ? null : lookups.serviceCatalogConstraintType(id).orElse(null);
-        } else {
-            type = JsonNodes.asText(body.path("Type"), null);
-        }
-        if (!LAUNCH_CONSTRAINT.equalsIgnoreCase(type)) {
-            return List.of();
-        }
-        List<String> roles = new ArrayList<>(values(parameters, "RoleArn"));
-        for (String name : values(parameters, "LocalRoleName")) {
-            if (!name.isBlank()) {
-                roles.add(lookups.heldRoleArn(name).orElseGet(() -> lookups.roleArn(name)));
-            }
-        }
-        return passed(roles, SERVICE_CATALOG);
-    }
-
     /** The JSON document a string member holds; null when the member holds no JSON. */
-    private static JsonNode embeddedJson(JsonNode member) {
-        if (member == null || !member.isString()) {
+    private static JsonNode embeddedJson(String member) {
+        if (member == null) {
             return null;
         }
         try {
-            return MAPPER.readTree(JsonNodes.asText(member));
+            return MAPPER.readTree(member);
         } catch (JacksonException e) {
             // A document that is not JSON has no member to name a role in.
             LOG.debugv(e, "Embedded document is not JSON, so it passes no role");

@@ -682,7 +682,8 @@ IAM_PASSED_ROLES_PATHS := src/main/resources/aws/iam-passed-roles.json $(IAM_PAS
 	tools/aws/sources/budgets-roles.json tools/aws/sources/codepipeline-roles.json \
 	tools/aws/sources/cognito-idp-roles.json tools/aws/sources/dms-roles.json tools/aws/sources/ec2-roles.json \
 	tools/aws/sources/ecs-roles.json tools/aws/sources/es-roles.json \
-	tools/aws/sources/firehose-roles.json tools/aws/sources/glue-roles.json tools/aws/sources/pipes-roles.json \
+	tools/aws/sources/firehose-roles.json tools/aws/sources/glue-roles.json tools/aws/sources/logs-roles.json \
+	tools/aws/sources/pipes-roles.json \
 	tools/aws/sources/rds-roles.json \
 	tools/aws/sources/redshift-roles.json tools/aws/sources/redshift-serverless-roles.json \
 	tools/aws/sources/sagemaker-roles.json \

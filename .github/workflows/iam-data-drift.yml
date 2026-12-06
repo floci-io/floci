@@ -83,6 +83,7 @@ on:
       - 'tools/aws/sources/es-roles.json'
       - 'tools/aws/sources/firehose-roles.json'
       - 'tools/aws/sources/glue-roles.json'
+      - 'tools/aws/sources/logs-roles.json'
       - 'tools/aws/sources/pipes-roles.json'
       - 'tools/aws/sources/rds-roles.json'
       - 'tools/aws/sources/redshift-roles.json'

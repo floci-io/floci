@@ -70,11 +70,16 @@ final class PassedRoleMembers {
      * configuration ({@code pipeline}) passes the roles its parameters name, each to the services the configuration's
      * source gives it. A member with {@code when} names a role only while each other member of the request it gives
      * holds one of its values, as SNS's {@code AttributeValue} does when its {@code AttributeName} is a delivery status
-     * role.
+     * role. A member with {@code document} holds a JSON document whose keys name the roles, as a launch constraint's
+     * {@code Parameters} does by {@code RoleArn} or {@code LocalRoleName}.
      */
     record Member(String path, List<Step> steps, Pattern queryKeys, String passedTo, boolean byName,
                   boolean instanceProfile, boolean taskDefinition, OpenApi openApi, boolean payload,
-                  Pipeline pipeline, Map<String, Set<String>> when) {
+                  Pipeline pipeline, Map<String, Set<String>> when, List<DocumentKey> document) {
+    }
+
+    /** A key of the JSON document a member holds, by its steps in the document, and whether it names a role by name. */
+    record DocumentKey(List<Step> steps, boolean byName) {
     }
 
     /**
@@ -167,7 +172,8 @@ final class PassedRoleMembers {
                         textMap(openApi.path("operation")), textMap(openApi.path("securityScheme")),
                         JsonNodes.asText(openApi.path("anyMethod"), null)) : null,
                 JsonNodes.asBoolean(role.path("payload"), false),
-                pipeline.isObject() ? pipeline(operation, pipeline) : null, when(role.path("when")));
+                pipeline.isObject() ? pipeline(operation, pipeline) : null, when(role.path("when")),
+                document(operation, role.path("document")));
     }
 
     private static Pipeline pipeline(String operation, JsonNode pipeline) {
@@ -191,6 +197,20 @@ final class PassedRoleMembers {
             found.add(steps);
         }
         return List.copyOf(found);
+    }
+
+    /** The keys of the JSON document a member holds that name a role; none for a member naming one itself. */
+    private static List<DocumentKey> document(String operation, JsonNode node) {
+        List<DocumentKey> keys = new ArrayList<>();
+        node.properties().forEach(entry -> {
+            List<Step> steps = steps(entry.getKey());
+            if (steps == null) {
+                throw new IllegalStateException(RESOURCE_NAME + " reads " + operation + "'s document by "
+                        + entry.getKey() + ", which is no member path");
+            }
+            keys.add(new DocumentKey(steps, JsonNodes.asBoolean(entry.getValue(), false)));
+        });
+        return List.copyOf(keys);
     }
 
     /** The values each other member of the request must hold for a member to name a role; none for no condition. */

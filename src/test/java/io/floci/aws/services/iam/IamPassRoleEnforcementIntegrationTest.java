@@ -1702,7 +1702,7 @@ class IamPassRoleEnforcementIntegrationTest {
                 .extract().path("ConstraintDetail.ConstraintId");
         String notification = catalogAdmin("CreateConstraint", constraint(portfolio, product, "NOTIFICATION",
                 "{\\\"NotificationArns\\\":[]}")).extract().path("ConstraintDetail.ConstraintId");
-        // Floci keeps a constraint's type as given, so one typed in lowercase is a launch constraint too.
+        // Floci keeps a constraint's type as given, as in lowercase.
         String lowercase = catalogAdmin("CreateConstraint", constraint(portfolio, product, "launch", "{}"))
                 .extract().path("ConstraintDetail.ConstraintId");
         cleanup.register(() -> deleteFromCatalog("DeleteConstraint", launch));
@@ -1729,8 +1729,9 @@ class IamPassRoleEnforcementIntegrationTest {
         deniedJson(catalog(user, "UpdateConstraint").body(updateLowercase).post("/").then());
         deniedJson(catalog(user, "CreateServiceAction").body(serviceAction).post("/").then());
         deniedJson(catalog(user, "UpdateProvisionedProductProperties").body(properties).post("/").then());
-        // The update goes by the constraint's own type: a notification constraint takes no launch role.
-        catalog(user, "UpdateConstraint").body(updateNotification).post("/").then().statusCode(200);
+        // The reference gives RoleArn for a launch constraint alone, so parameters naming it are read whatever the
+        // constraint's type.
+        deniedJson(catalog(user, "UpdateConstraint").body(updateNotification).post("/").then());
 
         user.policy(actions + "," + passRole(role, SERVICE_CATALOG));
         String created = catalog(user, "CreateConstraint").body(create).post("/").then().statusCode(200)
@@ -1761,8 +1762,11 @@ class IamPassRoleEnforcementIntegrationTest {
         catalog(user, "CreateConstraint").body(create).post("/").then()
                 .statusCode(400).body(containsString("ResourceNotFoundException"));
 
-        // A constraint Floci does not hold has no type to read a launch role by, and Service Catalog reports it.
-        user.policy(allow("servicecatalog:UpdateConstraint", "*"));
+        // An update's parameters name the launch role the same way, whatever constraint they update; past the check,
+        // Service Catalog reports the constraint it does not hold.
+        user.policy(allow("servicecatalog:UpdateConstraint", "*") + "," + passRole(pathless, SERVICE_CATALOG));
+        deniedJson(catalog(user, "UpdateConstraint").body(update).post("/").then());
+        user.policy(allow("servicecatalog:UpdateConstraint", "*") + "," + passRole(held, SERVICE_CATALOG));
         catalog(user, "UpdateConstraint").body(update).post("/").then()
                 .statusCode(400).body(containsString("ResourceNotFoundException"));
     }
