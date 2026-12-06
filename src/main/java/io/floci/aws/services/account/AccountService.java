@@ -51,7 +51,6 @@ public class AccountService implements Resettable, StoredResourceArns, AccountPl
     private static final Duration PASSCODE_LIFETIME = Duration.ofMinutes(5);
     // The spacing the contact's PhoneNumber pattern allows, which an SMS destination does not.
     private static final Pattern PHONE_NUMBER_SPACING = Pattern.compile("[\\s()-]");
-    private static final Pattern E164_PHONE_NUMBER = Pattern.compile("\\+[1-9][0-9]{1,14}");
 
     private final AccountAwareStorageBackend<AlternateContact> contacts;
     private final AccountAwareStorageBackend<ContactInformation> contactInformation;
@@ -165,7 +164,7 @@ public class AccountService implements Resettable, StoredResourceArns, AccountPl
         AccountRequestShapes.check("SendPhoneNumberVerification", request);
         String targetAccountId = resolveTargetAccount(callerAccountId, request);
         String destination = withoutSpacing(primaryContactOf(targetAccountId).getPhoneNumber());
-        if (!E164_PHONE_NUMBER.matcher(destination).matches()) {
+        if (!SnsService.isPublishablePhoneNumber(destination)) {
             throw validation("The phone number in the primary contact information can't receive SMS text messages.");
         }
         String passcode = String.format("%06d", random.nextInt(1_000_000));

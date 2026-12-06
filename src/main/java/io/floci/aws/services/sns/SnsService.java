@@ -643,8 +643,16 @@ public class SnsService implements Resettable, ResourceProvider {
         }
     }
 
+    /**
+     * Whether {@code Publish} can text the number: an E.164 number only. A service that sends SMS through
+     * this one checks its destination with it before publishing, so both apply the same rule.
+     */
+    public static boolean isPublishablePhoneNumber(String phoneNumber) {
+        return phoneNumber != null && E164_PHONE_NUMBER.matcher(phoneNumber).matches();
+    }
+
     private static void requirePublishablePhoneNumber(String phoneNumber) {
-        if (!E164_PHONE_NUMBER.matcher(phoneNumber).matches()) {
+        if (!isPublishablePhoneNumber(phoneNumber)) {
             throw new AwsException("InvalidParameter",
                     "Invalid parameter: PhoneNumber Reason: " + phoneNumber + " is not valid to publish to", 400);
         }
