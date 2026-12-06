@@ -16,6 +16,8 @@ import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 import tools.jackson.databind.node.ObjectNode;
 
+import java.time.Duration;
+import java.time.Instant;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.concurrent.CountDownLatch;
@@ -213,6 +215,15 @@ class DynamoDbStreamServiceTest {
 
         assertEquals(1, result.records().size());
         assertEquals("000000000000000000001", result.records().get(0).getSequenceNumber());
+    }
+
+    @Test
+    void aRecordIsPastRetentionOnlyOnceItIsMoreThan24HoursOld() {
+        Instant now = Instant.ofEpochSecond(1_796_000_000L);
+        long dayAgo = now.getEpochSecond() - Duration.ofHours(24).toSeconds();
+
+        assertFalse(DynamoDbStreamService.pastRetention(dayAgo, now), "exactly 24 hours old, the record is kept");
+        assertTrue(DynamoDbStreamService.pastRetention(dayAgo - 1, now), "24 hours and a second old, it is past");
     }
 
     @Test

@@ -46,6 +46,7 @@ import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.function.LongPredicate;
 import java.util.function.LongSupplier;
 
 @ApplicationScoped
@@ -459,7 +460,9 @@ public class PipesPoller implements Resettable {
             progress.retries().remove(retryKey);
             return;
         }
-        int gone = pastStreamRetention(records, clockMs.getAsLong());
+        Instant now = Instant.ofEpochMilli(clockMs.getAsLong());
+        int gone = leadingRecordsWritten(records.stream().map(DynamoDbStreamReader.Record::awsRecord).toList(),
+                created -> DynamoDbStreamService.pastRetention(created, now));
         if (gone > 0) {
             // On AWS a record past the stream's 24 hours has left it. Floci's stream still holds it while its retention
             // is off, so the pipe skips it as a trimmed head, and the next poll reads a new batch with fresh retries.
@@ -590,38 +593,29 @@ public class PipesPoller implements Resettable {
     }
 
     /**
-     * How many records at the head of the batch were written {@code MaximumRecordAgeInSeconds} ago or
-     * more. A shard's records come in the order they were written, so the expired ones lead the batch.
+     * How many records at the head of the batch were written {@code MaximumRecordAgeInSeconds} ago or more.
      */
     private static int expiredRecords(JsonNode streamParameters, List<JsonNode> records, long nowMillis) {
         int maximum = JsonNodes.asInt(streamParameters.path("MaximumRecordAgeInSeconds"), -1);
-        int expired = 0;
-        for (JsonNode record : records) {
-            long created = JsonNodes.asLong(record.path("dynamodb").path("ApproximateCreationDateTime"), 0L);
-            if (created <= 0 || !StreamBatchFailures.maximumRecordAgeExceeded(maximum, created * 1_000L, nowMillis)) {
-                break;
-            }
-            expired++;
-        }
-        return expired;
+        return leadingRecordsWritten(records,
+                created -> StreamBatchFailures.maximumRecordAgeExceeded(maximum, created * 1_000L, nowMillis));
     }
 
     /**
-     * How many records at the head of the page were written more than {@link DynamoDbStreamService#RETENTION} ago,
-     * the 24 hours after which a DynamoDB stream trims a record on AWS. The cut is the one the stream's own retention
-     * makes, to the second.
+     * How many records at the head of the batch have an {@code ApproximateCreationDateTime}, in epoch seconds, that
+     * {@code old} accepts. A shard's records come in the order they were written, so the old ones lead the batch; a
+     * record without a creation time ends the count.
      */
-    private static int pastStreamRetention(List<DynamoDbStreamReader.Record> records, long nowMillis) {
-        long oldestKept = Instant.ofEpochMilli(nowMillis).minus(DynamoDbStreamService.RETENTION).getEpochSecond();
-        int gone = 0;
-        for (DynamoDbStreamReader.Record record : records) {
-            long created = JsonNodes.asLong(record.awsRecord().path("dynamodb").path("ApproximateCreationDateTime"), 0L);
-            if (created <= 0 || created >= oldestKept) {
+    private static int leadingRecordsWritten(List<JsonNode> records, LongPredicate old) {
+        int count = 0;
+        for (JsonNode record : records) {
+            long created = JsonNodes.asLong(record.path("dynamodb").path("ApproximateCreationDateTime"), 0L);
+            if (created <= 0 || !old.test(created)) {
                 break;
             }
-            gone++;
+            count++;
         }
-        return gone;
+        return count;
     }
 
     /**

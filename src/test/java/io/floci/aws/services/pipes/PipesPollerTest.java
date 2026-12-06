@@ -9,7 +9,6 @@ import io.floci.aws.core.common.kafka.KafkaOffsetDto;
 import io.floci.aws.core.common.kafka.KafkaRecordDto;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
-import io.floci.aws.services.dynamodb.DynamoDbStreamService;
 import io.floci.aws.services.dynamodb.backend.DynamoDbStreamReader;
 import io.floci.aws.services.kinesis.KinesisService;
 import io.floci.aws.services.kinesis.model.KinesisRecord;
@@ -33,6 +32,7 @@ import tools.jackson.databind.ObjectMapper;
 import tools.jackson.databind.node.ObjectNode;
 
 import java.nio.charset.StandardCharsets;
+import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Base64;
@@ -82,6 +82,8 @@ class PipesPollerTest {
     private static final String DLQ_ARN = "arn:aws:sqs:us-east-1:000000000000:pipe-dlq";
     private static final String BUS_ARN = "arn:aws:events:us-east-1:000000000000:event-bus/orders-bus";
     private static final String ENRICHMENT_ARN = "arn:aws:lambda:us-east-1:000000000000:function:enrich";
+    /** How long a DynamoDB stream keeps a record on AWS. */
+    private static final long STREAM_RETENTION_SECONDS = Duration.ofHours(24).toSeconds();
 
     @Mock private Vertx vertx;
     @Mock private SqsService sqsService;
@@ -713,7 +715,7 @@ class PipesPollerTest {
 
         poller.startPolling(pipe);
         poller.pollDynamoDbStreams(pipe, "us-east-1");
-        clock.set((written + DynamoDbStreamService.RETENTION.toSeconds()) * 1_000L);
+        clock.set((written + STREAM_RETENTION_SECONDS) * 1_000L);
         poller.pollDynamoDbStreams(pipe, "us-east-1");
         clock.addAndGet(1_000L);
         poller.pollDynamoDbStreams(pipe, "us-east-1");
@@ -728,7 +730,7 @@ class PipesPollerTest {
     void aRecordAlreadyPastTheStreams24HoursOnTheFirstReadIsNeverDelivered() throws Exception {
         Pipe pipe = dynamoDbPipe("{\"DeadLetterConfig\":{\"Arn\":\"" + DLQ_ARN + "\"}}");
         long nowSeconds = clock.get() / 1_000L;
-        streams.shard.add(ddbRecordCreatedAt("001", nowSeconds - DynamoDbStreamService.RETENTION.toSeconds() - 1));
+        streams.shard.add(ddbRecordCreatedAt("001", nowSeconds - STREAM_RETENTION_SECONDS - 1));
         streams.shard.add(ddbRecordCreatedAt("002", nowSeconds));
 
         poller.startPolling(pipe);

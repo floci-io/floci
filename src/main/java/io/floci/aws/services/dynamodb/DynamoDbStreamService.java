@@ -45,7 +45,7 @@ public class DynamoDbStreamService {
     /** How long a shard iterator can be used when iterator expiry is on, as on AWS. */
     static final Duration ITERATOR_LIFETIME = Duration.ofMinutes(15);
     /** How long records, and shards once closed, are kept when retention is on, as on AWS. */
-    public static final Duration RETENTION = Duration.ofHours(24);
+    static final Duration RETENTION = Duration.ofHours(24);
     /** The most shards one DescribeStream page lists, AWS's upper limit. */
     static final int MAX_SHARDS_PER_PAGE = 100;
     private static final String ZERO_SEQUENCE_NUMBER = "000000000000000000000";
@@ -507,6 +507,14 @@ public class DynamoDbStreamService {
     }
 
     /**
+     * Whether a record written at {@code createdSeconds}, epoch seconds, is past the 24 hours a stream keeps a record at
+     * {@code now}: AWS has trimmed it by then, and so does Floci with retention on.
+     */
+    public static boolean pastRetention(long createdSeconds, Instant now) {
+        return createdSeconds < now.minus(RETENTION).getEpochSecond();
+    }
+
+    /**
      * Applies the passage of time to a stream: with retention on, records past 24 hours are trimmed and shards closed
      * longer ago are dropped; with a rollover, each open shard that has been open that long closes and a child takes
      * its keys. Done on every use of the stream rather than on a timer, so it costs nothing while idle. A closed shard
@@ -516,9 +524,8 @@ public class DynamoDbStreamService {
      */
     private void maintain(StreamState state, Instant now) {
         if (settings.retention()) {
-            long oldestKept = now.minus(RETENTION).getEpochSecond();
             for (Shard shard : state.shards) {
-                while (!shard.records.isEmpty() && shard.records.getFirst().getApproximateCreationDateTime() < oldestKept) {
+                while (!shard.records.isEmpty() && pastRetention(shard.records.getFirst().getApproximateCreationDateTime(), now)) {
                     state.trimFirst(shard);
                 }
             }
