@@ -2546,6 +2546,9 @@ public interface EmulatorConfig {
          */
         EmrHbaseConfig hbase();
 
+        /** Apache Phoenix on a {@code docker} cluster's HBase, which no AWS image carries; off unless enabled. */
+        EmrPhoenixConfig phoenix();
+
         /**
          * When true, Floci removes, in the {@code docker} runner mode, every EMR step driver and bootstrap
          * container a previous run of <em>this same</em> Floci left on the daemon (matched by the
@@ -2684,6 +2687,56 @@ public interface EmulatorConfig {
         @WithDefault("d44d870c1691662efbf1a8baf1859c901b820dc5ff163b36e81beb27b6fbf3cd31b5f1f075697edaaf6d3e7a4cb0cc92"
                 + "f924dcff64b294ef13d535589bdaf143")
         String zookeeperSha512();
+    }
+
+    interface EmrPhoenixConfig {
+        /**
+         * When true, with {@code floci.services.emr.hbase.enabled} on too, a {@code docker} cluster whose {@code
+         * Applications} name Phoenix runs Apache Phoenix on its HBase, downloaded once per cluster image, and Phoenix's
+         * Query Server on the primary node. Off by default, as the downloads are about 420 MB.
+         *
+         * Env var: FLOCI_SERVICES_EMR_PHOENIX_ENABLED
+         */
+        @WithDefault("false")
+        boolean enabled();
+
+        /**
+         * Where Floci downloads Apache Phoenix's binary distribution for HBase 2.6 from, the first that answers:
+         * Apache's archive, which keeps every release, 5.3.0 being the newest release's Phoenix.
+         *
+         * Env var: FLOCI_SERVICES_EMR_PHOENIX_URLS
+         */
+        @WithDefault("https://archive.apache.org/dist/phoenix/phoenix-5.3.0/phoenix-hbase-2.6-5.3.0-bin.tar.gz")
+        List<String> urls();
+
+        /**
+         * The SHA-512 of the distribution {@link #urls()} name; one downloaded with another fails the step, and no
+         * image is made of it.
+         *
+         * Env var: FLOCI_SERVICES_EMR_PHOENIX_SHA512
+         */
+        @WithDefault("c46b2af0aa688a5ca3517fe386706532b9e5818f0d6b85d0cd9dbbd2c3353e81093815701a16ee927bb612f6321c2c2c"
+                + "7b785a0a62d353f0837c75ac177286ed")
+        String sha512();
+
+        /**
+         * Where Floci downloads the binary distribution of Apache Phoenix's Query Server from, the first that answers:
+         * Apache's archive, 6.0.0 being the newest release's Query Server.
+         *
+         * Env var: FLOCI_SERVICES_EMR_PHOENIX_QUERY_SERVER_URLS
+         */
+        @WithDefault("https://archive.apache.org/dist/phoenix/phoenix-queryserver-6.0.0/"
+                + "phoenix-queryserver-6.0.0-bin.tar.gz")
+        List<String> queryServerUrls();
+
+        /**
+         * The SHA-512 of the distribution {@link #queryServerUrls()} name.
+         *
+         * Env var: FLOCI_SERVICES_EMR_PHOENIX_QUERY_SERVER_SHA512
+         */
+        @WithDefault("6e63be6784cd3613719b41c25d6e767c44bcc1d899081d92d49afce7e5e1a7bed4351521f1b385448770a45605ec73ba"
+                + "8af115f4b875d4140aa792142b840d59")
+        String queryServerSha512();
     }
 
     interface EmrPrestoConfig {

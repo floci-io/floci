@@ -349,6 +349,23 @@ public class EmrServerlessSparkRunner implements SparkJobRunner, ContainerTeardo
             "  fi",
             "  export PIG_CONF_DIR=" + PIG_CONF,
             "fi");
+    /**
+     * The properties of the {@code hbase-site.xml} a step's command reads on a cluster with HBase, as XML lines: the
+     * cluster's, its HBase's ZooKeeper on its primary node. Floci's {@code hbase} reads them (see EmrHbase), and a
+     * command's other HBase clients, Phoenix's {@code sqlline.py} say, find them in {@link #HBASE_CONF}.
+     */
+    public static final String HBASE_SITE_VARIABLE = "FLOCI_HBASE_SITE";
+    /** Where a step's command has the {@code hbase-site.xml} of its cluster's HBase, which HBASE_CONF_DIR names. */
+    public static final String HBASE_CONF = "/tmp/floci-hbase-client-conf";
+    // On a cluster with HBase, a command's HBase clients find its hbase-site.xml in the folder HBASE_CONF_DIR names, as
+    // EMR's find it on the primary node.
+    private static final List<String> HBASE_CONF_SETUP = List.of(
+            "if [ -n \"${" + HBASE_SITE_VARIABLE + ":-}\" ]; then",
+            "  mkdir -p " + HBASE_CONF,
+            "  printf '%s\\n' '<configuration>' \"$" + HBASE_SITE_VARIABLE + "\" '</configuration>' > " + HBASE_CONF
+                    + "/hbase-site.xml",
+            "  export HBASE_CONF_DIR=" + HBASE_CONF,
+            "fi");
     // A step on a cluster, or one whose job has log4j2.properties lines, runs spark-submit after this.
     private static final String SPARK_CONF_WRAPPER = wrapper(SPARK_CONF_COPY, HADOOP_CONF_SETUP);
     // A command runs after this sets up a Spark configuration of its own, so a spark-submit it starts runs
@@ -360,7 +377,7 @@ public class EmrServerlessSparkRunner implements SparkJobRunner, ContainerTeardo
             "sed -i -e '/^spark\\.master[[:space:]]/d' -e '/^spark\\.submit\\.deployMode[[:space:]]/d'"
                     + " -e '/^spark\\.submit\\.customResourceManager/d' \"$conf/spark-defaults.conf\"",
             "printf '\\n%s\\n' \"$" + SPARK_DEFAULTS_VARIABLE + "\" >> \"$conf/spark-defaults.conf\""),
-            HADOOP_CONF_SETUP, PIG_CONF_SETUP);
+            HADOOP_CONF_SETUP, PIG_CONF_SETUP, HBASE_CONF_SETUP);
     // The archives a driver needs in its working directory are put in this folder of its container, each in a
     // numbered folder of its own, which the copy creates.
     private static final String ARCHIVES_FOLDER = "/tmp/floci-archives";

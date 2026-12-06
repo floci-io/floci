@@ -1564,6 +1564,88 @@ class EmrServiceContainerStepsTest {
     }
 
     @Test
+    void aClusterWithPhoenixRunsItOnItsHbaseAndItsStepsThinClientReachesThePrimaryNodesQueryServer() {
+        fixture.clusterStorage.ownNetwork = true;
+        EmrService withPhoenix = fixture.withPhoenix(false);
+        EmrStep step = sparkStep("phoenix", "CONTINUE");
+        // The thin client's own default URL, the loopback's port 8765.
+        step.setArgs(List.of("/usr/lib/phoenix/bin/sqlline-thin.py", "/tmp/q.sql"));
+        EmrCluster requested = cluster("phoenix", true, step);
+        // Phoenix alone, which EMR installs HBase's components with.
+        requested.setApplications("[{\"Name\": \"Hadoop\"}, {\"Name\": \"Phoenix\"}]");
+        requested.setConfigurations("[{\"Classification\": \"phoenix-hbase-site\", \"Properties\": "
+                + "{\"phoenix.schema.isNamespaceMappingEnabled\": \"true\"}}, {\"Classification\": "
+                + "\"phoenix-log4j2\", \"Properties\": {\"logger.pqs.level\": \"DEBUG\"}}]");
+        EmrCluster cluster = withPhoenix.runJobFlow(requested, REGION);
+
+        fixture.runStepThread();
+
+        // Its image has HBase and Phoenix, and its nodes run them with its classifications.
+        assertEquals(List.of(true), fixture.releaseImages.hbase);
+        assertEquals(List.of(true), fixture.releaseImages.phoenix);
+        assertEquals(new ClusterStorage.Phoenix(Map.of("phoenix.schema.isNamespaceMappingEnabled", "true"),
+                Map.of("logger.pqs.level", "DEBUG")), fixture.clusterStorage.yarns.get(0).hbase().phoenix());
+        // Its step's clients read the cluster's phoenix-hbase-site after its hbase-site, and its thin client reaches
+        // the Query Server on the primary node for the loopback its URL names.
+        Map<String, String> environment = runner.jobs.get(0).environment();
+        String host = EmrService.masterPrivateDnsName(cluster);
+        assertTrue(environment.get(EmrHbase.SITE_VARIABLE).contains(
+                "<property><name>phoenix.schema.isNamespaceMappingEnabled</name><value>true</value></property>"));
+        assertTrue(environment.get(EmrHbase.SITE_VARIABLE).contains("<property><name>hbase.regionserver.wal.codec"
+                + "</name><value>org.apache.hadoop.hbase.regionserver.wal.IndexedWALEditCodec</value></property>"));
+        assertEquals(host, environment.get(EmrPhoenix.HOST_VARIABLE));
+    }
+
+    @Test
+    void aClusterWithPhoenixRunsHbaseAloneWhereFlocisPhoenixIsOff() {
+        fixture.clusterStorage.ownNetwork = true;
+        EmrCluster requested = cluster("phoenix-off", true, sparkStep("ls", "CONTINUE"));
+        requested.setApplications("[{\"Name\": \"HBase\"}, {\"Name\": \"Phoenix\"}]");
+        EmrService withHbase = fixture.withHbase();
+        String id = withHbase.runJobFlow(requested, REGION).getId();
+
+        fixture.runStepThread();
+
+        assertEquals(List.of(true), fixture.releaseImages.hbase);
+        assertEquals(List.of(false), fixture.releaseImages.phoenix);
+        assertNull(fixture.clusterStorage.yarns.get(0).hbase().phoenix());
+        assertFalse(runner.jobs.get(0).environment().containsKey(EmrPhoenix.HOST_VARIABLE));
+        assertFalse(runner.jobs.get(0).environment().get(EmrHbase.SITE_VARIABLE).contains("wal.codec"));
+        assertEquals(Optional.empty(), withHbase.phoenixCluster(id));
+    }
+
+    @Test
+    void aClustersQueryServerIsFoundByItsIdAtItsPortAndReachedByNoOneWithIamEnforcementOn() {
+        fixture.clusterStorage.ownNetwork = true;
+        EmrService withPhoenix = fixture.withPhoenix(false);
+        EmrCluster phoenix = cluster("phoenix", true);
+        phoenix.setApplications("[{\"Name\": \"Phoenix\"}]");
+        String phoenixId = withPhoenix.runJobFlow(phoenix, REGION).getId();
+        EmrCluster hbase = cluster("hbase", true);
+        hbase.setApplications("[{\"Name\": \"HBase\"}]");
+        String hbaseId = withPhoenix.runJobFlow(hbase, REGION).getId();
+        EmrCluster moved = cluster("moved", true);
+        moved.setApplications("[{\"Name\": \"Phoenix\"}]");
+        moved.setConfigurations("""
+                [{"Classification": "phoenix-hbase-site", "Properties": {"phoenix.queryserver.http.port": "8770"}}]""");
+        String movedId = withPhoenix.runJobFlow(moved, REGION).getId();
+
+        assertEquals(Optional.of(new EmrClusterHostRoutes.HostedCluster(ACCOUNT, REGION, phoenixId, "WAITING",
+                EmrPhoenix.QUERY_SERVER_PORT, null)), withPhoenix.phoenixCluster(phoenixId));
+        // At the port its phoenix-hbase-site names; none on a cluster with HBase alone.
+        assertEquals(8770, withPhoenix.phoenixCluster(movedId).orElseThrow().port());
+        assertEquals(Optional.empty(), withPhoenix.phoenixCluster(hbaseId));
+        assertEquals(Optional.empty(), withPhoenix.phoenixCluster("j-NOSUCHCLUSTER"));
+        // It takes no credentials.
+        assertEquals(Optional.of(new EmrClusterHostRoutes.HostedCluster(ACCOUNT, REGION, phoenixId, "WAITING",
+                EmrPhoenix.QUERY_SERVER_PORT, String.format(EmrPhoenix.SERVER_REFUSED, phoenixId))),
+                fixture.withPhoenix(true).phoenixCluster(phoenixId));
+        // On a network its steps share, it runs none.
+        fixture.clusterStorage.ownNetwork = false;
+        assertEquals(Optional.empty(), withPhoenix.phoenixCluster(phoenixId));
+    }
+
+    @Test
     void aClusterWithoutFlocisTrinoStartsNothingAsItBecomesReady() {
         fixture.clusterStorage.ownNetwork = true;
         EmrCluster trino = cluster("trino", true);

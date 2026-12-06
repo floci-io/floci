@@ -33,6 +33,7 @@ import java.util.zip.GZIPOutputStream;
 
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -111,6 +112,42 @@ class ApacheDistributionTest {
                 "zookeeper/conf/zoo.cfg", "zookeeper/conf/java.env"), List.copyOf(entries.keySet()));
         assertEquals("tickTime=2000\n", entries.get("zookeeper/conf/zoo.cfg"));
         assertEquals("/usr/lib/zookeeper", LAYOUT.home());
+    }
+
+    @Test
+    void aLayoutWritesTheFilesItEditsWithTheirEditMadeAndTheRestAsTheyAre(@TempDir Path folder) throws Exception {
+        Path download = folder.resolve("zookeeper.tar.gz");
+        Files.write(download, distribution);
+        ApacheDistribution.Layout edited = new ApacheDistribution.Layout(LAYOUT.folder(), LAYOUT.name(),
+                LAYOUT.folders(), LAYOUT.files(), false, List.of(), Map.of(),
+                Map.of("bin/zkServer.sh",
+                        new ApacheDistribution.Edit("(?m)^#!/bin/(\\w+)$", "#!/usr/bin/env $1\necho")));
+        ByteArrayOutputStream out = new ByteArrayOutputStream();
+
+        ApacheDistribution.write(edited, download, out);
+
+        // The edited file's whole new text, its size the edited one's, and the files it does not name untouched.
+        Map<String, String> entries = entries(out.toByteArray());
+        assertEquals("#!/usr/bin/env sh\necho", entries.get("zookeeper/bin/zkServer.sh"));
+        assertEquals("classes", entries.get("zookeeper/lib/zookeeper.jar"));
+        assertEquals("licence", entries.get("zookeeper/LICENSE.txt"));
+    }
+
+    @Test
+    void theImageNamesTheEditsItsLayoutMakesSoAnotherEditMakesAnotherImage() {
+        ApacheDistribution.Layout edited = new ApacheDistribution.Layout(LAYOUT.folder(), LAYOUT.name(),
+                LAYOUT.folders(), LAYOUT.files(), false, List.of(), Map.of(),
+                Map.of("bin/zkServer.sh", new ApacheDistribution.Edit("sh", "bash")));
+        ApacheDistribution.Layout other = new ApacheDistribution.Layout(LAYOUT.folder(), LAYOUT.name(),
+                LAYOUT.folders(), LAYOUT.files(), false, List.of(), Map.of(),
+                Map.of("bin/zkServer.sh", new ApacheDistribution.Edit("sh", "dash")));
+
+        String identity = new ApacheDistribution("Apache ZooKeeper", edited, List.of(url()), "SHA-512",
+                "AB".repeat(64), "example.sha512", TIMEOUT, TIMEOUT, downloads).identity();
+
+        assertTrue(identity.startsWith("zookeeper " + "ab".repeat(64) + " {bin/zkServer.sh="), identity);
+        assertNotEquals(identity, new ApacheDistribution("Apache ZooKeeper", other, List.of(url()), "SHA-512",
+                "AB".repeat(64), "example.sha512", TIMEOUT, TIMEOUT, downloads).identity());
     }
 
     private ApacheDistribution distribution(String sha512) {

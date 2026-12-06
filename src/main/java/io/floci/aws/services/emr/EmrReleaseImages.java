@@ -118,17 +118,20 @@ public class EmrReleaseImages implements ReleaseImages {
     private final EmulatorConfig config;
     private final PigDistribution pigDistribution;
     private final HbaseDistribution hbaseDistribution;
+    private final PhoenixDistribution phoenixDistribution;
 
     @Inject
     public EmrReleaseImages(ContainerLifecycleManager lifecycleManager, ContainerBuilder containerBuilder,
                             ImageCacheService imageCacheService, EmulatorConfig config,
-                            PigDistribution pigDistribution, HbaseDistribution hbaseDistribution) {
+                            PigDistribution pigDistribution, HbaseDistribution hbaseDistribution,
+                            PhoenixDistribution phoenixDistribution) {
         this.lifecycleManager = lifecycleManager;
         this.containerBuilder = containerBuilder;
         this.imageCacheService = imageCacheService;
         this.config = config;
         this.pigDistribution = pigDistribution;
         this.hbaseDistribution = hbaseDistribution;
+        this.phoenixDistribution = phoenixDistribution;
     }
 
     /** The folder of a release's image holding the Hadoop its primary node's daemons run from, or null for its own. */
@@ -144,19 +147,23 @@ public class EmrReleaseImages implements ReleaseImages {
      */
     @Override
     public String image(String releaseLabel, String sparkImage, String hiveImage, boolean withHive,
-                        boolean withPig, boolean withHbase, EmrQueryEngine queryEngine, String engineImage) {
+                        boolean withPig, boolean withHbase, boolean withPhoenix, EmrQueryEngine queryEngine,
+                        String engineImage) {
         List<Copy> copies = copies(releaseLabel, withHive, withPig);
         PigDistribution pig = withPig && hadoopFolder(releaseLabel) == null ? pigDistribution : null;
         HbaseDistribution hbase = withHbase && hadoopFolder(releaseLabel) == null ? hbaseDistribution : null;
+        PhoenixDistribution phoenix = hbase != null && withPhoenix ? phoenixDistribution : null;
         boolean hbaseOnReleaseHadoop = EmrHbase.onReleaseHadoop(releaseLabel);
-        String hbaseCommand = EmrHbase.command(hbaseOnReleaseHadoop);
+        String hbaseCommand = EmrHbase.command(hbaseOnReleaseHadoop, phoenix != null);
         String engine = engineImage != null ? containerBuilder.resolveImage(engineImage) : null;
         Copy cli = engine != null ? engineCli(queryEngine) : null;
         // What is copied, the Pig written after it, by its checksum, HBase and ZooKeeper, by theirs, with the Hadoop
-        // jars HBase goes without and Floci's hbase, and the engine's CLI with its command.
+        // jars HBase goes without and Floci's hbase, Phoenix and its Query Server, by theirs, with Floci's command for
+        // the Query Server, and the engine's CLI with its command.
         String content = copies + (pig != null ? "\n" + pig.identity() : "")
                 + (hbase != null ? "\n" + hbase.identity() + "\n"
                         + (hbaseOnReleaseHadoop ? HbaseDistribution.HADOOP_JARS + "\n" : "") + hbaseCommand : "")
+                + (phoenix != null ? "\n" + phoenix.identity() + "\n" + EmrPhoenix.QUERY_SERVER_COMMAND : "")
                 + (engine != null ? "\n" + cli + "\n" + queryEngine.command() : "");
         String spark = containerBuilder.resolveImage(sparkImage);
         String hive = containerBuilder.resolveImage(hiveImage);
@@ -179,6 +186,7 @@ public class EmrReleaseImages implements ReleaseImages {
                 LOG.infov("Making {0}:{1} for EMR clusters {2}, from {3} and {4}", repository, tag,
                         (withHive ? "with Hive" : "without Hive") + (pig != null ? ", with Pig" : "")
                                 + (hbase != null ? ", with HBase and ZooKeeper" : "")
+                                + (phoenix != null ? ", with Phoenix and its Query Server" : "")
                                 + (engine != null ? ", with " + queryEngine.application() + "'s CLI from " + engine
                                         : ""),
                         spark, hive);
@@ -195,10 +203,14 @@ public class EmrReleaseImages implements ReleaseImages {
             Path pigArchive;
             Path hbaseArchive;
             Path zookeeperArchive;
+            Path phoenixArchive;
+            Path queryServerArchive;
             try {
                 pigArchive = pig != null ? kept(downloaded, pig.download()) : null;
                 hbaseArchive = hbase != null ? kept(downloaded, hbase.downloadHbase()) : null;
                 zookeeperArchive = hbase != null ? kept(downloaded, hbase.downloadZookeeper()) : null;
+                phoenixArchive = phoenix != null ? kept(downloaded, phoenix.downloadPhoenix()) : null;
+                queryServerArchive = phoenix != null ? kept(downloaded, phoenix.downloadQueryServer()) : null;
             } catch (IOException e) {
                 deleteDownloads(downloaded, repository + ":" + tag);
                 throw new UncheckedIOException(e.getMessage(), e);
@@ -229,6 +241,18 @@ public class EmrReleaseImages implements ReleaseImages {
                             out -> HbaseDistribution.writeZookeeper(zookeeperArchive, out));
                     RetryingTarCopier.copyBytes(docker, target, EmrHbase.COMMAND_FOLDER, EmrHbase.COMMAND_NAME,
                             hbaseCommand.getBytes(StandardCharsets.UTF_8), 0755);
+                }
+                if (phoenixArchive != null) {
+                    // The Query Server's after Phoenix's, into the same folder, so of the launchers both have, the
+                    // Query Server's daemon.py is the one its queryserver.py runs with.
+                    RetryingTarCopier.copyStreamed(docker, target, PhoenixDistribution.PHOENIX.folder(),
+                            PhoenixDistribution.PHOENIX.home(),
+                            out -> PhoenixDistribution.writePhoenix(phoenixArchive, out));
+                    RetryingTarCopier.copyStreamed(docker, target, PhoenixDistribution.QUERY_SERVER.folder(),
+                            PhoenixDistribution.QUERY_SERVER.home(),
+                            out -> PhoenixDistribution.writeQueryServer(queryServerArchive, out));
+                    RetryingTarCopier.copyBytes(docker, target, EmrPhoenix.COMMAND_FOLDER, EmrPhoenix.COMMAND_NAME,
+                            EmrPhoenix.QUERY_SERVER_COMMAND.getBytes(StandardCharsets.UTF_8), 0755);
                 }
                 if (engineId != null) {
                     String cliSource = docker.createContainerCmd(engineId).withLabels(labels).exec().getId();

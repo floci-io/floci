@@ -240,11 +240,12 @@ public interface ClusterStorage {
      * log4j2.properties} gets after its image's own, the variables its {@code hbase-env} exports, which HBase's
      * environment gets, and its {@code zookeeper-config} properties, which ZooKeeper's {@code zoo.cfg} gets after
      * Floci's ({@link EmrHbase#zookeeperConfig}); its root folder in S3 where {@code s3}, its {@code hbase}
-     * classification saying so ({@link EmrHbase#onS3}), else in the cluster's HDFS; and the role of the cluster's
-     * instance profile, a session of which its daemons reach S3 with, as its metastore does, null where IAM holds none.
+     * classification saying so ({@link EmrHbase#onS3}), else in the cluster's HDFS; the role of the cluster's
+     * instance profile, a session of which its daemons reach S3 with, as its metastore does, null where IAM holds none;
+     * and Phoenix on it, null where it runs none.
      */
     record Hbase(Map<String, String> site, Map<String, String> log4j2, Map<String, String> environment,
-                 Map<String, String> zookeeperConfig, boolean s3, String role) {
+                 Map<String, String> zookeeperConfig, boolean s3, String role, Phoenix phoenix) {
 
         /** HBase whose root folder is in the cluster's HDFS. */
         Hbase(Map<String, String> site, Map<String, String> log4j2, Map<String, String> environment,
@@ -252,10 +253,30 @@ public interface ClusterStorage {
             this(site, log4j2, environment, zookeeperConfig, false, null);
         }
 
+        /** HBase without Phoenix. */
+        Hbase(Map<String, String> site, Map<String, String> log4j2, Map<String, String> environment,
+              Map<String, String> zookeeperConfig, boolean s3, String role) {
+            this(site, log4j2, environment, zookeeperConfig, s3, role, null);
+        }
+
+        /** This HBase with {@code with}, Phoenix, on it. */
+        Hbase withPhoenix(Phoenix with) {
+            return new Hbase(site, log4j2, environment, zookeeperConfig, s3, role, with);
+        }
+
         /** The port its ZooKeeper takes clients on, which its {@code zookeeper-config} may name. */
         int zookeeperPort() {
             return EmrHbase.zookeeperPort(zookeeperConfig);
         }
+    }
+
+    /**
+     * Phoenix on a cluster's HBase ({@link EmrPhoenix}): its {@code phoenix-hbase-site} properties, which the Query
+     * Server's {@code hbase-site.xml} gets after the cluster's, as do its steps' ({@link EmrPhoenix#queryServerSite}),
+     * and its {@code phoenix-log4j2} properties, which the Query Server's {@code log4j2.properties} gets after
+     * Phoenix's own.
+     */
+    record Phoenix(Map<String, String> site, Map<String, String> log4j2) {
     }
 
     /**

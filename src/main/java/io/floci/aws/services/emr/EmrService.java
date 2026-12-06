@@ -205,6 +205,8 @@ public class EmrService implements Resettable, StoredResourceArns, ContainerTear
     private final boolean pigEnabled;
     // Whether a cluster whose Applications name HBase runs it, with ZooKeeper (floci.services.emr.hbase.enabled).
     private final boolean hbaseEnabled;
+    // Whether a cluster whose Applications name Phoenix runs it on its HBase (floci.services.emr.phoenix.enabled).
+    private final boolean phoenixEnabled;
     // Whether IAM policies are enforced (floci.services.iam.enforcement-enabled), where a host of a cluster's own whose
     // application takes no credentials would let any caller of any account in.
     private final boolean iamEnforced;
@@ -395,6 +397,7 @@ public class EmrService implements Resettable, StoredResourceArns, ContainerTear
         this.dockerNetwork = config.services().emr().dockerNetwork().orElse(null);
         this.pigEnabled = config.services().emr().pig().enabled();
         this.hbaseEnabled = config.services().emr().hbase().enabled();
+        this.phoenixEnabled = config.services().emr().phoenix().enabled();
         this.iamEnforced = config.services().iam().enforcementEnabled();
         Map<EmrQueryEngine, EngineSettings> engines = new LinkedHashMap<>();
         EmulatorConfig.EmrTrinoConfig trino = config.services().emr().trino();
@@ -1135,6 +1138,33 @@ public class EmrService implements Resettable, StoredResourceArns, ContainerTear
                             notRun != null ? String.format(EmrClusterHostRoutes.NOT_RUN, cluster.getId(),
                                     EmrHbase.APPLICATION, notRun)
                                     : iamEnforced ? String.format(EmrHbase.UI_REFUSED, cluster.getId()) : null);
+                });
+    }
+
+    /**
+     * The cluster of that id, whichever account and Region holds it, as the host of its Phoenix Query Server names it
+     * ({@link EmrPhoenixRoutes}), at the port its {@code hbase-site} and {@code phoenix-hbase-site} name, refused
+     * where HBase does not run with its classifications ({@link EmrHbase#refusal}), and with IAM enforcement on ({@link
+     * EmrPhoenix#SERVER_REFUSED}); empty where there is none, or it runs no Phoenix of Floci's.
+     */
+    Optional<EmrClusterHostRoutes.HostedCluster> phoenixCluster(String clusterId) {
+        return locatedCluster(clusterId)
+                .filter(located -> runsOnClusters() && clusterStorage.ownNetwork(dockerNetwork)
+                        && phoenixEnabled && installsFlociHbase(located.cluster())
+                        && EmrSparkSteps.installsPhoenix(located.cluster().getReleaseLabel(),
+                                located.cluster().getApplications(), SNAPSHOT_MAPPER))
+                .map(located -> {
+                    EmrCluster cluster = located.cluster();
+                    String configurations = cluster.getConfigurations();
+                    String notRun = hbaseRefusal(cluster);
+                    Map<String, String> site = new LinkedHashMap<>(EmrSparkSteps.hbaseSite(configurations,
+                            SNAPSHOT_MAPPER));
+                    site.putAll(EmrSparkSteps.phoenixSite(configurations, SNAPSHOT_MAPPER));
+                    return new EmrClusterHostRoutes.HostedCluster(located.accountId(), located.region(),
+                            cluster.getId(), cluster.getState(), EmrPhoenix.queryServerPort(site),
+                            notRun != null ? String.format(EmrClusterHostRoutes.NOT_RUN, cluster.getId(),
+                                    EmrPhoenix.APPLICATION, notRun)
+                                    : iamEnforced ? String.format(EmrPhoenix.SERVER_REFUSED, cluster.getId()) : null);
                 });
     }
 
@@ -3522,7 +3552,9 @@ public class EmrService implements Resettable, StoredResourceArns, ContainerTear
         EmrQueryEngine engine = runningEngineOf(cluster);
         String engineImage = engineImage(cluster);
         boolean withHbase = withHbase(cluster);
-        return () -> releaseImages.image(release, spark, hive, withHive, withPig, withHbase, engine, engineImage);
+        boolean withPhoenix = withPhoenix(cluster);
+        return () -> releaseImages.image(release, spark, hive, withHive, withPig, withHbase, withPhoenix, engine,
+                engineImage);
     }
 
     // Whether a cluster's image has Hive, and its primary node Hive's metastore service: it installs Hive or HCatalog,
@@ -3618,8 +3650,15 @@ public class EmrService implements Resettable, StoredResourceArns, ContainerTear
                 EmrSparkSteps.hbaseSite(configurations, SNAPSHOT_MAPPER));
     }
 
-    // What a cluster's HBase runs with, its classifications and, for HBase on S3, its instance profile's role
-    // (ClusterStorage.Hbase); null where it runs none.
+    // Whether a cluster runs Floci's Phoenix: it installs Phoenix, floci.services.emr.phoenix.enabled adds it, and the
+    // cluster runs Floci's HBase, which Phoenix runs on.
+    private boolean withPhoenix(EmrCluster cluster) {
+        return phoenixEnabled && EmrSparkSteps.installsPhoenix(cluster.getReleaseLabel(), cluster.getApplications(),
+                SNAPSHOT_MAPPER) && withHbase(cluster);
+    }
+
+    // What a cluster's HBase runs with, its classifications and, for HBase on S3, its instance profile's role, and
+    // Phoenix's classifications where it runs Phoenix (ClusterStorage.Hbase); null where it runs none.
     private ClusterStorage.Hbase hbaseOf(EmrCluster cluster) {
         if (!withHbase(cluster)) {
             return null;
@@ -3630,23 +3669,34 @@ public class EmrService implements Resettable, StoredResourceArns, ContainerTear
                 EmrSparkSteps.hbaseLog4j2(configurations, SNAPSHOT_MAPPER),
                 EmrSparkSteps.hbaseEnvironment(configurations, SNAPSHOT_MAPPER),
                 EmrSparkSteps.zookeeperConfig(configurations, SNAPSHOT_MAPPER), s3,
-                s3 ? instanceProfileRole(cluster, regionResolver.getAccountId()) : null);
+                s3 ? instanceProfileRole(cluster, regionResolver.getAccountId()) : null,
+                withPhoenix(cluster) ? new ClusterStorage.Phoenix(EmrSparkSteps.phoenixSite(configurations,
+                        SNAPSHOT_MAPPER), EmrSparkSteps.phoenixLog4j2(configurations, SNAPSHOT_MAPPER)) : null);
     }
 
     // The variables a step on a cluster with Floci's HBase runs with, as EMR's run on its primary node, where HBase's
     // configuration is: the cluster's hbase-site.xml, its ZooKeeper on the primary node, with its log properties and
     // the variables its hbase-env exports, so its hbase shell reaches the cluster's HBase; none on another cluster. For
-    // HBase on S3, Floci's S3 where the step's environment says it reaches it, which Hadoop reads as HBase starts.
+    // HBase on S3, Floci's S3 where the step's environment says it reaches it, which Hadoop reads as HBase starts. On a
+    // cluster with Phoenix, its phoenix-hbase-site after it, which Phoenix's clients read, and the primary node's name,
+    // which its sqlline-thin.py reaches the Query Server at for the loopback (EmrPhoenix.THIN_CLIENT_HOST).
     private Map<String, String> hbaseStepEnvironment(EmrCluster cluster) {
         ClusterStorage.Yarn yarn = withHbase(cluster) ? yarnOf(cluster) : null;
         if (yarn == null) {
             return Map.of();
         }
         Map<String, String> variables = new LinkedHashMap<>(yarn.hbase().environment());
-        variables.put(EmrHbase.SITE_VARIABLE, EmrHbase.siteLines(EmrHbase.site(yarn.hbase().site(),
-                masterPrivateDnsName(cluster), yarn.hbase().zookeeperPort(), yarn.replication(),
-                yarn.hbase().s3() ? EmrServerlessSparkRunner.s3Settings("${env.AWS_REGION}", "${env.AWS_ENDPOINT_URL}")
-                        : null)));
+        String primary = masterPrivateDnsName(cluster);
+        ClusterStorage.Phoenix phoenix = yarn.hbase().phoenix();
+        Map<String, String> site = EmrHbase.site(yarn.hbase().site(), primary, yarn.hbase().zookeeperPort(),
+                yarn.replication(), yarn.hbase().s3()
+                        ? EmrServerlessSparkRunner.s3Settings("${env.AWS_REGION}", "${env.AWS_ENDPOINT_URL}") : null,
+                phoenix != null);
+        if (phoenix != null) {
+            site.putAll(phoenix.site());
+            variables.put(EmrPhoenix.HOST_VARIABLE, primary);
+        }
+        variables.put(EmrHbase.SITE_VARIABLE, EmrHbase.siteLines(site));
         if (!yarn.hbase().log4j2().isEmpty()) {
             variables.put(EmrHbase.LOG4J2_VARIABLE, EmrServerlessSparkRunner.propertiesLines(yarn.hbase().log4j2()));
         }

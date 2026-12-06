@@ -89,6 +89,7 @@ public class TlsConfigSource implements ConfigSource {
                 "*.emr-trino.localhost.floci.io", "*.emr-trino.localhost",
                 "*.emr-presto.localhost.floci.io", "*.emr-presto.localhost",
                 "*.emr-hbase.localhost.floci.io", "*.emr-hbase.localhost",
+                "*.emr-phoenix.localhost.floci.io", "*.emr-phoenix.localhost",
                 "*.emr-serverless-ui.localhost.floci.io", "*.emr-serverless-ui.localhost",
                 "host.docker.internal"));
         for (String region : AwsRegions.KNOWN_IDS.stream().sorted().toList()) {

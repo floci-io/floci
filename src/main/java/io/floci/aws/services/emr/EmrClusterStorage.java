@@ -80,9 +80,9 @@ import java.util.zip.GZIPOutputStream;
  * Floci's DNS, so a cluster-mode driver or an executor on it reaches them by the endpoints Floci gives, as a cluster's
  * nodes reach what is in their VPC, and a virtual-hosted bucket name under Floci's host name resolves. Their HDFS,
  * YARN, HBase and ZooKeeper listen on their address on the cluster's network alone (see BIND_SETUP), so that network's
- * other containers reach none; Hive 3's metastore has no setting for the address it listens on, so the primary node of
- * a cluster with Hive or HCatalog, which runs it, stays off that network, and so does every node where Docker does not
- * say the subnet of the cluster's network.
+ * other containers reach none; Hive 3's metastore has no setting for the address it listens on, nor does Phoenix's
+ * Query Server, so the primary node of a cluster with Hive or HCatalog, or with Phoenix, which runs it, stays off that
+ * network, and so does every node where Docker does not say the subnet of the cluster's network.
  */
 @ApplicationScoped
 public class EmrClusterStorage implements ClusterStorage, ContainerTeardown {
@@ -387,8 +387,9 @@ public class EmrClusterStorage implements ClusterStorage, ContainerTeardown {
     // On a primary node with Floci's HBase (EmrHbase.DAEMONS_VARIABLE), once its HDFS is up: ZooKeeper, its zoo.cfg
     // and data in the node's volume, listening where the node's HDFS does unless the cluster's zookeeper-config, after
     // it, names an address, then, once it takes connections, as HBase's daemons stop if they cannot reach it,
-    // HBase's master, and a region server where the node works, as it runs a DataNode then, each as one of the node's
-    // daemons, which the node ends with if it exits.
+    // HBase's master, a region server where the node works, as it runs a DataNode then, and Phoenix's Query Server on
+    // a cluster with Phoenix (EmrPhoenix.QUERY_SERVER_VARIABLE), each as one of the node's daemons, which the node ends
+    // with if it exits.
     private static final String HBASE_PRIMARY_DAEMONS = "if [ -n \"$" + EmrHbase.DAEMONS_VARIABLE + "\" ]; then "
             + "mkdir -p " + ZOOKEEPER_CONF + " /tmp/floci-zookeeper-logs /mnt/zookeeper || exit 1; "
             + "printf \"%s\\n\" \"clientPortAddress=$FLOCI_HDFS_BIND\" \"$" + EmrHbase.ZOOKEEPER_CONFIG_VARIABLE
@@ -400,6 +401,8 @@ public class EmrClusterStorage implements ClusterStorage, ContainerTeardown {
             + EmrHbase.COMMAND_NAME + " master start & n=$((n + 1)); "
             + "if [ -z \"$" + NODE_WORKERS_VARIABLE + "\" ]; then " + EmrHbase.COMMAND_NAME
             + " regionserver start & n=$((n + 1)); fi; "
+            + "if [ -n \"$" + EmrPhoenix.QUERY_SERVER_VARIABLE + "\" ]; then " + EmrPhoenix.COMMAND_FOLDER + "/"
+            + EmrPhoenix.COMMAND_NAME + " & n=$((n + 1)); fi; "
             + "fi; ";
     private static final String HDFS_SCRIPT = String.join("\n",
             BIND_SETUP,
@@ -486,6 +489,9 @@ public class EmrClusterStorage implements ClusterStorage, ContainerTeardown {
                     + "fi; "
                     + "if [ -n \"$" + EmrHbase.DAEMONS_VARIABLE + "\" ]; then "
                     + untilReady(EmrHbase.masterReady(BIND))
+                    + "fi; "
+                    + "if [ -n \"$" + EmrPhoenix.QUERY_SERVER_VARIABLE + "\" ]; then "
+                    + untilReady(EmrPhoenix.queryServerReady())
                     + "fi; "
                     + "touch " + HDFS_READY + "; "
                     // Not wait -n: an emr-6.x image's bash, 4.2, does not have it.
@@ -950,7 +956,8 @@ public class EmrClusterStorage implements ClusterStorage, ContainerTeardown {
                 }
                 boolean found = liveness == ContainerLiveness.RUNNING && attempt == 0
                         && inStepsNamespace(name, shared ? network : name,
-                                shared || hiveMetastore != null || clusterSubnet(clusterId) == null ? null : network,
+                                shared || primaryAlone(hiveMetastore, yarn) || clusterSubnet(clusterId) == null
+                                        ? null : network,
                                 imageId)
                         && metadataKnown(clusterId, name)
                         && (shared || hiveMetastore == null && !hbaseOnS3(yarn) || sessionCurrent(name, name));
@@ -991,7 +998,7 @@ public class EmrClusterStorage implements ClusterStorage, ContainerTeardown {
             // Its executors reach Floci's S3 from the node as the steps do, the node being on their network too, else
             // at Floci's address on the cluster's network.
             boolean everyWorkerJoined = network != null && clusterSubnet(clusterId) != null
-                    && (hiveMetastore == null || !yarn.primaryWorks());
+                    && (!primaryAlone(hiveMetastore, yarn) || !yarn.primaryWorks());
             storage = storage.withYarn(host, everyWorkerJoined ? awsEnv.flociEndpoint() : flociEndpointOn(name));
             if (yarn.sparkHistory()) {
                 storage = storage.withSparkHistoryServer(host);
@@ -1171,7 +1178,7 @@ public class EmrClusterStorage implements ClusterStorage, ContainerTeardown {
             if (yarn.hbase() != null) {
                 hbaseEnvironment(spec, yarn, EmrHbase.daemonSite(EmrHbase.site(yarn.hbase().site(),
                         request.host(), yarn.hbase().zookeeperPort(), yarn.replication(),
-                        hbaseS3(yarn.hbase(), request.region(), hdfsName(clusterId))), host));
+                        hbaseS3(yarn.hbase(), request.region(), hdfsName(clusterId)), runsPhoenix(yarn)), host));
             }
             if (hbaseOnS3(yarn)) {
                 // Its region server reaches Floci's S3 with a session of its own of the instance profile's role.
@@ -1209,6 +1216,18 @@ public class EmrClusterStorage implements ClusterStorage, ContainerTeardown {
     // serve the nodes.
     private static boolean hbaseOnS3(Yarn yarn) {
         return yarn != null && yarn.hbase() != null && yarn.hbase().s3();
+    }
+
+    // Whether a cluster's HBase runs Phoenix, whose Query Server runs on the primary node.
+    private static boolean runsPhoenix(Yarn yarn) {
+        return yarn != null && yarn.hbase() != null && yarn.hbase().phoenix() != null;
+    }
+
+    // Whether a cluster's primary node stays on the cluster's network alone, off the steps' network the other nodes
+    // join too: it runs Hive 3's metastore or Phoenix's Query Server, neither of which has a setting for the address it
+    // listens on, so either would serve every network the node is on, another cluster's steps reaching it.
+    private static boolean primaryAlone(HiveMetastore hiveMetastore, Yarn yarn) {
+        return hiveMetastore != null || runsPhoenix(yarn);
     }
 
     // What a node's HBase daemons run with: the cluster's hbase-env exports, before Floci's own, site as their
@@ -1585,9 +1604,9 @@ public class EmrClusterStorage implements ClusterStorage, ContainerTeardown {
     // two, with its metastore service when asked; one a restart, a stop or a daemon's exit left goes first. It runs on
     // a Docker network of the cluster's own, where its nodes and steps reach it by its name, and joins the steps'
     // network too, as the other nodes do, its HDFS on its address on the cluster's network alone, unless it runs the
-    // metastore, which listens on every one (see the class's comment). In a namespace the steps share it listens on the
-    // loopback alone, and the metastore does not run,
-    // as Hive 3's has no setting for the address it listens on: it would serve every interface, the host's own for one.
+    // metastore or Phoenix's Query Server, which listen on every one (see primaryAlone). In a namespace the steps share
+    // it listens on the loopback alone, and the metastore does not run, as Hive 3's has no setting for the address it
+    // listens on: it would serve every interface, the host's own for one.
     private String start(String clusterId, String accountId, String region, String host, String imageId,
                          String dockerNetwork, HiveMetastore hiveMetastore, Yarn yarn) {
         String network = network(dockerNetwork);
@@ -1639,8 +1658,9 @@ public class EmrClusterStorage implements ClusterStorage, ContainerTeardown {
         if (!shared) {
             // Its core and task nodes reach it by its name on the network, which a new address does not change.
             spec.withDnsName(host);
-            // With its metastore, which Hive 3 lets listen on every address alone, it stays off the steps' network.
-            String subnet = network != null && hiveMetastore == null ? clusterSubnet(clusterId) : null;
+            // With its metastore, which Hive 3 lets listen on every address alone, or Phoenix's Query Server, which
+            // has no setting for its address either, it stays off the steps' network.
+            String subnet = network != null && !primaryAlone(hiveMetastore, yarn) ? clusterSubnet(clusterId) : null;
             if (subnet != null) {
                 spec.withJoinedNetwork(network).withEmbeddedDns().withEnv(SUBNET_VARIABLE, subnet);
             }
@@ -1700,12 +1720,30 @@ public class EmrClusterStorage implements ClusterStorage, ContainerTeardown {
             if (yarn.hbase() != null && !shared) {
                 // ZooKeeper and HBase's master, and a region server where the node works, named after the node, as the
                 // master's reverse DNS would name it after its container.
-                Map<String, String> site = EmrHbase.daemonSite(EmrHbase.site(yarn.hbase().site(), host,
-                        yarn.hbase().zookeeperPort(), yarn.replication(), hbaseS3(yarn.hbase(), region, name)), host);
+                Map<String, String> clusterSite = EmrHbase.site(yarn.hbase().site(), host,
+                        yarn.hbase().zookeeperPort(), yarn.replication(), hbaseS3(yarn.hbase(), region, name),
+                        runsPhoenix(yarn));
+                Map<String, String> site = EmrHbase.daemonSite(clusterSite, host);
                 hbaseEnvironment(spec, yarn, site);
                 spec.withEnv(EmrHbase.ZOOKEEPER_CONFIG_VARIABLE, EmrHbase.zookeeperConfigLines(
                                 EmrHbase.zookeeperConfig(yarn.hbase().zookeeperConfig())))
                         .withLoopbackPortBinding(EmrHbase.masterUiPort(site), 0);
+                ClusterStorage.Phoenix phoenix = yarn.hbase().phoenix();
+                if (phoenix != null) {
+                    // Phoenix's Query Server, with the cluster's hbase-site.xml as its clients read it, its port
+                    // published on the host's loopback interface alone, as Floci on the host reaches it there, and it
+                    // takes no credentials.
+                    Map<String, String> serverSite = EmrPhoenix.queryServerSite(clusterSite, phoenix.site());
+                    int port = EmrPhoenix.queryServerPort(serverSite);
+                    spec.withEnv(EmrPhoenix.QUERY_SERVER_VARIABLE, "1")
+                            .withEnv(EmrPhoenix.SITE_VARIABLE, EmrHbase.siteLines(serverSite))
+                            .withEnv(EmrPhoenix.PORT_VARIABLE, String.valueOf(port))
+                            .withLoopbackPortBinding(port, 0);
+                    if (!phoenix.log4j2().isEmpty()) {
+                        spec.withEnv(EmrPhoenix.LOG4J2_VARIABLE,
+                                EmrServerlessSparkRunner.propertiesLines(phoenix.log4j2()));
+                    }
+                }
             }
         }
         if (hiveMetastore != null && !hiveMetastore.hdfs()) {

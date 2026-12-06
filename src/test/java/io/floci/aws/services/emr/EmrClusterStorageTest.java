@@ -1008,7 +1008,7 @@ class EmrClusterStorageTest {
 
         // The primary node's daemons, its own region server among them only where it works, named after the node.
         Map<String, String> site = EmrHbase.site(hbase.site(), HOST, EmrHbase.ZOOKEEPER_PORT, TWO_NODES.replication(),
-                null);
+                null, false);
         verify(spec).withEnv(EmrHbase.SITE_VARIABLE, EmrHbase.siteLines(EmrHbase.daemonSite(site, HOST)));
         verify(spec).withEnv(EmrHbase.ZOOKEEPER_CONFIG_VARIABLE, EmrHbase.zookeeperConfigLines(
                 EmrHbase.zookeeperConfig(hbase.zookeeperConfig())));
@@ -1044,6 +1044,42 @@ class EmrClusterStorageTest {
     }
 
     @Test
+    void aClusterWithPhoenixRunsItsQueryServerOnThePrimaryNodeWhichStaysOffTheStepsNetwork() {
+        nodesStart(coreName, taskName);
+        when(awsEnv.flociEndpoint()).thenReturn("http://floci:4566");
+        ClusterStorage.Hbase hbase = new ClusterStorage.Hbase(Map.of("hbase.regionserver.handler.count", "60"),
+                Map.of(), Map.of(), Map.of()).withPhoenix(new ClusterStorage.Phoenix(
+                Map.of(EmrPhoenix.PORT_PROPERTY, "8770"), Map.of("logger.pqs.level", "DEBUG")));
+
+        SparkJobRunner.Storage started = storage.hdfs("j-1", "123456789012", "us-east-1", HOST, IMAGE,
+                "floci-network", null, () -> TWO_NODES.withHbase(hbase), NOT_STOPPED);
+
+        // HBase's daemons with the WAL codec Phoenix's mutable indexes need, on the primary and the core node alike.
+        Map<String, String> site = EmrHbase.site(hbase.site(), HOST, EmrHbase.ZOOKEEPER_PORT, TWO_NODES.replication(),
+                null, true);
+        assertEquals(EmrPhoenix.WAL_CODEC.get("hbase.regionserver.wal.codec"),
+                site.get("hbase.regionserver.wal.codec"));
+        verify(spec).withEnv(EmrHbase.SITE_VARIABLE, EmrHbase.siteLines(EmrHbase.daemonSite(site, HOST)));
+        verify(spec).withEnv(EmrHbase.SITE_VARIABLE, EmrHbase.siteLines(EmrHbase.daemonSite(site, CORE_HOST)));
+        // The Query Server on the primary node alone, with the cluster's site as a client reads it, its
+        // phoenix-hbase-site after it, at the port that names, published on the loopback.
+        verify(spec).withEnv(EmrPhoenix.QUERY_SERVER_VARIABLE, "1");
+        verify(spec).withEnv(EmrPhoenix.SITE_VARIABLE, EmrHbase.siteLines(EmrPhoenix.queryServerSite(site,
+                Map.of(EmrPhoenix.PORT_PROPERTY, "8770"))));
+        verify(spec).withEnv(EmrPhoenix.PORT_VARIABLE, "8770");
+        verify(spec).withEnv(EmrPhoenix.LOG4J2_VARIABLE, "logger.pqs.level = DEBUG");
+        verify(spec).withLoopbackPortBinding(8770, 0);
+        // It listens on every address, so the primary node does not join the steps' network; its core and task nodes
+        // do, and the executors on them reach Floci as the steps do.
+        verify(spec, times(2)).withJoinedNetwork("floci-network");
+        assertEquals("http://floci:4566", started.flociEndpoint());
+        // Started with HBase's daemons, and the node ready once it takes connections.
+        verify(spec).withEntrypoint(argThat(entrypoint -> entrypoint.get(2).contains(
+                "if [ -n \"$FLOCI_PHOENIX_QUERY_SERVER\" ]; then /usr/lib/phoenix/bin/floci-queryserver &"
+                        + " n=$((n + 1)); fi; ")));
+    }
+
+    @Test
     void aClustersHbaseIsReachedAndCheckedAtThePortsItsClassificationsName() {
         nodesStart(coreName, taskName);
         ClusterStorage.Hbase hbase = new ClusterStorage.Hbase(Map.of("hbase.master.info.port", "16011"), Map.of(),
@@ -1054,7 +1090,7 @@ class EmrClusterStorageTest {
 
         // HBase reaches ZooKeeper at its zoo.cfg's port, and each node's checks ask there and at the master's web
         // port, which Docker publishes.
-        Map<String, String> site = EmrHbase.site(hbase.site(), HOST, 2182, TWO_NODES.replication(), null);
+        Map<String, String> site = EmrHbase.site(hbase.site(), HOST, 2182, TWO_NODES.replication(), null, false);
         verify(spec).withEnv(EmrHbase.SITE_VARIABLE, EmrHbase.siteLines(EmrHbase.daemonSite(site, HOST)));
         verify(spec).withEnv(EmrHbase.SITE_VARIABLE, EmrHbase.siteLines(EmrHbase.daemonSite(site, CORE_HOST)));
         verify(spec, times(2)).withEnv(EmrHbase.ZOOKEEPER_PORT_VARIABLE, "2182");
@@ -1086,7 +1122,7 @@ class EmrClusterStorageTest {
 
         // The master and the core node's region server alike, each with its node's session.
         Map<String, String> site = EmrHbase.site(hbase.site(), HOST, EmrHbase.ZOOKEEPER_PORT, TWO_NODES.replication(),
-                EmrServerlessSparkRunner.s3Settings("us-east-1", endpoint));
+                EmrServerlessSparkRunner.s3Settings("us-east-1", endpoint), false);
         verify(spec).withEnv(EmrHbase.SITE_VARIABLE, EmrHbase.siteLines(EmrHbase.daemonSite(site, HOST)));
         verify(spec).withEnv(EmrHbase.SITE_VARIABLE, EmrHbase.siteLines(EmrHbase.daemonSite(site, CORE_HOST)));
         assertEquals("s3://tables/hbase/", site.get("hbase.rootdir"));
@@ -1128,6 +1164,7 @@ class EmrClusterStorageTest {
 
         verify(spec, never()).withEnv(eq(EmrHbase.DAEMONS_VARIABLE), anyString());
         verify(spec, never()).withLoopbackPortBinding(EmrHbase.MASTER_UI_PORT, 0);
+        verify(spec, never()).withEnv(eq(EmrPhoenix.QUERY_SERVER_VARIABLE), anyString());
     }
 
     @Test
@@ -1537,7 +1574,8 @@ class EmrClusterStorageTest {
                 && entrypoint.get(2).contains("> /dev/null; do [ \"$(jobs -rp | wc -l)\" = $n ] || exit 1; sleep 0.2;"
                         + " done; fi; if [ -n \"$FLOCI_HBASE\" ]; then ")
                 && entrypoint.get(2).contains(waitUntil(EmrHbase.masterReady(BIND))
-                        + "fi; touch /tmp/floci-hdfs-ready")));
+                        + "fi; if [ -n \"$FLOCI_PHOENIX_QUERY_SERVER\" ]; then "
+                        + waitUntil(EmrPhoenix.queryServerReady()) + "fi; touch /tmp/floci-hdfs-ready")));
         // A cluster without Spark runs no Spark History Server, and one without Hadoop no timeline server.
         assertNull(started.sparkHistoryServer());
         assertNull(started.timelineServer());

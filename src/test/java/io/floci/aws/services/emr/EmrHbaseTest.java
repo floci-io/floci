@@ -30,7 +30,7 @@ class EmrHbaseTest {
     @Test
     void theClustersSiteIsADistributedHbaseOnItsHdfsAndZookeeperWithItsClassificationAfterFlocis() {
         Map<String, String> site = EmrHbase.site(Map.of("hbase.rootdir", "hdfs://elsewhere:8020/hbase",
-                "hbase.regionserver.handler.count", "60"), PRIMARY, 2182, 2, null);
+                "hbase.regionserver.handler.count", "60"), PRIMARY, 2182, 2, null, false);
 
         assertEquals("true", site.get("hbase.cluster.distributed"));
         assertEquals(PRIMARY, site.get("hbase.zookeeper.quorum"));
@@ -45,7 +45,7 @@ class EmrHbaseTest {
                 "hbase.zookeeper.property.clientPort", "dfs.replication", "hbase.regionserver.handler.count"),
                 List.copyOf(site.keySet()));
         assertEquals("hdfs://" + PRIMARY + ":8020/user/hbase",
-                EmrHbase.site(Map.of(), PRIMARY, 2181, 1, null).get("hbase.rootdir"));
+                EmrHbase.site(Map.of(), PRIMARY, 2181, 1, null, false).get("hbase.rootdir"));
     }
 
     @Test
@@ -54,7 +54,7 @@ class EmrHbaseTest {
         s3.put("fs.s3a.endpoint", "http://floci:4566");
         s3.put("fs.s3.impl", "org.apache.hadoop.fs.s3a.S3AFileSystem");
         Map<String, String> site = EmrHbase.site(Map.of("hbase.rootdir", "s3://tables/hbase/",
-                "fs.s3a.endpoint", "http://elsewhere:4566"), PRIMARY, 2181, 2, s3);
+                "fs.s3a.endpoint", "http://elsewhere:4566"), PRIMARY, 2181, 2, s3, false);
 
         assertEquals("s3://tables/hbase/", site.get("hbase.rootdir"));
         assertEquals("hdfs://" + PRIMARY + ":8020/user/hbase/WAL", site.get("hbase.wal.dir"));
@@ -97,7 +97,7 @@ class EmrHbaseTest {
 
     @Test
     void aRegionServerGoesByItsNodesHostAsTheMastersReverseDnsWouldNameItAfterItsContainer() {
-        Map<String, String> site = EmrHbase.daemonSite(EmrHbase.site(Map.of(), PRIMARY, 2181, 1, null),
+        Map<String, String> site = EmrHbase.daemonSite(EmrHbase.site(Map.of(), PRIMARY, 2181, 1, null, false),
                 "ip-10-1-0-1.ec2.internal");
 
         assertEquals("ip-10-1-0-1.ec2.internal", site.get("hbase.unsafe.regionserver.hostname"));
@@ -110,7 +110,7 @@ class EmrHbaseTest {
         assertEquals("${env.FLOCI_HDFS_BIND}", site.get("hbase.regionserver.info.bindAddress"));
         // Unless the cluster's hbase-site names one; its name is Floci's, as another would stop it.
         Map<String, String> named = EmrHbase.daemonSite(EmrHbase.site(Map.of("hbase.regionserver.ipc.address",
-                "10.1.0.1", "hbase.unsafe.regionserver.hostname", "elsewhere"), PRIMARY, 2181, 1, null),
+                "10.1.0.1", "hbase.unsafe.regionserver.hostname", "elsewhere"), PRIMARY, 2181, 1, null, false),
                 "ip-10-1-0-1.ec2.internal");
         assertEquals("10.1.0.1", named.get("hbase.regionserver.ipc.address"));
         assertEquals("ip-10-1-0-1.ec2.internal", named.get("hbase.unsafe.regionserver.hostname"));
@@ -126,9 +126,9 @@ class EmrHbaseTest {
         // The daemons' site names the master's web port, Floci's where the cluster's would turn the interface off, as
         // the nodes' readiness is read there.
         assertEquals("16011", EmrHbase.daemonSite(EmrHbase.site(Map.of("hbase.master.info.port", "16011"), PRIMARY,
-                2181, 1, null), PRIMARY).get("hbase.master.info.port"));
+                2181, 1, null, false), PRIMARY).get("hbase.master.info.port"));
         assertEquals("16010", EmrHbase.daemonSite(EmrHbase.site(Map.of("hbase.master.info.port", "-1"), PRIMARY,
-                2181, 1, null), PRIMARY).get("hbase.master.info.port"));
+                2181, 1, null, false), PRIMARY).get("hbase.master.info.port"));
     }
 
     @Test
@@ -163,7 +163,7 @@ class EmrHbaseTest {
         // and S3A's AWS SDK goes on it from where the image has it, here nowhere.
         for (boolean releaseHadoop : List.of(false, true)) {
             Path command = folder.resolve("hbase-command");
-            String text = EmrHbase.command(releaseHadoop);
+            String text = EmrHbase.command(releaseHadoop, false);
             assertTrue(text.contains(EmrHbase.HOME + "/bin/hbase"));
             assertEquals(releaseHadoop, text.contains(" " + EmrServerlessSparkRunner.AWS_SDK_JARS.get(1) + ";"));
             Files.writeString(command, text.replace(EmrHbase.HOME, home.toString())
@@ -184,6 +184,51 @@ class EmrHbaseTest {
                     + "</value></property>\n</configuration>\nrootLogger = INFO,console\n\nlogger.zk.level = WARN\n"
                     + "lookup=" + (releaseHadoop ? "" : "true") + "\nclasspath=\nargs=shell -n\n", output);
         }
+    }
+
+    @Test
+    void onAClusterWithPhoenixFlocisHbaseHasPhoenixsServerJarOnItsClassPathNotTheLinkToIt(@TempDir Path folder)
+            throws Exception {
+        // An HBase whose launcher prints its class path, and Phoenix's server jar beside the link Phoenix's build has.
+        Path home = folder.resolve("hbase");
+        Files.createDirectories(home.resolve("conf"));
+        Files.createDirectories(home.resolve("bin"));
+        Files.writeString(home.resolve("conf/hbase-site.xml"), "<configuration/>\n");
+        Path launcher = home.resolve("bin/hbase");
+        Files.writeString(launcher, "#!/bin/bash\necho \"classpath=$HBASE_CLASSPATH\"\n");
+        Files.setPosixFilePermissions(launcher, PosixFilePermissions.fromString("rwxr-xr-x"));
+        Path phoenix = Files.createDirectories(folder.resolve("phoenix"));
+        Path jar = Files.writeString(phoenix.resolve("phoenix-server-hbase-2.6-5.3.0.jar"), "classes");
+        Files.createSymbolicLink(phoenix.resolve("phoenix-server-hbase-2.6.jar"), jar.getFileName());
+        Path command = folder.resolve("hbase-command");
+        String text = EmrHbase.command(false, true);
+        assertTrue(text.contains(EmrPhoenix.SERVER_CLASSPATH), text);
+        assertFalse(EmrHbase.command(false, false).contains("phoenix"));
+        Files.writeString(command, text.replace(EmrHbase.HOME, home.toString())
+                .replace(EmrPhoenix.HOME, phoenix.toString())
+                .replace("/tmp/floci-hbase-conf", folder.resolve("conf").toString()));
+        ProcessBuilder builder = new ProcessBuilder("bash", command.toString(), "master", "start")
+                .redirectErrorStream(true);
+        builder.environment().remove("HBASE_CLASSPATH");
+        builder.environment().put(EmrHbase.SITE_VARIABLE, "");
+        builder.environment().remove(EmrHbase.LOG4J2_VARIABLE);
+        Process process = builder.start();
+        String output = new String(process.getInputStream().readAllBytes(), StandardCharsets.UTF_8);
+        assertTrue(process.waitFor(30, TimeUnit.SECONDS));
+
+        assertEquals(0, process.exitValue(), output);
+        assertEquals("classpath=:" + jar + "\n", output);
+    }
+
+    @Test
+    void onAClusterWithPhoenixTheSiteHasTheWalCodecItsIndexesNeedWhichTheClustersHbaseSiteReplaces() {
+        String codec = "hbase.regionserver.wal.codec";
+
+        assertEquals("org.apache.hadoop.hbase.regionserver.wal.IndexedWALEditCodec",
+                EmrHbase.site(Map.of(), PRIMARY, 2181, 1, null, true).get(codec));
+        assertNull(EmrHbase.site(Map.of(), PRIMARY, 2181, 1, null, false).get(codec));
+        assertEquals("org.example.Codec",
+                EmrHbase.site(Map.of(codec, "org.example.Codec"), PRIMARY, 2181, 1, null, true).get(codec));
     }
 
     @Test
