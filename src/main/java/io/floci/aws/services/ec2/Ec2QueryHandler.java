@@ -594,6 +594,23 @@ public class Ec2QueryHandler {
         return parseTagsForResource(p, resourceType, Set.of());
     }
 
+    /**
+     * A launch template's tags for one resource type with the request's for the same type over them: a launch gets
+     * both, and a request tag replaces the template's tag of the same key. The two together count toward the
+     * resource's tag limit, so the merged list is checked here, before the launch creates anything.
+     */
+    private static List<Tag> withTemplateTags(List<Tag> templateTags, List<Tag> requestTags) {
+        if (templateTags.isEmpty()) {
+            return requestTags;
+        }
+        Map<String, Tag> merged = new LinkedHashMap<>();
+        templateTags.forEach(tag -> merged.put(tag.getKey(), tag));
+        requestTags.forEach(tag -> merged.put(tag.getKey(), tag));
+        List<Tag> effective = new ArrayList<>(merged.values());
+        Ec2Service.validateNewResourceTags(effective);
+        return effective;
+    }
+
     private List<Tag> parseTagsForResource(MultivaluedMap<String, String> p, String resourceType,
                                          Set<String> allowedResourceTypes) {
         List<Tag> tags = new ArrayList<>();
@@ -873,10 +890,12 @@ public class Ec2QueryHandler {
         }
 
         // Parse TagSpecifications. AWS applies each specification to exactly the resource
-        // type it names, so the interfaces RunInstances creates are tagged only by a
-        // ResourceType=network-interface specification - never by the instance's own tags.
+        // type it names, so the interfaces and volumes RunInstances creates are tagged only by a
+        // ResourceType=network-interface or ResourceType=volume specification - never by the
+        // instance's own tags.
         List<Tag> instanceTags = parseTagsForResource(p, "instance");
         List<Tag> networkInterfaceTags = parseTagsForResource(p, "network-interface");
+        List<Tag> volumeTags = parseTagsForResource(p, "volume");
         // Resolved after tag parsing so reserved tags are refused before any service call.
         String iamInstanceProfileArn = service.resolveLaunchIamInstanceProfileArn(
                 p.getFirst("IamInstanceProfile.Name"), p.getFirst("IamInstanceProfile.Arn"));
@@ -952,12 +971,10 @@ public class Ec2QueryHandler {
             if (sgIds.isEmpty()) {
                 sgIds = new ArrayList<>(launchTemplateData.effectiveSecurityGroupIds());
             }
-            if (!launchTemplateData.getInstanceTags().isEmpty()) {
-                Map<String, Tag> mergedTags = new LinkedHashMap<>();
-                launchTemplateData.getInstanceTags().forEach(tag -> mergedTags.put(tag.getKey(), tag));
-                instanceTags.forEach(tag -> mergedTags.put(tag.getKey(), tag));
-                instanceTags = new ArrayList<>(mergedTags.values());
-            }
+            instanceTags = withTemplateTags(launchTemplateData.getInstanceTags(), instanceTags);
+            networkInterfaceTags = withTemplateTags(launchTemplateData.tagsForResource("network-interface"),
+                    networkInterfaceTags);
+            volumeTags = withTemplateTags(launchTemplateData.tagsForResource("volume"), volumeTags);
         }
 
         LaunchTemplateData.CapacityReservationSpecification capacitySpecification = launchTemplateData == null
@@ -1023,6 +1040,9 @@ public class Ec2QueryHandler {
             if (!eniIds.isEmpty()) {
                 service.createTags(region, eniIds, networkInterfaceTags);
             }
+        }
+        if (!volumeTags.isEmpty() && !res.getLaunchVolumeIds().isEmpty()) {
+            service.createTags(region, res.getLaunchVolumeIds(), volumeTags);
         }
 
         XmlBuilder xml = new XmlBuilder()
@@ -1291,13 +1311,7 @@ public class Ec2QueryHandler {
                                     String overrideInstanceType, String overrideImageId,
                                     String overrideSubnetId, String overrideAvailabilityZone,
                                     List<Tag> fleetInstanceTags) {
-        Map<String, Tag> tags = new LinkedHashMap<>();
-        for (Tag tag : template.getInstanceTags()) {
-            tags.put(tag.getKey(), tag);
-        }
-        for (Tag tag : fleetInstanceTags) {
-            tags.put(tag.getKey(), tag);
-        }
+        List<Tag> tags = withTemplateTags(template.getInstanceTags(), fleetInstanceTags);
         // The primary (device index 0) interface's subnet first; only when that names none does a
         // fleet fall back, as it always has, to the first interface that names one.
         LaunchTemplateData.NetworkInterface primary = template.primaryNetworkInterface();
@@ -1327,7 +1341,7 @@ public class Ec2QueryHandler {
                 template.effectiveAssociatePublicIpAddress(),
                 template.getMetadataOptions(),
                 template.effectiveSecurityGroupIds(),
-                new ArrayList<>(tags.values()),
+                new ArrayList<>(tags),
                 template.getBlockDeviceMappings(), template.getCapacityReservationSpecification());
     }
 
