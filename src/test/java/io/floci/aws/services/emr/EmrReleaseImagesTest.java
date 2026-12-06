@@ -71,6 +71,7 @@ import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 import static org.mockito.Mockito.withSettings;
 
@@ -90,8 +91,9 @@ class EmrReleaseImagesTest {
     private final ListImagesCmd listImages = mock(ListImagesCmd.class, RETURNS_SELF);
     private final PigDistribution pig = mock(PigDistribution.class);
     private final HbaseDistribution hbase = mock(HbaseDistribution.class);
+    private final PhoenixDistribution phoenix = mock(PhoenixDistribution.class);
     private final EmrReleaseImages images = new EmrReleaseImages(lifecycle, containerBuilder, imageCache, config,
-            pig, hbase);
+            pig, hbase, phoenix);
 
     @Test
     void aCopyPutsItsSourceUnderItsNameInItsFolderAndTezsGoodiesLinksLeadToTheHiveImagesCopy() throws IOException {
@@ -210,6 +212,40 @@ class EmrReleaseImagesTest {
         images.image("emr-7.5.0", SPARK, HIVE, true, false);
         verify(lifecycle, times(2)).commit(eq("target"), anyString(), tags.capture(), anyString(), any());
         assertNotEquals(tags.getAllValues().get(0), tags.getAllValues().get(1));
+    }
+
+    @Test
+    void anImageForAClusterWithPhoenixDownloadsPhoenixAndItsQueryServerToo() throws IOException {
+        when(hbase.identity()).thenReturn("hbase a\nzookeeper b");
+        when(hbase.downloadHbase()).thenReturn(emptyDownload("floci-hbase-"), emptyDownload("floci-hbase-"));
+        when(hbase.downloadZookeeper()).thenReturn(emptyDownload("floci-zookeeper-"),
+                emptyDownload("floci-zookeeper-"));
+        Path phoenixDownload = emptyDownload("floci-phoenix-");
+        Path queryServerDownload = emptyDownload("floci-phoenix-");
+        when(phoenix.identity()).thenReturn("phoenix c\nphoenix d");
+        when(phoenix.downloadPhoenix()).thenReturn(phoenixDownload);
+        when(phoenix.downloadQueryServer()).thenReturn(queryServerDownload);
+
+        makesMissing("emr-7.5.0", true, false, null, true, true);
+
+        verify(phoenix).downloadPhoenix();
+        verify(phoenix).downloadQueryServer();
+        // Each download goes once the image is made of it.
+        assertFalse(Files.exists(phoenixDownload));
+        assertFalse(Files.exists(queryServerDownload));
+        // An image with Phoenix is another than one with HBase alone.
+        ArgumentCaptor<String> tags = ArgumentCaptor.forClass(String.class);
+        images.image("emr-7.5.0", SPARK, HIVE, true, false, true, false, null, null);
+        verify(lifecycle, times(2)).commit(eq("target"), anyString(), tags.capture(), anyString(), any());
+        assertNotEquals(tags.getAllValues().get(0), tags.getAllValues().get(1));
+        verify(phoenix).identity();
+    }
+
+    @Test
+    void phoenixWithoutHbaseInTheImageIsNotDownloaded() {
+        makesMissing("emr-7.5.0", true, false, null, false, true);
+
+        verifyNoInteractions(phoenix);
     }
 
     @Test
@@ -548,7 +584,7 @@ class EmrReleaseImagesTest {
         when(lifecycle.getDockerClient()).thenReturn(daemon);
         when(containerBuilder.resolveImage(anyString())).thenAnswer(invocation -> invocation.getArgument(0));
         EmrReleaseImages cached = new EmrReleaseImages(lifecycle, containerBuilder,
-                new ImageCacheService(daemon, cacheConfig), config, pig, hbase);
+                new ImageCacheService(daemon, cacheConfig), config, pig, hbase, phoenix);
 
         cached.image("emr-7.5.0", SPARK, HIVE, true, false);
         tags.put(HIVE, "sha256:newer-hive");
@@ -577,10 +613,15 @@ class EmrReleaseImagesTest {
         return makesMissing(release, withHive, withPig, trino, false);
     }
 
-    // What the image made copies, a path of the Trino image's container as cli:<path>, with Trino's CLI of trino, and
-    // with HBase and ZooKeeper where withHbase.
     private List<String> makesMissing(String release, boolean withHive, boolean withPig, String trino,
                                       boolean withHbase) {
+        return makesMissing(release, withHive, withPig, trino, withHbase, false);
+    }
+
+    // What the image made copies, a path of the Trino image's container as cli:<path>, with Trino's CLI of trino, with
+    // HBase and ZooKeeper where withHbase, and with Phoenix and its Query Server where withPhoenix.
+    private List<String> makesMissing(String release, boolean withHive, boolean withPig, String trino,
+                                      boolean withHbase, boolean withPhoenix) {
         when(lifecycle.getDockerClient()).thenReturn(docker);
         String repository = ContainerStorageHelper.dockerName(config, "emr-release");
         // The two are pulled as a container's image would be, from the image-registry-base it names.
@@ -626,7 +667,7 @@ class EmrReleaseImagesTest {
         when(listImages.exec()).thenAnswer(invocation -> listed);
         when(docker.listImagesCmd()).thenReturn(listImages);
 
-        assertEquals("sha256:made", images.image(release, SPARK, HIVE, withHive, withPig, withHbase,
+        assertEquals("sha256:made", images.image(release, SPARK, HIVE, withHive, withPig, withHbase, withPhoenix,
                 trino != null ? EmrTrino.ENGINE : null, trino));
         return copied;
     }
@@ -639,6 +680,16 @@ class EmrReleaseImagesTest {
         // These fixtures verify source paths, not copy-command calls. Recording every call
         // would retain each closed tar pipe's 16 MiB buffer for the lifetime of this mock.
         return mock(CopyArchiveToContainerCmd.class, withSettings().defaultAnswer(RETURNS_SELF).stubOnly());
+    }
+
+    // A download of an empty distribution, a gzipped tar with nothing in it.
+    private static Path emptyDownload(String prefix) throws IOException {
+        Path download = Files.createTempFile(prefix, ".tar.gz");
+        ByteArrayOutputStream empty = new ByteArrayOutputStream();
+        try (TarArchiveOutputStream tar = new TarArchiveOutputStream(new GZIPOutputStream(empty))) {
+            tar.finish();
+        }
+        return Files.write(download, empty.toByteArray());
     }
 
     private void resolves(String image, String id) {

@@ -376,11 +376,36 @@ final class EmrSparkSteps {
     }
 
     /**
-     * Whether a cluster installs HBase: its {@code Applications} name it, unless its release is of the AWS runtime for
-     * Apache Spark, whose applications do not include it.
+     * Whether a cluster installs HBase: its {@code Applications} name it, or Phoenix, which EMR installs HBase's
+     * components with ({@code hbase-hmaster}, {@code hbase-region-server}, {@code zookeeper-server}), unless its
+     * release is of the AWS runtime for Apache Spark, whose applications do not include it.
      */
     static boolean installsHbase(String releaseLabel, String applications, ObjectMapper objectMapper) {
-        return installs(releaseLabel, applications, objectMapper, EmrHbase.APPLICATION);
+        return installs(releaseLabel, applications, objectMapper, EmrHbase.APPLICATION, EmrPhoenix.APPLICATION);
+    }
+
+    /**
+     * Whether a cluster installs Phoenix: its {@code Applications} name it, unless its release is of the AWS runtime
+     * for Apache Spark, whose applications do not include it.
+     */
+    static boolean installsPhoenix(String releaseLabel, String applications, ObjectMapper objectMapper) {
+        return installs(releaseLabel, applications, objectMapper, EmrPhoenix.APPLICATION);
+    }
+
+    /**
+     * The properties of a cluster's {@code phoenix-hbase-site}, which "Change values in Phoenix's hbase-site.xml
+     * file".
+     */
+    static Map<String, String> phoenixSite(String configurations, ObjectMapper objectMapper) {
+        return properties(configurations, objectMapper, "phoenix-hbase-site");
+    }
+
+    /**
+     * The properties of a cluster's {@code phoenix-log4j2}, which "Change values in Phoenix's log4j2.properties file"
+     * and restart the Query Server.
+     */
+    static Map<String, String> phoenixLog4j2(String configurations, ObjectMapper objectMapper) {
+        return properties(configurations, objectMapper, "phoenix-log4j2");
     }
 
     /**

@@ -266,18 +266,21 @@ final class EmrServiceFixture {
         final List<List<String>> asked = new ArrayList<>();
         // The Trino image each one asked for has the CLI of, null for none, in the same order.
         final List<String> trinoImages = new ArrayList<>();
-        // Whether each one asked for HBase, in the same order.
+        // Whether each one asked for HBase, in the same order, and for Phoenix.
         final List<Boolean> hbase = new ArrayList<>();
+        final List<Boolean> phoenix = new ArrayList<>();
         // Each image released, by id.
         final List<String> released = new ArrayList<>();
         RuntimeException failure;
 
         @Override
         public String image(String releaseLabel, String sparkImage, String hiveImage, boolean withHive,
-                            boolean withPig, boolean withHbase, EmrQueryEngine engine, String trinoImage) {
+                            boolean withPig, boolean withHbase, boolean withPhoenix, EmrQueryEngine engine,
+                            String trinoImage) {
             asked.add(List.of(releaseLabel, sparkImage, hiveImage, String.valueOf(withHive), String.valueOf(withPig)));
             trinoImages.add(trinoImage);
             hbase.add(withHbase);
+            phoenix.add(withPhoenix);
             if (failure != null) {
                 throw failure;
             }
@@ -482,6 +485,17 @@ final class EmrServiceFixture {
     EmrService withHbase(boolean iamEnforced) {
         EmulatorConfig config = config(false);
         when(config.services().emr().hbase().enabled()).thenReturn(true);
+        when(config.services().iam().enforcementEnabled()).thenReturn(iamEnforced);
+        return new EmrService(storage, config, new RegionResolver(REGION, ACCOUNT), publisher, clock,
+                mock(EmrService.Wakeups.class), runner, bootstrap, clusterStorage, releaseImages, this::handToThread,
+                iam);
+    }
+
+    /** A new service on the same storage and clock, with Floci's HBase and Phoenix on, and IAM enforcement as given. */
+    EmrService withPhoenix(boolean iamEnforced) {
+        EmulatorConfig config = config(false);
+        when(config.services().emr().hbase().enabled()).thenReturn(true);
+        when(config.services().emr().phoenix().enabled()).thenReturn(true);
         when(config.services().iam().enforcementEnabled()).thenReturn(iamEnforced);
         return new EmrService(storage, config, new RegionResolver(REGION, ACCOUNT), publisher, clock,
                 mock(EmrService.Wakeups.class), runner, bootstrap, clusterStorage, releaseImages, this::handToThread,

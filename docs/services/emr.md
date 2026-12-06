@@ -1015,6 +1015,46 @@ holding the driver and its executors, or a command or a script. The cluster itse
   reach it, so with `FLOCI_SERVICES_IAM_ENFORCEMENT_ENABLED=true` the host answers with a `403`, as whoever reaches
   Floci's port would otherwise read the tables of a cluster of any account; steps still reach HBase. No nightly check
   covers HBase.
+* **Phoenix**: "Apache Phoenix is used for OLTP and operational analytics, allowing you to use standard SQL queries and
+  JDBC APIs to work with an Apache HBase backing store", and EMR installs `phoenix-library` and `phoenix-query-server`
+  with HBase's own components, so a cluster whose `Applications` name Phoenix runs HBase too, with or without HBase in
+  its list. No AWS image carries Phoenix, so Floci runs it only with `phoenix.enabled` on
+  (`FLOCI_SERVICES_EMR_PHOENIX_ENABLED=true`) as well as `hbase.enabled`, both off by default, on a cluster that runs
+  Floci's HBase (see **HBase**): its image then takes Apache's Phoenix and its Query Server, downloaded as it is made,
+  each checked by the SHA-512 Apache publishes, from `phoenix.urls` and `phoenix.query-server-urls`, Apache's archive by
+  default, which keeps Phoenix 5.3.0, in its build for HBase 2.6, and the Query Server 6.0.0, the versions `emr-7.14.0`
+  ships; Phoenix is about 404 MB to download and the Query Server 18 MB. Both go into `/usr/lib/phoenix`, as on EMR.
+  HBase's master and region servers run with Phoenix's server jar on their class path, as Phoenix asks for it "to the
+  classpath of all HBase region servers and masters", and with the WAL codec Phoenix's mutable secondary indexes need
+  (`hbase.regionserver.wal.codec` set to `org.apache.hadoop.hbase.regionserver.wal.IndexedWALEditCodec`), which
+  Phoenix refuses an index without, a cluster's own `hbase-site` value winning. The primary node runs the Query Server
+  with HBase's master, and is ready once the Query Server takes connections, at the "default port 8765" of the Release
+  Guide's thin client, or the `phoenix.queryserver.http.port` its `phoenix-hbase-site` or `hbase-site` names; a value
+  that is not a port from 1 to 65535 gives way to 8765, in the Query Server's own configuration too.
+  EMR configures Phoenix "by setting values in hbase-site.xml using the hbase-site configuration classification", so
+  the Query Server's `hbase-site.xml` is the cluster's, as HBase's clients read it, its `phoenix-hbase-site` properties
+  after it, and Phoenix's `log4j2.properties` takes its `phoenix-log4j2` ones after Phoenix's own. Floci starts the
+  Query Server with a launcher of its own, as Phoenix's `queryserver.py` puts Phoenix's client jar ahead of the Query
+  Server's, whose Jetty then answers no request (measured on Phoenix 5.3.0 with the Query Server 6.0.0), and with its
+  `/jmx` endpoint off, as Hadoop's JMX servlet does not load into it and it would not start. The Query Server has no
+  setting for the address it listens on, so a Phoenix cluster's primary node stays off the steps' network, as one with
+  Hive's metastore does (see **Storage**); steps, which run on the cluster's network, still reach it. A step runs
+  Phoenix's clients through `command-runner.jar` or a script, as EMR's does: `sqlline.py` and `psql.py`, the "fat" JDBC
+  clients, reach HBase on the cluster's nodes with the cluster's `hbase-site.xml` and its `phoenix-hbase-site`, and
+  `sqlline-thin.py` the Query Server. The Release Guide's step runs `/usr/lib/phoenix/bin/sqlline-thin.py
+  http://localhost:8765 <file>`, as an EMR step runs on the primary node; a Floci step runs in a container of its own,
+  so its `sqlline-thin.py`, edited as the image is made, reaches the primary node for a URL naming `localhost` or
+  `127.0.0.1`, its default included. The Query Server's utilities get their Python 2 `print` statements made calls,
+  which every image's `python` runs. Clients outside the cluster reach the Query Server at
+  `http://<cluster-id>.emr-phoenix.<floci-host>:<port>`, a thin JDBC client with
+  `jdbc:phoenix:thin:url=http://<cluster-id>.emr-phoenix.<floci-host>:<port>;serialization=PROTOBUF`, which Floci's
+  certificate covers with `*.emr-phoenix.localhost` and `*.emr-phoenix.localhost.floci.io`, as for HBase; until the
+  primary node is ready, the host answers with a `503`. The Query Server takes no credentials, and on AWS only those
+  who reach the primary node's network reach it, so with `FLOCI_SERVICES_IAM_ENFORCEMENT_ENABLED=true` the host
+  answers with a `403`, as whoever reaches Floci's port would otherwise read and change the tables of a cluster of any
+  account; steps still reach it. `phoenix-metrics`, `phoenix-hbase-metrics` and `phoenix-log4j`, which releases before
+  `emr-6.8.0` name, are not applied, and there is no `phoenix-connectors` (see **Known limitations**). No nightly check
+  covers Phoenix.
 * **S3DistCp**: the image has no `s3-dist-cp`, so a `command-runner.jar` step whose
   first argument is `s3-dist-cp`, the Release Guide's form, runs Floci's own program instead, through
   `spark-submit` in the step's container, copying through Hadoop's file systems: `--src` and `--dest` take
@@ -1253,6 +1293,13 @@ holding the driver and its executors, or a command or a script. The cluster itse
   `emr-6.15.0`. Of the `hbase` classification only `hbase.emr.storageMode` is applied, so read replicas and EMR WAL are
   not; `hbase-policy`, `hbase-metrics` and `zookeeper-logback` are not applied, HBase's REST and Thrift servers do not
   run, and a cluster whose `Applications` name ZooKeeper without HBase runs no ZooKeeper.
+- **Phoenix is Apache's build, with only some of its configuration applied.** Floci downloads Apache's Phoenix 5.3.0
+  and Query Server 6.0.0 for every release (see **Phoenix**), where EMR ships each release's own. `phoenix-metrics`
+  and `phoenix-hbase-metrics` are not applied, nor is `phoenix-log4j`, which releases before `emr-6.8.0` name, as
+  Floci's Phoenix logs through Log4j 2. There is no `phoenix-connectors`, Phoenix's Spark connector, which Apache
+  publishes no binary of. Floci starts the Query Server with a launcher of its own, not Phoenix's `queryserver.py`.
+  Other clients a step runs reach the Query Server by the primary node's name, as only `sqlline-thin.py` maps
+  `localhost` to it.
 - **Tez's intermediate data is not compressed on YARN.** The images name the LZO codec for it, whose native library they
   lack, so Floci turns that compression off, which a `tez-site` classification can turn back on with a codec they have.
 - **No Hive metastore service in a network namespace the steps share.** With `docker-network` set to `host` or
@@ -1334,6 +1381,11 @@ its `STARTING` event, has its events sent after the rest of that call's.
 | `FLOCI_SERVICES_EMR_HBASE_SHA512` | `eb3af96419b8e10fb5a74c291e7e689b9dfc8b988f92018ba8a7f10939118d8497aa9d966af92806600491394da5c1e3206903f1ebb8f0547ed7d712333570c0`, `hbase-2.6.4-hadoop3-bin.tar.gz`'s | The SHA-512 the HBase download must have; set it with another distribution |
 | `FLOCI_SERVICES_EMR_HBASE_ZOOKEEPER_URLS` | `https://archive.apache.org/dist/zookeeper/zookeeper-3.9.3/apache-zookeeper-3.9.3-bin.tar.gz` | Where Floci downloads ZooKeeper's binary distribution from, the first that answers |
 | `FLOCI_SERVICES_EMR_HBASE_ZOOKEEPER_SHA512` | `d44d870c1691662efbf1a8baf1859c901b820dc5ff163b36e81beb27b6fbf3cd31b5f1f075697edaaf6d3e7a4cb0cc92f924dcff64b294ef13d535589bdaf143`, `apache-zookeeper-3.9.3-bin.tar.gz`'s | The SHA-512 the ZooKeeper download must have |
+| `FLOCI_SERVICES_EMR_PHOENIX_ENABLED` | `false` | Run Apache Phoenix on the HBase of a `docker` cluster whose `Applications` name Phoenix, its Query Server on the primary node, with `FLOCI_SERVICES_EMR_HBASE_ENABLED` on too (see [Running steps](#running-steps)) |
+| `FLOCI_SERVICES_EMR_PHOENIX_URLS` | `https://archive.apache.org/dist/phoenix/phoenix-5.3.0/phoenix-hbase-2.6-5.3.0-bin.tar.gz` | Where Floci downloads Phoenix's binary distribution for HBase 2.6 from, the first that answers; a mirror names its own |
+| `FLOCI_SERVICES_EMR_PHOENIX_SHA512` | `c46b2af0aa688a5ca3517fe386706532b9e5818f0d6b85d0cd9dbbd2c3353e81093815701a16ee927bb612f6321c2c2c7b785a0a62d353f0837c75ac177286ed`, `phoenix-hbase-2.6-5.3.0-bin.tar.gz`'s | The SHA-512 the Phoenix download must have; set it with another distribution |
+| `FLOCI_SERVICES_EMR_PHOENIX_QUERY_SERVER_URLS` | `https://archive.apache.org/dist/phoenix/phoenix-queryserver-6.0.0/phoenix-queryserver-6.0.0-bin.tar.gz` | Where Floci downloads the Phoenix Query Server's binary distribution from, the first that answers |
+| `FLOCI_SERVICES_EMR_PHOENIX_QUERY_SERVER_SHA512` | `6e63be6784cd3613719b41c25d6e767c44bcc1d899081d92d49afce7e5e1a7bed4351521f1b385448770a45605ec73ba8af115f4b875d4140aa792142b840d59`, `phoenix-queryserver-6.0.0-bin.tar.gz`'s | The SHA-512 the Query Server download must have |
 | `FLOCI_SERVICES_EMR_RECONCILE_CONTAINERS_ON_STARTUP` | `true` | Remove the step drivers and bootstrap containers a previous run of this Floci left on the Docker daemon, and the images bootstrap actions left for clusters that are gone or have ended, when the EMR service starts; turn it off when two Floci instances share a daemon with the same port and no resource namespace |
 
 ## Release catalogue

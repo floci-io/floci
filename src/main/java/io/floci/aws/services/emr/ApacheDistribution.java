@@ -22,6 +22,9 @@ import java.util.HexFormat;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.TreeMap;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 import java.util.zip.GZIPInputStream;
 
 /**
@@ -38,9 +41,16 @@ final class ApacheDistribution {
      * {@code folder}, in place of the distribution's own top folder, its {@code folders}, but the paths under them that
      * start with one of {@code leftOut}, and of its top level the {@code files} named so and, where {@code topJars},
      * its jars; then {@code written}, files of Floci's own by their path under {@code name}, each readable by everyone.
+     * Each file of the distribution {@code edited} names by its path under {@code name} goes in with that edit made.
      */
     record Layout(String folder, String name, Set<String> folders, Set<String> files, boolean topJars,
-                  List<String> leftOut, Map<String, String> written) {
+                  List<String> leftOut, Map<String, String> written, Map<String, Edit> edited) {
+
+        /** A layout that edits none of the distribution's files. */
+        Layout(String folder, String name, Set<String> folders, Set<String> files, boolean topJars,
+               List<String> leftOut, Map<String, String> written) {
+            this(folder, name, folders, files, topJars, leftOut, written, Map.of());
+        }
 
         /** The folder the application runs from. */
         String home() {
@@ -76,6 +86,18 @@ final class ApacheDistribution {
         }
     }
 
+    /**
+     * An edit of a text file of a distribution: each match of the regular expression {@code pattern} replaced with
+     * {@code replacement}, in which {@code $n} is the match's group n, as {@link Matcher#replaceAll(String)} reads it.
+     */
+    record Edit(String pattern, String replacement) {
+
+        /** {@code text} with the edit made. */
+        String apply(String text) {
+            return Pattern.compile(pattern).matcher(text).replaceAll(replacement);
+        }
+    }
+
     private final String application;
     private final Layout layout;
     private final List<URI> urls;
@@ -105,9 +127,10 @@ final class ApacheDistribution {
         this.downloads = downloads;
     }
 
-    /** What the image's name says it holds: the distribution, by its checksum. */
+    /** What the image's name says it holds: the distribution, by its checksum, and the edits made to its files. */
     String identity() {
-        return layout.name() + " " + checksum.toLowerCase();
+        return layout.name() + " " + checksum.toLowerCase()
+                + (layout.edited().isEmpty() ? "" : " " + new TreeMap<>(layout.edited()));
     }
 
     /**
@@ -165,8 +188,8 @@ final class ApacheDistribution {
 
     /**
      * Writes the folders and files {@code layout} keeps of the gzipped archive {@code download} to {@code out}, as an
-     * archive of the layout's folder, under its name in place of the distribution's own folder, owned by root, and the
-     * files it writes of its own after them.
+     * archive of the layout's folder, under its name in place of the distribution's own folder, owned by root, those
+     * it edits with their edit made, and the files it writes of its own after them.
      */
     static void write(Layout layout, Path download, OutputStream out) throws IOException {
         try (InputStream raw = Files.newInputStream(download);
@@ -185,8 +208,23 @@ final class ApacheDistribution {
                 }
                 entry.setIds(0, 0);
                 entry.setNames("root", "root");
-                tar.putArchiveEntry(entry);
-                in.transferTo(tar);
+                Edit edit = entry.isFile() ? layout.edited().get(path.substring(layout.name().length() + 1)) : null;
+                if (edit == null) {
+                    tar.putArchiveEntry(entry);
+                    in.transferTo(tar);
+                } else {
+                    // A new entry, as the archive being read goes by its entry's size to find the next one.
+                    byte[] content = edit.apply(new String(in.readAllBytes(), StandardCharsets.UTF_8))
+                            .getBytes(StandardCharsets.UTF_8);
+                    TarArchiveEntry edited = new TarArchiveEntry(path);
+                    edited.setMode(entry.getMode());
+                    edited.setModTime(entry.getModTime());
+                    edited.setIds(0, 0);
+                    edited.setNames("root", "root");
+                    edited.setSize(content.length);
+                    tar.putArchiveEntry(edited);
+                    tar.write(content);
+                }
                 tar.closeArchiveEntry();
             }
             for (Map.Entry<String, String> written : layout.written().entrySet()) {

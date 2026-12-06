@@ -75,7 +75,7 @@ final class EmrHbase {
      */
     static final String DAEMONS_VARIABLE = "FLOCI_HBASE";
     /** The variables Floci's {@code hbase} writes HBase's {@code hbase-site.xml} and log properties from. */
-    static final String SITE_VARIABLE = "FLOCI_HBASE_SITE";
+    static final String SITE_VARIABLE = EmrServerlessSparkRunner.HBASE_SITE_VARIABLE;
     static final String LOG4J2_VARIABLE = "FLOCI_HBASE_LOG4J2";
     /** The variable the primary node writes ZooKeeper's {@code zoo.cfg} from. */
     static final String ZOOKEEPER_CONFIG_VARIABLE = "FLOCI_ZOOKEEPER_CONFIG";
@@ -119,14 +119,16 @@ final class EmrHbase {
      * folder it can write; on the release's Hadoop, which the launcher finds through the image's {@code hadoop}, where
      * the image's HBase runs on it ({@link #onReleaseHadoop}), with the AWS SDK the release's S3A needs, which that
      * lookup leaves out ({@link EmrServerlessSparkRunner#AWS_SDK_JARS}), else on HBase's own Hadoop jars alone, which
-     * the image's would meet on one class path otherwise.
+     * the image's would meet on one class path otherwise; with Phoenix's server jar too where the image has {@code
+     * phoenix} ({@link EmrPhoenix#SERVER_CLASSPATH}).
      */
-    static String command(boolean releaseHadoop) {
-        return COMMAND.formatted(HOME, SITE_VARIABLE, LOG4J2_VARIABLE, releaseHadoop
+    static String command(boolean releaseHadoop, boolean phoenix) {
+        return COMMAND.formatted(HOME, SITE_VARIABLE, LOG4J2_VARIABLE, (releaseHadoop
                 ? "sdk=; for jar in " + String.join(" ", EmrServerlessSparkRunner.AWS_SDK_JARS)
                         + "; do [ -f \"$jar\" ] && sdk=\"$sdk:$jar\"; done\n"
                         + "export HBASE_CLASSPATH=\"${HBASE_CLASSPATH:-}$sdk\"\n"
-                : "export HBASE_DISABLE_HADOOP_CLASSPATH_LOOKUP=true\n");
+                : "export HBASE_DISABLE_HADOOP_CLASSPATH_LOOKUP=true\n")
+                + (phoenix ? EmrPhoenix.SERVER_CLASSPATH : ""));
     }
 
     /**
@@ -172,10 +174,11 @@ final class EmrHbase {
      * primary node named {@code primaryHost}, as is its ZooKeeper, at {@code zookeeperPort}, or, given {@code s3}, the
      * settings that reach Floci's S3, in the S3 location of the cluster's {@code hbase.rootdir}, its write-ahead logs
      * in that HDFS, under {@link #WAL_FOLDER}; files kept in {@code replication} copies, the cluster's HDFS's, where
-     * HBase's own default is 3; and the cluster's {@code hbase-site} after these, each in its place.
+     * HBase's own default is 3; on a cluster with {@code phoenix}, the WAL codec Phoenix's indexes need ({@link
+     * EmrPhoenix#WAL_CODEC}); and the cluster's {@code hbase-site} after these, each in its place.
      */
     static Map<String, String> site(Map<String, String> classification, String primaryHost, int zookeeperPort,
-                                    int replication, Map<String, String> s3) {
+                                    int replication, Map<String, String> s3, boolean phoenix) {
         Map<String, String> site = new LinkedHashMap<>();
         site.put("hbase.cluster.distributed", "true");
         if (s3 != null) {
@@ -187,6 +190,9 @@ final class EmrHbase {
         site.put("hbase.zookeeper.quorum", primaryHost);
         site.put("hbase.zookeeper.property.clientPort", String.valueOf(zookeeperPort));
         site.put("dfs.replication", String.valueOf(replication));
+        if (phoenix) {
+            site.putAll(EmrPhoenix.WAL_CODEC);
+        }
         site.putAll(classification);
         return site;
     }
