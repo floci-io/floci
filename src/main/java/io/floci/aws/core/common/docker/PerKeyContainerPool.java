@@ -1,7 +1,6 @@
 package io.floci.aws.core.common.docker;
 
 import io.floci.aws.core.common.CleanupFailures;
-
 import org.jboss.logging.Logger;
 
 import java.util.ArrayList;
