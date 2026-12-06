@@ -781,8 +781,7 @@ public class StsQueryHandler {
         String accountId = regionResolver.getAccountId();
         String accessKeyId = callerAccessKeyId();
         String sessionToken = callerSessionToken(params);
-        String arn = iamService.resolveCallerArn(accessKeyId)
-                .orElse(regionResolver.buildGlobalArn("iam", accountId, "root"));
+        String arn = CallerIdentityArn.of(iamService, regionResolver, accessKeyId, accountId);
         String userId = iamService.resolveCallerUserId(accessKeyId, sessionToken).orElse(accountId);
         String result = new XmlBuilder()
                 .elem("UserId", userId)

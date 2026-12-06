@@ -369,7 +369,7 @@ class SsmCommandServiceDirectExecutionTest {
         SsmCommandService commandService = new SsmCommandService(
                 new SingleCommandStoreFactory(commandStore), objectMapper, regionResolver, executor);
         SsmJsonHandler jsonHandler = new SsmJsonHandler(mock(SsmService.class), commandService, objectMapper,
-                null, mock(SsmSessionJsonHandler.class));
+                null, mock(SsmSessionJsonHandler.class), null, null, null);
 
         Command command = commandService.sendCommand(objectMapper.readTree("""
                 {
