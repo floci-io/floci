@@ -1,0 +1,79 @@
+{
+  "_source": {
+    "namespace": "ecs",
+    "pages": [
+      "https://docs.aws.amazon.com/AmazonECS/latest/APIReference/API_CreateExpressGatewayService.html",
+      "https://docs.aws.amazon.com/AmazonECS/latest/developerguide/task_execution_IAM_role.html",
+      "https://docs.aws.amazon.com/AmazonECS/latest/developerguide/infrastructure_IAM_role.html",
+      "https://docs.aws.amazon.com/AmazonECS/latest/developerguide/task-iam-roles.html",
+      "https://docs.aws.amazon.com/AmazonECS/latest/APIReference/API_UpdateExpressGatewayService.html"
+    ],
+    "fetcher": "tools/aws/fetch_member_roles.py",
+    "retrieved": "2026-12-06",
+    "note": "Each member's description on its API reference page, copied as it stands, and the sentence of it saying what the member names (sentence), with the sentence of another page or entry it joins (guideSentence): a member naming no role the request passes (passesNone), one naming a role the rule does not read (namesRole), or one whose role goes to the services the trust policies on its role's page name (trustedBy), with that page's title and its sentence joining the description."
+  },
+  "members": [
+    {
+      "operation": "CreateExpressGatewayService",
+      "member": "executionRoleArn",
+      "page": "https://docs.aws.amazon.com/AmazonECS/latest/APIReference/API_CreateExpressGatewayService.html",
+      "description": "The Amazon Resource Name (ARN) of the task execution role that grants the Amazon ECS container agent permission to make AWS API calls on your behalf. This role is required for Amazon ECS to pull container images from Amazon ECR, send container logs to Amazon CloudWatch Logs, and retrieve sensitive data from AWS Systems Manager Parameter Store or AWS Secrets Manager. The execution role must include the AmazonECSTaskExecutionRolePolicy managed policy or equivalent permissions. For Express services, this role is used during task startup and runtime for container management operations.",
+      "sentence": "The Amazon Resource Name (ARN) of the task execution role",
+      "rolePage": "https://docs.aws.amazon.com/AmazonECS/latest/developerguide/task_execution_IAM_role.html",
+      "title": "Amazon ECS task execution IAM role - Amazon Elastic Container Service",
+      "trustedBy": [
+        "ecs-tasks.amazonaws.com"
+      ]
+    },
+    {
+      "operation": "CreateExpressGatewayService",
+      "member": "infrastructureRoleArn",
+      "page": "https://docs.aws.amazon.com/AmazonECS/latest/APIReference/API_CreateExpressGatewayService.html",
+      "description": "The Amazon Resource Name (ARN) of the infrastructure role that grants Amazon ECS permission to create and manage AWS resources on your behalf for the Express service. This role is used to provision and manage Application Load Balancers, target groups, security groups, auto-scaling policies, and other AWS infrastructure components. The infrastructure role must include permissions for Elastic Load Balancing, Application Auto Scaling, Amazon EC2 (for security groups), and other services required for managed infrastructure. This role is only used during Express service creation, updates, and deletion operations.",
+      "sentence": "The Amazon Resource Name (ARN) of the infrastructure role that grants Amazon ECS permission to create and manage AWS resources on your behalf for the Express service.",
+      "rolePage": "https://docs.aws.amazon.com/AmazonECS/latest/developerguide/infrastructure_IAM_role.html",
+      "title": "Amazon ECS infrastructure IAM role - Amazon Elastic Container Service",
+      "roleSentence": "The infrastructure role allows Amazon ECS to provision and manage the infrastructure components required for Express Mode services",
+      "trustedBy": [
+        "ecs.amazonaws.com"
+      ]
+    },
+    {
+      "operation": "CreateExpressGatewayService",
+      "member": "taskRoleArn",
+      "page": "https://docs.aws.amazon.com/AmazonECS/latest/APIReference/API_CreateExpressGatewayService.html",
+      "description": "The Amazon Resource Name (ARN) of the IAM role that containers in this task can assume. This role allows your application code to access other AWS services securely. The task role is different from the execution role. While the execution role is used by the Amazon ECS agent to set up the task, the task role is used by your application code running inside the container to make AWS API calls. If your application doesn't need to access AWS services, you can omit this parameter.",
+      "sentence": "the task role is used by your application code running inside the container",
+      "rolePage": "https://docs.aws.amazon.com/AmazonECS/latest/developerguide/task-iam-roles.html",
+      "title": "Amazon ECS task IAM role - Amazon Elastic Container Service",
+      "trustedBy": [
+        "ecs-tasks.amazonaws.com"
+      ]
+    },
+    {
+      "operation": "UpdateExpressGatewayService",
+      "member": "executionRoleArn",
+      "page": "https://docs.aws.amazon.com/AmazonECS/latest/APIReference/API_UpdateExpressGatewayService.html",
+      "description": "The Amazon Resource Name (ARN) of the task execution role for the Express service.",
+      "sentence": "The Amazon Resource Name (ARN) of the task execution role for the Express service.",
+      "rolePage": "https://docs.aws.amazon.com/AmazonECS/latest/developerguide/task_execution_IAM_role.html",
+      "title": "Amazon ECS task execution IAM role - Amazon Elastic Container Service",
+      "trustedBy": [
+        "ecs-tasks.amazonaws.com"
+      ]
+    },
+    {
+      "operation": "UpdateExpressGatewayService",
+      "member": "taskRoleArn",
+      "page": "https://docs.aws.amazon.com/AmazonECS/latest/APIReference/API_UpdateExpressGatewayService.html",
+      "description": "The Amazon Resource Name (ARN) of the IAM role for containers in this task.",
+      "sentence": "The Amazon Resource Name (ARN) of the IAM role for containers in this task.",
+      "rolePage": "https://docs.aws.amazon.com/AmazonECS/latest/developerguide/task-iam-roles.html",
+      "title": "Amazon ECS task IAM role - Amazon Elastic Container Service",
+      "roleSentence": "The permissions granted in the IAM role are vended to containers running in the task.",
+      "trustedBy": [
+        "ecs-tasks.amazonaws.com"
+      ]
+    }
+  ]
+}

@@ -668,7 +668,12 @@ IAM_PASSED_ROLES_PATHS := src/main/resources/aws/iam-passed-roles.json $(IAM_PAS
 	tools/aws/test_fetch_backup_roles.py tools/aws/sources/bedrock-agentcore-roles.json \
 	tools/aws/fetch_bedrock_agentcore_roles.py tools/aws/test_fetch_bedrock_agentcore_roles.py \
 	tools/aws/sources/observabilityadmin-roles.json \
-	tools/aws/fetch_observabilityadmin_roles.py tools/aws/test_fetch_observabilityadmin_roles.py
+	tools/aws/fetch_observabilityadmin_roles.py tools/aws/test_fetch_observabilityadmin_roles.py \
+	tools/aws/sources/budgets-roles.json tools/aws/sources/codepipeline-roles.json \
+	tools/aws/sources/cognito-idp-roles.json tools/aws/sources/ecs-roles.json tools/aws/sources/es-roles.json \
+	tools/aws/sources/firehose-roles.json tools/aws/sources/glue-roles.json tools/aws/sources/sagemaker-roles.json \
+	tools/aws/sources/servicecatalog-roles.json tools/aws/sources/ssm-roles.json tools/aws/fetch_member_roles.py \
+	tools/aws/test_fetch_member_roles.py
 IAM_PASSED_NETWORK_CONNECTORS_PATHS := src/main/resources/aws/iam-passed-network-connectors.json \
 	tools/aws/regen_iam_passed_network_connectors.py $(IAM_PASSED_ROLES_GENERATOR) \
 	tools/aws/test_regen_iam_passed_network_connectors.py

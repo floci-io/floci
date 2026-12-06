@@ -1,0 +1,43 @@
+{
+  "_source": {
+    "namespace": "servicecatalog",
+    "pages": [
+      "https://docs.aws.amazon.com/servicecatalog/latest/dg/API_CreateServiceAction.html",
+      "https://docs.aws.amazon.com/servicecatalog/latest/dg/API_UpdateServiceAction.html",
+      "https://docs.aws.amazon.com/servicecatalog/latest/dg/API_UpdateProvisionedProductProperties.html"
+    ],
+    "fetcher": "tools/aws/fetch_member_roles.py",
+    "retrieved": "2026-12-06",
+    "note": "Each member's description on its API reference page, copied as it stands, and the sentence of it saying what the member names (sentence), with the sentence of another page or entry it joins (guideSentence): a member naming no role the request passes (passesNone), one naming a role the rule does not read (namesRole), or one whose role goes to the services the trust policies on its role's page name (trustedBy), with that page's title and its sentence joining the description."
+  },
+  "members": [
+    {
+      "operation": "CreateServiceAction",
+      "member": "Definition",
+      "key": "AssumeRole",
+      "page": "https://docs.aws.amazon.com/servicecatalog/latest/dg/API_CreateServiceAction.html",
+      "description": "The self-service action definition. Can be one of the following: Name The name of the AWS Systems Manager document (SSM document). For example, AWS-RestartEC2Instance . If you are using a shared SSM document, you must provide the ARN instead of the name. Version The AWS Systems Manager automation document version. For example, \"Version\": \"1\" AssumeRole The Amazon Resource Name (ARN) of the role that performs the self-service actions on your behalf. For example, \"AssumeRole\": \"arn:aws:iam::12345678910:role/ActionRole\" . To reuse the provisioned product launch role, set to \"AssumeRole\": \"LAUNCH_ROLE\" . Parameters The list of parameters in JSON format. For example: [ { \\\"Name\\\":\\\"InstanceId\\\",\\\"Type\\\":\\\"TARGET\\\"}] or [ { \\\"Name\\\":\\\"InstanceId\\\",\\\"Type\\\":\\\"TEXT_VALUE\\\"}] .",
+      "sentence": "AssumeRole The Amazon Resource Name (ARN) of the role that performs the self-service actions on your behalf.",
+      "namesRole": true
+    },
+    {
+      "operation": "UpdateServiceAction",
+      "member": "Definition",
+      "key": "AssumeRole",
+      "keysPage": "https://docs.aws.amazon.com/servicecatalog/latest/dg/API_UpdateServiceAction.html",
+      "page": "https://docs.aws.amazon.com/servicecatalog/latest/dg/API_CreateServiceAction.html",
+      "description": "The self-service action definition. Can be one of the following: Name The name of the AWS Systems Manager document (SSM document). For example, AWS-RestartEC2Instance . If you are using a shared SSM document, you must provide the ARN instead of the name. Version The AWS Systems Manager automation document version. For example, \"Version\": \"1\" AssumeRole The Amazon Resource Name (ARN) of the role that performs the self-service actions on your behalf. For example, \"AssumeRole\": \"arn:aws:iam::12345678910:role/ActionRole\" . To reuse the provisioned product launch role, set to \"AssumeRole\": \"LAUNCH_ROLE\" . Parameters The list of parameters in JSON format. For example: [ { \\\"Name\\\":\\\"InstanceId\\\",\\\"Type\\\":\\\"TARGET\\\"}] or [ { \\\"Name\\\":\\\"InstanceId\\\",\\\"Type\\\":\\\"TEXT_VALUE\\\"}] .",
+      "sentence": "AssumeRole The Amazon Resource Name (ARN) of the role that performs the self-service actions on your behalf.",
+      "namesRole": true
+    },
+    {
+      "operation": "UpdateProvisionedProductProperties",
+      "member": "ProvisionedProductProperties",
+      "key": "LAUNCH_ROLE",
+      "page": "https://docs.aws.amazon.com/servicecatalog/latest/dg/API_UpdateProvisionedProductProperties.html",
+      "description": "A map that contains the provisioned product properties to be updated. The LAUNCH_ROLE key accepts role ARNs. This key allows an administrator to call UpdateProvisionedProductProperties to update the launch role that is associated with a provisioned product. This role is used when an end user calls a provisioning operation such as UpdateProvisionedProduct , TerminateProvisionedProduct , or ExecuteProvisionedProductServiceAction . Only a role ARN is valid. A user ARN is invalid. The OWNER key accepts user ARNs, IAM role ARNs, and STS assumed-role ARNs. The owner is the user that has permission to see, update, terminate, and execute service actions in the provisioned product. The administrator can change the owner of a provisioned product to another IAM or STS entity within the same account. Both end user owners and administrators can see ownership history of the provisioned product using the ListRecordHistory API. The new owner can describe all past records for the provisioned product using the DescribeRecord API. The previous owner can no longer use DescribeRecord , but can still see the product's history from when he was an owner using ListRecordHistory . If a provisioned product ownership is assigned to an end user, they can see and perform any action through the API or AWS Service Catalog console such as update, terminate, and execute service actions. If an end user provisions a product and the owner is updated to someone else, they will no longer be able to see or perform any actions through API or the AWS Service Catalog console on that provisioned product.",
+      "sentence": "The LAUNCH_ROLE key accepts role ARNs.",
+      "namesRole": true
+    }
+  ]
+}

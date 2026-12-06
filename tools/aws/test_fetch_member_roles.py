@@ -1,0 +1,174 @@
+#!/usr/bin/env python3
+"""Tests for fetch_member_roles.py, on pages in the AWS API references' and guides' markup."""
+from __future__ import annotations
+
+import json
+
+import pytest
+
+import fetch_member_roles as f
+
+API = "https://docs.aws.amazon.com/svc/latest/APIReference/"
+GUIDE = "https://docs.aws.amazon.com/svc/latest/userguide/"
+
+
+def entry(anchor: str, member: str, description: str, kind: str = "String") -> str:
+    return (f'<dt id="{anchor}"><b><code class="code">{member}</code></b></dt>'
+            f'<dd><p>{description}</p><p>Type: {kind}</p><p>Required: No</p></dd>')
+
+
+def api(*entries: str) -> str:
+    return f'<div id="main-col-body"><dl>{"".join(entries)}</dl></div>'
+
+
+def guide(title: str, content: str) -> str:
+    return f'<html><head><title>{title}</title></head><body><div id="main-col-body">{content}</div></body></html>'
+
+
+TRUST = ('<pre class="programlisting"><div class="code-btn-container"><div class="btn-copy-code" title="Copy">'
+         '</div></div><code class="json">{ "Version":"2012-10-17", "Statement": [ { "Effect": "Allow", '
+         '"Principal": { "Service": "svc.amazonaws.com" }, "Action": "sts:AssumeRole" } ] }</code></pre>')
+
+# A map's entry listing the keys of its nested description, as Service Catalog's CreateServiceAction does.
+DEFINITION = ('<dt id="svc-CreateThing-request-Definition"><b><code class="code">Definition</code></b></dt><dd>'
+              '<p>The definition. Can be one of the following:</p><dl><dt>Name</dt><dd><p>The name.</p></dd>'
+              '<dt>AssumeRole</dt><dd><p>The Amazon Resource Name (ARN) of the role that runs the action.</p></dd>'
+              '</dl><p>Type: String to string map</p><p>Valid Keys: <code class="code">Name | AssumeRole</code></p>'
+              '</dd>')
+
+PAGES = {
+    API + "API_Action.html": api(
+        entry("svc-Type-Action-Roles", "Roles", "A list of roles to be attached.", "Array of strings"),
+        entry("svc-Type-Action-PolicyArn", "PolicyArn", "The ARN of the policy to be attached.")),
+    API + "API_Target.html": api(entry("svc-Type-Target-ExecutionRoleName", "ExecutionRoleName",
+                                       "The execution role. If not specified, the default value is "
+                                       "<code class=\"code\">Svc-ExecutionRole</code> .")),
+    GUIDE + "targets.html": guide("Targets", "<p>This procedure also describes how to create the Svc-ExecutionRole "
+                                             "role. You must create this role in every target account.</p>"),
+    API + "API_CreateThing.html": api(DEFINITION, entry("svc-CreateThing-request-roleArn", "roleArn",
+                                                        "The ARN of the role for the service to use.")),
+    API + "API_UpdateThing.html": api(entry("svc-UpdateThing-request-Definition", "Definition", "A map.<p>Valid Keys: "
+                                            "<code class=\"code\">Name | AssumeRole</code></p>", "map")),
+    GUIDE + "service-role.html": guide("Create the service role - Svc", f"<p>You must create a service role for "
+                                                                        f"your thing.</p>{TRUST}"),
+}
+
+DECLARATIONS = {
+    "svc": (
+        {"type": "Action", "member": "Roles", "reads": "passesNone", "page": API + "API_Action.html",
+         "entry": "svc-Type-Action-Roles", "says": r"A list of roles to be attached\.",
+         "guide": {"page": API + "API_Action.html", "entry": "svc-Type-Action-PolicyArn",
+                   "says": r"The ARN of the policy to be attached\."}},
+        {"type": "Target", "member": "ExecutionRoleName", "reads": "passesNone", "page": API + "API_Target.html",
+         "entry": "svc-Type-Target-ExecutionRoleName",
+         "says": r"If not specified, the default value is (?P<role>[A-Za-z0-9-]+) \.",
+         "guide": {"page": GUIDE + "targets.html",
+                   "says": r"how to create the {role} role\. You must create this role in every target account\."}},
+        {"operation": "CreateThing", "member": "Definition", "key": "AssumeRole", "reads": "namesRole",
+         "page": API + "API_CreateThing.html", "entry": "svc-CreateThing-request-Definition",
+         "says": r"AssumeRole The Amazon Resource Name \(ARN\) of the role that runs the action\."},
+        {"operation": "UpdateThing", "member": "Definition", "key": "AssumeRole", "reads": "namesRole",
+         "page": API + "API_CreateThing.html", "entry": "svc-CreateThing-request-Definition",
+         "says": r"AssumeRole The Amazon Resource Name \(ARN\) of the role that runs the action\.",
+         "keysIn": {"page": API + "API_UpdateThing.html", "entry": "svc-UpdateThing-request-Definition"}},
+        {"operation": "CreateThing", "member": "roleArn", "reads": "trustedBy", "page": API + "API_CreateThing.html",
+         "entry": "svc-CreateThing-request-roleArn", "says": r"for the service to use",
+         "rolePage": GUIDE + "service-role.html", "roleTitle": r"^Create the service role - ",
+         "roleSays": r"You must create a service role for your thing\."},
+    ),
+}
+
+
+@pytest.fixture
+def declared(monkeypatch):
+    monkeypatch.setattr(f, "DECLARATIONS", DECLARATIONS)
+
+
+def test_each_declared_member_is_read_with_the_sentences_saying_what_it_names(declared):
+    members = f.build("svc", lambda url: PAGES[url])["members"]
+    assert [(m.get("type") or m["operation"], m["member"], m.get("key")) for m in members] == [
+        ("Action", "Roles", None), ("Target", "ExecutionRoleName", None), ("CreateThing", "Definition", "AssumeRole"),
+        ("UpdateThing", "Definition", "AssumeRole"), ("CreateThing", "roleArn", None)]
+    roles, target, create, update, role_arn = members
+    assert roles["passesNone"] is True and roles["sentence"] == "A list of roles to be attached."
+    assert roles["guideSentence"] == "The ARN of the policy to be attached."
+    # The guide's sentence is matched with the role name the description gives.
+    assert target["guideSentence"].startswith("how to create the Svc-ExecutionRole role.")
+    assert target["guidePage"] == GUIDE + "targets.html"
+    # A key of a map, described in the nested list of its own entry or on another page listing it as valid.
+    assert create["namesRole"] is True and "keysPage" not in create
+    assert create["description"].startswith("The definition. Can be one of the following: Name The name.")
+    assert update["keysPage"] == API + "API_UpdateThing.html"
+    # The role's page by its title and its sentence, and the services its trust policy names.
+    assert role_arn["trustedBy"] == ["svc.amazonaws.com"]
+    assert role_arn["title"] == "Create the service role - Svc"
+    assert role_arn["roleSentence"] == "You must create a service role for your thing."
+    assert "passesNone" not in role_arn and "namesRole" not in role_arn
+
+
+def test_the_source_lists_every_page_it_read_once(declared):
+    assert f.build("svc", lambda url: PAGES[url])["_source"]["pages"] == [
+        API + "API_Action.html", API + "API_Target.html", GUIDE + "targets.html", API + "API_CreateThing.html",
+        API + "API_UpdateThing.html", GUIDE + "service-role.html"]
+
+
+@pytest.mark.parametrize("url, change, message", [
+    (API + "API_Action.html", lambda page: page.replace("svc-Type-Action-Roles", "svc-Type-Action-Other"),
+     "has no entry svc-Type-Action-Roles"),
+    (API + "API_Action.html", lambda page: page.replace("to be attached.", "to attach."), "0 times, not once"),
+    (API + "API_Action.html", lambda page: page.replace("A list of roles to be attached.",
+                                                        "A list of roles to be attached. A list of roles to be "
+                                                        "attached."), "2 times, not once"),
+    (GUIDE + "targets.html", lambda page: page.replace("Svc-ExecutionRole", "Other-Role"), "0 times, not once"),
+    (API + "API_UpdateThing.html", lambda page: page.replace("Name | AssumeRole", "Name"),
+     "does not list the key AssumeRole"),
+    (API + "API_UpdateThing.html", lambda page: page.replace("Valid Keys:", "Keys:"), "lists no valid keys"),
+    (GUIDE + "service-role.html", lambda page: page.replace(TRUST, ""), "gives no trust policy"),
+    (GUIDE + "service-role.html", lambda page: page.replace("Create the service role", "Service roles"),
+     "its title changed"),
+])
+def test_a_page_whose_wording_or_layout_changed_is_refused(declared, url, change, message):
+    changed = dict(PAGES, **{url: change(PAGES[url])})
+    with pytest.raises(ValueError, match=message):
+        f.build("svc", lambda u: changed[u])
+
+
+def test_a_declaration_reading_an_unknown_kind_is_refused(monkeypatch):
+    monkeypatch.setattr(f, "DECLARATIONS", {"svc": ({**DECLARATIONS["svc"][0], "reads": "excluded"},)})
+    with pytest.raises(ValueError, match="none of"):
+        f.build("svc", lambda url: PAGES[url])
+
+
+def test_stale_compares_the_members_of_the_namespace_the_file_names(declared):
+    built = f.build("svc", lambda url: PAGES[url])
+    assert built["_source"]["namespace"] == "svc"
+    assert not f.stale(built, PAGES)
+    changed = dict(PAGES, **{GUIDE + "service-role.html": PAGES[GUIDE + "service-role.html"].replace(
+        "svc.amazonaws.com", "other.amazonaws.com")})
+    assert f.stale(built, changed)
+
+
+def test_main_writes_and_verifies_each_namespace(declared, monkeypatch, tmp_path, capsys):
+    monkeypatch.setattr(f, "SOURCES", tmp_path)
+    assert f.main([], fetch=lambda url: PAGES[url]) == 0
+    assert json.loads((tmp_path / "svc-roles.json").read_text())["members"][0]["member"] == "Roles"
+    assert f.main(["--verify"], fetch=lambda url: PAGES[url]) == 0
+    assert "match their pages" in capsys.readouterr().out
+    changed = dict(PAGES, **{GUIDE + "service-role.html": PAGES[GUIDE + "service-role.html"].replace(
+        "svc.amazonaws.com", "other.amazonaws.com")})
+    assert f.main(["--verify"], fetch=lambda url: changed[url]) == 1
+    assert "svc-roles.json no longer says what its pages do" in capsys.readouterr().err
+
+
+def test_the_vendored_sources_hold_exactly_the_declared_members():
+    # Each namespace's file, as the script last wrote it, holds the members it declares, what each says, and the pages
+    # it read.
+    for namespace, declared in f.DECLARATIONS.items():
+        vendored = json.loads(f.output(namespace).read_text(encoding="utf-8"))
+        assert vendored["_source"]["namespace"] == namespace
+        assert [(m.get("type") or m["operation"], m["member"], m.get("key")) for m in vendored["members"]] == [
+            (d.get("type") or d["operation"], d["member"], d.get("key")) for d in declared]
+        for member, declaration in zip(vendored["members"], declared):
+            kind = declaration["reads"]
+            assert (member.get(kind) is True) if kind != "trustedBy" else member["trustedBy"]
+            assert member["page"] in vendored["_source"]["pages"]

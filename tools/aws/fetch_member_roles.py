@@ -1,0 +1,416 @@
+#!/usr/bin/env python3
+"""Vendor what AWS's API references and guides say of the request members the passed-roles rule reads wrong into
+tools/aws/sources/<namespace>-roles.json, a source of the passed-roles table for each namespace below.
+
+regen_iam_passed_roles.py reads a member of a request as a role it passes by the member's name, and the service its
+role goes to from the Service Reference. Each page this script reads says one of three things the name and the
+reference cannot:
+
+- A member the rule reads names no role the request passes (`passesNone`): a role the request names for something
+  else, as the roles a Budgets IAM action attaches its policy to ("A list of roles to be attached", beside "The
+  Amazon Resource Name (ARN) of the policy to be attached"), one another role assumes ("This is assumed through the
+  roleArn for the pipeline"), one held elsewhere (the Redshift cluster's, "The IAM role attached to your Redshift
+  cluster", or one created "in every account that you want to target"), one the service's own role passes later
+  ("The SageMaker AI execution role also has the special permission called iam:PassRole which allows SageMaker AI to
+  pass temporary runtime execution roles"), or a role that is no IAM role at all ("The Snowflake role you wish to
+  configure").
+- A member the rule does not read names one (`namesRole`), by its description ("This is the ARN of the IAM role in
+  your AWS account that Amazon Cognito will use to send SMS messages"), the description of a key of the map it is
+  ("The LAUNCH_ROLE key accepts role ARNs"), or a guide's page ("The IAM role that defines the view must have ... The
+  iam:PassRole permission for AWS Glue and Lake Formation").
+- The service a member's role goes to, where the reference passes an operation's roles to several (`trustedBy`): the
+  service principals the trust policies on the guide's page of that role name ("Create the CodePipeline service role
+  (CLI)", `"Service": "codepipeline.amazonaws.com"`).
+
+Each member is declared below by the page and entry describing it and the literal sentence saying it, each sentence a
+regular expression the page's text must match; a second page a sentence joins it to (`guide`) is declared the same
+way. A sentence that no longer matches fails the script, as a page whose layout changed does. This script copies each
+member's description as it stands, the sentences it matched, and the title and trust policies of the page of its
+role. Nothing in the output is written by hand.
+
+Run from anywhere in the repo:
+    python3 tools/aws/fetch_member_roles.py           # rewrite the vendored files from the pages
+    python3 tools/aws/fetch_member_roles.py --verify  # online: the files still say what the pages do
+"""
+from __future__ import annotations
+
+import argparse
+import json
+import re
+import sys
+import urllib.request
+from datetime import datetime, timezone
+from pathlib import Path
+
+from fetch_batch_roles import body, text, trusted_by
+
+REPO_ROOT = Path(__file__).resolve().parents[2]
+SOURCES = REPO_ROOT / "tools/aws/sources"
+
+BUDGETS = "https://docs.aws.amazon.com/aws-cost-management/latest/APIReference/"
+CODEPIPELINE = "https://docs.aws.amazon.com/codepipeline/latest/APIReference/"
+CODEPIPELINE_GUIDE = "https://docs.aws.amazon.com/codepipeline/latest/userguide/"
+COGNITO = "https://docs.aws.amazon.com/cognito-user-identity-pools/latest/APIReference/"
+ECS = "https://docs.aws.amazon.com/AmazonECS/latest/APIReference/"
+ECS_GUIDE = "https://docs.aws.amazon.com/AmazonECS/latest/developerguide/"
+FIREHOSE = "https://docs.aws.amazon.com/firehose/latest/APIReference/"
+GLUE = "https://docs.aws.amazon.com/glue/latest/webapi/"
+GLUE_GUIDE = "https://docs.aws.amazon.com/glue/latest/dg/"
+IAM_GUIDE = "https://docs.aws.amazon.com/IAM/latest/UserGuide/"
+LAKE_FORMATION_GUIDE = "https://docs.aws.amazon.com/lake-formation/latest/dg/"
+OPENSEARCH = "https://docs.aws.amazon.com/opensearch-service/latest/APIReference/"
+OPENSEARCH_GUIDE = "https://docs.aws.amazon.com/opensearch-service/latest/developerguide/"
+SAGEMAKER = "https://docs.aws.amazon.com/sagemaker/latest/APIReference/"
+SAGEMAKER_GUIDE = "https://docs.aws.amazon.com/sagemaker/latest/dg/"
+SERVICE_CATALOG = "https://docs.aws.amazon.com/servicecatalog/latest/dg/"
+SSM = "https://docs.aws.amazon.com/systems-manager/latest/APIReference/"
+SSM_GUIDE = "https://docs.aws.amazon.com/systems-manager/latest/userguide/"
+
+# What each kind of declaration says of its member.
+READS = ("passesNone", "namesRole", "trustedBy")
+
+# Each namespace's members, each by the request's own member of an operation (`operation`) or a member of a type a
+# request holds (`type`), and for a map, the key whose value names the role (`key`): the page and entry describing it
+# and the sentence of that description saying what it `reads`. A `guide` is a second page, or another entry of the
+# same page, whose sentence the first joins: its expression may name a group the first captures, as `{role}`. A map
+# key described on another page must be listed among the valid keys of the member's own entry (`keysIn`). A member
+# whose role goes to a service gives the page of that role (`rolePage`) and the title of that page (`roleTitle`) or its
+# sentence (`roleSays`) joining the description to it.
+DECLARATIONS: dict[str, tuple[dict, ...]] = {
+    "budgets": (
+        {"type": "IamActionDefinition", "member": "Roles", "reads": "passesNone",
+         "page": BUDGETS + "API_budgets_IamActionDefinition.html",
+         "entry": "awscostmanagement-Type-budgets_IamActionDefinition-Roles",
+         "says": r"A list of roles to be attached\.",
+         "guide": {"page": BUDGETS + "API_budgets_IamActionDefinition.html",
+                   "entry": "awscostmanagement-Type-budgets_IamActionDefinition-PolicyArn",
+                   "says": r"The Amazon Resource Name \(ARN\) of the policy to be attached\."}},
+    ),
+    "codepipeline": (
+        {"type": "ActionDeclaration", "member": "roleArn", "reads": "passesNone",
+         "page": CODEPIPELINE + "API_ActionDeclaration.html", "entry": "CodePipeline-Type-ActionDeclaration-roleArn",
+         "says": r"This is assumed through the roleArn for the pipeline\."},
+        {"type": "PipelineDeclaration", "member": "roleArn", "reads": "trustedBy",
+         "page": CODEPIPELINE + "API_PipelineDeclaration.html",
+         "entry": "CodePipeline-Type-PipelineDeclaration-roleArn",
+         "says": r"The Amazon Resource Name \(ARN\) for CodePipeline to use",
+         "rolePage": CODEPIPELINE_GUIDE + "pipelines-create-service-role-cli.html",
+         "roleSays": r"you must create a CodePipeline service role for your pipeline"},
+        {"type": "RuleDeclaration", "member": "roleArn", "reads": "trustedBy",
+         "page": CODEPIPELINE + "API_RuleDeclaration.html", "entry": "CodePipeline-Type-RuleDeclaration-roleArn",
+         "says": r"The pipeline role ARN associated with the rule\.",
+         "rolePage": CODEPIPELINE_GUIDE + "pipelines-create-service-role-cli.html",
+         "roleSays": r"you must create a CodePipeline service role for your pipeline"},
+    ),
+    "cognito-idp": (
+        {"type": "SmsConfigurationType", "member": "SnsCallerArn", "reads": "namesRole",
+         "page": COGNITO + "API_SmsConfigurationType.html",
+         "entry": "CognitoUserPools-Type-SmsConfigurationType-SnsCallerArn",
+         "says": r"This is the ARN of the IAM role in your AWS account that Amazon Cognito will use to send SMS "
+                 r"messages\."},
+        {"type": "EumsSmsConfigurationType", "member": "CallerArn", "reads": "namesRole",
+         "page": COGNITO + "API_EumsSmsConfigurationType.html",
+         "entry": "CognitoUserPools-Type-EumsSmsConfigurationType-CallerArn",
+         "says": r"The ARN of the IAM role that Amazon Cognito assumes to send SMS messages"},
+    ),
+    "ecs": (
+        {"operation": "CreateExpressGatewayService", "member": "executionRoleArn", "reads": "trustedBy",
+         "page": ECS + "API_CreateExpressGatewayService.html",
+         "entry": "ECS-CreateExpressGatewayService-request-executionRoleArn",
+         "says": r"The Amazon Resource Name \(ARN\) of the task execution role",
+         "rolePage": ECS_GUIDE + "task_execution_IAM_role.html",
+         "roleTitle": r"^Amazon ECS task execution IAM role - "},
+        {"operation": "CreateExpressGatewayService", "member": "infrastructureRoleArn", "reads": "trustedBy",
+         "page": ECS + "API_CreateExpressGatewayService.html",
+         "entry": "ECS-CreateExpressGatewayService-request-infrastructureRoleArn",
+         "says": r"The Amazon Resource Name \(ARN\) of the infrastructure role that grants Amazon ECS permission to "
+                 r"create and manage AWS resources on your behalf for the Express service\.",
+         "rolePage": ECS_GUIDE + "infrastructure_IAM_role.html",
+         "roleSays": r"The infrastructure role allows Amazon ECS to provision and manage the infrastructure components "
+                     r"required for Express Mode services"},
+        {"operation": "CreateExpressGatewayService", "member": "taskRoleArn", "reads": "trustedBy",
+         "page": ECS + "API_CreateExpressGatewayService.html",
+         "entry": "ECS-CreateExpressGatewayService-request-taskRoleArn",
+         "says": r"the task role is used by your application code running inside the container",
+         "rolePage": ECS_GUIDE + "task-iam-roles.html",
+         "roleTitle": r"^Amazon ECS task IAM role - "},
+        {"operation": "UpdateExpressGatewayService", "member": "executionRoleArn", "reads": "trustedBy",
+         "page": ECS + "API_UpdateExpressGatewayService.html",
+         "entry": "ECS-UpdateExpressGatewayService-request-executionRoleArn",
+         "says": r"The Amazon Resource Name \(ARN\) of the task execution role for the Express service\.",
+         "rolePage": ECS_GUIDE + "task_execution_IAM_role.html",
+         "roleTitle": r"^Amazon ECS task execution IAM role - "},
+        {"operation": "UpdateExpressGatewayService", "member": "taskRoleArn", "reads": "trustedBy",
+         "page": ECS + "API_UpdateExpressGatewayService.html",
+         "entry": "ECS-UpdateExpressGatewayService-request-taskRoleArn",
+         "says": r"The Amazon Resource Name \(ARN\) of the IAM role for containers in this task\.",
+         "rolePage": ECS_GUIDE + "task-iam-roles.html",
+         "roleSays": r"The permissions granted in the IAM role are vended to containers running in the task\."},
+    ),
+    "es": (
+        {"type": "SAMLOptionsInput", "member": "MasterBackendRole", "reads": "passesNone",
+         "page": OPENSEARCH + "API_SAMLOptionsInput.html",
+         "entry": "opensearchservice-Type-SAMLOptionsInput-MasterBackendRole",
+         "says": r"The backend role that the SAML master user is mapped to\.",
+         "guide": {"page": OPENSEARCH_GUIDE + "saml.html",
+                   "says": r"If you add admins to the SAML master backend role field, any user that belongs to the "
+                           r"admins group receives full permissions\."}},
+    ),
+    "firehose": (
+        {"type": "SnowflakeRoleConfiguration", "member": "SnowflakeRole", "reads": "passesNone",
+         "page": FIREHOSE + "API_SnowflakeRoleConfiguration.html",
+         "entry": "Firehose-Type-SnowflakeRoleConfiguration-SnowflakeRole",
+         "says": r"The Snowflake role you wish to configure"},
+    ),
+    "glue": (
+        {"type": "KinesisStreamingSourceOptions", "member": "RoleArn", "reads": "passesNone",
+         "page": GLUE + "API_KinesisStreamingSourceOptions.html",
+         "entry": "Glue-Type-KinesisStreamingSourceOptions-RoleArn",
+         "says": r"The Amazon Resource Name \(ARN\) of the role to assume using AWS Security Token Service \(AWS "
+                 r"STS\)\."},
+        {"type": "DDBELTConnectionOptions", "member": "DynamodbStsRoleArn", "reads": "passesNone",
+         "page": GLUE + "API_DDBELTConnectionOptions.html",
+         "entry": "Glue-Type-DDBELTConnectionOptions-DynamodbStsRoleArn",
+         "says": r"The Amazon Resource Name \(ARN\) of the AWS Security Token Service \(STS\) role to assume"},
+        *({"type": node, "member": "TmpDirIAMRole", "reads": "passesNone",
+           "page": GLUE + f"API_{node}.html", "entry": f"Glue-Type-{node}-TmpDirIAMRole",
+           "says": r"The IAM role with permissions\.",
+           "guide": {"page": GLUE_GUIDE + "aws-glue-programming-etl-connect-redshift-home.html",
+                     "says": r"you can associate IAM roles with the Amazon Redshift cluster you want to connect to\. "
+                             r"Your role should have a policy allowing read from and write to your Amazon S3 "
+                             r"temporary directory\."}}
+          for node in ("RedshiftSource", "RedshiftTarget")),
+        *({"type": holder, "member": "ConnectionProperties", "key": "ROLE_ARN", "reads": "namesRole",
+           "page": GLUE + "API_Connection.html", "entry": "Glue-Type-Connection-ConnectionProperties",
+           "says": r"ROLE_ARN - The role to be used for running queries\.",
+           "keysIn": {"page": GLUE + f"API_{holder}.html", "entry": f"Glue-Type-{holder}-ConnectionProperties"}}
+          for holder in ("ConnectionInput", "TestConnectionInput")),
+        {"type": "ViewDefinitionInput", "member": "Definer", "reads": "namesRole",
+         "page": GLUE + "API_ViewDefinitionInput.html", "entry": "Glue-Type-ViewDefinitionInput-Definer",
+         "says": r"The definer of a view in SQL\.",
+         "guide": {"page": LAKE_FORMATION_GUIDE + "views-prereqs.html",
+                   "says": r"The IAM role that defines the view must have the following permissions: .*? The "
+                           r"iam:PassRole permission for AWS Glue and Lake Formation\."}},
+    ),
+    "sagemaker": (
+        {"type": "RedshiftDatasetDefinition", "member": "ClusterRoleArn", "reads": "passesNone",
+         "page": SAGEMAKER + "API_RedshiftDatasetDefinition.html",
+         "entry": "sagemaker-Type-RedshiftDatasetDefinition-ClusterRoleArn",
+         "says": r"The IAM role attached to your Redshift cluster that Amazon SageMaker uses to generate datasets\."},
+        {"type": "EmrSettings", "member": "AssumableRoleArns", "reads": "passesNone",
+         "page": SAGEMAKER + "API_EmrSettings.html", "entry": "sagemaker-Type-EmrSettings-AssumableRoleArns",
+         "says": r"of the IAM roles that the execution role of SageMaker can assume"},
+        {"type": "EmrSettings", "member": "ExecutionRoleArns", "reads": "passesNone",
+         "page": SAGEMAKER + "API_EmrSettings.html", "entry": "sagemaker-Type-EmrSettings-ExecutionRoleArns",
+         "says": r"of the IAM roles used by the Amazon EMR cluster instances or job execution environments",
+         "guide": {"page": SAGEMAKER_GUIDE + "studio-emr-serverless-permissions.html",
+                   "says": r"These are the IAM roles used by the EMR Serverless job execution environments .*? The "
+                           r"SageMaker AI execution role also has the special permission called iam:PassRole which "
+                           r"allows SageMaker AI to pass temporary runtime execution roles to the EMR Serverless "
+                           r"applications\."}},
+        {"type": "RoleGroupAssignment", "member": "RoleName", "reads": "passesNone",
+         "page": SAGEMAKER + "API_RoleGroupAssignment.html", "entry": "sagemaker-Type-RoleGroupAssignment-RoleName",
+         "says": r"The name of the in-app role within the SageMaker Partner AI App\."},
+        {"type": "ModelRegisterSettings", "member": "CrossAccountModelRegisterRoleArn", "reads": "passesNone",
+         "page": SAGEMAKER + "API_ModelRegisterSettings.html",
+         "entry": "sagemaker-Type-ModelRegisterSettings-CrossAccountModelRegisterRoleArn",
+         "says": r"The Amazon Resource Name \(ARN\) of the SageMaker model registry account\. Required only to register "
+                 r"model versions created by a different SageMaker Canvas AWS account than the AWS account in which "
+                 r"SageMaker model registry is set up\.",
+         "guide": {"page": IAM_GUIDE + "id_roles_use_passrole.html",
+                   "says": r"You can only use the PassRole permission to pass an IAM role to a service that shares the "
+                           r"same AWS account\."}},
+    ),
+    "servicecatalog": (
+        {"operation": "CreateServiceAction", "member": "Definition", "key": "AssumeRole", "reads": "namesRole",
+         "page": SERVICE_CATALOG + "API_CreateServiceAction.html",
+         "entry": "servicecatalog-CreateServiceAction-request-Definition",
+         "says": r"AssumeRole The Amazon Resource Name \(ARN\) of the role that performs the self-service actions on "
+                 r"your behalf\."},
+        {"operation": "UpdateServiceAction", "member": "Definition", "key": "AssumeRole", "reads": "namesRole",
+         "page": SERVICE_CATALOG + "API_CreateServiceAction.html",
+         "entry": "servicecatalog-CreateServiceAction-request-Definition",
+         "says": r"AssumeRole The Amazon Resource Name \(ARN\) of the role that performs the self-service actions on "
+                 r"your behalf\.",
+         "keysIn": {"page": SERVICE_CATALOG + "API_UpdateServiceAction.html",
+                    "entry": "servicecatalog-UpdateServiceAction-request-Definition"}},
+        {"operation": "UpdateProvisionedProductProperties", "member": "ProvisionedProductProperties",
+         "key": "LAUNCH_ROLE", "reads": "namesRole",
+         "page": SERVICE_CATALOG + "API_UpdateProvisionedProductProperties.html",
+         "entry": "servicecatalog-UpdateProvisionedProductProperties-request-ProvisionedProductProperties",
+         "says": r"The LAUNCH_ROLE key accepts role ARNs\."},
+    ),
+    "ssm": (
+        {"type": "TargetLocation", "member": "ExecutionRoleName", "reads": "passesNone",
+         "page": SSM + "API_TargetLocation.html", "entry": "systemsmanager-Type-TargetLocation-ExecutionRoleName",
+         "says": r"If not specified, the default value is (?P<role>[A-Za-z0-9+=,.@_-]+) \.",
+         "guide": {"page": SSM_GUIDE + "running-automations-multiple-accounts-regions.html",
+                   "says": r"This procedure also describes how to create the {role} role\. You must create this role "
+                           r"in every account that you want to target to run multi-Region and multi-account "
+                           r"automations\."}},
+    ),
+}
+
+
+def entry_markup(page: str, url: str, entry: str) -> str:
+    """The markup of the entry `entry` describes on the page: its `<dd>`, with any list nested in it whole."""
+    match = re.search(r'<dt id="' + re.escape(entry) + r'"[^>]*>.*?</dt>\s*<dd[^>]*>', page, re.S)
+    if match is None:
+        raise ValueError(f"{url} has no entry {entry}: its layout changed")
+    depth, position = 1, match.end()
+    for tag in re.finditer(r"<(/?)dd\b[^>]*>", page[position:]):
+        depth += -1 if tag.group(1) else 1
+        if depth == 0:
+            return page[position:position + tag.start()]
+    raise ValueError(f"{url}'s entry {entry} does not end: its layout changed")
+
+
+def description(page: str, url: str, entry: str) -> str:
+    """The description of the entry, as text, its type and constraints left out."""
+    return text(re.split(r"<p>\s*Type:", entry_markup(page, url, entry), maxsplit=1)[0])
+
+
+def valid_keys(page: str, url: str, entry: str) -> list[str]:
+    """The keys the entry lists as valid for its map."""
+    match = re.search(r"Valid Keys:\s*(?P<keys>[A-Za-z0-9_]+(?:\s*\|\s*[A-Za-z0-9_]+)*)",
+                      text(entry_markup(page, url, entry)))
+    if match is None:
+        raise ValueError(f"{url}'s entry {entry} lists no valid keys: its layout changed")
+    return re.split(r"\s*\|\s*", match.group("keys"))
+
+
+def sentence(pattern: str, said: str, where: str) -> re.Match:
+    """The one match of a declared sentence in the text it is said in."""
+    found = list(re.finditer(pattern, said, re.S))
+    if len(found) != 1:
+        raise ValueError(f"{where} says {pattern!r} {len(found)} times, not once: its wording changed")
+    return found[0]
+
+
+def read_member(declared: dict, fetch) -> dict:
+    """What the pages say of one declared member."""
+    if declared["reads"] not in READS:
+        raise ValueError(f"{declared['member']} is declared to read {declared['reads']!r}, none of {READS}")
+    url = declared["page"]
+    described = description(fetch(url), url, declared["entry"])
+    said = sentence(declared["says"], described, f"{url}'s entry {declared['entry']}")
+    scope = "operation" if "operation" in declared else "type"
+    found: dict = {scope: declared[scope], "member": declared["member"]}
+    if "key" in declared:
+        found["key"] = declared["key"]
+        keys = declared.get("keysIn", {"page": url, "entry": declared["entry"]})
+        if declared["key"] not in valid_keys(fetch(keys["page"]), keys["page"], keys["entry"]):
+            raise ValueError(f"{keys['page']}'s entry {keys['entry']} does not list the key {declared['key']}")
+        if "keysIn" in declared:
+            found["keysPage"] = keys["page"]
+    found.update({"page": url, "description": described, "sentence": said.group(0)})
+    guide = declared.get("guide")
+    if guide is not None:
+        page = fetch(guide["page"])
+        shown = description(page, guide["page"], guide["entry"]) if "entry" in guide else text(body(page))
+        pattern = guide["says"].format(**{name: re.escape(value) for name, value in said.groupdict().items()})
+        found.update({"guidePage": guide["page"], "guideSentence": sentence(pattern, shown, guide["page"]).group(0)})
+    if declared["reads"] == "trustedBy":
+        page = fetch(declared["rolePage"])
+        title = re.search(r"<title>(?P<title>.*?)</title>", page, re.S)
+        title = text(title.group("title")) if title else ""
+        services = trusted_by(page)
+        if not services:
+            raise ValueError(f"{declared['rolePage']} gives no trust policy naming a service: its layout changed")
+        found.update({"rolePage": declared["rolePage"], "title": title})
+        if "roleTitle" in declared and not re.search(declared["roleTitle"], title):
+            raise ValueError(f"{declared['rolePage']} is titled {title!r}, not {declared['roleTitle']!r}: its title "
+                             f"changed")
+        if "roleSays" in declared:
+            found["roleSentence"] = sentence(declared["roleSays"], text(body(page)), declared["rolePage"]).group(0)
+        found["trustedBy"] = sorted(services)
+    else:
+        found[declared["reads"]] = True
+    return found
+
+
+def build(namespace: str, fetch) -> dict:
+    members = [read_member(declared, fetch) for declared in DECLARATIONS[namespace]]
+    pages = []
+    for member in members:
+        pages += [member["page"]] + [member[key] for key in ("keysPage", "guidePage", "rolePage") if key in member]
+    return {
+        "_source": {
+            "namespace": namespace,
+            "pages": list(dict.fromkeys(pages)),
+            "fetcher": str(Path(__file__).resolve().relative_to(REPO_ROOT)),
+            "retrieved": datetime.now(timezone.utc).strftime("%Y-%m-%d"),
+            "note": "Each member's description on its API reference page, copied as it stands, and the sentence of it "
+                    "saying what the member names (sentence), with the sentence of another page or entry it joins "
+                    "(guideSentence): a member naming no role the request passes (passesNone), one naming a role the "
+                    "rule does not read (namesRole), or one whose role goes to the services the trust policies on its "
+                    "role's page name (trustedBy), with that page's title and its sentence joining the description.",
+        },
+        "members": members,
+    }
+
+
+def output(namespace: str) -> Path:
+    return SOURCES / f"{namespace}-roles.json"
+
+
+def _shown(path: Path) -> Path:
+    try:
+        return path.relative_to(REPO_ROOT)
+    except ValueError:
+        return path
+
+
+def fetch_url(url: str) -> str:
+    request = urllib.request.Request(url, headers={"User-Agent": "floci-tools"})
+    with urllib.request.urlopen(request, timeout=60) as response:
+        return response.read().decode("utf-8")
+
+
+def fetch_all(fetch=fetch_url) -> tuple:
+    """The pages of every namespace, each fetched once, as a reader of them."""
+    cache: dict[str, str] = {}
+
+    def cached(url: str) -> str:
+        if url not in cache:
+            cache[url] = fetch(url)
+        return cache[url]
+
+    for namespace in DECLARATIONS:
+        build(namespace, cached)
+    return (cache,)
+
+
+def stale(vendored: dict, pages: dict[str, str]) -> bool:
+    """Whether the pages now give something other than the vendored file of the namespace it names, its date aside."""
+    return vendored.get("members") != build(vendored["_source"]["namespace"], lambda url: pages[url])["members"]
+
+
+def main(argv: list[str] | None = None, fetch=fetch_url) -> int:
+    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    parser.add_argument("--verify", action="store_true", help="online: the vendored files match the pages")
+    args = parser.parse_args(argv)
+    try:
+        (pages,) = fetch_all(fetch)
+    except OSError as e:
+        print(f"error: could not read the AWS documentation ({e})", file=sys.stderr)
+        return 2
+    if args.verify:
+        changed = [namespace for namespace in DECLARATIONS
+                   if stale(json.loads(output(namespace).read_text(encoding="utf-8")), pages)]
+        for namespace in changed:
+            print(f"error: {_shown(output(namespace))} no longer says what its pages do: run "
+                  f"tools/aws/fetch_member_roles.py and then make iam-passed-roles-sync", file=sys.stderr)
+        if changed:
+            return 1
+        print(f"the role sources of {', '.join(DECLARATIONS)} match their pages")
+        return 0
+    for namespace in DECLARATIONS:
+        built = build(namespace, lambda url: pages[url])
+        output(namespace).write_text(json.dumps(built, indent=2) + "\n", encoding="utf-8")
+        print(f"wrote {_shown(output(namespace))} ({len(built['members'])} members)")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
