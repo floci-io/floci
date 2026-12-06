@@ -401,10 +401,12 @@ the registry and stubs what nothing serves; never add type-specific code to it.
     `src/test/resources/cloudformation/getatt-attribute-gaps.tsv` with a reason;
     `CfnSchemaCoverageTest` requires every unset attribute to be fixed or recorded.
     A new type also needs its row in `schema-surface.tsv` (same directory): run
-    `make cfn-schema-surface-sync`. A writable property the provisioner never reads goes in
-    `writable-property-gaps.tsv`. A provisioner arm that decides drops (reads `ctx.changes(...).dropped()`)
+    `make cfn-schema-surface-sync`. A provisioner arm that decides drops (reads `ctx.changes(...).dropped()`)
     records, for each writable property it reads, what a drop does in `drop-policy.tsv` (same
-    directory).
+    directory). A writable property the provisioner never reads goes in
+    `src/main/resources/cloudformation/writable-property-gaps.tsv`, which Floci reads to name it in the
+    resource's stack event; start its reason with "rejected" only when the provisioner refuses it with
+    a ValidationError, which leaves it out of that.
 
 References: `SqsCfnProvisioner` (smallest), `Ec2LaunchTemplateCfnProvisioner`
 (update-in-place and replacement), `LogsCfnProvisioner` (reconcile-vs-replace update).
