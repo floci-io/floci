@@ -16,11 +16,14 @@ import io.floci.aws.services.cloudfront.model.ConnectionGroup;
 import io.floci.aws.services.cloudfront.model.Distribution;
 import io.floci.aws.services.cloudfront.model.DistributionConfig;
 import io.floci.aws.services.cloudfront.model.DistributionTenant;
+import io.floci.aws.services.cloudfront.model.DnsConfiguration;
+import io.floci.aws.services.cloudfront.model.DomainConflict;
 import io.floci.aws.services.cloudfront.model.Invalidation;
 import io.floci.aws.services.cloudfront.model.ManagedCertificateDetails;
 import io.floci.aws.services.cloudfront.model.ManagedCertificateRequest;
 import io.floci.aws.services.cloudfront.model.TenantCustomizations;
 import io.floci.aws.services.route53.Route53Service;
+import io.floci.aws.services.route53.model.AliasTarget;
 import io.floci.aws.services.route53.model.ResourceRecord;
 import io.floci.aws.services.route53.model.ResourceRecordSet;
 import io.floci.aws.services.wafv2.WafV2Service;
@@ -62,6 +65,158 @@ import static org.mockito.Mockito.when;
  */
 @ResourceLock(value = ParallelLocks.PORTS, mode = ResourceAccessMode.READ)
 class CloudFrontDistributionTenantServiceTest {
+
+    @Test
+    void verifyDnsConfigurationReportsEachDomainByTheRecordsOfTheZoneThatAnswersForIt() {
+        Route53Service route53 = mock(Route53Service.class);
+        CloudFrontService service = service(acm(new HashMap<>(), CertificateStatus.ISSUED), route53);
+        String endpoint = service.ensureDefaultConnectionGroup().getRoutingEndpoint();
+        DistributionTenant tenant = create(service, tenantOnly(service), "dns", "cname.example.com",
+                "alias.example.com", "elsewhere.example.com", "missing.example.com", "nozone.example.net");
+        for (String zoned : List.of("cname.example.com", "alias.example.com", "elsewhere.example.com",
+                "missing.example.com")) {
+            when(route53.hasAuthoritativePublicZone(zoned)).thenReturn(true);
+        }
+        when(route53.publicRecordSets("cname.example.com", "CNAME"))
+                .thenReturn(List.of(record("cname.example.com", "CNAME", endpoint.toUpperCase() + ".")));
+        when(route53.publicRecordSets("alias.example.com", "AAAA"))
+                .thenReturn(List.of(alias("alias.example.com", "AAAA", endpoint + ".")));
+        when(route53.publicRecordSets("elsewhere.example.com", "CNAME"))
+                .thenReturn(List.of(record("elsewhere.example.com", "CNAME", "d999999abcdef8.cloudfront.net")));
+        when(route53.publicRecordSets("elsewhere.example.com", "A"))
+                .thenReturn(List.of(alias("elsewhere.example.com", "A", "d999999abcdef8.cloudfront.net")));
+        String invalid = "There is either a missing DNS record or the DNS record exists but it's using an incorrect "
+                + "routing endpoint. Update the DNS record to point to the correct routing endpoint.";
+
+        List<DnsConfiguration> all = service.verifyDnsConfiguration(tenant.getName(), null);
+        List<DnsConfiguration> one = service.verifyDnsConfiguration(tenant.getArn(), "CNAME.example.com");
+
+        assertEquals(List.of(new DnsConfiguration("cname.example.com", "valid-configuration", null),
+                new DnsConfiguration("alias.example.com", "valid-configuration", null),
+                new DnsConfiguration("elsewhere.example.com", "invalid-configuration", invalid),
+                new DnsConfiguration("missing.example.com", "invalid-configuration", invalid),
+                new DnsConfiguration("nozone.example.net", "unknown-configuration",
+                        "CloudFront can't validate your DNS configuration.")), all);
+        assertEquals(List.of(new DnsConfiguration("cname.example.com", "valid-configuration", null)), one);
+    }
+
+    @Test
+    void verifyDnsConfigurationRefusesADomainTheTenantDoesNotHoldAndAnUnknownTenant() {
+        CloudFrontService service = service(acm(new HashMap<>(), CertificateStatus.ISSUED),
+                mock(Route53Service.class));
+        String distributionId = tenantOnly(service);
+        DistributionTenant tenant = create(service, distributionId, "dns", "shop.example.com");
+        create(service, distributionId, "other", "other.example.com");
+        String notHeld = "The specified domain name isn't associated with the distribution tenant. Specify another "
+                + "domain name and try again.";
+
+        AwsException malformed = assertThrows(AwsException.class,
+                () -> service.verifyDnsConfiguration(tenant.getId(), "not a domain !! .."));
+        AwsException missing = assertThrows(AwsException.class,
+                () -> service.verifyDnsConfiguration("no-such-tenant", "shop.example.com"));
+
+        assertEquals("InvalidArgument", malformed.getErrorCode());
+        assertEquals(notHeld, malformed.getMessage());
+        assertEquals(notHeld, errorMessage(() -> service.verifyDnsConfiguration(tenant.getId(),
+                "other.example.com")));
+        assertEquals("EntityNotFound", missing.getErrorCode());
+        assertEquals("The specified distribution tenant doesn't exist.", missing.getMessage());
+    }
+
+    @Test
+    void listDomainConflictsNeedsACertificateOnTheValidationResourceBeforeLookingAtTheDomain() {
+        Map<String, Certificate> certificates = new HashMap<>();
+        CloudFrontService service = service(acm(certificates, CertificateStatus.PENDING_VALIDATION),
+                mock(Route53Service.class));
+        String distributionId = tenantOnly(service);
+        DistributionTenant pending = create(service, distributionId, "pending", selfHosted(null),
+                "pending.example.com");
+        DistributionTenant plain = create(service, distributionId, "plain", "plain.example.com");
+        TenantCustomizations ownCertificate = new TenantCustomizations();
+        ownCertificate.setCertificateArn("arn:aws:acm:us-east-1:" + ACCOUNT + ":certificate/own");
+        DistributionTenant own = service.createDistributionTenant(distributionId, "own", List.of("own.example.com"),
+                Map.of(), ownCertificate, null, null, null);
+        Distribution viewer = distribution("direct");
+        viewer.getConfig().setViewerCertificate(Map.of("ACMCertificateArn",
+                "arn:aws:acm:us-east-1:" + ACCOUNT + ":certificate/viewer", "MinimumProtocolVersion", "TLSv1.2_2021",
+                "SSLSupportMethod", "sni-only"));
+        String certifiedDistribution = service.createDistribution(viewer, Map.of()).getId();
+        String bareDistribution = service.createDistribution(distribution("direct"), Map.of()).getId();
+        Distribution defaultCertificate = distribution("direct");
+        defaultCertificate.getConfig().setViewerCertificate(Map.of("CloudFrontDefaultCertificate", "true"));
+        String defaultCertificateDistribution = service.createDistribution(defaultCertificate, Map.of()).getId();
+        String noCertificate = "There must be at least one certificate in the distribution tenant or distribution, "
+                + "or there must be a managed certificate request";
+
+        String pendingTenant = errorMessage(() -> service.listDomainConflicts("not a valid domain !!", null,
+                pending.getId(), null, 100));
+        String plainTenant = errorMessage(() -> service.listDomainConflicts("a".repeat(250) + ".example.com", null,
+                plain.getId(), null, 100));
+        String bare = errorMessage(() -> service.listDomainConflicts("x.example.com", bareDistribution, null, null,
+                100));
+        String onDefault = errorMessage(() -> service.listDomainConflicts("x.example.com",
+                defaultCertificateDistribution, null, null, 100));
+        certificates.get(pending.getManagedCertificateArn()).setStatus(CertificateStatus.ISSUED);
+
+        assertEquals(noCertificate, pendingTenant);
+        assertEquals(noCertificate, plainTenant);
+        assertEquals(noCertificate, bare);
+        assertEquals(noCertificate, onDefault);
+        assertEquals(List.of(), service.listDomainConflicts("x.example.com", null, pending.getId(), null, 100));
+        assertEquals(List.of(), service.listDomainConflicts("x.example.com", null, own.getId(), null, 100));
+        assertEquals(List.of(), service.listDomainConflicts("x.example.com", certifiedDistribution, null, null, 100));
+        assertEquals("The Domain specified is not valid.", errorMessage(() -> service.listDomainConflicts(" ",
+                certifiedDistribution, null, null, 100)));
+        assertEquals("An argument is invalid.", errorMessage(() -> service.listDomainConflicts("x.example.com",
+                null, null, null, 100)));
+        assertEquals("An argument is invalid.", errorMessage(() -> service.listDomainConflicts("x.example.com",
+                certifiedDistribution, own.getId(), null, 100)));
+        assertEquals("The specified distribution tenant doesn't exist.", errorMessage(() ->
+                service.listDomainConflicts("x.example.com", null, "dt_missing", null, 100)));
+        assertEquals("EntityNotFound", assertThrows(AwsException.class, () -> service.listDomainConflicts(
+                "x.example.com", "EMISSING", null, null, 100)).getErrorCode());
+    }
+
+    @Test
+    void listDomainConflictsListsOverlappingAliasesAndTenantDomainsOfEveryAccountInThePartitionHalfHidden() {
+        CloudFrontService service = service(acm(new HashMap<>(), CertificateStatus.ISSUED),
+                mock(Route53Service.class));
+        String distributionId = tenantOnly(service);
+        DistributionTenant target = create(service, distributionId, "target", selfHosted(null),
+                "target.example.com");
+        DistributionTenant exact = create(service, distributionId, "exact", "www.example.com");
+        create(service, distributionId, "unrelated", "www.example.org", "deep.www.example.com");
+        String wildcard = service.createDistribution(distribution("direct", "*.example.com"), Map.of()).getId();
+        DistributionTenant elsewhere = new DistributionTenant();
+        elsewhere.setId("dt_" + "A".repeat(27));
+        elsewhere.setDomains(List.of("*.example.com"));
+        elsewhere.setArn("arn:aws:cloudfront::111122223333:distribution-tenant/" + elsewhere.getId());
+        DistributionTenant china = new DistributionTenant();
+        china.setId("dt_" + "C".repeat(27));
+        china.setDomains(List.of("*.example.com", "www.example.com"));
+        china.setArn("arn:aws-cn:cloudfront::444455556666:distribution-tenant/" + china.getId());
+        @SuppressWarnings("unchecked")
+        AccountAwareStorageBackend<DistributionTenant> tenants =
+                (AccountAwareStorageBackend<DistributionTenant>) stores.get("cloudfront-distribution-tenants.json");
+        tenants.putForAccount("111122223333", elsewhere.getId(), elsewhere);
+        tenants.putForAccount("444455556666", china.getId(), china);
+        DomainConflict wildcardAlias = new DomainConflict("*.example.com", "distribution",
+                "*******" + wildcard.substring(7), "******000000");
+        DomainConflict otherAccount = new DomainConflict("*.example.com", "distribution-tenant",
+                "***************AAAAAAAAAAAAAAA", "******223333");
+
+        List<DomainConflict> forName = service.listDomainConflicts("WWW.example.com", null, target.getId(), null,
+                100);
+        List<DomainConflict> firstPage = service.listDomainConflicts("*.example.com", null, target.getId(), null, 2);
+        List<DomainConflict> secondPage = service.listDomainConflicts("*.example.com", null, target.getId(),
+                firstPage.getLast().marker(), 2);
+
+        assertEquals(List.of(wildcardAlias, otherAccount, new DomainConflict("www.example.com",
+                "distribution-tenant", "*".repeat(15) + exact.getId().substring(15), "******000000")), forName);
+        assertEquals(List.of(wildcardAlias, otherAccount), firstPage);
+        assertEquals(List.of("target.example.com", "www.example.com"),
+                secondPage.stream().map(DomainConflict::domain).toList());
+    }
 
     private static final String ACCOUNT = "000000000000";
 
@@ -119,6 +274,16 @@ class CloudFrontDistributionTenantServiceTest {
             return certificate;
         });
         return acm;
+    }
+
+    private static ResourceRecordSet alias(String name, String type, String target) {
+        AliasTarget aliasTarget = new AliasTarget();
+        aliasTarget.setDnsName(target);
+        ResourceRecordSet set = new ResourceRecordSet();
+        set.setName(name);
+        set.setType(type);
+        set.setAliasTarget(aliasTarget);
+        return set;
     }
 
     private static ResourceRecordSet record(String name, String type, String value) {

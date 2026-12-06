@@ -1,6 +1,7 @@
 package io.floci.aws.services.cloudfront;
 
 import io.floci.aws.testing.AwsTestClients;
+import io.floci.aws.testing.PartitionCleanup;
 import io.floci.aws.testing.RestAssuredJsonUtils;
 import io.quarkus.test.common.http.TestHTTPResource;
 import io.quarkus.test.junit.QuarkusTest;
@@ -9,6 +10,7 @@ import io.restassured.response.Response;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.extension.RegisterExtension;
 import software.amazon.awssdk.awscore.exception.AwsServiceException;
 import software.amazon.awssdk.regions.Region;
 import software.amazon.awssdk.services.acm.AcmClient;
@@ -27,8 +29,12 @@ import software.amazon.awssdk.services.cloudfront.model.Customizations;
 import software.amazon.awssdk.services.cloudfront.model.DefaultCacheBehavior;
 import software.amazon.awssdk.services.cloudfront.model.DisassociateDistributionTenantWebAclResponse;
 import software.amazon.awssdk.services.cloudfront.model.DistributionConfig;
+import software.amazon.awssdk.services.cloudfront.model.DistributionResourceType;
 import software.amazon.awssdk.services.cloudfront.model.DistributionTenant;
 import software.amazon.awssdk.services.cloudfront.model.DistributionTenantSummary;
+import software.amazon.awssdk.services.cloudfront.model.DnsConfiguration;
+import software.amazon.awssdk.services.cloudfront.model.DnsConfigurationStatus;
+import software.amazon.awssdk.services.cloudfront.model.DomainConflict;
 import software.amazon.awssdk.services.cloudfront.model.DomainItem;
 import software.amazon.awssdk.services.cloudfront.model.EntityAlreadyExistsException;
 import software.amazon.awssdk.services.cloudfront.model.EntityNotFoundException;
@@ -38,6 +44,7 @@ import software.amazon.awssdk.services.cloudfront.model.GetDistributionTenantRes
 import software.amazon.awssdk.services.cloudfront.model.InvalidIfMatchVersionException;
 import software.amazon.awssdk.services.cloudfront.model.InvalidationSummary;
 import software.amazon.awssdk.services.cloudfront.model.ListDistributionTenantsResponse;
+import software.amazon.awssdk.services.cloudfront.model.ListDomainConflictsResponse;
 import software.amazon.awssdk.services.cloudfront.model.ManagedCertificateDetails;
 import software.amazon.awssdk.services.cloudfront.model.ManagedCertificateRequest;
 import software.amazon.awssdk.services.cloudfront.model.ManagedCertificateStatus;
@@ -92,6 +99,10 @@ class CloudFrontDistributionTenantSdkIntegrationTest {
 
     @TestHTTPResource("/")
     URI endpoint;
+
+    /** What a test registers here is deleted after it, each step whether or not an earlier one failed. */
+    @RegisterExtension
+    final PartitionCleanup cleanup = new PartitionCleanup();
 
     /** The web ACLs a test made, deleted after it whatever its outcome. */
     private final List<CreatedWebAcl> webAcls = new ArrayList<>();
@@ -563,6 +574,108 @@ class CloudFrontDistributionTenantSdkIntegrationTest {
                 disableAndDeleteDistribution(client, distributionId);
             }
         }
+    }
+
+    @Test
+    void verifyDnsConfigurationReadsWhereEachTenantDomainPointsInRoute53() {
+        CloudFrontClient client = client();
+        Route53Client route53 = AwsTestClients.create(Route53Client.builder(), "000000000000", Region.US_EAST_1,
+                endpoint);
+        cleanup.register(client::close);
+        cleanup.register(route53::close);
+        String distributionId = createDistribution(client, "tenant-only");
+        cleanup.register(() -> disableAndDeleteDistribution(client, distributionId));
+        String stamp = stamp();
+        String zone = "vdc-" + stamp + ".example.com";
+        String shop = "shop." + zone;
+        String api = "api." + zone;
+        String unzoned = "vdc-" + stamp + ".unzoned.test";
+        CreateConnectionGroupResponse group = client.createConnectionGroup(request -> request
+                .name("cg-vdc-" + stamp).enabled(false));
+        String groupId = group.connectionGroup().id();
+        String routingEndpoint = group.connectionGroup().routingEndpoint();
+        cleanup.register(() -> client.deleteConnectionGroup(request -> request.id(groupId).ifMatch(group.eTag())));
+        String zoneId = route53.createHostedZone(request -> request.name(zone).callerReference("vdc-" + stamp))
+                .hostedZone().id();
+        cleanup.register(() -> route53.deleteHostedZone(request -> request.id(zoneId)));
+        String tenantId = client.createDistributionTenant(request -> request
+                        .distributionId(distributionId).name("vdc-" + stamp).connectionGroupId(groupId)
+                        .domains(DomainItem.builder().domain(shop).build(), DomainItem.builder().domain(api).build(),
+                                DomainItem.builder().domain(unzoned).build()))
+                .distributionTenant().id();
+        cleanup.register(() -> disableAndDelete(client, tenantId));
+        pointAt(route53, zoneId, ChangeAction.CREATE, shop, zone, routingEndpoint);
+        cleanup.register(() -> pointAt(route53, zoneId, ChangeAction.DELETE, shop, zone, routingEndpoint));
+
+        List<DnsConfiguration> all = client.verifyDnsConfiguration(request -> request.identifier(tenantId))
+                .dnsConfigurationList();
+        List<DnsConfiguration> one = client.verifyDnsConfiguration(request -> request.identifier(tenantId)
+                .domain(api)).dnsConfigurationList();
+        AwsServiceException notHeld = assertAwsError("InvalidArgument", 400,
+                () -> client.verifyDnsConfiguration(request -> request.identifier(tenantId)
+                        .domain("not a domain !! ..")));
+
+        assertEquals(List.of(shop, api, unzoned), all.stream().map(DnsConfiguration::domain).toList());
+        assertEquals(List.of(DnsConfigurationStatus.VALID_CONFIGURATION, DnsConfigurationStatus.INVALID_CONFIGURATION,
+                DnsConfigurationStatus.UNKNOWN_CONFIGURATION), all.stream().map(DnsConfiguration::status).toList());
+        assertNull(all.getFirst().reason());
+        assertTrue(all.getLast().reason().contains("DNS"), all.getLast().reason());
+        assertEquals(List.of(api), one.stream().map(DnsConfiguration::domain).toList());
+        assertEquals("The specified domain name isn't associated with the distribution tenant. Specify another "
+                + "domain name and try again.", notHeld.awsErrorDetails().errorMessage());
+    }
+
+    @Test
+    void listDomainConflictsFindsTheWildcardThatCoversADomainAndHidesHalfOfEachId() {
+        CloudFrontClient client = client();
+        AcmClient acm = AwsTestClients.create(AcmClient.builder(), "000000000000", Region.US_EAST_1, endpoint);
+        cleanup.register(client::close);
+        cleanup.register(acm::close);
+        String distributionId = createDistribution(client, "tenant-only");
+        cleanup.register(() -> disableAndDeleteDistribution(client, distributionId));
+        String stamp = stamp();
+        String zone = "ldc-" + stamp + ".example.com";
+        String shop = "shop." + zone;
+        String wildcardTenant = client.createDistributionTenant(request -> request
+                        .distributionId(distributionId).name("ldc-wild-" + stamp)
+                        .domains(DomainItem.builder().domain("*." + zone).build()))
+                .distributionTenant().id();
+        cleanup.register(() -> disableAndDelete(client, wildcardTenant));
+        String shopTenant = client.createDistributionTenant(request -> request
+                        .distributionId(distributionId).name("ldc-shop-" + stamp)
+                        .domains(DomainItem.builder().domain(shop).build())
+                        .managedCertificateRequest(ManagedCertificateRequest.builder()
+                                .validationTokenHost(ValidationTokenHost.SELF_HOSTED).build()))
+                .distributionTenant().id();
+        cleanup.register(() -> disableAndDeleteWithItsCertificate(client, acm, shopTenant));
+
+        ListDomainConflictsResponse first = client.listDomainConflicts(request -> request.domain(shop)
+                .domainControlValidationResource(resource -> resource.distributionTenantId(shopTenant)).maxItems(1));
+        ListDomainConflictsResponse second = client.listDomainConflicts(request -> request.domain(shop)
+                .domainControlValidationResource(resource -> resource.distributionTenantId(shopTenant))
+                .marker(first.nextMarker()).maxItems(1));
+        AwsServiceException uncertified = assertAwsError("InvalidArgument", 400,
+                () -> client.listDomainConflicts(request -> request.domain(shop)
+                        .domainControlValidationResource(resource -> resource.distributionTenantId(wildcardTenant))));
+
+        DomainConflict wildcard = first.domainConflicts().getFirst();
+        assertEquals(1, first.domainConflicts().size());
+        assertEquals("*." + zone, wildcard.domain());
+        assertEquals(DistributionResourceType.DISTRIBUTION_TENANT, wildcard.resourceType());
+        assertEquals("*".repeat(15) + wildcardTenant.substring(15), wildcard.resourceId());
+        assertEquals("******000000", wildcard.accountId());
+        assertEquals(List.of(shop), second.domainConflicts().stream().map(DomainConflict::domain).toList());
+        assertNull(second.nextMarker());
+        assertEquals("There must be at least one certificate in the distribution tenant or distribution, or there "
+                + "must be a managed certificate request", uncertified.awsErrorDetails().errorMessage());
+    }
+
+    /** Deletes a tenant and then the managed certificate it requested, which ACM refuses while the tenant exists. */
+    private void disableAndDeleteWithItsCertificate(CloudFrontClient client, AcmClient acm, String tenantId) {
+        String certificateArn = client.getManagedCertificateDetails(request -> request.identifier(tenantId))
+                .managedCertificateDetails().certificateArn();
+        disableAndDelete(client, tenantId);
+        acm.deleteCertificate(request -> request.certificateArn(certificateArn));
     }
 
     /**

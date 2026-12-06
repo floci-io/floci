@@ -57,8 +57,7 @@ and answer `InvalidIfMatchVersion` without it, `PreconditionFailed` on a stale v
 
 A distribution tenant is a customer of a multi-tenant distribution: it carries its own domains, a
 connection group, and optional parameters and customizations, and may ask CloudFront for a managed
-certificate. The tenants' data plane (serving by tenant domain), `VerifyDnsConfiguration` and
-`ListDomainConflicts` are not implemented.
+certificate. The tenants' data plane (serving by tenant domain) is not implemented.
 
 | Operation | Method | Path |
 |---|---|---|
@@ -75,6 +74,8 @@ certificate. The tenants' data plane (serving by tenant domain), `VerifyDnsConfi
 | `GetInvalidationForDistributionTenant` | GET | `/2020-05-31/distribution-tenant/{DistributionTenantId}/invalidation/{Id}` |
 | `ListInvalidationsForDistributionTenant` | GET | `/2020-05-31/distribution-tenant/{Id}/invalidation` |
 | `GetManagedCertificateDetails` | GET | `/2020-05-31/managed-certificate/{Identifier}` |
+| `VerifyDnsConfiguration` | POST | `/2020-05-31/verify-dns-configuration` |
+| `ListDomainConflicts` | POST | `/2020-05-31/domain-conflicts` |
 
 The service model does not spell every outcome out, so these are Floci's readings of it:
 
@@ -143,6 +144,29 @@ The service model does not spell every outcome out, so these are Floci's reading
   `ValidationTokenDetail` per covered domain with the HTTP redirect ACM expects. A tenant that never
   requested a certificate answers with none of these members, and an unknown one is `EntityNotFound`
   ("The specified distribution tenant doesn't exist.").
+- `VerifyDnsConfiguration` takes the tenant's id, name or ARN and reports each of its domains, or only
+  the `Domain` named, by what Floci's public Route 53 hosted zones hold for it, read from the zone Floci's
+  DNS server answers the name from. A CNAME naming the routing endpoint of the tenant's connection group, or
+  an A or AAAA alias record targeting it, is `valid-configuration`. A record pointing elsewhere, or no record
+  in that zone, is `invalid-configuration`. A name no such zone answers for is `unknown-configuration`,
+  which is what AWS reports for a domain no DNS knows. A status other than valid carries a `Reason`, the
+  model's own description of that status. A `Domain` the tenant doesn't hold, malformed or not, is
+  `InvalidArgument` ("The specified domain name isn't associated with the distribution tenant. Specify
+  another domain name and try again.").
+- `ListDomainConflicts` lists the distribution aliases and tenant domains, in every account of the
+  partition the named resource was created in, that overlap `Domain`: the same name, a wildcard that
+  covers it, or a name its wildcard covers, the wildcard standing for one label.
+  `DomainControlValidationResource` names exactly one distribution or tenant (`InvalidArgument`
+  otherwise), and it has to carry a certificate first: a distribution's own `ViewerCertificate` (an ACM or
+  IAM certificate, not the default CloudFront one), a tenant's `Customizations.Certificate` or its
+  distribution's, or an issued managed certificate. Without one the call is `InvalidArgument` ("There must
+  be at least one certificate in the distribution tenant or distribution, or there must be a managed
+  certificate request"), checked before the domain, and a managed certificate still pending doesn't count.
+  Floci doesn't check that the certificate covers `Domain`. Each conflict's `ResourceId` and `AccountId`
+  have their first half hidden (`***************ohWzv1b9It8JABC`, `******112233`), as AWS shows them. An
+  unknown tenant is `EntityNotFound` ("The specified distribution tenant doesn't exist."), and an unknown
+  distribution `EntityNotFound` ("The specified distribution does not exist."). `Marker` and `MaxItems`
+  page the list.
 - `AWS::CloudFront::DistributionTenant` updates are declarative: a template that drops
   `ConnectionGroupId` moves the tenant back to the account's default connection group, which is what
   a create without it picks. `ManagedCertificateRequest` requests the managed certificate on create, and on
@@ -855,8 +879,7 @@ signatures must still return 403. Verify those cases through the proxy after con
 - `TestFunction` execution (function is stored, not executed)
 - Serving RTMP for a streaming distribution (deprecated by AWS)
 - VPC origins, Anycast IP lists
-- Serving a `tenant-only` distribution by a tenant's domain, `VerifyDnsConfiguration` and
-  `ListDomainConflicts`
+- Serving a `tenant-only` distribution by a tenant's domain
 - Importing keys into a key value store from S3: `CreateKeyValueStore` with an `ImportSource` is rejected with
   `InvalidArgument`
 - Running CloudFront Functions, so the key value store can only be read and written through its API, not
