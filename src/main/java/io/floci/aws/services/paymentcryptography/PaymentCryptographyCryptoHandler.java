@@ -21,6 +21,7 @@ import static io.floci.aws.services.paymentcryptography.PaymentCryptographyAttri
 import static io.floci.aws.services.paymentcryptography.PaymentCryptographyAttributes.text;
 import static io.floci.aws.services.paymentcryptography.PaymentCryptographyKeyRules.material;
 import static io.floci.aws.services.paymentcryptography.PaymentCryptographyKeyRules.materialHex;
+import static io.floci.aws.services.paymentcryptography.PaymentCryptographyKeyRules.requireEitherFamily;
 import static io.floci.aws.services.paymentcryptography.PaymentCryptographyKeyRules.requireEnabled;
 import static io.floci.aws.services.paymentcryptography.PaymentCryptographyKeyRules.requireFamily;
 import static io.floci.aws.services.paymentcryptography.PaymentCryptographyKeyRules.requireMode;
@@ -74,8 +75,11 @@ public class PaymentCryptographyCryptoHandler {
     /** The longest MAC the ISO 9797 algorithms give, in bytes. */
     private static final int LONGEST_MAC = 8;
 
-    /** The longest MAC the CMAC gives, in bytes: a whole AES block. */
+    /** The longest MAC the CMAC gives over an AES key, in bytes: a whole AES block. */
     private static final int LONGEST_CMAC = 16;
+
+    /** The longest MAC the CMAC gives over a Triple DES key, in bytes: a whole TDES block. */
+    private static final int LONGEST_CMAC_TDES = 8;
 
     private final PaymentCryptographyService service;
 
@@ -557,13 +561,21 @@ public class PaymentCryptographyCryptoHandler {
                 return hmacLeg(algorithm, key, mode, what);
             }
             if ("CMAC".equals(algorithm)) {
-                // The CMAC is the AES-CMAC of RFC 4493, which is a whole block
-                // wide, so it is cut to a length the caller asks for.
+                // The CMAC is the CMAC of RFC 4493 over the block of the cipher the key is
+                // for, which is a whole block wide, so it is cut to a length the caller
+                // asks for. The guide lets the key of the CMAC usage be a Triple DES one
+                // or an AES one.
                 requireMode(key, mode, what);
                 requireUsage(key, CMAC_USAGES, what);
-                // The CMAC is defined over AES, so the key is one.
-                requireFamily(key, true, what);
-                return new MacLeg(PaymentCryptographyCrypto::cmac, material(key), LONGEST_CMAC);
+                // The CMAC is the CMAC of RFC 4493 over the block of the cipher the key is
+                // for, which is a whole block wide, so it is cut to a length the caller
+                // asks for. The guide lets the key of the CMAC usage be a Triple DES one
+                // or an AES one.
+                requireEitherFamily(key, what);
+                boolean aes = PaymentCryptographyService.isAes(key);
+                return new MacLeg(aes ? PaymentCryptographyCrypto::cmac
+                        : PaymentCryptographyCrypto::cmacTdes, material(key),
+                        aes ? LONGEST_CMAC : LONGEST_CMAC_TDES);
             }
             throw new AwsException("ValidationException",
                     "Algorithm '" + algorithm + "' not supported by this service "

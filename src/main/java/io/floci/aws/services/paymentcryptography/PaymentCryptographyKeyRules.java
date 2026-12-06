@@ -133,6 +133,23 @@ final class PaymentCryptographyKeyRules {
     }
 
     /**
+     * The family a key's algorithm has to be for an operation, when either of two will do.
+     *
+     * <p>The CMAC is defined over a block cipher, and the reference's guide lets the key of
+     * the CMAC usage be a Triple DES one or an AES one, so either family serves it.
+     *
+     * @param key the key the operation runs under
+     * @param what the operation, for the message
+     */
+    static void requireEitherFamily(PaymentCryptographyKey key, String what) {
+        if (!PaymentCryptographyService.isTdes(key) && !PaymentCryptographyService.isAes(key)) {
+            throw new AwsException("ValidationException",
+                    "the key " + key.getArn() + " is a " + key.getKeyAlgorithm() + " key, and "
+                            + what + " needs a Triple DES or an AES one", 400);
+        }
+    }
+
+    /**
      * The algorithm a key has to have for an operation.
      *
      * <p>The algorithm is what the cipher runs, so the operation names the one it is

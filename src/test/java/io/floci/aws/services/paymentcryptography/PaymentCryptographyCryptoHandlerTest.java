@@ -249,6 +249,45 @@ class PaymentCryptographyCryptoHandlerTest {
     }
 
     @Test
+    void aCmacUnderATripleDesKeyIsComputedAndVerified() {
+        // The guide says the CMAC is most often used with an AES key but that it supports a
+        // Triple DES one too, and the key types table lets the key of the CMAC usage be
+        // either. The mac is a whole block of the cipher, so it is eight bytes here.
+        PaymentCryptographyKey key = createKeyOf("TDES_2KEY", "TR31_M6_ISO_9797_5_CMAC_KEY",
+                "Generate", "Verify");
+        String message = hex("a message".getBytes());
+        ObjectNode attributes = mapper.createObjectNode();
+        attributes.put("Algorithm", "CMAC");
+
+        Map<String, Object> mac = handler.generateMac(request(Map.of(
+                "KeyIdentifier", key.getArn(), "MessageData", message,
+                "GenerationAttributes", attributes)), "us-east-1");
+        String value = (String) mac.get("Mac");
+        assertEquals(8, hexBytes(value).length);
+
+        Map<String, Object> verified = handler.verifyMac(request(Map.of(
+                "KeyIdentifier", key.getArn(), "MessageData", message, "Mac", value,
+                "VerificationAttributes", attributes)), "us-east-1");
+        assertEquals(key.getArn(), verified.get("KeyArn"));
+    }
+
+    @Test
+    void aCmacUnderATripleDesKeyTakesTheLengthItsBlockGives() {
+        // The mac of a Triple DES key is eight bytes, so a length that is longer is refused.
+        PaymentCryptographyKey key = createKeyOf("TDES_2KEY", "TR31_M6_ISO_9797_5_CMAC_KEY",
+                "Generate");
+        ObjectNode attributes = mapper.createObjectNode();
+        attributes.put("Algorithm", "CMAC");
+
+        AwsException refused = assertThrows(AwsException.class,
+                () -> handler.generateMac(request(Map.of(
+                        "KeyIdentifier", key.getArn(), "MessageData", hex("a message".getBytes()),
+                        "MacLength", 32, "GenerationAttributes", attributes)), "us-east-1"));
+        assertEquals("ValidationException", refused.getErrorCode());
+        assertTrue(refused.getMessage().contains("16"), refused.getMessage());
+    }
+
+    @Test
     void aMacAlgorithmThisServiceDoesNotMakeIsRefused() {
         // The reference's model names the AS 2805 MAC beside the ones this service makes,
         // and the EMV MAC and the DUKPT CMAC as the variants of the attributes. A request
