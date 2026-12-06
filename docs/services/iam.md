@@ -3470,7 +3470,9 @@ MicroVM and the `ingressNetworkConnectors` of a MicroVM. Each connector is check
 names it, the egress ones before the ingress ones, after `iam:PassRole`, as on AWS. A MicroVM request
 that names no egress connector, or an empty list, is checked on the Lambda-managed connector
 `arn:aws:lambda:<Region>:aws:network-connector:aws-network-connector:INTERNET_EGRESS`, and a
-`RunMicrovm` with no ingress connector on `aws-network-connector:HTTP_INGRESS`, as on AWS. A refusal
+`RunMicrovm` with no ingress connector on `aws-network-connector:HTTP_INGRESS`, as on AWS: neither botocore
+nor the Service Reference says which connector that is, so the generator gives it as measured, each entry linking
+the recording on AWS it rests on ([#6699](https://github.com/floci-io/floci/pull/6699)). A refusal
 is Lambda's `403 AccessDeniedException` with `{"Message":"User: <caller> is not authorized to
 perform: lambda:PassNetworkConnector on resource: <connector> <reason>"}`. The reason names the first
 policy type that refuses, in the order service control policies, identity policies, permissions
@@ -3478,7 +3480,7 @@ boundary, session policy, by its explicit deny or by the allow it lacks, and an 
 managed policy or a boundary also names that policy's ARN. The check runs before the request reaches
 Lambda, so it comes before Lambda's own checks of the connector ARN, which AWS runs first. AppSync's
 `CreateDataSource` and `UpdateDataSource` are listed too, but botocore's model has no member for their
-connector, so they are not read.
+connector, so they are not read, for the reason the generator derives from the model.
 
 A request that tags the resource it creates also needs the service's tagging action. The SNS API
 reference has "To be able to tag a topic on creation, you must have the sns:CreateTopic and
