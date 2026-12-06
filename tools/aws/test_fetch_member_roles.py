@@ -183,6 +183,27 @@ def test_a_namespace_without_a_preview_environment_writes_none(declared):
     assert "previews" not in f.build("svc", lambda url: PAGES[url])
 
 
+# The EC2 API reference lists a member under the request's name and the response's.
+PAIRED = ('<div id="main-col-body"><dl><dt><span class="term">\n <b>\n Arn\n </b> (request), <b>\n arn\n </b> '
+          '(response)\n </span></dt><dd><p>The Amazon Resource Name (ARN) of the instance profile.</p>'
+          '<p>Type: String</p></dd></dl></div>')
+
+
+def test_a_member_naming_an_instance_profile_is_read_under_the_request_s_name(monkeypatch):
+    profiles = GUIDE + "profiles.html"
+    pages = {API + "API_Profile.html": PAIRED,
+             profiles: guide("Use instance profiles", "<p>Use an instance profile to pass a role to a thing.</p>")}
+    monkeypatch.setattr(f, "DECLARATIONS", {"svc": (
+        {"type": "Profile", "member": "Arn", "reads": "namesInstanceProfile", "page": API + "API_Profile.html",
+         "term": "Arn", "says": r"The Amazon Resource Name \(ARN\) of the instance profile\.",
+         "guide": {"page": profiles, "says": r"Use an instance profile to pass a role to a thing\."}},)})
+    built = f.build("svc", pages.__getitem__)
+    (member,) = built["members"]
+    assert member["namesInstanceProfile"] is True
+    assert member["guideSentence"] == "Use an instance profile to pass a role to a thing."
+    assert "namesInstanceProfile" in built["_source"]["note"]
+
+
 def test_a_declaration_reading_an_unknown_kind_is_refused(monkeypatch):
     monkeypatch.setattr(f, "DECLARATIONS", {"svc": ({**DECLARATIONS["svc"][0], "reads": "excluded"},)})
     with pytest.raises(ValueError, match="none of"):

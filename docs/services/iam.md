@@ -3183,9 +3183,17 @@ role each passes:
   (`OperatorRole`), passed to `lambda.amazonaws.com`.
 - **EC2:** `RunInstances`, `RequestSpotInstances`, `AssociateIamInstanceProfile`,
   `ReplaceIamInstanceProfileAssociation`, `CreateLaunchTemplate` and `CreateLaunchTemplateVersion`
-  pass the roles of the instance profile they name, to `ec2.amazonaws.com`. `CreateFlowLogs` passes
-  `DeliverLogsPermissionArn` to `vpc-flow-logs.amazonaws.com`. A profile that does not exist
-  passes nothing, and EC2 refuses it as without enforcement.
+  pass the roles of the instance profile they name, to `ec2.amazonaws.com`, and so does
+  `RequestSpotFleet` for each of its launch specifications, beside its `IamFleetRole`. The generator
+  reads EC2's own protocol by its wire names (a `queryName`, or the capitalized `locationName`), and
+  `tools/aws/sources/ec2-roles.json` gives the profile's `Arn` and `Name` as naming an instance profile
+  ("The Amazon Resource Name (ARN) of the instance profile", "Use an instance profile to pass an IAM
+  role to an EC2 instance"), each looked up on its own. `CreateFlowLogs` passes
+  `DeliverLogsPermissionArn` to `vpc-flow-logs.amazonaws.com`, which the same source names a role ("The
+  ARN of the IAM role that allows Amazon EC2 to publish flow logs to the log destination"), but not
+  `DeliverCrossAccountRole`, which the source account's role assumes ("which allows the role that you
+  created in the source account to assume this role"). A profile that does not exist passes nothing,
+  and EC2 refuses it as without enforcement.
 - **IAM:** `AddRoleToInstanceProfile` passes the role it adds to `ec2.amazonaws.com`, since every
   instance running with the profile then gets that role's credentials. `RoleName` names the role
   without its path, so the check uses the ARN IAM holds the role under, or, for a role IAM does not
@@ -3487,8 +3495,7 @@ when the caller may not pass the role.
   `CreateImportTask`); and one the botocore
   models Floci is pinned to do not have yet (SSM `RegisterDefaultHostManagementConfiguration`,
   Kinesis Analytics `ImportSnapshot`, Secrets Manager `AssociateCrossAccountReplica`), whose role
-  the generator reads as soon as a release that has it is pinned. EC2's `RequestSpotFleet` names
-  its roles in EC2's own protocol, one of them as an instance profile. A REST service is read once
+  the generator reads as soon as a release that has it is pinned. A REST service is read once
   Floci routes its requests by operation, as Access Analyzer, AppConfig, Bedrock, Bedrock AgentCore, CloudFront (its XML body,
   the `RoleARN` of each realtime log endpoint), FIS, GuardDuty and Macie are; one it does not route
   yet is not read.

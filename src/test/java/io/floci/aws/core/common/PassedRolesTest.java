@@ -322,6 +322,31 @@ class PassedRolesTest {
     }
 
     @Test
+    void anEc2RequestPassesTheRolesOfTheInstanceProfileItNamesByNameOrArn() {
+        // "Use an instance profile to pass an IAM role to an EC2 instance": the table reads the profile's ARN and
+        // name, each looked up on its own.
+        assertEquals(List.of(passed("web-instance", EC2)), PassedRoles.of("ec2:RunInstances",
+                form("ImageId=ami-1&IamInstanceProfile.Name=web-profile"), LOOKUPS));
+        assertEquals(List.of(passed("arn-instance", EC2)), PassedRoles.of("ec2:CreateLaunchTemplate",
+                form("LaunchTemplateName=t&LaunchTemplateData.IamInstanceProfile.Arn=" + PROFILE_ARN), LOOKUPS));
+        assertEquals(List.of(passed("arn-instance", EC2)), PassedRoles.of("ec2:RequestSpotInstances",
+                form("LaunchSpecification.IamInstanceProfile.Arn=" + PROFILE_ARN), LOOKUPS));
+        assertEquals(List.of(), PassedRoles.of("ec2:RunInstances",
+                form("ImageId=ami-1&IamInstanceProfile.Name=missing"), LOOKUPS));
+        // A Spot Fleet request passes its fleet role and the profile of each launch specification.
+        assertEquals(List.of(passed("fleet", EC2), passed("web-instance", EC2)), PassedRoles.of("ec2:RequestSpotFleet",
+                form("SpotFleetRequestConfig.IamFleetRole=" + ROLES + "fleet"
+                        + "&SpotFleetRequestConfig.LaunchSpecifications.1.IamInstanceProfile.Name=web-profile"), LOOKUPS));
+    }
+
+    @Test
+    void aFlowLogPassesItsDeliveryRoleButNotTheCrossAccountRoleTheDeliveryRoleAssumes() {
+        assertEquals(List.of(passed("flow", "vpc-flow-logs.amazonaws.com")), PassedRoles.of("ec2:CreateFlowLogs",
+                form("ResourceId.1=vpc-1&DeliverLogsPermissionArn=" + ROLES + "flow&DeliverCrossAccountRole="
+                        + "arn:aws:iam::444455556666:role/AWSLogDeliveryFirehoseCrossAccountRole"), LOOKUPS));
+    }
+
+    @Test
     void aLaunchConfigurationMadeFromAnInstancePassesTheInstancesProfileUnlessItNamesOne() {
         assertEquals(List.of(passed("arn-instance", EC2)), PassedRoles.of("autoscaling:CreateLaunchConfiguration",
                 form("LaunchConfigurationName=c&InstanceId=i-arn"), LOOKUPS));

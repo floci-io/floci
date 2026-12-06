@@ -78,6 +78,7 @@ on:
       - 'tools/aws/sources/codepipeline-roles.json'
       - 'tools/aws/sources/cognito-idp-roles.json'
       - 'tools/aws/sources/dms-roles.json'
+      - 'tools/aws/sources/ec2-roles.json'
       - 'tools/aws/sources/ecs-roles.json'
       - 'tools/aws/sources/es-roles.json'
       - 'tools/aws/sources/firehose-roles.json'

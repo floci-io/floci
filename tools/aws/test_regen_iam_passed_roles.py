@@ -113,6 +113,21 @@ def test_a_member_serialized_under_another_name_is_written_under_it():
     assert r.role_members(m, "Op") == {"roleArn": False}
 
 
+def test_an_ec2_request_s_members_go_by_their_capitalized_location_or_query_names():
+    # EC2's Query protocol capitalizes a member's locationName, and a queryName gives way to nothing.
+    m = model({"Op": "In"}, {
+        "In": structure(Config={"shape": "Config", "locationName": "spotConfig"},
+                        Profile={"shape": "Profile", "locationName": "iamInstanceProfile"}),
+        "Config": structure(FleetRoleArn={"shape": "String", "locationName": "fleetRoleArn",
+                                          "queryName": "IamFleetRoleArn"}),
+        "Profile": structure(Arn={"shape": "String", "locationName": "arn"}),
+    }, protocol="ec2")
+    assert r.role_members(m, "Op", vendored={("Profile", "Arn"): ""}) == {
+        "SpotConfig.IamFleetRoleArn": False, "IamInstanceProfile.Arn": False}
+    # The vendored role source finds a member by the path it is written under.
+    assert r._walk(m, "Op", "IamInstanceProfile.Arn")[:2] == ("Profile", "Arn")
+
+
 def test_a_member_bound_to_the_uri_a_header_or_the_query_string_is_not_read():
     m = model({"Op": "In"}, {"In": structure(RoleArn={"shape": "String", "location": "uri"},
                                              BodyRoleArn="String")}, protocol="rest-json")
@@ -151,7 +166,8 @@ def test_a_pattern_that_only_admits_an_arn_takes_no_name():
 
 
 def test_a_model_whose_requests_are_not_read_has_no_members():
-    m = model({"Op": "In"}, {"In": structure(RoleArn="String")}, protocol="ec2")
+    # A protocol botocore might add, which PassedRoles has no reading of.
+    m = model({"Op": "In"}, {"In": structure(RoleArn="String")}, protocol="smithy-rpc-v3")
     assert r.role_members(m, "Op") == {}
 
 
@@ -728,7 +744,11 @@ def test_the_vendored_file_is_well_formed():
         {"member": "Configuration.ExecutionRole", "passedTo": "athena"}]
     assert document["operations"]["budgets:CreateBudgetAction"]["roles"] == [
         {"member": "ExecutionRoleArn", "passedTo": "budgets"}]
-    assert document["operations"]["ec2:RunInstances"].get("byHand")
+    # "Use an instance profile to pass an IAM role to an EC2 instance": the profile's ARN and name, by EC2's names.
+    assert document["operations"]["ec2:RunInstances"]["roles"] == [
+        {"member": "IamInstanceProfile.Arn", "passedTo": "ec2", "instanceProfile": True},
+        {"member": "IamInstanceProfile.Name", "passedTo": "ec2", "instanceProfile": True}]
+    assert document["operations"]["ecs:RunTask"].get("byHand")
     # A dataset integration's role goes to the service its trust policy names; a pipeline's are read from its
     # configuration.
     assert document["operations"]["observabilityadmin:CreateDatasetIntegration"]["roles"] == [

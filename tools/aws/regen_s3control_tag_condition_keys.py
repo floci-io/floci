@@ -44,8 +44,9 @@ import sys
 import urllib.request
 from pathlib import Path
 
+from regen_iam_passed_roles import serialized_name
 from regen_iam_tag_on_create import (REQUEST_TAG_KEYS, TAG_MEMBER_RE, _collection, _condition_keys,
-                                     _resource_keys, _serialized)
+                                     _resource_keys)
 from regen_partitions import resolve_botocore_data
 from regen_query_services import latest_model_dir, load_model
 
@@ -83,7 +84,7 @@ def request_members(model: dict) -> dict[str, dict[str, list[dict]]]:
             if location in BODY_LOCATIONS and TAG_MEMBER_RE.match(name):
                 collection = _collection(model, member["shape"])
                 if collection is not None:
-                    tags.append({"member": _serialized(name, member, model) + collection.pop("step"), **collection})
+                    tags.append({"member": serialized_name(name, member, model) + collection.pop("step"), **collection})
             elif location == "querystring" and TAG_KEY_LIST_RE.match(name) and _is_string_list(model, member):
                 tag_keys.append({"member": member.get("locationName", name), "location": "querystring"})
         keys = {}
