@@ -51,15 +51,32 @@ class RdsPostgresReplicationSlotsDockerNightlyIntegrationTest {
     private static final String UNWRAPPED = "SELECT EXISTS (SELECT FROM pg_proc WHERE "
             + "proname = 'pg_create_logical_replication_slot' AND prolang = 12)";
 
+    private static final String EXTENSION_PRIVILEGE_TRIGGERS = "SELECT count(*) FROM pg_event_trigger"
+            + " WHERE evtname IN ('floci_extension_privilege_grant', 'floci_extension_privilege_revoke')";
+
     private static final String UNWRAP = """
             DO $$
             DECLARE
                 item record;
             BEGIN
-                FOR item IN SELECT p.oid::regprocedure AS signature FROM pg_proc p
+                FOR item IN SELECT e.evtname, EXISTS (SELECT FROM pg_depend d
+                            WHERE d.classid = 'pg_event_trigger'::regclass AND d.objid = e.oid AND d.deptype = 'e')
+                            AS member
+                        FROM pg_event_trigger e WHERE e.evtname LIKE 'floci\\_%' LOOP
+                    IF item.member THEN
+                        EXECUTE format('ALTER EXTENSION plpgsql DROP EVENT TRIGGER %I', item.evtname);
+                    END IF;
+                    EXECUTE format('DROP EVENT TRIGGER %I', item.evtname);
+                END LOOP;
+                FOR item IN SELECT p.oid::regprocedure AS signature, EXISTS (SELECT FROM pg_depend d
+                            WHERE d.classid = 'pg_proc'::regclass AND d.objid = p.oid AND d.deptype = 'e') AS member
+                        FROM pg_proc p
                         WHERE p.pronamespace = 'pg_catalog'::regnamespace AND p.prolang <> 12
                           AND (p.proname LIKE 'floci\\_%'
                               OR EXISTS (SELECT FROM pg_proc b WHERE b.proname = 'floci_' || p.proname)) LOOP
+                    IF item.member THEN
+                        EXECUTE 'ALTER EXTENSION plpgsql DROP FUNCTION ' || item.signature;
+                    END IF;
                     EXECUTE 'DROP FUNCTION ' || item.signature;
                 END LOOP;
                 FOR item IN SELECT p.oid::regprocedure AS signature, substr(p.proname, 7) AS original
@@ -197,6 +214,7 @@ class RdsPostgresReplicationSlotsDockerNightlyIntegrationTest {
 
             asSuperuser(id, "appdb", UNWRAP);
             assertEquals("t", asSuperuser(id, "appdb", UNWRAPPED));
+            assertEquals("0", asSuperuser(id, "appdb", EXTENSION_PRIVILEGE_TRIGGERS));
             try (Connection connection = connect(port, "appdb", login("app_user", APP_PASSWORD));
                  Statement sql = connection.createStatement()) {
                 assertEquals("again", row(sql, "SELECT slot_name FROM pg_create_logical_replication_slot("
@@ -212,6 +230,7 @@ class RdsPostgresReplicationSlotsDockerNightlyIntegrationTest {
             assertEquals("f", asSuperuser(restored, "fresh", UNWRAPPED));
             assertEquals("1", asSuperuser(restored, "fresh", "SELECT count(*) FROM pg_views WHERE viewname = 'changes'"));
             assertEquals("f", asSuperuser(restored, "appdb", UNWRAPPED));
+            assertEquals("2", asSuperuser(restored, "appdb", EXTENSION_PRIVILEGE_TRIGGERS));
             assertEquals("f", asSuperuser(restored, "appdb",
                     "SELECT has_function_privilege('app_user', 'pg_drop_replication_slot(name)', 'EXECUTE')"));
         } finally {

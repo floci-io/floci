@@ -313,7 +313,7 @@ public class RdsAuthProxy {
                                     handshakeTimeoutMillis, true, endpointKind == EndpointKind.DATABASE,
                                     (user, database, parameters) -> { }, null, forceSsl.getAsBoolean(),
                                     handoverLoginResolver.resolve(),
-                                    RdsContainerManager.postgresSlotFunctionsSql());
+                                    RdsContainerManager.postgresDatabaseFunctionsSql());
                     if (session != null) {
                         PostgresProtocolHandler.bridge(session);
                     }
