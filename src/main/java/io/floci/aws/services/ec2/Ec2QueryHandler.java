@@ -3714,11 +3714,22 @@ public class Ec2QueryHandler {
         // An unknown or malformed endpoint is answered with DryRunOperation too, as AWS answers it (measured in
         // us-east-1).
         checkDryRun(p);
-        service.deleteVpcEndpoints(region, endpointIds);
+        // An unknown or malformed endpoint goes under unsuccessful while the others are deleted, as AWS answers it
+        // (measured in us-east-1, with this code; its message varies between two wordings).
+        XmlBuilder unsuccessful = new XmlBuilder();
+        for (String endpointId : service.deleteEachVpcEndpoint(region, endpointIds).notFound()) {
+            unsuccessful.start("item")
+                    .start("error")
+                    .elem("code", "InvalidVpcEndpoint.NotFound")
+                    .elem("message", "The Vpc Endpoint Id '" + endpointId + "' does not exist")
+                    .end("error")
+                    .elem("resourceId", endpointId)
+                    .end("item");
+        }
         XmlBuilder xml = new XmlBuilder()
                 .start("DeleteVpcEndpointsResponse", AwsNamespaces.EC2)
                 .elem("requestId", UUID.randomUUID().toString())
-                .start("unsuccessful").end("unsuccessful")
+                .start("unsuccessful").raw(unsuccessful.build()).end("unsuccessful")
                 .end("DeleteVpcEndpointsResponse");
         return xmlResponse(xml.build());
     }
