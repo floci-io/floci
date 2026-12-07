@@ -77,6 +77,26 @@ class Ec2DescribeInstancesPaginationIntegrationTest {
     }
 
     @Test
+    void maxResultsBelowFiveIsRejected() {
+        try (Ec2Client client = AwsTestClients.create(Ec2Client.builder(), "test", "test", Region.US_EAST_1)) {
+            Ec2Exception error = assertThrows(Ec2Exception.class,
+                    () -> client.describeInstances(request -> request.maxResults(1)));
+            assertEquals("InvalidParameterValue", error.awsErrorDetails().errorCode());
+            assertEquals("Value ( 1 ) for parameter maxResults is invalid. Expecting a value greater than 5.",
+                    error.awsErrorDetails().errorMessage());
+        }
+    }
+
+    @Test
+    void instanceIdsWithMaxResultsBelowFiveReportsTheCombination() {
+        try (Ec2Client client = AwsTestClients.create(Ec2Client.builder(), "test", "test", Region.US_EAST_1)) {
+            Ec2Exception error = assertThrows(Ec2Exception.class, () -> client.describeInstances(
+                    request -> request.instanceIds("i-0123456789abcdef0").maxResults(4)));
+            assertEquals("InvalidParameterCombination", error.awsErrorDetails().errorCode());
+        }
+    }
+
+    @Test
     void invalidNextTokenIsRejected() {
         try (Ec2Client client = AwsTestClients.create(Ec2Client.builder(), "test", "test", Region.US_EAST_1)) {
             Ec2Exception error = assertThrows(Ec2Exception.class,

@@ -5804,10 +5804,12 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
         return groupIntoReservations(matchingInstances(region, instanceIds, filters, includeManaged));
     }
 
+    private static final int DESCRIBE_INSTANCES_MIN_MAX_RESULTS = 5;
+
     /**
      * The paginated form. {@code MaxResults} counts instances, and a reservation whose instances span a page
      * boundary is returned on both pages with the same reservation ID. {@code MaxResults} cannot be combined
-     * with instance IDs.
+     * with instance IDs, and AWS refuses a value below 5.
      */
     PaginatedResult<Reservation> describeInstances(String region, List<String> instanceIds,
                                                    List<Map.Entry<String, List<String>>> filters,
@@ -5819,9 +5821,10 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
             throw new AwsException("InvalidParameterCombination",
                     "The parameter instancesSet cannot be used with the parameter maxResults", 400);
         }
-        if (maxResults != null && maxResults < 1) {
-            throw new AwsException("InvalidParameterValue",
-                    "Value (" + maxResults + ") for parameter maxResults is invalid.", 400);
+        if (maxResults != null && maxResults < DESCRIBE_INSTANCES_MIN_MAX_RESULTS) {
+            throw new AwsException("InvalidParameterValue", "Value ( " + maxResults
+                    + " ) for parameter maxResults is invalid. Expecting a value greater than "
+                    + DESCRIBE_INSTANCES_MIN_MAX_RESULTS + ".", 400);
         }
         PaginatedResult<Instance> page = Pagination.paginate(
                 matchingInstances(region, instanceIds, filters, includeManaged), Instance::getInstanceId,
