@@ -840,13 +840,14 @@ public class DynamoDbPartiQLParser {
     }
 
     private static String clash(List<Seg> a, List<Seg> b) {
-        int common = Math.min(a.size(), b.size());
-        for (int k = 0; k < common; k++) {
-            if (!a.get(k).equals(b.get(k))) {
-                return a.get(k) instanceof Seg.Name != b.get(k) instanceof Seg.Name ? "conflict" : null;
-            }
+        if (ProjectionEvaluator.overlap(a, b)) {
+            return "overlap";
         }
-        return "overlap";
+        int k = 0;
+        while (a.get(k).equals(b.get(k))) {
+            k++;
+        }
+        return a.get(k) instanceof Seg.Name != b.get(k) instanceof Seg.Name ? "conflict" : null;
     }
 
     private static final String STAR_WITH_OTHER_ITEMS =
