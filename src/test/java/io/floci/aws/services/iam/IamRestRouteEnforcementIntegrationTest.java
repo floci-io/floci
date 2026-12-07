@@ -1756,6 +1756,9 @@ class IamRestRouteEnforcementIntegrationTest {
                 "account:GetAlternateContact");
         checkedAs(user, "account", "POST", "/getContactInformation", "{}", "account:GetContactInformation");
         checkedAs(user, "account", "POST", "/putContactInformation", "{}", "account:PutContactInformation");
+        checkedAs(user, "account", "POST", "/sendPhoneNumberVerification", "{}",
+                "account:SendPhoneNumberVerification");
+        checkedAs(user, "account", "POST", "/verifyPhoneNumber", "{\"Otp\":\"123456\"}", "account:VerifyPhoneNumber");
         checkedAs(user, "account", "POST", "/getAccountInformation", "{}", "account:GetAccountInformation");
         checkedAs(user, "account", "POST", "/putAccountName", "{}", "account:PutAccountName");
         checkedAs(user, "controlcatalog", "POST", "/list-controls", "{}", "controlcatalog:ListControls");

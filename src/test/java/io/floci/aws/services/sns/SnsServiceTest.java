@@ -567,12 +567,19 @@ class SnsServiceTest {
         assertEquals("Invalid parameter: PhoneNumber Reason: " + phoneNumber + " is not valid to publish to",
                 e.getMessage());
         assertEquals(400, e.getHttpStatus());
+        assertFalse(SnsService.isPublishablePhoneNumber(phoneNumber));
     }
 
     @ParameterizedTest
     @ValueSource(strings = {"+447700900123", "+123456789012345"})
     void publish_toE164PhoneNumber_returnsMessageId(String phoneNumber) {
         assertNotNull(snsService.publish(null, null, phoneNumber, "Hello phone!", null, null, REGION));
+        assertTrue(SnsService.isPublishablePhoneNumber(phoneNumber));
+    }
+
+    @Test
+    void isPublishablePhoneNumber_refusesNoNumber() {
+        assertFalse(SnsService.isPublishablePhoneNumber(null));
     }
 
     @Test
