@@ -1681,7 +1681,10 @@ class ElbV2HttpsDataPlaneIntegrationTest {
     private static HttpsResult awaitHttpsAtPort(String host, int port, Certificate... trustedCertificates) {
         HttpsResult[] result = new HttpsResult[1];
         ElbV2TlsReadiness.await(() -> {
-                    result[0] = httpsRequest(host, port, trustedCertificates);
+                    try (SSLSocket socket = ElbV2TlsReadiness.connect(
+                            () -> openTlsConnection(host, port, trustedCertificates))) {
+                        result[0] = httpsRequest(socket, host);
+                    }
                 });
         return result[0];
     }
@@ -1689,18 +1692,25 @@ class ElbV2HttpsDataPlaneIntegrationTest {
     private static void awaitHttpsMaterial(String host, int status, String body, Certificate expected,
                                           Certificate... trustedCertificates) {
         ElbV2TlsReadiness.await(() -> {
-                    HttpsResult response = httpsRequest(host, HTTPS_PORT, trustedCertificates);
-                    assertEquals(status, response.statusCode());
-                    assertEquals(body, response.body());
-                    assertPeerCertificate(response.session(), expected, host);
+                    try (SSLSocket socket = ElbV2TlsReadiness.connect(
+                            () -> openTlsConnection(host, HTTPS_PORT, trustedCertificates))) {
+                        HttpsResult response = httpsRequest(socket, host);
+                        assertEquals(status, response.statusCode());
+                        assertEquals(body, response.body());
+                        assertPeerCertificate(response.session(), expected, host);
+                    }
                 });
     }
 
     private static HttpsResult httpsRequest(String host, int port, Certificate... certificates) throws Exception {
         try (SSLSocket socket = openTlsConnection(host, port, certificates)) {
-            HttpResult response = request(socket, host);
-            return new HttpsResult(response.statusCode(), response.body(), socket.getSession());
+            return httpsRequest(socket, host);
         }
+    }
+
+    private static HttpsResult httpsRequest(SSLSocket socket, String host) throws IOException {
+        HttpResult response = request(socket, host);
+        return new HttpsResult(response.statusCode(), response.body(), socket.getSession());
     }
 
     private static SSLSocket openTlsConnection(String host, int port, Certificate... certificates) throws Exception {

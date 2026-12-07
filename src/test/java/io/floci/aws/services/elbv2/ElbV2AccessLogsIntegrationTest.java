@@ -29,6 +29,7 @@ import java.io.ByteArrayInputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
+import java.net.InetSocketAddress;
 import java.net.Socket;
 import java.nio.charset.StandardCharsets;
 import java.security.KeyStore;
@@ -229,7 +230,12 @@ class ElbV2AccessLogsIntegrationTest {
                 .then().statusCode(200)
                 .extract().path("CreateListenerResponse.CreateListenerResult.Listeners.member.ListenerArn");
         try {
-            ElbV2TlsReadiness.await(() -> tlsExchange(host, httpsPort, pair.certificatePem(), "/ready"));
+            ElbV2TlsReadiness.await(() -> {
+                try (SSLSocket socket = ElbV2TlsReadiness.connect(
+                        () -> openTlsConnection(host, httpsPort, pair.certificatePem()))) {
+                    tlsExchange(socket, host, "/ready");
+                }
+            });
             given().put("/alb-logs-https").then().statusCode(200);
             enableAccessLogs("alb-logs-https", "").then().statusCode(200);
 
@@ -372,6 +378,12 @@ class ElbV2AccessLogsIntegrationTest {
 
     // A request over TLS with the given SNI name, trusting only the listener's certificate; the session it used.
     private static SSLSession tlsExchange(String host, int port, String certificatePem, String path) throws Exception {
+        try (SSLSocket socket = openTlsConnection(host, port, certificatePem)) {
+            return tlsExchange(socket, host, path);
+        }
+    }
+
+    private static SSLSocket openTlsConnection(String host, int port, String certificatePem) throws Exception {
         KeyStore trustStore = KeyStore.getInstance(KeyStore.getDefaultType());
         trustStore.load(null, null);
         trustStore.setCertificateEntry("listener", CertificateFactory.getInstance("X.509")
@@ -380,17 +392,33 @@ class ElbV2AccessLogsIntegrationTest {
         trust.init(trustStore);
         SSLContext context = SSLContext.getInstance("TLS");
         context.init(null, trust.getTrustManagers(), null);
-        try (Socket transport = new Socket("127.0.0.1", port);
-             SSLSocket socket = (SSLSocket) context.getSocketFactory().createSocket(transport, host, port, true)) {
-            socket.setSoTimeout(5_000);
-            socket.startHandshake();
-            socket.getOutputStream().write(("GET " + path + " HTTP/1.1\r\nHost: " + host + "\r\nConnection: close"
-                    + "\r\n\r\n").getBytes(StandardCharsets.US_ASCII));
-            socket.getOutputStream().flush();
-            String response = new String(socket.getInputStream().readAllBytes(), StandardCharsets.UTF_8);
-            assertTrue(response.startsWith("HTTP/1.1 200"), response);
-            return socket.getSession();
+        Socket transport = new Socket();
+        try {
+            transport.connect(new InetSocketAddress("127.0.0.1", port), 5_000);
+            SSLSocket socket = (SSLSocket) context.getSocketFactory().createSocket(transport, host, port, true);
+            try {
+                socket.setSoTimeout(5_000);
+                socket.startHandshake();
+                return socket;
+            } catch (Exception failure) {
+                try (socket) {
+                    throw failure;
+                }
+            }
+        } catch (Exception failure) {
+            try (transport) {
+                throw failure;
+            }
         }
+    }
+
+    private static SSLSession tlsExchange(SSLSocket socket, String host, String path) throws IOException {
+        socket.getOutputStream().write(("GET " + path + " HTTP/1.1\r\nHost: " + host + "\r\nConnection: close"
+                + "\r\n\r\n").getBytes(StandardCharsets.US_ASCII));
+        socket.getOutputStream().flush();
+        String response = new String(socket.getInputStream().readAllBytes(), StandardCharsets.UTF_8);
+        assertTrue(response.startsWith("HTTP/1.1 200"), response);
+        return socket.getSession();
     }
 
     // The bytes the load balancer sent back for exactly these request bytes.

@@ -7,6 +7,7 @@ import org.junit.jupiter.api.parallel.ResourceLock;
 
 import javax.net.ssl.SSLException;
 import javax.net.ssl.SSLHandshakeException;
+import javax.net.ssl.SSLProtocolException;
 import java.io.IOException;
 import java.net.ConnectException;
 import java.net.InetAddress;
@@ -51,7 +52,7 @@ class ElbV2TlsReadinessTest {
         AtomicInteger attempts = new AtomicInteger();
         try (ServerSocket listener = new ServerSocket(0, 1, InetAddress.getLoopbackAddress())) {
             listener.setSoTimeout(500);
-            ElbV2TlsReadiness.await(() -> {
+            ElbV2TlsReadiness.await(() -> ElbV2TlsReadiness.connect(() -> {
                 try (Socket socket = new Socket()) {
                     socket.connect(new InetSocketAddress(InetAddress.getLoopbackAddress(),
                             listener.getLocalPort()), 500);
@@ -65,20 +66,18 @@ class ElbV2TlsReadinessTest {
                     }
                     assertEquals(42, socket.getInputStream().read());
                 }
-            });
+                return null;
+            }));
             assertEquals(2, attempts.get());
         }
     }
 
     @Test
     void permanentlyResetConnectionStillTimesOut() {
-        AtomicInteger attempts = new AtomicInteger();
         assertThrows(ConditionTimeoutException.class, () -> ElbV2TlsReadiness.await(
-                Duration.ofMillis(350), () -> {
-                    attempts.incrementAndGet();
+                Duration.ofMillis(350), () -> ElbV2TlsReadiness.connect(() -> {
                     throw new SocketException("Connection reset by peer");
-                }));
-        assertTrue(attempts.get() > 1);
+                })));
     }
 
     @Test
@@ -113,9 +112,9 @@ class ElbV2TlsReadinessTest {
     @Test
     void permanentlyNonTlsBackendStillTimesOut() {
         assertThrows(ConditionTimeoutException.class, () -> ElbV2TlsReadiness.await(
-                Duration.ofMillis(350), () -> {
+                Duration.ofMillis(350), () -> ElbV2TlsReadiness.connect(() -> {
                     throw new SSLException("Unrecognized SSL message, plaintext connection?");
-                }));
+                })));
     }
 
     @Test
@@ -125,6 +124,54 @@ class ElbV2TlsReadinessTest {
         assertSame(failure, assertThrows(IOException.class, () -> ElbV2TlsReadiness.await(() -> {
             attempts.incrementAndGet();
             throw failure;
+        })));
+        assertEquals(1, attempts.get());
+    }
+
+    @Test
+    void transientRecordFailureDuringHandshakeIsRetried() {
+        AtomicInteger attempts = new AtomicInteger();
+        ElbV2TlsReadiness.await(() -> ElbV2TlsReadiness.connect(() -> {
+            if (attempts.incrementAndGet() == 1) {
+                throw new SSLProtocolException("TLS backend not installed yet");
+            }
+            return null;
+        }));
+        assertEquals(2, attempts.get());
+    }
+
+    @Test
+    void unrelatedConnectionSetupFailureIsNotRetried() {
+        AtomicInteger attempts = new AtomicInteger();
+        IOException failure = new IOException("Unexpected setup failure");
+        assertSame(failure, assertThrows(IOException.class, () -> ElbV2TlsReadiness.await(
+                () -> ElbV2TlsReadiness.connect(() -> {
+                    attempts.incrementAndGet();
+                    throw failure;
+                }))));
+        assertEquals(1, attempts.get());
+    }
+
+    @Test
+    void applicationRecordFailureAfterHandshakeIsNotRetried() {
+        AtomicInteger attempts = new AtomicInteger();
+        SSLProtocolException failure = new SSLProtocolException("Invalid application record");
+        assertSame(failure, assertThrows(SSLProtocolException.class, () -> ElbV2TlsReadiness.await(() -> {
+            if (attempts.incrementAndGet() == 1) {
+                throw failure;
+            }
+        })));
+        assertEquals(1, attempts.get());
+    }
+
+    @Test
+    void applicationResetAfterHandshakeIsNotRetried() {
+        AtomicInteger attempts = new AtomicInteger();
+        SocketException failure = new SocketException("Connection reset during response");
+        assertSame(failure, assertThrows(SocketException.class, () -> ElbV2TlsReadiness.await(() -> {
+            if (attempts.incrementAndGet() == 1) {
+                throw failure;
+            }
         })));
         assertEquals(1, attempts.get());
     }
