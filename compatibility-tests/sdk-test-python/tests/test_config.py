@@ -174,7 +174,14 @@ class TestComplianceLoop:
             config_client.delete_config_rule(ConfigRuleName=rule_name)
 
     def test_put_external_evaluation(self, config_client, unique_name):
-        """Test PutExternalEvaluation records a result for an AWS_CONFIG_PROCESS_CHECK rule."""
+        """Test PutExternalEvaluation records a result for an AWS_CONFIG_PROCESS_CHECK rule.
+
+        PutConfigRule itself accepting Owner=AWS/AWS_CONFIG_PROCESS_CHECK here is a known
+        Floci divergence (real AWS refuses it) -- AWS doesn't let a test create
+        a process-check rule this way at all, so there's no AWS-verified path to a genuine
+        positive fixture for PutExternalEvaluation. This test exercises PutExternalEvaluation's
+        own restriction logic, which is this PR's actual target, not PutConfigRule's.
+        """
         rule_name = f"external-{unique_name}"
         _put_custom_rule(config_client, rule_name, Source=PROCESS_CHECK_SOURCE)
 
