@@ -37,6 +37,11 @@ public record FederatedSchemaBinding(String accountId, String clusterKey, String
         }
     }
 
+    public FederatedSchemaBinding withDatabaseName(String newDatabaseName) {
+        return new FederatedSchemaBinding(accountId, clusterKey, newDatabaseName, schemaName, engine,
+                federatedDatabase, federatedSchema, uri, port, iamRoleArn, secretArn);
+    }
+
     /** {@code arn:<partition>:secretsmanager:<region>:<account>:secret:<name>}, in any partition. */
     static boolean isSecretArn(String value) {
         return AwsArnUtils.resourceIfArnFor(value, "secretsmanager")

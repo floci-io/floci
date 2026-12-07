@@ -1129,8 +1129,10 @@ its metadata row and its registration.
 - The schema is read only. A write that targets one of its relations (`INSERT`, `UPDATE`, `DELETE`,
   `TRUNCATE`, `ALTER TABLE ... SET SCHEMA apg`), creating an object of any kind in it (`CREATE TABLE apg.t`,
   `CREATE SEQUENCE apg.s`, `CREATE EXTERNAL TABLE`, `CREATE EXTERNAL FUNCTION apg.f`, a materialized view)
-  and any `ALTER SCHEMA apg ...` are refused with SQLSTATE `0A000`. Only schema-qualified names are checked:
-  an unqualified name that the `search_path` resolves to the schema is not.
+  and any `ALTER SCHEMA apg ...` are refused with SQLSTATE `0A000`. With the schema on the `search_path`, an
+  unqualified name is refused too when it would land there: an object created while the schema is the current
+  schema, or a relation that no local schema holds.
+- `ALTER DATABASE dev RENAME TO dw` moves the database's federated schemas to the new name.
 - `DATABASE`, `URI`, `IAM_ROLE` and `SECRET_ARN` are required, and `SECRET_ARN` must be the ARN of a
   Secrets Manager secret. `SCHEMA` on a MySQL schema, a missing or duplicated clause, and a `PORT` outside 1 to
   65535 fail with SQLSTATE `42601`. `IAM_ROLE DEFAULT` is refused with `0A000`.

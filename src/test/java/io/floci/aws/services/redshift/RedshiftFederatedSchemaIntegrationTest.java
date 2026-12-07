@@ -108,6 +108,22 @@ class RedshiftFederatedSchemaIntegrationTest {
                     () -> statement.execute("ALTER SCHEMA apg RENAME TO other"));
             assertEquals("0A000", rename.getSQLState());
 
+            SQLException sequence = assertThrows(SQLException.class,
+                    () -> statement.execute("CREATE SEQUENCE apg.ids"));
+            assertEquals("0A000", sequence.getSQLState());
+
+            statement.execute("SET search_path TO apg, public");
+            SQLException unqualifiedCreate = assertThrows(SQLException.class,
+                    () -> statement.execute("CREATE TABLE t (id int)"));
+            assertEquals("0A000", unqualifiedCreate.getSQLState());
+            SQLException unqualifiedRead = assertThrows(SQLException.class,
+                    () -> statement.execute("SELECT * FROM orders"));
+            assertEquals("0A000", unqualifiedRead.getSQLState());
+            assertTrue(exists(statement, "SELECT 1 FROM local_orders UNION ALL SELECT 1"));
+            statement.execute("SET search_path TO public");
+            assertFalse(exists(statement, "SELECT 1 FROM pg_catalog.pg_class c JOIN pg_catalog.pg_namespace n "
+                    + "ON n.oid = c.relnamespace WHERE n.nspname = 'apg'"));
+
             statement.execute("DROP SCHEMA apg");
             statement.execute("DROP SCHEMA ams");
 

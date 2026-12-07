@@ -56,6 +56,8 @@ class SpectrumFederatedSchemaPreparationTest {
         materializer = mock(ExternalTableMaterializer.class);
         backend = mock(BackendSql.class);
         when(backend.permitsCachePublication()).thenReturn(true);
+        when(backend.queryString(argThat(sql -> sql != null && sql.contains("pg_namespace"))))
+                .thenReturn(Optional.of("1"));
         ExternalMetadataWriter metadata = new ExternalMetadataWriter(mock(GlueService.class), JacksonConfig.jsonMapper());
         KinesisStreamingViews views = new KinesisStreamingViews(
                 new KinesisViewRegistry(AccountAwareStorageBackend.<KinesisViewBinding>inMemory(ACCOUNT)),
@@ -296,6 +298,95 @@ class SpectrumFederatedSchemaPreparationTest {
 
         assertThat(preparation.prepare(CREATE.replace("SCHEMA apg", "SCHEMA " + "a".repeat(63)), SESSION, backend),
                 equalTo(true));
+    }
+
+    @Test
+    void refusesAnUnqualifiedNameTheSearchPathResolvesToTheSchema() {
+        preparation.prepare(CREATE, SESSION, backend);
+        when(backend.queryString(argThat(sql -> sql != null && sql.contains("current_schema"))))
+                .thenReturn(Optional.of("apg"));
+
+        for (String sql : List.of("SELECT * FROM orders", "CREATE TABLE t (id int)",
+                "SELECT * INTO copy FROM public.orders")) {
+            assertThat(sql, preparation.referencesExternal(sql, SESSION), equalTo(true));
+            SpectrumSqlException error = assertThrows(SpectrumSqlException.class,
+                    () -> preparation.prepare(sql, SESSION, backend));
+            assertThat(sql, error.sqlState(), equalTo("0A000"));
+            assertThat(sql, error.getMessage(), containsString("search_path"));
+        }
+    }
+
+    @Test
+    void asksTheBackendWhereUnqualifiedNamesGoOnlyWhenTheStatementHasSome() {
+        preparation.prepare(CREATE, SESSION, backend);
+        clearInvocations(backend);
+
+        assertThat(preparation.prepare("SELECT * FROM public.orders", SESSION, backend), equalTo(false));
+        verify(backend, never()).queryString(argThat(sql -> sql != null && sql.contains("current_schemas")));
+
+        assertThat(preparation.prepare("SELECT * FROM orders o JOIN lines l ON l.id = o.id", SESSION, backend),
+                equalTo(false));
+        verify(backend).queryString(argThat(sql -> sql != null && sql.contains("current_schemas")
+                && sql.contains("ARRAY[E'orders', E'lines']") && sql.contains("ARRAY[E'apg']")));
+    }
+
+    @Test
+    void movesTheSchemasOfARenamedDatabase() {
+        preparation.prepare(CREATE, SESSION, backend);
+        SpectrumSession other = new SpectrumSession(ACCOUNT, SESSION.clusterKey(), "admin", List.of(), false);
+        String rename = "ALTER DATABASE dev RENAME TO dw";
+
+        assertThat(preparation.handlesDdl(rename, other), equalTo(true));
+        assertThat(preparation.commandTag(rename), equalTo("ALTER DATABASE"));
+        assertThat(preparation.prepare(rename, other, backend), equalTo(true));
+
+        verify(backend).execute("ALTER DATABASE \"dev\" RENAME TO \"dw\"");
+        assertThat(bound("apg").isPresent(), equalTo(false));
+        FederatedSchemaBinding moved = federatedSchemas.find(ACCOUNT, SESSION.clusterKey(), "dw", "apg").orElseThrow();
+        assertThat(moved.databaseName(), equalTo("dw"));
+        assertThat(moved.federatedDatabase(), equalTo("orders"));
+    }
+
+    @Test
+    void leavesTheRenameOfADatabaseWithoutFederatedSchemasToPostgres() {
+        assertThat(preparation.handlesDdl("ALTER DATABASE dev RENAME TO dw", SESSION), equalTo(false));
+    }
+
+    @Test
+    void keepsTheBindingWhenTheRenameFails() {
+        preparation.prepare(CREATE, SESSION, backend);
+        doThrow(new SpectrumReadException("55006", "database \"dev\" is being accessed by other users"))
+                .when(backend).execute(argThat(sql -> sql.startsWith("ALTER DATABASE")));
+
+        assertThrows(SpectrumReadException.class,
+                () -> preparation.prepare("ALTER DATABASE dev RENAME TO dw", SESSION, backend));
+
+        assertThat(bound("apg").isPresent(), equalTo(true));
+    }
+
+    @Test
+    void doesNotBindASchemaWhoseClusterWasRemovedWhileItWasCreated() {
+        when(backend.permitsCachePublication()).thenReturn(false);
+        preparation.prepare(CREATE, SESSION, backend);
+
+        preparation.forgetRuntime(ACCOUNT, SESSION.clusterKey());
+        preparation.finishCycle(backend, true);
+
+        assertThat(bound("apg").isPresent(), equalTo(false));
+        preparation.prepare(CREATE, SESSION, backend);
+        preparation.finishCycle(backend, true);
+        assertThat(bound("apg").isPresent(), equalTo(true));
+    }
+
+    @Test
+    void forgetsABindingWhoseLocalSchemaWasDroppedBehindItsBack() {
+        preparation.prepare(CREATE, SESSION, backend);
+        when(backend.queryString(SpectrumQueryPreparation.namespaceExistsSql("apg"))).thenReturn(Optional.empty());
+
+        assertThat(preparation.prepare(CREATE, SESSION, backend), equalTo(true));
+
+        verify(backend).execute(argThat(sql -> sql.contains("purge_external_schema(E'apg')")));
+        assertThat(bound("apg").isPresent(), equalTo(true));
     }
 
     @Test

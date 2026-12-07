@@ -298,6 +298,13 @@ class ExternalStatementParserTest {
     }
 
     @Test
+    void parsesTheRenameOfADatabase() {
+        assertThat(parser.parse("ALTER DATABASE Dev RENAME TO \"Dw\";").orElseThrow(),
+                equalTo(new ExternalStatement.RenameDatabase("dev", "Dw")));
+        assertThat(parser.parse("ALTER DATABASE dev OWNER TO bob").isPresent(), equalTo(false));
+    }
+
+    @Test
     void rejectsTheDefaultRoleOfAFederatedSchema() {
         SpectrumSqlException error = assertThrows(SpectrumSqlException.class, () -> parser.parse(
                 "CREATE EXTERNAL SCHEMA apg FROM POSTGRES DATABASE 'orders' URI 'localhost' IAM_ROLE default "

@@ -253,4 +253,42 @@ class ExternalReferenceScannerTest {
             assertThat(sql, ExternalReferenceScanner.schemaChangeTarget(sql, SCHEMAS), equalTo(Optional.empty()));
         }
     }
+
+    @Test
+    void listsTheUnqualifiedRelationsAStatementNames() {
+        assertThat(ExternalReferenceScanner.unqualifiedTables(
+                "SELECT * FROM orders o, customers JOIN lines AS l ON l.id = o.id WHERE o.id IN (SELECT id FROM refunds)"),
+                contains("orders", "customers", "lines", "refunds"));
+        assertThat(ExternalReferenceScanner.unqualifiedTables("INSERT INTO audit SELECT * FROM public.t"),
+                contains("audit"));
+        assertThat(ExternalReferenceScanner.unqualifiedTables("UPDATE orders SET id = 1"), contains("orders"));
+        assertThat(ExternalReferenceScanner.unqualifiedTables("DELETE FROM orders USING lines WHERE true"),
+                contains("orders", "lines"));
+    }
+
+    @Test
+    void leavesAliasesCtesFunctionsAndExpressionFromsOutOfTheUnqualifiedRelations() {
+        for (String sql : List.of("SELECT * FROM public.orders o JOIN public.lines l USING (id)",
+                "WITH recent AS (SELECT 1), \"Other\" (a) AS (SELECT 2) SELECT * FROM recent, \"Other\"",
+                "SELECT * FROM generate_series(1, 3)", "SELECT EXTRACT(year FROM ts) FROM public.t",
+                "SELECT a IS DISTINCT FROM b FROM public.t", "SELECT * INTO copy FROM public.t",
+                "SELECT 'FROM orders'")) {
+            assertThat(sql, ExternalReferenceScanner.unqualifiedTables(sql), empty());
+        }
+    }
+
+    @Test
+    void tellsWhenAStatementCreatesAnObjectUnderAnUnqualifiedName() {
+        for (String sql : List.of("CREATE TABLE t (id int)", "create table if not exists t (id int)",
+                "CREATE OR REPLACE VIEW v AS SELECT 1", "CREATE MATERIALIZED VIEW mv AS SELECT 1",
+                "CREATE EXTERNAL FUNCTION f(int) RETURNS int VOLATILE LAMBDA 'f' IAM_ROLE 'r'",
+                "CREATE SEQUENCE s", "SELECT * INTO copy FROM public.t")) {
+            assertThat(sql, ExternalReferenceScanner.createsUnqualifiedObject(sql), equalTo(true));
+        }
+        for (String sql : List.of("CREATE TABLE public.t (id int)", "CREATE TEMP TABLE t (id int)",
+                "SELECT * INTO TEMP copy FROM public.t", "INSERT INTO t VALUES (1)", "CREATE SCHEMA s",
+                "CREATE DATABASE d", "CREATE INDEX i ON t (id)", "CREATE TABLE \"T\".x (id int)")) {
+            assertThat(sql, ExternalReferenceScanner.createsUnqualifiedObject(sql), equalTo(false));
+        }
+    }
 }

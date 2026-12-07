@@ -10,7 +10,7 @@ public sealed interface ExternalStatement permits ExternalStatement.CreateSchema
         ExternalStatement.AddPartitions,
         ExternalStatement.DropSchema, ExternalStatement.DropTable, ExternalStatement.CreateStreamingView,
         ExternalStatement.RefreshView, ExternalStatement.DropView, ExternalStatement.CreateFunction,
-        ExternalStatement.DropFunction, ExternalStatement.CreateIntegrationDatabase {
+        ExternalStatement.DropFunction, ExternalStatement.CreateIntegrationDatabase, ExternalStatement.RenameDatabase {
     /** Read-only copy that keeps statement order, so Glue payloads are stable across runs. */
     private static <V> Map<String, V> ordered(Map<String, V> source) {
         return Collections.unmodifiableMap(new LinkedHashMap<>(source));
@@ -88,4 +88,6 @@ public sealed interface ExternalStatement permits ExternalStatement.CreateSchema
      */
     record CreateIntegrationDatabase(String databaseName, String integrationId,
                                      String sourceDatabase) implements ExternalStatement { }
+    /** {@code ALTER DATABASE <from> RENAME TO <to>}: the bindings of the database's external schemas follow it. */
+    record RenameDatabase(String from, String to) implements ExternalStatement { }
 }

@@ -37,6 +37,8 @@ public class ExternalStatementParser {
                     + "(?:\\s+DATABASE\\s+('(?:''|[^'])*'|" + NAME + "))?"
                     + "(?:\\s+(?:SET|WITH|ACCEPTINVCHARS|QUERY_ALL_STATES|REFRESH_INTERVAL|TRUNCATECOLUMNS|HISTORY_MODE"
                     + "|AUTO_REMEDIATION|OWNER|CONNECTION|COLLATE|ISOLATION)\\b.*?)?\\s*;?\\s*$");
+    private static final Pattern RENAME_DATABASE = Pattern.compile(
+            "(?is)^\\s*ALTER\\s+DATABASE\\s+" + NAME + "\\s+RENAME\\s+TO\\s+" + NAME + "\\s*;?\\s*$");
     private static final Set<String> FUNCTION_CLAUSES = Set.of("VOLATILE", "STABLE", "IMMUTABLE", "LAMBDA",
             "IAM_ROLE", "RETRY_TIMEOUT", "MAX_BATCH_ROWS", "MAX_BATCH_SIZE");
     private static final long DEFAULT_RETRY_TIMEOUT_MILLIS = 20_000L;
@@ -107,6 +109,11 @@ public class ExternalStatementParser {
             return Optional.of(new ExternalStatement.CreateIntegrationDatabase(identifier(integrationDatabase.group(1)),
                     integrationDatabase.group(2).replace("''", "'"),
                     source == null ? null : source.startsWith("'") ? unquote(source) : identifier(source)));
+        }
+        Matcher renameDatabase = RENAME_DATABASE.matcher(viewText);
+        if (renameDatabase.matches()) {
+            return Optional.of(new ExternalStatement.RenameDatabase(identifier(renameDatabase.group(1)),
+                    identifier(renameDatabase.group(2))));
         }
         Matcher createView = CREATE_VIEW.matcher(viewText);
         if (createView.matches()) {
