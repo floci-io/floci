@@ -13067,6 +13067,9 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
         if (resourceId.startsWith("eigw-")) {
             return "egress-only-internet-gateway";
         }
+        if (resourceId.startsWith("cgw-")) {
+            return "customer-gateway";
+        }
         if (resourceId.startsWith("rtb-")) {
             return "route-table";
         }

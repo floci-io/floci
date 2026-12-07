@@ -1,0 +1,148 @@
+package io.floci.aws.services.ec2;
+
+import io.floci.aws.testing.AwsTestClients;
+import io.quarkus.test.junit.QuarkusTest;
+import org.junit.jupiter.api.Test;
+import software.amazon.awssdk.regions.Region;
+import software.amazon.awssdk.services.ec2.Ec2Client;
+import software.amazon.awssdk.services.ec2.model.CustomerGateway;
+import software.amazon.awssdk.services.ec2.model.Ec2Exception;
+import software.amazon.awssdk.services.ec2.model.Filter;
+import software.amazon.awssdk.services.ec2.model.GatewayType;
+import software.amazon.awssdk.services.ec2.model.ResourceType;
+import software.amazon.awssdk.services.ec2.model.Tag;
+import software.amazon.awssdk.services.ec2.model.TagDescription;
+
+import java.util.List;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+
+/** Customer gateways, driven by the AWS SDK. Each test uses its own account. */
+@QuarkusTest
+class Ec2CustomerGatewayIntegrationTest {
+
+    @Test
+    void aGatewayIsCreatedDescribedAndDeleted() {
+        try (Ec2Client ec2 = ec2("111100000501")) {
+            CustomerGateway created = ec2.createCustomerGateway(r -> r.type(GatewayType.IPSEC_1)
+                    .ipAddress("198.51.100.7").bgpAsn(65010).deviceName("edge-1")
+                    .tagSpecifications(t -> t.resourceType(ResourceType.CUSTOMER_GATEWAY)
+                            .tags(Tag.builder().key("Name").value("branch-office").build())))
+                    .customerGateway();
+            String id = created.customerGatewayId();
+            assertTrue(id.startsWith("cgw-"), id);
+            assertEquals("available", created.state());
+            assertEquals("ipsec.1", created.type());
+            assertEquals("198.51.100.7", created.ipAddress());
+            assertEquals("65010", created.bgpAsn());
+            assertNull(created.bgpAsnExtended());
+            assertEquals("edge-1", created.deviceName());
+            assertEquals(List.of("Name=branch-office"), tags(created));
+
+            CustomerGateway described = ec2.describeCustomerGateways(r -> r.customerGatewayIds(id))
+                    .customerGateways().get(0);
+            assertEquals(created, described);
+
+            List<TagDescription> tagged = ec2.describeTags(r -> r.filters(
+                    Filter.builder().name("resource-id").values(id).build())).tags();
+            assertEquals(ResourceType.CUSTOMER_GATEWAY, tagged.get(0).resourceType());
+
+            ec2.deleteCustomerGateway(r -> r.customerGatewayId(id));
+            Ec2Exception missing = assertThrows(Ec2Exception.class,
+                    () -> ec2.describeCustomerGateways(r -> r.customerGatewayIds(id)));
+            assertEquals("InvalidCustomerGatewayID.NotFound", missing.awsErrorDetails().errorCode());
+            assertEquals(List.of(), ec2.describeCustomerGateways(r -> { }).customerGateways());
+        }
+    }
+
+    @Test
+    void anExtendedAsnIsReturnedAloneAndAnIdenticalRequestReturnsTheSameGateway() {
+        try (Ec2Client ec2 = ec2("111100000502")) {
+            CustomerGateway created = ec2.createCustomerGateway(r -> r.type(GatewayType.IPSEC_1)
+                    .ipAddress("198.51.100.8").bgpAsnExtended(4_200_000_000L)).customerGateway();
+            assertNull(created.bgpAsn());
+            assertEquals("4200000000", created.bgpAsnExtended());
+
+            CustomerGateway again = ec2.createCustomerGateway(r -> r.type(GatewayType.IPSEC_1)
+                    .ipAddress("198.51.100.8").bgpAsnExtended(4_200_000_000L)).customerGateway();
+            assertEquals(created.customerGatewayId(), again.customerGatewayId());
+            assertEquals(1, ec2.describeCustomerGateways(r -> { }).customerGateways().size());
+        }
+    }
+
+    @Test
+    @SuppressWarnings("deprecation")
+    void theDeprecatedPublicIpParameterSetsTheAddress() {
+        try (Ec2Client ec2 = ec2("111100000503")) {
+            CustomerGateway created = ec2.createCustomerGateway(r -> r.type(GatewayType.IPSEC_1)
+                    .publicIp("198.51.100.9").bgpAsn(65020)).customerGateway();
+
+            assertEquals("198.51.100.9", created.ipAddress());
+        }
+    }
+
+    @Test
+    void filtersSelectGateways() {
+        try (Ec2Client ec2 = ec2("111100000504")) {
+            String first = ec2.createCustomerGateway(r -> r.type(GatewayType.IPSEC_1).ipAddress("198.51.100.10")
+                    .bgpAsn(65030).tagSpecifications(t -> t.resourceType(ResourceType.CUSTOMER_GATEWAY)
+                            .tags(Tag.builder().key("site").value("north").build())))
+                    .customerGateway().customerGatewayId();
+            String second = ec2.createCustomerGateway(r -> r.type(GatewayType.IPSEC_1).ipAddress("198.51.100.11")
+                    .bgpAsnExtended(4_100_000_000L)).customerGateway().customerGatewayId();
+
+            assertEquals(List.of(first), ids(ec2, Filter.builder().name("bgp-asn").values("65030").build()));
+            assertEquals(List.of(second), ids(ec2, Filter.builder().name("bgp-asn").values("4100000000").build()));
+            assertEquals(List.of(second), ids(ec2, Filter.builder().name("ip-address").values("198.51.100.11").build()));
+            assertEquals(List.of(first), ids(ec2, Filter.builder().name("tag:site").values("north").build()));
+            assertEquals(List.of(first), ids(ec2, Filter.builder().name("tag-key").values("site").build()));
+            assertEquals(List.of(first), ids(ec2, Filter.builder().name("customer-gateway-id").values(first).build()));
+            assertEquals(2, ids(ec2, Filter.builder().name("state").values("available").build()).size());
+            assertEquals(2, ids(ec2, Filter.builder().name("type").values("ipsec.1").build()).size());
+
+            Ec2Exception unknown = assertThrows(Ec2Exception.class,
+                    () -> ids(ec2, Filter.builder().name("vpn-id").values("x").build()));
+            assertEquals("InvalidParameterValue", unknown.awsErrorDetails().errorCode());
+        }
+    }
+
+    @Test
+    void invalidRequestsAreRefused() {
+        try (Ec2Client ec2 = ec2("111100000505")) {
+            Ec2Exception both = assertThrows(Ec2Exception.class, () -> ec2.createCustomerGateway(r -> r
+                    .type(GatewayType.IPSEC_1).ipAddress("198.51.100.12").bgpAsn(65040)
+                    .bgpAsnExtended(4_200_000_000L)));
+            assertEquals("InvalidParameterCombination", both.awsErrorDetails().errorCode());
+
+            Ec2Exception address = assertThrows(Ec2Exception.class, () -> ec2.createCustomerGateway(r -> r
+                    .type(GatewayType.IPSEC_1).ipAddress("not-an-address").bgpAsn(65040)));
+            assertEquals("InvalidParameterValue", address.awsErrorDetails().errorCode());
+
+            Ec2Exception unknownId = assertThrows(Ec2Exception.class,
+                    () -> ec2.deleteCustomerGateway(r -> r.customerGatewayId("cgw-0000000000000000f")));
+            assertEquals("InvalidCustomerGatewayID.NotFound", unknownId.awsErrorDetails().errorCode());
+
+            Ec2Exception dryRun = assertThrows(Ec2Exception.class, () -> ec2.createCustomerGateway(r -> r
+                    .type(GatewayType.IPSEC_1).ipAddress("198.51.100.12").bgpAsn(65040).dryRun(true)));
+            assertEquals("DryRunOperation", dryRun.awsErrorDetails().errorCode());
+            assertEquals(List.of(), ec2.describeCustomerGateways(r -> { }).customerGateways());
+        }
+    }
+
+    private static List<String> ids(Ec2Client ec2, Filter filter) {
+        return ec2.describeCustomerGateways(r -> r.filters(filter)).customerGateways().stream()
+                .map(CustomerGateway::customerGatewayId)
+                .toList();
+    }
+
+    private static List<String> tags(CustomerGateway gateway) {
+        return gateway.tags().stream().map(tag -> tag.key() + "=" + tag.value()).toList();
+    }
+
+    private static Ec2Client ec2(String account) {
+        return AwsTestClients.create(Ec2Client.builder(), account, Region.US_EAST_1);
+    }
+}

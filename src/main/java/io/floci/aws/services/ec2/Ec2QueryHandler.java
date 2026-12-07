@@ -73,13 +73,15 @@ public class Ec2QueryHandler {
     private final Ec2ClientVpnHandler clientVpnHandler;
     private final Ec2PrivateLinkService privateLink;
     private final Ec2PrivateLinkHandler privateLinkHandler;
+    private final Ec2CustomerGatewayHandler customerGatewayHandler;
 
     @Inject
     public Ec2QueryHandler(Ec2Service service, EmulatorConfig config, FlowLogService flowLogService,
                            Ec2EbsEncryptionService ebsEncryptionService,
                            Ec2BlockPublicAccessService blockPublicAccessService,
                            Ec2IpamService ipamService, RegionResolver regionResolver,
-                           Ec2ClientVpnService clientVpnService, Ec2PrivateLinkService privateLink) {
+                           Ec2ClientVpnService clientVpnService, Ec2PrivateLinkService privateLink,
+                           Ec2CustomerGatewayService customerGateways) {
         this.service = service;
         this.config = config;
         this.flowLogService = flowLogService;
@@ -90,15 +92,17 @@ public class Ec2QueryHandler {
         this.clientVpnHandler = clientVpnService == null ? null : new Ec2ClientVpnHandler(clientVpnService, service);
         this.privateLink = privateLink;
         this.privateLinkHandler = privateLink == null ? null : new Ec2PrivateLinkHandler(privateLink, service);
+        this.customerGatewayHandler = customerGateways == null ? null
+                : new Ec2CustomerGatewayHandler(customerGateways, service);
     }
 
-    /** For unit tests that exercise no Client VPN or VPC endpoint service operation. */
+    /** For unit tests that exercise no Client VPN, VPC endpoint service or customer gateway operation. */
     public Ec2QueryHandler(Ec2Service service, EmulatorConfig config, FlowLogService flowLogService,
                            Ec2EbsEncryptionService ebsEncryptionService,
                            Ec2BlockPublicAccessService blockPublicAccessService,
                            Ec2IpamService ipamService, RegionResolver regionResolver) {
         this(service, config, flowLogService, ebsEncryptionService, blockPublicAccessService, ipamService,
-                regionResolver, null, null);
+                regionResolver, null, null, null);
     }
 
     public Response handle(String action, MultivaluedMap<String, String> params, String region) {
@@ -297,6 +301,11 @@ public class Ec2QueryHandler {
                 // AWS-accurate for an account without VPN gateways and unblocks the
                 // CDK VPC context provider, which always issues this describe.
                 case "DescribeVpnGateways" -> handleDescribeVpnGateways(params);
+                // Customer Gateways
+                case "CreateCustomerGateway" -> customerGatewayHandler.create(params, region,
+                        parseTagsForResource(params, "customer-gateway"));
+                case "DescribeCustomerGateways" -> customerGatewayHandler.describe(params, region);
+                case "DeleteCustomerGateway" -> customerGatewayHandler.delete(params, region);
 
                 // Route Tables
                 case "CreateRouteTable" -> handleCreateRouteTable(params, region);

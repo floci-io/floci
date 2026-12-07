@@ -1584,6 +1584,17 @@ Spot prices returned by `DescribeSpotPriceHistory` are synthetic and derived det
 |--------|-------------|
 | DescribeVpnGateways | Returns an empty gateway set (no stored gateways). |
 
+### Customer Gateways
+
+| Action | Description |
+|--------|-------------|
+| CreateCustomerGateway | Creates an `ipsec.1` customer gateway, `available` at once, from `IpAddress` (or the deprecated `PublicIp`), `BgpAsn` or `BgpAsnExtended`, `CertificateArn` and `DeviceName`; a `customer-gateway` `TagSpecification` tags it. With neither ASN given, `BgpAsn` is 65000. An identical request returns the existing gateway. |
+| DescribeCustomerGateways | Lists the region's customer gateways or the named ones, filtered by `bgp-asn`, `customer-gateway-id`, `ip-address`, `state`, `type`, `tag:<key>` and `tag-key`. |
+| DeleteCustomerGateway | Deletes a customer gateway and its tags; it is not found afterwards. |
+
+A gateway returns `bgpAsn` or `bgpAsnExtended`, whichever it was created with, never both. VPN
+connections are not modelled, so deleting a customer gateway is never refused.
+
 ### Client VPN
 
 | Action | Description |
