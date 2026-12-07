@@ -10684,7 +10684,15 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
         if (instanceId == null || instanceId.isBlank()) {
             throw new AwsException("MissingParameter", "The request must contain the parameter InstanceId", 400);
         }
+        // AWS refuses a missing name before it looks the instance up (measured in us-east-1).
+        requireImageName(name);
         Instance source = getRequiredInstance(region, instanceId);
+        // A name in use is refused before the reboot, so a refused request leaves the instance running. Checked
+        // again under the registry lock when the image is registered, which a racing registration of the same name
+        // can still reach after the reboot.
+        synchronized (imageRegistryLock) {
+            requireImageNameFree(region, name);
+        }
 
         // AWS reboots the source instance by default so the image is captured from a quiesced
         // file system; NoReboot=true opts out and accepts the integrity risk.
@@ -11104,9 +11112,7 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
 
     public Image registerImage(String region, String name, String description, String architecture,
                                String rootDeviceName, List<BlockDeviceMapping> blockDeviceMappings) {
-        if (name == null || name.isBlank()) {
-            throw new AwsException("MissingParameter", "The request must contain the parameter Name", 400);
-        }
+        requireImageName(name);
         // The duplicate-name check is a read-modify-write over the whole image store, so two
         // registrations of the same name racing each other would both see no duplicate and both
         // insert. Registration also publishes this image's snapshot references, which is what
@@ -11118,8 +11124,14 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
         }
     }
 
-    private Image registerImageLocked(String region, String name, String description, String architecture,
-                                      String rootDeviceName, List<BlockDeviceMapping> blockDeviceMappings) {
+    private static void requireImageName(String name) {
+        if (name == null || name.isBlank()) {
+            throw new AwsException("MissingParameter", "The request must contain the parameter Name", 400);
+        }
+    }
+
+    /** Refuses a name another image of the Region holds. Callers hold {@code imageRegistryLock}. */
+    private void requireImageNameFree(String region, String name) {
         boolean duplicateName = registeredImages.scan(k -> true).stream()
                 .filter(img -> region.equals(img.getRegion()))
                 // A deregistered AMI no longer holds its name: "If you have recently deregistered
@@ -11132,6 +11144,11 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
             throw new AwsException("InvalidAMIName.Duplicate",
                     "AMI name '" + name + "' is already in use.", 400);
         }
+    }
+
+    private Image registerImageLocked(String region, String name, String description, String architecture,
+                                      String rootDeviceName, List<BlockDeviceMapping> blockDeviceMappings) {
+        requireImageNameFree(region, name);
         Image image = new Image();
         image.setImageId("ami-" + randomHex(17));
         image.setName(name);

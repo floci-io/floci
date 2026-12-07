@@ -695,6 +695,63 @@ class Ec2ServiceTest {
                 eq("/dev/sdf"));
     }
 
+    /**
+     * A CreateImage its name refuses (missing, or held by another image) is refused before the instance is rebooted,
+     * so the instance keeps running; one with a free name reboots it.
+     */
+    @ParameterizedTest
+    @ValueSource(strings = {"missing", "blank", "in use", "free"})
+    void createImageChecksTheNameBeforeRebootingTheInstance(String name) {
+        Ec2ContainerManager containerManager = mock(Ec2ContainerManager.class);
+        doAnswer(invocation -> {
+            invocation.<Runnable>getArgument(7).run();
+            return null;
+        }).when(containerManager).launch(any(Instance.class), any(ResolvedAmiImage.class), any(), anyString(),
+                any(), anyList(), anyMap(), any(Runnable.class));
+        AmiImageResolver resolver = mock(AmiImageResolver.class);
+        when(resolver.resolveImage("ami-test")).thenReturn(ResolvedAmiImage.minimal("guest:latest"));
+        Ec2Service service = new Ec2Service(mockConfig(false), containerManager,
+                mock(Ec2PortForwardManager.class), resolver, mock(Ec2ImageCatalog.class),
+                new Ec2InstanceTypeCatalog(), new InMemoryStorageFactory(), null, null,
+                mock(Ec2VolumeBlockDeviceManager.class));
+        Instance instance = launchKeepingADataVolume(service).getInstances().getFirst();
+        service.registerImage("us-east-1", "taken", null, null, null, List.of());
+        String requested = switch (name) {
+            case "missing" -> null;
+            case "blank" -> " ";
+            case "in use" -> "taken";
+            default -> "free";
+        };
+
+        AwsException refused = assertThrows(AwsException.class, () -> service.createImage("us-east-1",
+                instance.getInstanceId(), requested, null, false));
+
+        if ("free".equals(name)) {
+            // The mocked container manager has no container to capture, so the capture fails after the reboot.
+            assertEquals("IncorrectInstanceState", refused.getErrorCode());
+            verify(containerManager).reboot(argThat(rebooted -> instance.getInstanceId()
+                    .equals(rebooted.getInstanceId())));
+        } else {
+            assertEquals("in use".equals(name) ? "InvalidAMIName.Duplicate" : "MissingParameter",
+                    refused.getErrorCode());
+            verify(containerManager, never()).reboot(any(Instance.class));
+        }
+    }
+
+    /** As AWS answers it (measured in us-east-1): a missing name is refused before the instance is looked up. */
+    @Test
+    void createImageRefusesAMissingNameBeforeLookingTheInstanceUp() {
+        Ec2Service service = new Ec2Service(mockConfig(true), mock(Ec2ContainerManager.class),
+                mock(Ec2PortForwardManager.class), mock(AmiImageResolver.class), mock(Ec2ImageCatalog.class),
+                new Ec2InstanceTypeCatalog(), new InMemoryStorageFactory());
+
+        AwsException refused = assertThrows(AwsException.class, () -> service.createImage("us-east-1",
+                "i-0000000000000dead", null, null, false));
+
+        assertEquals("MissingParameter", refused.getErrorCode());
+        assertEquals("The request must contain the parameter Name", refused.getMessage());
+    }
+
     private static Reservation launchKeepingADataVolume(Ec2Service service) {
         LaunchTemplateData.Ebs ebs = new LaunchTemplateData.Ebs();
         ebs.setVolumeSize(5);
