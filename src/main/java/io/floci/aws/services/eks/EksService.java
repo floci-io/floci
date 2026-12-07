@@ -1905,7 +1905,7 @@ public class EksService implements TagHandler, ResourceProvider, Ec2InstanceLaun
      * to a connection's router on its VPC's network, and the node's most specific programmed route back to the
      * instance's private address (from the
      * tables of every subnet of the cluster, as {@link EksVpcRouteProgramming} programs it) goes to the same
-     * connection's router on the cluster's VPC's network. A caller that isn't an EC2 instance (an ECS task, in which
+     * connection's router on the cluster's VPC's network, while Floci programs the node's routes. A caller that isn't an EC2 instance (an ECS task, in which
      * Floci programs no routes, or a node of another cluster, whose routes aren't looked up here), a blackhole, or a
      * route to anything else leaves the caller with the published endpoint.
      */
@@ -1917,7 +1917,9 @@ public class EksService implements TagHandler, ResourceProvider, Ec2InstanceLaun
             return false;
         }
         AwsArnUtils.Arn arn = AwsArnUtils.parse(cluster.getArn());
-        if (!arn.region().equals(caller.region()) || caller.vpcId().equals(vpc.getVpcId())) {
+        // Without the node's routes there is no way back over the tunnel, whatever the tables say.
+        if (!arn.region().equals(caller.region()) || caller.vpcId().equals(vpc.getVpcId())
+                || clusterManager == null || !clusterManager.programsVpcRoutes(cluster)) {
             return false;
         }
         Optional<Long> to = addressValue(nodeAddress);

@@ -4079,6 +4079,15 @@ public class EksClusterManager
         }
     }
 
+    /**
+     * Whether Floci programs {@code cluster}'s VPC routes in its node ({@link #configureVpcRoutes}): route programming
+     * is on, EKS isn't mocked, and the cluster is running.
+     */
+    boolean programsVpcRoutes(Cluster cluster) {
+        return config.services().eks().vpcRouteProgramming() && !config.services().eks().mock() && cluster != null
+                && activeClusters.containsKey(clusterResourceName(cluster));
+    }
+
     void configureVpcRoutes(Cluster cluster, String containerId) {
         if (!config.services().eks().vpcRouteProgramming() || config.services().eks().mock()) {
             return;

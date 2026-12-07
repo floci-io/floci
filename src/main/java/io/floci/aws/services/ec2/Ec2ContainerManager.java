@@ -329,6 +329,12 @@ public class Ec2ContainerManager {
     }
 
     @Inject
+    /** The instance whose container IMDS knows at {@code address}, any of its Docker attachments' addresses. */
+    Optional<Instance> instanceRegisteredAt(String address) {
+        return metadataServer == null || address == null ? Optional.empty()
+                : metadataServer.registeredContainer(address);
+    }
+
     public Ec2ContainerManager(ContainerBuilder containerBuilder,
                                ContainerLifecycleManager lifecycleManager,
                                ContainerLogStreamer logStreamer,

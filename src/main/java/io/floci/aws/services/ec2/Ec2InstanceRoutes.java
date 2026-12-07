@@ -246,13 +246,6 @@ final class Ec2InstanceRoutes implements VpcRouteTableListener, Ec2ContainerMana
         }
     }
 
-    /**
-     * The routes of {@code instance}'s subnet's table that it can be given. One through an instance that isn't running,
-     * a detached interface or a target that is gone is a blackhole, as on AWS: the traffic is dropped, not sent
-     * around a stopped firewall or NAT instance by another route. None through itself, nor a link-local one; one
-     * covering an address the instance reaches Floci at is left out by {@link VpcRoutes#script}, which resolves those
-     * addresses as the instance does.
-     */
     /** The routes {@link #routesOf} gives a running {@code instance}, empty while Floci programs none. */
     Optional<List<VpcRoutes.Entry>> programmedRoutesOf(Instance instance) {
         if (!enabled.getAsBoolean() || instance.getState() == null
@@ -262,6 +255,13 @@ final class Ec2InstanceRoutes implements VpcRouteTableListener, Ec2ContainerMana
         return Optional.of(RequestScopes.callAs(instance.getOwnerId(), instance.getRegion(), () -> routesOf(instance)));
     }
 
+    /**
+     * The routes of {@code instance}'s subnet's table that it can be given. One through an instance that isn't running,
+     * a detached interface or a target that is gone is a blackhole, as on AWS: the traffic is dropped, not sent
+     * around a stopped firewall or NAT instance by another route. None through itself, nor a link-local one; one
+     * covering an address the instance reaches Floci at is left out by {@link VpcRoutes#script}, which resolves those
+     * addresses as the instance does.
+     */
     List<VpcRoutes.Entry> routesOf(Instance instance) {
         if (instance.getVpcId() == null || instance.getSubnetId() == null) {
             return List.of();

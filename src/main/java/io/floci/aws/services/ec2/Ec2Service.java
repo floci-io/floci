@@ -10429,22 +10429,21 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
     }
 
     /**
-     * The instance of {@code accountId}'s VPC {@code vpcId} in {@code region} that {@code address} is one of: its
-     * private address, its container's address, or the bridge address its requests to Floci come from, as IMDS finds
-     * it.
+     * The running instance of {@code accountId}'s VPC {@code vpcId} in {@code region} whose container IMDS knows at
+     * {@code address} (any of its Docker attachments' addresses, as {@link Ec2MetadataServer} finds a client, and the
+     * VPC source of {@code ClientVpcs} with it), as it is stored now; empty for any other, and for an EKS cluster
+     * node's copy.
      */
     public Optional<Instance> instanceAt(String accountId, String region, String vpcId, String address) {
-        if (accountId == null || region == null || vpcId == null || address == null) {
+        if (containerManager == null || accountId == null || region == null || vpcId == null || address == null) {
             return Optional.empty();
         }
-        List<Instance> candidates = instances instanceof AccountAwareStorageBackend<Instance> aware
-                ? aware.scanForAccount(accountId, k -> true) : instances.scan(k -> true);
-        return candidates.stream()
+        return containerManager.instanceRegisteredAt(address)
+                .filter(registered -> accountId.equals(registered.getOwnerId()) && registered.getInstanceId() != null)
+                .flatMap(registered -> findInstanceForAccount(accountId, region, registered.getInstanceId()))
                 .filter(instance -> region.equals(instance.getRegion()) && vpcId.equals(instance.getVpcId())
-                        && (address.equals(instance.getPrivateIpAddress())
-                                || address.equals(instance.getContainerBridgeIp())
-                                || address.equals(instance.getImdsSourceIp())))
-                .findFirst();
+                        && !instance.isClusterNodeCopy() && instance.getState() != null
+                        && "running".equals(instance.getState().getName()));
     }
 
     /**

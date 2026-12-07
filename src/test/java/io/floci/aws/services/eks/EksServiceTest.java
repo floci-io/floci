@@ -273,7 +273,8 @@ class EksServiceTest {
         String region = "us-east-1";
         String account = "000000000000";
         Ec2Service ec2 = spy(realEc2Service());
-        EksService service = new EksService(storageFactory, testConfig(), regionResolver, null, ec2,
+        EksClusterManager nodes = mock(EksClusterManager.class);
+        EksService service = new EksService(storageFactory, testConfig(), regionResolver, nodes, ec2,
                 new EksOidcService(storageFactory, JacksonConfig.jsonMapper()), mock(EksAccessEntryService.class),
                 mock(EksPodIdentityAssociationService.class));
         Vpc clusterVpc = ec2.createVpc(region, "10.70.0.0/16", false);
@@ -317,12 +318,18 @@ class EksServiceTest {
         doReturn(Optional.of(List.of(toTheCluster))).when(ec2).programmedRoutesOf(instance);
         assertFalse(service.reachesNodeThroughPeering(cluster, caller, callerAddress), "no route back");
 
+        when(nodes.programsVpcRoutes(cluster)).thenReturn(true);
         // The route back is programmed in the node from the table of any of the cluster's subnets; one to the
         // bridge address the instance called from wouldn't carry its traffic.
         ec2.createRoute(region, otherTable.getRouteTableId(), "172.17.0.0/16", null, null, null, null, null, pcxId);
         assertFalse(service.reachesNodeThroughPeering(cluster, caller, callerAddress));
         ec2.createRoute(region, otherTable.getRouteTableId(), "10.71.0.0/16", null, null, null, null, null, pcxId);
         assertTrue(service.reachesNodeThroughPeering(cluster, caller, callerAddress));
+
+        // Not while Floci doesn't program the node's routes: nothing carries the traffic back.
+        when(nodes.programsVpcRoutes(cluster)).thenReturn(false);
+        assertFalse(service.reachesNodeThroughPeering(cluster, caller, callerAddress));
+        when(nodes.programsVpcRoutes(cluster)).thenReturn(true);
 
         // A more specific route of the caller's to something else, or a blackhole, wins.
         doReturn(Optional.of(List.of(toTheCluster, new VpcRoutes.Entry("10.70.1.0/24", "10.71.0.5", "i-nat"))))
@@ -342,6 +349,10 @@ class EksServiceTest {
                 new ClientVpc(account, "us-west-2", callerVpc.getVpcId()), callerAddress));
         assertFalse(service.reachesNodeThroughPeering(cluster,
                 new ClientVpc(account, region, clusterVpc.getVpcId()), callerAddress));
+
+        // A connection that isn't active has no router: the node's route back is a blackhole.
+        doReturn(Optional.empty()).when(ec2).vpcPeeringRouterAddress(pcxId, account, region, clusterVpc.getVpcId());
+        assertFalse(service.reachesNodeThroughPeering(cluster, caller, callerAddress));
     }
 
     /** A service whose requests are in {@code region}, sharing the EC2 service of {@link #eksService}. */

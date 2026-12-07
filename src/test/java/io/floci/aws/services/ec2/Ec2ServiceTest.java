@@ -251,24 +251,35 @@ class Ec2ServiceTest {
         }
     }
 
-    /** A client is found among the instances of its account's VPC by the address it calls from. */
+    /**
+     * A client is the running instance whose container IMDS knows at the address it calls from, in the account,
+     * Region and VPC asked for; not a stopped one, nor an EKS node's copy.
+     */
     @Test
-    void anInstanceIsFoundInItsAccountsVpcByItsAddress() {
-        Ec2Service service = mockModeService();
+    void anInstanceIsFoundByTheAddressImdsKnowsItsContainerAt() {
+        Ec2ContainerManager containers = mock(Ec2ContainerManager.class);
+        Ec2Service service = new Ec2Service(mockConfig(true), containers,
+                mock(Ec2PortForwardManager.class), mock(AmiImageResolver.class), mock(Ec2ImageCatalog.class),
+                new Ec2InstanceTypeCatalog(), new InMemoryStorageFactory(Map.of()));
         Instance launched = service.runInstances("us-east-1", "ami-test", "t3.micro",
                 1, 1, null, List.of(), null, null, List.of(), null, null).getInstances().getFirst();
         String account = launched.getOwnerId();
         String vpc = launched.getVpcId();
-        String address = launched.getPrivateIpAddress();
+        String id = launched.getInstanceId();
+        when(containers.instanceRegisteredAt("172.17.0.9")).thenReturn(Optional.of(launched));
+        assertEquals(Optional.empty(), service.instanceAt(account, "us-east-1", vpc, "172.17.0.9"), "still pending");
+        service.findInstanceForAccount(account, "us-east-1", id).orElseThrow().setState(InstanceState.running());
 
-        assertEquals(launched.getInstanceId(), service.instanceAt(account, "us-east-1", vpc, address)
-                .map(Instance::getInstanceId).orElseThrow());
-        assertEquals(Optional.empty(), service.instanceAt(account, "us-east-1", "vpc-other", address));
-        assertEquals(Optional.empty(), service.instanceAt(account, "us-west-2", vpc, address));
-        assertEquals(Optional.empty(), service.instanceAt("999999999999", "us-east-1", vpc, address));
-        assertEquals(Optional.empty(), service.instanceAt(account, "us-east-1", vpc, "192.0.2.1"));
-        // Floci programs no routes in a mock-mode instance.
-        assertEquals(Optional.empty(), service.programmedRoutesOf(launched));
+        assertEquals(Optional.of(id), service.instanceAt(account, "us-east-1", vpc, "172.17.0.9")
+                .map(Instance::getInstanceId));
+        assertEquals(Optional.empty(), service.instanceAt(account, "us-east-1", vpc, "172.17.0.10"));
+        assertEquals(Optional.empty(), service.instanceAt(account, "us-east-1", "vpc-other", "172.17.0.9"));
+        assertEquals(Optional.empty(), service.instanceAt(account, "us-west-2", vpc, "172.17.0.9"));
+        assertEquals(Optional.empty(), service.instanceAt("999999999999", "us-east-1", vpc, "172.17.0.9"));
+
+        service.stopInstances("us-east-1", List.of(id));
+        assertEquals(Optional.empty(), service.instanceAt(account, "us-east-1", vpc, "172.17.0.9"),
+                "as it is stored now: stopped");
     }
 
     @Test
