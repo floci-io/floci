@@ -66,26 +66,24 @@ public class IotCommandService {
 
     private final StorageBackend<String, IotCommand> commandStore;
     private final StorageBackend<String, IotCommandExecution> executionStore;
-    private final IotService iotService;
     private final RegionResolver regionResolver;
     private final Clock clock;
     /** Guards every check-then-write on both stores. */
     private final Object lock = new Object();
 
     @Inject
-    public IotCommandService(StorageFactory storageFactory, IotService iotService, RegionResolver regionResolver) {
+    public IotCommandService(StorageFactory storageFactory, RegionResolver regionResolver) {
         this(storageFactory.create("iot", "iot-commands.json", new TypeReference<Map<String, IotCommand>>() {}),
                 storageFactory.create("iot", "iot-command-executions.json",
                         new TypeReference<Map<String, IotCommandExecution>>() {}),
-                iotService, regionResolver, Clock.systemUTC());
+                regionResolver, Clock.systemUTC());
     }
 
     IotCommandService(StorageBackend<String, IotCommand> commandStore,
                       StorageBackend<String, IotCommandExecution> executionStore,
-                      IotService iotService, RegionResolver regionResolver, Clock clock) {
+                      RegionResolver regionResolver, Clock clock) {
         this.commandStore = commandStore;
         this.executionStore = executionStore;
-        this.iotService = iotService;
         this.regionResolver = regionResolver;
         this.clock = clock;
     }
@@ -225,7 +223,7 @@ public class IotCommandService {
                         .findFirst();
                 if (earlier.isPresent()) {
                     if (!compared.equals(earlier.get().request())) {
-                        throw conflict("clientToken was already used with different parameters");
+                        throw conflict("Client token was previously used and hasn't been expired yet.");
                     }
                     return earlier.get().executionId();
                 }
@@ -364,8 +362,8 @@ public class IotCommandService {
         return command.getDefinition().has("payload") && !command.getDefinition().has("payloadTemplate");
     }
 
-    /** A target is a registered thing, or any MQTT client id, of the caller's account and region. */
-    private void requireTarget(String targetArn, String accountId, String region) {
+    /** A target is a thing, registered or not, or an MQTT client id of the caller's account and region. */
+    private static void requireTarget(String targetArn, String accountId, String region) {
         if (!AwsArnUtils.isArn(targetArn)) {
             throw unsupportedTarget(targetArn);
         }
@@ -373,11 +371,13 @@ public class IotCommandService {
         if (!"iot".equals(arn.service()) || !region.equals(arn.region()) || !accountId.equals(arn.accountId())) {
             throw unsupportedTarget(targetArn);
         }
-        if (arn.resource().startsWith("thing/")) {
-            iotService.describeThing(arn.resource().substring("thing/".length()), region);
-        } else if (!arn.resource().startsWith("client/") || arn.resource().length() == "client/".length()) {
+        if (!namesTarget(arn.resource(), "thing/") && !namesTarget(arn.resource(), "client/")) {
             throw unsupportedTarget(targetArn);
         }
+    }
+
+    private static boolean namesTarget(String resource, String type) {
+        return resource.startsWith(type) && resource.length() > type.length();
     }
 
     /** The request's parameters over the command's defaults; every declared parameter needs one of the two. */

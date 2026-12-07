@@ -203,6 +203,27 @@ class IotCommandIntegrationTest {
     }
 
     @Test
+    void anUnregisteredThingIsAcceptedAndAChangedTokenReuseIsRefused() {
+        String account = "111100000510";
+        try (IotClient iot = client(account)) {
+            String ghostArn = "arn:aws:iot:us-east-1:" + account + ":thing/ghost";
+            String commandArn = iot.createCommand(r -> r.commandId("ghost").payloadTemplate("{}")).commandArn();
+            String body = ", \"clientToken\": \"once\", \"executionTimeoutSeconds\": ";
+
+            String executionId = start(account, commandArn, ghostArn, body + "600")
+                    .then().statusCode(200).extract().path("executionId");
+
+            assertEquals(ghostArn, iot.getCommandExecution(r -> r.executionId(executionId).targetArn(ghostArn))
+                    .targetArn());
+            start(account, commandArn, ghostArn, body + "601").then().statusCode(409)
+                    .header("x-amzn-ErrorType", equalTo("ConflictException"))
+                    .body("message", equalTo("Client token was previously used and hasn't been expired yet."));
+            assertThrows(ResourceNotFoundException.class,
+                    () -> iot.describeThing(r -> r.thingName("ghost")));
+        }
+    }
+
+    @Test
     void anEmptyMandatoryParameterListIsRefused() {
         given().header("Authorization", auth("111100000506", "iot")).contentType("application/json")
                 .body("{\"payloadTemplate\": \"{}\", \"mandatoryParameters\": []}")

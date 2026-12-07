@@ -16,7 +16,6 @@ import java.time.ZoneOffset;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
-import static org.mockito.Mockito.mock;
 
 /** The behaviour of commands and executions that depends on time passing. */
 class IotCommandServiceTest {
@@ -28,7 +27,7 @@ class IotCommandServiceTest {
     private final ObjectMapper objectMapper = JacksonConfig.jsonMapper();
     private final MovableClock clock = new MovableClock();
     private final IotCommandService service = new IotCommandService(new InMemoryStorage<>(), new InMemoryStorage<>(),
-            mock(IotService.class), new RegionResolver(REGION, ACCOUNT), clock);
+            new RegionResolver(REGION, ACCOUNT), clock);
 
     @Test
     void anExecutionTimesOutAfterTenSecondsAndStaysUndeletable() throws Exception {
