@@ -424,7 +424,7 @@ NAMESPACES = ("access-analyzer", "account", "acm", "appconfig", "application-aut
               "sagemaker", "transcribe", "transfer", "ec2-instance-connect", "s3", "bedrock", "apigateway", "kms",
               "dynamodb", "iam", "rds-data", "batch", "appsync", "backup",
               "kafka", "airflow", "detective", "rum", "app-integrations", "connect", "bedrock-agentcore", "iot",
-              "aws-marketplace", "signin", "sso-oauth")
+              "aws-marketplace", "signin", "sso-oauth", "elasticbeanstalk")
 
 # ---------------------------------------------------------------------------------------------------------------------
 # MEASURED: what AWS was measured to check where neither botocore nor the Service Reference says it.
@@ -805,9 +805,6 @@ NOT_COVERED: dict[str, str] = {
                   "arn:aws:codedeploy:region:account-id:instance/instance-ID and AWS's GetOnPremisesInstance example "
                   "answers instance/<name>_<id>, an id the service mints after the name; reading it needs that format "
                   "corrected",
-    "elasticbeanstalk": "not read yet: an environment's ARN carries its application's name, "
-                        "`environment/<application>/<name>`, while most of its requests name it by EnvironmentName "
-                        "or EnvironmentId alone, so reading it needs the stored environment those find",
     "execute-api": _REST,
     "servicecatalog": "not read yet: CreatePortfolioShare, UpdatePortfolioShare and DeletePortfolioShare give in "
                       "AccountId the account a portfolio is shared with, which the rule reads as the portfolio's; a "

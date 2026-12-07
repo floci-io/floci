@@ -103,17 +103,17 @@ class ElasticBeanstalkServicePersistenceTest {
         assertTrue(apps.getFirst().getVersions().isEmpty());
     }
 
-    private static ElasticBeanstalkService serviceWithStorage(StorageFactory storage) {
+    static ElasticBeanstalkService serviceWithStorage(StorageFactory storage) {
         ElasticBeanstalkService service = new ElasticBeanstalkService(
                 new RegionResolver("us-east-1", "000000000000"), storage);
         service.initializeStorage();
         return service;
     }
 
-    private static final class SharedStorageFactory extends StorageFactory {
+    static final class SharedStorageFactory extends StorageFactory {
         private final Map<String, StorageBackend<String, ?>> stores = new HashMap<>();
 
-        private SharedStorageFactory() {
+        SharedStorageFactory() {
             super(null, null);
         }
 
