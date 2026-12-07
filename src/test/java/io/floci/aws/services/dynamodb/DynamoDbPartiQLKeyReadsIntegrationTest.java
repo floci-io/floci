@@ -40,7 +40,8 @@ class DynamoDbPartiQLKeyReadsIntegrationTest {
     private static final String BIG_TABLE = "PartiQLKeyReadsBig";
     private static final String NUMBER_TABLE = "PartiQLKeyReadsNumber";
     private static final String GSI_TABLE = "PartiQLKeyReadsGsi";
-    private static final List<String> TABLES = List.of(TABLE, BIG_TABLE, NUMBER_TABLE, GSI_TABLE);
+    private static final String VECTOR_TABLE = "PartiQLKeyReadsVector";
+    private static final List<String> TABLES = List.of(TABLE, BIG_TABLE, NUMBER_TABLE, GSI_TABLE, VECTOR_TABLE);
     private static final String SCAN_ORDER_MESSAGE =
             "Must have at least one non-optional hash key condition in WHERE clause when using ORDER BY clause.";
     private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
@@ -93,10 +94,10 @@ class DynamoDbPartiQLKeyReadsIntegrationTest {
             }
         }
         createSimpleTable(BIG_TABLE, "pk", "S", "sk", "S");
-        for (String partition : List.of("m1", "m2", "m3")) {
-            for (int i = 1; i <= 2; i++) {
+        for (String partition : List.of("m1", "m2")) {
+            for (int i = 1; i <= 5; i++) {
                 put(BIG_TABLE, "{\"pk\": {\"S\": \"%s\"}, \"sk\": {\"S\": \"r%d\"}, \"pad\": {\"S\": \"%s\"}}"
-                        .formatted(partition, i, "x".repeat(300000)));
+                        .formatted(partition, i, "x".repeat(199989)));
             }
         }
         createSimpleTable(NUMBER_TABLE, "id", "N", null, null);
@@ -248,16 +249,45 @@ class DynamoDbPartiQLKeyReadsIntegrationTest {
     @Test
     @Order(10)
     void endsAPageAtOneMegabyteOverSeveralPartitions() throws Exception {
-        String statement = "SELECT * FROM \"" + BIG_TABLE + "\" WHERE pk IN ['m3','m1','m2']";
-        JsonNode first = call("ExecuteStatement", MAPPER.createObjectNode().put("Statement", statement).toString());
-        assertEquals(4, first.path("Items").size());
-        assertEquals("m1", first.path("Items").get(0).path("pk").path("S").asString());
-        assertEquals("m2", first.path("Items").get(3).path("pk").path("S").asString());
-        JsonNode second = call("ExecuteStatement", MAPPER.createObjectNode().put("Statement", statement)
-                .put("NextToken", first.path("NextToken").asString()).toString());
-        assertEquals(2, second.path("Items").size());
-        assertEquals("m3", second.path("Items").get(0).path("pk").path("S").asString());
-        assertFalse(second.has("NextToken"));
+        assertEquals(List.of("[m1/r1,m1/r2,m1/r3,m1/r4,m1/r5,m2/r1] + 147.0", "[m2/r2,m2/r3,m2/r4,m2/r5] 98.0"),
+                walk("SELECT * FROM \"" + BIG_TABLE + "\" WHERE pk IN ['m2','m1']", 0, "pk", "sk"));
+    }
+
+    @Test
+    @Order(14)
+    void countsTheStoredSizeOfAVectorTowardsOneMegabyte() throws Exception {
+        call("CreateTable", """
+            {
+                "TableName": "%s",
+                "KeySchema": [
+                    {"AttributeName": "pk", "KeyType": "HASH"},
+                    {"AttributeName": "sk", "KeyType": "RANGE"}
+                ],
+                "AttributeDefinitions": [
+                    {"AttributeName": "pk", "AttributeType": "S"},
+                    {"AttributeName": "sk", "AttributeType": "S"}
+                ],
+                "VectorIndexes": [{
+                    "IndexName": "vix",
+                    "VectorAttribute": {"AttributeName": "embedding"},
+                    "Dimensions": 4096,
+                    "DistanceFunction": "COSINE",
+                    "Projection": {"ProjectionType": "KEYS_ONLY"}
+                }],
+                "BillingMode": "PAY_PER_REQUEST"
+            }
+            """.formatted(VECTOR_TABLE));
+        String embedding = "{\"L\": [" + String.join(",", Collections.nCopies(4096,
+                "{\"N\": \"0.12345678901234567890123456789012345678\"}")) + "]}";
+        for (String partition : List.of("m1", "m2", "m3", "m4")) {
+            for (int i = 1; i <= 4; i++) {
+                put(VECTOR_TABLE, "{\"pk\": {\"S\": \"%s\"}, \"sk\": {\"S\": \"r%d\"}, \"embedding\": %s}"
+                        .formatted(partition, i, embedding));
+            }
+        }
+        assertEquals(List.of("[m1/r1,m1/r2,m1/r3,m1/r4,m2/r1,m2/r2,m2/r3,m2/r4,m3/r1,m3/r2,m3/r3,m3/r4,m4/r1] + 28.0",
+                "[m4/r2,m4/r3,m4/r4] 6.5"),
+                walk("SELECT * FROM \"" + VECTOR_TABLE + "\" WHERE pk IN ['m1','m2','m3','m4']", 0, "pk", "sk"));
     }
 
     @Test

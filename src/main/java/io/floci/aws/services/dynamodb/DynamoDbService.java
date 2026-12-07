@@ -1683,6 +1683,14 @@ public class DynamoDbService {
                               JsonNode expressionAttrValues, String keyConditionExpression,
                               String filterExpression, Integer limit, Boolean scanIndexForward, String indexName,
                               JsonNode exclusiveStartKey, JsonNode exprAttrNames, String region) {
+        return query(tableName, keyConditions, expressionAttrValues, keyConditionExpression, filterExpression,
+                limit, scanIndexForward, indexName, exclusiveStartKey, exprAttrNames, region, MAX_RESPONSE_BYTES);
+    }
+
+    QueryResult query(String tableName, JsonNode keyConditions,
+                      JsonNode expressionAttrValues, String keyConditionExpression,
+                      String filterExpression, Integer limit, Boolean scanIndexForward, String indexName,
+                      JsonNode exclusiveStartKey, JsonNode exprAttrNames, String region, int maxBytes) {
         String canonicalTableName = canonicalTableName(region, tableName);
         String storageKey = regionKey(region, canonicalTableName);
         TableDefinition table = requireActiveTable(storageKey);
@@ -1699,7 +1707,7 @@ public class DynamoDbService {
         List<String> sortKeyNames = accessPath.sortKeyNames();
 
         ConcurrentSkipListMap<String, JsonNode> items = itemsByTable.get(scopedItemsKey(storageKey));
-        if (items == null) return new QueryResult(List.of(), 0, 0, null, List.of());
+        if (items == null) return new QueryResult(List.of(), 0, 0, null, List.of(), 0);
 
         List<JsonNode> results = new ArrayList<>();
         List<JsonNode> partition = new ArrayList<>();
@@ -1778,7 +1786,7 @@ public class DynamoDbService {
         boolean stoppedByLimit = false;
         for (int i = 0; i < evaluatedItems.size(); i++) {
             int sz = readItemSize(evaluatedItems.get(i), accessPath, table);
-            if (accSize > 0 && accSize + sz > MAX_RESPONSE_BYTES) {
+            if (accSize > 0 && accSize + sz > maxBytes) {
                 included = i; // the 1 MB cap stops the read BEFORE this item
                 break;
             }
@@ -1815,7 +1823,7 @@ public class DynamoDbService {
 
         LOG.tracev("Query on {0}: returned={1} scanned={2}",
                 canonicalTableName, evaluatedItems.size(), scannedCount);
-        return new QueryResult(evaluatedItems, scannedCount, billedBytes, lastEvaluatedKey, scannedItems);
+        return new QueryResult(evaluatedItems, scannedCount, billedBytes, lastEvaluatedKey, scannedItems, accSize);
     }
 
     public ScanResult scan(String tableName, String filterExpression,
@@ -5488,7 +5496,7 @@ public class DynamoDbService {
     public record ScanResult(List<JsonNode> items, int scannedCount, List<Long> readBytes, JsonNode lastEvaluatedKey,
                             List<JsonNode> scannedItems) {}
     public record QueryResult(List<JsonNode> items, int scannedCount, long scannedBytes, JsonNode lastEvaluatedKey,
-                              List<JsonNode> scannedItems) {}
+                              List<JsonNode> scannedItems, int readSize) {}
 
     // --- Export Operations ---
 
