@@ -1027,6 +1027,25 @@ class Ec2ServiceTest {
     }
 
     @Test
+    void strictVpcEndpointDeletionRefusesAMissingIdAndLeavesTheOthersWithTheirTags() {
+        Ec2Service service = mockModeService();
+        String region = "us-east-1";
+        String vpcId = service.createVpc(region, "10.82.0.0/16", false).getVpcId();
+        String endpointId = service.createVpcEndpoint(region, vpcId, "com.amazonaws.us-east-1.s3", "Gateway",
+                List.of(), List.of(), List.of(), null, null, List.of(new Tag("team", "net"))).getVpcEndpointId();
+        String missing = "vpce-0123456789abcdef0";
+
+        assertEquals("InvalidVpcEndpointId.NotFound", assertThrows(AwsException.class,
+                () -> service.deleteVpcEndpoints(region, List.of(endpointId, missing))).getErrorCode());
+
+        assertEquals(List.of(endpointId), service.describeVpcEndpoints(region, List.of(), Map.of()).stream()
+                .map(VpcEndpoint::getVpcEndpointId).toList());
+        assertEquals(List.of(Map.of("resourceId", endpointId, "resourceType", "vpc-endpoint", "key", "team",
+                        "value", "net")),
+                service.describeTags(region, Map.of("resource-id", List.of(endpointId))));
+    }
+
+    @Test
     void deleteVpcFailsWhileAnInternetGatewayIsAttached() {
         Ec2Service service = mockModeService();
         String region = "us-east-1";
