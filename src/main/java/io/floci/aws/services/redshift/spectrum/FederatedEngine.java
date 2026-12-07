@@ -1,6 +1,9 @@
 package io.floci.aws.services.redshift.spectrum;
 
+import io.quarkus.runtime.annotations.RegisterForReflection;
+
 /** The database engine a federated external schema reads, with the port Redshift assumes when the statement names none. */
+@RegisterForReflection
 public enum FederatedEngine {
     POSTGRES("PostgreSQL", 5432),
     MYSQL("MySQL", 3306);
