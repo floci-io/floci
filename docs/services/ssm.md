@@ -146,7 +146,12 @@ without a label filter continue to return the latest version of each parameter.
 
 The service settings Floci knows are `/ssm/documents/console/public-sharing-permission`,
 `/ssm/parameter-store/default-parameter-tier`, `/ssm/parameter-store/high-throughput-enabled` and
-`/ssm/managed-instance/activation-tier`. Any other setting ID is refused with `ServiceSettingNotFound`.
+`/ssm/managed-instance/activation-tier`. `SettingId` takes either the bare ID or the setting's ARN
+(`arn:<partition>:ssm:<region>:<account>:servicesetting/ssm/...`), as the Terraform
+`aws_ssm_service_setting` resource sends it. An unknown setting ID is refused with
+`ServiceSettingNotFound`. An ARN is refused with `ValidationException`, as AWS does, when it is
+malformed, its resource does not start with `servicesetting`, or it names a partition, service,
+region or account other than the request's.
 
 ### ec2messages Agent Protocol
 

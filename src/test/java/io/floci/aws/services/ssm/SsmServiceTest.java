@@ -1,5 +1,6 @@
 package io.floci.aws.services.ssm;
 
+import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RegionResolver;
@@ -914,6 +915,7 @@ class SsmServiceTest {
     // ── Service settings (LZA ssm-block-public-document-sharing) ──
 
     private static final String PUBLIC_SHARING = "/ssm/documents/console/public-sharing-permission";
+    private static final String HIGH_THROUGHPUT = "/ssm/parameter-store/high-throughput-enabled";
 
     @Test
     void getServiceSettingReturnsDefaultWhenNeverCustomized() {
@@ -922,8 +924,11 @@ class SsmServiceTest {
         assertEquals(PUBLIC_SHARING, setting.getSettingId());
         assertEquals("Enable", setting.getSettingValue());
         assertEquals("Default", setting.getStatus());
-        assertEquals("arn:aws:ssm:us-east-1:000000000000:servicesetting" + PUBLIC_SHARING,
-                setting.getArn());
+        AwsArnUtils.Arn arn = AwsArnUtils.parse(setting.getArn());
+        assertEquals("ssm", arn.service());
+        assertEquals("us-east-1", arn.region());
+        assertEquals("000000000000", arn.accountId());
+        assertEquals("servicesetting" + PUBLIC_SHARING, arn.resource());
         assertNotNull(setting.getLastModifiedDate());
         assertNotNull(setting.getLastModifiedUser());
     }
@@ -964,6 +969,140 @@ class SsmServiceTest {
     }
 
     @Test
+    void serviceSettingAcceptsItsArnAsSettingId() {
+        String arn = ssmService.getServiceSetting(HIGH_THROUGHPUT, "eu-west-1").getArn();
+
+        ssmService.updateServiceSetting(arn, "true", "eu-west-1");
+
+        ServiceSetting byId = ssmService.getServiceSetting(HIGH_THROUGHPUT, "eu-west-1");
+        assertEquals("true", byId.getSettingValue());
+        assertEquals("Customized", byId.getStatus());
+        ServiceSetting byArn = ssmService.getServiceSetting(arn, "eu-west-1");
+        assertEquals(HIGH_THROUGHPUT, byArn.getSettingId());
+        assertEquals(arn, byArn.getArn());
+        assertEquals("false", ssmService.resetServiceSetting(arn, "eu-west-1").getSettingValue());
+    }
+
+    private AwsArnUtils.Arn highThroughputArn() {
+        return AwsArnUtils.parse(ssmService.getServiceSetting(HIGH_THROUGHPUT, "eu-west-1").getArn());
+    }
+
+    private static String arn(String partition, String service, String region, String account, String resource) {
+        return new AwsArnUtils.Arn(partition, service, region, account, resource).toString();
+    }
+
+    @Test
+    void serviceSettingArnOfAnotherRegionServiceOrAccountIsInvalid() {
+        AwsArnUtils.Arn own = highThroughputArn();
+        String p = own.partition();
+        for (String other : List.of(
+                arn(p, "ssm", "us-east-1", own.accountId(), own.resource()),
+                arn(p, "ssm", "", own.accountId(), own.resource()),
+                arn(p, "ec2", own.region(), own.accountId(), own.resource()),
+                arn(p, "ssm", own.region(), "111111111111", own.resource()),
+                arn(p, "ssm", own.region(), "", own.resource()),
+                arn(p, "ssm", own.region(), "111111111111", "servicesetting/ssm/bogus/does-not-exist"))) {
+            AwsException ex = assertThrows(AwsException.class, () ->
+                    ssmService.updateServiceSetting(other, "true", "eu-west-1"));
+            assertEquals("ValidationException", ex.getErrorCode(), other);
+            assertEquals("Invalid settingId : " + other + ".", ex.getMessage());
+        }
+    }
+
+    @Test
+    void serviceSettingArnInAnotherPartitionIsInvalid() {
+        AwsArnUtils.Arn own = highThroughputArn();
+        String otherPartition = "aws-cn".equals(own.partition()) ? "aws" : "aws-cn";
+        String other = arn(otherPartition, "ssm", own.region(), own.accountId(), own.resource());
+        AwsException ex = assertThrows(AwsException.class, () -> ssmService.getServiceSetting(other, "eu-west-1"));
+        assertEquals("Invalid settingId : " + other + ".", ex.getMessage());
+    }
+
+    @Test
+    void serviceSettingArnUsesTheDeploymentPartitionForACustomRegion() {
+        SsmService china = new SsmService(new InMemoryStorage<>(), new InMemoryStorage<>(),
+                new InMemoryStorage<>(), new InMemoryStorage<>(), new InMemoryStorage<>(), 5,
+                new RegionResolver("cn-north-1", "000000000000", "aws-cn"));
+        String region = "polygondwanaland-west-1";
+
+        String settingArn = china.getServiceSetting(HIGH_THROUGHPUT, region).getArn();
+        assertEquals("aws-cn", AwsArnUtils.parse(settingArn).partition());
+
+        china.updateServiceSetting(settingArn, "true", region);
+        assertEquals("true", china.getServiceSetting(settingArn, region).getSettingValue());
+    }
+
+    @Test
+    void storedServiceSettingWithACommercialArnReportsTheDeploymentPartition() {
+        InMemoryStorage<String, ServiceSetting> settings = new InMemoryStorage<>();
+        String region = "polygondwanaland-west-1";
+        SsmService commercial = new SsmService(new InMemoryStorage<>(), new InMemoryStorage<>(),
+                new InMemoryStorage<>(), new InMemoryStorage<>(), settings, 5,
+                new RegionResolver("us-east-1", "000000000000"));
+        commercial.updateServiceSetting(HIGH_THROUGHPUT, "true", region);
+        Instant modified = commercial.getServiceSetting(HIGH_THROUGHPUT, region).getLastModifiedDate();
+        SsmService china = new SsmService(new InMemoryStorage<>(), new InMemoryStorage<>(),
+                new InMemoryStorage<>(), new InMemoryStorage<>(), settings, 5,
+                new RegionResolver("cn-north-1", "000000000000", "aws-cn"));
+
+        ServiceSetting byId = china.getServiceSetting(HIGH_THROUGHPUT, region);
+        assertEquals("aws-cn", AwsArnUtils.parse(byId.getArn()).partition());
+        assertEquals("true", byId.getSettingValue());
+        assertEquals("Customized", byId.getStatus());
+        assertEquals(modified, byId.getLastModifiedDate());
+
+        assertEquals("true", china.getServiceSetting(byId.getArn(), region).getSettingValue());
+        assertEquals("false", china.resetServiceSetting(byId.getArn(), region).getSettingValue());
+    }
+
+    @Test
+    void serviceSettingArnForAnotherResourceIsInvalid() {
+        AwsArnUtils.Arn own = highThroughputArn();
+        AwsException ex = assertThrows(AwsException.class, () -> ssmService.getServiceSetting(
+                arn(own.partition(), "ssm", own.region(), own.accountId(), "parameter" + HIGH_THROUGHPUT),
+                "eu-west-1"));
+        assertEquals("ValidationException", ex.getErrorCode());
+        assertEquals("Invalid settingId in ARN format. Relative Id must start with \" servicesetting\" . ",
+                ex.getMessage());
+    }
+
+    @Test
+    void serviceSettingResourceIsCheckedBeforeOwnership() {
+        AwsArnUtils.Arn own = highThroughputArn();
+        AwsException ex = assertThrows(AwsException.class, () -> ssmService.getServiceSetting(
+                arn(own.partition(), "ec2", "us-east-1", own.accountId(), "parameter" + HIGH_THROUGHPUT),
+                "eu-west-1"));
+        assertEquals("Invalid settingId in ARN format. Relative Id must start with \" servicesetting\" . ",
+                ex.getMessage());
+    }
+
+    @Test
+    void serviceSettingArnWithoutSettingPathIsInvalid() {
+        AwsArnUtils.Arn own = highThroughputArn();
+        AwsException ex = assertThrows(AwsException.class, () -> ssmService.getServiceSetting(
+                arn(own.partition(), "ssm", own.region(), own.accountId(), "servicesettingfoo"), "eu-west-1"));
+        assertEquals("ValidationException", ex.getErrorCode());
+        assertEquals("The setting id must have fully qualified setting path.", ex.getMessage());
+    }
+
+    @Test
+    void truncatedServiceSettingArnIsInvalid() {
+        String truncated = "arn:" + highThroughputArn().partition() + ":ssm";
+        AwsException ex = assertThrows(AwsException.class, () ->
+                ssmService.resetServiceSetting(truncated, "eu-west-1"));
+        assertEquals("ValidationException", ex.getErrorCode());
+        assertEquals("Invalid arn: " + truncated, ex.getMessage());
+    }
+
+    @Test
+    void unknownServiceSettingByArnIsNotFound() {
+        String arn = ssmService.getServiceSetting(HIGH_THROUGHPUT, "eu-west-1").getArn()
+                .replace(HIGH_THROUGHPUT, "/ssm/bogus/does-not-exist");
+        AwsException ex = assertThrows(AwsException.class, () -> ssmService.getServiceSetting(arn, "eu-west-1"));
+        assertEquals("ServiceSettingNotFound", ex.getErrorCode());
+    }
+
+    @Test
     void serviceSettingsAreRegionScoped() {
         ssmService.updateServiceSetting(PUBLIC_SHARING, "Disable", "us-east-1");
 
@@ -989,7 +1128,7 @@ class SsmServiceTest {
         assertEquals("Disable", accountA.getServiceSetting(PUBLIC_SHARING, "us-east-1").getSettingValue());
         ServiceSetting b = accountB.getServiceSetting(PUBLIC_SHARING, "us-east-1");
         assertEquals("Enable", b.getSettingValue());
-        assertEquals("arn:aws:ssm:us-east-1:222222222222:servicesetting" + PUBLIC_SHARING, b.getArn());
+        assertEquals("222222222222", AwsArnUtils.parse(b.getArn()).accountId());
     }
 
     /**
