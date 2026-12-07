@@ -859,6 +859,51 @@ Floci starts a **k3s** (`rancher/k3s`) container for each cluster. The k3s API s
 
 By default `describe-cluster` returns a **host-reachable** endpoint (`https://localhost:<hostPort>`); the k3s server certificate includes a `localhost` SAN, so it verifies against the CA in `cluster.certificateAuthority.data`. Set `endpoint-mode: network` to return the container DNS name (`https://floci-aws-eks-<name>:6443`) instead: reachable from other containers on the Docker network (the pre-#1118 behaviour). Set `endpoint-host` to advertise a hostname other than `localhost` in `host` mode, for example when `kubectl` runs on another machine; Floci adds it to the k3s certificate too. It takes a DNS name (letters, digits, hyphens and dots), a dotted IPv4 address, or an IPv6 address with or without brackets, without scheme, port or path; anything else stops Floci at startup with an error naming the setting, whenever EKS runs real clusters (even in `network` mode). The certificate is fixed when the k3s container is created, so when `endpoint-host` changes, Floci recreates a surviving container on its next restart (keeping its data volume and port). If that replacement fails, the old container is kept and keeps advertising the host its certificate carries. `network` mode ignores it when Floci runs in a container, and metadata-only clusters (mock mode, or no Docker daemon) do not use it. In `network` mode the endpoint falls back to the host-reachable form when Floci runs natively, since there is no container DNS name a host client could use.
 
+#### Private endpoint
+
+A cluster in a VPC (its node holds an address in one of its subnets) with `endpointPrivateAccess` answers at its
+private endpoint, as on EKS: the host name `<id>.gr7.<region>.eks.amazonaws.com` (under the Region's
+partition suffix), with the 32 hex characters of the cluster's OIDC issuer id, as EKS names an endpoint after its
+issuer's id. Floci's embedded DNS resolves it to the node's address in its subnet while the cluster's private access is
+on, for every client, as public DNS resolves a private endpoint's name on AWS ("resolved by public DNS servers to a
+private IP address from the VPC", [cluster endpoint access](https://docs.aws.amazon.com/eks/latest/userguide/cluster-endpoint.html));
+the API server answers on port 443 of that address, and its certificate names the host. So an instance or a pod in the
+cluster's VPC, or in a VPC peered with it whose route table routes to the cluster's (see
+[Traffic between peered VPCs](ec2.md#traffic-between-peered-vpcs)), reaches the API server by the endpoint's name
+when it resolves names through Floci's embedded DNS, as the containers Floci launches do.
+
+- **Which endpoint `describe-cluster` returns**: while private access is on, a caller in the cluster's VPC gets the
+  private endpoint, `https://<id>.gr7.<region>.eks.amazonaws.com`, whether public access is on or off. Every other
+  caller, a `kubectl` or Terraform on the Docker host among them, gets the endpoint published on the Docker host, as
+  before, even with public access off: on AWS such a caller couldn't reach a private-only cluster at all, and a stack
+  applied from the host keeps working. Floci tells the caller's VPC from the address its request comes from, as its
+  DNS does: an instance's, a task's or a cluster node's address in its subnet. A caller in a peered VPC gets the
+  published endpoint too, as whether its traffic reaches the node depends on both VPCs' routes; the private endpoint's
+  name resolves for it all the same, so a client there that routes to the cluster can use it. `CreateCluster` and
+  `DeleteCluster` answer the same way. CloudFormation's `Endpoint` attribute is the published endpoint, since a
+  stack's outputs are read from the host.
+- **When the cluster nodes don't resolve through Floci's DNS** (`floci.services.eks.embedded-dns: false`, or the
+  embedded DNS server not reachable on the EKS Docker network), every caller gets the published endpoint, since the
+  nodes and their pods couldn't resolve the private one. The check is the EKS network's: an ECS task or an instance
+  on another Docker network, where the server isn't reachable, is given the private endpoint all the same.
+- **When Floci can't tell the caller's VPC**, the caller gets the published endpoint:
+  - a workload no VPC source claims: a Lambda function, a CodeBuild or Batch job in the VPC, or an instance whose
+    start isn't confirmed yet;
+  - every caller when the address its request arrives from is a relay's: with TLS on (`floci.tls.enabled`), whose
+    front end passes no client address on; Floci running natively on Linux bound to loopback, which containers reach
+    through its bridge gateway relay; and Docker Desktop, whose containers reach the host through its gateway.
+- **Changing access**: `UpdateClusterConfig` (or a stack update or its rollback) that turns private access on or off
+  makes the name resolve, or stop resolving, at once, and the running node answer on port 443, or stop, within moments
+  (a caller in the VPC is given the private endpoint from the update on, so its first requests may come before the node
+  answers);
+  a node whose API server hasn't answered yet applies the access when its setup runs.
+- **Port 443 of the node**: on EKS the private endpoint has addresses of its own; on Floci it answers on the node's
+  address, so while private access is on, port 443 of that address is the API server's, and a `LoadBalancer` Service
+  that k3s's ServiceLB publishes on port 443 of the node isn't reached there.
+- **Not checked**: the cluster security group's rules on port 443. A node started by an earlier Floci, whose
+  certificate doesn't name the private endpoint, is replaced on Floci's next start while its private access is on;
+  until then a client checking the certificate refuses it.
+
 #### Connecting with `kubectl` (native AWS workflow)
 
 The standard AWS flow works end to end:

@@ -4,6 +4,7 @@ import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.AvailabilityZoneIds;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.AwsRegions;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.PaginatedResult;
 import io.floci.aws.core.common.Pagination;
@@ -11,6 +12,7 @@ import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.RequestScopes;
 import io.floci.aws.core.common.ReservedTags;
 import io.floci.aws.core.common.TagHandler;
+import io.floci.aws.core.common.dns.DnsClientVpcSource.ClientVpc;
 import io.floci.aws.core.common.docker.UserDataPipeline;
 import io.floci.aws.core.resource.ExplorerResource;
 import io.floci.aws.core.resource.ResourceProvider;
@@ -1351,8 +1353,10 @@ public class EksService implements TagHandler, ResourceProvider, Ec2InstanceLaun
         List<Update> updates = new ArrayList<>();
         String accountId = regionResolver.getAccountId();
         boolean[] saved = {false};
+        Cluster[] savedCluster = {null};
         saveClusterIfNotDeleting(accountId, clusterKey(cluster), current -> {
             saved[0] = true;
+            savedCluster[0] = current;
             ResourcesVpcConfig currentVpc = current.getResourcesVpcConfig();
             if (vpcChanged && currentVpc != null) {
                 List<UpdateParam> params = new ArrayList<>();
@@ -1423,6 +1427,11 @@ public class EksService implements TagHandler, ResourceProvider, Ec2InstanceLaun
             throw new AwsException("InvalidParameterException", "UpdateClusterConfig supports resourcesVpcConfig, "
                     + "deletionProtection, logging, accessConfig.authenticationMode, upgradePolicy.supportType and the EKS Auto Mode "
                     + "configuration only", 400);
+        }
+        if (endpointRequested && !finalPrivateAccess.equals(storedPrivate) && !config.services().eks().mock()
+                && clusterManager != null) {
+            // Its node answers the private endpoint, or stops, and its name resolves, or no longer.
+            clusterManager.endpointAccessChanged(savedCluster[0]);
         }
         if (nextAutoMode != null && StorageConfig.blockStorageOn(nextAutoMode.storage()) != blockStorageWasOn
                 && !config.services().eks().mock() && clusterManager != null && cluster.getContainerId() != null) {
@@ -1648,8 +1657,13 @@ public class EksService implements TagHandler, ResourceProvider, Ec2InstanceLaun
     public synchronized void restoreClusterConfig(String name, ResourcesVpcConfig endpoint, Logging logging,
                                                   String authenticationMode, UpgradePolicy upgradePolicy) {
         Cluster cluster = requireClusterInRequestRegion(name);
+        Cluster[] privateAccessChanged = {null};
         saveClusterIfNotDeleting(regionResolver.getAccountId(), clusterKey(cluster), current -> {
             if (endpoint != null && current.getResourcesVpcConfig() != null) {
+                if (Boolean.TRUE.equals(current.getResourcesVpcConfig().getEndpointPrivateAccess())
+                        != Boolean.TRUE.equals(endpoint.getEndpointPrivateAccess())) {
+                    privateAccessChanged[0] = current;
+                }
                 current.getResourcesVpcConfig().setEndpointPublicAccess(endpoint.getEndpointPublicAccess());
                 current.getResourcesVpcConfig().setEndpointPrivateAccess(endpoint.getEndpointPrivateAccess());
                 current.getResourcesVpcConfig().setPublicAccessCidrs(endpoint.getPublicAccessCidrs());
@@ -1671,6 +1685,9 @@ public class EksService implements TagHandler, ResourceProvider, Ec2InstanceLaun
                 current.setUpgradePolicy(upgradePolicy);
             }
         });
+        if (privateAccessChanged[0] != null && !config.services().eks().mock() && clusterManager != null) {
+            clusterManager.endpointAccessChanged(privateAccessChanged[0]);
+        }
     }
 
     /**
@@ -1808,6 +1825,61 @@ public class EksService implements TagHandler, ResourceProvider, Ec2InstanceLaun
             shown.setResourcesVpcConfig(v);
         }
         return shown;
+    }
+
+    /**
+     * The host name of the cluster's private endpoint, {@code <id>.gr7.<region>.eks.<dnsSuffix>}, with the 32 hex
+     * characters of its OIDC issuer's id, as EKS names an endpoint after the id its issuer carries. Floci's DNS
+     * resolves it to the cluster's address in its VPC (see {@link EksClusterManager#resolveAuthoritative}). Empty for a
+     * cluster without an issuer.
+     */
+    public static Optional<String> privateEndpointHost(Cluster cluster) {
+        String issuer = cluster.getIdentity() == null || cluster.getIdentity().getOidc() == null
+                ? null : cluster.getIdentity().getOidc().getIssuer();
+        if (issuer == null || cluster.getArn() == null) {
+            return Optional.empty();
+        }
+        String id = issuer.substring(issuer.lastIndexOf('/') + 1);
+        String region = AwsArnUtils.regionOrDefault(cluster.getArn(), null);
+        if (id.isEmpty() || region == null) {
+            return Optional.empty();
+        }
+        return Optional.of(id + ".gr7." + region + ".eks." + AwsRegions.dnsSuffixFor(region));
+    }
+
+    /**
+     * The cluster's private endpoint, {@code https://<privateEndpointHost>}, while private access is on and its node
+     * has an address in its VPC; empty for a cluster not started yet, or a node outside its VPC, which answers none.
+     */
+    public static Optional<String> privateEndpoint(Cluster cluster) {
+        ResourcesVpcConfig vpc = cluster.getResourcesVpcConfig();
+        String nodeAddress = cluster.getNodePrivateIp();
+        if (cluster.getEndpoint() == null || vpc == null || !Boolean.TRUE.equals(vpc.getEndpointPrivateAccess())
+                || nodeAddress == null || nodeAddress.isBlank()) {
+            return Optional.empty();
+        }
+        return privateEndpointHost(cluster).map(host -> "https://" + host);
+    }
+
+    /**
+     * The endpoint {@code caller} is given: the private endpoint ({@link #privateEndpoint}) when it is in the
+     * cluster's VPC, whose clients reach the node's address; else the endpoint Floci publishes on the Docker host,
+     * which every other client reaches, public access on or off. A caller no VPC source claims, the Docker host among
+     * them, gets the published one. A caller in a peered VPC does too: whether Floci's data plane carries its traffic
+     * to the node depends on the routes of both VPCs' subnets, and the private endpoint's name resolves for it all
+     * the same.
+     */
+    public static String reportedEndpoint(Cluster cluster, Optional<ClientVpc> caller) {
+        Optional<String> privateEndpoint = privateEndpoint(cluster);
+        if (privateEndpoint.isPresent() && caller.isPresent() && cluster.getArn() != null) {
+            AwsArnUtils.Arn arn = AwsArnUtils.parse(cluster.getArn());
+            ClientVpc from = caller.orElseThrow();
+            if (arn.accountId().equals(from.accountId()) && arn.region().equals(from.region())
+                    && from.vpcId().equals(cluster.getResourcesVpcConfig().getVpcId())) {
+                return privateEndpoint.get();
+            }
+        }
+        return cluster.getEndpoint();
     }
 
     /** The cluster {@code name} in the request's Region. */
