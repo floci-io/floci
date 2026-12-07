@@ -940,6 +940,37 @@ class CognitoOAuthTokenIntegrationTest {
                 .body("token_type", equalTo("Bearer"));
     }
 
+    /**
+     * AWS merges the body and the query string, and a parameter present in both takes its body value.
+     * A valid grant spread across the two sources is what proves the merge: reading only one source
+     * would answer invalid_request, and letting the query win would refuse a token the body names.
+     */
+    @Test
+    @Order(45)
+    void tokenParametersMergeAcrossBodyAndQueryWithTheBodyWinning() throws Exception {
+        SignedInUser user = signIn(poolId);
+
+        given()
+            .formParam("grant_type", "refresh_token")
+            .formParam("client_id", user.clientId())
+            .queryParam("refresh_token", user.refreshToken())
+        .when()
+            .post("/cognito-idp/oauth2/token")
+        .then()
+            .statusCode(200)
+            .body("token_type", equalTo("Bearer"));
+
+        given()
+            .formParam("grant_type", "refresh_token")
+            .formParam("client_id", user.clientId())
+            .formParam("refresh_token", user.refreshToken())
+            .queryParam("refresh_token", "not-a-refresh-token")
+        .when()
+            .post("/cognito-idp/oauth2/token")
+        .then()
+            .statusCode(200)
+            .body("token_type", equalTo("Bearer"));
+    }
     private static String confidentialRefreshToken(String confidentialId, String secret) throws Exception {
         String username = "confidential-" + System.nanoTime();
         cognitoAction("AdminCreateUser", """
