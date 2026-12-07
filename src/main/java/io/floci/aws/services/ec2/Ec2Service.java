@@ -5801,6 +5801,42 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
      */
     List<Reservation> describeInstances(String region, List<String> instanceIds,
                                         List<Map.Entry<String, List<String>>> filters, boolean includeManaged) {
+        return groupIntoReservations(matchingInstances(region, instanceIds, filters, includeManaged));
+    }
+
+    private static final int DESCRIBE_INSTANCES_MIN_MAX_RESULTS = 5;
+    private static final int DESCRIBE_INSTANCES_MAX_MAX_RESULTS = 1000;
+
+    /**
+     * The paginated form. {@code MaxResults} counts instances, and a reservation whose instances span a page
+     * boundary is returned on both pages with the same reservation ID. {@code MaxResults} cannot be combined
+     * with instance IDs, and AWS refuses a value below 5.
+     */
+    PaginatedResult<Reservation> describeInstances(String region, List<String> instanceIds,
+                                                   List<Map.Entry<String, List<String>>> filters,
+                                                   boolean includeManaged, Integer maxResults, String nextToken) {
+        if (maxResults == null && nextToken == null) {
+            return new PaginatedResult<>(describeInstances(region, instanceIds, filters, includeManaged), null);
+        }
+        if (maxResults != null && !instanceIds.isEmpty()) {
+            throw new AwsException("InvalidParameterCombination",
+                    "The parameter instancesSet cannot be used with the parameter maxResults", 400);
+        }
+        if (maxResults != null && maxResults < DESCRIBE_INSTANCES_MIN_MAX_RESULTS) {
+            throw new AwsException("InvalidParameterValue", "Value ( " + maxResults
+                    + " ) for parameter maxResults is invalid. Expecting a value greater than "
+                    + DESCRIBE_INSTANCES_MIN_MAX_RESULTS + ".", 400);
+        }
+        PaginatedResult<Instance> page = Pagination.paginate(
+                matchingInstances(region, instanceIds, filters, includeManaged), Instance::getInstanceId,
+                maxResults == null ? Integer.MAX_VALUE : Math.min(maxResults, DESCRIBE_INSTANCES_MAX_MAX_RESULTS),
+                nextToken, "ec2-instances",
+                token -> new AwsException("InvalidParameterValue", "Invalid NextToken", 400));
+        return new PaginatedResult<>(groupIntoReservations(page.items()), page.nextToken());
+    }
+
+    private List<Instance> matchingInstances(String region, List<String> instanceIds,
+                                             List<Map.Entry<String, List<String>>> filters, boolean includeManaged) {
         ensureDefaultResources(region);
         if (!instanceIds.isEmpty()) {
             for (String id : instanceIds) {
@@ -5831,7 +5867,10 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
                 .filter(i -> includeManaged || !instanceIds.isEmpty() || !hiddenManaged(i))
                 .filter(i -> matchesFilters(i, filters, region))
                 .collect(Collectors.toList());
+        return matched;
+    }
 
+    private List<Reservation> groupIntoReservations(List<Instance> matched) {
         // An instance without a stored reservation (one Floci did not launch) keeps a stable id of its own
         Map<String, Reservation> reservationMap = new LinkedHashMap<>();
         String ownerAccountId = callerAccountId();

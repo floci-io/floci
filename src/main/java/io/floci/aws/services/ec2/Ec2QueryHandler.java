@@ -1507,8 +1507,12 @@ public class Ec2QueryHandler {
     private Response handleDescribeInstances(MultivaluedMap<String, String> p, String region) {
         List<String> ids = getList(p, "InstanceId");
         List<Map.Entry<String, List<String>>> filters = getFiltersList(p);
-        List<Reservation> reservations = service.describeInstances(region, ids, filters,
-                includeManagedResources(p));
+        String maxResults = p.getFirst("MaxResults");
+        PaginatedResult<Reservation> page = service.describeInstances(region, ids, filters,
+                includeManagedResources(p),
+                maxResults == null || maxResults.isEmpty() ? null : parseIntParam(p, "MaxResults", 0),
+                p.getFirst("NextToken"));
+        List<Reservation> reservations = page.items();
 
         XmlBuilder xml = new XmlBuilder()
                 .start("DescribeInstancesResponse", AwsNamespaces.EC2)
@@ -1530,7 +1534,11 @@ public class Ec2QueryHandler {
             }
             xml.end("instancesSet").end("item");
         }
-        xml.end("reservationSet").end("DescribeInstancesResponse");
+        xml.end("reservationSet");
+        if (page.nextToken() != null) {
+            xml.elem("nextToken", page.nextToken());
+        }
+        xml.end("DescribeInstancesResponse");
         return xmlResponse(xml.build());
     }
 

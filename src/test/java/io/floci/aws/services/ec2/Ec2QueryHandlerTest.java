@@ -3,6 +3,7 @@ package io.floci.aws.services.ec2;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.AwsPartition;
+import io.floci.aws.core.common.PaginatedResult;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.services.ec2.model.BlockDeviceMapping;
 import io.floci.aws.services.ec2.model.EbsBlockDevice;
@@ -746,7 +747,8 @@ class Ec2QueryHandlerTest {
         node.getNetworkInterfaces().add(eni);
         Reservation reservation = new Reservation();
         reservation.setInstances(List.of(node));
-        when(service.describeInstances(eq("us-east-1"), anyList(), anyList(), anyBoolean())).thenReturn(List.of(reservation));
+        when(service.describeInstances(eq("us-east-1"), anyList(), anyList(), anyBoolean(), isNull(), isNull()))
+                .thenReturn(new PaginatedResult<>(List.of(reservation), null));
 
         String prefixSet = "<ipv4PrefixSet><item><ipv4Prefix>10.60.0.224/28</ipv4Prefix></item>"
                 + "<item><ipv4Prefix>10.60.0.208/28</ipv4Prefix></item></ipv4PrefixSet>";
