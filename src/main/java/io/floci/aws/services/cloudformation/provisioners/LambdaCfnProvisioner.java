@@ -293,20 +293,12 @@ public class LambdaCfnProvisioner implements CfnResourceProvisioner {
         if (recursiveLoop != null) {
             LambdaService.validateRecursiveLoop(recursiveLoop);
         }
-        Integer reservedConcurrentExecutions = null;
-        String reserved = ctx.resolveOptional(props, "ReservedConcurrentExecutions");
-        if (reserved != null) {
-            try {
-                reservedConcurrentExecutions = Integer.parseInt(reserved);
-            } catch (NumberFormatException ignored) {
-                throw new AwsException("InvalidParameterValueException",
-                        "ReservedConcurrentExecutions must be an integer", 400);
-            }
-        }
+        // An Fn::If that picks AWS::NoValue leaves the property out, so the function is unreserved.
+        Integer reservedConcurrentExecutions = ctx.resolveOptionalInt(props, "ReservedConcurrentExecutions");
 
         types.finish();
         return new LambdaDesiredState(functionName, hasExplicitName, packageType, durableReplacement,
-                createRequest, code, configRequest, tags, props != null && props.has("ReservedConcurrentExecutions"),
+                createRequest, code, configRequest, tags, reservedConcurrentExecutions != null,
                 reservedConcurrentExecutions, recursiveLoop);
     }
 

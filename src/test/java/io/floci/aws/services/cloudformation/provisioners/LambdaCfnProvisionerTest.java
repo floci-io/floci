@@ -402,6 +402,66 @@ class LambdaCfnProvisionerTest {
         verify(lambda, never()).deleteFunctionCodeSigningConfig(anyString(), anyString());
     }
 
+    @Test
+    void reservedConcurrencyFromTheTemplateIsAppliedOnCreate() {
+        when(lambda.createFunction(eq(REGION), anyMap())).thenReturn(lambdaFunction("my-fn"));
+
+        provisioner.provision(function(null), props("my-fn").put("ReservedConcurrentExecutions", 50), ctx());
+
+        verify(lambda).putFunctionConcurrency(REGION, "my-fn", 50);
+    }
+
+    @Test
+    void reservedConcurrencyLeftOutByNoValueCreatesAnUnreservedFunction() {
+        when(lambda.createFunction(eq(REGION), anyMap())).thenReturn(lambdaFunction("my-fn"));
+        ObjectNode props = props("my-fn");
+        ProvisionContext ctx = noValueCtx(props, "ReservedConcurrentExecutions");
+
+        provisioner.provision(function(null), props, ctx);
+
+        verify(lambda).createFunction(eq(REGION), anyMap());
+        verify(lambda, never()).putFunctionConcurrency(anyString(), anyString(), any());
+    }
+
+    @Test
+    void reservedConcurrencyLeftOutByNoValueRemovesTheReservationOnUpdate() {
+        stubInPlaceUpdate("my-fn", Map.of()).setReservedConcurrentExecutions(50);
+        ObjectNode props = props("my-fn");
+        ProvisionContext update = updateCtx("my-fn");
+        noValueIf(update.engine(), props, "ReservedConcurrentExecutions");
+
+        provisioner.provision(function("my-fn"), props, update);
+
+        verify(lambda).deleteFunctionConcurrency(REGION, "my-fn");
+        verify(lambda, never()).putFunctionConcurrency(anyString(), anyString(), any());
+    }
+
+    @Test
+    void blankReservedConcurrencyWrittenIntoTheTemplateIsRejected() {
+        AwsException error = assertThrows(AwsException.class, () -> provisioner.provision(function(null),
+                props("my-fn").put("ReservedConcurrentExecutions", ""), ctx()));
+
+        assertEquals("Value of property ReservedConcurrentExecutions must be an integer.", error.getMessage());
+        verify(lambda, never()).createFunction(anyString(), anyMap());
+    }
+
+    private ProvisionContext noValueCtx(ObjectNode props, String property) {
+        ProvisionContext ctx = ctx();
+        noValueIf(ctx.engine(), props, property);
+        return ctx;
+    }
+
+    /**
+     * Sets {@code property} to {@code Fn::If [cond, 50, AWS::NoValue]} with the condition false: the
+     * real engine resolves that branch to blank, which the stub reproduces.
+     */
+    private void noValueIf(CloudFormationTemplateEngine engine, ObjectNode props, String property) {
+        ObjectNode ifNode = props.putObject(property);
+        ifNode.putArray("Fn::If").add("HasReservation").add(50)
+                .add(mapper.createObjectNode().put("Ref", "AWS::NoValue"));
+        when(engine.resolve(ifNode)).thenReturn("");
+    }
+
     @SuppressWarnings("unchecked")
     private Map<String, Object> capturedCreateRequest() {
         ArgumentCaptor<Map<String, Object>> request = ArgumentCaptor.forClass(Map.class);
