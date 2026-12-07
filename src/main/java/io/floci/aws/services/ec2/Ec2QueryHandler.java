@@ -217,9 +217,8 @@ public class Ec2QueryHandler {
                         handleDescribeTransitGatewayPeeringAttachments(params, region);
                 case "AcceptTransitGatewayPeeringAttachment" ->
                         handleAcceptTransitGatewayPeeringAttachment(params, region);
-                case "DeleteTransitGatewayPeeringAttachment" -> peeringAttachmentResponse(
-                        "DeleteTransitGatewayPeeringAttachmentResponse", service.deleteTransitGatewayPeeringAttachment(
-                                region, params.getFirst("TransitGatewayAttachmentId")));
+                case "DeleteTransitGatewayPeeringAttachment" ->
+                        handleDeleteTransitGatewayPeeringAttachment(params, region);
                 // Transit Gateway route tables, associations, propagations and routes
                 case "CreateTransitGatewayRouteTable" -> handleCreateTransitGatewayRouteTable(params, region);
                 case "DescribeTransitGatewayRouteTables" ->
@@ -3020,11 +3019,16 @@ public class Ec2QueryHandler {
     }
 
     private Response handleCreateTransitGateway(MultivaluedMap<String, String> p, String region) {
+        TransitGatewayOptions options = parseTransitGatewayOptions(p, "Options");
+        List<Tag> gatewayTags = parseTagsForResource(p, "transit-gateway");
+        // An option that isn't a number is refused first; options the real call refuses (an Amazon side ASN out
+        // of range) are answered with DryRunOperation, as AWS answers them (measured in us-east-1).
+        checkDryRun(p);
         TransitGateway gateway = service.createTransitGateway(
                 region,
                 p.getFirst("Description"),
-                parseTransitGatewayOptions(p, "Options"),
-                parseTagsForResource(p, "transit-gateway"));
+                options,
+                gatewayTags);
         XmlBuilder xml = new XmlBuilder()
                 .start("CreateTransitGatewayResponse", AwsNamespaces.EC2)
                 .elem("requestId", UUID.randomUUID().toString())
@@ -3049,11 +3053,15 @@ public class Ec2QueryHandler {
     }
 
     private Response handleModifyTransitGateway(MultivaluedMap<String, String> p, String region) {
+        TransitGatewayOptions options = parseTransitGatewayOptions(p, "Options");
+        // An option that isn't a number is refused first; an unknown or malformed gateway is answered with
+        // DryRunOperation, as AWS answers it (measured in us-east-1).
+        checkDryRun(p, "TransitGatewayId");
         TransitGateway gateway = service.modifyTransitGateway(
                 region,
                 p.getFirst("TransitGatewayId"),
                 p.getFirst("Description"),
-                parseTransitGatewayOptions(p, "Options"),
+                options,
                 getList(p, "Options.AddTransitGatewayCidrBlocks"),
                 getList(p, "Options.RemoveTransitGatewayCidrBlocks"));
         XmlBuilder xml = new XmlBuilder()
@@ -3099,7 +3107,8 @@ public class Ec2QueryHandler {
                 p.getFirst("VpcId"),
                 getList(p, "SubnetIds"),
                 parseVpcAttachmentOptions(p),
-                parseTagsForResource(p, "transit-gateway-attachment"));
+                parseTagsForResource(p, "transit-gateway-attachment"),
+                dryRun(p));
         XmlBuilder xml = new XmlBuilder()
                 .start("CreateTransitGatewayVpcAttachmentResponse", AwsNamespaces.EC2)
                 .elem("requestId", UUID.randomUUID().toString())
@@ -3174,6 +3183,8 @@ public class Ec2QueryHandler {
     }
 
     private Response handleModifyTransitGatewayVpcAttachment(MultivaluedMap<String, String> p, String region) {
+        // An unknown attachment is answered with DryRunOperation, as AWS answers it (measured in us-east-1).
+        checkDryRun(p, "TransitGatewayAttachmentId");
         TransitGatewayVpcAttachment attachment = service.modifyTransitGatewayVpcAttachment(
                 region,
                 p.getFirst("TransitGatewayAttachmentId"),
@@ -3191,6 +3202,9 @@ public class Ec2QueryHandler {
     }
 
     private Response handleDeleteTransitGatewayVpcAttachment(MultivaluedMap<String, String> p, String region) {
+        // An unknown or malformed attachment is answered with DryRunOperation, as AWS answers it (measured in
+        // us-east-1).
+        checkDryRun(p, "TransitGatewayAttachmentId");
         TransitGatewayVpcAttachment attachment = service.deleteTransitGatewayVpcAttachment(
                 region, p.getFirst("TransitGatewayAttachmentId"));
         XmlBuilder xml = new XmlBuilder()
@@ -3204,6 +3218,10 @@ public class Ec2QueryHandler {
     }
 
     private Response handleCreateTransitGatewayPeeringAttachment(MultivaluedMap<String, String> p, String region) {
+        List<Tag> attachmentTags = parseTagsForResource(p, "transit-gateway-attachment");
+        // In the real call's order, a missing member, then a malformed gateway, is refused first; an unknown one
+        // is answered with DryRunOperation, as AWS answers it (measured in us-east-1).
+        checkDryRunOfAWellFormedGateway(p, "PeerTransitGatewayId", "PeerAccountId", "PeerRegion", "TransitGatewayId");
         return peeringAttachmentResponse("CreateTransitGatewayPeeringAttachmentResponse",
                 service.createTransitGatewayPeeringAttachment(region,
                         p.getFirst("TransitGatewayId"),
@@ -3211,7 +3229,7 @@ public class Ec2QueryHandler {
                         p.getFirst("PeerAccountId"),
                         p.getFirst("PeerRegion"),
                         p.getFirst("Options.DynamicRouting"),
-                        parseTagsForResource(p, "transit-gateway-attachment")));
+                        attachmentTags));
     }
 
     private Response handleAcceptTransitGatewayPeeringAttachment(MultivaluedMap<String, String> p, String region) {
@@ -3279,10 +3297,35 @@ public class Ec2QueryHandler {
         return options;
     }
 
+    private Response handleDeleteTransitGatewayPeeringAttachment(MultivaluedMap<String, String> p, String region) {
+        // An unknown attachment is answered with DryRunOperation, as AWS answers it (measured in us-east-1).
+        checkDryRun(p, "TransitGatewayAttachmentId");
+        return peeringAttachmentResponse("DeleteTransitGatewayPeeringAttachmentResponse",
+                service.deleteTransitGatewayPeeringAttachment(region, p.getFirst("TransitGatewayAttachmentId")));
+    }
+
+    /**
+     * As {@link #checkDryRun(MultivaluedMap, String...)}; a dry run also refuses a malformed {@code TransitGatewayId}
+     * once the required members are given, as AWS refuses it before it answers. The real call checks the same in its
+     * own lookup.
+     */
+    private static void checkDryRunOfAWellFormedGateway(MultivaluedMap<String, String> p, String... required) {
+        if (dryRun(p)) {
+            for (String name : required) {
+                requiredParam(p, name);
+            }
+            Ec2Service.requireWellFormedTransitGatewayId(p.getFirst("TransitGatewayId"));
+            throw Ec2Service.dryRunOperation();
+        }
+    }
+
     private Response handleCreateTransitGatewayRouteTable(MultivaluedMap<String, String> p, String region) {
+        List<Tag> routeTableTags = parseTagsForResource(p, "transit-gateway-route-table");
+        // A missing, then a malformed, gateway is refused first; an unknown one is answered with DryRunOperation,
+        // as AWS answers it (measured in us-east-1).
+        checkDryRunOfAWellFormedGateway(p, "TransitGatewayId");
         TransitGatewayRouteTable routeTable = service.createTransitGatewayRouteTable(
-                region, p.getFirst("TransitGatewayId"),
-                parseTagsForResource(p, "transit-gateway-route-table"));
+                region, p.getFirst("TransitGatewayId"), routeTableTags);
         XmlBuilder xml = new XmlBuilder()
                 .start("CreateTransitGatewayRouteTableResponse", AwsNamespaces.EC2)
                 .elem("requestId", UUID.randomUUID().toString())
@@ -3308,6 +3351,9 @@ public class Ec2QueryHandler {
     }
 
     private Response handleDeleteTransitGatewayRouteTable(MultivaluedMap<String, String> p, String region) {
+        // An unknown or malformed route table is answered with DryRunOperation, as AWS answers it (measured in
+        // us-east-1).
+        checkDryRun(p, "TransitGatewayRouteTableId");
         TransitGatewayRouteTable routeTable = service.deleteTransitGatewayRouteTable(
                 region, p.getFirst("TransitGatewayRouteTableId"));
         XmlBuilder xml = new XmlBuilder()
@@ -3334,6 +3380,9 @@ public class Ec2QueryHandler {
     }
 
     private Response handleDisassociateTransitGatewayRouteTable(MultivaluedMap<String, String> p, String region) {
+        // An unknown route table or attachment is answered with DryRunOperation, as AWS answers it (measured in
+        // us-east-1).
+        checkDryRun(p, "TransitGatewayRouteTableId", "TransitGatewayAttachmentId");
         String routeTableId = p.getFirst("TransitGatewayRouteTableId");
         TransitGatewayVpcAttachment attachment = service.disassociateTransitGatewayRouteTable(
                 region, routeTableId, p.getFirst("TransitGatewayAttachmentId"));
@@ -3365,6 +3414,9 @@ public class Ec2QueryHandler {
 
     private Response handleEnableTransitGatewayRouteTablePropagation(
             MultivaluedMap<String, String> p, String region) {
+        // An unknown route table or attachment is answered with DryRunOperation, as AWS answers it (measured in
+        // us-east-1).
+        checkDryRun(p, "TransitGatewayRouteTableId");
         TransitGatewayRouteTablePropagation propagation = service.enableTransitGatewayRouteTablePropagation(
                 region, p.getFirst("TransitGatewayRouteTableId"), p.getFirst("TransitGatewayAttachmentId"));
         return xmlResponse(new XmlBuilder()
@@ -3419,6 +3471,9 @@ public class Ec2QueryHandler {
     }
 
     private Response handleReplaceTransitGatewayRoute(MultivaluedMap<String, String> p, String region) {
+        // An unknown route table or a malformed destination is answered with DryRunOperation, as AWS answers it
+        // (measured in us-east-1).
+        checkDryRun(p, "TransitGatewayRouteTableId", "DestinationCidrBlock");
         TransitGatewayRoute route = service.replaceTransitGatewayRoute(
                 region,
                 p.getFirst("TransitGatewayRouteTableId"),
@@ -3433,6 +3488,9 @@ public class Ec2QueryHandler {
     }
 
     private Response handleDeleteTransitGatewayRoute(MultivaluedMap<String, String> p, String region) {
+        // An unknown route table or a malformed destination is answered with DryRunOperation, as AWS answers it
+        // (measured in us-east-1).
+        checkDryRun(p, "TransitGatewayRouteTableId", "DestinationCidrBlock");
         TransitGatewayRoute route = service.deleteTransitGatewayRoute(
                 region, p.getFirst("TransitGatewayRouteTableId"), p.getFirst("DestinationCidrBlock"));
         return xmlResponse(new XmlBuilder()
