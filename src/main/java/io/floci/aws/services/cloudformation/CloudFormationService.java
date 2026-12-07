@@ -3225,9 +3225,8 @@ public class CloudFormationService implements ResourceProvider {
                     : deploymentEngine(stack, region, accountId, previousParams, startPhysicalIds,
                             startResourceAttrs, previousConditions, templateMappings(previousTemplate),
                             parameterTypes(previousTemplate), previousTemplate.path("Resources"));
-
-            rollbackDeployment = previousEngine == null ? null : new RollbackDeployment(previousResources,
-                    previousEngine, resources, engineFor.apply(physicalIds, resourceAttrs), comparedProperties);
+            rollbackDeployment = previousEngine == null ? null : new RollbackDeployment(previousResources, resources,
+                    comparedProperties, previousEngine, engineFor.apply(physicalIds, resourceAttrs));
 
             StackResource failedResource = null;
             if (resources.isObject()) {
@@ -3407,15 +3406,14 @@ public class CloudFormationService implements ResourceProvider {
                             dispatcher.mergeFailedUpdateResourceTracking(previousResource, resource);
                             String rollbackFailure = resource.getAttributes().get(
                                     CfnRollback.UPDATE_ROLLBACK_FAILURE_ATTR);
-                            if (rollbackFailure == null && !canRestorePreviousProperties(
-                                    previousResource, resource, rollbackDeployment)) {
+                            if (rollbackFailure == null) {
                                 // The rollback walker must know this resource is already restored;
                                 // otherwise an earlier UPDATE_COMPLETE status looks like an
                                 // unhandled mutation and incorrectly becomes ROLLBACK_FAILED.
                                 previousResource.getAttributes().put(
                                         CfnRollback.UPDATE_ROLLBACK_RESTORED_ATTR,
                                         "true");
-                            } else if (rollbackFailure != null) {
+                            } else {
                                 // Restoration was attempted eagerly by the provisioner but did not
                                 // complete. Carry that failure onto the committed resource so the
                                 // rollback walker reports UPDATE_ROLLBACK_FAILED rather than claiming
@@ -4103,16 +4101,16 @@ public class CloudFormationService implements ResourceProvider {
         persistStack(stack);
     }
 
-    record RollbackDeployment(JsonNode previousResources, CloudFormationTemplateEngine previousEngine,
-                              JsonNode attemptedResources, CloudFormationTemplateEngine attemptedEngine,
-                              Map<String, JsonNode[]> comparedProperties) {}
+    record RollbackDeployment(JsonNode previousResources, JsonNode attemptedResources, Map<String, JsonNode[]> comparedProperties,
+                              CloudFormationTemplateEngine previousEngine, CloudFormationTemplateEngine attemptedEngine) {}
 
+    /** Resolving a dynamic reference again could target another resource or restore a newer value. */
     private boolean canRestorePreviousProperties(StackResource previous, StackResource resource, RollbackDeployment deployment) {
-        String type = resource.getResourceType();
-        return deployment != null && dispatcher.rollsBackByPreviousProperties(type)
-                && type.equals(JsonNodes.asText(deployment.previousResources().path(resource.getLogicalId()).path("Type")))
+        return deployment != null && "UPDATE_COMPLETE".equals(resource.getStatus())
+                && resource.getResourceType().equals(previous.getResourceType()) && dispatcher.rollsBackByPreviousProperties(previous)
                 && ProvisionContext.isUpdate(previous.getPhysicalId()) && previous.getPhysicalId().equals(resource.getPhysicalId())
-                && !CfnResourceDispatcher.isStub(previous.getPhysicalId(), previous.getAttributes());
+                && !CfnDynamicReferences.holdsDynamicReference(deployment.previousResources()
+                        .path(resource.getLogicalId()).path("Properties").toString());
     }
 
     private boolean restoreByPreviousProperties(Stack stack, StackResource resource, StackResource previous,
@@ -4127,8 +4125,8 @@ public class CloudFormationService implements ResourceProvider {
         JsonNode[] compared = deployment.comparedProperties().get(id);
         PropertyChanges changes = PropertyChanges.between(type, true, attempted, props,
                 compared == null ? null : compared[1], compared == null ? null : compared[0], false);
-        StackResource result = dispatcher.provision(id, type, props.isMissingNode() ? null : props, deployment.previousEngine(),
-                region, ownerAccount(stack), stack.getStackName(), previous.getPhysicalId(), previous.getAttributes(),
+        StackResource result = dispatcher.provisionPreviousProperties(previous, props.isMissingNode() ? null : props,
+                deployment.previousEngine(), region, ownerAccount(stack), stack.getStackName(),
                 event -> addEvent(stack, id, event.getPhysicalResourceId(), type,
                         event.getResourceStatus(), event.getResourceStatusReason()),
                 attempted, changes, stack.getDelegatedRoleBoundaryArn(), deployment.attemptedEngine());
