@@ -1097,6 +1097,45 @@ CLUSTER_ARN 'arn:aws:kafka:us-east-1:123456789012:cluster/my-cluster/00000000-00
 - `CREATE EXTERNAL SCHEMA` inside an explicit transaction fails with SQLSTATE `0A000`, and `DROP SCHEMA` with `25001`, because the schema registration is not part of the PostgreSQL transaction.
 - `DROP EXTERNAL DATABASE` and dropping several schemas in one statement are outside this implementation.
 
+### Federated external schemas over PostgreSQL and MySQL
+
+A federated external schema maps a local schema to a database on RDS or Aurora PostgreSQL, or on RDS or Aurora
+MySQL.
+
+```sql
+CREATE EXTERNAL SCHEMA [IF NOT EXISTS] apg
+FROM POSTGRES
+DATABASE 'orders' [SCHEMA 'sales']
+URI 'my-cluster.cluster-abc.us-east-1.rds.amazonaws.com' [PORT 5432]
+IAM_ROLE 'arn:aws:iam::123456789012:role/FederatedRole'
+SECRET_ARN 'arn:aws:secretsmanager:us-east-1:123456789012:secret:pg-AbCdEf';
+
+CREATE EXTERNAL SCHEMA [IF NOT EXISTS] ams
+FROM MYSQL
+DATABASE 'shop'
+URI 'my-cluster.cluster-abc.us-east-1.rds.amazonaws.com' [PORT 3306]
+IAM_ROLE 'arn:aws:iam::123456789012:role/FederatedRole'
+SECRET_ARN 'arn:aws:secretsmanager:us-east-1:123456789012:secret:my-AbCdEf';
+```
+
+`CREATE EXTERNAL SCHEMA` creates a local PostgreSQL schema, remembers the source, and lists the schema in
+`svv_external_schemas` with `eskind` 3 for PostgreSQL or 8 for MySQL, the source database in `databasename`, and
+`SCHEMA`, `URI`, `PORT`, `IAM_ROLE` and `SECRET_ARN` in `esoptions`. `SCHEMA` defaults to `public` and `PORT` to
+5432 on PostgreSQL or 3306 on MySQL. `DROP SCHEMA [IF EXISTS] apg [CASCADE | RESTRICT]` removes the local schema,
+its metadata row and its registration.
+
+- Federated schemas are catalog only for now: a query that reads a table of the schema is refused with SQLSTATE
+  `0A000`.
+- The schema is read only. A write or DDL that targets one of its relations (`INSERT`, `UPDATE`, `DELETE`,
+  `TRUNCATE`, `CREATE TABLE apg.t`, `CREATE EXTERNAL TABLE`, `ALTER TABLE ... SET SCHEMA apg`) and
+  `ALTER SCHEMA apg ...` are refused with SQLSTATE `0A000`.
+- `DATABASE`, `URI`, `IAM_ROLE` and `SECRET_ARN` are required. `SCHEMA` on a MySQL schema, a missing or
+  duplicated clause, and a `PORT` outside 1 to 65535 fail with SQLSTATE `42601`. `IAM_ROLE DEFAULT` is refused
+  with `0A000`.
+- The role, the secret and the endpoint are not checked when the schema is created.
+- `CREATE EXTERNAL SCHEMA` inside an explicit transaction fails with SQLSTATE `0A000`, and `DROP SCHEMA` with
+  `25001`, because the schema registration is not part of the PostgreSQL transaction.
+
 ### Streaming materialized views
 
 A streaming materialized view reads one stream of a Kinesis external schema, and `REFRESH` loads what the

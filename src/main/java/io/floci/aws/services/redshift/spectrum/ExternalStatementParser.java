@@ -23,6 +23,10 @@ public class ExternalStatementParser {
     private static final String NAME = "(\"(?:\"\"|[^\"])+\"|[^.;,\\s\"()]+)";
     private static final Pattern CREATE_MSK_SCHEMA_HEAD = Pattern.compile(
             "(?is)^\\s*CREATE\\s+EXTERNAL\\s+SCHEMA\\s+(IF\\s+NOT\\s+EXISTS\\s+)?" + NAME + "\\s+FROM\\s+MSK\\b(.*?)\\s*;?\\s*$");
+    private static final Pattern CREATE_FEDERATED_SCHEMA_HEAD = Pattern.compile(
+            "(?is)^\\s*CREATE\\s+EXTERNAL\\s+SCHEMA\\s+(IF\\s+NOT\\s+EXISTS\\s+)?" + NAME
+                    + "\\s+FROM\\s+(POSTGRES|MYSQL)\\b(.*?)\\s*;?\\s*$");
+    private static final String DEFAULT_FEDERATED_SCHEMA = "public";
     private static final Pattern CREATE_FUNCTION_HEAD = Pattern.compile(
             "(?is)^\\s*CREATE\\s+(OR\\s+REPLACE\\s+)?EXTERNAL\\s+FUNCTION\\s+" + NAME + "(?:\\s*\\.\\s*" + NAME + ")?\\s*\\(");
     private static final Pattern DROP_FUNCTION = Pattern.compile(
@@ -79,6 +83,11 @@ public class ExternalStatementParser {
         Matcher msk = CREATE_MSK_SCHEMA_HEAD.matcher(viewText);
         if (msk.matches()) {
             return Optional.of(parseMskSchema(identifier(msk.group(2)), msk.group(1) != null, msk.group(3)));
+        }
+        Matcher federated = CREATE_FEDERATED_SCHEMA_HEAD.matcher(viewText);
+        if (federated.matches()) {
+            return Optional.of(parseFederatedSchema(identifier(federated.group(2)), federated.group(1) != null,
+                    FederatedEngine.valueOf(federated.group(3).toUpperCase(Locale.ROOT)), federated.group(4)));
         }
         Matcher createFunction = CREATE_FUNCTION_HEAD.matcher(viewText);
         if (createFunction.find()) {
@@ -291,6 +300,105 @@ public class ExternalStatementParser {
         }
         return new ExternalStatement.CreateMskSchema(schemaName, iamRoleArn, authentication,
                 clusterArn, ifNotExists);
+    }
+
+    private static ExternalStatement.CreateFederatedSchema parseFederatedSchema(String schemaName, boolean ifNotExists,
+                                                                                FederatedEngine engine, String tail) {
+        String source = "CREATE EXTERNAL SCHEMA FROM " + engine.name();
+        String database = null;
+        String federatedSchema = null;
+        String uri = null;
+        Integer port = null;
+        String iamRoleArn = null;
+        String secretArn = null;
+        int pos = 0;
+        int length = tail.length();
+        while (true) {
+            pos = skipWhitespace(tail, pos);
+            if (pos >= length) {
+                break;
+            }
+            int keyEnd = readKeywordEnd(tail, pos);
+            String keyword = tail.substring(pos, keyEnd).toUpperCase(Locale.ROOT);
+            pos = skipWhitespace(tail, keyEnd);
+            switch (keyword) {
+                case "DATABASE" -> {
+                    requireFirst(database, keyword);
+                    TokenSlice slice = readValueToken(tail, pos, keyword);
+                    pos = slice.end();
+                    database = requireQuotedLiteral(slice.text(), "DATABASE must be a single quoted database name");
+                }
+                case "SCHEMA" -> {
+                    if (engine == FederatedEngine.MYSQL) {
+                        throw new SpectrumSqlException("42601", "SCHEMA cannot be specified for a MySQL federated schema");
+                    }
+                    requireFirst(federatedSchema, keyword);
+                    TokenSlice slice = readValueToken(tail, pos, keyword);
+                    pos = slice.end();
+                    federatedSchema = requireQuotedLiteral(slice.text(), "SCHEMA must be a single quoted schema name");
+                }
+                case "URI" -> {
+                    requireFirst(uri, keyword);
+                    TokenSlice slice = readValueToken(tail, pos, keyword);
+                    pos = slice.end();
+                    uri = requireQuotedLiteral(slice.text(), "URI must be a single quoted hostname");
+                }
+                case "PORT" -> {
+                    requireFirst(port, keyword);
+                    TokenSlice slice = readValueToken(tail, pos, keyword);
+                    pos = slice.end();
+                    port = portNumber(slice.text());
+                }
+                case "IAM_ROLE" -> {
+                    requireFirst(iamRoleArn, keyword);
+                    TokenSlice slice = readValueToken(tail, pos, keyword);
+                    pos = slice.end();
+                    iamRoleArn = roleArn(slice.text());
+                }
+                case "SECRET_ARN" -> {
+                    requireFirst(secretArn, keyword);
+                    TokenSlice slice = readValueToken(tail, pos, keyword);
+                    pos = slice.end();
+                    secretArn = requireQuotedLiteral(slice.text(), "SECRET_ARN must be a single quoted secret ARN");
+                }
+                default -> throw new SpectrumSqlException("42601", "Unexpected clause in " + source + ": " + keyword);
+            }
+        }
+        if (database == null) {
+            throw new SpectrumSqlException("42601", source + " requires DATABASE");
+        }
+        if (uri == null) {
+            throw new SpectrumSqlException("42601", source + " requires URI");
+        }
+        if (iamRoleArn == null) {
+            throw new SpectrumSqlException("42601", source + " requires IAM_ROLE");
+        }
+        if (secretArn == null) {
+            throw new SpectrumSqlException("42601", source + " requires SECRET_ARN");
+        }
+        if (engine == FederatedEngine.POSTGRES && federatedSchema == null) {
+            federatedSchema = DEFAULT_FEDERATED_SCHEMA;
+        }
+        return new ExternalStatement.CreateFederatedSchema(schemaName, engine, database, federatedSchema, uri,
+                port == null ? engine.defaultPort() : port, iamRoleArn, secretArn, ifNotExists);
+    }
+
+    private static void requireFirst(Object current, String clause) {
+        if (current != null) {
+            throw new SpectrumSqlException("42601", "Duplicate " + clause + " clause");
+        }
+    }
+
+    private static int portNumber(String token) {
+        String text = token.trim();
+        if (!text.matches("\\d{1,5}")) {
+            throw new SpectrumSqlException("42601", "PORT must be a port number");
+        }
+        int port = Integer.parseInt(text);
+        if (port < 1 || port > 65535) {
+            throw new SpectrumSqlException("42601", "PORT must be between 1 and 65535");
+        }
+        return port;
     }
 
     private static ExternalStatement.CreateFunction parseFunction(Matcher head, String text) {

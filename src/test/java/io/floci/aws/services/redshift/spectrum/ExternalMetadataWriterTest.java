@@ -71,6 +71,41 @@ class ExternalMetadataWriterTest {
     }
 
     @Test
+    void postgresFederatedSchemaListsAsKindThreeWithItsSourceDatabaseAndOptions() throws Exception {
+        FederatedSchemaBinding binding = new FederatedSchemaBinding("000000000000", "000000000000:c", "dev", "apg",
+                FederatedEngine.POSTGRES, "orders", "sales", "db.example.com", 5433,
+                "arn:aws:iam::000000000000:role/R", "arn:aws:secretsmanager:us-east-1:000000000000:secret:s");
+
+        JsonNode payload = refreshPayload("apg", writer.refreshFederatedSql(binding));
+        JsonNode options = JacksonConfig.jsonMapper().readTree(payload.path("esoptions").asString());
+
+        assertEquals(3, payload.path("eskind").asInt());
+        assertEquals("orders", payload.path("databasename").asString());
+        assertEquals("sales", options.path("SCHEMA").asString());
+        assertEquals("db.example.com", options.path("URI").asString());
+        assertEquals(5433, options.path("PORT").asInt());
+        assertEquals("arn:aws:iam::000000000000:role/R", options.path("IAM_ROLE").asString());
+        assertEquals("arn:aws:secretsmanager:us-east-1:000000000000:secret:s", options.path("SECRET_ARN").asString());
+        assertEquals(0, payload.path("tables").size());
+        assertEquals(0, payload.path("columns").size());
+    }
+
+    @Test
+    void mysqlFederatedSchemaListsAsKindEightWithoutASchemaOption() throws Exception {
+        FederatedSchemaBinding binding = new FederatedSchemaBinding("000000000000", "000000000000:c", "dev", "ams",
+                FederatedEngine.MYSQL, "shop", null, "mysql.example.com", 3306,
+                "arn:aws:iam::000000000000:role/R", "arn:aws:secretsmanager:us-east-1:000000000000:secret:s");
+
+        JsonNode payload = refreshPayload("ams", writer.refreshFederatedSql(binding));
+        JsonNode options = JacksonConfig.jsonMapper().readTree(payload.path("esoptions").asString());
+
+        assertEquals(8, payload.path("eskind").asInt());
+        assertEquals("shop", payload.path("databasename").asString());
+        assertThat(options.has("SCHEMA"), equalTo(false));
+        assertEquals(3306, options.path("PORT").asInt());
+    }
+
+    @Test
     void mskSchemaListsAsKindTenWithItsOptionsAndNoTables() throws Exception {
         String clusterArn = "arn:aws:kafka:us-east-1:000000000000:cluster/orders/abc-123";
         MskSchemaBinding msk = new MskSchemaBinding("000000000000", "000000000000:c", "dev", "msk",
