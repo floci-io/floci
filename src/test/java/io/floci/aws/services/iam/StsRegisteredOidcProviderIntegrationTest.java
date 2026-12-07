@@ -171,6 +171,30 @@ class StsRegisteredOidcProviderIntegrationTest {
         assertEquals("InvalidIdentityToken", error.awsErrorDetails().errorCode());
     }
 
+    /**
+     * A token listing more than one audience without {@code azp} is refused before its audiences are matched, with
+     * the error the AWS Knowledge Center gives: "AWS doesn't support JWT tokens with multiple audiences", answered
+     * as "InvalidIdentityToken: Token audience contains more than one audience while authorized party is not
+     * present". A token listing its one audience in an array is accepted.
+     */
+    @Test
+    void tokenListingSeveralAudiencesWithoutAnAuthorizedPartyIsRefused() throws Exception {
+        ObjectNode audiences = objectMapper.createObjectNode();
+        audiences.putArray("aud").add("sts.amazonaws.com").add("another-client");
+        StsException error = assertThrows(StsException.class,
+                () -> assume(token(issuer, "sts.amazonaws.com", privateKey, KEY_ID, audiences)));
+
+        assertEquals("InvalidIdentityToken", error.awsErrorDetails().errorCode());
+        assertEquals("Token audience contains more than one audience while authorized party is not present",
+                error.awsErrorDetails().errorMessage());
+        assertEquals(400, error.statusCode());
+
+        ObjectNode single = objectMapper.createObjectNode();
+        single.putArray("aud").add("sts.amazonaws.com");
+        assertEquals("sts.amazonaws.com",
+                assume(token(issuer, "sts.amazonaws.com", privateKey, KEY_ID, single)).audience());
+    }
+
     @Test
     void tokenFromAnIssuerWithoutAProviderIsRefused() throws Exception {
         String unregistered = "https://unregistered-" + UUID.randomUUID().toString().substring(0, 8) + ".example.test";
@@ -321,16 +345,18 @@ class StsRegisteredOidcProviderIntegrationTest {
     }
 
     /**
-     * The trust policy's {@code aud} key holds the one audience the token was accepted for, whatever its place in the
-     * token's list: the Service Authorization Reference types the key {@code String}, a single value, and it is the
-     * audience the response returns. A statement requiring that audience allows a token naming another one first, and a
-     * statement excluding it refuses that token.
+     * The trust policy's {@code aud} key holds the one audience the token was accepted for, whatever else the token's
+     * {@code aud} lists: the Service Authorization Reference types the key {@code String}, a single value, and it is the
+     * audience the response returns. A token listing several audiences names that one in {@code azp}, as "AWS STS will
+     * use the value in the azp claim as the aud claim". A statement requiring that audience allows a token listing
+     * another one first, and a statement excluding it refuses that token.
      */
     @Test
     void theAudienceKeyIsTheAudienceTheTokenWasAcceptedFor() throws Exception {
         String host = issuer.substring("https://".length());
         ObjectNode audiences = objectMapper.createObjectNode();
         audiences.putArray("aud").add("another-client").add("sts.amazonaws.com");
+        audiences.put("azp", "sts.amazonaws.com");
         String token = token(issuer, "sts.amazonaws.com", privateKey, KEY_ID, audiences);
         Role requiring = audienceRole(host, "StringEquals");
         Role excluding = audienceRole(host, "StringNotEquals");
@@ -347,7 +373,8 @@ class StsRegisteredOidcProviderIntegrationTest {
     /**
      * A token's {@code oaud} key holds every audience its {@code aud} lists, whether or not it sets {@code azp}, while
      * its {@code aud} key holds the one audience it was accepted for: a trust policy denying a token that lists another
-     * client refuses the token listing it beside the accepted one, and allows a token listing the accepted one alone.
+     * client refuses the token listing it beside the accepted one, which it names in {@code azp}, and allows a token
+     * listing the accepted one alone.
      */
     @Test
     void theOriginalAudienceKeyHoldsEveryAudienceTheTokenLists() throws Exception {
@@ -363,6 +390,7 @@ class StsRegisteredOidcProviderIntegrationTest {
         try {
             ObjectNode listing = objectMapper.createObjectNode();
             listing.putArray("aud").add("web-client").add("sts.amazonaws.com");
+            listing.put("azp", "sts.amazonaws.com");
             StsException refused = assertThrows(StsException.class, () -> assume(role, token(issuer,
                     "sts.amazonaws.com", privateKey, KEY_ID, listing)));
             assertEquals(403, refused.statusCode());

@@ -519,8 +519,8 @@ gives, which it says to "use ... if your IdP is not listed in the tab options": 
 `<issuer>:aud`, `<issuer>:oaud`, `<issuer>:amr` and `<issuer>:email`, each read from the claim the
 guide names, and absent where the token sets none. `<issuer>:aud` is the one audience the token was
 accepted for, the one the response returns as `Audience`: its `azp` where it sets one, as "AWS STS
-will use the value in the azp claim as the aud claim", or else the one of its `aud` list the
-provider lists, wherever the list names it, as the Service Authorization Reference types the key
+will use the value in the azp claim as the aud claim", or else its `aud`, which lists a single
+audience where the token sets no `azp`, as the Service Authorization Reference types the key
 `String`, a single value. `<issuer>:oaud` is the token's `aud`, each audience its list names, whether
 or not the token sets `azp`, and `<issuer>:amr` each value of its `amr`. `webIdentityClaims` in the
 generated `iam-authorized-actions.json` gives the mapping, from the guide's pages vendored by
@@ -756,6 +756,7 @@ When the token's `iss` names a known Floci issuer, all of the following are enfo
 - the RS256 signature, against the issuer's public key
 - `iss` matches that issuer exactly
 - `aud` contains `sts.amazonaws.com`, or `azp` is `sts.amazonaws.com` where the token sets one
+- a token whose `aud` lists more than one audience and that sets no `azp` is refused before its audiences are compared, with `InvalidIdentityToken` (400) and "Token audience contains more than one audience while authorized party is not present", as "AWS doesn't support JWT tokens with multiple audiences" ([AWS Knowledge Center](https://repost.aws/knowledge-center/iam-oidc-idp-federation)); an `aud` array holding one audience is read as that audience
 - `exp` / `nbf`, with 60s of clock-skew tolerance
 - the role's trust policy: `Principal.Federated` plus the `Condition` block, comparing the token's claims under the keys described above (`<oidcProvider>:sub`, `<oidcProvider>:aud` and the rest of the IAM User Guide's Default mapping) and `sts:RoleSessionName` (the request's `RoleSessionName`) with exact, **case-sensitive** equality (`StringEquals`, `StringNotEquals`, `StringLike`, and `StringNotLike` are supported)
 
