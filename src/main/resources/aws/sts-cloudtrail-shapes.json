@@ -1,7 +1,7 @@
 {
   "_source": {
     "generator": "tools/aws/regen_sts_cloudtrail_shapes.py",
-    "botocore": "botocore 1.44.9 (installed package)"
+    "botocore": "botocore 1.44.18 (installed package)"
   },
   "operations": {
     "AssumeRole": "AssumeRoleRequest",
@@ -11,11 +11,14 @@
     "DecodeAuthorizationMessage": "DecodeAuthorizationMessageRequest",
     "GetAccessKeyInfo": "GetAccessKeyInfoRequest",
     "GetCallerIdentity": "GetCallerIdentityRequest",
+    "GetCertificate": "GetCertificateRequest",
     "GetDelegatedAccessToken": "GetDelegatedAccessTokenRequest",
     "GetFederationToken": "GetFederationTokenRequest",
     "GetScopedCredentials": "GetScopedCredentialsRequest",
     "GetSessionToken": "GetSessionTokenRequest",
-    "GetWebIdentityToken": "GetWebIdentityTokenRequest"
+    "GetTrustBundles": "GetTrustBundlesRequest",
+    "GetWebIdentityToken": "GetWebIdentityTokenRequest",
+    "IssueWorkloadIdentityContext": "IssueWorkloadIdentityContextRequest"
   },
   "results": {
     "AssumeRole": {
@@ -46,6 +49,10 @@
       "shape": "GetCallerIdentityResponse",
       "resultWrapper": "GetCallerIdentityResult"
     },
+    "GetCertificate": {
+      "shape": "GetCertificateResponse",
+      "resultWrapper": "GetCertificateResult"
+    },
     "GetDelegatedAccessToken": {
       "shape": "GetDelegatedAccessTokenResponse",
       "resultWrapper": "GetDelegatedAccessTokenResult"
@@ -62,9 +69,17 @@
       "shape": "GetSessionTokenResponse",
       "resultWrapper": "GetSessionTokenResult"
     },
+    "GetTrustBundles": {
+      "shape": "GetTrustBundlesResponse",
+      "resultWrapper": "GetTrustBundlesResult"
+    },
     "GetWebIdentityToken": {
       "shape": "GetWebIdentityTokenResponse",
       "resultWrapper": "GetWebIdentityTokenResult"
+    },
+    "IssueWorkloadIdentityContext": {
+      "shape": "IssueWorkloadIdentityContextResponse",
+      "resultWrapper": "IssueWorkloadIdentityContextResult"
     }
   },
   "shapes": {
@@ -234,6 +249,23 @@
         "Arn": "arnType"
       }
     },
+    "GetCertificateRequest": {
+      "type": "structure",
+      "members": {
+        "CertificateSigningRequest": "certificateSigningRequestType",
+        "MaxDurationSeconds": "workloadIdentityCertificateMaxDurationSecondsType"
+      }
+    },
+    "GetCertificateResponse": {
+      "type": "structure",
+      "members": {
+        "Certificate": "certificateBodyType",
+        "CertificateChain": "certificateBodyType",
+        "NotBefore": "dateType",
+        "NotAfter": "dateType",
+        "Subject": "workloadIdentitySubjectType"
+      }
+    },
     "GetDelegatedAccessTokenRequest": {
       "type": "structure",
       "members": {
@@ -306,6 +338,18 @@
         "SessionTokenSize": "sessionTokenSizeType"
       }
     },
+    "GetTrustBundlesRequest": {
+      "type": "structure",
+      "members": {
+        "ProviderArn": "arnType"
+      }
+    },
+    "GetTrustBundlesResponse": {
+      "type": "structure",
+      "members": {
+        "TrustBundles": "trustBundleListType"
+      }
+    },
     "GetWebIdentityTokenRequest": {
       "type": "structure",
       "members": {
@@ -314,7 +358,8 @@
         "SigningAlgorithm": "jwtAlgorithmType",
         "Scope": "webIdentityTokenScopeType",
         "SubjectMode": "webIdentityTokenSubjectModeType",
-        "Tags": "tagListType"
+        "Tags": "tagListType",
+        "TokenType": "webIdentityTokenTypeType"
       }
     },
     "GetWebIdentityTokenResponse": {
@@ -322,6 +367,26 @@
       "members": {
         "WebIdentityToken": "webIdentityTokenType",
         "Expiration": "dateType"
+      }
+    },
+    "IssueWorkloadIdentityContextRequest": {
+      "type": "structure",
+      "members": {
+        "WorkloadIdentityTemplateArn": "workloadIdentityTemplateArnType",
+        "AttestationDocument": "attestationDocumentType",
+        "TargetRoleArn": "arnType",
+        "DurationSeconds": "workloadIdentityContextDurationSecondsType",
+        "SessionDurationSeconds": "workloadIdentitySessionDurationSecondsType"
+      }
+    },
+    "IssueWorkloadIdentityContextResponse": {
+      "type": "structure",
+      "members": {
+        "ProvidedContext": "ProvidedContext",
+        "Subject": "Subject",
+        "Audience": "assertionAudienceType",
+        "Expiration": "dateType",
+        "SessionExpiration": "dateType"
       }
     },
     "Issuer": {
@@ -392,6 +457,13 @@
         "IdentityProvider": "transactionContextIdentityProviderMapType"
       }
     },
+    "TrustBundleEntry": {
+      "type": "structure",
+      "members": {
+        "TrustDomain": "trustDomainType",
+        "Bundle": "trustBundleDocumentType"
+      }
+    },
     "TrustedIdentityPropagationContext": {
       "type": "structure",
       "sensitive": true,
@@ -413,7 +485,19 @@
     "arnType": {
       "type": "string"
     },
+    "assertionAudienceType": {
+      "type": "string"
+    },
     "assumedRoleIdType": {
+      "type": "string"
+    },
+    "attestationDocumentType": {
+      "type": "string"
+    },
+    "certificateBodyType": {
+      "type": "string"
+    },
+    "certificateSigningRequestType": {
       "type": "string"
     },
     "clientTokenType": {
@@ -531,6 +615,16 @@
       "type": "string",
       "sensitive": true
     },
+    "trustBundleDocumentType": {
+      "type": "string"
+    },
+    "trustBundleListType": {
+      "type": "list",
+      "member": "TrustBundleEntry"
+    },
+    "trustDomainType": {
+      "type": "string"
+    },
     "unrestrictedSessionPolicyDocumentType": {
       "type": "string"
     },
@@ -565,6 +659,24 @@
     "webIdentityTokenType": {
       "type": "string",
       "sensitive": true
+    },
+    "webIdentityTokenTypeType": {
+      "type": "string"
+    },
+    "workloadIdentityCertificateMaxDurationSecondsType": {
+      "type": "integer"
+    },
+    "workloadIdentityContextDurationSecondsType": {
+      "type": "integer"
+    },
+    "workloadIdentitySessionDurationSecondsType": {
+      "type": "integer"
+    },
+    "workloadIdentitySubjectType": {
+      "type": "string"
+    },
+    "workloadIdentityTemplateArnType": {
+      "type": "string"
     }
   }
 }
