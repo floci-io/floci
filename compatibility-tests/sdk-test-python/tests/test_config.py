@@ -18,14 +18,7 @@ def _put_custom_rule(config_client, rule_name, **overrides):
     config_client.put_config_rule(ConfigRule=rule)
 
 
-def _put_process_check_rule(config_client, rule_name, **overrides):
-    """Create a minimal AWS_CONFIG_PROCESS_CHECK config rule, the only kind PutExternalEvaluation accepts."""
-    rule = {
-        "ConfigRuleName": rule_name,
-        "Source": {"Owner": "AWS", "SourceIdentifier": "AWS_CONFIG_PROCESS_CHECK"},
-    }
-    rule.update(overrides)
-    config_client.put_config_rule(ConfigRule=rule)
+PROCESS_CHECK_SOURCE = {"Owner": "AWS", "SourceIdentifier": "AWS_CONFIG_PROCESS_CHECK"}
 
 
 class TestConfigRuleLifecycle:
@@ -183,7 +176,7 @@ class TestComplianceLoop:
     def test_put_external_evaluation(self, config_client, unique_name):
         """Test PutExternalEvaluation records a result for an AWS_CONFIG_PROCESS_CHECK rule."""
         rule_name = f"external-{unique_name}"
-        _put_process_check_rule(config_client, rule_name)
+        _put_custom_rule(config_client, rule_name, Source=PROCESS_CHECK_SOURCE)
 
         try:
             config_client.put_external_evaluation(
@@ -222,6 +215,10 @@ class TestComplianceLoop:
             assert exc.value.response["Error"]["Message"] == (
                 "This API can only be applied to rules with sourceIdentifier as AWS_CONFIG_PROCESS_CHECK."
             )
+            compliance = config_client.describe_compliance_by_config_rule(
+                ConfigRuleNames=[rule_name]
+            )["ComplianceByConfigRules"][0]["Compliance"]
+            assert compliance["ComplianceType"] == "INSUFFICIENT_DATA"
         finally:
             config_client.delete_config_rule(ConfigRuleName=rule_name)
 
