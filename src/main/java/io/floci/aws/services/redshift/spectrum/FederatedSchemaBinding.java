@@ -1,5 +1,6 @@
 package io.floci.aws.services.redshift.spectrum;
 
+import io.floci.aws.core.common.AwsArnUtils;
 import io.quarkus.runtime.annotations.RegisterForReflection;
 
 /**
@@ -31,6 +32,15 @@ public record FederatedSchemaBinding(String accountId, String clusterKey, String
             throw new IllegalArgumentException("port must be between 1 and 65535");
         }
         SchemaBinding.require(iamRoleArn, "iamRoleArn");
-        SchemaBinding.require(secretArn, "secretArn");
+        if (!isSecretArn(secretArn)) {
+            throw new IllegalArgumentException("secretArn must be the ARN of a Secrets Manager secret");
+        }
+    }
+
+    /** {@code arn:<partition>:secretsmanager:<region>:<account>:secret:<name>}, in any partition. */
+    static boolean isSecretArn(String value) {
+        return AwsArnUtils.resourceIfArnFor(value, "secretsmanager")
+                .filter(resource -> resource.startsWith("secret:") && resource.length() > "secret:".length())
+                .isPresent();
     }
 }

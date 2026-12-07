@@ -19,6 +19,7 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.argThat;
+import static org.mockito.Mockito.clearInvocations;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
@@ -233,6 +234,68 @@ class SpectrumFederatedSchemaPreparationTest {
             assertThat(sql, error.sqlState(), equalTo("0A000"));
         }
         assertThat(bound("apg").isPresent(), equalTo(true));
+    }
+
+    @Test
+    void refusesEveryObjectPutInTheSchemaWhateverStatementHandlesIt() {
+        preparation.prepare(CREATE, SESSION, backend);
+        clearInvocations(backend);
+
+        for (String sql : List.of("CREATE SEQUENCE apg.ids",
+                "CREATE FUNCTION apg.f(int) RETURNS int AS $$ SELECT 1 $$ LANGUAGE sql",
+                "CREATE EXTERNAL FUNCTION apg.f(int) RETURNS int VOLATILE LAMBDA 'f' IAM_ROLE '" + ROLE + "'",
+                "CREATE MATERIALIZED VIEW apg.mv AS SELECT * FROM public.orders",
+                "ALTER SCHEMA apg OWNER TO bob")) {
+            assertThat(sql, preparation.referencesExternal(sql, SESSION), equalTo(true));
+            SpectrumSqlException error = assertThrows(SpectrumSqlException.class,
+                    () -> preparation.prepare(sql, SESSION, backend));
+            assertThat(sql, error.sqlState(), equalTo("0A000"));
+            assertThat(sql, error.getMessage(), containsString("read only"));
+        }
+        verifyNoInteractions(backend);
+    }
+
+    @Test
+    void refusesAStreamingViewThatReadsAFederatedTableBeforeTouchingTheStream() {
+        preparation.prepare(CREATE, SESSION, backend);
+        kinesisSchemas.bind(new KinesisSchemaBinding(ACCOUNT, SESSION.clusterKey(), "dev", "kds", null, ROLE));
+        clearInvocations(backend);
+        String view = "CREATE MATERIALIZED VIEW mv AS SELECT * FROM kds.events "
+                + "WHERE EXISTS (SELECT 1 FROM apg.orders)";
+
+        assertThat(preparation.handlesDdl(view, SESSION), equalTo(true));
+        SpectrumSqlException error = assertThrows(SpectrumSqlException.class,
+                () -> preparation.prepare(view, SESSION, backend));
+
+        assertThat(error.sqlState(), equalTo("0A000"));
+        assertThat(error.getMessage(), containsString("apg.orders"));
+        verifyNoInteractions(backend);
+    }
+
+    @Test
+    void leavesLocalStatementsAlone() {
+        preparation.prepare(CREATE, SESSION, backend);
+
+        for (String sql : List.of("CREATE SEQUENCE public.ids", "SELECT * FROM public.orders",
+                "CREATE TABLE public.copy AS SELECT * FROM public.orders", "ALTER SCHEMA public OWNER TO bob")) {
+            assertThat(sql, preparation.prepare(sql, SESSION, backend), equalTo(false));
+        }
+    }
+
+    @Test
+    void refusesASchemaNameThePostgresBackendWouldTruncate() {
+        String tooLong = "a".repeat(64);
+        String multibyte = "\u00e9".repeat(32);
+
+        for (String name : List.of(tooLong, multibyte)) {
+            SpectrumSqlException error = assertThrows(SpectrumSqlException.class, () -> preparation.prepare(
+                    CREATE.replace("SCHEMA apg", "SCHEMA \"" + name + "\""), SESSION, backend));
+            assertThat(error.sqlState(), equalTo("42622"));
+        }
+        verifyNoInteractions(backend);
+
+        assertThat(preparation.prepare(CREATE.replace("SCHEMA apg", "SCHEMA " + "a".repeat(63)), SESSION, backend),
+                equalTo(true));
     }
 
     @Test

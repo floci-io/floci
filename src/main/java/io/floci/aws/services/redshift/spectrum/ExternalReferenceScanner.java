@@ -182,6 +182,49 @@ public final class ExternalReferenceScanner {
         return Optional.empty();
     }
 
+    /**
+     * The schema a statement puts an object in or changes, whatever the kind of object: {@code CREATE <kind>
+     * schema.name} for any kind ({@code SEQUENCE}, {@code FUNCTION}, {@code EXTERNAL FUNCTION},
+     * {@code MATERIALIZED VIEW}, ...) and any {@code ALTER SCHEMA schema ...}. The table a statement reads or
+     * writes is {@link #scan} and {@link #writeTarget}'s business.
+     */
+    public static Optional<Reference> schemaChangeTarget(String sql, Set<String> schemaNames) {
+        if (sql == null || schemaNames.isEmpty()) {
+            return Optional.empty();
+        }
+        List<Token> tokens = tokenize(sql);
+        for (int i = 0; i < tokens.size(); i++) {
+            if (keywordAt(tokens, i, "alter") && keywordAt(tokens, i + 1, "schema")) {
+                int name = keywordAt(tokens, i + 2, "if") && keywordAt(tokens, i + 3, "exists") ? i + 4 : i + 2;
+                if (name < tokens.size() && tokens.get(name).isChain()
+                        && schemaNames.contains(tokens.get(name).chain().getFirst().value())) {
+                    return Optional.of(new Reference(tokens.get(name).chain().getFirst().value(), ""));
+                }
+            }
+            if (keywordAt(tokens, i, "create")) {
+                Optional<Reference> created = createdObject(tokens, i + 1, schemaNames);
+                if (created.isPresent()) {
+                    return created;
+                }
+            }
+        }
+        return Optional.empty();
+    }
+
+    /** The first qualified name after {@code CREATE}, before the definition starts with {@code (}, AS or ON. */
+    private static Optional<Reference> createdObject(List<Token> tokens, int from, Set<String> schemaNames) {
+        for (int index = from; index < tokens.size(); index++) {
+            Token token = tokens.get(index);
+            if (!token.isChain() || token.isKeyword("as") || token.isKeyword("on")) {
+                return Optional.empty();
+            }
+            if (token.chain().size() >= 2) {
+                return Optional.ofNullable(reference(token.chain(), schemaNames));
+            }
+        }
+        return Optional.empty();
+    }
+
     /** {@code ALTER SCHEMA a RENAME TO b}: renaming an external schema would leave its binding stale. */
     private static Optional<Reference> renamedExternalSchema(List<Token> tokens, int i, Set<String> schemaNames) {
         if (!keywordAt(tokens, i, "alter") || !keywordAt(tokens, i + 1, "schema")) {

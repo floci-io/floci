@@ -359,7 +359,7 @@ public class ExternalStatementParser {
                     requireFirst(secretArn, keyword);
                     TokenSlice slice = readValueToken(tail, pos, keyword);
                     pos = slice.end();
-                    secretArn = requireQuotedLiteral(slice.text(), "SECRET_ARN must be a single quoted secret ARN");
+                    secretArn = secretArn(slice.text());
                 }
                 default -> throw new SpectrumSqlException("42601", "Unexpected clause in " + source + ": " + keyword);
             }
@@ -381,6 +381,14 @@ public class ExternalStatementParser {
         }
         return new ExternalStatement.CreateFederatedSchema(schemaName, engine, database, federatedSchema, uri,
                 port == null ? engine.defaultPort() : port, iamRoleArn, secretArn, ifNotExists);
+    }
+
+    private static String secretArn(String token) {
+        String arn = requireQuotedLiteral(token, "SECRET_ARN must be a single quoted secret ARN");
+        if (!FederatedSchemaBinding.isSecretArn(arn)) {
+            throw new SpectrumSqlException("42601", "SECRET_ARN must be the ARN of a Secrets Manager secret");
+        }
+        return arn;
     }
 
     private static void requireFirst(Object current, String clause) {

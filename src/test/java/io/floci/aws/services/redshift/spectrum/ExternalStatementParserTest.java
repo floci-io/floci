@@ -288,6 +288,16 @@ class ExternalStatementParserTest {
     }
 
     @Test
+    void acceptsASecretArnOfAnyPartition() {
+        ExternalStatement.CreateFederatedSchema schema = (ExternalStatement.CreateFederatedSchema) parser.parse(
+                "CREATE EXTERNAL SCHEMA apg FROM POSTGRES DATABASE 'orders' URI 'localhost' "
+                        + "IAM_ROLE 'arn:aws-us-gov:iam::000000000000:role/R' "
+                        + "SECRET_ARN 'arn:aws-us-gov:secretsmanager:us-gov-west-1:000000000000:secret:pg-AbCdEf'")
+                .orElseThrow();
+        assertThat(schema.secretArn(), equalTo("arn:aws-us-gov:secretsmanager:us-gov-west-1:000000000000:secret:pg-AbCdEf"));
+    }
+
+    @Test
     void rejectsTheDefaultRoleOfAFederatedSchema() {
         SpectrumSqlException error = assertThrows(SpectrumSqlException.class, () -> parser.parse(
                 "CREATE EXTERNAL SCHEMA apg FROM POSTGRES DATABASE 'orders' URI 'localhost' IAM_ROLE default "
@@ -320,6 +330,11 @@ class ExternalStatementParserTest {
                 pg + " DATABASE 'orders' URI 'localhost'" + role + secret + " CLUSTER_ARN 'x'",
                 pg + " DATABASE 'orders' URI 'localhost'" + role + secret + "; DROP TABLE x",
                 pg + " DATABASE 'orders' URI 'localhost'" + role + secret + " SCHEMA 'unterminated",
+                pg + " DATABASE 'orders' URI 'localhost'" + role + " SECRET_ARN 'not-an-arn'",
+                pg + " DATABASE 'orders' URI 'localhost'" + role
+                        + " SECRET_ARN 'arn:aws:kms:us-east-1:000000000000:key/1234'",
+                pg + " DATABASE 'orders' URI 'localhost'" + role
+                        + " SECRET_ARN 'arn:aws:secretsmanager:us-east-1:000000000000:secret:'",
                 my + " DATABASE 'shop' SCHEMA 'sales' URI 'localhost'" + role + secret)) {
             SpectrumSqlException error = assertThrows(SpectrumSqlException.class, () -> parser.parse(sql));
             assertThat(sql, error.sqlState(), equalTo("42601"));

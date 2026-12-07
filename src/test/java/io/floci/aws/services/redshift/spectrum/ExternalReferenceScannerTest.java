@@ -3,6 +3,7 @@ package io.floci.aws.services.redshift.spectrum;
 import io.floci.aws.services.redshift.spectrum.ExternalReferenceScanner.Reference;
 import org.junit.jupiter.api.Test;
 
+import java.util.List;
 import java.util.Optional;
 import java.util.Set;
 
@@ -220,5 +221,36 @@ class ExternalReferenceScannerTest {
         assertThat(ExternalReferenceScanner.scan(
                 "SELECT $sql$ FROM analytics.events $sql$ FROM analytics.events", SCHEMAS),
                 contains(new Reference("analytics", "events")));
+    }
+
+    @Test
+    void findsObjectsCreatedInAnExternalSchemaWhateverTheirKind() {
+        for (String sql : List.of("CREATE SEQUENCE analytics.ids",
+                "CREATE OR REPLACE FUNCTION analytics.f(int) RETURNS int AS $$ SELECT 1 $$ LANGUAGE sql",
+                "CREATE EXTERNAL FUNCTION analytics.f(int) RETURNS int VOLATILE LAMBDA 'f' IAM_ROLE 'r'",
+                "CREATE MATERIALIZED VIEW analytics.mv AS SELECT 1",
+                "create table if not exists analytics.t (id int)")) {
+            assertThat(sql, ExternalReferenceScanner.schemaChangeTarget(sql, SCHEMAS).map(Reference::schema),
+                    equalTo(Optional.of("analytics")));
+        }
+    }
+
+    @Test
+    void findsAnyAlterationOfAnExternalSchema() {
+        for (String sql : List.of("ALTER SCHEMA analytics OWNER TO bob", "ALTER SCHEMA analytics RENAME TO other",
+                "alter schema if exists analytics owner to bob")) {
+            assertThat(sql, ExternalReferenceScanner.schemaChangeTarget(sql, SCHEMAS),
+                    equalTo(Optional.of(new Reference("analytics", ""))));
+        }
+    }
+
+    @Test
+    void leavesLocalObjectsAndReadsOfExternalTablesAlone() {
+        for (String sql : List.of("CREATE SEQUENCE public.ids", "CREATE TABLE t (id int REFERENCES analytics.x)",
+                "CREATE TABLE t AS SELECT * FROM analytics.events", "CREATE VIEW v AS SELECT * FROM analytics.events",
+                "CREATE INDEX i ON public.t (id)", "ALTER SCHEMA public OWNER TO bob", "SELECT * FROM analytics.events",
+                "CREATE EXTERNAL SCHEMA analytics FROM POSTGRES DATABASE 'db' URI 'h' IAM_ROLE 'r' SECRET_ARN 's'")) {
+            assertThat(sql, ExternalReferenceScanner.schemaChangeTarget(sql, SCHEMAS), equalTo(Optional.empty()));
+        }
     }
 }

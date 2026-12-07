@@ -1126,12 +1126,16 @@ its metadata row and its registration.
 
 - Federated schemas are catalog only for now: a query that reads a table of the schema is refused with SQLSTATE
   `0A000`.
-- The schema is read only. A write or DDL that targets one of its relations (`INSERT`, `UPDATE`, `DELETE`,
-  `TRUNCATE`, `CREATE TABLE apg.t`, `CREATE EXTERNAL TABLE`, `ALTER TABLE ... SET SCHEMA apg`) and
-  `ALTER SCHEMA apg ...` are refused with SQLSTATE `0A000`.
-- `DATABASE`, `URI`, `IAM_ROLE` and `SECRET_ARN` are required. `SCHEMA` on a MySQL schema, a missing or
-  duplicated clause, and a `PORT` outside 1 to 65535 fail with SQLSTATE `42601`. `IAM_ROLE DEFAULT` is refused
-  with `0A000`.
+- The schema is read only. A write that targets one of its relations (`INSERT`, `UPDATE`, `DELETE`,
+  `TRUNCATE`, `ALTER TABLE ... SET SCHEMA apg`), creating an object of any kind in it (`CREATE TABLE apg.t`,
+  `CREATE SEQUENCE apg.s`, `CREATE EXTERNAL TABLE`, `CREATE EXTERNAL FUNCTION apg.f`, a materialized view)
+  and any `ALTER SCHEMA apg ...` are refused with SQLSTATE `0A000`. Only schema-qualified names are checked:
+  an unqualified name that the `search_path` resolves to the schema is not.
+- `DATABASE`, `URI`, `IAM_ROLE` and `SECRET_ARN` are required, and `SECRET_ARN` must be the ARN of a
+  Secrets Manager secret. `SCHEMA` on a MySQL schema, a missing or duplicated clause, and a `PORT` outside 1 to
+  65535 fail with SQLSTATE `42601`. `IAM_ROLE DEFAULT` is refused with `0A000`.
+- A local schema name longer than 63 bytes is refused with SQLSTATE `42622`, for every kind of external schema:
+  PostgreSQL would truncate it.
 - The role, the secret and the endpoint are not checked when the schema is created.
 - `CREATE EXTERNAL SCHEMA` inside an explicit transaction fails with SQLSTATE `0A000`, and `DROP SCHEMA` with
   `25001`, because the schema registration is not part of the PostgreSQL transaction.

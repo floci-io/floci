@@ -15,6 +15,7 @@ import jakarta.enterprise.inject.Instance;
 import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
 
+import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
@@ -34,6 +35,8 @@ public class SpectrumQueryPreparation {
     private static final String DUPLICATE_SCHEMA = "42P06";
     private static final String UNDEFINED_FUNCTION = "42883";
     private static final String INVALID_SCHEMA_NAME = "3F000";
+    /** PostgreSQL's NAMEDATALEN less its terminator. */
+    private static final int MAX_IDENTIFIER_BYTES = 63;
     /** Fallback when checking an unqualified DROP FUNCTION without a live backend session. */
     private static final String DEFAULT_FUNCTION_SCHEMA = "public";
     static final String CURRENT_SCHEMA_SQL = "SELECT pg_catalog.current_schema()";
@@ -288,6 +291,7 @@ public class SpectrumQueryPreparation {
                 || !ExternalReferenceScanner.scan(sql, kinesisSchemaNames).isEmpty()
                 || !ExternalReferenceScanner.scan(sql, mskSchemaNames).isEmpty()
                 || !ExternalReferenceScanner.scan(sql, federatedSchemaNames).isEmpty()
+                || ExternalReferenceScanner.schemaChangeTarget(sql, federatedSchemaNames).isPresent()
                 || ExternalReferenceScanner.writeTarget(sql, externalSchemaNames(schemas, kinesisSchemaNames,
                         mskSchemaNames, federatedSchemaNames)).isPresent()
                 || udfEvaluator.referencesExternalFunction(sql, session);
@@ -355,6 +359,10 @@ public class SpectrumQueryPreparation {
     private boolean prepareInScope(String sql, SpectrumSession session, BackendSql backend, List<String> parameters,
                                    boolean includeUdfs) {
         Optional<ExternalStatement> statement = parser.parse(sql);
+        Map<String, FederatedSchemaBinding> federated = bindingsOf(federatedSchemas, session);
+        if (!(statement.orElse(null) instanceof ExternalStatement.DropSchema)) {
+            rejectFederatedAccess(sql, federated);
+        }
         if (statement.orElse(null) instanceof ExternalStatement.CreateSchema schema) {
             return createSchema(schema, session, backend);
         }
@@ -382,7 +390,6 @@ public class SpectrumQueryPreparation {
         }
         Map<String, KinesisSchemaBinding> kinesis = bindingsOf(kinesisSchemas, session);
         Map<String, MskSchemaBinding> msk = bindingsOf(mskSchemas, session);
-        Map<String, FederatedSchemaBinding> federated = bindingsOf(federatedSchemas, session);
         if (statement.orElse(null) instanceof ExternalStatement.DropSchema schema
                 && kinesis.containsKey(schema.schemaName())) {
             rejectTransaction(session);
@@ -463,11 +470,6 @@ public class SpectrumQueryPreparation {
             throw new SpectrumSqlException("0A000", "CREATE EXTERNAL TABLE is not supported in streaming external schema \""
                     + table.schemaName() + "\"");
         }
-        if (statement.orElse(null) instanceof ExternalStatement.CreateTable table
-                && federated.containsKey(table.schemaName())) {
-            throw new SpectrumSqlException("0A000", "CREATE EXTERNAL TABLE is not supported in federated external schema \""
-                    + table.schemaName() + "\"");
-        }
         if (statement.orElse(null) instanceof ExternalStatement.CreateTable table && bindings.containsKey(table.schemaName())) {
             ExternalSchemaBinding binding = bindings.get(table.schemaName());
             try (ExternalCatalogLocks.Guard ignored = catalogLocks.write(binding)) {
@@ -516,13 +518,6 @@ public class SpectrumQueryPreparation {
             throw new SpectrumSqlException("0A000", "Writes to external relation \""
                     + write.get().schema() + "." + write.get().table() + "\" are not supported");
         }
-        Set<ExternalReferenceScanner.Reference> federatedTables = ExternalReferenceScanner.scan(sql, federated.keySet());
-        if (!federatedTables.isEmpty()) {
-            ExternalReferenceScanner.Reference table = federatedTables.iterator().next();
-            throw new SpectrumSqlException("0A000", "\"" + table.schema() + "." + table.table() + "\" is in a federated "
-                    + federated.get(table.schema()).engine().displayName()
-                    + " external schema, and federated queries are not supported");
-        }
         Set<String> refreshed = new HashSet<>();
         for (ExternalReferenceScanner.Reference reference : ExternalReferenceScanner.scan(sql, bindings.keySet())) {
             ExternalSchemaBinding binding = bindings.get(reference.schema());
@@ -543,6 +538,31 @@ public class SpectrumQueryPreparation {
             udfEvaluator.prepare(sql, session, backend, parameters, catalogRegion(session));
         }
         return false;
+    }
+
+    /**
+     * A federated schema is read only, and its tables cannot be read yet. This runs before any statement is
+     * dispatched, so no handled statement (an external function, a streaming view) can put an object in the
+     * schema or read one of its tables either.
+     */
+    private static void rejectFederatedAccess(String sql, Map<String, FederatedSchemaBinding> federated) {
+        if (federated.isEmpty()) {
+            return;
+        }
+        Optional<ExternalReferenceScanner.Reference> change =
+                ExternalReferenceScanner.schemaChangeTarget(sql, federated.keySet())
+                        .or(() -> ExternalReferenceScanner.writeTarget(sql, federated.keySet()));
+        if (change.isPresent()) {
+            throw new SpectrumSqlException("0A000", "\"" + change.get().schema()
+                    + "\" is a federated external schema, which is read only");
+        }
+        Set<ExternalReferenceScanner.Reference> tables = ExternalReferenceScanner.scan(sql, federated.keySet());
+        if (!tables.isEmpty()) {
+            ExternalReferenceScanner.Reference table = tables.iterator().next();
+            throw new SpectrumSqlException("0A000", "\"" + table.schema() + "." + table.table() + "\" is in a federated "
+                    + federated.get(table.schema()).engine().displayName()
+                    + " external schema, and federated queries are not supported");
+        }
     }
 
     private static Set<String> externalSchemaNames(Set<String> glueSchemas, Set<String> kinesisSchemas,
@@ -687,6 +707,7 @@ public class SpectrumQueryPreparation {
         if (session.inTransaction()) {
             throw new SpectrumSqlException("0A000", "CREATE EXTERNAL SCHEMA inside a transaction is not supported");
         }
+        requireBackendIdentifier(schema.schemaName());
         if (schemaExists(session, schema.schemaName())) {
             return existingSchemaOutcome(schema.schemaName(), schema.ifNotExists());
         }
@@ -716,6 +737,7 @@ public class SpectrumQueryPreparation {
         if (session.inTransaction()) {
             throw new SpectrumSqlException("0A000", "CREATE EXTERNAL SCHEMA inside a transaction is not supported");
         }
+        requireBackendIdentifier(schema.schemaName());
         if (schemaExists(session, schema.schemaName())) {
             return existingSchemaOutcome(schema.schemaName(), schema.ifNotExists());
         }
@@ -731,6 +753,7 @@ public class SpectrumQueryPreparation {
         if (session.inTransaction()) {
             throw new SpectrumSqlException("0A000", "CREATE EXTERNAL SCHEMA inside a transaction is not supported");
         }
+        requireBackendIdentifier(schema.schemaName());
         if (schemaExists(session, schema.schemaName())) {
             return existingSchemaOutcome(schema.schemaName(), schema.ifNotExists());
         }
@@ -747,6 +770,7 @@ public class SpectrumQueryPreparation {
         if (session.inTransaction()) {
             throw new SpectrumSqlException("0A000", "CREATE EXTERNAL SCHEMA inside a transaction is not supported");
         }
+        requireBackendIdentifier(schema.schemaName());
         if (schemaExists(session, schema.schemaName())) {
             return existingSchemaOutcome(schema.schemaName(), schema.ifNotExists());
         }
@@ -858,6 +882,17 @@ public class SpectrumQueryPreparation {
         return "DROP FUNCTION " + (ifExists ? "IF EXISTS " : "")
                 + LambdaUdfEvaluator.signature(schema, functionName, argumentTypes)
                 + (cascade ? " CASCADE" : " RESTRICT");
+    }
+
+    /**
+     * PostgreSQL truncates a longer name to its first 63 bytes, so the backend schema would not carry the name the
+     * binding and the catalog row are keyed by.
+     */
+    private static void requireBackendIdentifier(String schemaName) {
+        if (schemaName.getBytes(StandardCharsets.UTF_8).length > MAX_IDENTIFIER_BYTES) {
+            throw new SpectrumSqlException("42622", "external schema name \"" + schemaName + "\" is longer than "
+                    + MAX_IDENTIFIER_BYTES + " bytes");
+        }
     }
 
     /** A name is taken when any kind of external schema already holds it. */
