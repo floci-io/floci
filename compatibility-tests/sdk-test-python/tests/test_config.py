@@ -177,10 +177,11 @@ class TestComplianceLoop:
         """Test PutExternalEvaluation records a result for an AWS_CONFIG_PROCESS_CHECK rule.
 
         PutConfigRule itself accepting Owner=AWS/AWS_CONFIG_PROCESS_CHECK here is a known
-        Floci divergence (real AWS refuses it) -- AWS doesn't let a test create
-        a process-check rule this way at all, so there's no AWS-verified path to a genuine
-        positive fixture for PutExternalEvaluation. This test exercises PutExternalEvaluation's
-        own restriction logic, which is this PR's actual target, not PutConfigRule's.
+        Floci divergence (real AWS refuses it directly; a process-check rule is only ever
+        created through a conformance pack, and Floci's own conformance-pack handling
+        creates no rules at all, so there's no better fixture available here yet). This test
+        exercises PutExternalEvaluation's own restriction logic, which is this PR's actual
+        target, not PutConfigRule's or the conformance-pack gap.
         """
         rule_name = f"external-{unique_name}"
         _put_custom_rule(config_client, rule_name, Source=PROCESS_CHECK_SOURCE)
