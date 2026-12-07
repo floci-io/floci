@@ -54,9 +54,6 @@ class Ec2ClientVpnHandler {
     }
 
     Response create(MultivaluedMap<String, String> p, String region, List<Tag> tags) {
-        // An unknown certificate or VPC, or a client CIDR block the real call refuses, is answered with
-        // DryRunOperation too, as AWS answers it (measured in us-east-1).
-        Ec2QueryHandler.checkDryRun(p, "ServerCertificateArn");
         Ec2ClientVpnService.EndpointRequest request = new Ec2ClientVpnService.EndpointRequest(
                 p.getFirst("ClientCidrBlock"), p.getFirst("ServerCertificateArn"), authentication(p),
                 boolParam(p, "ConnectionLogOptions.Enabled"), p.getFirst("ConnectionLogOptions.CloudwatchLogGroup"),
@@ -68,6 +65,11 @@ class Ec2ClientVpnHandler {
                 boolParam(p, "ClientLoginBannerOptions.Enabled"), p.getFirst("ClientLoginBannerOptions.BannerText"),
                 boolParam(p, "ClientRouteEnforcementOptions.Enforced"), boolParam(p, "DisconnectOnSessionTimeout"),
                 p.getFirst("ClientToken"));
+        // A member that isn't a number or a boolean, or no authentication or connection log options, is refused
+        // first; an unknown certificate or VPC, or a client CIDR block the real call refuses, is answered with
+        // DryRunOperation, as AWS answers it (measured in us-east-1).
+        Ec2ClientVpnService.requireAuthenticationAndConnectionLog(request);
+        Ec2QueryHandler.checkDryRun(p, "ServerCertificateArn");
         ClientVpnEndpoint endpoint = clientVpn.createEndpoint(region, request, tags);
         XmlBuilder xml = startResponse("CreateClientVpnEndpoint")
                 .elem("clientVpnEndpointId", endpoint.getClientVpnEndpointId())

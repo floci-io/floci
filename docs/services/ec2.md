@@ -593,7 +593,7 @@ and `sk-ecdsa-sha2-nistp256@openssh.com`.
 | CreateKeyPair | Creates an RSA or ED25519 key pair and returns its private key as PEM or as a PuTTY `.ppk` file, with `key-pair` tags from `TagSpecification` returned in `tagSet`. |
 | DescribeKeyPairs | Lists or returns stored key pairs. |
 | DeleteKeyPair | Deletes a key pair from the local EC2 store. `DryRun=true` is answered with `DryRunOperation` and deletes nothing. |
-| ImportKeyPair | Imports a public key as a local key pair, with `key-pair` tags from `TagSpecification` returned in `tagSet`. `DryRun=true` is answered with `DryRunOperation` and changes nothing once the tags are valid; as on AWS, the material isn't checked first, so material that isn't a key is answered `DryRunOperation`. A request without `PublicKeyMaterial` is still refused with `MissingParameter`. |
+| ImportKeyPair | Imports a public key as a local key pair, with `key-pair` tags from `TagSpecification` returned in `tagSet`. `DryRun=true` is answered with `DryRunOperation` and changes nothing once the tags are valid; as on AWS, base64 material that isn't a key is answered `DryRunOperation`. A request without `PublicKeyMaterial`, or with material that isn't base64, is still refused. |
 
 `CreateKeyPair` creates a 2048-bit RSA key unless `KeyType=ed25519` asks for an ED25519 key, and
 returns its private key as PEM unless `KeyFormat=ppk` asks for a PuTTY key file, in the forms AWS
@@ -1244,7 +1244,7 @@ regions, for which AWS publishes no zone id, keep the whole region as the prefix
 
 | Action | Description |
 |--------|-------------|
-| CreateLaunchTemplate | Creates a launch template with an initial version. `DryRun=true` is answered with `DryRunOperation` and changes nothing, once `LaunchTemplateName` is given and the tags are valid; as on AWS, the name isn't checked against existing templates first. |
+| CreateLaunchTemplate | Creates a launch template with an initial version. `DryRun=true` is answered with `DryRunOperation` and changes nothing, once `LaunchTemplateName` is given and the tags and numbers are valid; as on AWS, the template data and the name aren't checked further first. |
 | CreateLaunchTemplateVersion | Creates a new launch template version, optionally from a source version. `DryRun=true` is answered with `DryRunOperation` and changes nothing after every check the real call makes: an unknown template keeps the real call's error, as AWS refuses it on a dry run. |
 | DescribeLaunchTemplates | Lists or returns stored launch templates. |
 | DescribeLaunchTemplateVersions | Lists versions stored for a launch template. |
@@ -1588,7 +1588,7 @@ Spot prices returned by `DescribeSpotPriceHistory` are synthetic and derived det
 
 | Action | Description |
 |--------|-------------|
-| CreateClientVpnEndpoint | Creates an endpoint; a `client-vpn-endpoint` `TagSpecification` tags it. `DryRun=true` is answered with `DryRunOperation` and changes nothing, once `ServerCertificateArn` is given; as on AWS, the certificate isn't looked up first. |
+| CreateClientVpnEndpoint | Creates an endpoint; a `client-vpn-endpoint` `TagSpecification` tags it. `DryRun=true` is answered with `DryRunOperation` and changes nothing, once `ServerCertificateArn`, `Authentication` and `ConnectionLogOptions.Enabled` are given; as on AWS, the certificate, VPC and client CIDR block aren't checked first. |
 | DescribeClientVpnEndpoints | Lists endpoints, or the ones `ClientVpnEndpointId.N` names. `DryRun=true` is answered with `DryRunOperation`. |
 | ModifyClientVpnEndpoint | Changes the members the request gives. `DryRun=true` is answered with `DryRunOperation` and changes nothing. |
 | DeleteClientVpnEndpoint | Deletes an endpoint with no associated target networks. `DryRun=true` is answered with `DryRunOperation` and deletes nothing. |

@@ -5554,13 +5554,14 @@ public class Ec2QueryHandler {
 
     private Response handleCreateLaunchTemplate(MultivaluedMap<String, String> p, String region) {
         List<Tag> templateTags = parseTagsForResource(p, "launch-template");
-        // An unknown image, an unknown instance type or a name the real call refuses is answered with
-        // DryRunOperation too, as AWS answers it (measured in us-east-1).
+        // A member that isn't a number is refused first; an unknown image or instance type, data the real call
+        // refuses, or a name it refuses, is answered with DryRunOperation, as AWS answers it (measured in us-east-1).
+        LaunchTemplateData data = parseLaunchTemplateData(p);
         checkDryRun(p, "LaunchTemplateName");
         LaunchTemplate launchTemplate = service.createLaunchTemplate(
                 region,
                 p.getFirst("LaunchTemplateName"),
-                parseLaunchTemplateData(p),
+                data,
                 templateTags,
                 p.getFirst("VersionDescription"));
         XmlBuilder xml = new XmlBuilder()

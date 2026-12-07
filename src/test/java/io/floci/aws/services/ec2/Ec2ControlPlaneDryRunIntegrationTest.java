@@ -93,7 +93,17 @@ class Ec2ControlPlaneDryRunIntegrationTest {
             "CreateClientVpnRoute|ClientVpnEndpointId=" + CLIENT_VPN + "&DestinationCidrBlock=0.0.0.0/0"
                     + "&TargetVpcSubnetId=subnet-0123456789abcdef0",
             "RevokeClientVpnIngress|ClientVpnEndpointId=" + CLIENT_VPN + "&TargetNetworkCidr=10.0.0.0/16"
-                    + "&RevokeAllGroups=true"
+                    + "&RevokeAllGroups=true",
+            // Measured on AWS: answered without a subnet, a client CIDR block, or with a malformed CIDR.
+            "AssociateClientVpnTargetNetwork|ClientVpnEndpointId=" + CLIENT_VPN,
+            "CreateClientVpnRoute|ClientVpnEndpointId=" + CLIENT_VPN + "&DestinationCidrBlock=10.9.0.0/16",
+            "RevokeClientVpnIngress|ClientVpnEndpointId=" + CLIENT_VPN + "&TargetNetworkCidr=not-a-cidr"
+                    + "&RevokeAllGroups=true",
+            "CreateClientVpnEndpoint|" + NEW_CLIENT_VPN,
+            // Measured on AWS: answered with launch template data the real call refuses.
+            "CreateLaunchTemplate|LaunchTemplateName=dry-run-new&LaunchTemplateData.InstanceType=t3.micro"
+                    + "&LaunchTemplateData.InstanceRequirements.VCpuCount.Min=1"
+                    + "&LaunchTemplateData.InstanceRequirements.MemoryMiB.Min=512"
     })
     void aDryRunIsAnsweredWithDryRunOperation(String action, String query) {
         dryRun(action, query).then()
@@ -137,7 +147,17 @@ class Ec2ControlPlaneDryRunIntegrationTest {
             // Measured on AWS: CreateLaunchTemplateVersion looks its template up first.
             "CreateLaunchTemplateVersion|LaunchTemplateName=no-such-template&LaunchTemplateData.InstanceType=t3.micro"
                     + "|InvalidLaunchTemplateName.NotFoundException",
-            "ImportKeyPair|KeyName=dry-run-import|MissingParameter"
+            "ImportKeyPair|KeyName=dry-run-import|MissingParameter",
+            // Measured on AWS: CreateClientVpnEndpoint needs its authentication and connection log options.
+            "CreateClientVpnEndpoint|ClientCidrBlock=10.100.0.0/22&ServerCertificateArn=" + CERTIFICATE
+                    + "&ConnectionLogOptions.Enabled=false|MissingParameter",
+            "CreateClientVpnEndpoint|ClientCidrBlock=10.100.0.0/22&ServerCertificateArn=" + CERTIFICATE
+                    + "&Authentication.1.Type=certificate-authentication"
+                    + "&Authentication.1.MutualAuthentication.ClientRootCertificateChainArn=" + CERTIFICATE
+                    + "|MissingParameter",
+            // Measured on AWS: a member that isn't a number is refused first.
+            "CreateLaunchTemplate|LaunchTemplateName=dry-run-new&LaunchTemplateData.CpuOptions.CoreCount=abc"
+                    + "|InvalidParameterValue"
     })
     void aDryRunTheRealCallWouldRefuseKeepsItsError(String action, String query, String errorCode) {
         dryRun(action, query).then()
