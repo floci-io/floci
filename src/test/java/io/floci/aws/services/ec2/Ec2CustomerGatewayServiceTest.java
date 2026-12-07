@@ -141,6 +141,25 @@ class Ec2CustomerGatewayServiceTest {
     }
 
     @Test
+    void aBlankCertificateDoesNotStandInForTheAddress() {
+        for (String blank : List.of("", "   ")) {
+            assertError("MissingParameter", () -> service.create(REGION,
+                    new Ec2CustomerGatewayService.CreateRequest("ipsec.1", null, 65010, null, blank, null),
+                    List.of()));
+        }
+        assertEquals(List.of(), service.describe(REGION, List.of()));
+    }
+
+    @Test
+    void aBlankCertificateBesideAnAddressIsNotStored() {
+        CustomerGateway created = service.create(REGION,
+                new Ec2CustomerGatewayService.CreateRequest("ipsec.1", "198.51.100.7", 65010, null, " ", null),
+                List.of());
+
+        assertNull(created.certificateArn());
+    }
+
+    @Test
     void createRefusesADeviceNameOver255Characters() {
         assertError("InvalidParameterValue", () -> service.create(REGION,
                 request("198.51.100.7", 65010, null, "d".repeat(256)), List.of()));

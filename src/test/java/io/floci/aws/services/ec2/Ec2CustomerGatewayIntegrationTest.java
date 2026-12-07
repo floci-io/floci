@@ -121,6 +121,10 @@ class Ec2CustomerGatewayIntegrationTest {
                     .type(GatewayType.IPSEC_1).ipAddress("not-an-address").bgpAsn(65040)));
             assertEquals("InvalidParameterValue", address.awsErrorDetails().errorCode());
 
+            Ec2Exception blankCertificate = assertThrows(Ec2Exception.class, () -> ec2.createCustomerGateway(r -> r
+                    .type(GatewayType.IPSEC_1).certificateArn(" ").bgpAsn(65040)));
+            assertEquals("MissingParameter", blankCertificate.awsErrorDetails().errorCode());
+
             Ec2Exception unknownId = assertThrows(Ec2Exception.class,
                     () -> ec2.deleteCustomerGateway(r -> r.customerGatewayId("cgw-0000000000000000f")));
             assertEquals("InvalidCustomerGatewayID.NotFound", unknownId.awsErrorDetails().errorCode());

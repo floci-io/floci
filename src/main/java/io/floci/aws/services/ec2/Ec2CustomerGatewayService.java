@@ -47,9 +47,18 @@ public class Ec2CustomerGatewayService {
         this.ec2 = ec2;
     }
 
-    /** What CreateCustomerGateway takes. {@code ipAddress} is IpAddress, or the deprecated PublicIp. */
+    /**
+     * What CreateCustomerGateway takes. {@code ipAddress} is IpAddress, or the deprecated PublicIp. A blank
+     * {@code certificateArn} names no certificate, so it is absent rather than standing in for the address.
+     */
     public record CreateRequest(String type, String ipAddress, Integer bgpAsn, Long bgpAsnExtended,
-                                String certificateArn, String deviceName) {}
+                                String certificateArn, String deviceName) {
+        public CreateRequest {
+            if (certificateArn != null && certificateArn.isBlank()) {
+                certificateArn = null;
+            }
+        }
+    }
 
     /**
      * Creates a gateway, or returns the one an identical request created: AWS creates a second gateway
