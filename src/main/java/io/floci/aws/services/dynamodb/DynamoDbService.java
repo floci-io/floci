@@ -1775,32 +1775,22 @@ public class DynamoDbService {
         List<JsonNode> evaluatedItems = results;
         JsonNode lastEvaluatedKey = null;
 
-        // Stop at whichever boundary the read reaches first: the 1 MB cap or Limit.
-        // The size check comes first for each item — per the Query API reference,
-        // "if the processed dataset size exceeds 1 MB before DynamoDB reaches this
-        // limit, it stops the operation", so an item that would cross the 1 MB cap
-        // is not read and does not count toward Limit.
+        // DynamoDB returns the item that takes the page to 1 MB and ends the page after it.
         int accSize = 0;
         long billedBytes = 0;
-        int included = -1; // index one past the last included item; -1 = no boundary hit
-        boolean stoppedByLimit = false;
+        int included = -1;
         for (int i = 0; i < evaluatedItems.size(); i++) {
             int sz = readItemSize(evaluatedItems.get(i), accessPath, table);
-            if (accSize > 0 && accSize + sz > maxBytes) {
-                included = i; // the 1 MB cap stops the read BEFORE this item
-                break;
-            }
             accSize += sz;
             billedBytes += billedReadSize(evaluatedItems.get(i), accessPath, table, sz);
-            if (limit != null && limit > 0 && i + 1 >= limit) {
-                included = i + 1; // the Limit cap stops the read AFTER this item
-                stoppedByLimit = true;
+            if ((limit != null && limit > 0 && i + 1 >= limit) || maxBytes <= accSize) {
+                included = i + 1;
                 break;
             }
         }
         if (included > 0) {
             JsonNode last = evaluatedItems.get(included - 1);
-            boolean rangeEnded = stoppedByLimit && included == evaluatedItems.size()
+            boolean rangeEnded = included == evaluatedItems.size()
                     && endsKeyRange(partition, accessPath, last, (a, b) -> direction * keyOrder.compare(a, b),
                             () -> keyRangeInclusiveEnd(accessPath, keyConditions, keyConditionExpression,
                                     exprAttrNames, expressionAttrValues, direction > 0));
@@ -1904,7 +1894,6 @@ public class DynamoDbService {
         List<JsonNode> results = new ArrayList<>();
         List<JsonNode> scannedItems = new ArrayList<>();
         JsonNode lastEvaluatedKey = null;
-        JsonNode lastScanned = null;
         for (JsonNode item : source) {
             // Sparse index behavior: a scan of a secondary index reads the index
             // itself, and base-table items missing any index key attribute do not
@@ -1919,20 +1908,9 @@ public class DynamoDbService {
                     continue;
                 }
             }
-            // Stop at whichever boundary the read reaches first: the 1 MB cap or
-            // Limit. The size check comes first — per the API reference, "if the
-            // processed dataset size exceeds 1 MB before DynamoDB reaches this
-            // limit, it stops the operation" — so an item that would cross the cap
-            // is not read, does not count toward ScannedCount, and the cursor
-            // anchors to the previous scanned item (which, with a filter, may well
-            // be an item that was not returned).
             // Scan reads and filters only what the index holds, so non-projected attributes never match.
             JsonNode filtered = indexItem(item, accessPath, table);
             int sz = DynamoDbItemSize.calculateItemSize(filtered);
-            if (accSize > 0 && accSize + sz > MAX_RESPONSE_BYTES) {
-                lastEvaluatedKey = buildKeyNode(table, lastScanned, lekPkName, lekSkName, indexScan);
-                break;
-            }
             accSize += sz;
             long billed = billedReadSize(item, accessPath, table, sz);
             billedBytes += billed;
@@ -1941,7 +1919,6 @@ public class DynamoDbService {
             }
             totalScanned++;
             scannedItems.add(item);
-            lastScanned = item;
             if (filterExpression != null && filter == null) {
                 filter = ExpressionEvaluator.parse(filterExpression);
             }
@@ -1952,11 +1929,11 @@ public class DynamoDbService {
                 results.add(item);
             }
             // Limit caps SCANNED items (those read), not matched items. DynamoDB does
-            // not look ahead when it stops at the Limit boundary: it always surfaces a
+            // not look ahead when it stops at a boundary: it always surfaces a
             // cursor, even when the boundary happens to be the last item of the result
             // set. The client only learns it reached the end when a follow-up request
             // comes back without a LastEvaluatedKey.
-            if (limit != null && limit > 0 && totalScanned >= limit) {
+            if ((limit != null && limit > 0 && totalScanned >= limit) || MAX_RESPONSE_BYTES <= accSize) {
                 lastEvaluatedKey = buildKeyNode(table, item, lekPkName, lekSkName, indexScan);
                 break;
             }

@@ -254,6 +254,15 @@ class DynamoDbPartiQLKeyReadsIntegrationTest {
     }
 
     @Test
+    @Order(15)
+    void endsAPageInsideTheSecondPartitionOnARowThatIsNotItsFirst() throws Exception {
+        assertEquals(List.of("[m1/r1,m1/r2,m1/r3,m2/r1,m2/r2,m2/r3] 147.0"),
+                walk("SELECT * FROM \"" + BIG_TABLE + "\" WHERE pk IN ['m2','m1'] AND sk <= 'r3'", 0, "pk", "sk"));
+        assertEquals(List.of("[m1/r1,m1/r2,m1/r3,m1/r4,m2/r1,m2/r2] + 147.0", "[m2/r3,m2/r4] 49.0"),
+                walk("SELECT * FROM \"" + BIG_TABLE + "\" WHERE pk IN ['m2','m1'] AND sk <= 'r4'", 0, "pk", "sk"));
+    }
+
+    @Test
     @Order(14)
     void countsTheStoredSizeOfAVectorTowardsOneMegabyte() throws Exception {
         call("CreateTable", """
