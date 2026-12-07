@@ -221,11 +221,11 @@ class EksClusterVpcRoutesTest {
     }
 
     /**
-     * A delete that fails keeps the cluster: a node that still runs holds its routes, and its own exits are handled
-     * again; one the delete stopped holds none.
+     * A delete forgets the node's routes from its stop on: even if it fails, they count again only once the node
+     * starts again and is programmed.
      */
     @Test
-    void aDeleteThatFailsKeepsTheRoutesOnlyOfANodeThatStillRuns() {
+    void aDeleteForgetsTheNodesRoutesEvenIfItFails() {
         Cluster peered = startClusterWithArn();
         tables(throughInstance("10.100.0.0/16"));
         when(firewall.runInNamespace(anyString(), anyString(), anyInt()))
@@ -233,25 +233,15 @@ class EksClusterVpcRoutesTest {
         manager.configureVpcRoutes(peered, CONTAINER_ID);
         doThrow(new IllegalStateException("stop refused")).when(lifecycleManager)
                 .stopAndRemoveStrict(eq(CONTAINER_ID), any(), eq(5), eq(true));
-        when(lifecycleManager.probeContainer(CONTAINER_ID)).thenReturn(ContainerLiveness.RUNNING);
 
         assertThrows(IllegalStateException.class, () -> manager.stopCluster(peered));
-        assertEquals(1, manager.programmedVpcRoutes(peered).orElseThrow().size(), "still running");
 
-        // Its own exit, later, is handled as one: its routes are gone.
-        when(lifecycleManager.probeContainer(CONTAINER_ID)).thenReturn(ContainerLiveness.UNKNOWN);
-        manager.restartExitedNode(new EksClusterManager.NodeExit(peered, CONTAINER_ID, 137));
-        assertEquals(Optional.empty(), manager.programmedVpcRoutes(peered), "exited after the failed delete");
-
-        // A delete that stopped the node before failing.
+        assertEquals(Optional.empty(), manager.programmedVpcRoutes(peered), "the delete failed");
+        manager.configureVpcRoutes(peered, CONTAINER_ID);
+        assertEquals(Optional.empty(), manager.programmedVpcRoutes(peered), "programmed after it");
         manager.deferGuestSetup(CONTAINER_ID, true);
         manager.configureVpcRoutes(peered, CONTAINER_ID);
         assertEquals(1, manager.programmedVpcRoutes(peered).orElseThrow().size(), "started and programmed again");
-        doThrow(new IllegalStateException("removal refused")).when(lifecycleManager)
-                .stopAndRemoveStrict(eq(CONTAINER_ID), any(), eq(5), eq(true));
-        when(lifecycleManager.probeContainer(CONTAINER_ID)).thenReturn(ContainerLiveness.NOT_RUNNING);
-        assertThrows(IllegalStateException.class, () -> manager.stopCluster(peered));
-        assertEquals(Optional.empty(), manager.programmedVpcRoutes(peered), "stopped by the delete");
     }
 
     /** A node that exits holds none of its routes, whether or not it is started again, until it is programmed again. */

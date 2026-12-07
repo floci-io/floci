@@ -1547,8 +1547,8 @@ public class EksClusterManager
     }
 
     /**
-     * A container that failed to start or to be adopted, exited, or was stopped by a delete that then failed is one
-     * no programming is recorded for any more: what its namespace held is gone. A start numbers it again
+     * A container that failed to start or to be adopted, exited, or that a delete stops (even one that then fails) is
+     * one no programming is recorded for any more: what its namespace holds isn't known. A start numbers it again
      * ({@link #deferGuestSetup}).
      */
     void forgetContainerStart(String containerId) {
@@ -1737,18 +1737,9 @@ public class EksClusterManager
         // handle and port reservation; a retried delete releases them once the container is gone.
         String containerId = cluster.getContainerId();
         flociStoppedNodeContainers.add(containerId);
-        try {
-            lifecycleManager.stopAndRemoveStrict(containerId, logStream, 5, true);
-        } catch (RuntimeException e) {
-            if (lifecycleManager.probeContainer(containerId) == ContainerLiveness.RUNNING) {
-                // The delete failed before the stop: the node runs on with its routes, and its exits are its own.
-                flociStoppedNodeContainers.remove(containerId);
-            } else {
-                // Stopped, or Docker can't say: none of the routes programmed in it are known to be there.
-                forgetContainerStart(containerId);
-            }
-            throw e;
-        }
+        // From the stop on, none of the routes programmed in it are known to be there, even if the delete fails.
+        forgetContainerStart(containerId);
+        lifecycleManager.stopAndRemoveStrict(containerId, logStream, 5, true);
         releaseClusterVpcLease(cluster, resourceName);
         unregisterMetadataEndpoint(cluster);
         // Removed by value so an overlapping delete cannot drop a handle it does not own.
