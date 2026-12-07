@@ -241,7 +241,7 @@ public class CfnResourceDispatcher {
      * A real resource an older Floci migrated without dropping the stub's {@code Arn} fails the id
      * or attribute check, so it does not read as one.
      */
-    static boolean isStub(String physicalId, Map<String, String> attributes) {
+    public static boolean isStub(String physicalId, Map<String, String> attributes) {
         String arn = attributes.get("Arn");
         if (arn == null || !arn.startsWith(STUB_ARN_PREFIX)) {
             return false;
@@ -459,6 +459,12 @@ public class CfnResourceDispatcher {
     public boolean rollbackUpdate(StackResource resource, Consumer<StackEvent> progress) {
         return registry.forType(resource.getResourceType())
                 .map(owner -> owner.rollbackUpdate(resource, progress))
+                .orElse(false);
+    }
+
+    public boolean rollsBackByPreviousProperties(String resourceType) {
+        return registry.forType(resourceType)
+                .map(owner -> owner.rollsBackByPreviousProperties(resourceType))
                 .orElse(false);
     }
 

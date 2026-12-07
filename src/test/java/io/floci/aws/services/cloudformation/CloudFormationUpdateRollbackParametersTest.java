@@ -132,7 +132,7 @@ class CloudFormationUpdateRollbackParametersTest {
     void failedUpdateWithFailedResourceRollback_stillRetainsLastSuccessfulParameterValues() {
         String suffix = Long.toString(System.nanoTime(), 36);
         String stackName = "rollback-failed-params-stack-" + suffix;
-        String alarmName = "rollback-failed-params-alarm-" + suffix;
+        String secretName = "rollback-failed-params-parameter-" + suffix;
         String template = """
             {
               "Parameters": {
@@ -140,21 +140,18 @@ class CloudFormationUpdateRollbackParametersTest {
               },
               "Resources": {
                 "Parameter": {
-                  "Type": "AWS::CloudWatch::Alarm",
+                  "Type": "AWS::SecretsManager::Secret",
                   "Properties": {
-                    "AlarmName": "%s",
-                    "Namespace": "RollbackTest", "MetricName": "Sample", "Statistic": "Average",
-                    "Period": 60, "EvaluationPeriods": 1, "Threshold": 1,
-                    "ComparisonOperator": "GreaterThanThreshold",
-                    "AlarmDescription": {"Fn::Sub": "value-${Suffix}"}
+                    "Name": "%s",
+                    "Description": {"Fn::Sub": "value-${Suffix}"}
                   }
                 }
                 %s
               }
             }
             """;
-        String initialTemplate = template.formatted(alarmName, "");
-        String failingTemplate = template.formatted(alarmName, """
+        String initialTemplate = template.formatted(secretName, "");
+        String failingTemplate = template.formatted(secretName, """
             ,
             "BadSecret": {
               "Type": "AWS::SecretsManager::Secret",
@@ -180,8 +177,8 @@ class CloudFormationUpdateRollbackParametersTest {
             .statusCode(200);
 
         CfnStackWaits.awaitStatus(stackName, "CREATE_COMPLETE");
-        // This fixture deliberately uses the still-unsupported metric-alarm rollback to exercise
-        // parameter restoration when another resource prevents rollback from completing.
+        // Parameter updates its secret description in place. BadSecret then fails creation,
+        // and the Secrets Manager provisioner has no update rollback support.
         given()
             .contentType("application/x-www-form-urlencoded")
             .formParam("Action", "UpdateStack")
