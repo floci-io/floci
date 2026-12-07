@@ -245,6 +245,23 @@ class ElbV2ServiceTest {
                 .map(AvailabilityZone::getSubnetId).toList());
     }
 
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void enablingAccessLogsChecksTheBucketOnlyWhileTheyAreDelivered(boolean delivered) {
+        ElbV2AccessLogs accessLogs = mock(ElbV2AccessLogs.class);
+        service.accessLogs = accessLogs;
+        service.config = albZoneConfig(EmulatorConfig.AlbZoneRule.ALLOW_SINGLE_ZONE, Map.of());
+        when(service.config.services().elbv2().accessLogsEnabled()).thenReturn(delivered);
+        LoadBalancer lb = service.createLoadBalancer(REGION, "access-logs-delivery", "internal", "application",
+                "ipv4", ALB_SUBNETS, List.of(), Map.of());
+
+        service.modifyLoadBalancerAttributes(REGION, lb.getLoadBalancerArn(),
+                Map.of("access_logs.s3.enabled", "true", "access_logs.s3.bucket", "no-such-bucket"));
+
+        verify(accessLogs, times(delivered ? 1 : 0)).requireDeliverable(any());
+        assertEquals("true", lb.getAttributes().get("access_logs.s3.enabled"));
+    }
+
     private static EmulatorConfig albZoneConfig(EmulatorConfig.AlbZoneRule global,
                                                 Map<String, EmulatorConfig.AlbZoneRule> overrides) {
         EmulatorConfig settings = mock(EmulatorConfig.class);

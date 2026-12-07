@@ -1106,6 +1106,8 @@ floci:
       mock: false
       backend-keep-alive: true
       backend-keep-alive-timeout-seconds: 60
+      access-logs-enabled: true                    # FLOCI_SERVICES_ELBV2_ACCESS_LOGS_ENABLED; false = access_logs.s3.* is stored but nothing is delivered
+      access-logs-flush-interval-seconds: 60       # FLOCI_SERVICES_ELBV2_ACCESS_LOGS_FLUSH_INTERVAL_SECONDS
       # addresses-in-vpc: false                 # FLOCI_SERVICES_ELBV2_ADDRESSES_IN_VPC; true = an ALB or NLB gets its own address in each subnet, serving every listener, and its DNS name resolves to them
 
       alb-zone-rule: ${FLOCI_SERVICES_ELBV2_ALB_ZONE_RULE:aws}

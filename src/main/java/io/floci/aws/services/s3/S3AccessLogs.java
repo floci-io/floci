@@ -1,9 +1,9 @@
 package io.floci.aws.services.s3;
 
 import io.floci.aws.config.EmulatorConfig;
+import io.floci.aws.core.common.LogDeliveryBuffer;
 import io.floci.aws.core.common.RequestScopes;
 import io.floci.aws.core.common.Resettable;
-import io.floci.aws.core.common.SweepWorker;
 import io.floci.aws.lifecycle.ShutdownHook;
 import io.floci.aws.lifecycle.ShutdownOrder;
 import io.quarkus.runtime.StartupEvent;
@@ -22,7 +22,6 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.TreeMap;
-import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ThreadLocalRandom;
 
 /**
@@ -49,18 +48,9 @@ public class S3AccessLogs implements Resettable, ShutdownHook {
     record Log(String accountId, String region, String sourceBucket, S3AccessLogTarget target) {
     }
 
-    // The records waiting for one log's next delivery, and how many more it turned away.
-    private static final class Pending {
-        private final List<S3AccessLogRecord> records = new ArrayList<>();
-        private long dropped;
-    }
-
     private final S3Service s3Service;
-    private final Clock clock;
     private final int maxRecordsPerObject;
-    private final int maxPendingRecords;
-    private final SweepWorker worker;
-    private final Map<Log, Pending> pending = new ConcurrentHashMap<>();
+    private final LogDeliveryBuffer<Log, S3AccessLogRecord> buffer;
 
     @Inject
     public S3AccessLogs(S3Service s3Service, EmulatorConfig config) {
@@ -70,35 +60,27 @@ public class S3AccessLogs implements Resettable, ShutdownHook {
     S3AccessLogs(S3Service s3Service, EmulatorConfig config, Clock clock, int maxRecordsPerObject,
                  int maxPendingRecords) {
         this.s3Service = s3Service;
-        this.clock = clock;
         this.maxRecordsPerObject = maxRecordsPerObject;
-        this.maxPendingRecords = maxPendingRecords;
-        this.worker = new SweepWorker("s3-server-access-logs",
+        this.buffer = new LogDeliveryBuffer<>("s3-server-access-logs",
                 config.services().s3().enabled() && config.services().s3().serverAccessLogsEnabled(),
-                config.services().s3().serverAccessLogsFlushIntervalSeconds(), false, this::deliver);
+                config.services().s3().serverAccessLogsFlushIntervalSeconds(), clock, maxPendingRecords,
+                log -> "server access log records of bucket " + log.sourceBucket(),
+                (log, records, now) -> RequestScopes.runAs(log.accountId(), log.region(),
+                        () -> deliver(log, records, now)));
     }
 
     void onStart(@Observes StartupEvent ignored) {
-        worker.start();
+        buffer.start();
     }
 
     /** Keeps {@code record} for the next delivery of {@code log}. */
     void record(Log log, S3AccessLogRecord record) {
-        // One atomic step: a delivery takes a log's records away whole, so a record lands in them or in the next.
-        pending.compute(log, (ignored, kept) -> {
-            Pending logPending = kept == null ? new Pending() : kept;
-            if (logPending.records.size() < maxPendingRecords) {
-                logPending.records.add(record);
-            } else {
-                logPending.dropped++;
-            }
-            return logPending;
-        });
+        buffer.record(log, record);
     }
 
     /** Delivers every record kept so far, unless a reset is under way. */
     void deliver() {
-        worker.tick(clock.instant());
+        buffer.deliver();
     }
 
     @Override
@@ -114,45 +96,23 @@ public class S3AccessLogs implements Resettable, ShutdownHook {
 
     @Override
     public void onShutdown() {
-        // Waits for a running delivery rather than interrupting it, whose records are already taken.
-        worker.pause();
-        try {
-            deliver(clock.instant());
-        } finally {
-            worker.stop();
-        }
+        buffer.deliverAndStop();
     }
 
     @Override
     public void beforeReset() {
-        worker.pause();
+        buffer.pause();
     }
 
     // Records made before a reset would otherwise reach a target bucket of the same name created after it.
     @Override
     public void clear() {
-        pending.clear();
+        buffer.clear();
     }
 
     @Override
     public void afterReset() {
-        worker.resume();
-    }
-
-    private void deliver(Instant now) {
-        for (Log log : List.copyOf(pending.keySet())) {
-            Pending logPending = pending.remove(log);
-            if (logPending == null) {
-                continue;
-            }
-            if (logPending.dropped > 0) {
-                LOG.warnv("Dropped {0} server access log records of bucket {1}: more than {2} waited for delivery",
-                        logPending.dropped, log.sourceBucket(), maxPendingRecords);
-            }
-            if (!logPending.records.isEmpty()) {
-                RequestScopes.runAs(log.accountId(), log.region(), () -> deliver(log, logPending.records, now));
-            }
-        }
+        buffer.resume();
     }
 
     private void deliver(Log log, List<S3AccessLogRecord> records, Instant now) {

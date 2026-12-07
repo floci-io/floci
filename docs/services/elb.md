@@ -267,6 +267,61 @@ Use host firewalls, Docker network isolation, and published-port restrictions to
 control access to the emulator. Test AWS security-group and PrivateLink enforcement
 against AWS when that behavior is part of the application contract.
 
+## Access Logs
+
+An Application Load Balancer whose `access_logs.s3.enabled` attribute is `true`, with a bucket in
+`access_logs.s3.bucket`, delivers its [access logs](https://docs.aws.amazon.com/elasticloadbalancing/latest/application/enable-access-logging.html)
+to that bucket. The attributes can be set with `ModifyLoadBalancerAttributes` or a CloudFormation
+template's `LoadBalancerAttributes`.
+
+Turning them on without a bucket fails with `ValidationError` (`The key 'access_logs.s3.bucket' must
+set in order to enable access logs`), and so does a prefix that starts with `AWSLogs` (`The value of
+'access_logs.s3.prefix' cannot start with 'AWSLogs'`). A value other than `true` or `false` for
+`access_logs.s3.enabled` fails with `ValidationError` as well.
+
+When the attributes change, the load balancer writes `ELBAccessLogTestFile` to
+`[prefix/]AWSLogs/[account-id]/` in the bucket, as AWS does. When that fails, the call fails with
+`InvalidConfigurationRequest` (`Access Denied for bucket: [bucket]. Please check S3bucket permission`)
+and the attributes stay as they were; a stack rolls back. The bucket must exist and must not use
+SSE-KMS as its default encryption. With IAM enforcement on, its bucket policy must also let
+`logdelivery.elasticloadbalancing.amazonaws.com`, or in a Region available before August 2022 that
+Region's Elastic Load Balancing account, call `s3:PutObject` on the log keys. With
+`FLOCI_SERVICES_ELBV2_ACCESS_LOGS_ENABLED=false` the attributes are stored without the test file
+and nothing is delivered.
+
+Entries are delivered every `FLOCI_SERVICES_ELBV2_ACCESS_LOGS_FLUSH_INTERVAL_SECONDS` (60 by default)
+and when Floci shuts down. AWS publishes a file every 5 minutes. Each file is gzip-compressed and
+holds the entries of one load balancer node for one 5-minute interval, under AWS's key layout:
+
+```
+[prefix/]AWSLogs/[account-id]/elasticloadbalancing/[region]/yyyy/mm/dd/
+[account-id]_elasticloadbalancing_[region]_app.[name].[id]_[end-time]_[ip-address]_[random-string].log.gz
+```
+
+Each line follows the [access log entry format](https://docs.aws.amazon.com/elasticloadbalancing/latest/application/load-balancer-access-logs.html#access-log-entry-format),
+so Athena tables and log parsers written for ALB access logs read it as they would AWS's. HTTPS
+listeners record the TLS protocol, the cipher by its OpenSSL name, the SNI name and the certificate
+presented. Lambda targets record the guide's `Lambda*` error reasons. A reset of the emulator drops the
+entries still waiting for delivery.
+
+Differences from AWS:
+
+- The processing times measure Floci's own proxy, and the node address is the load balancer's
+  [address in a VPC](#addresses-in-a-vpc) when it has one, else the address the request reached. A
+  load balancer with addresses in several subnets logs every request under its first node's
+  address, in that node's file, and its client field holds the relay's address, as
+  `X-Forwarded-For` does.
+- A request Floci cannot parse as HTTP, or whose client disconnects before the response, leaves
+  no entry. AWS logs both, the second with status 460.
+- The `classification` and `classification_reason` fields, the transform fields and the HTTP/2
+  `RST_STREAM` error codes are always `-`.
+- The bucket's Region is not checked.
+- At most 100,000 entries of one load balancer wait for the next delivery: later ones are dropped,
+  with a warning in Floci's log, until it runs.
+- Network Load Balancers write access logs only for TLS listeners, which Floci does not terminate,
+  so they deliver none. Their attributes are checked and get the test file as an Application Load
+  Balancer's do. Connection logs (`connection_logs.s3.*`) are stored but not delivered.
+
 ## ARN Format
 
 ```
@@ -343,6 +398,8 @@ aws elbv2 delete-target-group \
 | `FLOCI_SERVICES_ELBV2_BACKEND_KEEP_ALIVE` | `true` | Reuse backend connections for ordinary HTTP forwarding. Set to `false` to open a fresh connection per request. |
 | `FLOCI_SERVICES_ELBV2_BACKEND_KEEP_ALIVE_TIMEOUT_SECONDS` | `60` | Default timeout for unused backend HTTP/1.x connections in the pool, in seconds. Non-negative; `0` disables expiry. A target's `Keep-Alive: timeout=...` overrides this value. |
 | `FLOCI_SERVICES_ELBV2_ADDRESSES_IN_VPC` | `false` | Give each Application and Network Load Balancer an address in each of its subnets, serving every listener, and resolve its DNS name to them. See [Addresses in a VPC](#addresses-in-a-vpc). |
+| `FLOCI_SERVICES_ELBV2_ACCESS_LOGS_ENABLED` | `true` | Deliver the access logs of Application Load Balancers whose `access_logs.s3.*` attributes enable them. See [Access Logs](#access-logs). |
+| `FLOCI_SERVICES_ELBV2_ACCESS_LOGS_FLUSH_INTERVAL_SECONDS` | `60` | How often waiting access log entries are delivered to their buckets |
 
 ### Backend connection reuse
 

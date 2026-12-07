@@ -918,6 +918,29 @@ public class IamConditionContextResolver {
         return conditions;
     }
 
+    /**
+     * The request context of a call an AWS service makes as an account of its own, such as Elastic Load Balancing
+     * writing access logs as its Region's ELB account where a bucket policy grants that account rather than the
+     * service. The keys are those of {@link #serviceCallContext}, with the account in place of the service:
+     * {@code aws:PrincipalArn} and {@code aws:PrincipalAccount} name it, and {@code aws:PrincipalIsAWSService} is
+     * {@code false}, since no service principal makes the call.
+     */
+    public static Map<String, List<String>> accountCallContext(String principalArn, String resourceArn,
+                                                               String resourceOwnerAccountId, String sourceArn,
+                                                               String sourceAccount, String action) {
+        Map<String, List<String>> conditions = new LinkedHashMap<>();
+        conditions.put("aws:PrincipalIsAWSService", List.of("false"));
+        conditions.put("aws:ViaAWSService", List.of("false"));
+        conditions.put("aws:PrincipalArn", List.of(principalArn));
+        putIfPresent(conditions, "aws:PrincipalAccount", AwsArnUtils.parse(principalArn).accountId());
+        putIfPresent(conditions, "aws:SourceArn", sourceArn);
+        putIfPresent(conditions, "aws:SourceAccount", sourceAccount);
+        putResourceAccount(conditions, resourceArn, resourceOwnerAccountId, action);
+        putIfPresent(conditions, "aws:RequestedRegion", AwsArnUtils.regionOrDefault(resourceArn, null));
+        putRequestTime(conditions);
+        return conditions;
+    }
+
     private static void putIfPresent(Map<String, List<String>> conditions, String key, String value) {
         if (value != null && !value.isBlank()) {
             conditions.put(key, List.of(value));
