@@ -781,6 +781,32 @@ class KinesisAnalyticsV2ServiceTest {
         assertEquals(ApplicationStatus.STARTING, app.getApplicationStatus());
     }
 
+    @Test
+    void readinessPollerWritesOnceWhenAnExistingJobBecomesRunning() {
+        String account = "000000000000";
+        String key = "us-east-1/demo";
+        FlinkApplication app = storedApplication("demo", account, "us-east-1", ApplicationStatus.STARTING);
+        AccountAwareStorageBackend<FlinkApplication> store = Mockito.spy(AccountAwareStorageBackend.inMemory(account));
+        store.putForAccount(account, key, app);
+        Mockito.clearInvocations(store);
+
+        FlinkContainerManager manager = Mockito.mock(FlinkContainerManager.class);
+        when(manager.advanceToRunning(app)).thenReturn(false, true);
+        KinesisAnalyticsV2Service realMode = buildService(false, manager, store);
+
+        realMode.pollReadiness();
+        assertEquals(ApplicationStatus.STARTING, app.getApplicationStatus());
+        Mockito.verify(store, Mockito.never()).putForAccount(Mockito.anyString(), Mockito.anyString(), Mockito.any());
+
+        realMode.pollReadiness();
+        assertEquals(ApplicationStatus.RUNNING, app.getApplicationStatus());
+        Mockito.verify(store).putForAccount(account, key, app);
+
+        realMode.pollReadiness();
+        Mockito.verify(manager, Mockito.times(2)).advanceToRunning(app);
+        Mockito.verify(store).putForAccount(account, key, app);
+    }
+
     /**
      * #5664: shutdown removes every application's Flink cluster. After a restart an application that was running
      * or starting goes back to STARTING and gets a new cluster, its old job cleared, in every account; the poller
