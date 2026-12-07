@@ -5862,6 +5862,7 @@ public class CloudFormationService implements ResourceProvider {
         event.setResourceType(resourceType);
         event.setResourceStatus(status);
         event.setResourceStatusReason(reason);
+        event.setClientRequestToken(stack.getClientRequestToken());
         stack.getEvents().add(event);
     }
 

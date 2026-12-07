@@ -513,6 +513,7 @@ public class CloudFormationQueryHandler {
                    .elem("ResourceType", e.getResourceType())
                    .elem("ResourceStatus", e.getResourceStatus())
                    .elem("ResourceStatusReason", e.getResourceStatusReason())
+                   .elem("ClientRequestToken", e.getClientRequestToken())
                    .elem("Timestamp", ISO.format(e.getTimestamp()))
                    .end("member");
             }
