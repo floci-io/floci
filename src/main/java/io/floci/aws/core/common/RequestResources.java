@@ -60,8 +60,8 @@ public final class RequestResources {
     private static final Pattern PARTIAL_ARN = Pattern.compile("(?:([a-z]{2}(?:-[a-z0-9]+)+-\\d+):)?(\\d{12}):(.+)");
     private static final String WITHOUT_LEADING_SLASH = "WithoutLeadingSlash";
     private static final String PARAMETER_NAME_WITHOUT_LEADING_SLASH = "ParameterNameWithoutLeadingSlash";
-    private static final String PUBLIC_SSM_PARAMETER_PATH = "aws/service";
-    private static final String PUBLIC_SSM_PARAMETER_PREFIX = PUBLIC_SSM_PARAMETER_PATH + "/";
+    private static final String PUBLIC_SSM_PARAMETER_PATH = "/aws/service";
+    public static final String PUBLIC_SSM_PARAMETER_PREFIX = PUBLIC_SSM_PARAMETER_PATH + "/";
     /** A variable whose value the format holds URL-encoded: API Gateway's {@code /tags/${UrlEncodedResourceARN}}. */
     private static final String URL_ENCODED = "UrlEncoded";
     /** The prefix of a variable whose value its service writes into its ARNs encoded ({@link StoredResourceArns#encoded}). */
@@ -1109,9 +1109,19 @@ public final class RequestResources {
         }
     }
 
+    /** Whether {@code name} is under the AWS-owned public Parameter Store namespace ({@code /aws/service/}). */
+    public static boolean isPublicSsmParameter(String name) {
+        return name != null && name.startsWith(PUBLIC_SSM_PARAMETER_PREFIX);
+    }
+
+    /** Whether {@code name} is the public Parameter Store root path ({@code /aws/service}) or a descendant of it. */
+    public static boolean isPublicSsmParameterOrPath(String name) {
+        return name != null && (name.equals(PUBLIC_SSM_PARAMETER_PATH) || name.startsWith(PUBLIC_SSM_PARAMETER_PREFIX));
+    }
+
     private static boolean isPublicSsmParameter(Map<String, String> variables) {
         String name = variables.get(PARAMETER_NAME_WITHOUT_LEADING_SLASH);
-        return name != null && (name.equals(PUBLIC_SSM_PARAMETER_PATH) || name.startsWith(PUBLIC_SSM_PARAMETER_PREFIX));
+        return name != null && isPublicSsmParameterOrPath("/" + name);
     }
 
     /**

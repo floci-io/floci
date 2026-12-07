@@ -8,6 +8,7 @@ import io.floci.aws.core.common.Digests;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.RegionResolver;
+import io.floci.aws.core.common.RequestResources;
 import io.floci.aws.core.common.SmithyValidationErrors;
 import io.floci.aws.core.common.StoredResourceArns;
 import io.floci.aws.core.resource.ExplorerResource;
@@ -62,7 +63,6 @@ public class SsmService implements ResourceProvider, StoredResourceArns {
 
     private static final Logger LOG = Logger.getLogger(SsmService.class);
 
-    private static final String PUBLIC_PARAMETER_PREFIX = "/aws/service/";
     private static final String DOCUMENT_PREFIX = "document/";
     private static final String PARAMETER_PREFIX = "parameter/";
     private static final String ASSOCIATION_PREFIX = "association/";
@@ -671,7 +671,7 @@ public class SsmService implements ResourceProvider, StoredResourceArns {
      * is still ParameterNotFound.
      */
     private Optional<Parameter> publicParameter(String name, String region) {
-        if (imageCatalog == null || name == null || !name.startsWith(PUBLIC_PARAMETER_PREFIX)) {
+        if (imageCatalog == null || !RequestResources.isPublicSsmParameter(name)) {
             return Optional.empty();
         }
         boolean eksReleaseVersion = name.startsWith(EksAmiReleaseVersions.OPTIMIZED_AMI_PARAMETER_PREFIX)
@@ -1540,6 +1540,10 @@ public class SsmService implements ResourceProvider, StoredResourceArns {
         if (AwsArnUtils.looksLikeArn(name)) {
             return false;
         }
+        return hasStoredParameterByName(name, region);
+    }
+
+    private boolean hasStoredParameterByName(String name, String region) {
         if (parameterStore.get(regionKey(region, name)).isPresent()) {
             return true;
         }
@@ -1608,7 +1612,8 @@ public class SsmService implements ResourceProvider, StoredResourceArns {
                             return nameOrArn;
                         }
                         String candidate = arn.resource().substring("parameter".length());
-                        boolean publicParameter = candidate.startsWith(PUBLIC_PARAMETER_PREFIX);
+                        boolean publicParameter = RequestResources.isPublicSsmParameter(candidate)
+                                && !hasStoredParameterByName(candidate, region);
                         boolean expectedAccount = publicParameter
                                 ? arn.accountId().isEmpty()
                                 : arn.accountId().equals(regionResolver.getAccountId());
@@ -2327,7 +2332,17 @@ public class SsmService implements ResourceProvider, StoredResourceArns {
         }
         String arn = withLegacyParameterSlash(name, regionResolver.partitionForRegion(region), region,
                 regionResolver.getAccountId());
-        return arn == null || arn.equals(name) ? Optional.empty() : Optional.of(arn);
+        if (arn != null && !arn.equals(name)) {
+            return Optional.of(arn);
+        }
+        String fullName = "/" + name;
+        if (RequestResources.isPublicSsmParameterOrPath(fullName)
+                && (hasStoredParameterByName(fullName, region) || hasStoredParametersUnderPath(fullName, region))) {
+            int colon = name.lastIndexOf(':');
+            String unqualified = colon >= 0 ? name.substring(0, colon) : name;
+            return Optional.of(regionResolver.buildArn("ssm", region, "parameter/" + unqualified));
+        }
+        return Optional.empty();
     }
 
     @Override
