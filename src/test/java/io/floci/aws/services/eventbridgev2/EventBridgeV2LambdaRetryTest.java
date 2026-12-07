@@ -14,6 +14,7 @@ import io.floci.aws.services.lambda.model.InvokeResult;
 import io.floci.aws.services.secretsmanager.SecretsManagerService;
 import io.floci.aws.services.sqs.SqsService;
 import io.floci.aws.services.sqs.model.MessageAttributeValue;
+import io.floci.aws.services.stepfunctions.JsonataEvaluator;
 import io.floci.aws.testing.ManualClock;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
@@ -79,6 +80,7 @@ class EventBridgeV2LambdaRetryTest {
     private final AtomicInteger subscribers = new AtomicInteger();
     private final AtomicInteger sendAttempts = new AtomicInteger();
     private final AtomicInteger cancelledWaits = new AtomicInteger();
+    private String transformer;
     private volatile CountDownLatch gate = new CountDownLatch(0);
     private volatile IntFunction<InvokeResult> outcome = attempt -> OK;
     private volatile boolean failFirstSend;
@@ -101,7 +103,7 @@ class EventBridgeV2LambdaRetryTest {
         when(config.baseUrl()).thenReturn("http://floci.test:4566");
         clock = new ManualClock(Instant.parse(INGESTED));
         EventBridgeV2Delivery delivery = new EventBridgeV2Delivery(sqsService, lambdaService, config, clock,
-                (duration, scope) -> {
+                new JsonataEvaluator(MAPPER), (duration, scope) -> {
                     sleeping.incrementAndGet();
                     if (waitOnScope) {
                         boolean cancelled = scope.awaitClosed(Duration.ofHours(1));
@@ -181,6 +183,67 @@ class EventBridgeV2LambdaRetryTest {
                 Duration.ofSeconds(32), Duration.ofSeconds(128)), waits);
         assertRecord(subscriber, FUNCTION, "COMPUTE_EXECUTION_ERROR", COMPUTE_EXECUTION_ERROR_MESSAGE,
                 "MaximumRetryAttempts", 5, messages(message(events.get(0), null, null, INGESTED, null)));
+    }
+
+    @Test
+    void jsonataFailureOfOneEvent_failsItAloneAndTheOthersAreInvokedTogether() {
+        transformer = jsonata("{% $events.Data.detail.bad ? $error('boom') : $string($events.Data) %}");
+        SubscriberV2 subscriber = subscribe("UNORDERED", "{\"MaxRetryAttempts\":0}", true, null);
+
+        List<EventBridgeV2Service.PutEventsResult> events = put(entry("m1", null), badEntry(), entry("m3", null));
+
+        awaitSent(1);
+        assertEquals(List.of("m1"), invoked);
+        assertRecord(subscriber, FUNCTION, "INPUT_TRANSFORMATION_FAILURE",
+                "JSONata expression evaluation failed. D3137: boom", "MaximumRetryAttempts", 0,
+                messages(message(events.get(1), null, null, INGESTED, null)));
+    }
+
+    @Test
+    void jsonataFailureOfOneEvent_isEvaluatedAgainOnEachRetry() {
+        transformer = jsonata("{% $error('boom') %}");
+        SubscriberV2 subscriber = subscribe(null, "{\"MaxRetryAttempts\":2}", true, null);
+
+        List<EventBridgeV2Service.PutEventsResult> events = put(entry("one", null));
+
+        awaitSent(1);
+        assertEquals(List.of(), invoked);
+        assertEquals(List.of(Duration.ofMillis(500), Duration.ofSeconds(2)), waits);
+        assertRecord(subscriber, FUNCTION, "INPUT_TRANSFORMATION_FAILURE",
+                "JSONata expression evaluation failed. D3137: boom", "MaximumRetryAttempts", 2,
+                messages(message(events.get(0), null, null, INGESTED, null)));
+    }
+
+    @Test
+    void failingParameter_failsTheBatchWithoutARequestIdAndIsRetried() {
+        SubscriberV2 subscriber = subscribe(null, "{\"MaxRetryAttempts\":1}", true,
+                "{\"Qualifier\":\"{% $error('bad') %}\"}");
+
+        List<EventBridgeV2Service.PutEventsResult> events = put(entry("one", null));
+
+        awaitSent(1);
+        assertEquals(List.of(), invoked);
+        assertRecord(subscriber, FUNCTION, "CUSTOMER_VALIDATION", "JSONata target parameter expression evaluation "
+                + "failed: JSONata expression evaluation failed. D3137: bad", "MaximumRetryAttempts", 1,
+                messages(message(events.get(0), null, null, INGESTED, null)));
+    }
+
+    @Test
+    void jsonataPayloadThatIsNotJson_failsTheBatchWithARequestIdAndNothingIsInvoked() {
+        transformer = jsonata("{% 'x' %}");
+        SubscriberV2 subscriber = subscribe(null, "{\"MaxRetryAttempts\":0}", true, null);
+
+        List<EventBridgeV2Service.PutEventsResult> events = put(entry("one", null));
+
+        awaitSent(1);
+        assertEquals(List.of(), invoked);
+        String requestId = json(sent.get(0).body()).at("/failedMessages/0/targetRequestId").asString();
+        assertEquals(requestId, UUID.fromString(requestId).toString());
+        assertRecord(subscriber, FUNCTION, "CUSTOMER_VALIDATION", "Could not parse request body into json: Could not "
+                + "parse payload into json: Unrecognized token 'x': was expecting (JSON String, Number, Array, Object "
+                + "or token 'null', 'true' or 'false')\n at [Source: REDACTED (`StreamReadFeature."
+                + "INCLUDE_SOURCE_IN_LOCATION` disabled); line: 1, column: 2]", "MaximumRetryAttempts", 0,
+                messages(message(events.get(0), null, null, INGESTED, requestId)));
     }
 
     @Test
@@ -707,6 +770,9 @@ class EventBridgeV2LambdaRetryTest {
         ObjectNode invoke = request.putObject("InvokeConfiguration");
         invoke.put("TargetArn", targetArn);
         invoke.put("RoleArn", ROLE);
+        if (transformer != null) {
+            request.set("Transformer", json(transformer));
+        }
         if (lambdaParameters != null) {
             invoke.set("LambdaParameters", json(lambdaParameters));
         }
@@ -729,6 +795,12 @@ class EventBridgeV2LambdaRetryTest {
         return service.putEvents(request, REGION);
     }
 
+    private static ObjectNode badEntry() {
+        ObjectNode entry = entry("bad", null);
+        entry.put("Detail", "{\"n\":\"bad\",\"bad\":true}");
+        return entry;
+    }
+
     private static ObjectNode entry(String marker, String systemMetadata) {
         ObjectNode entry = MAPPER.createObjectNode();
         entry.put("Source", "a");
@@ -738,6 +810,13 @@ class EventBridgeV2LambdaRetryTest {
             entry.set("SystemMetadata", json(systemMetadata));
         }
         return entry;
+    }
+
+    private static String jsonata(String expression) {
+        ObjectNode transformer = MAPPER.createObjectNode();
+        transformer.put("Type", "JSONATA");
+        transformer.putObject("JsonataConfiguration").put("Expression", expression);
+        return transformer.toString();
     }
 
     private static String marker(byte[] payload) {
