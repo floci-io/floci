@@ -3242,16 +3242,35 @@ public interface EmulatorConfig {
 
         interface FineGrainedAccessControlConfig {
             /**
-             * When true, an OpenSearch domain created with {@code AdvancedSecurityOptions} enabled and an internal
-             * master user runs the OpenSearch Security plugin, which enforces its users, roles and role mappings and
-             * serves their {@code _plugins/_security} APIs. Off by default: a domain container runs with the plugin
-             * disabled, whatever its {@code AdvancedSecurityOptions} say. A domain created while it was on keeps the
-             * plugin when it is turned off later, as AWS doesn't let fine-grained access control be disabled.
+             * When true, an OpenSearch domain created with {@code AdvancedSecurityOptions} enabled, with an internal
+             * master user or an IAM master ARN, runs the OpenSearch Security plugin, which enforces its users, roles
+             * and role mappings and serves their {@code _plugins/_security} APIs. Off by default: a domain container
+             * runs with the plugin disabled, whatever its {@code AdvancedSecurityOptions} say. A domain created while
+             * it was on keeps the plugin when it is turned off later, as AWS doesn't let fine-grained access control
+             * be disabled.
              *
              * Env var: FLOCI_SERVICES_OPENSEARCH_FINE_GRAINED_ACCESS_CONTROL_ENABLED
              */
             @WithDefault("false")
             boolean enabled();
+
+            /**
+             * First port of the range the SigV4 fronts of fine-grained domains listen on, in Floci itself: a domain
+             * created with fine-grained access control answers its {@code Endpoint} on one of them, where a request
+             * signed for {@code es} reaches the Security plugin as the IAM identity that signed it.
+             *
+             * Env var: FLOCI_SERVICES_OPENSEARCH_FINE_GRAINED_ACCESS_CONTROL_PROXY_BASE_PORT
+             */
+            @WithDefault("9500")
+            int proxyBasePort();
+
+            /**
+             * Last port of the range the SigV4 fronts of fine-grained domains listen on.
+             *
+             * Env var: FLOCI_SERVICES_OPENSEARCH_FINE_GRAINED_ACCESS_CONTROL_PROXY_MAX_PORT
+             */
+            @WithDefault("9599")
+            int proxyMaxPort();
         }
     }
 

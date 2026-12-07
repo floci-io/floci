@@ -322,6 +322,8 @@ floci:
       keep-running-on-shutdown: false         # leave containers running after Floci stops
       fine-grained-access-control:
         enabled: false                        # true = Security plugin in domains with fine-grained access control
+        proxy-base-port: 9500                 # SigV4 fronts of those domains, served by Floci
+        proxy-max-port: 9599
       # docker network is inherited from floci.services.docker-network
 
     ec2:

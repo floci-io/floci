@@ -117,6 +117,7 @@ public class OpenSearchService implements ResourceProvider, StoredResourceArns {
         }
         // First, so a restore still starting containers stops, and a start it overtakes removes its own.
         domainManager.markShuttingDown();
+        domainManager.stopSecurityFronts();
         if (!config.services().opensearch().keepRunningOnShutdown()) {
             for (Domain domain : allDomains()) {
                 domainManager.stopDomain(domain);
@@ -458,6 +459,14 @@ public class OpenSearchService implements ResourceProvider, StoredResourceArns {
     /** The domain called {@code domainName} in the caller's account and {@code region}, empty when there is none. */
     public Optional<Domain> findDomain(String domainName, String region) {
         return findDomain(regionResolver.getAccountId(), region, domainName);
+    }
+
+    /**
+     * The endpoint a client reaches the domain at, as {@code host:port} or a URL: its SigV4 front's while it has one,
+     * otherwise its node's, or the one reported for a domain with no container.
+     */
+    public String clientEndpoint(Domain domain) {
+        return domainManager.clientEndpoint(domain);
     }
 
     /** The domain an ARN names in the caller's account, empty when there is none. */
@@ -820,22 +829,29 @@ public class OpenSearchService implements ResourceProvider, StoredResourceArns {
 
     /**
      * Keeps what the domain's Security plugin first starts from when fine-grained access control applies to it: the
-     * master user and its password's bcrypt hash. The password itself is never kept.
+     * master, an internal user with its password's bcrypt hash or an IAM ARN, and the key the domain's SigV4 front
+     * signs its tokens with. The password itself is never kept.
      */
     private void keepSecurityPluginSecrets(Domain domain) {
         String password = takeMasterUserPassword(domain);
         if (!OpenSearchSecurityPlugin.requested(domain, config)) {
             return;
         }
-        if (password == null || password.isEmpty()) {
-            // AWS models the password as optional, so the request stands; there is no user database to start from.
-            LOG.warnv("OpenSearch domain {0} enables fine-grained access control with an internal master user but"
-                    + " no master password, so it runs without the Security plugin", domain.getDomainName());
-            return;
+        AdvancedSecurityOptions.MasterUserOptions master = domain.getAdvancedSecurityOptions().getMasterUserOptions();
+        if (domain.getAdvancedSecurityOptions().isInternalUserDatabaseEnabled()) {
+            if (password == null || password.isEmpty()) {
+                // AWS models the password as optional, so the request stands; there is no user database to start
+                // from.
+                LOG.warnv("OpenSearch domain {0} enables fine-grained access control with an internal master user"
+                        + " but no master password, so it runs without the Security plugin", domain.getDomainName());
+                return;
+            }
+            domain.setSecurityPluginMasterUser(master.getMasterUserName());
+            domain.setMasterUserPasswordHash(OpenSearchSecurityPlugin.hashPassword(password));
+        } else {
+            domain.setSecurityPluginMasterArn(master.getMasterUserArn());
         }
-        domain.setSecurityPluginMasterUser(
-                domain.getAdvancedSecurityOptions().getMasterUserOptions().getMasterUserName());
-        domain.setMasterUserPasswordHash(OpenSearchSecurityPlugin.hashPassword(password));
+        domain.setSecurityPluginSigningKey(OpenSearchSecurityPlugin.newSigningKey());
     }
 
     /** The master password a request gave, cleared from the domain's options, which are stored; null when none. */
