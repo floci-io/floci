@@ -5,6 +5,7 @@ import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RegionResolver;
+import io.floci.aws.core.common.dns.DnsClientVpcSource.ClientVpc;
 import io.floci.aws.core.common.docker.ContainerBuilder;
 import io.floci.aws.core.common.docker.ContainerDetector;
 import io.floci.aws.core.common.docker.ContainerExec;
@@ -23,9 +24,12 @@ import io.floci.aws.services.ec2.Ec2Service;
 import io.floci.aws.services.ec2.model.Instance;
 import io.floci.aws.services.ec2.model.LaunchTemplate;
 import io.floci.aws.services.ec2.model.LaunchTemplateData;
+import io.floci.aws.services.ec2.model.RouteTable;
 import io.floci.aws.services.ec2.model.SecurityGroup;
+import io.floci.aws.services.ec2.model.Subnet;
 import io.floci.aws.services.ec2.model.Tag;
 import io.floci.aws.services.ec2.model.Vpc;
+import io.floci.aws.services.ec2.model.VpcPeeringConnection;
 import io.floci.aws.services.ec2.portforward.Ec2PortForwardManager;
 import io.floci.aws.services.ecr.registry.EcrRegistryManager;
 import io.floci.aws.services.eks.model.AccessConfig;
@@ -255,6 +259,65 @@ class EksServiceTest {
         clusterRequest.setName(name);
         clusterRequest.setRoleArn("arn:aws:iam::000000000000:role/eks-role");
         eksService.createCluster(clusterRequest);
+    }
+
+    /**
+     * A caller in a VPC peered with the cluster's is given the private endpoint only while Floci's routes carry its
+     * traffic to the node and back: the most specific route of its subnet to the node's address, and of the node's
+     * subnet to its address, both go to the same peering connection, which has a router on both VPCs' networks.
+     */
+    @Test
+    void aPeeredCallerReachesTheNodeOnlyWhileBothWaysRouteThroughAnActiveConnection() {
+        String region = "us-east-1";
+        Ec2Service ec2 = spy(realEc2Service());
+        EksService service = new EksService(storageFactory, testConfig(), regionResolver, null, ec2,
+                new EksOidcService(storageFactory, JacksonConfig.jsonMapper()), mock(EksAccessEntryService.class),
+                mock(EksPodIdentityAssociationService.class));
+        Vpc clusterVpc = ec2.createVpc(region, "10.70.0.0/16", false);
+        Vpc callerVpc = ec2.createVpc(region, "10.71.0.0/16", false);
+        Subnet nodeSubnet = ec2.createSubnet(region, clusterVpc.getVpcId(), "10.70.1.0/24", "us-east-1a");
+        Subnet callerSubnet = ec2.createSubnet(region, callerVpc.getVpcId(), "10.71.1.0/24", "us-east-1a");
+        RouteTable nodeTable = ec2.createRouteTable(region, clusterVpc.getVpcId());
+        ec2.associateRouteTable(region, nodeTable.getRouteTableId(), nodeSubnet.getSubnetId());
+        RouteTable callerTable = ec2.createRouteTable(region, callerVpc.getVpcId());
+        ec2.associateRouteTable(region, callerTable.getRouteTableId(), callerSubnet.getSubnetId());
+        VpcPeeringConnection pcx = ec2.createVpcPeeringConnection(region, callerVpc.getVpcId(),
+                clusterVpc.getVpcId(), null, null, List.of());
+        String pcxId = pcx.getVpcPeeringConnectionId();
+        ec2.acceptVpcPeeringConnection(region, pcxId);
+        // The connection's router is a container; here its address on each VPC's network is given.
+        doReturn(Optional.of("10.99.0.2")).when(ec2).vpcPeeringRouterAddress(eq(pcxId), any(), eq(region), any());
+
+        Cluster cluster = new Cluster();
+        cluster.setName("peered");
+        cluster.setArn("arn:aws:eks:us-east-1:000000000000:cluster/peered");
+        ResourcesVpcConfig vpcConfig = new ResourcesVpcConfig();
+        vpcConfig.setVpcId(clusterVpc.getVpcId());
+        cluster.setResourcesVpcConfig(vpcConfig);
+        cluster.setNodePrivateIp("10.70.1.10");
+        cluster.setNodeSubnetId(nodeSubnet.getSubnetId());
+        ClientVpc caller = new ClientVpc("000000000000", region, callerVpc.getVpcId());
+
+        assertFalse(service.reachesNodeThroughPeering(cluster, caller, "10.71.1.20"), "no route either way");
+        ec2.createRoute(region, callerTable.getRouteTableId(), "10.70.0.0/16", null, null, null, null, null, pcxId);
+        assertFalse(service.reachesNodeThroughPeering(cluster, caller, "10.71.1.20"), "no route back");
+        ec2.createRoute(region, nodeTable.getRouteTableId(), "10.71.1.0/24", null, null, null, null, null, pcxId);
+        assertTrue(service.reachesNodeThroughPeering(cluster, caller, "10.71.1.20"));
+
+        // An address in no subnet of the caller's VPC has no table to route by.
+        assertFalse(service.reachesNodeThroughPeering(cluster, caller, "10.71.9.20"));
+        // The route back covers 10.71.1.0/24 only.
+        Subnet otherCallerSubnet = ec2.createSubnet(region, callerVpc.getVpcId(), "10.71.2.0/24", "us-east-1a");
+        ec2.associateRouteTable(region, callerTable.getRouteTableId(), otherCallerSubnet.getSubnetId());
+        assertFalse(service.reachesNodeThroughPeering(cluster, caller, "10.71.2.20"));
+        // Another Region, or the cluster's own VPC, is not a peered caller.
+        assertFalse(service.reachesNodeThroughPeering(cluster,
+                new ClientVpc("000000000000", "us-west-2", callerVpc.getVpcId()), "10.71.1.20"));
+        assertFalse(service.reachesNodeThroughPeering(cluster,
+                new ClientVpc("000000000000", region, clusterVpc.getVpcId()), "10.70.1.20"));
+        // Without a router on the VPCs' networks (the connection isn't active), the traffic goes nowhere.
+        doReturn(Optional.empty()).when(ec2).vpcPeeringRouterAddress(eq(pcxId), any(), eq(region), any());
+        assertFalse(service.reachesNodeThroughPeering(cluster, caller, "10.71.1.20"));
     }
 
     /** A service whose requests are in {@code region}, sharing the EC2 service of {@link #eksService}. */

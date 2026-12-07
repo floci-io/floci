@@ -877,9 +877,13 @@ when it resolves names through Floci's embedded DNS, as the containers Floci lau
   caller, a `kubectl` or Terraform on the Docker host among them, gets the endpoint published on the Docker host, as
   before, even with public access off: on AWS such a caller couldn't reach a private-only cluster at all, and a stack
   applied from the host keeps working. Floci tells the caller's VPC from the address its request comes from, as its
-  DNS does: an instance's, a task's or a cluster node's address in its subnet. A caller in a peered VPC gets the
-  published endpoint too, as whether its traffic reaches the node depends on both VPCs' routes; the private endpoint's
-  name resolves for it all the same, so a client there that routes to the cluster can use it. `CreateCluster` and
+  DNS does: an instance's, a task's or a cluster node's address in its subnet. A caller in another VPC of the
+  cluster's Region gets the private endpoint too while Floci carries its traffic to the node through a VPC peering
+  connection: the most specific route of its subnet's route table to the node's address and that of the node's subnet
+  back to the caller's address both go to the same connection, which is active (its router is on both VPCs'
+  networks). The caller's subnet is the subnet of its VPC whose CIDR holds its address. A caller in a peered VPC
+  without those routes gets the published endpoint; the private endpoint's name resolves for it all the same.
+  `CreateCluster` and
   `DeleteCluster` answer the same way. CloudFormation's `Endpoint` attribute is the published endpoint, since a
   stack's outputs are read from the host.
 - **When the cluster nodes don't resolve through Floci's DNS** (`floci.services.eks.embedded-dns: false`, or the
