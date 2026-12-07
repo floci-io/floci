@@ -310,6 +310,8 @@ class Ec2VpcDryRunIntegrationTest {
             "CreateVpcEndpoint | VpcId=" + MISSING_VPC + " ServiceName=" + S3_SERVICE + " | InvalidVpcID.NotFound",
             "CreateVpcEndpoint | VpcId={vpc} ServiceName=" + S3_SERVICE + " RouteTableId.1=" + MISSING_TABLE
                     + " | InvalidRouteTableID.NotFound",
+            // Measured on AWS: no endpoint at all, dry run or not.
+            "DeleteVpcEndpoints | | InvalidParameter",
             // Measured on AWS: an unknown endpoint, and an unknown connection, on the dry run.
             "ModifyVpcEndpoint | VpcEndpointId=" + MISSING_ENDPOINT + " ResetPolicy=true"
                     + " | InvalidVpcEndpointId.NotFound",

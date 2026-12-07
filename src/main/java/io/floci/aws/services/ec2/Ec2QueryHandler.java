@@ -3707,6 +3707,10 @@ public class Ec2QueryHandler {
 
     private Response handleDeleteVpcEndpoints(MultivaluedMap<String, String> p, String region) {
         List<String> endpointIds = getList(p, "VpcEndpointId");
+        if (endpointIds.isEmpty()) {
+            // As AWS refuses a request without one, dry run or not (measured in us-east-1).
+            throw new AwsException("InvalidParameter", "vpc_endpoint_id is a required member", 400);
+        }
         // An unknown or malformed endpoint is answered with DryRunOperation too, as AWS answers it (measured in
         // us-east-1).
         checkDryRun(p);
