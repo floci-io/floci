@@ -3,6 +3,7 @@ package io.floci.aws.services.stepfunctions;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.services.stepfunctions.JsonataEvaluator.JsonataEvaluationException;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.Timeout;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
 import tools.jackson.databind.JsonNode;
@@ -129,13 +130,15 @@ class JsonataEventsTest {
     }
 
     @Test
-    void evaluateEvents_endlessTailRecursion_failsOnTheMemoryBoundWhenTheSecondEnds() {
-        long started = System.nanoTime();
-        JsonataEvaluationException e = assertThrows(JsonataEvaluationException.class,
-                () -> eval("{% ($f := function($n) { $f($n + 1) }; $f(1)) %}"));
+    @Timeout(30)
+    void evaluateEvents_endlessTailRecursion_failsOnTheTimeBoundWithTheMemoryMessage() {
+        JsonataEvaluator shortlyBounded = new JsonataEvaluator(MAPPER, JsonataEvaluator.EVALUATION_TIMEOUT_MILLIS,
+                250, JsonataEvaluator.MAX_EVALUATION_DEPTH);
+
+        JsonataEvaluationException e = assertThrows(JsonataEvaluationException.class, () -> shortlyBounded
+                .evaluateEvents("{% ($f := function($n) { $f($n + 1) }; $f(1)) %}", events, NOW));
 
         assertEquals(MEMORY, e.getMessage());
-        assertTrue((System.nanoTime() - started) / 1_000_000 < 5_000);
     }
 
     @Test

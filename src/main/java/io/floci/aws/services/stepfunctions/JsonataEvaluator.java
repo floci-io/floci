@@ -158,19 +158,23 @@ public class JsonataEvaluator {
     private final ObjectReader strictJsonReader;
     private final Map<String, Jsonata.JFunction> stepFunctionsExtensions;
     private final long evaluationTimeoutMillis;
+    private final long eventsEvaluationTimeoutMillis;
     private final int maxEvaluationDepth;
 
     @Inject
     public JsonataEvaluator(ObjectMapper objectMapper) {
-        this(objectMapper, EVALUATION_TIMEOUT_MILLIS, MAX_EVALUATION_DEPTH);
+        this(objectMapper, EVALUATION_TIMEOUT_MILLIS, EVENTS_EVALUATION_TIMEOUT_MILLIS, MAX_EVALUATION_DEPTH);
     }
 
     /**
-     * Bounds evaluation at values other than the shipped ones, so a test can trip the time bound
-     * without waiting {@link #EVALUATION_TIMEOUT_MILLIS} for it.
+     * Bounds evaluation at values other than the shipped ones, so a test can trip a time bound
+     * without waiting {@link #EVALUATION_TIMEOUT_MILLIS} or {@link #EVENTS_EVALUATION_TIMEOUT_MILLIS}
+     * for it.
      */
-    JsonataEvaluator(ObjectMapper objectMapper, long evaluationTimeoutMillis, int maxEvaluationDepth) {
+    JsonataEvaluator(ObjectMapper objectMapper, long evaluationTimeoutMillis, long eventsEvaluationTimeoutMillis,
+                     int maxEvaluationDepth) {
         this.evaluationTimeoutMillis = evaluationTimeoutMillis;
+        this.eventsEvaluationTimeoutMillis = eventsEvaluationTimeoutMillis;
         this.maxEvaluationDepth = maxEvaluationDepth;
         this.objectMapper = objectMapper;
         // AWS rejects what a lenient parser accepts: a second document after the first, a repeated
@@ -283,7 +287,7 @@ public class JsonataEvaluator {
         IdentityHashMap<Object, JsonNode> originals = new IdentityHashMap<>();
         try {
             Jsonata jsonataExpr = jsonata(unwrap(expression));
-            Jsonata.Frame frame = newFrame(jsonataExpr, nesting, EVENTS_EVALUATION_TIMEOUT_MILLIS);
+            Jsonata.Frame frame = newFrame(jsonataExpr, nesting, eventsEvaluationTimeoutMillis);
             long millis = now.toEpochMilli();
             frame.bind("millis", new Jsonata.JFunction((input, arguments) -> millis, "<:n>"));
             frame.bind("now", new Jsonata.JFunction((input, arguments) -> Functions.dateTimeFromMillis(millis,

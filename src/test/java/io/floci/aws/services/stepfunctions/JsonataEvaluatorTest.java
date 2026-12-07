@@ -639,8 +639,8 @@ class JsonataEvaluatorTest {
     @Test
     @Timeout(30)
     void recursionWithNoBaseCaseFailsOnTheTimeBound() {
-        JsonataEvaluator shortlyBounded =
-                new JsonataEvaluator(objectMapper, 250, JsonataEvaluator.MAX_EVALUATION_DEPTH);
+        JsonataEvaluator shortlyBounded = new JsonataEvaluator(objectMapper, 250,
+                JsonataEvaluator.EVENTS_EVALUATION_TIMEOUT_MILLIS, JsonataEvaluator.MAX_EVALUATION_DEPTH);
         JsonNode statesVar = objectMapper.createObjectNode();
 
         AslExecutor.FailStateException ex = assertThrows(AslExecutor.FailStateException.class,
