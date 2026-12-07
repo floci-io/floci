@@ -20,12 +20,14 @@ import software.amazon.awssdk.services.eventbridgev2.model.PutRawEventsResponse;
 import software.amazon.awssdk.services.eventbridgev2.model.ResourceAlreadyExistsException;
 import software.amazon.awssdk.services.eventbridgev2.model.ResourceInUseException;
 import software.amazon.awssdk.services.eventbridgev2.model.ResourceNotFoundException;
+import software.amazon.awssdk.services.eventbridgev2.model.SqsMessageAttributeValue;
 import software.amazon.awssdk.services.eventbridgev2.model.SubscriberState;
 import software.amazon.awssdk.services.eventbridgev2.model.SubscriberSummary;
 import software.amazon.awssdk.services.eventbridgev2.model.TransformerType;
 import software.amazon.awssdk.services.eventbridgev2.model.UpdateSubscriberResponse;
 import software.amazon.awssdk.services.sqs.SqsClient;
 import software.amazon.awssdk.services.sqs.model.Message;
+import software.amazon.awssdk.services.sqs.model.MessageAttributeValue;
 import software.amazon.awssdk.services.sqs.model.QueueAttributeName;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
@@ -220,7 +222,7 @@ class EventBridgeV2SubscriberIntegrationTest {
             PutEventsResponse published = events.putEvents(request -> request.eventBusArn(bus).entries(
                     entry -> entry.source("com.shop").detailType("Order Placed").detail("{\"id\":\"o-1\"}"),
                     entry -> entry.source("com.shop").detailType("Order Placed")
-                            .detail("{\"id\":\"o-2\",\"delay\":9999}"),
+                            .detail("{\"id\":\"o-2\",\"delay\":\"9999\"}"),
                     entry -> entry.source("com.shop").detailType("Order Placed").detail("{\"id\":\"o-3\"}")));
 
             List<String> ids = new ArrayList<>();
@@ -241,6 +243,64 @@ class EventBridgeV2SubscriberIntegrationTest {
             events.deleteSubscriber(request -> request.subscriberArn(subscriber));
             events.deleteEventBus(request -> request.eventBusArn(bus));
             sqs.deleteQueue(request -> request.queueUrl(queueUrl));
+            sqs.deleteQueue(request -> request.queueUrl(deadUrl));
+        }
+    }
+
+    @Test
+    void aJsonataSubscriberDeliversWhatItsExpressionsGiveAndDeadLettersAFailedTransformation() throws Exception {
+        String suffix = suffix();
+        try (EventBridgeV2Client events = events(); SqsClient sqs = sqs()) {
+            String queueUrl = sqs.createQueue(request -> request.queueName("v2-jsonata-" + suffix)).queueUrl();
+            String failingUrl = sqs.createQueue(request -> request.queueName("v2-jsonata-failing-" + suffix)).queueUrl();
+            String deadUrl = sqs.createQueue(request -> request.queueName("v2-jsonata-dead-" + suffix)).queueUrl();
+            String bus = events.createEventBus(request -> request.name("v2-jsonata-" + suffix)).eventBusArn();
+            String subscriber = events.createSubscriber(request -> request.name("jsonata").eventBusArn(bus)
+                    .invokeConfiguration(invoke -> invoke.targetArn(queueArn(sqs, queueUrl)).roleArn(ROLE)
+                            .sqsParameters(parameters -> parameters.messageAttributes(Map.of(
+                                    "{% 'k_' & $events.Data.detail.tag %}", SqsMessageAttributeValue.builder()
+                                            .dataType("String").stringValue("{% $events.Data.detail.tag %}").build(),
+                                    "literal", SqsMessageAttributeValue.builder().dataType("String")
+                                            .stringValue("plain").build(),
+                                    "bytes", SqsMessageAttributeValue.builder().dataType("Binary")
+                                            .binaryValue("AQID").build()))))
+                    .transformer(transformer -> transformer.type(TransformerType.JSONATA).jsonataConfiguration(
+                            jsonata -> jsonata.expression("{% 'hello ' & $events.Data.detail.tag %}")))).subscriberArn();
+            String failing = events.createSubscriber(request -> request.name("failing").eventBusArn(bus)
+                    .invokeConfiguration(invoke -> invoke.targetArn(queueArn(sqs, failingUrl)).roleArn(ROLE))
+                    .transformer(transformer -> transformer.type(TransformerType.JSONATA).jsonataConfiguration(
+                            jsonata -> jsonata.expression("{% $error('boom') %}")))
+                    .retryPolicy(policy -> policy.maxRetryAttempts(0))
+                    .onFailureConfiguration(failure -> failure.arn(queueArn(sqs, deadUrl)))).subscriberArn();
+
+            events.putEvents(request -> request.eventBusArn(bus).entries(
+                    entry -> entry.source("com.shop").detailType("Order Placed").detail("{\"tag\":\"x\"}")));
+
+            List<Message> messages = sqs.receiveMessage(request -> request.queueUrl(queueUrl).waitTimeSeconds(0)
+                    .messageAttributeNames("All")).messages();
+            assertEquals(1, messages.size(), messages.toString());
+            assertEquals("hello x", messages.getFirst().body());
+            Map<String, MessageAttributeValue> attributes = messages.getFirst().messageAttributes();
+            assertEquals(Set.of("k_x", "literal", "bytes"), attributes.keySet());
+            assertEquals("x", attributes.get("k_x").stringValue());
+            assertEquals("plain", attributes.get("literal").stringValue());
+            assertEquals(SdkBytes.fromByteArray(new byte[] {1, 2, 3}), attributes.get("bytes").binaryValue());
+            assertEquals(List.of(), receive(sqs, failingUrl));
+
+            List<Message> dead = await().atMost(Duration.ofSeconds(10))
+                    .until(() -> receive(sqs, deadUrl), found -> !found.isEmpty());
+            JsonNode body = MAPPER.readTree(dead.getFirst().body());
+            assertEquals("INPUT_TRANSFORMATION_FAILURE", body.path("errorCode").asString(), body.toString());
+            assertEquals("JSONata expression evaluation failed. D3137: boom", body.path("errorMessage").asString(),
+                    body.toString());
+            assertEquals(1, body.path("failedMessages").size(), body.toString());
+            assertFalse(body.at("/failedMessages/0").has("targetRequestId"), body.toString());
+
+            events.deleteSubscriber(request -> request.subscriberArn(subscriber));
+            events.deleteSubscriber(request -> request.subscriberArn(failing));
+            events.deleteEventBus(request -> request.eventBusArn(bus));
+            sqs.deleteQueue(request -> request.queueUrl(queueUrl));
+            sqs.deleteQueue(request -> request.queueUrl(failingUrl));
             sqs.deleteQueue(request -> request.queueUrl(deadUrl));
         }
     }

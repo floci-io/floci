@@ -138,31 +138,54 @@ bytes go in the next batch. A queue refuses an empty body with `EmptyValue`.
 
 - `Transformer.Type` `RAW`, the default, sends the event data as the message body: for `PutEvents`,
   the envelope. `WITH_METADATA` sends `{"Data": ..., "Metadata": ..., "SystemMetadata": ...}`.
-  A `JSONATA` transformer is refused.
-- `SqsParameters` (`MessageGroupId`, `MessageDeduplicationId`, `DelaySeconds`, `MessageAttributes`)
-  take a literal, or an expression that is a path into the event, such as
-  `{% $events.SystemMetadata.EventGroupId %}` or `{% $events.SystemMetadata."aws:EventId" %}`. Other
-  JSONata is refused when the subscriber is created.
+  `JSONATA` sends what its expression gives, with `JsonataConfiguration.Expression` in `{% %}`. A string
+  is sent as it is. Anything else is sent as JSON. An expression that gives nothing, or `null`, fails the
+  event.
+- `$events` is the only variable bound, besides the functions of Step Functions. `$eval` is off. For a queue
+  it is the event, in the `WITH_METADATA` form. For a function's `LambdaParameters` it is an array of the
+  batch's events. `$now()` and `$millis()` give one instant for all parameters of an event, and another one
+  in the transformer. An expression may run for 1 second and nest 100 levels deep. Past that it fails with
+  `U1003` or `U1001`. The expressions of a queue subscriber run before `PutEvents` returns.
+- `SqsParameters` (`MessageGroupId`, `MessageDeduplicationId`, `DelaySeconds`, `MessageAttributes`) and
+  `LambdaParameters` (`Qualifier`, `DurableExecutionName`, `TenantId`, `InvocationTimeoutSeconds`)
+  take a literal or a JSONata expression, such as `{% $events.SystemMetadata.EventGroupId %}`. An
+  expression must give a string, or nothing. The names of `MessageAttributes` and their `StringValue` take
+  one too. `BinaryValue` and `DataType` are always literals. A value that starts with `{%` and ends with `%}`
+  is an expression. It is refused when the subscriber is created if it has whitespace around it, is blank or
+  does not parse.
 - A queue gets the events one `PutEvents` call, webhook event or AWS service event makes for the subscriber
   in batches of up to `BatchConfiguration.MaxBatchSize`, 10 when not set. It gets one message per event, at
   once and in the bus's sequence order, also across concurrent `PutEvents` requests. A failed batch is
   retried and dead-lettered as a function's is. A retry sends the whole batch again, so a queue can get an
   event twice.
 - A queue batch fails with `RESOURCE_NOT_FOUND` when the queue does not exist. It fails with
-  `CUSTOMER_VALIDATION` when a `DelaySeconds` is not an integer, or when the queue refuses the batch as a
-  whole, for example a FIFO queue and an event without a group id. It fails with `PARTIAL_BATCH_FAILURE`
-  when the queue refuses some entries, and it takes the rest. An expression with no value leaves its
-  parameter out. A message attribute gets an empty value instead, which the queue refuses.
+  `CUSTOMER_VALIDATION` when a `DelaySeconds` is not an integer, when a parameter does not give a string,
+  when an attribute name gives nothing or two names give the same text, or when the queue refuses the batch
+  as a whole, for example a FIFO queue and an event without a group id. It fails with
+  `PARTIAL_BATCH_FAILURE` when the queue refuses some entries, and it takes the rest. An expression with no
+  value leaves its parameter out. A `StringValue` gets an empty value instead, which the queue refuses.
+- A transformation that fails fails only its event, with `INPUT_TRANSFORMATION_FAILURE`. The event goes in a
+  batch of its own, which is retried and dead-lettered alone. On an `UNORDERED` subscriber the others stay
+  together. On a `FIFO` subscriber the events before it are delivered first, and the events after it are
+  evaluated once it is delivered or dead-lettered. A parameter that fails fails the whole batch with
+  `CUSTOMER_VALIDATION`.
+- Each retry evaluates the transformer and the parameters again. A `FIFO` subscriber evaluates the transformer
+  before the wait. A transformation that fails only on a retry splits the batch in the same way, and each part
+  keeps the number of retries already made.
 - A function receives a JSON array of events, each in the form `Transformer.Type` gives. The events one
   `PutEvents` call, webhook event or AWS service event makes for the subscriber go in one invocation, in
   sequence order. `BatchConfiguration.MaxBatchSize`, 10 when not set, caps the events in an invocation.
   With a `MaxBatchSize` of 1 the function receives each event alone, not in an array.
   `MaxBatchWindowInSeconds` is stored but not applied.
-- `LambdaParameters.Qualifier` and `DurableExecutionName` take a literal or a path into the event, as
-  `SqsParameters` do, and are resolved for each event. A batch ends where either changes. Both are passed
-  to Invoke. `InvocationType` `EVENT` invokes the function asynchronously. `REQUEST_RESPONSE`, the
-  default, invokes it synchronously. A subscriber's invocations run in order and never hold up `PutEvents`.
-  `TenantId` and `InvocationTimeoutSeconds` are stored but not applied.
+- A `JSONATA` string goes into the payload as text, without quotes. The string `{"a": 1}` arrives as an
+  object. An empty string with a `MaxBatchSize` of 1 arrives as `{}`. A payload that is not JSON fails the
+  batch with `CUSTOMER_VALIDATION` and a `targetRequestId`, and the function is not invoked. Text after the
+  first JSON value is accepted.
+- `LambdaParameters` are resolved once for each invocation. An expression with no value leaves its parameter
+  out. `Qualifier` and `DurableExecutionName` are passed to Invoke. `InvocationType` `EVENT` invokes the
+  function asynchronously. `REQUEST_RESPONSE`, the default, invokes it synchronously. A subscriber's
+  invocations run in order and never hold up `PutEvents`. `TenantId` and `InvocationTimeoutSeconds` are
+  evaluated but not applied.
 - A failed batch, for a function or a queue, is retried after about 0.5 s, then four times longer each time.
   The retries stop when `MaxRetryAttempts` (5 when not set) is used up, or when the next retry would start
   later than `MaxEventAgeInSeconds` (300 when not set) after the event's ingestion. A `FIFO` subscriber's

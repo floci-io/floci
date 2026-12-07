@@ -13,10 +13,13 @@ import io.floci.aws.services.lambda.LambdaService;
 import io.floci.aws.services.secretsmanager.SecretsManagerService;
 import io.floci.aws.services.sqs.SqsService;
 import io.floci.aws.services.sqs.model.MessageAttributeValue;
+import io.floci.aws.services.stepfunctions.JsonataEvaluator;
 import io.floci.aws.testing.ManualClock;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.ArgumentCaptor;
 import org.mockito.invocation.InvocationOnMock;
 import tools.jackson.databind.JsonNode;
@@ -24,8 +27,11 @@ import tools.jackson.databind.ObjectMapper;
 import tools.jackson.databind.node.ArrayNode;
 import tools.jackson.databind.node.ObjectNode;
 
+import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
+import java.time.ZoneId;
+import java.time.ZoneOffset;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
@@ -36,10 +42,13 @@ import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicLong;
 
+import static io.floci.aws.services.eventbridgev2.JsonataTransformers.jsonata;
 import static org.awaitility.Awaitility.await;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
@@ -60,6 +69,8 @@ class EventBridgeV2QueueRetryTest {
     private static final String ROLE = "arn:aws:iam::000000000000:role/EventBusDelivery";
     private static final String INGESTED = "2026-12-01T22:52:52.762Z";
     private static final String NOT_FOUND = "AWS.SimpleQueueService.NonExistentQueue";
+    private static final String BAD_IS_A_FAILURE =
+            "{% $events.Data.detail.bad ? $error('boom') : $string($events.Data) %}";
     private static final String FIFO_DELAY_REFUSAL = "The request include parameter that is not valid for this queue type.";
 
     private record Sent(String queueUrl, String body, Integer delaySeconds, String groupId, String deduplicationId,
@@ -75,6 +86,7 @@ class EventBridgeV2QueueRetryTest {
     private final AtomicInteger subscribers = new AtomicInteger();
     private final AtomicInteger cancelledWaits = new AtomicInteger();
     private final AtomicInteger targetCalls = new AtomicInteger();
+    private String transformer;
     private volatile CountDownLatch gate = new CountDownLatch(0);
     private volatile boolean waitOnScope;
     private volatile boolean targetExists = true;
@@ -96,7 +108,7 @@ class EventBridgeV2QueueRetryTest {
         when(config.baseUrl()).thenReturn("http://floci.test:4566");
         clock = new ManualClock(Instant.parse(INGESTED));
         EventBridgeV2Delivery delivery = new EventBridgeV2Delivery(sqsService, mock(LambdaService.class), config,
-                clock, (duration, scope) -> {
+                clock, new JsonataEvaluator(MAPPER), (duration, scope) -> {
                     sleeping.incrementAndGet();
                     if (waitOnScope) {
                         boolean cancelled = scope.awaitClosed(Duration.ofHours(1));
@@ -523,20 +535,300 @@ class EventBridgeV2QueueRetryTest {
     }
 
     @Test
-    void duplicateAttributeNames_areSizedAndSentOnceWithTheLastValue() {
+    void duplicateAttributeNames_failTheBatchAndNothingIsSent() {
         subscribeWith("{\"MessageAttributes\":{\"{% $events.Data.detail.a %}\":{\"DataType\":\"String\","
                 + "\"StringValue\":\"first\"},\"{% $events.Data.detail.b %}\":{\"DataType\":\"String\","
                 + "\"StringValue\":\"last\"}}}", "{\"MaxRetryAttempts\":0}", null);
 
-        put(entry("one", ",\"a\":\"k\",\"b\":\"k\""));
+        put(entry("one", ",\"a\":\"dup\",\"b\":\"dup\""));
 
-        assertEquals(1, delivered.size());
+        awaitDeadLetters(1);
+        assertEquals(List.of(), delivered);
+        assertEquals("CUSTOMER_VALIDATION", record(0).path("errorCode").asString());
+        assertEquals("SqsParameters.MessageAttributes contains multiple names that resolve to \"dup\"",
+                record(0).path("errorMessage").asString());
+        assertFalse(record(0).path("failedMessages").get(0).has("targetRequestId"));
+    }
+
+    @Test
+    void attributeNameWithNoValue_failsTheBatch() {
+        subscribeWith("{\"MessageAttributes\":{\"{% $events.Data.detail.nope %}\":{\"DataType\":\"String\","
+                + "\"StringValue\":\"v\"}}}", "{\"MaxRetryAttempts\":0}", null);
+
+        put(entry("one", ""));
+
+        awaitDeadLetters(1);
+        assertEquals(List.of(), delivered);
+        assertEquals("CUSTOMER_VALIDATION", record(0).path("errorCode").asString());
+        assertEquals("SqsParameters.MessageAttributes name resolved to null", record(0).path("errorMessage").asString());
+    }
+
+    @Test
+    void attributeNameAndStringValueExpressions_areEvaluatedAndABinaryValueIsKept() {
+        subscribeWith("{\"MessageAttributes\":{\"{% 'k_' & $events.Data.detail.n %}\":{\"DataType\":\"String\","
+                + "\"StringValue\":\"{% 'v_' & $events.Data.detail.n %}\"},\"lit\":{\"DataType\":\"Binary\","
+                + "\"BinaryValue\":\"AQID\"}}}", "{\"MaxRetryAttempts\":0}", null);
+
+        put(entry("one", ""));
+
         Map<String, MessageAttributeValue> attributes = delivered.get(0).attributes();
-        assertEquals(Set.of("k"), attributes.keySet());
-        assertEquals("last", attributes.get("k").getStringValue());
-        ArgumentCaptor<Integer> size = ArgumentCaptor.forClass(Integer.class);
-        verify(sqsService).validateBatchPayloadSize(any(), any(), size.capture());
-        assertEquals(SqsService.computeMessageSize(delivered.get(0).body(), attributes), size.getValue());
+        assertEquals(Set.of("k_one", "lit"), attributes.keySet());
+        assertEquals("v_one", attributes.get("k_one").getStringValue());
+    }
+
+    @Test
+    void parameterThatDoesNotEvaluateToAString_failsTheWholeBatchAndTheEventsStayInIt() {
+        subscribeWith("{\"MessageGroupId\":\"{% $events.Data.detail.g %}\"}", "{\"MaxRetryAttempts\":0}", null);
+
+        put(entry("one", ""), entry("two", ",\"g\":5"), entry("three", ""));
+
+        awaitDeadLetters(1);
+        assertEquals(List.of(), delivered);
+        assertEquals("CUSTOMER_VALIDATION", record(0).path("errorCode").asString());
+        assertEquals("JSONata target parameter expression evaluation failed: expression must evaluate to a string, "
+                + "got: Long", record(0).path("errorMessage").asString());
+        assertEquals(3, record(0).path("failedMessages").size());
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {
+            "\"DelaySeconds\":\"{% $error('second') %}\",\"MessageAttributes\":{\"a\":{\"DataType\":\"String\","
+                    + "\"StringValue\":\"{% $error('first') %}\"}}",
+            "\"MessageGroupId\":\"{% $error('second') %}\",\"DelaySeconds\":\"{% $error('first') %}\"",
+            "\"MessageDeduplicationId\":\"{% $error('second') %}\",\"MessageGroupId\":\"{% $error('first') %}\"",
+            "\"DelaySeconds\":\"{% 'x' %}\",\"MessageDeduplicationId\":\"{% $error('first') %}\"",
+    })
+    void twoFailingParameters_reportTheOneAwsResolvesFirst(String parameters) {
+        subscribeWith("{" + parameters + "}", "{\"MaxRetryAttempts\":0}", null);
+
+        put(entry("one", ""));
+
+        awaitDeadLetters(1);
+        assertEquals("JSONata target parameter expression evaluation failed: JSONata expression evaluation failed. "
+                + "D3137: first", record(0).path("errorMessage").asString());
+    }
+
+    @ParameterizedTest
+    @ValueSource(ints = {0, 1})
+    void parametersThatFailForTwoEvents_reportTheLaterEvent(int retries) {
+        subscribeWith("{\"MessageGroupId\":\"{% $error($events.Data.detail.n) %}\"}",
+                "{\"MaxRetryAttempts\":" + retries + "}", null);
+
+        put(entry("one", ""), entry("two", ""));
+
+        awaitDeadLetters(1);
+        assertEquals("JSONata target parameter expression evaluation failed: JSONata expression evaluation failed. "
+                + "D3137: two", record(0).path("errorMessage").asString());
+    }
+
+    @Test
+    void delaySecondsThatIsNotAnInteger_keepsItsMessage() {
+        subscribeWith("{\"DelaySeconds\":\"{% 'x' %}\"}", "{\"MaxRetryAttempts\":0}", null);
+
+        put(entry("one", ""));
+
+        awaitDeadLetters(1);
+        assertEquals("delaySeconds must be a valid integer, got: x", record(0).path("errorMessage").asString());
+    }
+
+    @Test
+    void jsonataString_isTheBodyAsIs() {
+        transformer = jsonata("{% 'hello ' & $events.Data.detail.n %}");
+        subscribe(null, "{\"MaxRetryAttempts\":0}");
+
+        put(entry("m1", ""));
+
+        assertEquals(List.of("hello m1"), delivered.stream().map(Sent::body).toList());
+    }
+
+    @Test
+    void jsonataObjectAndNumber_areTheirJsonText() {
+        transformer = jsonata("{% $events.Data.detail.n = 'm1' ? {'a': $events.Data.detail.n, 'b': [1.5]} : 5 %}");
+        subscribe(null, "{\"MaxRetryAttempts\":0}", "{\"MaxBatchSize\":1}");
+
+        put(entry("m1", ""), entry("m2", ""));
+
+        assertEquals(List.of("{\"a\":\"m1\",\"b\":[1.5]}", "5"), delivered.stream().map(Sent::body).toList());
+    }
+
+    @Test
+    void jsonataFailureOfOneOfThree_unordered_leavesTheOthersTogetherAndFailsItAlone() {
+        transformer = jsonata(BAD_IS_A_FAILURE);
+        subscribe("UNORDERED", "{\"MaxRetryAttempts\":0}");
+
+        put(entry("m1", ""), entry("bad", ",\"bad\":true"), entry("m3", ""));
+
+        awaitDeadLetters(1);
+        assertEquals(List.of("attempt m1", "attempt m3", "dead-letter"), timeline);
+        assertEquals(List.of("m1", "m3"), deliveredMarkers());
+        assertTransformationFailureRecord();
+    }
+
+    @Test
+    void jsonataFailureOfOneOfThree_fifo_endsTheBatchBeforeItAndDeliversTheOthersAfterItsRecord() {
+        transformer = jsonata(BAD_IS_A_FAILURE);
+        subscribe("FIFO", "{\"MaxRetryAttempts\":0}");
+
+        put(entry("m1", ""), entry("bad", ",\"bad\":true"), entry("m3", ""));
+
+        await().atMost(10, TimeUnit.SECONDS).untilAsserted(() ->
+                assertEquals(List.of("attempt m1", "dead-letter", "attempt m3"), timeline));
+        assertTransformationFailureRecord();
+    }
+
+    @Test
+    void jsonataFailure_isEvaluatedAgainOnARetryAndDelivers() {
+        long late = Instant.parse(INGESTED).toEpochMilli() + 400;
+        transformer = jsonata("{% $millis() < " + late + " ? $error('early') : $string($events.Data) %}");
+        subscribe(null, "{\"MaxRetryAttempts\":2}");
+
+        put(entry("m1", ""));
+
+        await().atMost(10, TimeUnit.SECONDS).untilAsserted(() -> assertEquals(List.of("m1"), deliveredMarkers()));
+        assertEquals(List.of(Duration.ofMillis(500)), waits);
+        assertEquals(List.of(), deadLetters);
+    }
+
+    @Test
+    void retry_evaluatesEveryEventAndParameterAgainAndSendsTheGoodEventEachTime() {
+        transformer = jsonata("{% $events.Data.detail.n = 'empty' ? '' : $string($millis()) %}");
+        subscribeWith("{\"MessageAttributes\":{\"at\":{\"DataType\":\"String\",\"StringValue\":"
+                + "\"{% $string($millis()) %}\"}}}", "{\"MaxRetryAttempts\":2}", null);
+
+        put(entry("empty", ""), entry("good", ""));
+
+        awaitDeadLetters(1);
+        assertEquals(3, delivered.size());
+        assertEquals(3, delivered.stream().map(Sent::body).distinct().count());
+        for (Sent sent : delivered) {
+            assertEquals(sent.body(), sent.attributes().get("at").getStringValue());
+        }
+        assertEquals("The target rejected one or more batch entries. Target error codes: EmptyValue.",
+                record(0).path("errorMessage").asString());
+    }
+
+    @Test
+    void unordered_aParameterThatFailsFirstThenATransformation_deliversTheOthersAndDeadLettersThatEventAlone() {
+        long late = Instant.parse(INGESTED).toEpochMilli() + 500;
+        transformer = jsonata("{% $events.Data.detail.bad and $millis() >= " + late
+                + " ? $error('boom') : $string($events.Data) %}");
+        create("UNORDERED", "{\"MessageAttributes\":{\"at\":{\"DataType\":\"String\",\"StringValue\":"
+                + "\"{% $millis() < " + late + " ? $error('early') : 'x' %}\"}}}",
+                "{\"MaxRetryAttempts\":3}", null);
+
+        List<EventBridgeV2Service.PutEventsResult> events = put(entry("a", ""), entry("bad", ",\"bad\":true"),
+                entry("c", ""));
+
+        awaitDeadLetters(1);
+        assertEquals(List.of("a", "c"), deliveredMarkers());
+        assertEquals("INPUT_TRANSFORMATION_FAILURE", record(0).path("errorCode").asString());
+        assertEquals(3, record(0).path("retryAttempts").asInt());
+        assertEquals(List.of(events.get(1).eventId()), failedEventIds(record(0)));
+    }
+
+    @Test
+    void fifo_aRetryEvaluatesTheBodyBeforeTheWaitAndTheParametersAfterIt() {
+        long start = Instant.parse(INGESTED).toEpochMilli();
+        transformer = jsonata("{% $string($millis()) %}");
+        refusedMarkers.add("bytes13");
+        gate = new CountDownLatch(1);
+        create("FIFO", "{\"MessageAttributes\":{\"at\":{\"DataType\":\"String\",\"StringValue\":"
+                + "\"{% $string($millis()) %}\"}}}", "{\"MaxRetryAttempts\":1}", null);
+        put(entry("one", ""));
+        await().atMost(10, TimeUnit.SECONDS).untilAsserted(() -> assertEquals(1, sleeping.get()));
+
+        refusedMarkers.clear();
+        gate.countDown();
+
+        await().atMost(10, TimeUnit.SECONDS).untilAsserted(() -> assertEquals(1, delivered.size()));
+        assertEquals(String.valueOf(start), delivered.get(0).body());
+        assertEquals(String.valueOf(start + 500), delivered.get(0).attributes().get("at").getStringValue());
+    }
+
+    @Test
+    void fifo_theEventsAfterTheFirstBatchAreEvaluatedOnlyOnceTheBatchIsDone() {
+        long start = Instant.parse(INGESTED).toEpochMilli();
+        transformer = jsonata("{% {'detail': $events.Data.detail, 't': $millis()} %}");
+        refusedMarkers.addAll(List.of("one", "two"));
+        gate = new CountDownLatch(1);
+        subscribe("FIFO", "{\"MaxRetryAttempts\":1}", "{\"MaxBatchSize\":2}");
+
+        put(entry("one", ""), entry("two", ""), entry("three", ""));
+        await().atMost(10, TimeUnit.SECONDS).untilAsserted(() -> assertEquals(1, sleeping.get()));
+        put(entry("four", ""));
+        refusedMarkers.clear();
+        gate.countDown();
+
+        await().atMost(10, TimeUnit.SECONDS).untilAsserted(() -> assertEquals(4, delivered.size()));
+        assertEquals(List.of("one", "two", "three", "four"), deliveredMarkers());
+        assertEquals(List.of(start, start, start + 500, start + 500),
+                delivered.stream().map(sent -> json(sent.body()).path("t").asLong()).toList());
+    }
+
+    @Test
+    void jsonataFailureThatPersists_isDeadLetteredWithTheLastFailure() {
+        transformer = jsonata("{% $error('always') %}");
+        subscribe(null, "{\"MaxRetryAttempts\":1}");
+
+        put(entry("m1", ""));
+
+        awaitDeadLetters(1);
+        assertEquals("INPUT_TRANSFORMATION_FAILURE", record(0).path("errorCode").asString());
+        assertEquals("JSONata expression evaluation failed. D3137: always", record(0).path("errorMessage").asString());
+        assertEquals(1, record(0).path("retryAttempts").asInt());
+        assertEquals(List.of(), delivered);
+    }
+
+    @Test
+    void allParametersOfAnEventShareOneInstantAndTheTransformerHasItsOwn() {
+        AtomicLong ticks = new AtomicLong(1_000);
+        Clock ticking = new Clock() {
+            @Override
+            public ZoneId getZone() {
+                return ZoneOffset.UTC;
+            }
+
+            @Override
+            public Clock withZone(ZoneId zone) {
+                return this;
+            }
+
+            @Override
+            public Instant instant() {
+                return Instant.ofEpochMilli(ticks.incrementAndGet());
+            }
+        };
+        EmulatorConfig config = mock(EmulatorConfig.class);
+        when(config.baseUrl()).thenReturn("http://floci.test:4566");
+        EventBridgeV2Delivery delivery = new EventBridgeV2Delivery(sqsService, mock(LambdaService.class), config,
+                ticking, new JsonataEvaluator(MAPPER), (duration, scope) -> false);
+        SubscriberV2 subscriber = new SubscriberV2();
+        subscriber.setArn("arn:aws:events:us-east-1:000000000000:subscriber/t/abc");
+        String now = "{% $string($millis()) %}";
+        subscriber.setInvokeConfiguration(json("{\"TargetArn\":\"" + QUEUE_ARN_PREFIX + targetName + "\",\"RoleArn\":\""
+                + ROLE + "\",\"SqsParameters\":{\"MessageGroupId\":\"" + now + "\",\"MessageDeduplicationId\":\""
+                + now + "\",\"MessageAttributes\":{\"" + now + "\":{\"DataType\":\"String\",\"StringValue\":\""
+                + now + "\"}}}}"));
+        subscriber.setTransformer(json(jsonata("{% $string($millis()) %}")));
+        ObjectNode system = MAPPER.createObjectNode();
+        system.put("aws:SequenceNumber", "1");
+        PublishedEvent event = new PublishedEvent(json("{}"), MAPPER.createObjectNode(), system);
+
+        List<EventBridgeV2Delivery.Batch> batches = delivery.deliver(subscriber, List.of(event));
+        assertNull(delivery.attempt(batches.get(0)));
+
+        ArgumentCaptor<String> body = ArgumentCaptor.forClass(String.class);
+        ArgumentCaptor<String> group = ArgumentCaptor.forClass(String.class);
+        ArgumentCaptor<String> deduplication = ArgumentCaptor.forClass(String.class);
+        @SuppressWarnings("unchecked")
+        ArgumentCaptor<Map<String, MessageAttributeValue>> attributes = ArgumentCaptor.forClass(Map.class);
+        verify(sqsService).sendMessage(any(), body.capture(), any(), group.capture(), deduplication.capture(),
+                attributes.capture(), any());
+        String attributeName = attributes.getValue().keySet().iterator().next();
+        assertEquals(group.getValue(), deduplication.getValue());
+        assertEquals(group.getValue(), attributeName);
+        assertEquals(group.getValue(), attributes.getValue().get(attributeName).getStringValue());
+        assertNotEquals(group.getValue(), body.getValue());
     }
 
     @Test
@@ -691,6 +983,14 @@ class EventBridgeV2QueueRetryTest {
         return null;
     }
 
+    private void assertTransformationFailureRecord() {
+        assertEquals(1, deadLetters.size());
+        assertEquals("INPUT_TRANSFORMATION_FAILURE", record(0).path("errorCode").asString());
+        assertEquals("JSONata expression evaluation failed. D3137: boom", record(0).path("errorMessage").asString());
+        assertEquals(1, record(0).path("failedMessages").size());
+        assertFalse(record(0).path("failedMessages").get(0).has("targetRequestId"));
+    }
+
     private List<String> deliveredMarkers() {
         return delivered.stream().map(sent -> marker(sent.body())).toList();
     }
@@ -754,6 +1054,9 @@ class EventBridgeV2QueueRetryTest {
         invoke.put("TargetArn", QUEUE_ARN_PREFIX + targetName);
         invoke.put("RoleArn", ROLE);
         invoke.set("SqsParameters", json(sqsParameters));
+        if (transformer != null) {
+            request.set("Transformer", json(transformer));
+        }
         if (retryPolicy != null) {
             request.set("RetryPolicy", json(retryPolicy));
         }

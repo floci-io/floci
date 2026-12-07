@@ -15,6 +15,8 @@ import io.floci.aws.testing.ManualClock;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.Arguments;
+import org.junit.jupiter.params.provider.MethodSource;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.ArgumentCaptor;
 import tools.jackson.databind.JsonNode;
@@ -40,6 +42,7 @@ import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
 import java.util.stream.LongStream;
+import java.util.stream.Stream;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
@@ -415,8 +418,7 @@ class EventBridgeV2ServiceTest {
             "{\"TargetArn\":\"arn:aws:sqs:us-east-1:111111111111:other\",\"RoleArn\":\"ROLE\"}",
             "{\"TargetArn\":\"QUEUE\",\"RoleArn\":\"ROLE\",\"LambdaParameters\":{}}",
             "{\"TargetArn\":\"QUEUE\",\"RoleArn\":\"not-a-role\"}",
-            "{\"TargetArn\":\"QUEUE\"}",
-            "{\"TargetArn\":\"QUEUE\",\"RoleArn\":\"ROLE\",\"SqsParameters\":{\"MessageGroupId\":\"{% $uuid() %}\"}}"
+            "{\"TargetArn\":\"QUEUE\"}"
     })
     void createSubscriber_unsupportedInvokeConfiguration_invalidInput(String invoke) {
         String bus = bus("orders");
@@ -426,25 +428,146 @@ class EventBridgeV2ServiceTest {
         assertEquals("InvalidInputException", e.getErrorCode());
     }
 
+    private static final String INVALID = " is not a valid JSONata expression. It must be wrapped in {% %} delimiters "
+            + "with no surrounding whitespace and parse as JSONata.";
+    private static final String BINARY = " must be a literal value, not a JSONata expression: Nexus forwards "
+            + "BinaryValue without evaluating it, so an expression would reach the target as its own text.";
+    private static final String EXPRESSION_PATH = "Value at 'transformer.jsonataConfiguration.expression' failed to "
+            + "satisfy constraint: ";
+    private static final String EXPRESSION_PATTERN = "Member must satisfy regular expression pattern: "
+            + "\\{%[\\s\\S]+?%\\}(?![\\s\\S]).*";
+
+    static Stream<Arguments> refusedSqsParameters() {
+        return Stream.of(
+                Arguments.of("{\"MessageGroupId\":\" {% x %}\"}", "SqsParameters.MessageGroupId" + INVALID),
+                Arguments.of("{\"MessageGroupId\":\"{% 1 + %}\"}", "SqsParameters.MessageGroupId" + INVALID),
+                Arguments.of("{\"MessageDeduplicationId\":\"{% %}\"}", "SqsParameters.MessageDeduplicationId" + INVALID),
+                Arguments.of("{\"DelaySeconds\":\"{% x %} \"}", "SqsParameters.DelaySeconds" + INVALID),
+                Arguments.of("{\"DelaySeconds\":\"{% 1 + %}\",\"MessageGroupId\":\"{% 1 + %}\"}",
+                        "SqsParameters.MessageGroupId" + INVALID),
+                Arguments.of("{\"MessageAttributes\":{\"{% 1 + %}\":{\"DataType\":\"String\",\"StringValue\":\"x\"}}}",
+                        "SqsParameters.MessageAttributes key" + INVALID),
+                Arguments.of("{\"MessageAttributes\":{\"k\":{\"DataType\":\"String\",\"StringValue\":\" {% x %}\"}}}",
+                        "SqsParameters.MessageAttributes.k.StringValue" + INVALID),
+                Arguments.of("{\"MessageAttributes\":{\"k\":{\"DataType\":\"Binary\",\"BinaryValue\":\"{% x %}\"}}}",
+                        "SqsParameters.MessageAttributes.k.BinaryValue" + BINARY),
+                Arguments.of("{\"MessageSystemAttributes\":{\"AWSTraceHeader\":{\"DataType\":\"String\","
+                        + "\"StringValue\":\"{% 1 + %}\"}}}",
+                        "SqsParameters.MessageSystemAttributes.AWSTraceHeader.StringValue" + INVALID),
+                Arguments.of("{\"MessageSystemAttributes\":{\"{% %}\":{\"DataType\":\"String\",\"StringValue\":\"x\"}}}",
+                        "SqsParameters.MessageSystemAttributes key" + INVALID),
+                Arguments.of("{\"MessageSystemAttributes\":{\"AWSTraceHeader\":{\"DataType\":\"Binary\","
+                        + "\"BinaryValue\":\"{% x %}\"}}}",
+                        "SqsParameters.MessageSystemAttributes.AWSTraceHeader.BinaryValue" + BINARY));
+    }
+
     @ParameterizedTest
-    @ValueSource(strings = {"{\"{% $uppercase($events.Data.source) %}\":{\"DataType\":\"String\",\"StringValue\":\"x\"}}",
-            "{\"origin\":{\"DataType\":\"String\",\"StringValue\":\"{% $uppercase($events.Data.source) %}\"}}"})
-    void createSubscriber_messageAttributeJsonata_invalidInput(String attributes) {
+    @MethodSource("refusedSqsParameters")
+    void createSubscriber_sqsParameterThatIsNotAValidExpression_awsMessage(String parameters, String message) {
         String bus = bus("orders");
         String request = "{\"Name\":\"s\",\"EventBusArn\":\"" + bus + "\",\"InvokeConfiguration\":{\"TargetArn\":\""
-                + QUEUE + "\",\"RoleArn\":\"" + ROLE + "\",\"SqsParameters\":{\"MessageAttributes\":" + attributes + "}}}";
+                + QUEUE + "\",\"RoleArn\":\"" + ROLE + "\",\"SqsParameters\":" + parameters + "}}";
+
         AwsException e = assertThrows(AwsException.class, () -> service.createSubscriber(json(request), REGION));
+
         assertEquals("InvalidInputException", e.getErrorCode());
-        assertTrue(e.getMessage().startsWith("SqsParameters.MessageAttributes"), e.getMessage());
+        assertEquals(400, e.getHttpStatus());
+        assertEquals(message, e.getMessage());
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"{\"MessageGroupId\":\"{% $foo() %}\"}", "{\"MessageGroupId\":\"a{% x %}\"}",
+            "{\"MessageGroupId\":\"{% 1\",\"MessageDeduplicationId\":\"1 %}\",\"DelaySeconds\":\"{%}\"}",
+            "{\"MessageAttributes\":{\"{% $uppercase($events.Data.source) %}\":{\"DataType\":\"String\","
+                    + "\"StringValue\":\"{% $uuid() %}\"},\"lit\":{\"DataType\":\"Binary\","
+                    + "\"BinaryValue\":\"AQID\"}}}"})
+    void createSubscriber_sqsParameterThatIsALiteralOrAParsingExpression_accepted(String parameters) {
+        String bus = bus("orders");
+        String request = "{\"Name\":\"s\",\"EventBusArn\":\"" + bus + "\",\"InvokeConfiguration\":{\"TargetArn\":\""
+                + QUEUE + "\",\"RoleArn\":\"" + ROLE + "\",\"SqsParameters\":" + parameters + "}}";
+
+        service.createSubscriber(json(request), REGION);
+    }
+
+    static Stream<Arguments> refusedTransformers() {
+        return Stream.of(
+                Arguments.of("{}", "Transformer.Type is required when Transformer is provided"),
+                Arguments.of("{\"JsonataConfiguration\":{\"Expression\":\"{% 1 %}\"}}",
+                        "Transformer.Type is required when Transformer is provided"),
+                Arguments.of("{\"Type\":\"JSONATA\"}",
+                        "JsonataConfiguration is required when Transformer.Type is JSONATA"),
+                Arguments.of("{\"Type\":\"RAW\",\"JsonataConfiguration\":{\"Expression\":\"{% 1 %}\"}}",
+                        "JsonataConfiguration must not be provided when Transformer.Type is RAW"),
+                Arguments.of("{\"Type\":\"WITH_METADATA\",\"JsonataConfiguration\":{\"Expression\":\"{% 1 %}\"}}",
+                        "JsonataConfiguration must not be provided when Transformer.Type is WITH_METADATA"),
+                Arguments.of("{\"Type\":\"JSONATA\",\"JsonataConfiguration\":{\"Expression\":\"{% 1 + %}\"}}",
+                        "JsonataConfiguration.Expression is not a valid JSONata expression."),
+                Arguments.of("{\"Type\":\"JSONATA\",\"JsonataConfiguration\":{\"Expression\":\"{% %}\"}}",
+                        "JsonataConfiguration.Expression is not a valid JSONata expression."),
+                Arguments.of("{\"Type\":\"JSONATA\",\"JsonataConfiguration\":{\"Expression\":\"{% 1 %} {% 2 %}\"}}",
+                        "JsonataConfiguration.Expression is not a valid JSONata expression."),
+                Arguments.of("{\"Type\":\"JSONATA\",\"JsonataConfiguration\":{}}",
+                        "1 validation error detected: " + EXPRESSION_PATH + "Member must not be null"),
+                Arguments.of("{\"Type\":\"JSONATA\",\"JsonataConfiguration\":{\"Expression\":\" {% 1 %}\"}}",
+                        "1 validation error detected: " + EXPRESSION_PATH + EXPRESSION_PATTERN),
+                Arguments.of("{\"Type\":\"JSONATA\",\"JsonataConfiguration\":{\"Expression\":\"abc\"}}",
+                        "1 validation error detected: " + EXPRESSION_PATH + EXPRESSION_PATTERN),
+                Arguments.of("{\"Type\":\"JSONATA\",\"JsonataConfiguration\":{\"Expression\":\"{% 1"
+                        + " ".repeat(8187) + "%}\"}}",
+                        "1 validation error detected: " + EXPRESSION_PATH
+                                + "Member must have length less than or equal to 8192"));
+    }
+
+    @ParameterizedTest
+    @MethodSource("refusedTransformers")
+    void createSubscriber_transformerOfAnotherShape_awsMessage(String transformer, String message) {
+        String bus = bus("orders");
+
+        AwsException e = assertThrows(AwsException.class, () -> service.createSubscriber(json(subscriberRequest("s",
+                bus, ",\"Transformer\":" + transformer)), REGION));
+
+        assertEquals("InvalidInputException", e.getErrorCode());
+        assertEquals(400, e.getHttpStatus());
+        assertEquals(message, e.getMessage());
     }
 
     @Test
-    void createSubscriber_jsonataTransformer_invalidInput() {
-        String bus = bus("orders");
-        AwsException e = assertThrows(AwsException.class, () -> service.createSubscriber(json(subscriberRequest("s",
-                bus, ",\"Transformer\":{\"Type\":\"JSONATA\",\"JsonataConfiguration\":{\"Expression\":\"{% 1 %}\"}}")),
-                REGION));
-        assertEquals("InvalidInputException", e.getErrorCode());
+    void createSubscriber_jsonataTransformerOfEightThousandOneHundredNinetyTwoCharacters_accepted() {
+        String expression = "{% 1" + " ".repeat(8186) + "%}";
+        assertEquals(8192, expression.length());
+
+        SubscriberV2 subscriber = service.createSubscriber(json(subscriberRequest("s", bus("orders"),
+                ",\"Transformer\":{\"Type\":\"JSONATA\",\"JsonataConfiguration\":{\"Expression\":\""
+                        + expression + "\"}}")), REGION);
+
+        assertEquals(expression, subscriber.getTransformer().path("JsonataConfiguration").path("Expression")
+                .asString());
+    }
+
+    @Test
+    void createSubscriber_jsonataTransformer_isStoredAndDescribedAsGiven() {
+        SubscriberV2 created = service.createSubscriber(json(subscriberRequest("s", bus("orders"),
+                ",\"Transformer\":{\"Type\":\"JSONATA\",\"JsonataConfiguration\":{\"Expression\":"
+                        + "\"{% $events.Data.detail %}\"}}")), REGION);
+
+        JsonNode described = (JsonNode) new EventBridgeV2Handler(service, MAPPER).handle("DescribeSubscriber",
+                json("{\"SubscriberArn\":\"" + created.getArn() + "\"}"), REGION).getEntity();
+
+        assertEquals(json("{\"Type\":\"JSONATA\",\"JsonataConfiguration\":{\"Expression\":"
+                + "\"{% $events.Data.detail %}\"}}"), described.path("Transformer"));
+    }
+
+    @Test
+    void updateSubscriber_toAJsonataTransformer_replacesTheTransformer() {
+        SubscriberV2 created = service.createSubscriber(json(subscriberRequest("s", bus("orders"),
+                ",\"Transformer\":{\"Type\":\"WITH_METADATA\"}")), REGION);
+
+        SubscriberV2 updated = service.updateSubscriber(json("{\"SubscriberArn\":\"" + created.getArn()
+                + "\",\"Transformer\":{\"Type\":\"JSONATA\",\"JsonataConfiguration\":{\"Expression\":"
+                + "\"{% 'x' %}\"}}}"), REGION);
+
+        assertEquals("JSONATA", updated.getTransformer().path("Type").asString());
+        assertEquals("{% 'x' %}", updated.getTransformer().path("JsonataConfiguration").path("Expression").asString());
     }
 
     @Test

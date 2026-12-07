@@ -18,6 +18,7 @@ import io.floci.aws.core.storage.StorageFactory;
 import io.floci.aws.services.eventbridgev2.model.EventBusV2;
 import io.floci.aws.services.eventbridgev2.model.EventSourceV2;
 import io.floci.aws.services.eventbridgev2.model.SubscriberV2;
+import io.floci.aws.services.stepfunctions.JsonataEvaluator;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
@@ -34,8 +35,10 @@ import java.security.SecureRandom;
 import java.time.Clock;
 import java.time.Instant;
 import java.time.temporal.ChronoUnit;
+import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Collection;
+import java.util.Deque;
 import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -79,6 +82,7 @@ public class EventBridgeV2Service implements Resettable {
     private static final List<String> PARAMETER_BLOCKS = List.of("LambdaParameters", "SqsParameters", "SnsParameters",
             "KinesisParameters", "StepFunctionsParameters", "HttpParameters", "UniversalTargetParameters",
             "EventBusV2Parameters", "MskParameters");
+    private static final Pattern EXPRESSION_PATTERN = Pattern.compile("\\{%[\\s\\S]+?%\\}(?![\\s\\S]).*");
     private static final Pattern LAMBDA_FUNCTION_RESOURCE = Pattern.compile("function:[^:]+(:[^:]+)?");
     private static final String ID_ALPHABET = "abcdefghijklmnopqrstuvwxyz0123456789";
     static final int ID_LENGTH = 25;
@@ -1049,21 +1053,26 @@ public class EventBridgeV2Service implements Resettable {
             startWorker(subscriber, scope);
             return;
         }
-        for (int i = 0; i < batches.size(); i++) {
+        Deque<EventBridgeV2Delivery.Batch> pending = new ArrayDeque<>(batches);
+        while (!pending.isEmpty()) {
             if (scope.isClosed()) {
                 LOG.debugv("EventBridge V2 subscriber {0} dropped its batches: the subscriber is gone",
                         subscriber.getArn());
                 return;
             }
-            EventBridgeV2Delivery.Batch batch = batches.get(i);
+            EventBridgeV2Delivery.Batch batch = pending.poll();
+            if (batch.waiting()) {
+                pending.addAll(delivery.split(subscriber, batch.published()));
+                continue;
+            }
             EventBridgeV2Delivery.Failure failure = delivery.attempt(batch);
             if (failure == null) {
                 continue;
             }
             if (ordered) {
                 List<EventBridgeV2Delivery.Batch> remaining = new ArrayList<>();
-                remaining.add(((EventBridgeV2Delivery.QueueBatch) batch).withFailure(failure));
-                remaining.addAll(batches.subList(i + 1, batches.size()));
+                remaining.add(batch.withFailure(failure));
+                remaining.addAll(pending);
                 handOff(subscriber, scope, remaining);
                 return;
             }
@@ -1226,7 +1235,7 @@ public class EventBridgeV2Service implements Resettable {
     /**
      * The target and its parameters. Floci delivers to an Amazon SQS queue or an AWS Lambda function in the
      * caller's account and Region, so a target of another service is refused, and a parameter block must be the one
-     * of the target's service. A parameter is a literal or a path into the event.
+     * of the target's service. A parameter is a literal or a JSONata expression.
      */
     private JsonNode invokeConfiguration(JsonNode request, String region) {
         JsonNode configuration = optionalStructure(request, "InvokeConfiguration");
@@ -1283,16 +1292,36 @@ public class EventBridgeV2Service implements Resettable {
                     SmithyValidationErrors.Violations.WITHOUT_VALUES.notInEnum(invocationType,
                             "invokeConfiguration.lambdaParameters.invocationType", List.of("REQUEST_RESPONSE", "EVENT")));
         }
-        String timeout = text(parameters, "InvocationTimeoutSeconds");
-        if (timeout != null && !EventExpressions.isExpression(timeout)) {
-            requireInvocationTimeout(timeout);
-        }
-        for (String name : List.of("InvocationTimeoutSeconds", "Qualifier", "TenantId", "DurableExecutionName")) {
-            requireSupportedExpression(text(parameters, name), "LambdaParameters." + name);
+        requireInvocationTimeout(text(parameters, "InvocationTimeoutSeconds"));
+        for (String name : List.of("Qualifier", "DurableExecutionName", "TenantId")) {
+            EventExpressions.requireValid(text(parameters, name), "LambdaParameters." + name);
         }
     }
 
     private static void requireInvocationTimeout(String timeout) {
+        if (timeout == null) {
+            return;
+        }
+        String stripped = timeout.strip();
+        if (EventExpressions.isExpression(stripped)) {
+            boolean leading = timeout.stripLeading().length() != timeout.length();
+            boolean trailing = timeout.stripTrailing().length() != timeout.length();
+            if (leading && trailing) {
+                throw invalidInput("Expression must start with '{%' and end with '%}' with no leading or trailing "
+                        + "spaces");
+            }
+            if (leading) {
+                throw invalidInput("Expression must start with '{%' with no leading spaces");
+            }
+            if (trailing) {
+                throw invalidInput("Expression must end with '%}' with no trailing spaces");
+            }
+            Optional<String> error = JsonataEvaluator.syntaxError(stripped);
+            if (error.isPresent()) {
+                throw invalidInput("Invalid JSONata syntax: " + error.get());
+            }
+            return;
+        }
         int seconds;
         try {
             seconds = Integer.parseInt(timeout.trim());
@@ -1305,28 +1334,33 @@ public class EventBridgeV2Service implements Resettable {
     }
 
     private static void requireSqsParameters(JsonNode parameters) {
-        if (parameters != null) {
-            for (String name : List.of("MessageGroupId", "MessageDeduplicationId", "DelaySeconds")) {
-                requireSupportedExpression(text(parameters, name), "SqsParameters." + name);
+        if (parameters == null) {
+            return;
+        }
+        for (String name : List.of("MessageGroupId", "MessageDeduplicationId", "DelaySeconds")) {
+            EventExpressions.requireValid(text(parameters, name), "SqsParameters." + name);
+        }
+        for (String block : List.of("MessageAttributes", "MessageSystemAttributes")) {
+            JsonNode attributes = optionalStructure(parameters, block);
+            if (attributes == null) {
+                continue;
             }
-            JsonNode attributes = optionalStructure(parameters, "MessageAttributes");
-            if (attributes != null) {
-                for (Map.Entry<String, JsonNode> attribute : attributes.properties()) {
-                    requireSupportedExpression(attribute.getKey(), "SqsParameters.MessageAttributes");
-                    JsonNode stringValue = attribute.getValue().get("StringValue");
-                    if (stringValue != null && stringValue.isString()) {
-                        requireSupportedExpression(stringValue.stringValue(null),
-                                "SqsParameters.MessageAttributes." + attribute.getKey());
-                    }
+            for (Map.Entry<String, JsonNode> attribute : attributes.properties()) {
+                String name = attribute.getKey();
+                EventExpressions.requireValid(name, "SqsParameters." + block + " key");
+                JsonNode stringValue = attribute.getValue().get("StringValue");
+                if (stringValue != null && stringValue.isString()) {
+                    EventExpressions.requireValid(stringValue.stringValue(null),
+                            "SqsParameters." + block + "." + name + ".StringValue");
+                }
+                JsonNode binaryValue = attribute.getValue().get("BinaryValue");
+                if (binaryValue != null && binaryValue.isString()
+                        && EventExpressions.isExpression(binaryValue.stringValue(null).strip())) {
+                    throw invalidInput("SqsParameters." + block + "." + name + ".BinaryValue must be a literal "
+                            + "value, not a JSONata expression: Nexus forwards BinaryValue without evaluating it, "
+                            + "so an expression would reach the target as its own text.");
                 }
             }
-        }
-    }
-
-    private static void requireSupportedExpression(String value, String parameter) {
-        if (value != null && !EventExpressions.isSupported(value)) {
-            throw invalidInput(parameter + " is a JSONata expression Floci does not evaluate; it supports a literal "
-                    + "or a path such as {% $events.SystemMetadata.EventGroupId %}.");
         }
     }
 
@@ -1335,11 +1369,45 @@ public class EventBridgeV2Service implements Resettable {
         if (transformer == null) {
             return null;
         }
-        String type = optionalEnum(transformer, "Type", Set.of("RAW", "WITH_METADATA", "JSONATA"), "RAW");
-        if ("JSONATA".equals(type)) {
-            throw invalidInput("Floci does not evaluate a JSONATA transformer; use RAW or WITH_METADATA.");
+        String type = optionalEnum(transformer, "Type", Set.of("RAW", "WITH_METADATA", "JSONATA"), null);
+        JsonNode configuration = optionalStructure(transformer, "JsonataConfiguration");
+        if (configuration != null) {
+            requireExpressionShape(configuration);
+        }
+        if (type == null) {
+            throw invalidInput("Transformer.Type is required when Transformer is provided");
+        }
+        if ("JSONATA".equals(type) && configuration == null) {
+            throw invalidInput("JsonataConfiguration is required when Transformer.Type is JSONATA");
+        }
+        if (!"JSONATA".equals(type) && configuration != null) {
+            throw invalidInput("JsonataConfiguration must not be provided when Transformer.Type is " + type);
+        }
+        if (configuration != null && JsonataEvaluator.syntaxError(text(configuration, "Expression")).isPresent()) {
+            throw invalidInput("JsonataConfiguration.Expression is not a valid JSONata expression.");
         }
         return transformer;
+    }
+
+    /** The Smithy constraints of {@code Expression}, whose value is sensitive and so left out of the message. */
+    private static void requireExpressionShape(JsonNode configuration) {
+        String path = "transformer.jsonataConfiguration.expression";
+        String expression = text(configuration, "Expression");
+        SmithyValidationErrors.Violations sensitive = SmithyValidationErrors.Violations.WITHOUT_VALUES;
+        if (expression == null) {
+            throw SmithyValidationErrors.exception("InvalidInputException", sensitive.notNull(path));
+        }
+        List<String> violations = new ArrayList<>();
+        if (!EXPRESSION_PATTERN.matcher(expression).matches()) {
+            violations.add(sensitive.pattern(path, expression, EXPRESSION_PATTERN.pattern()));
+        }
+        String length = sensitive.lengthOutOfRange(path, expression, 1, 8192);
+        if (length != null) {
+            violations.add(length);
+        }
+        if (!violations.isEmpty()) {
+            throw SmithyValidationErrors.exception("InvalidInputException", violations);
+        }
     }
 
     private JsonNode onFailureConfiguration(JsonNode request, String region) {
