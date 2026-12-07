@@ -1,6 +1,7 @@
 package io.floci.aws.services.ec2;
 
 import io.floci.aws.testing.AwsTestClients;
+import io.floci.aws.testing.EnforcementFixtures;
 import io.quarkus.test.junit.QuarkusTest;
 import org.junit.jupiter.api.Test;
 import software.amazon.awssdk.regions.Region;
@@ -15,6 +16,10 @@ import software.amazon.awssdk.services.ec2.model.TagDescription;
 
 import java.util.List;
 
+import static io.restassured.RestAssured.given;
+import static org.hamcrest.Matchers.containsString;
+import static org.hamcrest.Matchers.equalTo;
+import static org.hamcrest.Matchers.not;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
@@ -51,10 +56,19 @@ class Ec2CustomerGatewayIntegrationTest {
             assertEquals(ResourceType.CUSTOMER_GATEWAY, tagged.get(0).resourceType());
 
             ec2.deleteCustomerGateway(r -> r.customerGatewayId(id));
-            Ec2Exception missing = assertThrows(Ec2Exception.class,
-                    () -> ec2.describeCustomerGateways(r -> r.customerGatewayIds(id)));
-            assertEquals("InvalidCustomerGatewayID.NotFound", missing.awsErrorDetails().errorCode());
-            assertEquals(List.of(), ec2.describeCustomerGateways(r -> { }).customerGateways());
+            CustomerGateway deleted = ec2.describeCustomerGateways(r -> r.customerGatewayIds(id))
+                    .customerGateways().get(0);
+            assertEquals("deleted", deleted.state());
+            assertEquals("ipsec.1", deleted.type());
+            assertEquals("198.51.100.7", deleted.ipAddress());
+            assertEquals("65010", deleted.bgpAsn());
+            assertEquals(List.of(), deleted.tags());
+            assertEquals(List.of(id), ids(ec2, Filter.builder().name("state").values("deleted").build()));
+            assertEquals(List.of(), ids(ec2, Filter.builder().name("state").values("available").build()));
+
+            ec2.deleteCustomerGateway(r -> r.customerGatewayId(id));
+            assertEquals("deleted", ec2.describeCustomerGateways(r -> r.customerGatewayIds(id))
+                    .customerGateways().get(0).state());
         }
     }
 
@@ -125,6 +139,12 @@ class Ec2CustomerGatewayIntegrationTest {
                     .type(GatewayType.IPSEC_1).certificateArn(" ").bgpAsn(65040)));
             assertEquals("MissingParameter", blankCertificate.awsErrorDetails().errorCode());
 
+            Ec2Exception zeroAsn = assertThrows(Ec2Exception.class, () -> ec2.createCustomerGateway(r -> r
+                    .type(GatewayType.IPSEC_1).ipAddress("198.51.100.12").bgpAsn(0)));
+            assertEquals("InvalidParameterValue", zeroAsn.awsErrorDetails().errorCode());
+            assertEquals("Value (0) for parameter bgpAsn is invalid. Invalid Format.",
+                    zeroAsn.awsErrorDetails().errorMessage());
+
             Ec2Exception unknownId = assertThrows(Ec2Exception.class,
                     () -> ec2.deleteCustomerGateway(r -> r.customerGatewayId("cgw-0000000000000000f")));
             assertEquals("InvalidCustomerGatewayID.NotFound", unknownId.awsErrorDetails().errorCode());
@@ -170,6 +190,29 @@ class Ec2CustomerGatewayIntegrationTest {
             assertEquals("InvalidParameterValue", wrongType.awsErrorDetails().errorCode());
             assertEquals(List.of(), ec2.describeCustomerGateways(r -> { }).customerGateways());
         }
+    }
+
+    @Test
+    void describeAnswersCertificatePinningAndCreateDoesNot() {
+        String auth = EnforcementFixtures.auth("111100000509", "ec2");
+        String id = given().header("Authorization", auth)
+                .formParam("Action", "CreateCustomerGateway").formParam("Version", "2016-11-15")
+                .formParam("Type", "ipsec.1").formParam("PublicIp", "198.51.100.15").formParam("BgpAsn", "65070")
+            .when()
+                .post("/")
+            .then()
+                .statusCode(200)
+                .body(not(containsString("certificatePinning")))
+                .extract().path("CreateCustomerGatewayResponse.customerGateway.customerGatewayId");
+
+        given().header("Authorization", auth)
+                .formParam("Action", "DescribeCustomerGateways").formParam("Version", "2016-11-15")
+                .formParam("CustomerGatewayId.1", id)
+            .when()
+                .post("/")
+            .then()
+                .statusCode(200)
+                .body("DescribeCustomerGatewaysResponse.customerGatewaySet.item.certificatePinning", equalTo("false"));
     }
 
     private static List<String> ids(Ec2Client ec2, Filter filter) {

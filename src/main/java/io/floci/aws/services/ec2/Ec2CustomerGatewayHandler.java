@@ -24,7 +24,6 @@ class Ec2CustomerGatewayHandler {
 
     private static final Set<String> FILTERS = Set.of("bgp-asn", "customer-gateway-id", "ip-address", "state",
             "type", "tag-key");
-    private static final String STATE = "available";
 
     private final Ec2CustomerGatewayService gateways;
     private final Ec2Service ec2;
@@ -41,7 +40,7 @@ class Ec2CustomerGatewayHandler {
                 p.getFirst("Type"), ipAddress, intParam(p, "BgpAsn"), longParam(p, "BgpAsnExtended"),
                 p.getFirst("CertificateArn"), p.getFirst("DeviceName")), tags);
         XmlBuilder xml = startResponse("CreateCustomerGateway").start("customerGateway");
-        gateway(xml, created, ec2.resourceTags(region, created.customerGatewayId()));
+        gateway(xml, created, ec2.resourceTags(region, created.customerGatewayId()), false);
         xml.end("customerGateway");
         return endResponse(xml, "CreateCustomerGateway");
     }
@@ -57,7 +56,7 @@ class Ec2CustomerGatewayHandler {
         XmlBuilder xml = startResponse("DescribeCustomerGateways").start("customerGatewaySet");
         for (CustomerGateway gateway : matching) {
             xml.start("item");
-            gateway(xml, gateway, ec2.resourceTags(region, gateway.customerGatewayId()));
+            gateway(xml, gateway, ec2.resourceTags(region, gateway.customerGatewayId()), true);
             xml.end("item");
         }
         xml.end("customerGatewaySet");
@@ -81,7 +80,7 @@ class Ec2CustomerGatewayHandler {
             case "customer-gateway-id" -> Ec2Service.matchesFilterValue(values, gateway.customerGatewayId());
             case "ip-address" -> gateway.ipAddress() != null
                     && Ec2Service.matchesFilterValue(values, gateway.ipAddress());
-            case "state" -> Ec2Service.matchesFilterValue(values, STATE);
+            case "state" -> Ec2Service.matchesFilterValue(values, gateway.state());
             case "type" -> Ec2Service.matchesFilterValue(values, gateway.type());
             default -> Ec2Service.matchesTagFilter(ec2.resourceTags(region, gateway.customerGatewayId()), filter,
                     values, Ec2Service::matchesFilterValue);
@@ -93,10 +92,13 @@ class Ec2CustomerGatewayHandler {
         return gateway.bgpAsn() != null ? gateway.bgpAsn().toString() : String.valueOf(gateway.bgpAsnExtended());
     }
 
-    /** One member only: AWS returns bgpAsn or bgpAsnExtended, whichever the gateway was created with. */
-    private static void gateway(XmlBuilder xml, CustomerGateway gateway, List<Tag> tags) {
+    /**
+     * One member only: AWS returns bgpAsn or bgpAsnExtended, whichever the gateway was created with.
+     * {@code certificatePinning} is in AWS's Describe answer but not its Create answer.
+     */
+    private static void gateway(XmlBuilder xml, CustomerGateway gateway, List<Tag> tags, boolean described) {
         xml.elem("customerGatewayId", gateway.customerGatewayId())
-                .elem("state", STATE)
+                .elem("state", gateway.state())
                 .elem("type", gateway.type());
         if (gateway.ipAddress() != null) {
             xml.elem("ipAddress", gateway.ipAddress());
@@ -112,6 +114,9 @@ class Ec2CustomerGatewayHandler {
         }
         if (gateway.deviceName() != null) {
             xml.elem("deviceName", gateway.deviceName());
+        }
+        if (described) {
+            xml.elem("certificatePinning", "false");
         }
         xml.raw(tagSetXml(tags));
     }

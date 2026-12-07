@@ -21,6 +21,8 @@ import static io.floci.aws.services.ec2.Ec2Ids.randomHex;
 /**
  * Site-to-Site VPN customer gateways. A record of the customer's device: no VPN connection uses
  * one, so DeleteCustomerGateway never refuses, and a gateway is {@code available} from creation.
+ * A deleted gateway stays, in the {@code deleted} state and without its tags, as AWS keeps it: Describe
+ * still answers it and a second delete succeeds. Floci keeps it until the emulator is reset.
  */
 @ApplicationScoped
 public class Ec2CustomerGatewayService implements Ec2TaggableResourceProvider {
@@ -77,8 +79,7 @@ public class Ec2CustomerGatewayService implements Ec2TaggableResourceProvider {
                     "BgpAsn and BgpAsnExtended cannot both be specified.", 400);
         }
         if (request.bgpAsn() != null && request.bgpAsn() < 1) {
-            throw invalid("Value (" + request.bgpAsn() + ") for parameter BgpAsn is invalid. "
-                    + "Valid values: 1 to " + MAX_BGP_ASN);
+            throw invalid("Value (" + request.bgpAsn() + ") for parameter bgpAsn is invalid. Invalid Format.");
         }
         if (request.bgpAsnExtended() != null && (request.bgpAsnExtended() < MIN_BGP_ASN_EXTENDED
                 || request.bgpAsnExtended() > MAX_BGP_ASN_EXTENDED)) {
@@ -98,7 +99,8 @@ public class Ec2CustomerGatewayService implements Ec2TaggableResourceProvider {
         Integer bgpAsn = request.bgpAsn() == null && request.bgpAsnExtended() == null
                 ? Integer.valueOf(DEFAULT_BGP_ASN) : request.bgpAsn();
         Optional<CustomerGateway> identical = all(region).stream()
-                .filter(gateway -> Objects.equals(gateway.type(), request.type())
+                .filter(gateway -> !gateway.isDeleted()
+                        && Objects.equals(gateway.type(), request.type())
                         && Objects.equals(gateway.ipAddress(), request.ipAddress())
                         && Objects.equals(gateway.bgpAsn(), bgpAsn)
                         && Objects.equals(gateway.bgpAsnExtended(), request.bgpAsnExtended())
@@ -109,7 +111,7 @@ public class Ec2CustomerGatewayService implements Ec2TaggableResourceProvider {
             return identical.get();
         }
 
-        CustomerGateway created = new CustomerGateway(ID_PREFIX + randomHex(17), request.type(),
+        CustomerGateway created = new CustomerGateway(ID_PREFIX + randomHex(17), CustomerGateway.AVAILABLE, request.type(),
                 request.ipAddress(), bgpAsn, request.bgpAsnExtended(), request.certificateArn(), request.deviceName());
         // Stored before it is tagged, because CreateTags requires the gateway; a refused tag
         // removes it again, so the failed request leaves nothing behind.
@@ -131,12 +133,15 @@ public class Ec2CustomerGatewayService implements Ec2TaggableResourceProvider {
         return ID_PREFIX.substring(0, ID_PREFIX.length() - 1);
     }
 
+    /** A deleted gateway is not found here, as Floci's other deleted EC2 resources are not taggable. */
     @Override
     public void requireResource(String region, String resourceId) {
-        require(region, resourceId);
+        if (require(region, resourceId).isDeleted()) {
+            throw notFound(resourceId);
+        }
     }
 
-    /** All gateways of the region, or the named ones; an id that names nothing fails the call. */
+    /** All gateways of the region, deleted ones included, or the named ones; an id that names nothing fails the call. */
     public List<CustomerGateway> describe(String region, List<String> customerGatewayIds) {
         if (customerGatewayIds.isEmpty()) {
             return all(region);
@@ -144,16 +149,23 @@ public class Ec2CustomerGatewayService implements Ec2TaggableResourceProvider {
         return customerGatewayIds.stream().distinct().map(id -> require(region, id)).toList();
     }
 
+    /** Marks the gateway deleted and drops its tags; deleting a deleted gateway again succeeds and changes nothing. */
     public synchronized void delete(String region, String customerGatewayId) {
-        require(region, customerGatewayId);
+        CustomerGateway gateway = require(region, customerGatewayId);
+        if (gateway.isDeleted()) {
+            return;
+        }
         ec2.deleteTags(region, List.of(customerGatewayId), List.of());
-        gateways.delete(key(region, customerGatewayId));
+        gateways.put(key(region, customerGatewayId), gateway.asDeleted());
     }
 
     private CustomerGateway require(String region, String customerGatewayId) {
-        return gateways.get(key(region, customerGatewayId))
-                .orElseThrow(() -> new AwsException("InvalidCustomerGatewayID.NotFound",
-                        "The customerGateway ID '" + customerGatewayId + "' does not exist", 400));
+        return gateways.get(key(region, customerGatewayId)).orElseThrow(() -> notFound(customerGatewayId));
+    }
+
+    private static AwsException notFound(String customerGatewayId) {
+        return new AwsException("InvalidCustomerGatewayID.NotFound",
+                "The customerGateway ID '" + customerGatewayId + "' does not exist", 400);
     }
 
     private List<CustomerGateway> all(String region) {

@@ -1588,12 +1588,13 @@ Spot prices returned by `DescribeSpotPriceHistory` are synthetic and derived det
 
 | Action | Description |
 |--------|-------------|
-| CreateCustomerGateway | Creates an `ipsec.1` customer gateway, `available` at once, from `IpAddress` (or the deprecated `PublicIp`), `BgpAsn` or `BgpAsnExtended`, `CertificateArn` and `DeviceName`; a `customer-gateway` `TagSpecification` tags it, and one for another resource type is refused with `InvalidParameterValue`. A blank `CertificateArn` is treated as absent. With neither ASN given, `BgpAsn` is 65000. An identical request returns the existing gateway. |
-| DescribeCustomerGateways | Lists the region's customer gateways or the named ones, filtered by `bgp-asn`, `customer-gateway-id`, `ip-address`, `state`, `type`, `tag:<key>` and `tag-key`. |
-| DeleteCustomerGateway | Deletes a customer gateway and its tags; it is not found afterwards, and `CreateTags` on its id answers `InvalidCustomerGatewayID.NotFound`. |
+| CreateCustomerGateway | Creates an `ipsec.1` customer gateway, `available` at once, from `IpAddress` (or the deprecated `PublicIp`), `BgpAsn` or `BgpAsnExtended`, `CertificateArn` and `DeviceName`; a `customer-gateway` `TagSpecification` tags it, and one for another resource type is refused with `InvalidParameterValue`. A blank `CertificateArn` is treated as absent. With neither ASN given, `BgpAsn` is 65000. An identical request returns the existing gateway, unless that gateway is deleted. A `BgpAsn` below 1 is refused with `InvalidParameterValue`. |
+| DescribeCustomerGateways | Lists the region's customer gateways, deleted ones included, or the named ones, with `certificatePinning` `false`, filtered by `bgp-asn`, `customer-gateway-id`, `ip-address`, `state`, `type`, `tag:<key>` and `tag-key`. |
+| DeleteCustomerGateway | Moves a customer gateway to the `deleted` state and removes its tags. Describe still answers it, without tags, and deleting it again succeeds. `CreateTags` on its id answers `InvalidCustomerGatewayID.NotFound`. |
 
 A gateway returns `bgpAsn` or `bgpAsnExtended`, whichever it was created with, never both. VPN
-connections are not modelled, so deleting a customer gateway is never refused.
+connections are not modelled, so deleting a customer gateway is never refused. AWS drops a deleted
+gateway from Describe after a while; Floci keeps it until the emulator is reset.
 
 ### Client VPN
 

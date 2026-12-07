@@ -108,8 +108,10 @@ class Ec2CustomerGatewayServiceTest {
 
     @Test
     void createRefusesAsnsOutsideTheirRanges() {
-        assertError("InvalidParameterValue", () -> service.create(REGION,
+        AwsException zero = assertThrows(AwsException.class, () -> service.create(REGION,
                 request("198.51.100.7", 0, null, null), List.of()));
+        assertEquals("InvalidParameterValue", zero.getErrorCode());
+        assertEquals("Value (0) for parameter bgpAsn is invalid. Invalid Format.", zero.getMessage());
         assertError("InvalidParameterValue", () -> service.create(REGION,
                 request("198.51.100.7", null, 65010L, null), List.of()));
         assertError("InvalidParameterValue", () -> service.create(REGION,
@@ -195,15 +197,34 @@ class Ec2CustomerGatewayServiceTest {
     }
 
     @Test
-    void aDeletedGatewayIsNotFound() {
-        CustomerGateway created = service.create(REGION, request("198.51.100.7", 65010, null, null), List.of());
+    void aDeletedGatewayIsKeptInTheDeletedState() {
+        CustomerGateway created = service.create(REGION, request("198.51.100.7", 65010, null, "edge-1"),
+                List.of(new Tag("Name", "branch-office")));
+        String id = created.customerGatewayId();
+        assertEquals(CustomerGateway.AVAILABLE, created.state());
 
+        service.delete(REGION, id);
+
+        CustomerGateway deleted = created.asDeleted();
+        assertEquals(CustomerGateway.DELETED, deleted.state());
+        assertEquals(List.of(deleted), service.describe(REGION, List.of(id)));
+        assertEquals(List.of(deleted), service.describe(REGION, List.of()));
+        assertEquals(List.of(), tags(id));
+
+        service.delete(REGION, id);
+        assertEquals(List.of(deleted), service.describe(REGION, List.of(id)));
+    }
+
+    @Test
+    void aDeletedGatewayCannotBeTaggedOrReused() {
+        CustomerGateway created = service.create(REGION, request("198.51.100.7", 65010, null, null), List.of());
         service.delete(REGION, created.customerGatewayId());
 
         assertError("InvalidCustomerGatewayID.NotFound",
-                () -> service.describe(REGION, List.of(created.customerGatewayId())));
-        assertError("InvalidCustomerGatewayID.NotFound", () -> service.delete(REGION, created.customerGatewayId()));
-        assertEquals(List.of(), service.describe(REGION, List.of()));
+                () -> service.requireResource(REGION, created.customerGatewayId()));
+        CustomerGateway again = service.create(REGION, request("198.51.100.7", 65010, null, null), List.of());
+        assertNotEquals(created.customerGatewayId(), again.customerGatewayId());
+        assertEquals(CustomerGateway.AVAILABLE, again.state());
     }
 
     private static Ec2CustomerGatewayService.CreateRequest request(String ipAddress, Integer bgpAsn,
