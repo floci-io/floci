@@ -7,6 +7,7 @@ import io.floci.aws.core.common.RequestContext;
 import io.floci.aws.core.common.SmithyValidationErrors;
 import io.floci.aws.services.iam.IamPolicyEvaluator.SimulatedResourcePolicy;
 import io.floci.aws.services.iam.model.AccessKey;
+import io.floci.aws.services.iam.model.AccessKeyLastUsed;
 import io.floci.aws.services.iam.model.AccountPasswordPolicy;
 import io.floci.aws.services.iam.model.CallerContext;
 import io.floci.aws.services.iam.model.DelegationPermission;
@@ -2084,21 +2085,24 @@ public class IamQueryHandler {
     }
 
     private Response handleGetAccessKeyLastUsed(MultivaluedMap<String, String> params) {
-        // Access-key usage is not modeled, so return the IAM API's documented
-        // "never used" shape: an AccessKeyLastUsed with ServiceName=N/A and Region=N/A
-        // and NO LastUsedDate. UserName names the key's owner; Terraform's
-        // aws_iam_access_key import reads it and fails on "empty response" without it.
-        // Its type is non-empty (length 1-128), so for a key the emulator does not
-        // hold the element is omitted rather than emitted empty.
+        // A key never used is the IAM API's documented "never used" shape: ServiceName and
+        // Region "N/A" and no LastUsedDate, "null" in AccessKeyLastUsed's words. UserName names
+        // the key's owner; Terraform's aws_iam_access_key import reads it and fails on "empty
+        // response" without it. Its type is non-empty (length 1-128), so for a key the emulator
+        // does not hold the element is omitted rather than emitted empty.
         XmlBuilder xml = new XmlBuilder();
-        iamService.findAccessKeyOwnerInThisAccount(getParam(params, "AccessKeyId"))
-                .ifPresent(userName -> xml.elem("UserName", userName));
-        String result = xml
-                .start("AccessKeyLastUsed")
-                .elem("ServiceName", "N/A")
-                .elem("Region", "N/A")
-                .end("AccessKeyLastUsed")
-                .build();
+        Optional<AccessKey> key = iamService.findAccessKeyInThisAccount(getParam(params, "AccessKeyId"));
+        key.ifPresent(found -> xml.elem("UserName", found.getUserName()));
+        AccessKeyLastUsed used = key.map(AccessKey::getLastUsed).orElse(null);
+        xml.start("AccessKeyLastUsed");
+        if (used == null) {
+            xml.elem("ServiceName", "N/A").elem("Region", "N/A");
+        } else {
+            xml.elem("LastUsedDate", isoDate(used.lastUsedDate()))
+                    .elem("ServiceName", used.serviceName())
+                    .elem("Region", used.region());
+        }
+        String result = xml.end("AccessKeyLastUsed").build();
         return Response.ok(AwsQueryResponse.envelope("GetAccessKeyLastUsed", AwsNamespaces.IAM, result)).build();
     }
 

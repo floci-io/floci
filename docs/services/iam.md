@@ -781,13 +781,25 @@ policy.
 | Action | Description |
 |--------|-------------|
 | CreateAccessKey | Creates access-key credentials for a user. |
-| GetAccessKeyLastUsed | Returns the stored last-used metadata for an access key. |
+| GetAccessKeyLastUsed | Returns when an access key was last used, with the service and Region of that request. |
 | ListAccessKeys | Lists access keys for a user. |
 | UpdateAccessKey | Updates an access key's status. |
 | DeleteAccessKey | Deletes an access key from a user. |
 
 `UserName` is optional on `UpdateAccessKey`, `ListAccessKeys` and `DeleteAccessKey`: it defaults to
 the user resolved from the signing access key, the same fallback `GetUser` uses.
+
+A request Floci accepts as signed with an active access key is recorded as the key's last use: the
+time, the Region the request was signed for, and the namespace of the service of the IAM action it
+is authorized as (`sqs`, `s3`, `sts`). The use is recorded before IAM enforcement decides the
+request, so a call the caller's policies refuse still counts, and a request whose signature does not
+verify (with `FLOCI_AUTH_VALIDATE_SIGNATURES=true`), or signed with an inactive key, does not. As
+the credential report documents, "When an access key is used more than once in a 15-minute span,
+only the first use is recorded", and `GetAccessKeyLastUsed` answers the same recorded use. Temporary
+credentials, the `test` credential and an account-root key are not IAM access keys and record
+nothing; nor do the API Gateway execute and AppSync GraphQL endpoints, which verify their signatures
+after the request filters. The last use is stored with the key, and goes with it when the key is
+deleted.
 
 `Status` takes any of the three values `statusType` publishes, `Active`, `Inactive` and `Expired`,
 which is what the reference's Valid Values line on `UpdateAccessKey` lists, and it is held to that
@@ -1432,11 +1444,11 @@ rather than written by hand, so a recording either way moves it in the generated
 | GenerateOrganizationsAccessReport | Starts a report of the services the SCPs along an Organizations entity path leave reachable, and returns its job ID. |
 | GetOrganizationsAccessReport | Returns the job's status and its report. |
 
-Floci does not record service access. Nothing populates a principal's usage history, and
-`GetAccessKeyLastUsed` already answers with AWS's documented "never used" shape rather than
-inventing one. That shape is what these actions reproduce: AWS lists every service an entity could
-reach through its permissions policies, and for a service with no access attempt it leaves
-`LastAuthenticated` and `TotalAuthenticatedEntities` null rather than dropping the service. So
+Floci does not record service access. Nothing populates a principal's usage history (an access key's
+last use, which `GetAccessKeyLastUsed` answers, is not one), so these actions reproduce what AWS
+answers for an entity with no recorded access: AWS lists every service an entity could reach through
+its permissions policies, and for a service with no access attempt it leaves `LastAuthenticated` and
+`TotalAuthenticatedEntities` null rather than dropping the service. So
 `GetServiceLastAccessedDetails` returns a real, policy-derived `ServicesLastAccessed` list in which
 every entry is that "no attempt" shape. The missing piece is the usage timestamps, not the list.
 
@@ -1778,8 +1790,10 @@ Floci does not model root account credentials at all (`GetAccountSummary`'s
 `AccountPasswordPresent`/`AccountAccessKeysPresent` are always zero for the same reason), so that
 row is placeholder values throughout, including its `mfa_active`, which reports on root rather
 than on any IAM user's device. X.509 signing certificates are not modeled, so every `cert_*` column
-is always `FALSE`/`N/A`; access key last-used tracking (date, region, service) is not modeled, so
-those three columns are always `N/A` too. `mfa_active` on a user row is real, and is `TRUE` once
+is always `FALSE`/`N/A`. The access key `last_used_date`, `last_used_region` and `last_used_service`
+columns are the key's last use, recorded as `GetAccessKeyLastUsed` answers it (see Access Keys), and
+`N/A` for a key never used; the region is `N/A` for a use of S3, which the User Guide gives as a
+service that "is not Region-specific". `mfa_active` on a user row is real, and is `TRUE` once
 the user has a device enabled. `password_last_used` is likewise not tracked, so it is always `no_information`.
 `password_last_changed` reflects an `UpdateLoginProfile` password change, not just
 `CreateLoginProfile`. `additional_credentials_info` is Floci's own wording, since AWS does not
