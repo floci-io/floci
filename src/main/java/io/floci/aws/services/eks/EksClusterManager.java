@@ -348,7 +348,7 @@ public class EksClusterManager
     private final Map<String, Long> containerStarts = new ConcurrentHashMap<>();
     private final AtomicLong containerStartNumbers = new AtomicLong();
 
-    private record ProgrammedRoutes(String containerId, long starts, List<EksVpcRouteProgramming.VpcRouteEntry> routes) {}
+    private record ProgrammedRoutes(String containerId, long start, List<EksVpcRouteProgramming.VpcRouteEntry> routes) {}
     private static final String ROUTES_FOUND_MARK = "--floci-routes--";
     private static final String DOCKER_HOST_NAME = "host.docker.internal";
     private final ConcurrentHashMap<String, Object> clusterRouteLocks = new ConcurrentHashMap<>();
@@ -1536,7 +1536,7 @@ public class EksClusterManager
     /** Holds a container's guest setup until its API server answers, which {@link #isReady} checks. */
     void deferGuestSetup(String containerId, boolean logsFromNow) {
         // A container started again has a fresh namespace: none of the routes programmed in it before.
-        containerStarts.put(containerId, containerStartNumbers.incrementAndGet());
+        containerStarts.compute(containerId, (id, earlier) -> containerStartNumbers.incrementAndGet());
         GuestSetup previous = pendingGuestSetups.put(containerId, new GuestSetup(logsFromNow));
         if (previous != null) {
             abandon(previous, "its container was started again");
@@ -4114,7 +4114,7 @@ public class EksClusterManager
                 .filter(active -> cluster.getArn().equals(active.getValue().getArn()))
                 .map(active -> Optional.ofNullable(programmedRoutes.get(active.getKey()))
                         .filter(programmed -> programmed.containerId().equals(active.getValue().getContainerId())
-                                && programmed.starts() == containerStarts.getOrDefault(programmed.containerId(), 0L))
+                                && Long.valueOf(programmed.start()).equals(containerStarts.get(programmed.containerId())))
                         .map(ProgrammedRoutes::routes))
                 .flatMap(Optional::stream)
                 .findFirst();
@@ -4143,8 +4143,10 @@ public class EksClusterManager
                 // Until this run succeeds, nothing is known to be in the namespace.
                 programmedRoutes.remove(clusterKey);
             }
-            // Read before the namespace is: a start after this makes what this run records stale.
-            long starts = containerStarts.getOrDefault(containerId, 0L);
+            // Read before the namespace is: a start after this makes what this run records stale. A container with no
+            // start known (its setup abandoned, its cluster going) has no namespace this run can be recorded for.
+            Long start = containerStarts.get(containerId);
+            currentContainer = currentContainer && start != null;
             try {
                 ResourcesVpcConfig vpcConfig = cluster.getResourcesVpcConfig();
                 String vpcId = vpcConfig.getVpcId();
@@ -4177,7 +4179,7 @@ public class EksClusterManager
                 if (entries.isEmpty() && !mayHoldRoutes) {
                     routedClusters.put(clusterKey, false);
                     if (currentContainer) {
-                        programmedRoutes.put(clusterKey, new ProgrammedRoutes(containerId, starts, List.of()));
+                        programmedRoutes.put(clusterKey, new ProgrammedRoutes(containerId, start, List.of()));
                     }
                     return;
                 }
@@ -4205,7 +4207,7 @@ public class EksClusterManager
                 if (currentContainer) {
                     // Only the routes the script set: not those it left out or kept as the namespace's own.
                     List<VpcRoutes.Entry> set = VpcRoutes.setBy(EksVpcRouteProgramming.scriptEntries(entries), output);
-                    programmedRoutes.put(clusterKey, new ProgrammedRoutes(containerId, starts, entries.stream()
+                    programmedRoutes.put(clusterKey, new ProgrammedRoutes(containerId, start, entries.stream()
                             .filter(entry -> set.stream().anyMatch(route ->
                                     route.destinationCidrBlock().equals(entry.destinationCidrBlock())))
                             .toList()));

@@ -201,6 +201,9 @@ class EksClusterVpcRoutesTest {
 
         manager.abandonGuestSetup(CONTAINER_ID, "its container was stopped");
         assertEquals(Optional.empty(), manager.programmedVpcRoutes(peered), "abandoned");
+        // A run while no start of it is known (as when its cluster is being stopped) is recorded for none.
+        manager.configureVpcRoutes(peered, CONTAINER_ID);
+        assertEquals(Optional.empty(), manager.programmedVpcRoutes(peered), "programmed after the abandon");
         // However often it starts again, no start takes the number of the one the routes were programmed after.
         for (int start = 1; start <= 3; start++) {
             manager.deferGuestSetup(CONTAINER_ID, true);
