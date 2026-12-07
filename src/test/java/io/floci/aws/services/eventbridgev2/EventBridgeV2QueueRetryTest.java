@@ -598,10 +598,7 @@ class EventBridgeV2QueueRetryTest {
     }
 
     private static ObjectNode rawBytes(int length) {
-        ObjectNode entry = MAPPER.createObjectNode();
-        entry.put("Data", new byte[length]);
-        entry.putObject("SystemMetadata").put("ContentType", "application/octet-stream");
-        return entry;
+        return RawEntries.of(new byte[length], "application/octet-stream");
     }
 
     private void assertCancelledDuringFirstAttempt(String type, String retryPolicy, String batchConfiguration,

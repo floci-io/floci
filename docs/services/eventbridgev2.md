@@ -101,7 +101,7 @@ An entry without `Detail` fails alone with `ValidationError`. It is checked befo
 `PutEvents` is checked against the model constraints of the request, and violations are worded as AWS words them.
 
 A bus ARN of another Region or partition is refused with `InvalidInputException`, and one of another
-account with `AccessDeniedException`. Both come before the entries are looked at. When every entry is
+account with `AccessDeniedException`. Both come right after the model constraints. When every entry is
 refused, the answer lists the entry errors and the bus is not looked up. A bus that does not exist is
 `ResourceNotFoundException` only when an entry could be published.
 

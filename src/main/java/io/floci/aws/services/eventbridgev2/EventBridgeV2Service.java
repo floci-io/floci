@@ -746,6 +746,8 @@ public class EventBridgeV2Service implements Resettable {
             }
         }
         EventBridgeV2RequestShapes.check("PutEvents", request);
+        String eventBusArn = text(request, "EventBusArn");
+        checkOwnBus(eventBusArn, region);
         List<Instant> times = new ArrayList<>();
         for (JsonNode entry : entries) {
             times.add(AwsJsonTimestamp.epochSeconds(entry, "Time", "InvalidInputException"));
@@ -768,12 +770,14 @@ public class EventBridgeV2Service implements Resettable {
             drafts.add(new Draft(null, ids, (bus, sequenceNumber) -> envelope(bus, entry, time, detail,
                     sequenceNumber, ids.deduplicationId(), ids.eventGroupId())));
         }
-        return publish(text(request, "EventBusArn"), region, drafts);
+        return publish(eventBusArn, region, drafts);
     }
 
     /** Publishes each entry's JSON or bytes as an event of its own shape. An invalid entry is refused on its own. */
     public List<PutEventsResult> putRawEvents(JsonNode request, String region) {
         EventBridgeV2RequestShapes.check("PutRawEvents", request);
+        String eventBusArn = text(request, "EventBusArn");
+        checkOwnBus(eventBusArn, region);
         JsonNode entries = request.path("Entries");
         long totalSize = 0;
         for (JsonNode entry : entries) {
@@ -795,7 +799,7 @@ public class EventBridgeV2Service implements Resettable {
             drafts.add(new Draft(null, ids, (bus, sequenceNumber) -> RawEvents.event(read, entry, ids,
                     clock.instant(), UUID.randomUUID().toString(), sequenceNumber)));
         }
-        return publish(text(request, "EventBusArn"), region, drafts);
+        return publish(eventBusArn, region, drafts);
     }
 
     /** An entry ready to publish, or the refusal that stands for it in the results. */
@@ -822,7 +826,7 @@ public class EventBridgeV2Service implements Resettable {
         return new EventIds(eventGroupId, deduplicationId);
     }
 
-    private List<PutEventsResult> publish(String eventBusArn, String region, List<Draft> drafts) {
+    private void checkOwnBus(String eventBusArn, String region) {
         AwsArnUtils.Arn arn = AwsArnUtils.parse(eventBusArn);
         if (!arn.region().equals(region) || !AwsRegions.partitionFor(region).equals(arn.partition())) {
             throw new AwsException("InvalidInputException",
@@ -831,6 +835,9 @@ public class EventBridgeV2Service implements Resettable {
         if (!arn.accountId().equals(buses.accountId())) {
             throw new AwsException("AccessDeniedException", "Access denied.", 403);
         }
+    }
+
+    private List<PutEventsResult> publish(String eventBusArn, String region, List<Draft> drafts) {
         if (drafts.stream().allMatch(draft -> draft.refusal() != null)) {
             return drafts.stream().map(Draft::refusal).toList();
         }

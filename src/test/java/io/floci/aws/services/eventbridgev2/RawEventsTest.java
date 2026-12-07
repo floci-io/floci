@@ -229,9 +229,7 @@ class RawEventsTest {
     }
 
     private static ObjectNode entry(byte[] data, String contentType, String metadata) {
-        ObjectNode entry = MAPPER.createObjectNode();
-        entry.put("Data", data);
-        entry.putObject("SystemMetadata").put("ContentType", contentType);
+        ObjectNode entry = RawEntries.of(data, contentType);
         if (metadata != null) {
             entry.set("Metadata", json(metadata));
         }

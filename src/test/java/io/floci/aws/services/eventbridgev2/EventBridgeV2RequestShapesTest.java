@@ -1073,9 +1073,7 @@ class EventBridgeV2RequestShapesTest {
     }
 
     private static ObjectNode rawEntry() {
-        ObjectNode entry = json("{\"SystemMetadata\":{\"ContentType\":\"application/json\"}}");
-        entry.put("Data", new byte[] {'{', '}'});
-        return entry;
+        return RawEntries.of(new byte[] {'{', '}'}, "application/json");
     }
 
     private static String timed(String time) {
