@@ -72,6 +72,7 @@ import io.floci.aws.services.ec2.model.PrefixListEntry;
 import io.floci.aws.services.ec2.model.PrefixListId;
 import io.floci.aws.services.ec2.model.ReferencedSecurityGroup;
 import io.floci.aws.services.ec2.model.Reservation;
+import io.floci.aws.services.ec2.model.ReservationListResult;
 import io.floci.aws.services.ec2.model.Route;
 import io.floci.aws.services.ec2.model.RouteTable;
 import io.floci.aws.services.ec2.model.RouteTableAssociation;
@@ -5801,6 +5802,41 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
      */
     List<Reservation> describeInstances(String region, List<String> instanceIds,
                                         List<Map.Entry<String, List<String>>> filters, boolean includeManaged) {
+        return groupIntoReservations(matchingInstances(region, instanceIds, filters, includeManaged));
+    }
+
+    /**
+     * The paginated form. {@code MaxResults} counts instances, and a reservation whose instances span a page
+     * boundary is returned on both pages with the same reservation ID. {@code MaxResults} cannot be combined
+     * with instance IDs.
+     */
+    ReservationListResult describeInstances(String region, List<String> instanceIds,
+                                            List<Map.Entry<String, List<String>>> filters, boolean includeManaged,
+                                            Integer maxResults, String nextToken) {
+        if (maxResults == null) {
+            decodeToken(nextToken);
+            return new ReservationListResult(describeInstances(region, instanceIds, filters, includeManaged), null);
+        }
+        if (!instanceIds.isEmpty()) {
+            throw new AwsException("InvalidParameterCombination",
+                    "The parameter instancesSet cannot be used with the parameter maxResults", 400);
+        }
+        if (maxResults < 1) {
+            throw new AwsException("InvalidParameterValue",
+                    "Value (" + maxResults + ") for parameter maxResults is invalid.", 400);
+        }
+        int offset = decodeToken(nextToken);
+        List<Instance> all = matchingInstances(region, instanceIds, filters, includeManaged).stream()
+                .sorted(Comparator.comparing(Instance::getInstanceId))
+                .toList();
+        int total = all.size();
+        int toIndex = (int) Math.min((long) offset + maxResults, total);
+        List<Instance> page = offset < total ? all.subList(offset, toIndex) : List.of();
+        return new ReservationListResult(groupIntoReservations(page), toIndex < total ? encodeToken(toIndex) : null);
+    }
+
+    private List<Instance> matchingInstances(String region, List<String> instanceIds,
+                                             List<Map.Entry<String, List<String>>> filters, boolean includeManaged) {
         ensureDefaultResources(region);
         if (!instanceIds.isEmpty()) {
             for (String id : instanceIds) {
@@ -5831,7 +5867,10 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
                 .filter(i -> includeManaged || !instanceIds.isEmpty() || !hiddenManaged(i))
                 .filter(i -> matchesFilters(i, filters, region))
                 .collect(Collectors.toList());
+        return matched;
+    }
 
+    private List<Reservation> groupIntoReservations(List<Instance> matched) {
         // An instance without a stored reservation (one Floci did not launch) keeps a stable id of its own
         Map<String, Reservation> reservationMap = new LinkedHashMap<>();
         String ownerAccountId = callerAccountId();
