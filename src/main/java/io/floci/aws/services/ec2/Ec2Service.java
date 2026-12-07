@@ -72,7 +72,6 @@ import io.floci.aws.services.ec2.model.PrefixListEntry;
 import io.floci.aws.services.ec2.model.PrefixListId;
 import io.floci.aws.services.ec2.model.ReferencedSecurityGroup;
 import io.floci.aws.services.ec2.model.Reservation;
-import io.floci.aws.services.ec2.model.ReservationListResult;
 import io.floci.aws.services.ec2.model.Route;
 import io.floci.aws.services.ec2.model.RouteTable;
 import io.floci.aws.services.ec2.model.RouteTableAssociation;
@@ -5810,29 +5809,25 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
      * boundary is returned on both pages with the same reservation ID. {@code MaxResults} cannot be combined
      * with instance IDs.
      */
-    ReservationListResult describeInstances(String region, List<String> instanceIds,
-                                            List<Map.Entry<String, List<String>>> filters, boolean includeManaged,
-                                            Integer maxResults, String nextToken) {
-        if (maxResults == null) {
-            decodeToken(nextToken);
-            return new ReservationListResult(describeInstances(region, instanceIds, filters, includeManaged), null);
+    PaginatedResult<Reservation> describeInstances(String region, List<String> instanceIds,
+                                                   List<Map.Entry<String, List<String>>> filters,
+                                                   boolean includeManaged, Integer maxResults, String nextToken) {
+        if (maxResults == null && nextToken == null) {
+            return new PaginatedResult<>(describeInstances(region, instanceIds, filters, includeManaged), null);
         }
-        if (!instanceIds.isEmpty()) {
+        if (maxResults != null && !instanceIds.isEmpty()) {
             throw new AwsException("InvalidParameterCombination",
                     "The parameter instancesSet cannot be used with the parameter maxResults", 400);
         }
-        if (maxResults < 1) {
+        if (maxResults != null && maxResults < 1) {
             throw new AwsException("InvalidParameterValue",
                     "Value (" + maxResults + ") for parameter maxResults is invalid.", 400);
         }
-        int offset = decodeToken(nextToken);
-        List<Instance> all = matchingInstances(region, instanceIds, filters, includeManaged).stream()
-                .sorted(Comparator.comparing(Instance::getInstanceId))
-                .toList();
-        int total = all.size();
-        int toIndex = (int) Math.min((long) offset + maxResults, total);
-        List<Instance> page = offset < total ? all.subList(offset, toIndex) : List.of();
-        return new ReservationListResult(groupIntoReservations(page), toIndex < total ? encodeToken(toIndex) : null);
+        PaginatedResult<Instance> page = Pagination.paginate(
+                matchingInstances(region, instanceIds, filters, includeManaged), Instance::getInstanceId,
+                maxResults == null ? Integer.MAX_VALUE : maxResults, nextToken, "ec2-instances",
+                token -> new AwsException("InvalidParameterValue", "Invalid NextToken", 400));
+        return new PaginatedResult<>(groupIntoReservations(page.items()), page.nextToken());
     }
 
     private List<Instance> matchingInstances(String region, List<String> instanceIds,

@@ -46,6 +46,11 @@ class Ec2DescribeInstancesPaginationIntegrationTest {
                 assertNull(second.nextToken());
                 assertEquals(run.reservationId(), second.reservations().getFirst().reservationId());
 
+                DescribeInstancesResponse rest = client.describeInstances(
+                        request -> request.filters(launched).nextToken(first.nextToken()));
+                assertEquals(instanceIds(second), instanceIds(rest));
+                assertNull(rest.nextToken());
+
                 List<String> seen = new ArrayList<>(instanceIds(first));
                 seen.addAll(instanceIds(second));
                 assertEquals(ids.stream().sorted().toList(), seen.stream().sorted().toList());

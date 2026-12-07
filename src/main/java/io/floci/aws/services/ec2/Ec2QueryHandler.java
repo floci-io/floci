@@ -1508,10 +1508,11 @@ public class Ec2QueryHandler {
         List<String> ids = getList(p, "InstanceId");
         List<Map.Entry<String, List<String>>> filters = getFiltersList(p);
         String maxResults = p.getFirst("MaxResults");
-        ReservationListResult page = service.describeInstances(region, ids, filters, includeManagedResources(p),
+        PaginatedResult<Reservation> page = service.describeInstances(region, ids, filters,
+                includeManagedResources(p),
                 maxResults == null || maxResults.isEmpty() ? null : parseIntParam(p, "MaxResults", 0),
                 p.getFirst("NextToken"));
-        List<Reservation> reservations = page.reservations();
+        List<Reservation> reservations = page.items();
 
         XmlBuilder xml = new XmlBuilder()
                 .start("DescribeInstancesResponse", AwsNamespaces.EC2)
