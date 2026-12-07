@@ -4,6 +4,7 @@ import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.config.EmulatorConfig.ServicesConfig;
 import io.floci.aws.config.EmulatorConfig.SwfServiceConfig;
 import io.floci.aws.testing.TestTime;
+import io.quarkus.runtime.ShutdownEvent;
 import io.quarkus.runtime.StartupEvent;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
@@ -11,6 +12,7 @@ import org.junit.jupiter.params.provider.CsvSource;
 import org.mockito.ArgumentCaptor;
 
 import java.time.Duration;
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.TimeUnit;
 
@@ -18,6 +20,7 @@ import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.doReturn;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
@@ -76,6 +79,26 @@ class SwfTimeoutSweeperTest {
         sweeper.onStart(new StartupEvent());
 
         verifyNoInteractions(executor);
+    }
+
+    @Test
+    void productionWorkerSweepsAndTerminatesOnShutdown() throws Exception {
+        SwfService service = mock(SwfService.class);
+        CompletableFuture<Thread> firstSweep = new CompletableFuture<>();
+        doAnswer(invocation -> {
+            firstSweep.complete(Thread.currentThread());
+            return null;
+        }).when(service).sweep();
+        SwfTimeoutSweeper sweeper = new SwfTimeoutSweeper(service, configWithInterval(1L));
+        Thread worker;
+        try {
+            sweeper.onStart(new StartupEvent());
+            worker = firstSweep.get(10, TimeUnit.SECONDS);
+            assertTrue(worker.isDaemon(), "the timeout sweeper must not hold the JVM open");
+        } finally {
+            sweeper.onStop(new ShutdownEvent());
+        }
+        assertTrue(worker.join(Duration.ofSeconds(10)), "the timeout sweep worker must terminate on shutdown");
     }
 
     @Test
