@@ -186,7 +186,8 @@
     "EncryptionKeyArn"
   ],
   "AWS::BedrockAgentCore::Runtime": [
-    "AgentRuntimeName"
+    "AgentRuntimeName",
+    "CpuConfigurations"
   ],
   "AWS::BedrockAgentCore::RuntimeEndpoint": [
     "AgentRuntimeId",

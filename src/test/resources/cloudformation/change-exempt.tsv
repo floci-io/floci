@@ -27,7 +27,6 @@ AWS::Batch::ComputeEnvironment	prior entity found by reusesPriorEntity; moves to
 AWS::Batch::JobDefinition	prior entity found by reusesPriorEntity; moves to the engine's decision with the create-only work
 AWS::Batch::JobQueue	prior entity found by reusesPriorEntity; moves to the engine's decision with the create-only work
 AWS::BedrockAgentCore::Memory	update not yet on the engine's changes (#6606)
-AWS::BedrockAgentCore::Runtime	update not yet on the engine's changes (#6606)
 AWS::BedrockAgentCore::RuntimeEndpoint	update not yet on the engine's changes (#6606)
 AWS::CDK::Metadata	update not yet on the engine's changes (#6606)
 AWS::CertificateManager::Certificate	update not yet on the engine's changes (#6606)
