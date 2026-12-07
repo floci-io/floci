@@ -116,11 +116,13 @@ class Ec2InstanceRoutesDockerNightlyIntegrationTest {
                 firewall.runInNamespace(namespaceOwner, "ip -4 route show 10.98.0.0/16", 30).stdout().trim());
 
         // A destination the guest routes itself is kept as the guest set it, and reported.
-        ContainerExec.Result kept = firewall.runInNamespace(namespaceOwner,
-                VpcRoutes.script(List.of(new VpcRoutes.Entry("10.98.0.0/16", gateway, "i-target"),
-                        new VpcRoutes.Entry("192.0.2.7/32", gateway, "i-target")), FLOCI), 60);
+        List<VpcRoutes.Entry> due = List.of(new VpcRoutes.Entry("10.98.0.0/16", gateway, "i-target"),
+                new VpcRoutes.Entry("192.0.2.7/32", gateway, "i-target"));
+        ContainerExec.Result kept = firewall.runInNamespace(namespaceOwner, VpcRoutes.script(due, FLOCI), 60);
         assertEquals(0, kept.exitCode(), kept.summary());
-        assertEquals("kept the route to 10.98.0.0/16 that is not Floci's", kept.stdout().trim());
+        assertEquals("kept the route to 10.98.0.0/16 that is not Floci's\nset the route to 192.0.2.7/32",
+                kept.stdout().trim());
+        assertEquals(List.of(due.get(1)), VpcRoutes.setBy(due, kept.stdout()));
         assertEquals("192.0.2.7 via " + gateway + " dev eth0", flociRoutes(namespaceOwner));
 
         // A route whose target can't take the traffic is a blackhole, and goes like the others once it is not due.

@@ -18,7 +18,6 @@ import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
-import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
 /**
@@ -310,32 +309,25 @@ public final class VpcRoutes {
         return true;
     }
 
-    /** How {@link #script} reports a route it leaves out or keeps as the namespace's own. */
-    private static final Pattern NOT_SET_REPORT =
-            Pattern.compile("(?m)^(?:left out the route to (\\S+?):|kept the route to (\\S+) that is not Floci)");
+    /** How {@link #script} reports, on a line of its own, each route it set. */
+    private static final String SET_REPORT = "set the route to ";
 
     /**
-     * Of {@code routes}, the ones a run of {@link #script} that succeeded with {@code output} (its stdout and stderr)
-     * set: not those it skips (an invalid destination or gateway), leaves out (covering an address the namespace
-     * reaches Floci at) or keeps as the namespace's own (a route to that destination that isn't Floci's), as it
-     * reports them.
+     * Of {@code routes}, the ones a run of {@link #script} that succeeded reports in {@code output} (its stdout and
+     * stderr) that it set: none it skipped (an invalid destination or gateway), left out (covering an address the
+     * namespace reaches Floci at) or kept as the namespace's own (a route to that destination that isn't Floci's),
+     * and none at all when the output couldn't be read.
      */
     public static List<Entry> setBy(List<Entry> routes, String output) {
-        Set<String> notSet = new HashSet<>();
-        Matcher reported = NOT_SET_REPORT.matcher(output == null ? "" : output);
-        while (reported.find()) {
-            notSet.add(reported.group(1) != null ? reported.group(1) : reported.group(2));
+        Set<String> set = new HashSet<>();
+        if (output != null) {
+            output.lines().map(String::strip).filter(line -> line.startsWith(SET_REPORT))
+                    .forEach(line -> set.add(line.substring(SET_REPORT.length()).trim()));
         }
-        List<Entry> set = new ArrayList<>();
-        for (Entry route : routes) {
-            Optional<Cidr4> destination = Cidr4.parse(route.destinationCidrBlock());
-            boolean blackhole = route.gatewayIp() == null;
-            if (destination.isPresent() && (blackhole || isValidIpv4Address(route.gatewayIp()))
-                    && !notSet.contains(destination.get().toString())) {
-                set.add(route);
-            }
-        }
-        return set;
+        return routes.stream()
+                .filter(route -> Cidr4.parse(route.destinationCidrBlock())
+                        .filter(destination -> set.contains(destination.toString())).isPresent())
+                .toList();
     }
 
     /**
@@ -443,6 +435,7 @@ public final class VpcRoutes {
                     .append(blackhole ? "ip route replace blackhole " + cidr : "ip route replace " + cidr + " " + via)
                     .append(device != null ? " src \"$src\"" : "")
                     .append(" proto ").append(ROUTE_PROTOCOL)
+                    .append(" && echo '").append(SET_REPORT).append(cidr).append("'")
                     .append(" || { echo 'could not route ").append(cidr).append(" ")
                     .append(device != null ? "through the peering router " + route.gatewayIp() : via)
                     .append("' >&2; status=1; } ;;\n")

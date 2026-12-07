@@ -121,12 +121,19 @@ class EksClusterVpcRoutesTest {
         List<EksVpcRouteProgramming.VpcRouteEntry> due =
                 List.of(new EksVpcRouteProgramming.VpcRouteEntry("10.100.0.0/16", "172.18.0.10"));
         assertEquals(Optional.empty(), manager.programmedVpcRoutes(peered), "not programmed yet");
+        ContainerExec.Result setIt = result(0, "set the route to 10.100.0.0/16\n");
 
         when(firewall.runInNamespace(anyString(), anyString(), anyInt())).thenReturn(result(3, ""));
         manager.configureVpcRoutes(peered, CONTAINER_ID);
         assertEquals(Optional.empty(), manager.programmedVpcRoutes(peered), "the script failed");
 
-        when(firewall.runInNamespace(anyString(), anyString(), anyInt())).thenReturn(result(0, ""));
+        // A run whose output couldn't be read: nothing is known to be set.
+        when(firewall.runInNamespace(anyString(), anyString(), anyInt()))
+                .thenReturn(result(0, "(output unavailable: docker is down)"));
+        manager.configureVpcRoutes(peered, CONTAINER_ID);
+        assertEquals(Optional.of(List.of()), manager.programmedVpcRoutes(peered), "output unavailable");
+
+        when(firewall.runInNamespace(anyString(), anyString(), anyInt())).thenReturn(setIt);
         manager.configureVpcRoutes(peered, CONTAINER_ID);
         assertEquals(Optional.of(due), manager.programmedVpcRoutes(peered));
 
@@ -142,6 +149,16 @@ class EksClusterVpcRoutesTest {
         // The container started again has a fresh namespace.
         manager.deferGuestSetup(CONTAINER_ID, true);
         assertEquals(Optional.empty(), manager.programmedVpcRoutes(peered), "its container started again");
+        manager.configureVpcRoutes(peered, CONTAINER_ID);
+        assertEquals(Optional.of(due), manager.programmedVpcRoutes(peered), "programmed in the fresh namespace");
+        // Started again while a programming ran in the namespace that is now gone.
+        when(firewall.runInNamespace(anyString(), anyString(), anyInt())).thenAnswer(run -> {
+            manager.deferGuestSetup(CONTAINER_ID, true);
+            return setIt;
+        });
+        manager.configureVpcRoutes(peered, CONTAINER_ID);
+        assertEquals(Optional.empty(), manager.programmedVpcRoutes(peered), "started again during the run");
+        when(firewall.runInNamespace(anyString(), anyString(), anyInt())).thenReturn(setIt);
 
         manager.configureVpcRoutes(peered, CONTAINER_ID);
         Cluster another = new Cluster();
@@ -157,9 +174,11 @@ class EksClusterVpcRoutesTest {
         Cluster peered = startClusterWithArn();
         tables(throughInstance("10.100.0.0/16"), throughInstance("10.101.0.0/16"), throughInstance("10.102.0.0/16"));
         // As the script reports them (Ec2InstanceRoutesDockerNightlyIntegrationTest reads a real one).
-        when(firewall.runInNamespace(anyString(), anyString(), anyInt())).thenReturn(new ContainerExec.Result(0, "",
+        // As the runner returns it, stdout and stderr together.
+        when(firewall.runInNamespace(anyString(), anyString(), anyInt())).thenReturn(result(0,
                 "left out the route to 10.100.0.0/16: it covers an address the namespace reaches Floci at\n"
-                        + "kept the route to 10.101.0.0/16 that is not Floci's\n", false));
+                        + "kept the route to 10.101.0.0/16 that is not Floci's\n"
+                        + "set the route to 10.102.0.0/16\n"));
 
         manager.configureVpcRoutes(peered, CONTAINER_ID);
 
@@ -172,6 +191,8 @@ class EksClusterVpcRoutesTest {
     void aRunForAnotherContainerLeavesTheRecordOfTheCurrentOne() {
         Cluster peered = startClusterWithArn();
         tables(throughInstance("10.100.0.0/16"));
+        when(firewall.runInNamespace(anyString(), anyString(), anyInt()))
+                .thenReturn(result(0, "set the route to 10.100.0.0/16\n"));
         manager.configureVpcRoutes(peered, CONTAINER_ID);
         Optional<List<EksVpcRouteProgramming.VpcRouteEntry>> programmed = manager.programmedVpcRoutes(peered);
         assertEquals(1, programmed.orElseThrow().size());

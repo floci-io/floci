@@ -59,13 +59,17 @@ class EksVpcRouteProgrammingDockerNightlyIntegrationTest {
             // One an earlier Floci set but didn't record, covering where the container reaches Floci.
             run(container, "ip route add 192.0.2.0/24 via " + gateway);
 
-            ContainerExec.Result programmed = firewall.runInNamespace(container, EksVpcRouteProgramming.script(List.of(
+            List<EksVpcRouteProgramming.VpcRouteEntry> due = List.of(
                     new EksVpcRouteProgramming.VpcRouteEntry("10.124.0.0/16", gateway),
-                    new EksVpcRouteProgramming.VpcRouteEntry("192.0.2.0/24", gateway)),
+                    new EksVpcRouteProgramming.VpcRouteEntry("192.0.2.0/24", gateway));
+            ContainerExec.Result programmed = firewall.runInNamespace(container, EksVpcRouteProgramming.script(due,
                     List.of("10.123.0.0/16", "10.124.0.0/16", "192.0.2.0/24"), FLOCI), 60);
             assertEquals(0, programmed.exitCode(), programmed.summary());
-            assertEquals("left out the route to 192.0.2.0/24: it covers an address the namespace reaches Floci at",
-                    programmed.stdout().trim());
+            assertEquals("left out the route to 192.0.2.0/24: it covers an address the namespace reaches Floci at\n"
+                    + "set the route to 10.124.0.0/16", programmed.stdout().trim());
+            // What Floci records the node holds: the route set, not the one left out.
+            assertEquals(List.of(EksVpcRouteProgramming.scriptEntries(due).get(0)),
+                    VpcRoutes.setBy(EksVpcRouteProgramming.scriptEntries(due), programmed.stdout()));
             assertEquals("", run(container, "ip -4 route show 10.123.0.0/16").stdout().trim());
             assertEquals("", run(container, "ip -4 route show 192.0.2.0/24").stdout().trim());
             assertEquals("10.124.0.0/16 via " + gateway + " dev eth0", flociRoutes(container));
