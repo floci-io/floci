@@ -115,6 +115,7 @@ import java.util.Arrays;
 import java.util.Base64;
 import java.util.Comparator;
 import java.util.Deque;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
@@ -1529,8 +1530,7 @@ public class EksClusterManager
 
     /** Holds a container's guest setup until its API server answers, which {@link #isReady} checks. */
     void deferGuestSetup(String containerId, boolean logsFromNow) {
-        // A container started again has a fresh namespace: none of the routes programmed in it before.
-        programmedRoutes.values().removeIf(programmed -> programmed.containerId().equals(containerId));
+        forgetProgrammedRoutes(containerId);
         GuestSetup previous = pendingGuestSetups.put(containerId, new GuestSetup(logsFromNow));
         if (previous != null) {
             abandon(previous, "its container was started again");
@@ -4090,6 +4090,31 @@ public class EksClusterManager
     }
 
     /**
+     * A container started again has a fresh namespace: none of the routes programmed in it before. Each record is
+     * dropped under its cluster's route lock, so a programming that ran in the old namespace and records it after
+     * this can't: it records before, holding the lock, and this drops it.
+     */
+    private void forgetProgrammedRoutes(String containerId) {
+        Set<String> clusterKeys = new HashSet<>();
+        activeClusters.forEach((key, active) -> {
+            if (containerId.equals(active.getContainerId())) {
+                clusterKeys.add(key);
+            }
+        });
+        programmedRoutes.forEach((key, programmed) -> {
+            if (programmed.containerId().equals(containerId)) {
+                clusterKeys.add(key);
+            }
+        });
+        for (String clusterKey : clusterKeys) {
+            synchronized (routeLockFor(clusterKey)) {
+                programmedRoutes.computeIfPresent(clusterKey,
+                        (key, programmed) -> programmed.containerId().equals(containerId) ? null : programmed);
+            }
+        }
+    }
+
+    /**
      * The VPC routes {@code cluster}'s node holds from Floci's last programming that succeeded
      * ({@link #configureVpcRoutes}), for the running cluster of its ARN and the container it runs in now; empty while
      * route programming is off or EKS is mocked, before the node is programmed, after a programming that failed or
@@ -4122,11 +4147,16 @@ public class EksClusterManager
         }
         String clusterKey = clusterResourceName(cluster);
         synchronized (routeLockFor(clusterKey)) {
-            if (!activeClusters.containsKey(clusterKey)) {
+            Cluster active = activeClusters.get(clusterKey);
+            if (active == null) {
                 return;
             }
-            // Until this run succeeds, nothing is known to be in the namespace.
-            programmedRoutes.remove(clusterKey);
+            // A late run for a container the cluster no longer runs in leaves the current one's record alone.
+            boolean currentContainer = active.getContainerId() == null || containerId.equals(active.getContainerId());
+            if (currentContainer) {
+                // Until this run succeeds, nothing is known to be in the namespace.
+                programmedRoutes.remove(clusterKey);
+            }
             try {
                 ResourcesVpcConfig vpcConfig = cluster.getResourcesVpcConfig();
                 String vpcId = vpcConfig.getVpcId();
@@ -4158,6 +4188,9 @@ public class EksClusterManager
                 }
                 if (entries.isEmpty() && !mayHoldRoutes) {
                     routedClusters.put(clusterKey, false);
+                    if (currentContainer) {
+                        programmedRoutes.put(clusterKey, new ProgrammedRoutes(containerId, List.of()));
+                    }
                     return;
                 }
                 SecurityGroupFirewallManager firewall = firewallManager();
@@ -4180,8 +4213,15 @@ public class EksClusterManager
                             new String[]{"rm", "-f", EksVpcRouteProgramming.LEGACY_ROUTES_FILE}, 15);
                 }
                 routedClusters.put(clusterKey, !entries.isEmpty());
-                programmedRoutes.put(clusterKey, new ProgrammedRoutes(containerId, List.copyOf(entries)));
                 String output = (result.stdout() + "\n" + result.stderr()).trim();
+                if (currentContainer) {
+                    // Only the routes the script set: not those it left out or kept as the namespace's own.
+                    List<VpcRoutes.Entry> set = VpcRoutes.setBy(EksVpcRouteProgramming.scriptEntries(entries), output);
+                    programmedRoutes.put(clusterKey, new ProgrammedRoutes(containerId, entries.stream()
+                            .filter(entry -> set.stream().anyMatch(route ->
+                                    route.destinationCidrBlock().equals(entry.destinationCidrBlock())))
+                            .toList()));
+                }
                 if (!output.isEmpty()) {
                     LOG.infov("Programming VPC routes for EKS cluster {0}: {1}", cluster.getName(), output);
                 }

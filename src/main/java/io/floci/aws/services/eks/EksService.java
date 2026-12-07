@@ -1917,7 +1917,6 @@ public class EksService implements TagHandler, ResourceProvider, Ec2InstanceLaun
             return false;
         }
         AwsArnUtils.Arn arn = AwsArnUtils.parse(cluster.getArn());
-        // Without the node's routes there is no way back over the tunnel, whatever the tables say.
         if (!arn.region().equals(caller.region()) || caller.vpcId().equals(vpc.getVpcId())
                 || clusterManager == null) {
             return false;

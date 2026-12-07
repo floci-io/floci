@@ -11,12 +11,14 @@ import org.jboss.logging.Logger;
 
 import java.util.ArrayList;
 import java.util.Collection;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
+import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
 /**
@@ -306,6 +308,34 @@ public final class VpcRoutes {
             return false;
         }
         return true;
+    }
+
+    /** How {@link #script} reports a route it leaves out or keeps as the namespace's own. */
+    private static final Pattern NOT_SET_REPORT =
+            Pattern.compile("(?m)^(?:left out the route to (\\S+?):|kept the route to (\\S+) that is not Floci)");
+
+    /**
+     * Of {@code routes}, the ones a run of {@link #script} that succeeded with {@code output} (its stdout and stderr)
+     * set: not those it skips (an invalid destination or gateway), leaves out (covering an address the namespace
+     * reaches Floci at) or keeps as the namespace's own (a route to that destination that isn't Floci's), as it
+     * reports them.
+     */
+    public static List<Entry> setBy(List<Entry> routes, String output) {
+        Set<String> notSet = new HashSet<>();
+        Matcher reported = NOT_SET_REPORT.matcher(output == null ? "" : output);
+        while (reported.find()) {
+            notSet.add(reported.group(1) != null ? reported.group(1) : reported.group(2));
+        }
+        List<Entry> set = new ArrayList<>();
+        for (Entry route : routes) {
+            Optional<Cidr4> destination = Cidr4.parse(route.destinationCidrBlock());
+            boolean blackhole = route.gatewayIp() == null;
+            if (destination.isPresent() && (blackhole || isValidIpv4Address(route.gatewayIp()))
+                    && !notSet.contains(destination.get().toString())) {
+                set.add(route);
+            }
+        }
+        return set;
     }
 
     /**

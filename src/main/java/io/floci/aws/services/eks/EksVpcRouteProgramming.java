@@ -58,9 +58,14 @@ public final class EksVpcRouteProgramming {
             Cidr4.parse(destination.trim()).ifPresent(cidr -> script.append("ip route del ").append(cidr)
                     .append(" proto boot 2>/dev/null || true\n"));
         }
-        return script.append(VpcRoutes.script(routes.stream()
+        return script.append(VpcRoutes.script(scriptEntries(routes), flociHosts, flociHostsIfResolvable)).toString();
+    }
+
+    /** {@code routes} as {@link VpcRoutes#script} takes them. */
+    static List<VpcRoutes.Entry> scriptEntries(List<VpcRouteEntry> routes) {
+        return routes.stream()
                 .map(route -> new VpcRoutes.Entry(route.destinationCidrBlock(), route.gatewayIp(), null, route.tunnel()))
-                .toList(), flociHosts, flociHostsIfResolvable)).toString();
+                .toList();
     }
 
     public static List<RouteTable> findApplicableRouteTables(String vpcId, List<String> subnetIds, List<RouteTable> vpcRouteTables) {

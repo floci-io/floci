@@ -116,19 +116,8 @@ class EksClusterVpcRoutesTest {
      */
     @Test
     void theNodeHoldsTheRoutesOfItsLastProgrammingThatSucceededInItsContainer() {
-        Cluster peered = new Cluster();
-        peered.setName("peered");
-        peered.setArn("arn:aws:eks:us-east-1:000000000000:cluster/peered");
-        ResourcesVpcConfig vpc = new ResourcesVpcConfig();
-        vpc.setVpcId("vpc-1");
-        peered.setResourcesVpcConfig(vpc);
-        manager.startCluster(peered);
-        assertEquals(CONTAINER_ID, peered.getContainerId());
-        found("");
+        Cluster peered = startClusterWithArn();
         tables(throughInstance("10.100.0.0/16"));
-        // A cluster with an ARN looks its route targets up in its own account.
-        Instance router = ec2.findInstanceById("i-router");
-        when(ec2.findInstanceById("000000000000", "i-router")).thenReturn(router);
         List<EksVpcRouteProgramming.VpcRouteEntry> due =
                 List.of(new EksVpcRouteProgramming.VpcRouteEntry("10.100.0.0/16", "172.18.0.10"));
         assertEquals(Optional.empty(), manager.programmedVpcRoutes(peered), "not programmed yet");
@@ -160,6 +149,43 @@ class EksClusterVpcRoutesTest {
         assertEquals(Optional.empty(), manager.programmedVpcRoutes(another));
         when(eks.vpcRouteProgramming()).thenReturn(false);
         assertEquals(Optional.empty(), manager.programmedVpcRoutes(peered), "route programming off");
+    }
+
+    /** Of the routes due, the node holds those the script set: not one it left out or kept as the namespace's own. */
+    @Test
+    void theNodeHoldsOnlyTheRoutesTheScriptSet() {
+        Cluster peered = startClusterWithArn();
+        tables(throughInstance("10.100.0.0/16"), throughInstance("10.101.0.0/16"), throughInstance("10.102.0.0/16"));
+        // As the script reports them (Ec2InstanceRoutesDockerNightlyIntegrationTest reads a real one).
+        when(firewall.runInNamespace(anyString(), anyString(), anyInt())).thenReturn(new ContainerExec.Result(0, "",
+                "left out the route to 10.100.0.0/16: it covers an address the namespace reaches Floci at\n"
+                        + "kept the route to 10.101.0.0/16 that is not Floci's\n", false));
+
+        manager.configureVpcRoutes(peered, CONTAINER_ID);
+
+        assertEquals(Optional.of(List.of(new EksVpcRouteProgramming.VpcRouteEntry("10.102.0.0/16", "172.18.0.10"))),
+                manager.programmedVpcRoutes(peered));
+    }
+
+    /** A late run for a container the cluster no longer runs in leaves the current container's record as it is. */
+    @Test
+    void aRunForAnotherContainerLeavesTheRecordOfTheCurrentOne() {
+        Cluster peered = startClusterWithArn();
+        tables(throughInstance("10.100.0.0/16"));
+        manager.configureVpcRoutes(peered, CONTAINER_ID);
+        Optional<List<EksVpcRouteProgramming.VpcRouteEntry>> programmed = manager.programmedVpcRoutes(peered);
+        assertEquals(1, programmed.orElseThrow().size());
+        doReturn(result(0, "")).when(manager).execInContainerForResult(eq("an-earlier-container"), any(), anyInt());
+
+        when(firewall.runInNamespace(anyString(), anyString(), anyInt())).thenReturn(result(3, ""));
+        manager.configureVpcRoutes(peered, "an-earlier-container");
+        assertEquals(programmed, manager.programmedVpcRoutes(peered), "a failed run there");
+        when(firewall.runInNamespace(anyString(), anyString(), anyInt())).thenReturn(result(0, ""));
+        tables();
+        manager.configureVpcRoutes(peered, "an-earlier-container");
+        assertEquals(programmed, manager.programmedVpcRoutes(peered), "a run there that succeeded");
+        manager.deferGuestSetup("an-earlier-container", true);
+        assertEquals(programmed, manager.programmedVpcRoutes(peered), "that container started again");
     }
 
     @Test
@@ -216,6 +242,23 @@ class EksClusterVpcRoutesTest {
 
         verify(firewall, times(1)).runInNamespace(CONTAINER_ID,
                 EksVpcRouteProgramming.script(List.of(), List.of(), FLOCI_HOSTS, IF_RESOLVABLE), 30);
+    }
+
+    /** A running cluster with an ARN, which looks its route targets up in its own account, in {@link #CONTAINER_ID}. */
+    private Cluster startClusterWithArn() {
+        Cluster peered = new Cluster();
+        peered.setName("peered");
+        peered.setArn("arn:aws:eks:us-east-1:000000000000:cluster/peered");
+        ResourcesVpcConfig vpc = new ResourcesVpcConfig();
+        vpc.setVpcId("vpc-1");
+        peered.setResourcesVpcConfig(vpc);
+        manager.startCluster(peered);
+        assertEquals(CONTAINER_ID, peered.getContainerId());
+        found("");
+        tables();
+        Instance router = ec2.findInstanceById("i-router");
+        when(ec2.findInstanceById("000000000000", "i-router")).thenReturn(router);
+        return peered;
     }
 
     /** What the inspection finds: destinations from the record, or the namespace's routes with Floci's protocol. */
