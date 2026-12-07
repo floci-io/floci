@@ -9,7 +9,7 @@ LAMBDA_SOURCE = "arn:aws:lambda:us-east-1:000000000000:function:compliance-check
 
 
 def _put_custom_rule(config_client, rule_name, **overrides):
-    """Create a minimal CUSTOM_LAMBDA config rule."""
+    """Create a minimal config rule, CUSTOM_LAMBDA-sourced unless overridden (e.g. Source=...)."""
     rule = {
         "ConfigRuleName": rule_name,
         "Source": {"Owner": "CUSTOM_LAMBDA", "SourceIdentifier": LAMBDA_SOURCE},
