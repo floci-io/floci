@@ -124,6 +124,15 @@ public class AccountAwareStorageBackend<V> extends ScopedStorageBackend<V> {
     }
 
     /**
+     * As {@link #readInAccount}, for a service that keeps {@code unstored} in place of a store when it runs without
+     * storage: the value {@code unstored} holds under {@code key} when {@code store} is null.
+     */
+    public static <V> Optional<V> readInAccount(StorageBackend<String, V> store, Map<String, V> unstored,
+                                                String accountId, String key) {
+        return store == null ? Optional.ofNullable(unstored.get(key)) : readInAccount(store, accountId, key);
+    }
+
+    /**
      * The values in {@code accountId} whose key {@code keyFilter} accepts; the scanning counterpart of
      * {@link #getInAccount}, with the same fallback to {@link StorageBackend#scan}.
      */

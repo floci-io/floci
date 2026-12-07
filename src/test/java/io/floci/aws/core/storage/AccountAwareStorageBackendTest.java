@@ -70,6 +70,25 @@ class AccountAwareStorageBackendTest {
     }
 
     @Test
+    void readInAccountReadsTheStoreOrTheMapAServiceKeepsWithoutStorage() {
+        InMemoryStorage<String, String> raw = new InMemoryStorage<>();
+        AccountAwareStorageBackend<String> storage = new AccountAwareStorageBackend<>(raw, null, "000000000000");
+        raw.put("111111111111/resource", "owned");
+        raw.put("resource", "legacy");
+        Map<String, String> unstored = Map.of("resource", "unstored");
+
+        assertEquals(Optional.of("owned"),
+                AccountAwareStorageBackend.readInAccount(storage, unstored, "111111111111", "resource"));
+        assertEquals(Optional.of("legacy"),
+                AccountAwareStorageBackend.readInAccount(storage, unstored, "000000000000", "resource"));
+        assertEquals(Optional.of("legacy"), raw.get("resource"));
+        assertEquals(Optional.of("unstored"),
+                AccountAwareStorageBackend.readInAccount(null, unstored, "111111111111", "resource"));
+        assertEquals(Optional.empty(),
+                AccountAwareStorageBackend.readInAccount(null, unstored, "111111111111", "other"));
+    }
+
+    @Test
     void putInAccountWritesTheNamedAccountOutsideAnyRequest() {
         InMemoryStorage<String, String> raw = new InMemoryStorage<>();
         AccountAwareStorageBackend<String> storage = new AccountAwareStorageBackend<>(raw, null, "000000000000");

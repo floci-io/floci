@@ -4812,6 +4812,100 @@ class IamRequestResourceEnforcementIntegrationTest {
                 .body(body).post("/").then();
     }
 
+    /**
+     * An Elastic Beanstalk environment a request names by its name alone is checked under the ARN its application's
+     * name is part of, which Elastic Beanstalk finds, and an {@code aws:ResourceTag} condition reads the tags it keeps
+     * on the environment.
+     */
+    @Test
+    void anElasticBeanstalkEnvironmentNamedByItsNameIsCheckedUnderItsApplication() {
+        String application = beanstalkApplication();
+        String mine = beanstalkEnvironment(application, "data");
+        String other = beanstalkEnvironment(application, "web");
+
+        User user = user("res-eb");
+        user.policy(allowOn("elasticbeanstalk:UpdateEnvironment", "arn:aws:elasticbeanstalk:" + REGION + ":" + ACCOUNT
+                + ":environment/" + application + "/" + mine));
+        updateEnvironment(user, mine).statusCode(200);
+        refused(updateEnvironment(user, other), "elasticbeanstalk:UpdateEnvironment");
+
+        user.policy("{\"Effect\":\"Allow\",\"Action\":\"elasticbeanstalk:UpdateEnvironment\",\"Resource\":\"*\","
+                + "\"Condition\":{\"StringEquals\":{\"aws:ResourceTag/team\":\"data\"}}}");
+        updateEnvironment(user, mine).statusCode(200);
+        refused(updateEnvironment(user, other), "elasticbeanstalk:UpdateEnvironment");
+    }
+
+    /**
+     * An Elastic Beanstalk application, application version or configuration template is checked on its own ARN, which
+     * the members of the request naming it fill: the application's name, and the version's label or the template's
+     * name after it.
+     */
+    @Test
+    void anElasticBeanstalkApplicationVersionOrTemplateIsCheckedOnItsOwnArn() {
+        String application = beanstalkApplication();
+        String other = beanstalkApplication();
+        for (String label : List.of("v1", "v2")) {
+            admin("elasticbeanstalk").formParam("Action", "CreateApplicationVersion").formParam("Version", "2010-12-01")
+                    .formParam("ApplicationName", application).formParam("VersionLabel", label)
+                    .post("/").then().statusCode(200);
+        }
+        String arn = "arn:aws:elasticbeanstalk:" + REGION + ":" + ACCOUNT + ":";
+        User user = user("res-eb-app");
+
+        user.policy(allowOn("elasticbeanstalk:UpdateApplication", arn + "application/" + application));
+        beanstalk(user, "UpdateApplication").formParam("ApplicationName", application)
+                .formParam("Description", "checked").post("/").then().statusCode(200);
+        refused(beanstalk(user, "UpdateApplication").formParam("ApplicationName", other)
+                .formParam("Description", "checked").post("/").then(), "elasticbeanstalk:UpdateApplication");
+
+        user.policy(allowOn("elasticbeanstalk:DescribeConfigurationSettings",
+                arn + "configurationtemplate/" + application + "/mine"));
+        beanstalk(user, "DescribeConfigurationSettings").formParam("ApplicationName", application)
+                .formParam("TemplateName", "mine").post("/").then().statusCode(200);
+        refused(beanstalk(user, "DescribeConfigurationSettings").formParam("ApplicationName", application)
+                        .formParam("TemplateName", "theirs").post("/").then(),
+                "elasticbeanstalk:DescribeConfigurationSettings");
+
+        user.policy(allowOn("elasticbeanstalk:DeleteApplicationVersion",
+                arn + "applicationversion/" + application + "/v1"));
+        refused(beanstalk(user, "DeleteApplicationVersion").formParam("ApplicationName", application)
+                .formParam("VersionLabel", "v2").post("/").then(), "elasticbeanstalk:DeleteApplicationVersion");
+        beanstalk(user, "DeleteApplicationVersion").formParam("ApplicationName", application)
+                .formParam("VersionLabel", "v1").post("/").then().statusCode(200);
+    }
+
+    /** Creates an application as the admin, deleted with its environments after the test, and returns its name. */
+    private String beanstalkApplication() {
+        String application = "res-eb-" + suffix();
+        admin("elasticbeanstalk").formParam("Action", "CreateApplication").formParam("Version", "2010-12-01")
+                .formParam("ApplicationName", application).post("/").then().statusCode(200);
+        cleanup.register(() -> admin("elasticbeanstalk").formParam("Action", "DeleteApplication")
+                .formParam("Version", "2010-12-01").formParam("ApplicationName", application)
+                .formParam("TerminateEnvByForce", "true").post("/"));
+        return application;
+    }
+
+    /** An Elastic Beanstalk request of {@code action} as {@code user}, its members still to give. */
+    private static RequestSpecification beanstalk(User user, String action) {
+        return user.query("elasticbeanstalk", action).formParam("Version", "2010-12-01");
+    }
+
+    /** Creates an environment of the application as the admin, tagged with {@code team}, and returns its name. */
+    private static String beanstalkEnvironment(String application, String team) {
+        String name = "res-eb-" + suffix();
+        admin("elasticbeanstalk").formParam("Action", "CreateEnvironment").formParam("Version", "2010-12-01")
+                .formParam("ApplicationName", application).formParam("EnvironmentName", name)
+                .formParam("Tags.member.1.Key", "team").formParam("Tags.member.1.Value", team)
+                .post("/").then().statusCode(200);
+        return name;
+    }
+
+    /** An UpdateEnvironment naming the environment by its name alone, as {@code user}. */
+    private static ValidatableResponse updateEnvironment(User user, String name) {
+        return beanstalk(user, "UpdateEnvironment")
+                .formParam("EnvironmentName", name).formParam("Description", "checked").post("/").then();
+    }
+
     /** A Query service refuses with {@code AccessDenied}, a 403, naming the permission that is missing. */
     private static void refused(ValidatableResponse response, String action) {
         response.statusCode(403).body(containsString("not authorized to perform: " + action));
