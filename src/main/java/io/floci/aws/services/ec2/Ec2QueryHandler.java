@@ -4398,6 +4398,9 @@ public class Ec2QueryHandler {
 
     private Response handleRegisterImage(MultivaluedMap<String, String> p, String region) {
         List<Tag> imageTags = parseTagsForResource(p, "image", Set.of("image"));
+        // Parsed first: AWS refuses a volume size that isn't a number before it answers a dry run (measured in
+        // us-east-1).
+        List<BlockDeviceMapping> mappings = parseBlockDeviceMappings(p);
         // An unknown or malformed snapshot, or no root device at all, is answered with DryRunOperation too, as AWS
         // answers it (measured in us-east-1).
         checkDryRun(p, "Name");
@@ -4407,7 +4410,7 @@ public class Ec2QueryHandler {
                 p.getFirst("Description"),
                 p.getFirst("Architecture"),
                 p.getFirst("RootDeviceName"),
-                parseBlockDeviceMappings(p));
+                mappings);
         applyResourceTags(imageTags, region, image.getImageId());
         XmlBuilder xml = new XmlBuilder()
                 .start("RegisterImageResponse", AwsNamespaces.EC2)

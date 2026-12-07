@@ -157,7 +157,10 @@ class Ec2ControlPlaneDryRunIntegrationTest {
                     + "|MissingParameter",
             // Measured on AWS: a member that isn't a number is refused first.
             "CreateLaunchTemplate|LaunchTemplateName=dry-run-new&LaunchTemplateData.CpuOptions.CoreCount=abc"
-                    + "|InvalidParameterValue"
+                    + "|InvalidParameterValue",
+            "RegisterImage|Name=dry-run-register&RootDeviceName=/dev/xvda&BlockDeviceMapping.1.DeviceName=/dev/xvda"
+                    + "&BlockDeviceMapping.1.Ebs.SnapshotId=snap-0123456789abcdef0"
+                    + "&BlockDeviceMapping.1.Ebs.VolumeSize=abc|InvalidParameterValue"
     })
     void aDryRunTheRealCallWouldRefuseKeepsItsError(String action, String query, String errorCode) {
         dryRun(action, query).then()
