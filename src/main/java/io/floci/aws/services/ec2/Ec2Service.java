@@ -8256,6 +8256,22 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
                                          List<String> securityGroupIds, Boolean privateDnsEnabled,
                                          String policyDocument, List<Tag> endpointTags,
                                          List<VpcEndpointSubnetConfiguration> subnetConfigurations, String ipAddressType) {
+        return createVpcEndpoint(region, vpcId, serviceName, endpointType, routeTableIds, subnetIds,
+                securityGroupIds, privateDnsEnabled, policyDocument, endpointTags, subnetConfigurations, ipAddressType,
+                false);
+    }
+
+    /**
+     * As above; with {@code dryRun}, it answers DryRunOperation once the VPC and every route table, subnet and
+     * security group the request names pass the checks the real call makes, and creates nothing, as AWS answers a
+     * dry run after refusing an unknown VPC or route table (measured in us-east-1).
+     */
+    public VpcEndpoint createVpcEndpoint(String region, String vpcId, String serviceName, String endpointType,
+                                         List<String> routeTableIds, List<String> subnetIds,
+                                         List<String> securityGroupIds, Boolean privateDnsEnabled,
+                                         String policyDocument, List<Tag> endpointTags,
+                                         List<VpcEndpointSubnetConfiguration> subnetConfigurations, String ipAddressType,
+                                         boolean dryRun) {
         validateVpcEndpointIpAddressType(ipAddressType);
         ensureDefaultResources(region);
         getRequiredVpc(region, vpcId);
@@ -8279,6 +8295,9 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
         validateSubnetConfigurations(region, subnetConfigurations);
         for (String securityGroupId : securityGroupIds) {
             getRequiredSecurityGroup(region, securityGroupId);
+        }
+        if (dryRun) {
+            throw dryRunOperation();
         }
 
         VpcEndpoint endpoint = new VpcEndpoint();
@@ -8355,6 +8374,23 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
                                          List<String> addSecurityGroupIds, List<String> removeSecurityGroupIds,
                                          String policyDocument, Boolean resetPolicy, Boolean privateDnsEnabled,
                                          List<VpcEndpointSubnetConfiguration> subnetConfigurations, String ipAddressType) {
+        return modifyVpcEndpoint(region, endpointId, addRouteTableIds, removeRouteTableIds,
+                addSubnetIds, removeSubnetIds, addSecurityGroupIds, removeSecurityGroupIds,
+                policyDocument, resetPolicy, privateDnsEnabled, subnetConfigurations, ipAddressType, false);
+    }
+
+    /**
+     * As above; with {@code dryRun}, it answers DryRunOperation once the endpoint and every id the request adds pass
+     * the checks the real call makes, and changes nothing, as AWS answers a dry run after refusing an unknown endpoint
+     * (measured in us-east-1).
+     */
+    public VpcEndpoint modifyVpcEndpoint(String region, String endpointId,
+                                         List<String> addRouteTableIds, List<String> removeRouteTableIds,
+                                         List<String> addSubnetIds, List<String> removeSubnetIds,
+                                         List<String> addSecurityGroupIds, List<String> removeSecurityGroupIds,
+                                         String policyDocument, Boolean resetPolicy, Boolean privateDnsEnabled,
+                                         List<VpcEndpointSubnetConfiguration> subnetConfigurations, String ipAddressType,
+                                         boolean dryRun) {
         // VpcEndpointId is the one required member of ModifyVpcEndpointRequest. The model
         // requires it to be present, not to be non-empty, so only an absent value is a
         // MissingParameter; a present-but-unknown id is an InvalidVpcEndpointId.NotFound.
@@ -8375,7 +8411,7 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
                 return modifyVpcEndpointLocked(region, endpointId,
                         addRouteTableIds, removeRouteTableIds, addSubnetIds, removeSubnetIds,
                         addSecurityGroupIds, removeSecurityGroupIds,
-                        policyDocument, resetPolicy, privateDnsEnabled, subnetConfigurations, ipAddressType);
+                        policyDocument, resetPolicy, privateDnsEnabled, subnetConfigurations, ipAddressType, dryRun);
             }
         }
     }
@@ -8387,7 +8423,7 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
                                                 String policyDocument, Boolean resetPolicy,
                                                 Boolean privateDnsEnabled,
                                                 List<VpcEndpointSubnetConfiguration> subnetConfigurations,
-                                                String ipAddressType) {
+                                                String ipAddressType, boolean dryRun) {
         VpcEndpoint endpoint = getRequiredVpcEndpoint(region, endpointId);
 
         // Validate every referenced id before mutating anything, so a request naming one
@@ -8402,6 +8438,9 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
             getRequiredSecurityGroup(region, securityGroupId);
         }
         validateSubnetConfigurations(region, subnetConfigurations);
+        if (dryRun) {
+            throw dryRunOperation();
+        }
 
         applyIdChanges(endpoint.getRouteTableIds(), addRouteTableIds, removeRouteTableIds);
         applyIdChanges(endpoint.getSubnetIds(), addSubnetIds, removeSubnetIds);
@@ -14681,6 +14720,15 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
     }
 
     public VpcPeeringConnection acceptVpcPeeringConnection(String region, String vpcPeeringConnectionId) {
+        return acceptVpcPeeringConnection(region, vpcPeeringConnectionId, false);
+    }
+
+    /**
+     * As above; with {@code dryRun}, it answers DryRunOperation once the connection is one the caller could accept,
+     * and accepts nothing, as AWS answers a dry run after refusing an unknown connection (measured in us-east-1).
+     */
+    public VpcPeeringConnection acceptVpcPeeringConnection(String region, String vpcPeeringConnectionId,
+                                                           boolean dryRun) {
         synchronized (lockFor(vpcPeeringConnectionId)) {
             OwnedVpcPeeringConnection owned = getRequiredOwnedVpcPeeringConnection(vpcPeeringConnectionId);
             VpcPeeringConnection current = owned.pcx();
@@ -14698,6 +14746,9 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
                 throw new AwsException("InvalidStateTransition",
                         "VPC Peering Connection " + vpcPeeringConnectionId
                                 + " is not eligible for acceptance (state: " + code + ")", 400);
+            }
+            if (dryRun) {
+                throw dryRunOperation();
             }
             current.setStatus(new VpcPeeringConnectionStateReason("active", "Active"));
             saveVpcPeeringConnection(owned);
@@ -14743,6 +14794,14 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
     }
 
     public void deleteVpcPeeringConnection(String region, String vpcPeeringConnectionId) {
+        deleteVpcPeeringConnection(region, vpcPeeringConnectionId, false);
+    }
+
+    /**
+     * As above; with {@code dryRun}, it answers DryRunOperation once the connection is one the caller sees, and
+     * deletes nothing, as AWS answers a dry run after refusing an unknown connection (measured in us-east-1).
+     */
+    public void deleteVpcPeeringConnection(String region, String vpcPeeringConnectionId, boolean dryRun) {
         // Same lock accept/modify take: without it, delete can run between one of those loading
         // the connection and saving it back, and that unconditional save resurrects the row this
         // call just removed.
@@ -14750,6 +14809,9 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
             OwnedVpcPeeringConnection owned = getRequiredOwnedVpcPeeringConnection(vpcPeeringConnectionId);
             if (!visibleToAccount(owned.pcx(), callerAccountId()) || !visibleFromRegion(owned.pcx(), region)) {
                 throw vpcPeeringConnectionNotFound(vpcPeeringConnectionId);
+            }
+            if (dryRun) {
+                throw dryRunOperation();
             }
             deleteVpcPeeringConnection(owned);
             updatePeeringRouter(owned.pcx());

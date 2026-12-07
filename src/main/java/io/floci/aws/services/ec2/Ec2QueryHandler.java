@@ -2344,11 +2344,13 @@ public class Ec2QueryHandler {
             return Ec2ErrorResponses.of("MissingParameter", "The request must contain at least one ResourceId.", 400);
         }
 
+        List<Tag> flowLogTags = parseTagsForResource(p, "vpc-flow-log");
+        // Once the request is one Floci would carry out, as AWS answers a valid one (measured in us-east-1).
+        checkDryRun(p);
         XmlBuilder xml = new XmlBuilder()
                 .start("CreateFlowLogsResponse", AwsNamespaces.EC2)
                 .elem("requestId", UUID.randomUUID().toString())
                 .start("flowLogIdSet");
-        List<Tag> flowLogTags = parseTagsForResource(p, "vpc-flow-log");
         for (String resourceId : resourceIds) {
             FlowLog fl = flowLogService.createFlowLog(region, resourceId, resourceType, trafficType,
                     logDestinationType, logDestination, logGroupName, deliverLogsPermissionArn, logFormat, maxAgg,
@@ -2860,7 +2862,7 @@ public class Ec2QueryHandler {
                 p.getFirst("PrivateDnsEnabled") != null ? Boolean.valueOf(p.getFirst("PrivateDnsEnabled")) : null,
                 p.getFirst("PolicyDocument"),
                 parseTagsForResource(p, "vpc-endpoint"),
-                parseSubnetConfigurations(p), p.getFirst("IpAddressType"));
+                parseSubnetConfigurations(p), p.getFirst("IpAddressType"), dryRun(p));
         XmlBuilder xml = new XmlBuilder()
                 .start("CreateVpcEndpointResponse", AwsNamespaces.EC2)
                 .elem("requestId", UUID.randomUUID().toString())
@@ -2882,7 +2884,7 @@ public class Ec2QueryHandler {
                 p.getFirst("PolicyDocument"),
                 p.getFirst("ResetPolicy") != null ? Boolean.valueOf(p.getFirst("ResetPolicy")) : null,
                 p.getFirst("PrivateDnsEnabled") != null ? Boolean.valueOf(p.getFirst("PrivateDnsEnabled")) : null,
-                parseSubnetConfigurations(p), p.getFirst("IpAddressType"));
+                parseSubnetConfigurations(p), p.getFirst("IpAddressType"), dryRun(p));
         // ModifyVpcEndpoint returns only a boolean; the caller re-reads the endpoint
         // through DescribeVpcEndpoints to see the result.
         XmlBuilder xml = new XmlBuilder()
@@ -3705,6 +3707,9 @@ public class Ec2QueryHandler {
 
     private Response handleDeleteVpcEndpoints(MultivaluedMap<String, String> p, String region) {
         List<String> endpointIds = getList(p, "VpcEndpointId");
+        // An unknown or malformed endpoint is answered with DryRunOperation too, as AWS answers it (measured in
+        // us-east-1).
+        checkDryRun(p);
         service.deleteVpcEndpoints(region, endpointIds);
         XmlBuilder xml = new XmlBuilder()
                 .start("DeleteVpcEndpointsResponse", AwsNamespaces.EC2)
@@ -4755,6 +4760,9 @@ public class Ec2QueryHandler {
         String peerOwnerId = p.getFirst("PeerOwnerId");
         String peerRegion = p.getFirst("PeerRegion");
         List<Tag> pcxTags = parseTagsForResource(p, "vpc-peering-connection");
+        // Whatever VPCs, owner and Region it names, unknown, malformed or the same VPC twice, as AWS answers it
+        // (measured in us-east-1).
+        checkDryRun(p, "VpcId");
         VpcPeeringConnection pcx = service.createVpcPeeringConnection(region, vpcId, peerVpcId, peerOwnerId,
                 peerRegion, pcxTags);
         XmlBuilder xml = new XmlBuilder()
@@ -4766,7 +4774,8 @@ public class Ec2QueryHandler {
     }
 
     private Response handleAcceptVpcPeeringConnection(MultivaluedMap<String, String> p, String region) {
-        VpcPeeringConnection pcx = service.acceptVpcPeeringConnection(region, p.getFirst("VpcPeeringConnectionId"));
+        VpcPeeringConnection pcx = service.acceptVpcPeeringConnection(region, p.getFirst("VpcPeeringConnectionId"),
+                dryRun(p));
         XmlBuilder xml = new XmlBuilder()
                 .start("AcceptVpcPeeringConnectionResponse", AwsNamespaces.EC2)
                 .elem("requestId", UUID.randomUUID().toString())
@@ -4798,6 +4807,9 @@ public class Ec2QueryHandler {
         Boolean requesterDns = parseOptionalBoolean(
                 p.getFirst("RequesterPeeringConnectionOptions.AllowDnsResolutionFromRemoteVpc"),
                 "RequesterPeeringConnectionOptions.AllowDnsResolutionFromRemoteVpc");
+        // An unknown or malformed connection is answered with DryRunOperation too, as AWS answers it (measured in
+        // us-east-1).
+        checkDryRun(p, "VpcPeeringConnectionId");
         VpcPeeringConnection pcx = service.modifyVpcPeeringConnectionOptions(region, pcxId, accepterDns, requesterDns);
         XmlBuilder xml = new XmlBuilder()
                 .start("ModifyVpcPeeringConnectionOptionsResponse", AwsNamespaces.EC2)
@@ -4813,7 +4825,7 @@ public class Ec2QueryHandler {
     }
 
     private Response handleDeleteVpcPeeringConnection(MultivaluedMap<String, String> p, String region) {
-        service.deleteVpcPeeringConnection(region, p.getFirst("VpcPeeringConnectionId"));
+        service.deleteVpcPeeringConnection(region, p.getFirst("VpcPeeringConnectionId"), dryRun(p));
         return booleanResponse("DeleteVpcPeeringConnection");
     }
 
