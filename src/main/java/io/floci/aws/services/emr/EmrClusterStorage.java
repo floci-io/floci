@@ -7,8 +7,12 @@ import com.github.dockerjava.api.command.ListVolumesResponse;
 import com.github.dockerjava.api.exception.NotFoundException;
 import com.github.dockerjava.api.model.Container;
 import com.github.dockerjava.api.model.ContainerNetwork;
+import com.github.dockerjava.api.model.CpuStatsConfig;
 import com.github.dockerjava.api.model.HostConfig;
+import com.github.dockerjava.api.model.MemoryStatsConfig;
 import com.github.dockerjava.api.model.Network;
+import com.github.dockerjava.api.model.Statistics;
+import com.github.dockerjava.api.model.StatsConfig;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.ContainerTeardown;
 import io.floci.aws.core.common.JsonNodes;
@@ -20,6 +24,7 @@ import io.floci.aws.core.common.docker.ContainerLifecycleManager;
 import io.floci.aws.core.common.docker.ContainerLiveness;
 import io.floci.aws.core.common.docker.ContainerStorageHelper;
 import io.floci.aws.core.common.docker.CurrentContainerNetworkResolver;
+import io.floci.aws.core.common.docker.DockerStatsSamples;
 import io.floci.aws.core.common.docker.ImagePullPolicy;
 import io.floci.aws.services.common.container.LaunchedContainerAwsEnv;
 import io.floci.aws.services.ec2.model.Instance;
@@ -62,6 +67,7 @@ import java.util.function.BooleanSupplier;
 import java.util.function.Consumer;
 import java.util.function.Function;
 import java.util.function.LongSupplier;
+import java.util.function.Predicate;
 import java.util.function.Supplier;
 import java.util.stream.Collectors;
 import java.util.zip.GZIPOutputStream;
@@ -199,6 +205,9 @@ public class EmrClusterStorage implements ClusterStorage, ContainerTeardown {
     // counters: each of the five reads before them may take five seconds.
     private static final int ON_CLUSTER_METRICS_SECONDS = 60;
     private static final int JOB_COUNTERS_UNTIL_SECONDS = 40;
+    // How long the stats of a cluster's nodes may take: Docker sends a container's second sample a second after its
+    // first.
+    private static final int NODE_STATS_SECONDS = 5;
     // The MapReduce JobHistory server's information on its web port, which says it has started.
     private static final String JOB_HISTORY_INFO = "http://" + BIND + ":"
             + EmrServerlessSparkRunner.JOB_HISTORY_WEB_PORT + "/ws/v1/history/info";
@@ -2440,6 +2449,99 @@ public class EmrClusterStorage implements ClusterStorage, ContainerTeardown {
     public OnClusterMetrics onClusterMetrics(String clusterId, Instant from, Instant to, boolean jobCounters) {
         return askPrimary(clusterId, onClusterMetricsCommand(from, to, jobCounters), ON_CLUSTER_METRICS_SECONDS,
                 EmrClusterStorage::readOnClusterMetrics, null, "gave no metrics");
+    }
+
+    @Override
+    public NodesInUse nodesInUse(String clusterId, boolean primaryWorks) {
+        List<String> names = nodeManagerNames(clusterId, primaryWorks);
+        if (names.isEmpty()) {
+            return null;
+        }
+        // The streams go over the streaming client, so a cluster of many nodes takes no control-plane lease.
+        return nodesInUse(names, DockerStatsSamples.consecutive(lifecycleManager.getStreamingDockerClient(), names,
+                NODE_STATS_SECONDS), name -> lifecycleManager.probeContainer(name) != ContainerLiveness.NOT_RUNNING);
+    }
+
+    /**
+     * The running containers of the nodes running a cluster's NodeManagers: its core and task nodes', and its primary
+     * node's too where it {@code primaryWorks}.
+     */
+    List<String> nodeManagerNames(String clusterId, boolean primaryWorks) {
+        List<String> names = new ArrayList<>(nodeContainers(clusterId).entrySet().stream()
+                .filter(node -> "running".equals(node.getValue().getState())).map(Map.Entry::getKey).toList());
+        String primary = hdfsName(clusterId);
+        if (primaryWorks && running(primary, clusterId)) {
+            names.add(primary);
+        }
+        return names;
+    }
+
+    /**
+     * What the nodes of those names use, from two consecutive samples of each one's stats. A node that gave fewer, or
+     * only samples with no memory, is not counted where it has stopped since it was listed, and otherwise, as when its
+     * second sample did not come in time, leaves what they use unknown: null, as where none runs. {@code stillRunning}
+     * says whether a node may still run.
+     */
+    static NodesInUse nodesInUse(List<String> names, Map<String, List<Statistics>> samples,
+                                 Predicate<String> stillRunning) {
+        int running = 0;
+        double memoryMb = 0;
+        double vcpus = 0;
+        for (String name : names) {
+            List<Statistics> read = samples.getOrDefault(name, List.of()).stream()
+                    .filter(sample -> sample.getMemoryStats() != null && sample.getMemoryStats().getUsage() != null)
+                    .toList();
+            if (read.size() < 2) {
+                if (stillRunning.test(name)) {
+                    return null;
+                }
+                continue;
+            }
+            Double used = vcpusUsed(read.get(0), read.get(1));
+            if (used == null) {
+                return null;
+            }
+            running++;
+            memoryMb += memoryInUse(read.get(1).getMemoryStats()) / (1024.0 * 1024.0);
+            vcpus += used;
+        }
+        return running == 0 ? null : new NodesInUse(running, memoryMb, vcpus);
+    }
+
+    // The vCPUs a container used from one sample to the next, as docker stats counts them: its CPU time over the
+    // machine's, times the machine's CPUs online. Null where the samples do not carry them.
+    private static Double vcpusUsed(Statistics earlier, Statistics latest) {
+        CpuStatsConfig before = earlier.getCpuStats();
+        CpuStatsConfig after = latest.getCpuStats();
+        if (before == null || after == null || before.getCpuUsage() == null || after.getCpuUsage() == null) {
+            return null;
+        }
+        Long used = before.getCpuUsage().getTotalUsage();
+        Long usedAfter = after.getCpuUsage().getTotalUsage();
+        Long machine = before.getSystemCpuUsage();
+        Long machineAfter = after.getSystemCpuUsage();
+        long online = after.getOnlineCpus() != null && after.getOnlineCpus() > 0 ? after.getOnlineCpus()
+                : after.getCpuUsage().getPercpuUsage() == null ? 0 : after.getCpuUsage().getPercpuUsage().size();
+        if (used == null || usedAfter == null || machine == null || machineAfter == null || machineAfter <= machine
+                || online == 0) {
+            return null;
+        }
+        return (double) Math.max(0, usedAfter - used) / (machineAfter - machine) * online;
+    }
+
+    // A container's memory in use, in bytes, as docker stats shows it: its usage less its inactive page cache, which
+    // cgroup v1 counts as total_inactive_file and v2 as inactive_file.
+    private static long memoryInUse(MemoryStatsConfig memory) {
+        long usage = memory.getUsage();
+        StatsConfig stats = memory.getStats();
+        if (stats != null) {
+            Long inactive = stats.getTotalInactiveFile() != null ? stats.getTotalInactiveFile()
+                    : stats.getInactiveFile();
+            if (inactive != null && inactive < usage) {
+                return usage - inactive;
+            }
+        }
+        return usage;
     }
 
     /**

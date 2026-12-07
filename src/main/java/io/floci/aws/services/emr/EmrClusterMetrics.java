@@ -15,6 +15,7 @@ import java.util.List;
 import java.util.Optional;
 import java.util.Set;
 import java.util.function.Function;
+import java.util.function.Supplier;
 
 /**
  * A cluster's metrics as EMR reports them to CloudWatch, under {@value #NAMESPACE} by its {@value #DIMENSION}, as the
@@ -41,6 +42,8 @@ final class EmrClusterMetrics {
     private static final String PERCENT = "Percent";
     // The guide's unit for IsIdle is "Boolean", which is not one of CloudWatch's; its 0 or 1 has none.
     private static final String NONE = "None";
+    // YARN's memory is in MB, of which a GB is 1024.
+    private static final double MB_PER_GB = 1024;
     private static final String FILE_SYSTEM_COUNTERS = "org.apache.hadoop.mapreduce.FileSystemCounter";
     // The file systems of Amazon S3, by the schemes their counters are named after: EMRFS's s3, and s3a and s3n.
     private static final List<String> S3_SCHEMES = List.of("S3", "S3A", "S3N");
@@ -166,6 +169,49 @@ final class EmrClusterMetrics {
                     .forEach(selected::add);
         }
         return selected;
+    }
+
+    /**
+     * The resources of the cluster's YARN containers and nodes "for the publishing period", the {@code seconds} from
+     * {@code timestampSeconds}, which the managed scaling metrics' list has from emr-7.3.0 and emr-7.5.0, from the
+     * cluster metrics of its ResourceManager, {@code yarn}, where it runs one, and what its {@code nodes} use.
+     * Floci's readings, as the guide gives no more than a line each: what is consumed of the containers is what YARN
+     * allocated them, which is what YARN's own memory-seconds count; a node's total is what Floci gives it, the memory
+     * and virtual cores its NodeManager offers the containers, its node sharing the machine; and its consumption is its
+     * container's, as Docker counts it, since a NodeManager in a container reads the machine's own. A node counts from
+     * when it runs, before its NodeManager has registered with YARN, as the totals include "the time window when yarn
+     * is not ready". Neither unit, "GB * seconds" or "VCPU * seconds", is one of CloudWatch's, so they have none.
+     */
+    static List<MetricDatum> yarnSeconds(EmrCluster cluster, JsonNode yarn, Supplier<EmrService.YarnNodes> nodes,
+                                         long timestampSeconds, long seconds) {
+        String release = cluster.getReleaseLabel();
+        if (yarn == null || !EmrService.releaseAtLeast(release, 7, 3, 0)) {
+            return List.of();
+        }
+        boolean from750 = EmrService.releaseAtLeast(release, 7, 5, 0);
+        Datums datums = new Datums(dimensions(cluster), timestampSeconds);
+        datums.add("YarnContainersUsedMemoryGBSeconds", NONE,
+                JsonNodes.asLong(yarn.path("allocatedMB"), 0) / MB_PER_GB * seconds);
+        datums.add("YarnContainersTotalMemoryGBSeconds", NONE,
+                JsonNodes.asLong(yarn.path("totalMB"), 0) / MB_PER_GB * seconds);
+        if (from750) {
+            datums.add("YarnContainersUsedVCPUSeconds", NONE,
+                    JsonNodes.asLong(yarn.path("allocatedVirtualCores"), 0) * seconds);
+            datums.add("YarnContainersTotalVCPUSeconds", NONE,
+                    JsonNodes.asLong(yarn.path("totalVirtualCores"), 0) * seconds);
+        }
+        EmrService.YarnNodes running = nodes.get();
+        if (running != null) {
+            ClusterStorage.NodesInUse inUse = running.inUse();
+            if (from750) {
+                datums.add("YarnNodesUsedMemoryGBSeconds", NONE, inUse.memoryMb() / MB_PER_GB * seconds);
+                datums.add("YarnNodesTotalMemoryGBSeconds", NONE,
+                        (double) running.memoryMb() * inUse.running() / MB_PER_GB * seconds);
+            }
+            datums.add("YarnNodesUsedVCPUSeconds", NONE, inUse.vcpus() * seconds);
+            datums.add("YarnNodesTotalVCPUSeconds", NONE, (double) running.vcores() * inUse.running() * seconds);
+        }
+        return datums.list;
     }
 
     // The capacity of the core or the task nodes, where the cluster has them; their nodes running are those its

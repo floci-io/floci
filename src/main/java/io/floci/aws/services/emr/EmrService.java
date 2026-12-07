@@ -5481,6 +5481,29 @@ public class EmrService implements Resettable, StoredResourceArns, ContainerTear
     }
 
     /**
+     * The nodes running the target's NodeManagers, asked without holding the service, as Docker takes a second or two
+     * to sample them: null where Floci runs none of them, or could not read what they use.
+     */
+    YarnNodes yarnNodes(MetricTarget target) {
+        if (clusterStorage == null) {
+            return null;
+        }
+        return RequestScopes.callAs(target.accountId(), target.region(), () -> {
+            ClusterStorage.Yarn yarn = yarnOf(target.cluster());
+            ClusterStorage.NodesInUse inUse = clusterStorage.nodesInUse(target.cluster().getId(),
+                    yarn.primaryWorks());
+            return inUse == null ? null : new YarnNodes(yarn.memoryMb(), yarn.vcores(), inUse);
+        });
+    }
+
+    /**
+     * The nodes running a cluster's NodeManagers: the memory, in MB, and the virtual cores Floci gives each, those its
+     * NodeManager offers YARN's containers, and what they use of the machine they share.
+     */
+    record YarnNodes(int memoryMb, int vcores, ClusterStorage.NodesInUse inUse) {
+    }
+
+    /**
      * Brings the cluster up to date at {@code due}, as {@code accountId} in its Region, unless an
      * earlier wakeup will: that one sets the next. Its events go out by {@link Wakeups#deliver}.
      */

@@ -37,8 +37,9 @@ import java.util.function.Function;
  * whose AutoTerminationPolicy ends it once idle at a one-minute granularity are published at the end of each minute,
  * from what auto-termination counts, which its own look at the node each minute finds. Those of a cluster whose
  * ManagedScalingPolicy enables managed scaling ({@link EmrClusterMetrics#managedScaling}), "published at one-minute
- * intervals", are read from its node for each minute, without the MapReduce jobs' counters they do not count, and
- * left out of its five minutes; a minute whose read would wait on the last minute's, still not done, has none, so a
+ * intervals", are read from its node for each minute, without the MapReduce jobs' counters they do not count, with
+ * the resources of its YARN containers and nodes over the minute ({@link EmrClusterMetrics#yarnSeconds}), and left out
+ * of its five minutes; a minute whose read would wait on the last minute's, still not done, has none, so a
  * node slow to answer is not asked again and again. The reads of each cluster's node run apart from the minute's tick,
  * which a node slow to answer would otherwise hold up past the next minute, and their metrics are published once it
  * answers; the minute reads run apart from the five-minute ones, a few at once, so neither a five-minute read nor
@@ -156,6 +157,10 @@ public class EmrMetricsPublisher {
                     List<MetricDatum> published = new ArrayList<>(datums);
                     if (target.managedScaling()) {
                         published = EmrClusterMetrics.managedScaling(datums, capacity, everyMinute);
+                        if (everyMinute) {
+                            published.addAll(EmrClusterMetrics.yarnSeconds(cluster, onCluster.yarn(),
+                                    () -> yarnNodes(target, start), start, seconds));
+                        }
                     } else {
                         published.addAll(capacity);
                     }
@@ -165,6 +170,19 @@ public class EmrMetricsPublisher {
                     LOG.warnv(e, "Publishing the metrics of cluster {0} of account {1} for the {2} from {3} failed; it "
                             + "has none for that time", cluster.getId(), target.accountId(),
                             everyMinute ? "minute" : "five minutes", Instant.ofEpochSecond(start));
+                }
+            }
+
+            // What the nodes running the target's NodeManagers use, null where sampling them failed, which leaves the
+            // minute's other metrics as they are.
+            private EmrService.YarnNodes yarnNodes(EmrService.MetricTarget target, long start) {
+                try {
+                    return emrService.yarnNodes(target);
+                } catch (RuntimeException e) {
+                    LOG.warnv(e, "Sampling the nodes of cluster {0} of account {1} for the minute from {2} failed; it "
+                            + "has no YarnNodes metrics", target.cluster().getId(), target.accountId(),
+                            Instant.ofEpochSecond(start));
+                    return null;
                 }
             }
 

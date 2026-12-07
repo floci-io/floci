@@ -28,8 +28,10 @@ import com.github.dockerjava.api.model.HostConfig;
 import com.github.dockerjava.api.model.Info;
 import com.github.dockerjava.api.model.Network;
 import com.github.dockerjava.api.model.NetworkSettings;
+import com.github.dockerjava.api.model.Statistics;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.ContainerTeardown;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.docker.ContainerBuilder;
 import io.floci.aws.core.common.docker.ContainerExecStubs;
 import io.floci.aws.core.common.docker.ContainerLifecycleManager;
@@ -910,6 +912,77 @@ class EmrClusterStorageTest {
         when(lifecycle.createAndStart(any())).thenThrow(new RuntimeException("refused"));
 
         assertFalse(storage.resize("j-1", () -> TWO_NODES));
+    }
+
+    /**
+     * What the nodes running the NodeManagers use is what Docker counts of each, as docker stats shows it, added up:
+     * its memory less its inactive page cache, under cgroup v2 and v1, and its CPU time over the machine's, times the
+     * machine's CPUs. A node that stopped since it was listed, refused or with an empty sample, is not counted.
+     */
+    @Test
+    void theNodesInUseAddUpWhatDockerCountsOfEachNodeStillRunning() {
+        Map<String, List<Statistics>> samples = Map.of(
+                // 3 GB in use with 1 GB inactive under cgroup v2, and two of the machine's 16 CPUs busy.
+                "node-1", List.of(stats(1_000_000_000L, 100_000_000_000L, "inactive_file", 3, 1),
+                        stats(3_000_000_000L, 116_000_000_000L, "inactive_file", 3, 1)),
+                // 1.5 GB in use with 0.5 GB inactive under cgroup v1, and half a CPU busy.
+                "node-2", List.of(stats(0, 100_000_000_000L, "total_inactive_file", 1.5, 0.5),
+                        stats(500_000_000L, 116_000_000_000L, "total_inactive_file", 1.5, 0.5)),
+                "node-stopped", List.of(stopped()));
+
+        ClusterStorage.NodesInUse inUse = EmrClusterStorage.nodesInUse(
+                List.of("node-1", "node-2", "node-stopped", "node-removed"), samples,
+                Set.of("node-1", "node-2")::contains);
+
+        assertEquals(new ClusterStorage.NodesInUse(2, 3072, 2.5), inUse);
+    }
+
+    /**
+     * A node still running whose second sample, or any, did not come in time leaves what they use unknown rather than
+     * left out of it, and so does a cluster none of whose nodes runs.
+     */
+    @Test
+    void aNodeStillRunningWithTooFewSamplesOrNoNodeLeavesWhatTheyUseUnknown() {
+        Map<String, List<Statistics>> samples = Map.of(
+                "node-1", List.of(stats(1_000_000_000L, 100_000_000_000L, "inactive_file", 3, 1),
+                        stats(3_000_000_000L, 116_000_000_000L, "inactive_file", 3, 1)),
+                "node-2", List.of(stats(0, 100_000_000_000L, "inactive_file", 1, 0)));
+
+        assertNull(EmrClusterStorage.nodesInUse(List.of("node-1", "node-2"), samples, node -> true));
+        assertNull(EmrClusterStorage.nodesInUse(List.of("node-1", "node-silent"), samples, node -> true));
+        assertNull(EmrClusterStorage.nodesInUse(List.of("node-stopped"), Map.of("node-stopped", List.of(stopped())),
+                node -> false));
+    }
+
+    /** The nodes running NodeManagers are the core and task nodes running, and the primary node too where it works. */
+    @Test
+    void theNodesRunningNodeManagersAreTheRunningNodesAndAWorkingPrimary() {
+        runningNodes(node(coreName, "running", IMAGE, CORE_HOST, true),
+                node(taskName, "exited", IMAGE, TASK_HOST, false));
+        when(lifecycle.probeContainer(hdfsName)).thenReturn(ContainerLiveness.RUNNING);
+
+        assertEquals(List.of(coreName, hdfsName), storage.nodeManagerNames("j-1", true));
+        assertEquals(List.of(coreName), storage.nodeManagerNames("j-1", false));
+    }
+
+    // A running container's stats sample, its memory in GB, with what is inactive under the key cgroup counts it as.
+    private static Statistics stats(long cpu, long machine, String inactiveKey, double memoryGb, double inactiveGb) {
+        return statistics(("{\"cpu_stats\":{\"cpu_usage\":{\"total_usage\":%d},\"system_cpu_usage\":%d,"
+                + "\"online_cpus\":16},\"memory_stats\":{\"usage\":%d,\"stats\":{\"%s\":%d}}}")
+                .formatted(cpu, machine, gigabytes(memoryGb), inactiveKey, gigabytes(inactiveGb)));
+    }
+
+    // A stopped container's stats sample, which Docker sends with no CPU or memory.
+    private static Statistics stopped() {
+        return statistics("{\"cpu_stats\":{\"cpu_usage\":{\"total_usage\":0}},\"memory_stats\":{}}");
+    }
+
+    private static long gigabytes(double gigabytes) {
+        return (long) (gigabytes * 1024 * 1024 * 1024);
+    }
+
+    private static Statistics statistics(String json) {
+        return JacksonConfig.jsonMapperBuilder().build().readValue(json, Statistics.class);
     }
 
     @Test
