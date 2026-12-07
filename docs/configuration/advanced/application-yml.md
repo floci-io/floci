@@ -165,6 +165,8 @@ floci:
       default-presign-expiry-seconds: 3600
       lifecycle-sweep-enabled: true            # Apply bucket lifecycle expiration rules in the background
       lifecycle-sweep-interval-seconds: 60     # Seconds between lifecycle sweeps
+      server-access-logs-enabled: true         # Deliver server access logs for buckets with logging configured
+      server-access-logs-flush-interval-seconds: 60  # Seconds between server access log deliveries
 
     dynamodb:
       enabled: true

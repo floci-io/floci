@@ -1747,6 +1747,22 @@ public interface EmulatorConfig {
          */
         @WithDefault("60")
         long lifecycleSweepIntervalSeconds();
+
+        /**
+         * Delivers server access logs for the buckets whose {@code PutBucketLogging} configuration enables them, as
+         * objects in the target bucket. When off, the configuration is stored and returned but nothing is delivered.
+         * Env: FLOCI_SERVICES_S3_SERVER_ACCESS_LOGS_ENABLED
+         */
+        @WithDefault("true")
+        boolean serverAccessLogsEnabled();
+
+        /**
+         * How often pending server access log records are delivered. S3 delivers them within a few hours, on a
+         * best-effort basis; the default here keeps dev and CI feedback fast, as CloudTrail's flush interval does.
+         * Env: FLOCI_SERVICES_S3_SERVER_ACCESS_LOGS_FLUSH_INTERVAL_SECONDS
+         */
+        @WithDefault("60")
+        int serverAccessLogsFlushIntervalSeconds();
     }
 
     interface DynamoDbServiceConfig {

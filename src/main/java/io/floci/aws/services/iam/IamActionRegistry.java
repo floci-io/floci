@@ -220,6 +220,19 @@ public class IamActionRegistry {
     }
 
     /**
+     * The botocore operation whose vendored route a REST request of the credential scope matches, as
+     * {@link #resolveRoute} matches it, whether or not an action maps it: S3's {@code DeleteObjects}, which AWS checks
+     * as {@code s3:DeleteObject} on each object it names, maps none. Empty when the request matches no route.
+     */
+    public static Optional<String> routeOperation(String credentialScope, ContainerRequestContext ctx) {
+        IamRestRoutes routes = IamRestRoutes.vendored();
+        if (credentialScope == null || !routes.routes(credentialScope)) {
+            return Optional.empty();
+        }
+        return matchedRoute(routes, credentialScope, ctx).map(IamRestRoutes.Match::operation);
+    }
+
+    /**
      * The vendored route of the credential scope a request's method, path and query match, as {@link #resolveRoute}
      * matches it.
      */

@@ -872,6 +872,17 @@ public class S3Service implements Resettable, ResourceProvider {
         return bucket.getLoggingConfiguration();
     }
 
+    /**
+     * The bucket's server access log, in the account that owns it, which a request from another account reaches with
+     * {@code globalBucketNamespace} as it reaches the bucket; empty when the bucket logs nothing, or there is none.
+     */
+    Optional<S3AccessLogs.Log> accessLog(String bucketName) {
+        return resolveBucketEntry(bucketName).flatMap(owned -> S3AccessLogTarget.parse(
+                        owned.value().getLoggingConfiguration())
+                .map(target -> new S3AccessLogs.Log(owned.account(), findBucketRegion(bucketName).orElse(null),
+                        bucketName, target)));
+    }
+
     public S3Object putObject(String bucketName, String key, byte[] data,
                               String contentType, Map<String, String> metadata) {
         return putObject(bucketName, key, data, contentType, metadata, new PutObjectOptions());

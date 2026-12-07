@@ -1897,6 +1897,7 @@ public class S3Controller {
 
         S3Service.DeleteObjectsResult result =
                 s3Service.deleteObjects(bucket, authorizedEntries, bypassingEntries::contains);
+        S3AccessLogFilter.deletedObjects(currentVertxRequest, result.deleted());
 
         XmlBuilder builder = new XmlBuilder()
                 .raw("<?xml version=\"1.0\" encoding=\"UTF-8\"?>")
@@ -5080,7 +5081,7 @@ public class S3Controller {
      * @throws AwsException {@code InvalidArgument} when no separator follows a non-empty bucket, or when a
      *                      component is not valid percent-encoding
      */
-    private CopySourceRef parseCopySource(String copySource) {
+    static CopySourceRef parseCopySource(String copySource) {
         String source = stripLeadingSeparator(copySource);
         int separator = indexOfBucketSeparator(source);
         if (separator <= 0) {
@@ -5144,7 +5145,7 @@ public class S3Controller {
      * @param originalCopySource original header value, used for error messages on malformed encoding
      * @return key without trailing query plus {@code versionId} value, or {@code null} version when absent
      */
-    private ParsedCopySource parseCopySourceObject(String pathAfterBucket, String originalCopySource) {
+    private static ParsedCopySource parseCopySourceObject(String pathAfterBucket, String originalCopySource) {
         int queryStart = pathAfterBucket.indexOf('?');
         if (queryStart < 0) {
             return new ParsedCopySource(decodeCopySourceComponent(pathAfterBucket, originalCopySource), null);
@@ -5160,7 +5161,7 @@ public class S3Controller {
         return new ParsedCopySource(objectKey, versionId);
     }
 
-    private String extractVersionId(String query, String originalCopySource) {
+    private static String extractVersionId(String query, String originalCopySource) {
         if (!query.contains("versionId=")) {
             return null;
         }
@@ -5181,7 +5182,7 @@ public class S3Controller {
         return versionId;
     }
 
-    private String decodeCopySourceComponent(String value, String originalCopySource) {
+    private static String decodeCopySourceComponent(String value, String originalCopySource) {
         try {
             return URLDecoder.decode(value.replace("+", "%2B"), StandardCharsets.UTF_8);
         } catch (IllegalArgumentException e) {
@@ -5192,7 +5193,7 @@ public class S3Controller {
     private record ParsedCopySource(String objectKey, String versionId) {
     }
 
-    private record CopySourceRef(String bucket, String objectKey, String versionId) {
+    record CopySourceRef(String bucket, String objectKey, String versionId) {
     }
 
     /**
