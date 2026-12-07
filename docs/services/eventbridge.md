@@ -335,7 +335,15 @@ aws events put-targets \
 `Sqls` selects `BatchExecuteStatement`; otherwise the target submits `Sql` with
 `ExecuteStatement`. `SecretManagerArn` maps to the Data API's `SecretArn`. The target's ARN provides
 the region used for execution; statements run in the rule's account. The stored `RoleArn` is passed
-as the Data API principal.
+as the Data API principal, and the statement runs as that role: on a Serverless workgroup without
+`SecretManagerArn`, or a cluster with neither `DbUser` nor `SecretManagerArn`, the database user is
+`IAMR:<role name>`, whoever put the event. With `DbUser` or `SecretManagerArn` it is that user. A
+target with no role, which runs only with IAM enforcement off, gets `IAMR:floci` there instead.
+
+Delivery succeeds once the Data API accepts the statement. A request it refuses fails the delivery,
+which the dispatcher retries or dead-letters by its error (`ActiveStatementsExceededException` is
+retried as throttling), while a SQL error afterwards is recorded on the statement and is neither
+retried nor dead-lettered.
 
 With IAM enforcement on (`FLOCI_SERVICES_IAM_ENFORCEMENT_ENABLED`), a delivery runs only when the role
 of the target can do what EventBridge does with it:
@@ -355,8 +363,8 @@ checked before a bad JSONPath in `Sql`, `Sqls` or `StatementName` is reported, b
 `Database`, `DbUser` and `SecretManagerArn` are resolved, since the permissions depend on them. A
 `SecretManagerArn` that is not an ARN adds no permission to check: the Data API rejects it as an invalid
 `SecretArn`. The check
-does not cover `redshift:GetClusterCredentialsWithIAM`, and it does not assume the role: the statement
-runs as the stored `RoleArn`. With enforcement off the role is not checked.
+does not cover `redshift:GetClusterCredentialsWithIAM`, which AWS also requires of a cluster target with
+neither `DbUser` nor `SecretManagerArn`. With enforcement off the role is not checked.
 
 String parameters, including entries in `Sqls`, can be complete JSONPath references such as
 `$.detail.database`, `$.detail.query` or `$.detail.queries[0]`. Paths resolve against the original event, before
