@@ -423,7 +423,8 @@ NAMESPACES = ("access-analyzer", "account", "acm", "appconfig", "application-aut
               "comprehend", "config", "dms", "elasticache", "identitystore", "memorydb", "route53resolver",
               "sagemaker", "transcribe", "transfer", "ec2-instance-connect", "s3", "bedrock", "apigateway", "kms",
               "dynamodb", "iam", "rds-data", "batch", "appsync", "backup",
-              "kafka", "airflow", "detective", "rum", "app-integrations", "connect", "bedrock-agentcore", "iot")
+              "kafka", "airflow", "detective", "rum", "app-integrations", "connect", "bedrock-agentcore", "iot",
+              "aws-marketplace")
 
 # ---------------------------------------------------------------------------------------------------------------------
 # MEASURED: what AWS was measured to check where neither botocore nor the Service Reference says it.
@@ -788,7 +789,6 @@ ONE_VARIABLE_SEGMENT_RE = re.compile(r"\$\{(?P<variable>\w+)}")
 # The guide's variables for the partition, Region and account, which the Service Reference writes as its own.
 GUIDE_VARIABLES = {"partition": "Partition", "region": "Region", "account-id": "Account"}
 
-_LATER ="not read yet: a later batch, with the tests that show its ARNs are the ones its handlers mint"
 _REST = ("REST: its requests name their resources in the path, which RequestResources reads from the route a request "
          "matched in the vendored REST routes (regen_rest_routes.MODELS), which do not have its model yet")
 
@@ -797,7 +797,6 @@ NOT_COVERED: dict[str, str] = {
     "autoscaling": "not read yet: AWS's group and launch configuration ARNs carry an id the service mints, "
                    "`autoScalingGroup:<id>:autoScalingGroupName/<name>`, while Floci mints `autoScalingGroup:<name>`, "
                    "which other services (ECS capacity providers) read back; the mint is fixed first",
-    "aws-marketplace": _LATER,
     "cloudhsm": "not read yet: its ARN formats end in ${CloudHsmClusterInstanceName} and "
                 "${CloudHsmBackupInstanceName}, names, while its requests give ClusterId and BackupId, ids, which the "
                 "rules do not fill a name from, so nearly every operation's resource would be left open",

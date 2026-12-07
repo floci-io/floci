@@ -2995,7 +2995,12 @@ routes are checked the same way: each resource by the name or id its path gives,
 name alone on the ARN IoT minted for it, the roles a topic rule's actions, a role alias or the logging options name
 passed to IoT, and an `aws:ResourceTag` condition reads the tags IoT holds on a policy, a topic rule, an authorizer, a
 domain configuration, a package or a package version; the IoT Data and Jobs Data planes, which sign as `iotdata` and
-`iot-jobs-data` rather than their IAM namespaces, are not checked yet.
+`iot-jobs-data` rather than their IAM namespaces, are not checked yet. AWS Marketplace's Catalog, Deployment,
+Discovery and Reporting routes are checked the same way, each resource by the ids its path or query string gives, and
+an `aws:ResourceTag` condition reads the tags Marketplace holds on a catalog entity, a change set or a deployment
+parameter, and an entity named by its id alone is checked under the ARN Marketplace minted it with; the entities a
+`BatchDescribeEntities` lists or a `StartChangeSet` acts on, `StartChangeSet`'s `catalog:ChangeType` and the role in its
+AMI changes' details are not checked yet.
 AWS AppSync's routes are checked the
 same way: a GraphQL API by the id its path gives, a custom domain name by its name, a channel namespace by its API's
 id and its name, and a source or merged API association by its id and the id of the API its path names, the source

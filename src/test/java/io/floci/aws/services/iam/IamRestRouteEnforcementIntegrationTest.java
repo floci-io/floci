@@ -2577,6 +2577,68 @@ class IamRestRouteEnforcementIntegrationTest {
         return name;
     }
 
+    /**
+     * An AWS Marketplace route is checked on the resource its path or query string names, read by the generated table:
+     * with no grant a change set's description is refused, a grant on one change set reads it and refuses another, an
+     * {@code aws:ResourceTag} condition reads the tags the catalog keeps on a change set, an entity its query string
+     * names by its catalog and id alone is checked under the ARN the catalog minted it with, and a deployment parameter
+     * is checked under the product its path names.
+     */
+    @Test
+    void aMarketplaceRouteIsCheckedOnTheResourceItsPathNames() {
+        String user = user("route-marketplace");
+        String changeSets = "arn:aws:aws-marketplace:us-east-1:" + ACCOUNT + ":AWSMarketplace/ChangeSet/";
+        String mine = marketplaceChangeSet("data");
+        String other = marketplaceChangeSet("web");
+        String describe = "/DescribeChangeSet?catalog=AWSMarketplace&changeSetId=";
+
+        refused(as(user, "aws-marketplace").get(describe + mine).then(), "aws-marketplace:DescribeChangeSet");
+        policy(user, allow("aws-marketplace:DescribeChangeSet", changeSets + mine));
+        as(user, "aws-marketplace").get(describe + mine).then().statusCode(200);
+        refused(as(user, "aws-marketplace").get(describe + other).then(), "aws-marketplace:DescribeChangeSet");
+
+        policy(user, "{\"Effect\":\"Allow\",\"Action\":\"aws-marketplace:DescribeChangeSet\",\"Resource\":\"*\","
+                + "\"Condition\":{\"StringEquals\":{\"aws:ResourceTag/team\":\"data\"}}}");
+        as(user, "aws-marketplace").get(describe + mine).then().statusCode(200);
+        refused(as(user, "aws-marketplace").get(describe + other).then(), "aws-marketplace:DescribeChangeSet");
+
+        String describeEntity = "/DescribeEntity?catalog=AWSMarketplace&entityId=";
+        String mineEntity = marketplaceEntity(mine);
+        String otherEntity = marketplaceEntity(other);
+        policy(user, allow("aws-marketplace:DescribeEntity", "arn:aws:aws-marketplace:us-east-1:" + ACCOUNT
+                + ":AWSMarketplace/SaaSProduct/" + mineEntity));
+        as(user, "aws-marketplace").get(describeEntity + mineEntity).then().statusCode(200);
+        refused(as(user, "aws-marketplace").get(describeEntity + otherEntity).then(), "aws-marketplace:DescribeEntity");
+
+        // The parameter's id is one the service mints, so a grant names the product the path gives.
+        policy(user, allow("aws-marketplace:PutDeploymentParameter", "arn:aws:aws-marketplace:us-east-1:" + ACCOUNT
+                + ":DeploymentParameter:catalogs/AWSMarketplace/products/route-mine/*"));
+        String parameter = "{\"agreementId\":\"agr-route\",\"deploymentParameter\":{\"name\":\"Key" + suffix()
+                + "\",\"secretString\":\"one\"}}";
+        as(user, "aws-marketplace").body(parameter)
+                .post("/catalogs/AWSMarketplace/products/route-mine/deployment-parameters").then().statusCode(200);
+        refused(as(user, "aws-marketplace").body(parameter)
+                .post("/catalogs/AWSMarketplace/products/route-other/deployment-parameters").then(),
+                "aws-marketplace:PutDeploymentParameter");
+    }
+
+    /** Starts a change set creating a product as the account's admin, tagged with {@code team}, and returns its id. */
+    private String marketplaceChangeSet(String team) {
+        return adminOf("aws-marketplace").body("{\"Catalog\":\"AWSMarketplace\",\"ChangeSet\":[{\"ChangeType\":"
+                        + "\"CreateProduct\",\"Entity\":{\"Type\":\"SaaSProduct@1.0\",\"Identifier\":\"@1\"},"
+                        + "\"DetailsDocument\":{}}],\"ChangeSetTags\":[{\"Key\":\"team\",\"Value\":\"" + team + "\"}]}")
+                .post("/StartChangeSet").then().statusCode(200).extract().path("ChangeSetId");
+    }
+
+    /** The id of the product a change set creates, read back as the account's admin once the change set is applied. */
+    private String marketplaceEntity(String changeSet) {
+        String arn = adminOf("aws-marketplace").get("/DescribeChangeSet?catalog=AWSMarketplace&changeSetId=" + changeSet)
+                .then().statusCode(200).extract().path("ChangeSet[0].EntityArn");
+        String id = arn.substring(arn.lastIndexOf('/') + 1);
+        adminOf("aws-marketplace").get("/DescribeEntity?catalog=AWSMarketplace&entityId=" + id).then().statusCode(200);
+        return id;
+    }
+
     /** Creates an MSK configuration as the admin, removed afterwards, and returns its ARN. */
     private String mskConfiguration(String name) {
         String arn = adminOf("kafka").body(mskConfigurationBody("\"name\":\"" + name + "\""))

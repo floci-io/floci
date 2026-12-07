@@ -16,6 +16,23 @@
     "appsync:CreateGraphqlApi": [
       "appsync:Visibility"
     ],
+    "aws-marketplace:ListAgreementCancellationRequests": [
+      "aws-marketplace:AgreementType",
+      "aws-marketplace:PartyType"
+    ],
+    "aws-marketplace:ListAgreementCharges": [
+      "aws-marketplace:AgreementType"
+    ],
+    "aws-marketplace:ListAgreementPaymentRequests": [
+      "aws-marketplace:AgreementType",
+      "aws-marketplace:PartyType"
+    ],
+    "aws-marketplace:ListBillingAdjustmentRequests": [
+      "aws-marketplace:AgreementType"
+    ],
+    "aws-marketplace:StartChangeSet": [
+      "aws-marketplace:Intent"
+    ],
     "backup:AssociateBackupVaultMpaApprovalTeam": [
       "backup:MpaApprovalTeamArn"
     ],
@@ -1273,6 +1290,15 @@
     "appsync:Visibility": [
       "String"
     ],
+    "aws-marketplace:AgreementType": [
+      "ArrayOfString"
+    ],
+    "aws-marketplace:Intent": [
+      "String"
+    ],
+    "aws-marketplace:PartyType": [
+      "String"
+    ],
     "backup:ChangeableForDays": [
       "Numeric"
     ],
@@ -1981,6 +2007,37 @@
     "appsync:CreateGraphqlApi": {
       "appsync:Visibility": [
         "visibility"
+      ]
+    },
+    "aws-marketplace:ListAgreementCancellationRequests": {
+      "aws-marketplace:AgreementType": [
+        "agreementType"
+      ],
+      "aws-marketplace:PartyType": [
+        "partyType"
+      ]
+    },
+    "aws-marketplace:ListAgreementCharges": {
+      "aws-marketplace:AgreementType": [
+        "agreementType"
+      ]
+    },
+    "aws-marketplace:ListAgreementPaymentRequests": {
+      "aws-marketplace:AgreementType": [
+        "agreementType"
+      ],
+      "aws-marketplace:PartyType": [
+        "partyType"
+      ]
+    },
+    "aws-marketplace:ListBillingAdjustmentRequests": {
+      "aws-marketplace:AgreementType": [
+        "agreementType"
+      ]
+    },
+    "aws-marketplace:StartChangeSet": {
+      "aws-marketplace:Intent": [
+        "Intent"
       ]
     },
     "backup:AssociateBackupVaultMpaApprovalTeam": {
@@ -4235,6 +4292,23 @@
     "appsync:CreateGraphqlApi": {
       "visibility": "GraphQLApiVisibility"
     },
+    "aws-marketplace:ListAgreementCancellationRequests": {
+      "agreementType": "AgreementType",
+      "partyType": "PartyType"
+    },
+    "aws-marketplace:ListAgreementCharges": {
+      "agreementType": "AgreementType"
+    },
+    "aws-marketplace:ListAgreementPaymentRequests": {
+      "agreementType": "AgreementType",
+      "partyType": "PartyType"
+    },
+    "aws-marketplace:ListBillingAdjustmentRequests": {
+      "agreementType": "AgreementType"
+    },
+    "aws-marketplace:StartChangeSet": {
+      "Intent": "Intent"
+    },
     "backup:AssociateBackupVaultMpaApprovalTeam": {
       "MpaApprovalTeamArn": "ARN"
     },
@@ -5432,6 +5506,23 @@
     "appsync:CreateGraphqlApi": {
       "visibility": "string"
     },
+    "aws-marketplace:ListAgreementCancellationRequests": {
+      "agreementType": "string",
+      "partyType": "string"
+    },
+    "aws-marketplace:ListAgreementCharges": {
+      "agreementType": "string"
+    },
+    "aws-marketplace:ListAgreementPaymentRequests": {
+      "agreementType": "string",
+      "partyType": "string"
+    },
+    "aws-marketplace:ListBillingAdjustmentRequests": {
+      "agreementType": "string"
+    },
+    "aws-marketplace:StartChangeSet": {
+      "Intent": "string"
+    },
     "backup:AssociateBackupVaultMpaApprovalTeam": {
       "MpaApprovalTeamArn": "string"
     },
@@ -6622,6 +6713,11 @@
     "acm:RequestCertificate": "json",
     "acm:UpdateCertificateOptions": "json",
     "appsync:CreateGraphqlApi": "rest-json",
+    "aws-marketplace:ListAgreementCancellationRequests": "smithy-rpc-v2-cbor",
+    "aws-marketplace:ListAgreementCharges": "smithy-rpc-v2-cbor",
+    "aws-marketplace:ListAgreementPaymentRequests": "smithy-rpc-v2-cbor",
+    "aws-marketplace:ListBillingAdjustmentRequests": "smithy-rpc-v2-cbor",
+    "aws-marketplace:StartChangeSet": "rest-json",
     "backup:AssociateBackupVaultMpaApprovalTeam": "rest-json",
     "backup:CreateLogicallyAirGappedBackupVault": "rest-json",
     "backup:CreateReportPlan": "rest-json",
