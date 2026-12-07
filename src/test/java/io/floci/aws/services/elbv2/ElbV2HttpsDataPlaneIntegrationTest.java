@@ -31,7 +31,6 @@ import org.junit.jupiter.api.TestMethodOrder;
 
 import javax.net.ssl.SSLContext;
 import javax.net.ssl.SSLHandshakeException;
-import javax.net.ssl.SSLParameters;
 import javax.net.ssl.SSLSession;
 import javax.net.ssl.SSLSocket;
 import javax.net.ssl.TrustManagerFactory;
@@ -1714,28 +1713,7 @@ class ElbV2HttpsDataPlaneIntegrationTest {
     }
 
     private static SSLSocket openTlsConnection(String host, int port, Certificate... certificates) throws Exception {
-        SSLContext context = trustedContext(certificates);
-        Socket transport = new Socket();
-        try {
-            transport.connect(new InetSocketAddress("127.0.0.1", port), 2000);
-            SSLSocket socket = (SSLSocket) context.getSocketFactory().createSocket(transport, host, port, true);
-            try {
-                socket.setSoTimeout(2000);
-                SSLParameters parameters = socket.getSSLParameters();
-                parameters.setEndpointIdentificationAlgorithm("HTTPS");
-                socket.setSSLParameters(parameters);
-                socket.startHandshake();
-                return socket;
-            } catch (Exception failure) {
-                try (socket) {
-                    throw failure;
-                }
-            }
-        } catch (Exception failure) {
-            try (transport) {
-                throw failure;
-            }
-        }
+        return ElbV2TlsReadiness.openTlsConnection(trustedContext(certificates), host, port, 2000, "HTTPS");
     }
 
     private static HttpResult request(Socket socket, String host) throws IOException {

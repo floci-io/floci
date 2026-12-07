@@ -392,24 +392,7 @@ class ElbV2AccessLogsIntegrationTest {
         trust.init(trustStore);
         SSLContext context = SSLContext.getInstance("TLS");
         context.init(null, trust.getTrustManagers(), null);
-        Socket transport = new Socket();
-        try {
-            transport.connect(new InetSocketAddress("127.0.0.1", port), 5_000);
-            SSLSocket socket = (SSLSocket) context.getSocketFactory().createSocket(transport, host, port, true);
-            try {
-                socket.setSoTimeout(5_000);
-                socket.startHandshake();
-                return socket;
-            } catch (Exception failure) {
-                try (socket) {
-                    throw failure;
-                }
-            }
-        } catch (Exception failure) {
-            try (transport) {
-                throw failure;
-            }
-        }
+        return ElbV2TlsReadiness.openTlsConnection(context, host, port, 5_000, null);
     }
 
     private static SSLSession tlsExchange(SSLSocket socket, String host, String path) throws IOException {

@@ -73,11 +73,14 @@ class ElbV2TlsReadinessTest {
     }
 
     @Test
-    void permanentlyResetConnectionStillTimesOut() {
-        assertThrows(ConditionTimeoutException.class, () -> ElbV2TlsReadiness.await(
-                Duration.ofMillis(350), () -> ElbV2TlsReadiness.connect(() -> {
-                    throw new SocketException("Connection reset by peer");
-                })));
+    void connectionResetIsRetryableOnlyDuringSetup() {
+        IOException failure = new SocketException("Connection reset by peer");
+        Exception classified = assertThrows(IOException.class, () -> ElbV2TlsReadiness.connect(() -> {
+            throw failure;
+        }));
+        assertSame(failure, classified.getCause());
+        assertTrue(ElbV2TlsReadiness.isRetryable(classified));
+        assertFalse(ElbV2TlsReadiness.isRetryable(failure));
     }
 
     @Test
@@ -110,11 +113,14 @@ class ElbV2TlsReadinessTest {
     }
 
     @Test
-    void permanentlyNonTlsBackendStillTimesOut() {
-        assertThrows(ConditionTimeoutException.class, () -> ElbV2TlsReadiness.await(
-                Duration.ofMillis(350), () -> ElbV2TlsReadiness.connect(() -> {
-                    throw new SSLException("Unrecognized SSL message, plaintext connection?");
-                })));
+    void nonTlsBackendIsRetryableOnlyDuringSetup() {
+        IOException failure = new SSLException("Unrecognized SSL message, plaintext connection?");
+        Exception classified = assertThrows(IOException.class, () -> ElbV2TlsReadiness.connect(() -> {
+            throw failure;
+        }));
+        assertSame(failure, classified.getCause());
+        assertTrue(ElbV2TlsReadiness.isRetryable(classified));
+        assertFalse(ElbV2TlsReadiness.isRetryable(failure));
     }
 
     @Test
