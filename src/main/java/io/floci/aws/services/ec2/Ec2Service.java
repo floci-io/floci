@@ -8564,14 +8564,19 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
      * before anything is deleted.
      */
     public List<VpcEndpoint> deleteVpcEndpoints(String region, List<String> endpointIds) {
-        for (String endpointId : endpointIds) {
-            getRequiredVpcEndpoint(region, endpointId);
+        ensureDefaultResources(region);
+        // Checked and deleted under one hold of the topology lock, which every endpoint deletion takes first, so a
+        // concurrent one can't remove an endpoint between the check and the deletion and leave the rest deleted.
+        synchronized (attachmentTopologyLock(region)) {
+            for (String endpointId : endpointIds) {
+                getRequiredVpcEndpoint(region, endpointId);
+            }
+            VpcEndpointDeletion deletion = deleteEachVpcEndpoint(region, endpointIds);
+            if (!deletion.notFound().isEmpty()) {
+                throw vpcEndpointNotFound(deletion.notFound().getFirst());
+            }
+            return deletion.deleted();
         }
-        VpcEndpointDeletion deletion = deleteEachVpcEndpoint(region, endpointIds);
-        if (!deletion.notFound().isEmpty()) {
-            throw vpcEndpointNotFound(deletion.notFound().getFirst());
-        }
-        return deletion.deleted();
     }
 
     /** The endpoints a {@code DeleteVpcEndpoints} request deleted, and the IDs it named that don't exist. */

@@ -1120,6 +1120,41 @@ class Ec2SecurityGroupPublicationRaceTest {
         }
     }
 
+    @Test
+    void strictEndpointDeletionHoldsOffAConcurrentDeletionFromItsCheckToItsDeletion() throws Exception {
+        TestStores factory = new TestStores();
+        Ec2Service service = service(factory);
+        String region = "us-east-1";
+        String vpc = service.createVpc(region, "10.0.0.0/16", false).getVpcId();
+        String group = service.createSecurityGroup(region, "endpoint-strict", "endpoint", vpc).getGroupId();
+        String first = createEndpoint(service, region, vpc, group).getVpcEndpointId();
+        String second = createEndpoint(service, region, vpc, group).getVpcEndpointId();
+        factory.endpoints.parkNextRead();
+        ExecutorService executor = Executors.newFixedThreadPool(2);
+        try {
+            Future<List<VpcEndpoint>> strict = executor.submit(
+                    () -> service.deleteVpcEndpoints(region, List.of(first, second)));
+            assertTrue(factory.endpoints.awaitParked());
+            AtomicReference<Thread> competingThread = new AtomicReference<>();
+            Future<Ec2Service.VpcEndpointDeletion> competing = executor.submit(() -> {
+                competingThread.set(Thread.currentThread());
+                return service.deleteEachVpcEndpoint(region, List.of(first));
+            });
+            awaitBlockedOrDone(competingThread, competing);
+            // The competing deletion waits for the strict one, which has found both and deletes both; without the
+            // shared hold it removes the first in between, and the strict call deletes the second, then fails.
+            assertFalse(competing.isDone());
+            factory.endpoints.release();
+            assertEquals(List.of(first, second), strict.get(5, TimeUnit.SECONDS).stream()
+                    .map(VpcEndpoint::getVpcEndpointId).toList());
+            assertEquals(List.of(first), competing.get(5, TimeUnit.SECONDS).notFound());
+        } finally {
+            factory.endpoints.release();
+            executor.shutdownNow();
+            assertTrue(executor.awaitTermination(5, TimeUnit.SECONDS));
+        }
+    }
+
     private static Future<AwsException> deleteGroup(ExecutorService executor, AtomicReference<Thread> deletingThread,
                                                    Ec2Service service, String region, String group) {
         return executor.submit(() -> {

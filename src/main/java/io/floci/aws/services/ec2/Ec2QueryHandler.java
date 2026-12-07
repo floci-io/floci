@@ -3717,7 +3717,10 @@ public class Ec2QueryHandler {
         // An unknown or malformed endpoint goes under unsuccessful while the others are deleted, as AWS answers it
         // (measured in us-east-1, with this code; its message varies between two wordings).
         XmlBuilder unsuccessful = new XmlBuilder();
-        for (String endpointId : service.deleteEachVpcEndpoint(region, endpointIds).notFound()) {
+        for (String notFound : service.deleteEachVpcEndpoint(region, endpointIds).notFound()) {
+            // The ID is echoed as the request gave it, a character XML 1.0 can't carry replaced, so the response
+            // stays readable after the others were deleted.
+            String endpointId = XmlBuilder.cleaned(notFound);
             unsuccessful.start("item")
                     .start("error")
                     .elem("code", "InvalidVpcEndpoint.NotFound")

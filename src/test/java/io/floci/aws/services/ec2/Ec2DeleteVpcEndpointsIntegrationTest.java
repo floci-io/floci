@@ -42,6 +42,19 @@ class Ec2DeleteVpcEndpointsIntegrationTest {
     }
 
     @Test
+    void anUnknownIdXmlCannotCarryStillGivesAReadableAnswerAndTheOthersAreDeleted() {
+        String vpc = ec2("CreateVpc", "CidrBlock", "10.91.0.0/16").getString("CreateVpcResponse.vpc.vpcId");
+        String endpoint = createEndpoint(vpc);
+
+        XmlPath answer = ec2("DeleteVpcEndpoints", "VpcEndpointId.1", "vpce-\u0001bad", "VpcEndpointId.2", endpoint);
+
+        assertEquals("vpce-\uFFFDbad", answer.getString(UNSUCCESSFUL + ".resourceId"));
+        assertEquals("The Vpc Endpoint Id 'vpce-\uFFFDbad' does not exist",
+                answer.getString(UNSUCCESSFUL + ".error.message"));
+        assertEquals(List.of(), endpointsOf(vpc));
+    }
+
+    @Test
     void anEndpointNamedTwiceIsDeletedOnceAndNotReported() {
         String vpc = ec2("CreateVpc", "CidrBlock", "10.91.0.0/16").getString("CreateVpcResponse.vpc.vpcId");
         String endpoint = createEndpoint(vpc);
