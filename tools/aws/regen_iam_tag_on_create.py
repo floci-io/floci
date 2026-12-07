@@ -148,7 +148,7 @@ NAMESPACES = (
     "elasticfilesystem",
     "elasticloadbalancing", "elasticmapreduce", "emr-containers", "emr-serverless", "es", "events", "firehose", "fis", "globalaccelerator",
     "glue",
-    "guardduty", "iam", "inspector2", "kafka", "kinesis", "kinesisanalytics", "kinesisvideo", "kms", "lambda", "lightsail", "logs", "macie2", "memorydb",
+    "guardduty", "iam", "inspector2", "iot", "kafka", "kinesis", "kinesisanalytics", "kinesisvideo", "kms", "lambda", "lightsail", "logs", "macie2", "memorydb",
     "mq", "network-firewall", "oam", "observabilityadmin", "organizations", "payment-cryptography", "pipes", "ram",
     "rds",
     "redshift",
@@ -167,7 +167,6 @@ NOT_COVERED = {
     "batch": "CreateComputeEnvironment is checked as batch:TagResource or batch:SetCapacityTags, and nothing says "
              "which of its tag members each is for",
     "cloudfront": "its creation tags are a Tags structure holding Items, which this file does not read yet",
-    "iot": _NO_ROUTES,
     "quicksight": "metadata-only REST subset; creation-tag IAM authorization is not implemented",
     "s3": "authorized by route; S3 checks s3:PutObjectTagging for an object it creates with tags itself",
     "servicecatalog": "its operations that tag are AppRegistry's, whose REST routes no rule maps yet",

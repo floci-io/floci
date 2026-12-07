@@ -78,7 +78,9 @@ import java.util.Optional;
  * configuration recorder or conformance pack a name names, whose id it minted; Transcribe, for the tags of a
  * transcription job or a vocabulary; Amazon MSK, for the tags of a cluster; Amazon MWAA, for the tags of an
  * environment; CloudWatch RUM, for the tags of an app monitor; Amazon AppIntegrations, for the data integration a
- * name names, whose id it minted, and the tags of an event integration or a data integration); looked up lazily
+ * name names, whose id it minted, and the tags of an event integration or a data integration; AWS IoT, for the tags
+ * of a policy, a topic rule, an authorizer, a domain configuration, a package or a package version, and the domain
+ * configuration a name names, whose id it minted); looked up lazily
  * by {@code ResourceArnBuilder} and {@code IamConditionContextResolver} through {@code Instance<StoredResourceArns>}
  * for the namespace a request or an ARN is of, so IAM never depends on that service directly.</p>
  *

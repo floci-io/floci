@@ -73,7 +73,7 @@ MODELS: tuple[str, ...] = (
     "appsync", "backup", "batch", "bedrock", "bedrock-agent", "bedrock-agentcore", "bedrock-agentcore-control",
     "bedrock-runtime", "cloudfront", "cloudfront-keyvaluestore", "codeartifact", "codeguru-reviewer", "connect",
     "controlcatalog", "controltower", "detective", "dlm", "dsql", "efs", "eks", "emr-containers", "emr-serverless",
-    "es", "fis", "guardduty", "inspector2", "kafka", "kinesisvideo", "lakeformation", "lambda", "lambda-core",
+    "es", "fis", "guardduty", "inspector2", "iot", "kafka", "kinesisvideo", "lakeformation", "lambda", "lambda-core",
     "lambda-microvms", "lambda-web", "macie2", "mq", "mwaa", "oam", "observabilityadmin", "opensearch",
     "payment-cryptography-data", "pinpoint-email", "pipes", "quicksight", "ram", "rds-data", "resource-explorer-2",
     "resource-groups", "route53", "rum", "s3", "s3control", "s3tables", "s3vectors", "scheduler", "securityhub",

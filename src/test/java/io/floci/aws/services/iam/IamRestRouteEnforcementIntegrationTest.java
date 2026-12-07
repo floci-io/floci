@@ -2496,6 +2496,84 @@ class IamRestRouteEnforcementIntegrationTest {
         cleanup.register(() -> adminOf("kafka").delete("/v1/clusters/{arn}", taggedCluster));
     }
 
+    /**
+     * An IoT route is checked on the resource its path names, read by the generated table: with no grant a policy's
+     * read is refused, a grant on one policy reads it and refuses another, an {@code aws:ResourceTag} condition reads
+     * the tags IoT holds on a topic rule, a domain configuration a request names by its name alone is checked on the
+     * ARN IoT minted for it, and a topic rule whose action names a role needs {@code iam:PassRole} on that role, its
+     * payload sent as the body or wrapped under {@code topicRulePayload}.
+     */
+    @Test
+    void anIotRouteIsCheckedOnTheResourceItsPathNames() {
+        String user = user("route-iot");
+        String iot = "arn:aws:iot:us-east-1:" + ACCOUNT + ":";
+        String mine = iotPolicy("route_iot_" + suffix());
+        String other = iotPolicy("route_iot_other_" + suffix());
+
+        refused(as(user, "iot").get("/policies/{name}", mine).then(), "iot:GetPolicy");
+        policy(user, allow("iot:GetPolicy", iot + "policy/" + mine));
+        as(user, "iot").get("/policies/{name}", mine).then().statusCode(200);
+        refused(as(user, "iot").get("/policies/{name}", other).then(), "iot:GetPolicy");
+
+        String data = iotRule("route_iot_data_" + suffix(), "data");
+        String web = iotRule("route_iot_web_" + suffix(), "web");
+        policy(user, "{\"Effect\":\"Allow\",\"Action\":\"iot:GetTopicRule\",\"Resource\":\"*\","
+                + "\"Condition\":{\"StringEquals\":{\"aws:ResourceTag/team\":\"data\"}}}");
+        as(user, "iot").get("/rules/{name}", data).then().statusCode(200);
+        refused(as(user, "iot").get("/rules/{name}", web).then(), "iot:GetTopicRule");
+
+        // DescribeDomainConfiguration names a configuration by its name alone; its ARN carries an id IoT mints.
+        String configuration = "route-iot-" + suffix();
+        String configurationArn = adminOf("iot").body("{}").post("/domainConfigurations/{name}", configuration)
+                .then().statusCode(200).extract().path("domainConfigurationArn");
+        cleanup.register(() -> {
+            adminOf("iot").body("{\"domainConfigurationStatus\":\"DISABLED\"}")
+                    .put("/domainConfigurations/{name}", configuration);
+            adminOf("iot").delete("/domainConfigurations/{name}", configuration);
+        });
+        policy(user, allow("iot:DescribeDomainConfiguration", configurationArn));
+        as(user, "iot").get("/domainConfigurations/{name}", configuration).then().statusCode(200);
+        policy(user, allow("iot:DescribeDomainConfiguration", iot + "domainconfiguration/" + configuration + "/other"));
+        refused(as(user, "iot").get("/domainConfigurations/{name}", configuration).then(),
+                "iot:DescribeDomainConfiguration");
+
+        // A topic rule's republish action names the role IoT assumes, passed to IoT, read from the payload however
+        // the body carries it.
+        String role = "arn:aws:iam::" + ACCOUNT + ":role/route-iot-rule";
+        String payload = "{\"sql\":\"SELECT * FROM 'route/iot'\",\"actions\":[{\"republish\":{\"roleArn\":\"" + role
+                + "\",\"topic\":\"route/out\"}}]}";
+        String wrapped = "{\"topicRulePayload\":" + payload + "}";
+        String create = allow("iot:CreateTopicRule", "*");
+        policy(user, create);
+        for (String body : List.of(payload, wrapped)) {
+            as(user, "iot").body(body).post("/rules/{name}", "route_iot_role_" + suffix()).then().statusCode(403)
+                    .body(containsString("iam:PassRole"));
+        }
+        policy(user, create + "," + allow("iam:PassRole", role));
+        String rule = "route_iot_role_" + suffix();
+        as(user, "iot").body(wrapped).post("/rules/{name}", rule).then().statusCode(200);
+        cleanup.register(() -> adminOf("iot").delete("/rules/{name}", rule));
+    }
+
+    /** Creates an IoT policy as the account's admin, removed afterwards, and returns its name. */
+    private String iotPolicy(String name) {
+        adminOf("iot").body("{\"policyDocument\":\"{\\\"Version\\\":\\\"2012-10-17\\\",\\\"Statement\\\":[{"
+                        + "\\\"Effect\\\":\\\"Allow\\\",\\\"Action\\\":\\\"iot:Connect\\\",\\\"Resource\\\":\\\"*\\\"}]}\"}")
+                .post("/policies/{name}", name).then().statusCode(200);
+        cleanup.register(() -> adminOf("iot").delete("/policies/{name}", name));
+        return name;
+    }
+
+    /** Creates an IoT topic rule as the account's admin, tagged with {@code team}, removed afterwards; its name. */
+    private String iotRule(String name, String team) {
+        String arn = adminOf("iot").body("{\"sql\":\"SELECT * FROM 'route/iot'\",\"actions\":[]}")
+                .post("/rules/{name}", name).then().statusCode(200).extract().path("ruleArn");
+        cleanup.register(() -> adminOf("iot").delete("/rules/{name}", name));
+        adminOf("iot").body("{\"resourceArn\":\"" + arn + "\",\"tags\":[{\"Key\":\"team\",\"Value\":\"" + team + "\"}]}")
+                .post("/tags").then().statusCode(200);
+        return name;
+    }
+
     /** Creates an MSK configuration as the admin, removed afterwards, and returns its ARN. */
     private String mskConfiguration(String name) {
         String arn = adminOf("kafka").body(mskConfigurationBody("\"name\":\"" + name + "\""))

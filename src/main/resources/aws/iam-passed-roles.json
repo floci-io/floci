@@ -1,7 +1,7 @@
 {
-  "_source": {"generator": "tools/aws/regen_iam_passed_roles.py", "reference": "https://servicereference.us-east-1.amazonaws.com/", "botocore": "botocore 1.44.18 (installed package)", "retrieved": "2026-12-06", "note": "make iam-passed-roles-check re-derives every member from botocore; make iam-passed-roles-verify checks every operation against AWS."},
-  "namespaces": {"access-analyzer": ["accessanalyzer"], "airflow": ["mwaa"], "apigateway": ["apigateway", "apigatewayv2"], "appconfig": ["appconfig"], "application-autoscaling": ["application-autoscaling"], "appsync": ["appsync"], "aps": ["amp"], "athena": ["athena"], "autoscaling": ["autoscaling"], "backup": ["backup"], "batch": ["batch"], "bedrock": ["bedrock", "bedrock-agent"], "bedrock-agentcore": ["bedrock-agentcore", "bedrock-agentcore-control"], "budgets": ["budgets"], "cloudformation": ["cloudcontrol", "cloudformation"], "cloudfront": ["cloudfront"], "cloudtrail": ["cloudtrail"], "cloudwatch": ["cloudwatch", "cloudwatchomni"], "codebuild": ["codebuild"], "codedeploy": ["codedeploy"], "codepipeline": ["codepipeline"], "cognito-identity": ["cognito-identity"], "cognito-idp": ["cognito-idp"], "comprehend": ["comprehend"], "config": ["config"], "datasync": ["datasync"], "dlm": ["dlm"], "dms": ["dms"], "dsql": ["dsql"], "ec2": ["ec2"], "ecr": ["ecr"], "ecs": ["ecs"], "eks": ["eks"], "elasticfilesystem": ["efs"], "elasticloadbalancing": ["elb-proxy"], "elasticmapreduce": ["emr"], "emr-containers": ["emr-containers"], "emr-serverless": ["emr-serverless"], "es": ["es", "opensearch"], "events": ["eventbridgev2", "events"], "firehose": ["firehose"], "fis": ["fis"], "glue": ["glue"], "guardduty": ["guardduty"], "iam": ["iam"], "kafka": ["kafka"], "kinesis": ["kinesis"], "kinesisanalytics": ["kinesisanalytics", "kinesisanalyticsv2"], "lambda": ["lambda", "lambda-core", "lambda-microvms", "lambda-web"], "logs": ["logs"], "macie2": ["macie2"], "mq": ["mq"], "observabilityadmin": ["observabilityadmin"], "pipes": ["pipes"], "rds": ["docdb", "neptune", "rds"], "redshift": ["redshift"], "redshift-serverless": ["redshift-serverless"], "rekognition": ["rekognition"], "resource-groups": ["resource-groups"], "rum": ["rum"], "s3": ["s3", "s3control"], "s3tables": ["s3tables"], "sagemaker": ["sagemaker"], "scheduler": ["scheduler"], "secretsmanager": ["secretsmanager"], "servicecatalog": ["servicecatalog"], "ses": ["mailmanager", "pinpoint-email", "ses", "sesv2"], "sns": ["sns"], "ssm": ["ssm"], "states": ["stepfunctions"], "swf": ["swf"], "textract": ["textract"], "transcribe": ["transcribe"], "transfer": ["transfer"], "translate": ["translate"], "wafv2": ["wafv2"]},
-  "notCovered": {"aws-marketplace": "REST routes no rule maps yet", "iot": "REST routes no rule maps yet", "quicksight": "metadata-only REST subset; role passing and iam:PassRole checks are not implemented"},
+  "_source": {"generator": "tools/aws/regen_iam_passed_roles.py", "reference": "https://servicereference.us-east-1.amazonaws.com/", "botocore": "botocore 1.44.18 (local/aws/botocore)", "retrieved": "2026-12-07", "note": "make iam-passed-roles-check re-derives every member from botocore; make iam-passed-roles-verify checks every operation against AWS."},
+  "namespaces": {"access-analyzer": ["accessanalyzer"], "airflow": ["mwaa"], "apigateway": ["apigateway", "apigatewayv2"], "appconfig": ["appconfig"], "application-autoscaling": ["application-autoscaling"], "appsync": ["appsync"], "aps": ["amp"], "athena": ["athena"], "autoscaling": ["autoscaling"], "backup": ["backup"], "batch": ["batch"], "bedrock": ["bedrock", "bedrock-agent"], "bedrock-agentcore": ["bedrock-agentcore", "bedrock-agentcore-control"], "budgets": ["budgets"], "cloudformation": ["cloudcontrol", "cloudformation"], "cloudfront": ["cloudfront"], "cloudtrail": ["cloudtrail"], "cloudwatch": ["cloudwatch", "cloudwatchomni"], "codebuild": ["codebuild"], "codedeploy": ["codedeploy"], "codepipeline": ["codepipeline"], "cognito-identity": ["cognito-identity"], "cognito-idp": ["cognito-idp"], "comprehend": ["comprehend"], "config": ["config"], "datasync": ["datasync"], "dlm": ["dlm"], "dms": ["dms"], "dsql": ["dsql"], "ec2": ["ec2"], "ecr": ["ecr"], "ecs": ["ecs"], "eks": ["eks"], "elasticfilesystem": ["efs"], "elasticloadbalancing": ["elb-proxy"], "elasticmapreduce": ["emr"], "emr-containers": ["emr-containers"], "emr-serverless": ["emr-serverless"], "es": ["es", "opensearch"], "events": ["eventbridgev2", "events"], "firehose": ["firehose"], "fis": ["fis"], "glue": ["glue"], "guardduty": ["guardduty"], "iam": ["iam"], "iot": ["iot"], "kafka": ["kafka"], "kinesis": ["kinesis"], "kinesisanalytics": ["kinesisanalytics", "kinesisanalyticsv2"], "lambda": ["lambda", "lambda-core", "lambda-microvms", "lambda-web"], "logs": ["logs"], "macie2": ["macie2"], "mq": ["mq"], "observabilityadmin": ["observabilityadmin"], "pipes": ["pipes"], "rds": ["docdb", "neptune", "rds"], "redshift": ["redshift"], "redshift-serverless": ["redshift-serverless"], "rekognition": ["rekognition"], "resource-groups": ["resource-groups"], "rum": ["rum"], "s3": ["s3", "s3control"], "s3tables": ["s3tables"], "sagemaker": ["sagemaker"], "scheduler": ["scheduler"], "secretsmanager": ["secretsmanager"], "servicecatalog": ["servicecatalog"], "ses": ["mailmanager", "pinpoint-email", "ses", "sesv2"], "sns": ["sns"], "ssm": ["ssm"], "states": ["stepfunctions"], "swf": ["swf"], "textract": ["textract"], "transcribe": ["transcribe"], "transfer": ["transfer"], "translate": ["translate"], "wafv2": ["wafv2"]},
+  "notCovered": {"aws-marketplace": "REST routes no rule maps yet", "quicksight": "metadata-only REST subset; role passing and iam:PassRole checks are not implemented"},
   "otherNamespaces": ["agent-registry", "aidevops", "aiops", "airflow-serverless", "amplify", "amplifygen3", "aoss", "appflow", "appmesh", "apprunner", "appstream", "arc-region-switch", "assurance", "backup-external", "backup-gateway", "backup-search", "bcm-dashboards", "braket", "chatbot", "chime", "cleanrooms", "cleanrooms-ml", "codeconnections", "codestar-connections", "cognito-sync", "comprehendmedical", "continuum", "databrew", "dataexchange", "datapipeline", "datazone", "dax", "deadline", "devicefarm", "elemental-inference", "entityresolution", "fms", "forecast", "frauddetector", "gamelift", "gameliftstreams", "geo", "grafana", "greengrass", "groundstation", "health-agent", "healthlake", "imagebuilder", "iotdeviceadvisor", "iotfleetwise", "iotmanagedintegrations", "iotsitewise", "iottwinmaker", "iotwireless", "kafkaconnect", "kendra", "lex", "lookoutequipment", "m2", "machinelearning", "mediaconnect", "mediaconvert", "medialive", "mediapackage", "mediapackage-vod", "mediapackagev2", "mediastore", "medical-imaging", "mobiletargeting", "neptune-graph", "odb", "omics", "opensearch", "osis", "partnercentral", "pcs", "personalize", "profile", "proton", "qbusiness", "repostspace", "resiliencehub", "rolesanywhere", "s3files", "sagemaker-geospatial", "securityagent", "securitylake", "shield", "sms-voice", "snowball", "social-messaging", "ssm-incidents", "ssm-quicksetup", "storagegateway", "supportapp", "synthetics", "timestream", "voiceid", "wellarchitected", "wisdom", "workmail", "workspaces"],
   "operations": {
     "access-analyzer:StartPolicyGeneration": {"passedTo": ["access-analyzer"], "roles": [
@@ -1092,6 +1092,169 @@
     ]},
     "iam:AddRoleToInstanceProfile": {"passedTo": ["ec2"], "roles": [
       {"member": "RoleName", "passedTo": "ec2", "byName": true}
+    ]},
+    "iot:CreateCommand": {"passedTo": ["iot"], "roles": [
+      {"member": "roleArn", "passedTo": "iot"}
+    ]},
+    "iot:CreateJob": {"passedTo": ["iot"], "roles": [
+      {"member": "presignedUrlConfig.roleArn", "passedTo": "iot"}
+    ]},
+    "iot:CreateJobTemplate": {"passedTo": ["iot"], "roles": [
+      {"member": "presignedUrlConfig.roleArn", "passedTo": "iot"}
+    ]},
+    "iot:CreateMitigationAction": {"passedTo": ["iot"], "roles": [
+      {"member": "roleArn", "passedTo": "iot"}
+    ]},
+    "iot:CreateOTAUpdate": {"passedTo": ["iot"], "roles": [
+      {"member": "roleArn", "passedTo": "iot"}
+    ]},
+    "iot:CreateProvisioningTemplate": {"passedTo": ["iot"], "roles": [
+      {"member": "provisioningRoleArn", "passedTo": "iot"}
+    ]},
+    "iot:CreateRoleAlias": {"passedTo": ["iot"], "roles": [
+      {"member": "roleArn", "passedTo": "iot"}
+    ]},
+    "iot:CreateSecurityProfile": {"passedTo": ["iot"], "roles": [
+      {"member": "alertTargets{}.roleArn", "passedTo": "iot"},
+      {"member": "metricsExportConfig.roleArn", "passedTo": "iot"}
+    ]},
+    "iot:CreateStream": {"passedTo": ["iot"], "roles": [
+      {"member": "roleArn", "passedTo": "iot"}
+    ]},
+    "iot:CreateTopicRule": {"passedTo": ["iot"], "roles": [
+      {"member": "actions[].cloudwatchAlarm.roleArn", "passedTo": "iot"},
+      {"member": "actions[].cloudwatchLogs.roleArn", "passedTo": "iot"},
+      {"member": "actions[].cloudwatchMetric.roleArn", "passedTo": "iot"},
+      {"member": "actions[].dynamoDB.roleArn", "passedTo": "iot"},
+      {"member": "actions[].dynamoDBv2.roleArn", "passedTo": "iot"},
+      {"member": "actions[].elasticsearch.roleArn", "passedTo": "iot"},
+      {"member": "actions[].firehose.roleArn", "passedTo": "iot"},
+      {"member": "actions[].http.auth.sigv4.roleArn", "passedTo": "iot"},
+      {"member": "actions[].influxDB.roleArn", "passedTo": "iot"},
+      {"member": "actions[].iotAnalytics.roleArn", "passedTo": "iot"},
+      {"member": "actions[].iotEvents.roleArn", "passedTo": "iot"},
+      {"member": "actions[].iotSiteWise.roleArn", "passedTo": "iot"},
+      {"member": "actions[].kinesis.roleArn", "passedTo": "iot"},
+      {"member": "actions[].location.roleArn", "passedTo": "iot"},
+      {"member": "actions[].openSearch.roleArn", "passedTo": "iot"},
+      {"member": "actions[].republish.roleArn", "passedTo": "iot"},
+      {"member": "actions[].s3.roleArn", "passedTo": "iot"},
+      {"member": "actions[].sns.roleArn", "passedTo": "iot"},
+      {"member": "actions[].sqs.roleArn", "passedTo": "iot"},
+      {"member": "actions[].stepFunctions.roleArn", "passedTo": "iot"},
+      {"member": "actions[].timestream.roleArn", "passedTo": "iot"},
+      {"member": "errorAction.cloudwatchAlarm.roleArn", "passedTo": "iot"},
+      {"member": "errorAction.cloudwatchLogs.roleArn", "passedTo": "iot"},
+      {"member": "errorAction.cloudwatchMetric.roleArn", "passedTo": "iot"},
+      {"member": "errorAction.dynamoDB.roleArn", "passedTo": "iot"},
+      {"member": "errorAction.dynamoDBv2.roleArn", "passedTo": "iot"},
+      {"member": "errorAction.elasticsearch.roleArn", "passedTo": "iot"},
+      {"member": "errorAction.firehose.roleArn", "passedTo": "iot"},
+      {"member": "errorAction.http.auth.sigv4.roleArn", "passedTo": "iot"},
+      {"member": "errorAction.influxDB.roleArn", "passedTo": "iot"},
+      {"member": "errorAction.iotAnalytics.roleArn", "passedTo": "iot"},
+      {"member": "errorAction.iotEvents.roleArn", "passedTo": "iot"},
+      {"member": "errorAction.iotSiteWise.roleArn", "passedTo": "iot"},
+      {"member": "errorAction.kinesis.roleArn", "passedTo": "iot"},
+      {"member": "errorAction.location.roleArn", "passedTo": "iot"},
+      {"member": "errorAction.openSearch.roleArn", "passedTo": "iot"},
+      {"member": "errorAction.republish.roleArn", "passedTo": "iot"},
+      {"member": "errorAction.s3.roleArn", "passedTo": "iot"},
+      {"member": "errorAction.sns.roleArn", "passedTo": "iot"},
+      {"member": "errorAction.sqs.roleArn", "passedTo": "iot"},
+      {"member": "errorAction.stepFunctions.roleArn", "passedTo": "iot"},
+      {"member": "errorAction.timestream.roleArn", "passedTo": "iot"}
+    ]},
+    "iot:CreateTopicRuleDestination": {"passedTo": ["iot"], "roles": [
+      {"member": "destinationConfiguration.vpcConfiguration.roleArn", "passedTo": "iot"}
+    ]},
+    "iot:RegisterCACertificate": {"passedTo": ["iot"], "roles": [
+      {"member": "registrationConfig.roleArn", "passedTo": "iot"}
+    ]},
+    "iot:ReplaceTopicRule": {"passedTo": ["iot"], "roles": [
+      {"member": "actions[].cloudwatchAlarm.roleArn", "passedTo": "iot"},
+      {"member": "actions[].cloudwatchLogs.roleArn", "passedTo": "iot"},
+      {"member": "actions[].cloudwatchMetric.roleArn", "passedTo": "iot"},
+      {"member": "actions[].dynamoDB.roleArn", "passedTo": "iot"},
+      {"member": "actions[].dynamoDBv2.roleArn", "passedTo": "iot"},
+      {"member": "actions[].elasticsearch.roleArn", "passedTo": "iot"},
+      {"member": "actions[].firehose.roleArn", "passedTo": "iot"},
+      {"member": "actions[].http.auth.sigv4.roleArn", "passedTo": "iot"},
+      {"member": "actions[].influxDB.roleArn", "passedTo": "iot"},
+      {"member": "actions[].iotAnalytics.roleArn", "passedTo": "iot"},
+      {"member": "actions[].iotEvents.roleArn", "passedTo": "iot"},
+      {"member": "actions[].iotSiteWise.roleArn", "passedTo": "iot"},
+      {"member": "actions[].kinesis.roleArn", "passedTo": "iot"},
+      {"member": "actions[].location.roleArn", "passedTo": "iot"},
+      {"member": "actions[].openSearch.roleArn", "passedTo": "iot"},
+      {"member": "actions[].republish.roleArn", "passedTo": "iot"},
+      {"member": "actions[].s3.roleArn", "passedTo": "iot"},
+      {"member": "actions[].sns.roleArn", "passedTo": "iot"},
+      {"member": "actions[].sqs.roleArn", "passedTo": "iot"},
+      {"member": "actions[].stepFunctions.roleArn", "passedTo": "iot"},
+      {"member": "actions[].timestream.roleArn", "passedTo": "iot"},
+      {"member": "errorAction.cloudwatchAlarm.roleArn", "passedTo": "iot"},
+      {"member": "errorAction.cloudwatchLogs.roleArn", "passedTo": "iot"},
+      {"member": "errorAction.cloudwatchMetric.roleArn", "passedTo": "iot"},
+      {"member": "errorAction.dynamoDB.roleArn", "passedTo": "iot"},
+      {"member": "errorAction.dynamoDBv2.roleArn", "passedTo": "iot"},
+      {"member": "errorAction.elasticsearch.roleArn", "passedTo": "iot"},
+      {"member": "errorAction.firehose.roleArn", "passedTo": "iot"},
+      {"member": "errorAction.http.auth.sigv4.roleArn", "passedTo": "iot"},
+      {"member": "errorAction.influxDB.roleArn", "passedTo": "iot"},
+      {"member": "errorAction.iotAnalytics.roleArn", "passedTo": "iot"},
+      {"member": "errorAction.iotEvents.roleArn", "passedTo": "iot"},
+      {"member": "errorAction.iotSiteWise.roleArn", "passedTo": "iot"},
+      {"member": "errorAction.kinesis.roleArn", "passedTo": "iot"},
+      {"member": "errorAction.location.roleArn", "passedTo": "iot"},
+      {"member": "errorAction.openSearch.roleArn", "passedTo": "iot"},
+      {"member": "errorAction.republish.roleArn", "passedTo": "iot"},
+      {"member": "errorAction.s3.roleArn", "passedTo": "iot"},
+      {"member": "errorAction.sns.roleArn", "passedTo": "iot"},
+      {"member": "errorAction.sqs.roleArn", "passedTo": "iot"},
+      {"member": "errorAction.stepFunctions.roleArn", "passedTo": "iot"},
+      {"member": "errorAction.timestream.roleArn", "passedTo": "iot"}
+    ]},
+    "iot:SetLoggingOptions": {"passedTo": ["iot"], "roles": [
+      {"member": "roleArn", "passedTo": "iot"}
+    ]},
+    "iot:SetV2LoggingOptions": {"passedTo": ["iot"], "roles": [
+      {"member": "roleArn", "passedTo": "iot"}
+    ]},
+    "iot:StartThingRegistrationTask": {"passedTo": ["iot"], "roles": [
+      {"member": "roleArn", "passedTo": "iot"}
+    ]},
+    "iot:UpdateAccountAuditConfiguration": {"passedTo": ["iot"], "roles": [
+      {"member": "auditNotificationTargetConfigurations{}.roleArn", "passedTo": "iot"},
+      {"member": "roleArn", "passedTo": "iot"}
+    ]},
+    "iot:UpdateCACertificate": {"passedTo": ["iot"], "roles": [
+      {"member": "registrationConfig.roleArn", "passedTo": "iot"}
+    ]},
+    "iot:UpdateEncryptionConfiguration": {"passedTo": ["iot"], "roles": [
+      {"member": "kmsAccessRoleArn", "passedTo": "iot"}
+    ]},
+    "iot:UpdateJob": {"passedTo": ["iot"], "roles": [
+      {"member": "presignedUrlConfig.roleArn", "passedTo": "iot"}
+    ]},
+    "iot:UpdateMitigationAction": {"passedTo": ["iot"], "roles": [
+      {"member": "roleArn", "passedTo": "iot"}
+    ]},
+    "iot:UpdatePackageConfiguration": {"passedTo": ["iot"], "roles": [
+      {"member": "versionUpdateByJobsConfig.roleArn", "passedTo": "iot"}
+    ]},
+    "iot:UpdateProvisioningTemplate": {"passedTo": ["iot"], "roles": [
+      {"member": "provisioningRoleArn", "passedTo": "iot"}
+    ]},
+    "iot:UpdateRoleAlias": {"passedTo": ["iot"], "roles": [
+      {"member": "roleArn", "passedTo": "iot"}
+    ]},
+    "iot:UpdateSecurityProfile": {"passedTo": ["iot"], "roles": [
+      {"member": "alertTargets{}.roleArn", "passedTo": "iot"},
+      {"member": "metricsExportConfig.roleArn", "passedTo": "iot"}
+    ]},
+    "iot:UpdateStream": {"passedTo": ["iot"], "roles": [
+      {"member": "roleArn", "passedTo": "iot"}
     ]},
     "kafka:CreateChannel": {"passedTo": ["kafka"], "roles": [
       {"member": "IcebergDestinationConfiguration.ServiceExecutionRoleArn", "passedTo": "kafka"},

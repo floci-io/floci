@@ -453,6 +453,22 @@ Current accepted limitation:
 - MQTT shadow request topics are not themselves delivered to rules or subscribers.
 - An IoT Data `Publish` to a shadow request topic does not update the shadow, and a `republish` that targets a shadow request topic is not processed as a shadow request.
 
+## IAM
+
+With IAM enforcement on (`FLOCI_SERVICES_IAM_ENFORCEMENT_ENABLED`), each control plane request is checked as the action
+AWS checks for its operation, on the resources it names, from the generated tables: a thing, a policy, a certificate, a
+topic rule, a job, a thing group, a thing type, an authorizer or a package by the name or id its path gives, and a
+domain configuration named by its name alone on the ARN Floci minted for it. A request naming a role passes it to IoT
+and needs `iam:PassRole` on it (a topic rule action's `roleArn`, a role alias, a job's presigned URL configuration, the
+logging options), a create carrying tags needs `iot:TagResource`, and an `aws:ResourceTag` condition reads the tags
+Floci holds on a policy, a topic rule, an authorizer, a domain configuration, a package or a package version. A topic
+rule's payload sent wrapped under `topicRulePayload`, which Floci also takes, is checked as the body AWS's wire form
+sends.
+
+Not checked yet: the IoT Data and Jobs Data plane routes, which sign as `iotdata` and `iot-jobs-data` rather than
+their IAM namespaces, and the routes Floci serves under a method botocore does not model for them (`PUT
+/rules/{ruleName}`, `GET /attached-policies/{target}`, `GET /policy-targets/{policyName}`).
+
 ## Implementation Shape
 
 The MQTT integration should keep service behavior separated from broker mechanics:
