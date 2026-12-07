@@ -4,7 +4,6 @@ import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.AwsJsonTimestamp;
-import io.floci.aws.core.common.AwsRegions;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.PaginatedResult;
@@ -828,7 +827,7 @@ public class EventBridgeV2Service implements Resettable {
 
     private void checkOwnBus(String eventBusArn, String region) {
         AwsArnUtils.Arn arn = AwsArnUtils.parse(eventBusArn);
-        if (!arn.region().equals(region) || !AwsRegions.partitionFor(region).equals(arn.partition())) {
+        if (!arn.region().equals(region) || !regionResolver.partitionForRegion(region).equals(arn.partition())) {
             throw new AwsException("InvalidInputException",
                     "The region or partition in EventBusArn does not match this endpoint", 400);
         }
