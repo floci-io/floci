@@ -240,6 +240,14 @@ def test_denial_status_comes_from_the_declared_error_shape(status):
     assert json.loads(r.render(doc))["models"]["quicksight"]["accessDeniedStatus"] == status
 
 
+def test_a_declared_denial_botocore_gives_no_status_takes_smithys_client_error_default():
+    service = model("rest-json", "2020-01-01", GetThing=("GET", "/things/{Name}"))
+    service["operations"]["GetThing"]["errors"] = [{"shape": "AccessDeniedException"}]
+    service["shapes"] = {"AccessDeniedException": {"type": "structure", "exception": True}}
+    doc = r.build({"signin": service}, "botocore test")
+    assert doc["models"]["signin"]["accessDeniedStatus"] == 400
+
+
 def test_a_non_denial_error_does_not_supply_the_denial_status():
     service = model("rest-json", "2020-01-01", GetThing=("GET", "/things/{Name}"))
     service["operations"]["GetThing"]["errors"] = [{"shape": "ValidationException"}]

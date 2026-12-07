@@ -1908,6 +1908,21 @@
       "ListSigningProfiles",
       "PutSigningProfile"
     ],
+    "signin": [
+      "BatchRevokeSessions",
+      "CreateTrustedIdentityPropagationApplicationForConsole",
+      "DeleteConsoleAuthorizationConfiguration",
+      "DeleteResourcePermissionStatement",
+      "GetConsoleAuthorizationConfiguration",
+      "GetResourcePolicy",
+      "GetSession",
+      "ListResourcePermissionStatements",
+      "ListSessions",
+      "ListTrustedIdentityPropagationApplicationsForConsole",
+      "PutConsoleAuthorizationConfiguration",
+      "PutResourcePermissionStatement"
+    ],
+    "sso-oauth": [],
     "xray": [
       "BatchGetTraceSummaryById",
       "BatchGetTraces",

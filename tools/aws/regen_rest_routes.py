@@ -4,7 +4,9 @@
 A REST request is authorized by its route: `IamActionRegistry` maps the HTTP method and path to the
 IAM action by these routes, and a route they do not map is left unchecked.
 This vendors, for each operation of the models below, its HTTP method and request URI exactly as the
-SDKs send them, plus the explicit access-denied HTTP status of each model when it declares one.
+SDKs send them, plus the access-denied HTTP status of each model that declares the error: the status it models, or,
+for an error botocore gives none, the one Smithy's error trait gives an error without an httpError trait, 400 for a
+client error (Sign-In's, whose API reference answers AccessDeniedException with 400).
 A request is the operation whose route it matches, checked as the action
 `iam-authorized-actions.json` names for it, or as its own; `IamRestRouteCoverageTest` builds a
 request on each route and compares the action the registry gives with that one.
@@ -78,7 +80,7 @@ MODELS: tuple[str, ...] = (
     "marketplace-discovery", "marketplace-reporting", "mq", "mwaa", "oam", "observabilityadmin", "opensearch",
     "payment-cryptography-data", "pinpoint-email", "pipes", "quicksight", "ram", "rds-data", "resource-explorer-2",
     "resource-groups", "route53", "rum", "s3", "s3control", "s3tables", "s3vectors", "scheduler", "securityhub",
-    "sesv2", "signer", "xray",
+    "sesv2", "signer", "signin", "sso-oidc", "xray",
 )
 
 
@@ -138,14 +140,18 @@ PAGE_ROUTE = re.compile(r"^([A-Z]+)\s*(/\S*)$")
 
 
 def access_denied_status(model: dict) -> int | None:
-    """The HTTP status explicitly modelled for a declared AccessDenied or AccessDeniedException error."""
+    """The HTTP status of a declared AccessDenied or AccessDeniedException error: the one it models, or, for an
+    exception botocore models none for, Smithy's default for an error without an httpError trait, 500 for a server
+    error (`fault`) and 400 for a client one."""
     statuses = set()
     for operation in model["operations"].values():
         for reference in operation.get("errors", []):
             name = reference["shape"]
-            error = model.get("shapes", {}).get(name, {}).get("error", {})
-            if error.get("code", name) in ("AccessDenied", "AccessDeniedException") and "httpStatusCode" in error:
-                status = error["httpStatusCode"]
+            shape = model.get("shapes", {}).get(name, {})
+            error = shape.get("error", {})
+            if error.get("code", name) in ("AccessDenied", "AccessDeniedException") and (
+                    "httpStatusCode" in error or shape.get("exception")):
+                status = error.get("httpStatusCode", 500 if shape.get("fault") else 400)
                 if type(status) is not int or not 400 <= status <= 599:
                     raise SystemExit(f"error: invalid access-denied HTTP status {status!r}")
                 statuses.add(status)

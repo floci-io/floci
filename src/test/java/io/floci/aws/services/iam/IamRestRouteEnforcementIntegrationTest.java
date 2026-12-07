@@ -2639,6 +2639,38 @@ class IamRestRouteEnforcementIntegrationTest {
         return id;
     }
 
+    /**
+     * IAM Identity Center OIDC and AWS Sign-In routes are checked as the action AWS checks for their operation, read by
+     * the generated tables: a signed CreateTokenWithIAM is refused with no grant and reaches the service with
+     * {@code sso-oauth:CreateTokenWithIAM} granted, a signed Sign-In IAM token request likewise with
+     * {@code signin:CreateOAuth2Token} on its two public clients, each refusal a 400 as both API references give it,
+     * and the operations AWS serves without credentials are served unsigned as before.
+     */
+    @Test
+    void anSsoOidcOrSigninRouteIsCheckedAsItsOperation() {
+        String user = user("route-sso-oidc");
+        String token = "{\"clientId\":\"arn:aws:sso::" + ACCOUNT + ":application/ssoins-route/apl-route\","
+                + "\"grantType\":\"authorization_code\",\"code\":\"route\",\"redirectUri\":\"http://127.0.0.1/cb\"}";
+        String exchange = "{\"clientId\":\"route\",\"grantType\":\"password\"}";
+        as(user, "sso-oauth").body(token).post("/token?aws_iam=t").then().statusCode(400)
+                .body(containsString("sso-oauth:CreateTokenWithIAM"));
+        as(user, "signin").body(exchange).post("/v1/token?x-amz-client-auth-method=iam").then().statusCode(400)
+                .body(containsString("signin:CreateOAuth2Token"));
+
+        String clients = "arn:aws:signin:us-east-1:" + ACCOUNT + ":oauth2/public-client/";
+        policy(user, allow("sso-oauth:CreateTokenWithIAM", "*") + ",{\"Effect\":\"Allow\",\"Action\":"
+                + "\"signin:CreateOAuth2Token\",\"Resource\":[\"" + clients + "localhost\",\"" + clients + "remote\"]}");
+        as(user, "sso-oauth").body(token).post("/token?aws_iam=t").then().statusCode(401)
+                .body("error", equalTo("invalid_client"));
+        as(user, "signin").body(exchange).post("/v1/token?x-amz-client-auth-method=iam").then().statusCode(400)
+                .body(not(containsString("signin:CreateOAuth2Token")));
+
+        given().contentType("application/json").body("{\"clientName\":\"route\",\"clientType\":\"public\"}")
+                .post("/client/register").then().statusCode(200);
+        given().contentType("application/json").body(exchange).post("/v1/token").then().statusCode(400)
+                .body(not(containsString("signin:CreateOAuth2Token")));
+    }
+
     /** Creates an MSK configuration as the admin, removed afterwards, and returns its ARN. */
     private String mskConfiguration(String name) {
         String arn = adminOf("kafka").body(mskConfigurationBody("\"name\":\"" + name + "\""))
