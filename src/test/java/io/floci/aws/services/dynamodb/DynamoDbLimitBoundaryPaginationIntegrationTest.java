@@ -10,6 +10,7 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.TestMethodOrder;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
+import org.junit.jupiter.params.provider.ValueSource;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 
@@ -260,7 +261,7 @@ class DynamoDbLimitBoundaryPaginationIntegrationTest {
 
     @Test
     @Order(7)
-    void queryPageIncludesTheItemThatTakesItToOneMegabyte() throws Exception {
+    void createBigTableAndItems() throws Exception {
         given()
             .header("X-Amz-Target", "DynamoDB_20120810.CreateTable")
             .contentType(DYNAMODB_CONTENT_TYPE)
@@ -297,16 +298,21 @@ class DynamoDbLimitBoundaryPaginationIntegrationTest {
             .when().post("/")
             .then().statusCode(200);
         }
+    }
 
+    @ParameterizedTest
+    @Order(8)
+    @ValueSource(ints = {3, 4})
+    void queryPageIncludesTheItemThatTakesItToOneMegabyte(int limit) throws Exception {
         JsonNode first = query("""
             {
                 "TableName": "%s",
                 "KeyConditionExpression": "pk = :p",
                 "ExpressionAttributeValues": {":p": {"N": "1"}},
-                "Limit": 4
+                "Limit": %d
             }
-            """.formatted(BIG_TABLE));
-        assertEquals(3, first.path("Count").asInt(), summary(first));
+            """.formatted(BIG_TABLE, limit));
+        assertEquals(List.of("1", "2", "3"), sortKeys(first), summary(first));
         assertEquals(3, first.path("ScannedCount").asInt());
         assertEquals("3", first.path("LastEvaluatedKey").path("sk").path("N").asString());
 
@@ -315,40 +321,41 @@ class DynamoDbLimitBoundaryPaginationIntegrationTest {
                 "TableName": "%s",
                 "KeyConditionExpression": "pk = :p",
                 "ExpressionAttributeValues": {":p": {"N": "1"}},
-                "Limit": 4,
+                "Limit": %d,
                 "ExclusiveStartKey": %s
             }
-            """.formatted(BIG_TABLE, first.path("LastEvaluatedKey").toString()));
+            """.formatted(BIG_TABLE, limit, first.path("LastEvaluatedKey").toString()));
         assertEquals(List.of("4"), sortKeys(second));
         assertTrue(second.path("LastEvaluatedKey").isMissingNode() || second.path("LastEvaluatedKey").isNull());
     }
 
-    @Test
-    @Order(8)
-    void scanPageIncludesTheItemThatTakesItToOneMegabyte() throws Exception {
+    @ParameterizedTest
+    @Order(9)
+    @ValueSource(ints = {3, 4})
+    void scanPageIncludesTheItemThatTakesItToOneMegabyte(int limit) throws Exception {
         JsonNode first = scan("""
             {
                 "TableName": "%s",
-                "Limit": 4
+                "Limit": %d
             }
-            """.formatted(BIG_TABLE));
-        assertEquals(3, first.path("Count").asInt(), summary(first));
+            """.formatted(BIG_TABLE, limit));
+        assertEquals(List.of("1", "2", "3"), sortKeys(first), summary(first));
         assertEquals(3, first.path("ScannedCount").asInt());
         assertEquals("3", first.path("LastEvaluatedKey").path("sk").path("N").asString());
 
         JsonNode second = scan("""
             {
                 "TableName": "%s",
-                "Limit": 4,
+                "Limit": %d,
                 "ExclusiveStartKey": %s
             }
-            """.formatted(BIG_TABLE, first.path("LastEvaluatedKey").toString()));
+            """.formatted(BIG_TABLE, limit, first.path("LastEvaluatedKey").toString()));
         assertEquals(List.of("4"), sortKeys(second));
         assertTrue(second.path("LastEvaluatedKey").isMissingNode() || second.path("LastEvaluatedKey").isNull());
     }
 
     @Test
-    @Order(9)
+    @Order(10)
     void scanWithFilterCountsScannedBytesAndEndsThePageAfterTheCrossingItem() throws Exception {
         // A page can return no match and still carry a cursor on an item it did not return.
         String table = "LimitBoundaryFilterSizeCap";
@@ -428,7 +435,7 @@ class DynamoDbLimitBoundaryPaginationIntegrationTest {
     private static final String SPARSE_INDEX = "cat-idx";
 
     @Test
-    @Order(10)
+    @Order(11)
     void indexScanExcludesSparseItemsFromResultsAndScannedCount() throws Exception {
         given()
             .header("X-Amz-Target", "DynamoDB_20120810.CreateTable")
@@ -490,7 +497,7 @@ class DynamoDbLimitBoundaryPaginationIntegrationTest {
     }
 
     @Test
-    @Order(11)
+    @Order(12)
     void indexScanLimitAtEndReturnsCursorWithFullIndexAndTableKeys() throws Exception {
         // Limit=2 stops exactly at the last index entry (pk=4); the sparse items in
         // between must neither absorb the Limit nor corrupt the cursor.
@@ -521,7 +528,7 @@ class DynamoDbLimitBoundaryPaginationIntegrationTest {
     }
 
     @Test
-    @Order(12)
+    @Order(13)
     void scanLimitAboveRemainingItemsReturnsNoCursor() throws Exception {
         // Scan-side counterpart of the Order(3) Query guard: a Limit larger than the
         // result set must not fabricate a cursor.
@@ -537,7 +544,7 @@ class DynamoDbLimitBoundaryPaginationIntegrationTest {
     }
 
     @ParameterizedTest(name = "{0} from {1} to {2}, forward {3}, Limit {4}")
-    @Order(13)
+    @Order(14)
     @CsvSource(delimiter = '|', textBlock = """
         pk = :p AND sk = :a               | 1 |   | true  | 1 | 1     | false
         pk = :p AND sk BETWEEN :a AND :b  | 1 | 2 | true  | 2 | 1;2   | false
@@ -566,7 +573,7 @@ class DynamoDbLimitBoundaryPaginationIntegrationTest {
     }
 
     @Test
-    @Order(14)
+    @Order(15)
     void gsiQueryLimitBeforeAnExcludedItemLeavesOutTheCursor() throws Exception {
         JsonNode page = query("""
             {
@@ -582,7 +589,7 @@ class DynamoDbLimitBoundaryPaginationIntegrationTest {
     }
 
     @Test
-    @Order(15)
+    @Order(16)
     void keyConditionsLimitOnTheInclusiveBoundLeavesOutTheCursor() throws Exception {
         JsonNode page = query("""
             {
@@ -599,7 +606,7 @@ class DynamoDbLimitBoundaryPaginationIntegrationTest {
     }
 
     @Test
-    @Order(16)
+    @Order(17)
     void queryEndingOnTheCrossingItemAtTheUpperBoundLeavesOutTheCursor() throws Exception {
         JsonNode page = bigQuery("sk <= :a", ", \":a\": {\"N\": \"3\"}", true, null);
         assertEquals(List.of("1", "2", "3"), sortKeys(page));
@@ -607,7 +614,7 @@ class DynamoDbLimitBoundaryPaginationIntegrationTest {
     }
 
     @Test
-    @Order(17)
+    @Order(18)
     void queryEndingOnTheCrossingItemEqualToTheInclusiveBoundLeavesOutTheCursor() throws Exception {
         JsonNode page = bigQuery("sk BETWEEN :a AND :b", ", \":a\": {\"N\": \"2\"}, \":b\": {\"N\": \"4\"}", true, null);
         assertEquals(List.of("2", "3", "4"), sortKeys(page));
@@ -615,7 +622,7 @@ class DynamoDbLimitBoundaryPaginationIntegrationTest {
     }
 
     @Test
-    @Order(18)
+    @Order(19)
     void queryEndingOnTheCrossingItemThatIsTheLastOfThePartitionReturnsTheCursor() throws Exception {
         JsonNode first = bigQuery("sk >= :a", ", \":a\": {\"N\": \"2\"}", true, null);
         assertEquals(List.of("2", "3", "4"), sortKeys(first));
@@ -627,7 +634,7 @@ class DynamoDbLimitBoundaryPaginationIntegrationTest {
     }
 
     @Test
-    @Order(19)
+    @Order(20)
     void descendingQueryEndsAfterTheCrossingItemAndResumesBelowIt() throws Exception {
         JsonNode first = bigQuery(null, "", false, null);
         assertEquals(List.of("4", "3", "2"), sortKeys(first));
@@ -639,7 +646,7 @@ class DynamoDbLimitBoundaryPaginationIntegrationTest {
     }
 
     @Test
-    @Order(20)
+    @Order(21)
     void scanEndingOnTheCrossingItemThatIsTheLastOfTheTableReturnsTheCursor() throws Exception {
         String start = "{\"pk\": {\"N\": \"1\"}, \"sk\": {\"N\": \"1\"}}";
         JsonNode first = scan("""
