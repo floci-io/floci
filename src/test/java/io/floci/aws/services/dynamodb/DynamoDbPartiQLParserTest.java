@@ -1808,6 +1808,336 @@ class DynamoDbPartiQLParserTest {
         assertEquals(valueMessage(message), tupleKeyRefusal(statement));
     }
 
+    @ParameterizedTest
+    @ValueSource(strings = {
+            "absolute", "action", "add", "all", "allocate", "alter", "any", "are", "assertion", "authorization",
+            "avg", "bag", "begin", "bigint", "bit", "bit_length", "blob", "bool", "boolean", "cascade", "cascaded",
+            "catalog", "char", "char_length", "character", "character_length", "check", "clob", "close", "collate",
+            "collation", "column", "commit", "conflict", "connect", "connection", "constraint", "constraints",
+            "continue", "convert", "corresponding", "count", "cross", "current", "current_date", "current_time",
+            "current_timestamp", "current_user", "cursor", "deallocate", "dec", "decimal", "declare", "default",
+            "deferrable", "deferred", "describe", "descriptor", "diagnostics", "disconnect", "distinct", "do",
+            "domain", "double", "else", "end", "escape", "exception", "execute", "exists", "external", "fetch",
+            "float", "foreign", "found", "full", "get", "global", "go", "goto", "grant", "group", "having",
+            "identity", "immediate", "index", "indicator", "initially", "inner", "input", "insensitive", "insert",
+            "int", "int2", "int4", "int8", "integer", "integer2", "integer4", "integer8", "interval", "into",
+            "isolation", "join", "key", "language", "left", "let", "level", "limit", "list", "local", "lower",
+            "match", "max", "min", "modified", "module", "names", "national", "natural", "nchar", "new", "next",
+            "no", "nothing", "numeric", "octet_length", "of", "offset", "old", "on", "only", "open", "option",
+            "order", "outer", "output", "overlaps", "pad", "partial", "position", "precision", "prepare", "preserve",
+            "primary", "prior", "privileges", "procedure", "public", "read", "real", "references", "relative",
+            "restrict", "returning", "revoke", "right", "rollback", "rows", "schema", "scroll", "section", "session",
+            "session_user", "sexp", "size", "smallint", "some", "space", "sql", "sqlcode", "sqlerror", "sqlstate",
+            "string", "struct", "sum", "symbol", "system_user", "table", "temporary", "then", "timestamp", "to",
+            "transaction", "translate", "translation", "tuple", "unique", "unknown", "unpivot", "upper", "usage",
+            "user", "using", "value", "varchar", "varying", "view", "when", "whenever", "where", "with", "work",
+            "write", "zone"
+    })
+    void refusesAKeywordAsAKeyOrAValue(String word) {
+        String message = "Statement wasn't well formed, can't be processed: Unexpected keyword";
+
+        assertEquals(message, refusal(ITEM_HEAD + word + ": 1}"));
+        assertEquals(message, refusal(ITEM_HEAD + "'v': " + word + "}"));
+    }
+
+    @ParameterizedTest
+    @CsvSource(delimiter = '|', quoteCharacter = '`', textBlock = """
+            and               | NWF Unexpected operator                                                                    | NWF Unexpected operator
+            as                | NWF Unexpected term                                                                        | NWF Unexpected term
+            asc               | NWF Unexpected term                                                                        | NWF Unexpected term
+            at                | NWF Unexpected term                                                                        | NWF Unexpected term
+            between           | NWF Unexpected operator                                                                    | NWF Unexpected operator
+            by                | NWF Unexpected term                                                                        | NWF Unexpected term
+            can_cast          | NWF Missing left parenthesis after can_cast                                                | NWF Missing left parenthesis after can_cast
+            can_lossless_cast | NWF Missing left parenthesis after can_lossless_cast                                       | NWF Missing left parenthesis after can_lossless_cast
+            case              | NWF Unexpected term                                                                        | NWF Unexpected term
+            cast              | NWF Missing left parenthesis after cast                                                    | NWF Missing left parenthesis after cast
+            coalesce          | NWF Missing left parenthesis after coalesce                                                | NWF Missing left parenthesis after coalesce
+            create            | NWF Unexpected token following CREATE                                                      | NWF Unexpected token following CREATE
+            date              | NWF Expected date string followed by the keyword DATE, found SYMBOL                        | NWF Expected date string followed by the keyword DATE, found SYMBOL
+            date_add          | NWF Expected LEFT_PAREN                                                                    | NWF Expected LEFT_PAREN
+            date_diff         | NWF Expected LEFT_PAREN                                                                    | NWF Expected LEFT_PAREN
+            delete            | NWF Expected FROM after DELETE                                                             | NWF Expected FROM after DELETE
+            desc              | NWF Unexpected term                                                                        | NWF Unexpected term
+            drop              | NWF Unexpected token following DROP                                                        | NWF Unexpected token following DROP
+            except            | NWF Unexpected operator                                                                    | NWF Unexpected operator
+            extract           | NWF Expected LEFT_PAREN                                                                    | NWF Expected LEFT_PAREN
+            first             | NWF Unexpected term                                                                        | NWF Unexpected term
+            for               | NWF Unexpected term                                                                        | NWF Unexpected term
+            from              | NWF Unexpected term                                                                        | NWF Unexpected term
+            in                | NWF Unexpected operator                                                                    | NWF Unexpected operator
+            intersect         | NWF Unexpected operator                                                                    | NWF Unexpected operator
+            is                | NWF Unexpected operator                                                                    | NWF Unexpected operator
+            last              | NWF Unexpected term                                                                        | NWF Unexpected term
+            like              | NWF Unexpected operator                                                                    | NWF Unexpected operator
+            not               | NWF Unexpected term                                                                        | NWF Unexpected term
+            nullif            | NWF Missing left parenthesis after nullif                                                  | NWF Missing left parenthesis after nullif
+            or                | NWF Unexpected operator                                                                    | NWF Unexpected operator
+            pivot             | NWF Unexpected term                                                                        | NWF Unexpected term
+            remove            | NWF Expected identifier for simple path                                                    | NWF Expected identifier for simple path
+            select            | NWF Unexpected term                                                                        | NWF Unexpected term
+            set               | NWF Expected identifier for simple path                                                    | NWF Expected identifier for simple path
+            substring         | NWF Expected LEFT_PAREN                                                                    | NWF Expected LEFT_PAREN
+            time              | NWF Expected time string followed by the keyword TIME OR TIME WITH TIME ZONE, found SYMBOL | NWF Expected time string followed by the keyword TIME OR TIME WITH TIME ZONE, found SYMBOL
+            trim              | NWF Expected LEFT_PAREN                                                                    | NWF Expected LEFT_PAREN
+            union             | NWF Unexpected operator                                                                    | NWF Unexpected operator
+            update            | NWF Expected identifier for simple path                                                    | NWF Expected identifier for simple path
+            values            | NWF Expected LEFT_PAREN for row value constructor                                          | NWF Expected LEFT_PAREN for row value constructor
+            """)
+    void refusesASpecialKeywordAsAKeyOrAValue(String word, String keyAnswer, String valueAnswer) {
+        assertEquals(valueMessage(keyAnswer), refusal(ITEM_HEAD + word + ": 1}"));
+        assertEquals(valueMessage(valueAnswer), refusal(ITEM_HEAD + "'v': " + word + "}"));
+    }
+
+    @ParameterizedTest
+    @CsvSource(delimiter = '|', quoteCharacter = '`', textBlock = """
+            INSERT INTO "pl1t0000000000000" VALUE {'pk': 'p', 'sk': '000000', CAST: 1}                        | NWF Missing left parenthesis after cast
+            INSERT INTO "pl1t0000000000000" VALUE {'pk': 'p', 'sk': '000000', DATE: 1}                        | NWF Expected date string followed by the keyword DATE, found SYMBOL
+            INSERT INTO "pl1t0000000000000" VALUE {'pk': 'p', 'sk': '000000', VALUES: 1}                      | NWF Expected LEFT_PAREN for row value constructor
+            INSERT INTO "pl1t0000000000000" VALUE {'pk': 'p', 'sk': '000000', 'v': date 1}                    | NWF Expected date string followed by the keyword DATE, found INT
+            INSERT INTO "pl1t0000000000000" VALUE {'pk': 'p', 'sk': '000000', 'v': date true}                 | NWF Expected date string followed by the keyword DATE, found BOOL
+            INSERT INTO "pl1t0000000000000" VALUE {'pk': 'p', 'sk': '000000', 'v': date foo}                  | NWF Expected date string followed by the keyword DATE, found SYMBOL
+            INSERT INTO "pl1t0000000000000" VALUE {'pk': 'p', 'sk': '000000', 'v': time 1}                    | NWF Expected time string followed by the keyword TIME OR TIME WITH TIME ZONE, found INT
+            INSERT INTO "pl1t0000000000000" VALUE {'pk': 'p', 'sk': '000000', 'v': date null}                 | NWF Expected date string followed by the keyword DATE, found NULL
+            INSERT INTO "pl1t0000000000000" VALUE {'pk': 'p', 'sk': '000000', 'v': date 1.5}                  | NWF Expected date string followed by the keyword DATE, found DECIMAL
+            SELECT size FROM "pl1t0000000000000" WHERE pk = 'p'                                               | NWF Unexpected keyword
+            SELECT table FROM "pl1t0000000000000" WHERE pk = 'p'                                              | NWF Unexpected keyword
+            SELECT union FROM "pl1t0000000000000" WHERE pk = 'p'                                              | NWF Unexpected operator
+            SELECT substring FROM "pl1t0000000000000" WHERE pk = 'p'                                          | NWF Expected LEFT_PAREN
+            SELECT first FROM "pl1t0000000000000" WHERE pk = 'p'                                              | NWF Unexpected term
+            SELECT count FROM "pl1t0000000000000" WHERE pk = 'p'                                              | NWF Unexpected keyword
+            SELECT user FROM "pl1t0000000000000" WHERE pk = 'p'                                               | NWF Unexpected keyword
+            SELECT key FROM "pl1t0000000000000" WHERE pk = 'p'                                                | NWF Unexpected keyword
+            SELECT timestamp FROM "pl1t0000000000000" WHERE pk = 'p'                                          | NWF Unexpected keyword
+            DELETE "pl1t0000000000000" WHERE pk = 'p' AND sk = 'u'                                            | NWF Expected FROM after DELETE
+            DELETE                                                                                            | NWF Expected FROM after DELETE
+            INSERT INTO "pl1t0000000000000" VALUE {'pk': 'p', 'sk': '000000', 'a': 1, 'a': 2, size: 1}        | NWF Unexpected keyword
+            INSERT INTO "pl1t0000000000000" VALUE {'pk': 'p', 'sk': '000000', '': 1, size: 1}                 | NWF Unexpected keyword
+            INSERT INTO "pl1t0000000000000" VALUE {'pk': 'p', 'sk': '000000', 'm': {size: 1}}                 | NWF Unexpected keyword
+            INSERT INTO "pl1t0000000000000" VALUE {'pk': 'p', 'sk': '000000', 'm': {'a': size}}               | NWF Unexpected keyword
+            INSERT INTO "pl1t0000000000000" VALUE {'pk': 'p', 'sk': '000000', 'l': [size]}                    | NWF Unexpected keyword
+            INSERT INTO "pl1t0000000000000" VALUE {'pk': 'p', 'sk': '000000', 's': <<size>>}                  | NWF Unexpected keyword
+            INSERT INTO "pl1t0000000000000" VALUE {'pk': 'p', 'sk': '000000', 's': <<'a', size>>}             | NWF Unexpected keyword
+            UPDATE "pl1t0000000000000" SET m = {size: 1} WHERE pk = 'p' AND sk = 'u'                          | NWF Unexpected keyword
+            SELECT * FROM "pl1t0000000000000" WHERE pk = 'p' AND m = {'a': size}                              | NWF Unexpected keyword
+            UPDATE "pl1t0000000000000" SET v = values WHERE pk = 'p' AND sk = 'u'                             | NWF Expected LEFT_PAREN for row value constructor
+            SELECT * FROM "pl1t0000000000000" WHERE pk = 'p' AND v = values                                   | NWF Expected LEFT_PAREN for row value constructor
+            SELECT * FROM "pl1t0000000000000" WHERE pk = 'p' AND values = 1                                   | NWF Expected LEFT_PAREN for row value constructor
+            SELECT values FROM "pl1t0000000000000" WHERE pk = 'p'                                             | NWF Expected LEFT_PAREN for row value constructor
+            SELECT * FROM "pl1t0000000000000" WHERE pk = 'p' ORDER BY values                                  | NWF Expected LEFT_PAREN for row value constructor
+            SELECT * FROM "pl1t0000000000000" WHERE pk = 'p' AND v IN [values]                                | NWF Expected LEFT_PAREN for row value constructor
+            SELECT * FROM "pl1t0000000000000" WHERE pk = 'p' AND v BETWEEN values AND 1                       | NWF Expected LEFT_PAREN for row value constructor
+            UPDATE "pl1t0000000000000" SET v = cast WHERE pk = 'p' AND sk = 'u'                               | NWF Missing left parenthesis after cast
+            SELECT * FROM "pl1t0000000000000" WHERE pk = 'p' AND v = cast                                     | NWF Missing left parenthesis after cast
+            SELECT * FROM "pl1t0000000000000" WHERE pk = 'p' AND cast = 1                                     | NWF Missing left parenthesis after cast
+            SELECT cast FROM "pl1t0000000000000" WHERE pk = 'p'                                               | NWF Missing left parenthesis after cast
+            SELECT * FROM "pl1t0000000000000" WHERE pk = 'p' ORDER BY cast                                    | NWF Missing left parenthesis after cast
+            SELECT * FROM "pl1t0000000000000" WHERE pk = 'p' AND v IN [cast]                                  | NWF Missing left parenthesis after cast
+            SELECT * FROM "pl1t0000000000000" WHERE pk = 'p' AND v BETWEEN cast AND 1                         | NWF Missing left parenthesis after cast
+            UPDATE "pl1t0000000000000" SET v = date WHERE pk = 'p' AND sk = 'u'                               | NWF Expected date string followed by the keyword DATE, found SYMBOL
+            SELECT * FROM "pl1t0000000000000" WHERE pk = 'p' AND v = date                                     | NWF Expected date string followed by the keyword DATE, found SYMBOL
+            SELECT * FROM "pl1t0000000000000" WHERE pk = 'p' AND date = 1                                     | NWF Expected date string followed by the keyword DATE, found SYMBOL
+            SELECT date FROM "pl1t0000000000000" WHERE pk = 'p'                                               | NWF Expected date string followed by the keyword DATE, found SYMBOL
+            SELECT * FROM "pl1t0000000000000" WHERE pk = 'p' ORDER BY date                                    | NWF Expected date string followed by the keyword DATE, found SYMBOL
+            SELECT * FROM "pl1t0000000000000" WHERE pk = 'p' AND v IN [date]                                  | NWF Expected date string followed by the keyword DATE, found SYMBOL
+            SELECT * FROM "pl1t0000000000000" WHERE pk = 'p' AND v BETWEEN date AND 1                         | NWF Expected date string followed by the keyword DATE, found SYMBOL
+            UPDATE "pl1t0000000000000" SET v = time WHERE pk = 'p' AND sk = 'u'                               | NWF Expected WITH keyword
+            SELECT * FROM "pl1t0000000000000" WHERE pk = 'p' AND v = time                                     | NWF Expected time string followed by the keyword TIME OR TIME WITH TIME ZONE, found SYMBOL
+            SELECT * FROM "pl1t0000000000000" WHERE pk = 'p' AND time = 1                                     | NWF Expected time string followed by the keyword TIME OR TIME WITH TIME ZONE, found SYMBOL
+            SELECT time FROM "pl1t0000000000000" WHERE pk = 'p'                                               | NWF Expected WITH keyword
+            SELECT * FROM "pl1t0000000000000" WHERE pk = 'p' ORDER BY time                                    | NWF Expected time string followed by the keyword TIME OR TIME WITH TIME ZONE, found SYMBOL
+            SELECT * FROM "pl1t0000000000000" WHERE pk = 'p' AND v IN [time]                                  | NWF Expected time string followed by the keyword TIME OR TIME WITH TIME ZONE, found SYMBOL
+            SELECT * FROM "pl1t0000000000000" WHERE pk = 'p' AND v BETWEEN time AND 1                         | NWF Expected time string followed by the keyword TIME OR TIME WITH TIME ZONE, found SYMBOL
+            UPDATE "pl1t0000000000000" SET v = create WHERE pk = 'p' AND sk = 'u'                             | NWF Unexpected token following CREATE
+            SELECT * FROM "pl1t0000000000000" WHERE pk = 'p' AND v = create                                   | NWF Unexpected token following CREATE
+            SELECT * FROM "pl1t0000000000000" WHERE pk = 'p' AND create = 1                                   | NWF Unexpected token following CREATE
+            SELECT create FROM "pl1t0000000000000" WHERE pk = 'p'                                             | NWF Unexpected token following CREATE
+            SELECT * FROM "pl1t0000000000000" WHERE pk = 'p' ORDER BY create                                  | NWF Unexpected token following CREATE
+            SELECT * FROM "pl1t0000000000000" WHERE pk = 'p' AND v IN [create]                                | NWF Unexpected token following CREATE
+            SELECT * FROM "pl1t0000000000000" WHERE pk = 'p' AND v BETWEEN create AND 1                       | NWF Unexpected token following CREATE
+            UPDATE "pl1t0000000000000" SET values = 1 WHERE pk = 'p' AND sk = 'u'                             | NWF Expected identifier for simple path
+            UPDATE "pl1t0000000000000" REMOVE values WHERE pk = 'p' AND sk = 'u'                              | NWF Expected identifier for simple path
+            UPDATE "pl1t0000000000000" SET cast = 1 WHERE pk = 'p' AND sk = 'u'                               | NWF Expected identifier for simple path
+            UPDATE "pl1t0000000000000" REMOVE cast WHERE pk = 'p' AND sk = 'u'                                | NWF Expected identifier for simple path
+            UPDATE "pl1t0000000000000" SET date = 1 WHERE pk = 'p' AND sk = 'u'                               | NWF Expected identifier for simple path
+            UPDATE "pl1t0000000000000" REMOVE date WHERE pk = 'p' AND sk = 'u'                                | NWF Expected identifier for simple path
+            UPDATE "pl1t0000000000000" SET time = 1 WHERE pk = 'p' AND sk = 'u'                               | NWF Expected identifier for simple path
+            UPDATE "pl1t0000000000000" REMOVE time WHERE pk = 'p' AND sk = 'u'                                | NWF Expected identifier for simple path
+            UPDATE "pl1t0000000000000" SET case = 1 WHERE pk = 'p' AND sk = 'u'                               | NWF Expected identifier for simple path
+            UPDATE "pl1t0000000000000" REMOVE case WHERE pk = 'p' AND sk = 'u'                                | NWF Expected identifier for simple path
+            UPDATE "pl1t0000000000000" SET create = 1 WHERE pk = 'p' AND sk = 'u'                             | NWF Expected identifier for simple path
+            UPDATE "pl1t0000000000000" REMOVE create WHERE pk = 'p' AND sk = 'u'                              | NWF Expected identifier for simple path
+            UPDATE "pl1t0000000000000" SET exec = 1 WHERE pk = 'p' AND sk = 'u'                               | NWF Expected identifier for simple path
+            UPDATE "pl1t0000000000000" REMOVE exec WHERE pk = 'p' AND sk = 'u'                                | NWF Expected identifier for simple path
+            UPDATE "pl1t0000000000000" SET v = case WHERE pk = 'p' AND sk = 'u'                               | NWF Unexpected keyword
+            SELECT * FROM "pl1t0000000000000" WHERE pk = 'p' AND v = case                                     | NWF Unexpected term
+            SELECT * FROM "pl1t0000000000000" WHERE pk = 'p' AND case = 1                                     | NWF Unexpected operator
+            SELECT * FROM "pl1t0000000000000" WHERE pk = 'p' ORDER BY case                                    | NWF Unexpected term
+            SELECT * FROM "pl1t0000000000000" WHERE pk = 'p' AND v IN [case]                                  | NWF Unexpected term
+            SELECT * FROM "pl1t0000000000000" WHERE pk = 'p' AND v BETWEEN case AND 1                         | NWF Unexpected operator
+            INSERT INTO "pl1t0000000000000" VALUE {'pk': 'p', 'sk': '000000', 'v': case when}                 | NWF Unexpected term
+            INSERT INTO "pl1t0000000000000" VALUE {'pk': 'p', 'sk': '000000', 'v': time foo}                  | NWF Expected time string followed by the keyword TIME OR TIME WITH TIME ZONE, found SYMBOL
+            INSERT INTO "pl1t0000000000000" VALUE {'pk': 'p', 'sk': '000000', 'v': time null}                 | NWF Expected time string followed by the keyword TIME OR TIME WITH TIME ZONE, found NULL
+            INSERT INTO "pl1t0000000000000" VALUE {'pk': 'p', 'sk': '000000', 'v': time zone}                 | NWF Expected WITH keyword
+            INSERT INTO "pl1t0000000000000" VALUE {'pk': 'p', 'sk': '000000', 'v': time with}                 | NWF Expected TIME keyword
+            SELECT * FROM "pl1t0000000000000" WHERE pk = 'p' AND v = case when                                | NWF Unexpected term
+            SELECT a, size FROM "pl1t0000000000000" WHERE pk = 'p'                                            | NWF Unexpected keyword
+            create                                                                                            | NWF Unexpected token following CREATE
+            time                                                                                              | NWF Expected time string followed by the keyword TIME OR TIME WITH TIME ZONE, found SYMBOL
+            date                                                                                              | NWF Expected date string followed by the keyword DATE, found SYMBOL
+            substring                                                                                         | NWF Expected LEFT_PAREN
+            cast                                                                                              | NWF Missing left parenthesis after cast
+            values                                                                                            | NWF Expected LEFT_PAREN for row value constructor
+            pivot                                                                                             | NWF Unexpected term
+            case                                                                                              | NWF Unexpected term
+            SELECT * FROM "pl1t0000000000000" WHERE pk = 'p' AND begins_with(size, 'a')                       | NWF Unexpected keyword
+            SELECT * FROM "pl1t0000000000000" WHERE pk = 'p' AND attribute_exists(size)                       | NWF Unexpected keyword
+            SELECT * FROM "pl1t0000000000000" WHERE pk = 'p' AND contains(v, size)                            | NWF Unexpected keyword
+            SELECT * FROM "pl1t0000000000000" WHERE pk = 'p' AND NOT size                                     | NWF Unexpected keyword
+            SELECT * FROM "pl1t0000000000000" WHERE pk = 'p' AND (size) = 1                                   | NWF Unexpected keyword
+            SELECT * FROM "pl1t0000000000000" WHERE pk = 'p' AND size IS NULL                                 | NWF Unexpected keyword
+            SELECT * FROM "pl1t0000000000000" WHERE pk = 'p' AND SIZE = 1                                     | NWF Unexpected keyword
+            SELECT * FROM "pl1t0000000000000" WHERE size                                                      | NWF Unexpected keyword
+            UPDATE "pl1t0000000000000" SET a = a + size WHERE pk = 'p' AND sk = 'u'                           | NWF Unexpected keyword
+            UPDATE "pl1t0000000000000" SET a = size + 1 WHERE pk = 'p' AND sk = 'u'                           | NWF Unexpected keyword
+            UPDATE "pl1t0000000000000" SET a = list_append(size, [1]) WHERE pk = 'p' AND sk = 'u'             | NWF Unexpected keyword
+            SELECT * FROM size WHERE pk = 'p'                                                                 | NWF Unexpected keyword
+            UPDATE size SET a = 1 WHERE pk = 'p'                                                              | NWF Expected identifier for simple path
+            DELETE FROM size WHERE pk = 'p'                                                                   | NWF Expected identifier for simple path
+            INSERT INTO size VALUE {'pk': 'p'}                                                                | NWF Expected identifier for simple path
+            INSERT INTO "pl1t0000000000000" VALUE {'pk': 'p', 'sk': '000000', 'v': date missing}              | NWF Expected date string followed by the keyword DATE, found NULL
+            INSERT INTO "pl1t0000000000000" VALUE {'pk': 'p', 'sk': '000000', 'v': date 1e5}                  | NWF Expected date string followed by the keyword DATE, found DECIMAL
+            INSERT INTO "pl1t0000000000000" VALUE {'pk': 'p', 'sk': '000000', 'v': date "foo"}                | NWF Expected date string followed by the keyword DATE, found SYMBOL
+            INSERT INTO "pl1t0000000000000" VALUE {'pk': 'p', 'sk': '000000', 'v': date -1}                   | NWF Expected date string followed by the keyword DATE, found SYMBOL
+            INSERT INTO "pl1t0000000000000" VALUE {'pk': 'p', 'sk': '000000', 'v': date [1]}                  | NWF Expected date string followed by the keyword DATE, found SYMBOL
+            INSERT INTO "pl1t0000000000000" VALUE {'pk': 'p', 'sk': '000000', 'v': date <<1>>}                | NWF Expected date string followed by the keyword DATE, found SYMBOL
+            INSERT INTO "pl1t0000000000000" VALUE {'pk': 'p', 'sk': '000000', 'v': date {'a': 1}}             | NWF Expected date string followed by the keyword DATE, found SYMBOL
+            INSERT INTO "pl1t0000000000000" VALUE {'pk': 'p', 'sk': '000000', 'v': date *}                    | NWF Expected date string followed by the keyword DATE, found SYMBOL
+            INSERT INTO "pl1t0000000000000" VALUE {'pk': 'p', 'sk': '000000', 'v': date size}                 | NWF Expected date string followed by the keyword DATE, found SYMBOL
+            INSERT INTO "pl1t0000000000000" VALUE {'pk': 'p', 'sk': '000000', 'v': DATE 1}                    | NWF Expected date string followed by the keyword DATE, found INT
+            INSERT INTO "pl1t0000000000000" VALUE {'pk': 'p', 'sk': '000000', 'v': time missing}              | NWF Expected time string followed by the keyword TIME OR TIME WITH TIME ZONE, found NULL
+            INSERT INTO "pl1t0000000000000" VALUE {'pk': 'p', 'sk': '000000', 'v': time 1e5}                  | NWF Expected time string followed by the keyword TIME OR TIME WITH TIME ZONE, found DECIMAL
+            INSERT INTO "pl1t0000000000000" VALUE {'pk': 'p', 'sk': '000000', 'v': time "foo"}                | NWF Expected time string followed by the keyword TIME OR TIME WITH TIME ZONE, found SYMBOL
+            INSERT INTO "pl1t0000000000000" VALUE {'pk': 'p', 'sk': '000000', 'v': time first}                | NWF Expected time string followed by the keyword TIME OR TIME WITH TIME ZONE, found SYMBOL
+            INSERT INTO "pl1t0000000000000" VALUE {'pk': 'p', 'sk': '000000', 'v': time for}                  | NWF Expected time string followed by the keyword TIME OR TIME WITH TIME ZONE, found SYMBOL
+            INSERT INTO "pl1t0000000000000" VALUE {'pk': 'p', 'sk': '000000', 'v': time last}                 | NWF Expected time string followed by the keyword TIME OR TIME WITH TIME ZONE, found SYMBOL
+            INSERT INTO "pl1t0000000000000" VALUE {'pk': 'p', 'sk': '000000', 'v': time as}                   | NWF Expected time string followed by the keyword TIME OR TIME WITH TIME ZONE, found SYMBOL
+            INSERT INTO "pl1t0000000000000" VALUE {'pk': 'p', 'sk': '000000', 'v': time asc}                  | NWF Expected time string followed by the keyword TIME OR TIME WITH TIME ZONE, found SYMBOL
+            INSERT INTO "pl1t0000000000000" VALUE {'pk': 'p', 'sk': '000000', 'v': time union}                | NWF Expected time string followed by the keyword TIME OR TIME WITH TIME ZONE, found SYMBOL
+            INSERT INTO "pl1t0000000000000" VALUE {'pk': 'p', 'sk': '000000', 'v': time and}                  | NWF Expected time string followed by the keyword TIME OR TIME WITH TIME ZONE, found SYMBOL
+            INSERT INTO "pl1t0000000000000" VALUE {'pk': 'p', 'sk': '000000', 'v': time is}                   | NWF Expected time string followed by the keyword TIME OR TIME WITH TIME ZONE, found SYMBOL
+            INSERT INTO "pl1t0000000000000" VALUE {'pk': 'p', 'sk': '000000', 'v': time not}                  | NWF Expected time string followed by the keyword TIME OR TIME WITH TIME ZONE, found SYMBOL
+            INSERT INTO "pl1t0000000000000" VALUE {'pk': 'p', 'sk': '000000', 'v': time size}                 | NWF Expected WITH keyword
+            INSERT INTO "pl1t0000000000000" VALUE {'pk': 'p', 'sk': '000000', 'v': time select}               | NWF Expected WITH keyword
+            INSERT INTO "pl1t0000000000000" VALUE {'pk': 'p', 'sk': '000000', 'v': time value}                | NWF Expected WITH keyword
+            INSERT INTO "pl1t0000000000000" VALUE {'pk': 'p', 'sk': '000000', 'v': time returning}            | NWF Expected WITH keyword
+            INSERT INTO "pl1t0000000000000" VALUE {'pk': 'p', 'sk': '000000', 'v': time insert}               | NWF Expected WITH keyword
+            INSERT INTO "pl1t0000000000000" VALUE {'pk': 'p', 'sk': '000000', 'v': time true}                 | NWF Expected time string followed by the keyword TIME OR TIME WITH TIME ZONE, found BOOL
+            INSERT INTO "pl1t0000000000000" VALUE {'pk': 'p', 'sk': '000000', 'v': time with time}            | NWF Expected ZONE keyword
+            INSERT INTO "pl1t0000000000000" VALUE {'pk': 'p', 'sk': '000000', 'v': time with time zone}       | NWF Expected time string followed by the keyword TIME OR TIME WITH TIME ZONE, found SYMBOL
+            INSERT INTO "pl1t0000000000000" VALUE {'pk': 'p', 'sk': '000000', 'v': time with time zone 1}     | NWF Expected time string followed by the keyword TIME OR TIME WITH TIME ZONE, found INT
+            INSERT INTO "pl1t0000000000000" VALUE {'pk': 'p', 'sk': '000000', 'v': time with zone}            | NWF Expected TIME keyword
+            INSERT INTO "pl1t0000000000000" VALUE {'pk': 'p', 'sk': '000000', 'v': time with time '10:00:00'} | NWF Expected ZONE keyword
+            INSERT INTO "pl1t0000000000000" VALUE {'pk': 'p', 'sk': '000000', 'v': time with time foo}        | NWF Expected ZONE keyword
+            INSERT INTO "pl1t0000000000000" VALUE {'pk': 'p', 'sk': '000000', 'v': time with time zone foo}   | NWF Expected time string followed by the keyword TIME OR TIME WITH TIME ZONE, found SYMBOL
+            INSERT INTO "pl1t0000000000000" VALUE {'pk': 'p', 'sk': '000000', 'v': TIME WITH TIME ZONE 1}     | NWF Expected time string followed by the keyword TIME OR TIME WITH TIME ZONE, found INT
+            INSERT INTO "pl1t0000000000000" VALUE {'pk': 'p', 'sk': '000000', 'v': case size}                 | NWF Unexpected keyword
+            INSERT INTO "pl1t0000000000000" VALUE {'pk': 'p', 'sk': '000000', 'v': case when size}            | NWF Unexpected keyword
+            INSERT INTO "pl1t0000000000000" VALUE {'pk': 'p', 'sk': '000000', 'v': case first}                | NWF Unexpected term
+            INSERT INTO "pl1t0000000000000" VALUE {'pk': 'p', 'sk': '000000', 'v': case values}               | NWF Expected LEFT_PAREN for row value constructor
+            INSERT INTO "pl1t0000000000000" VALUE {'pk': 'p', 'sk': '000000', 'v': case when first}           | NWF Unexpected term
+            INSERT INTO "pl1t0000000000000" VALUE {'pk': 'p', 'sk': '000000', 'v': case case}                 | NWF Unexpected term
+            INSERT INTO "pl1t0000000000000" VALUE {'pk': 'p', 'sk': '000000', 'v': case when when}            | NWF Unexpected keyword
+            INSERT INTO "pl1t0000000000000" VALUE {'pk': 'p', 'sk': '000000', 'v': pivot size}                | NWF Unexpected keyword
+            INSERT INTO "pl1t0000000000000" VALUE {'pk': 'p', 'sk': '000000', 'v': pivot values}              | NWF Expected LEFT_PAREN for row value constructor
+            INSERT INTO "pl1t0000000000000" VALUE {'pk': 'p', 'sk': '000000', 'v': from size}                 | NWF Unexpected keyword
+            INSERT INTO "pl1t0000000000000" VALUE {'pk': 'p', 'sk': '000000', 'v': from values}               | NWF Expected LEFT_PAREN for row value constructor
+            INSERT INTO "pl1t0000000000000" VALUE {'pk': 'p', 'sk': '000000', 'v': from}                      | NWF Unexpected term
+            INSERT INTO "pl1t0000000000000" VALUE {'pk': 'p', 'sk': '000000', 'v': create foo}                | NWF Unexpected token following CREATE
+            INSERT INTO "pl1t0000000000000" VALUE {'pk': 'p', 'sk': '000000', 'v': create index}              | NWF Expected ON
+            INSERT INTO "pl1t0000000000000" VALUE {'pk': 'p', 'sk': '000000', 'v': create table size}         | NWF Expected identifier!
+            INSERT INTO "pl1t0000000000000" VALUE {'pk': 'p', 'sk': '000000', 'v': drop table}                | NWF Expected identifier!
+            INSERT INTO "pl1t0000000000000" VALUE {'pk': 'p', 'sk': '000000', 'v': drop foo}                  | NWF Unexpected token following DROP
+            INSERT INTO "pl1t0000000000000" VALUE {'pk': 'p', 'sk': '000000', 'v': CREATE}                    | NWF Unexpected token following CREATE
+            INSERT INTO "pl1t0000000000000" VALUE {'pk': 'p', 'sk': '000000', 'v': drop table size}           | NWF Expected identifier!
+            INSERT INTO "pl1t0000000000000" VALUE {'pk': 'p', 'sk': '000000', 'v': set size}                  | NWF Expected identifier for simple path
+            INSERT INTO "pl1t0000000000000" VALUE {'pk': 'p', 'sk': '000000', 'v': remove size}               | NWF Expected identifier for simple path
+            INSERT INTO "pl1t0000000000000" VALUE {'pk': 'p', 'sk': '000000', 'v': set 1}                     | NWF Expected identifier for simple path
+            INSERT INTO "pl1t0000000000000" VALUE {'pk': 'p', 'sk': '000000', 'v': remove first}              | NWF Expected identifier for simple path
+            INSERT INTO "pl1t0000000000000" VALUE {'pk': 'p', 'sk': '000000', 'v': size.x}                    | NWF Unexpected keyword
+            INSERT INTO "pl1t0000000000000" VALUE {'pk': 'p', 'sk': '000000', 'v': size[0]}                   | NWF Unexpected keyword
+            INSERT INTO "pl1t0000000000000" VALUE {'pk': 'p', 'sk': '000000', 'v': values.x}                  | NWF Expected LEFT_PAREN for row value constructor
+            INSERT INTO "pl1t0000000000000" VALUE {'pk': 'p', 'sk': '000000', 'v': key(1)}                    | NWF Unexpected keyword
+            INSERT INTO "pl1t0000000000000" VALUE {'pk': 'p', 'sk': '000000', 'v': date(1)}                   | NWF Expected date string followed by the keyword DATE, found SYMBOL
+            INSERT "pl1t0000000000000" VALUE {'pk': 'p', 'sk': 'u'}                                           | NWF Unexpected keyword
+            INSERT                                                                                            | NWF Unexpected keyword
+            INSERT foo INTO "pl1t0000000000000" VALUE {'pk': 'p', 'sk': 'u'}                                  | NWF Unexpected keyword
+            delete                                                                                            | NWF Expected FROM after DELETE
+            DELETE size                                                                                       | NWF Expected FROM after DELETE
+            INSERT INTO "pl1t0000000000000" VALUE size                                                        | NWF Unexpected keyword
+            INSERT INTO "pl1t0000000000000" VALUES {'pk': 'p', 'sk': 'u'}                                     | NWF Expected LEFT_PAREN for row value constructor
+            INSERT INTO "pl1t0000000000000" size                                                              | NWF Unexpected keyword
+            SELECT * FROM "pl1t0000000000000" WHERE pk = 'p' AND sk = 'u' ORDER BY size                       | NWF Unexpected keyword
+            SELECT first FROM "pl1t0000000000000" WHERE pk = 'p' AND sk = 'u'                                 | NWF Unexpected term
+            SELECT * FROM key WHERE pk = 'p' AND sk = 'u'                                                     | NWF Unexpected keyword
+            size                                                                                              | NWF Unexpected keyword
+            key.x                                                                                             | NWF Unexpected keyword
+            trim                                                                                              | NWF Expected LEFT_PAREN
+            first                                                                                             | NWF Unexpected term
+            union                                                                                             | NWF Unexpected operator
+            SELECT * FROM "pl1t0000000000000" WHERE pk = 'p' AND sk = 'u' AND v = first                       | NWF Unexpected term
+            SELECT * FROM "pl1t0000000000000" WHERE pk = 'p' AND sk = 'u' AND v = union                       | NWF Unexpected operator
+            SELECT * FROM "pl1t0000000000000" WHERE pk = 'p' AND sk = 'u' AND v IN size                       | NWF Unexpected keyword
+            SELECT * FROM "pl1t0000000000000" WHERE pk = 'p' AND sk = 'u' AND v BETWEEN 1 AND size            | NWF Unexpected keyword
+            SELECT * FROM "pl1t0000000000000" WHERE pk = 'p' AND sk = 'u' AND v = trim                        | NWF Expected LEFT_PAREN
+            SELECT * FROM "pl1t0000000000000" WHERE pk = 'p' AND sk = 'u' AND v = coalesce                    | NWF Missing left parenthesis after coalesce
+            SELECT * FROM "pl1t0000000000000" WHERE pk = 'p' AND sk = 'u' AND v = key                         | NWF Unexpected keyword
+            SELECT * FROM "pl1t0000000000000" WHERE pk = 'p' AND sk = 'u' AND key = 1                         | NWF Unexpected keyword
+            SELECT * FROM "pl1t0000000000000" WHERE pk = 'p' AND sk = 'u' AND size(key) = 1                   | NWF Unexpected keyword
+            SELECT * FROM "pl1t0000000000000" WHERE pk = 'p' AND sk = 'u' AND v = insert                      | NWF Unexpected keyword
+            SELECT * FROM "pl1t0000000000000" WHERE pk = 'p' AND sk = 'u' AND v = delete                      | NWF Expected FROM after DELETE
+            SELECT * FROM "pl1t0000000000000" WHERE pk = 'p' AND sk = 'u' AND v = set                         | NWF Expected identifier for simple path
+            SELECT * FROM "pl1t0000000000000" WHERE pk = 'p' AND sk = 'u' AND v = remove                      | NWF Expected identifier for simple path
+            SELECT * FROM "pl1t0000000000000" WHERE pk = 'p' AND sk = 'u' AND v = from                        | NWF Unexpected term
+            SELECT * FROM "pl1t0000000000000" WHERE pk = 'p' AND sk = 'u' AND v = pivot                       | NWF Unexpected term
+            SELECT * FROM "pl1t0000000000000" WHERE pk = 'p' AND sk = 'u' AND v = drop                        | NWF Unexpected token following DROP
+            SELECT * FROM "pl1t0000000000000" WHERE pk = 'p' AND sk = 'u' AND v = [1, key]                    | NWF Unexpected keyword
+            UPDATE "pl1t0000000000000" SET count = 1 WHERE pk = 'p' AND sk = 'u'                              | NWF Expected identifier for simple path
+            UPDATE "pl1t0000000000000" SET first = 1 WHERE pk = 'p' AND sk = 'u'                              | NWF Expected identifier for simple path
+            UPDATE "pl1t0000000000000" SET union = 1 WHERE pk = 'p' AND sk = 'u'                              | NWF Expected identifier for simple path
+            UPDATE "pl1t0000000000000" SET key.a = 1 WHERE pk = 'p' AND sk = 'u'                              | NWF Expected identifier for simple path
+            UPDATE "pl1t0000000000000" SET v = key WHERE pk = 'p' AND sk = 'u'                                | NWF Unexpected keyword
+            UPDATE "pl1t0000000000000" SET v = first WHERE pk = 'p' AND sk = 'u'                              | NWF Unexpected term
+            UPDATE "pl1t0000000000000" SET v = 1 + key WHERE pk = 'p' AND sk = 'u'                            | NWF Unexpected keyword
+            UPDATE "pl1t0000000000000" REMOVE key WHERE pk = 'p' AND sk = 'u'                                 | NWF Expected identifier for simple path
+            UPDATE key SET a = 1 WHERE pk = 'p' AND sk = 'u'                                                  | NWF Expected identifier for simple path
+            DELETE FROM first WHERE pk = 'p' AND sk = 'u'                                                     | NWF Expected identifier for simple path
+            INSERT INTO "pl1t0000000000000" VALUE {'pk': 'p', 'sk': '000000', 'v': tuple(1)}                  | NWF Unexpected keyword
+            INSERT INTO "pl1t0000000000000" VALUE {'pk': 'p', 'sk': '000000', 'v': struct(1)}                 | NWF Unexpected keyword
+            INSERT INTO "pl1t0000000000000" VALUE {'pk': 'p', 'sk': '000000', 'v': char(1)}                   | NWF Unexpected keyword
+            INSERT INTO "pl1t0000000000000" VALUE {'pk': 'p', 'sk': '000000', 'v': int(1)}                    | NWF Unexpected keyword
+            INSERT INTO "pl1t0000000000000" VALUE {'pk': 'p', 'sk': '000000', 'v': user(1)}                   | NWF Unexpected keyword
+            INSERT INTO "pl1t0000000000000" VALUE {'pk': 'p', 'sk': '000000', 'v': position(1)}               | NWF Unexpected keyword
+            INSERT INTO "pl1t0000000000000" VALUE {'pk': 'p', 'sk': '000000', 'v': time(1)}                   | NWF Expected time string followed by the keyword TIME OR TIME WITH TIME ZONE, found SYMBOL
+            INSERT INTO "pl1t0000000000000" VALUE {'pk': 'p', 'sk': '000000', 'v': first(1)}                  | NWF Unexpected term
+            INSERT INTO "pl1t0000000000000" VALUE {'pk': 'p', 'sk': '000000', 'v': union(1)}                  | NWF Unexpected operator
+            INSERT INTO "pl1t0000000000000" VALUE {'pk': 'p', 'sk': '000000', 'v': current_date(1)}           | NWF Unexpected keyword
+            INSERT INTO "pl1t0000000000000" VALUE {'pk': 'p', 'sk': '000000', 'v': KEY(1)}                    | NWF Unexpected keyword
+            INSERT INTO "pl1t0000000000000" VALUE {'pk': 'p', 'sk': '000000', 'v': key (1)}                   | NWF Unexpected keyword
+            """)
+    void refusesAKeywordWhereATermStarts(String statement, String message) {
+        assertEquals(valueMessage(message), refusal(statement));
+    }
+
+    @ParameterizedTest
+    @CsvSource(delimiter = '|', quoteCharacter = '`', textBlock = """
+            INSERT INTO "pl1t0000000000000" VALUE {'pk': 'p', 'sk': '000000', 'v': date ?} | NWF Expected date string followed by the keyword DATE, found INT
+            INSERT INTO "pl1t0000000000000" VALUE {'pk': 'p', 'sk': '000000', 'v': time ?} | NWF Expected time string followed by the keyword TIME OR TIME WITH TIME ZONE, found INT
+            """)
+    void namesAParameterAfterDateOrTimeAsAnInteger(String statement, String message) {
+        assertEquals(valueMessage(message), tupleKeyRefusal(statement));
+    }
+
     @Test
     void keepsTupleKeysThatDifferOnlyInCase() {
         Stmt.Insert insert = assertInstanceOf(Stmt.Insert.class,
