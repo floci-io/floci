@@ -471,7 +471,7 @@ public class SigV4HeaderSignatureFilter implements ContainerRequestFilter {
         String contentType = requestContentType(ctx);
         if (isCbor(ctx, contentType)) {
             ctx.abortWith(CborErrorResponses.of(new AwsException(jsonCode, message, status),
-                    CborErrorResponses.mediaTypeFor(contentType)));
+                    CborErrorResponses.mediaTypeFor(contentType), ProtocolClaim.serviceOf(ctx)));
             return;
         }
         if (isFormEncoded(ResteasyRequests.mediaType(ctx))
