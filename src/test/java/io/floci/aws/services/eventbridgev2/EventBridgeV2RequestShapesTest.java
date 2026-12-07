@@ -972,6 +972,112 @@ class EventBridgeV2RequestShapesTest {
         }
     }
 
+    private static final String PLAIN_RAW_ENTRY = "PutRawEventsRequestEntry(data=*** REDACTED ***, "
+            + "metadata=*** REDACTED ***, systemMetadata=PutRawEventsSystemMetadata(contentType=application/json, "
+            + "deduplicationId=null, eventGroupId=null, schema=null))";
+    private static final String METADATA_KEYS = "Value '{a/b=}' at 'entries.1.member.metadata' failed to satisfy "
+            + "constraint: Map keys must satisfy constraint: [Member must have length less than or equal to 128, "
+            + "Member must have length greater than or equal to 1, "
+            + "Member must satisfy regular expression pattern: [^/]+]";
+    private static final String METADATA_VALUES = "Value '%s' at 'entries.1.member.metadata' failed to satisfy "
+            + "constraint: Map value must satisfy constraint: [Member must have length greater than or equal to 1, "
+            + "Member must not be null]";
+
+    @Test
+    void putRawEventsMissingDataReadsWithoutTheWordNull() {
+        ObjectNode entry = json("{\"SystemMetadata\":{\"ContentType\":\"application/json\"}}");
+
+        assertAnswers("PutRawEvents", putEvents(entry),
+                "Value at 'entries.1.member.data' failed to satisfy constraint: Member must not be null");
+    }
+
+    @Test
+    void putRawEventsMissingSystemMetadataAndContentTypeAreRequired() {
+        assertAnswers("PutRawEvents", putEvents(rawEntry().<ObjectNode>set("SystemMetadata", null)),
+                "Value null at 'entries.1.member.systemMetadata' failed to satisfy constraint: "
+                        + "Member must not be null");
+        assertAnswers("PutRawEvents", putEvents(rawEntry().<ObjectNode>set("SystemMetadata", json("{}"))),
+                "Value null at 'entries.1.member.systemMetadata.contentType' failed to satisfy constraint: "
+                        + "Member must not be null");
+    }
+
+    @Test
+    void putRawEventsQuotesTheWholeMetadataMapThoughItsValuesAreSensitive() {
+        assertAnswers("PutRawEvents", putEvents(rawEntry().<ObjectNode>set("Metadata", json("{\"a/b\":\"\"}"))),
+                METADATA_KEYS, METADATA_VALUES.formatted("{a/b=}"));
+        assertAnswers("PutRawEvents",
+                putEvents(rawEntry().<ObjectNode>set("Metadata", json("{\"a\":null,\"b\":\"c\"}"))),
+                METADATA_VALUES.formatted("{a=null, b=c}"));
+    }
+
+    @Test
+    void putRawEventsListsTheFirstTenViolationsInTheOrderOfAws() {
+        ObjectNode broken = json("{\"Metadata\":{\"a/b\":\"\"},\"SystemMetadata\":{\"ContentType\":\"t\","
+                + "\"EventGroupId\":\"\",\"DeduplicationId\":\"\"}}");
+        ObjectNode request = putEvents(broken, json("{}"));
+        request.put("EventBusArn", "x");
+        request.set("SchemaRegistryConfiguration", json("{\"RegistryUri\":\"x\","
+                + "\"ConfluentPublicRegistryConfiguration\":{\"ConnectionArn\":\"y\"}}"));
+
+        assertAnswers("PutRawEvents", request,
+                METADATA_KEYS,
+                METADATA_VALUES.formatted("{a/b=}"),
+                "Value at 'entries.1.member.data' failed to satisfy constraint: Member must not be null",
+                "Value '' at 'entries.1.member.systemMetadata.eventGroupId' failed to satisfy constraint: "
+                        + "Member must have length greater than or equal to 1",
+                "Value '' at 'entries.1.member.systemMetadata.deduplicationId' failed to satisfy constraint: "
+                        + "Member must have length greater than or equal to 1",
+                "Value '' at 'entries.1.member.systemMetadata.deduplicationId' failed to satisfy constraint: "
+                        + "Member must satisfy regular expression pattern: [\\s\\S]*[^\\u0009-\\u000D\\u001C-\\u0020"
+                        + "\\u1680\\u2000-\\u2006\\u2008-\\u200A\\u2028\\u2029\\u205F\\u3000][\\s\\S]*",
+                "Value 't' at 'entries.1.member.systemMetadata.contentType' failed to satisfy constraint: "
+                        + "Member must satisfy regular expression pattern: application/.*",
+                "Value at 'entries.2.member.data' failed to satisfy constraint: Member must not be null",
+                "Value null at 'entries.2.member.systemMetadata' failed to satisfy constraint: "
+                        + "Member must not be null",
+                "Value 'y' at 'schemaRegistryConfiguration.confluentPublicRegistryConfiguration.connectionArn' "
+                        + "failed to satisfy constraint: Member must satisfy regular expression pattern: "
+                        + "arn:aws(-[a-z0-9]+)*:events:[a-z0-9-]+:\\d{12}:connection/.+");
+    }
+
+    @Test
+    void putRawEventsQuotesEveryEntryWithItsDataAndMetadataRedacted() {
+        ObjectNode[] entries = new ObjectNode[101];
+        Arrays.setAll(entries, i -> rawEntry());
+        entries[0].set("Metadata", json("{\"k\":\"v\"}"));
+        entries[0].set("SystemMetadata", json("{\"ContentType\":\"application/json\",\"EventGroupId\":\"g\","
+                + "\"DeduplicationId\":\"d\"}"));
+        entries[100] = json("{}");
+        List<String> texts = new ArrayList<>(Collections.nCopies(101, PLAIN_RAW_ENTRY));
+        texts.set(0, PLAIN_RAW_ENTRY.replace("deduplicationId=null, eventGroupId=null",
+                "deduplicationId=d, eventGroupId=g"));
+        texts.set(100, "PutRawEventsRequestEntry(data=*** REDACTED ***, metadata=*** REDACTED ***, "
+                + "systemMetadata=null)");
+
+        assertAnswers("PutRawEvents", putEvents(entries), "Value '[" + String.join(", ", texts)
+                + "]' at 'entries' failed to satisfy constraint: Member must have length less than or equal to 100",
+                "Value at 'entries.101.member.data' failed to satisfy constraint: Member must not be null",
+                "Value null at 'entries.101.member.systemMetadata' failed to satisfy constraint: "
+                        + "Member must not be null");
+    }
+
+    @Test
+    void putRawEventsAStringAsDataIsASerializationException() {
+        assertSerializationException("PutRawEvents", "{\"EventBusArn\":\"" + BUS_ARN + "\",\"Entries\":[{\"Data\":"
+                + "\"e30=\",\"SystemMetadata\":{\"ContentType\":\"application/json\"}}]}");
+    }
+
+    @Test
+    void putRawEventsBinaryDataPasses() {
+        assertDoesNotThrow(() -> EventBridgeV2RequestShapes.check("PutRawEvents", putEvents(rawEntry())));
+    }
+
+    private static ObjectNode rawEntry() {
+        ObjectNode entry = json("{\"SystemMetadata\":{\"ContentType\":\"application/json\"}}");
+        entry.put("Data", new byte[] {'{', '}'});
+        return entry;
+    }
+
     private static String timed(String time) {
         return "PutEventsRequestEntry(source=p138.src, detailType=t, detail=*** REDACTED ***, resources=null, "
                 + "time=" + time + ", systemMetadata=null)";

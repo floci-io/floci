@@ -79,7 +79,7 @@ public class SqsService implements Resettable, ResourceProvider {
     /** AWS accepts MaximumMessageSize between 1 KiB and 1 MiB; 1 MiB is also the default.
      * Both the maximum and the default were raised from 256 KiB in August 2025. */
     private static final int MIN_MAXIMUM_MESSAGE_SIZE = 1024;
-    private static final int AWS_MAXIMUM_MESSAGE_SIZE = 1048576;
+    public static final int AWS_MAXIMUM_MESSAGE_SIZE = 1048576;
     private static final int DEFAULT_MESSAGE_RETENTION_PERIOD_SECONDS = 345600;
     private static final int MIN_MESSAGE_RETENTION_PERIOD_SECONDS = 60;
     private static final int MAX_MESSAGE_RETENTION_PERIOD_SECONDS = 1209600;

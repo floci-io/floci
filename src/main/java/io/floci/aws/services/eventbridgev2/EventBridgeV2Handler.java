@@ -75,7 +75,8 @@ public class EventBridgeV2Handler {
             case "TagResource" -> handleTagResource(request, region);
             case "UntagResource" -> handleUntagResource(request, region);
             case "ListTagsForResource" -> handleListTagsForResource(request, region);
-            case "PutEvents" -> handlePutEvents(request, region);
+            case "PutEvents" -> putEventsResponse(service.putEvents(request, region));
+            case "PutRawEvents" -> putEventsResponse(service.putRawEvents(request, region));
             default -> throw new AwsException("UnsupportedOperation",
                     "Operation " + operation + " is not supported.", 400);
         };
@@ -348,8 +349,7 @@ public class EventBridgeV2Handler {
         return Response.ok(response).build();
     }
 
-    private Response handlePutEvents(JsonNode request, String region) {
-        List<EventBridgeV2Service.PutEventsResult> results = service.putEvents(request, region);
+    private Response putEventsResponse(List<EventBridgeV2Service.PutEventsResult> results) {
         ObjectNode response = objectMapper.createObjectNode();
         ArrayNode entries = response.putArray("Entries");
         int failed = 0;

@@ -36,6 +36,7 @@ The AWS CLI calls it `aws eventsv2` and the SDKs `EventBridgeV2`.
 | `UntagResource` | Remove tags from an event bus, a subscriber or an event source |
 | `ListTagsForResource` | List the tags of an event bus, a subscriber or an event source |
 | `PutEvents` | Publish events in the EventBridge envelope to an event bus |
+| `PutRawEvents` | Publish events of your own shape, JSON or bytes, to an event bus |
 <!-- floci:actions:end -->
 
 Every other EventBridge V2 operation answers `UnsupportedOperation`.
@@ -78,8 +79,8 @@ match every filter. A subscriber without a `FilterConfiguration` receives every 
 | Scope | Matches against |
 | --- | --- |
 | `DATA` | The event data. For `PutEvents`, the EventBridge envelope, with your `Detail` under `detail` |
-| `METADATA` | The producer's metadata. Exact values only. A `PutEvents` event has none |
-| `SYSTEM_METADATA` | The fields EventBridge sets: `ContentType` (`application/eventbridge+json`), `EventGroupId`, `DeduplicationId`, `aws:EventId`, `aws:IngestionTime`, `aws:SequenceNumber`, `aws:DeliveryType`, `aws:Source`, `aws:DetailType` |
+| `METADATA` | The producer's metadata. Exact values only. A `PutEvents` event has none, a `PutRawEvents` event has the entry's `Metadata` |
+| `SYSTEM_METADATA` | The fields EventBridge sets: `ContentType` (`application/eventbridge+json` for `PutEvents`, the entry's own for `PutRawEvents`), `EventGroupId`, `DeduplicationId`, `aws:EventId`, `aws:IngestionTime`, `aws:SequenceNumber`, `aws:DeliveryType`, `aws:Source`, `aws:DetailType` |
 
 For `PutEvents`, `EventGroupId` and `DeduplicationId` come from the entry's `SystemMetadata`. A missing
 `DeduplicationId` is a random UUID, and a missing `EventGroupId` takes the `DeduplicationId`.
@@ -99,6 +100,11 @@ An entry without `Detail` fails alone with `ValidationError`. It is checked befo
 
 `PutEvents` is checked against the model constraints of the request, and violations are worded as AWS words them.
 
+A bus ARN of another Region or partition is refused with `InvalidInputException`, and one of another
+account with `AccessDeniedException`. Both come before the entries are looked at. When every entry is
+refused, the answer lists the entry errors and the bus is not looked up. A bus that does not exist is
+`ResourceNotFoundException` only when an entry could be published.
+
 Patterns support exact values, `prefix`, `suffix`, `equals-ignore-case`, `anything-but`, `numeric`,
 `exists` and `$or`. As on AWS, a wildcard is rejected, as are two filters of one scope and patterns
 over 4,096 bytes in all, a field given a single value rather than a list, and a `numeric` matcher
@@ -106,6 +112,27 @@ whose operators or operands are not comparisons and numbers. A pattern naming fi
 have is not an error; it matches nothing.
 A matcher Floci does not evaluate, such as `cidr` or `anything-but` with `numeric`, is refused with
 `InvalidInputException` when the subscriber is created or updated, where AWS would accept it.
+
+### PutRawEvents
+
+`PutRawEvents` publishes entries whose `Data` is your own bytes. Each entry has a `SystemMetadata.ContentType`,
+which is one of `application/json`, `application/octet-stream`, `application/avro` and
+`application/protobuf`, matched exactly.
+
+- JSON data must be one valid JSON value of any type, in UTF-8 without a byte order mark, with no duplicate
+  keys and no more than 999 levels of nesting. Anything else fails that entry alone with `ValidationError`.
+- Octet-stream data is any bytes.
+- Avro and Protobuf are not deserialized. The registry checks run first, then the entry fails with
+  `Floci does not deserialize <content type> events.`
+- The size of all `Data` bytes and all `Metadata` keys and values together may be at most 1,048,576 bytes.
+  Entries that fail count too. A request over the limit is refused with `InvalidInputException`.
+- `SystemMetadata.EventGroupId` and `DeduplicationId` work as for `PutEvents`, and both operations share one
+  deduplication store. With `CONTENT_BASED`, the hash covers the `Data` bytes and the `Metadata`.
+
+A `RAW` delivery passes JSON on as it was sent, and bytes as their Base64 text, which a function gets as a
+JSON string. A `WITH_METADATA` delivery holds the parsed JSON, so `1.50` becomes `1.5`, or the Base64 text, or
+`null` for empty bytes. A `DATA` filter never matches bytes. Events that would take a queue batch over 1,048,576
+bytes go in the next batch. A queue refuses an empty body with `EmptyValue`.
 
 ### Delivery
 
@@ -299,8 +326,8 @@ event source cannot be tagged or untagged, and still lists its tags. `TagResourc
 ## IAM
 
 Under IAM enforcement, EventBridge V2 operations are authorized as the `events` actions of the same
-name, as on AWS, and checked on the resource their request names: `PutEvents`, `DescribeEventBus`
-and `DeleteEventBus` on the `event-busv2` ARN in `EventBusArn`, the subscriber operations on the
+name, as on AWS, and checked on the resource their request names: `PutEvents`, `PutRawEvents`,
+`DescribeEventBus` and `DeleteEventBus` on the `event-busv2` ARN in `EventBusArn`, the subscriber operations on the
 `subscriber` ARN in `SubscriberArn`, and `CreateSubscriber` on its bus and on
 `subscriber/<name>/*`, and `CreateEventBus` on `event-busv2/<name>/*`. A V2 request is never
 checked on the default [EventBridge](eventbridge.md) bus.

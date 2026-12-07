@@ -10,6 +10,7 @@
     "ListEventSources": "ListEventSourcesRequest",
     "ListTagsForResource": "ListTagsForResourceRequest",
     "PutEvents": "PutEventsRequest",
+    "PutRawEvents": "PutRawEventsRequest",
     "RevokeResource": "RevokeResourceRequest",
     "RotateWebhookCredentials": "RotateWebhookCredentialsRequest",
     "TagResource": "TagResourceRequest",
@@ -45,6 +46,27 @@
       "min": 1,
       "max": 64,
       "pattern": "[\\u0021-\\u007E]+"
+    },
+    "ConfluentPublicRegistryConfiguration": {
+      "type": "structure",
+      "required": [
+        "ConnectionArn"
+      ],
+      "members": {
+        "ConnectionArn": "ConnectionArn"
+      }
+    },
+    "ConnectionArn": {
+      "type": "string",
+      "min": 1,
+      "max": 1600,
+      "pattern": "arn:aws(-[a-z0-9]+)*:events:[a-z0-9-]+:\\d{12}:connection/.+"
+    },
+    "ContentType": {
+      "type": "string",
+      "min": 1,
+      "max": 256,
+      "pattern": "application/.*"
     },
     "CreateEventSourceRequest": {
       "type": "structure",
@@ -118,6 +140,10 @@
       "max": 1011,
       "pattern": "arn:aws(-[a-z0-9]+)*:events:[a-z][a-z0-9]*(-[a-z0-9]+)*:([0-9]{12}):event-busv2\\/[A-Za-z0-9][\\.\\-_A-Za-z0-9]{0,255}\\/[a-z0-9]{25}"
     },
+    "EventData": {
+      "type": "blob",
+      "sensitive": true
+    },
     "EventDeduplicationId": {
       "type": "string",
       "min": 1,
@@ -132,6 +158,23 @@
       "type": "string",
       "min": 1,
       "max": 128
+    },
+    "EventMetadataKey": {
+      "type": "string",
+      "min": 1,
+      "max": 128,
+      "pattern": "[^/]+"
+    },
+    "EventMetadataMap": {
+      "type": "map",
+      "min": 0,
+      "max": 100,
+      "key": "EventMetadataKey",
+      "value": "EventMetadataValue"
+    },
+    "EventMetadataValue": {
+      "type": "string",
+      "min": 1
     },
     "EventResource": {
       "type": "string",
@@ -289,6 +332,48 @@
         "DeduplicationId": "EventDeduplicationId"
       }
     },
+    "PutRawEventsRequest": {
+      "type": "structure",
+      "required": [
+        "EventBusArn",
+        "Entries"
+      ],
+      "members": {
+        "Entries": "PutRawEventsRequestEntryList",
+        "SchemaRegistryConfiguration": "SchemaRegistryConfiguration",
+        "DeduplicationConfiguration": "DeduplicationConfiguration",
+        "EventBusArn": "EventBusArn"
+      }
+    },
+    "PutRawEventsRequestEntry": {
+      "type": "structure",
+      "required": [
+        "Data",
+        "SystemMetadata"
+      ],
+      "members": {
+        "Metadata": "EventMetadataMap",
+        "Data": "EventData",
+        "SystemMetadata": "PutRawEventsSystemMetadata"
+      }
+    },
+    "PutRawEventsRequestEntryList": {
+      "type": "list",
+      "min": 1,
+      "max": 100,
+      "member": "PutRawEventsRequestEntry"
+    },
+    "PutRawEventsSystemMetadata": {
+      "type": "structure",
+      "required": [
+        "ContentType"
+      ],
+      "members": {
+        "EventGroupId": "EventGroupId",
+        "DeduplicationId": "EventDeduplicationId",
+        "ContentType": "ContentType"
+      }
+    },
     "RevocableResourceArn": {
       "type": "string",
       "min": 1,
@@ -320,6 +405,22 @@
         "EventSourceArn": "WebhookEventSourceArn",
         "ClientToken": "ClientToken"
       }
+    },
+    "SchemaRegistryConfiguration": {
+      "type": "structure",
+      "required": [
+        "RegistryUri"
+      ],
+      "members": {
+        "ConfluentPublicRegistryConfiguration": "ConfluentPublicRegistryConfiguration",
+        "RegistryUri": "SchemaRegistryUri"
+      }
+    },
+    "SchemaRegistryUri": {
+      "type": "string",
+      "min": 1,
+      "max": 2048,
+      "pattern": "(arn:[a-z0-9-]+:glue:[a-z0-9-]+:[0-9]{12}:registry/[-_$#A-Za-z0-9]{1,255}|https://((([A-Za-z0-9]+-)*[A-Za-z0-9]+)\\.)*([A-Za-z]([A-Za-z0-9-]*[A-Za-z0-9])?)(:[0-9]{1,5})?)(?![\\s\\S]).*"
     },
     "Source": {
       "type": "string",

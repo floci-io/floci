@@ -391,7 +391,7 @@ public final class RequestConstraintCheck {
         JsonNode shape = model.path("shapes").path(name);
         String type = JsonNodes.asText(shape.path("type"));
         switch (type) {
-            case "string", "integer", "long", "float", "double", "boolean" -> {
+            case "string", "integer", "long", "float", "double", "boolean", "blob" -> {
             }
             case "structure" -> {
                 if (seen.add(name)) {
@@ -451,7 +451,8 @@ public final class RequestConstraintCheck {
             JsonNode child = value.get(field);
             if (child == null || child.isNull()) {
                 if (required.contains(field)) {
-                    found.add(SmithyValidationErrors.notNull(memberPath));
+                    JsonNode memberShape = model.path("shapes").path(JsonNodes.asText(member.getValue()));
+                    found.add(formOf(memberShape).notNull(memberPath));
                 }
                 continue;
             }
@@ -486,6 +487,11 @@ public final class RequestConstraintCheck {
             }
             case "boolean" -> {
                 if (!value.isBoolean()) {
+                    throw messages.type(errorPath, type);
+                }
+            }
+            case "blob" -> {
+                if (!value.isBinary()) {
                     throw messages.type(errorPath, type);
                 }
             }
