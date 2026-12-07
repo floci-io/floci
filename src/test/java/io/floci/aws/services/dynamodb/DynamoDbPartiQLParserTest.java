@@ -2138,6 +2138,117 @@ class DynamoDbPartiQLParserTest {
         assertEquals(valueMessage(message), tupleKeyRefusal(statement));
     }
 
+    private static String selectList(String list) {
+        return "SELECT " + list + " FROM \"tbl\" WHERE pk = 'p'";
+    }
+
+    @ParameterizedTest
+    @CsvSource(delimiter = '|', quoteCharacter = '`', textBlock = """
+            x, x             | x
+            x, a, x          | x
+            pk, pk           | pk
+            a, "a"           | a
+            "a", a           | a
+            "a b", "a b"     | a b
+            a.b, a.b         | b
+            a.b, c.b         | b
+            a.b, b           | b
+            b, a.b           | b
+            a."b", c.b       | b
+            a, c.a           | a
+            a.b, c.b.b       | b
+            l[0], l[0]       | l[0]
+            l[00], l[0]      | l[0]
+            l[0], "l[0]"     | l[0]
+            a.l[0], l[0]     | l[0]
+            l[0].a[1], a[1]  | a[1]
+            l[3][1], l[3][1] | l[3][1]
+            l[2].x, m[1].x   | x
+            l[2].x, x        | x
+            x, b, x, b       | x
+            x, b, b, x       | b
+            a, a.b, x, x     | x
+            a.b, a, a.b      | b
+            a, a.b, a        | a
+            l[0], l.x, x     | x
+            """)
+    void refusesASelectListThatRepeatsAName(String list, String name) {
+        assertEquals("Duplicate identifiers in select clause: " + name, refusal(selectList(list)));
+    }
+
+    @ParameterizedTest
+    @CsvSource(delimiter = '|', quoteCharacter = '`', textBlock = """
+            a, a.b            | overlap  | [a, b]        | [a]
+            a.b, a            | overlap  | [a]           | [a, b]
+            "a", a.b          | overlap  | [a, b]        | [a]
+            a.b, a.b.c        | overlap  | [a, b, c]     | [a, b]
+            a.b.c, a          | overlap  | [a]           | [a, b, c]
+            l, l[0]           | overlap  | [l, [0]]      | [l]
+            l[0], l           | overlap  | [l]           | [l, [0]]
+            l[2], l[2].x      | overlap  | [l, [2], x]   | [l, [2]]
+            l[3][0], l[3]     | overlap  | [l, [3]]      | [l, [3], [0]]
+            a, a.b, a.c       | overlap  | [a, b]        | [a]
+            a.b, a.b.c, a     | overlap  | [a, b, c]     | [a, b]
+            a.b.c, x, a.b     | overlap  | [a, b]        | [a, b, c]
+            a, a.b, l[0], l.x | overlap  | [a, b]        | [a]
+            l[0], l.x         | conflict | [l, x]        | [l, [0]]
+            l.x, l[0]         | conflict | [l, [0]]      | [l, x]
+            l.x.y, l[0].z     | conflict | [l, [0], z]   | [l, x, y]
+            a.l[0], a.l.x     | conflict | [a, l, x]     | [a, l, [0]]
+            l[0], b, l.x      | conflict | [l, x]        | [l, [0]]
+            l[0], l.x, a, a.b | conflict | [l, x]        | [l, [0]]
+            """)
+    void refusesASelectListWithClashingPaths(String list, String clash, String pathOne, String pathTwo) {
+        assertEquals("Two document paths " + clash + " with each other; must remove or rewrite one of these paths; "
+                + "path one: " + pathOne + ", path two: " + pathTwo, refusal(selectList(list)));
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {
+            "l[0], m[0]", "l[0], l[1]", "x, X", "a.b, a.c", "l[3][1], m[2][1]", "l[3][0], l[3][1]", "a.b, \"a.b\""
+    })
+    void readsASelectListOfDifferentNames(String list) {
+        Stmt.Select select = assertInstanceOf(Stmt.Select.class,
+                DynamoDbPartiQLParser.parse(selectList(list), List.of()));
+
+        assertEquals(2, select.columns().size());
+    }
+
+    @ParameterizedTest
+    @CsvSource(delimiter = '|', quoteCharacter = '`', textBlock = """
+            SELECT x, x, l[-1] FROM "tbl" WHERE pk = 'p'                 | List index is not within the allowable range; index: [-1] at 1:17:1
+            SELECT a, a.b, size(x) FROM "tbl" WHERE pk = 'p'             | Unexpected path component at 1:16:4
+            SELECT x, x FROM "tbl" a WHERE pk = 'p'                      | Aliasing is not supported
+            SELECT x, x FROM "tbl" WHERE pk =                            | Statement wasn't well formed, can't be processed: Missing right-hand side expression of infix operator
+            SELECT x, x FROM "tbl" WHERE pk = 'p' AND sk = 1e200         | Duplicate identifiers in select clause: x
+            SELECT x, x FROM "tbl" WHERE pk = 'p' AND nope(sk)           | Duplicate identifiers in select clause: x
+            SELECT x, x FROM "tbl" WHERE pk = 'p' AND begins_with(sk, 1) | Duplicate identifiers in select clause: x
+            SELECT x, x FROM "tbl" WHERE pk = ? AND sk = ?               | Duplicate identifiers in select clause: x
+            SELECT x FROM "tbl" WHERE pk = 'p' AND sk = (SELECT x, x FROM "tbl") | Unsupported token in expression: SELECT at 1:46:6
+            """)
+    void reportsASelectListErrorInOrder(String statement, String message) {
+        assertEquals(message, refusal(statement));
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"x, x", "a, a.b", "l[0], l.x", "l[-1]", "size(x)", "nope(x)", "size(1e200)"})
+    void skipsTheSelectListOfExists(String list) {
+        assertInstanceOf(Stmt.Exists.class, DynamoDbPartiQLParser.parse(existsStatement(list, "x = 1"), List.of(), true));
+    }
+
+    @Test
+    void refusesAWhereErrorInExistsAfterARepeatedName() {
+        AwsException ex = assertThrows(AwsException.class, () ->
+                DynamoDbPartiQLParser.parse(existsStatement("x, x", "x = 1e200"), List.of(), true));
+
+        assertEquals("Number overflow. Attempting to store a number with magnitude larger than supported range "
+                + "under root", ex.getMessage());
+    }
+
+    private static String existsStatement(String list, String condition) {
+        return "EXISTS(SELECT " + list + " FROM \"tbl\" WHERE pk = 'p' AND sk = 's' AND " + condition + ")";
+    }
+
     @Test
     void keepsTupleKeysThatDifferOnlyInCase() {
         Stmt.Insert insert = assertInstanceOf(Stmt.Insert.class,

@@ -613,7 +613,7 @@ public class DynamoDbPartiQLParser {
         if (peekFunction("exists") && tokens.get(pos + 2).type() == TType.SELECT) {
             advance();
             consume(TType.LPAREN);
-            Stmt.Select select = parseSelect();
+            Stmt.Select select = parseSelect(true);
             if (peek().type() == TType.RPAREN && STATEMENT_ENDS.contains(tokens.get(pos + 1).type())) {
                 advance();
                 return new Stmt.Exists(select);
@@ -627,7 +627,7 @@ public class DynamoDbPartiQLParser {
             nestedStatements.clear();
         }
         return switch (peek().type()) {
-            case SELECT -> parseSelect();
+            case SELECT -> parseSelect(false);
             case INSERT -> parseInsert();
             case UPDATE -> parseUpdate();
             case FROM -> parseFromFirstUpdate();
@@ -794,7 +794,7 @@ public class DynamoDbPartiQLParser {
     }
 
     // SELECT col [, col …] | * FROM "Table"["." "Index"] [WHERE cond [AND cond …]]
-    private Stmt.Select parseSelect() {
+    private Stmt.Select parseSelect(boolean exists) {
         consume(TType.SELECT);
         List<Path> cols = new ArrayList<>();
         if (peek().type() == TType.IDENT && "*".equals(peek().value())) {
@@ -806,12 +806,48 @@ public class DynamoDbPartiQLParser {
             cols.add(parseSelectItem());
             while (peek().type() == TType.COMMA) { advance(); cols.add(parseSelectItem()); }
         }
+        if (exists) {
+            // DynamoDB does not check the select list of EXISTS.
+            takeError();
+        } else {
+            checkSelectList(cols);
+        }
         consume(TType.FROM);
         requireTermStart();
         Target target = parseTarget();
         List<Cond> where = new ArrayList<>();
         if (peek().type() == TType.WHERE) { advance(); where = parseConditions(); }
         return new Stmt.Select(target.table(), target.index(), cols, where, parseOrderBy());
+    }
+
+    private void checkSelectList(List<Path> cols) {
+        Set<String> names = new HashSet<>();
+        for (Path col : cols) {
+            if (!names.add(col.leafName())) {
+                defer("Duplicate identifiers in select clause: " + col.leafName());
+                return;
+            }
+        }
+        for (int i = 1; i < cols.size(); i++) {
+            for (int j = 0; j < i; j++) {
+                String clash = clash(cols.get(i).segments(), cols.get(j).segments());
+                if (clash != null) {
+                    defer(ProjectionEvaluator.twoPathsMessage(clash, cols.get(i).display(), cols.get(j).display()));
+                    return;
+                }
+            }
+        }
+    }
+
+    private static String clash(List<Seg> a, List<Seg> b) {
+        if (ProjectionEvaluator.overlap(a, b)) {
+            return "overlap";
+        }
+        int k = 0;
+        while (a.get(k).equals(b.get(k))) {
+            k++;
+        }
+        return a.get(k) instanceof Seg.Name != b.get(k) instanceof Seg.Name ? "conflict" : null;
     }
 
     private static final String STAR_WITH_OTHER_ITEMS =
@@ -2166,7 +2202,7 @@ public class DynamoDbPartiQLParser {
         String expression = expressionError;
         termDepth++;
         switch (keyword.type()) {
-            case SELECT -> parseSelect();
+            case SELECT -> parseSelect(false);
             case INSERT -> parseInsert();
             case UPDATE -> parseUpdate();
             default -> parseDelete();
