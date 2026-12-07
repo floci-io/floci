@@ -19,6 +19,7 @@ import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
 import java.util.regex.Pattern;
+import java.util.stream.Collectors;
 
 /**
  * The routes of a VPC route table that a container on the VPC's network can be given: which table applies to a
@@ -311,6 +312,12 @@ public final class VpcRoutes {
 
     /** How {@link #script} reports, on a line of its own, each route it set. */
     private static final String SET_REPORT = "set the route to ";
+
+    /** {@code output} of a run of {@link #script} without its reports of the routes it set: what it left as is. */
+    public static String unsetReports(String output) {
+        return output == null ? "" : output.lines().filter(line -> !line.strip().startsWith(SET_REPORT))
+                .collect(Collectors.joining("\n")).trim();
+    }
 
     /**
      * Of {@code routes}, the ones a run of {@link #script} that succeeded reports in {@code output} (its stdout and

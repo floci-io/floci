@@ -237,7 +237,7 @@ final class Ec2InstanceRoutes implements VpcRouteTableListener, Ec2ContainerMana
                         result.get().timedOut() ? "timed out" : result.get().summary());
                 return;
             }
-            String output = (result.get().stdout() + "\n" + result.get().stderr()).trim();
+            String output = VpcRoutes.unsetReports(result.get().stdout() + "\n" + result.get().stderr());
             if (!output.isEmpty()) {
                 // A destination with a route that isn't Floci's (the guest's, or a connected subnet's) is left as is.
                 LOG.infov("Programming the routes of EC2 instance {0}: {1}", instanceId, output);

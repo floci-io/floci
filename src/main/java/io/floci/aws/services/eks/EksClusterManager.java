@@ -1541,6 +1541,10 @@ public class EksClusterManager
 
     void abandonGuestSetup(String containerId, String reason) {
         GuestSetup setup = containerId == null ? null : pendingGuestSetups.remove(containerId);
+        if (containerId != null) {
+            // A container whose setup is abandoned is not one a programming is recorded for any more.
+            containerStarts.remove(containerId);
+        }
         if (setup != null) {
             abandon(setup, reason);
         }
@@ -4130,7 +4134,7 @@ public class EksClusterManager
                 return;
             }
             // A late run for a container the cluster no longer runs in leaves the current one's record alone.
-            boolean currentContainer = active.getContainerId() == null || containerId.equals(active.getContainerId());
+            boolean currentContainer = containerId.equals(active.getContainerId());
             if (currentContainer) {
                 // Until this run succeeds, nothing is known to be in the namespace.
                 programmedRoutes.remove(clusterKey);
@@ -4202,8 +4206,9 @@ public class EksClusterManager
                                     route.destinationCidrBlock().equals(entry.destinationCidrBlock())))
                             .toList()));
                 }
-                if (!output.isEmpty()) {
-                    LOG.infov("Programming VPC routes for EKS cluster {0}: {1}", cluster.getName(), output);
+                String leftAsIs = VpcRoutes.unsetReports(output);
+                if (!leftAsIs.isEmpty()) {
+                    LOG.infov("Programming VPC routes for EKS cluster {0}: {1}", cluster.getName(), leftAsIs);
                 }
                 LOG.infov("Configured VPC routes for EKS cluster {0}: {1} due", cluster.getName(), entries.size());
             } catch (Exception e) {

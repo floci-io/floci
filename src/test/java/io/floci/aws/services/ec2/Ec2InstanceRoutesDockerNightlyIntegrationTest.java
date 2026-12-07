@@ -17,7 +17,9 @@ import org.junit.jupiter.api.condition.EnabledIfSystemProperty;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.Set;
 import java.util.UUID;
+import java.util.stream.Collectors;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 
@@ -120,8 +122,9 @@ class Ec2InstanceRoutesDockerNightlyIntegrationTest {
                 new VpcRoutes.Entry("192.0.2.7/32", gateway, "i-target"));
         ContainerExec.Result kept = firewall.runInNamespace(namespaceOwner, VpcRoutes.script(due, FLOCI), 60);
         assertEquals(0, kept.exitCode(), kept.summary());
-        assertEquals("kept the route to 10.98.0.0/16 that is not Floci's\nset the route to 192.0.2.7/32",
-                kept.stdout().trim());
+        // Its stdout and stderr lines, in either order.
+        assertEquals(Set.of("kept the route to 10.98.0.0/16 that is not Floci's", "set the route to 192.0.2.7/32"),
+                kept.stdout().trim().lines().collect(Collectors.toSet()));
         assertEquals(List.of(due.get(1)), VpcRoutes.setBy(due, kept.stdout()));
         assertEquals("192.0.2.7 via " + gateway + " dev eth0", flociRoutes(namespaceOwner));
 
