@@ -1482,6 +1482,9 @@ public class RdsQueryHandler {
                     ? vpcSecurityGroupIds(params) : null;
             DbClusterMonitoringSettings monitoring = clusterMonitoringSettings(params);
             monitoring.validate();
+            List<String> availabilityZones = service.requireClusterAvailabilityZones(region, dbSubnetGroupName,
+                    availabilityZone, clusterAvailabilityZones(params));
+            availabilityZone = RdsService.clusterWriterZone(availabilityZone, multiAz, availabilityZones);
             DbCluster cluster;
             if (globalClusterIdentifier != null && !globalClusterIdentifier.isBlank()) {
                 cluster = service.createDbClusterInGlobalCluster(globalClusterIdentifier, id, engine,
@@ -1512,6 +1515,7 @@ public class RdsQueryHandler {
             try {
                 // the groups are checked against the VPC the new cluster was placed in
                 service.requireClusterSecurityGroups(region, id, securityGroupIds);
+                service.setClusterAvailabilityZones(region, id, availabilityZones);
                 service.setClusterMonitoringSettings(region, id, monitoring, true);
                 if (!associatedRoles.isEmpty()) {
                     cluster = service.addRolesToNewDbCluster(region, id, associatedRoles);
@@ -1538,6 +1542,10 @@ public class RdsQueryHandler {
         } catch (AwsException e) {
             return AwsQueryResponse.error(e.getErrorCode(), e.getMessage(), AwsNamespaces.RDS, e.getHttpStatus());
         }
+    }
+
+    private static List<String> clusterAvailabilityZones(MultivaluedMap<String, String> params) {
+        return AwsQueryLists.values(params, "AvailabilityZones", "AvailabilityZone");
     }
 
     /** The Enhanced Monitoring, Performance Insights and Database Insights members of a Create/ModifyDBCluster. */
@@ -3268,7 +3276,7 @@ public class RdsQueryHandler {
                     params.getFirst("EngineVersion"), optionalInt(params.getFirst("Port")),
                     params.getFirst("DatabaseName"), params.getFirst("DBSubnetGroupName"),
                     params.getFirst("DBClusterParameterGroupName"),
-                    params.getFirst("AvailabilityZones.member.1"),
+                    clusterAvailabilityZones(params),
                     parseOptionalBoolean(params, "EnableIAMDatabaseAuthentication"),
                     params.getFirst("EngineMode"),
                     Boolean.TRUE.equals(parseOptionalBoolean(params, "DeletionProtection")),
@@ -3901,8 +3909,12 @@ public class RdsQueryHandler {
            .elem("BackupRetentionPeriod", c.getBackupRetentionPeriod())
            .elem("DeletionProtection", c.isDeletionProtection())
            .elem("CopyTagsToSnapshot", c.isCopyTagsToSnapshot())
-           .elem("KmsKeyId", c.getKmsKeyId())
-           .elem("AvailabilityZone", c.getAvailabilityZone() != null ? c.getAvailabilityZone() : config.defaultAvailabilityZone())
+           .elem("KmsKeyId", c.getKmsKeyId());
+        xml.start("AvailabilityZones");
+        for (String zone : service.clusterAvailabilityZones(c)) {
+            xml.elem("AvailabilityZone", zone);
+        }
+        xml.end("AvailabilityZones")
            .elem("PreferredMaintenanceWindow", c.getPreferredMaintenanceWindow() != null
                    ? c.getPreferredMaintenanceWindow() : BackupWindows.DEFAULT_MAINTENANCE_WINDOW)
            .elem("PreferredBackupWindow", c.getPreferredBackupWindow() != null
