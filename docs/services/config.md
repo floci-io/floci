@@ -212,6 +212,8 @@ aws configservice delete-config-rule --config-rule-name s3-bucket-versioning
     - **ResultToken**: real AWS hands custom rules an opaque token inside the evaluation
       event. Floci has no evaluation event, so `PutEvaluations` expects the config rule
       name as the token (a `<rule-name>:<suffix>` form is also accepted).
+    - `PutExternalEvaluation` only accepts a rule whose source is `AWS`/`AWS_CONFIG_PROCESS_CHECK`,
+      matching AWS; any other rule gets `InvalidParameterValueException`.
     - `StartConfigRulesEvaluation` marks the rule as invoked but does not call the rule's
       Lambda function.
     - `FirstActivatedTime` and invocation timestamps are runtime state and are not
