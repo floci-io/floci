@@ -2,8 +2,8 @@ package io.floci.aws.services.elbv2;
 
 import org.awaitility.core.ThrowingRunnable;
 
-import javax.net.ssl.SSLHandshakeException;
-import java.net.ConnectException;
+import javax.net.ssl.SSLException;
+import java.net.SocketException;
 import java.time.Duration;
 
 import static org.awaitility.Awaitility.with;
@@ -18,8 +18,8 @@ final class ElbV2TlsReadiness {
 
     static void await(Duration timeout, ThrowingRunnable assertion) {
         with().atMost(timeout).pollInterval(Duration.ofMillis(100))
-                .ignoreExceptionsMatching(failure -> failure instanceof ConnectException
-                        || failure instanceof SSLHandshakeException)
+                .ignoreExceptionsMatching(failure -> failure instanceof SocketException
+                        || failure instanceof SSLException)
                 .untilAsserted(assertion);
     }
 }

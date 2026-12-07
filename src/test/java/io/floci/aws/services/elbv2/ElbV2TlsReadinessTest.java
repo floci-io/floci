@@ -5,6 +5,7 @@ import org.awaitility.core.ConditionTimeoutException;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.parallel.ResourceLock;
 
+import javax.net.ssl.SSLException;
 import javax.net.ssl.SSLHandshakeException;
 import java.io.IOException;
 import java.net.ConnectException;
@@ -12,6 +13,7 @@ import java.net.InetAddress;
 import java.net.InetSocketAddress;
 import java.net.ServerSocket;
 import java.net.Socket;
+import java.net.SocketException;
 import java.time.Duration;
 import java.util.concurrent.atomic.AtomicInteger;
 
@@ -45,6 +47,41 @@ class ElbV2TlsReadinessTest {
     }
 
     @Test
+    void resetConnectionBeforeTlsReplacementDoesNotEndReadiness() throws Exception {
+        AtomicInteger attempts = new AtomicInteger();
+        try (ServerSocket listener = new ServerSocket(0, 1, InetAddress.getLoopbackAddress())) {
+            listener.setSoTimeout(500);
+            ElbV2TlsReadiness.await(() -> {
+                try (Socket socket = new Socket()) {
+                    socket.connect(new InetSocketAddress(InetAddress.getLoopbackAddress(),
+                            listener.getLocalPort()), 500);
+                    socket.setSoTimeout(500);
+                    try (Socket accepted = listener.accept()) {
+                        if (attempts.incrementAndGet() == 1) {
+                            accepted.setSoLinger(true, 0);
+                        } else {
+                            accepted.getOutputStream().write(42);
+                        }
+                    }
+                    assertEquals(42, socket.getInputStream().read());
+                }
+            });
+            assertEquals(2, attempts.get());
+        }
+    }
+
+    @Test
+    void permanentlyResetConnectionStillTimesOut() {
+        AtomicInteger attempts = new AtomicInteger();
+        assertThrows(ConditionTimeoutException.class, () -> ElbV2TlsReadiness.await(
+                Duration.ofMillis(350), () -> {
+                    attempts.incrementAndGet();
+                    throw new SocketException("Connection reset by peer");
+                }));
+        assertTrue(attempts.get() > 1);
+    }
+
+    @Test
     void permanentlyStoppedListenerStillTimesOut() throws Exception {
         int port = unusedLoopbackPort();
         assertThrows(ConditionTimeoutException.class, () -> ElbV2TlsReadiness.await(
@@ -71,6 +108,14 @@ class ElbV2TlsReadinessTest {
             }
         });
         assertEquals(2, attempts.get());
+    }
+
+    @Test
+    void permanentlyNonTlsBackendStillTimesOut() {
+        assertThrows(ConditionTimeoutException.class, () -> ElbV2TlsReadiness.await(
+                Duration.ofMillis(350), () -> {
+                    throw new SSLException("Unrecognized SSL message, plaintext connection?");
+                }));
     }
 
     @Test
