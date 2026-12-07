@@ -807,6 +807,27 @@ class KinesisAnalyticsV2ServiceTest {
         Mockito.verify(store).putForAccount(account, key, app);
     }
 
+    @Test
+    void readinessPollRetriesAStartingApplicationAfterAProbeThrows() {
+        String account = "000000000000";
+        FlinkApplication app = storedApplication("demo", account, "us-east-1", ApplicationStatus.STARTING);
+        AccountAwareStorageBackend<FlinkApplication> store = AccountAwareStorageBackend.inMemory(account);
+        store.putForAccount(account, "us-east-1/demo", app);
+        FlinkContainerManager manager = Mockito.mock(FlinkContainerManager.class);
+        when(manager.advanceToRunning(app))
+                .thenThrow(new IllegalStateException("readiness probe failed"))
+                .thenReturn(true);
+        KinesisAnalyticsV2Service realMode = buildService(false, manager, store);
+
+        realMode.pollReadiness();
+        assertEquals(ApplicationStatus.STARTING, realMode.describeApplication("demo").getApplicationStatus());
+        Mockito.verify(manager).advanceToRunning(app);
+
+        realMode.pollReadiness();
+        assertEquals(ApplicationStatus.RUNNING, realMode.describeApplication("demo").getApplicationStatus());
+        Mockito.verify(manager, Mockito.times(2)).advanceToRunning(app);
+    }
+
     /**
      * #5664: shutdown removes every application's Flink cluster. After a restart an application that was running
      * or starting goes back to STARTING and gets a new cluster, its old job cleared, in every account; the poller
