@@ -21,7 +21,10 @@ import io.floci.aws.services.eks.model.ResourcesVpcConfig;
 import io.floci.aws.services.eks.model.StorageConfig;
 import io.floci.aws.services.eks.model.UpdateClusterConfigRequest;
 import io.floci.aws.services.eks.model.UpgradePolicy;
+import io.floci.aws.testing.ParallelLocks;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.parallel.ResourceAccessMode;
+import org.junit.jupiter.api.parallel.ResourceLock;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.ArgumentCaptor;
@@ -54,6 +57,7 @@ import static org.mockito.Mockito.when;
  * The EKS control-plane types in isolation: the physical id (Ref) and Fn::GetAtt keys each
  * publishes, the cluster name flowing into a nodegroup delete, and the already-gone tolerance.
  */
+@ResourceLock(value = ParallelLocks.PORTS, mode = ResourceAccessMode.READ)
 class EksCfnProvisionerTest {
 
     private final EksService eks = mock(EksService.class);
