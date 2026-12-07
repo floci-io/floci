@@ -1,0 +1,78 @@
+{
+  "_source": {
+    "pages": [
+      "https://docs.aws.amazon.com/iot/latest/developerguide/basic-policy-variables.html",
+      "https://docs.aws.amazon.com/iot/latest/developerguide/thing-policy-variables.html",
+      "https://docs.aws.amazon.com/iot/latest/developerguide/custom-auth-lambda.html",
+      "https://docs.aws.amazon.com/iot/latest/developerguide/iot-domain-configuration-what-is.html",
+      "https://docs.aws.amazon.com/iot/latest/developerguide/search-things.html"
+    ],
+    "fetcher": "tools/aws/fetch_iot_policy_variables.py",
+    "retrieved": "2026-12-06",
+    "note": "Each policy variable AWS IoT Core defines for a connection, with its description as it stands; the operation IsAttached's description names; the field of the connection the thing page names the thing by; each field of the custom authorizer's event protocolData with its comment; the operation the describing-things page reads a thing's attributes and type with; and, on the variable the domain configuration page's sentence is of, that sentence and the event field it names, all copied as the pages give them."
+  },
+  "basic": [
+    {
+      "variable": "aws:SourceIp",
+      "row": "The IP address of the client connected to the AWS IoT Core message broker."
+    },
+    {
+      "variable": "iot:ClientId",
+      "row": "The client ID used to connect to the AWS IoT Core message broker."
+    },
+    {
+      "variable": "iot:DomainName",
+      "row": "The domain name of the client connected to AWS IoT Core.",
+      "sentence": "AWS IoT Core uses the server name indication (SNI) TLS extension to apply domain configurations. When connecting devices to AWS IoT Core, clients can send the Server Name Indication (SNI) extension, which is required for features such as multi-account registration, configurable endpoints, custom domains, and VPC endpoints. They also must pass a server name that is identical to the domain name that you specify in the domain configuration. To test this service, use the v2 version of the AWS IoT Device SDKs in GitHub.",
+      "field": "tls.serverName"
+    }
+  ],
+  "thing": [
+    {
+      "variable": "iot:Connection.Thing.ThingName",
+      "row": "This resolves to the name of the thing in the AWS IoT Core registry for which the policy is being evaluated. AWS IoT Core uses the certificate the device presents when it authenticates to determine which thing to use to verify the connection. This policy variable is only available when a device connects over MQTT or MQTT over the WebSocket protocol."
+    },
+    {
+      "variable": "iot:Connection.Thing.ThingTypeName",
+      "row": "This resolves to the thing type associated with the thing for which the policy is being evaluated. The client ID of the MQTT/WebSocket connection must be the same as the thing name. This policy variable is available only when connecting over MQTT or MQTT over the WebSocket protocol."
+    },
+    {
+      "variable": "iot:Connection.Thing.Attributes[attributeName]",
+      "row": "This resolves to the value of the specified attribute associated with the thing for which the policy is being evaluated. A thing can have up to 50 attributes. Each attribute is available as a policy variable: iot:Connection.Thing.Attributes[attributeName] where attributeName is the name of the attribute. The client ID of the MQTT/WebSocket connection must be the same as the thing name. This policy variable is only available when connecting over MQTT or MQTT over the WebSocket protocol.",
+      "replaceable": "attributeName"
+    },
+    {
+      "variable": "iot:Connection.Thing.IsAttached",
+      "row": "iot:Connection.Thing.IsAttached: [\"true\"] enforces that only the devices that are both registered in AWS IoT and attached to principal can access the permissions inside the policy. You can use this variable to prevent a device from connecting to AWS IoT Core if it presents a certificate that is not attached to an IoT thing in the AWS IoT Core registry.This variable has values true or false indicating that the connecting thing is attached to the certificate or Amazon Cognito identity in the registry using AttachThingPrincipal API. Thing name is taken as client Id.",
+      "operation": "AttachThingPrincipal"
+    }
+  ],
+  "thingName": {
+    "sentence": "If non-exclusive thing association is in place, when you're replacing thing names with thing policy variables, the value of clientId in the MQTT connect message or the TLS connection must exactly match the thing name.",
+    "field": "clientId"
+  },
+  "registry": {
+    "sentence": "You can also access this API within the rules engine using the inline function get_registry_data(). You can use this function to dynamically access and utilize thing registry information (including attributes, thing types, and group memberships) by calling DescribeThing and ListThingGroupsForThing APIs directly within AWS IoT rules, enabling real-time message processing and routing based on your device registry data. For more information, see get_registry_data.",
+    "operation": "DescribeThing"
+  },
+  "event": [
+    {
+      "field": "tls.serverName",
+      "comment": "The server name indication (SNI) host_name string."
+    },
+    {
+      "field": "http.queryString"
+    },
+    {
+      "field": "mqtt.username"
+    },
+    {
+      "field": "mqtt.password",
+      "comment": "A base64-encoded string."
+    },
+    {
+      "field": "mqtt.clientId",
+      "comment": "Included in the event only when the device sends the value."
+    }
+  ]
+}
