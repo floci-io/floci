@@ -836,7 +836,7 @@ class PaymentCryptographyIntegrationTest {
                         "{\"Version\":\"2012-10-17\",\"Statement\":[{\"Effect\":\"Allow\","
                                 + "\"Action\":[\"payment-cryptography:GenerateCardValidationData\"],"
                                 + "\"Resource\":\"*\"}]}", "ValidationException"),
-                Arguments.of("a grant names a resource too",
+                Arguments.of("a grant that names no resource grants nothing",
                         "{\"Version\":\"2012-10-17\",\"Statement\":[{\"Effect\":\"Allow\","
                                 + "\"Principal\":{\"AWS\":\"arn:aws:iam::111122223333:role/ExampleRole\"},"
                                 + "\"Action\":[\"payment-cryptography:GenerateCardValidationData\"]}]}",
