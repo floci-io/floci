@@ -850,6 +850,69 @@ class EmrClusterStorageTest {
     }
 
     @Test
+    void aWaitForTheNodesGoneEndsOnceTheNodesAResizeNoLongerWantsHaveGone() throws InterruptedException {
+        List<Runnable> queued = new ArrayList<>();
+        EmrClusterStorage queuing = queuingDecommissions(queued, Duration.ofMillis(10));
+        nodesStart(coreName, taskName);
+        queuing.hdfs("j-1", "123456789012", "us-east-1", HOST, IMAGE, "floci-network", null, () -> TWO_NODES,
+                NOT_STOPPED);
+        runningNodes(node(coreName, "running", IMAGE, CORE_HOST, true),
+                node(taskName, "running", IMAGE, TASK_HOST, false));
+        ContainerExecStubs.completeEveryExec(docker, hdfsName, 0L, "", "");
+        clearInvocations(lifecycle);
+        queuing.resize("j-1", () -> CORE_ONLY);
+        Thread waiting = Thread.ofPlatform().daemon().start(() -> queuing.awaitNodesGone("j-1"));
+        // Still waiting while the task node is decommissioned.
+        assertTimeoutPreemptively(Duration.ofSeconds(20), () -> {
+            while (waiting.getState() != Thread.State.TIMED_WAITING) {
+                Thread.onSpinWait();
+            }
+        });
+
+        queued.get(0).run();
+
+        assertTrue(waiting.join(Duration.ofSeconds(20)));
+        verify(lifecycle).removeIfExistsStrict(taskName);
+    }
+
+    @Test
+    void aWaitForTheNodesGoneEndsAtOnceForANodeWantedAgainOrAClusterThatHasEnded() {
+        List<Runnable> queued = new ArrayList<>();
+        EmrClusterStorage queuing = queuingDecommissions(queued);
+        nodesStart(coreName, taskName);
+        queuing.hdfs("j-1", "123456789012", "us-east-1", HOST, IMAGE, "floci-network", null, () -> TWO_NODES,
+                NOT_STOPPED);
+        runningNodes(node(coreName, "running", IMAGE, CORE_HOST, true),
+                node(taskName, "running", IMAGE, TASK_HOST, false));
+        ContainerExecStubs.completeEveryExec(docker, hdfsName, 0L, "", "");
+        queuing.resize("j-1", () -> CORE_ONLY);
+        queuing.resize("j-1", () -> TWO_NODES);
+
+        assertTimeoutPreemptively(Duration.ofSeconds(20), () -> queuing.awaitNodesGone("j-1"));
+
+        queuing.resize("j-1", () -> CORE_ONLY);
+        queuing.remove("j-1");
+
+        assertTimeoutPreemptively(Duration.ofSeconds(20), () -> queuing.awaitNodesGone("j-1"));
+        assertEquals(1, queued.size());
+    }
+
+    @Test
+    void aResizeSaysWhetherTheNodesFollowedIt() {
+        // No step of this process has started the cluster's nodes, as after a restart: there are none to bring.
+        assertTrue(storage.resize("j-1", () -> TWO_NODES));
+        verify(lifecycle, never()).createAndStart(any());
+
+        nodesStart(coreName, taskName);
+        storage.hdfs("j-1", "123456789012", "us-east-1", HOST, IMAGE, "floci-network", null, () -> CORE_ONLY,
+                NOT_STOPPED);
+        runningNodes(node(coreName, "running", IMAGE, CORE_HOST, true));
+        when(lifecycle.createAndStart(any())).thenThrow(new RuntimeException("refused"));
+
+        assertFalse(storage.resize("j-1", () -> TWO_NODES));
+    }
+
+    @Test
     void oneThreadDecommissionsACluster() {
         List<Runnable> queued = new ArrayList<>();
         EmrClusterStorage queuing = queuingDecommissions(queued);
@@ -4265,8 +4328,13 @@ class EmrClusterStorageTest {
     }
 
     private EmrClusterStorage queuingDecommissions(List<Runnable> queued) {
+        return queuingDecommissions(queued, Duration.ZERO);
+    }
+
+    // Its decommissioning queued on {@code queued}, each round {@code poll} after the one before.
+    private EmrClusterStorage queuingDecommissions(List<Runnable> queued, Duration poll) {
         return new EmrClusterStorage(lifecycle, containerBuilder, awsEnv, roleCredentials, currentContainer, config, s3,
-                Duration.ofSeconds(120), System::nanoTime, queued::add, Duration.ZERO);
+                Duration.ofSeconds(120), System::nanoTime, queued::add, poll);
     }
 
     // The files, by their paths in the archive, as Docker archives a folder.

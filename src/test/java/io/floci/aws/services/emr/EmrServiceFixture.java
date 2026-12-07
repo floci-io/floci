@@ -96,6 +96,10 @@ final class EmrServiceFixture {
         final List<Set<String>> kept = new ArrayList<>();
         // Each resize asked for: its cluster and the nodes it wants.
         final List<ClusterStorage.Yarn> resizes = new ArrayList<>();
+        // Run while a resize waits for the nodes it no longer wants to go.
+        Runnable whileNodesLeave = () -> { };
+        // How many resizes from now on fail to bring the nodes to their sizes, as when Docker refuses.
+        int resizesRefused;
         // Each cluster whose Trino workers a resize brought to its nodes.
         final List<String> trinoResizes = new ArrayList<>();
         boolean refuse;
@@ -264,13 +268,24 @@ final class EmrServiceFixture {
         }
 
         @Override
-        public void resize(String clusterId, Supplier<Yarn> yarn) {
+        public boolean resize(String clusterId, Supplier<Yarn> yarn) {
             resizes.add(yarn.get());
+            if (resizesRefused > 0) {
+                resizesRefused--;
+                return false;
+            }
+            return true;
         }
 
         @Override
-        public void resizeQueryEngine(String clusterId) {
+        public void awaitNodesGone(String clusterId) {
+            whileNodesLeave.run();
+        }
+
+        @Override
+        public boolean resizeQueryEngine(String clusterId) {
             trinoResizes.add(clusterId);
+            return true;
         }
 
         @Override
@@ -610,6 +625,11 @@ final class EmrServiceFixture {
         stepThreads.remove(0).run();
     }
 
+    /** Runs the step thread started last, ahead of those started before it. */
+    void runLastStepThread() {
+        stepThreads.remove(stepThreads.size() - 1).run();
+    }
+
     /** How many step threads have been started and not yet run. */
     int stepThreadsWaiting() {
         return stepThreads.size();
@@ -652,6 +672,13 @@ final class EmrServiceFixture {
                     ? detail.path("state").asString() + " " + detail.path("name").asString()
                     : detail.path("state").asString();
         }).toList();
+    }
+
+    /** The state of each instance group's state change event, in order. */
+    List<String> groupStates() {
+        return published.stream()
+                .filter(event -> "EMR Instance Group State Change".equals(event.path("detail-type").asString()))
+                .map(event -> event.path("detail").path("state").asString()).toList();
     }
 
     /** Each step's state, in order. */

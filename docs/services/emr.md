@@ -186,7 +186,9 @@ address is `10.<group>.0.<n>`, its group's or fleet's number in the cluster and 
 another resizes. `ModifyInstanceGroups`' `EC2InstanceIdsToTerminate` ends those instances of a group, which leave the
 listing and, in the `docker` runner mode, take their core or task node with them, its HDFS blocks moved first; "After
 you terminate the instances, the instance group will not return to its original requested size", so the group's
-requested and running counts go down by as many. The group's other instances keep their IDs, addresses and nodes, as
+requested and running counts go down by as many. An instance of a group shrinking past the count it asks for, which
+the shrink is removing already, goes at once without lowering that count again. The group's other instances keep
+their IDs, addresses and nodes, as
 do the cluster's other groups', and an instance the group gets later takes a new ID, not an ended one's. An
 `InstanceCount` beside them is the group's size after that. An ID that is not one of the group's instances is refused
 with `ValidationException`, and a `MASTER` group's with `InvalidRequestException`, as its count is; AWS's wording for
@@ -273,6 +275,22 @@ A managed scaling policy, from `PutManagedScalingPolicy` or `RunJobFlow`, takes 
 values other than these, it results in a validation error." One outside the model's 1 to 100 is refused with the
 framework's `ValidationException`, and another with `ValidationException` in Floci's wording, as the guide gives none.
 The policy is kept and given back as written.
+
+A resize, by `ModifyInstanceGroups`, `ModifyInstanceFleet` or managed scaling, makes each instance group or fleet it
+changes `RESIZING`, as "When you make a change to the number of nodes, the Status of the instance group updates. When
+the change you requested is complete, the Status is Running": its running count, or a fleet's provisioned capacity,
+`ListInstances`' instances and the capacity metrics' `Running` ones stay as they were until its nodes have followed in
+the `docker` runner mode, the nodes it adds started and those it removes decommissioned and gone, and then it is
+`RUNNING` with its new size. Where no nodes follow, in the `immediate` mode or before a step has started a cluster's
+nodes, which after a restart its next step starts, the resize ends as it starts. One whose nodes Docker would not bring
+to its sizes stays `RESIZING` and is tried again every 30 seconds, as EMR goes on until "Your clusters will start or
+finish resizing as soon as Amazon EC2 capacity becomes available"; the interval is Floci's own. A resize a restart left
+unfinished, or asked just before it, is taken up again. A group resized again before its nodes have followed resizes on
+until they have followed the last resize, and one resizing stays so as its cluster goes from waiting to running steps
+and back. Floci
+waits for every node of the cluster still being decommissioned when a resize has reached them, so one resized while
+another group's nodes are decommissioned ends its resize once those have gone too. The instances
+`EC2InstanceIdsToTerminate` or a `ShrinkPolicy` ends leave at once, as above, without a resize of their own.
 
 With a managed scaling policy, Floci resizes a `RUNNING` or `WAITING` cluster's core and task nodes once a minute, as
 the Management Guide's "Using managed scaling in Amazon EMR" has it: "If the cluster does not have any load, then Amazon
@@ -1358,10 +1376,11 @@ holding the driver and its executors, or a command or a script. The cluster itse
 - **An instance fleet's unit of capacity is one instance.** Floci does not choose among a fleet's instance types as EMR
   does: `ListInstances` gives each of its instances the first in its `InstanceTypeConfigs`, and its target capacity is
   divided by no `WeightedCapacity`, so it has an instance and a node for each unit.
-- **A resize shows at once.** An instance group is `RUNNING` with its new count, and an instance fleet its new capacity,
-  as soon as the resize is asked for, while the nodes take a few seconds to follow, or longer to decommission. A core
-  group shrunk below the copies HDFS keeps says the count asked for, while its nodes stop at the copies; EMR documents
-  that it does not scale below them, but no error for the request.
+- **A core group shrunk below the copies HDFS keeps says the count asked for.** Its resize ends once its nodes stop at
+  the copies; EMR documents that it does not scale below them, but no error for the request.
+- **A new instance group or fleet runs at once.** One `AddInstanceGroups`, `AddInstanceFleet` or managed scaling adds
+  to a running cluster is `RUNNING` with every instance it asks for at once, while in the `docker` runner mode its
+  nodes take a few seconds to start.
 - **No YARN node labels.** An application master can run on any node, as on EMR's 6.x releases by default. EMR's 7.x
   releases label nodes by market type and 5.x's keep application masters on core nodes.
 - **An `emr-spark-*` cluster's HDFS and YARN are `emr-7.5.0`'s.** The Release Guide lists both at Hadoop 3.4.2 for
@@ -1522,6 +1541,19 @@ examples. A cluster's detail holds `severity`, `stateChangeReason`, `name`, `clu
 `message`. The severity and message are the ones the guide's "Monitoring Amazon EMR events" tables
 give each state, with times to the minute (`2026-10-24 09:41 UTC`).
 
+A resize's start and end are sent too, as "You can view events on every resize initiation and completion controlled by
+managed scaling": detail type `EMR Instance Group State Change` or `EMR Instance Fleet State Change`, `INFO`, with the
+message of the guide's instance group and instance fleet tables, "A resize for instance group ... started at ... It is
+resizing from an instance count of 1 to 3." and "The resizing operation for instance group ... is complete. It now has
+an instance count of 3. The resize started at ... and took 2 minutes to complete.", and the fleet's with its On-Demand
+and Spot capacities. The guide gives no example of their detail; it holds the fields of their EventBridge schemas: a
+group's `severity`, `clusterId`, `instanceGroupId`, `instanceGroupType`, `instanceType`, `market`, `bidPrice` (where it
+has one), `requestedInstanceCount`, `runningInstanceCount`, `state` and `message`, and a fleet's `severity`,
+`clusterId`, `instanceFleetId`, `instanceFleetType`, its target and provisioned On-Demand and Spot capacities, `state`
+and `message`. The state is `RESIZING`, then `RUNNING`: the fleet table writes the states before and after a resize as
+`WAITING`, which is no instance fleet state in the API, so Floci gives the fleet's own. EventBridge also lists an `EMR
+Managed Scaling Action` event, whose detail AWS does not publish; Floci does not send it.
+
 Each change sends its events:
 
 | Change | Events, in order |
@@ -1533,6 +1565,7 @@ Each change sends its events:
 | `TerminateJobFlows` | `CANCELLED` for each step not yet completed; the cluster `TERMINATED` with `USER_REQUEST` once it has been `TERMINATING` for the delay, also when a protected cluster fails the call |
 | The cluster has been idle for its `AutoTerminationPolicy`'s idle timeout | the cluster `TERMINATED` with `USER_REQUEST` once it has been `TERMINATING` for the delay |
 | `CancelSteps` | `CANCELLED` for each `PENDING` step it cancels; for a `RUNNING` one, `CANCEL_PENDING`, then `CANCELLED` once its driver is gone (at once in the `immediate` runner mode), and `RUNNING` for the step it makes room for |
+| `ModifyInstanceGroups`, `ModifyInstanceFleet`, or managed scaling resizing the cluster | each instance group or fleet it changes `RESIZING`, then `RUNNING` once its nodes have followed (at once where none follow) |
 
 A change that falls due between calls, such as a step completing after `step-duration-seconds`, is
 made at that time and its events sent then, whether or not anything reads the cluster.

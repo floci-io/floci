@@ -6,6 +6,7 @@ import io.floci.aws.core.common.ContainerTeardown;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.SparkConnectProxy;
+import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.services.ec2.model.Instance;
 import io.floci.aws.services.emr.model.EmrCluster;
 import io.floci.aws.services.emr.model.EmrErrorDetail;
@@ -21,6 +22,7 @@ import io.floci.aws.services.iam.model.InstanceProfile;
 import io.floci.aws.testing.InMemoryStorageFactory;
 import org.junit.jupiter.api.Test;
 import org.mockito.InOrder;
+import tools.jackson.core.type.TypeReference;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 
@@ -486,6 +488,17 @@ class EmrServiceContainerStepsTest {
         assertEquals(2, fixture.clusterStorage.resizes.get(0).replication());
     }
 
+    // A running cluster of a primary node, a core node and {@code tasks} task nodes, which its first step has started.
+    private EmrCluster runningWithTasks(String name, int tasks) {
+        fixture.clusterStorage.ownNetwork = true;
+        EmrCluster requested = cluster(name, true, sparkStep("report", "CONTINUE"));
+        requested.setInstanceGroups(new ArrayList<>(List.of(group("MASTER", 1), group("CORE", 1),
+                group("TASK", tasks))));
+        EmrCluster cluster = service.runJobFlow(requested, REGION);
+        fixture.runStepThread();
+        return cluster;
+    }
+
     @Test
     void aResizeReachesTheNodesOnceAStepHasStartedThem() {
         fixture.clusterStorage.ownNetwork = true;
@@ -524,6 +537,303 @@ class EmrServiceContainerStepsTest {
         service.addInstanceFleet(cluster.getId(), fleet("TASK", 1, 0));
         fixture.runStepThread();
         assertEquals(3, fixture.clusterStorage.resizes.get(1).nodes().size());
+    }
+
+    /**
+     * "When you make a change to the number of nodes, the Status of the instance group updates. When the change you
+     * requested is complete, the Status is Running": RESIZING, its instances as they were, until its nodes have
+     * followed, with the guide's events of the resize started and done.
+     */
+    @Test
+    void aResizedGroupIsResizingUntilItsNodesHaveFollowed() {
+        EmrCluster cluster = runningWithTasks("resizing", 1);
+        String task = cluster.getInstanceGroups().get(2).getId();
+
+        service.modifyInstanceGroups(cluster.getId(), REGION,
+                List.of(new EmrService.InstanceGroupModification(task, 3, null)));
+
+        EmrInstanceGroup resizing = service.describeCluster(cluster.getId()).getInstanceGroups().get(2);
+        assertEquals("RESIZING", resizing.getState());
+        assertEquals(3, resizing.getRequestedInstanceCount());
+        assertEquals(1, resizing.getRunningInstanceCount());
+        JsonNode started = fixture.published.getLast();
+        assertEquals("EMR Instance Group State Change", started.path("detail-type").asString());
+        assertEquals("RESIZING", started.path("detail").path("state").asString());
+        assertEquals(task, started.path("detail").path("instanceGroupId").asString());
+        assertTrue(started.path("detail").path("message").asString().endsWith(
+                "It is resizing from an instance count of 1 to 3."), started.toString());
+
+        fixture.runStepThread();
+
+        EmrInstanceGroup resized = service.describeCluster(cluster.getId()).getInstanceGroups().get(2);
+        assertEquals("RUNNING", resized.getState());
+        assertEquals(3, resized.getRunningInstanceCount());
+        JsonNode done = fixture.published.getLast();
+        assertEquals("EMR Instance Group State Change", done.path("detail-type").asString());
+        assertEquals("RUNNING", done.path("detail").path("state").asString());
+        assertEquals(3, done.path("detail").path("runningInstanceCount").asInt());
+        assertTrue(done.path("detail").path("message").asString().contains(
+                "is complete. It now has an instance count of 3."), done.toString());
+    }
+
+    /**
+     * A shrink is complete once the nodes it no longer wants have gone, as their instances are terminated then: the
+     * group resizes on with its instances as they were while they are decommissioned.
+     */
+    @Test
+    void aShrunkGroupIsResizingUntilTheNodesItNoLongerWantsHaveGone() {
+        EmrCluster cluster = runningWithTasks("shrinking", 3);
+        String task = cluster.getInstanceGroups().get(2).getId();
+        List<String> whileLeaving = new ArrayList<>();
+        fixture.clusterStorage.whileNodesLeave = () -> {
+            EmrInstanceGroup leaving = service.describeCluster(cluster.getId()).getInstanceGroups().get(2);
+            whileLeaving.add(leaving.getState() + " " + leaving.getRunningInstanceCount());
+        };
+        service.modifyInstanceGroups(cluster.getId(), REGION,
+                List.of(new EmrService.InstanceGroupModification(task, 1, null)));
+
+        fixture.runStepThread();
+
+        assertEquals(List.of("RESIZING 3"), whileLeaving);
+        EmrInstanceGroup shrunk = service.describeCluster(cluster.getId()).getInstanceGroups().get(2);
+        assertEquals("RUNNING", shrunk.getState());
+        assertEquals(1, shrunk.getRunningInstanceCount());
+    }
+
+    /** One resized again before its nodes followed resizes on until they have followed the last resize. */
+    @Test
+    void aGroupResizedAgainResizesOnUntilItsNodesHaveFollowedTheLastResize() {
+        EmrCluster cluster = runningWithTasks("resized-again", 1);
+        String task = cluster.getInstanceGroups().get(2).getId();
+        service.modifyInstanceGroups(cluster.getId(), REGION,
+                List.of(new EmrService.InstanceGroupModification(task, 3, null)));
+        service.modifyInstanceGroups(cluster.getId(), REGION,
+                List.of(new EmrService.InstanceGroupModification(task, 2, null)));
+
+        fixture.runStepThread();
+        assertEquals("RESIZING", service.describeCluster(cluster.getId()).getInstanceGroups().get(2).getState());
+        fixture.runStepThread();
+
+        EmrInstanceGroup resized = service.describeCluster(cluster.getId()).getInstanceGroups().get(2);
+        assertEquals("RUNNING", resized.getState());
+        assertEquals(2, resized.getRunningInstanceCount());
+        assertEquals(List.of("RESIZING", "RUNNING"), fixture.groupStates());
+    }
+
+    /**
+     * A group resizing stays so as its cluster goes from waiting to running a step and back, and its resize ends once
+     * its nodes have followed.
+     */
+    @Test
+    void aGroupResizingStaysSoAsItsClusterRunsAStepAndWaitsAgain() {
+        EmrCluster cluster = runningWithTasks("busy", 1);
+        String task = cluster.getInstanceGroups().get(2).getId();
+        service.modifyInstanceGroups(cluster.getId(), REGION,
+                List.of(new EmrService.InstanceGroupModification(task, 3, null)));
+
+        service.addJobFlowSteps(cluster.getId(), List.of(sparkStep("more", "CONTINUE")));
+        EmrCluster running = service.describeCluster(cluster.getId());
+        assertEquals("RUNNING", running.getState());
+        assertEquals("RESIZING", running.getInstanceGroups().get(2).getState());
+        assertEquals(1, running.getInstanceGroups().get(2).getRunningInstanceCount());
+        fixture.runLastStepThread();
+        EmrCluster waiting = service.describeCluster(cluster.getId());
+        assertEquals("WAITING", waiting.getState());
+        assertEquals("RESIZING", waiting.getInstanceGroups().get(2).getState());
+
+        fixture.runStepThread();
+
+        EmrInstanceGroup resized = service.describeCluster(cluster.getId()).getInstanceGroups().get(2);
+        assertEquals("RUNNING", resized.getState());
+        assertEquals(3, resized.getRunningInstanceCount());
+        assertEquals(List.of("RESIZING", "RUNNING"), fixture.groupStates());
+    }
+
+    /**
+     * Asked back for the size of an earlier resize whose nodes have not yet followed, a group resizes on until the
+     * last resize's have: the earlier one may have brought them to the size asked in between.
+     */
+    @Test
+    void aGroupAskedBackForAnEarlierSizeResizesOnUntilTheLastResizesNodesHaveFollowed() {
+        EmrCluster cluster = runningWithTasks("back-again", 1);
+        String task = cluster.getInstanceGroups().get(2).getId();
+        for (int count : List.of(3, 2, 3)) {
+            service.modifyInstanceGroups(cluster.getId(), REGION,
+                    List.of(new EmrService.InstanceGroupModification(task, count, null)));
+        }
+
+        fixture.runStepThread();
+        fixture.runStepThread();
+        assertEquals("RESIZING", service.describeCluster(cluster.getId()).getInstanceGroups().get(2).getState());
+        fixture.runStepThread();
+
+        EmrInstanceGroup resized = service.describeCluster(cluster.getId()).getInstanceGroups().get(2);
+        assertEquals("RUNNING", resized.getState());
+        assertEquals(3, resized.getRunningInstanceCount());
+    }
+
+    /**
+     * A resize whose nodes Docker would not bring to its sizes stays RESIZING and is tried again, as EMR goes on until
+     * "Your clusters will start or finish resizing as soon as Amazon EC2 capacity becomes available."
+     */
+    @Test
+    void aResizeWhoseNodesCouldNotFollowItIsTriedAgain() {
+        EmrCluster cluster = runningWithTasks("refused", 1);
+        String task = cluster.getInstanceGroups().get(2).getId();
+        fixture.clusterStorage.resizesRefused = 1;
+        service.modifyInstanceGroups(cluster.getId(), REGION,
+                List.of(new EmrService.InstanceGroupModification(task, 3, null)));
+
+        fixture.runStepThread();
+        assertEquals("RESIZING", service.describeCluster(cluster.getId()).getInstanceGroups().get(2).getState());
+        fixture.pass(Duration.ofSeconds(30));
+        fixture.runStepThread();
+
+        EmrInstanceGroup resized = service.describeCluster(cluster.getId()).getInstanceGroups().get(2);
+        assertEquals("RUNNING", resized.getState());
+        assertEquals(3, resized.getRunningInstanceCount());
+        assertEquals(List.of("RESIZING", "RUNNING"), fixture.groupStates());
+    }
+
+    /** Of resizes whose nodes could not follow them, only the last asked is tried again, for the sizes asked last. */
+    @Test
+    void onlyTheLastOfTheResizesWhoseNodesCouldNotFollowIsTriedAgain() {
+        EmrCluster cluster = runningWithTasks("refused-twice", 1);
+        String task = cluster.getInstanceGroups().get(2).getId();
+        fixture.clusterStorage.resizesRefused = 2;
+        for (int count : List.of(3, 2)) {
+            service.modifyInstanceGroups(cluster.getId(), REGION,
+                    List.of(new EmrService.InstanceGroupModification(task, count, null)));
+        }
+        fixture.runStepThread();
+        fixture.runStepThread();
+
+        fixture.pass(Duration.ofSeconds(30));
+
+        assertEquals(1, fixture.stepThreadsWaiting());
+        fixture.runStepThread();
+        EmrInstanceGroup resized = service.describeCluster(cluster.getId()).getInstanceGroups().get(2);
+        assertEquals("RUNNING", resized.getState());
+        assertEquals(2, resized.getRunningInstanceCount());
+    }
+
+    /**
+     * An instance a shrink is already removing, one of the group's last, ended while it leaves goes at once, but the
+     * group still asks for as many instances, as before.
+     */
+    @Test
+    void anInstanceEndedWhileAShrinkRemovesItLeavesTheGroupTheSizeAsked() {
+        EmrCluster cluster = runningWithTasks("ending-leaving", 3);
+        String task = cluster.getInstanceGroups().get(2).getId();
+        service.modifyInstanceGroups(cluster.getId(), REGION,
+                List.of(new EmrService.InstanceGroupModification(task, 1, null)));
+
+        // The task group's third instance, after the primary's and the core's.
+        service.modifyInstanceGroups(cluster.getId(), REGION, List.of(new EmrService.InstanceGroupModification(task,
+                null, null, null, List.of(EmrService.ec2InstanceId(5)))));
+        EmrInstanceGroup leaving = service.describeCluster(cluster.getId()).getInstanceGroups().get(2);
+        assertEquals(1, leaving.getRequestedInstanceCount());
+        assertEquals(2, leaving.getRunningInstanceCount());
+        fixture.runStepThread();
+        fixture.runStepThread();
+
+        EmrInstanceGroup shrunk = service.describeCluster(cluster.getId()).getInstanceGroups().get(2);
+        assertEquals("RUNNING", shrunk.getState());
+        assertEquals(1, shrunk.getRunningInstanceCount());
+        assertEquals(List.of(3), shrunk.getTerminatedOrdinals());
+    }
+
+    /**
+     * A resize whose nodes the earlier process had not brought to its sizes is taken up again when Floci comes back,
+     * in the docker mode by its nodes, in the immediate mode, where none follow, at once.
+     */
+    @Test
+    void aResizeARestartLeftUnfinishedIsTakenUpAgain() {
+        EmrCluster cluster = runningWithTasks("restarted", 1);
+        String task = cluster.getInstanceGroups().get(2).getId();
+        service.modifyInstanceGroups(cluster.getId(), REGION,
+                List.of(new EmrService.InstanceGroupModification(task, 3, null)));
+        int resizesBefore = fixture.clusterStorage.resizes.size();
+
+        EmrServiceFixture restarted = fixture.restart();
+        restarted.pass(Duration.ZERO);
+        assertEquals("RESIZING", restarted.service.describeCluster(cluster.getId()).getInstanceGroups().get(2)
+                .getState());
+        restarted.runStepThread();
+
+        assertEquals(resizesBefore + 1, fixture.clusterStorage.resizes.size());
+        EmrInstanceGroup resized = restarted.service.describeCluster(cluster.getId()).getInstanceGroups().get(2);
+        assertEquals("RUNNING", resized.getState());
+        assertEquals(3, resized.getRunningInstanceCount());
+        assertEquals("RUNNING", restarted.published.getLast().path("detail").path("state").asString());
+
+        service.modifyInstanceGroups(cluster.getId(), REGION,
+                List.of(new EmrService.InstanceGroupModification(task, 1, null)));
+        EmrServiceFixture immediate = fixture.restartImmediate();
+        immediate.pass(Duration.ZERO);
+        assertEquals("RUNNING", immediate.service.describeCluster(cluster.getId()).getInstanceGroups().get(2)
+                .getState());
+        assertEquals(1, immediate.service.describeCluster(cluster.getId()).getInstanceGroups().get(2)
+                .getRunningInstanceCount());
+    }
+
+    /**
+     * A resize asked just before a restart, which had not yet made its group RESIZING, is taken up as one the restart
+     * left unfinished.
+     */
+    @Test
+    void aResizeARestartCutOffBeforeItStartedIsTakenUp() {
+        EmrCluster cluster = runningWithTasks("cut-off", 1);
+        AccountAwareStorageBackend<EmrCluster> clusters = fixture.storage.create("emr", "emr-clusters.json",
+                new TypeReference<Map<String, EmrCluster>>() {});
+        EmrCluster stored = clusters.get(cluster.getId()).orElseThrow();
+        stored.getInstanceGroups().get(2).setRequestedInstanceCount(3);
+        clusters.put(cluster.getId(), stored);
+
+        EmrServiceFixture restarted = fixture.restart();
+        restarted.pass(Duration.ZERO);
+        assertEquals("RESIZING", restarted.service.describeCluster(cluster.getId()).getInstanceGroups().get(2)
+                .getState());
+        restarted.runStepThread();
+
+        EmrInstanceGroup resized = restarted.service.describeCluster(cluster.getId()).getInstanceGroups().get(2);
+        assertEquals("RUNNING", resized.getState());
+        assertEquals(3, resized.getRunningInstanceCount());
+        assertEquals(List.of("RESIZING", "RUNNING"), restarted.groupStates());
+    }
+
+    /** An instance fleet resizes as a group does, its capacity provisioned once its nodes have followed. */
+    @Test
+    void aResizedFleetIsResizingUntilItsNodesHaveFollowed() {
+        fixture.clusterStorage.ownNetwork = true;
+        EmrCluster requested = cluster("fleet-resizing", true, sparkStep("report", "CONTINUE"));
+        requested.setInstanceFleets(new ArrayList<>(List.of(fleet("MASTER", 1, 0), fleet("CORE", 1, 0))));
+        EmrCluster cluster = service.runJobFlow(requested, REGION);
+        fixture.runStepThread();
+        String core = cluster.getInstanceFleets().get(1).getId();
+
+        service.modifyInstanceFleet(cluster.getId(), core, 2, null);
+
+        EmrInstanceFleet resizing = service.describeCluster(cluster.getId()).getInstanceFleets().get(1);
+        assertEquals("RESIZING", resizing.getState());
+        assertEquals(2, resizing.getTargetOnDemandCapacity());
+        assertEquals(1, resizing.getProvisionedOnDemandCapacity());
+        JsonNode started = fixture.published.getLast();
+        assertEquals("EMR Instance Fleet State Change", started.path("detail-type").asString());
+        assertTrue(started.path("detail").path("message").asString().endsWith("The instance fleet is resizing from an "
+                + "On-Demand capacity of 1 to a target of 2, and from a Spot capacity of 0 to a target of 0."),
+                started.toString());
+
+        fixture.runStepThread();
+
+        EmrInstanceFleet resized = service.describeCluster(cluster.getId()).getInstanceFleets().get(1);
+        assertEquals("RUNNING", resized.getState());
+        assertEquals(2, resized.getProvisionedOnDemandCapacity());
+        JsonNode done = fixture.published.getLast();
+        assertEquals("RUNNING", done.path("detail").path("state").asString());
+        assertTrue(done.path("detail").path("message").asString().endsWith("The instance fleet now has On-Demand "
+                + "capacity of 2 and Spot capacity of 0. Target On-Demand capacity was 2 and target Spot capacity "
+                + "was 0."), done.toString());
     }
 
     @Test
