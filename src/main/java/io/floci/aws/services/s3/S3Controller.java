@@ -3426,8 +3426,8 @@ public class S3Controller {
             throw new AwsException("InvalidRequest",
                     "x-amz-annotation-directive must be COPY or EXCLUDE.", 400);
         }
-        S3Object copy = s3Service.copyObject(sourceBucket, sourceObject.objectKey(), destBucket, destKey,
-                sourceObject.versionId(),
+        S3Service.CopiedObject copied = s3Service.copyObjectVersion(sourceBucket, sourceObject.objectKey(),
+                destBucket, destKey, sourceObject.versionId(),
                 new CopyObjectOptions()
                         .withMetadataDirective(httpHeaders.getHeaderString("x-amz-metadata-directive"))
                         .withReplacementMetadata(extractUserMetadata(httpHeaders, uriInfo))
@@ -3460,6 +3460,7 @@ public class S3Controller {
                         .withIfMatch(httpHeaders.getHeaderString("If-Match"))
                         .withIfNoneMatch(httpHeaders.getHeaderString("If-None-Match"))
                         .withCopySourceConditions(copySourceConditions(httpHeaders)));
+        S3Object copy = copied.object();
         XmlBuilder xmlBuilder = new XmlBuilder()
                 .raw("<?xml version=\"1.0\" encoding=\"UTF-8\"?>")
                 .start("CopyObjectResult", AwsNamespaces.S3)
@@ -3477,6 +3478,7 @@ public class S3Controller {
         if (copy.getVersionId() != null) {
             response.header("x-amz-version-id", copy.getVersionId());
         }
+        appendCopySourceVersionId(response, copied.sourceVersionId());
         appendSseCustomerHeaders(response, copy);
         return response.build();
     }
@@ -3493,11 +3495,12 @@ public class S3Controller {
         String sourceBucket = sourceObject.bucket();
         authorizeCopySourceRead(httpHeaders, uriInfo, sourceObject, authorization);
         String copySourceRange = httpHeaders.getHeaderString("x-amz-copy-source-range");
-        Part part = s3Service.uploadPartCopy(destBucket, destKey, uploadId, partNumber,
+        S3Service.CopiedPart copied = s3Service.uploadPartCopy(destBucket, destKey, uploadId, partNumber,
                 sourceBucket, sourceObject.objectKey(), sourceObject.versionId(), copySourceRange,
                 copySourceSseCustomerHeaders(httpHeaders),
                 sseCustomerHeaders(httpHeaders),
                 copySourceConditions(httpHeaders));
+        Part part = copied.part();
         // The destination multipart upload's own SSE settings (captured at
         // CreateMultipartUpload), not anything from this request's headers.
         // UploadPartCopy doesn't take server-side-encryption headers itself,
@@ -3515,10 +3518,21 @@ public class S3Controller {
         Response.ResponseBuilder response = Response.ok(xml.end("CopyPartResult").build())
                 .type(MediaType.APPLICATION_XML);
         appendServerSideEncryptionHeaders(response, destinationUpload);
+        appendCopySourceVersionId(response, copied.sourceVersionId());
         appendSseCustomerHeaders(response,
                 httpHeaders.getHeaderString("x-amz-server-side-encryption-customer-algorithm"),
                 httpHeaders.getHeaderString("x-amz-server-side-encryption-customer-key-MD5"));
         return response.build();
+    }
+
+    /**
+     * The version of the source a copy read, which S3 answers "if you have enabled versioning on the
+     * source bucket" (UploadPartCopy); a source without a version id gets no header.
+     */
+    private static void appendCopySourceVersionId(Response.ResponseBuilder response, String sourceVersionId) {
+        if (sourceVersionId != null) {
+            response.header("x-amz-copy-source-version-id", sourceVersionId);
+        }
     }
 
     private CopySourceConditions copySourceConditions(HttpHeaders httpHeaders) {
