@@ -36,6 +36,7 @@ import tools.jackson.databind.ObjectMapper;
 
 import java.time.Instant;
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.function.Consumer;
@@ -1732,11 +1733,8 @@ class RdsCfnProvisionerTest {
         verify(rdsService, never()).deleteDbCluster(any(), any());
     }
 
-    @Test
-    void updateStackReplacesDbClusterWhenAvailabilityZonesChange() {
-        DbCluster existing = priorUnnamedCluster("provisioned", false);
-        when(existing.getAvailabilityZones()).thenReturn(List.of("us-east-1a", "us-east-1b"));
-        createDbClusterEchoesRequestedId();
+    /** A CreateStack of a cluster naming {@code zones}, whose createOnly record then carries them. */
+    private StackResource createUnnamedClusterInZones(String zones) {
         when(rdsService.requireClusterAvailabilityZones(any(), any(), any(), any()))
                 .thenAnswer(invocation -> invocation.getArgument(3));
         when(rdsService.setClusterAvailabilityZones(any(), any(), any())).thenAnswer(invocation -> {
@@ -1744,32 +1742,123 @@ class RdsCfnProvisionerTest {
             doReturn(invocation.getArgument(1)).when(updated).getDbClusterIdentifier();
             return updated;
         });
+        StackResource created = createUnnamedCluster(
+                "{\"Engine\":\"aurora-postgresql\",\"AvailabilityZones\":" + zones + "}");
+        assertTrue(created.getAttributes().get(CREATE_ONLY_ATTR).contains("\"AvailabilityZones\""));
+        return created;
+    }
 
-        StackResource r = updateUnnamedCluster("""
-                {"Engine":"aurora-postgresql","AvailabilityZones":["us-east-1c"]}
-                """);
+    @ParameterizedTest
+    @CsvSource(delimiter = '|', value = {
+            "[\"us-east-1c\"]",
+            "[\"us-east-1b\",\"us-east-1a\"]",
+            "[]"
+    })
+    void updateStackReplacesDbClusterWhenAvailabilityZonesChange(String zones) {
+        // AvailabilityZones is conditionally createOnly and its schema keeps the list's order, so a
+        // change set reports a new zone, a reordered list and an emptied list alike as a replacement.
+        StackResource created = createUnnamedClusterInZones("[\"us-east-1a\",\"us-east-1b\"]");
+        String prior = created.getPhysicalId();
 
-        assertNotEquals(PRIOR_CLUSTER, r.getPhysicalId());
-        verify(rdsService).setClusterAvailabilityZones("us-east-1", r.getPhysicalId(), List.of("us-east-1c"));
+        StackResource r = updateCluster(created,
+                "{\"Engine\":\"aurora-postgresql\",\"AvailabilityZones\":" + zones + "}");
+
+        assertEquals("CREATE_COMPLETE", r.getStatus(), r.getStatusReason());
+        assertNotEquals(prior, r.getPhysicalId());
         verify(rdsService, never()).modifyDbCluster(any(), any(), any(), any(), any(), any(), any());
+        assertEquals(prior, provisioner.updateCleanupPhysicalId(r));
     }
 
     @Test
-    void updateStackKeepsDbClusterWhenAvailabilityZonesAreTheSameSet() {
-        DbCluster existing = priorUnnamedCluster("provisioned", false);
-        when(existing.getAvailabilityZones()).thenReturn(List.of("us-east-1a", "us-east-1b"));
-        when(existing.getDbClusterIdentifier()).thenReturn(PRIOR_CLUSTER);
-        when(rdsService.modifyDbCluster(eq(PRIOR_CLUSTER), any(), anyBoolean(),
-                any(), any(), any(), eq("us-east-1"))).thenReturn(existing);
+    void updateStackKeepsDbClusterWhenAvailabilityZonesAreUnchanged() {
+        StackResource created = createUnnamedClusterInZones("[\"us-east-1b\",\"us-east-1a\"]");
 
-        StackResource r = updateUnnamedCluster("""
-                {"Engine":"aurora-postgresql","AvailabilityZones":["us-east-1b","us-east-1a"]}
+        StackResource r = updateCluster(created, """
+                {"Engine":"aurora-postgresql","AvailabilityZones":["us-east-1b","us-east-1a"],
+                 "MasterUserPassword":"rotated"}
                 """);
 
-        assertEquals(PRIOR_CLUSTER, r.getPhysicalId());
-        verify(rdsService, never()).createDbCluster(any(), any(), any(), any(), any(), any(),
-                anyBoolean(), any(), any(), any(), anyBoolean(), any(), any(), any(), any(),
-                anyBoolean(), any(), any(), anyBoolean(), any(), anyBoolean());
+        assertEquals("CREATE_COMPLETE", r.getStatus(), r.getStatusReason());
+        assertEquals(created.getPhysicalId(), r.getPhysicalId());
+        assertFalse(provisioner.hasReplacementUpdate(r));
+    }
+
+    @Test
+    void updateStackReplacesDbClusterWhenAvailabilityZonesAreLeftOut() {
+        StackResource created = createUnnamedClusterInZones("[\"us-east-1a\"]");
+
+        StackResource r = updateCluster(created, """
+                {"Engine":"aurora-postgresql"}
+                """);
+
+        assertNotEquals(created.getPhysicalId(), r.getPhysicalId());
+    }
+
+    @Test
+    void updateStackReplacesDbClusterWhenAnEmptyListReplacesNone() {
+        // A change set tells an empty list from none, so the record does too.
+        StackResource created = createUnnamedCluster("""
+                {"Engine":"aurora-postgresql"}
+                """);
+        when(rdsService.requireClusterAvailabilityZones(any(), any(), any(), any()))
+                .thenAnswer(invocation -> invocation.getArgument(3));
+
+        StackResource r = updateCluster(created, """
+                {"Engine":"aurora-postgresql","AvailabilityZones":[]}
+                """);
+
+        assertNotEquals(created.getPhysicalId(), r.getPhysicalId());
+    }
+
+    /**
+     * An update of {@code committed} to {@code json} whose createOnly record is {@code record}, or
+     * none when it is null, and whose previous template declared {@code priorJson}.
+     */
+    private StackResource updateClusterFromPriorTemplate(StackResource committed, String record,
+                                                         String priorJson, String json) {
+        Map<String, String> attributes = new HashMap<>(committed.getAttributes());
+        if (record == null) {
+            attributes.remove(CREATE_ONLY_ATTR);
+        } else {
+            attributes.put(CREATE_ONLY_ATTR, record);
+        }
+        when(rdsService.requireClusterAvailabilityZones(any(), any(), any(), any()))
+                .thenAnswer(invocation -> invocation.getArgument(3));
+        when(rdsService.setClusterAvailabilityZones(any(), any(), any())).thenAnswer(invocation -> {
+            DbCluster updated = mock(DbCluster.class);
+            doReturn(invocation.getArgument(1)).when(updated).getDbClusterIdentifier();
+            return updated;
+        });
+        return provisioner.provision("Cluster", "AWS::RDS::DBCluster", props(json), engine(), "us-east-1",
+                "000000000000", "my-stack", committed.getPhysicalId(), attributes, event -> { },
+                props(priorJson), null, null, engine());
+    }
+
+    @ParameterizedTest
+    @CsvSource({"true", "false"})
+    void updateStackReadsTheZonesOfARecordThatPredatesThemFromThePriorTemplate(boolean hasRecord) {
+        // A record written before the zones were kept, or no record at all, says nothing about
+        // them, so the previous template's list is what the update is compared with.
+        StackResource created = createUnnamedCluster("""
+                {"Engine":"aurora-postgresql","DBSubnetGroupName":"private-subnets"}
+                """);
+        String record = created.getAttributes().get(CREATE_ONLY_ATTR);
+        String withoutZones = record.replace(",\"AvailabilityZones\":\"\"", "");
+        assertNotEquals(record, withoutZones);
+        String legacy = hasRecord ? withoutZones : null;
+        String prior = """
+                {"Engine":"aurora-postgresql","DBSubnetGroupName":"private-subnets",
+                 "AvailabilityZones":["us-east-1a"]}
+                """;
+
+        StackResource kept = updateClusterFromPriorTemplate(created, legacy, prior, prior);
+        assertEquals(created.getPhysicalId(), kept.getPhysicalId(), kept.getStatusReason());
+
+        StackResource replaced = updateClusterFromPriorTemplate(created, legacy, prior, """
+                {"Engine":"aurora-postgresql","DBSubnetGroupName":"private-subnets",
+                 "AvailabilityZones":["us-east-1b"]}
+                """);
+        assertNotEquals(created.getPhysicalId(), replaced.getPhysicalId(), replaced.getStatusReason());
     }
 
     @Test
