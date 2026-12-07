@@ -29,6 +29,17 @@ OIDC failures use the AWS response shape with `error` and `error_description`. T
 
 See the [IAM Identity Center OIDC API Reference](https://docs.aws.amazon.com/singlesignon/latest/OIDCAPIReference/Welcome.html).
 
+## IAM
+
+With IAM enforcement on (`FLOCI_SERVICES_IAM_ENFORCEMENT_ENABLED`), a signed request is checked as the action AWS
+checks for its operation, from the generated tables: `CreateTokenWithIAM`, and a `CreateToken` a caller signs, as
+`sso-oauth:CreateTokenWithIAM`, refused with `AccessDeniedException` and status 400 as the API reference models it.
+`RegisterClient`, `StartDeviceAuthorization` and `CreateToken` are operations AWS serves without credentials, so the
+`aws sso login` flow stays unsigned and unchecked.
+
+Not checked yet: `CreateTokenWithIAM` is checked on `*` rather than the application its `clientId` gives, whose ARN is
+of the `sso` service.
+
 ## Configuration
 
 | Variable | Default | Description |

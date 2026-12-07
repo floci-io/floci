@@ -4864,6 +4864,40 @@
         "UntagResource": {"method": "DELETE", "requestUri": "/tags/{resourceArn+}", "alternatives": [{"requestUri": "/tags", "located": {"resourceArn": "?resourceArn"}}]}
       }
     },
+    "signin": {
+      "credentialScope": "signin",
+      "apiVersion": "2023-01-01",
+      "accessDeniedStatus": 400,
+      "operations": {
+        "BatchRevokeSessions": {"method": "POST", "requestUri": "/batch-revoke-sessions"},
+        "CreateBearerToken": {"method": "POST", "requestUri": "/v1/token?x-amz-token-request-type=bearer"},
+        "CreateOAuth2Token": {"method": "POST", "requestUri": "/v1/token"},
+        "CreateOAuth2TokenWithIAM": {"method": "POST", "requestUri": "/v1/token?x-amz-client-auth-method=iam"},
+        "CreateOAuth2TokenWithTokenExchange": {"method": "POST", "requestUri": "/v1/token?x-amz-oauth-token-method=token-exchange"},
+        "DeleteConsoleAuthorizationConfiguration": {"method": "POST", "requestUri": "/delete-console-authorization-configuration"},
+        "DeleteResourcePermissionStatement": {"method": "POST", "requestUri": "/delete-resource-permission-statement"},
+        "GetConsoleAuthorizationConfiguration": {"method": "POST", "requestUri": "/get-console-authorization-configuration"},
+        "GetResourcePolicy": {"method": "POST", "requestUri": "/get-resource-policy"},
+        "GetSession": {"method": "POST", "requestUri": "/get-session"},
+        "IntrospectOAuth2TokenWithIAM": {"method": "POST", "requestUri": "/v1/introspect?x-amz-client-auth-method=iam"},
+        "ListResourcePermissionStatements": {"method": "POST", "requestUri": "/list-resource-permission-statements"},
+        "ListSessions": {"method": "POST", "requestUri": "/list-sessions"},
+        "PutConsoleAuthorizationConfiguration": {"method": "POST", "requestUri": "/put-console-authorization-configuration"},
+        "PutResourcePermissionStatement": {"method": "POST", "requestUri": "/put-resource-permission-statement"},
+        "RevokeOAuth2TokenWithIAM": {"method": "POST", "requestUri": "/v1/revoke?x-amz-client-auth-method=iam"}
+      }
+    },
+    "sso-oidc": {
+      "credentialScope": "sso-oauth",
+      "apiVersion": "2019-06-10",
+      "accessDeniedStatus": 400,
+      "operations": {
+        "CreateToken": {"method": "POST", "requestUri": "/token"},
+        "CreateTokenWithIAM": {"method": "POST", "requestUri": "/token?aws_iam=t"},
+        "RegisterClient": {"method": "POST", "requestUri": "/client/register"},
+        "StartDeviceAuthorization": {"method": "POST", "requestUri": "/device_authorization"}
+      }
+    },
     "xray": {
       "credentialScope": "xray",
       "apiVersion": "2016-04-12",

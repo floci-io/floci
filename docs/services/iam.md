@@ -38,6 +38,13 @@ The CLI prints the authorize URL and waits for a code. After the consent page, F
 verification code to paste back. The redirect must point at the endpoint the request arrived on
 or at the AWS Sign-In host of a region in the deployment's partition; any other origin is refused.
 
+With IAM enforcement on, a signed Sign-In request is checked as the action AWS checks for its operation, from the
+generated tables: an IAM token, introspection or revocation request (`x-amz-client-auth-method=iam`) as
+`signin:CreateOAuth2Token`, `signin:IntrospectOAuth2Token` or `signin:RevokeOAuth2Token` on the two public clients,
+`oauth2/public-client/localhost` and `oauth2/public-client/remote`, refused with `AccessDeniedException` and status
+400 as the Sign-In API reference gives it. The token exchange the CLI makes is one AWS serves without credentials,
+and stays unsigned and unchecked.
+
 ## Supported Actions
 
 ### Pagination
@@ -3000,7 +3007,9 @@ Discovery and Reporting routes are checked the same way, each resource by the id
 an `aws:ResourceTag` condition reads the tags Marketplace holds on a catalog entity, a change set or a deployment
 parameter, and an entity named by its id alone is checked under the ARN Marketplace minted it with; the entities a
 `BatchDescribeEntities` lists or a `StartChangeSet` acts on, `StartChangeSet`'s `catalog:ChangeType` and the role in its
-AMI changes' details are not checked yet.
+AMI changes' details are not checked yet. IAM Identity Center OIDC's and AWS
+Sign-In's routes are checked the same way, each as the action AWS checks for its operation; the ones AWS serves
+without credentials stay unsigned and unchecked.
 AWS AppSync's routes are checked the
 same way: a GraphQL API by the id its path gives, a custom domain name by its name, a channel namespace by its API's
 id and its name, and a source or merged API association by its id and the id of the API its path names, the source
