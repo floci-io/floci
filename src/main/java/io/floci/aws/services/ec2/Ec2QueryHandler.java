@@ -303,7 +303,7 @@ public class Ec2QueryHandler {
                 case "DescribeVpnGateways" -> handleDescribeVpnGateways(params);
                 // Customer Gateways
                 case "CreateCustomerGateway" -> customerGatewayHandler.create(params, region,
-                        parseTagsForResource(params, "customer-gateway"));
+                        parseTagsForResource(params, "customer-gateway", Set.of("customer-gateway")));
                 case "DescribeCustomerGateways" -> customerGatewayHandler.describe(params, region);
                 case "DeleteCustomerGateway" -> customerGatewayHandler.delete(params, region);
 

@@ -160,6 +160,24 @@ class Ec2CustomerGatewayServiceTest {
     }
 
     @Test
+    void aRefusedTagLeavesNoGatewayBehind() {
+        assertThrows(AwsException.class, () -> service.create(REGION, request("198.51.100.7", 65010, null, null),
+                List.of(new Tag("aws:reserved", "x"))));
+
+        assertEquals(List.of(), service.describe(REGION, List.of()));
+    }
+
+    @Test
+    void theGatewayIsTheResourceItsPrefixNames() {
+        String id = service.create(REGION, request("198.51.100.7", 65010, null, null), List.of())
+                .customerGatewayId();
+
+        assertTrue(id.startsWith(service.resourceIdPrefix() + "-"), id);
+        service.requireResource(REGION, id);
+        assertError("InvalidCustomerGatewayID.NotFound", () -> service.requireResource("eu-west-1", id));
+    }
+
+    @Test
     void createRefusesADeviceNameOver255Characters() {
         assertError("InvalidParameterValue", () -> service.create(REGION,
                 request("198.51.100.7", 65010, null, "d".repeat(256)), List.of()));

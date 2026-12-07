@@ -136,6 +136,42 @@ class Ec2CustomerGatewayIntegrationTest {
         }
     }
 
+    @Test
+    void createTagsFindsTheGatewayFirst() {
+        try (Ec2Client ec2 = ec2("111100000506"); Ec2Client other = ec2("111100000507")) {
+            String id = ec2.createCustomerGateway(r -> r.type(GatewayType.IPSEC_1).ipAddress("198.51.100.13")
+                    .bgpAsn(65050)).customerGateway().customerGatewayId();
+            Tag tag = Tag.builder().key("team").value("net").build();
+
+            ec2.createTags(r -> r.resources(id).tags(tag));
+            assertEquals(List.of("team=net"), tags(ec2.describeCustomerGateways(r -> r.customerGatewayIds(id))
+                    .customerGateways().get(0)));
+
+            Ec2Exception elsewhere = assertThrows(Ec2Exception.class,
+                    () -> other.createTags(r -> r.resources(id).tags(tag)));
+            assertEquals("InvalidCustomerGatewayID.NotFound", elsewhere.awsErrorDetails().errorCode());
+
+            ec2.deleteCustomerGateway(r -> r.customerGatewayId(id));
+            Ec2Exception gone = assertThrows(Ec2Exception.class,
+                    () -> ec2.createTags(r -> r.resources(id).tags(tag)));
+            assertEquals("InvalidCustomerGatewayID.NotFound", gone.awsErrorDetails().errorCode());
+            assertEquals(List.of(), ec2.describeTags(r -> r.filters(
+                    Filter.builder().name("resource-id").values(id).build())).tags());
+        }
+    }
+
+    @Test
+    void aTagSpecificationForAnotherResourceTypeIsRefused() {
+        try (Ec2Client ec2 = ec2("111100000508")) {
+            Ec2Exception wrongType = assertThrows(Ec2Exception.class, () -> ec2.createCustomerGateway(r -> r
+                    .type(GatewayType.IPSEC_1).ipAddress("198.51.100.14").bgpAsn(65060)
+                    .tagSpecifications(t -> t.resourceType(ResourceType.INSTANCE)
+                            .tags(Tag.builder().key("Name").value("edge").build()))));
+            assertEquals("InvalidParameterValue", wrongType.awsErrorDetails().errorCode());
+            assertEquals(List.of(), ec2.describeCustomerGateways(r -> { }).customerGateways());
+        }
+    }
+
     private static List<String> ids(Ec2Client ec2, Filter filter) {
         return ec2.describeCustomerGateways(r -> r.filters(filter)).customerGateways().stream()
                 .map(CustomerGateway::customerGatewayId)

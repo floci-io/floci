@@ -23,7 +23,7 @@ import static io.floci.aws.services.ec2.Ec2Ids.randomHex;
  * one, so DeleteCustomerGateway never refuses, and a gateway is {@code available} from creation.
  */
 @ApplicationScoped
-public class Ec2CustomerGatewayService {
+public class Ec2CustomerGatewayService implements Ec2TaggableResourceProvider {
 
     static final String TYPE_IPSEC_1 = "ipsec.1";
     static final int DEFAULT_BGP_ASN = 65000;
@@ -111,12 +111,29 @@ public class Ec2CustomerGatewayService {
 
         CustomerGateway created = new CustomerGateway(ID_PREFIX + randomHex(17), request.type(),
                 request.ipAddress(), bgpAsn, request.bgpAsnExtended(), request.certificateArn(), request.deviceName());
-        // Tagged first, so a refused tag leaves no gateway behind.
+        // Stored before it is tagged, because CreateTags requires the gateway; a refused tag
+        // removes it again, so the failed request leaves nothing behind.
+        String storeKey = key(region, created.customerGatewayId());
+        gateways.put(storeKey, created);
         if (!tags.isEmpty()) {
-            ec2.createTags(region, List.of(created.customerGatewayId()), tags);
+            try {
+                ec2.createTags(region, List.of(created.customerGatewayId()), tags);
+            } catch (RuntimeException refused) {
+                gateways.delete(storeKey);
+                throw refused;
+            }
         }
-        gateways.put(key(region, created.customerGatewayId()), created);
         return created;
+    }
+
+    @Override
+    public String resourceIdPrefix() {
+        return ID_PREFIX.substring(0, ID_PREFIX.length() - 1);
+    }
+
+    @Override
+    public void requireResource(String region, String resourceId) {
+        require(region, resourceId);
     }
 
     /** All gateways of the region, or the named ones; an id that names nothing fails the call. */
