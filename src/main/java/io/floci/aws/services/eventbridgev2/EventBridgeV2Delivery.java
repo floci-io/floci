@@ -29,7 +29,6 @@ import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
-import java.util.Collections;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
@@ -45,7 +44,8 @@ import java.util.UUID;
  * unchanged, {@code WITH_METADATA} its data, metadata and system metadata, and {@code JSONATA} what the expression
  * gives. A transformation that fails takes only its event out of the batch, and a parameter that fails fails the whole
  * batch. A failed batch is retried and then dead-lettered as the subscriber's {@code RetryPolicy} and
- * {@code OnFailureConfiguration} say. A retry sends the whole batch again and evaluates again what has no value yet.
+ * {@code OnFailureConfiguration} say. A retry evaluates the transformer and the parameters again and sends the whole
+ * batch.
  */
 @ApplicationScoped
 public class EventBridgeV2Delivery {
@@ -75,7 +75,10 @@ public class EventBridgeV2Delivery {
         Batch withFailure(Failure failed);
     }
 
-    /** The elements are the text each event adds to the payload, null for one whose transformation failed. */
+    /**
+     * The elements are the text each event adds to the payload. They are null until a worker transforms the events of
+     * a function with a {@code JSONATA} transformer, and empty for a batch whose transformation failed.
+     */
     record LambdaBatch(SubscriberV2 subscriber, List<PublishedEvent> published, List<String> elements,
                        boolean singleEvent, Failure failure) implements Batch {
 
@@ -123,12 +126,8 @@ public class EventBridgeV2Delivery {
                            String deduplicationId) {
     }
 
-    /** The body and the parameters are null until they are evaluated. The failure is the last one of either. */
+    /** A failed transformation leaves the body null and a failed parameter leaves the parameters null. */
     record QueueEntry(PublishedEvent event, String body, QueueParameters parameters, Failure failure) {
-
-        boolean complete() {
-            return body != null && parameters != null;
-        }
 
         int size() {
             int size = body == null ? 0 : SqsService.computeMessageSize(body, null);
@@ -174,12 +173,16 @@ public class EventBridgeV2Delivery {
      * Splits the events one publish matched to the subscriber, in sequence order, into the batches to send. Nothing
      * is sent here. The caller makes the first attempt of a queue's batches on the publishing thread, and queues a
      * function's batches to invoke in order, so a slow function holds up neither the publisher nor the bus.
-     * An event whose transformation failed is a batch of its own that holds the failure. On a FIFO subscriber it ends
-     * the batch before it and the others wait for it, on an UNORDERED one the other events stay together and the
-     * failed batches come last.
+     * A function with a {@code JSONATA} transformer gets one batch without elements, which {@link #invoke} splits on
+     * the worker, so the expressions do not run on the publishing thread. An event whose transformation failed is a
+     * batch of its own that holds the failure. On a FIFO subscriber it ends the batch before it and the others wait for
+     * it, on an UNORDERED one the other events stay together and the failed batches come last.
      */
     List<Batch> deliver(SubscriberV2 subscriber, List<PublishedEvent> events) {
         if (AwsArnUtils.isArnFor(JsonNodes.asText(subscriber.getInvokeConfiguration().path("TargetArn")), "lambda")) {
+            if ("JSONATA".equals(transformerType(subscriber))) {
+                return List.of(new LambdaBatch(subscriber, events, null, maxBatchSize(subscriber) == 1, null));
+            }
             return lambdaBatches(subscriber, events);
         }
         return queueBatches(subscriber, events);
@@ -193,10 +196,10 @@ public class EventBridgeV2Delivery {
         QueueBatch current = null;
         long batchSize = 0;
         for (PublishedEvent event : events) {
-            QueueEntry entry = evaluate(subscriber, new QueueEntry(event, null, null, null));
+            QueueEntry entry = evaluate(subscriber, event);
             if (entry.body() == null) {
-                (ordered ? batches : failed).add(new QueueBatch(subscriber, new ArrayList<>(List.of(event)),
-                        new ArrayList<>(List.of(entry)), entry.failure()));
+                (ordered ? batches : failed).add(new QueueBatch(subscriber, List.of(event), List.of(entry),
+                        entry.failure()));
                 if (ordered) {
                     current = null;
                 }
@@ -226,7 +229,7 @@ public class EventBridgeV2Delivery {
                 : JsonNodes.asInt(subscriber.getBatchConfiguration().path("MaxBatchSize"), DEFAULT_MAX_BATCH_SIZE);
     }
 
-    private List<Batch> lambdaBatches(SubscriberV2 subscriber, List<PublishedEvent> events) {
+    List<Batch> lambdaBatches(SubscriberV2 subscriber, List<PublishedEvent> events) {
         int maxBatchSize = maxBatchSize(subscriber);
         boolean ordered = "FIFO".equals(subscriber.getType());
         List<Batch> batches = new ArrayList<>();
@@ -241,8 +244,8 @@ public class EventBridgeV2Delivery {
                 failure = e.failure();
             }
             if (failure != null) {
-                (ordered ? batches : failed).add(new LambdaBatch(subscriber, new ArrayList<>(List.of(event)),
-                        new ArrayList<>(Collections.singletonList((String) null)), maxBatchSize == 1, failure));
+                (ordered ? batches : failed).add(new LambdaBatch(subscriber, List.of(event), List.of(),
+                        maxBatchSize == 1, failure));
                 if (ordered) {
                     current = null;
                 }
@@ -273,11 +276,25 @@ public class EventBridgeV2Delivery {
     /**
      * Delivers the batch from a background worker. A failure is retried and then dead-lettered. A FIFO subscriber's
      * retries wait on the calling thread, so its later batches wait too. An UNORDERED subscriber's retries run on
-     * their own thread. A batch that already holds a failure goes straight to its retries. A retry
-     * ends without sending or dead-lettering once {@code scope}, the subscriber's queue, is closed.
+     * their own thread. A batch that already holds a failure goes straight to its retries. A function's batch without
+     * elements is transformed and split here, and the parts are invoked in order. A retry ends without sending or
+     * dead-lettering once {@code scope}, the subscriber's queue, is closed.
      */
     void invoke(Batch batch, OrderedQueue<?> scope) {
-        Failure failure = firstAttempt(batch);
+        if (batch instanceof LambdaBatch lambda && lambda.elements() == null) {
+            for (Batch split : lambdaBatches(lambda.subscriber(), lambda.published())) {
+                if (scope.isClosed()) {
+                    return;
+                }
+                invokeBatch(split, scope);
+            }
+            return;
+        }
+        invokeBatch(batch, scope);
+    }
+
+    private void invokeBatch(Batch batch, OrderedQueue<?> scope) {
+        Failure failure = attempt(batch);
         if (failure == null) {
             return;
         }
@@ -288,18 +305,17 @@ public class EventBridgeV2Delivery {
         }
     }
 
-    /** The failure the batch already holds, which counts as its first attempt, or else the result of one. */
-    Failure firstAttempt(Batch batch) {
-        return batch.failure() != null ? batch.failure() : attempt(batch);
-    }
-
     /** Retries the batch on its own thread after the attempt that failed with {@code failure}. */
     void retryInBackground(Batch batch, OrderedQueue<?> scope, Failure failure) {
         Thread.ofVirtual().name("eventbridgev2-retry").start(() -> retry(batch, scope, failure));
     }
 
-    /** Makes one attempt to deliver the batch on the calling thread and returns its failure, or null. */
+    /** The failure the batch already holds, or else the result of one attempt to send it on the calling thread. */
     Failure attempt(Batch batch) {
+        return batch.failure() != null ? batch.failure() : send(batch);
+    }
+
+    private Failure send(Batch batch) {
         return switch (batch) {
             case LambdaBatch lambda -> attemptLambda(lambda);
             case QueueBatch queued -> attemptQueue(queued);
@@ -315,7 +331,6 @@ public class EventBridgeV2Delivery {
         String qualifier;
         String durableExecutionName;
         try {
-            transformAgain(batch);
             ArrayNode events = JsonNodeFactory.instance.arrayNode();
             batch.published().forEach(event -> events.add(event.withMetadata()));
             Instant now = clock.instant();
@@ -331,7 +346,10 @@ public class EventBridgeV2Delivery {
         byte[] payload = batch.payload().getBytes(StandardCharsets.UTF_8);
         if ("JSONATA".equals(transformerType(subscriber)) && payload.length > 0) {
             try {
-                PAYLOAD_READER.readTree(payload);
+                if (PAYLOAD_READER.readTree(payload).isMissingNode()) {
+                    return new Failure("CUSTOMER_VALIDATION", "Could not parse request body into json: Could not "
+                            + "parse payload into json: No payload content found", UUID.randomUUID().toString());
+                }
             } catch (JacksonException e) {
                 return new Failure("CUSTOMER_VALIDATION", "Could not parse request body into json: Could not parse "
                         + "payload into json: " + e.getOriginalMessage() + "\n at [Source: REDACTED "
@@ -365,22 +383,39 @@ public class EventBridgeV2Delivery {
         }
     }
 
-    /** Transforms again each event whose transformation failed. The first failure that remains is thrown. */
-    private void transformAgain(LambdaBatch batch) {
-        DeliveryFailureException first = null;
-        for (int i = 0; i < batch.elements().size(); i++) {
-            if (batch.elements().get(i) != null) {
-                continue;
-            }
+    /** Evaluates the transformer and the parameters of each event again. The failure is the last one, or null. */
+    private Batch evaluateAgain(Batch batch) {
+        return switch (batch) {
+            case LambdaBatch lambda -> evaluateAgain(lambda);
+            case QueueBatch queued -> evaluateAgain(queued);
+        };
+    }
+
+    private LambdaBatch evaluateAgain(LambdaBatch batch) {
+        List<String> elements = new ArrayList<>();
+        Failure last = null;
+        for (PublishedEvent event : batch.published()) {
             try {
-                batch.elements().set(i, element(batch.subscriber(), batch.published().get(i)));
+                elements.add(element(batch.subscriber(), event));
             } catch (DeliveryFailureException e) {
-                first = first == null ? e : first;
+                last = e.failure();
             }
         }
-        if (first != null) {
-            throw first;
+        return new LambdaBatch(batch.subscriber(), batch.published(), last == null ? elements : List.of(),
+                batch.singleEvent(), last);
+    }
+
+    private QueueBatch evaluateAgain(QueueBatch batch) {
+        List<QueueEntry> entries = new ArrayList<>();
+        Failure last = null;
+        for (PublishedEvent event : batch.published()) {
+            QueueEntry entry = evaluate(batch.subscriber(), event);
+            entries.add(entry);
+            if (entry.failure() != null) {
+                last = entry.failure();
+            }
         }
+        return new QueueBatch(batch.subscriber(), batch.published(), entries, last);
     }
 
     private static String text(JsonNode parameters, String name) {
@@ -427,7 +462,7 @@ public class EventBridgeV2Delivery {
                 return;
             }
             retries++;
-            failure = attempt(batch);
+            failure = attempt(evaluateAgain(batch));
             if (failure == null) {
                 return;
             }
@@ -477,8 +512,8 @@ public class EventBridgeV2Delivery {
                     subscriber.getArn());
             return;
         }
-        LOG.warnv("EventBridge V2 subscriber {0} gave up on a batch: error {1}, condition {2}: {3}",
-                subscriber.getArn(), failure.errorCode(), condition, failure.errorMessage());
+        LOG.warnv("EventBridge V2 subscriber {0} gave up on a batch: error {1}, condition {2}", subscriber.getArn(),
+                failure.errorCode(), condition);
         String queueArn = subscriber.getOnFailureConfiguration() == null ? null
                 : JsonNodes.asText(subscriber.getOnFailureConfiguration().path("Arn"), null);
         if (queueArn == null) {
@@ -558,19 +593,16 @@ public class EventBridgeV2Delivery {
     private Failure attemptQueue(QueueBatch batch) {
         SubscriberV2 subscriber = batch.subscriber();
         String queueArn = JsonNodes.asText(subscriber.getInvokeConfiguration().path("TargetArn"));
-        Failure failure = evaluateAgain(batch);
-        if (failure == null) {
-            try {
-                List<QueueEntry> entries = List.copyOf(batch.entries());
-                AwsArnUtils.Arn queue = AwsArnUtils.parse(queueArn);
-                String queueUrl = AwsArnUtils.arnToQueueUrl(queueArn, baseUrl);
-                failure = RequestScopes.callAs(queue.accountId(), queue.region(),
-                        () -> sendEntries(entries, queue, queueUrl));
-            } catch (RuntimeException e) {
-                LOG.warnv(e, "EventBridge V2 subscriber {0} failed to send a batch to {1}", subscriber.getArn(),
-                        queueArn);
-                failure = new Failure(COMPUTE_EXECUTION_ERROR, COMPUTE_EXECUTION_ERROR_MESSAGE, null);
-            }
+        Failure failure;
+        try {
+            AwsArnUtils.Arn queue = AwsArnUtils.parse(queueArn);
+            String queueUrl = AwsArnUtils.arnToQueueUrl(queueArn, baseUrl);
+            failure = RequestScopes.callAs(queue.accountId(), queue.region(),
+                    () -> sendEntries(batch.entries(), queue, queueUrl));
+        } catch (RuntimeException e) {
+            LOG.warnv(e, "EventBridge V2 subscriber {0} failed to send a batch to {1}", subscriber.getArn(),
+                    queueArn);
+            failure = new Failure(COMPUTE_EXECUTION_ERROR, COMPUTE_EXECUTION_ERROR_MESSAGE, null);
         }
         if (failure != null) {
             LOG.warnv("EventBridge V2 subscriber {0} failed to deliver a batch to {1}: error {2}",
@@ -582,38 +614,16 @@ public class EventBridgeV2Delivery {
         return failure;
     }
 
-    /** Evaluates again each entry that has no value yet. Returns the last failure that remains, as AWS reports it. */
-    private Failure evaluateAgain(QueueBatch batch) {
-        Failure last = null;
-        for (int i = 0; i < batch.entries().size(); i++) {
-            QueueEntry entry = batch.entries().get(i);
-            if (entry.complete()) {
-                continue;
-            }
-            QueueEntry evaluated = evaluate(batch.subscriber(), entry);
-            batch.entries().set(i, evaluated);
-            if (evaluated.failure() != null) {
-                last = evaluated.failure();
-            }
-        }
-        return last;
-    }
-
-    /** The entry with its body, then its parameters, evaluated where they are not yet. A failure ends it there. */
-    private QueueEntry evaluate(SubscriberV2 subscriber, QueueEntry entry) {
-        String body = entry.body();
-        QueueParameters parameters = entry.parameters();
+    /** The entry with its body, then its parameters, evaluated. A failure ends it there. */
+    private QueueEntry evaluate(SubscriberV2 subscriber, PublishedEvent event) {
+        String body = null;
+        QueueParameters parameters = null;
         try {
-            if (body == null) {
-                body = transformedBody(subscriber, entry.event());
-            }
-            if (parameters == null) {
-                parameters = queueParameters(subscriber.getInvokeConfiguration().path("SqsParameters"),
-                        entry.event());
-            }
-            return new QueueEntry(entry.event(), body, parameters, null);
+            body = transformedBody(subscriber, event);
+            parameters = queueParameters(subscriber.getInvokeConfiguration().path("SqsParameters"), event);
+            return new QueueEntry(event, body, parameters, null);
         } catch (DeliveryFailureException e) {
-            return new QueueEntry(entry.event(), body, parameters, e.failure());
+            return new QueueEntry(event, body, parameters, e.failure());
         }
     }
 

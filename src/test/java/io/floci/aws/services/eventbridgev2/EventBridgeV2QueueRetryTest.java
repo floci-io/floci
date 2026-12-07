@@ -44,6 +44,7 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
 
+import static io.floci.aws.services.eventbridgev2.JsonataTransformers.jsonata;
 import static org.awaitility.Awaitility.await;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -689,6 +690,24 @@ class EventBridgeV2QueueRetryTest {
     }
 
     @Test
+    void retry_evaluatesEveryEventAndParameterAgainAndSendsTheGoodEventEachTime() {
+        transformer = jsonata("{% $events.Data.detail.n = 'empty' ? '' : $string($millis()) %}");
+        subscribeWith("{\"MessageAttributes\":{\"at\":{\"DataType\":\"String\",\"StringValue\":"
+                + "\"{% $string($millis()) %}\"}}}", "{\"MaxRetryAttempts\":2}", null);
+
+        put(entry("empty", ""), entry("good", ""));
+
+        awaitDeadLetters(1);
+        assertEquals(3, delivered.size());
+        assertEquals(3, delivered.stream().map(Sent::body).distinct().count());
+        for (Sent sent : delivered) {
+            assertEquals(sent.body(), sent.attributes().get("at").getStringValue());
+        }
+        assertEquals("The target rejected one or more batch entries. Target error codes: EmptyValue.",
+                record(0).path("errorMessage").asString());
+    }
+
+    @Test
     void jsonataFailureThatPersists_isDeadLetteredWithTheLastFailure() {
         transformer = jsonata("{% $error('always') %}");
         subscribe(null, "{\"MaxRetryAttempts\":1}");
@@ -738,7 +757,7 @@ class EventBridgeV2QueueRetryTest {
         PublishedEvent event = new PublishedEvent(json("{}"), MAPPER.createObjectNode(), system);
 
         List<EventBridgeV2Delivery.Batch> batches = delivery.deliver(subscriber, List.of(event));
-        assertNull(delivery.firstAttempt(batches.get(0)));
+        assertNull(delivery.attempt(batches.get(0)));
 
         ArgumentCaptor<String> body = ArgumentCaptor.forClass(String.class);
         ArgumentCaptor<String> group = ArgumentCaptor.forClass(String.class);
@@ -912,13 +931,6 @@ class EventBridgeV2QueueRetryTest {
         assertEquals("JSONata expression evaluation failed. D3137: boom", record(0).path("errorMessage").asString());
         assertEquals(1, record(0).path("failedMessages").size());
         assertFalse(record(0).path("failedMessages").get(0).has("targetRequestId"));
-    }
-
-    private static String jsonata(String expression) {
-        ObjectNode transformer = MAPPER.createObjectNode();
-        transformer.put("Type", "JSONATA");
-        transformer.putObject("JsonataConfiguration").put("Expression", expression);
-        return transformer.toString();
     }
 
     private List<String> deliveredMarkers() {

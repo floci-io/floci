@@ -145,7 +145,7 @@ bytes go in the next batch. A queue refuses an empty body with `EmptyValue`.
   it is the event, in the `WITH_METADATA` form. For a function's `LambdaParameters` it is an array of the
   batch's events. `$now()` and `$millis()` give one instant for all parameters of an event, and another one
   in the transformer. An expression may run for 1 second and nest 100 levels deep. Past that it fails with
-  `U1003` or `U1001`.
+  `U1003` or `U1001`. The expressions of a queue subscriber run before `PutEvents` returns.
 - `SqsParameters` (`MessageGroupId`, `MessageDeduplicationId`, `DelaySeconds`, `MessageAttributes`) and
   `LambdaParameters` (`Qualifier`, `DurableExecutionName`, `TenantId`, `InvocationTimeoutSeconds`)
   take a literal or a JSONata expression, such as `{% $events.SystemMetadata.EventGroupId %}`. An
@@ -167,8 +167,8 @@ bytes go in the next batch. A queue refuses an empty body with `EmptyValue`.
 - A transformation that fails fails only its event, with `INPUT_TRANSFORMATION_FAILURE`. The event goes in a
   batch of its own, which is retried and dead-lettered alone. On a `FIFO` subscriber the events before it are
   delivered first and the events after it wait. On an `UNORDERED` subscriber the others stay together. A
-  parameter that fails fails the whole batch with `CUSTOMER_VALIDATION`. Each retry evaluates again what has
-  no value yet.
+  parameter that fails fails the whole batch with `CUSTOMER_VALIDATION`. Each retry evaluates the
+  transformer and the parameters again.
 - A function receives a JSON array of events, each in the form `Transformer.Type` gives. The events one
   `PutEvents` call, webhook event or AWS service event makes for the subscriber go in one invocation, in
   sequence order. `BatchConfiguration.MaxBatchSize`, 10 when not set, caps the events in an invocation.

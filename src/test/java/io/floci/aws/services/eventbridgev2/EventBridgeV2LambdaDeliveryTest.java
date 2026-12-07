@@ -314,6 +314,9 @@ class EventBridgeV2LambdaDeliveryTest {
     @ParameterizedTest
     @CsvSource(delimiter = '|', ignoreLeadingAndTrailingWhitespace = false, value = {
             " {% $x %}|Expression must start with '{%' with no leading spaces",
+            "{% $x %} |Expression must end with '%}' with no trailing spaces",
+            "{% 1 + %} |Expression must end with '%}' with no trailing spaces",
+            " {% $x %} |Expression must start with '{%' and end with '%}' with no leading or trailing spaces",
             "{% 1 + %}|Invalid JSONata syntax: Unexpected end of expression",
             "{% %}|Invalid JSONata syntax: Unexpected end of expression",
     })
@@ -605,7 +608,7 @@ class EventBridgeV2LambdaDeliveryTest {
     @Test
     void invoke_jsonataResultThatIsNotJson_failsTheBatchWithTheTextOfLambda() {
         SubscriberV2 subscriber = jsonataLambdaSubscriber("{% 'x' %}", 10);
-        List<EventBridgeV2Delivery.LambdaBatch> batches = deliver(subscriber, List.of(event("1", "{}")));
+        List<EventBridgeV2Delivery.LambdaBatch> batches = transform(subscriber, List.of(event("1", "{}")));
 
         EventBridgeV2Delivery.Failure failure = delivery.attempt(batches.getFirst());
 
@@ -615,6 +618,48 @@ class EventBridgeV2LambdaDeliveryTest {
                 + "[Source: REDACTED (`StreamReadFeature.INCLUDE_SOURCE_IN_LOCATION` disabled); line: 1, column: 2]",
                 failure.errorMessage());
         assertNotNull(failure.targetRequestId());
+        verify(lambdaService, never()).invoke(any(), any(), any(), any(), any(), any(), any());
+    }
+
+    @Test
+    void invoke_jsonataPayloadOfOnlyWhitespace_failsTheBatchWithTheTextOfLambda() {
+        SubscriberV2 subscriber = jsonataLambdaSubscriber("{% ' ' %}", 1);
+        List<EventBridgeV2Delivery.LambdaBatch> batches = transform(subscriber, List.of(event("1", "{}")));
+
+        EventBridgeV2Delivery.Failure failure = delivery.attempt(batches.getFirst());
+
+        assertEquals("CUSTOMER_VALIDATION", failure.errorCode());
+        assertEquals("Could not parse request body into json: Could not parse payload into json: No payload content "
+                + "found", failure.errorMessage());
+        assertNotNull(failure.targetRequestId());
+        verify(lambdaService, never()).invoke(any(), any(), any(), any(), any(), any(), any());
+    }
+
+    @Test
+    void deliver_jsonataSubscriber_returnsOneBatchWithoutElementsAndInvokeTransformsItOnTheWorker() {
+        SubscriberV2 subscriber = jsonataLambdaSubscriber("{% $events.Data.v %}", 1);
+
+        List<EventBridgeV2Delivery.LambdaBatch> batches = deliver(subscriber,
+                List.of(event("1", "{\"v\":1}"), event("2", "{\"v\":2}")));
+
+        assertEquals(1, batches.size());
+        assertNull(batches.getFirst().elements());
+        assertEquals(2, batches.getFirst().published().size());
+        verify(lambdaService, never()).invoke(any(), any(), any(), any(), any(), any(), any());
+
+        invokeAll(batches);
+
+        assertEquals(List.of("1", "2"), payloads(2));
+    }
+
+    @Test
+    void invoke_jsonataBatchWithoutElements_stopsOnceTheScopeIsClosed() {
+        SubscriberV2 subscriber = jsonataLambdaSubscriber("{% $events.Data.v %}", 1);
+        OrderedQueue<EventBridgeV2Delivery.Batch> scope = new OrderedQueue<>();
+        scope.close();
+
+        delivery.invoke(deliver(subscriber, List.of(event("1", "{\"v\":1}"))).getFirst(), scope);
+
         verify(lambdaService, never()).invoke(any(), any(), any(), any(), any(), any(), any());
     }
 
@@ -632,7 +677,7 @@ class EventBridgeV2LambdaDeliveryTest {
         SubscriberV2 subscriber = jsonataLambdaSubscriber("{% $events.Data.v %}", 10);
         subscriber.setType("FIFO");
 
-        List<EventBridgeV2Delivery.Batch> batches = delivery.deliver(subscriber,
+        List<EventBridgeV2Delivery.Batch> batches = delivery.lambdaBatches(subscriber,
                 List.of(event("1", "{\"v\":1}"), event("2", "{}"), event("3", "{\"v\":3}")));
 
         assertEquals(3, batches.size());
@@ -649,7 +694,7 @@ class EventBridgeV2LambdaDeliveryTest {
     void deliver_jsonataFailingEvent_leavesTheOthersTogetherOnAnUnorderedSubscriber() {
         SubscriberV2 subscriber = jsonataLambdaSubscriber("{% $events.Data.v %}", 10);
 
-        List<EventBridgeV2Delivery.Batch> batches = delivery.deliver(subscriber,
+        List<EventBridgeV2Delivery.Batch> batches = delivery.lambdaBatches(subscriber,
                 List.of(event("1", "{\"v\":1}"), event("2", "{}"), event("3", "{\"v\":3}")));
 
         assertEquals(2, batches.size());
@@ -873,8 +918,7 @@ class EventBridgeV2LambdaDeliveryTest {
 
     private static SubscriberV2 jsonataLambdaSubscriber(String expression, int maxBatchSize) {
         SubscriberV2 subscriber = lambdaSubscriber("", null);
-        subscriber.setTransformer(json("{\"Type\":\"JSONATA\",\"JsonataConfiguration\":{\"Expression\":\""
-                + expression.replace("\\", "\\\\").replace("\"", "\\\"") + "\"}}"));
+        subscriber.setTransformer(json(JsonataTransformers.jsonata(expression)));
         subscriber.setBatchConfiguration(json("{\"MaxBatchSize\":" + maxBatchSize + "}"));
         return subscriber;
     }
@@ -910,6 +954,11 @@ class EventBridgeV2LambdaDeliveryTest {
 
     private List<EventBridgeV2Delivery.LambdaBatch> deliver(SubscriberV2 subscriber, List<PublishedEvent> events) {
         return delivery.deliver(subscriber, events).stream().map(EventBridgeV2Delivery.LambdaBatch.class::cast).toList();
+    }
+
+    private List<EventBridgeV2Delivery.LambdaBatch> transform(SubscriberV2 subscriber, List<PublishedEvent> events) {
+        return delivery.lambdaBatches(subscriber, events).stream().map(EventBridgeV2Delivery.LambdaBatch.class::cast)
+                .toList();
     }
 
     private void invokeAll(List<EventBridgeV2Delivery.LambdaBatch> batches) {

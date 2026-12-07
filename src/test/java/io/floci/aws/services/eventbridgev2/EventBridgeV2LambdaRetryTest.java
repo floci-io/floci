@@ -32,6 +32,7 @@ import java.util.ArrayList;
 import java.util.Iterator;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.CountDownLatch;
@@ -39,6 +40,7 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.IntFunction;
 
+import static io.floci.aws.services.eventbridgev2.JsonataTransformers.jsonata;
 import static org.awaitility.Awaitility.await;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -75,6 +77,7 @@ class EventBridgeV2LambdaRetryTest {
     private final List<Duration> waits = new CopyOnWriteArrayList<>();
     private final List<String> timeline = new CopyOnWriteArrayList<>();
     private final List<String> invoked = new CopyOnWriteArrayList<>();
+    private final List<String> payloads = new CopyOnWriteArrayList<>();
     private final List<Sent> sent = new CopyOnWriteArrayList<>();
     private final AtomicInteger sleeping = new AtomicInteger();
     private final AtomicInteger subscribers = new AtomicInteger();
@@ -129,6 +132,7 @@ class EventBridgeV2LambdaRetryTest {
         when(lambdaService.invoke(any(), any(), any(), any(), any(), any(), any())).thenAnswer(call -> {
             String marker = marker(call.getArgument(3));
             invoked.add(marker);
+            payloads.add(new String((byte[]) call.getArgument(3), StandardCharsets.UTF_8));
             timeline.add("invoke " + marker);
             return outcome.apply(attempts.incrementAndGet());
         });
@@ -212,6 +216,30 @@ class EventBridgeV2LambdaRetryTest {
         assertRecord(subscriber, FUNCTION, "INPUT_TRANSFORMATION_FAILURE",
                 "JSONata expression evaluation failed. D3137: boom", "MaximumRetryAttempts", 2,
                 messages(message(events.get(0), null, null, INGESTED, null)));
+    }
+
+    @Test
+    void jsonataFifo_deliversTheEventsBeforeAndAfterAFailedOneAroundItsRecord() {
+        transformer = jsonata("{% $events.Data.detail.bad ? $error('boom') : $string($events.Data) %}");
+        subscribe("FIFO", "{\"MaxRetryAttempts\":0}", true, null);
+
+        put(entry("m1", null), badEntry(), entry("m3", null));
+
+        await().atMost(10, TimeUnit.SECONDS).untilAsserted(() ->
+                assertEquals(List.of("invoke m1", "dead-letter", "invoke m3"), timeline));
+    }
+
+    @Test
+    void retry_sendsAPayloadThatIsEvaluatedAgainAfterAFunctionError() {
+        transformer = jsonata("{% {'t': $millis()} %}");
+        outcome = attempt -> FUNCTION_ERROR;
+        subscribe(null, "{\"MaxRetryAttempts\":2}", true, null);
+
+        put(entry("one", null));
+
+        awaitSent(1);
+        assertEquals(3, payloads.size());
+        assertEquals(3, Set.copyOf(payloads).size());
     }
 
     @Test
@@ -810,13 +838,6 @@ class EventBridgeV2LambdaRetryTest {
             entry.set("SystemMetadata", json(systemMetadata));
         }
         return entry;
-    }
-
-    private static String jsonata(String expression) {
-        ObjectNode transformer = MAPPER.createObjectNode();
-        transformer.put("Type", "JSONATA");
-        transformer.putObject("JsonataConfiguration").put("Expression", expression);
-        return transformer.toString();
     }
 
     private static String marker(byte[] payload) {

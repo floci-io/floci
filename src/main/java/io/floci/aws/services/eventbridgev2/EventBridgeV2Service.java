@@ -1058,7 +1058,7 @@ public class EventBridgeV2Service implements Resettable {
                 return;
             }
             EventBridgeV2Delivery.Batch batch = batches.get(i);
-            EventBridgeV2Delivery.Failure failure = delivery.firstAttempt(batch);
+            EventBridgeV2Delivery.Failure failure = delivery.attempt(batch);
             if (failure == null) {
                 continue;
             }
@@ -1297,8 +1297,17 @@ public class EventBridgeV2Service implements Resettable {
         }
         String stripped = timeout.strip();
         if (EventExpressions.isExpression(stripped)) {
-            if (timeout.stripLeading().length() != timeout.length()) {
+            boolean leading = timeout.stripLeading().length() != timeout.length();
+            boolean trailing = timeout.stripTrailing().length() != timeout.length();
+            if (leading && trailing) {
+                throw invalidInput("Expression must start with '{%' and end with '%}' with no leading or trailing "
+                        + "spaces");
+            }
+            if (leading) {
                 throw invalidInput("Expression must start with '{%' with no leading spaces");
+            }
+            if (trailing) {
+                throw invalidInput("Expression must end with '%}' with no trailing spaces");
             }
             Optional<String> error = JsonataEvaluator.syntaxError(stripped);
             if (error.isPresent()) {
