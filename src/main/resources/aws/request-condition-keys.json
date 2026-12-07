@@ -618,6 +618,24 @@
     "inspector2:CreateSbomExport": [
       "inspector2:ExpectedBucketOwner"
     ],
+    "iot:CloseTunnel": [
+      "iot:Delete"
+    ],
+    "iot:CreateDomainConfiguration": [
+      "iot:DomainName"
+    ],
+    "iot:GetConnection": [
+      "iot:IncludeSocketInformation"
+    ],
+    "iot:GetThingConnectivityData": [
+      "iot:IncludeSocketInformation"
+    ],
+    "iot:RotateTunnelAccessToken": [
+      "iot:ClientMode"
+    ],
+    "iot:SendDirectMessage": [
+      "iot:Topic"
+    ],
     "kms:CreateGrant": [
       "kms:GranteePrincipal",
       "kms:GranteeServicePrincipal",
@@ -1523,6 +1541,21 @@
       "Bool"
     ],
     "inspector2:ExpectedBucketOwner": [
+      "String"
+    ],
+    "iot:ClientMode": [
+      "String"
+    ],
+    "iot:Delete": [
+      "Bool"
+    ],
+    "iot:DomainName": [
+      "String"
+    ],
+    "iot:IncludeSocketInformation": [
+      "Bool"
+    ],
+    "iot:Topic": [
       "String"
     ],
     "kms:BypassPolicyLockoutSafetyCheck": [
@@ -3018,6 +3051,36 @@
     "inspector2:CreateSbomExport": {
       "inspector2:ExpectedBucketOwner": [
         "s3Destination.expectedBucketOwner"
+      ]
+    },
+    "iot:CloseTunnel": {
+      "iot:Delete": [
+        "delete"
+      ]
+    },
+    "iot:CreateDomainConfiguration": {
+      "iot:DomainName": [
+        "domainName"
+      ]
+    },
+    "iot:GetConnection": {
+      "iot:IncludeSocketInformation": [
+        "?includeSocketInformation"
+      ]
+    },
+    "iot:GetThingConnectivityData": {
+      "iot:IncludeSocketInformation": [
+        "includeSocketInformation"
+      ]
+    },
+    "iot:RotateTunnelAccessToken": {
+      "iot:ClientMode": [
+        "clientMode"
+      ]
+    },
+    "iot:SendDirectMessage": {
+      "iot:Topic": [
+        "?topic"
       ]
     },
     "kms:CreateGrant": {
@@ -4753,6 +4816,24 @@
     "inspector2:CreateSbomExport": {
       "s3Destination.expectedBucketOwner": "AccountId"
     },
+    "iot:CloseTunnel": {
+      "delete": "DeleteFlag"
+    },
+    "iot:CreateDomainConfiguration": {
+      "domainName": "DomainName"
+    },
+    "iot:GetConnection": {
+      "?includeSocketInformation": "IncludeSocketInformation"
+    },
+    "iot:GetThingConnectivityData": {
+      "includeSocketInformation": "Boolean"
+    },
+    "iot:RotateTunnelAccessToken": {
+      "clientMode": "ClientMode"
+    },
+    "iot:SendDirectMessage": {
+      "?topic": "Topic"
+    },
     "kms:CreateGrant": {
       "GranteePrincipal": "PrincipalIdType",
       "GranteeServicePrincipal": "ServicePrincipalType",
@@ -5932,6 +6013,24 @@
     "inspector2:CreateSbomExport": {
       "s3Destination.expectedBucketOwner": "string"
     },
+    "iot:CloseTunnel": {
+      "delete": "boolean"
+    },
+    "iot:CreateDomainConfiguration": {
+      "domainName": "string"
+    },
+    "iot:GetConnection": {
+      "?includeSocketInformation": "boolean"
+    },
+    "iot:GetThingConnectivityData": {
+      "includeSocketInformation": "boolean"
+    },
+    "iot:RotateTunnelAccessToken": {
+      "clientMode": "string"
+    },
+    "iot:SendDirectMessage": {
+      "?topic": "string"
+    },
     "kms:CreateGrant": {
       "GranteePrincipal": "string",
       "GranteeServicePrincipal": "string",
@@ -6694,6 +6793,12 @@
     "identitystore:UpdateIdentityStore": "json",
     "inspector2:CreateFindingsReport": "rest-json",
     "inspector2:CreateSbomExport": "rest-json",
+    "iot:CloseTunnel": "json",
+    "iot:CreateDomainConfiguration": "rest-json",
+    "iot:GetConnection": "rest-json",
+    "iot:GetThingConnectivityData": "rest-json",
+    "iot:RotateTunnelAccessToken": "json",
+    "iot:SendDirectMessage": "rest-json",
     "kms:CreateGrant": "json",
     "kms:CreateKey": "json",
     "kms:Decapsulate": "json",

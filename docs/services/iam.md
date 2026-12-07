@@ -2989,7 +2989,12 @@ whose whole ARN MQ gives, as a broker's ARN also carries the name it was created
 `aws:ResourceTag` condition reads the tags MQ holds on it. Amazon Data Lifecycle Manager's routes are checked the same
 way: a lifecycle policy's tag routes on the policy the ARN in their path names, and an `aws:ResourceTag` condition reads
 the tags DLM holds on it. The routes naming a policy by its `PolicyId` are checked on `*`, as the generated table reads
-them: a policy's ARN ends in a `${ResourceName}`, a name, which the table fills from no id.
+them: a policy's ARN ends in a `${ResourceName}`, a name, which the table fills from no id. AWS IoT's control plane
+routes are checked the same way: each resource by the name or id its path gives, a domain configuration named by its
+name alone on the ARN IoT minted for it, the roles a topic rule's actions, a role alias or the logging options name
+passed to IoT, and an `aws:ResourceTag` condition reads the tags IoT holds on a policy, a topic rule, an authorizer, a
+domain configuration, a package or a package version; the IoT Data and Jobs Data planes, which sign as `iotdata` and
+`iot-jobs-data` rather than their IAM namespaces, are not checked yet.
 AWS AppSync's routes are checked the
 same way: a GraphQL API by the id its path gives, a custom domain name by its name, a channel namespace by its API's
 id and its name, and a source or merged API association by its id and the id of the API its path names, the source

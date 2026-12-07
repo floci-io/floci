@@ -702,6 +702,36 @@ public class IotService {
         return Map.of("GetThingConnectivityData", connectivity);
     }
 
+    /**
+     * The tags IoT keeps on the policy or topic rule an ARN names, read in place in the ARN's account and Region, which
+     * IAM's {@code aws:ResourceTag} keys take; empty for any other ARN or one IoT does not hold. The Service Reference
+     * gives no such key to a thing or a certificate.
+     */
+    public Map<String, String> storedTags(String arn) {
+        if (!AwsArnUtils.isArnFor(arn, "iot")) {
+            return Map.of();
+        }
+        AwsArnUtils.Arn parsed = AwsArnUtils.parse(arn);
+        String account = parsed.accountId();
+        String region = parsed.region();
+        String resource = parsed.resource();
+        int slash = resource.indexOf('/');
+        if (slash < 0) {
+            return Map.of();
+        }
+        String id = resource.substring(slash + 1);
+        Optional<Map<String, String>> tags = switch (resource.substring(0, slash)) {
+            case "policy" -> AccountAwareStorageBackend.readInAccount(policyStore, account, policyKey(region, id))
+                    .filter(policy -> arn.equals(policy.getPolicyArn()))
+                    .map(IotPolicy::getTags);
+            case "rule" -> AccountAwareStorageBackend.readInAccount(topicRuleStore, account, topicRuleKey(region, id))
+                    .filter(rule -> arn.equals(rule.getRuleArn()))
+                    .map(IotTopicRule::getTags);
+            default -> Optional.empty();
+        };
+        return tags.<Map<String, String>>map(LinkedHashMap::new).orElse(Map.of());
+    }
+
     /** DescribeThing's output for the thing. */
     public ObjectNode thingDescription(Thing thing) {
         ObjectNode response = objectMapper.createObjectNode();

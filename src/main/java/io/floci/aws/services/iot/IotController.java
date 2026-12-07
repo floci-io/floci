@@ -807,8 +807,7 @@ public class IotController {
                                      String body) {
         try {
             JsonNode request = objectMapper.readTree(body == null || body.isBlank() ? "{}" : body);
-            JsonNode payload = request.has("topicRulePayload") ? request.path("topicRulePayload") : request;
-            IotTopicRule rule = iotService.replaceTopicRule(ruleName, payload, regionResolver.resolveRegion(headers));
+            IotTopicRule rule = iotService.replaceTopicRule(ruleName, request, regionResolver.resolveRegion(headers));
             ObjectNode response = objectMapper.createObjectNode();
             response.put("ruleArn", rule.getRuleArn());
             response.put("ruleName", rule.getRuleName());
@@ -821,8 +820,7 @@ public class IotController {
     private Response createTopicRuleResponse(HttpHeaders headers, String ruleName, String body) {
         try {
             JsonNode request = objectMapper.readTree(body == null || body.isBlank() ? "{}" : body);
-            JsonNode payload = request.has("topicRulePayload") ? request.path("topicRulePayload") : request;
-            IotTopicRule rule = iotService.createTopicRule(ruleName, payload, regionResolver.resolveRegion(headers));
+            IotTopicRule rule = iotService.createTopicRule(ruleName, request, regionResolver.resolveRegion(headers));
             ObjectNode response = objectMapper.createObjectNode();
             response.put("ruleArn", rule.getRuleArn());
             response.put("ruleName", rule.getRuleName());
