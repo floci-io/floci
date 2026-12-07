@@ -55,6 +55,14 @@ Each page also returns `StreamSummaries`, one entry per name in `StreamNames` an
 order, with `StreamName`, `StreamARN`, `StreamStatus`, `StreamModeDetails` and
 `StreamCreationTimestamp`.
 
+## DescribeStream Shard Paging
+
+`DescribeStream` describes at most 100 shards per call. `Limit` caps the page, and values above 100
+still return at most 100 shards. When `HasMoreShards` is true, pass the last returned `ShardId` as
+`ExclusiveStartShardId` to continue: the next page starts with the shard whose ID immediately
+follows it. Shard IDs are ordered, so the resume point is a shard ID comparison and `DescribeStream`
+itself returns no token. Use `ListShards` when a token based walk of the shard list is needed.
+
 ## Local Inspection Endpoints
 
 These endpoints are Floci-local read-only helpers for the UI and tests. AWS SDK
