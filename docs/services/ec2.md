@@ -871,9 +871,9 @@ checks for local setups that intentionally exceed that limit.
 
 | Action | Description |
 |--------|-------------|
-| CreateTransitGateway | Creates a transit gateway, applying AWS's option defaults and minting its default route table. |
+| CreateTransitGateway | Creates a transit gateway, applying AWS's option defaults and minting its default route table. `DryRun=true` is answered with `DryRunOperation` and changes nothing, once its options parse; as on AWS, their values (an Amazon side ASN out of range) aren't checked first. |
 | DescribeTransitGateways | Lists or returns stored transit gateways. `DryRun=true` is answered with `DryRunOperation` before any id is looked up, so a well-formed id that names nothing still gets it. |
-| ModifyTransitGateway | Updates a transit gateway's description, options and CIDR blocks. |
+| ModifyTransitGateway | Updates a transit gateway's description, options and CIDR blocks. `DryRun=true` is answered with `DryRunOperation` and changes nothing, once `TransitGatewayId` is given and its options parse; as on AWS, the gateway isn't looked up first. |
 | DeleteTransitGateway | Deletes a transit gateway and the default route table created with it. `DryRun=true` is answered with `DryRunOperation` and deletes nothing. |
 
 Transit gateway metadata only: nothing routes packets, and the value is in ids that later
@@ -908,12 +908,12 @@ and `DescribeTransitGateways` include it.
 
 | Action | Description |
 |--------|-------------|
-| CreateTransitGatewayVpcAttachment | Attaches a VPC to a transit gateway through one subnet per availability zone. |
+| CreateTransitGatewayVpcAttachment | Attaches a VPC to a transit gateway through one subnet per availability zone. `DryRun=true` is answered with `DryRunOperation` and changes nothing after every check the real call makes, as AWS looks the subnets up before it answers. |
 | DescribeTransitGatewayVpcAttachments | Lists or returns VPC attachments with their subnets and options. `DryRun=true` is answered with `DryRunOperation` before any id is looked up, so a well-formed id that names nothing still gets it. |
 | DescribeTransitGatewayAttachments | Returns the same attachments in the resource-agnostic shape, including the route table association. `DryRun=true` is answered with `DryRunOperation` before any id is looked up, so a well-formed id that names nothing still gets it. |
 | DescribeTransitGatewayConnects | Always returns an empty list, since Connect attachments cannot be created yet; requested ids are still validated. `DryRun=true` is answered with `DryRunOperation` before that validation. |
-| ModifyTransitGatewayVpcAttachment | Adds or removes attachment subnets and updates its options. |
-| DeleteTransitGatewayVpcAttachment | Deletes a VPC attachment. |
+| ModifyTransitGatewayVpcAttachment | Adds or removes attachment subnets and updates its options. `DryRun=true` is answered with `DryRunOperation` and changes nothing, once `TransitGatewayAttachmentId` is given; as on AWS, the attachment isn't looked up first. |
+| DeleteTransitGatewayVpcAttachment | Deletes a VPC attachment. `DryRun=true` is answered with `DryRunOperation` and changes nothing, once `TransitGatewayAttachmentId` is given; as on AWS, the attachment isn't looked up first. |
 
 An attachment's option defaults are its own rather than the gateway's: `dnsSupport` and
 `securityGroupReferencingSupport` enabled, `ipv6Support` and `applianceModeSupport` disabled. Note
@@ -949,10 +949,10 @@ real AWS rejects; Floci does not model subnet IPv6 allocation.
 
 | Action | Description |
 |--------|-------------|
-| CreateTransitGatewayPeeringAttachment | Requests a peering between a local transit gateway and a peer one, pending acceptance. |
+| CreateTransitGatewayPeeringAttachment | Requests a peering between a local transit gateway and a peer one, pending acceptance. `DryRun=true` is answered with `DryRunOperation` and changes nothing, once its four required members are given and `TransitGatewayId` is well formed; as on AWS, the gateways aren't looked up first. |
 | DescribeTransitGatewayPeeringAttachments | Lists or returns peering attachments, from either side's region. `DryRun=true` is answered with `DryRunOperation` before any id is looked up, so a well-formed id that names nothing still gets it. |
 | AcceptTransitGatewayPeeringAttachment | Accepts a pending peering attachment from the accepter's region. `DryRun=true` is answered with `DryRunOperation` before the attachment is looked up, and accepts nothing. |
-| DeleteTransitGatewayPeeringAttachment | Deletes a peering attachment from either side. |
+| DeleteTransitGatewayPeeringAttachment | Deletes a peering attachment from either side. `DryRun=true` is answered with `DryRunOperation` and changes nothing, once `TransitGatewayAttachmentId` is given; as on AWS, the attachment isn't looked up first. |
 
 The requester's gateway must exist; the peer gateway is recorded as given and not resolved, since
 it may belong to an account this emulator cannot see. One attachment id serves both sides, so a
@@ -970,18 +970,18 @@ that rejects the peering instead. Peering attachments do not yet appear in
 
 | Action | Description |
 |--------|-------------|
-| CreateTransitGatewayRouteTable | Creates a route table on a transit gateway. |
+| CreateTransitGatewayRouteTable | Creates a route table on a transit gateway. `DryRun=true` is answered with `DryRunOperation` and changes nothing, once `TransitGatewayId` is given and well formed; as on AWS, the gateway isn't looked up first. |
 | DescribeTransitGatewayRouteTables | Lists or returns stored transit gateway route tables. `DryRun=true` is answered with `DryRunOperation` before any id is looked up, so a well-formed id that names nothing still gets it. |
-| DeleteTransitGatewayRouteTable | Deletes a route table, along with its propagations and static routes. |
+| DeleteTransitGatewayRouteTable | Deletes a route table, along with its propagations and static routes. `DryRun=true` is answered with `DryRunOperation` and changes nothing, once `TransitGatewayRouteTableId` is given; as on AWS, the route table isn't looked up first. |
 | AssociateTransitGatewayRouteTable | Associates an attachment with a route table. `DryRun=true` is answered with `DryRunOperation` and associates nothing. |
-| DisassociateTransitGatewayRouteTable | Removes an attachment's association. |
+| DisassociateTransitGatewayRouteTable | Removes an attachment's association. `DryRun=true` is answered with `DryRunOperation` and changes nothing, once both IDs are given; as on AWS, neither is looked up first. |
 | GetTransitGatewayRouteTableAssociations | Lists the attachments associated with a route table. |
-| EnableTransitGatewayRouteTablePropagation | Propagates an attachment's routes into a route table. |
+| EnableTransitGatewayRouteTablePropagation | Propagates an attachment's routes into a route table. `DryRun=true` is answered with `DryRunOperation` and changes nothing, once `TransitGatewayRouteTableId` is given; as on AWS, the route table and attachment aren't looked up first. |
 | DisableTransitGatewayRouteTablePropagation | Stops an attachment propagating into a route table. `DryRun=true` is answered with `DryRunOperation` and leaves the propagation enabled. |
 | GetTransitGatewayRouteTablePropagations | Lists the propagations into a route table. |
 | CreateTransitGatewayRoute | Adds a static or blackhole route to a route table. `DryRun=true` is answered with `DryRunOperation` and writes no route. |
-| DeleteTransitGatewayRoute | Removes a static route. |
-| ReplaceTransitGatewayRoute | Points an existing route at a different target, or writes it if absent. |
+| DeleteTransitGatewayRoute | Removes a static route. `DryRun=true` is answered with `DryRunOperation` and changes nothing, once `TransitGatewayRouteTableId` and `DestinationCidrBlock` are given; as on AWS, neither is checked first. |
+| ReplaceTransitGatewayRoute | Points an existing route at a different target, or writes it if absent. `DryRun=true` is answered with `DryRunOperation` and changes nothing, once `TransitGatewayRouteTableId` and `DestinationCidrBlock` are given; as on AWS, neither is checked first. |
 | SearchTransitGatewayRoutes | Returns a route table's routes, static and propagated, filtered. |
 | ExportTransitGatewayRoutes | Reports the S3 object a route-table export would be written to. `DryRun=true` is answered with `DryRunOperation`. |
 

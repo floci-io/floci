@@ -3439,7 +3439,7 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
                 .orElseThrow(() -> transitGatewayNotFound(transitGatewayId));
     }
 
-    private static void requireWellFormedTransitGatewayId(String transitGatewayId) {
+    static void requireWellFormedTransitGatewayId(String transitGatewayId) {
         if (!TRANSIT_GATEWAY_ID_PATTERN.matcher(transitGatewayId).matches()) {
             throw new AwsException("InvalidTransitGatewayID.Malformed",
                     "Invalid Transit Gateway id " + transitGatewayId + ".", 400);
@@ -3460,6 +3460,17 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
     public TransitGatewayVpcAttachment createTransitGatewayVpcAttachment(
             String region, String transitGatewayId, String vpcId, List<String> subnetIds,
             TransitGatewayVpcAttachmentOptions requested, List<Tag> attachmentTags) {
+        return createTransitGatewayVpcAttachment(region, transitGatewayId, vpcId, subnetIds, requested,
+                attachmentTags, false);
+    }
+
+    /**
+     * As above; with {@code dryRun}, answers {@code DryRunOperation} after every check the real call makes and
+     * creates nothing, as AWS looks the subnets up before it answers a dry run (measured in us-east-1).
+     */
+    public TransitGatewayVpcAttachment createTransitGatewayVpcAttachment(
+            String region, String transitGatewayId, String vpcId, List<String> subnetIds,
+            TransitGatewayVpcAttachmentOptions requested, List<Tag> attachmentTags, boolean dryRun) {
         // Everything an attachment depends on is resolved and written under one lock: the gateway
         // it hangs off, the VPC and subnets it names, and the uniqueness rule. Resolving any of
         // them outside it lets a concurrent delete land in between, leaving an attachment that
@@ -3483,6 +3494,9 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
             if (alreadyAttached) {
                 throw new AwsException("DuplicateTransitGatewayAttachment",
                         transitGatewayId + " has non-deleted Transit Gateway Attachments with same VPC ID.", 400);
+            }
+            if (dryRun) {
+                throw dryRunOperation();
             }
             return storeNewAttachment(region, gateway, vpcId, subnetIds, requested, attachmentTags);
         }
