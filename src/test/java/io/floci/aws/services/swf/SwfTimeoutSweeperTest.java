@@ -3,11 +3,14 @@ package io.floci.aws.services.swf;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.config.EmulatorConfig.ServicesConfig;
 import io.floci.aws.config.EmulatorConfig.SwfServiceConfig;
-import io.quarkus.runtime.ShutdownEvent;
+import io.floci.aws.testing.TestTime;
 import io.quarkus.runtime.StartupEvent;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.mockito.ArgumentCaptor;
 
+import java.time.Duration;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.TimeUnit;
 
@@ -18,8 +21,10 @@ import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.doReturn;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.verifyNoInteractions;
 
 /**
  * The sweep interval reaches {@code scheduleWithFixedDelay}, which rejects a non-positive
@@ -30,20 +35,47 @@ import static org.mockito.Mockito.verify;
 class SwfTimeoutSweeperTest {
 
     @Test
-    void nonPositiveConfiguredInterval_doesNotPreventStartup() {
+    void nonPositiveConfiguredIntervalUsesTheDefaultSweepPeriod() {
         for (long interval : new long[] {0L, -1L, Long.MIN_VALUE}) {
-            SwfTimeoutSweeper sweeper = new SwfTimeoutSweeper(null, configWithInterval(interval));
-            assertDoesNotThrow(() -> sweeper.onStart(new StartupEvent()),
-                    "interval " + interval + " must not abort startup");
-            sweeper.onStop(new ShutdownEvent());
+            assertSweepPeriod(interval, Duration.ofSeconds(1));
         }
     }
 
     @Test
-    void positiveConfiguredInterval_startsNormally() {
-        SwfTimeoutSweeper sweeper = new SwfTimeoutSweeper(null, configWithInterval(30L));
-        assertDoesNotThrow(() -> sweeper.onStart(new StartupEvent()));
-        sweeper.onStop(new ShutdownEvent());
+    void positiveConfiguredIntervalSetsTheFirstAndSubsequentSweeps() {
+        assertSweepPeriod(30L, Duration.ofSeconds(30));
+    }
+
+    private static void assertSweepPeriod(long configuredSeconds, Duration expectedPeriod) {
+        TestTime time = TestTime.create();
+        SwfService service = mock(SwfService.class);
+        SwfTimeoutSweeper sweeper = new SwfTimeoutSweeper(service, configWithInterval(configuredSeconds),
+                time.scheduler());
+        sweeper.onStart(new StartupEvent());
+
+        time.advance(expectedPeriod.minusMillis(1));
+        verify(service, never()).sweep();
+        time.advance(Duration.ofMillis(1));
+        verify(service).sweep();
+        time.advance(expectedPeriod.minusMillis(1));
+        verify(service).sweep();
+        time.advance(Duration.ofMillis(1));
+        verify(service, times(2)).sweep();
+    }
+
+    @ParameterizedTest
+    @CsvSource({"false, true", "true, false"})
+    void disablingTheServiceOrTheTimeoutSweepLeavesTheExecutorIdle(boolean serviceEnabled, boolean sweepEnabled) {
+        EmulatorConfig config = configWithInterval(1L);
+        SwfServiceConfig swf = config.services().swf();
+        doReturn(serviceEnabled).when(swf).enabled();
+        doReturn(sweepEnabled).when(swf).timeoutSweepEnabled();
+        ScheduledExecutorService executor = mock(ScheduledExecutorService.class);
+        SwfTimeoutSweeper sweeper = new SwfTimeoutSweeper(mock(SwfService.class), config, executor);
+
+        sweeper.onStart(new StartupEvent());
+
+        verifyNoInteractions(executor);
     }
 
     @Test
