@@ -5805,6 +5805,7 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
     }
 
     private static final int DESCRIBE_INSTANCES_MIN_MAX_RESULTS = 5;
+    private static final int DESCRIBE_INSTANCES_MAX_MAX_RESULTS = 1000;
 
     /**
      * The paginated form. {@code MaxResults} counts instances, and a reservation whose instances span a page
@@ -5828,7 +5829,8 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
         }
         PaginatedResult<Instance> page = Pagination.paginate(
                 matchingInstances(region, instanceIds, filters, includeManaged), Instance::getInstanceId,
-                maxResults == null ? Integer.MAX_VALUE : maxResults, nextToken, "ec2-instances",
+                maxResults == null ? Integer.MAX_VALUE : Math.min(maxResults, DESCRIBE_INSTANCES_MAX_MAX_RESULTS),
+                nextToken, "ec2-instances",
                 token -> new AwsException("InvalidParameterValue", "Invalid NextToken", 400));
         return new PaginatedResult<>(groupIntoReservations(page.items()), page.nextToken());
     }
