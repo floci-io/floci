@@ -437,6 +437,22 @@ public interface ClusterStorage {
         public static final OnClusterMetrics NONE = new OnClusterMetrics(null, List.of(), List.of(), List.of(), null);
     }
 
+    /**
+     * What the nodes running {@code clusterId}'s NodeManagers use of the machine they share: its core and task nodes,
+     * and its primary node too where it {@code primaryWorks}. Null where no node runs, or Docker did not give a running
+     * one's use within a few seconds.
+     */
+    default NodesInUse nodesInUse(String clusterId, boolean primaryWorks) {
+        return null;
+    }
+
+    /**
+     * The nodes running a cluster's NodeManagers: how many run, and the memory, in MB, and the vCPUs they use between
+     * them, each node's as Docker's stats of its container count it, as {@code docker stats} shows it.
+     */
+    record NodesInUse(int running, double memoryMb, double vcpus) {
+    }
+
     /** A step stopped while it waited for its cluster's HDFS, by a cancel, its cluster's end or a teardown. */
     final class Stopped extends RuntimeException {
 

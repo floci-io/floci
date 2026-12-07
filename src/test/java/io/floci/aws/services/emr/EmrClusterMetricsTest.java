@@ -15,6 +15,7 @@ import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
 import java.util.function.Function;
+import java.util.function.Supplier;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -192,6 +193,16 @@ class EmrClusterMetricsTest {
             Map.of("m5.xlarge", 4, "m5.2xlarge", 8).get(type));
     private static final long MINUTE = 1796568540L;
     private static final String REGION = "us-east-1";
+    // The ResourceManager's memory and cores of a cluster of two nodes running a Spark step's three containers, as
+    // measured on emr-7.5.0, trimmed to what the metrics read.
+    private static final String YARN_CONTAINERS = "{\"allocatedMB\":5632,\"totalMB\":8192,"
+            + "\"allocatedVirtualCores\":3,\"totalVirtualCores\":8}";
+    // Two nodes, each given 4096 MB and four cores, using 3 GB and one and a half vCPUs between them.
+    private static final EmrService.YarnNodes TWO_NODES = new EmrService.YarnNodes(4096, 4,
+            new ClusterStorage.NodesInUse(2, 3072, 1.5));
+    private static final Supplier<EmrService.YarnNodes> NOT_SAMPLED = () -> {
+        throw new AssertionError("the nodes are sampled only where their metrics are published");
+    };
 
     /** "These metrics are only available when managed scaling or auto-termination is enabled." */
     @Test
@@ -358,6 +369,64 @@ class EmrClusterMetricsTest {
                 "CoreVCPURunning"), names(EmrClusterMetrics.managedScaling(datums, capacity, true)));
         assertEquals(List.of("CoreNodesRunning", "CoreNodesPending"),
                 names(EmrClusterMetrics.managedScaling(datums, capacity, false)));
+    }
+
+    /**
+     * From emr-7.5.0, all eight, each the resources over the minute's seconds: the containers' as YARN allocates them
+     * of its total, and the nodes' as they use them of what Floci gives each.
+     */
+    @Test
+    void fromEmr750TheYarnContainersAndNodesHaveAllEightOverTheMinute() {
+        EmrCluster cluster = cluster(group("CORE", 1, 1), group("TASK", 1, 1));
+        cluster.setReleaseLabel("emr-7.5.0");
+
+        List<MetricDatum> datums = EmrClusterMetrics.yarnSeconds(cluster, json(YARN_CONTAINERS), () -> TWO_NODES,
+                MINUTE, 60);
+
+        Map<String, MetricDatum> byName = byName(datums);
+        assertEquals(8, byName.size());
+        assertDatum(byName.get("YarnContainersUsedMemoryGBSeconds"), "None", 5.5 * 60);
+        assertDatum(byName.get("YarnContainersTotalMemoryGBSeconds"), "None", 8 * 60);
+        assertDatum(byName.get("YarnContainersUsedVCPUSeconds"), "None", 3 * 60);
+        assertDatum(byName.get("YarnContainersTotalVCPUSeconds"), "None", 8 * 60);
+        assertDatum(byName.get("YarnNodesUsedMemoryGBSeconds"), "None", 3 * 60);
+        assertDatum(byName.get("YarnNodesTotalMemoryGBSeconds"), "None", 8 * 60);
+        assertDatum(byName.get("YarnNodesUsedVCPUSeconds"), "None", 1.5 * 60);
+        assertDatum(byName.get("YarnNodesTotalVCPUSeconds"), "None", 8 * 60);
+        for (MetricDatum datum : datums) {
+            assertEquals(MINUTE, datum.getTimestamp(), datum.getMetricName());
+            assertEquals(List.of(new Dimension("JobFlowId", "j-METRICS")), datum.getDimensions());
+        }
+    }
+
+    /**
+     * Before emr-7.5.0, the four of emr-7.3.0, "Available to release label 7.3.0 and higher"; before that, none, and
+     * the nodes are not sampled.
+     */
+    @Test
+    void emr730HasTheFourOfItsReleaseAndAnEarlierReleaseNone() {
+        EmrCluster cluster = cluster(group("CORE", 2, 2));
+        cluster.setReleaseLabel("emr-7.3.0");
+
+        assertEquals(List.of("YarnContainersUsedMemoryGBSeconds", "YarnContainersTotalMemoryGBSeconds",
+                "YarnNodesUsedVCPUSeconds", "YarnNodesTotalVCPUSeconds"),
+                names(EmrClusterMetrics.yarnSeconds(cluster, json(YARN_CONTAINERS), () -> TWO_NODES, MINUTE, 60)));
+
+        cluster.setReleaseLabel("emr-7.2.0");
+        assertEquals(List.of(), EmrClusterMetrics.yarnSeconds(cluster, json(YARN_CONTAINERS), NOT_SAMPLED, MINUTE,
+                60));
+    }
+
+    /** With no YARN on a node, none; where what the nodes use could not be read, the containers' alone. */
+    @Test
+    void withoutYarnNoneAndWithoutWhatTheNodesUseTheContainersAlone() {
+        EmrCluster cluster = cluster(group("CORE", 2, 2));
+        cluster.setReleaseLabel("emr-7.5.0");
+
+        assertEquals(List.of(), EmrClusterMetrics.yarnSeconds(cluster, null, NOT_SAMPLED, MINUTE, 60));
+        assertEquals(List.of("YarnContainersUsedMemoryGBSeconds", "YarnContainersTotalMemoryGBSeconds",
+                "YarnContainersUsedVCPUSeconds", "YarnContainersTotalVCPUSeconds"),
+                names(EmrClusterMetrics.yarnSeconds(cluster, json(YARN_CONTAINERS), () -> null, MINUTE, 60)));
     }
 
     private static List<String> names(List<MetricDatum> datums) {

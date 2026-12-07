@@ -1503,6 +1503,35 @@ none is published at both. A node that is not up, or does not answer, leaves tha
 minute whose read would wait on the last minute's, still not done. This holds with
 `FLOCI_SERVICES_EMR_MANAGED_SCALING_ENABLED` off too, which stops only the resizing.
 
+From emr-7.3.0, such a cluster also has, each minute, the resources of its YARN containers and nodes "for the
+publishing period", which "Understanding managed scaling metrics" lists as "from the YARN resource manager": four
+"Available to release label 7.3.0 and higher" and four from emr-7.5.0. Each is a resource times the minute's 60
+seconds, read and published with the minute's other metrics, in the `docker` mode alone, where a node runs YARN.
+
+| Metric | Releases | Unit | Value |
+|---|---|---|---|
+| `YarnContainersUsedMemoryGBSeconds`, `YarnContainersTotalMemoryGBSeconds` | 7.3.0 and later | `None` | The memory YARN has allocated to its containers, and its total memory, in GB of 1024 MB, times the seconds |
+| `YarnContainersUsedVCPUSeconds`, `YarnContainersTotalVCPUSeconds` | 7.5.0 and later | `None` | YARN's virtual cores allocated, and its total, times the seconds |
+| `YarnNodesUsedMemoryGBSeconds`, `YarnNodesTotalMemoryGBSeconds` | 7.5.0 and later | `None` | The memory the nodes running NodeManagers use, and the memory Floci gives them, in GB, times the seconds |
+| `YarnNodesUsedVCPUSeconds`, `YarnNodesTotalVCPUSeconds` | 7.3.0 and later | `None` | The vCPUs those nodes use, and the virtual cores Floci gives them, times the seconds |
+
+The guide gives each no more than a line ("The consumed container memory * seconds for the publishing period"), so
+the rest is Floci's reading. What is consumed of YARN's containers is what YARN allocated them, which is what YARN's
+own memory-seconds count ("The amount of memory the application has allocated (megabyte-seconds)"). The nodes are
+those running a NodeManager: the core and task nodes, and the primary node where it works too (see [Running
+steps](#running-steps)). A node's total is what Floci gives it, `yarn-node-memory-mb` and `yarn-node-vcores`, as it
+shares the machine rather than having its instance type's. What it uses is what Docker's stats count of its container,
+as `docker stats` shows it: its memory less its inactive page cache, and its CPU time over the machine's, across the
+second between two samples taken at the minute's read. A NodeManager in a container reads the whole machine's memory
+and CPUs, so its own figures would not tell its node's. A node counts from when its container runs, before its
+NodeManager registers with YARN, as the totals include "the time window when yarn is not ready". Neither "GB *
+seconds" nor "VCPU * seconds" is a CloudWatch unit, so they have none. The guide's Advanced Scaling page has them
+"available for any use case", which Floci reads as any scaling strategy, and draws them in a sample dashboard under a
+namespace `AWS_EMR_ManagedResize`, with dimensions no other EMR metric has; Floci keeps them with the managed scaling
+metrics page's others, in `AWS/ElasticMapReduce` by `JobFlowId`. A minute where Docker did not sample a node still
+running within five seconds, or sampling the nodes failed, has its containers' metrics alone; a node that stopped as it
+was sampled is not counted.
+
 A cluster whose `AutoTerminationPolicy` ends it once idle also has auto-termination's two metrics, "emit[ted] ... at a
 one-minute granularity when you enable auto-termination using an auto-termination policy". Floci publishes them at the
 end of each minute, stamped with its start, from what its auto-termination counts, whatever the five-minute metrics'
