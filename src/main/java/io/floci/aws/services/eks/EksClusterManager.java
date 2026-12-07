@@ -4122,7 +4122,8 @@ public class EksClusterManager
      * The VPC routes {@code cluster}'s node holds from Floci's last programming that succeeded
      * ({@link #configureVpcRoutes}), for the running cluster of its ARN and the container it runs in now; empty while
      * route programming is off or EKS is mocked, before the node is programmed, after a programming that failed or
-     * started again, and once its container starts again.
+     * started again, once its container exits or starts again, and from a delete's stop on, even one that failed,
+     * until the node starts again ({@link #forgetContainerStart}).
      */
     Optional<List<EksVpcRouteProgramming.VpcRouteEntry>> programmedVpcRoutes(Cluster cluster) {
         if (!config.services().eks().vpcRouteProgramming() || config.services().eks().mock() || cluster == null
