@@ -6,10 +6,10 @@ import io.floci.aws.core.common.PaginatedResult;
 import io.floci.aws.core.common.Pagination;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.SmithyValidationErrors;
-import io.floci.aws.core.storage.StorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
 import io.floci.aws.services.iot.model.IotCommand;
 import io.floci.aws.services.iot.model.IotCommandExecution;
+import io.floci.core.storage.StorageBackend;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import tools.jackson.core.type.TypeReference;
@@ -142,7 +142,7 @@ public class IotCommandService {
                 .filter(command -> namespace == null || namespace.equals(command.getNamespace()))
                 .filter(command -> parameterName == null || declaresParameter(command, parameterName))
                 .toList();
-        return paginate(commands, command -> sortKey(command.getCreatedAt(), command.getCommandId(), sortOrder),
+        return paginate(commands, command -> IotSortKeys.byTime(command.getCreatedAt(), command.getCommandId(), "ASCENDING".equals(sortOrder)),
                 maxResults, nextToken);
     }
 
@@ -232,9 +232,12 @@ public class IotCommandService {
             }
             IotCommand command = commandByArn(commandArn, region);
             if (command.isDeprecated() || command.getDeletesAt() != null) {
-                throw invalid("Command " + command.getCommandId() + " is deprecated or pending deletion");
+                throw invalid("The command " + command.getCommandId() + " has been deprecated.");
             }
             requireTarget(targetArn, accountId, region);
+            if (isStatic(command) && request.hasNonNull("parameters")) {
+                throw invalid("The parameters option is unsupported for commands with static payloads.");
+            }
             IotCommandExecution execution = new IotCommandExecution(UUID.randomUUID().toString(), commandArn,
                     command.getNamespace(), targetArn, parameters(command, request.path("parameters")), timeout,
                     clock.instant(), clientToken, compared);
@@ -270,16 +273,27 @@ public class IotCommandService {
         if (started != null && completed != null) {
             throw bothProvided("startedTimeFilter", "completedTimeFilter");
         }
+        if (started == null && completed == null) {
+            throw invalid("No 'startedTimeFilter' or 'completedTimeFilter' parameter value was provided. "
+                    + "At least one valid parameter is expected.");
+        }
+        if (commandArn != null) {
+            String commandId = commandId(commandArn);
+            if (findCommand(commandId, region).filter(command -> command.getCommandArn().equals(commandArn))
+                    .isEmpty()) {
+                throw notFound("Command " + commandId + " cannot be found.");
+            }
+        }
         List<IotCommandExecution> matching = executions(region).stream()
                 .filter(execution -> namespace == null || namespace.equals(execution.namespace()))
                 .filter(execution -> status == null || status.equals(status(execution)))
                 .filter(execution -> targetArn == null || targetArn.equals(execution.targetArn()))
                 .filter(execution -> commandArn == null || commandArn.equals(execution.commandArn()))
                 .filter(execution -> started == null || started.contains(execution.createdAt()))
-                .filter(execution -> completed == null
-                        || completedAt(execution).filter(completed::contains).isPresent())
+                // Only a device report completes an execution, and none arrives here.
+                .filter(execution -> completed == null)
                 .toList();
-        return paginate(matching, execution -> sortKey(execution.createdAt(), execution.executionId(), sortOrder),
+        return paginate(matching, execution -> IotSortKeys.byTime(execution.createdAt(), execution.executionId(), "ASCENDING".equals(sortOrder)),
                 maxResults, nextToken);
     }
 
@@ -303,11 +317,11 @@ public class IotCommandService {
     }
 
     String status(IotCommandExecution execution) {
-        return completedAt(execution).isPresent() ? TIMED_OUT : CREATED;
+        return timedOutAt(execution).isPresent() ? TIMED_OUT : CREATED;
     }
 
     /** When the execution timed out, empty while it is still within its timeout. */
-    Optional<Instant> completedAt(IotCommandExecution execution) {
+    Optional<Instant> timedOutAt(IotCommandExecution execution) {
         Instant deadline = execution.createdAt().plusSeconds(execution.executionTimeoutSeconds());
         return deadline.isAfter(clock.instant()) ? Optional.empty() : Optional.of(deadline);
     }
@@ -333,28 +347,36 @@ public class IotCommandService {
     }
 
     private IotCommand commandByArn(String commandArn, String region) {
+        String commandId = commandId(commandArn);
+        return findCommand(commandId, region)
+                .filter(command -> command.getCommandArn().equals(commandArn))
+                .orElseThrow(() -> invalid("The command " + commandId + " was not found."));
+    }
+
+    private static String commandId(String commandArn) {
         if (!AwsArnUtils.isArn(commandArn) || !AwsArnUtils.parse(commandArn).resource().startsWith("command/")) {
             throw invalid("Invalid commandArn: " + commandArn);
         }
-        String commandId = AwsArnUtils.parse(commandArn).resource().substring("command/".length());
-        return findCommand(commandId, region)
-                .filter(command -> command.getCommandArn().equals(commandArn))
-                .orElseThrow(() -> notFound("Command " + commandArn + " not found"));
+        return AwsArnUtils.parse(commandArn).resource().substring("command/".length());
+    }
+
+    private static boolean isStatic(IotCommand command) {
+        return command.getDefinition().has("payload") && !command.getDefinition().has("payloadTemplate");
     }
 
     /** A target is a registered thing, or any MQTT client id, of the caller's account and region. */
     private void requireTarget(String targetArn, String accountId, String region) {
         if (!AwsArnUtils.isArn(targetArn)) {
-            throw invalid("Invalid targetArn: " + targetArn);
+            throw unsupportedTarget(targetArn);
         }
         AwsArnUtils.Arn arn = AwsArnUtils.parse(targetArn);
         if (!"iot".equals(arn.service()) || !region.equals(arn.region()) || !accountId.equals(arn.accountId())) {
-            throw invalid("targetArn must name a thing or client of this account and Region: " + targetArn);
+            throw unsupportedTarget(targetArn);
         }
         if (arn.resource().startsWith("thing/")) {
             iotService.describeThing(arn.resource().substring("thing/".length()), region);
         } else if (!arn.resource().startsWith("client/") || arn.resource().length() == "client/".length()) {
-            throw invalid("targetArn must name a thing or an MQTT client: " + targetArn);
+            throw unsupportedTarget(targetArn);
         }
     }
 
@@ -475,14 +497,6 @@ public class IotCommandService {
         }
     }
 
-    /** A key whose ascending order is creation time in {@code sortOrder} (newest first by default), then id. */
-    private static String sortKey(Instant createdAt, String id, String sortOrder) {
-        boolean ascending = "ASCENDING".equals(sortOrder);
-        long seconds = ascending ? createdAt.getEpochSecond() : Long.MAX_VALUE - createdAt.getEpochSecond();
-        int nanos = ascending ? createdAt.getNano() : 999_999_999 - createdAt.getNano();
-        return String.format("%019d.%09d/%s", seconds, nanos, id);
-    }
-
     private static <T> PaginatedResult<T> paginate(List<T> items, Function<T, String> sortKey, Integer maxResults,
                                                    String nextToken) {
         if (maxResults != null && (maxResults < 1 || maxResults > MAX_PAGE)) {
@@ -521,6 +535,10 @@ public class IotCommandService {
         if (!allowed.contains(value)) {
             throw violation(SmithyValidationErrors.notInEnum(value, member, allowed));
         }
+    }
+
+    private static AwsException unsupportedTarget(String targetArn) {
+        return invalid("Invalid target arn " + targetArn + " not supported as a target");
     }
 
     private static AwsException bothProvided(String first, String second) {

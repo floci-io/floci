@@ -150,7 +150,10 @@ public class IotCommandController {
         ObjectNode response = executionSummary(execution)
                 .put("executionTimeoutSeconds", execution.executionTimeoutSeconds())
                 .put("lastUpdatedAt", EpochSeconds.fromInstant(
-                        commandService.completedAt(execution).orElse(execution.createdAt())));
+                        commandService.timedOutAt(execution).orElse(execution.createdAt())));
+        if (commandService.timedOutAt(execution).isPresent()) {
+            response.putObject("statusReason").put("reasonCode", "$NO_RESPONSE_FROM_DEVICE");
+        }
         if (!execution.parameters().isEmpty()) {
             response.set("parameters", execution.parameters());
         }
@@ -184,15 +187,12 @@ public class IotCommandController {
     }
 
     private ObjectNode executionSummary(IotCommandExecution execution) {
-        ObjectNode node = objectMapper.createObjectNode()
+        return objectMapper.createObjectNode()
                 .put("executionId", execution.executionId())
                 .put("commandArn", execution.commandArn())
                 .put("targetArn", execution.targetArn())
                 .put("status", commandService.status(execution))
                 .put("createdAt", EpochSeconds.fromInstant(execution.createdAt()));
-        commandService.completedAt(execution)
-                .ifPresent(completed -> node.put("completedAt", EpochSeconds.fromInstant(completed)));
-        return node;
     }
 
     private static void putIfPresent(ObjectNode node, String member, String value) {

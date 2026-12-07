@@ -20,17 +20,22 @@ import software.amazon.awssdk.services.iot.model.IotException;
 import software.amazon.awssdk.services.iot.model.ListCommandExecutionsResponse;
 import software.amazon.awssdk.services.iot.model.ResourceNotFoundException;
 import software.amazon.awssdk.services.iot.model.SortOrder;
+import software.amazon.awssdk.services.iot.model.TimeFilter;
 import software.amazon.awssdk.services.iot.model.ValidationException;
 
+import java.time.Duration;
 import java.util.List;
+import java.util.function.Consumer;
 
 import static io.floci.aws.testing.EnforcementFixtures.auth;
 import static io.floci.aws.testing.EnforcementFixtures.presignedQuery;
 import static io.restassured.RestAssured.given;
+import static org.awaitility.Awaitility.await;
 import static org.hamcrest.Matchers.containsString;
 import static org.hamcrest.Matchers.equalTo;
 import static org.hamcrest.Matchers.notNullValue;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -40,6 +45,8 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  */
 @QuarkusTest
 class IotCommandIntegrationTest {
+
+    private static final Consumer<TimeFilter.Builder> SINCE = filter -> filter.after("2026-01-01T00:00");
 
     @Test
     void aCommandIsCreatedListedDeprecatedAndDeleted() {
@@ -73,7 +80,8 @@ class IotCommandIntegrationTest {
             String thingArn = iot.createThing(r -> r.thingName("gateway")).thingArn();
             String commandArn = iot.createCommand(r -> r.commandId("collect").payloadTemplate("{}")
                     .mandatoryParameters(p -> p.name("lines").type(CommandParameterType.INTEGER))).commandArn();
-            assertEquals(List.of(), iot.listCommandExecutions(r -> r.targetArn(thingArn)).commandExecutions());
+            assertEquals(List.of(), iot.listCommandExecutions(r -> r.startedTimeFilter(SINCE)
+                    .targetArn(thingArn)).commandExecutions());
 
             start(account, commandArn, thingArn, "").then().statusCode(400)
                     .body(containsString("lines"));
@@ -88,12 +96,15 @@ class IotCommandIntegrationTest {
             assertEquals(commandArn, execution.commandArn());
             assertEquals(10, execution.parameters().get("lines").i());
 
-            ListCommandExecutionsResponse newest = iot.listCommandExecutions(r -> r.commandArn(commandArn)
+            ListCommandExecutionsResponse newest = iot.listCommandExecutions(r -> r.startedTimeFilter(SINCE)
+                    .commandArn(commandArn)
                     .maxResults(1));
             assertEquals(List.of(second), ids(newest));
-            assertEquals(List.of(first), ids(iot.listCommandExecutions(r -> r.commandArn(commandArn)
+            assertEquals(List.of(first), ids(iot.listCommandExecutions(r -> r.startedTimeFilter(SINCE)
+                    .commandArn(commandArn)
                     .maxResults(1).nextToken(newest.nextToken()))));
-            assertEquals(List.of(first, second), ids(iot.listCommandExecutions(r -> r.targetArn(thingArn)
+            assertEquals(List.of(first, second), ids(iot.listCommandExecutions(r -> r.startedTimeFilter(SINCE)
+                    .targetArn(thingArn)
                     .sortOrder(SortOrder.ASCENDING))));
             assertThrows(ValidationException.class, () -> iot.listCommandExecutions(r -> r.targetArn(thingArn)
                     .commandArn(commandArn)));
@@ -133,7 +144,8 @@ class IotCommandIntegrationTest {
                             .completedTimeFilter(f -> f.after("2026-01-01T00:00")))));
 
             assertEquals("Next token is invalid.", message(ValidationException.class,
-                    () -> iot.listCommandExecutions(r -> r.targetArn(thingArn).nextToken("forged"))));
+                    () -> iot.listCommandExecutions(r -> r.startedTimeFilter(SINCE)
+                            .targetArn(thingArn).nextToken("forged"))));
 
             iot.deleteCommand(r -> r.commandId("worded"));
             GetCommandResponse pending = iot.getCommand(r -> r.commandId("worded"));
@@ -142,6 +154,51 @@ class IotCommandIntegrationTest {
             assertEquals("Failed to update command worded as it's pending deletion.",
                     message(ConflictException.class,
                             () -> iot.updateCommand(r -> r.commandId("worded").description("late"))));
+        }
+    }
+
+    @Test
+    void startsAndListingsAreRefusedInTheWordsAwsUses() {
+        String account = "111100000508";
+        try (IotClient iot = client(account)) {
+            String thingArn = iot.createThing(r -> r.thingName("refused")).thingArn();
+            String commandArn = iot.createCommand(r -> r.commandId("fixed")
+                    .payload(p -> p.content(SdkBytes.fromUtf8String("{}")))).commandArn();
+            String absentArn = commandArn.replace("/fixed", "/absent");
+
+            start(account, absentArn, thingArn, "").then().statusCode(400)
+                    .body("message", equalTo("The command absent was not found."));
+            start(account, commandArn, thingArn, ", \"parameters\": {\"lines\": {\"I\": 1}}")
+                    .then().statusCode(400)
+                    .body("message", equalTo("The parameters option is unsupported for commands with static payloads."));
+            start(account, commandArn, "not-an-arn", "").then().statusCode(400)
+                    .body("message", equalTo("Invalid target arn not-an-arn not supported as a target"));
+            iot.updateCommand(r -> r.commandId("fixed").deprecated(true));
+            start(account, commandArn, thingArn, "").then().statusCode(400)
+                    .body("message", equalTo("The command fixed has been deprecated."));
+
+            assertEquals("No 'startedTimeFilter' or 'completedTimeFilter' parameter value was provided. "
+                            + "At least one valid parameter is expected.",
+                    message(ValidationException.class, () -> iot.listCommandExecutions(r -> r.targetArn(thingArn))));
+            assertEquals("Command absent cannot be found.", message(ResourceNotFoundException.class,
+                    () -> iot.listCommandExecutions(r -> r.commandArn(absentArn).startedTimeFilter(SINCE))));
+        }
+    }
+
+    @Test
+    void aTimedOutExecutionSaysNoDeviceAnsweredAndHasNoCompletionTime() {
+        String account = "111100000509";
+        try (IotClient iot = client(account)) {
+            String thingArn = iot.createThing(r -> r.thingName("silent")).thingArn();
+            String commandArn = iot.createCommand(r -> r.commandId("silent").payloadTemplate("{}")).commandArn();
+            String executionId = start(account, commandArn, thingArn, ", \"executionTimeoutSeconds\": 1")
+                    .then().statusCode(200).extract().path("executionId");
+
+            GetCommandExecutionResponse execution = await().atMost(Duration.ofSeconds(10))
+                    .until(() -> iot.getCommandExecution(r -> r.executionId(executionId).targetArn(thingArn)),
+                            response -> response.status() == CommandExecutionStatus.TIMED_OUT);
+            assertEquals("$NO_RESPONSE_FROM_DEVICE", execution.statusReason().reasonCode());
+            assertNull(execution.completedAt());
         }
     }
 

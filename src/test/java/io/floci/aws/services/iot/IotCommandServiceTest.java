@@ -3,7 +3,7 @@ package io.floci.aws.services.iot;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RegionResolver;
-import io.floci.aws.core.storage.InMemoryStorage;
+import io.floci.core.storage.InMemoryStorage;
 import org.junit.jupiter.api.Test;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
@@ -39,8 +39,13 @@ class IotCommandServiceTest {
 
         clock.advance(Duration.ofSeconds(1));
         assertEquals("TIMED_OUT", service.status(service.getCommandExecution(executionId, TARGET, REGION)));
+        assertEquals(Instant.parse("2026-06-01T00:00:10Z"),
+                service.timedOutAt(service.getCommandExecution(executionId, TARGET, REGION)).orElseThrow());
         assertEquals(1, service.listCommandExecutions(json("""
-                {"status": "TIMED_OUT", "completedTimeFilter": {"after": "2026-01-01T00:00"}}
+                {"status": "TIMED_OUT", "startedTimeFilter": {"after": "2026-01-01T00:00"}}
+                """), null, null, REGION).items().size());
+        assertEquals(0, service.listCommandExecutions(json("""
+                {"completedTimeFilter": {"after": "2026-01-01T00:00"}}
                 """), null, null, REGION).items().size());
         assertEquals("ValidationException", assertThrows(AwsException.class,
                 () -> service.deleteCommandExecution(executionId, TARGET, REGION)).getErrorCode());
