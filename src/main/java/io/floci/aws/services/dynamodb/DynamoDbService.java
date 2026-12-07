@@ -5353,6 +5353,10 @@ public class DynamoDbService {
         if (!accessPath.isIndex() && accessPath.sortKeyName() == null) {
             return true;
         }
+        JsonNode end = inclusiveEnd.get();
+        if (end != null && ExpressionEvaluator.compareAttributeValues(last.get(accessPath.sortKeyName()), end) == 0) {
+            return true;
+        }
         List<String> partitionKeys = accessPath.partitionKeyNames();
         Set<String> keyAttributes = accessPath.keyAttributeNames();
         for (JsonNode item : partition) {
@@ -5362,8 +5366,7 @@ public class DynamoDbService {
                 return true;
             }
         }
-        JsonNode end = inclusiveEnd.get();
-        return end != null && ExpressionEvaluator.compareAttributeValues(last.get(accessPath.sortKeyName()), end) == 0;
+        return false;
     }
 
     private static JsonNode keyRangeInclusiveEnd(DynamoDbAccessPath accessPath, JsonNode keyConditions,
