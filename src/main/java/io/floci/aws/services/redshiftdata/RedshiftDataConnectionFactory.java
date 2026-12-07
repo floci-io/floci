@@ -72,6 +72,9 @@ class RedshiftDataConnectionFactory {
         props.setProperty("user", user);
         props.setProperty("password", password);
         props.setProperty("ApplicationName", applicationName);
+        // Below 9.0 the driver sends application_name with a SET after the login instead of in the startup
+        // packet, where the cluster's proxy reads the token that marks the connection as the Data API's own.
+        props.setProperty("assumeMinServerVersion", "9.0");
         props.setProperty("connectTimeout", "5");
         return driver.connect(url, props);
     }

@@ -44,6 +44,21 @@ import static org.mockito.Mockito.*;
 class RedshiftAuthProxyTest {
 
     @Test
+    void aDataApiLoginIsNotRefusedByABrokerCredentialLiveUnderItsRoleName() {
+        PasswordValidator broker = (user, password) -> "broker-password".equals(password)
+                ? PasswordValidator.AuthResult.MASTER_EQUIVALENT : PasswordValidator.AuthResult.REJECT;
+
+        assertEquals(PasswordValidator.AuthResult.PASSTHROUGH,
+                RedshiftAuthProxy.forLogin(broker, "admin", () -> true).validate("IAMR:floci", "role-password"));
+        assertEquals(PasswordValidator.AuthResult.REJECT,
+                RedshiftAuthProxy.forLogin(broker, "admin", () -> false).validate("IAMR:floci", "role-password"));
+        assertEquals(PasswordValidator.AuthResult.REJECT,
+                RedshiftAuthProxy.forLogin(broker, "admin", () -> true).validate("admin", "wrong"));
+        assertEquals(PasswordValidator.AuthResult.MASTER_EQUIVALENT,
+                RedshiftAuthProxy.forLogin(broker, "admin", () -> true).validate("IAMR:floci", "broker-password"));
+    }
+
+    @Test
     void failedLoginAuditsTheRequestedUserAndDatabase() throws Exception {
         RedshiftAuditLogPublisher audit = mock(RedshiftAuditLogPublisher.class);
         int port = FreePorts.anyInterfacePort();

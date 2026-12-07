@@ -65,7 +65,7 @@ class RedshiftDataServerlessAuditTest {
         when(connection.prepareStatement(anyString())).thenReturn(mock(PreparedStatement.class));
         when(factory.open(any())).thenReturn(connection);
         resolver = mock(RedshiftDataResourceResolver.class);
-        when(resolver.resolve(any(), any())).thenReturn(new RedshiftDataResourceResolver.DatabaseTarget(
+        when(resolver.resolve(any(), any(), any())).thenReturn(new RedshiftDataResourceResolver.DatabaseTarget(
                 "arn:aws:redshift-serverless:us-east-1:" + ACCOUNT_ID + ":workgroup/abc", "localhost", 5439,
                 "dev", "admin", "password", null, null, "analyst", "wg", null, ACCOUNT_ID + ":" + BACKEND_ID));
         service = new RedshiftDataService(resolver, factory, new RedshiftDataStatementStore(24, Clock.systemUTC()),
@@ -147,7 +147,7 @@ class RedshiftDataServerlessAuditTest {
         assertEquals(ACCOUNT_ID + ":" + BACKEND_ID, resolved.backendKey());
         assertNull(resolved.dbIdentity());
 
-        when(resolver.resolve(any(), any())).thenReturn(resolved);
+        when(resolver.resolve(any(), any(), any())).thenReturn(resolved);
         publisher.register(ACCOUNT_ID, "us-east-1",
                 namespaceTarget(List.of("connectionlog", "useractivitylog", "userlog")));
 
@@ -165,7 +165,7 @@ class RedshiftDataServerlessAuditTest {
         cluster.setLoggingEnabled(true);
         cluster.setLoggingDestinationType("cloudwatch");
         cluster.setLoggingExports(Arrays.asList("connectionlog", null));
-        when(resolver.resolve(any(), any())).thenReturn(new RedshiftDataResourceResolver.DatabaseTarget(
+        when(resolver.resolve(any(), any(), any())).thenReturn(new RedshiftDataResourceResolver.DatabaseTarget(
                 "arn:aws:redshift:us-east-1:" + ACCOUNT_ID + ":cluster:broken-cluster",
                 "localhost", 5439, "dev", "admin", "password", null, cluster, "admin"));
 
