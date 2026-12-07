@@ -2,6 +2,7 @@
   "_source": {
     "pages": [
       "https://docs.aws.amazon.com/goto/WebAPI/acm-2015-12-08/CreateAcmeEndpoint",
+      "https://docs.aws.amazon.com/goto/WebAPI/apigateway-2015-07-09/PutIntegration",
       "https://docs.aws.amazon.com/goto/WebAPI/backup-2018-11-15/CreateBackupPlan",
       "https://docs.aws.amazon.com/goto/WebAPI/backup-2018-11-15/CreateBackupVault",
       "https://docs.aws.amazon.com/goto/WebAPI/backup-2018-11-15/CreateFramework",
@@ -12,6 +13,7 @@
       "https://docs.aws.amazon.com/goto/WebAPI/backup-2018-11-15/CreateTieringConfiguration",
       "https://docs.aws.amazon.com/goto/WebAPI/bcm-data-exports-2023-11-26/CreateExport",
       "https://docs.aws.amazon.com/goto/WebAPI/bcm-data-exports-2023-11-26/TagResource",
+      "https://docs.aws.amazon.com/goto/WebAPI/bcm-data-exports-2023-11-26/UntagResource",
       "https://docs.aws.amazon.com/goto/WebAPI/bedrock-2023-04-20/CreateCustomModel",
       "https://docs.aws.amazon.com/goto/WebAPI/bedrock-2023-04-20/CreateEvaluationJob",
       "https://docs.aws.amazon.com/goto/WebAPI/bedrock-2023-04-20/CreateModelCopyJob",
@@ -20,24 +22,33 @@
       "https://docs.aws.amazon.com/goto/WebAPI/budgets-2016-10-20/CreateBudget",
       "https://docs.aws.amazon.com/goto/WebAPI/budgets-2016-10-20/CreateBudgetAction",
       "https://docs.aws.amazon.com/goto/WebAPI/budgets-2016-10-20/TagResource",
+      "https://docs.aws.amazon.com/goto/WebAPI/budgets-2016-10-20/UntagResource",
       "https://docs.aws.amazon.com/goto/WebAPI/ce-2017-10-25/CreateAnomalyMonitor",
       "https://docs.aws.amazon.com/goto/WebAPI/ce-2017-10-25/CreateAnomalySubscription",
       "https://docs.aws.amazon.com/goto/WebAPI/ce-2017-10-25/CreateCostCategoryDefinition",
       "https://docs.aws.amazon.com/goto/WebAPI/ce-2017-10-25/TagResource",
+      "https://docs.aws.amazon.com/goto/WebAPI/ce-2017-10-25/UntagResource",
       "https://docs.aws.amazon.com/goto/WebAPI/codedeploy-2014-10-06/CreateDeploymentGroup",
       "https://docs.aws.amazon.com/goto/WebAPI/cognito-identity-2014-06-30/CreateIdentityPool",
       "https://docs.aws.amazon.com/goto/WebAPI/cognito-identity-2014-06-30/UpdateIdentityPool",
       "https://docs.aws.amazon.com/goto/WebAPI/cognito-idp-2016-04-18/CreateUserPool",
       "https://docs.aws.amazon.com/goto/WebAPI/cognito-idp-2016-04-18/UpdateUserPool",
       "https://docs.aws.amazon.com/goto/WebAPI/connect-2017-08-08/CreateSecurityProfile",
+      "https://docs.aws.amazon.com/goto/WebAPI/datasync-2018-11-09/UntagResource",
       "https://docs.aws.amazon.com/goto/WebAPI/ec2-2016-11-15/CreateIpamPool",
       "https://docs.aws.amazon.com/goto/WebAPI/elasticbeanstalk-2010-12-01/UpdateTagsForResource",
+      "https://docs.aws.amazon.com/goto/WebAPI/glue-2017-03-31/CreateDevEndpoint",
       "https://docs.aws.amazon.com/goto/WebAPI/glue-2017-03-31/TagResource",
-      "https://docs.aws.amazon.com/goto/WebAPI/logs-2014-03-28/CreateLogGroup"
+      "https://docs.aws.amazon.com/goto/WebAPI/glue-2017-03-31/UntagResource",
+      "https://docs.aws.amazon.com/goto/WebAPI/logs-2014-03-28/CreateLogGroup",
+      "https://docs.aws.amazon.com/goto/WebAPI/logs-2014-03-28/UntagLogGroup",
+      "https://docs.aws.amazon.com/goto/WebAPI/redshift-2012-12-01/CreateRedshiftIdcApplication",
+      "https://docs.aws.amazon.com/goto/WebAPI/resource-groups-2017-11-27/Untag",
+      "https://docs.aws.amazon.com/goto/WebAPI/sts-2011-06-15/AssumeRole"
     ],
     "fetcher": "tools/aws/fetch_tag_member_descriptions.py",
     "retrieved": "2026-12-07",
-    "note": "The sentence of each tag member's API reference description saying whether it holds the tags of what the operation makes, or which tagging actions the tags need, copied as it stands."
+    "note": "The sentence of each tag member's API reference description saying whether it holds the tags of what the operation makes, whether it lists the keys of the tags the operation removes, or which tagging actions the tags need, copied as it stands."
   },
   "requests": [
     {
@@ -45,6 +56,12 @@
       "parameter": "CertificateTags",
       "question": "attaches",
       "page": "https://docs.aws.amazon.com/goto/WebAPI/acm-2015-12-08/CreateAcmeEndpoint"
+    },
+    {
+      "operation": "apigateway:PutIntegration",
+      "parameter": "cacheKeyParameters",
+      "question": "keys",
+      "page": "https://docs.aws.amazon.com/goto/WebAPI/apigateway-2015-07-09/PutIntegration"
     },
     {
       "operation": "backup:CreateBackupPlan",
@@ -107,6 +124,12 @@
       "page": "https://docs.aws.amazon.com/goto/WebAPI/bcm-data-exports-2023-11-26/TagResource"
     },
     {
+      "operation": "bcm-data-exports:UntagResource",
+      "parameter": "ResourceTagKeys",
+      "question": "keys",
+      "page": "https://docs.aws.amazon.com/goto/WebAPI/bcm-data-exports-2023-11-26/UntagResource"
+    },
+    {
       "operation": "bedrock:CreateCustomModel",
       "parameter": "modelTags",
       "question": "attaches",
@@ -167,6 +190,12 @@
       "page": "https://docs.aws.amazon.com/goto/WebAPI/budgets-2016-10-20/TagResource"
     },
     {
+      "operation": "budgets:UntagResource",
+      "parameter": "ResourceTagKeys",
+      "question": "keys",
+      "page": "https://docs.aws.amazon.com/goto/WebAPI/budgets-2016-10-20/UntagResource"
+    },
+    {
       "operation": "ce:CreateAnomalyMonitor",
       "parameter": "ResourceTags",
       "question": "attaches",
@@ -189,6 +218,12 @@
       "parameter": "ResourceTags",
       "question": "attaches",
       "page": "https://docs.aws.amazon.com/goto/WebAPI/ce-2017-10-25/TagResource"
+    },
+    {
+      "operation": "ce:UntagResource",
+      "parameter": "ResourceTagKeys",
+      "question": "keys",
+      "page": "https://docs.aws.amazon.com/goto/WebAPI/ce-2017-10-25/UntagResource"
     },
     {
       "operation": "codedeploy:CreateDeploymentGroup",
@@ -233,6 +268,18 @@
       "page": "https://docs.aws.amazon.com/goto/WebAPI/connect-2017-08-08/CreateSecurityProfile"
     },
     {
+      "operation": "connect:CreateSecurityProfile",
+      "parameter": "TagRestrictedResources",
+      "question": "keys",
+      "page": "https://docs.aws.amazon.com/goto/WebAPI/connect-2017-08-08/CreateSecurityProfile"
+    },
+    {
+      "operation": "datasync:UntagResource",
+      "parameter": "Keys",
+      "question": "keys",
+      "page": "https://docs.aws.amazon.com/goto/WebAPI/datasync-2018-11-09/UntagResource"
+    },
+    {
       "operation": "ec2:CreateIpamPool",
       "parameter": "AllocationResourceTag",
       "question": "attaches",
@@ -245,16 +292,58 @@
       "page": "https://docs.aws.amazon.com/goto/WebAPI/elasticbeanstalk-2010-12-01/UpdateTagsForResource"
     },
     {
+      "operation": "elasticbeanstalk:UpdateTagsForResource",
+      "parameter": "TagsToRemove",
+      "question": "keys",
+      "page": "https://docs.aws.amazon.com/goto/WebAPI/elasticbeanstalk-2010-12-01/UpdateTagsForResource"
+    },
+    {
+      "operation": "glue:CreateDevEndpoint",
+      "parameter": "PublicKeys",
+      "question": "keys",
+      "page": "https://docs.aws.amazon.com/goto/WebAPI/glue-2017-03-31/CreateDevEndpoint"
+    },
+    {
       "operation": "glue:TagResource",
       "parameter": "TagsToAdd",
       "question": "attaches",
       "page": "https://docs.aws.amazon.com/goto/WebAPI/glue-2017-03-31/TagResource"
     },
     {
+      "operation": "glue:UntagResource",
+      "parameter": "TagsToRemove",
+      "question": "keys",
+      "page": "https://docs.aws.amazon.com/goto/WebAPI/glue-2017-03-31/UntagResource"
+    },
+    {
       "operation": "logs:CreateLogGroup",
       "parameter": "tags",
       "question": "eitherOf",
       "page": "https://docs.aws.amazon.com/goto/WebAPI/logs-2014-03-28/CreateLogGroup"
+    },
+    {
+      "operation": "logs:UntagLogGroup",
+      "parameter": "tags",
+      "question": "keys",
+      "page": "https://docs.aws.amazon.com/goto/WebAPI/logs-2014-03-28/UntagLogGroup"
+    },
+    {
+      "operation": "redshift:CreateRedshiftIdcApplication",
+      "parameter": "SsoTagKeys",
+      "question": "keys",
+      "page": "https://docs.aws.amazon.com/goto/WebAPI/redshift-2012-12-01/CreateRedshiftIdcApplication"
+    },
+    {
+      "operation": "resource-groups:Untag",
+      "parameter": "Keys",
+      "question": "keys",
+      "page": "https://docs.aws.amazon.com/goto/WebAPI/resource-groups-2017-11-27/Untag"
+    },
+    {
+      "operation": "sts:AssumeRole",
+      "parameter": "TransitiveTagKeys",
+      "question": "keys",
+      "page": "https://docs.aws.amazon.com/goto/WebAPI/sts-2011-06-15/AssumeRole"
     }
   ],
   "members": [
@@ -502,6 +591,99 @@
       "page": "https://docs.aws.amazon.com/goto/WebAPI/glue-2017-03-31/TagResource",
       "attaches": true,
       "sentence": "Tags to add to this resource."
+    }
+  ],
+  "keys": [
+    {
+      "operation": "apigateway:PutIntegration",
+      "parameter": "cacheKeyParameters",
+      "page": "https://docs.aws.amazon.com/goto/WebAPI/apigateway-2015-07-09/PutIntegration",
+      "keys": false,
+      "sentence": "A list of request parameters whose values API Gateway caches."
+    },
+    {
+      "operation": "bcm-data-exports:UntagResource",
+      "parameter": "ResourceTagKeys",
+      "page": "https://docs.aws.amazon.com/goto/WebAPI/bcm-data-exports-2023-11-26/UntagResource",
+      "keys": true,
+      "sentence": "The tag keys that are associated with the resource ARN."
+    },
+    {
+      "operation": "budgets:UntagResource",
+      "parameter": "ResourceTagKeys",
+      "page": "https://docs.aws.amazon.com/goto/WebAPI/budgets-2016-10-20/UntagResource",
+      "keys": true,
+      "sentence": "The key that's associated with the tag."
+    },
+    {
+      "operation": "ce:UntagResource",
+      "parameter": "ResourceTagKeys",
+      "page": "https://docs.aws.amazon.com/goto/WebAPI/ce-2017-10-25/UntagResource",
+      "keys": true,
+      "sentence": "A list of tag keys associated with tags that need to be removed from the resource."
+    },
+    {
+      "operation": "connect:CreateSecurityProfile",
+      "parameter": "TagRestrictedResources",
+      "page": "https://docs.aws.amazon.com/goto/WebAPI/connect-2017-08-08/CreateSecurityProfile",
+      "keys": false,
+      "sentence": "The list of resources that a security profile applies tag restrictions to in Connect Customer."
+    },
+    {
+      "operation": "datasync:UntagResource",
+      "parameter": "Keys",
+      "page": "https://docs.aws.amazon.com/goto/WebAPI/datasync-2018-11-09/UntagResource",
+      "keys": true,
+      "sentence": "Specifies the keys in the tags that you want to remove."
+    },
+    {
+      "operation": "elasticbeanstalk:UpdateTagsForResource",
+      "parameter": "TagsToRemove",
+      "page": "https://docs.aws.amazon.com/goto/WebAPI/elasticbeanstalk-2010-12-01/UpdateTagsForResource",
+      "keys": true,
+      "sentence": "A list of tag keys to remove."
+    },
+    {
+      "operation": "glue:CreateDevEndpoint",
+      "parameter": "PublicKeys",
+      "page": "https://docs.aws.amazon.com/goto/WebAPI/glue-2017-03-31/CreateDevEndpoint",
+      "keys": false,
+      "sentence": "A list of public keys to be used by the development endpoints for authentication."
+    },
+    {
+      "operation": "glue:UntagResource",
+      "parameter": "TagsToRemove",
+      "page": "https://docs.aws.amazon.com/goto/WebAPI/glue-2017-03-31/UntagResource",
+      "keys": true,
+      "sentence": "Tags to remove from this resource."
+    },
+    {
+      "operation": "logs:UntagLogGroup",
+      "parameter": "tags",
+      "page": "https://docs.aws.amazon.com/goto/WebAPI/logs-2014-03-28/UntagLogGroup",
+      "keys": true,
+      "sentence": "The tag keys."
+    },
+    {
+      "operation": "redshift:CreateRedshiftIdcApplication",
+      "parameter": "SsoTagKeys",
+      "page": "https://docs.aws.amazon.com/goto/WebAPI/redshift-2012-12-01/CreateRedshiftIdcApplication",
+      "keys": false,
+      "sentence": "A list of tags keys that Redshift Identity Center applications copy to IAM Identity Center."
+    },
+    {
+      "operation": "resource-groups:Untag",
+      "parameter": "Keys",
+      "page": "https://docs.aws.amazon.com/goto/WebAPI/resource-groups-2017-11-27/Untag",
+      "keys": true,
+      "sentence": "The keys of the tags to be removed."
+    },
+    {
+      "operation": "sts:AssumeRole",
+      "parameter": "TransitiveTagKeys",
+      "page": "https://docs.aws.amazon.com/goto/WebAPI/sts-2011-06-15/AssumeRole",
+      "keys": false,
+      "sentence": "A list of keys for session tags that you want to set as transitive."
     }
   ],
   "tagging": [

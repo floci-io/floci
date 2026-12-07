@@ -7,7 +7,9 @@ moved SQS to JSON still send Query requests, but the pinned SQS model is JSON on
 name: `CreateQueue`'s `tags` map goes by `Tag` in a Query request (`Tag.1.Key`, `Tag.1.Value`). The last botocore release
 whose model of the client speaks Query (`RELEASES`) gives each name. This script copies, from that release's model, the
 name of every top-level request member whose Query name is not its own: its `locationName`, or else the one of the shape
-it holds, as botocore's Query serializer names it: `TagQueue`'s `Tags` holds a `TagMap` whose `locationName` is `Tag`. `--verify` checks the
+it holds, as botocore's Query serializer names it: `TagQueue`'s `Tags` holds a `TagMap` whose `locationName` is `Tag`.
+A flattened list whose elements give their own name goes by that name instead, as the serializer replaces the list's:
+`UntagQueue`'s `TagKeys` is a flattened `TagKeyList` of elements named `TagKey` (`TagKey.1`). `--verify` checks the
 release still gives them, and that it is the last one: the next release's model of the client no longer speaks Query.
 Nothing in the output is written by hand, and which clients need a release is not chosen here either: the tag-on-create
 generator requires one for exactly the clients Floci serves over Query whose pinned model does not speak it.
@@ -50,6 +52,16 @@ def next_release(release: str) -> str:
     return f"{major}.{minor}.{int(patch) + 1}"
 
 
+def query_name(name: str, member: dict, model: dict) -> str:
+    """The name a top-level request member goes by in a Query request, as botocore's Query serializer gives it: its
+    `locationName`, or else the one of the shape it holds, and for a flattened list whose elements give their own name,
+    that name in place of the list's."""
+    shape = model["shapes"].get(member.get("shape"), {})
+    if shape.get("type") == "list" and shape.get("flattened") and shape.get("member", {}).get("locationName"):
+        return shape["member"]["locationName"]
+    return member.get("locationName", shape.get("locationName", name))
+
+
 def query_names(model: dict) -> dict[str, dict[str, str]]:
     """Each operation's top-level request members whose Query name is not their own, by name."""
     names = {}
@@ -57,8 +69,7 @@ def query_names(model: dict) -> dict[str, dict[str, str]]:
         if "input" not in spec:
             continue
         members = model["shapes"][spec["input"]["shape"]].get("members", {})
-        named = {name: member.get("locationName", model["shapes"].get(member.get("shape"), {}).get("locationName", name))
-                 for name, member in sorted(members.items())}
+        named = {name: query_name(name, member, model) for name, member in sorted(members.items())}
         renamed = {name: query for name, query in named.items() if query != name}
         if renamed:
             names[operation] = renamed

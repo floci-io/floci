@@ -1,9 +1,12 @@
 package io.floci.aws.core.common;
 
 import jakarta.ws.rs.container.ContainerRequestContext;
+import jakarta.ws.rs.core.MultivaluedHashMap;
+import jakarta.ws.rs.core.MultivaluedMap;
 import tools.jackson.databind.JsonNode;
 
 import java.util.ArrayList;
+import java.util.Collection;
 import java.util.Collections;
 import java.util.Comparator;
 import java.util.HashMap;
@@ -15,6 +18,7 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
+import java.util.function.Function;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
@@ -34,6 +38,10 @@ import java.util.regex.Pattern;
  * resource gets: a form's tag list from 1 to the first number with no key, under the spellings the
  * handler reads, and a body's member under its own name. Each resource's tags are a set of their own,
  * checked apart: a member's, or a tag specification's for each type of resource it names.
+ *
+ * <p>A request that removes tags carries their keys alone, as SQS's UntagQueue does, and its own action is checked with
+ * them as {@code aws:TagKeys}: the list the table names, in a form, a body or the query string, under its name in any
+ * case, each spelling a list of its own, so a deny on a key holds whichever one a handler reads.
  */
 final class TagOnCreate {
 
@@ -43,6 +51,11 @@ final class TagOnCreate {
      */
     private static final Set<String> LOWER_CASE_TAGS = Set.of("cloudwatch:PutMetricAlarm", "cloudwatch:PutCompositeAlarm",
             "cloudwatch:TagResource");
+
+    /** Numbers in number order, however many digits and leading zeros they are written with. */
+    private static final Comparator<String> BY_NUMBER = Comparator.comparing((String number) ->
+            number.replaceFirst("^0+(?=.)", ""), Comparator.comparingInt(String::length)
+            .thenComparing(Comparator.naturalOrder())).thenComparing(Comparator.naturalOrder());
 
     /**
      * The tags one resource gets, and the type of that resource where a tag specification names it, else null.
@@ -55,11 +68,13 @@ final class TagOnCreate {
      * them, the further sets it carries under spellings another handler might read, whether a tagging action takes
      * the CreateAction key, whether the operation's own action takes the tags as well, the keys naming a resource
      * type's tags that take them too ({@code s3tables:TableBucketTag/} for a table bucket's create), whether AWS
-     * grants the tagging actions on any resource ({@code *}), and whether any one of the actions allowing every set
-     * will do ({@code anyTagging}) rather than every one of them.
+     * grants the tagging actions on any resource ({@code *}), whether any one of the actions allowing every set
+     * will do ({@code anyTagging}) rather than every one of them, and the keys of the tags a request removing them
+     * lists, once as each handler serving it reads them and once under each other spelling.
      */
     record Tagging(List<String> actions, List<TagSet> sets, List<TagSet> otherSpellings, boolean createAction,
-                   boolean requestTags, List<String> requestTagKeys, boolean anyResource, boolean anyTagging) {
+                   boolean requestTags, List<String> requestTagKeys, boolean anyResource, boolean anyTagging,
+                   List<List<String>> tagKeys) {
 
         /** Every set each tagging action is checked for, so no tag a handler might apply goes unchecked. */
         List<TagSet> checked() {
@@ -95,7 +110,8 @@ final class TagOnCreate {
             return Optional.empty();
         }
         Map<String, String> form = IamConditionContextResolver.formParameters(ctx);
-        return of(operation, entry, form, form.isEmpty() ? PassedRoles.jsonBody(ctx) : null);
+        return of(operation, entry, form, form.isEmpty() ? PassedRoles.jsonBody(ctx) : null,
+                ctx.getUriInfo() == null ? null : ctx.getUriInfo().getQueryParameters());
     }
 
     /**
@@ -104,7 +120,7 @@ final class TagOnCreate {
      */
     static Optional<Tagging> ofBody(String operation, JsonNode body) {
         TagOnCreateMembers.Entry entry = TagOnCreateMembers.of(operation);
-        return entry == null ? Optional.empty() : of(operation, entry, Map.of(), body);
+        return entry == null ? Optional.empty() : of(operation, entry, Map.of(), body, null);
     }
 
     /**
@@ -113,11 +129,15 @@ final class TagOnCreate {
      */
     static Optional<Tagging> ofForm(String operation, Map<String, String> form) {
         TagOnCreateMembers.Entry entry = TagOnCreateMembers.of(operation);
-        return entry == null ? Optional.empty() : of(operation, entry, form, null);
+        return entry == null ? Optional.empty() : of(operation, entry, form, null, null);
     }
 
+    /**
+     * As {@link #of(String, ContainerRequestContext)}, from the request's form, its body where the form is empty, and
+     * its query string, null where it has none of its own (a state machine's task, whose body holds every member).
+     */
     private static Optional<Tagging> of(String operation, TagOnCreateMembers.Entry entry, Map<String, String> form,
-                                        JsonNode body) {
+                                        JsonNode body, Map<String, List<String>> query) {
         Set<TagSet> sets = new LinkedHashSet<>();
         Set<TagSet> otherSpellings = new LinkedHashSet<>();
         for (TagOnCreateMembers.Member member : entry.members()) {
@@ -136,10 +156,142 @@ final class TagOnCreate {
         // A set already in one the handler reads, of the same resource type, adds nothing to check.
         otherSpellings.removeIf(other -> sets.stream().anyMatch(set -> Objects.equals(set.resourceType(),
                 other.resourceType()) && set.tags().entrySet().containsAll(other.tags().entrySet())));
-        return sets.isEmpty() && otherSpellings.isEmpty() ? Optional.empty()
+        // Two lists the table names, read where a request holds both under one name, are one list.
+        Set<List<String>> tagKeys = new LinkedHashSet<>();
+        for (TagOnCreateMembers.KeyList list : entry.tagKeys()) {
+            if (!form.isEmpty()) {
+                tagKeys.addAll(keysInForm(form, operation, list));
+                continue;
+            }
+            if (list.inQueryString() && query != null) {
+                tagKeys.addAll(keysInQuery(query, list.step()));
+            }
+            // A list the model gives in the query string is in the body where the operation is sent over the JSON
+            // protocol its service also serves it by (Athena's UntagResource), and in a state machine's task.
+            if (body != null && body.isObject()) {
+                tagKeys.addAll(keysInBody(body, list.step()));
+            }
+        }
+        return sets.isEmpty() && otherSpellings.isEmpty() && tagKeys.isEmpty() ? Optional.empty()
                 : Optional.of(new Tagging(entry.tagging(), List.copyOf(sets), List.copyOf(otherSpellings),
                         entry.createAction(), entry.requestTags(), entry.requestTagKeys(), entry.anyResource(),
-                        entry.anyTagging()));
+                        entry.anyTagging(), List.copyOf(tagKeys)));
+    }
+
+    /**
+     * The tag keys a form lists: the list each Floci Query handler serving the operation removes, read as it reads it
+     * ({@link #keyReadings}), and, apart, the list under each other spelling a handler might read, the list's name in
+     * any case and with a trailing {@code s} dropped, bare or under any one word, every number under it in number
+     * order. Each is a list of its own, so keys a handler ignores are never checked in one list with the keys it
+     * removes, and a spelling's list holding only keys a handler's list holds adds nothing to check.
+     */
+    private static List<List<String>> keysInForm(Map<String, String> form, String operation,
+                                                 TagOnCreateMembers.KeyList list) {
+        MultivaluedMap<String, String> params = new MultivaluedHashMap<>(form);
+        List<List<String>> read = new ArrayList<>();
+        for (Function<MultivaluedMap<String, String>, List<String>> reading : keyReadings(operation, list)) {
+            List<String> keys = reading.apply(params);
+            if (!keys.isEmpty()) {
+                read.add(distinct(keys));
+            }
+        }
+        Pattern name = Pattern.compile("(?<spelling>" + anyCase(list.queryStep().name())
+                + "(?:\\.[A-Za-z]+)?)\\.(?<index>\\d+)");
+        Map<String, List<Map.Entry<String, String>>> spellings = new LinkedHashMap<>();
+        form.forEach((parameter, value) -> {
+            Matcher matcher = name.matcher(parameter);
+            if (matcher.matches() && value != null) {
+                spellings.computeIfAbsent(matcher.group("spelling"), ignored -> new ArrayList<>())
+                        .add(Map.entry(matcher.group("index"), value));
+            }
+        });
+        List<List<String>> found = new ArrayList<>(read);
+        for (List<Map.Entry<String, String>> keys : spellings.values()) {
+            List<String> listed = distinct(keys.stream().sorted(Map.Entry.comparingByKey(BY_NUMBER))
+                    .map(Map.Entry::getValue).toList());
+            if (read.stream().noneMatch(handler -> handler.containsAll(listed))) {
+                found.add(listed);
+            }
+        }
+        return found;
+    }
+
+    /**
+     * How each Floci Query handler serving the operation reads the list of the keys of the tags it removes. Most read
+     * the SDK's own spelling from 1 to the first number with no key; these read otherwise, each as its handler does.
+     * Several handlers serve the {@code rds} namespace and read the list differently, so each reading is checked.
+     */
+    private static List<Function<MultivaluedMap<String, String>, List<String>>> keyReadings(
+            String operation, TagOnCreateMembers.KeyList list) {
+        PassedRoleMembers.Step step = list.queryStep();
+        String name = step.name();
+        // IamQueryHandler and CloudWatchMetricsQueryHandler read the list through AwsQueryLists, bare or generic.
+        if (operation.startsWith("iam:") || "cloudwatch:UntagResource".equals(operation)) {
+            return List.of(params -> AwsQueryLists.members(params, name, null).stream()
+                    .map(member -> params.getFirst(member.prefix())).filter(Objects::nonNull).toList());
+        }
+        return switch (operation) {
+            // SqsQueryHandler numbers the flattened list under its own name.
+            case "sqs:UntagQueue" -> List.of(params -> toFirstGap(params, name));
+            // RdsQueryHandler through AwsQueryLists; DocDbQueryHandler and NeptuneQueryHandler each spelling in turn.
+            case "rds:RemoveTagsFromResource" -> List.of(params -> AwsQueryLists.values(params, name, null),
+                    params -> toFirstGap(params, name + ".member", name + ".TagKey", name));
+            // RedshiftQueryHandler through AwsQueryLists, under the name the list's shape gives its members too.
+            case "redshift:DeleteTags" -> List.of(params -> AwsQueryLists.values(params, name,
+                    step.key().isEmpty() ? null : step.key()));
+            default -> List.of(params -> toFirstGap(params, sdkPrefix(step, false)));
+        };
+    }
+
+    /** The values numbered under each of the prefixes in turn, each from 1 to the first number with none. */
+    private static List<String> toFirstGap(MultivaluedMap<String, String> params, String... prefixes) {
+        List<String> values = new ArrayList<>();
+        for (String prefix : prefixes) {
+            for (int i = 1; ; i++) {
+                String value = params.getFirst(prefix + "." + i);
+                if (value == null) {
+                    break;
+                }
+                values.add(value);
+            }
+        }
+        return values;
+    }
+
+    /** The tag keys a query string lists under the list's name in any case: one list for each spelling. */
+    private static List<List<String>> keysInQuery(Map<String, List<String>> query, PassedRoleMembers.Step list) {
+        List<List<String>> found = new ArrayList<>();
+        query.forEach((parameter, values) -> {
+            if (parameter.equalsIgnoreCase(list.name()) && values != null && !values.isEmpty()) {
+                found.add(distinct(values.stream().filter(Objects::nonNull).toList()));
+            }
+        });
+        return found;
+    }
+
+    /**
+     * The tag keys a body lists under the list's name in any case, each element as text: a list for each spelling. An
+     * object's values are read as its elements, as the CloudWatch Logs and KMS handlers iterate whichever they get.
+     */
+    private static List<List<String>> keysInBody(JsonNode body, PassedRoleMembers.Step list) {
+        List<List<String>> found = new ArrayList<>();
+        body.properties().forEach(member -> {
+            if (member.getKey().equalsIgnoreCase(list.name()) && member.getValue().isContainer()
+                    && !member.getValue().isEmpty()) {
+                List<String> keys = new ArrayList<>();
+                member.getValue().forEach(key -> {
+                    if (!key.isNull()) {
+                        keys.add(JsonNodes.asText(key));
+                    }
+                });
+                found.add(distinct(keys));
+            }
+        });
+        return found;
+    }
+
+    private static List<String> distinct(Collection<String> keys) {
+        return List.copyOf(new LinkedHashSet<>(keys));
     }
 
     /**
@@ -559,7 +711,8 @@ final class TagOnCreate {
      * action is checked with each when it takes them, as {@link Tagging#requestTags()} says, and refused if any is
      * denied: the sets its handler reads, the sets under any other spelling, and no tags where its handler reads none.
      * So a deny on a tag holds whichever reading a handler applies, and a create that requires a tag gets it only
-     * where the handler applies it.
+     * where the handler applies it. A request removing tags is checked with the keys it lists as {@code aws:TagKeys},
+     * once as each handler serving it reads them and once under each other spelling.
      */
     static List<Map<String, List<String>>> requestTagContexts(Tagging tagging) {
         List<Map<String, List<String>>> contexts = new ArrayList<>();
@@ -569,6 +722,9 @@ final class TagOnCreate {
         }
         for (TagSet set : tagging.checked()) {
             contexts.add(requestTagContext(tagging.requestTagKeys(), set));
+        }
+        for (List<String> keys : tagging.tagKeys()) {
+            contexts.add(new HashMap<>(Map.of("aws:TagKeys", keys)));
         }
         return contexts;
     }
@@ -593,6 +749,67 @@ final class TagOnCreate {
         });
         context.put("aws:TagKeys", List.copyOf(set.tags().keySet()));
         return context;
+    }
+
+    /**
+     * A check of the operation's own action: on {@code resources}, with each of {@code requestTags} (none at all
+     * checks it with the request's other keys alone).
+     */
+    record OwnCheck(List<String> resources, List<Map<String, List<String>>> requestTags) {
+    }
+
+    /**
+     * Where the operation's own action is checked with the request's tags: each tag specification's on the resources
+     * of its type among {@code resources}, the ones the action is checked on, or on the ARN the table gives its type
+     * where none is of it, in the request's partition, Region and account. So EC2's {@code RunInstances} is checked on
+     * the instance with the instance's tags and on the volume with the volume's, as the EC2 User Guide's policies
+     * require each of its own ("The tag must be applied to both instances and volumes"), and a volume's tags never
+     * stand in for an instance's nor refuse it. Every other resource is checked with each set, as are all of them for
+     * a request whose tags name no resource type.
+     */
+    static List<OwnCheck> ownChecks(Tagging tagging, String operation, String partition, String region,
+                                    String accountId, List<String> resources) {
+        Map<String, String> arns = TagOnCreateMembers.table().resourceArns()
+                .getOrDefault(operation.substring(0, operation.indexOf(':')), Map.of());
+        Map<String, List<TagSet>> byType = new LinkedHashMap<>();
+        for (TagSet set : tagging.checked()) {
+            if (set.resourceType() != null && arns.containsKey(set.resourceType())) {
+                byType.computeIfAbsent(set.resourceType(), ignored -> new ArrayList<>()).add(set);
+            }
+        }
+        if (byType.isEmpty()) {
+            return List.of(new OwnCheck(resources, requestTagContexts(tagging)));
+        }
+        List<OwnCheck> checks = new ArrayList<>();
+        Set<String> typed = new LinkedHashSet<>();
+        byType.forEach((type, sets) -> {
+            String arn = arns.get(type).replace("${Partition}", partition).replace("${Region}", region)
+                    .replace("${Account}", accountId);
+            Pattern ofType = Pattern.compile(Pattern.quote(arn).replace("*", "\\E.*\\Q"));
+            List<String> matching = resources.stream().filter(resource -> ofType.matcher(resource).matches()).toList();
+            typed.addAll(matching);
+            List<Map<String, List<String>>> contexts = new ArrayList<>();
+            if (tagging.sets().stream().noneMatch(set -> type.equals(set.resourceType()))) {
+                // The handler applies none of this type's tags, so a create that requires a tag does not get it.
+                contexts.add(new HashMap<>());
+            }
+            sets.forEach(set -> contexts.add(requestTagContext(tagging.requestTagKeys(), set)));
+            checks.add(new OwnCheck(matching.isEmpty() ? List.of(arn) : matching, contexts));
+        });
+        List<String> rest = resources.stream().filter(resource -> !typed.contains(resource)).toList();
+        if (!rest.isEmpty()) {
+            checks.add(new OwnCheck(rest, requestTagContexts(tagging)));
+            return checks;
+        }
+        // Every resource is of a type a set names: a set naming none, and the keys a request removes, go on each.
+        List<Map<String, List<String>>> untyped = new ArrayList<>();
+        tagging.checked().stream().filter(set -> !byType.containsKey(set.resourceType()))
+                .forEach(set -> untyped.add(requestTagContext(tagging.requestTagKeys(), set)));
+        tagging.tagKeys().forEach(keys -> untyped.add(new HashMap<>(Map.of("aws:TagKeys", keys))));
+        if (!untyped.isEmpty()) {
+            checks.add(new OwnCheck(resources, untyped));
+        }
+        return checks;
     }
 
     /**

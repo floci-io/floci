@@ -63,7 +63,8 @@ import java.util.regex.Pattern;
  * <p>Two keys are generic across services and populated the same way wherever they apply:
  * <ul>
  *   <li>{@code aws:RequestTag/<key>}, a tag the caller asks to attach, read from the request
- *       before the operation is applied.</li>
+ *       before the operation is applied: the tag-on-create table's ({@link TagOnCreate}), which the
+ *       filter adds to each context here, S3 Control's generated keys and S3's {@code PutBucketTagging}.</li>
  *   <li>{@code aws:ResourceTag/<key>}, a tag already on the target resource, read from current
  *       state. {@link #resolve} carries the first target's tags and
  *       {@link #resolveRemainingTargets} one context per further target, so the filter can
@@ -365,7 +366,6 @@ public class IamConditionContextResolver {
             case "ec2" -> ec2ConditionContext(action, ctx);
             case "dynamodb" -> dynamoDbConditionContext(action, ctx);
             case "iam" -> iamConditionContext(action, ctx);
-            case "logs" -> logsConditionContext(action, ctx);
             case "lambda" -> lambdaConditionContext(action, ctx);
             default -> null;
         };
@@ -376,37 +376,6 @@ public class IamConditionContextResolver {
         Map<String, List<String>> conditions = new LinkedHashMap<>(own);
         members.forEach(conditions::putIfAbsent);
         return conditions;
-    }
-
-    /**
-     * The tags a CloudWatch Logs call asks to attach or remove, read as its handler reads them: a tagged
-     * {@code CreateLogGroup}'s and a {@code TagResource}'s {@code tags} as {@code aws:RequestTag/<key>} and
-     * {@code aws:TagKeys}, an {@code UntagResource}'s {@code tagKeys} as {@code aws:TagKeys}. The tags of what the
-     * request names come from Logs' {@link StoredResourceArns}, as for every namespace the table reads.
-     */
-    private Map<String, List<String>> logsConditionContext(String action, ContainerRequestContext ctx) {
-        if (!("logs:CreateLogGroup".equals(action) || "logs:TagResource".equals(action)
-                || "logs:UntagResource".equals(action))) {
-            return null;
-        }
-        JsonNode body = bufferedJsonBody(ctx);
-        if (body == null) {
-            return null;
-        }
-        Map<String, List<String>> conditions = new LinkedHashMap<>();
-        List<String> keys = new ArrayList<>();
-        if ("logs:UntagResource".equals(action)) {
-            body.path("tagKeys").forEach(key -> keys.add(JsonNodes.asText(key)));
-        } else if (body.path("tags").isObject()) {
-            body.path("tags").properties().forEach(entry -> {
-                keys.add(entry.getKey());
-                conditions.put(REQUEST_TAG_PREFIX + entry.getKey(), List.of(JsonNodes.asText(entry.getValue())));
-            });
-        }
-        if (!keys.isEmpty()) {
-            conditions.put("aws:TagKeys", keys);
-        }
-        return conditions.isEmpty() ? null : conditions;
     }
 
     /** The condition key whose value a delegation can decide rather than the request. */
@@ -423,9 +392,8 @@ public class IamConditionContextResolver {
     private Map<String, List<String>> iamConditionContext(String action, ContainerRequestContext ctx) {
         Map<String, String> members = IamConditionKeys.members(action);
         Map<String, String> targets = IamConditionKeys.targets(action);
-        Map<String, IamConditionKeys.RequestTags> requestTags = IamConditionKeys.requestTags(action);
         Map<String, IamConditionKeys.MapKeyPart> mapKeyParts = IamConditionKeys.mapKeyParts(action);
-        if (members.isEmpty() && targets.isEmpty() && requestTags.isEmpty() && mapKeyParts.isEmpty()) {
+        if (members.isEmpty() && targets.isEmpty() && mapKeyParts.isEmpty()) {
             return null;
         }
         Map<String, String> form = formParameters(ctx);
@@ -457,9 +425,6 @@ public class IamConditionContextResolver {
                 }
             }
         });
-        if (!requestTags.isEmpty()) {
-            addIamRequestTags(conditions, form, requestTags);
-        }
         if (!mapKeyParts.isEmpty()) {
             addIamMapKeyParts(conditions, form, mapKeyParts);
         }
@@ -495,31 +460,6 @@ public class IamConditionContextResolver {
         MultivaluedMap<String, String> parameters = new MultivaluedHashMap<>();
         form.forEach(parameters::putSingle);
         return parameters;
-    }
-
-    private static void addIamRequestTags(Map<String, List<String>> conditions, Map<String, String> form,
-                                          Map<String, IamConditionKeys.RequestTags> requestTags) {
-        MultivaluedMap<String, String> parameters = queryParameters(form);
-        requestTags.forEach((key, fields) -> {
-            List<String> keys = new ArrayList<>();
-            for (AwsQueryLists.IndexedMember member : AwsQueryLists.members(parameters, fields.member(), null)) {
-                String tag = form.get(member.prefix() + (fields.keyMember() == null ? "" : "." + fields.keyMember()));
-                if (tag == null) {
-                    continue;
-                }
-                if ("aws:TagKeys".equals(key)) {
-                    if (!keys.contains(tag)) {
-                        keys.add(tag);
-                    }
-                } else {
-                    conditions.put(key.replace("${TagKey}", tag),
-                            List.of(form.getOrDefault(member.prefix() + "." + fields.valueMember(), "")));
-                }
-            }
-            if (!keys.isEmpty()) {
-                conditions.put(key, keys);
-            }
-        });
     }
 
     private <T> T storedTargetValue(String target, String name,
@@ -1249,32 +1189,13 @@ public class IamConditionContextResolver {
     // ── EC2 ─────────────────────────────────────────────────────────────────────
 
     private Map<String, List<String>> ec2ConditionContext(String action, ContainerRequestContext ctx) {
-        if ("ec2:RunInstances".equals(action)) {
-            return ec2RunInstancesConditionContext(ctx);
-        }
         RequestResourceMembers.Targets targets = RequestResourceMembers.table().targets().get(action);
         Map<String, List<String>> conditions = new LinkedHashMap<>();
         Map<String, String> form = formParameters(ctx);
-        if ("ec2:CreateTags".equals(action)) {
-            addRequestTags(conditions, form, "Tag.");
-        }
         if (targets != null) {
             addResourceTags(conditions, form.get(targets.query() + ".1"), targets);
             addResourceKeys(conditions, form.get(targets.query() + ".1"), targets,
                     heldTargets(action, ctx, form, targets));
-        }
-        return conditions.isEmpty() ? null : conditions;
-    }
-
-    /**
-     * {@code aws:RequestTag/<key>} from every {@code TagSpecification.N.Tag.M} pair. The instance
-     * does not exist yet, so there is no resource tag to offer.
-     */
-    private Map<String, List<String>> ec2RunInstancesConditionContext(ContainerRequestContext ctx) {
-        Map<String, String> form = formParameters(ctx);
-        Map<String, List<String>> conditions = new LinkedHashMap<>();
-        for (int spec = 1; form.containsKey("TagSpecification." + spec + ".ResourceType"); spec++) {
-            addRequestTags(conditions, form, "TagSpecification." + spec + ".Tag.");
         }
         return conditions.isEmpty() ? null : conditions;
     }
@@ -1314,9 +1235,6 @@ public class IamConditionContextResolver {
         Map<String, Object> held = heldTargets(action, ctx, form, generatedTargets);
         for (int i = 2; form.containsKey(idParameter + i); i++) {
             Map<String, List<String>> conditions = new LinkedHashMap<>();
-            if ("ec2:CreateTags".equals(action)) {
-                addRequestTags(conditions, form, "Tag.");
-            }
             addResourceTags(conditions, form.get(idParameter + i), generatedTargets);
             addResourceKeys(conditions, form.get(idParameter + i), generatedTargets, held);
             targets.add(conditions);
@@ -1353,20 +1271,6 @@ public class IamConditionContextResolver {
 
     /** The resources {@link #heldTargets} found for a request, kept on it under the action they were read for. */
     private record HeldTargets(Map<String, Object> byId) {
-    }
-
-    private static void addRequestTags(Map<String, List<String>> conditions, Map<String, String> form,
-                                       String prefix) {
-        for (int i = 1; form.containsKey(prefix + i + ".Key"); i++) {
-            String value = form.get(prefix + i + ".Value");
-            String key = form.get(prefix + i + ".Key");
-            List<String> keys = conditions.computeIfAbsent("aws:TagKeys", ignored -> new ArrayList<>());
-            if (!keys.contains(key)) {
-                keys.add(key);
-            }
-            conditions.put(REQUEST_TAG_PREFIX + key,
-                    List.of(value == null ? "" : value));
-        }
     }
 
     /**

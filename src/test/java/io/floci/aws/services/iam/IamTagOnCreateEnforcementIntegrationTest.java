@@ -166,6 +166,86 @@ class IamTagOnCreateEnforcementIntegrationTest {
     }
 
     /**
+     * A request removing tags is checked with the keys it lists as {@code aws:TagKeys}, where the Service Reference
+     * gives its own action that key: SQS's UntagQueue over the Query protocol ({@code TagKey.N}) and JSON, and
+     * Lambda's UntagResource, whose keys are in its query string.
+     */
+    @Test
+    void anUntagRequestIsCheckedWithTheKeysItRemoves() {
+        User user = user("untag-keys");
+        String url = admin("sqs").formParam("Action", "CreateQueue").formParam("QueueName", "untag-" + suffix())
+                .post("/").then().statusCode(200).extract().xmlPath()
+                .getString("CreateQueueResponse.CreateQueueResult.QueueUrl");
+        cleanup.register(() -> admin("sqs").formParam("Action", "DeleteQueue").formParam("QueueUrl", url).post("/"));
+        user.policy(allow("sqs:UntagQueue") + "," + allow("lambda:UntagResource") + ",{\"Effect\":\"Deny\",\"Action\":["
+                + "\"sqs:UntagQueue\",\"lambda:UntagResource\"],\"Resource\":\"*\","
+                + "\"Condition\":{\"ForAnyValue:StringEquals\":{\"aws:TagKeys\":[\"owner\"]}}}");
+
+        refused(user.query("sqs", "UntagQueue").formParam("QueueUrl", url).formParam("TagKey.1", "env")
+                .formParam("TagKey.2", "owner").post("/").then(), "sqs:UntagQueue");
+        refusedJson(user.json("sqs", "AmazonSQS.UntagQueue", "1.0")
+                .body("{\"QueueUrl\":\"" + url + "\",\"TagKeys\":[\"owner\"]}").post("/").then(), "sqs:UntagQueue");
+        user.query("sqs", "UntagQueue").formParam("QueueUrl", url).formParam("TagKey.1", "env").post("/").then()
+                .statusCode(200);
+        user.json("sqs", "AmazonSQS.UntagQueue", "1.0")
+                .body("{\"QueueUrl\":\"" + url + "\",\"TagKeys\":[\"env\"]}").post("/").then().statusCode(200);
+
+        String function = "arn:aws:lambda:us-east-1:000000000000:function:untag-" + suffix();
+        refusedRest(user.rest("lambda").queryParam("tagKeys", "env").queryParam("tagKeys", "owner")
+                .delete("/2017-03-31/tags/" + function).then(), "lambda:UntagResource");
+        // Allowed, it reaches the handler, which finds no such function.
+        user.rest("lambda").queryParam("tagKeys", "env").delete("/2017-03-31/tags/" + function).then()
+                .statusCode(404);
+    }
+
+    /**
+     * The keys a handler removes are checked as one list, apart from keys it ignores: SQS's reads {@code TagKey.N}, so
+     * a key under another spelling cannot keep a deny on removing only {@code owner} from matching.
+     */
+    @Test
+    void theKeysAHandlerRemovesAreCheckedApartFromTheOnesItIgnores() {
+        User user = user("untag-apart");
+        String url = admin("sqs").formParam("Action", "CreateQueue").formParam("QueueName", "untag-apart-" + suffix())
+                .post("/").then().statusCode(200).extract().xmlPath()
+                .getString("CreateQueueResponse.CreateQueueResult.QueueUrl");
+        cleanup.register(() -> admin("sqs").formParam("Action", "DeleteQueue").formParam("QueueUrl", url).post("/"));
+        user.policy(allow("sqs:UntagQueue") + ",{\"Effect\":\"Deny\",\"Action\":\"sqs:UntagQueue\","
+                + "\"Resource\":\"*\",\"Condition\":{\"ForAllValues:StringEquals\":{\"aws:TagKeys\":[\"owner\"]}}}");
+
+        refused(user.query("sqs", "UntagQueue").formParam("QueueUrl", url).formParam("TagKey.1", "owner")
+                .formParam("tagkey.1", "junk").post("/").then(), "sqs:UntagQueue");
+        user.query("sqs", "UntagQueue").formParam("QueueUrl", url).formParam("TagKey.1", "owner")
+                .formParam("TagKey.2", "env").post("/").then().statusCode(200);
+    }
+
+    /**
+     * A body listing the keys as an object is checked with its values, which the CloudWatch Logs and KMS handlers
+     * remove, and Athena's UntagResource with the keys its JSON protocol sends in the body.
+     */
+    @Test
+    void keysSentAsAnObjectOrInAJsonBodyAreChecked() {
+        User user = user("untag-body");
+        user.policy(allow("logs:UntagResource") + "," + allow("athena:UntagResource") + ",{\"Effect\":\"Deny\","
+                + "\"Action\":[\"logs:UntagResource\",\"athena:UntagResource\"],\"Resource\":\"*\","
+                + "\"Condition\":{\"ForAnyValue:StringEquals\":{\"aws:TagKeys\":[\"owner\"]}}}");
+        String group = "arn:aws:logs:us-east-1:" + ACCOUNT + ":log-group:untag-" + suffix();
+
+        refusedJson(user.json("logs", "Logs_20140328.UntagResource", "1.1")
+                .body("{\"resourceArn\":\"" + group + "\",\"tagKeys\":{\"first\":\"owner\"}}").post("/").then(),
+                "logs:UntagResource");
+        user.json("logs", "Logs_20140328.UntagResource", "1.1")
+                .body("{\"resourceArn\":\"" + group + "\",\"tagKeys\":{\"first\":\"env\"}}").post("/").then()
+                .body(not(containsString("AccessDenied")));
+        String workGroup = "arn:aws:athena:us-east-1:" + ACCOUNT + ":workgroup/untag-" + suffix();
+        refusedJson(user.json("athena", "AmazonAthena.UntagResource", "1.1")
+                .body("{\"ResourceARN\":\"" + workGroup + "\",\"TagKeys\":[\"owner\"]}").post("/").then(),
+                "athena:UntagResource");
+        user.json("athena", "AmazonAthena.UntagResource", "1.1")
+                .body("{\"ResourceARN\":\"" + workGroup + "\",\"TagKeys\":[\"env\"]}").post("/").then()
+                .body(not(containsString("AccessDenied")));
+    }
+
+    /**
      * A create the Service Reference lists with no tagging action, while its own action takes the request's tags, is
      * checked with them: Elastic Beanstalk's CreateApplication.
      */
@@ -331,6 +411,26 @@ class IamTagOnCreateEnforcementIntegrationTest {
                 + "\"Resource\":\"*\",\"Condition\":{\"StringEquals\":{\"aws:RequestTag/team\":\"blue\"}}}");
         refused(runInstances(user, "instance", "red", "volume", "blue").then(), "ec2:CreateTags");
         terminateLater(runInstances(user, "instance", "blue", "volume", "blue"));
+    }
+
+    /**
+     * EC2 checks RunInstances on the instance with the instance's tags and on the volume with the volume's, so a grant
+     * requiring a tag on instances alone is met by an instance carrying it, whatever its volume carries.
+     */
+    @Test
+    void runInstancesIsCheckedOnEachResourceWithItsOwnTags() {
+        User user = user("tag-instance-only");
+        String account = "arn:aws:ec2:us-east-1:" + ACCOUNT + ":";
+        // The EC2 User Guide's policy requiring tags on launch, its condition on instances alone.
+        user.policy("{\"Effect\":\"Allow\",\"Action\":\"ec2:RunInstances\",\"Resource\":["
+                + "\"arn:aws:ec2:us-east-1::image/*\",\"" + account + "subnet/*\","
+                + "\"" + account + "network-interface/*\",\"" + account + "security-group/*\","
+                + "\"" + account + "key-pair/*\",\"" + account + "volume/*\"]},"
+                + "{\"Effect\":\"Allow\",\"Action\":\"ec2:RunInstances\",\"Resource\":\"" + account + "instance/*\","
+                + "\"Condition\":{\"StringEquals\":{\"aws:RequestTag/team\":\"blue\"}}},"
+                + createTagsFor("RunInstances"));
+        terminateLater(runInstances(user, "instance", "blue", "volume", "red"));
+        refused(runInstances(user, "instance", "red", "volume", "blue").then(), "ec2:RunInstances");
     }
 
     /** The create's own action is checked with each resource's tags apart too. */

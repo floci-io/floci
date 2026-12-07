@@ -29,14 +29,18 @@ specified CloudWatch resource", though the reference lists `oam:TagResource` bes
 `Tags`, `TagList`, `TagsList`, `TagSpecification` or `TagSpecifications`, or ending in `Tags`
 (`ResourceTags`, `UserPoolTags`), and it holds a map of strings, a list of structures with a key and a
 value, or a list of structures holding one of those, as EC2's tag specifications do. A member nested
-deeper tags something else: the tasks a pipe starts, a workflow step's files. Two things the model does not say come
-from vendored sources, never from a list here:
+deeper tags something else: the tasks a pipe starts, a workflow step's files. An operation whose own action takes the
+request's tags and whose request carries none, such as SQS's UntagQueue, is read for the keys of the tags it removes,
+as `aws:TagKeys` gives them: a top-level member holding a list of strings, named `TagKeys`, `TagKey` or `TagKeyList` in
+any case, or with a word naming tags or keys (`Keys`, `TagsToRemove`, `ResourceTagKeys`), in the body or the query
+string. Two things the model does not say come from vendored sources, never from a list here:
 
 - A member named other than a bare tag name (`ResourceTags`, `AllocationResourceTag`) holds the tags of what the
   operation makes only where its API reference description says so. `fetch_tag_member_descriptions.py` copies the
   sentence that says it, or that the tags are something else's, into `TAG_MEMBER_DESCRIPTIONS`: CreateIpamPool's
   `AllocationResourceTag` holds "Tags that are required for resources that use CIDRs from this IPAM pool", so it is not
-  read. `description_requests` gives the members asked about.
+  read. So does a list of strings named other than a bare tag-keys name: Glue's UntagResource `TagsToRemove` lists "Tags
+  to remove from this resource". `description_requests` gives the members asked about.
 - A client Floci serves over the Query protocol (`regen_query_services.SERVICES`) whose pinned model no longer speaks it
   gives no member its Query name, so a member's name in a Query request comes from the last botocore release whose model
   of the client speaks Query, which `fetch_query_member_names.py` copies into `QUERY_NAMES`: SQS's `tags` goes by `Tag`.
@@ -53,10 +57,13 @@ that need that action, and is marked `requestTags` when that action takes the re
 `CreateElasticsearchDomain` beside `es:AddTags`, as the OpenSearch Service developer guide's policy for
 creating a domain only with a tag grants `es:CreateDomain` and `es:AddTags`. One with no action of its
 name, or no tagging action going with that action, is left out.
-Each of those operations ends up in exactly one of two places:
+Each of those operations is read for its tags, the keys of the tags it removes, or both, or is left unread:
 
 - `tags`: the members it reads.
-- `notRead`: the model has no tag member, the model lacks the operation, or its tags are nested deeper than this file
+- `tagKeys`: the members listing the keys of the tags it removes, for an operation whose own action takes the
+  request's tags: Elastic Beanstalk's `UpdateTagsForResource` has both, adding its `TagsToAdd` and removing its
+  `TagsToRemove`.
+- `notRead`: the model has no tag member nor list of tag keys, the model lacks the operation, or its tags are nested deeper than this file
   reads (`RequestSpotFleet`'s are in its `SpotFleetRequestConfig`). An unreadable protocol or opaque payload gets its
   reason from the model as well.
 
@@ -184,6 +191,11 @@ TAG_WORDS = {"tag", "tags"}
 # `AllocationResourceTag`) is read only where its API reference says it holds the tags of what the operation makes.
 BARE_TAG_STEP_RE = re.compile(r"^(tags?|tags?list|tagspecifications?)$", re.IGNORECASE)
 STEP_NAME_RE = re.compile(r"^(\w+)(?:\[\w*]|\{})?$")
+# A request member listing the keys of the tags an operation removes: a list of strings named as tag keys, read as
+# them, or one with a word of its name naming tags or keys, read where its API reference says it lists them.
+BARE_TAG_KEY_LIST_RE = re.compile(r"^tagkeys?(list)?$", re.IGNORECASE)
+TAG_KEY_WORDS = TAG_WORDS | {"key", "keys"}
+KEY_LIST_LOCATIONS = (None, "", "querystring")
 # The members of a tag structure that hold its key and its value.
 KEY_NAMES = {"key", "tagkey"}
 VALUE_NAMES = {"value", "tagvalue"}
@@ -509,6 +521,39 @@ def _nested_tags(model: dict, root: dict) -> bool:
     return False
 
 
+def tag_key_members(model: dict, operation: str) -> list[dict]:
+    """The request's top-level lists of strings that may list the keys of the tags the operation removes: each named
+    with a word naming tags or keys (`TagKeys`, `Keys`, `TagsToRemove`), in the body or the query string, as the path
+    of a list (`TagKeys[]`) and, for one in the query string, its location. None for a request `tag_members` reads no
+    member of for a reason the model gives."""
+    spec = model["operations"].get(operation)
+    if not isinstance(spec, dict) or "input" not in spec or not readable(model):
+        return []
+    root = model["shapes"][spec["input"]["shape"]]
+    if root.get("payload") is not None:
+        return []
+    found = []
+    for name, member in root.get("members", {}).items():
+        shape = model["shapes"][member["shape"]]
+        if (member.get("location") not in KEY_LIST_LOCATIONS or shape["type"] != "list"
+                or model["shapes"][shape["member"]["shape"]]["type"] != "string"
+                or not TAG_KEY_WORDS & {word.lower() for word in NAME_WORD_RE.findall(name)}):
+            continue
+        if shape.get("flattened") and speaks_query(model) and shape["member"].get("locationName"):
+            raise ValueError(f"{operation}: {name} is a flattened list naming its elements, whose Query name this "
+                             f"file does not read")
+        listed = {"member": serialized_name(name, member, model) + "[" + shape["member"].get("locationName", "") + "]"}
+        if member.get("location") == "querystring":
+            listed["location"] = "querystring"
+        found.append(listed)
+    return found
+
+
+def named_as_tag_keys(path: str) -> bool:
+    """Whether the list of tag keys at `path` goes by a bare tag-keys name (`TagKeys`, `tagKeys`, `TagKeyList`)."""
+    return bool(BARE_TAG_KEY_LIST_RE.match(_steps(path)[0]))
+
+
 def _steps(path: str) -> list[str]:
     """The names of a tag member's path's steps: `TagSpecification[item].Tag[item]` is TagSpecification, Tag."""
     steps = []
@@ -565,6 +610,9 @@ def entry_for(operation: str, upstream: dict, models: dict[str, dict]) -> dict:
             if named_otherwise(member["member"]) and not attaches(operation, member["member"]):
                 continue
             members.setdefault(member["member"], with_query_name(member, operation, client, models[client]))
+    tag_keys = key_lists(operation, models) if upstream["requestTags"] else []
+    if not members and tag_keys:
+        return {**head, "tagKeys": tag_keys}
     if not members:
         reasons = [reason for _found, reason in readings.values()]
         reason = next((item for item in reasons if item in (UNREADABLE_PROTOCOL, OPAQUE_PAYLOAD, NESTED_TAGS)),
@@ -591,7 +639,20 @@ def entry_for(operation: str, upstream: dict, models: dict[str, dict]) -> dict:
             # In the order the API reference names them, so a refusal names the action it names first.
             head["tagging"] = either
             head["anyTagging"] = True
-    return {**head, "tags": [members[path] for path in sorted(members)]}
+    return {**head, "tags": [members[path] for path in sorted(members)], **({"tagKeys": tag_keys} if tag_keys else {})}
+
+
+def key_lists(operation: str, models: dict[str, dict]) -> list[dict]:
+    """The lists of the keys of the tags `operation` removes, in the body or the query string of any of its models:
+    one named as tag keys, or one its API reference says lists them."""
+    name = operation.split(":", 1)[1]
+    keys: dict[tuple[str, str], dict] = {}
+    for client, model in models.items():
+        for listed in tag_key_members(model, name):
+            if named_as_tag_keys(listed["member"]) or lists_tag_keys(operation, listed["member"]):
+                keys.setdefault((listed.get("location", ""), listed["member"]),
+                                with_query_name(listed, operation, client, model))
+    return [keys[key] for key in sorted(keys)]
 
 
 def _descriptions() -> dict:
@@ -608,6 +669,18 @@ def attaches(operation: str, path: str) -> bool:
         raise ValueError(f"{operation}: {TAG_MEMBER_DESCRIPTIONS.name} says nothing of whether {parameter} holds the "
                          f"tags of what it makes: run tools/aws/fetch_tag_member_descriptions.py")
     return found[0]["attaches"]
+
+
+def lists_tag_keys(operation: str, path: str) -> bool:
+    """Whether the operation's API reference says the list of strings at `path`, named other than a bare tag-keys name,
+    lists the keys of the tags it removes (`TAG_MEMBER_DESCRIPTIONS`)."""
+    parameter = _steps(path)[0]
+    found = [entry for entry in _descriptions().get("keys", [])
+             if entry.get("operation") == operation and entry.get("parameter") == parameter]
+    if len(found) != 1 or not isinstance(found[0].get("keys"), bool):
+        raise ValueError(f"{operation}: {TAG_MEMBER_DESCRIPTIONS.name} says nothing of whether {parameter} lists the "
+                         f"keys of the tags it removes: run tools/aws/fetch_tag_member_descriptions.py")
+    return found[0]["keys"]
 
 
 def vendored_either(operation: str) -> list[str] | None:
@@ -707,17 +780,21 @@ def covered_operations(documents: list[dict], data: Path) -> tuple[dict[str, dic
     return upstream, covered, namespaces
 
 
-def requests_for(tagging: dict[str, list[str]], namespaces: dict[str, list[str]], data: Path) -> list[dict]:
+def requests_for(tagging: dict[str, list[str]], namespaces: dict[str, list[str]], data: Path,
+                 request_tags: frozenset[str] | set[str] = frozenset()) -> list[dict]:
     """What each operation's API reference must say of its tag members (`fetch_tag_member_descriptions`), for the
     operations `tagging` gives with their tagging actions: whether a member named other than a bare tag name holds the
     tags of what the operation makes (`attaches`), and, for an operation with several tagging actions no source in
-    `TAG_ACTION_SOURCES` gives, which of them the tags need (`eitherOf`). Each comes with the botocore uid of the
-    model whose member it is, which names the page."""
+    `TAG_ACTION_SOURCES` gives, which of them the tags need (`eitherOf`). Of an operation in `request_tags`, whose own
+    action takes the request's tags, it must say whether a list of strings named other than a bare tag-keys name lists
+    the keys of the tags it removes (`keys`). Each comes with the botocore uid of the model whose member it is, which
+    names the page."""
     requests: dict[tuple[str, str, str], dict] = {}
     for operation, actions in sorted(tagging.items()):
         name = operation.split(":", 1)[1]
         several = len(actions) > 1 and vendored_entry(operation) is None
-        for model in load_models(data, set(namespaces.get(namespace_of(operation), []))).values():
+        models = load_models(data, set(namespaces.get(namespace_of(operation), []))).values()
+        for model in models:
             for member in tag_members(model, name)[0]:
                 parameter = _steps(member["member"])[0]
                 questions = (["attaches"] if named_otherwise(member["member"]) else []) + (["eitherOf"] if several
@@ -726,13 +803,23 @@ def requests_for(tagging: dict[str, list[str]], namespaces: dict[str, list[str]]
                     requests.setdefault((operation, parameter, question), {
                         "operation": operation, "parameter": parameter, "question": question,
                         "uid": model["metadata"]["uid"]})
+        if operation not in request_tags:
+            continue
+        for model in models:
+            for listed in tag_key_members(model, name):
+                if not named_as_tag_keys(listed["member"]):
+                    parameter = _steps(listed["member"])[0]
+                    requests.setdefault((operation, parameter, "keys"), {
+                        "operation": operation, "parameter": parameter, "question": "keys",
+                        "uid": model["metadata"]["uid"]})
     return [requests[key] for key in sorted(requests)]
 
 
 def description_requests(documents: list[dict], data: Path) -> list[dict]:
     """What the API reference must say of the tag members of every operation this file reads (`requests_for`)."""
     _, covered, namespaces = covered_operations(documents, data)
-    return requests_for({operation: value["tagging"] for operation, value in covered.items()}, namespaces, data)
+    return requests_for({operation: value["tagging"] for operation, value in covered.items()}, namespaces, data,
+                        {operation for operation, value in covered.items() if value["requestTags"]})
 
 
 def description_problems(requests: list[dict]) -> list[str]:
@@ -765,7 +852,9 @@ def build(documents: list[dict], provenance: str, data: Path, botocore: str) -> 
     if keyed:
         raise ValueError("; ".join(keyed))
     stale = (description_problems(requests_for({operation: value["tagging"] for operation, value in covered.items()},
-                                               namespaces, data))
+                                               namespaces, data,
+                                               {operation for operation, value in covered.items()
+                                                if value["requestTags"]}))
              + query_name_problems(namespaces, data))
     if stale:
         raise ValueError("\n".join(stale))
@@ -861,9 +950,9 @@ def validate(document: dict) -> list[str]:
         if not OPERATION_RE.match(operation) or namespace_of(operation) not in namespaces:
             problems.append(f"{operation!r} is not an operation of a namespace the file reads")
             continue
-        kinds = [kind for kind in ("tags", "notRead") if kind in entry]
-        if len(kinds) != 1:
-            problems.append(f"{operation} is not exactly one of tags and notRead")
+        kinds = [kind for kind in ("tags", "tagKeys", "notRead") if kind in entry]
+        if not kinds or ("notRead" in kinds and len(kinds) > 1):
+            problems.append(f"{operation} is neither read for its tags or tag keys nor notRead, or is both")
             continue
         tagging = entry.get("tagging")
         if not isinstance(tagging, list) or not all(
@@ -874,7 +963,7 @@ def validate(document: dict) -> list[str]:
             problems.append(f"{operation} needs no tagging action and its own action takes no tags of the request")
             continue
         if (set(entry) - {"tagging", "createAction", "requestTags", "requestTagKeys", "anyResource", "anyTagging",
-                          kinds[0]}
+                          *kinds}
                 or entry.get("createAction", True) is not True or entry.get("requestTags", True) is not True
                 or entry.get("anyResource", True) is not True or entry.get("anyTagging", True) is not True):
             problems.append(f"{operation} carries an unknown field")
@@ -883,17 +972,29 @@ def validate(document: dict) -> list[str]:
                 "requestTagKeys" in entry and not entry.get("requestTags")):
             problems.append(f"{operation} reads the request's tags as {entry.get('requestTagKeys', [])}, not the keys "
                             f"REQUEST_TAG_KEY_SOURCES gives an operation whose own action takes them")
-        granted = (vendored_entry(operation) or {}).get("grantedOn") if kinds[0] == "tags" else None
+        granted = (vendored_entry(operation) or {}).get("grantedOn") if "tags" in kinds else None
         if entry.get("anyResource", False) != (granted == "*"):
             problems.append(f"{operation} is {'' if entry.get('anyResource') else 'not '}checked on any resource, "
                             f"while TAG_ACTION_SOURCES {'grants' if granted == '*' else 'does not grant'} its tagging "
                             f"actions on *")
-        either = vendored_either(operation) if kinds[0] == "tags" else None
+        either = vendored_either(operation) if "tags" in kinds else None
         given = either is not None and sorted(either) == sorted(tagging)
         if entry.get("anyTagging", False) != (len(tagging) > 1 and given):
             problems.append(f"{operation} is {'' if entry.get('anyTagging') else 'not '}let through on any one of its "
                             f"tagging actions, while its API reference ({TAG_MEMBER_DESCRIPTIONS.name}) "
                             f"{'gives' if given else 'does not give'} them as either of them")
+        if "tagKeys" in kinds:
+            if entry.get("requestTags") is not True:
+                problems.append(f"{operation} reads the keys of the tags it removes, though its own action takes no "
+                                f"tags of the request")
+            listed = entry["tagKeys"]
+            if not isinstance(listed, list) or not listed:
+                problems.append(f"{operation} reads no list of tag keys")
+                continue
+            for member in listed:
+                problems += _key_member_problems(operation, member)
+            if "tags" not in kinds:
+                continue
         if kinds[0] != "tags":
             if not isinstance(entry[kinds[0]], str) or not entry[kinds[0]]:
                 problems.append(f"{operation} gives no reason for {kinds[0]}")
@@ -935,12 +1036,29 @@ def _member_problems(operation: str, member: object) -> list[str]:
     return problems
 
 
+def _key_member_problems(operation: str, member: object) -> list[str]:
+    path = member.get("member") if isinstance(member, dict) else None
+    if not isinstance(path, str) or not re.match(r"^\w+\[\w*]$", path):
+        return [f"{operation} reads {member!r}, which is no path to a top-level list of tag keys"]
+    problems = []
+    query = member.get("query")
+    if query is not None and (not isinstance(query, str) or not re.match(r"^\w+\[\w*]$", query)):
+        problems.append(f"{operation}: the tag keys at {path} go by {query!r} in the Query protocol, which is no path")
+    if member.get("location", "querystring") != "querystring":
+        problems.append(f"{operation}: the tag keys at {path} are in {member.get('location')!r}, which this file does "
+                        f"not read")
+    if set(member) - {"member", "query", "location"}:
+        problems.append(f"{operation}: the tag keys at {path} carry an unknown field")
+    return problems
+
+
 def derive(document: dict, data: Path) -> list[str]:
     """Where the members the file gives differ from what botocore gives for the models it names, and where the vendored
     descriptions and Query names were fetched for other members or clients than the file's operations need."""
     problems: list[str] = (description_problems(requests_for(
         {operation: entry["tagging"] for operation, entry in document["operations"].items()}, document["namespaces"],
-        data)) + query_name_problems(document["namespaces"], data))
+        data, {operation for operation, entry in document["operations"].items() if entry.get("requestTags")}))
+        + query_name_problems(document["namespaces"], data))
     for operation, entry in document["operations"].items():
         models = load_models(data, set(document["namespaces"][namespace_of(operation)]))
         upstream = {"tagging": entry["tagging"], "createAction": entry.get("createAction", False),

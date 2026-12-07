@@ -13,6 +13,9 @@ answers both, in the member's own description:
   from this IPAM pool", CreateSecurityProfile's `AllowedAccessControlTags` "The list of tags that a security profile
   uses to restrict access to resources", and CreateAcmeEndpoint's `CertificateTags` "Tags to apply to certificates
   issued through this ACME endpoint."
+- Whether a list of strings named other than a bare tag-keys name (`Keys`, `TagsToRemove`), in the request of an
+  operation carrying no tags, lists the keys of the tags the operation removes. Glue's UntagResource `TagsToRemove`
+  says "Tags to remove from this resource."
 - Which of several tagging actions the Service Reference lists for an operation the tags it carries need. CreateLogGroup's
   `tags` says: "To assign tags when you create a log group, you must have either the logs:TagResource or logs:TagLogGroup
   permission."
@@ -25,6 +28,8 @@ description that answers the question, as it stands:
 
 - a first sentence saying the tags go to what the operation makes (`ATTACHES_RE`), or saying they are tags of
   something else (`OTHER_RES`). A description saying neither is refused, so new wording fails rather than guessing.
+- a first sentence saying the list holds the keys of the tags the operation removes (`KEYS_RES`), or something else
+  (`OTHER_KEYS_RES`), refused when it says neither.
 - a sentence saying the tags need either of two tagging actions (`EITHER_RE`). A member none of whose sentences says
   it gives nothing, and the generator refuses the operation until a page does.
 
@@ -62,6 +67,22 @@ OTHER_RES = (
     re.compile(r"^The list of tags that an? [\w ]+ uses to restrict access to \S"),
     re.compile(r"^Tags to apply to [\w ]+ issued through this \S"),
     re.compile(r"^The [\w -]+ tags on which to filter\.$"),
+)
+# A description whose first sentence lists the keys of the tags the operation removes.
+KEYS_RES = (
+    re.compile(r"^(?:A list of |The )?tag keys(?:\.$| to remove\.$| that are associated with the resource \S| associated "
+               r"with tags that need to be removed from \S)"),
+    re.compile(r"^(?:Specifies the|The) keys (?:in|of) the tags (?:that you want to remove|to be removed)\.$"),
+    re.compile(r"^The key that's associated with the tag\.$"),
+    re.compile(r"^Tags to remove from this \w+\.$"),
+)
+# A description whose first sentence lists something other than tag keys.
+OTHER_KEYS_RES = (
+    re.compile(r"^A list of request parameters whose values [\w ]+ caches\.$"),
+    re.compile(r"^The list of resources that an? [\w ]+ applies tag restrictions to in [\w ]+\.$"),
+    re.compile(r"^A list of public keys to be used by [\w ]+ for authentication\.$"),
+    re.compile(r"^A list of tags keys that [\w ]+ copy to [\w ]+\.$"),
+    re.compile(r"^A list of keys for session tags that you want to set as transitive\.$"),
 )
 # A sentence saying the tags a create carries need either of two tagging actions.
 EITHER_RE = re.compile(r"^To assign tags when you create an? (?P<resource>[\w ]+), you must have either the "
@@ -121,6 +142,14 @@ def answer(request: dict, page: str) -> dict | None:
     if not described:
         raise ValueError(f"{url} describes no parameter {parameter}")
     head = {"operation": operation, "parameter": parameter, "page": url}
+    if request["question"] == "keys":
+        first = sentences(described[0])[0] if described[0] else ""
+        if any(pattern.match(first) for pattern in KEYS_RES):
+            return {**head, "keys": True, "sentence": first}
+        if any(pattern.match(first) for pattern in OTHER_KEYS_RES):
+            return {**head, "keys": False, "sentence": first}
+        raise ValueError(f"{url} says neither that {parameter} lists the keys of the tags {operation} removes nor that "
+                         f"it lists something else: {first!r}")
     if request["question"] == "attaches":
         first = sentences(described[0])[0] if described[0] else ""
         if ATTACHES_RE.match(first):
@@ -141,26 +170,28 @@ def answer(request: dict, page: str) -> dict | None:
 def build(requests: list[dict], fetch) -> dict:
     """The answers of every request, each page read once."""
     pages: dict[str, str] = {}
-    members, tagging = [], []
+    answers: dict[str, list[dict]] = {"attaches": [], "keys": [], "eitherOf": []}
     for request in sorted(requests, key=lambda item: (item["operation"], item["parameter"], item["question"])):
         if request["page"] not in pages:
             pages[request["page"]] = fetch(request["page"])
         found = answer(request, pages[request["page"]])
         if found is not None:
-            (members if request["question"] == "attaches" else tagging).append(found)
+            answers[request["question"]].append(found)
     return {
         "_source": {
             "pages": sorted(pages),
             "fetcher": str(Path(__file__).resolve().relative_to(REPO_ROOT)),
             "retrieved": datetime.now(timezone.utc).strftime("%Y-%m-%d"),
             "note": "The sentence of each tag member's API reference description saying whether it holds the tags "
-                    "of what the operation makes, or which tagging actions the tags need, copied as it stands.",
+                    "of what the operation makes, whether it lists the keys of the tags the operation removes, or "
+                    "which tagging actions the tags need, copied as it stands.",
         },
         "requests": [{key: request[key] for key in ("operation", "parameter", "question", "page")}
                      for request in sorted(requests, key=lambda item: (item["operation"], item["parameter"],
                                                                        item["question"]))],
-        "members": members,
-        "tagging": tagging,
+        "members": answers["attaches"],
+        "keys": answers["keys"],
+        "tagging": answers["eitherOf"],
     }
 
 
@@ -221,8 +252,8 @@ def main(argv: list[str] | None = None, fetch=fetch_url) -> int:
         print(f"error: could not read the API reference ({e})", file=sys.stderr)
         return 2
     OUTPUT.write_text(json.dumps(built, indent=2) + "\n", encoding="utf-8")
-    print(f"wrote {OUTPUT.relative_to(REPO_ROOT)} ({len(built['members'])} member(s), {len(built['tagging'])} "
-          f"operation(s) needing either of two tagging actions)")
+    print(f"wrote {OUTPUT.relative_to(REPO_ROOT)} ({len(built['members'])} member(s), {len(built['keys'])} list(s) of "
+          f"tag keys, {len(built['tagging'])} operation(s) needing either of two tagging actions)")
     return 0
 
 

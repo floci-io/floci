@@ -7,6 +7,9 @@ import io.floci.aws.core.common.TagOnCreateMembers.Member;
 import io.floci.aws.testing.MockQueryRequests;
 import jakarta.ws.rs.container.ContainerRequestContext;
 import jakarta.ws.rs.core.MediaType;
+import jakarta.ws.rs.core.MultivaluedHashMap;
+import jakarta.ws.rs.core.MultivaluedMap;
+import jakarta.ws.rs.core.UriInfo;
 import org.junit.jupiter.api.DynamicTest;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.TestFactory;
@@ -135,6 +138,39 @@ class TagOnCreateMembersTest {
         assertTrue(parsed.requestTags());
     }
 
+    /**
+     * An operation whose request carries no tags while its own action takes them is read for the keys of the tags it
+     * removes: SQS's UntagQueue lists them as {@code TagKeys}, which its Query form names {@code TagKey}, and Lambda's
+     * UntagResource in its query string.
+     */
+    @Test
+    void anOperationRemovingTagsIsReadForTheKeysItLists() throws Exception {
+        Entry queue = TagOnCreateMembers.of("sqs:UntagQueue");
+        assertEquals(List.of(), queue.tagging());
+        assertTrue(queue.requestTags());
+        assertEquals(List.of(), queue.members());
+        assertEquals(new Step("TagKeys", Into.LIST, ""), queue.tagKeys().getFirst().step());
+        assertEquals(new Step("TagKey", Into.LIST, ""), queue.tagKeys().getFirst().queryStep());
+        assertFalse(queue.tagKeys().getFirst().inQueryString());
+        TagOnCreateMembers.KeyList lambda = TagOnCreateMembers.of("lambda:UntagResource").tagKeys().getFirst();
+        assertEquals(new Step("tagKeys", Into.LIST, ""), lambda.step());
+        assertTrue(lambda.inQueryString());
+        assertEquals(List.of(), TagOnCreateMembers.of("sqs:TagQueue").tagKeys());
+    }
+
+    @Test
+    void aMalformedListOfTagKeysFailsToLoad() {
+        // The keys of the tags removed are read for an operation whose own action takes them.
+        assertThrows(IllegalStateException.class, () -> parse("{\"operations\":{\"a:B\":{\"tagging\":[],"
+                + "\"tagKeys\":[{\"member\":\"TagKeys[]\"}]}}}"));
+        for (String list : List.of("{\"member\":\"TagKeys\"}", "{\"member\":\"Tags{}\"}",
+                "{\"member\":\"Specs[].TagKeys[]\"}", "{\"member\":\"TagKeys[]\",\"location\":\"header\"}",
+                "{\"member\":\"TagKeys[]\",\"query\":\"TagKey{}\"}")) {
+            assertThrows(IllegalStateException.class, () -> parse("{\"operations\":{\"a:B\":{\"tagging\":[],"
+                    + "\"requestTags\":true,\"tagKeys\":[" + list + "]}}}"), list);
+        }
+    }
+
     @Test
     void aMalformedTableFailsToLoad() {
         assertThrows(IllegalStateException.class, () -> parse("{\"operations\":{}}"));
@@ -186,6 +222,27 @@ class TagOnCreateMembersTest {
                                         TagOnCreate.of(operation.getKey(), form(formBody(operation.getKey(), member)))))));
     }
 
+    /** Each list of tag keys, as the SDK sends it: in a body or the query string, and in a Query form. */
+    @TestFactory
+    Stream<DynamicTest> everyListOfTagKeysOfTheTableIsRead() {
+        return TagOnCreateMembers.table().entries().entrySet().stream()
+                .flatMap(operation -> operation.getValue().tagKeys().stream().map(list -> DynamicTest.dynamicTest(
+                        operation.getKey() + " " + list.path(), () -> {
+                            Entry entry = operation.getValue();
+                            Optional<TagOnCreate.Tagging> expected = Optional.of(new TagOnCreate.Tagging(
+                                    entry.tagging(), List.of(), List.of(), entry.createAction(), entry.requestTags(),
+                                    entry.requestTagKeys(), entry.anyResource(), entry.anyTagging(),
+                                    List.of(List.of("team", "env"))));
+                            String name = list.step().name();
+                            assertEquals(expected, TagOnCreate.of(operation.getKey(), list.inQueryString()
+                                    ? query(name, "team", "env") : json("{\"" + name + "\":[\"team\",\"env\"]}")));
+                            String prefix = list.queryStep().name() + "."
+                                    + (list.queryStep().key().isEmpty() ? "member" : list.queryStep().key());
+                            assertEquals(expected, TagOnCreate.of(operation.getKey(),
+                                    form(prefix + ".1=team&" + prefix + ".2=env")));
+                        })));
+    }
+
     @TestFactory
     Stream<DynamicTest> aRequestCarryingNoTagsNeedsNoTaggingAction() {
         return TagOnCreateMembers.table().entries().keySet().stream().map(operation -> DynamicTest.dynamicTest(
@@ -195,7 +252,7 @@ class TagOnCreateMembersTest {
     private static Optional<TagOnCreate.Tagging> expected(Entry entry, Member member) {
         return Optional.of(new TagOnCreate.Tagging(entry.tagging(), List.of(new TagOnCreate.TagSet(
                 member.resourceType() == null ? null : "thing", Map.of("team", "blue"))), List.of(), entry.createAction(),
-                entry.requestTags(), entry.requestTagKeys(), entry.anyResource(), entry.anyTagging()));
+                entry.requestTags(), entry.requestTagKeys(), entry.anyResource(), entry.anyTagging(), List.of()));
     }
 
     /**
@@ -275,6 +332,17 @@ class TagOnCreateMembersTest {
 
     private static ContainerRequestContext form(String body) {
         return MockQueryRequests.postedToRoot(request("application/x-www-form-urlencoded", body));
+    }
+
+    /** A request with no body naming {@code values} under {@code parameter} in its query string. */
+    private static ContainerRequestContext query(String parameter, String... values) {
+        ContainerRequestContext request = request("application/json", "");
+        UriInfo uri = mock(UriInfo.class);
+        MultivaluedMap<String, String> parameters = new MultivaluedHashMap<>();
+        parameters.put(parameter, List.of(values));
+        when(uri.getQueryParameters()).thenReturn(parameters);
+        when(request.getUriInfo()).thenReturn(uri);
+        return request;
     }
 
     private static ContainerRequestContext request(String mediaType, String body) {
