@@ -46,6 +46,7 @@ import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
@@ -538,6 +539,68 @@ class EventBridgeV2QueueRetryTest {
         assertEquals(SqsService.computeMessageSize(delivered.get(0).body(), attributes), size.getValue());
     }
 
+    @Test
+    void rawBytesOfTwoLargeEvents_areSentInTwoBatchesThatEachFitTheLimit() {
+        subscribe(null, "{\"MaxRetryAttempts\":0}");
+
+        putRaw(rawBytes(500_000), rawBytes(500_000));
+
+        ArgumentCaptor<Integer> sizes = ArgumentCaptor.forClass(Integer.class);
+        verify(sqsService, times(2)).validateBatchPayloadSize(any(), any(), sizes.capture());
+        assertEquals(List.of(666_668, 666_668), sizes.getAllValues());
+        assertEquals(2, delivered.size());
+    }
+
+    @Test
+    void rawBytesThatFitTogether_stayInOneBatch() {
+        subscribe(null, "{\"MaxRetryAttempts\":0}");
+
+        putRaw(rawBytes(200_000), rawBytes(200_000), rawBytes(200_000));
+
+        ArgumentCaptor<Integer> sizes = ArgumentCaptor.forClass(Integer.class);
+        verify(sqsService).validateBatchPayloadSize(any(), any(), sizes.capture());
+        assertEquals(List.of(3 * 266_668), sizes.getAllValues());
+        assertEquals(3, delivered.size());
+    }
+
+    @Test
+    void rawEventOverTheLimitAlone_staysABatchOfItsOwn() {
+        subscribe(null, "{\"MaxRetryAttempts\":0}");
+
+        putRaw(rawBytes(100_000), rawBytes(800_000), rawBytes(100_000));
+
+        ArgumentCaptor<Integer> sizes = ArgumentCaptor.forClass(Integer.class);
+        verify(sqsService, times(3)).validateBatchPayloadSize(any(), any(), sizes.capture());
+        assertEquals(List.of(133_336, 1_066_668, 133_336), sizes.getAllValues());
+    }
+
+    @Test
+    void emptyBody_isRefusedWithEmptyValueAndTheOtherEntriesAreStillSent() {
+        subscribe(null, "{\"MaxRetryAttempts\":0}");
+
+        putRaw(rawBytes(3), rawBytes(0), rawBytes(6));
+
+        awaitDeadLetters(1);
+        assertEquals(List.of("bytes4", "bytes8"), deliveredMarkers());
+        assertEquals("PARTIAL_BATCH_FAILURE", record(0).path("errorCode").asString());
+        assertEquals("The target rejected one or more batch entries. Target error codes: EmptyValue.",
+                record(0).path("errorMessage").asString());
+    }
+
+    private void putRaw(ObjectNode... entries) {
+        ObjectNode request = MAPPER.createObjectNode();
+        request.put("EventBusArn", bus);
+        ArrayNode array = request.putArray("Entries");
+        for (ObjectNode entry : entries) {
+            array.add(entry);
+        }
+        service.putRawEvents(request, REGION);
+    }
+
+    private static ObjectNode rawBytes(int length) {
+        return RawEntries.of(new byte[length], "application/octet-stream");
+    }
+
     private void assertCancelledDuringFirstAttempt(String type, String retryPolicy, String batchConfiguration,
                                                    boolean clear) throws Exception {
         refusedMarkers.add("one");
@@ -727,7 +790,7 @@ class EventBridgeV2QueueRetryTest {
     }
 
     private static String marker(String body) {
-        return json(body).path("detail").path("n").asString();
+        return body.startsWith("{") ? json(body).path("detail").path("n").asString() : "bytes" + body.length();
     }
 
     private static JsonNode json(String value) {

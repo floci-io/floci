@@ -15,7 +15,7 @@ MODEL = Path("eventbridgev2/2025-05-15")
 OUTPUT = request_shapes.REPO_ROOT / "src/main/resources/aws/eventbridgev2-request-shapes.json"
 
 OPERATIONS = ("CreateEventSource", "DeleteEventSource", "DescribeEventSource", "ListEventSources",
-              "ListTagsForResource", "PutEvents", "RevokeResource", "RotateWebhookCredentials",
+              "ListTagsForResource", "PutEvents", "PutRawEvents", "RevokeResource", "RotateWebhookCredentials",
               "TagResource", "UntagResource", "UpdateEventSource")
 
 # The order AWS lists the values of a violated enum in. It follows no rule, so each is measured.
@@ -87,7 +87,9 @@ def reachable(model: dict, operations: tuple[str, ...]) -> set[str]:
 
 def prepare(model: dict) -> dict:
     """The model with each vendored enum's values and each structure's members in the order AWS answers in."""
-    request_shapes.drop_blob_and_timestamp_members(model)
+    request_shapes.drop_timestamp_members(model)
+    # AWS quotes the metadata map in full in a violation, though the model marks its values sensitive.
+    model["shapes"].get("EventMetadataValue", {}).pop("sensitive", None)
     for name in sorted(reachable(model, OPERATIONS)):
         shape = model["shapes"][name]
         if "enum" in shape:

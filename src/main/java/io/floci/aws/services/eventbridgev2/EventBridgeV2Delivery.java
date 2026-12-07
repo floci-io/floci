@@ -71,10 +71,11 @@ public class EventBridgeV2Delivery {
     }
 
     /** The failure of an attempt already made, when the batch is handed to a worker to retry it. */
-    record QueueBatch(SubscriberV2 subscriber, List<PublishedEvent> published, Failure failure) implements Batch {
+    record QueueBatch(SubscriberV2 subscriber, List<PublishedEvent> published, List<QueueMessage> messages,
+                      Failure failure) implements Batch {
 
         QueueBatch withFailure(Failure failed) {
-            return new QueueBatch(subscriber, published, failed);
+            return new QueueBatch(subscriber, published, messages, failed);
         }
     }
 
@@ -88,11 +89,13 @@ public class EventBridgeV2Delivery {
         }
     }
 
-    private record QueueAttribute(String name, String dataType, String stringValue, String binaryValue) {
+    record QueueAttribute(String name, String dataType, String stringValue, String binaryValue) {
     }
 
-    private record QueueEntry(String body, Integer delaySeconds, String groupId, String deduplicationId,
-                              List<QueueAttribute> attributes) {
+    record QueueMessage(String body, List<QueueAttribute> attributes, int size) {
+    }
+
+    private record QueueEntry(QueueMessage message, Integer delaySeconds, String groupId, String deduplicationId) {
     }
 
     @FunctionalInterface
@@ -132,12 +135,33 @@ public class EventBridgeV2Delivery {
         }
         int maxBatchSize = maxBatchSize(subscriber);
         List<Batch> batches = new ArrayList<>();
-        for (int from = 0; from < events.size(); from += maxBatchSize) {
-            List<PublishedEvent> published = new ArrayList<>(
-                    events.subList(from, Math.min(events.size(), from + maxBatchSize)));
-            batches.add(new QueueBatch(subscriber, published, null));
+        QueueBatch current = null;
+        long batchSize = 0;
+        for (PublishedEvent event : events) {
+            QueueMessage message = queueMessage(subscriber, event);
+            if (current == null || current.published().size() >= maxBatchSize
+                    || batchSize + message.size() > SqsService.AWS_MAXIMUM_MESSAGE_SIZE) {
+                current = new QueueBatch(subscriber, new ArrayList<>(), new ArrayList<>(), null);
+                batches.add(current);
+                batchSize = 0;
+            }
+            current.published().add(event);
+            current.messages().add(message);
+            batchSize += message.size();
         }
         return batches;
+    }
+
+    private static QueueMessage queueMessage(SubscriberV2 subscriber, PublishedEvent event) {
+        String body = body(subscriber, event);
+        List<QueueAttribute> attributes = queueAttributes(
+                subscriber.getInvokeConfiguration().path("SqsParameters").path("MessageAttributes"), event);
+        int size = SqsService.computeMessageSize(body, null);
+        for (QueueAttribute attribute : attributes) {
+            size += SqsService.messageAttributeSize(attribute.name(), attribute.dataType(),
+                    attribute.stringValue(), attribute.binaryValue());
+        }
+        return new QueueMessage(body, attributes, size);
     }
 
     private static int maxBatchSize(SubscriberV2 subscriber) {
@@ -169,7 +193,7 @@ public class EventBridgeV2Delivery {
                         JsonNodeFactory.instance.arrayNode(), maxBatchSize == 1, new ArrayList<>());
                 batches.add(current);
             }
-            current.events().add(withMetadata ? event.withMetadata() : event.data());
+            current.events().add(withMetadata ? event.withMetadata() : event.rawElement());
             current.published().add(event);
         }
         return batches;
@@ -433,15 +457,14 @@ public class EventBridgeV2Delivery {
     }
 
     private List<QueueEntry> queueEntries(QueueBatch batch) {
-        SubscriberV2 subscriber = batch.subscriber();
-        JsonNode parameters = subscriber.getInvokeConfiguration().path("SqsParameters");
+        JsonNode parameters = batch.subscriber().getInvokeConfiguration().path("SqsParameters");
         List<QueueEntry> entries = new ArrayList<>();
-        for (PublishedEvent event : batch.published()) {
+        for (int i = 0; i < batch.published().size(); i++) {
+            PublishedEvent event = batch.published().get(i);
             String delay = optionalParameter(parameters, "DelaySeconds", event);
-            entries.add(new QueueEntry(body(subscriber, event), delay == null ? null : delaySeconds(delay),
+            entries.add(new QueueEntry(batch.messages().get(i), delay == null ? null : delaySeconds(delay),
                     optionalParameter(parameters, "MessageGroupId", event),
-                    optionalParameter(parameters, "MessageDeduplicationId", event),
-                    queueAttributes(parameters.path("MessageAttributes"), event)));
+                    optionalParameter(parameters, "MessageDeduplicationId", event)));
         }
         return entries;
     }
@@ -467,13 +490,17 @@ public class EventBridgeV2Delivery {
         }
         Set<String> refused = new LinkedHashSet<>();
         for (QueueEntry entry : entries) {
+            if (entry.message().body().isEmpty()) {
+                refused.add("EmptyValue");
+                continue;
+            }
             try {
                 Map<String, MessageAttributeValue> attributes = new LinkedHashMap<>();
-                for (QueueAttribute attribute : entry.attributes()) {
+                for (QueueAttribute attribute : entry.message().attributes()) {
                     attributes.put(attribute.name(), SqsService.messageAttributeValue(attribute.name(),
                             attribute.dataType(), attribute.stringValue(), attribute.binaryValue()));
                 }
-                sqsService.sendMessage(queueUrl, entry.body(), entry.delaySeconds(), entry.groupId(),
+                sqsService.sendMessage(queueUrl, entry.message().body(), entry.delaySeconds(), entry.groupId(),
                         entry.deduplicationId(), attributes.isEmpty() ? null : attributes, queue.region());
             } catch (AwsException e) {
                 refused.add(e.getErrorCode());
@@ -493,11 +520,7 @@ public class EventBridgeV2Delivery {
         int totalSize = 0;
         List<Integer> delays = new ArrayList<>();
         for (QueueEntry entry : entries) {
-            totalSize += SqsService.computeMessageSize(entry.body(), null);
-            for (QueueAttribute attribute : entry.attributes()) {
-                totalSize += SqsService.messageAttributeSize(attribute.name(), attribute.dataType(),
-                        attribute.stringValue(), attribute.binaryValue());
-            }
+            totalSize += entry.message().size();
             delays.add(entry.delaySeconds());
         }
         sqsService.validateBatchPayloadSize(queueUrl, queue.region(), totalSize);

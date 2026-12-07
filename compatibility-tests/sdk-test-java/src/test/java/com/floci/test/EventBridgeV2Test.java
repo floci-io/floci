@@ -3,11 +3,13 @@ package com.floci.test;
 import org.jboss.logging.Logger;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
+import software.amazon.awssdk.core.SdkBytes;
 import software.amazon.awssdk.services.eventbridgev2.EventBridgeV2Client;
 import software.amazon.awssdk.services.eventbridgev2.model.BusState;
 import software.amazon.awssdk.services.eventbridgev2.model.CreateEventBusResponse;
 import software.amazon.awssdk.services.eventbridgev2.model.FilterScope;
 import software.amazon.awssdk.services.eventbridgev2.model.InvalidInputException;
+import software.amazon.awssdk.services.eventbridgev2.model.PutRawEventsResponse;
 import software.amazon.awssdk.services.eventbridgev2.model.ResourceAlreadyExistsException;
 import software.amazon.awssdk.services.sqs.SqsClient;
 import software.amazon.awssdk.services.sqs.model.Message;
@@ -88,6 +90,39 @@ class EventBridgeV2Test {
                         .maxNumberOfMessages(10).waitTimeSeconds(2)).messages();
                 assertThat(messages).hasSize(1);
                 assertThat(messages.get(0).body()).contains("\"total\":750").contains("\"detail-type\":\"Order Placed\"");            } finally {
+                events.deleteSubscriber(request -> request.subscriberArn(subscriber));
+                events.deleteEventBus(request -> request.eventBusArn(bus));
+                sqs.deleteQueue(request -> request.queueUrl(queueUrl));
+            }
+        }
+    }
+
+    @Test
+    @DisplayName("PutRawEvents delivers JSON as sent and bytes as Base64 to an SQS queue")
+    void putRawEventsDeliversToSqs() {
+        assumeFalse(TestFixtures.isRealAws(), "Needs a delivery role with sqs:SendMessage on real AWS");
+        String suffix = TestFixtures.uniqueName("busv2-raw");
+        try (EventBridgeV2Client events = TestFixtures.eventBridgeV2Client();
+             SqsClient sqs = TestFixtures.sqsClient()) {
+            String queueUrl = sqs.createQueue(request -> request.queueName(suffix)).queueUrl();
+            String queueArn = sqs.getQueueAttributes(request -> request.queueUrl(queueUrl)
+                    .attributeNames(QueueAttributeName.QUEUE_ARN)).attributes().get(QueueAttributeName.QUEUE_ARN);
+            String bus = events.createEventBus(request -> request.name(suffix)).eventBusArn();
+            String subscriber = events.createSubscriber(request -> request.name("raw").eventBusArn(bus)
+                    .invokeConfiguration(invoke -> invoke.targetArn(queueArn)
+                            .roleArn("arn:aws:iam::000000000000:role/EventBusDelivery"))).subscriberArn();
+            try {
+                PutRawEventsResponse response = events.putRawEvents(request -> request.eventBusArn(bus).entries(
+                        entry -> entry.data(SdkBytes.fromUtf8String("{\"n\":1.50}"))
+                                .systemMetadata(system -> system.contentType("application/json")),
+                        entry -> entry.data(SdkBytes.fromByteArray(new byte[] {1, 2, 3}))
+                                .systemMetadata(system -> system.contentType("application/octet-stream"))));
+
+                assertThat(response.failedEntryCount()).isZero();
+                List<Message> messages = sqs.receiveMessage(request -> request.queueUrl(queueUrl)
+                        .maxNumberOfMessages(10).waitTimeSeconds(2)).messages();
+                assertThat(messages).extracting(Message::body).containsExactlyInAnyOrder("{\"n\":1.50}", "AQID");
+            } finally {
                 events.deleteSubscriber(request -> request.subscriberArn(subscriber));
                 events.deleteEventBus(request -> request.eventBusArn(bus));
                 sqs.deleteQueue(request -> request.queueUrl(queueUrl));

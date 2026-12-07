@@ -191,11 +191,23 @@ def drop_blob_and_timestamp_members(model: dict) -> dict:
     `RequestConstraintCheck` parses neither wire type, so a present value is left to the service's
     handler. The structure still lists a dropped member as required, so a request without it is refused.
     """
+    return drop_members_of_types(model, {"blob", "timestamp"})
+
+
+def drop_timestamp_members(model: dict) -> dict:
+    """The model, with every structure member whose shape is a timestamp dropped and blobs kept.
+
+    `RequestConstraintCheck` checks that a blob is a binary value and nothing more.
+    """
+    return drop_members_of_types(model, {"timestamp"})
+
+
+def drop_members_of_types(model: dict, types: set[str]) -> dict:
     for shape in model["shapes"].values():
         if shape["type"] != "structure":
             continue
         for member, spec in list(shape.get("members", {}).items()):
-            if model["shapes"][spec["shape"]]["type"] in {"blob", "timestamp"}:
+            if model["shapes"][spec["shape"]]["type"] in types:
                 del shape["members"][member]
     return model
 

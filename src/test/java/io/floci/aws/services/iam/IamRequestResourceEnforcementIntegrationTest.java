@@ -562,6 +562,13 @@ class IamRequestResourceEnforcementIntegrationTest {
         refusedEventsV2(eventsV2(user, "PutEvents", putEventsV2(bus)), "events:PutEvents");
         eventsV2(user, "PutEvents", putEventsV2(other)).statusCode(200);
 
+        user.policy(allowOn("events:PutRawEvents", bus));
+        eventsV2(user, "PutRawEvents", putRawEventsV2(bus)).statusCode(200).body(not(containsString("ErrorCode")));
+        refusedEventsV2(eventsV2(user, "PutRawEvents", putRawEventsV2(other)), "events:PutRawEvents");
+        refusedEventsV2(eventsV2(user, "PutEvents", putEventsV2(bus)), "events:PutEvents");
+        user.policy(allowOn("events:PutEvents", bus));
+        refusedEventsV2(eventsV2(user, "PutRawEvents", putRawEventsV2(bus)), "events:PutRawEvents");
+
         String subscriber = EVENTS + "subscriber/res-v2-sub/" + suffix();
         user.policy(allowOn("events:DescribeSubscriber", subscriber));
         eventsV2(user, "DescribeSubscriber", Map.of("SubscriberArn", subscriber)).statusCode(404)
@@ -4711,6 +4718,12 @@ class IamRequestResourceEnforcementIntegrationTest {
     private static Map<String, Object> putEventsV2(String bus) {
         return Map.of("EventBusArn", bus, "Entries", List.of(Map.of("Source", "res.test", "DetailType", "t",
                 "Detail", "{}")));
+    }
+
+    /** One JSON event published raw to the EventBridge V2 bus. */
+    private static Map<String, Object> putRawEventsV2(String bus) {
+        return Map.of("EventBusArn", bus, "Entries", List.of(Map.of("Data", "{}".getBytes(StandardCharsets.UTF_8),
+                "SystemMetadata", Map.of("ContentType", "application/json"))));
     }
 
     private static ValidatableResponse eventsV2(User user, String operation, Map<String, ?> body) throws IOException {

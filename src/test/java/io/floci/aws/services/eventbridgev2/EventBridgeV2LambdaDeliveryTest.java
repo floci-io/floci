@@ -23,7 +23,9 @@ import org.mockito.ArgumentCaptor;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 import tools.jackson.databind.node.JsonNodeFactory;
+import tools.jackson.databind.node.NullNode;
 import tools.jackson.databind.node.ObjectNode;
+import tools.jackson.databind.node.StringNode;
 
 import java.nio.charset.StandardCharsets;
 import java.time.Clock;
@@ -31,6 +33,7 @@ import java.time.Instant;
 import java.time.ZoneOffset;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
@@ -623,6 +626,77 @@ class EventBridgeV2LambdaDeliveryTest {
 
         awaitInvocations(40);
         assertEquals(1, highest.get());
+    }
+
+    @Test
+    void deliver_raw_keepsTheTextOfARawJsonEventAsSent() {
+        List<EventBridgeV2Delivery.LambdaBatch> batches = deliver(lambdaSubscriber("", null),
+                List.of(rawEvent("{\"n\":1.50}", "application/json", "{\"n\":1.50}"),
+                        rawEvent("[1.50 , 2]", "application/json", "[1.50 , 2]")));
+
+        assertEquals(List.of("[{\"n\":1.50},[1.50 , 2]]"), eventsOf(batches));
+    }
+
+    @Test
+    void deliver_raw_aSingleEventOfMaxBatchSizeOneIsSentAlone() {
+        SubscriberV2 subscriber = lambdaSubscriber(",\"LambdaParameters\":{}", null);
+        subscriber.setBatchConfiguration(json("{\"MaxBatchSize\":1}"));
+
+        List<EventBridgeV2Delivery.LambdaBatch> batches = deliver(subscriber,
+                List.of(rawEvent("{\"n\":1.50}", "application/json", "{\"n\":1.50}")));
+        invokeAll(batches);
+
+        assertEquals("{\"n\":1.50}", batches.getFirst().payload().toString());
+        assertEquals(List.of("{\"n\":1.50}"), payloads(1));
+    }
+
+    @Test
+    void deliver_raw_theRawTextReachesTheFunctionInTheArray() {
+        invokeAll(deliver(lambdaSubscriber("", null), List.of(rawEvent("{\"n\":1.50}", "application/json",
+                "{\"n\":1.50}"))));
+
+        assertEquals(List.of("[{\"n\":1.50}]"), payloads(1));
+    }
+
+    @Test
+    void deliver_raw_aWebhookEventKeepsTheTextOfItsBody() {
+        PublishedEvent event = WebhookEvents.event(json("{\"e\":100.0}"), "{ \"e\" : 1e2 }".getBytes(
+                StandardCharsets.UTF_8), Map.of(), "g", Instant.parse("2026-12-07T00:00:00Z"), "id", "1");
+
+        assertEquals(List.of("[{ \"e\" : 1e2 }]"), eventsOf(deliver(lambdaSubscriber("", null), List.of(event))));
+    }
+
+    @Test
+    void deliver_raw_bytesAreAJsonStringOfTheirBase64TextAndEmptyBytesAnEmptyString() {
+        List<EventBridgeV2Delivery.LambdaBatch> batches = deliver(lambdaSubscriber("", null),
+                List.of(rawEvent("", "application/octet-stream", "AQID"),
+                        rawEvent("", "application/octet-stream", "")));
+
+        assertEquals(List.of("[\"AQID\",\"\"]"), eventsOf(batches));
+    }
+
+    @Test
+    void deliver_withMetadata_aRawJsonEventIsWrittenAsParsedAndBytesAsBase64OrNull() {
+        SubscriberV2 subscriber = lambdaSubscriber("", "WITH_METADATA");
+        PublishedEvent json = rawEvent("{\"n\":1.5}", "application/json", "{\"n\":1.50}");
+        PublishedEvent bytes = rawEvent("", "application/octet-stream", "AQID");
+        PublishedEvent empty = rawEvent("", "application/octet-stream", "");
+
+        List<String> events = eventsOf(deliver(subscriber, List.of(json, bytes, empty)));
+
+        assertEquals(1, events.size());
+        assertTrue(events.getFirst().startsWith("[{\"Data\":{\"n\":1.5},"), events.getFirst());
+        assertTrue(events.getFirst().contains("{\"Data\":\"AQID\","), events.getFirst());
+        assertTrue(events.getFirst().contains("{\"Data\":null,"), events.getFirst());
+    }
+
+    private static PublishedEvent rawEvent(String data, String contentType, String rawData) {
+        ObjectNode system = JsonNodeFactory.instance.objectNode();
+        system.put("ContentType", contentType);
+        system.put("aws:SequenceNumber", "1");
+        JsonNode node = "application/json".equals(contentType) ? json(data)
+                : rawData.isEmpty() ? NullNode.getInstance() : StringNode.valueOf(rawData);
+        return new PublishedEvent(node, JsonNodeFactory.instance.objectNode(), system, rawData);
     }
 
     private CountDownLatch blockInvocations() {

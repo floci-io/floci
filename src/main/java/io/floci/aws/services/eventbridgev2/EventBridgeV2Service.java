@@ -4,6 +4,7 @@ import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.AwsJsonTimestamp;
+import io.floci.aws.core.common.AwsRegions;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.PaginatedResult;
@@ -46,6 +47,7 @@ import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ConcurrentMap;
+import java.util.function.BiFunction;
 import java.util.function.Consumer;
 import java.util.function.Function;
 import java.util.function.Supplier;
@@ -102,7 +104,7 @@ public class EventBridgeV2Service implements Resettable {
             new ConcurrentHashMap<>();
     private final Object invocationsLock = new Object();
     private final WebhookDeduplication serviceEventDeduplication;
-    private final DeduplicationWindow<DeduplicationKey, PutEventsResult> putEventsDeduplication;
+    private final DeduplicationWindow<EventIds, PutEventsResult> putEventsDeduplication;
 
     @Inject
     public EventBridgeV2Service(StorageFactory storageFactory, RegionResolver regionResolver,
@@ -731,9 +733,6 @@ public class EventBridgeV2Service implements Resettable {
         }
     }
 
-    private record DeduplicationKey(String eventGroupId, String deduplicationId) {
-    }
-
     /**
      * Accepts each entry as an event in the EventBridge envelope and delivers it to every running subscriber of the
      * bus whose filters it matches. An entry without {@code Detail}, or with one that is not a JSON object, is
@@ -748,11 +747,100 @@ public class EventBridgeV2Service implements Resettable {
         }
         EventBridgeV2RequestShapes.check("PutEvents", request);
         String eventBusArn = text(request, "EventBusArn");
+        checkOwnBus(eventBusArn, region);
         List<Instant> times = new ArrayList<>();
         for (JsonNode entry : entries) {
             times.add(AwsJsonTimestamp.epochSeconds(entry, "Time", "InvalidInputException"));
         }
         boolean contentBased = contentBasedDeduplication(request);
+        List<Draft> drafts = new ArrayList<>();
+        for (int i = 0; i < entries.size(); i++) {
+            JsonNode entry = entries.get(i);
+            if (!entry.hasNonNull("Detail")) {
+                drafts.add(Draft.refused("ValidationError", "PutEvents entry requires Detail"));
+                continue;
+            }
+            JsonNode detail = detail(entry);
+            if (detail == null) {
+                drafts.add(Draft.refused("MalformedDetail", "Detail is malformed."));
+                continue;
+            }
+            Instant time = times.get(i);
+            EventIds ids = idsOf(entry, contentBased, () -> contentHash(entry));
+            drafts.add(new Draft(null, ids, (bus, sequenceNumber) -> envelope(bus, entry, time, detail,
+                    sequenceNumber, ids.deduplicationId(), ids.eventGroupId())));
+        }
+        return publish(eventBusArn, region, drafts);
+    }
+
+    /** Publishes each entry's JSON or bytes as an event of its own shape. An invalid entry is refused on its own. */
+    public List<PutEventsResult> putRawEvents(JsonNode request, String region) {
+        EventBridgeV2RequestShapes.check("PutRawEvents", request);
+        String eventBusArn = text(request, "EventBusArn");
+        checkOwnBus(eventBusArn, region);
+        JsonNode entries = request.path("Entries");
+        long totalSize = 0;
+        for (JsonNode entry : entries) {
+            totalSize += RawEvents.size(entry);
+        }
+        if (totalSize > RawEvents.MAX_TOTAL_BYTES) {
+            throw new AwsException("InvalidInputException",
+                    "Total size of the entries in the request is over the limit.", 400);
+        }
+        boolean contentBased = contentBasedDeduplication(request);
+        List<Draft> drafts = new ArrayList<>();
+        for (JsonNode entry : entries) {
+            RawEvents.Entry read = RawEvents.read(request, entry);
+            if (read.refusal() != null) {
+                drafts.add(Draft.refused("ValidationError", read.refusal()));
+                continue;
+            }
+            EventIds ids = idsOf(entry, contentBased, () -> RawEvents.contentHash(entry));
+            drafts.add(new Draft(null, ids, (bus, sequenceNumber) -> RawEvents.event(read, entry, ids,
+                    clock.instant(), UUID.randomUUID().toString(), sequenceNumber)));
+        }
+        return publish(eventBusArn, region, drafts);
+    }
+
+    /** An entry ready to publish, or the refusal that stands for it in the results. */
+    private record Draft(PutEventsResult refusal, EventIds ids,
+                         BiFunction<EventBusV2, String, PublishedEvent> build) {
+
+        static Draft refused(String errorCode, String errorMessage) {
+            return new Draft(new PutEventsResult(null, null, null, errorCode, errorMessage), null, null);
+        }
+    }
+
+    private static EventIds idsOf(JsonNode entry, boolean contentBased, Supplier<String> contentHash) {
+        JsonNode supplied = entry.path("SystemMetadata");
+        String deduplicationId;
+        if (contentBased) {
+            deduplicationId = contentHash.get();
+        } else if (supplied.hasNonNull("DeduplicationId")) {
+            deduplicationId = JsonNodes.asText(supplied.get("DeduplicationId"));
+        } else {
+            deduplicationId = UUID.randomUUID().toString();
+        }
+        String eventGroupId = supplied.hasNonNull("EventGroupId")
+                ? JsonNodes.asText(supplied.get("EventGroupId")) : deduplicationId;
+        return new EventIds(eventGroupId, deduplicationId);
+    }
+
+    private void checkOwnBus(String eventBusArn, String region) {
+        AwsArnUtils.Arn arn = AwsArnUtils.parse(eventBusArn);
+        if (!arn.region().equals(region) || !AwsRegions.partitionFor(region).equals(arn.partition())) {
+            throw new AwsException("InvalidInputException",
+                    "The region or partition in EventBusArn does not match this endpoint", 400);
+        }
+        if (!arn.accountId().equals(buses.accountId())) {
+            throw new AwsException("AccessDeniedException", "Access denied.", 403);
+        }
+    }
+
+    private List<PutEventsResult> publish(String eventBusArn, String region, List<Draft> drafts) {
+        if (drafts.stream().allMatch(draft -> draft.refusal() != null)) {
+            return drafts.stream().map(Draft::refusal).toList();
+        }
         List<PutEventsResult> results = new ArrayList<>();
         List<Map.Entry<SubscriberV2, PublishedEvent>> deliveries = new ArrayList<>();
         OrderedQueue<Map.Entry<SubscriberV2, List<PublishedEvent>>> ordered;
@@ -761,33 +849,14 @@ public class EventBridgeV2Service implements Resettable {
             List<SubscriberV2> running = subscribersOf(bus, region).stream()
                     .filter(subscriber -> RUNNING.equals(subscriber.getState()) && !subscriber.isRevoked())
                     .toList();
-            Map<DeduplicationKey, PutEventsResult> publishedInCall = new LinkedHashMap<>();
+            Map<EventIds, PutEventsResult> publishedInCall = new LinkedHashMap<>();
             long block = 0;
-            for (int i = 0; i < entries.size(); i++) {
-                JsonNode entry = entries.get(i);
-                if (!entry.hasNonNull("Detail")) {
-                    results.add(new PutEventsResult(null, null, null, "ValidationError",
-                            "PutEvents entry requires Detail"));
+            for (Draft draft : drafts) {
+                if (draft.refusal() != null) {
+                    results.add(draft.refusal());
                     continue;
                 }
-                JsonNode detail = detail(entry);
-                if (detail == null) {
-                    results.add(new PutEventsResult(null, null, null, "MalformedDetail", "Detail is malformed."));
-                    continue;
-                }
-                Instant time = times.get(i);
-                JsonNode supplied = entry.path("SystemMetadata");
-                String deduplicationId;
-                if (contentBased) {
-                    deduplicationId = contentHash(entry);
-                } else if (supplied.hasNonNull("DeduplicationId")) {
-                    deduplicationId = JsonNodes.asText(supplied.get("DeduplicationId"));
-                } else {
-                    deduplicationId = UUID.randomUUID().toString();
-                }
-                String eventGroupId = supplied.hasNonNull("EventGroupId")
-                        ? JsonNodes.asText(supplied.get("EventGroupId")) : deduplicationId;
-                DeduplicationKey key = new DeduplicationKey(eventGroupId, deduplicationId);
+                EventIds key = draft.ids();
                 PutEventsResult first = publishedInCall.get(key);
                 if (first == null) {
                     first = putEventsDeduplication.seen(bus.getArn(), key);
@@ -800,8 +869,7 @@ public class EventBridgeV2Service implements Resettable {
                     block = nextSequenceBlock(bus);
                 }
                 String sequenceNumber = sequenceNumberOf(block + publishedInCall.size());
-                PublishedEvent event = accept(running, deliveries,
-                        envelope(bus, entry, time, detail, sequenceNumber, deduplicationId, eventGroupId));
+                PublishedEvent event = accept(running, deliveries, draft.build().apply(bus, sequenceNumber));
                 PutEventsResult published = new PutEventsResult(
                         JsonNodes.asText(event.systemMetadata().get("aws:EventId")),
                         JsonNodes.asText(event.systemMetadata().get("aws:SequenceNumber")), "PUBLISHED", null, null);

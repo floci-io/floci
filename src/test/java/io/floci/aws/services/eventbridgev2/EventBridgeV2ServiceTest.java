@@ -19,8 +19,11 @@ import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.ArgumentCaptor;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ArrayNode;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.math.BigDecimal;
+import java.nio.charset.StandardCharsets;
 import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
@@ -1288,6 +1291,280 @@ class EventBridgeV2ServiceTest {
                 + "\"arn:aws:events:us-east-1:000000000000:event-busv2/none/abcdefghijklmnopqrstuvwxy\","
                 + "\"Entries\":[{\"Source\":\"a\",\"DetailType\":\"t\",\"Detail\":\"{}\"}]}"), REGION));
         assertEquals("ResourceNotFoundException", e.getErrorCode());
+    }
+
+    // ──────────────────────────── PutRawEvents ────────────────────────────
+
+    private static final String OTHER_REGION_BUS =
+            "arn:aws:events:eu-west-1:000000000000:event-busv2/none/abcdefghijklmnopqrstuvwxy";
+    private static final String OTHER_ACCOUNT_BUS =
+            "arn:aws:events:us-east-1:111111111111:event-busv2/none/abcdefghijklmnopqrstuvwxy";
+    private static final String MISSING_BUS =
+            "arn:aws:events:us-east-1:000000000000:event-busv2/none/abcdefghijklmnopqrstuvwxy";
+
+    @Test
+    void putRawEventsOfJsonDeliversTheParsedDataAndTheTextAsSent() {
+        String bus = bus("orders");
+        SubscriberV2 raw = service.createSubscriber(json(subscriberRequest("raw", bus, "")), REGION);
+        SubscriberV2 withMetadata = service.createSubscriber(json(subscriberRequest("meta", bus,
+                ",\"Transformer\":{\"Type\":\"WITH_METADATA\"}")), REGION);
+
+        List<EventBridgeV2Service.PutEventsResult> results = service.putRawEvents(rawRequest(bus, "",
+                RawEntries.of("{\"n\":1.50}".getBytes(StandardCharsets.UTF_8), "application/json")
+                        .<ObjectNode>set("Metadata", json("{\"k\":\"v\"}"))), REGION);
+
+        assertEquals("PUBLISHED", results.getFirst().successCode());
+        assertEquals("10000000000000003000", results.getFirst().sequenceNumber());
+        List<PublishedEvent> events = delivered(2);
+        PublishedEvent event = events.getFirst();
+        assertEquals("{\"n\":1.5}", event.data().toString());
+        assertEquals("{\"n\":1.50}", EventBridgeV2Delivery.body(raw, event));
+        assertEquals("{\"Data\":{\"n\":1.5},\"Metadata\":{\"k\":\"v\"},\"SystemMetadata\":"
+                + event.systemMetadata() + "}", EventBridgeV2Delivery.body(withMetadata, event));
+    }
+
+    @Test
+    void putRawEventsOfBytesDeliversTheBase64TextAndNullForEmptyBytes() {
+        String bus = bus("orders");
+        SubscriberV2 raw = service.createSubscriber(json(subscriberRequest("raw", bus, "")), REGION);
+        SubscriberV2 withMetadata = service.createSubscriber(json(subscriberRequest("meta", bus,
+                ",\"Transformer\":{\"Type\":\"WITH_METADATA\"}")), REGION);
+
+        service.putRawEvents(rawRequest(bus, "",
+                RawEntries.of(new byte[] {1, 2, 3}, "application/octet-stream"),
+                RawEntries.of(new byte[0], "application/octet-stream")), REGION);
+
+        List<PublishedEvent> events = delivered(2).subList(0, 2);
+        assertEquals("AQID", EventBridgeV2Delivery.body(raw, events.get(0)));
+        assertEquals("{\"Data\":\"AQID\",\"Metadata\":{},\"SystemMetadata\":" + events.get(0).systemMetadata()
+                + "}", EventBridgeV2Delivery.body(withMetadata, events.get(0)));
+        assertEquals("", EventBridgeV2Delivery.body(raw, events.get(1)));
+        assertEquals("{\"Data\":null,\"Metadata\":{},\"SystemMetadata\":" + events.get(1).systemMetadata() + "}",
+                EventBridgeV2Delivery.body(withMetadata, events.get(1)));
+    }
+
+    @Test
+    void putRawEventsSystemMetadataKeysFollowTheAwsOrder() {
+        String bus = busWithSubscriber("orders");
+
+        service.putRawEvents(rawRequest(bus, "", RawEntries.of(new byte[] {'1'}, "application/json")
+                .<ObjectNode>set("SystemMetadata", json("{\"ContentType\":\"application/json\","
+                        + "\"EventGroupId\":\"g\",\"DeduplicationId\":\"d\"}"))), REGION);
+
+        ObjectNode system = delivered(1).getFirst().systemMetadata();
+        List<String> keys = new ArrayList<>();
+        system.propertyNames().forEach(keys::add);
+        assertEquals(List.of("EventGroupId", "DeduplicationId", "ContentType", "aws:IngestionTime", "aws:EventId",
+                "aws:SequenceNumber", "aws:DeliveryType"), keys);
+        assertEquals("g", system.path("EventGroupId").asString());
+        assertEquals("d", system.path("DeduplicationId").asString());
+        assertEquals("2026-10-28T12:00:00.123Z", system.path("aws:IngestionTime").asString());
+        assertEquals("LIVE", system.path("aws:DeliveryType").asString());
+    }
+
+    @Test
+    void putRawEventsWithoutIdsUsesOneRandomUuidForBothAndTheOctetStreamContentType() {
+        String bus = busWithSubscriber("orders");
+
+        service.putRawEvents(rawRequest(bus, "", RawEntries.of(new byte[] {1}, "application/octet-stream")), REGION);
+
+        ObjectNode system = delivered(1).getFirst().systemMetadata();
+        assertEquals(system.path("EventGroupId").asString(), system.path("DeduplicationId").asString());
+        assertEquals(system.path("EventGroupId").asString(), UUID.fromString(system.path("EventGroupId").asString())
+                .toString());
+        assertEquals("application/octet-stream", system.path("ContentType").asString());
+    }
+
+    @Test
+    void putRawEventsMetadataIsDeliveredInTheOrderOfADefaultHashMap() {
+        String bus = busWithSubscriber("orders");
+
+        service.putRawEvents(rawRequest(bus, "", RawEntries.of(new byte[] {1}, "application/octet-stream")
+                .<ObjectNode>set("Metadata", json("{\"tenant\":\"1\",\"zeta\":\"2\",\"alpha\":\"3\","
+                        + "\"Beta\":\"4\",\"x-1\":\"5\",\"aws-x\":\"6\",\"m.n\":\"7\",\"é\":\"8\"}"))), REGION);
+
+        List<String> keys = new ArrayList<>();
+        delivered(1).getFirst().metadata().propertyNames().forEach(keys::add);
+        assertEquals(List.of("zeta", "aws-x", "alpha", "é", "m.n", "x-1", "tenant", "Beta"), keys);
+    }
+
+    @Test
+    void putRawEventsRefusesEntriesAloneAndNumbersOnlyThePublishedOnes() {
+        String bus = busWithSubscriber("orders");
+
+        List<EventBridgeV2Service.PutEventsResult> results = service.putRawEvents(rawRequest(bus, "",
+                RawEntries.of("{}".getBytes(StandardCharsets.UTF_8), "application/json"),
+                RawEntries.of("{".getBytes(StandardCharsets.UTF_8), "application/json"),
+                RawEntries.of(new byte[] {1}, "application/xml"),
+                RawEntries.of(new byte[] {1}, "application/octet-stream")), REGION);
+
+        assertEquals(List.of("PUBLISHED", "null", "null", "PUBLISHED"),
+                results.stream().map(result -> String.valueOf(result.successCode())).toList());
+        assertEquals("ValidationError", results.get(1).errorCode());
+        assertEquals("Data is not valid JSON but contentType is application/json", results.get(1).errorMessage());
+        assertEquals("ValidationError", results.get(2).errorCode());
+        assertEquals("10000000000000003000", results.get(0).sequenceNumber());
+        assertEquals("10000000000000003001", results.get(3).sequenceNumber());
+        assertEquals(2, delivered(1).size());
+    }
+
+    @Test
+    void putRawEventsAnAvroEntryIsRefusedWithFlociLimitAfterTheRegistryChecks() {
+        String bus = busWithSubscriber("orders");
+        ObjectNode request = rawRequest(bus, "", RawEntries.of(new byte[] {1}, "application/avro"));
+
+        assertEquals("SchemaRegistryConfiguration is required for open-format events",
+                service.putRawEvents(request, REGION).getFirst().errorMessage());
+        request.set("SchemaRegistryConfiguration", json("{\"RegistryUri\":\"arn:aws:glue:us-east-1:000000000000:"
+                + "registry/r\"}"));
+        assertEquals("Floci does not deserialize application/avro events.",
+                service.putRawEvents(request, REGION).getFirst().errorMessage());
+        verify(delivery, never()).deliver(any(), any());
+    }
+
+    @Test
+    void putRawEventsAndPutEventsShareOneDeduplicationStoreBothWays() {
+        String bus = busWithSubscriber("orders");
+
+        EventBridgeV2Service.PutEventsResult first = putEntries(bus, "", dedupEntry("g1", "d1")).getFirst();
+        EventBridgeV2Service.PutEventsResult repeated = service.putRawEvents(rawRequest(bus, "",
+                RawEntries.of(new byte[] {1}, "application/octet-stream").<ObjectNode>set("SystemMetadata", json(
+                        "{\"ContentType\":\"application/octet-stream\",\"EventGroupId\":\"g1\","
+                                + "\"DeduplicationId\":\"d1\"}"))), REGION).getFirst();
+        EventBridgeV2Service.PutEventsResult rawFirst = service.putRawEvents(rawRequest(bus, "",
+                RawEntries.of(new byte[] {1}, "application/octet-stream").<ObjectNode>set("SystemMetadata", json(
+                        "{\"ContentType\":\"application/octet-stream\",\"EventGroupId\":\"g2\","
+                                + "\"DeduplicationId\":\"d2\"}"))), REGION).getFirst();
+        EventBridgeV2Service.PutEventsResult putRepeated = putEntries(bus, "", dedupEntry("g2", "d2")).getFirst();
+
+        assertEquals("DEDUPLICATED", repeated.successCode());
+        assertEquals(first.eventId(), repeated.eventId());
+        assertEquals(first.sequenceNumber(), repeated.sequenceNumber());
+        assertEquals("DEDUPLICATED", putRepeated.successCode());
+        assertEquals(rawFirst.eventId(), putRepeated.eventId());
+        assertEquals(2, delivered(2).size());
+    }
+
+    @Test
+    void putRawEventsContentBasedComparesTheDataBytesAndTheMetadataOnly() {
+        String bus = busWithSubscriber("orders");
+        byte[] json = "{\"a\":1}".getBytes(StandardCharsets.UTF_8);
+
+        List<EventBridgeV2Service.PutEventsResult> results = service.putRawEvents(rawRequest(bus, CONTENT_BASED,
+                RawEntries.of(json, "application/json").<ObjectNode>set("Metadata", json("{\"k\":\"v\"}")),
+                RawEntries.of(json, "application/octet-stream").<ObjectNode>set("Metadata", json("{\"k\":\"v\"}")),
+                RawEntries.of(json, "application/json"),
+                RawEntries.of(json, "application/json").<ObjectNode>set("Metadata", json("{}")),
+                RawEntries.of("{\"a\": 1}".getBytes(StandardCharsets.UTF_8), "application/json")
+                        .<ObjectNode>set("Metadata", json("{\"k\":\"v\"}"))), REGION);
+
+        assertEquals(List.of("PUBLISHED", "DEDUPLICATED", "PUBLISHED", "PUBLISHED", "PUBLISHED"),
+                results.stream().map(EventBridgeV2Service.PutEventsResult::successCode).toList());
+    }
+
+    @Test
+    void putRawEventsAcceptsATotalOf1048576BytesAndRefusesOneMore() {
+        String bus = busWithSubscriber("orders");
+        service.putRawEvents(rawRequest(bus, "", RawEntries.of(new byte[1_048_576 - 2], "application/octet-stream")
+                .<ObjectNode>set("Metadata", json("{\"k\":\"v\"}"))), REGION);
+
+        AwsException e = assertThrows(AwsException.class, () -> service.putRawEvents(rawRequest(bus, "",
+                RawEntries.of(new byte[1_048_576 - 1], "application/octet-stream")
+                        .<ObjectNode>set("Metadata", json("{\"k\":\"v\"}"))), REGION));
+
+        assertEquals("InvalidInputException", e.getErrorCode());
+        assertEquals(400, e.getHttpStatus());
+        assertEquals("Total size of the entries in the request is over the limit.", e.getMessage());
+    }
+
+    @Test
+    void putRawEventsCountsRefusedEntriesAndMetadataInTheTotalBeforeLookingTheBusUp() {
+        AwsException e = assertThrows(AwsException.class, () -> service.putRawEvents(rawRequest(MISSING_BUS, "",
+                RawEntries.of(new byte[1_048_576], "application/xml"),
+                RawEntries.of(new byte[0], "application/xml").<ObjectNode>set("Metadata", json("{\"k\":\"v\"}"))), REGION));
+
+        assertEquals("Total size of the entries in the request is over the limit.", e.getMessage());
+    }
+
+    @Test
+    void aMissingBusIsNotFoundOnlyWhenAnEntryCanBePublished() {
+        assertEquals("ResourceNotFoundException", assertThrows(AwsException.class, () -> service.putRawEvents(
+                rawRequest(MISSING_BUS, "", RawEntries.of(new byte[] {1}, "application/octet-stream")), REGION))
+                .getErrorCode());
+        assertEquals("ResourceNotFoundException", assertThrows(AwsException.class, () -> service.putRawEvents(
+                rawRequest(MISSING_BUS, "", RawEntries.of(new byte[] {1}, "application/xml"),
+                        RawEntries.of(new byte[] {1}, "application/octet-stream")), REGION)).getErrorCode());
+
+        List<EventBridgeV2Service.PutEventsResult> raw = service.putRawEvents(rawRequest(MISSING_BUS, "",
+                RawEntries.of(new byte[] {1}, "application/xml"), RawEntries.of("{".getBytes(StandardCharsets.UTF_8),
+                        "application/json")), REGION);
+        List<EventBridgeV2Service.PutEventsResult> put = putEntries(MISSING_BUS, "",
+                "{\"Source\":\"a\",\"DetailType\":\"t\"}", "{\"Source\":\"a\",\"DetailType\":\"t\","
+                        + "\"Detail\":\"x\"}");
+
+        assertEquals(List.of("ValidationError", "ValidationError"), raw.stream()
+                .map(EventBridgeV2Service.PutEventsResult::errorCode).toList());
+        assertEquals(List.of("ValidationError", "MalformedDetail"), put.stream()
+                .map(EventBridgeV2Service.PutEventsResult::errorCode).toList());
+    }
+
+    @Test
+    void aBusArnOfAnotherRegionOrPartitionIsRefusedBeforeTheEntriesAreRead() {
+        for (String arn : List.of(OTHER_REGION_BUS, MISSING_BUS.replace("arn:aws:", "arn:aws-cn:"))) {
+            AwsException raw = assertThrows(AwsException.class, () -> service.putRawEvents(
+                    rawRequest(arn, "", RawEntries.of(new byte[] {1}, "application/xml")), REGION));
+            AwsException put = assertThrows(AwsException.class, () -> putEntries(arn, "",
+                    "{\"Source\":\"a\",\"DetailType\":\"t\"}"));
+
+            for (AwsException e : List.of(raw, put)) {
+                assertEquals("InvalidInputException", e.getErrorCode());
+                assertEquals(400, e.getHttpStatus());
+                assertEquals("The region or partition in EventBusArn does not match this endpoint", e.getMessage());
+            }
+        }
+    }
+
+    @Test
+    void aBusArnOfAnotherAccountIsAccessDeniedBeforeTheEntriesAreRead() {
+        AwsException raw = assertThrows(AwsException.class, () -> service.putRawEvents(
+                rawRequest(OTHER_ACCOUNT_BUS, "", RawEntries.of(new byte[] {1}, "application/xml")), REGION));
+        AwsException put = assertThrows(AwsException.class, () -> putEntries(OTHER_ACCOUNT_BUS, "",
+                "{\"Source\":\"a\",\"DetailType\":\"t\"}"));
+
+        for (AwsException e : List.of(raw, put)) {
+            assertEquals("AccessDeniedException", e.getErrorCode());
+            assertEquals(403, e.getHttpStatus());
+            assertEquals("Access denied.", e.getMessage());
+        }
+    }
+
+    @Test
+    void aBusArnOfAnotherRegionOrAccountIsRefusedBeforeTheTotalSize() {
+        ObjectNode large = RawEntries.of(new byte[1_048_577], "application/octet-stream");
+
+        assertEquals("The region or partition in EventBusArn does not match this endpoint",
+                assertThrows(AwsException.class, () -> service.putRawEvents(rawRequest(OTHER_REGION_BUS, "", large),
+                        REGION)).getMessage());
+        assertEquals("Access denied.", assertThrows(AwsException.class, () -> service.putRawEvents(
+                rawRequest(OTHER_ACCOUNT_BUS, "", large), REGION)).getMessage());
+    }
+
+    @Test
+    void aBusArnOfAnotherRegionIsCheckedBeforeTheAccount() {
+        AwsException e = assertThrows(AwsException.class, () -> service.putRawEvents(rawRequest(
+                OTHER_REGION_BUS.replace("000000000000", "111111111111"), "",
+                RawEntries.of(new byte[] {1}, "application/octet-stream")), REGION));
+
+        assertEquals("InvalidInputException", e.getErrorCode());
+    }
+
+    private static ObjectNode rawRequest(String bus, String requestMembers, ObjectNode... entries) {
+        ObjectNode request = (ObjectNode) json("{\"EventBusArn\":\"" + bus + "\"" + requestMembers + "}");
+        ArrayNode list = request.putArray("Entries");
+        for (ObjectNode entry : entries) {
+            list.add(entry);
+        }
+        return request;
     }
 
     /** A copy of what the service stores, as a CloudFormation update snapshots it before changing it. */
