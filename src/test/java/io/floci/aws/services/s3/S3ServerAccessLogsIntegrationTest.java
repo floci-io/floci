@@ -1,6 +1,5 @@
 package io.floci.aws.services.s3;
 
-import io.floci.aws.core.common.XmlParser;
 import io.quarkus.test.junit.QuarkusTest;
 import jakarta.inject.Inject;
 import org.junit.jupiter.api.Test;
@@ -8,6 +7,7 @@ import org.junit.jupiter.api.Test;
 import java.util.List;
 import java.util.stream.Stream;
 
+import static io.floci.aws.testing.S3Listings.keys;
 import static io.restassured.RestAssured.given;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -129,12 +129,6 @@ class S3ServerAccessLogsIntegrationTest {
                         + "<TargetBucket>" + target + "</TargetBucket><TargetPrefix>" + prefix + "</TargetPrefix>"
                         + keyFormat + "</LoggingEnabled></BucketLoggingStatus>")
                 .put("/" + bucket).then().statusCode(200);
-    }
-
-    private static List<String> keys(String bucket, String prefix) {
-        String listing = given().queryParam("list-type", "2").queryParam("prefix", prefix).get("/" + bucket)
-                .then().statusCode(200).extract().asString();
-        return XmlParser.extractAll(listing, "Key");
     }
 
     private static List<String> lines(String bucket, String key) {

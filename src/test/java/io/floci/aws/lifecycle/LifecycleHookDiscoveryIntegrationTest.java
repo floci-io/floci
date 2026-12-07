@@ -89,6 +89,7 @@ class LifecycleHookDiscoveryIntegrationTest {
     @Test
     void discoversEveryShutdownHook() {
         assertEquals(sorted(List.of(
+                "Application Load Balancer access logs",
                 "DocDB container",
                 "DynamoDB Streams poller",
                 "DynamoDB backend",

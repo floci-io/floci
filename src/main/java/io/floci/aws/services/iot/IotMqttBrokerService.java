@@ -3,6 +3,7 @@ package io.floci.aws.services.iot;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.Resettable;
 import io.floci.aws.core.common.tls.ReloadingKeyManager;
+import io.floci.aws.core.common.tls.SniHostNames;
 import io.floci.aws.services.iot.model.IotRetainedMessage;
 import io.netty.handler.codec.TooLongFrameException;
 import io.netty.handler.codec.mqtt.MqttConnectReturnCode;
@@ -40,8 +41,6 @@ import org.jboss.logging.Logger;
 import tools.jackson.databind.node.JsonNodeFactory;
 import tools.jackson.databind.node.ObjectNode;
 
-import javax.net.ssl.ExtendedSSLSession;
-import javax.net.ssl.SNIHostName;
 import javax.net.ssl.SSLEngine;
 import javax.net.ssl.SSLPeerUnverifiedException;
 import javax.net.ssl.SSLSession;
@@ -757,15 +756,8 @@ public class IotMqttBrokerService implements Resettable {
      * host they dialled as SNI even when it is an IP.
      */
     static String requestedServerName(SSLSession sslSession) {
-        if (!(sslSession instanceof ExtendedSSLSession session)) {
-            return null;
-        }
-        return session.getRequestedServerNames().stream()
-                .filter(SNIHostName.class::isInstance)
-                .map(name -> ((SNIHostName) name).getAsciiName())
-                .filter(name -> !isAddressLiteral(name))
-                .findFirst()
-                .orElse(null);
+        String name = SniHostNames.requested(sslSession);
+        return name == null || isAddressLiteral(name) ? null : name;
     }
 
     /** An IPv4 dotted quad, or anything carrying a colon, which only an IPv6 literal does. */

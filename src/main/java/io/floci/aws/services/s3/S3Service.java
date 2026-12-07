@@ -8304,6 +8304,14 @@ public class S3Service implements Resettable, ResourceProvider {
     }
 
     /**
+     * The server-side encryption S3 applies to an object written to the bucket without encryption headers, such as
+     * {@code AES256} or {@code aws:kms}, or empty when there is no such bucket.
+     */
+    public Optional<String> defaultEncryptionAlgorithm(String bucketName) {
+        return resolveBucket(bucketName).map(bucket -> defaultEncryption(bucket).algorithm());
+    }
+
+    /**
      * Whether the calling account has the bucket, which is the lookup {@link #createBucket} makes.
      * Unlike {@link #bucketExists}, it never spans other accounts' buckets.
      */
