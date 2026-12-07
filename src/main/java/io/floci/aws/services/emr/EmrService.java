@@ -2002,91 +2002,134 @@ public class EmrService implements Resettable, StoredResourceArns, ContainerTear
      * the group's size after that.
      */
     public void modifyInstanceGroups(String clusterId, String region, List<InstanceGroupModification> modifications) {
-        run(() -> {
-            if (modifications.isEmpty()) {
-                throw invalid("InstanceGroups must contain at least one instance group.");
+        run(() -> modify(clusterId, region, modifications, null));
+    }
+
+    /**
+     * Resizes the group to {@code count} for one of its automatic scaling rules, {@code coolDown} that rule's CoolDown,
+     * unless the CoolDown of the rule that last resized it holds it back: "the amount of time that must elapse between
+     * a scaling activity started by a rule and the start of the next scaling activity, regardless of the rule that
+     * triggers it", which the API Reference counts "after a scaling activity completes", so from when that resize
+     * ends, and while it is under way. A resize asked with ModifyInstanceGroups neither waits nor holds the rules back;
+     * one asked before a rule's ends takes it over, so that rule's CoolDown never starts, Floci's reading. False where
+     * it is held back, or the group asks for {@code count} already: nothing changed.
+     */
+    public boolean resizeForRule(String clusterId, String groupId, int count, int coolDown, String region) {
+        return call(() -> {
+            EmrInstanceGroup group = requireInstanceGroup(requireCluster(clusterId), groupId);
+            if (group.getRequestedInstanceCount() == count || ruleCoolingDown(group)) {
+                return false;
             }
-            Map<String, EmrCluster> touched = new LinkedHashMap<>();
-            List<EmrInstanceGroup> groups = new ArrayList<>();
-            List<EmrCluster> owners = new ArrayList<>();
-            List<List<Integer>> terminations = new ArrayList<>();
-            Map<String, Set<Integer>> endings = new HashMap<>();
-            for (int position = 1; position <= modifications.size(); position++) {
-                InstanceGroupModification mod = modifications.get(position - 1);
-                EmrCluster found = clusterId != null
-                        ? requireCluster(clusterId) : clusterOwning(region, mod.instanceGroupId());
-                // AWS's answer here, recorded by Terraform users
-                // (hashicorp/terraform-provider-aws#1355 and #9400).
-                if (!runsOrWaits(found)) {
-                    throw new AwsException("ValidationException",
-                            "An instance group may only be modified when the cluster is running or waiting.", 400);
-                }
-                // One copy per cluster, so two groups of the same cluster are changed and stored together.
-                EmrCluster cluster = touched.computeIfAbsent(found.getId(), id -> found);
-                EmrInstanceGroup group = requireInstanceGroup(cluster, mod.instanceGroupId());
-                checkReconfigurationType(mod.reconfigurationType(), position, cluster.getReleaseLabel());
-                if (mod.instanceCount() != null) {
-                    if (mod.instanceCount() < 0) {
-                        throw invalid("InstanceCount must not be negative.");
-                    }
-                    if ("MASTER".equals(group.getInstanceGroupType())
-                            && mod.instanceCount() != group.getRequestedInstanceCount()) {
-                        throw invalid("The instance count of a master instance group cannot be modified.");
-                    }
-                }
-                List<Integer> named = ordinalsToTerminate(cluster, group, mod.instancesToTerminate());
-                List<Integer> ending = new ArrayList<>(named);
-                // What the request's earlier entries for the same group end, so a shrink counts from what they leave.
-                Set<Integer> endingOfGroup = endings.computeIfAbsent(cluster.getId() + "/" + group.getId(),
-                        key -> new LinkedHashSet<>());
-                endingOfGroup.addAll(named);
-                if (mod.instanceCount() != null && mod.shrinkPolicy() != null) {
-                    List<Integer> shrink = shrinkOrdinals(cluster, group, mod.instanceCount(), mod.shrinkPolicy(),
-                            endingOfGroup);
-                    ending.addAll(shrink);
-                    endingOfGroup.addAll(shrink);
-                }
-                terminations.add(ending);
-                groups.add(group);
-                owners.add(cluster);
-            }
-            for (int i = 0; i < modifications.size(); i++) {
-                InstanceGroupModification mod = modifications.get(i);
-                EmrInstanceGroup group = groups.get(i);
-                // Those another entry for the same group has not ended already.
-                List<Integer> ended = terminations.get(i).stream()
-                        .filter(ordinal -> !group.getTerminatedOrdinals().contains(ordinal)).toList();
-                if (!ended.isEmpty()) {
-                    // Of a group shrinking, the instances past those it asks for are leaving already: one of them
-                    // ended goes at once, but the group still asks for as many.
-                    List<Integer> listed = List.copyOf(runningOrdinals(owners.get(i), group).values());
-                    Set<Integer> asked = Set.copyOf(listed.subList(0,
-                            Math.min(group.getRequestedInstanceCount(), listed.size())));
-                    int askedEnded = (int) ended.stream().filter(asked::contains).count();
-                    List<Integer> ordinals = new ArrayList<>(group.getTerminatedOrdinals());
-                    ordinals.addAll(ended);
-                    Collections.sort(ordinals);
-                    group.setTerminatedOrdinals(ordinals);
-                    group.setRequestedInstanceCount(Math.max(0, group.getRequestedInstanceCount() - askedEnded));
-                    group.setRunningInstanceCount(Math.max(0, group.getRunningInstanceCount() - ended.size()));
-                }
-                // Its instances stay as they are until the resize ends (see resizeNodes).
-                if (mod.instanceCount() != null) {
-                    group.setRequestedInstanceCount(mod.instanceCount());
-                }
-                if (mod.shrinkPolicy() != null) {
-                    group.setShrinkPolicy(mod.shrinkPolicy().toString());
-                }
-                if (mod.configurations() != null) {
-                    group.setConfigurations(MERGE.equals(mod.reconfigurationType())
-                            ? mergedConfigurations(group.getConfigurations(), mod.configurations())
-                            : mod.configurations());
-                    group.setConfigurationsVersion(group.getConfigurationsVersion() + 1);
-                }
-            }
-            touched.forEach(clusterStore::put);
-            touched.values().forEach(this::resizeNodes);
+            modify(clusterId, region, List.of(new InstanceGroupModification(groupId, count, null)), coolDown);
+            return true;
         });
+    }
+
+    // Whether the group's rules wait for the resize the last of them asked: while it is under way, the group still
+    // asking for that rule's count, and until its rule's CoolDown has passed since it ended. None where no rule has
+    // resized it, or another resize took the rule's over before it ended.
+    private boolean ruleCoolingDown(EmrInstanceGroup group) {
+        if (group.getRuleCoolDown() == null) {
+            return false;
+        }
+        Instant ended = group.getRuleResizeEndDateTime();
+        return ended == null
+                ? Integer.valueOf(group.getRequestedInstanceCount()).equals(group.getRuleResizeCount())
+                : now().isBefore(ended.plusSeconds(group.getRuleCoolDown()));
+    }
+
+    // ModifyInstanceGroups, holding the service: {@code ruleCoolDown} is the CoolDown of the automatic scaling rule
+    // that asks it, which holds the group's rules back from then on, null for none.
+    private void modify(String clusterId, String region, List<InstanceGroupModification> modifications,
+                        Integer ruleCoolDown) {
+        if (modifications.isEmpty()) {
+            throw invalid("InstanceGroups must contain at least one instance group.");
+        }
+        Map<String, EmrCluster> touched = new LinkedHashMap<>();
+        List<EmrInstanceGroup> groups = new ArrayList<>();
+        List<EmrCluster> owners = new ArrayList<>();
+        List<List<Integer>> terminations = new ArrayList<>();
+        Map<String, Set<Integer>> endings = new HashMap<>();
+        for (int position = 1; position <= modifications.size(); position++) {
+            InstanceGroupModification mod = modifications.get(position - 1);
+            EmrCluster found = clusterId != null
+                    ? requireCluster(clusterId) : clusterOwning(region, mod.instanceGroupId());
+            // AWS's answer here, recorded by Terraform users
+            // (hashicorp/terraform-provider-aws#1355 and #9400).
+            if (!runsOrWaits(found)) {
+                throw new AwsException("ValidationException",
+                        "An instance group may only be modified when the cluster is running or waiting.", 400);
+            }
+            // One copy per cluster, so two groups of the same cluster are changed and stored together.
+            EmrCluster cluster = touched.computeIfAbsent(found.getId(), id -> found);
+            EmrInstanceGroup group = requireInstanceGroup(cluster, mod.instanceGroupId());
+            checkReconfigurationType(mod.reconfigurationType(), position, cluster.getReleaseLabel());
+            if (mod.instanceCount() != null) {
+                if (mod.instanceCount() < 0) {
+                    throw invalid("InstanceCount must not be negative.");
+                }
+                if ("MASTER".equals(group.getInstanceGroupType())
+                        && mod.instanceCount() != group.getRequestedInstanceCount()) {
+                    throw invalid("The instance count of a master instance group cannot be modified.");
+                }
+            }
+            List<Integer> named = ordinalsToTerminate(cluster, group, mod.instancesToTerminate());
+            List<Integer> ending = new ArrayList<>(named);
+            // What the request's earlier entries for the same group end, so a shrink counts from what they leave.
+            Set<Integer> endingOfGroup = endings.computeIfAbsent(cluster.getId() + "/" + group.getId(),
+                    key -> new LinkedHashSet<>());
+            endingOfGroup.addAll(named);
+            if (mod.instanceCount() != null && mod.shrinkPolicy() != null) {
+                List<Integer> shrink = shrinkOrdinals(cluster, group, mod.instanceCount(), mod.shrinkPolicy(),
+                        endingOfGroup);
+                ending.addAll(shrink);
+                endingOfGroup.addAll(shrink);
+            }
+            terminations.add(ending);
+            groups.add(group);
+            owners.add(cluster);
+        }
+        for (int i = 0; i < modifications.size(); i++) {
+            InstanceGroupModification mod = modifications.get(i);
+            EmrInstanceGroup group = groups.get(i);
+            // Those another entry for the same group has not ended already.
+            List<Integer> ended = terminations.get(i).stream()
+                    .filter(ordinal -> !group.getTerminatedOrdinals().contains(ordinal)).toList();
+            if (!ended.isEmpty()) {
+                // Of a group shrinking, the instances past those it asks for are leaving already: one of them
+                // ended goes at once, but the group still asks for as many.
+                List<Integer> listed = List.copyOf(runningOrdinals(owners.get(i), group).values());
+                Set<Integer> asked = Set.copyOf(listed.subList(0,
+                        Math.min(group.getRequestedInstanceCount(), listed.size())));
+                int askedEnded = (int) ended.stream().filter(asked::contains).count();
+                List<Integer> ordinals = new ArrayList<>(group.getTerminatedOrdinals());
+                ordinals.addAll(ended);
+                Collections.sort(ordinals);
+                group.setTerminatedOrdinals(ordinals);
+                group.setRequestedInstanceCount(Math.max(0, group.getRequestedInstanceCount() - askedEnded));
+                group.setRunningInstanceCount(Math.max(0, group.getRunningInstanceCount() - ended.size()));
+            }
+            // Its instances stay as they are until the resize ends (see resizeNodes).
+            if (mod.instanceCount() != null) {
+                group.setRequestedInstanceCount(mod.instanceCount());
+                if (ruleCoolDown != null) {
+                    group.setRuleCoolDown(ruleCoolDown);
+                    group.setRuleResizeCount(mod.instanceCount());
+                    group.setRuleResizeEndDateTime(null);
+                }
+            }
+            if (mod.shrinkPolicy() != null) {
+                group.setShrinkPolicy(mod.shrinkPolicy().toString());
+            }
+            if (mod.configurations() != null) {
+                group.setConfigurations(MERGE.equals(mod.reconfigurationType())
+                        ? mergedConfigurations(group.getConfigurations(), mod.configurations())
+                        : mod.configurations());
+                group.setConfigurationsVersion(group.getConfigurationsVersion() + 1);
+            }
+        }
+        touched.forEach(clusterStore::put);
+        touched.values().forEach(this::resizeNodes);
     }
 
     /**

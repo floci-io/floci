@@ -577,6 +577,61 @@ class EmrServiceContainerStepsTest {
     }
 
     /**
+     * A rule's resize holds the group's rules back while its nodes follow it, however long that takes, and its CoolDown
+     * counts from when it ends, as the API Reference has it, "after a scaling activity completes".
+     */
+    @Test
+    void aRulesResizeHoldsTheGroupsRulesBackWhileUnderWayAndItsCoolDownCountsFromItsEnd() {
+        EmrCluster cluster = runningWithTasks("rule-cool-down", 1);
+        String id = cluster.getId();
+        String task = cluster.getInstanceGroups().get(2).getId();
+
+        assertTrue(service.resizeForRule(id, task, 2, 30, REGION));
+        fixture.clock.advance(Duration.ofSeconds(45));
+        boolean underWay = service.resizeForRule(id, task, 3, 0, REGION);
+        fixture.runStepThread();
+        fixture.clock.advance(Duration.ofSeconds(29));
+        boolean coolingDown = service.resizeForRule(id, task, 3, 0, REGION);
+        fixture.clock.advance(Duration.ofSeconds(1));
+        boolean due = service.resizeForRule(id, task, 3, 0, REGION);
+
+        assertFalse(underWay);
+        assertFalse(coolingDown);
+        assertTrue(due);
+        assertEquals(3, service.describeCluster(id).getInstanceGroups().get(2).getRequestedInstanceCount());
+    }
+
+    /**
+     * A resize asked with ModifyInstanceGroups before a rule's has ended takes it over, Floci's reading: the rules are
+     * not held back while it is under way, and the rule's CoolDown does not start as it ends.
+     */
+    @Test
+    void aResizeThatTakesARulesOverHoldsNoRuleBackNorStartsItsCoolDown() {
+        EmrCluster cluster = runningWithTasks("taken-over", 1);
+        String id = cluster.getId();
+        String task = cluster.getInstanceGroups().get(2).getId();
+        EmrCluster other = runningWithTasks("taken-over-later", 1);
+        String otherId = other.getId();
+        String otherTask = other.getInstanceGroups().get(2).getId();
+
+        assertTrue(service.resizeForRule(id, task, 2, 60, REGION));
+        service.modifyInstanceGroups(id, REGION, List.of(new EmrService.InstanceGroupModification(task, 3, null)));
+        boolean whileUnderWay = service.resizeForRule(id, task, 4, 0, REGION);
+        assertTrue(service.resizeForRule(otherId, otherTask, 2, 60, REGION));
+        service.modifyInstanceGroups(otherId, REGION,
+                List.of(new EmrService.InstanceGroupModification(otherTask, 3, null)));
+        while (fixture.stepThreadsWaiting() > 0) {
+            fixture.runStepThread();
+        }
+        String ended = service.describeCluster(otherId).getInstanceGroups().get(2).getState();
+        boolean afterItEnded = service.resizeForRule(otherId, otherTask, 4, 0, REGION);
+
+        assertTrue(whileUnderWay);
+        assertEquals("RUNNING", ended);
+        assertTrue(afterItEnded);
+    }
+
+    /**
      * A shrink is complete once the nodes it no longer wants have gone, as their instances are terminated then: the
      * group resizes on with its instances as they were while they are decommissioned.
      */

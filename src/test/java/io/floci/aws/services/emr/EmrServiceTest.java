@@ -1092,9 +1092,7 @@ class EmrServiceTest {
         EmrServiceFixture fixture = new EmrServiceFixture();
         EmrAutomaticScaling scaling = attachingOutsideTheService(fixture);
         EmrService service = fixture.withAutomaticScaling(scaling);
-        EmrCluster withGroup = cluster("scaled", true);
-        withGroup.getInstanceGroups().add(group("CORE", 2));
-        EmrCluster cluster = service.runJobFlow(withGroup, REGION);
+        EmrCluster cluster = withCoreGroup(service);
         String id = cluster.getId();
         String groupId = cluster.getInstanceGroups().get(0).getId();
         service.putAutoScalingPolicy(id, groupId, json(AUTO_SCALING.formatted(id)));
@@ -1109,6 +1107,101 @@ class EmrServiceTest {
         verify(scaling, never()).align(anyString(), anyString(), any(), any(), anyString());
         fixture.deliver();
         verify(scaling).align(id, groupId, json(AUTO_SCALING.formatted(id)), null, REGION);
+    }
+
+    /**
+     * A rule's CoolDown is "the amount of time that must elapse between a scaling activity started by a rule and the
+     * start of the next scaling activity, regardless of the rule that triggers it", counted "after a scaling activity
+     * completes": with no nodes to follow, a resize ends as it starts, so one of 0, the model's default, lets the next
+     * rule through at once, and one of 60 holds every rule of the group back for 60 seconds from then.
+     */
+    @Test
+    void aRulesCoolDownHoldsEveryRuleOfTheGroupBackFromWhenItsResizeEnded() {
+        EmrServiceFixture fixture = new EmrServiceFixture();
+        EmrService service = fixture.service;
+        EmrCluster cluster = withCoreGroup(service);
+        String id = cluster.getId();
+        String groupId = cluster.getInstanceGroups().get(0).getId();
+
+        assertTrue(service.resizeForRule(id, groupId, 3, 0, REGION));
+        fixture.clock.advance(Duration.ofSeconds(10));
+        assertTrue(service.resizeForRule(id, groupId, 4, 60, REGION));
+        fixture.clock.advance(Duration.ofSeconds(59));
+        boolean early = service.resizeForRule(id, groupId, 2, 0, REGION);
+        int heldAt = service.describeCluster(id).getInstanceGroups().get(0).getRequestedInstanceCount();
+        fixture.clock.advance(Duration.ofSeconds(1));
+        boolean due = service.resizeForRule(id, groupId, 2, 0, REGION);
+
+        assertFalse(early);
+        assertEquals(4, heldAt);
+        assertTrue(due);
+        assertEquals(2, service.describeCluster(id).getInstanceGroups().get(0).getRequestedInstanceCount());
+    }
+
+    /**
+     * A resize asked with ModifyInstanceGroups is no scaling activity a rule started: it does not wait for a rule's
+     * CoolDown, nor start or prolong one, back at the rule's count or not.
+     */
+    @Test
+    void aResizeAskedWithModifyInstanceGroupsNeitherWaitsForARulesCoolDownNorProlongsIt() {
+        EmrServiceFixture fixture = new EmrServiceFixture();
+        EmrService service = fixture.service;
+        EmrCluster cluster = withCoreGroup(service);
+        String id = cluster.getId();
+        String groupId = cluster.getInstanceGroups().get(0).getId();
+        service.modifyInstanceGroups(id, REGION, List.of(new EmrService.InstanceGroupModification(groupId, 3, null)));
+
+        assertTrue(service.resizeForRule(id, groupId, 4, 60, REGION));
+        fixture.clock.advance(Duration.ofSeconds(30));
+        service.modifyInstanceGroups(id, REGION, List.of(new EmrService.InstanceGroupModification(groupId, 5, null)));
+        int asked = service.describeCluster(id).getInstanceGroups().get(0).getRequestedInstanceCount();
+        service.modifyInstanceGroups(id, REGION, List.of(new EmrService.InstanceGroupModification(groupId, 4, null)));
+        fixture.clock.advance(Duration.ofSeconds(30));
+
+        assertEquals(5, asked);
+        assertTrue(service.resizeForRule(id, groupId, 6, 0, REGION));
+    }
+
+    /**
+     * A rule asking for the size the group already asks for changes nothing, so it says so, and holds back none of its
+     * rules, nor makes one a later ModifyInstanceGroups asks a rule's.
+     */
+    @Test
+    void aRuleAskingForTheSizeTheGroupHasChangesNothingAndHoldsNothingBack() {
+        EmrServiceFixture fixture = new EmrServiceFixture();
+        EmrService service = fixture.service;
+        EmrCluster cluster = withCoreGroup(service);
+        String id = cluster.getId();
+        String groupId = cluster.getInstanceGroups().get(0).getId();
+
+        boolean unchanged = service.resizeForRule(id, groupId, 2, 60, REGION);
+        service.modifyInstanceGroups(id, REGION, List.of(new EmrService.InstanceGroupModification(groupId, 3, null)));
+
+        assertFalse(unchanged);
+        assertTrue(service.resizeForRule(id, groupId, 4, 0, REGION));
+    }
+
+    /** The group keeps the CoolDown of the rule that last resized it, so it holds its rules back after a restart. */
+    @Test
+    void aRulesCoolDownStillHoldsTheGroupsRulesBackAfterARestart() {
+        EmrServiceFixture fixture = new EmrServiceFixture();
+        EmrCluster cluster = withCoreGroup(fixture.service);
+        String id = cluster.getId();
+        String groupId = cluster.getInstanceGroups().get(0).getId();
+        assertTrue(fixture.service.resizeForRule(id, groupId, 3, 60, REGION));
+
+        EmrServiceFixture restarted = fixture.restart();
+
+        assertFalse(restarted.service.resizeForRule(id, groupId, 4, 0, REGION));
+        restarted.clock.advance(Duration.ofSeconds(60));
+        assertTrue(restarted.service.resizeForRule(id, groupId, 4, 0, REGION));
+    }
+
+    // A running cluster with one core instance group of two instances.
+    private static EmrCluster withCoreGroup(EmrService service) {
+        EmrCluster requested = cluster("scaled", true);
+        requested.getInstanceGroups().add(group("CORE", 2));
+        return service.runJobFlow(requested, REGION);
     }
 
     /**
@@ -1148,9 +1241,7 @@ class EmrServiceTest {
     void aRuleWithoutWhatItsAlarmOrScalingNeedsIsRefused() {
         EmrServiceFixture fixture = new EmrServiceFixture();
         EmrService service = fixture.service;
-        EmrCluster withGroup = cluster("scaled", true);
-        withGroup.getInstanceGroups().add(group("CORE", 2));
-        EmrCluster cluster = service.runJobFlow(withGroup, REGION);
+        EmrCluster cluster = withCoreGroup(service);
         String id = cluster.getId();
         String groupId = cluster.getInstanceGroups().get(0).getId();
         String valid = AUTO_SCALING.formatted(id);

@@ -11,7 +11,8 @@ import java.util.List;
 /**
  * {@link CapacityAdjuster} for {@code elasticmapreduce:instancegroup:InstanceCount}: an EMR instance group's requested
  * count, which an automatic scaling rule changes through ModifyInstanceGroups, as the permissions AWS gives
- * Application Auto Scaling for EMR instance groups ({@code elasticmapreduce:ModifyInstanceGroups}) do.
+ * Application Auto Scaling for EMR instance groups ({@code elasticmapreduce:ModifyInstanceGroups}) do. A rule's step
+ * policy carries the rule's CoolDown as its cooldown, which EMR applies across the group's rules.
  */
 @ApplicationScoped
 public class EmrCapacityAdjuster implements CapacityAdjuster {
@@ -44,6 +45,13 @@ public class EmrCapacityAdjuster implements CapacityAdjuster {
         List<String> ids = parse(resourceId);
         emrService.modifyInstanceGroups(ids.get(0), region,
                 List.of(new EmrService.InstanceGroupModification(ids.get(1), capacity, null, null)));
+    }
+
+    /** A rule's resize waits for the CoolDown of the rule that last resized the group, whichever rule that was. */
+    @Override
+    public boolean setCapacityForPolicy(String resourceId, int capacity, int cooldownSeconds, String region) {
+        List<String> ids = parse(resourceId);
+        return emrService.resizeForRule(ids.get(0), ids.get(1), capacity, cooldownSeconds, region);
     }
 
     /** Application Auto Scaling's EMR {@code resourceId} is {@code instancegroup/<cluster>/<group>}. */

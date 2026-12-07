@@ -737,8 +737,9 @@ final class EmrClusterLifecycle {
     /**
      * Ends the resize of each of the cluster's instance groups and fleets that is RESIZING and asks for the instances
      * {@code sizes} gave it ({@link #sizes}), as its instances are now those: RUNNING with them, queuing the guide's
-     * event of the resize done. One asked for others since resizes on until a resize of those ends. True where one
-     * ended.
+     * event of the resize done, and from then on the CoolDown of the automatic scaling rule that asked it, where it
+     * still asks for that rule's count. One asked for others since resizes on until a resize of those ends. True where
+     * one ended.
      */
     boolean resized(EmrCluster cluster, Map<String, List<Integer>> sizes, Instant at, String region) {
         boolean ended = false;
@@ -746,6 +747,10 @@ final class EmrClusterLifecycle {
             if (RESIZING.equals(group.getState()) && sizeOf(group).equals(sizes.get(group.getId()))) {
                 Instant started = group.getResizeStartDateTime() != null ? group.getResizeStartDateTime() : at;
                 groupIn(group, RUNNING);
+                if (group.getRuleCoolDown() != null && group.getRuleResizeEndDateTime() == null
+                        && Integer.valueOf(group.getRequestedInstanceCount()).equals(group.getRuleResizeCount())) {
+                    group.setRuleResizeEndDateTime(at);
+                }
                 events.queue(events.instanceGroupResized(cluster, group, started, at), region);
                 ended = true;
             }

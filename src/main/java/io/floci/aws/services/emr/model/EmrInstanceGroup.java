@@ -26,6 +26,12 @@ public class EmrInstanceGroup {
     // When the group's current resize started, kept while it is RESIZING and null otherwise. Floci's own, for its
     // events.
     private Instant resizeStartDateTime;
+    // The CoolDown of the automatic scaling rule that last resized the group, the count it asked, and when that resize
+    // ended, null while it is under way: the group's rules wait for it to end and its CoolDown to pass. All null where
+    // no rule has resized it. Floci's own.
+    private Integer ruleCoolDown;
+    private Integer ruleResizeCount;
+    private Instant ruleResizeEndDateTime;
     /** The AutoScalingPolicy as given (Constraints and Rules), raw JSON; null when none is attached. */
     private String autoScalingPolicy;
     /** The group's Configurations as given, raw JSON; null when none. Applied at once, so it is also the last applied. */
@@ -88,6 +94,17 @@ public class EmrInstanceGroup {
 
     public Instant getResizeStartDateTime() { return resizeStartDateTime; }
     public void setResizeStartDateTime(Instant resizeStartDateTime) { this.resizeStartDateTime = resizeStartDateTime; }
+
+    public Integer getRuleCoolDown() { return ruleCoolDown; }
+    public void setRuleCoolDown(Integer ruleCoolDown) { this.ruleCoolDown = ruleCoolDown; }
+
+    public Integer getRuleResizeCount() { return ruleResizeCount; }
+    public void setRuleResizeCount(Integer ruleResizeCount) { this.ruleResizeCount = ruleResizeCount; }
+
+    public Instant getRuleResizeEndDateTime() { return ruleResizeEndDateTime; }
+    public void setRuleResizeEndDateTime(Instant ruleResizeEndDateTime) {
+        this.ruleResizeEndDateTime = ruleResizeEndDateTime;
+    }
 
     public String getAutoScalingPolicy() { return autoScalingPolicy; }
     public void setAutoScalingPolicy(String autoScalingPolicy) { this.autoScalingPolicy = autoScalingPolicy; }
