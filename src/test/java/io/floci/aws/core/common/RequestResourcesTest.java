@@ -1523,6 +1523,50 @@ class RequestResourcesTest {
                 "us-east-1", "000000000000", stored));
     }
 
+    /** Public parameters and paths under {@code /aws/service} resolve to account-less ARNs across partitions. */
+    @Test
+    void publicParametersAndPathsAreNamedWithoutAnAccountId() {
+        String callerPrefix = "arn:aws:ssm:us-east-1:000000000000:parameter/";
+        String publicPrefix = "arn:aws:ssm:us-east-1::parameter/";
+        String amiName = "/aws/service/ami-amazon-linux-latest/al2023-ami-kernel-default-arm64";
+        String publicArn = publicPrefix + "aws/service/ami-amazon-linux-latest/al2023-ami-kernel-default-arm64";
+
+        assertEquals(List.of(publicArn), of("ssm:GetParameter", json("{\"Name\":\"" + amiName + "\"}")));
+        assertEquals(List.of(publicArn), of("ssm:GetParameter", json("{\"Name\":\" " + amiName + " \"}")));
+        assertEquals(List.of(publicArn), of("ssm:GetParameter", json("{\"Name\":\"" + amiName + ":1\"}")));
+        assertEquals(List.of(publicArn), of("ssm:GetParameter", json("{\"Name\":\"" + publicArn + "\"}")));
+
+        assertEquals(List.of(callerPrefix + amiName), of("ssm:GetParameter",
+                json("{\"Name\":\"/" + amiName + "\"}")));
+        assertEquals(List.of(callerPrefix + "aws/reference/secretsmanager/secret"), of("ssm:GetParameter",
+                json("{\"Name\":\"/aws/reference/secretsmanager/secret\"}")));
+        assertEquals(List.of(callerPrefix + "aws/service-other/x"), of("ssm:GetParameter",
+                json("{\"Name\":\"/aws/service-other/x\"}")));
+
+        assertEquals(List.of(publicArn, callerPrefix + "app/private"), of("ssm:GetParameters",
+                json("{\"Names\":[\"" + amiName + "\",\"/app/private\"]}")));
+        assertEquals(List.of(publicArn, callerPrefix + "app/private"), of("ssm:GetParameters",
+                json("{\"Names\":[\"" + publicArn + "\",\"/app/private\"]}")));
+
+        assertEquals(List.of(publicPrefix + "aws/service"), of("ssm:GetParametersByPath",
+                json("{\"Path\":\"/aws/service\"}")));
+        assertEquals(List.of(publicPrefix + "aws/service/"), of("ssm:GetParametersByPath",
+                json("{\"Path\":\"/aws/service/\"}")));
+        assertEquals(List.of(publicPrefix + "aws/service/ami-amazon-linux-latest"), of("ssm:GetParametersByPath",
+                json("{\"Path\":\"/aws/service/ami-amazon-linux-latest\"}")));
+        assertEquals(List.of(callerPrefix + "aws"), of("ssm:GetParametersByPath", json("{\"Path\":\"/aws\"}")));
+        assertEquals(List.of(callerPrefix + "aws/service-other"), of("ssm:GetParametersByPath",
+                json("{\"Path\":\"/aws/service-other\"}")));
+        assertEquals(List.of(callerPrefix), of("ssm:GetParametersByPath", json("{\"Path\":\"/\"}")));
+
+        assertEquals(List.of("arn:aws-us-gov:ssm:us-gov-west-1::parameter" + amiName), RequestResources.of(
+                "ssm:GetParameter", json("{\"Name\":\"" + amiName + "\"}"), "aws-us-gov", "us-gov-west-1",
+                "000000000000"));
+        assertEquals(List.of("arn:aws-cn:ssm:cn-north-1::parameter" + amiName), RequestResources.of(
+                "ssm:GetParameter", json("{\"Name\":\"" + amiName + "\"}"), "aws-cn", "cn-north-1",
+                "000000000000"));
+    }
+
     /** A list taking a name or an ARN for each value names each value's resource, whichever it gives. */
     @Test
     void aListMixingNamesAndArnsNamesEachValuesResource() {

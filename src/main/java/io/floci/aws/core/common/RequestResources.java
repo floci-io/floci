@@ -59,6 +59,9 @@ public final class RequestResources {
     /** An ARN without its leading {@code arn:<partition>:<service>:}, its Region optional: {@code 123456789012:function:f}. */
     private static final Pattern PARTIAL_ARN = Pattern.compile("(?:([a-z]{2}(?:-[a-z0-9]+)+-\\d+):)?(\\d{12}):(.+)");
     private static final String WITHOUT_LEADING_SLASH = "WithoutLeadingSlash";
+    private static final String PARAMETER_NAME_WITHOUT_LEADING_SLASH = "ParameterNameWithoutLeadingSlash";
+    private static final String PUBLIC_SSM_PARAMETER_PATH = "aws/service";
+    private static final String PUBLIC_SSM_PARAMETER_PREFIX = PUBLIC_SSM_PARAMETER_PATH + "/";
     /** A variable whose value the format holds URL-encoded: API Gateway's {@code /tags/${UrlEncodedResourceARN}}. */
     private static final String URL_ENCODED = "UrlEncoded";
     /** The prefix of a variable whose value its service writes into its ARNs encoded ({@link StoredResourceArns#encoded}). */
@@ -997,7 +1000,8 @@ public final class RequestResources {
      * whose service mints an id after its name is the caller's resource {@code stored} finds under that name, or
      * else has that id open. A member the request leaves out that names its service's default of another type
      * ({@code defaults}) fills its variable from the ARN of that default, which {@code stored} gives in the caller's
-     * account: an ECS service a request names with no cluster is on the default cluster.
+     * account: an ECS service a request names with no cluster is on the default cluster. Public Parameter Store
+     * parameters and paths under {@code /aws/service} render without an account ID.
      */
     private static void fill(Set<String> arns, RequestResourceMembers.Resource resource,
                              Map<String, RequestResourceMembers.ArnFormat> formats, Map<String, String> form,
@@ -1086,8 +1090,9 @@ public final class RequestResources {
         for (Filling filling : fillings) {
             AwsArnUtils.Arn from = filling.from();
             if (from == null && account.equals(accountId)) {
+                String renderedAccount = isPublicSsmParameter(filling.variables()) ? "" : account;
                 arns.add(withId(format.checked(render(format.format(), filling.variables(), partition, region,
-                        account)), format, resource.types().getFirst(), filling.variables(), stored, region));
+                        renderedAccount)), format, resource.types().getFirst(), filling.variables(), stored, region));
             } else if (from == null) {
                 // Another account's resource the account member names is named as an ARN the request gives is: in
                 // that account and as the caller's of that name, whichever its handler acts on.
@@ -1102,6 +1107,11 @@ public final class RequestResources {
                         region, accountId, stored);
             }
         }
+    }
+
+    private static boolean isPublicSsmParameter(Map<String, String> variables) {
+        String name = variables.get(PARAMETER_NAME_WITHOUT_LEADING_SLASH);
+        return name != null && (name.equals(PUBLIC_SSM_PARAMETER_PATH) || name.startsWith(PUBLIC_SSM_PARAMETER_PREFIX));
     }
 
     /**

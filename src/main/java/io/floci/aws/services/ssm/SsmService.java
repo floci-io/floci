@@ -1600,12 +1600,21 @@ public class SsmService implements ResourceProvider, StoredResourceArns {
             try {
                 AwsArnUtils.Arn arn = AwsArnUtils.parse(nameOrArn);
                 if ("ssm".equals(arn.service()) && arn.resource().startsWith("parameter")) {
-                    if (parameterRead && (!arn.resource().startsWith("parameter/")
-                            || arn.resource().startsWith("parameter" + SECRET_REFERENCE_PREFIX)
-                            || !arn.accountId().equals(regionResolver.getAccountId())
-                            || !arn.region().equals(region)
-                            || !arn.partition().equals(regionResolver.partitionForRegion(region)))) {
-                        return nameOrArn;
+                    if (parameterRead) {
+                        if (!arn.resource().startsWith("parameter/")
+                                || arn.resource().startsWith("parameter" + SECRET_REFERENCE_PREFIX)
+                                || !arn.region().equals(region)
+                                || !arn.partition().equals(regionResolver.partitionForRegion(region))) {
+                            return nameOrArn;
+                        }
+                        String candidate = arn.resource().substring("parameter".length());
+                        boolean publicParameter = candidate.startsWith(PUBLIC_PARAMETER_PREFIX);
+                        boolean expectedAccount = publicParameter
+                                ? arn.accountId().isEmpty()
+                                : arn.accountId().equals(regionResolver.getAccountId());
+                        if (!expectedAccount) {
+                            return nameOrArn;
+                        }
                     }
                     String name = arn.resource().substring("parameter".length());
                     int separator = name.lastIndexOf(':');
