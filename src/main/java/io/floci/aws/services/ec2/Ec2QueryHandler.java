@@ -2352,6 +2352,9 @@ public class Ec2QueryHandler {
         }
 
         List<Tag> flowLogTags = parseTagsForResource(p, "vpc-flow-log");
+        // A batch naming a resource that doesn't exist is refused whole, before any flow log is created, dry run or
+        // not, as AWS refuses it.
+        service.requireFlowLogResources(region, resourceType, resourceIds);
         // Once the request is one Floci would carry out, as AWS answers a valid one (measured in us-east-1).
         checkDryRun(p);
         XmlBuilder xml = new XmlBuilder()

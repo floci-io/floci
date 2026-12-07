@@ -3992,6 +3992,58 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
         return view;
     }
 
+    /**
+     * Refuses a {@code CreateFlowLogs} request naming a resource that doesn't exist, before any flow log is created,
+     * as AWS refuses the whole batch, dry run or not (measured in us-east-1, with these codes and messages). A
+     * resource type Floci doesn't model is not checked. Reads only: it creates no default resources, so a dry run
+     * leaves a fresh Region as it was.
+     */
+    public void requireFlowLogResources(String region, String resourceType, List<String> resourceIds) {
+        String type = resourceType != null ? resourceType : "VPC";
+        // One pass over every kind of interface for the whole batch, the derived ones (an interface endpoint's, for
+        // one) included.
+        Map<String, Object> interfaces = "NetworkInterface".equals(type)
+                ? heldResources(region, "network-interface", resourceIds) : Map.of();
+        for (String id : resourceIds) {
+            switch (type) {
+                case "VPC" -> requireFound(vpcs.get(key(region, id)).isPresent(),
+                        "InvalidVpcId.NotFound", "Unknown resource " + id);
+                case "Subnet" -> requireFound(subnets.get(key(region, id)).isPresent(),
+                        "InvalidSubnetId.NotFound", "Unknown resource " + id);
+                case "NetworkInterface" -> requireFound(interfaces.containsKey(id),
+                        "InvalidNetworkInterfaceId.NotFound", "Unknown resource " + id);
+                case "TransitGateway" -> {
+                    // The caller's own gateways, as the other transit gateway calls that change one see them.
+                    if (ownedTransitGateways(region).stream()
+                            .noneMatch(gateway -> id.equals(gateway.getTransitGatewayId()))) {
+                        throw transitGatewayNotFound(id);
+                    }
+                }
+                case "TransitGatewayAttachment" -> {
+                    // The caller's own attachment, or one another account made to a gateway the caller owns.
+                    Set<String> ownedGateways = ownedTransitGateways(region).stream()
+                            .map(TransitGateway::getTransitGatewayId).collect(Collectors.toSet());
+                    boolean vpcAttachment = transitGatewayVpcAttachments.get(key(region, id))
+                            .filter(attachment -> !"deleted".equals(attachment.getState())).isPresent()
+                            || allTransitGatewayVpcAttachments().stream().anyMatch(attachment ->
+                                    id.equals(attachment.getTransitGatewayAttachmentId())
+                                            && region.equals(attachment.getRegion())
+                                            && !"deleted".equals(attachment.getState())
+                                            && ownedGateways.contains(attachment.getTransitGatewayId()));
+                    boolean peeringAttachment = findPeeringAttachment(id)
+                            .filter(owned -> isPartyTo(owned.attachment(), callerAccountId(), region))
+                            .filter(owned -> !"deleted".equals(owned.attachment().getState())).isPresent();
+                    if (!vpcAttachment && !peeringAttachment) {
+                        throw peeringAttachmentNotFound(id);
+                    }
+                }
+                default -> {
+                    // A type Floci does not model: accepted as given.
+                }
+            }
+        }
+    }
+
     private static AwsException peeringAttachmentNotFound(String attachmentId) {
         return new AwsException("InvalidTransitGatewayAttachmentID.NotFound",
                 "Transit Gateway Attachment " + attachmentId + " was deleted or does not exist.", 400);
