@@ -95,7 +95,7 @@ class CloudFormationAutoScalingIntegrationTest {
         .then()
             .statusCode(200)
             .body(containsString("<StackStatus>CREATE_COMPLETE</StackStatus>"))
-            .body(containsString(":autoScalingGroup:" + asgName))
+            .body(containsString(":autoScalingGroupName/" + asgName))
             // AutoScalingGroupARN is the name the registry schema defines, so it is the one real
             // CloudFormation resolves. An unset attribute does not fail the stack: Fn::GetAtt falls
             // back to the literal "Asg.AutoScalingGroupARN", which is what this rules out.
