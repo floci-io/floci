@@ -17,7 +17,6 @@ import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
 import java.util.*;
 import java.util.Base64;
-import java.util.function.Supplier;
 import java.util.function.UnaryOperator;
 import java.util.stream.Collectors;
 
@@ -98,24 +97,13 @@ class DynamoDbPartiQLHandler {
         requireFilterAttributesProjected(keys, accessPath, table);
         requireColumnsProjected(stmt, accessPath, table);
 
-        Routing routing = routingOf(stmt.where(), keys, accessPath.partitionKeyName(), accessPath.sortKeyName());
-        Supplier<JsonNode> startKey = () -> decodeNextToken(ctx.nextToken(), ctx.tokenBinding());
-        boolean descending = directionOf(stmt.orderBy(), accessPath.sortKeyName()).orElse(false);
-        Optional<List<Cond.Leaf>> sortKeyReads = routing.partition() == null
-                ? Optional.empty()
-                : keys.sortKeyReads(descending);
         if (!stmt.orderBy().isEmpty()) {
-            requireOrderByShape(stmt, accessPath, keys.readsWholeTable());
+            requireOrderByShape(stmt, accessPath, keys);
         }
-        Page page;
-        if (sortKeyReads.isPresent()) {
-            page = readSortKeyReads(stmt, table, accessPath, routing.partition(), sortKeyReads.get(), descending,
-                    startKey.get(), ctx.limit(), region);
-        } else if (stmt.orderBy().isEmpty()) {
-            page = readPage(stmt, table, accessPath, routing, startKey, ctx.limit(), region);
-        } else {
-            page = readOrdered(stmt, table, accessPath, routing, startKey.get(), ctx.limit(), region);
-        }
+        JsonNode cursor = decodeNextToken(ctx.nextToken(), ctx.tokenBinding());
+        Page page = keys.readsNamedPartitions()
+                ? readKeyReads(stmt, table, accessPath, keys.keyReads(stmt.orderBy()), cursor, ctx.limit(), region)
+                : readScan(stmt, table, accessPath, cursor, ctx.limit(), region);
         List<JsonNode> items = page.items();
         JsonNode lastEvaluatedKey = page.lastEvaluatedKey();
 
@@ -182,137 +170,59 @@ class DynamoDbPartiQLHandler {
                 .anyMatch(column -> !projected.contains(column));
     }
 
-    private record Routing(Cond.Eq pkEq, Cond skCond, List<Cond> filterConds, PVal partition) {}
-
-    private static Routing routingOf(List<Cond> where, DynamoDbPartiQLKeyPlan keys, String pkName, String skName) {
-        Optional<PVal> partition = keys.singlePartition();
-        if (partition.isEmpty()) {
-            return new Routing(null, null, where, null);
-        }
-        Cond.Eq pkEq = null;
-        Cond skCond = null;
-        List<Cond> filterConds = new ArrayList<>();
-        for (Cond c : where) {
-            if (c instanceof Cond.Eq eq && isKeyCondition(eq, pkName)) {
-                pkEq = eq;
-            } else if (skCond == null && DynamoDbPartiQLKeyPlan.isSortKeyRange(c, skName)) {
-                skCond = c;
-            } else if (DynamoDbPartiQLKeyPlan.attributePaths(c).map(Path::root)
-                    .anyMatch(root -> root.equals(pkName) || root.equals(skName))) {
-                return new Routing(null, null, where, partition.get());
-            } else {
-                filterConds.add(c);
-            }
-        }
-        return new Routing(pkEq, skCond, filterConds, null);
-    }
-
     // readBytes holds the bytes of each read DynamoDB charges on its own.
     private record Page(List<JsonNode> items, JsonNode lastEvaluatedKey, List<Long> readBytes,
                         List<JsonNode> scannedItems) {}
 
-    private Page readPage(Stmt.Select stmt, TableDefinition table, DynamoDbAccessPath accessPath,
-                          Routing routing, Supplier<JsonNode> startKey, Integer limit, String region) {
-        if (routing.partition() != null) {
-            return readPartition(stmt, table, accessPath, routing, startKey, limit, region);
-        }
-        String pkName = accessPath.partitionKeyName();
-        String skName = accessPath.sortKeyName();
-        Cond.Eq pkEq = routing.pkEq();
-        Cond skCond = routing.skCond();
-        List<Cond> filterConds = routing.filterConds();
-
-        if (pkEq == null) {
-            // No equality on the selected source's partition key: AWS performs
-            // a full scan of the table or index and applies the remaining
-            // conditions as a filter (characterised on real AWS, eu-west-1,
-            // 2026-09-02).
-            ExprAttrBuilder eav = new ExprAttrBuilder();
-            ExprAttrNameBuilder ean = new ExprAttrNameBuilder();
-            List<Cond> scanFilters = new ArrayList<>(filterConds);
-            if (skCond != null) {
-                scanFilters.add(skCond);
-            }
-            boolean partialProjection = !"ALL".equals(accessPath.projectionType());
-            String fe = partialProjection ? null : buildFe(scanFilters, eav, ean);
-            JsonNode exclusiveStartKey = startKey.get();
-            DynamoDbAccessPathValidator.validateExclusiveStartKey(exclusiveStartKey, table, accessPath);
-            DynamoDbService.ScanResult result = service.scan(stmt.table(), fe,
-                    ean.isEmpty() ? null : ean.toNode(mapper),
-                    eav.isEmpty() ? null : eav.toNode(mapper),
-                    null, limit, exclusiveStartKey, accessPath.indexName(), region);
-            List<JsonNode> matching = partialProjection
-                    ? matchingIndexView(result.items(), scanFilters, accessPath, table)
-                    : result.items();
-            return new Page(matching, result.lastEvaluatedKey(), result.readBytes(), result.scannedItems());
-        }
-        if (accessPath.kind() == DynamoDbAccessPath.Kind.TABLE && skName == null
-                && skCond == null && filterConds.isEmpty()) {
-            ObjectNode key = mapper.createObjectNode();
-            key.set(pkName, toTypedNode(pkEq.val()));
-            JsonNode item = service.getItem(stmt.table(), key, region);
-            if (item == null) {
-                return new Page(Collections.emptyList(), null, List.of(0L), List.of());
-            }
-            return new Page(List.of(item), null, List.of((long) DynamoDbItemSize.billedItemSize(table, item)),
-                    List.of(item));
-        }
+    // DynamoDB scans the table or index when it cannot read every branch by key.
+    private Page readScan(Stmt.Select stmt, TableDefinition table, DynamoDbAccessPath accessPath,
+                          JsonNode exclusiveStartKey, Integer limit, String region) {
         ExprAttrBuilder eav = new ExprAttrBuilder();
         ExprAttrNameBuilder ean = new ExprAttrNameBuilder();
-        String kce = buildKce(pkEq.val(), skCond, pkName, skName, eav, ean);
-        String fe = buildFe(filterConds, eav, ean);
-        JsonNode exclusiveStartKey = startKey.get();
+        boolean partialProjection = !"ALL".equals(accessPath.projectionType());
+        String fe = partialProjection ? null : buildFe(stmt.where(), eav, ean);
         DynamoDbAccessPathValidator.validateExclusiveStartKey(exclusiveStartKey, table, accessPath);
-        DynamoDbService.QueryResult result = service.query(
-                stmt.table(), null, eav.toNode(mapper), kce, fe,
-                limit, null, accessPath.indexName(), exclusiveStartKey,
-                ean.isEmpty() ? null : ean.toNode(mapper), region);
-        return new Page(result.items(), result.lastEvaluatedKey(), List.of(result.scannedBytes()),
-                result.scannedItems());
+        DynamoDbService.ScanResult result = service.scan(stmt.table(), fe,
+                ean.isEmpty() ? null : ean.toNode(mapper),
+                eav.isEmpty() ? null : eav.toNode(mapper),
+                null, limit, exclusiveStartKey, accessPath.indexName(), region);
+        List<JsonNode> matching = partialProjection
+                ? matchingIndexView(result.items(), stmt.where(), accessPath, table)
+                : result.items();
+        return new Page(matching, result.lastEvaluatedKey(), result.readBytes(), result.scannedItems());
     }
 
-    private Page readPartition(Stmt.Select stmt, TableDefinition table, DynamoDbAccessPath accessPath,
-                               Routing routing, Supplier<JsonNode> startKey, Integer limit, String region) {
-        ExprAttrBuilder eav = new ExprAttrBuilder();
-        ExprAttrNameBuilder ean = new ExprAttrNameBuilder();
-        String kce = buildKce(routing.partition(), null, accessPath.partitionKeyName(), accessPath.sortKeyName(),
-                eav, ean);
-        JsonNode exclusiveStartKey = startKey.get();
-        DynamoDbAccessPathValidator.validateExclusiveStartKey(exclusiveStartKey, table, accessPath);
-        DynamoDbService.QueryResult result = service.query(stmt.table(), null, eav.toNode(mapper), kce, null,
-                limit, null, accessPath.indexName(), exclusiveStartKey, ean.toNode(mapper), region);
-        List<JsonNode> matching = matchingIndexView(result.items(), routing.filterConds(), accessPath, table);
-        return new Page(matching, result.lastEvaluatedKey(), List.of(result.scannedBytes()), result.items());
-    }
-
-    // DynamoDB reads each sort-key branch of one partition as a Query of its own, in key order, and
-    // charges each read on its own. The token names the read to go on with, and the key to resume
-    // from when the page stopped inside it.
-    private Page readSortKeyReads(Stmt.Select stmt, TableDefinition table, DynamoDbAccessPath accessPath,
-                                  PVal partition, List<Cond.Leaf> reads, boolean descending, JsonNode cursor,
-                                  Integer limit, String region) {
+    // DynamoDB reads each branch as a Query of its own, in key order, and charges each read on its own.
+    // The token names the read to go on with, and the key to resume from when the page stopped inside it.
+    private Page readKeyReads(Stmt.Select stmt, TableDefinition table, DynamoDbAccessPath accessPath,
+                              List<DynamoDbPartiQLKeyPlan.KeyRead> reads, JsonNode cursor, Integer limit,
+                              String region) {
         int read = cursor == null ? 0 : readIndex(cursor, reads.size());
         JsonNode exclusiveStartKey = cursor == null ? null : cursor.get("k");
         List<JsonNode> rows = new ArrayList<>();
         List<Long> readBytes = new ArrayList<>();
         List<JsonNode> scannedItems = new ArrayList<>();
+        long bytes = 0;
         for (; read < reads.size(); read++) {
+            DynamoDbPartiQLKeyPlan.KeyRead keyRead = reads.get(read);
             ExprAttrBuilder eav = new ExprAttrBuilder();
             ExprAttrNameBuilder ean = new ExprAttrNameBuilder();
-            String kce = buildKce(partition, reads.get(read), accessPath.partitionKeyName(),
+            String kce = buildKce(keyRead.partition(), keyRead.sortCondition(), accessPath.partitionKeyName(),
                     accessPath.sortKeyName(), eav, ean);
             DynamoDbAccessPathValidator.validateExclusiveStartKey(exclusiveStartKey, table, accessPath);
             Integer remaining = limit == null ? null : limit - scannedItems.size();
             DynamoDbService.QueryResult result = service.query(stmt.table(), null, eav.toNode(mapper), kce, null,
-                    remaining, !descending, accessPath.indexName(), exclusiveStartKey, ean.toNode(mapper), region);
+                    remaining, !keyRead.descending(), accessPath.indexName(), exclusiveStartKey,
+                    ean.toNode(mapper), region);
             exclusiveStartKey = null;
             readBytes.add(result.scannedBytes());
+            bytes += result.scannedBytes();
             scannedItems.addAll(result.items());
-            rows.addAll(matchingIndexView(result.items(), stmt.where(), accessPath, table));
+            rows.addAll(matchingIndexView(result.items(), keyRead.filters(), accessPath, table));
             if (result.lastEvaluatedKey() != null) {
                 return new Page(rows, readCursor(read, result.lastEvaluatedKey()), readBytes, scannedItems);
             }
-            if (limit != null && scannedItems.size() >= limit) {
+            if ((limit != null && scannedItems.size() >= limit) || bytes >= DynamoDbService.MAX_RESPONSE_BYTES) {
                 JsonNode next = read + 1 < reads.size() ? readCursor(read + 1, null) : null;
                 return new Page(rows, next, readBytes, scannedItems);
             }
@@ -340,6 +250,9 @@ class DynamoDbPartiQLHandler {
     // attribute it does not project is missing even though the base item has it.
     private List<JsonNode> matchingIndexView(List<JsonNode> items, List<Cond> conds,
                                              DynamoDbAccessPath accessPath, TableDefinition table) {
+        if (conds.isEmpty()) {
+            return items;
+        }
         ExprAttrBuilder filterValues = new ExprAttrBuilder();
         ExprAttrNameBuilder filterNames = new ExprAttrNameBuilder();
         ExpressionEvaluator.Expr filter = ExpressionEvaluator.parse(buildFe(conds, filterValues, filterNames));
@@ -359,120 +272,31 @@ class DynamoDbPartiQLHandler {
         return item -> ProjectionEvaluator.trimToAttributes((ObjectNode) item, projected);
     }
 
-    private Page readOrdered(Stmt.Select stmt, TableDefinition table, DynamoDbAccessPath accessPath,
-                             Routing routing, JsonNode after, Integer limit, String region) {
-        List<JsonNode> rows = new ArrayList<>();
-        List<Long> readBytes = new ArrayList<>();
-        List<JsonNode> scannedItems = new ArrayList<>();
-        JsonNode lastKey = null;
-        do {
-            JsonNode from = lastKey;
-            Page page = readPage(stmt, table, accessPath, routing, () -> from, null, region);
-            rows.addAll(page.items());
-            readBytes.addAll(page.readBytes());
-            scannedItems.addAll(page.scannedItems());
-            lastKey = page.lastEvaluatedKey();
-        } while (lastKey != null);
-
-        Comparator<JsonNode> order = orderByComparator(stmt.orderBy(), accessPath, table);
-        rows.sort(order);
-        int start = 0;
-        if (after != null) {
-            while (start < rows.size() && order.compare(rows.get(start), after) <= 0) {
-                start++;
-            }
-        }
-        int end = limit == null ? rows.size() : start + Math.min(rows.size() - start, limit);
-        JsonNode resumeAfter = start < end && end < rows.size() ? orderingKey(rows.get(end - 1), accessPath, table) : null;
-        return new Page(new ArrayList<>(rows.subList(start, end)), resumeAfter, readBytes, scannedItems);
-    }
-
     private static void requireOrderByShape(Stmt.Select stmt, DynamoDbAccessPath accessPath,
-                                            boolean readsWholeTable) {
+                                            DynamoDbPartiQLKeyPlan keys) {
         if (stmt.where().isEmpty()) {
             throw new AwsException("ValidationException",
                     "Must have WHERE clause in the statement when using ORDER BY clause.", 400);
         }
-        Set<String> keys = accessPath.keyAttributeNames();
+        Set<String> keyNames = accessPath.keyAttributeNames();
         for (OrderTerm term : stmt.orderBy()) {
-            if (!keys.contains(term.attribute())) {
+            if (!keyNames.contains(term.attribute())) {
                 throw new AwsException("ValidationException",
                         "Attribute " + term.attribute() + " in ORDER BY clause must be part of the primary key", 400);
             }
         }
-        String pkName = accessPath.partitionKeyName();
-        int hashKeyConditions = readsWholeTable
-                ? 0
-                : stmt.where().stream().mapToInt(c -> hashKeyConditionCount(c, pkName)).sum();
-        if (hashKeyConditions == 0) {
+        if (!keys.readsByKey()) {
             throw new AwsException("ValidationException",
                     "Must have at least one non-optional hash key condition in WHERE clause when using ORDER BY clause.",
                     400);
         }
+        String pkName = accessPath.partitionKeyName();
         boolean ordersByHashKey = stmt.orderBy().stream().anyMatch(term -> term.attribute().equals(pkName));
-        if (hashKeyConditions > 1 && !ordersByHashKey) {
+        if (keys.readsSeveralPartitions() && !ordersByHashKey) {
             throw new AwsException("ValidationException",
                     "Must have hash key in ORDER BY clause when more than one hash key condition specified in WHERE clause.",
                     400);
         }
-    }
-
-    // An OR reads one partition per branch only when every branch names one.
-    private static int hashKeyConditionCount(Cond cond, String pkName) {
-        return switch (cond) {
-            case Cond.Eq eq when isKeyCondition(eq, pkName) -> 1;
-            case Cond.In in when isKeyCondition(in, pkName) -> in.values().size();
-            case Cond.And and -> and.operands().stream().mapToInt(o -> hashKeyConditionCount(o, pkName)).sum();
-            case Cond.Or or -> {
-                int total = 0;
-                for (Cond operand : or.operands()) {
-                    int count = hashKeyConditionCount(operand, pkName);
-                    if (count == 0) {
-                        yield 0;
-                    }
-                    total += count;
-                }
-                yield total;
-            }
-            default -> 0;
-        };
-    }
-
-    private static Comparator<JsonNode> orderByComparator(List<OrderTerm> terms, DynamoDbAccessPath accessPath,
-                                                          TableDefinition table) {
-        String pkName = accessPath.partitionKeyName();
-        String skName = accessPath.sortKeyName();
-        boolean pkDescending = directionOf(terms, pkName).orElse(false);
-        Comparator<JsonNode> order = byAttribute(pkName, pkDescending);
-        if (skName != null) {
-            order = order.thenComparing(byAttribute(skName, directionOf(terms, skName).orElse(true)));
-        }
-        for (String tableKey : List.of(table.getPartitionKeyName(), Objects.toString(table.getSortKeyName(), ""))) {
-            if (!tableKey.isEmpty() && !tableKey.equals(pkName) && !tableKey.equals(skName)) {
-                order = order.thenComparing(byAttribute(tableKey, false));
-            }
-        }
-        return order;
-    }
-
-    private static Optional<Boolean> directionOf(List<OrderTerm> terms, String attribute) {
-        return terms.stream().filter(term -> term.attribute().equals(attribute)).findFirst().map(OrderTerm::descending);
-    }
-
-    private static Comparator<JsonNode> byAttribute(String attribute, boolean descending) {
-        Comparator<JsonNode> ascending = (a, b) -> ExpressionEvaluator.compareAttributeValues(a.path(attribute), b.path(attribute));
-        return descending ? ascending.reversed() : ascending;
-    }
-
-    private JsonNode orderingKey(JsonNode row, DynamoDbAccessPath accessPath, TableDefinition table) {
-        ObjectNode key = mapper.createObjectNode();
-        Set<String> names = new LinkedHashSet<>(accessPath.keyAttributeNames());
-        names.add(table.getPartitionKeyName());
-        if (table.getSortKeyName() != null) {
-            names.add(table.getSortKeyName());
-        }
-        names.forEach(name -> key.set(name, row.get(name)));
-        return key;
     }
 
     // NextToken is opaque to the client, so it carries a digest binding it to
@@ -605,10 +429,6 @@ class DynamoDbPartiQLHandler {
         if (!unprojected.isEmpty()) {
             throw DynamoDbAccessPathValidator.unprojectedGsiAttributes(accessPath.indexName(), unprojected);
         }
-    }
-
-    private static boolean isKeyCondition(Cond cond, String keyName) {
-        return cond.bareAttribute().filter(keyName::equals).isPresent();
     }
 
     // DynamoDB lists the unprojected columns in the order of a HashSet that hashes their UTF-8 bytes.
