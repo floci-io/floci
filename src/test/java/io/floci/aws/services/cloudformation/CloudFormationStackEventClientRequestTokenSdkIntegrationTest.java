@@ -77,6 +77,7 @@ class CloudFormationStackEventClientRequestTokenSdkIntegrationTest {
         long updateTokened = events.stream().filter(e -> updateToken.equals(e.clientRequestToken())).count();
         long createTokened = events.stream().filter(e -> createToken.equals(e.clientRequestToken())).count();
 
+        assertEquals(events.size() - createEvents, updateTokened);
         assertTrue(updateTokened > 0);
         assertEquals(createEvents, createTokened);
     }
@@ -91,10 +92,7 @@ class CloudFormationStackEventClientRequestTokenSdkIntegrationTest {
         }
     }
 
-    /** The events an operation caused: the REVIEW_IN_PROGRESS a new stack starts in is not one. */
     private List<StackEvent> operationEvents() {
-        return cfn.describeStackEvents(request -> request.stackName(stackName)).stackEvents().stream()
-                .filter(event -> !"REVIEW_IN_PROGRESS".equals(event.resourceStatusAsString()))
-                .toList();
+        return cfn.describeStackEvents(request -> request.stackName(stackName)).stackEvents();
     }
 }
