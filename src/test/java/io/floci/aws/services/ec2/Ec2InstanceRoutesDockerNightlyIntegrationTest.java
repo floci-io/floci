@@ -148,9 +148,9 @@ class Ec2InstanceRoutesDockerNightlyIntegrationTest {
                 new VpcRoutes.Entry(defaultGateway + "/32", gateway, "i-target"),
                 new VpcRoutes.Entry("10.99.0.0/16", gateway, "i-target")), FLOCI), 60);
         assertEquals(0, guarded.exitCode(), guarded.summary());
-        assertEquals("left out the route to 192.0.2.0/24: it covers an address the namespace reaches Floci at\n"
-                + "left out the route to " + defaultGateway + "/32: it covers an address the namespace reaches Floci at",
-                guarded.stdout().trim());
+        assertEquals(Set.of("left out the route to 192.0.2.0/24: it covers an address the namespace reaches Floci at",
+                "left out the route to " + defaultGateway + "/32: it covers an address the namespace reaches Floci at",
+                "set the route to 10.99.0.0/16"), guarded.stdout().trim().lines().collect(Collectors.toSet()));
         assertEquals("10.99.0.0/16 via " + gateway + " dev eth0", flociRoutes(namespaceOwner));
 
         // Failing closed drops the routes through a gateway, keeps the blackholes, which only drop traffic, and sets
