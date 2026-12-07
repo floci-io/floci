@@ -19,7 +19,8 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 /**
  * Verifies the IAM ListEntitiesForPolicy query action returns the roles, users and groups a managed
  * policy is attached to under PolicyRoles/PolicyUsers/PolicyGroups, and an empty result for a policy
- * with no attachments. IAM is the Query API (form-encoded request, XML response); Docker-free.
+ * with no attachments. An EntityFilter narrows the response to the one kind it names. IAM is the
+ * Query API (form-encoded request, XML response); Docker-free.
  */
 @QuarkusTest
 class IamListEntitiesForPolicyIntegrationTest {
@@ -39,12 +40,42 @@ class IamListEntitiesForPolicyIntegrationTest {
     }
 
     private String listEntities(String policyArn) {
-        return given()
+        return listEntities(policyArn, null);
+    }
+
+    /** An absent {@code entityFilter} leaves out the form parameter, so the request asks for all kinds. */
+    private String listEntities(String policyArn, String entityFilter) {
+        RequestSpecification req = given()
             .contentType("application/x-www-form-urlencoded")
             .header("Authorization", IAM_AUTH)
             .formParam("Action", "ListEntitiesForPolicy")
-            .formParam("PolicyArn", policyArn)
-        .when().post("/").then().statusCode(200).extract().asString();
+            .formParam("PolicyArn", policyArn);
+        if (entityFilter != null) {
+            req = req.formParam("EntityFilter", entityFilter);
+        }
+        return req.when().post("/").then().statusCode(200).extract().asString();
+    }
+
+    /**
+     * Creates a policy attached to one role, one user and one group whose names are given, and
+     * returns the policy ARN.
+     */
+    private String policyAttachedTo(String roleName, String userName, String groupName) {
+        String createPolicy = iam("CreatePolicy",
+                "PolicyName", roleName + "-policy",
+                "PolicyDocument",
+                "{\"Version\":\"2012-10-17\",\"Statement\":[{\"Effect\":\"Allow\",\"Action\":\"s3:GetObject\",\"Resource\":\"*\"}]}");
+        String policyArn = XmlParser.extractFirst(createPolicy, "Arn", null);
+        assertNotNull(policyArn, "CreatePolicy should return an ARN");
+        iam("CreateRole", "RoleName", roleName, "AssumeRolePolicyDocument",
+                "{\"Version\":\"2012-10-17\",\"Statement\":[{\"Effect\":\"Allow\","
+                + "\"Principal\":{\"Service\":\"ec2.amazonaws.com\"},\"Action\":\"sts:AssumeRole\"}]}");
+        iam("CreateUser", "UserName", userName);
+        iam("CreateGroup", "GroupName", groupName);
+        iam("AttachRolePolicy", "RoleName", roleName, "PolicyArn", policyArn);
+        iam("AttachUserPolicy", "UserName", userName, "PolicyArn", policyArn);
+        iam("AttachGroupPolicy", "GroupName", groupName, "PolicyArn", policyArn);
+        return policyArn;
     }
 
     @Test
@@ -89,6 +120,85 @@ class IamListEntitiesForPolicyIntegrationTest {
         assertMember(members, "RoleName", roleName, "RoleId");
         assertMember(members, "UserName", userName, "UserId");
         assertMember(members, "GroupName", groupName, "GroupId");
+    }
+
+    @Test
+    void entityFilterKeepsOnlyTheNamedEntityKind() {
+        String suffix = Long.toString(System.nanoTime(), 36);
+        String roleName = "lefp-filter-role-" + suffix;
+        String userName = "lefp-filter-user-" + suffix;
+        String groupName = "lefp-filter-group-" + suffix;
+        String policyArn = policyAttachedTo(roleName, userName, groupName);
+
+        assertEquals(List.of("RoleName"), memberKeys(policyArn, "Role", roleName, userName, groupName));
+        assertEquals(List.of("UserName"), memberKeys(policyArn, "User", roleName, userName, groupName));
+        assertEquals(List.of("GroupName"), memberKeys(policyArn, "Group", roleName, userName, groupName));
+
+        // The filtered response still reports the three lists, so a reader sees the empty ones.
+        assertEquals(List.of("PolicyGroups", "PolicyUsers", "PolicyRoles", "IsTruncated"),
+                XmlParser.childElementNames(listEntities(policyArn, "Role"), "ListEntitiesForPolicyResult"));
+    }
+
+    @Test
+    void absentEntityFilterKeepsEveryAttachedKind() {
+        String suffix = Long.toString(System.nanoTime(), 36);
+        String roleName = "lefp-all-role-" + suffix;
+        String userName = "lefp-all-user-" + suffix;
+        String groupName = "lefp-all-group-" + suffix;
+        String policyArn = policyAttachedTo(roleName, userName, groupName);
+
+        assertEquals(List.of("GroupName", "RoleName", "UserName"),
+                memberKeys(policyArn, null, roleName, userName, groupName));
+    }
+
+    @Test
+    void entityFilterNamingAPolicyKindMatchesNoEntity() {
+        String suffix = Long.toString(System.nanoTime(), 36);
+        String roleName = "lefp-kind-role-" + suffix;
+        String userName = "lefp-kind-user-" + suffix;
+        String groupName = "lefp-kind-group-" + suffix;
+        String policyArn = policyAttachedTo(roleName, userName, groupName);
+
+        assertEquals(List.of(), memberKeys(policyArn, "AWSManagedPolicy", roleName, userName, groupName));
+    }
+
+    @Test
+    void entityFilterOutsideTheEnumIsRefusedBeforeTheStoreIsRead() {
+        String suffix = Long.toString(System.nanoTime(), 36);
+        String policyArn = policyAttachedTo("lefp-enum-role-" + suffix, "lefp-enum-user-" + suffix,
+                "lefp-enum-group-" + suffix);
+
+        // Both an out-of-enum value and an empty one fail the model-driven enum constraint, so
+        // neither a misspelling nor a blank reaches the handler.
+        for (String entityFilter : List.of("NotAnEntityKind", "")) {
+            given()
+                .contentType("application/x-www-form-urlencoded")
+                .header("Authorization", IAM_AUTH)
+                .formParam("Action", "ListEntitiesForPolicy")
+                .formParam("PolicyArn", policyArn)
+                .formParam("EntityFilter", entityFilter)
+            .when().post("/").then()
+                .statusCode(400)
+                .body(containsString("must satisfy enum value set"));
+        }
+    }
+
+    /** The name element of each member an EntityFilter returns, so a filtered page is compared by kind. */
+    private List<String> memberKeys(String policyArn, String entityFilter, String roleName,
+                                    String userName, String groupName) {
+        String body = listEntities(policyArn, entityFilter);
+        return XmlParser.extractGroups(body, "member").stream().map(member -> {
+            if (roleName.equals(member.get("RoleName"))) {
+                return "RoleName";
+            }
+            if (userName.equals(member.get("UserName"))) {
+                return "UserName";
+            }
+            if (groupName.equals(member.get("GroupName"))) {
+                return "GroupName";
+            }
+            throw new AssertionError("unexpected member " + member);
+        }).sorted().toList();
     }
 
     @Test
