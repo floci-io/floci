@@ -794,9 +794,10 @@ _REST = ("REST: its requests name their resources in the path, which RequestReso
 
 # Namespaces Floci serves whose resources are not read yet, and why.
 NOT_COVERED: dict[str, str] = {
-    "autoscaling": "not read yet: AWS's group and launch configuration ARNs carry an id the service mints, "
-                   "`autoScalingGroup:<id>:autoScalingGroupName/<name>`, while Floci mints `autoScalingGroup:<name>`, "
-                   "which other services (ECS capacity providers) read back; the mint is fixed first",
+    "autoscaling": "not read yet: a group's ARN, `autoScalingGroup:${GroupId}:autoScalingGroupName/${GroupFriendlyName}`, "
+                   "carries an id Auto Scaling mints before its name, and no rule fills `GroupFriendlyName` from the "
+                   "`AutoScalingGroupName` its requests give, the format's own label before it, while the rule naming a "
+                   "variable after the type fills `GroupId` from `PlacementGroup`",
     "cloudhsm": "not read yet: its ARN formats end in ${CloudHsmClusterInstanceName} and "
                 "${CloudHsmBackupInstanceName}, names, while its requests give ClusterId and BackupId, ids, which the "
                 "rules do not fill a name from, so nearly every operation's resource would be left open",
