@@ -104,12 +104,16 @@ public class RequestLogFilter implements ContainerRequestFilter, ContainerRespon
             "authorization", "x-amz-security-token", "x-amz-content-sha256", "cookie", "set-cookie");
 
     /**
-     * Query parameter names carrying replayable secrets on a presigned URL, lower-cased and matched against the
-     * decoded name. The credential's access key id is captured separately as {@code callerAccessKeyId}, as it is no
-     * secret, but the signature, the security token and the full credential string are redacted here.
+     * Query parameter names carrying replayable secrets, lower-cased and matched against the decoded name: those of
+     * a presigned URL, and the OAuth 2.0 credentials the token and revocation endpoints also read from the query
+     * string. The credential's access key id is captured separately as {@code callerAccessKeyId}, as it is no secret,
+     * but the signature, the security token and the full credential string are redacted here.
      */
     private static final Set<String> SECRET_QUERY_PARAMS = Set.of(
-            "x-amz-signature", "x-amz-security-token", "x-amz-credential");
+            "x-amz-signature", "x-amz-security-token", "x-amz-credential",
+            // OAuth 2.0 reads these from the query string as well, and a token or a client secret is as
+            // replayable as a presigned signature.
+            "client_secret", "refresh_token", "access_token", "id_token", "token");
 
     private final ObjectMapper objectMapper;
     private final Supplier<EmulatorConfig> config;
