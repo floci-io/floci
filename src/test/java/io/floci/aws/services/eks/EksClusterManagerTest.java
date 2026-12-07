@@ -6637,17 +6637,9 @@ class EksClusterManagerTest {
          */
         @Test
         void aNodeInItsVpcAnswersItsPrivateEndpointsHostName() {
-            when(portAllocator.allocate(6440, 6499)).thenReturn(6440);
-            when(lifecycleManager.create(any())).thenReturn("cid-1");
-            when(lifecycleManager.startCreated(eq("cid-1"), any())).thenReturn(new ContainerInfo("cid-1", Map.of()));
-            when(ec2Service.allocateVpcPrivateIp("000000000000", "us-east-1", "subnet-1"))
-                    .thenReturn(Optional.of("10.0.1.25"));
-            when(ec2Service.attachContainerToVpc("000000000000", "us-east-1", "vpc-1", "subnet-1", "cid-1", "10.0.1.25"))
-                    .thenReturn(Optional.of("floci-vpc-1"));
-            Cluster cluster = privateCluster("private-api");
             String host = PRIVATE_ID + ".gr7.us-east-1.eks.amazonaws.com";
 
-            manager.startCluster(cluster);
+            startPrivateNode("private-api");
 
             @SuppressWarnings("unchecked")
             ArgumentCaptor<List<String>> cmd = ArgumentCaptor.forClass(List.class);
@@ -6700,14 +6692,7 @@ class EksClusterManagerTest {
          */
         @Test
         void theNodeForwardsTheEndpointAsTheClusterIsWhenItRuns() {
-            when(portAllocator.allocate(6440, 6499)).thenReturn(6440);
-            when(lifecycleManager.create(any())).thenReturn("cid-1");
-            when(lifecycleManager.startCreated(eq("cid-1"), any())).thenReturn(new ContainerInfo("cid-1", Map.of()));
-            when(ec2Service.allocateVpcPrivateIp("000000000000", "us-east-1", "subnet-1"))
-                    .thenReturn(Optional.of("10.0.1.25"));
-            when(ec2Service.attachContainerToVpc("000000000000", "us-east-1", "vpc-1", "subnet-1", "cid-1", "10.0.1.25"))
-                    .thenReturn(Optional.of("floci-vpc-1"));
-            manager.startCluster(privateCluster("private-api"));
+            startPrivateNode("private-api");
             EksClusterManager spyManager = Mockito.spy(manager);
             doReturn(new ContainerExec.Result(0L, "", "", false)).when(spyManager)
                     .execInContainerForResult(anyString(), any(), anyInt());
@@ -6742,15 +6727,7 @@ class EksClusterManagerTest {
          */
         @Test
         void aChangeOfAccessDoesNotWaitForTheNodesRule() throws Exception {
-            when(portAllocator.allocate(6440, 6499)).thenReturn(6440);
-            when(lifecycleManager.create(any())).thenReturn("cid-1");
-            when(lifecycleManager.startCreated(eq("cid-1"), any())).thenReturn(new ContainerInfo("cid-1", Map.of()));
-            when(ec2Service.allocateVpcPrivateIp("000000000000", "us-east-1", "subnet-1"))
-                    .thenReturn(Optional.of("10.0.1.25"));
-            when(ec2Service.attachContainerToVpc("000000000000", "us-east-1", "vpc-1", "subnet-1", "cid-1", "10.0.1.25"))
-                    .thenReturn(Optional.of("floci-vpc-1"));
-            Cluster cluster = privateCluster("private-api");
-            manager.startCluster(cluster);
+            Cluster cluster = startPrivateNode("private-api");
             EksClusterManager spyManager = Mockito.spy(manager);
             CountDownLatch execRunning = new CountDownLatch(1);
             CountDownLatch release = new CountDownLatch(1);
@@ -6772,6 +6749,20 @@ class EksClusterManagerTest {
                 release.countDown();
                 setup.join(10_000);
             }
+        }
+
+        /** {@link #privateCluster} started as a node at 10.0.1.25 in subnet-1 of vpc-1, in container cid-1. */
+        private Cluster startPrivateNode(String name) {
+            when(portAllocator.allocate(6440, 6499)).thenReturn(6440);
+            when(lifecycleManager.create(any())).thenReturn("cid-1");
+            when(lifecycleManager.startCreated(eq("cid-1"), any())).thenReturn(new ContainerInfo("cid-1", Map.of()));
+            when(ec2Service.allocateVpcPrivateIp("000000000000", "us-east-1", "subnet-1"))
+                    .thenReturn(Optional.of("10.0.1.25"));
+            when(ec2Service.attachContainerToVpc("000000000000", "us-east-1", "vpc-1", "subnet-1", "cid-1", "10.0.1.25"))
+                    .thenReturn(Optional.of("floci-vpc-1"));
+            Cluster cluster = privateCluster(name);
+            manager.startCluster(cluster);
+            return cluster;
         }
 
         private Cluster privateCluster(String name) {
