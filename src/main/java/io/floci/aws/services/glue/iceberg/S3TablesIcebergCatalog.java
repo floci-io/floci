@@ -34,6 +34,7 @@ public class S3TablesIcebergCatalog {
     static final String SINGLE_LEVEL_NAMESPACES = "Amazon S3 Tables supports single-level namespaces only";
 
     private static final String S3TABLES = "s3tables";
+    private static final String NO_SUCH_TABLE = "no_such_table";
     private static final String BUCKET_RESOURCE = "bucket/";
     static final String NO_STAGED_CREATE = "Amazon S3 Tables does not support staged table creation "
             + "(stage-create): create the table, then commit to it";
@@ -115,9 +116,19 @@ public class S3TablesIcebergCatalog {
         return catalog.createTable(store, SINGLE_LEVEL_NAMESPACES, namespace, request);
     }
 
+    /** Loads the table; one S3 Tables holds without a metadata location yet is refused as an invalid location. */
     ObjectNode loadTable(String prefix, String namespace, String table, String snapshots) {
         IcebergCatalogStore store = store(prefix);
-        return s3TablesErrors(() -> catalog.loadTable(store, SINGLE_LEVEL_NAMESPACES, namespace, table, snapshots));
+        try {
+            return s3TablesErrors(() -> catalog.loadTable(store, SINGLE_LEVEL_NAMESPACES, namespace, table,
+                    snapshots));
+        } catch (IcebergRestException e) {
+            if (NO_SUCH_TABLE.equals(e.type()) && store.table(namespace, table).isPresent()) {
+                throw new IcebergRestException(400, "invalid_metadata_location",
+                        "The specified metadata location is not valid.");
+            }
+            throw e;
+        }
     }
 
     void tableExists(String prefix, String namespace, String table) {
@@ -158,7 +169,7 @@ public class S3TablesIcebergCatalog {
             return operation.get();
         } catch (IcebergRestException e) {
             if (IcebergRestException.NO_SUCH_TABLE.equals(e.type())) {
-                throw new IcebergRestException(404, "no_such_table", "The specified table does not exist.");
+                throw new IcebergRestException(404, NO_SUCH_TABLE, "The specified table does not exist.");
             }
             throw e;
         }
@@ -167,7 +178,7 @@ public class S3TablesIcebergCatalog {
     /** The store of the table bucket a request's {@code {prefix}}, its URL-encoded ARN, names. */
     private IcebergCatalogStore store(String prefix) {
         AwsArnUtils.Arn bucket = existingBucket(prefixArn(prefix));
-        return new S3TablesIcebergStore(s3Tables, bucket.toString(), regionResolver.getRegion());
+        return new S3TablesIcebergStore(s3Tables, bucket.toString(), regionResolver.getRegion(), true);
     }
 
     /** The table bucket ARN a path's {@code {prefix}} encodes. */

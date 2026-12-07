@@ -50,12 +50,15 @@ public class S3TablesService {
     private final StorageBackend<String, TableBucket> store;
     private final RegionResolver regionResolver;
     private final S3Service s3Service;
+    private final IcebergTableMetadataWriter icebergMetadata;
 
     @Inject
-    public S3TablesService(StorageFactory factory, RegionResolver regionResolver, S3Service s3Service) {
+    public S3TablesService(StorageFactory factory, RegionResolver regionResolver, S3Service s3Service,
+                           IcebergTableMetadataWriter icebergMetadata) {
         this.store = factory.create("s3tables", "s3tables.json", new TypeReference<Map<String, TableBucket>>() {});
         this.regionResolver = regionResolver;
         this.s3Service = s3Service;
+        this.icebergMetadata = icebergMetadata;
     }
 
     public synchronized TableBucket createTableBucket(String name, Object encryptionConfiguration,
@@ -193,8 +196,12 @@ public class S3TablesService {
         table.setNamespaceId(namespace.getNamespaceId());
         table.setTableBucketId(bucket.getTableBucketId());
         table.setWarehouseLocation(createWarehouse(region));
-        namespace.getTables().put(name, table);
         try {
+            Map<?, ?> iceberg = icebergToWrite(metadata);
+            if (iceberg != null) {
+                table.setMetadataLocation(icebergMetadata.writeInitialMetadata(table.getWarehouseLocation(), iceberg));
+            }
+            namespace.getTables().put(name, table);
             persist(bucket, region);
         } catch (RuntimeException e) {
             namespace.getTables().remove(name);
@@ -202,6 +209,18 @@ public class S3TablesService {
             throw e;
         }
         return table;
+    }
+
+    /**
+     * {@code metadata.iceberg} when it gives a schema or properties, from which S3 Tables writes the table's first
+     * metadata file (properties without a schema being refused); null otherwise.
+     */
+    private static Map<?, ?> icebergToWrite(Object metadata) {
+        if (metadata instanceof Map<?, ?> tableMetadata && tableMetadata.get("iceberg") instanceof Map<?, ?> iceberg
+                && (iceberg.containsKey("schema") || iceberg.containsKey("properties"))) {
+            return iceberg;
+        }
+        return null;
     }
 
     public synchronized S3Table getTable(String tableBucketArn, String namespaceName, String name, String region) {
