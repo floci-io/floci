@@ -35,8 +35,10 @@ import java.security.SecureRandom;
 import java.time.Clock;
 import java.time.Instant;
 import java.time.temporal.ChronoUnit;
+import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Collection;
+import java.util.Deque;
 import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -1051,13 +1053,18 @@ public class EventBridgeV2Service implements Resettable {
             startWorker(subscriber, scope);
             return;
         }
-        for (int i = 0; i < batches.size(); i++) {
+        Deque<EventBridgeV2Delivery.Batch> pending = new ArrayDeque<>(batches);
+        while (!pending.isEmpty()) {
             if (scope.isClosed()) {
                 LOG.debugv("EventBridge V2 subscriber {0} dropped its batches: the subscriber is gone",
                         subscriber.getArn());
                 return;
             }
-            EventBridgeV2Delivery.Batch batch = batches.get(i);
+            EventBridgeV2Delivery.Batch batch = pending.poll();
+            if (batch.waiting()) {
+                pending.addAll(delivery.split(subscriber, batch.published()));
+                continue;
+            }
             EventBridgeV2Delivery.Failure failure = delivery.attempt(batch);
             if (failure == null) {
                 continue;
@@ -1065,7 +1072,7 @@ public class EventBridgeV2Service implements Resettable {
             if (ordered) {
                 List<EventBridgeV2Delivery.Batch> remaining = new ArrayList<>();
                 remaining.add(batch.withFailure(failure));
-                remaining.addAll(batches.subList(i + 1, batches.size()));
+                remaining.addAll(pending);
                 handOff(subscriber, scope, remaining);
                 return;
             }

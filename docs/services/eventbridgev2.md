@@ -165,10 +165,13 @@ bytes go in the next batch. A queue refuses an empty body with `EmptyValue`.
   `PARTIAL_BATCH_FAILURE` when the queue refuses some entries, and it takes the rest. An expression with no
   value leaves its parameter out. A `StringValue` gets an empty value instead, which the queue refuses.
 - A transformation that fails fails only its event, with `INPUT_TRANSFORMATION_FAILURE`. The event goes in a
-  batch of its own, which is retried and dead-lettered alone. On a `FIFO` subscriber the events before it are
-  delivered first and the events after it wait. On an `UNORDERED` subscriber the others stay together. A
-  parameter that fails fails the whole batch with `CUSTOMER_VALIDATION`. Each retry evaluates the
-  transformer and the parameters again.
+  batch of its own, which is retried and dead-lettered alone. On an `UNORDERED` subscriber the others stay
+  together. On a `FIFO` subscriber the events before it are delivered first, and the events after it are
+  evaluated once it is delivered or dead-lettered. A parameter that fails fails the whole batch with
+  `CUSTOMER_VALIDATION`.
+- Each retry evaluates the transformer and the parameters again. A `FIFO` subscriber evaluates the transformer
+  before the wait. A transformation that fails only on a retry splits the batch in the same way, and each part
+  keeps the number of retries already made.
 - A function receives a JSON array of events, each in the form `Transformer.Type` gives. The events one
   `PutEvents` call, webhook event or AWS service event makes for the subscriber go in one invocation, in
   sequence order. `BatchConfiguration.MaxBatchSize`, 10 when not set, caps the events in an invocation.

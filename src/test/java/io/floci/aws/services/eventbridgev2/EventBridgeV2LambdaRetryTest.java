@@ -64,6 +64,7 @@ class EventBridgeV2LambdaRetryTest {
     private static final String INGESTED = "2026-12-01T22:52:52.762Z";
     private static final String COMPUTE_EXECUTION_ERROR_MESSAGE = "The delivery failed. Use this record's error code "
             + "and request id when investigating, and contact AWS Support if the failure persists.";
+    private static final long START = Instant.parse(INGESTED).toEpochMilli();
     private static final InvokeResult OK = new InvokeResult(200, null, new byte[0], null, "request");
     private static final InvokeResult ACCEPTED = new InvokeResult(202, null, new byte[0], null, "request");
     private static final InvokeResult FUNCTION_ERROR = new InvokeResult(200, "Unhandled", new byte[0], null, "request");
@@ -76,6 +77,7 @@ class EventBridgeV2LambdaRetryTest {
 
     private final List<Duration> waits = new CopyOnWriteArrayList<>();
     private final List<String> timeline = new CopyOnWriteArrayList<>();
+    private final List<String> trace = new CopyOnWriteArrayList<>();
     private final List<String> invoked = new CopyOnWriteArrayList<>();
     private final List<String> payloads = new CopyOnWriteArrayList<>();
     private final List<Sent> sent = new CopyOnWriteArrayList<>();
@@ -117,6 +119,7 @@ class EventBridgeV2LambdaRetryTest {
                     }
                     gate.await(30, TimeUnit.SECONDS);
                     waits.add(duration);
+                    trace.add("wait " + duration.toMillis());
                     clock.advance(duration.plus(oversleep));
                     return false;
                 });
@@ -134,6 +137,7 @@ class EventBridgeV2LambdaRetryTest {
             invoked.add(marker);
             payloads.add(new String((byte[]) call.getArgument(3), StandardCharsets.UTF_8));
             timeline.add("invoke " + marker);
+            trace.add("invoke " + String.join(",", markers(call.getArgument(3))));
             return outcome.apply(attempts.incrementAndGet());
         });
         when(sqsService.sendMessage(any(), any(), any(), any(), any(), any(), any())).thenAnswer(this::recordSend);
@@ -227,6 +231,82 @@ class EventBridgeV2LambdaRetryTest {
 
         await().atMost(10, TimeUnit.SECONDS).untilAsserted(() ->
                 assertEquals(List.of("invoke m1", "dead-letter", "invoke m3"), timeline));
+    }
+
+    @Test
+    void unordered_aTransformationThatFailsOnARetry_takesOnlyItsEventOutOfTheBatch() {
+        transformer = badFrom(START + 500);
+        outcome = attempt -> attempt == 1 ? FUNCTION_ERROR : OK;
+        SubscriberV2 subscriber = subscribe("UNORDERED", "{\"MaxRetryAttempts\":3}", true, null);
+
+        List<EventBridgeV2Service.PutEventsResult> events = put(entry("a", null), badEntry(), entry("c", null));
+
+        awaitSent(1);
+        assertEquals(List.of(List.of("a", "bad", "c"), List.of("a", "c")),
+                payloads.stream().map(payload -> markers(payload.getBytes(StandardCharsets.UTF_8))).toList());
+        assertRecord(subscriber, FUNCTION, "INPUT_TRANSFORMATION_FAILURE",
+                "JSONata expression evaluation failed. D3137: boom", "MaximumRetryAttempts", 3,
+                messages(message(events.get(1), null, null, INGESTED, null)));
+    }
+
+    @Test
+    void unordered_aTransformationThatFailsOnARetry_deadLettersEachPartAloneWithTheFullRetryCount() {
+        transformer = badFrom(START + 500);
+        outcome = attempt -> FUNCTION_ERROR;
+        SubscriberV2 subscriber = subscribe("UNORDERED", "{\"MaxRetryAttempts\":3}", true, null);
+
+        List<EventBridgeV2Service.PutEventsResult> events = put(entry("a", null), badEntry(), entry("c", null));
+
+        awaitSent(2);
+        assertRecord(sentWith("COMPUTE_EXECUTION_ERROR"), subscriber, FUNCTION, "COMPUTE_EXECUTION_ERROR",
+                COMPUTE_EXECUTION_ERROR_MESSAGE, "MaximumRetryAttempts", 3,
+                messages(message(events.get(0), null, null, INGESTED, null),
+                        message(events.get(2), null, null, INGESTED, null)));
+        assertRecord(sentWith("INPUT_TRANSFORMATION_FAILURE"), subscriber, FUNCTION, "INPUT_TRANSFORMATION_FAILURE",
+                "JSONata expression evaluation failed. D3137: boom", "MaximumRetryAttempts", 3,
+                messages(message(events.get(1), null, null, INGESTED, null)));
+    }
+
+    @Test
+    void fifo_aTransformationThatFailsOnARetry_splitsTheBatchAndEachPartKeepsTheRetriesMade() {
+        transformer = badFrom(START + 500);
+        outcome = attempt -> FUNCTION_ERROR;
+        subscribe("FIFO", "{\"MaxRetryAttempts\":3}", true, null);
+
+        put(entry("a", null), badEntry(), entry("c", null), entry("d", null));
+
+        List<String> expected = List.of("invoke a,bad,c,d", "wait 500", "invoke a,bad,c,d", "wait 2000", "invoke a",
+                "wait 8000", "invoke a", "dead-letter COMPUTE_EXECUTION_ERROR 1 3", "wait 8000",
+                "dead-letter INPUT_TRANSFORMATION_FAILURE 1 3", "invoke c,d", "wait 8000", "invoke c,d",
+                "dead-letter COMPUTE_EXECUTION_ERROR 2 3");
+        await().atMost(10, TimeUnit.SECONDS).untilAsserted(() -> assertEquals(expected, trace));
+    }
+
+    @Test
+    void fifo_aFailedEventThatRecoveredBeforeItsTurn_goesOutWithTheEventsAfterIt() {
+        transformer = jsonata("{% $events.Data.detail.bad and $millis() < " + (START + 1000)
+                + " ? $error('boom') : $string($events.Data) %}");
+        outcome = attempt -> attempt <= 4 ? FUNCTION_ERROR : OK;
+        subscribe("FIFO", "{\"MaxRetryAttempts\":3}", true, null);
+
+        put(entry("a", null), badEntry(), entry("c", null), entry("d", null));
+
+        List<String> expected = List.of("invoke a", "wait 500", "invoke a", "wait 2000", "invoke a", "wait 8000",
+                "invoke a", "dead-letter COMPUTE_EXECUTION_ERROR 1 3", "invoke bad,c,d");
+        await().atMost(10, TimeUnit.SECONDS).untilAsserted(() -> assertEquals(expected, trace));
+    }
+
+    @Test
+    void fifo_aRetrySendsThePayloadEvaluatedBeforeTheWait() {
+        transformer = jsonata("{% {'t': $millis()} %}");
+        outcome = attempt -> attempt == 1 ? FUNCTION_ERROR : OK;
+        subscribe("FIFO", "{\"MaxRetryAttempts\":2}", true, null);
+
+        put(entry("one", null));
+
+        await().atMost(10, TimeUnit.SECONDS).untilAsserted(() -> assertEquals(2, payloads.size()));
+        assertEquals("[{\"t\":" + START + "}]", payloads.get(0));
+        assertEquals(payloads.get(0), payloads.get(1));
     }
 
     @Test
@@ -685,6 +765,9 @@ class EventBridgeV2LambdaRetryTest {
         sent.add(new Sent(call.getArgument(0), call.getArgument(1), call.getArgument(5), call.getArgument(3),
                 call.getArgument(4)));
         timeline.add("dead-letter");
+        JsonNode letter = json(call.getArgument(1));
+        trace.add("dead-letter " + letter.path("errorCode").asString() + " " + letter.path("failedMessages").size()
+                + " " + letter.path("retryAttempts").asInt());
         return null;
     }
 
@@ -705,7 +788,12 @@ class EventBridgeV2LambdaRetryTest {
 
     private void assertRecord(SubscriberV2 subscriber, String targetArn, String errorCode, String errorMessage,
                               String condition, int retryAttempts, ArrayNode failedMessages) {
-        Sent message = sent.get(0);
+        assertRecord(sent.get(0), subscriber, targetArn, errorCode, errorMessage, condition, retryAttempts,
+                failedMessages);
+    }
+
+    private void assertRecord(Sent message, SubscriberV2 subscriber, String targetArn, String errorCode,
+                              String errorMessage, String condition, int retryAttempts, ArrayNode failedMessages) {
         assertEquals("http://floci.test:4566/" + ACCOUNT + "/" + deadLetterName, message.queueUrl());
         JsonNode actual = json(message.body());
         UUID.fromString(actual.path("id").asString());
@@ -838,6 +926,24 @@ class EventBridgeV2LambdaRetryTest {
             entry.set("SystemMetadata", json(systemMetadata));
         }
         return entry;
+    }
+
+    private static List<String> markers(byte[] payload) {
+        List<String> markers = new ArrayList<>();
+        for (JsonNode element : json(new String(payload, StandardCharsets.UTF_8))) {
+            markers.add(element.path("detail").path("n").asString());
+        }
+        return markers;
+    }
+
+    private static String badFrom(long millis) {
+        return jsonata("{% $events.Data.detail.bad and $millis() >= " + millis
+                + " ? $error('boom') : $string($events.Data) %}");
+    }
+
+    private Sent sentWith(String errorCode) {
+        return sent.stream().filter(message -> errorCode.equals(json(message.body()).path("errorCode").asString()))
+                .findFirst().orElseThrow();
     }
 
     private static String marker(byte[] payload) {

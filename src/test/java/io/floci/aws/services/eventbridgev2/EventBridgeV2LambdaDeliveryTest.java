@@ -42,6 +42,7 @@ import java.util.concurrent.locks.LockSupport;
 
 import static org.awaitility.Awaitility.await;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
@@ -677,24 +678,38 @@ class EventBridgeV2LambdaDeliveryTest {
         SubscriberV2 subscriber = jsonataLambdaSubscriber("{% $events.Data.v %}", 10);
         subscriber.setType("FIFO");
 
-        List<EventBridgeV2Delivery.Batch> batches = delivery.lambdaBatches(subscriber,
+        List<EventBridgeV2Delivery.Batch> batches = delivery.split(subscriber,
                 List.of(event("1", "{\"v\":1}"), event("2", "{}"), event("3", "{\"v\":3}")));
 
-        assertEquals(3, batches.size());
+        assertEquals(2, batches.size());
         assertEquals("[1]", ((EventBridgeV2Delivery.LambdaBatch) batches.get(0)).payload());
-        assertEquals(List.of(event("2", "{}").systemMetadata()), batches.get(1).published().stream()
-                .map(PublishedEvent::systemMetadata).toList());
-        assertEquals("[3]", ((EventBridgeV2Delivery.LambdaBatch) batches.get(2)).payload());
-        assertEquals(new EventBridgeV2Delivery.Failure("INPUT_TRANSFORMATION_FAILURE", EventExpressions.NO_RESULT,
-                null), batches.get(1).failure());
         assertNull(batches.get(0).failure());
+        assertTrue(batches.get(1).waiting());
+        assertEquals(List.of(event("2", "{}").systemMetadata(), event("3", "{\"v\":3}").systemMetadata()),
+                batches.get(1).published().stream().map(PublishedEvent::systemMetadata).toList());
+    }
+
+    @Test
+    void deliver_jsonataFailingFirstEvent_isABatchOfItsOwnAndTheRestWaitsOnAFifoSubscriber() {
+        SubscriberV2 subscriber = jsonataLambdaSubscriber("{% $events.Data.v %}", 10);
+        subscriber.setType("FIFO");
+
+        List<EventBridgeV2Delivery.Batch> batches = delivery.split(subscriber,
+                List.of(event("1", "{}"), event("2", "{\"v\":2}")));
+
+        assertEquals(2, batches.size());
+        assertEquals(new EventBridgeV2Delivery.Failure("INPUT_TRANSFORMATION_FAILURE", EventExpressions.NO_RESULT,
+                null), batches.get(0).failure());
+        assertFalse(batches.get(0).waiting());
+        assertTrue(batches.get(1).waiting());
+        assertEquals(1, batches.get(1).published().size());
     }
 
     @Test
     void deliver_jsonataFailingEvent_leavesTheOthersTogetherOnAnUnorderedSubscriber() {
         SubscriberV2 subscriber = jsonataLambdaSubscriber("{% $events.Data.v %}", 10);
 
-        List<EventBridgeV2Delivery.Batch> batches = delivery.lambdaBatches(subscriber,
+        List<EventBridgeV2Delivery.Batch> batches = delivery.split(subscriber,
                 List.of(event("1", "{\"v\":1}"), event("2", "{}"), event("3", "{\"v\":3}")));
 
         assertEquals(2, batches.size());
@@ -957,7 +972,7 @@ class EventBridgeV2LambdaDeliveryTest {
     }
 
     private List<EventBridgeV2Delivery.LambdaBatch> transform(SubscriberV2 subscriber, List<PublishedEvent> events) {
-        return delivery.lambdaBatches(subscriber, events).stream().map(EventBridgeV2Delivery.LambdaBatch.class::cast)
+        return delivery.split(subscriber, events).stream().map(EventBridgeV2Delivery.LambdaBatch.class::cast)
                 .toList();
     }
 

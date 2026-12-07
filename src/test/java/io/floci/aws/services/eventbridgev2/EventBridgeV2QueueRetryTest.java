@@ -708,6 +708,64 @@ class EventBridgeV2QueueRetryTest {
     }
 
     @Test
+    void unordered_aParameterThatFailsFirstThenATransformation_deliversTheOthersAndDeadLettersThatEventAlone() {
+        long late = Instant.parse(INGESTED).toEpochMilli() + 500;
+        transformer = jsonata("{% $events.Data.detail.bad and $millis() >= " + late
+                + " ? $error('boom') : $string($events.Data) %}");
+        create("UNORDERED", "{\"MessageAttributes\":{\"at\":{\"DataType\":\"String\",\"StringValue\":"
+                + "\"{% $millis() < " + late + " ? $error('early') : 'x' %}\"}}}",
+                "{\"MaxRetryAttempts\":3}", null);
+
+        List<EventBridgeV2Service.PutEventsResult> events = put(entry("a", ""), entry("bad", ",\"bad\":true"),
+                entry("c", ""));
+
+        awaitDeadLetters(1);
+        assertEquals(List.of("a", "c"), deliveredMarkers());
+        assertEquals("INPUT_TRANSFORMATION_FAILURE", record(0).path("errorCode").asString());
+        assertEquals(3, record(0).path("retryAttempts").asInt());
+        assertEquals(List.of(events.get(1).eventId()), failedEventIds(record(0)));
+    }
+
+    @Test
+    void fifo_aRetryEvaluatesTheBodyBeforeTheWaitAndTheParametersAfterIt() {
+        long start = Instant.parse(INGESTED).toEpochMilli();
+        transformer = jsonata("{% $string($millis()) %}");
+        refusedMarkers.add("bytes13");
+        gate = new CountDownLatch(1);
+        create("FIFO", "{\"MessageAttributes\":{\"at\":{\"DataType\":\"String\",\"StringValue\":"
+                + "\"{% $string($millis()) %}\"}}}", "{\"MaxRetryAttempts\":1}", null);
+        put(entry("one", ""));
+        await().atMost(10, TimeUnit.SECONDS).untilAsserted(() -> assertEquals(1, sleeping.get()));
+
+        refusedMarkers.clear();
+        gate.countDown();
+
+        await().atMost(10, TimeUnit.SECONDS).untilAsserted(() -> assertEquals(1, delivered.size()));
+        assertEquals(String.valueOf(start), delivered.get(0).body());
+        assertEquals(String.valueOf(start + 500), delivered.get(0).attributes().get("at").getStringValue());
+    }
+
+    @Test
+    void fifo_theEventsAfterTheFirstBatchAreEvaluatedOnlyOnceTheBatchIsDone() {
+        long start = Instant.parse(INGESTED).toEpochMilli();
+        transformer = jsonata("{% {'detail': $events.Data.detail, 't': $millis()} %}");
+        refusedMarkers.addAll(List.of("one", "two"));
+        gate = new CountDownLatch(1);
+        subscribe("FIFO", "{\"MaxRetryAttempts\":1}", "{\"MaxBatchSize\":2}");
+
+        put(entry("one", ""), entry("two", ""), entry("three", ""));
+        await().atMost(10, TimeUnit.SECONDS).untilAsserted(() -> assertEquals(1, sleeping.get()));
+        put(entry("four", ""));
+        refusedMarkers.clear();
+        gate.countDown();
+
+        await().atMost(10, TimeUnit.SECONDS).untilAsserted(() -> assertEquals(4, delivered.size()));
+        assertEquals(List.of("one", "two", "three", "four"), deliveredMarkers());
+        assertEquals(List.of(start, start, start + 500, start + 500),
+                delivered.stream().map(sent -> json(sent.body()).path("t").asLong()).toList());
+    }
+
+    @Test
     void jsonataFailureThatPersists_isDeadLetteredWithTheLastFailure() {
         transformer = jsonata("{% $error('always') %}");
         subscribe(null, "{\"MaxRetryAttempts\":1}");
