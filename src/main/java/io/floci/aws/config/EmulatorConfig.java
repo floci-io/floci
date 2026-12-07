@@ -332,7 +332,7 @@ public interface EmulatorConfig {
     }
 
     interface StorageConfig {
-        @WithDefault("hybrid")
+        @WithDefault("memory")
         String mode();
 
         @WithDefault("./data")
