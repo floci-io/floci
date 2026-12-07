@@ -2623,7 +2623,7 @@ class EmrServiceContainerStepsTest {
             new EmrService(new InMemoryStorageFactory(ACCOUNT), config, regionResolver,
                     new EmrEventPublisher(mock(EventBridgeService.class), JacksonConfig.jsonMapper(), regionResolver),
                     sparkRunner, bootstrapRunner, clusterStorage, mock(EmrReleaseImages.class), mock(IamService.class),
-                    mock(SparkConnectProxy.class))
+                    mock(SparkConnectProxy.class), mock(EmrAutomaticScaling.class))
                     .shutdown();
 
             verify(sparkRunner, times(reconcile ? 1 : 0)).removeLeftoverDrivers("emr");

@@ -27,10 +27,16 @@ import java.time.Clock;
  * direction, so checking any of those against the alarm's labeled direction rather than the
  * resulting adjustment would let a suspended or disabled direction through.</p>
  *
- * <p>Cooldown gating follows AWS's documented target-tracking cooldown semantics (see
- * "Define cooldown periods" in the Application Auto Scaling user guide), which this handler
- * applies to StepScaling too: a scale-out is blocked while its cooldown is active <em>unless
- * the newly computed capacity is larger than what the last scale-out already applied</em>, in
+ * <p>A StepScaling policy's scale-out cooldown follows the step scaling guide's "Cooldown
+ * period": "the capacity added by the initiating scale-out activity is calculated as part of
+ * the desired capacity for the next scale-out activity", so while it lasts the policy's step
+ * counts from the capacity it counted from as the cooldown started ({@code
+ * ScalingPolicy.lastScaleOutBaseCapacity}), and only a larger step adds, by the difference: AWS's
+ * own example adds 2, then only 1 for a step of 3. Otherwise, and for TargetTrackingScaling,
+ * cooldown gating follows AWS's documented target-tracking cooldown semantics (see "Define
+ * cooldown periods" in the Application Auto Scaling user guide): a scale-out is blocked while
+ * its cooldown is active <em>unless the newly computed capacity is larger than what the last
+ * scale-out already applied</em>, in
  * which case it proceeds immediately — cooldown exists to stop flapping on small repeated
  * moves, not to cap a scalable target's climb toward {@code MaxCapacity} while a breach
  * persists. Scale-in has no such carve-out (AWS documents none): it is simply blocked for the
@@ -44,9 +50,9 @@ import java.time.Clock;
  * situation has changed underneath the policy, so the "avoid flapping on our own repeated
  * moves" rationale no longer applies, and a persistent breach must not stay stuck below where
  * it belongs for a full cooldown window just because of an unrelated capacity change. Cooldown
- * defaults to 300s when unset, matching
- * AWS's documented default for ECS services (the only scalable dimension this handler drives
- * today) rather than inventing a different value.</p>
+ * defaults to 300s when unset, matching AWS's documented default for ECS services rather than
+ * inventing a different value; the policies EMR attaches for its automatic scaling rules always
+ * name theirs.</p>
  *
  * <p>{@link AlarmEvaluator} dispatches on every tick a breach persists, not only the first
  * transition into {@code ALARM}, so a cooldown-deferred action gets retried on a later tick
@@ -58,9 +64,9 @@ public class ScalingPolicyAlarmActionHandler implements AlarmActionHandler {
     private static final Logger LOG = Logger.getLogger(ScalingPolicyAlarmActionHandler.class);
 
     /**
-     * AWS's documented per-service default when a cooldown isn't explicitly configured. ECS is
-     * the only scalable dimension this handler drives today, so its default (also shared by
-     * most other scalable-target types) is the one that applies here.
+     * AWS's documented per-service default when a cooldown isn't explicitly configured: ECS's,
+     * also shared by most other scalable-target types. EMR's instance groups never fall back on
+     * it, as their policies always name a cooldown, 0 by EMR's own default.
      */
     private static final int DEFAULT_COOLDOWN_SECONDS = 300;
 
@@ -120,9 +126,10 @@ public class ScalingPolicyAlarmActionHandler implements AlarmActionHandler {
         }
 
         boolean scaleOut = isScaleOutAlarm(alarm);
+        boolean stepScaling = "StepScaling".equals(policy.getPolicyType());
         int current = adjuster.getCurrentCapacity(target.getResourceId(), region);
-        Integer computed = "StepScaling".equals(policy.getPolicyType())
-                ? computeStepScaling(policy, current, metricValue, alarm.getThreshold())
+        Integer computed = stepScaling
+                ? computeStepScaling(policy, current, metricValue, alarm.getThreshold(), scaleOut)
                 : computeTargetTracking(policy, current, metricValue, scaleOut);
         if (computed == null) {
             return;
@@ -137,7 +144,28 @@ public class ScalingPolicyAlarmActionHandler implements AlarmActionHandler {
         }
 
         boolean isScaleOutAction = newCapacity > current;
-        if (isScaleOutAction) {
+        Integer scaleOutBase = null;
+        if (isScaleOutAction && stepScaling) {
+            if (target.getSuspendedState().isDynamicScalingOutSuspended()) {
+                return;
+            }
+            Integer base = policy.getLastScaleOutBaseCapacity();
+            if (base == null || !withinCooldown(policy, true)) {
+                scaleOutBase = current;
+            } else {
+                // While the cooldown lasts its step counts from where the scale-out that started it did, so only a
+                // larger step than that one's scales out again, and only by the difference.
+                Integer credited = computeStepScaling(policy, base, metricValue, alarm.getThreshold(), scaleOut);
+                if (credited == null) {
+                    return;
+                }
+                newCapacity = clamp(credited, target.getMinCapacity(), target.getMaxCapacity());
+                if (newCapacity <= current) {
+                    return;
+                }
+                scaleOutBase = base;
+            }
+        } else if (isScaleOutAction) {
             if (target.getSuspendedState().isDynamicScalingOutSuspended()) {
                 return;
             }
@@ -162,6 +190,7 @@ public class ScalingPolicyAlarmActionHandler implements AlarmActionHandler {
         policy.setLastAppliedCapacity(newCapacity);
         if (isScaleOutAction) {
             policy.setLastScaleOutCapacity(newCapacity);
+            policy.setLastScaleOutBaseCapacity(scaleOutBase);
         }
         service.savePolicy(policy, region);
         service.recordScalingActivity(policy,
@@ -213,26 +242,33 @@ public class ScalingPolicyAlarmActionHandler implements AlarmActionHandler {
 
     /**
      * AWS resolves step adjustments by comparing {@code metricValue - threshold} against each
-     * step's interval bounds, which are relative to the alarm's threshold, not absolute. With
+     * step's interval bounds, which are relative to the alarm's threshold, not absolute: "If the
+     * metric value is above the breach threshold, the lower bound is inclusive and the upper bound
+     * is exclusive. If the metric value is below the breach threshold, the lower bound is
+     * exclusive and the upper bound is inclusive." A value right at the threshold is on the side
+     * the alarm breaches, above for a {@code GreaterThan} alarm ({@code breachesAbove}) and below
+     * otherwise, so a {@code LessThanOrEqualToThreshold} alarm's step up to 0 matches it. With
      * no real datapoint to compare ({@code metricValue} is {@code NaN}, see {@link
      * #computeTargetTracking}), a delta of exactly zero — sitting right at the threshold the
      * alarm itself defines — is the step scaling equivalent of that same "assume the boundary,
      * nothing more" fallback.
      */
     private static Integer computeStepScaling(ScalingPolicy policy, int current, double metricValue,
-                                               double threshold) {
+                                               double threshold, boolean breachesAbove) {
         StepScalingConfiguration config = policy.getStepScalingConfiguration();
         if (config == null || config.getStepAdjustments().isEmpty()) {
             return null;
         }
         double delta = Double.isNaN(metricValue) ? 0 : metricValue - threshold;
+        boolean below = delta < 0 || (delta == 0 && !breachesAbove);
         StepAdjustment matched = null;
         for (StepAdjustment step : config.getStepAdjustments()) {
             double lower = step.getMetricIntervalLowerBound() != null
                     ? step.getMetricIntervalLowerBound() : Double.NEGATIVE_INFINITY;
             double upper = step.getMetricIntervalUpperBound() != null
                     ? step.getMetricIntervalUpperBound() : Double.POSITIVE_INFINITY;
-            if (delta >= lower && delta < upper) {
+            boolean inside = below ? delta > lower && delta <= upper : delta >= lower && delta < upper;
+            if (inside) {
                 matched = step;
                 break;
             }
@@ -245,7 +281,7 @@ public class ScalingPolicyAlarmActionHandler implements AlarmActionHandler {
         return switch (adjustmentType) {
             case "ExactCapacity" -> adjustment;
             case "PercentChangeInCapacity" -> {
-                int magnitude = (int) Math.round(current * adjustment / 100.0);
+                int magnitude = percentOf(current, adjustment);
                 if (config.getMinAdjustmentMagnitude() != null
                         && Math.abs(magnitude) < config.getMinAdjustmentMagnitude()) {
                     magnitude = adjustment >= 0
@@ -255,6 +291,22 @@ public class ScalingPolicyAlarmActionHandler implements AlarmActionHandler {
             }
             default -> current + adjustment;
         };
+    }
+
+    /**
+     * {@code percent} of {@code current}, rounded as AWS documents for {@code PercentChangeInCapacity}: "Values greater
+     * than 1 are rounded down", "Values between 0 and 1 are rounded to 1", "Values between 0 and -1 are rounded to -1"
+     * and "Values less than -1 are rounded up", so toward zero except that a change smaller than one is one.
+     */
+    static int percentOf(int current, int percent) {
+        double change = current * percent / 100.0;
+        if (change > 0 && change < 1) {
+            return 1;
+        }
+        if (change < 0 && change > -1) {
+            return -1;
+        }
+        return (int) change;
     }
 
     private boolean withinCooldown(ScalingPolicy policy, boolean scaleOut) {

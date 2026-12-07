@@ -105,7 +105,7 @@ dimensions real AWS attaches to the metric, so a metric you push with
 `cloudwatch:PutMetricData` using those dimensions is what the control loop below
 evaluates against.
 
-## Control loop (ECS only)
+## Control loop (ECS services and EMR instance groups)
 
 A background evaluator (ticking every ~10s) evaluates every CloudWatch alarm with
 metric-math configuration, the two alarms above, and any hand-created alarm behind a
@@ -116,8 +116,10 @@ current period is never counted, matching real CloudWatch). While an alarm is in
 its policy fires on every tick, not only the first transition. A scale-out blocked by
 cooldown on one tick is retried on a later one instead of being dropped. For
 `ScalableDimension=ecs:service:DesiredCount`, Floci calls the ECS `UpdateService` action
-to actually change `desiredCount`, respecting `MinCapacity`/`MaxCapacity` and
-`SuspendedState`.
+to actually change `desiredCount`, and for `elasticmapreduce:instancegroup:InstanceCount`,
+the dimension of the targets an EMR cluster's automatic scaling policies register (see
+[EMR](emr.md)), the EMR `ModifyInstanceGroups` action, both respecting
+`MinCapacity`/`MaxCapacity` and `SuspendedState`.
 
 - `TargetTrackingScaling` computes the new capacity as
   `ceil(current * metricValue / TargetValue)`. `DisableScaleIn` suppresses the scale-in
@@ -125,11 +127,23 @@ to actually change `desiredCount`, respecting `MinCapacity`/`MaxCapacity` and
 - `StepScaling` resolves the matching `StepAdjustment` by comparing
   `metricValue - Threshold` against each step's interval bounds, then applies
   `AdjustmentType` (`ChangeInCapacity`, `PercentChangeInCapacity` with
-  `MinAdjustmentMagnitude`, or `ExactCapacity`).
+  `MinAdjustmentMagnitude`, or `ExactCapacity`). As the user guide has it, "If the
+  metric value is above the breach threshold, the lower bound is inclusive and the upper
+  bound is exclusive. If the metric value is below the breach threshold, the lower bound
+  is exclusive and the upper bound is inclusive"; a value right at the threshold is on the
+  side the alarm's comparison breaches. A `PercentChangeInCapacity` that is not a whole
+  number is rounded as the guide lists: toward zero, except that a change between 0 and 1
+  is 1 and one between 0 and -1 is -1.
 - **Cooldown** (`ScaleInCooldown`/`ScaleOutCooldown` for target tracking, `Cooldown` for
   step scaling) defaults to AWS's documented 300s ECS default when unset, not `0`. Per
-  AWS's own cooldown semantics, a scale-out blocked by cooldown still proceeds immediately
-  if the newly computed capacity is *larger* than what the last scale-out already applied.
+  AWS's own cooldown semantics, a target tracking scale-out blocked by cooldown still
+  proceeds immediately if the newly computed capacity is *larger* than what the last
+  scale-out already applied. For step scaling, "the capacity added by the initiating
+  scale-out activity is calculated as part of the desired capacity for the next scale-out
+  activity": while the cooldown lasts, the step counts from the capacity the scale-out
+  that started it counted from, so the same step again adds nothing and a larger one only
+  the difference, as in the guide's example, where a step of 2 and then one of 3 add 2
+  and then 1.
   Cooldown exists to stop flapping on small repeated moves, not to cap a sustained
   breach's climb toward `MaxCapacity`. Scale-in has no such carve-out and is simply
   blocked for the full cooldown window, same as AWS.
@@ -146,7 +160,8 @@ to actually change `desiredCount`, respecting `MinCapacity`/`MaxCapacity` and
   Floci does not synthesize ECS CPU/memory metrics itself, so an operator (or a compat
   test) has to push them to exercise the loop, the same way a real CloudWatch agent
   would against real AWS.
-- Scalable dimensions other than `ecs:service:DesiredCount` (MSK broker storage,
+- Scalable dimensions other than `ecs:service:DesiredCount` and
+  `elasticmapreduce:instancegroup:InstanceCount` (MSK broker storage,
   DynamoDB capacity, Lambda provisioned concurrency, ...) remain stored but inert, as
   described below.
 

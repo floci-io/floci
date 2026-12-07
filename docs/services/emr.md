@@ -325,6 +325,27 @@ adds one, with no name and its core group's instance type, which the guide does 
 `UtilizationPerformanceIndex` change nothing, as the guide gives no formula for them. The cluster's capacity and usage
 metrics are published each minute (see [CloudWatch metrics](#cloudwatch-metrics)).
 
+An instance group's automatic scaling policy, given to `RunJobFlow` or `AddInstanceGroups` or put with
+`PutAutoScalingPolicy`, is attached just after the call returns, in the cluster's account, as the EMR service role's
+policy, quoted in the Management Guide, has EMR attach it, through Application Auto Scaling and CloudWatch alarms named
+`*_EMR_Auto_Scaling`. The group
+is a scalable target, `instancegroup/<cluster id>/<group id>` of `elasticmapreduce:instancegroup:InstanceCount`, between
+the policy's `MinCapacity` and `MaxCapacity` and with the cluster's `AutoScalingRole`. Each rule is a `StepScaling`
+policy of the rule's name with one step on the side its `ComparisonOperator` breaches, and an alarm on the rule's metric
+invokes it, named `<cluster id>-<group id>-<rule name>_EMR_Auto_Scaling`, the part before the suffix being Floci's
+reading. A metric that breaches a rule's threshold, such as one of the cluster's
+[CloudWatch metrics](#cloudwatch-metrics), then resizes the group as `ModifyInstanceGroups` does (see the control loop
+in [Application Auto Scaling](applicationautoscaling.md)). What a rule leaves out is the API Reference's default: the
+`AWS/ElasticMapReduce` namespace, `AVERAGE`, one evaluation period, `CHANGE_IN_CAPACITY` and a `CoolDown` of 0. A
+dimension value of `${emr.clusterId}` or `${emr.clusterID}`, as the guide's examples write it, reads back as the
+cluster's id. Removing the policy, putting another in its place, and the cluster's end take down what it attached. A
+rule needs its `ScalingAdjustment`, `ComparisonOperator`, `MetricName`, `Period` and `Threshold`, each enum one of its
+values, periods of a second or more, a `CoolDown` of none or more, and "The Rule name, which must be unique within the
+policy", of at most 205 characters so its alarm's name stays within CloudWatch's 255, or the call fails with
+`InvalidRequestException`. A policy that cannot be attached whole leaves nothing attached.
+Each rule's `CoolDown` holds back only that rule for now, where the guide has it hold back the next scaling activity
+"regardless of the rule that triggers it".
+
 An `AutoTerminationPolicy`, given to `RunJobFlow` or put with `PutAutoTerminationPolicy`, ends a cluster once it has
 been idle for its `IdleTimeout`, or for an hour where the policy gives none ("Idle timeout defaults to 60 minutes (one
 hour) when you don't specify an amount"), as the Management Guide says: "When a cluster's idle time equals the

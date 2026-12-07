@@ -10,6 +10,7 @@ import io.floci.aws.services.cloudwatch.logs.CloudWatchLogsMetricFilterService.M
 import io.floci.aws.services.cloudwatch.logs.CloudWatchLogsMetricFilterService.MutationResult;
 import io.floci.aws.services.cloudwatch.logs.model.MetricFilter;
 import io.floci.aws.services.cloudwatch.logs.model.MetricTransformation;
+import io.floci.aws.services.cloudwatch.metrics.CloudWatchUnits;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import tools.jackson.core.JacksonException;
@@ -46,10 +47,6 @@ public class LogsMetricFilterCfnProvisioner implements CfnResourceProvisioner {
     private static final String STATE_ATTR = "__FlociMetricFilterState";
     private static final String REPLACEMENT_REASON = "Requested update requires the replacement of the existing resource; "
             + "deleting existing resource, then creating a new one.";
-    private static final Set<String> UNITS = Set.of("Seconds", "Microseconds", "Milliseconds", "Bytes", "Kilobytes",
-            "Megabytes", "Gigabytes", "Terabytes", "Bits", "Kilobits", "Megabits", "Gigabits", "Terabits", "Percent",
-            "Count", "Bytes/Second", "Kilobytes/Second", "Megabytes/Second", "Gigabytes/Second", "Terabytes/Second",
-            "Bits/Second", "Kilobits/Second", "Megabits/Second", "Gigabits/Second", "Terabits/Second", "Count/Second", "None");
     private final CloudWatchLogsMetricFilterService metricFilters;
 
     private enum Ownership { OWNED, UNOWNED, UNKNOWN }
@@ -528,7 +525,7 @@ public class LogsMetricFilterCfnProvisioner implements CfnResourceProvisioner {
             t.setDimensions(byKey);
         }
         t.setUnit(string(node, "Unit", false, 1, 64, null));
-        if (t.getUnit() != null && !UNITS.contains(t.getUnit())) {
+        if (t.getUnit() != null && !CloudWatchUnits.ALL.contains(t.getUnit())) {
             throw invalid("Unit must be a CloudWatch metric unit");
         }
         return t;

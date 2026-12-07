@@ -84,6 +84,29 @@ class ScalingPolicyAlarmActionHandlerTest {
         return alarm;
     }
 
+    private static ScalingPolicy stepPolicy(String adjustmentType, StepAdjustment... steps) {
+        ScalingPolicy policy = new ScalingPolicy();
+        policy.setPolicyName("step-policy");
+        policy.setPolicyArn(POLICY_ARN);
+        policy.setPolicyType("StepScaling");
+        policy.setServiceNamespace("ecs");
+        policy.setResourceId(RESOURCE_ID);
+        policy.setScalableDimension("ecs:service:DesiredCount");
+        StepScalingConfiguration config = new StepScalingConfiguration();
+        config.setAdjustmentType(adjustmentType);
+        config.setStepAdjustments(List.of(steps));
+        policy.setStepScalingConfiguration(config);
+        return policy;
+    }
+
+    private static StepAdjustment step(Double lower, Double upper, int adjustment) {
+        StepAdjustment step = new StepAdjustment();
+        step.setMetricIntervalLowerBound(lower);
+        step.setMetricIntervalUpperBound(upper);
+        step.setScalingAdjustment(adjustment);
+        return step;
+    }
+
     private void stub(ScalingPolicy policy, ScalableTarget target, int currentCapacity) {
         when(service.findPolicyByArn(POLICY_ARN, REGION)).thenReturn(Optional.of(policy));
         when(service.findTarget(REGION, "ecs", RESOURCE_ID, "ecs:service:DesiredCount"))
@@ -296,47 +319,94 @@ class ScalingPolicyAlarmActionHandlerTest {
 
     @Test
     void stepScalingExactCapacityAppliesMatchingStepDirectly() {
-        ScalingPolicy policy = new ScalingPolicy();
-        policy.setPolicyName("step-policy");
-        policy.setPolicyArn(POLICY_ARN);
-        policy.setPolicyType("StepScaling");
-        policy.setServiceNamespace("ecs");
-        policy.setResourceId(RESOURCE_ID);
-        policy.setScalableDimension("ecs:service:DesiredCount");
-        StepScalingConfiguration config = new StepScalingConfiguration();
-        config.setAdjustmentType("ExactCapacity");
-        StepAdjustment step = new StepAdjustment();
-        step.setMetricIntervalLowerBound(0.0);
-        step.setScalingAdjustment(9);
-        config.setStepAdjustments(List.of(step));
-        policy.setStepScalingConfiguration(config);
-        stub(policy, target(1, 10), 4);
+        stub(stepPolicy("ExactCapacity", step(0.0, null, 9)), target(1, 10), 4);
 
         handler.handle(POLICY_ARN, alarm("GreaterThanThreshold", 50.0), 80.0, REGION);
 
         verify(adjuster).setCapacity(RESOURCE_ID, 9, REGION);
     }
 
+    /**
+     * Below the threshold a step holds its upper bound and not its lower one, so an alarm at or below 0 whose step
+     * reaches 0 scales right at it, and a value on the boundary between two steps below takes the lower step.
+     */
+    @Test
+    void belowTheThresholdAStepHoldsItsUpperBoundAndNotItsLowerOne() {
+        stub(stepPolicy("ChangeInCapacity", step(null, 0.0, -1)), target(1, 10), 4);
+
+        handler.handle(POLICY_ARN, alarm("LessThanOrEqualToThreshold", 0.0), 0.0, REGION);
+
+        verify(adjuster).setCapacity(RESOURCE_ID, 3, REGION);
+
+        stub(stepPolicy("ChangeInCapacity", step(-10.0, 0.0, -1), step(null, -10.0, -2)), target(1, 10), 8);
+
+        handler.handle(POLICY_ARN, alarm("LessThanThreshold", 50.0), 40.0, REGION);
+
+        verify(adjuster).setCapacity(RESOURCE_ID, 6, REGION);
+    }
+
+    /** Above the threshold, and right at it for an alarm breaching above, a step holds its lower bound instead. */
+    @Test
+    void aboveTheThresholdAStepHoldsItsLowerBoundAndNotItsUpperOne() {
+        stub(stepPolicy("ChangeInCapacity", step(0.0, 10.0, 1), step(10.0, null, 3)), target(1, 10), 4);
+
+        handler.handle(POLICY_ARN, alarm("GreaterThanOrEqualToThreshold", 50.0), 60.0, REGION);
+
+        verify(adjuster).setCapacity(RESOURCE_ID, 7, REGION);
+
+        stub(stepPolicy("ChangeInCapacity", step(0.0, 10.0, 1), step(10.0, null, 3)), target(1, 10), 2);
+
+        handler.handle(POLICY_ARN, alarm("GreaterThanOrEqualToThreshold", 50.0), 50.0, REGION);
+
+        verify(adjuster).setCapacity(RESOURCE_ID, 3, REGION);
+    }
+
+    /**
+     * While a step policy's scale-out cooldown lasts, what its scale-out added counts toward its next step: the same
+     * step again adds nothing and a larger one only the difference, as AWS's example adds 2 and then 1 for a step of
+     * 3; once the cooldown is over the step counts from the capacity as it is.
+     */
+    @Test
+    void aStepScaleOutDuringItsCooldownCountsWhatTheLastOneAdded() {
+        ScalingPolicy policy = stepPolicy("ChangeInCapacity", step(0.0, 10.0, 2), step(10.0, null, 3));
+        policy.getStepScalingConfiguration().setCooldown(300);
+        stub(policy, target(1, 20), 4);
+
+        handler.handle(POLICY_ARN, alarm("GreaterThanThreshold", 50.0), 55.0, REGION);
+        when(adjuster.getCurrentCapacity(RESOURCE_ID, REGION)).thenReturn(6);
+        handler.handle(POLICY_ARN, alarm("GreaterThanThreshold", 50.0), 55.0, REGION);
+        handler.handle(POLICY_ARN, alarm("GreaterThanThreshold", 50.0), 65.0, REGION);
+        when(adjuster.getCurrentCapacity(RESOURCE_ID, REGION)).thenReturn(7);
+        time.advance(Duration.ofSeconds(300));
+        handler.handle(POLICY_ARN, alarm("GreaterThanThreshold", 50.0), 55.0, REGION);
+
+        verify(adjuster).setCapacity(RESOURCE_ID, 6, REGION);
+        verify(adjuster).setCapacity(RESOURCE_ID, 7, REGION);
+        verify(adjuster).setCapacity(RESOURCE_ID, 9, REGION);
+        verify(adjuster, times(3)).setCapacity(anyString(), anyInt(), anyString());
+    }
+
+    /** A percentage of the capacity rounds as AWS's examples do: toward zero, but a change below one is one. */
+    @Test
+    void aPercentChangeRoundsTowardZeroButNeverToNothing() {
+        assertEquals(12, ScalingPolicyAlarmActionHandler.percentOf(127, 10));
+        assertEquals(1, ScalingPolicyAlarmActionHandler.percentOf(67, 1));
+        assertEquals(-1, ScalingPolicyAlarmActionHandler.percentOf(58, -1));
+        assertEquals(-6, ScalingPolicyAlarmActionHandler.percentOf(667, -1));
+        assertEquals(0, ScalingPolicyAlarmActionHandler.percentOf(0, 50));
+
+        stub(stepPolicy("PercentChangeInCapacity", step(0.0, null, 10)), target(1, 10), 4);
+
+        handler.handle(POLICY_ARN, alarm("GreaterThanThreshold", 50.0), 80.0, REGION);
+
+        verify(adjuster).setCapacity(RESOURCE_ID, 5, REGION);
+    }
+
     @Test
     void suspensionChecksTheComputedDirectionNotTheAlarmDirection() {
-        ScalingPolicy policy = new ScalingPolicy();
-        policy.setPolicyName("step-policy");
-        policy.setPolicyArn(POLICY_ARN);
-        policy.setPolicyType("StepScaling");
-        policy.setServiceNamespace("ecs");
-        policy.setResourceId(RESOURCE_ID);
-        policy.setScalableDimension("ecs:service:DesiredCount");
-        StepScalingConfiguration config = new StepScalingConfiguration();
-        config.setAdjustmentType("ChangeInCapacity");
-        StepAdjustment step = new StepAdjustment();
-        step.setMetricIntervalLowerBound(0.0);
-        step.setScalingAdjustment(-2);
-        config.setStepAdjustments(List.of(step));
-        policy.setStepScalingConfiguration(config);
-
         ScalableTarget target = target(1, 10);
         target.getSuspendedState().setDynamicScalingInSuspended(true);
-        stub(policy, target, 4);
+        stub(stepPolicy("ChangeInCapacity", step(0.0, null, -2)), target, 4);
 
         handler.handle(POLICY_ARN, alarm("GreaterThanThreshold", 50.0), 80.0, REGION);
 
@@ -355,21 +425,7 @@ class ScalingPolicyAlarmActionHandlerTest {
 
     @Test
     void nanMetricValueForStepScalingResolvesTheZeroDeltaStep() {
-        ScalingPolicy policy = new ScalingPolicy();
-        policy.setPolicyName("step-policy");
-        policy.setPolicyArn(POLICY_ARN);
-        policy.setPolicyType("StepScaling");
-        policy.setServiceNamespace("ecs");
-        policy.setResourceId(RESOURCE_ID);
-        policy.setScalableDimension("ecs:service:DesiredCount");
-        StepScalingConfiguration config = new StepScalingConfiguration();
-        config.setAdjustmentType("ChangeInCapacity");
-        StepAdjustment step = new StepAdjustment();
-        step.setMetricIntervalLowerBound(0.0);
-        step.setScalingAdjustment(3);
-        config.setStepAdjustments(List.of(step));
-        policy.setStepScalingConfiguration(config);
-        stub(policy, target(1, 10), 4);
+        stub(stepPolicy("ChangeInCapacity", step(0.0, null, 3)), target(1, 10), 4);
 
         handler.handle(POLICY_ARN, alarm("GreaterThanThreshold", 50.0), Double.NaN, REGION);
 

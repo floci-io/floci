@@ -373,6 +373,12 @@ final class EmrServiceFixture {
     EmrService service;
     Target target = event -> { };
     private final List<Wakeup> wakeups = new ArrayList<>();
+    // Records the service's wakeups and deliveries in those lists, for pass() to run.
+    private final EmrService.Wakeups recorded;
+    // What attaches the service's automatic scaling policies: one that attaches nothing, unless a test gives its own.
+    private EmrAutomaticScaling scaling = mock(EmrAutomaticScaling.class);
+    // Whether what the service handed over to be delivered is being run, as on its delivery thread.
+    private boolean delivering;
     private final List<Runnable> deliveries = new ArrayList<>();
     // The docker runner mode's step threads, not yet run; a session server's thread may add one too.
     private final List<Runnable> stepThreads = new CopyOnWriteArrayList<>();
@@ -452,7 +458,7 @@ final class EmrServiceFixture {
         }).when(eventBridge).publishServiceEvent(eq("aws.emr"), anyString(), anyString(), isNull(), eq(REGION));
         RegionResolver regionResolver = new RegionResolver(REGION, ACCOUNT);
         publisher = new EmrEventPublisher(eventBridge, objectMapper, regionResolver);
-        EmrService.Wakeups recorded = new EmrService.Wakeups() {
+        recorded = new EmrService.Wakeups() {
             @Override
             public void at(Instant due, Runnable task) {
                 wakeups.add(new Wakeup(due, task));
@@ -465,14 +471,43 @@ final class EmrServiceFixture {
         };
         service = sessionProbe == null
                 ? new EmrService(storage, config(false), regionResolver, publisher, clock, recorded, runner, bootstrap,
-                        clusterStorage, releaseImages, this::handToThread, iam)
+                        clusterStorage, releaseImages, this::handToThread, iam, scaling)
                 : new EmrService(storage, config(false), regionResolver, publisher, clock, recorded, runner, bootstrap,
                         clusterStorage, releaseImages, this::handToThread, iam,
                         new SessionServers(SessionServers.Kind.SPARK_CONNECT, runner,
-                                task -> Thread.ofPlatform().daemon().start(task), null, sessionProbe, clock));
+                                task -> Thread.ofPlatform().daemon().start(task), null, sessionProbe, clock),
+                        scaling);
         if (clusterStorage != null) {
             clusterStorage.service = service;
         }
+    }
+
+    /**
+     * Builds the service again on the same storage, clock and wakeups, its instance groups' automatic scaling policies
+     * attached through {@code scaling}, and returns it.
+     */
+    EmrService withAutomaticScaling(EmrAutomaticScaling scaling) {
+        this.scaling = scaling;
+        service = new EmrService(storage, config(false), new RegionResolver(REGION, ACCOUNT), publisher, clock,
+                recorded, runner, bootstrap, clusterStorage, releaseImages, this::handToThread, iam, scaling);
+        return service;
+    }
+
+    /** Runs what the service handed over to be delivered, as its delivery thread would. */
+    void deliver() {
+        delivering = true;
+        try {
+            while (!deliveries.isEmpty()) {
+                deliveries.remove(0).run();
+            }
+        } finally {
+            delivering = false;
+        }
+    }
+
+    /** Whether {@link #deliver} is running what the service handed over, as its delivery thread would. */
+    boolean delivering() {
+        return delivering;
     }
 
     /** A new service on the same storage and clock, as after a restart of Floci with persistent storage. */
@@ -492,7 +527,7 @@ final class EmrServiceFixture {
      */
     EmrService restartReconciling(SparkJobRunner runner, EmrService.Wakeups wakeups) {
         return new EmrService(storage, config(true), new RegionResolver(REGION, ACCOUNT), publisher, clock, wakeups,
-                runner, bootstrap, clusterStorage, releaseImages, this::handToThread, iam);
+                runner, bootstrap, clusterStorage, releaseImages, this::handToThread, iam, scaling);
     }
 
     /**
@@ -504,7 +539,7 @@ final class EmrServiceFixture {
         when(config.services().emr().hiveImageTemplate()).thenReturn(Optional.of(hiveImageTemplate));
         return new EmrService(storage, config, new RegionResolver(REGION, ACCOUNT), publisher, clock,
                 mock(EmrService.Wakeups.class), runner, bootstrap, clusterStorage, releaseImages, this::handToThread,
-                iam);
+                iam, scaling);
     }
 
     /**
@@ -516,7 +551,7 @@ final class EmrServiceFixture {
         when(config.services().emr().pig().enabled()).thenReturn(true);
         return new EmrService(storage, config, new RegionResolver(REGION, ACCOUNT), publisher, clock,
                 mock(EmrService.Wakeups.class), runner, bootstrap, clusterStorage, releaseImages, this::handToThread,
-                iam);
+                iam, scaling);
     }
 
     /**
@@ -545,7 +580,7 @@ final class EmrServiceFixture {
         when(config.services().emr().presto().workerMemoryMb()).thenReturn(1024);
         return new EmrService(storage, config, new RegionResolver(REGION, ACCOUNT), publisher, clock,
                 mock(EmrService.Wakeups.class), runner, bootstrap, clusterStorage, releaseImages, this::handToThread,
-                iam);
+                iam, scaling);
     }
 
     /**
@@ -563,7 +598,7 @@ final class EmrServiceFixture {
         when(config.services().iam().enforcementEnabled()).thenReturn(iamEnforced);
         return new EmrService(storage, config, new RegionResolver(REGION, ACCOUNT), publisher, clock,
                 mock(EmrService.Wakeups.class), runner, bootstrap, clusterStorage, releaseImages, this::handToThread,
-                iam);
+                iam, scaling);
     }
 
     /** A new service on the same storage and clock, with Floci's HBase and Phoenix on, and IAM enforcement as given. */
@@ -574,7 +609,7 @@ final class EmrServiceFixture {
         when(config.services().iam().enforcementEnabled()).thenReturn(iamEnforced);
         return new EmrService(storage, config, new RegionResolver(REGION, ACCOUNT), publisher, clock,
                 mock(EmrService.Wakeups.class), runner, bootstrap, clusterStorage, releaseImages, this::handToThread,
-                iam);
+                iam, scaling);
     }
 
     /** A new service on the same storage and clock, with Floci's Livy on, and IAM enforcement as given. */
@@ -584,7 +619,7 @@ final class EmrServiceFixture {
         when(config.services().iam().enforcementEnabled()).thenReturn(iamEnforced);
         return new EmrService(storage, config, new RegionResolver(REGION, ACCOUNT), publisher, clock,
                 mock(EmrService.Wakeups.class), runner, bootstrap, clusterStorage, releaseImages, this::handToThread,
-                iam);
+                iam, scaling);
     }
 
     /** A new service on the same storage and clock, as {@link #restart} builds, with this default release label. */
@@ -593,7 +628,7 @@ final class EmrServiceFixture {
         when(config.services().emr().defaultReleaseLabel()).thenReturn(label);
         return new EmrService(storage, config, new RegionResolver(REGION, ACCOUNT), publisher, clock,
                 mock(EmrService.Wakeups.class), runner, bootstrap, clusterStorage, releaseImages, this::handToThread,
-                iam);
+                iam, scaling);
     }
 
     private EmulatorConfig config(boolean reconcile) {
@@ -652,9 +687,7 @@ final class EmrServiceFixture {
                 } finally {
                     waking = false;
                 }
-                while (!deliveries.isEmpty()) {
-                    deliveries.remove(0).run();
-                }
+                deliver();
             }
         }
     }
