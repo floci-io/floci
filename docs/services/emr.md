@@ -343,8 +343,12 @@ rule needs its `ScalingAdjustment`, `ComparisonOperator`, `MetricName`, `Period`
 values, periods of a second or more, a `CoolDown` of none or more, and "The Rule name, which must be unique within the
 policy", of at most 205 characters so its alarm's name stays within CloudWatch's 255, or the call fails with
 `InvalidRequestException`. A policy that cannot be attached whole leaves nothing attached.
-Each rule's `CoolDown` holds back only that rule for now, where the guide has it hold back the next scaling activity
-"regardless of the rule that triggers it".
+A rule's `CoolDown` is "the amount of time that must elapse between a scaling activity started by a rule and the start
+of the next scaling activity, regardless of the rule that triggers it", which the API Reference counts "after a scaling
+activity completes": once a rule has resized a group, none of the group's rules resizes it again while that resize is
+under way, or until the rule's `CoolDown` has passed since it ended. A resize asked with `ModifyInstanceGroups` neither
+waits for it nor starts one; one asked before a rule's resize ends takes it over, so that rule's `CoolDown` never starts
+(Floci's reading).
 
 An `AutoTerminationPolicy`, given to `RunJobFlow` or put with `PutAutoTerminationPolicy`, ends a cluster once it has
 been idle for its `IdleTimeout`, or for an hour where the policy gives none ("Idle timeout defaults to 60 minutes (one

@@ -20,6 +20,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.doReturn;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.times;
@@ -48,6 +49,7 @@ class ScalingPolicyAlarmActionHandlerTest {
         when(service.targetLock(anyString(), anyString(), anyString(), anyString())).thenReturn(new Object());
         when(adjusters.iterator()).thenAnswer(inv -> List.of(adjuster).iterator());
         when(adjuster.supports("ecs:service:DesiredCount")).thenReturn(true);
+        when(adjuster.setCapacityForPolicy(anyString(), anyInt(), anyInt(), anyString())).thenCallRealMethod();
         handler = new ScalingPolicyAlarmActionHandler(service, adjusters, time.clock());
     }
 
@@ -122,6 +124,31 @@ class ScalingPolicyAlarmActionHandlerTest {
         handler.handle(POLICY_ARN, alarm("GreaterThanThreshold", 50.0), 80.0, REGION);
 
         verify(adjuster).setCapacity(RESOURCE_ID, 7, REGION);
+        assertTrue(policy.getLastScaleOutTime() > 0);
+        verify(service).savePolicy(policy, REGION);
+        verify(service).recordScalingActivity(eq(policy), anyString(), anyString(), eq(REGION));
+    }
+
+    /**
+     * An activity the resource's own service holds back changes nothing, as one the policy's own cooldown defers: no
+     * cooldown starts and none is recorded, so a later tick tries it again. The service is given the policy's cooldown.
+     */
+    @Test
+    void anActivityTheResourcesOwnServiceHoldsBackChangesNothingAndIsTriedAgain() {
+        ScalingPolicy policy = stepPolicy("ChangeInCapacity", step(0.0, null, 2));
+        policy.getStepScalingConfiguration().setCooldown(60);
+        stub(policy, target(1, 10), 4);
+        doReturn(false).when(adjuster).setCapacityForPolicy(RESOURCE_ID, 6, 60, REGION);
+
+        handler.handle(POLICY_ARN, alarm("GreaterThanThreshold", 50.0), 80.0, REGION);
+
+        assertEquals(0.0, policy.getLastScaleOutTime());
+        verify(service, never()).savePolicy(policy, REGION);
+        verify(service, never()).recordScalingActivity(eq(policy), anyString(), anyString(), eq(REGION));
+
+        doReturn(true).when(adjuster).setCapacityForPolicy(RESOURCE_ID, 6, 60, REGION);
+        handler.handle(POLICY_ARN, alarm("GreaterThanThreshold", 50.0), 80.0, REGION);
+
         assertTrue(policy.getLastScaleOutTime() > 0);
         verify(service).savePolicy(policy, REGION);
         verify(service).recordScalingActivity(eq(policy), anyString(), anyString(), eq(REGION));

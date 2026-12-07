@@ -146,7 +146,9 @@ the dimension of the targets an EMR cluster's automatic scaling policies registe
   and then 1.
   Cooldown exists to stop flapping on small repeated moves, not to cap a sustained
   breach's climb toward `MaxCapacity`. Scale-in has no such carve-out and is simply
-  blocked for the full cooldown window, same as AWS.
+  blocked for the full cooldown window, same as AWS. An EMR instance group's policies,
+  one per automatic scaling rule, also wait for the cooldown of whichever rule last
+  resized the group, as [EMR](emr.md) describes; one held back changes nothing.
 - When `TreatMissingData=breaching` reaches `ALARM` with no populated datapoint actually
   breaching (only missing periods pushed it there), the policy still fires: target
   tracking nudges capacity by one unit in the alarm's own direction (the only substitute

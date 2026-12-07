@@ -353,6 +353,7 @@ class ApplicationAutoScalingScheduledActionServiceTest {
         Instance<CapacityAdjuster> adjusters = mock(Instance.class);
         when(adjusters.iterator()).thenAnswer(call -> List.<CapacityAdjuster>of(adjuster).iterator());
         when(adjuster.supports(DIMENSION)).thenReturn(true);
+        when(adjuster.setCapacityForPolicy(anyString(), anyInt(), anyInt(), anyString())).thenCallRealMethod();
         return new ScalingPolicyAlarmActionHandler(service, adjusters);
     }
 
