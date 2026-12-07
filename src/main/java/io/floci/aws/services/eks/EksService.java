@@ -1900,49 +1900,65 @@ public class EksService implements TagHandler, ResourceProvider, Ec2InstanceLaun
 
     /**
      * Whether the traffic of {@code caller}, a client at {@code callerAddress} in another VPC of the cluster's
-     * Region, reaches the cluster's node through a VPC peering connection, both ways, as Floci programs the routes:
-     * the most specific route of the caller's subnet to the node's address, and that of the node's subnet back to
-     * the caller's, both go to the same connection, which has a router on both VPCs' networks (it is active, and
-     * joins these two). The caller's subnet is the one of its VPC whose CIDR holds its address, as Floci's DNS finds
-     * a client by its address in its subnet. A route to anything else, a blackhole or no route at all leaves the
-     * caller with the published endpoint.
+     * Region, reaches the cluster's node through a VPC peering connection, both ways, by the routes Floci programs:
+     * the caller is a running EC2 instance there, whose most specific programmed route to the node's address goes
+     * to a connection's router on its VPC's network, and the node's most specific programmed route back to the
+     * instance's private address (from the
+     * tables of every subnet of the cluster, as {@link EksVpcRouteProgramming} programs it) goes to the same
+     * connection's router on the cluster's VPC's network. A caller that isn't an EC2 instance (an ECS task, in which
+     * Floci programs no routes, or a node of another cluster, whose routes aren't looked up here), a blackhole, or a
+     * route to anything else leaves the caller with the published endpoint.
      */
     public boolean reachesNodeThroughPeering(Cluster cluster, ClientVpc caller, String callerAddress) {
         ResourcesVpcConfig vpc = cluster.getResourcesVpcConfig();
         String nodeAddress = cluster.getNodePrivateIp();
         if (ec2Service == null || caller == null || callerAddress == null || vpc == null || vpc.getVpcId() == null
-                || nodeAddress == null || cluster.getNodeSubnetId() == null || cluster.getArn() == null) {
+                || nodeAddress == null || cluster.getArn() == null) {
             return false;
         }
         AwsArnUtils.Arn arn = AwsArnUtils.parse(cluster.getArn());
         if (!arn.region().equals(caller.region()) || caller.vpcId().equals(vpc.getVpcId())) {
             return false;
         }
-        Optional<Long> from = addressValue(callerAddress);
         Optional<Long> to = addressValue(nodeAddress);
-        if (from.isEmpty() || to.isEmpty()) {
+        if (to.isEmpty()) {
             return false;
         }
         try {
-            Optional<String> callerSubnet = RequestScopes.callAs(caller.accountId(), caller.region(),
-                    () -> ec2Service.describeSubnets(caller.region(), List.of(),
-                                    Map.of("vpc-id", List.of(caller.vpcId()))).stream()
-                            .filter(subnet -> Cidr4.parse(subnet.getCidrBlock())
-                                    .filter(cidr -> cidr.containsAddress(from.get())).isPresent())
-                            .map(Subnet::getSubnetId)
-                            .findFirst());
-            if (callerSubnet.isEmpty()) {
+            Optional<Instance> instance = ec2Service.instanceAt(caller.accountId(), caller.region(), caller.vpcId(),
+                    callerAddress.trim());
+            // Over the tunnel the node sees the instance's address in its VPC, whichever address it called Floci from.
+            Optional<Long> from = instance.flatMap(found -> addressValue(found.getPrivateIpAddress()));
+            if (from.isEmpty()) {
                 return false;
             }
-            Optional<String> out = peeringRouteTo(caller.accountId(), caller.region(), caller.vpcId(),
-                    callerSubnet.get(), to.get());
-            Optional<String> back = peeringRouteTo(arn.accountId(), arn.region(), vpc.getVpcId(),
-                    cluster.getNodeSubnetId(), from.get());
-            return out.isPresent() && out.equals(back)
-                    && ec2Service.vpcPeeringRouterAddress(out.get(), caller.accountId(), caller.region(),
-                            caller.vpcId()).isPresent()
-                    && ec2Service.vpcPeeringRouterAddress(out.get(), arn.accountId(), arn.region(),
-                            vpc.getVpcId()).isPresent();
+            Optional<String> out = ec2Service.programmedRoutesOf(instance.get())
+                    .flatMap(routes -> tunnelRouterFor(routes.stream()
+                            .map(entry -> new EksVpcRouteProgramming.VpcRouteEntry(entry.destinationCidrBlock(),
+                                    entry.gatewayIp(), entry.tunnel()))
+                            .toList(), to.get()));
+            if (out.isEmpty()) {
+                return false;
+            }
+            List<RouteTable> clusterTables = ec2Service.describeRouteTables(arn.accountId(), arn.region(), List.of(),
+                    Map.of("vpc-id", List.of(vpc.getVpcId())));
+            List<RouteTable> applicable = EksVpcRouteProgramming.findApplicableRouteTables(vpc.getVpcId(),
+                    vpc.getSubnetIds(), clusterTables);
+            Optional<String> back = tunnelRouterFor(EksVpcRouteProgramming.resolveProgrammableRoutes(cluster,
+                    arn.region(), applicable, ec2Service), from.get());
+            if (back.isEmpty()) {
+                return false;
+            }
+            // The connection whose router has those two addresses: routes of the cluster's VPC go to it.
+            return clusterTables.stream()
+                    .flatMap(table -> table.getRoutes() == null ? Stream.<Route>empty() : table.getRoutes().stream())
+                    .map(Route::getVpcPeeringConnectionId)
+                    .filter(id -> id != null && !id.isBlank())
+                    .distinct()
+                    .anyMatch(id -> out.equals(ec2Service.vpcPeeringRouterAddress(id, caller.accountId(),
+                                    caller.region(), caller.vpcId()))
+                            && back.equals(ec2Service.vpcPeeringRouterAddress(id, arn.accountId(), arn.region(),
+                                    vpc.getVpcId())));
         } catch (RuntimeException e) {
             LOG.debugv("Could not tell whether {0} reaches EKS cluster {1} through a peering connection: {2}",
                     callerAddress, cluster.getName(), e.getMessage());
@@ -1956,27 +1972,21 @@ public class EksService implements TagHandler, ResourceProvider, Ec2InstanceLaun
     }
 
     /**
-     * The VPC peering connection the most specific active route of {@code subnetId}'s table sends {@code address} to,
-     * or empty when that route goes elsewhere, or none matches.
+     * The router a peering route of {@code routes} takes {@code address} to: the address of the most specific route
+     * that holds it, when that route goes over a peering connection's tunnel; empty for any other route, or none.
      */
-    private Optional<String> peeringRouteTo(String accountId, String region, String vpcId, String subnetId,
-            long address) {
-        List<RouteTable> tables = ec2Service.describeRouteTables(accountId, region, List.of(),
-                Map.of("vpc-id", List.of(vpcId)));
-        Route best = null;
+    private static Optional<String> tunnelRouterFor(List<EksVpcRouteProgramming.VpcRouteEntry> routes, long address) {
+        EksVpcRouteProgramming.VpcRouteEntry best = null;
         int bestPrefix = -1;
-        for (RouteTable table : VpcRoutes.applicableTables(vpcId, List.of(subnetId), tables)) {
-            for (Route route : table.getRoutes() == null ? List.<Route>of() : table.getRoutes()) {
-                Optional<Cidr4> destination = Cidr4.parse(route.getDestinationCidrBlock());
-                if (destination.isPresent() && destination.get().containsAddress(address)
-                        && "active".equals(route.getState()) && destination.get().prefix() > bestPrefix) {
-                    best = route;
-                    bestPrefix = destination.get().prefix();
-                }
+        for (EksVpcRouteProgramming.VpcRouteEntry route : routes) {
+            Optional<Cidr4> destination = Cidr4.parse(route.destinationCidrBlock());
+            if (destination.isPresent() && destination.get().containsAddress(address)
+                    && destination.get().prefix() > bestPrefix) {
+                best = route;
+                bestPrefix = destination.get().prefix();
             }
         }
-        return best == null ? Optional.empty() : Optional.ofNullable(best.getVpcPeeringConnectionId())
-                .filter(id -> !id.isBlank());
+        return best == null || !best.tunnel() ? Optional.empty() : Optional.ofNullable(best.gatewayIp());
     }
 
     /** The cluster {@code name} in the request's Region. */

@@ -106,6 +106,7 @@ import io.floci.aws.services.ec2.model.VpcPeeringConnectionStateReason;
 import io.floci.aws.services.ec2.model.VpcPeeringConnectionVpcInfo;
 import io.floci.aws.services.ec2.net.Cidr4;
 import io.floci.aws.services.ec2.net.VpcNetworkManager;
+import io.floci.aws.services.ec2.net.VpcRoutes;
 import io.floci.aws.services.ec2.portforward.Ec2PortForwardManager;
 import io.floci.aws.services.iam.IamPolicyEvaluator;
 import io.floci.aws.services.iam.IamService;
@@ -10425,6 +10426,34 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
             return found;
         }
         return findExternalInstance(accountId, region, instanceId);
+    }
+
+    /**
+     * The instance of {@code accountId}'s VPC {@code vpcId} in {@code region} that {@code address} is one of: its
+     * private address, its container's address, or the bridge address its requests to Floci come from, as IMDS finds
+     * it.
+     */
+    public Optional<Instance> instanceAt(String accountId, String region, String vpcId, String address) {
+        if (accountId == null || region == null || vpcId == null || address == null) {
+            return Optional.empty();
+        }
+        List<Instance> candidates = instances instanceof AccountAwareStorageBackend<Instance> aware
+                ? aware.scanForAccount(accountId, k -> true) : instances.scan(k -> true);
+        return candidates.stream()
+                .filter(instance -> region.equals(instance.getRegion()) && vpcId.equals(instance.getVpcId())
+                        && (address.equals(instance.getPrivateIpAddress())
+                                || address.equals(instance.getContainerBridgeIp())
+                                || address.equals(instance.getImdsSourceIp())))
+                .findFirst();
+    }
+
+    /**
+     * The routes Floci programs in {@code instance} from its subnet's table ({@link Ec2InstanceRoutes}), or empty
+     * while it isn't running, or Floci programs no routes in instances.
+     */
+    public Optional<List<VpcRoutes.Entry>> programmedRoutesOf(Instance instance) {
+        return instanceRoutes == null || instance == null ? Optional.empty()
+                : instanceRoutes.programmedRoutesOf(instance);
     }
 
     public Optional<Instance> getInstance(String region, String instanceId) {

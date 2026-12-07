@@ -251,6 +251,26 @@ class Ec2ServiceTest {
         }
     }
 
+    /** A client is found among the instances of its account's VPC by the address it calls from. */
+    @Test
+    void anInstanceIsFoundInItsAccountsVpcByItsAddress() {
+        Ec2Service service = mockModeService();
+        Instance launched = service.runInstances("us-east-1", "ami-test", "t3.micro",
+                1, 1, null, List.of(), null, null, List.of(), null, null).getInstances().getFirst();
+        String account = launched.getOwnerId();
+        String vpc = launched.getVpcId();
+        String address = launched.getPrivateIpAddress();
+
+        assertEquals(launched.getInstanceId(), service.instanceAt(account, "us-east-1", vpc, address)
+                .map(Instance::getInstanceId).orElseThrow());
+        assertEquals(Optional.empty(), service.instanceAt(account, "us-east-1", "vpc-other", address));
+        assertEquals(Optional.empty(), service.instanceAt(account, "us-west-2", vpc, address));
+        assertEquals(Optional.empty(), service.instanceAt("999999999999", "us-east-1", vpc, address));
+        assertEquals(Optional.empty(), service.instanceAt(account, "us-east-1", vpc, "192.0.2.1"));
+        // Floci programs no routes in a mock-mode instance.
+        assertEquals(Optional.empty(), service.programmedRoutesOf(launched));
+    }
+
     @Test
     void deletingAllUserTagsPreservesTheAutoscalingMembershipTag() {
         Ec2Service service = mockModeService();

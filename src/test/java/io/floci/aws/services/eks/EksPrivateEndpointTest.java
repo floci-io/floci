@@ -59,11 +59,6 @@ class EksPrivateEndpointTest {
         assertEquals(null, EksService.reportedEndpoint(starting, Optional.of(IN_ITS_VPC)));
     }
 
-    /**
-     * The private endpoint goes to a caller in the cluster's VPC, public access on or off; every other caller the
-     * routes don't carry to the node, the Docker host among them, gets the published endpoint, as the Terraform and
-     * Kubernetes providers running on the host need.
-     */
     /** A caller in another VPC whose traffic reaches the node, through a peering connection, gets it too. */
     @Test
     void aCallerInAnotherVpcThatReachesTheNodeIsGivenThePrivateEndpoint() {
@@ -78,6 +73,11 @@ class EksPrivateEndpointTest {
                 Optional.of(peered), other -> true), "private access off");
     }
 
+    /**
+     * The private endpoint goes to a caller in the cluster's VPC, public access on or off; every other caller the
+     * routes don't carry to the node, the Docker host among them, gets the published endpoint, as the Terraform and
+     * Kubernetes providers running on the host need.
+     */
     @Test
     void onlyACallerInTheClustersVpcIsGivenThePrivateEndpoint() {
         String privateEndpoint = "https://" + ID + ".gr7.us-east-1.eks.amazonaws.com";

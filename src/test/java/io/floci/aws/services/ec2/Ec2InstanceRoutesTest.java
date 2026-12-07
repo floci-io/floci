@@ -76,6 +76,19 @@ class Ec2InstanceRoutesTest {
         assertEquals(throughRouter, routes.routesOf(app));
     }
 
+    /** The routes a running instance is given, as a caller asks for them; none while Floci programs none. */
+    @Test
+    void theProgrammedRoutesOfAnInstanceAreItsRoutesWhileItRunsAndFlociProgramsThem() {
+        subnetTable.getRoutes().add(route("10.99.0.0/16", "i-router"));
+
+        assertEquals(Optional.of(throughRouter), routes.programmedRoutesOf(app));
+        enabled.set(false);
+        assertEquals(Optional.empty(), routes.programmedRoutesOf(app));
+        enabled.set(true);
+        app.setState(InstanceState.stopped());
+        assertEquals(Optional.empty(), routes.programmedRoutesOf(app));
+    }
+
     /** Over IP-in-IP to the router of the connection on the instance's VPC network, while it has one. */
     @Test
     void aRouteToAPeeringConnectionGoesThroughItsRouterAndIsABlackholeWithoutOne() {

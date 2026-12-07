@@ -144,15 +144,6 @@ public class EksController {
     }
 
     /**
-     * Sanitizes the cluster model before emitting it as an AWS API response.
-     * The endpoint is the one the caller is given ({@link #reportedEndpoint(Cluster)}): the private endpoint for a
-     * caller in the cluster's VPC, or in a peered VPC whose routes reach the node, found from the request's source
-     * address, while Floci's DNS resolves its name there.
-     * explicitVersion is internal Floci metadata used for container image resolution
-     * across restarts and must not be included on the wire. Clearing it on a copy
-     * causes Jackson to omit the property due to @JsonInclude(NON_DEFAULT).
-     */
-    /**
      * The endpoint the current caller is given ({@link EksService#reportedEndpoint(Cluster, Optional, Predicate)}):
      * the private one in the cluster's VPC, or in a VPC whose routes reach the node through a peering connection.
      */
@@ -165,6 +156,15 @@ public class EksController {
                 caller -> address.isPresent() && eksService.reachesNodeThroughPeering(cluster, caller, address.get()));
     }
 
+    /**
+     * Sanitizes the cluster model before emitting it as an AWS API response.
+     * The endpoint is the one the caller is given ({@link #reportedEndpoint(Cluster)}): the private endpoint for a
+     * caller in the cluster's VPC, or in a peered VPC whose routes reach the node, found from the request's source
+     * address, while Floci's DNS resolves its name there.
+     * explicitVersion is internal Floci metadata used for container image resolution
+     * across restarts and must not be included on the wire. Clearing it on a copy
+     * causes Jackson to omit the property due to @JsonInclude(NON_DEFAULT).
+     */
     private Cluster toClusterResponse(Cluster stored) {
         Cluster cluster = stored == null ? null : EksService.withReportedDefaults(stored);
         String reported = cluster == null || EksService.privateEndpoint(cluster).isEmpty()
