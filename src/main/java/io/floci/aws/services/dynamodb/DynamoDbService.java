@@ -1670,6 +1670,8 @@ public class DynamoDbService {
         return updateExpression != null ? parsePath(path, expressionAttrNames) : List.<Object>of(path);
     }
 
+    static final int MAX_RESPONSE_BYTES = 1024 * 1024;
+
     public QueryResult query(String tableName, JsonNode keyConditions,
                               JsonNode expressionAttrValues, String keyConditionExpression,
                               String filterExpression, Integer limit, String region) {
@@ -1770,7 +1772,6 @@ public class DynamoDbService {
         // "if the processed dataset size exceeds 1 MB before DynamoDB reaches this
         // limit, it stops the operation", so an item that would cross the 1 MB cap
         // is not read and does not count toward Limit.
-        final int MAX_RESPONSE_BYTES = 1024 * 1024;
         int accSize = 0;
         long billedBytes = 0;
         int included = -1; // index one past the last included item; -1 = no boundary hit
@@ -1889,7 +1890,6 @@ public class DynamoDbService {
 
         // Parsed when the first item is evaluated, so a scan that evaluates no item doesn't read it.
         ExpressionEvaluator.Expr filter = null;
-        final int MAX_RESPONSE_BYTES = 1024 * 1024;
         int totalScanned = 0;
         int accSize = 0;
         long billedBytes = 0;
@@ -5361,9 +5361,13 @@ public class DynamoDbService {
 
     // A read that stops at Limit on its last match leaves out LastEvaluatedKey when the partition
     // holds another item past it, which the key condition then excludes. A table read also leaves
-    // it out on the condition's inclusive bound, as no other item can share that key.
+    // it out on the condition's inclusive bound, as no other item can share that key. A table without a
+    // sort key holds one item in a partition.
     private static boolean endsKeyRange(List<JsonNode> partition, DynamoDbAccessPath accessPath, JsonNode last,
                                         Comparator<JsonNode> readOrder, Supplier<JsonNode> inclusiveEnd) {
+        if (!accessPath.isIndex() && accessPath.sortKeyName() == null) {
+            return true;
+        }
         List<String> partitionKeys = accessPath.partitionKeyNames();
         Set<String> keyAttributes = accessPath.keyAttributeNames();
         for (JsonNode item : partition) {

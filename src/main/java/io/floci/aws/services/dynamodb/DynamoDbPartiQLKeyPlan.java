@@ -2,6 +2,7 @@ package io.floci.aws.services.dynamodb;
 
 import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.services.dynamodb.DynamoDbPartiQLParser.Cond;
+import io.floci.aws.services.dynamodb.DynamoDbPartiQLParser.OrderTerm;
 import io.floci.aws.services.dynamodb.DynamoDbPartiQLParser.PVal;
 import io.floci.aws.services.dynamodb.DynamoDbPartiQLParser.Path;
 import io.floci.aws.services.dynamodb.model.TableDefinition;
@@ -31,6 +32,7 @@ final class DynamoDbPartiQLKeyPlan {
     private final String partitionKey;
     private final String sortKey;
     private final TableDefinition table;
+    private final List<Cond> where;
     private final boolean everyBranchPinsPartition;
     private final List<Cond.Leaf> keyConditions = new ArrayList<>();
     private final List<Branch> branches;
@@ -50,8 +52,11 @@ final class DynamoDbPartiQLKeyPlan {
     private record Branch(Key partition, PVal partitionValue, Range sortRange, List<Cond.Leaf> keyConditions,
                           List<Cond.Leaf> sortConditions, List<Cond> filters) {
 
-        static final Comparator<Branch> IN_KEY_ORDER = Comparator.comparing(Branch::partition)
-                .thenComparing(Branch::sortRange, Range.BY_LOWER);
+        static final Comparator<Branch> BY_PARTITION = Comparator.comparing(Branch::partition);
+
+        static final Comparator<Branch> BY_SORT_RANGE = Comparator.comparing(Branch::sortRange, Range.BY_LOWER);
+
+        static final Comparator<Branch> IN_KEY_ORDER = BY_PARTITION.thenComparing(BY_SORT_RANGE);
 
         // A key condition holds one sort-key condition, so a branch that names two reads the whole table.
         boolean readsWholeTable() {
@@ -59,10 +64,13 @@ final class DynamoDbPartiQLKeyPlan {
         }
     }
 
+    record KeyRead(PVal partition, Cond.Leaf sortCondition, List<Cond> filters, boolean descending) {}
+
     DynamoDbPartiQLKeyPlan(List<Cond> where, DynamoDbAccessPath accessPath, TableDefinition table) {
         this.partitionKey = accessPath.partitionKeyName();
         this.sortKey = accessPath.sortKeyName();
         this.table = table;
+        this.where = where;
         Cond conditions = new Cond.And(where);
         this.everyBranchPinsPartition = everyBranchPinsPartition(conditions);
         List<Spread> spread = spread(conditions);
@@ -72,9 +80,17 @@ final class DynamoDbPartiQLKeyPlan {
         this.readsWholeTable = branches.stream().anyMatch(Branch::readsWholeTable);
     }
 
-    /** A statement with a branch that DynamoDB cannot read by key is read as a scan of the whole table or index. */
-    boolean readsWholeTable() {
-        return readsWholeTable;
+    boolean readsByKey() {
+        return keyed() && branches.stream().noneMatch(this::testsAKeyOutsideARange);
+    }
+
+    boolean readsSeveralPartitions() {
+        Key first = branches.getFirst().partition();
+        return branches.stream().anyMatch(branch -> branch.partition().compareTo(first) != 0);
+    }
+
+    boolean readsNamedPartitions() {
+        return readsByKey() || (keyed() && !readsSeveralPartitions());
     }
 
     void requireKeyTypesMatchSchema() {
@@ -124,7 +140,7 @@ final class DynamoDbPartiQLKeyPlan {
     }
 
     void requireNoOverlap() {
-        if (!keyed() || branches.stream().anyMatch(this::testsAKeyOutsideARange)) {
+        if (!readsByKey()) {
             return;
         }
         Map<Key, List<Range>> rangesByPartition = new TreeMap<>();
@@ -151,7 +167,7 @@ final class DynamoDbPartiQLKeyPlan {
      * a range is read as a scan, whose filter may name the keys.
      */
     void requireFilterWithoutKeys() {
-        if (!keyed() || branches.stream().anyMatch(this::testsAKeyOutsideARange)) {
+        if (!readsByKey()) {
             return;
         }
         // DynamoDB names a key the last read in key order filters on, the sort key first.
@@ -203,34 +219,35 @@ final class DynamoDbPartiQLKeyPlan {
         return List.copyOf(last);
     }
 
-    Optional<PVal> singlePartition() {
-        Key first = branches.getFirst().partition();
-        if (!keyed() || branches.stream().anyMatch(branch -> branch.partition().compareTo(first) != 0)) {
-            return Optional.empty();
+    List<KeyRead> keyReads(List<OrderTerm> orderBy) {
+        if (!readsByKey()) {
+            // DynamoDB scans here, but a scan of an index in Floci does not follow the index order yet.
+            return List.of(new KeyRead(branches.getFirst().partitionValue(), null, where, false));
         }
-        return Optional.of(branches.getFirst().partitionValue());
+        Optional<Boolean> sortTerm = directionOf(orderBy, sortKey);
+        boolean rowsDescending = !orderBy.isEmpty() && sortTerm.orElse(true);
+        boolean branchesDescending = readsSeveralPartitions() ? rowsDescending : sortTerm.orElse(false);
+        Comparator<Branch> byPartition = directionOf(orderBy, partitionKey).orElse(false)
+                ? Branch.BY_PARTITION.reversed()
+                : Branch.BY_PARTITION;
+        Comparator<Branch> bySortRange = branchesDescending ? Branch.BY_SORT_RANGE.reversed() : Branch.BY_SORT_RANGE;
+        return branches.stream()
+                .sorted(byPartition.thenComparing(bySortRange))
+                .map(branch -> new KeyRead(branch.partitionValue(),
+                        branch.sortConditions().isEmpty() ? null : branch.sortConditions().getFirst(),
+                        branch.filters(), rowsDescending))
+                .toList();
     }
 
-    /**
-     * @return the sort-key condition of each read, in the order DynamoDB reads them, when every
-     *         branch reads the same partition with one sort-key condition
-     */
-    Optional<List<Cond.Leaf>> sortKeyReads(boolean descending) {
-        if (singlePartition().isEmpty() || branches.stream().anyMatch(this::testsAKeyOutsideARange)
-                || branches.stream().anyMatch(branch -> branch.sortConditions().size() != 1)) {
-            return Optional.empty();
-        }
-        return Optional.of(branches.stream()
-                .sorted(descending ? Branch.IN_KEY_ORDER.reversed() : Branch.IN_KEY_ORDER)
-                .map(branch -> branch.sortConditions().getFirst())
-                .toList());
+    private static Optional<Boolean> directionOf(List<OrderTerm> terms, String attribute) {
+        return terms.stream().filter(term -> term.attribute().equals(attribute)).findFirst().map(OrderTerm::descending);
     }
 
-    static Stream<Path> attributePaths(Cond cond) {
+    private static Stream<Path> attributePaths(Cond cond) {
         return DynamoDbPartiQLParser.leaves(cond).map(Cond.Leaf::path);
     }
 
-    static boolean isSortKeyRange(Cond cond, String sortKey) {
+    private static boolean isSortKeyRange(Cond cond, String sortKey) {
         if (sortKey == null || cond.bareAttribute().filter(sortKey::equals).isEmpty()) {
             return false;
         }
