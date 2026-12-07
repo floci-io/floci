@@ -4184,6 +4184,9 @@ public class Ec2QueryHandler {
             throw new AwsException("InvalidKey.Format", "Key is not in valid OpenSSH public key format", 400);
         }
         List<Tag> tags = parseTagsForResource(p, "key-pair");
+        // Material that isn't a public key is answered with DryRunOperation too, as AWS answers it (measured in
+        // us-east-1).
+        checkDryRun(p);
         KeyPair kp = service.importKeyPair(region, keyName, publicKeyMaterial);
         applyResourceTags(tags, region, kp.getKeyPairId());
         XmlBuilder xml = new XmlBuilder()
@@ -4374,6 +4377,9 @@ public class Ec2QueryHandler {
     private Response handleCreateImage(MultivaluedMap<String, String> p, String region) {
         List<Tag> imageTags = parseTagsForResource(p, "image", IMAGE_TAG_RESOURCE_TYPES);
         List<Tag> snapshotTags = parseTagsForResource(p, "snapshot", IMAGE_TAG_RESOURCE_TYPES);
+        // An unknown or malformed instance is answered with DryRunOperation too, as AWS answers it (measured in
+        // us-east-1).
+        checkDryRun(p, "InstanceId", "Name");
         Image image = service.createImage(
                 region,
                 p.getFirst("InstanceId"),
@@ -4392,6 +4398,9 @@ public class Ec2QueryHandler {
 
     private Response handleRegisterImage(MultivaluedMap<String, String> p, String region) {
         List<Tag> imageTags = parseTagsForResource(p, "image", Set.of("image"));
+        // An unknown or malformed snapshot, or no root device at all, is answered with DryRunOperation too, as AWS
+        // answers it (measured in us-east-1).
+        checkDryRun(p, "Name");
         Image image = service.registerImage(
                 region,
                 p.getFirst("Name"),
@@ -4448,6 +4457,9 @@ public class Ec2QueryHandler {
     private Response handleCopyImage(MultivaluedMap<String, String> p, String region) {
         List<Tag> imageTags = parseTagsForResource(p, "image", IMAGE_TAG_RESOURCE_TYPES);
         List<Tag> snapshotTags = parseTagsForResource(p, "snapshot", IMAGE_TAG_RESOURCE_TYPES);
+        // An unknown or malformed source image, or an unknown source Region, is answered with DryRunOperation too, as
+        // AWS answers it (measured in us-east-1).
+        checkDryRun(p, "Name", "SourceImageId", "SourceRegion");
         Image image = service.copyImage(
                 region,
                 p.getFirst("SourceRegion"),
@@ -5541,11 +5553,15 @@ public class Ec2QueryHandler {
     // ─── Launch Template handlers ─────────────────────────────────────────────
 
     private Response handleCreateLaunchTemplate(MultivaluedMap<String, String> p, String region) {
+        List<Tag> templateTags = parseTagsForResource(p, "launch-template");
+        // An unknown image, an unknown instance type or a name the real call refuses is answered with
+        // DryRunOperation too, as AWS answers it (measured in us-east-1).
+        checkDryRun(p, "LaunchTemplateName");
         LaunchTemplate launchTemplate = service.createLaunchTemplate(
                 region,
                 p.getFirst("LaunchTemplateName"),
                 parseLaunchTemplateData(p),
-                parseTagsForResource(p, "launch-template"),
+                templateTags,
                 p.getFirst("VersionDescription"));
         XmlBuilder xml = new XmlBuilder()
                 .start("CreateLaunchTemplateResponse", AwsNamespaces.EC2)
@@ -5562,7 +5578,8 @@ public class Ec2QueryHandler {
                 p.getFirst("LaunchTemplateName"),
                 p.getFirst("SourceVersion"),
                 parseLaunchTemplateData(p),
-                p.getFirst("VersionDescription"));
+                p.getFirst("VersionDescription"),
+                dryRun(p));
         XmlBuilder xml = new XmlBuilder()
                 .start("CreateLaunchTemplateVersionResponse", AwsNamespaces.EC2)
                 .elem("requestId", UUID.randomUUID().toString())

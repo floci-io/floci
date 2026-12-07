@@ -54,6 +54,9 @@ class Ec2ClientVpnHandler {
     }
 
     Response create(MultivaluedMap<String, String> p, String region, List<Tag> tags) {
+        // An unknown certificate or VPC, or a client CIDR block the real call refuses, is answered with
+        // DryRunOperation too, as AWS answers it (measured in us-east-1).
+        Ec2QueryHandler.checkDryRun(p, "ServerCertificateArn");
         Ec2ClientVpnService.EndpointRequest request = new Ec2ClientVpnService.EndpointRequest(
                 p.getFirst("ClientCidrBlock"), p.getFirst("ServerCertificateArn"), authentication(p),
                 boolParam(p, "ConnectionLogOptions.Enabled"), p.getFirst("ConnectionLogOptions.CloudwatchLogGroup"),
@@ -115,6 +118,9 @@ class Ec2ClientVpnHandler {
     }
 
     Response associate(MultivaluedMap<String, String> p, String region) {
+        // An unknown or malformed endpoint is answered with DryRunOperation too, as AWS answers it (measured in
+        // us-east-1), so before the well-formed check the describe calls make.
+        Ec2QueryHandler.checkDryRun(p, "ClientVpnEndpointId");
         TargetNetwork network = clientVpn.associate(region, p.getFirst("ClientVpnEndpointId"),
                 p.getFirst("SubnetId"), p.getFirst("ClientToken"));
         XmlBuilder xml = startResponse("AssociateClientVpnTargetNetwork")
@@ -209,12 +215,16 @@ class Ec2ClientVpnHandler {
     }
 
     Response revoke(MultivaluedMap<String, String> p, String region) {
+        // As associate: an unknown or malformed endpoint still gets DryRunOperation (measured in us-east-1).
+        Ec2QueryHandler.checkDryRun(p, "ClientVpnEndpointId", "TargetNetworkCidr");
         clientVpn.revoke(region, p.getFirst("ClientVpnEndpointId"), p.getFirst("TargetNetworkCidr"),
                 p.getFirst("AccessGroupId"), boolParam(p, "RevokeAllGroups"));
         return endResponse(status(startResponse("RevokeClientVpnIngress"), "revoking"), "RevokeClientVpnIngress");
     }
 
     Response createRoute(MultivaluedMap<String, String> p, String region) {
+        // As associate: an unknown or malformed endpoint still gets DryRunOperation (measured in us-east-1).
+        Ec2QueryHandler.checkDryRun(p, "ClientVpnEndpointId", "DestinationCidrBlock");
         clientVpn.createRoute(region, p.getFirst("ClientVpnEndpointId"), p.getFirst("DestinationCidrBlock"),
                 p.getFirst("TargetVpcSubnetId"), p.getFirst("Description"));
         return endResponse(status(startResponse("CreateClientVpnRoute"), "creating"), "CreateClientVpnRoute");

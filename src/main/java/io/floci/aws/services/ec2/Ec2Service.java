@@ -11669,6 +11669,17 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
     public LaunchTemplate createLaunchTemplateVersion(String region, String id, String name,
                                                       String sourceVersion, LaunchTemplateData data,
                                                       String versionDescription) {
+        return createLaunchTemplateVersion(region, id, name, sourceVersion, data, versionDescription, false);
+    }
+
+    /**
+     * As above; with {@code dryRun}, it answers DryRunOperation once the template exists and the new version passes
+     * the checks the real call makes, and adds no version, as AWS answers a dry run after refusing an unknown or
+     * malformed template (measured in us-east-1).
+     */
+    public LaunchTemplate createLaunchTemplateVersion(String region, String id, String name,
+                                                      String sourceVersion, LaunchTemplateData data,
+                                                      String versionDescription, boolean dryRun) {
         ensureDefaultResources(region);
         validateLaunchTemplateData(region, data);
         LaunchTemplate launchTemplate = findLaunchTemplate(region, id, name);
@@ -11685,6 +11696,9 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
             }
             LaunchTemplateData merged = source.mergedWith(data != null ? data : new LaunchTemplateData());
             validateLaunchTemplateData(region, merged);
+            if (dryRun) {
+                throw dryRunOperation();
+            }
             launchTemplate.setLatestVersionNumber(String.valueOf(latestVersion));
             launchTemplate.setLastIssuedVersionNumber(latestVersion);
             launchTemplate.getVersions().put(String.valueOf(latestVersion), merged);
