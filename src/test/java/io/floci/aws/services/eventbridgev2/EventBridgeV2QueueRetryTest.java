@@ -859,6 +859,23 @@ class EventBridgeV2QueueRetryTest {
         assertEquals(3, delivered.size());
     }
 
+    @ParameterizedTest
+    @ValueSource(strings = {"FIFO", "UNORDERED"})
+    void attributesThatTakeTheBodiesOverTheLimit_doNotSplitTheBatch(String type) {
+        refusedMarkers.add("a");
+        create(type, "{\"MessageAttributes\":{\"pad\":{\"DataType\":\"String\",\"StringValue\":"
+                + "\"{% $events.Data.detail.pad %}\"}}}", "{\"MaxRetryAttempts\":1}", null);
+        String pad = ",\"pad\":\"" + "p".repeat(200_000) + "\"";
+
+        put(entry("a", pad), entry("b", pad), entry("c", pad));
+
+        awaitDeadLetters(1);
+        ArgumentCaptor<Integer> sizes = ArgumentCaptor.forClass(Integer.class);
+        verify(sqsService, times(2)).validateBatchPayloadSize(any(), any(), sizes.capture());
+        assertTrue(sizes.getAllValues().stream().allMatch(size -> size > 1_200_000), sizes.getAllValues().toString());
+        assertEquals(3, record(0).path("failedMessages").size());
+    }
+
     @Test
     void rawEventOverTheLimitAlone_staysABatchOfItsOwn() {
         subscribe(null, "{\"MaxRetryAttempts\":0}");

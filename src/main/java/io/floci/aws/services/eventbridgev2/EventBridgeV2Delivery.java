@@ -37,7 +37,6 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
-import java.util.function.BiFunction;
 
 /**
  * Delivers the events a subscriber's filters matched to its target, in batches of at most {@code MaxBatchSize}. An
@@ -205,11 +204,13 @@ public class EventBridgeV2Delivery {
      * subscriber gets its first batch only, and the events after it as a waiting batch.
      */
     List<Batch> split(SubscriberV2 subscriber, List<PublishedEvent> events) {
-        return split(subscriber, events, this::evaluate);
+        List<Batch> batches = transform(subscriber, events);
+        batches.replaceAll(this::withParameters);
+        return batches;
     }
 
-    private List<Batch> split(SubscriberV2 subscriber, List<PublishedEvent> events,
-                              BiFunction<SubscriberV2, PublishedEvent, Entry> evaluation) {
+    /** Splits the events by their transformed size. AWS does not count the message attributes here. */
+    private List<Batch> transform(SubscriberV2 subscriber, List<PublishedEvent> events) {
         int maxBatchSize = maxBatchSize(subscriber);
         long maxBytes = isFunction(subscriber) ? Long.MAX_VALUE : SqsService.AWS_MAXIMUM_MESSAGE_SIZE;
         boolean ordered = isOrdered(subscriber);
@@ -223,7 +224,7 @@ public class EventBridgeV2Delivery {
             if (ordered && next > 0 && full) {
                 break;
             }
-            Entry entry = evaluation.apply(subscriber, events.get(next));
+            Entry entry = transform(subscriber, events.get(next));
             full = full || bytes + entry.size() > maxBytes;
             if (ordered && next > 0 && (full || entry.body() == null)) {
                 break;
@@ -439,7 +440,7 @@ public class EventBridgeV2Delivery {
                 deadLetter(batch, scope, failure, condition, retries);
                 return;
             }
-            List<Batch> parts = ordered ? split(subscriber, batch.published(), this::transform) : null;
+            List<Batch> parts = ordered ? transform(subscriber, batch.published()) : null;
             boolean cancelled;
             try {
                 cancelled = sleeper.sleep(delay, scope);
@@ -628,12 +629,6 @@ public class EventBridgeV2Delivery {
                     batch.published().size(), queueArn);
         }
         return failure;
-    }
-
-    /** Evaluates the event's text and then, for a queue, its parameters. A failure ends it there. */
-    private Entry evaluate(SubscriberV2 subscriber, PublishedEvent event) {
-        Entry entry = transform(subscriber, event);
-        return isFunction(subscriber) ? entry : withParameters(subscriber, entry);
     }
 
     private Entry transform(SubscriberV2 subscriber, PublishedEvent event) {
