@@ -1525,6 +1525,23 @@ class EventBridgeV2ServiceTest {
     }
 
     @Test
+    void aBusInARegionNoPartitionPublishesIsTheCallersOwnInTheDeploymentsPartition() {
+        String region = "xx-local-1";
+        EventBridgeV2Service china = serviceWith(Clock.fixed(NOW, ZoneOffset.UTC),
+                AccountAwareStorageBackend.inMemory(ACCOUNT), new RegionResolver("cn-north-1", ACCOUNT));
+        String bus = china.createEventBus(json("{\"Name\":\"orders\"}"), region).getArn();
+
+        List<EventBridgeV2Service.PutEventsResult> put = china.putEvents(json("{\"EventBusArn\":\"" + bus
+                + "\",\"Entries\":[{\"Source\":\"a\",\"DetailType\":\"t\",\"Detail\":\"{}\"}]}"), region);
+        List<EventBridgeV2Service.PutEventsResult> raw = china.putRawEvents(rawRequest(bus, "",
+                RawEntries.of(new byte[] {1}, "application/octet-stream")), region);
+
+        assertTrue(bus.startsWith("arn:aws-cn:events:xx-local-1:"), bus);
+        assertNull(put.getFirst().errorCode());
+        assertNull(raw.getFirst().errorCode());
+    }
+
+    @Test
     void aBusArnOfAnotherAccountIsAccessDeniedBeforeTheEntriesAreRead() {
         AwsException raw = assertThrows(AwsException.class, () -> service.putRawEvents(
                 rawRequest(OTHER_ACCOUNT_BUS, "", RawEntries.of(new byte[] {1}, "application/xml")), REGION));
@@ -1581,7 +1598,11 @@ class EventBridgeV2ServiceTest {
     }
 
     private EventBridgeV2Service serviceWith(Clock clock, AccountAwareStorageBackend<EventBusV2> busStorage) {
-        RegionResolver regionResolver = new RegionResolver(REGION, ACCOUNT);
+        return serviceWith(clock, busStorage, new RegionResolver(REGION, ACCOUNT));
+    }
+
+    private EventBridgeV2Service serviceWith(Clock clock, AccountAwareStorageBackend<EventBusV2> busStorage,
+                                             RegionResolver regionResolver) {
         EventBridgeV2EventSources eventSources = new EventBridgeV2EventSources(
                 AccountAwareStorageBackend.inMemory(ACCOUNT), mock(SecretsManagerService.class), regionResolver, clock,
                 "http://floci.test:4566", mock(TlsCertificateManager.class), mock(EventBridgeService.class), kms);
