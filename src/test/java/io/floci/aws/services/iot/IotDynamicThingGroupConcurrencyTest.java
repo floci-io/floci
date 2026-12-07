@@ -11,6 +11,7 @@ import java.time.Duration;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicReference;
 
+import static org.awaitility.Awaitility.await;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
@@ -75,7 +76,7 @@ class IotDynamicThingGroupConcurrencyTest {
         assertEquals("REGISTRY", indexing.getIndexingConfiguration(REGION).thing().thingIndexingMode());
     }
 
-    /** Starts {@code call} once the next query validation has passed, and gives it time to run into that write. */
+    /** Starts {@code call} once the next query validation has passed, and waits until it blocks or ends. */
     private void raceWithTheNextValidation(Runnable call) {
         AtomicBoolean raced = new AtomicBoolean();
         doAnswer(invocation -> {
@@ -89,7 +90,9 @@ class IotDynamicThingGroupConcurrencyTest {
                     }
                 });
                 competitor.start();
-                competitor.join(Duration.ofSeconds(1));
+                await().atMost(Duration.ofSeconds(10)).pollInterval(Duration.ofMillis(5))
+                        .until(competitor::getState, state -> state == Thread.State.BLOCKED
+                                || state == Thread.State.TERMINATED);
             }
             return result;
         }).when(indexing).validateGroupQuery(any(), any(), any(), any());
