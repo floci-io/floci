@@ -217,6 +217,53 @@ class Ec2DryRunIamIntegrationTest {
         }
     }
 
+    @Test
+    void aDeleteVpcEndpointsDryRunNeedsTheCallersCurrentPermission() throws Exception {
+        try (Ec2Client admin = AwsTestClients.create(Ec2Client.builder(), "test", Region.US_EAST_1, endpoint)) {
+            String vpcId = admin.createVpc(r -> r.cidrBlock("10.99.0.0/16")).vpc().vpcId();
+            try {
+                String endpointId = admin.createVpcEndpoint(r -> r.vpcId(vpcId)
+                        .serviceName("com.amazonaws.us-east-1.s3")).vpcEndpoint().vpcEndpointId();
+                try {
+                    assertADryRunNeedsTheCallersCurrentPermission("DeleteVpcEndpoints",
+                            () -> admin.describeVpcEndpoints(r -> r.vpcEndpointIds(endpointId)).vpcEndpoints(),
+                            caller -> caller.deleteVpcEndpoints(r -> r.vpcEndpointIds(endpointId).dryRun(true)));
+                } finally {
+                    admin.deleteVpcEndpoints(r -> r.vpcEndpointIds(endpointId));
+                }
+            } finally {
+                admin.deleteVpc(r -> r.vpcId(vpcId));
+            }
+        }
+    }
+
+    @Test
+    void aDeleteVpcPeeringConnectionDryRunNeedsTheCallersCurrentPermission() throws Exception {
+        try (Ec2Client admin = AwsTestClients.create(Ec2Client.builder(), "test", Region.US_EAST_1, endpoint)) {
+            String vpcId = admin.createVpc(r -> r.cidrBlock("10.100.0.0/16")).vpc().vpcId();
+            try {
+                String peerVpcId = admin.createVpc(r -> r.cidrBlock("10.101.0.0/16")).vpc().vpcId();
+                try {
+                    String peeringId = admin.createVpcPeeringConnection(r -> r.vpcId(vpcId).peerVpcId(peerVpcId))
+                            .vpcPeeringConnection().vpcPeeringConnectionId();
+                    try {
+                        assertADryRunNeedsTheCallersCurrentPermission("DeleteVpcPeeringConnection",
+                                () -> admin.describeVpcPeeringConnections(r -> r.vpcPeeringConnectionIds(peeringId))
+                                        .vpcPeeringConnections(),
+                                caller -> caller.deleteVpcPeeringConnection(r -> r.vpcPeeringConnectionId(peeringId)
+                                        .dryRun(true)));
+                    } finally {
+                        admin.deleteVpcPeeringConnection(r -> r.vpcPeeringConnectionId(peeringId));
+                    }
+                } finally {
+                    admin.deleteVpc(r -> r.vpcId(peerVpcId));
+                }
+            } finally {
+                admin.deleteVpc(r -> r.vpcId(vpcId));
+            }
+        }
+    }
+
     /**
      * A caller the policy allows {@code action} gets DryRunOperation for {@code dryRun} on a running instance,
      * and UnauthorizedOperation once the policy is removed; the instance is unchanged either way.
