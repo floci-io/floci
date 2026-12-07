@@ -4,7 +4,6 @@ import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.services.dynamodb.DynamoDbPartiQLParser.Cond;
 import io.floci.aws.services.dynamodb.DynamoDbPartiQLParser.OrderTerm;
 import io.floci.aws.services.dynamodb.DynamoDbPartiQLParser.PVal;
-import io.floci.aws.services.dynamodb.DynamoDbPartiQLParser.Path;
 import io.floci.aws.services.dynamodb.model.TableDefinition;
 
 import java.math.BigDecimal;
@@ -13,7 +12,6 @@ import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Base64;
 import java.util.Comparator;
-import java.util.HashSet;
 import java.util.Iterator;
 import java.util.List;
 import java.util.Map;
@@ -56,15 +54,18 @@ final class DynamoDbPartiQLKeyPlan {
 
         static final Comparator<Branch> BY_SORT_RANGE = Comparator.comparing(Branch::sortRange, Range.BY_LOWER);
 
-        static final Comparator<Branch> IN_KEY_ORDER = BY_PARTITION.thenComparing(BY_SORT_RANGE);
-
         // A key condition holds one sort-key condition, so a branch that names two reads the whole table.
         boolean readsWholeTable() {
             return sortConditions.size() > 1;
         }
     }
 
-    record KeyRead(PVal partition, Cond.Leaf sortCondition, List<Cond> filters, boolean descending) {}
+    record KeyRead(PVal partition, Cond.Leaf sortCondition, List<Cond> filters, boolean descending) {
+
+        Stream<String> filterAttributes() {
+            return filters.stream().flatMap(DynamoDbPartiQLParser::leaves).map(leaf -> leaf.path().root());
+        }
+    }
 
     DynamoDbPartiQLKeyPlan(List<Cond> where, DynamoDbAccessPath accessPath, TableDefinition table) {
         this.partitionKey = accessPath.partitionKeyName();
@@ -161,29 +162,6 @@ final class DynamoDbPartiQLKeyPlan {
         }
     }
 
-    /**
-     * Each key read leaves the rest of its branch to a filter, and DynamoDB refuses the statement
-     * once every such filter names a key of the access path. A statement that tests a key outside
-     * a range is read as a scan, whose filter may name the keys.
-     */
-    void requireFilterWithoutKeys() {
-        if (!readsByKey()) {
-            return;
-        }
-        // DynamoDB names a key the last read in key order filters on, the sort key first.
-        List<String> keys = sortKey == null ? List.of(partitionKey) : List.of(sortKey, partitionKey);
-        Optional<String> named = Optional.empty();
-        for (Branch branch : branches.stream().sorted(Branch.IN_KEY_ORDER).toList()) {
-            named = keys.stream().filter(key -> branch.filters().stream()
-                    .flatMap(DynamoDbPartiQLParser::leaves)
-                    .anyMatch(leaf -> leaf.path().root().equals(key))).findFirst();
-            if (named.isEmpty()) {
-                return;
-            }
-        }
-        throw DynamoDbAccessPathValidator.keyAttributeInFilter(named.get());
-    }
-
     // DynamoDB drops the overlap check once a branch tests a key in a way no key condition can
     // hold, such as sk <> 'a', attribute_exists(sk) or NOT sk = 'a'. A NOT counts only when it
     // sits right on the test, a NOT over size() never counts, and size() counts only on its own.
@@ -198,25 +176,6 @@ final class DynamoDbPartiQLKeyPlan {
 
     private boolean namesAKey(Cond.Leaf leaf) {
         return leaf.bareAttribute().filter(name -> name.equals(partitionKey) || name.equals(sortKey)).isPresent();
-    }
-
-    List<String> unprojectedFilterAttributes(Set<String> projected) {
-        if (!keyed()) {
-            return List.of();
-        }
-        Set<String> last = Set.of();
-        for (Branch branch : branches.stream().sorted(Comparator.comparing(Branch::partition)).toList()) {
-            Set<String> names = branch.filters().stream()
-                    .flatMap(DynamoDbPartiQLKeyPlan::attributePaths)
-                    .map(Path::root)
-                    .filter(root -> !projected.contains(root))
-                    .collect(Collectors.toCollection(HashSet::new));
-            if (names.isEmpty()) {
-                return List.of();
-            }
-            last = names;
-        }
-        return List.copyOf(last);
     }
 
     List<KeyRead> keyReads(List<OrderTerm> orderBy) {
@@ -241,10 +200,6 @@ final class DynamoDbPartiQLKeyPlan {
 
     private static Optional<Boolean> directionOf(List<OrderTerm> terms, String attribute) {
         return terms.stream().filter(term -> term.attribute().equals(attribute)).findFirst().map(OrderTerm::descending);
-    }
-
-    private static Stream<Path> attributePaths(Cond cond) {
-        return DynamoDbPartiQLParser.leaves(cond).map(Cond.Leaf::path);
     }
 
     private static boolean isSortKeyRange(Cond cond, String sortKey) {

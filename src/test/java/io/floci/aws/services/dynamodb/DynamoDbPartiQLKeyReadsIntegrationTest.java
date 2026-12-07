@@ -4,6 +4,7 @@ import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.testing.RestAssuredJsonUtils;
 import io.quarkus.test.junit.QuarkusTest;
 import io.restassured.RestAssured;
+import io.restassured.response.ValidatableResponse;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.MethodOrderer;
@@ -75,6 +76,14 @@ class DynamoDbPartiQLKeyReadsIntegrationTest {
                         {"AttributeName": "l", "KeyType": "RANGE"}
                     ],
                     "Projection": {"ProjectionType": "ALL"}
+                }],
+                "GlobalSecondaryIndexes": [{
+                    "IndexName": "inverted",
+                    "KeySchema": [
+                        {"AttributeName": "sk", "KeyType": "HASH"},
+                        {"AttributeName": "pk", "KeyType": "RANGE"}
+                    ],
+                    "Projection": {"ProjectionType": "KEYS_ONLY"}
                 }],
                 "BillingMode": "PAY_PER_REQUEST"
             }
@@ -342,6 +351,79 @@ class DynamoDbPartiQLKeyReadsIntegrationTest {
         }
     }
 
+    @ParameterizedTest(name = "{0} under Limit {1}")
+    @Order(16)
+    @CsvSource(delimiter = '|', quoteCharacter = '"', textBlock = """
+        (pk='a' AND NOT size(sk) = 1) OR pk='z'                                                       | 0 | [z/r1,z/r2,z/r3] + 0.5                | sk
+        pk='0' OR (pk='a' AND NOT size(sk) = 1) OR pk='z'                                             | 0 | [0/r1,0/r2,0/r3,z/r1,z/r2,z/r3] + 1.0 | sk
+        (pk='a' AND NOT size(sk) = 1) OR pk='nope'                                                    | 0 | [] + 0.5                              | sk
+        (pk='a' AND sk='r1' AND NOT size(sk) = 1) OR (pk='z' AND sk='r1') OR (pk='0' AND sk='r2')     | 1 | [0/r2] + 0.5;[z/r1] + 0.5             | sk
+        (pk='0' AND NOT size(sk) = 1) OR (pk='a' AND NOT size(pk) = 9) OR pk='z'                      | 0 | [z/r1,z/r2,z/r3] + 0.5                | pk
+        (pk='0' AND NOT size(sk) = 1) OR (pk='a' AND NOT size(pk) = 9) OR pk='z' ORDER BY pk DESC, sk | 0 | [z/r1,z/r2,z/r3] + 0.5                | sk
+        """)
+    void runsTheReadsAKeyFilterRefusesLast(String where, int limit, String pages, String key) throws Exception {
+        List<String> expected = new ArrayList<>(List.of(pages.split(";")));
+        expected.add("Filter Expression can only contain non-primary key attributes: Primary key attribute: " + key);
+        assertEquals(expected, walk("SELECT * FROM \"" + TABLE + "\" WHERE " + where, limit, "pk", "sk"));
+    }
+
+    @ParameterizedTest(name = "{0} under Limit {1}")
+    @Order(17)
+    @CsvSource(delimiter = '|', quoteCharacter = '"', textBlock = """
+        (sk='row-1' AND x = 1) OR sk='row-2'                                            | 0 | [p/row-2] + 0.5                          | x
+        sk='row-2' OR (sk='row-1' AND x = 1) OR sk='row-3'                              | 1 | [p/row-2] + 0.5;[p/row-3] + 1.0;[] + 0.5 | x
+        (sk='row-1' AND x = 1) OR (sk='row-2' AND y = 1) OR sk='row-3'                  | 0 | [p/row-3] + 0.5                          | y
+        (sk='row-1' AND x = 1) OR (sk='row-2' AND y = 1) OR sk='row-3' ORDER BY sk DESC | 0 | [p/row-3] + 0.5                          | x
+        sk='r1' AND ((pk='0' AND x = 1) OR pk='z')                                      | 0 | [z/r1] + 0.5                             | x
+        """)
+    void runsTheReadsAnIndexFilterRefusesLast(String where, int limit, String pages, String attribute)
+            throws Exception {
+        List<String> expected = new ArrayList<>(List.of(pages.split(";")));
+        expected.add("One or more parameter values were invalid: Secondary index inverted does not project "
+                + "one or more filter attributes: [" + attribute + "]");
+        assertEquals(expected,
+                walk("SELECT * FROM \"" + TABLE + "\".\"inverted\" WHERE " + where, limit, "pk", "sk"));
+    }
+
+    @Test
+    @Order(18)
+    void checksTheReadsAfterTheOrderByAndTheToken() throws Exception {
+        String from = " FROM \"" + TABLE + "\".\"inverted\" WHERE ";
+        assertEquals(List.of("One or more parameter values were invalid: Secondary index inverted does not project "
+                + "one or more filter attributes: [y]"),
+                walk("SELECT x" + from + "sk='row-1' OR (sk='row-2' AND y = 1)", 0));
+        assertEquals(List.of("One or more parameter values were invalid: Global secondary index inverted "
+                + "does not project [x]"),
+                walk("SELECT x" + from + "sk='row-1' OR (sk='row-2' AND y = 1) ORDER BY sk DESC", 0));
+        String statement = "SELECT *" + from + "sk='row-1' AND x = 1";
+        ddb("ExecuteStatement", MAPPER.createObjectNode()
+                .put("Statement", statement).put("NextToken", "garbage").toString())
+                .statusCode(400)
+                .body("message", equalTo("Invalid NextToken"));
+        ddb("ExecuteStatement", MAPPER.createObjectNode()
+                .put("Statement", statement + " ORDER BY x").put("NextToken", "garbage").toString())
+                .statusCode(400)
+                .body("message", equalTo("Attribute x in ORDER BY clause must be part of the primary key"));
+    }
+
+    @Test
+    @Order(19)
+    void scansWithoutCheckingTheFilterAgainstTheIndex() throws Exception {
+        String statement = "SELECT * FROM \"" + TABLE + "\".\"inverted\" WHERE sk='r1' AND pk <> 'z' AND ";
+        assertEquals(List.of(), pks(statement + "x = 1"));
+        assertEquals(List.of("0", "B", "a", "lk"), pks(statement + "NOT x = 1"));
+    }
+
+    @Test
+    @Order(20)
+    void namesTheSameRefusedKeyOnTheTableAndOnTheInvertedIndex() throws Exception {
+        String message = "Filter Expression can only contain non-primary key attributes: Primary key attribute: sk";
+        assertEquals(List.of(message), walk("SELECT * FROM \"" + TABLE
+                + "\" WHERE pk='a' AND NOT size(pk) = 9 AND NOT size(sk) = 9", 0));
+        assertEquals(List.of(message), walk("SELECT * FROM \"" + TABLE
+                + "\".\"inverted\" WHERE sk='r1' AND NOT size(pk) = 9 AND NOT size(sk) = 9", 0));
+    }
+
     private List<String> pks(String statement) throws Exception {
         List<String> pks = new ArrayList<>();
         call("ExecuteStatement", MAPPER.createObjectNode().put("Statement", statement).toString())
@@ -366,7 +448,12 @@ class DynamoDbPartiQLKeyReadsIntegrationTest {
             if (token != null) {
                 request.put("NextToken", token);
             }
-            JsonNode page = call("ExecuteStatement", request.toString());
+            ValidatableResponse response = ddb("ExecuteStatement", request.toString());
+            if (response.extract().statusCode() == 400) {
+                pages.add(MAPPER.readTree(response.extract().body().asString()).path("message").asString());
+                break;
+            }
+            JsonNode page = MAPPER.readTree(response.statusCode(200).extract().body().asString());
             List<String> keys = new ArrayList<>();
             page.path("Items").forEach(item -> keys.add(Stream.of(attributes)
                     .map(attribute -> item.path(attribute).has("S")
