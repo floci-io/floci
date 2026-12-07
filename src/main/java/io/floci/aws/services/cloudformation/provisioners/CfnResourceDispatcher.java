@@ -138,6 +138,14 @@ public class CfnResourceDispatcher {
                 delegatedRoleBoundaryArn, priorEngine, true);
     }
 
+    public StackResource provisionPreviousProperties(StackResource previous, JsonNode properties, CloudFormationTemplateEngine engine,
+            String region, String accountId, String stackName, Consumer<StackEvent> progress, JsonNode priorProperties,
+            PropertyChanges changes, String delegatedRoleBoundaryArn, CloudFormationTemplateEngine priorEngine) {
+        return provision(previous.getLogicalId(), previous.getResourceType(), properties, engine, region, accountId,
+                stackName, previous.getPhysicalId(), previous.getAttributes(), progress, priorProperties, changes,
+                delegatedRoleBoundaryArn, priorEngine, false);
+    }
+
     /**
      * {@code inStack} is false for Cloud Control's {@code CreateResource}, which has no stack events to
      * name an ignored property in, so the properties Floci does not apply are neither named nor refused.
@@ -459,6 +467,12 @@ public class CfnResourceDispatcher {
     public boolean rollbackUpdate(StackResource resource, Consumer<StackEvent> progress) {
         return registry.forType(resource.getResourceType())
                 .map(owner -> owner.rollbackUpdate(resource, progress))
+                .orElse(false);
+    }
+
+    public boolean rollsBackByPreviousProperties(StackResource previous) {
+        return !isStub(previous.getPhysicalId(), previous.getAttributes()) && registry.forType(previous.getResourceType())
+                .map(owner -> owner.rollsBackByPreviousProperties(previous.getResourceType()))
                 .orElse(false);
     }
 
