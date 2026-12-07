@@ -36,7 +36,7 @@ class Ec2DeleteVpcEndpointsIntegrationTest {
         assertEquals(1, answer.getList(UNSUCCESSFUL).size());
         assertEquals(MISSING, answer.getString(UNSUCCESSFUL + ".resourceId"));
         assertEquals("InvalidVpcEndpoint.NotFound", answer.getString(UNSUCCESSFUL + ".error.code"));
-        assertEquals("The Vpc Endpoint Id '" + MISSING + "' does not exist",
+        assertEquals("user " + account + " does not own a resource " + MISSING,
                 answer.getString(UNSUCCESSFUL + ".error.message"));
         assertEquals(List.of(), endpointsOf(vpc));
     }
@@ -49,7 +49,7 @@ class Ec2DeleteVpcEndpointsIntegrationTest {
         XmlPath answer = ec2("DeleteVpcEndpoints", "VpcEndpointId.1", "vpce-\u0001bad", "VpcEndpointId.2", endpoint);
 
         assertEquals("vpce-\uFFFDbad", answer.getString(UNSUCCESSFUL + ".resourceId"));
-        assertEquals("The Vpc Endpoint Id 'vpce-\uFFFDbad' does not exist",
+        assertEquals("user " + account + " does not own a resource vpce-\uFFFDbad",
                 answer.getString(UNSUCCESSFUL + ".error.message"));
         assertEquals(List.of(), endpointsOf(vpc));
     }
@@ -73,6 +73,9 @@ class Ec2DeleteVpcEndpointsIntegrationTest {
         assertEquals(List.of(MISSING, "vpce-xyz"), answer.getList(UNSUCCESSFUL + ".resourceId"));
         assertEquals(List.of("InvalidVpcEndpoint.NotFound", "InvalidVpcEndpoint.NotFound"),
                 answer.getList(UNSUCCESSFUL + ".error.code"));
+        assertEquals(List.of("user " + account + " does not own a resource " + MISSING,
+                        "user " + account + " does not own a resource vpce-xyz"),
+                answer.getList(UNSUCCESSFUL + ".error.message"));
     }
 
     @Test
