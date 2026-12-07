@@ -401,24 +401,37 @@ public class SsmJsonHandler {
      * {@code MaxResults} or non-string {@code NextToken} fails to deserialize, as on AWS.
      */
     private static PageRequest pageRequest(JsonNode request, int maxPage) {
-        return pageRequest(request, 1, maxPage);
+        Integer maxResults = request.hasNonNull("MaxResults")
+                ? SsmJsonDeserialization.optionalInteger(request.path("MaxResults"), 0) : null;
+        if (maxResults != null && (maxResults < 1 || maxResults > maxPage)) {
+            throw SmithyValidationErrors.validationException(
+                    "Value '" + maxResults + "' at 'maxResults' failed to "
+                            + "satisfy constraint: Member must have value between 1 and " + maxPage);
+        }
+        return new PageRequest(maxResults, optionalString(request, "NextToken"));
     }
 
+    /**
+     * {@link #pageRequest(JsonNode, int)} for an operation whose {@code MaxResults} has a floor, which
+     * AWS refuses naming only the bound the value breaks and not the value itself.
+     */
     private static PageRequest pageRequest(JsonNode request, int minPage, int maxPage) {
         Integer maxResults = request.hasNonNull("MaxResults")
                 ? SsmJsonDeserialization.optionalInteger(request.path("MaxResults"), 0) : null;
-        if (maxResults != null && (maxResults < minPage || maxResults > maxPage)) {
-            throw SmithyValidationErrors.validationException(
-                    "Value '" + maxResults + "' at 'maxResults' failed to "
-                            + "satisfy constraint: Member must have value between " + minPage + " and " + maxPage);
+        if (maxResults != null) {
+            String violation = SmithyValidationErrors.Violations.WITHOUT_VALUES
+                    .outOfRange("maxResults", maxResults, minPage, maxPage);
+            if (violation != null) {
+                throw SmithyValidationErrors.validationException(violation);
+            }
         }
         return new PageRequest(maxResults, optionalString(request, "NextToken"));
     }
 
     /**
      * Pages a listing, returning {@code defaultPage} items when {@code MaxResults} is omitted.
-     * GetParametersByPath and GetParameterHistory pass {@link #ALL_ITEMS} rather than AWS's single
-     * page, so callers that never follow {@code NextToken} still see every item. A token carries
+     * GetParametersByPath, GetParameterHistory and DescribeInstanceInformation pass
+     * {@link #ALL_ITEMS} rather than AWS's single page, so callers that never follow {@code NextToken} still see every item. A token carries
      * {@code namespace}, so one minted for another operation, account, region, path or parameter is refused
      * instead of read as a position here.
      */
@@ -1617,16 +1630,29 @@ public class SsmJsonHandler {
         List<JsonNode> declared = new ArrayList<>();
         current.forEach(declared::add);
         legacy.forEach(declared::add);
+        Set<String> seen = new HashSet<>();
         for (int i = 0; i < declared.size(); i++) {
             JsonNode filter = declared.get(i);
             boolean isLegacy = i >= current.size();
+            String path = (isLegacy ? "instanceInformationFilterList." + (i - current.size() + 1)
+                    : "filters." + (i + 1)) + ".member.";
             String given = JsonNodes.asText(filter.path(isLegacy ? "key" : "Key"), null);
-            String key = isLegacy && given != null && !given.isEmpty()
-                    ? Character.toUpperCase(given.charAt(0)) + given.substring(1) : given;
+            if (given == null) {
+                throw SmithyValidationErrors.validationException(SmithyValidationErrors.notNull(path + "key"));
+            }
             JsonNode values = filter.path(isLegacy ? "valueSet" : "Values");
-            boolean tag = key != null && (key.equals("tag-key") || key.startsWith("tag:"));
+            if (!values.isArray()) {
+                throw SmithyValidationErrors.validationException(
+                        SmithyValidationErrors.notNull(path + (isLegacy ? "valueSet" : "values")));
+            }
+            String key = isLegacy && !given.isEmpty()
+                    ? Character.toUpperCase(given.charAt(0)) + given.substring(1) : given;
+            boolean tag = key.equals("tag-key") || key.startsWith("tag:");
             if (!tag && !INSTANCE_FILTER_KEYS.contains(key) && !VALUELESS_INSTANCE_FILTER_KEYS.contains(key)) {
                 throw SmithyValidationErrors.validationException(given + " filter Key is invalid.");
+            }
+            if (!seen.add(key)) {
+                throw SmithyValidationErrors.validationException("Cannot specify duplicate filter " + key);
             }
             List<String> texts = textValues(values);
             if (texts.isEmpty()) {
@@ -1634,12 +1660,12 @@ public class SsmJsonHandler {
             }
             tagged |= tag;
             other |= !tag;
+            requireValidInstanceFilterValues(key, texts);
             if (tag || VALUELESS_INSTANCE_FILTER_KEYS.contains(key)) {
                 matchesNothing = true;
                 continue;
             }
-            requireValidInstanceFilterValues(key, texts);
-            filters.computeIfAbsent(key, k -> new ArrayList<>()).addAll(texts);
+            filters.put(key, texts);
         }
         if (tagged && other) {
             throw SmithyValidationErrors.validationException(
@@ -1654,6 +1680,9 @@ public class SsmJsonHandler {
                 throw new AwsException("InvalidInstanceInformationFilterValue",
                         "PlatformTypes filter is invalid, valid values are Windows, Linux, MacOS", 400);
             }
+            if ("ActivationIds".equals(key) && !ACTIVATION_ID_PATTERN.matcher(value).matches()) {
+                throw new AwsException("InvalidActivationId", "Invalid Activation Ids " + value, 400);
+            }
             if ("InstanceIds".equals(key) && !INSTANCE_ID_PATTERN.matcher(value).matches()) {
                 throw new AwsException("InvalidInstanceId", "Value at 'instanceId' failed to satisfy constraint: "
                         + "Member must satisfy regular expression pattern: " + INSTANCE_ID_PATTERN.pattern(), 400);
@@ -1666,6 +1695,8 @@ public class SsmJsonHandler {
     private static final Set<String> VALUELESS_INSTANCE_FILTER_KEYS =
             Set.of("IamRole", "ActivationIds", "AssociationStatus", "SourceIds", "SourceTypes");
     private static final Set<String> INSTANCE_PLATFORM_TYPES = Set.of("Windows", "Linux", "MacOS");
+    private static final Pattern ACTIVATION_ID_PATTERN =
+            Pattern.compile("^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$");
     private static final Pattern INSTANCE_ID_PATTERN = Pattern.compile("(^i-(\\w{8}|\\w{17})$)|(^mi-\\w{17}$)");
 
     private static boolean matchesInstanceFilters(InstanceInformation info, Map<String, List<String>> filters) {

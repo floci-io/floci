@@ -102,7 +102,8 @@ class SsmDescribeInstanceInformationIntegrationTest {
         try (SsmClient ssm = AwsTestClients.create(SsmClient.builder(), ACCOUNT, Region.US_EAST_1)) {
             for (String key : List.of("IamRole", "ActivationIds", "AssociationStatus", "SourceIds", "SourceTypes",
                     "tag-key", "tag:Team")) {
-                assertEquals(List.of(), ids(ssm.describeInstanceInformation(r -> r.filters(filter(key, "x")))), key);
+                String value = "ActivationIds".equals(key) ? "123e4567-e89b-12d3-a456-426614174000" : "x";
+                assertEquals(List.of(), ids(ssm.describeInstanceInformation(r -> r.filters(filter(key, value)))), key);
             }
             assertRefused(ssm, "ValidationException", "NotARealKey filter Key is invalid.",
                     r -> r.filters(filter("NotARealKey", "x")));
@@ -138,10 +139,38 @@ class SsmDescribeInstanceInformationIntegrationTest {
     }
 
     @Test
+    void aMissingKeyOrValuesAndADuplicateKeyAreValidationErrors() {
+        try (SsmClient ssm = AwsTestClients.create(SsmClient.builder(), ACCOUNT, Region.US_EAST_1)) {
+            assertRefused(ssm, "ValidationException",
+                    "Value null at 'filters.1.member.key' failed to satisfy constraint: Member must not be null",
+                    r -> r.filters(InstanceInformationStringFilter.builder().values("x").build()));
+            assertRefused(ssm, "ValidationException",
+                    "Value null at 'filters.1.member.values' failed to satisfy constraint: Member must not be null",
+                    r -> r.filters(InstanceInformationStringFilter.builder().key("PingStatus").build()));
+            assertRefused(ssm, "ValidationException", "Cannot specify duplicate filter PingStatus",
+                    r -> r.filters(filter("PingStatus", "Online"), filter("PingStatus", "ConnectionLost")));
+        }
+    }
+
+    @Test
+    void anActivationIdThatIsNotAUuidIsRefused() {
+        try (SsmClient ssm = AwsTestClients.create(SsmClient.builder(), ACCOUNT, Region.US_EAST_1)) {
+            assertRefused(ssm, "InvalidActivationId", "Invalid Activation Ids not-an-activation",
+                    r -> r.filters(filter("ActivationIds", "not-an-activation")));
+            assertEquals(List.of(), ids(ssm.describeInstanceInformation(r -> r.filters(
+                    filter("ActivationIds", "123e4567-e89b-12d3-a456-426614174000")))));
+        }
+    }
+
+    @Test
     void maxResultsRunsFromFiveToFifty() {
         try (SsmClient ssm = AwsTestClients.create(SsmClient.builder(), ACCOUNT, Region.US_EAST_1)) {
-            assertRefused(ssm, "ValidationException", "between 5 and 50", r -> r.maxResults(4));
-            assertRefused(ssm, "ValidationException", "between 5 and 50", r -> r.maxResults(51));
+            assertRefused(ssm, "ValidationException",
+                    "Value at 'maxResults' failed to satisfy constraint: Member must have value greater than or equal to 5",
+                    r -> r.maxResults(4));
+            assertRefused(ssm, "ValidationException",
+                    "Value at 'maxResults' failed to satisfy constraint: Member must have value less than or equal to 50",
+                    r -> r.maxResults(51));
         }
     }
 
