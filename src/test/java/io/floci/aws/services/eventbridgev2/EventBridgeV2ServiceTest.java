@@ -1558,6 +1558,23 @@ class EventBridgeV2ServiceTest {
         assertEquals("InvalidInputException", e.getErrorCode());
     }
 
+    @Test
+    void aBusOfARegionOutsideThePartitionTablesTakesEventsInTheDeploymentPartition() {
+        // A region the partition tables do not list is minted in the deployment's partition, here aws-cn.
+        EventBridgeV2Service china = serviceWith(Clock.fixed(NOW, ZoneOffset.UTC),
+                AccountAwareStorageBackend.inMemory(ACCOUNT), new RegionResolver("cn-north-1", ACCOUNT, "aws-cn"));
+        String bus = china.createEventBus(json("{\"Name\":\"orders\"}"), "local-1").getArn();
+
+        List<EventBridgeV2Service.PutEventsResult> put = china.putEvents(json("{\"EventBusArn\":\"" + bus
+                + "\",\"Entries\":[{\"Source\":\"a\",\"DetailType\":\"t\",\"Detail\":\"{}\"}]}"), "local-1");
+        List<EventBridgeV2Service.PutEventsResult> raw = china.putRawEvents(rawRequest(bus, "",
+                RawEntries.of(new byte[] {1}, "application/octet-stream")), "local-1");
+
+        assertTrue(bus.startsWith("arn:aws-cn:events:local-1:"), bus);
+        assertEquals("PUBLISHED", put.getFirst().successCode());
+        assertEquals("PUBLISHED", raw.getFirst().successCode());
+    }
+
     private static ObjectNode rawRequest(String bus, String requestMembers, ObjectNode... entries) {
         ObjectNode request = (ObjectNode) json("{\"EventBusArn\":\"" + bus + "\"" + requestMembers + "}");
         ArrayNode list = request.putArray("Entries");
@@ -1581,7 +1598,11 @@ class EventBridgeV2ServiceTest {
     }
 
     private EventBridgeV2Service serviceWith(Clock clock, AccountAwareStorageBackend<EventBusV2> busStorage) {
-        RegionResolver regionResolver = new RegionResolver(REGION, ACCOUNT);
+        return serviceWith(clock, busStorage, new RegionResolver(REGION, ACCOUNT));
+    }
+
+    private EventBridgeV2Service serviceWith(Clock clock, AccountAwareStorageBackend<EventBusV2> busStorage,
+                                             RegionResolver regionResolver) {
         EventBridgeV2EventSources eventSources = new EventBridgeV2EventSources(
                 AccountAwareStorageBackend.inMemory(ACCOUNT), mock(SecretsManagerService.class), regionResolver, clock,
                 "http://floci.test:4566", mock(TlsCertificateManager.class), mock(EventBridgeService.class), kms);
