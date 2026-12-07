@@ -18,8 +18,11 @@ import java.util.Map;
 
 import static io.restassured.RestAssured.given;
 import static org.hamcrest.Matchers.containsString;
+import static org.hamcrest.Matchers.emptyString;
 import static org.hamcrest.Matchers.equalTo;
 import static org.hamcrest.Matchers.not;
+import static org.hamcrest.Matchers.nullValue;
+import static org.hamcrest.Matchers.startsWith;
 
 /**
  * Under IAM enforcement, each route of the Glue Iceberg REST endpoint is checked as the Glue operation AWS's Glue
@@ -60,6 +63,46 @@ class GlueIcebergIamIntegrationTest {
         }
         send(AwsRequestSigner.signedAs("test", "test", "glue"), "GET", "/iceberg/v1/config", null).then()
                 .statusCode(200).body("overrides.prefix", equalTo("catalogs/:"));
+    }
+
+    /**
+     * AWS answers a refusal on the Iceberg REST endpoint in Apache Iceberg's {@code ErrorModel}, which an Iceberg
+     * client reads, with the IAM message and Glue's {@code AccessDeniedException} as its type; a HEAD gets the status
+     * alone. Glue's own API keeps the AWS JSON error.
+     */
+    @Test
+    void aRefusalAnswersWithTheIcebergErrorModel() throws Exception {
+        String catalog = "arn:aws:glue:us-east-1:000000000000:catalog";
+        try (SignedIamUsers.User user = SignedIamUsers.createUser(endpoint, "glue-iceberg-", "glue",
+                policy(allow("glue:GetCatalog", catalog)))) {
+            AwsRequestSigner signer = user.signer("glue");
+            send(signer, "GET", "/iceberg/v1/catalogs/:/namespaces", null).then()
+                    .statusCode(403)
+                    .contentType(startsWith("application/json"))
+                    .body("size()", equalTo(1))
+                    .body("error.size()", equalTo(3))
+                    .body("error.code", equalTo(403))
+                    .body("error.type", equalTo("AccessDeniedException"))
+                    .body("error.message", equalTo("User: arn:aws:iam::000000000000:user/" + user.name()
+                            + " is not authorized to perform: glue:GetDatabase on resource: " + catalog
+                            + " because no identity-based policy allows the glue:GetDatabase action"));
+            send(signer, "HEAD", "/iceberg/v1/catalogs/:/namespaces/refused/tables/t", null).then()
+                    .statusCode(403)
+                    .body(emptyString());
+
+            URI root = endpoint.resolve("/");
+            byte[] getDatabases = "{}".getBytes(StandardCharsets.UTF_8);
+            given().headers(signer.headersFor("POST", root, Map.of("x-amz-target", "AWSGlue.GetDatabases"),
+                            getDatabases))
+                    .header("X-Amz-Target", "AWSGlue.GetDatabases")
+                    .contentType("application/x-amz-json-1.1")
+                    .body(getDatabases)
+                    .post(root)
+                    .then()
+                    .statusCode(400)
+                    .body("__type", equalTo("AccessDeniedException"))
+                    .body("error", nullValue());
+        }
     }
 
     /**

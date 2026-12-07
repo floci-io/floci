@@ -6,6 +6,8 @@ import io.floci.aws.services.cloudtrail.CloudTrailService;
 import io.floci.aws.services.cloudtrail.S3DataEvents;
 import io.floci.aws.services.cloudwatch.metrics.OtlpMetricsController;
 import io.floci.aws.services.cloudwatch.metrics.PromQlController;
+import io.floci.aws.services.glue.iceberg.GlueIcebergController;
+import io.floci.aws.services.glue.iceberg.IcebergRestExceptionMapper;
 import io.floci.aws.services.iam.AccessDeniedMessages;
 import io.floci.aws.services.iam.IamActionRegistry;
 import io.floci.aws.services.iam.IamAuthorizedActions;
@@ -140,6 +142,13 @@ public class IamEnforcementFilter implements ContainerRequestFilter {
      * endpoints are: "Requests must be signed with AWS Signature Version 4 using monitoring as the service name".
      */
     private static final Set<Class<?>> SIGV4_ONLY = Set.of(OtlpMetricsController.class, PromQlController.class);
+
+    /**
+     * The {@code type} an Apache Iceberg REST catalog endpoint's {@code ErrorModel} gives a request IAM refuses, by
+     * the controller that serves the endpoint: AWS answers such a refusal in the Iceberg error model, not its own.
+     */
+    private static final Map<Class<?>, String> ICEBERG_ACCESS_DENIED_TYPES =
+            Map.of(GlueIcebergController.class, "AccessDeniedException");
 
     /**
      * Implicit identity policy for the account-root principal: full access, bounded only by SCPs.
@@ -1962,6 +1971,11 @@ public class IamEnforcementFilter implements ContainerRequestFilter {
     /** As above, answering {@code message}, such as one naming the policy type that refused the request. */
     private Response accessDeniedForRequest(String action, String credentialScope,
                                                  ContainerRequestContext ctx, String resourceArn, String message) {
+        Class<?> resourceClass = resourceInfo == null ? null : resourceInfo.getResourceClass();
+        String icebergType = resourceClass == null ? null : ICEBERG_ACCESS_DENIED_TYPES.get(resourceClass);
+        if (icebergType != null) {
+            return IcebergRestExceptionMapper.errorModel(403, icebergType, message);
+        }
         WireProtocol protocol = claimedProtocol(ctx);
         if (ProtocolErrorResponses.isCbor(protocol)) {
             // 403, the status the Kinesis and CloudWatch common errors give AccessDeniedException.
