@@ -202,7 +202,7 @@ class DynamoDbPartiQLHandler {
         List<JsonNode> rows = new ArrayList<>();
         List<Long> readBytes = new ArrayList<>();
         List<JsonNode> scannedItems = new ArrayList<>();
-        long bytes = 0;
+        int bytesLeft = DynamoDbService.MAX_RESPONSE_BYTES;
         for (; read < reads.size(); read++) {
             DynamoDbPartiQLKeyPlan.KeyRead keyRead = reads.get(read);
             ExprAttrBuilder eav = new ExprAttrBuilder();
@@ -213,16 +213,16 @@ class DynamoDbPartiQLHandler {
             Integer remaining = limit == null ? null : limit - scannedItems.size();
             DynamoDbService.QueryResult result = service.query(stmt.table(), null, eav.toNode(mapper), kce, null,
                     remaining, !keyRead.descending(), accessPath.indexName(), exclusiveStartKey,
-                    ean.toNode(mapper), region);
+                    ean.toNode(mapper), region, bytesLeft);
             exclusiveStartKey = null;
             readBytes.add(result.scannedBytes());
-            bytes += result.scannedBytes();
+            bytesLeft -= result.readSize();
             scannedItems.addAll(result.items());
             rows.addAll(matchingIndexView(result.items(), keyRead.filters(), accessPath, table));
             if (result.lastEvaluatedKey() != null) {
                 return new Page(rows, readCursor(read, result.lastEvaluatedKey()), readBytes, scannedItems);
             }
-            if ((limit != null && scannedItems.size() >= limit) || bytes >= DynamoDbService.MAX_RESPONSE_BYTES) {
+            if ((limit != null && scannedItems.size() >= limit) || bytesLeft <= 0) {
                 JsonNode next = read + 1 < reads.size() ? readCursor(read + 1, null) : null;
                 return new Page(rows, next, readBytes, scannedItems);
             }
