@@ -1900,14 +1900,14 @@ public class EksService implements TagHandler, ResourceProvider, Ec2InstanceLaun
 
     /**
      * Whether the traffic of {@code caller}, a client at {@code callerAddress} in another VPC of the cluster's
-     * Region, reaches the cluster's node through a VPC peering connection, both ways, by the routes Floci programs:
-     * the caller is a running EC2 instance there, whose most specific programmed route to the node's address goes
-     * to a connection's router on its VPC's network, and the node's most specific programmed route back to the
-     * instance's private address (from the
-     * tables of every subnet of the cluster, as {@link EksVpcRouteProgramming} programs it) goes to the same
-     * connection's router on the cluster's VPC's network, while Floci programs the node's routes. A caller that isn't an EC2 instance (an ECS task, in which
-     * Floci programs no routes, or a node of another cluster, whose routes aren't looked up here), a blackhole, or a
-     * route to anything else leaves the caller with the published endpoint.
+     * Region, reaches the cluster's node through a VPC peering connection, both ways, by the routes Floci programs.
+     * The caller is a running EC2 instance there whose most specific programmed route to the node's address goes to
+     * a connection's router on its VPC's network. The most specific route back to the instance's private address,
+     * among the routes the node holds from Floci's last programming that succeeded
+     * ({@link EksClusterManager#programmedVpcRoutes}, from the tables of every subnet of the cluster), goes to the
+     * same connection's router on the cluster's VPC's network. A caller that isn't an EC2 instance (an ECS task, in
+     * which Floci programs no routes, or a node of another cluster, whose routes aren't looked up here), a node not
+     * programmed yet, a blackhole, or a route to anything else leaves the caller with the published endpoint.
      */
     public boolean reachesNodeThroughPeering(Cluster cluster, ClientVpc caller, String callerAddress) {
         ResourcesVpcConfig vpc = cluster.getResourcesVpcConfig();
@@ -1919,7 +1919,12 @@ public class EksService implements TagHandler, ResourceProvider, Ec2InstanceLaun
         AwsArnUtils.Arn arn = AwsArnUtils.parse(cluster.getArn());
         // Without the node's routes there is no way back over the tunnel, whatever the tables say.
         if (!arn.region().equals(caller.region()) || caller.vpcId().equals(vpc.getVpcId())
-                || clusterManager == null || !clusterManager.programsVpcRoutes(cluster)) {
+                || clusterManager == null) {
+            return false;
+        }
+        // The routes the node holds, as last programmed: without them there is no way back over the tunnel.
+        Optional<List<EksVpcRouteProgramming.VpcRouteEntry>> nodeRoutes = clusterManager.programmedVpcRoutes(cluster);
+        if (nodeRoutes.isEmpty()) {
             return false;
         }
         Optional<Long> to = addressValue(nodeAddress);
@@ -1942,15 +1947,12 @@ public class EksService implements TagHandler, ResourceProvider, Ec2InstanceLaun
             if (out.isEmpty()) {
                 return false;
             }
-            List<RouteTable> clusterTables = ec2Service.describeRouteTables(arn.accountId(), arn.region(), List.of(),
-                    Map.of("vpc-id", List.of(vpc.getVpcId())));
-            List<RouteTable> applicable = EksVpcRouteProgramming.findApplicableRouteTables(vpc.getVpcId(),
-                    vpc.getSubnetIds(), clusterTables);
-            Optional<String> back = tunnelRouterFor(EksVpcRouteProgramming.resolveProgrammableRoutes(cluster,
-                    arn.region(), applicable, ec2Service), from.get());
+            Optional<String> back = tunnelRouterFor(nodeRoutes.get(), from.get());
             if (back.isEmpty()) {
                 return false;
             }
+            List<RouteTable> clusterTables = ec2Service.describeRouteTables(arn.accountId(), arn.region(), List.of(),
+                    Map.of("vpc-id", List.of(vpc.getVpcId())));
             // The connection whose router has those two addresses: routes of the cluster's VPC go to it.
             return clusterTables.stream()
                     .flatMap(table -> table.getRoutes() == null ? Stream.<Route>empty() : table.getRoutes().stream())

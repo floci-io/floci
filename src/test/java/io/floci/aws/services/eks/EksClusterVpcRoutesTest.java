@@ -18,10 +18,10 @@ import org.junit.jupiter.api.Test;
 import org.mockito.Mockito;
 
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
 
-import static org.junit.jupiter.api.Assertions.assertFalse;
-import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.ArgumentMatchers.anyList;
@@ -30,6 +30,7 @@ import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.argThat;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.doReturn;
+import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
@@ -109,11 +110,12 @@ class EksClusterVpcRoutesTest {
     }
 
     /**
-     * A peered caller is given the private endpoint only while the node holds the routes back: once their programming
-     * succeeded with routes due, for the running cluster of that ARN.
+     * A peered caller is judged by the routes the node holds: those of Floci's last programming that succeeded, in
+     * the container the cluster runs in now. None before it, after a programming that fails (in its script or before
+     * it), and once the container starts again.
      */
     @Test
-    void theNodeHoldsProgrammedRoutesOnlyOnceTheirProgrammingSucceeded() {
+    void theNodeHoldsTheRoutesOfItsLastProgrammingThatSucceededInItsContainer() {
         Cluster peered = new Cluster();
         peered.setName("peered");
         peered.setArn("arn:aws:eks:us-east-1:000000000000:cluster/peered");
@@ -121,27 +123,43 @@ class EksClusterVpcRoutesTest {
         vpc.setVpcId("vpc-1");
         peered.setResourcesVpcConfig(vpc);
         manager.startCluster(peered);
-        cluster = peered;
+        assertEquals(CONTAINER_ID, peered.getContainerId());
         found("");
         tables(throughInstance("10.100.0.0/16"));
         // A cluster with an ARN looks its route targets up in its own account.
         Instance router = ec2.findInstanceById("i-router");
         when(ec2.findInstanceById("000000000000", "i-router")).thenReturn(router);
-        assertFalse(manager.programsVpcRoutes(cluster), "not programmed yet");
+        List<EksVpcRouteProgramming.VpcRouteEntry> due =
+                List.of(new EksVpcRouteProgramming.VpcRouteEntry("10.100.0.0/16", "172.18.0.10"));
+        assertEquals(Optional.empty(), manager.programmedVpcRoutes(peered), "not programmed yet");
 
         when(firewall.runInNamespace(anyString(), anyString(), anyInt())).thenReturn(result(3, ""));
-        manager.configureVpcRoutes(cluster, CONTAINER_ID);
-        assertFalse(manager.programsVpcRoutes(cluster), "the run failed");
+        manager.configureVpcRoutes(peered, CONTAINER_ID);
+        assertEquals(Optional.empty(), manager.programmedVpcRoutes(peered), "the script failed");
 
         when(firewall.runInNamespace(anyString(), anyString(), anyInt())).thenReturn(result(0, ""));
-        manager.configureVpcRoutes(cluster, CONTAINER_ID);
-        assertTrue(manager.programsVpcRoutes(cluster));
+        manager.configureVpcRoutes(peered, CONTAINER_ID);
+        assertEquals(Optional.of(due), manager.programmedVpcRoutes(peered));
 
+        // A programming that fails before its script leaves none known, not the earlier ones.
+        List<RouteTable> current = ec2.describeRouteTables("000000000000", "us-east-1", List.of(), Map.of());
+        doThrow(new IllegalStateException("down")).when(ec2).describeRouteTables(any(), any(), anyList(), anyMap());
+        manager.configureVpcRoutes(peered, CONTAINER_ID);
+        assertEquals(Optional.empty(), manager.programmedVpcRoutes(peered), "failed before its script");
+        doReturn(current).when(ec2).describeRouteTables(any(), any(), anyList(), anyMap());
+        manager.configureVpcRoutes(peered, CONTAINER_ID);
+        assertEquals(Optional.of(due), manager.programmedVpcRoutes(peered));
+
+        // The container started again has a fresh namespace.
+        manager.deferGuestSetup(CONTAINER_ID, true);
+        assertEquals(Optional.empty(), manager.programmedVpcRoutes(peered), "its container started again");
+
+        manager.configureVpcRoutes(peered, CONTAINER_ID);
         Cluster another = new Cluster();
         another.setArn("arn:aws:eks:us-east-1:000000000000:cluster/other");
-        assertFalse(manager.programsVpcRoutes(another));
+        assertEquals(Optional.empty(), manager.programmedVpcRoutes(another));
         when(eks.vpcRouteProgramming()).thenReturn(false);
-        assertFalse(manager.programsVpcRoutes(cluster), "route programming off");
+        assertEquals(Optional.empty(), manager.programmedVpcRoutes(peered), "route programming off");
     }
 
     @Test

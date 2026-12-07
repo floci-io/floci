@@ -335,6 +335,14 @@ public class EksClusterManager
      * inspected first, for routes an earlier Floci set.
      */
     private final Map<String, Boolean> routedClusters = new ConcurrentHashMap<>();
+    /**
+     * By cluster: the routes its node's namespace holds from Floci's last programming that succeeded, and the
+     * container it ran in. Dropped when a programming starts, and when that container starts again, so it is never
+     * older than the namespace.
+     */
+    private final Map<String, ProgrammedRoutes> programmedRoutes = new ConcurrentHashMap<>();
+
+    private record ProgrammedRoutes(String containerId, List<EksVpcRouteProgramming.VpcRouteEntry> routes) {}
     private static final String ROUTES_FOUND_MARK = "--floci-routes--";
     private static final String DOCKER_HOST_NAME = "host.docker.internal";
     private final ConcurrentHashMap<String, Object> clusterRouteLocks = new ConcurrentHashMap<>();
@@ -1521,6 +1529,8 @@ public class EksClusterManager
 
     /** Holds a container's guest setup until its API server answers, which {@link #isReady} checks. */
     void deferGuestSetup(String containerId, boolean logsFromNow) {
+        // A container started again has a fresh namespace: none of the routes programmed in it before.
+        programmedRoutes.values().removeIf(programmed -> programmed.containerId().equals(containerId));
         GuestSetup previous = pendingGuestSetups.put(containerId, new GuestSetup(logsFromNow));
         if (previous != null) {
             abandon(previous, "its container was started again");
@@ -4080,18 +4090,23 @@ public class EksClusterManager
     }
 
     /**
-     * Whether {@code cluster}'s node holds VPC routes Floci programmed ({@link #configureVpcRoutes}): route programming
-     * is on, EKS isn't mocked, and the last programming of the running cluster, found by its ARN, succeeded with
-     * routes due. False before its API server answers, and after a programming that failed.
+     * The VPC routes {@code cluster}'s node holds from Floci's last programming that succeeded
+     * ({@link #configureVpcRoutes}), for the running cluster of its ARN and the container it runs in now; empty while
+     * route programming is off or EKS is mocked, before the node is programmed, after a programming that failed or
+     * started again, and once its container starts again.
      */
-    boolean programsVpcRoutes(Cluster cluster) {
+    Optional<List<EksVpcRouteProgramming.VpcRouteEntry>> programmedVpcRoutes(Cluster cluster) {
         if (!config.services().eks().vpcRouteProgramming() || config.services().eks().mock() || cluster == null
                 || cluster.getArn() == null) {
-            return false;
+            return Optional.empty();
         }
         return activeClusters.entrySet().stream()
                 .filter(active -> cluster.getArn().equals(active.getValue().getArn()))
-                .anyMatch(active -> Boolean.TRUE.equals(routedClusters.get(active.getKey())));
+                .map(active -> Optional.ofNullable(programmedRoutes.get(active.getKey()))
+                        .filter(programmed -> programmed.containerId().equals(active.getValue().getContainerId()))
+                        .map(ProgrammedRoutes::routes))
+                .flatMap(Optional::stream)
+                .findFirst();
     }
 
     void configureVpcRoutes(Cluster cluster, String containerId) {
@@ -4110,6 +4125,8 @@ public class EksClusterManager
             if (!activeClusters.containsKey(clusterKey)) {
                 return;
             }
+            // Until this run succeeds, nothing is known to be in the namespace.
+            programmedRoutes.remove(clusterKey);
             try {
                 ResourcesVpcConfig vpcConfig = cluster.getResourcesVpcConfig();
                 String vpcId = vpcConfig.getVpcId();
@@ -4163,6 +4180,7 @@ public class EksClusterManager
                             new String[]{"rm", "-f", EksVpcRouteProgramming.LEGACY_ROUTES_FILE}, 15);
                 }
                 routedClusters.put(clusterKey, !entries.isEmpty());
+                programmedRoutes.put(clusterKey, new ProgrammedRoutes(containerId, List.copyOf(entries)));
                 String output = (result.stdout() + "\n" + result.stderr()).trim();
                 if (!output.isEmpty()) {
                     LOG.infov("Programming VPC routes for EKS cluster {0}: {1}", cluster.getName(), output);
@@ -4285,11 +4303,13 @@ public class EksClusterManager
             synchronized (lock) {
                 activeClusters.remove(clusterKey);
                 routedClusters.remove(clusterKey);
+                programmedRoutes.remove(clusterKey);
                 clusterRouteLocks.remove(clusterKey, lock);
             }
         } else {
             activeClusters.remove(clusterKey);
             routedClusters.remove(clusterKey);
+            programmedRoutes.remove(clusterKey);
         }
         privateEndpointLocks.remove(clusterKey);
         forgetClusterNodeVpcs(clusterKey);

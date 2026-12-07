@@ -308,7 +308,8 @@ class EksServiceTest {
         String callerAddress = "172.17.0.9";
         VpcRoutes.Entry toTheCluster = new VpcRoutes.Entry("10.70.0.0/16", "10.71.255.2", null, true);
 
-        when(nodes.programsVpcRoutes(cluster)).thenReturn(true);
+        // The routes the node holds: none back to the caller's VPC yet.
+        when(nodes.programmedVpcRoutes(cluster)).thenReturn(Optional.of(List.of()));
         // No instance there: an ECS task or anything else Floci programs no routes for.
         assertFalse(service.reachesNodeThroughPeering(cluster, caller, callerAddress));
         // The instance calls Floci from its bridge address; over the tunnel the node sees its VPC address.
@@ -319,17 +320,21 @@ class EksServiceTest {
         doReturn(Optional.of(List.of(toTheCluster))).when(ec2).programmedRoutesOf(instance);
         assertFalse(service.reachesNodeThroughPeering(cluster, caller, callerAddress), "no route back");
 
-        // The route back is programmed in the node from the table of any of the cluster's subnets; one to the
-        // bridge address the instance called from wouldn't carry its traffic.
-        ec2.createRoute(region, otherTable.getRouteTableId(), "172.17.0.0/16", null, null, null, null, null, pcxId);
-        assertFalse(service.reachesNodeThroughPeering(cluster, caller, callerAddress));
+        // A route back to the bridge address the instance called from wouldn't carry its traffic.
         ec2.createRoute(region, otherTable.getRouteTableId(), "10.71.0.0/16", null, null, null, null, null, pcxId);
+        when(nodes.programmedVpcRoutes(cluster)).thenReturn(Optional.of(List.of(
+                new EksVpcRouteProgramming.VpcRouteEntry("172.17.0.0/16", "10.70.255.2", true))));
+        assertFalse(service.reachesNodeThroughPeering(cluster, caller, callerAddress));
+        // Judged by the routes the node holds, not the tables: the node holds the route back.
+        when(nodes.programmedVpcRoutes(cluster)).thenReturn(Optional.of(List.of(
+                new EksVpcRouteProgramming.VpcRouteEntry("10.71.0.0/16", "10.70.255.2", true))));
         assertTrue(service.reachesNodeThroughPeering(cluster, caller, callerAddress));
 
-        // Not while Floci doesn't program the node's routes: nothing carries the traffic back.
-        when(nodes.programsVpcRoutes(cluster)).thenReturn(false);
+        // Not while the node holds no programmed routes (not programmed yet, or programming off).
+        when(nodes.programmedVpcRoutes(cluster)).thenReturn(Optional.empty());
         assertFalse(service.reachesNodeThroughPeering(cluster, caller, callerAddress));
-        when(nodes.programsVpcRoutes(cluster)).thenReturn(true);
+        when(nodes.programmedVpcRoutes(cluster)).thenReturn(Optional.of(List.of(
+                new EksVpcRouteProgramming.VpcRouteEntry("10.71.0.0/16", "10.70.255.2", true))));
 
         // A more specific route of the caller's to something else, or a blackhole, wins.
         doReturn(Optional.of(List.of(toTheCluster, new VpcRoutes.Entry("10.70.1.0/24", "10.71.0.5", "i-nat"))))
@@ -350,8 +355,14 @@ class EksServiceTest {
         assertFalse(service.reachesNodeThroughPeering(cluster,
                 new ClientVpc(account, region, clusterVpc.getVpcId()), callerAddress));
 
-        // A connection that isn't active has no router: the node's route back is a blackhole.
+        // A connection whose router isn't on the cluster's network: the node's tunnel isn't to it.
         doReturn(Optional.empty()).when(ec2).vpcPeeringRouterAddress(pcxId, account, region, clusterVpc.getVpcId());
+        assertFalse(service.reachesNodeThroughPeering(cluster, caller, callerAddress));
+        // A blackhole back.
+        doReturn(Optional.of("10.70.255.2")).when(ec2)
+                .vpcPeeringRouterAddress(pcxId, account, region, clusterVpc.getVpcId());
+        when(nodes.programmedVpcRoutes(cluster)).thenReturn(Optional.of(List.of(
+                new EksVpcRouteProgramming.VpcRouteEntry("10.71.0.0/16", null, true))));
         assertFalse(service.reachesNodeThroughPeering(cluster, caller, callerAddress));
     }
 
