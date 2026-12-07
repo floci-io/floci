@@ -4080,12 +4080,18 @@ public class EksClusterManager
     }
 
     /**
-     * Whether Floci programs {@code cluster}'s VPC routes in its node ({@link #configureVpcRoutes}): route programming
-     * is on, EKS isn't mocked, and the cluster is running.
+     * Whether {@code cluster}'s node holds VPC routes Floci programmed ({@link #configureVpcRoutes}): route programming
+     * is on, EKS isn't mocked, and the last programming of the running cluster, found by its ARN, succeeded with
+     * routes due. False before its API server answers, and after a programming that failed.
      */
     boolean programsVpcRoutes(Cluster cluster) {
-        return config.services().eks().vpcRouteProgramming() && !config.services().eks().mock() && cluster != null
-                && activeClusters.containsKey(clusterResourceName(cluster));
+        if (!config.services().eks().vpcRouteProgramming() || config.services().eks().mock() || cluster == null
+                || cluster.getArn() == null) {
+            return false;
+        }
+        return activeClusters.entrySet().stream()
+                .filter(active -> cluster.getArn().equals(active.getValue().getArn()))
+                .anyMatch(active -> Boolean.TRUE.equals(routedClusters.get(active.getKey())));
     }
 
     void configureVpcRoutes(Cluster cluster, String containerId) {

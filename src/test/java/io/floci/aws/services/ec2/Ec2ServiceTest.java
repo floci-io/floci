@@ -272,6 +272,8 @@ class Ec2ServiceTest {
 
         assertEquals(Optional.of(id), service.instanceAt(account, "us-east-1", vpc, "172.17.0.9")
                 .map(Instance::getInstanceId));
+        // Floci programs no routes in an instance of a mock-mode EC2.
+        assertEquals(Optional.empty(), service.programmedRoutesOf(launched));
         assertEquals(Optional.empty(), service.instanceAt(account, "us-east-1", vpc, "172.17.0.10"));
         assertEquals(Optional.empty(), service.instanceAt(account, "us-east-1", "vpc-other", "172.17.0.9"));
         assertEquals(Optional.empty(), service.instanceAt(account, "us-west-2", vpc, "172.17.0.9"));

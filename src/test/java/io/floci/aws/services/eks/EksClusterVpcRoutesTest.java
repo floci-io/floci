@@ -20,6 +20,8 @@ import org.mockito.Mockito;
 import java.util.List;
 import java.util.Optional;
 
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.ArgumentMatchers.anyList;
@@ -104,6 +106,42 @@ class EksClusterVpcRoutesTest {
                 List.of("10.99.0.0/16", "10.100.0.0/16"), FLOCI_HOSTS, IF_RESOLVABLE), 30);
         verify(firewall).runInNamespace(CONTAINER_ID, EksVpcRouteProgramming.script(due, List.of(), FLOCI_HOSTS, IF_RESOLVABLE), 30);
         verify(manager, times(1)).execInContainerForResult(eq(CONTAINER_ID), eq(RECORD_REMOVAL), anyInt());
+    }
+
+    /**
+     * A peered caller is given the private endpoint only while the node holds the routes back: once their programming
+     * succeeded with routes due, for the running cluster of that ARN.
+     */
+    @Test
+    void theNodeHoldsProgrammedRoutesOnlyOnceTheirProgrammingSucceeded() {
+        Cluster peered = new Cluster();
+        peered.setName("peered");
+        peered.setArn("arn:aws:eks:us-east-1:000000000000:cluster/peered");
+        ResourcesVpcConfig vpc = new ResourcesVpcConfig();
+        vpc.setVpcId("vpc-1");
+        peered.setResourcesVpcConfig(vpc);
+        manager.startCluster(peered);
+        cluster = peered;
+        found("");
+        tables(throughInstance("10.100.0.0/16"));
+        // A cluster with an ARN looks its route targets up in its own account.
+        Instance router = ec2.findInstanceById("i-router");
+        when(ec2.findInstanceById("000000000000", "i-router")).thenReturn(router);
+        assertFalse(manager.programsVpcRoutes(cluster), "not programmed yet");
+
+        when(firewall.runInNamespace(anyString(), anyString(), anyInt())).thenReturn(result(3, ""));
+        manager.configureVpcRoutes(cluster, CONTAINER_ID);
+        assertFalse(manager.programsVpcRoutes(cluster), "the run failed");
+
+        when(firewall.runInNamespace(anyString(), anyString(), anyInt())).thenReturn(result(0, ""));
+        manager.configureVpcRoutes(cluster, CONTAINER_ID);
+        assertTrue(manager.programsVpcRoutes(cluster));
+
+        Cluster another = new Cluster();
+        another.setArn("arn:aws:eks:us-east-1:000000000000:cluster/other");
+        assertFalse(manager.programsVpcRoutes(another));
+        when(eks.vpcRouteProgramming()).thenReturn(false);
+        assertFalse(manager.programsVpcRoutes(cluster), "route programming off");
     }
 
     @Test

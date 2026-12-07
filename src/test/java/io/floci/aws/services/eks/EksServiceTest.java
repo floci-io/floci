@@ -308,6 +308,7 @@ class EksServiceTest {
         String callerAddress = "172.17.0.9";
         VpcRoutes.Entry toTheCluster = new VpcRoutes.Entry("10.70.0.0/16", "10.71.255.2", null, true);
 
+        when(nodes.programsVpcRoutes(cluster)).thenReturn(true);
         // No instance there: an ECS task or anything else Floci programs no routes for.
         assertFalse(service.reachesNodeThroughPeering(cluster, caller, callerAddress));
         // The instance calls Floci from its bridge address; over the tunnel the node sees its VPC address.
@@ -318,7 +319,6 @@ class EksServiceTest {
         doReturn(Optional.of(List.of(toTheCluster))).when(ec2).programmedRoutesOf(instance);
         assertFalse(service.reachesNodeThroughPeering(cluster, caller, callerAddress), "no route back");
 
-        when(nodes.programsVpcRoutes(cluster)).thenReturn(true);
         // The route back is programmed in the node from the table of any of the cluster's subnets; one to the
         // bridge address the instance called from wouldn't carry its traffic.
         ec2.createRoute(region, otherTable.getRouteTableId(), "172.17.0.0/16", null, null, null, null, null, pcxId);

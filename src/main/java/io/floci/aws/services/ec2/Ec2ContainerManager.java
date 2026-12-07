@@ -328,13 +328,13 @@ public class Ec2ContainerManager {
                         .map(GroupIdentifier::getGroupId).collect(Collectors.toSet()), groups), helperId, prefixLists);
     }
 
-    @Inject
     /** The instance whose container IMDS knows at {@code address}, any of its Docker attachments' addresses. */
     Optional<Instance> instanceRegisteredAt(String address) {
         return metadataServer == null || address == null ? Optional.empty()
                 : metadataServer.registeredContainer(address);
     }
 
+    @Inject
     public Ec2ContainerManager(ContainerBuilder containerBuilder,
                                ContainerLifecycleManager lifecycleManager,
                                ContainerLogStreamer logStreamer,
