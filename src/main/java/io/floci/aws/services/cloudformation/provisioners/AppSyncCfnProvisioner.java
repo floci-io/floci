@@ -223,7 +223,7 @@ public class AppSyncCfnProvisioner implements CfnResourceProvisioner {
                 ? Map.of() : templateEnvironment;
         GraphqlApi api;
         if (ctx.isUpdate()) {
-            String priorApiId = ctx.priorPhysicalId();
+            String priorApiId = trailingId(ctx.priorPhysicalId());
             snapshotBeforeUpdate(r, ctx, appSyncService.getGraphqlApi(priorApiId),
                     Map.of("apiId", priorApiId), req, appSyncService.getEnvironmentVariables(priorApiId));
             api = updateInPlace(r, ctx, () -> {
@@ -240,7 +240,7 @@ public class AppSyncCfnProvisioner implements CfnResourceProvisioner {
             }
         }
 
-        r.setPhysicalId(api.getApiId());
+        r.setPhysicalId(api.getArn());
         r.getAttributes().put("ApiId", api.getApiId());
         r.getAttributes().put("Arn", api.getArn());
         AwsArnUtils.Arn apiArn = AwsArnUtils.parse(api.getArn());
@@ -438,7 +438,7 @@ public class AppSyncCfnProvisioner implements CfnResourceProvisioner {
         ApiKey key;
         if (update) {
             clearDropped(req, props, ctx, API_KEY);
-            String priorKeyId = ctx.priorPhysicalId();
+            String priorKeyId = trailingId(ctx.priorPhysicalId());
             snapshotBeforeUpdate(r, ctx, appSyncService.getApiKey(apiId, priorKeyId),
                     Map.of("apiId", apiId, "keyId", priorKeyId), req, null);
             key = updateInPlace(r, ctx, () -> appSyncService.updateApiKey(apiId, priorKeyId, req));
@@ -446,13 +446,14 @@ public class AppSyncCfnProvisioner implements CfnResourceProvisioner {
             key = appSyncService.createApiKey(apiId, req);
         }
 
-        r.setPhysicalId(key.getId());
+        String keyArn = AwsArnUtils.Arn.of("appsync", ctx.region(), ctx.accountId(),
+                "apis/" + apiId + "/apikeys/" + key.getId()).toString();
+        r.setPhysicalId(keyArn);
         // On AWS the key id and the key value are the same string (the da2-… secret), and both
         // attributes are published: ApiKey is what a client sends as x-api-key.
         r.getAttributes().put("ApiKey", key.getId());
         r.getAttributes().put("ApiKeyId", key.getId());
-        r.getAttributes().put("Arn", AwsArnUtils.Arn.of("appsync", ctx.region(), ctx.accountId(),
-                "apis/" + apiId + "/apikeys/" + key.getId()).toString());
+        r.getAttributes().put("Arn", keyArn);
         r.getAttributes().put("ApiId", apiId);
     }
 
@@ -610,8 +611,11 @@ public class AppSyncCfnProvisioner implements CfnResourceProvisioner {
         }
         String apiId = attribute(r, "ApiId");
         switch (r.getResourceType()) {
-            case GRAPHQL_API -> CfnDeletes.safeDelete("GraphQL API", physicalId,
-                    () -> appSyncService.deleteGraphqlApi(physicalId), NOT_FOUND);
+            case GRAPHQL_API -> {
+                String graphqlApiId = trailingId(physicalId);
+                CfnDeletes.safeDelete("GraphQL API", graphqlApiId,
+                        () -> appSyncService.deleteGraphqlApi(graphqlApiId), NOT_FOUND);
+            }
             // The schema is part of its API and goes when the API does; AWS likewise deletes the
             // AWS::AppSync::GraphQLSchema resource without a control-plane call of its own.
             case GRAPHQL_SCHEMA -> { }
@@ -624,7 +628,7 @@ public class AppSyncCfnProvisioner implements CfnResourceProvisioner {
                     attribute(r, "FieldName"),
                     fieldName -> appSyncService.deleteResolver(apiId, attribute(r, "TypeName"),
                             fieldName));
-            case API_KEY -> deleteChild(r, apiId, "API key", physicalId,
+            case API_KEY -> deleteChild(r, apiId, "API key", trailingId(physicalId),
                     keyId -> appSyncService.deleteApiKey(apiId, keyId));
             default -> LOG.warnv("No delete implemented for {0}", r.getResourceType());
         }
@@ -813,6 +817,20 @@ public class AppSyncCfnProvisioner implements CfnResourceProvisioner {
         Map<String, String> strings = new LinkedHashMap<>();
         map.forEach((k, v) -> strings.put(String.valueOf(k), v == null ? "" : String.valueOf(v)));
         return strings;
+    }
+
+    /**
+     * The id behind a GraphQL API's or API key's physical id. Both are ARNs, as on AWS, where
+     * {@code Ref} returns the ARN ({@code apis/<apiId>} or {@code apis/<apiId>/apikeys/<keyId>}),
+     * so the id is the ARN's last segment. A stack created before the ARN became the physical id
+     * still holds the bare id, which passes through unchanged.
+     */
+    private static String trailingId(String physicalId) {
+        if (!AwsArnUtils.isArn(physicalId)) {
+            return physicalId;
+        }
+        String resource = AwsArnUtils.parse(physicalId).resource();
+        return resource.substring(resource.lastIndexOf('/') + 1);
     }
 
     private static String attribute(StackResource r, String name) {

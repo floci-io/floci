@@ -582,6 +582,11 @@ Floci provisions these AppSync resource types:
 configure an [EventBridge AppSync target](eventbridge.md#appsync-targets); the API's `Arn`
 continues to identify `apis/<apiId>` for IAM permissions.
 
+`Ref` on a `GraphQLApi` or an `ApiKey` returns its ARN, as on AWS: `apis/<apiId>` or
+`apis/<apiId>/apikeys/<keyId>`. The child resources take the bare id from `Fn::GetAtt ApiId`, and
+`Fn::GetAtt ApiKey` is the `da2-` value a client sends. Stacks created before Floci returned the ARN
+move to it on their next update.
+
 One template with all six types (an API with `API_KEY` plus `AWS_IAM` auth, `LogConfig`,
 `XrayEnabled`, an inline schema, an `AWS_LAMBDA` data source, a direct Lambda resolver, an
 `APPSYNC_JS` resolver, a function and an API key) was deployed to AWS and to Floci, and so was a
@@ -590,11 +595,6 @@ reached `CREATE_COMPLETE` on both, and the auth, `LogConfig` and `XrayEnabled` s
 `GetGraphqlApi` returns afterwards are the same. `Ref` and `Fn::GetAtt` agree except for these
 differences:
 
-- `Ref` on a `GraphQLApi` returns the API id. AWS returns the API ARN, the value of
-  `Fn::GetAtt Arn`. Use `Fn::GetAtt ApiId` or `Fn::GetAtt Arn` to get the same value on both.
-- `Ref` on an `ApiKey` returns the key id. AWS returns the key ARN,
-  `arn:<partition>:appsync:<region>:<account>:apis/<apiId>/apikeys/<keyId>`, the value of
-  `Fn::GetAtt Arn`. `ApiKey` and `ApiKeyId` are the same `da2-` string on both.
 - `GraphQLUrl` and `RealtimeUrl` point at Floci: `<base-url>/v1/apis/<apiId>/graphql` and the
   matching WebSocket URL ending in `/graphql/realtime`. `GraphQLDns` and `RealtimeDns` are the
   host of `base-url`. AWS returns `https://<id>.appsync-api.<region>.amazonaws.com/graphql` and
