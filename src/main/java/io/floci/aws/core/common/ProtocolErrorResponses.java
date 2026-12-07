@@ -82,7 +82,7 @@ public final class ProtocolErrorResponses {
             requestContentType = ctx.getHeaderString("Content-Type");
         }
         return CborErrorResponses.of(new AwsException(code, message, status),
-                CborErrorResponses.mediaTypeFor(requestContentType));
+                CborErrorResponses.mediaTypeFor(requestContentType), ProtocolClaim.serviceOf(ctx));
     }
 
     public static boolean isCbor(WireProtocol protocol) {

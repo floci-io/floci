@@ -35,6 +35,16 @@ public class EventBridgeV2Handler {
     public static final Set<String> TIMESTAMP_MEMBERS = Set.of("CreationTime", "LastModifiedTime",
             "RetentionWindowStartTime", "StartingPoint", "EndPoint");
 
+    public static final String ERROR_NAMESPACE = "com.amazon.nexus.v20250515.exceptions#";
+
+    /** The model's exception shapes, each with the one member {@code Message}. */
+    public static final Set<String> MODELED_ERRORS = Set.of("AccessDeniedException",
+            "ConcurrentModificationException", "ConflictException", "IdempotentParameterMismatchException",
+            "InternalException", "InvalidInputException", "InvalidStateException", "LimitExceededException",
+            "PolicyLengthExceededException", "PublicPolicyException", "ResourceAlreadyExistsException",
+            "ResourceInUseException", "ResourceNotFoundException", "SchemaRegistryUnavailableException",
+            "ThrottlingException");
+
     private final EventBridgeV2Service service;
     private final ObjectMapper objectMapper;
 

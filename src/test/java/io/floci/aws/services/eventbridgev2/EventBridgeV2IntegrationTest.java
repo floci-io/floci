@@ -39,7 +39,9 @@ import java.util.List;
 import java.util.Map;
 
 import static io.restassured.RestAssured.given;
+import static org.hamcrest.Matchers.nullValue;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
@@ -244,6 +246,22 @@ class EventBridgeV2IntegrationTest {
         assertNull(response.get("Description"));
         assertNull(response.get("StorageConfiguration"));
         assertEquals(1, tagOf(body, "CreationTime"), "CreationTime is not a CBOR timestamp (tag 1)");
+    }
+
+    /** The SDKs read either spelling of the message member, so only a raw request can tell which one is written. */
+    @Test
+    void aModeledErrorCarriesTheNexusTypeAndAMessageMember() throws Exception {
+        String missing = "arn:aws:events:us-east-1:000000000000:event-busv2/missing-" + suffix()
+                + "/abcdefghijklmnopqrstuvwxy";
+        byte[] body = given().header("smithy-protocol", "rpc-v2-cbor").contentType("application/cbor")
+                .accept("application/cbor").body(CBOR_MAPPER.writeValueAsBytes(Map.of("EventBusArn", missing)))
+                .post("/service/AWSEventsV2/operation/DescribeEventBus")
+                .then().statusCode(404).header("smithy-protocol", "rpc-v2-cbor")
+                .header("x-amzn-query-error", nullValue()).extract().asByteArray();
+        JsonNode error = CBOR_MAPPER.readTree(body);
+        assertEquals("com.amazon.nexus.v20250515.exceptions#ResourceNotFoundException", error.path("__type").asString());
+        assertTrue(error.has("Message"), error.toString());
+        assertFalse(error.has("message"), error.toString());
     }
 
     @Test
