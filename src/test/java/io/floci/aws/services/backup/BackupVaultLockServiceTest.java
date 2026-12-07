@@ -44,6 +44,17 @@ class BackupVaultLockServiceTest {
     }
 
     @Test
+    void complianceLockCanBeUpdatedJustBeforeTheLockDate() {
+        clock.advance(GRACE_PERIOD.minusMillis(1));
+        service.putBackupVaultLockConfiguration(VAULT, REGION, 14L, 60L, GRACE_PERIOD.toDays());
+
+        BackupVault vault = service.describeBackupVault(VAULT, REGION);
+        assertTrue(vault.isLocked());
+        assertEquals(14L, vault.getMinRetentionDays());
+        assertEquals(60L, vault.getMaxRetentionDays());
+    }
+
+    @Test
     void complianceLockCanBeRemovedJustBeforeTheLockDate() {
         clock.advance(GRACE_PERIOD.minusMillis(1));
         service.deleteBackupVaultLockConfiguration(VAULT, REGION);
