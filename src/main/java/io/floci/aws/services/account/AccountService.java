@@ -136,12 +136,14 @@ public class AccountService implements Resettable, StoredResourceArns, AccountPl
                         .equals(withoutSpacing(information.getPhoneNumber())))
                 .orElse(true);
         contactInformation.putForAccount(targetAccountId, PRIMARY_CONTACT_KEY, information);
-        // The verification status describes the number on file, so a new number is unverified. Writing the same
-        // number with other spacing keeps it. An outstanding passcode stays: it keeps the number it was sent to,
-        // which VerifyPhoneNumber compares with the number on file.
+        // The verification status describes the number on file, so a new number is unverified. A passcode sent
+        // before the change can't be used, also once the number is changed back, so it loses the number it was
+        // sent to and VerifyPhoneNumber answers ConflictException until a new one is sent. Writing the same number
+        // with other spacing keeps both.
         if (phoneNumberChanged) {
             phoneVerifications.getForAccount(targetAccountId, PRIMARY_CONTACT_KEY).ifPresent(verification -> {
                 verification.setVerifiedPhoneNumber(null);
+                verification.setPendingPhoneNumber(null);
                 phoneVerifications.putForAccount(targetAccountId, PRIMARY_CONTACT_KEY, verification);
             });
         }
@@ -187,9 +189,9 @@ public class AccountService implements Resettable, StoredResourceArns, AccountPl
 
     /**
      * Verifies the primary contact's phone number with the passcode outstanding for it. A wrong or expired
-     * passcode is used up, so the caller requests a new one, as the user guide says to. When the number on file is
-     * no longer the one an unexpired passcode was sent to, the API reference answers {@code ConflictException}, and
-     * the passcode is neither checked nor used up.
+     * passcode is used up, so the caller requests a new one, as the user guide says to. When the number changed
+     * after an unexpired passcode was sent, the API reference answers {@code ConflictException}, and the passcode is
+     * neither checked nor used up.
      */
     public synchronized String verifyPhoneNumber(String callerAccountId, JsonNode request) {
         AccountRequestShapes.check("VerifyPhoneNumber", request);

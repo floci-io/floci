@@ -791,15 +791,15 @@ class AccountServiceTest {
     }
 
     @Test
-    void thePendingPasscodeVerifiesOnceThePhoneNumberIsBackToTheOneItWasSentTo() {
+    void changingThePhoneNumberBackKeepsThePendingPasscodeUnusable() {
         service.putContactInformation(ACCOUNT_ID, contactInformationRequest());
         String passcode = sendPasscode();
         putPhoneNumber("+12065550199");
-        assertPasscodeConflicts(passcode);
 
         service.putContactInformation(ACCOUNT_ID, contactInformationRequest());
 
-        assertEquals("VERIFIED", service.verifyPhoneNumber(ACCOUNT_ID, otp(passcode)));
+        assertPasscodeConflicts(passcode);
+        assertEquals("VERIFIED", service.verifyPhoneNumber(ACCOUNT_ID, otp(sendPasscode())));
     }
 
     @Test

@@ -8,7 +8,7 @@ import java.time.Instant;
 
 /**
  * The verification of an account's primary contact phone number: the number once it is verified, and the
- * one-time passcode outstanding, with the number it was sent to.
+ * one-time passcode outstanding with the number it was sent to, which a change of the number drops.
  */
 @RegisterForReflection
 @JsonIgnoreProperties(ignoreUnknown = true)
