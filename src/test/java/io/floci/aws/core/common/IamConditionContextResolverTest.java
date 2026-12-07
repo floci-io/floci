@@ -287,28 +287,6 @@ class IamConditionContextResolverTest {
         assertNull(resolver.resolve("sts", "sts:GetCallerIdentity", formRequest("Action=GetCallerIdentity")));
     }
 
-    /** A Logs create or tag call carries the tags it asks to attach or remove; what it names carries its own. */
-    @Test
-    void aLogsTagCallCarriesTheTagsItAsksToAttachOrRemove() throws Exception {
-        ContainerRequestContext request = mock(ContainerRequestContext.class);
-        String group = "\"resourceArn\":\"arn:aws:logs:us-east-1:123456789012:log-group:app\"";
-        when(request.getProperty("floci.bufferedJsonBody"))
-                .thenReturn(mapper.readTree("{" + group + ",\"tags\":{\"team\":\"blue\"}}"));
-        assertEquals(Map.of("aws:RequestTag/team", List.of("blue"), "aws:TagKeys", List.of("team")),
-                resolver.resolve("logs", "logs:TagResource", request));
-        when(request.getProperty("floci.bufferedJsonBody"))
-                .thenReturn(mapper.readTree("{" + group + ",\"tagKeys\":[\"team\"]}"));
-        assertEquals(Map.of("aws:TagKeys", List.of("team")), resolver.resolve("logs", "logs:UntagResource", request));
-        when(request.getProperty("floci.bufferedJsonBody"))
-                .thenReturn(mapper.readTree("{\"logGroupName\":\"app\",\"tags\":{\"team\":\"red\"}}"));
-        assertEquals(Map.of("aws:RequestTag/team", List.of("red"), "aws:TagKeys", List.of("team")),
-                resolver.resolve("logs", "logs:CreateLogGroup", request));
-        when(request.getProperty("floci.bufferedJsonBody"))
-                .thenReturn(mapper.readTree("{\"logGroupName\":\"app\",\"logStreamName\":\"s\"}"));
-        assertNull(resolver.resolve("logs", "logs:CreateLogGroup", request));
-        assertNull(resolver.resolve("logs", "logs:CreateLogStream", request));
-    }
-
     /** A form request whose body can be read again, as a real request's restored stream can. */
     private static ContainerRequestContext formRequest(String body) {
         ContainerRequestContext containerRequest = mock(ContainerRequestContext.class);
@@ -403,26 +381,6 @@ class IamConditionContextResolverTest {
         assertNull(resolver.resolve("iam", "iam:PutRolePolicy", formRequest("RoleName=missing")));
     }
 
-    @ParameterizedTest
-    @ValueSource(strings = {"iam:TagRole", "iam:TagUser", "iam:TagInstanceProfile", "iam:TagMFADevice",
-            "iam:TagOpenIDConnectProvider", "iam:TagSAMLProvider", "iam:TagPolicy", "iam:TagServerCertificate"})
-    void iamTaggingCarriesRequestedValuesAndEveryKey(String action) {
-        Map<String, List<String>> context = resolver.resolve("iam", action,
-                formRequest("Tags.member.2.Key=Owner&Tags.member.2.Value=team-a&Tags.7.Key=Env&Tags.7.Value="));
-        assertEquals(List.of("team-a"), context.get("aws:RequestTag/Owner"));
-        assertEquals(List.of(""), context.get("aws:RequestTag/Env"));
-        assertEquals(List.of("Owner", "Env"), context.get("aws:TagKeys"));
-    }
-
-    @ParameterizedTest
-    @ValueSource(strings = {"iam:UntagRole", "iam:UntagUser", "iam:UntagInstanceProfile", "iam:UntagMFADevice",
-            "iam:UntagOpenIDConnectProvider", "iam:UntagSAMLProvider", "iam:UntagPolicy", "iam:UntagServerCertificate"})
-    void iamUntaggingReadsSparseKeysAndIgnoresTagValues(String action) {
-        assertEquals(Map.of("aws:TagKeys", List.of("Owner", "Env")), resolver.resolve("iam", action,
-                formRequest("TagKeys.member.2=Owner&TagKeys.7=Env&Tags.member.1.Key=Wrong&Tags.member.1.Value=x")));
-        assertNull(resolver.resolve("iam", action, formRequest("")));
-    }
-
     @Test
     void iamRoleTagsAreAccountScopedAndUseTheFirstBodyValue() {
         IamRole role = new IamRole();
@@ -470,25 +428,6 @@ class IamConditionContextResolverTest {
         user.setTags(Map.of("Owner", "team-a"));
         when(iamService.findUser("123456789012", "tagged")).thenReturn(Optional.of(user));
         assertNull(resolver.resolve("iam", "iam:CreateUser", formRequest("UserName=tagged")));
-    }
-
-    @Test
-    void iamRequestTagValuesMatchTheQueryHandlerForGetAndDuplicateParameters() {
-        assertEquals(List.of("first"), resolver.resolve("iam", "iam:TagUser",
-                formRequest("Tags.member.1.Key=Owner&Tags.member.1.Value=first&Tags.member.1.Value=second"))
-                .get("aws:RequestTag/Owner"));
-        ContainerRequestContext request = mock(ContainerRequestContext.class);
-        when(request.getMethod()).thenReturn("GET");
-        when(request.getProperty(AwsProtocolClaimFilter.CLAIM_PROPERTY))
-                .thenReturn(new ProtocolClaim(WireProtocol.AWS_QUERY, null, "TagUser", null));
-        UriInfo uri = mock(UriInfo.class);
-        MultivaluedMap<String, String> query = new MultivaluedHashMap<>();
-        query.putSingle("Tags.3.Key", "Owner");
-        query.putSingle("Tags.3.Value", "team-a");
-        when(request.getUriInfo()).thenReturn(uri);
-        when(uri.getQueryParameters()).thenReturn(query);
-        assertEquals(Map.of("aws:RequestTag/Owner", List.of("team-a"), "aws:TagKeys", List.of("Owner")),
-                resolver.resolve("iam", "iam:TagUser", request));
     }
 
     @Test
@@ -660,10 +599,10 @@ class IamConditionContextResolverTest {
         query.add("Tag.1.Value", "A+B%2F");
         query.add("Tag.1.Value", "ignored");
         when(ec2Service.resourceTags("us-east-1", "i-target")).thenReturn(List.of(new Tag("Owner", "alice")));
+        // The tags it adds are the tag-on-create table's (TagOnCreateTest), which the filter adds to this context.
         Map<String, List<String>> conditions = resolver.resolve(
                 "ec2", "ec2:CreateTags", queryRequest("ec2", query));
-        assertEquals(List.of("A+B%2F"), conditions.get("aws:RequestTag/Team"));
-        assertEquals(List.of("Team"), conditions.get("aws:TagKeys"));
+        assertFalse(conditions.containsKey("aws:RequestTag/Team"));
         assertEquals(List.of("alice"), conditions.get("aws:ResourceTag/Owner"));
 
         query.clear();
@@ -1604,24 +1543,14 @@ class IamConditionContextResolverTest {
     }
 
     @Test
-    void runInstancesResolvesRequestTagsFromEveryTagSpecification() {
-        ContainerRequestContext containerRequest = formRequest("Action=RunInstances"
+    void runInstancesNamesNoResourceItsRequestTagsBeingTheTagOnCreateTables() {
+        assertNull(resolver.resolve("ec2", "ec2:RunInstances", formRequest("Action=RunInstances"
                 + "&TagSpecification.1.ResourceType=instance"
-                + "&TagSpecification.1.Tag.1.Key=Team&TagSpecification.1.Tag.1.Value=payments"
-                + "&TagSpecification.2.ResourceType=volume"
-                + "&TagSpecification.2.Tag.1.Key=Env&TagSpecification.2.Tag.1.Value=prod");
-
-        Map<String, List<String>> conditions =
-                resolver.resolve("ec2", "ec2:RunInstances", containerRequest);
-
-        assertEquals(List.of("payments"), conditions.get("aws:RequestTag/Team"));
-        assertEquals(List.of("prod"), conditions.get("aws:RequestTag/Env"));
-        assertEquals(List.of("Team", "Env"), conditions.get("aws:TagKeys"));
-        assertFalse(conditions.containsKey("aws:ResourceTag/Team"));
+                + "&TagSpecification.1.Tag.1.Key=Team&TagSpecification.1.Tag.1.Value=payments")));
     }
 
     @Test
-    void createTagsResolvesBothTheRequestedTagsAndTheResourcesCurrentTags() {
+    void createTagsResolvesTheResourcesCurrentTagsItsRequestedOnesBeingTheTagOnCreateTables() {
         when(ec2Service.resourceTags("us-east-1", "i-0123456789")).thenReturn(List.of(new Tag("Owner", "alice")));
         ContainerRequestContext containerRequest = formRequest(
                 "Action=CreateTags&ResourceId.1=i-0123456789&Tag.1.Key=Env&Tag.1.Value=prod");
@@ -1629,7 +1558,7 @@ class IamConditionContextResolverTest {
         Map<String, List<String>> conditions =
                 resolver.resolve("ec2", "ec2:CreateTags", containerRequest);
 
-        assertEquals(List.of("prod"), conditions.get("aws:RequestTag/Env"));
+        assertFalse(conditions.containsKey("aws:RequestTag/Env"));
         assertEquals(List.of("alice"), conditions.get("aws:ResourceTag/Owner"));
     }
 
@@ -1762,12 +1691,27 @@ class IamConditionContextResolverTest {
                    "Condition":{"StringEquals":{"aws:RequestTag/CostCenter":"1234"}}}
                 ]}""";
 
+        ContainerRequestContext demanded = formRequest(
+                "Action=CreateTags&ResourceId.1=i-1&Tag.1.Key=CostCenter&Tag.1.Value=1234");
         assertEquals(Decision.ALLOW, evaluator.simulateCustomPolicy(List.of(policy), "ec2:CreateTags", "*",
-                resolver.resolve("ec2", "ec2:CreateTags", formRequest(
-                        "Action=CreateTags&ResourceId.1=i-1&Tag.1.Key=CostCenter&Tag.1.Value=1234"))));
+                withTableTags("ec2:CreateTags", demanded, resolver.resolve("ec2", "ec2:CreateTags", demanded))
+                        .getFirst()));
+        ContainerRequestContext other = formRequest(
+                "Action=CreateTags&ResourceId.1=i-1&Tag.1.Key=CostCenter&Tag.1.Value=9999");
         assertEquals(Decision.DENY, evaluator.simulateCustomPolicy(List.of(policy), "ec2:CreateTags", "*",
-                resolver.resolve("ec2", "ec2:CreateTags", formRequest(
-                        "Action=CreateTags&ResourceId.1=i-1&Tag.1.Key=CostCenter&Tag.1.Value=9999"))));
+                withTableTags("ec2:CreateTags", other, resolver.resolve("ec2", "ec2:CreateTags", other))
+                        .getFirst()));
+    }
+
+    /**
+     * The contexts the enforcement filter checks {@code operation}'s own action with on one target: the resolver's
+     * {@code context}, with the tags the request carries from the tag-on-create table, which gives EC2's tagging
+     * operations theirs.
+     */
+    private static List<Map<String, List<String>>> withTableTags(String operation, ContainerRequestContext request,
+                                                                Map<String, List<String>> context) {
+        return IamConditionContextResolver.withRequestTags(context, TagOnCreate.of(operation, request)
+                .filter(TagOnCreate.Tagging::requestTags).map(TagOnCreate::requestTagContexts).orElse(List.of()));
     }
 
     @Test
@@ -1817,7 +1761,7 @@ class IamConditionContextResolverTest {
     }
 
     @Test
-    void remainingTargetsOfCreateTagsRepeatTheRequestedTagsPerResource() {
+    void remainingTargetsOfCreateTagsTakeTheRequestedTagsPerResource() {
         when(ec2Service.resourceTags("us-east-1", "vpc-2")).thenReturn(List.of(new Tag("Owner", "bob")));
         ContainerRequestContext containerRequest = formRequest(
                 "Action=CreateTags&ResourceId.1=vpc-1&ResourceId.2=vpc-2&Tag.1.Key=Env&Tag.1.Value=prod");
@@ -1826,8 +1770,11 @@ class IamConditionContextResolverTest {
                 resolver.resolveRemainingTargets("ec2", "ec2:CreateTags", containerRequest);
 
         assertEquals(1, remaining.size());
-        assertEquals(List.of("prod"), remaining.get(0).get("aws:RequestTag/Env"));
-        assertEquals(List.of("bob"), remaining.get(0).get("aws:ResourceTag/Owner"));
+        assertEquals(Map.of("aws:ResourceTag/Owner", List.of("bob")), remaining.get(0));
+        Map<String, List<String>> checked = withTableTags("ec2:CreateTags", containerRequest, remaining.get(0))
+                .getFirst();
+        assertEquals(List.of("prod"), checked.get("aws:RequestTag/Env"));
+        assertEquals(List.of("bob"), checked.get("aws:ResourceTag/Owner"));
     }
 
     @Test

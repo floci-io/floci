@@ -63,13 +63,16 @@ def corrections(monkeypatch, tmp_path):
 
 
 def descriptions(monkeypatch, tmp_path, members: dict[tuple[str, str], bool] | None = None,
-                 tagging: dict[str, tuple[str, list[str]]] | None = None, requests: list[dict] | None = None):
+                 tagging: dict[str, tuple[str, list[str]]] | None = None, requests: list[dict] | None = None,
+                 keys: dict[tuple[str, str], bool] | None = None):
     """What the API reference says of tag members, as fetch_tag_member_descriptions writes it: `members` gives an
     operation's parameter whether it holds the tags of what the operation makes, `tagging` an operation the parameter
-    and the tagging actions its tags need either of, and `requests` the members asked about, those two by default."""
-    members, tagging = members or {}, tagging or {}
+    and the tagging actions its tags need either of, `keys` an operation's list of strings whether it lists the keys of
+    the tags it removes, and `requests` the members asked about, those three by default."""
+    members, tagging, keys = members or {}, tagging or {}, keys or {}
     asked = [{"operation": operation, "parameter": parameter, "question": "attaches"}
              for operation, parameter in members]
+    asked += [{"operation": operation, "parameter": parameter, "question": "keys"} for operation, parameter in keys]
     asked += [{"operation": operation, "parameter": parameter, "question": "eitherOf"}
               for operation, (parameter, _actions) in tagging.items()]
     path = tmp_path / "inputs" / "tag-member-descriptions.json"
@@ -78,6 +81,8 @@ def descriptions(monkeypatch, tmp_path, members: dict[tuple[str, str], bool] | N
         "requests": asked if requests is None else requests,
         "members": [{"operation": operation, "parameter": parameter, "attaches": value}
                     for (operation, parameter), value in members.items()],
+        "keys": [{"operation": operation, "parameter": parameter, "keys": value}
+                 for (operation, parameter), value in keys.items()],
         "tagging": [{"operation": operation, "parameter": parameter, "eitherOf": list(actions)}
                     for operation, (parameter, actions) in tagging.items()]}), encoding="utf-8")
     monkeypatch.setattr(r, "TAG_MEMBER_DESCRIPTIONS", path)
@@ -632,6 +637,92 @@ def test_a_client_served_over_query_its_model_no_longer_speaks_takes_the_names_o
     assert r.entry_for("svc:CreateThing", upstream("svc:TagResource"), spoken)["tags"] == [{"member": "tags{}"}]
 
 
+KEY_SHAPES = {"KeyList": {"type": "list", "member": {"shape": "String"}}}
+
+
+def untag(**members) -> dict:
+    """A model of svc:UntagThing taking `members`, KeyList a list of strings."""
+    return {"svc": model({"UntagThing": "In"}, {"In": structure(**members), **TAG_SHAPES, **KEY_SHAPES})}
+
+
+def test_an_operation_removing_tags_is_read_for_the_keys_it_lists_beside_any_tags_it_adds(corrections):
+    models = untag(Arn="String", TagKeys="KeyList")
+    assert r.entry_for("svc:UntagThing", upstream(request_tags=True), models) == {
+        "tagging": [], "requestTags": True, "tagKeys": [{"member": "TagKeys[]"}]}
+    # Where its own action takes no tags of the request, there is nothing to check them with.
+    assert r.entry_for("svc:UntagThing", upstream("svc:TagResource"), models) == {
+        "tagging": ["svc:TagResource"], "notRead": r.NO_TAGS}
+    # One adding tags and removing others, as Elastic Beanstalk's UpdateTagsForResource does, is read for both.
+    assert r.entry_for("svc:UntagThing", upstream(request_tags=True), untag(Tags="TagList", TagKeys="KeyList")) == {
+        "tagging": [], "requestTags": True, "tags": [{"member": "Tags[]", "key": "Key", "value": "Value"}],
+        "tagKeys": [{"member": "TagKeys[]"}]}
+
+
+def test_a_list_of_tag_keys_is_read_in_the_body_or_the_query_string_by_the_name_it_goes_by_there(corrections):
+    models = untag(TagKeys={"shape": "KeyList", "location": "querystring", "locationName": "tagKeys"},
+                   Keys={"shape": "Named", "locationName": "tagKeyList"})
+    models["svc"]["shapes"]["Named"] = {"type": "list", "member": {"shape": "String", "locationName": "Key"}}
+    assert r.entry_for("svc:UntagThing", upstream(request_tags=True), models)["tagKeys"] == [
+        {"member": "tagKeyList[Key]"}, {"member": "tagKeys[]", "location": "querystring"}]
+
+
+@pytest.mark.parametrize("members", [
+    {"Accounts": "KeyList", "Regions": "KeyList"},
+    {"TagKeys": {"shape": "KeyList", "location": "header", "locationName": "x-tag-keys"}},
+    {"TagKeys": "String"},
+])
+def test_no_list_of_strings_naming_tags_or_keys_in_the_body_or_the_query_string_is_read_as_tag_keys(corrections,
+                                                                                                       members):
+    assert r.entry_for("svc:UntagThing", upstream(request_tags=True), untag(**members)) == {
+        "tagging": [], "requestTags": True, "notRead": r.NO_TAGS}
+
+
+def test_a_list_of_tag_keys_named_otherwise_is_read_only_where_its_api_reference_says_it_lists_them(corrections,
+                                                                                                    tmp_path):
+    models = untag(TagsToRemove="KeyList")
+    with pytest.raises(ValueError, match="says nothing of whether TagsToRemove lists"):
+        r.entry_for("svc:UntagThing", upstream(request_tags=True), models)
+    # "Tags to remove from this resource."
+    descriptions(corrections, tmp_path, keys={("svc:UntagThing", "TagsToRemove"): True})
+    assert r.entry_for("svc:UntagThing", upstream(request_tags=True), models)["tagKeys"] == [
+        {"member": "TagsToRemove[]"}]
+    # "A list of request parameters whose values the thing caches."
+    descriptions(corrections, tmp_path, keys={("svc:UntagThing", "TagsToRemove"): False})
+    assert r.entry_for("svc:UntagThing", upstream(request_tags=True), models) == {
+        "tagging": [], "requestTags": True, "notRead": r.NO_TAGS}
+
+
+def test_a_client_served_over_query_names_its_list_of_tag_keys_as_its_last_query_release_does(corrections, tmp_path):
+    corrections.setattr(r, "QUERY_SERVICES", {"svc": ["svc"]})
+    query_names(corrections, tmp_path, {"svc": {"UntagThing": {"TagKeys": "TagKey"}}})
+    assert r.entry_for("svc:UntagThing", upstream(request_tags=True), untag(TagKeys="KeyList"))["tagKeys"] == [
+        {"member": "TagKeys[]", "query": "TagKey[]"}]
+
+
+def test_a_flattened_list_of_tag_keys_naming_its_elements_in_a_query_model_is_refused(corrections):
+    models = untag(TagKeys="Flat")
+    models["svc"]["metadata"]["protocol"] = "query"
+    models["svc"]["shapes"]["Flat"] = {"type": "list", "member": {"shape": "String", "locationName": "TagKey"},
+                                       "flattened": True}
+    with pytest.raises(ValueError, match="flattened list naming its elements"):
+        r.entry_for("svc:UntagThing", upstream(request_tags=True), models)
+
+
+def test_lists_of_tag_keys_named_otherwise_are_asked_about_where_the_operation_takes_the_request_s_tags(corrections,
+                                                                                                      tmp_path):
+    models = {"svc": model({"UntagThing": "In", "UntagPlain": "Plain", "TagThing": "Tagged"},
+                           {"In": structure(Keys="KeyList"), "Plain": structure(TagKeys="KeyList"),
+                            "Tagged": structure(Tags="TagList", Keys="KeyList"), **TAG_SHAPES, **KEY_SHAPES})}
+    models["svc"]["metadata"]["uid"] = "svc-2020-01-01"
+    write_models(tmp_path, models)
+    tagging = {"svc:UntagThing": [], "svc:UntagPlain": [], "svc:TagThing": []}
+    assert r.requests_for(tagging, {"svc": ["svc"]}, tmp_path, set(tagging)) == [
+        {"operation": "svc:TagThing", "parameter": "Keys", "question": "keys", "uid": "svc-2020-01-01"},
+        {"operation": "svc:UntagThing", "parameter": "Keys", "question": "keys", "uid": "svc-2020-01-01"}]
+    # Nor of an operation whose own action takes no tags of the request.
+    assert r.requests_for(tagging, {"svc": ["svc"]}, tmp_path) == []
+
+
 def test_query_names_are_given_for_exactly_the_clients_needing_them(corrections, tmp_path):
     write_models(tmp_path, SIMPLE)
     corrections.setattr(r, "QUERY_SERVICES", {"svc": ["svc"]})
@@ -807,7 +898,7 @@ def typed(document: dict) -> dict:
 
 
 @pytest.mark.parametrize("change, problem", [
-    (lambda d: d["operations"]["svc:A"].update(notRead="x"), "exactly one"),
+    (lambda d: d["operations"]["svc:A"].update(notRead="x"), "or is both"),
     (lambda d: d["operations"]["svc:A"]["tags"][0].update(member="TagSpecification..Tag[]"), "no path"),
     (lambda d: d["operations"]["svc:A"]["tags"][0].update(member="TagSpecification[item].Key"), "no path"),
     (lambda d: d["operations"]["svc:A"]["tags"][0].pop("value"), "names no key and value"),
@@ -830,6 +921,39 @@ def typed(document: dict) -> dict:
 def test_a_malformed_document_is_rejected(change, problem):
     document = good_document()
     change(document)
+    assert any(problem in p for p in r.validate(document)), r.validate(document)
+
+
+def with_tag_keys(*lists: dict, **fields) -> dict:
+    """The good document with svc:F reading `lists`, its fields as `fields` give them, one given as None left out."""
+    document = good_document()
+    entry = {"tagging": [], "requestTags": True, "tagKeys": list(lists), **fields}
+    document["operations"]["svc:F"] = {key: value for key, value in entry.items() if value is not None}
+    return document
+
+
+def test_a_document_reading_lists_of_tag_keys_validates():
+    assert r.validate(with_tag_keys({"member": "TagKeys[]", "query": "TagKey[]"},
+                                    {"member": "tagKeys[]", "location": "querystring"})) == []
+    # Beside the tags it adds.
+    assert r.validate(with_tag_keys({"member": "TagsToRemove[]"},
+                                    tags=[{"member": "TagsToAdd[]", "key": "Key", "value": "Value"}])) == []
+
+
+@pytest.mark.parametrize("document, problem", [
+    (with_tag_keys({"member": "TagKeys[]"}, requestTags=None), "its own action takes no tags of the request"),
+    (with_tag_keys({"member": "TagKeys[]"}, tagging=["svc:TagResource"], requestTags=None),
+     "though its own action takes no tags of the request"),
+    (with_tag_keys({"member": "TagKeys"}), "no path to a top-level list of tag keys"),
+    (with_tag_keys({"member": "Specs[].TagKeys[]"}), "no path to a top-level list of tag keys"),
+    (with_tag_keys({"member": "TagKeys{}"}), "no path to a top-level list of tag keys"),
+    (with_tag_keys({"member": "TagKeys[]", "query": "TagKey{}"}), "in the Query protocol"),
+    (with_tag_keys({"member": "TagKeys[]", "location": "header"}), "which this file does not read"),
+    (with_tag_keys({"member": "TagKeys[]", "key": "Key"}), "unknown field"),
+    (with_tag_keys(), "reads no list of tag keys"),
+    (with_tag_keys({"member": "TagKeys[]"}, notRead="x"), "or is both"),
+])
+def test_a_malformed_list_of_tag_keys_is_rejected(document, problem):
     assert any(problem in p for p in r.validate(document)), r.validate(document)
 
 
@@ -910,6 +1034,16 @@ def test_the_vendored_file_is_well_formed():
     assert operations["cloudwatch:TagResource"]["tagging"] == []
     # Glue's TagsToAdd, "Tags to add to this resource."
     assert operations["glue:TagResource"]["tags"] == [{"member": "TagsToAdd{}"}]
+    # An operation removing tags is read for their keys: SQS's UntagQueue by its Query name, TagKey.N, Lambda's in
+    # its query string, and Glue's TagsToRemove, "Tags to remove from this resource."
+    assert operations["sqs:UntagQueue"] == {"tagging": [], "requestTags": True,
+                                            "tagKeys": [{"member": "TagKeys[]", "query": "TagKey[]"}]}
+    assert operations["lambda:UntagResource"]["tagKeys"] == [{"member": "tagKeys[]", "location": "querystring"}]
+    assert operations["glue:UntagResource"]["tagKeys"] == [{"member": "TagsToRemove[]"}]
+    assert operations["iam:UntagRole"]["tagKeys"] == [{"member": "TagKeys[]"}]
+    assert operations["elasticbeanstalk:UpdateTagsForResource"] == {
+        "tagging": [], "requestTags": True, "tags": [{"member": "TagsToAdd[]", "key": "Key", "value": "Value"}],
+        "tagKeys": [{"member": "TagsToRemove[]"}]}
     assert operations["ecs:CreateGateway"]["tags"] == [
         {"member": "tags[]", "key": "key", "value": "value"}]
     assert operations["rds:CreateDBCapacityReservation"]["tags"] == [

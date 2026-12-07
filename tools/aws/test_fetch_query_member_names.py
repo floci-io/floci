@@ -55,6 +55,18 @@ def test_a_member_naming_no_query_name_goes_by_the_one_of_the_shape_it_holds():
     assert f.query_names(query) == {"CreateQueue": {"Attributes": "Attribute", "Tags": "Tag"}}
 
 
+def test_a_flattened_list_naming_its_elements_goes_by_their_name():
+    """botocore's Query serializer numbers a flattened list's elements under their own name, in place of the list's:
+    UntagQueue's TagKeys go as TagKey.1. A list that is not flattened keeps its own name, its elements under it."""
+    query = model("query", {"TagKeys": {"shape": "Flat"}, "Names": {"shape": "Nested"},
+                            "Bare": {"shape": "BareFlat", "locationName": "Plain"}})
+    query["shapes"]["Flat"] = {"type": "list", "member": {"shape": "String", "locationName": "TagKey"},
+                               "flattened": True}
+    query["shapes"]["Nested"] = {"type": "list", "member": {"shape": "String", "locationName": "Name"}}
+    query["shapes"]["BareFlat"] = {"type": "list", "member": {"shape": "String"}, "flattened": True}
+    assert f.query_names(query) == {"CreateQueue": {"Bare": "Plain", "TagKeys": "TagKey"}}
+
+
 def test_ec2_s_protocol_is_a_query_protocol():
     assert f.speaks_query({"metadata": {"protocol": "ec2"}})
     assert f.speaks_query({"metadata": {"protocol": "json", "protocols": ["json", "query"]}})
@@ -93,3 +105,4 @@ def test_the_vendored_file_is_what_its_fetcher_writes():
     assert (sqs["release"], sqs["next"]) == ("1.34.89", "1.34.90")
     assert sqs["operations"]["CreateQueue"] == {"Attributes": "Attribute", "tags": "Tag"}
     assert sqs["operations"]["TagQueue"] == {"Tags": "Tag"}
+    assert sqs["operations"]["UntagQueue"] == {"TagKeys": "TagKey"}

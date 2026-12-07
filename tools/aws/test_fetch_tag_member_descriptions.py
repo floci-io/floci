@@ -94,6 +94,46 @@ def test_a_member_giving_no_tagging_actions_answers_nothing_and_build_leaves_it_
     assert built["requests"] == [request("tags", "eitherOf")]
 
 
+@pytest.mark.parametrize("sentence", [
+    "The tag keys.",
+    "A list of tag keys to remove.",
+    "The tag keys that are associated with the resource ARN.",
+    "A list of tag keys associated with tags that need to be removed from the resource.",
+    "Specifies the keys in the tags that you want to remove.",
+    "The keys of the tags to be removed.",
+    "The key that's associated with the tag.",
+    "Tags to remove from this resource.",
+])
+def test_a_list_whose_description_names_the_keys_of_the_tags_removed_lists_tag_keys(sentence):
+    found = f.answer(request("Keys", "keys", "svc:UntagThing"),
+                     page(parameter("Keys", sentence + " Each is a string."), operation="UntagThing"))
+    assert found == {"operation": "svc:UntagThing", "parameter": "Keys", "page": URL, "keys": True,
+                     "sentence": sentence}
+    built = f.build([request("Keys", "keys", "svc:UntagThing")],
+                    lambda url: page(parameter("Keys", sentence), operation="UntagThing"))
+    assert built["keys"] == [found] and built["members"] == [] and built["tagging"] == []
+
+
+@pytest.mark.parametrize("sentence", [
+    "The list of resources that a security profile applies tag restrictions to in Connect Customer.",
+    "A list of public keys to be used by the development endpoints for authentication.",
+    "A list of tags keys that Redshift Identity Center applications copy to IAM Identity Center.",
+    "A list of keys for session tags that you want to set as transitive.",
+])
+def test_a_list_of_keys_of_something_other_than_tags_removed_lists_no_tag_keys(sentence):
+    assert f.answer(request("Keys", "keys", "svc:CreateThing"), page(parameter("Keys", sentence)))["keys"] is False
+
+
+def test_a_list_of_something_else_lists_no_tag_keys_and_one_saying_neither_is_refused():
+    found = f.answer(request("cacheKeyParameters", "keys", "svc:PutThing"), page(parameter(
+        "cacheKeyParameters", "A list of request parameters whose values the thing caches. They are strings."),
+        operation="PutThing"))
+    assert found["keys"] is False
+    assert found["sentence"] == "A list of request parameters whose values the thing caches."
+    with pytest.raises(ValueError, match="says neither that Keys lists the keys"):
+        f.answer(request("Keys", "keys", "svc:UntagThing"), page(parameter("Keys", "The keys."), operation="UntagThing"))
+
+
 def test_an_operation_returning_nothing_ends_its_request_parameters_at_its_errors():
     text = ('<div id="main-col-body"><h1 class="topictitle" id="API_TagThing">TagThing</h1>'
             '<h2 id="request">Request Parameters</h2><div class="variablelist"><dl>'
@@ -139,7 +179,8 @@ def test_the_vendored_file_is_what_its_fetcher_writes():
     vendored = json.loads(f.OUTPUT.read_text(encoding="utf-8"))
     assert vendored["_source"]["fetcher"] == "tools/aws/fetch_tag_member_descriptions.py"
     assert all(item["page"].startswith("https://docs.aws.amazon.com/goto/WebAPI/") for item in vendored["requests"])
-    answered = {(item["operation"], item["parameter"]) for item in vendored["members"] + vendored["tagging"]}
+    answered = {(item["operation"], item["parameter"])
+                for item in vendored["members"] + vendored["keys"] + vendored["tagging"]}
     assert answered <= {(item["operation"], item["parameter"]) for item in vendored["requests"]}
     attaches = {(item["operation"], item["parameter"]): item["attaches"] for item in vendored["members"]}
     assert attaches[("backup:CreateBackupPlan", "BackupPlanTags")] is True
@@ -147,6 +188,10 @@ def test_the_vendored_file_is_what_its_fetcher_writes():
     assert attaches[("ec2:CreateIpamPool", "AllocationResourceTag")] is False
     assert attaches[("glue:TagResource", "TagsToAdd")] is True
     assert attaches[("codedeploy:CreateDeploymentGroup", "ec2TagFilters")] is False
+    keys = {(item["operation"], item["parameter"]): item["keys"] for item in vendored["keys"]}
+    assert keys[("glue:UntagResource", "TagsToRemove")] is True
+    assert keys[("logs:UntagLogGroup", "tags")] is True
+    assert keys[("apigateway:PutIntegration", "cacheKeyParameters")] is False
     assert vendored["tagging"] == [{
         "operation": "logs:CreateLogGroup", "parameter": "tags",
         "page": "https://docs.aws.amazon.com/goto/WebAPI/logs-2014-03-28/CreateLogGroup",

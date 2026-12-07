@@ -217,11 +217,6 @@ def reference_from_document(document):
                 action["Resources"].append({"Name": resource, "ConditionKeys": [entry["key"]]})
         else:
             action["ActionConditionKeys"].append(entry["key"])
-    for entry in document["requestTags"]:
-        name = entry["action"].removeprefix("iam:")
-        action = actions.setdefault(name, {"Name": name, "ActionConditionKeys": [], "Resources": []})
-        action["Annotations"] = {"Properties": {"IsTaggingOnly": True}}
-        action["ActionConditionKeys"].append(entry["key"])
     return {"Resources": [{"Name": name, "ARNFormats": [arn], "ConditionKeys": []}
                           for name, arn in sorted(formats.items())],
             "Actions": list(actions.values()),
@@ -365,82 +360,16 @@ def test_a_resource_tag_key_on_a_resource_the_request_resources_table_resolves_i
         ("iam:ListPolicies", "no member names a stored role or user whose resource tags can be read")}
 
 
-def test_a_tagging_action_botocore_does_not_model_carries_no_request_tags():
-    model = {"operations": {"ApplyLabels": {"input": {"shape": "Input"}}}, "shapes": {
-        "Input": {"members": {"Labels": {"shape": "List"}}},
-        "List": {"type": "list", "member": {"shape": "Tag"}},
-        "Tag": {"type": "structure", "members": {"Key": {"shape": "S"}, "Value": {"shape": "S"}}},
-        "S": {"type": "string"}}}
-    tagging = {"Annotations": {"Properties": {"IsTaggingOnly": True}}, "ActionConditionKeys": ["aws:TagKeys"]}
-    reference = {"Actions": [dict(tagging, Name="ApplyLabels", ActionConditionKeys=["aws:RequestTag/${TagKey}"]),
-                             dict(tagging, Name="TagNewThing")]}
-    assert regen_iam_condition_keys.request_tag_context(reference, model) == [
-        {"action": "iam:ApplyLabels", "key": "aws:RequestTag/${TagKey}", "member": "Labels", "keyMember": "Key",
-         "valueMember": "Value"}]
-
-
-def tag_model():
-    return {"operations": {"ApplyLabels": {"input": {"shape": "Input"}},
-                           "RemoveLabels": {"input": {"shape": "RemoveInput"}}}, "shapes": {
-        "Input": {"members": {"Labels": {"shape": "List", "locationName": "WireTags"}}},
-        "RemoveInput": {"members": {"Names": {"shape": "Keys"}}},
-        "List": {"type": "list", "member": {"shape": "Tag"}},
-        "Keys": {"type": "list", "member": {"shape": "String"}},
-        "Tag": {"type": "structure", "members": {"TagKey": {"shape": "String", "locationName": "Name"},
-                                                  "TagValue": {"shape": "String", "locationName": "Text"}}},
-        "String": {"type": "string"}}}
-
-
-def test_tag_request_actions_and_members_are_inferred_without_operation_or_member_names():
-    model = tag_model()
-    reference = {"Actions": [
-        {"Name": "ApplyLabels", "Annotations": {"Properties": {"IsTaggingOnly": True}},
-         "ActionConditionKeys": sorted(regen_iam_condition_keys.REQUEST_TAG_KEYS)},
-        {"Name": "RemoveLabels", "Annotations": {"Properties": {"IsTaggingOnly": True}},
-         "ActionConditionKeys": ["aws:TagKeys"]},
-        {"Name": "CreateRole", "ActionConditionKeys": sorted(regen_iam_condition_keys.REQUEST_TAG_KEYS)}]}
-    entries = regen_iam_condition_keys.request_tag_context(reference, model)
-    assert entries == [
-        {"action": "iam:ApplyLabels", "key": "aws:RequestTag/${TagKey}", "member": "WireTags",
-         "keyMember": "Name", "valueMember": "Text"},
-        {"action": "iam:ApplyLabels", "key": "aws:TagKeys", "member": "WireTags",
-         "keyMember": "Name", "valueMember": "Text"},
-        {"action": "iam:RemoveLabels", "key": "aws:TagKeys", "member": "Names"}]
-    regen_iam_condition_keys.validate_request_tags(entries, model)
-    entries[0]["valueMember"] = "Wrong"
-    with pytest.raises(ValueError, match="differ from pinned botocore"):
-        regen_iam_condition_keys.validate_request_tags(entries, model)
-
-
-@pytest.mark.parametrize("mutation", ["missing", "ambiguous", "wrong-type"])
-def test_tag_request_shape_drift_fails_instead_of_silently_dropping_context(mutation):
-    model = tag_model()
-    if mutation == "missing":
-        model["shapes"]["Input"]["members"].clear()
-    elif mutation == "ambiguous":
-        model["shapes"]["Input"]["members"]["OtherTags"] = {"shape": "List"}
-    else:
-        model["shapes"]["String"]["type"] = "integer"
-    with pytest.raises(ValueError, match="expected one request tag list"):
-        regen_iam_condition_keys.request_tag_entry("iam:ApplyLabels", "aws:RequestTag/${TagKey}", model)
-
-
-def test_vendored_request_tags_cover_all_twenty_tagging_actions():
+def test_iam_s_tagging_operations_take_their_request_tags_from_the_tag_on_create_table():
+    """The tags an IAM tagging operation adds and the keys an untagging one removes are the tag-on-create table's, as a
+    create's are: this file names no request tag key."""
     document = json.loads(OUTPUT.read_text())
-    assert {e["action"] for e in document["requestTags"]} == {
-        "iam:" + verb + resource for verb in ("Tag", "Untag") for resource in (
-            "InstanceProfile", "MFADevice", "OpenIDConnectProvider", "Policy", "Role",
-            "SAMLProvider", "ServerCertificate", "User", "WorkloadIdentityProvider", "WorkloadIdentityTemplate")}
-
-
-def test_check_rejects_hand_edited_tag_fields(tmp_path, monkeypatch):
-    document = json.loads(OUTPUT.read_text())
-    document["requestTags"][0]["keyMember"] = "Wrong"
-    edited = tmp_path / "iam-condition-keys.json"
-    edited.write_text(json.dumps(document))
-    monkeypatch.setattr(regen_iam_condition_keys, "OUTPUT", edited)
-    with pytest.raises(ValueError, match="request tag members differ"):
-        regen_iam_condition_keys.main(["--check"])
+    assert "requestTags" not in document
+    tag_on_create = json.loads((OUTPUT.parent / "iam-tag-on-create.json").read_text())["operations"]
+    for resource in ("InstanceProfile", "MFADevice", "OpenIDConnectProvider", "Policy", "Role", "SAMLProvider",
+                     "ServerCertificate", "User", "WorkloadIdentityProvider", "WorkloadIdentityTemplate"):
+        assert tag_on_create["iam:Tag" + resource]["tags"] == [{"member": "Tags[]", "key": "Key", "value": "Value"}]
+        assert tag_on_create["iam:Untag" + resource]["tagKeys"] == [{"member": "TagKeys[]"}]
 
 
 def test_a_key_published_on_a_resource_type_is_read_from_that_resources_record():

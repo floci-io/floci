@@ -3591,7 +3591,20 @@ Beanstalk's `CreateApplication` and CodeArtifact's `CreateRepository`. So is eve
 itself (SQS's `TagQueue`, ACM's `AddTagsToCertificate`, any `TagResource`), whose own action is the one
 that tags: it makes nothing, so it needs no tagging action beside its own, and its own action is
 checked with the tags it adds. CloudWatch's `TagResource` tags "the specified CloudWatch resource", so
-it needs no `oam:TagResource`, though the reference lists that action beside it.
+it needs no `oam:TagResource`, though the reference lists that action beside it. An operation removing
+tags (SQS's `UntagQueue`, IAM's `UntagRole`, any `UntagResource`) carries their keys alone, and its
+own action is checked with them as `aws:TagKeys`, so "deny `sqs:UntagQueue` when `aws:TagKeys` holds
+`owner`" holds. The keys are a top-level list of strings named `TagKeys` or `TagKeyList` in any case,
+in the body, a Query form (SQS's `TagKey.N`) or the query string (Lambda's `tagKeys`), or one named
+otherwise where its API reference says it lists them: Glue's `TagsToRemove`, "Tags to remove from this
+resource." An operation that adds some tags and removes others, Elastic Beanstalk's
+`UpdateTagsForResource`, is checked with the tags its `TagsToAdd` adds and, apart, with the keys its
+`TagsToRemove` lists. A Query form's list is read as the handler serving the operation reads it (SQS's
+`TagKey.N` up to the first missing number, IAM's through its shared list reader), and each other
+spelling of the list is a list of its own, so a key a handler ignores is never checked in one list
+with the keys it removes. A list sent as an object is read by its values, as the CloudWatch Logs and
+KMS handlers read it, and a list the model gives in the query string is read in a JSON body too, where
+Athena's `UntagResource` sends it over the JSON protocol.
 When the request carries tags, the tagging action is checked for each resource's tags apart, with
 each tag as `aws:RequestTag/<key>` and their keys as `aws:TagKeys`, so a policy that allows tagging
 only with some tags or keys holds at creation too. A tag specification's tags are checked on the
@@ -3630,8 +3643,11 @@ its namespace's `CreateAction` key, as `ec2:CreateTags`, `ecs:TagResource`, Clou
 is checked with the same `aws:RequestTag/<key>` and `aws:TagKeys`, once for each resource's tags,
 wherever the Service Reference lists those keys for it or for a resource it acts on, as it does for most of the operations read, so
 "allow `sqs:CreateQueue` only with `aws:RequestTag/team`" and "deny it when `aws:RequestTag/team` is
-null" hold as on AWS; keys a service's own condition keys already give, as EC2's `RunInstances`
-does, are kept. It is checked once for each reading of the tags and refused if any is denied: the
+null" hold as on AWS. EC2's `RunInstances` is checked on the instance with the instance's tags and on
+the volume with the volume's, as the EC2 User Guide's policies require each of its own ("The tag must
+be applied to both instances and volumes"), a type it is not checked on otherwise taking the ARN the
+Service Reference gives it; its other resources, such as the image and the subnet, are checked with
+each set. It is checked once for each reading of the tags and refused if any is denied: the
 sets its handler reads, those under any other spelling (below), and none where its handler reads
 none, so a deny on a tag holds whichever reading a handler applies, and a create that requires a tag
 gets it only where its handler applies it. A request that carries no tags needs only its own action.
@@ -3826,7 +3842,8 @@ delivery. For a log group the ARN must
 identify a group in the request's account, region and partition; a different owner or resource
 kind returns `ResourceNotFoundException` without reading or changing a local group's tags.
 All three actions use the resource's existing `aws:ResourceTag/<key>` conditions. `TagResource`
-also provides `aws:RequestTag/<key>` and `aws:TagKeys`; `UntagResource` provides `aws:TagKeys`.
+also provides `aws:RequestTag/<key>` and `aws:TagKeys`; `UntagResource` provides `aws:TagKeys`, both from the
+tag-on-create table (above), as `TagLogGroup` and `UntagLogGroup` do.
 An unauthorized request cannot partially add or remove tags. These ownership checks also apply
 when IAM enforcement is disabled. Shared tag mutations reject storage aliases whose stored group
 name differs from the requested name, without migrating historical records.
@@ -4224,12 +4241,11 @@ floci populates:
   request-resources table resolves to no such resource. `PassRole` is no API operation of its own,
   so its pairs stay in `notRead` too. Caller principal tags are not read here.
 
-  The `requestTags` entries cover all 16 IAM tagging actions: the Tag/Untag pairs for
-  instance profiles, MFA devices, OIDC providers, policies, roles, SAML providers,
-  server certificates and users. Their action/key pairs come from `ActionConditionKeys`
-  on actions marked `IsTaggingOnly` in the Service Reference. Botocore supplies the
-  list member and, for tag structures, the key/value member names. The resolver reads
-  those generated fields; creation continues through the existing tag-on-create path.
+  The request tag keys, `aws:RequestTag/<key>` and `aws:TagKeys`, are not in this table: the tag-on-create
+  table gives them for IAM's tagging operations (the Tag/Untag pairs for instance profiles, MFA devices,
+  OIDC providers, policies, roles, SAML providers, server certificates, users and workload identity
+  providers and templates) as for its creates, the tags a `TagRole` adds and the keys an `UntagRole`
+  removes.
 
   The `fromMapKeys` entries read a key from a part of each key a request's map carries, where
   AWS's pages say so. `tools/aws/fetch_iam_account_property_namespaces.py` copies two sentences
@@ -4253,11 +4269,10 @@ floci populates:
   its reason. Regenerate with `make iam-condition-keys-sync`.
 - `s3:prefix`, `s3:delimiter`, `s3:max-keys`: from the S3 request parameters.
 - `aws:RequestTag/<key>`: the tags named in the request itself, before they are applied, for
-  IAM tagging actions listed in the generated `requestTags` table (the modeled tag list),
-  `ec2:RunInstances` (`TagSpecification.N`), `ec2:CreateTags` (`Tag.N`) and
-  `s3:PutBucketTagging` (the `<Tagging>` body), for S3 Control's `s3:TagResource` (its `Tags` body),
-  and for every create in the tag-on-create table whose action takes it, as described under the
-  tag-on-create check above.
+  every create and tagging operation in the tag-on-create table whose action takes it, IAM's
+  `TagRole` and EC2's `RunInstances` and `CreateTags` among them, as described under the
+  tag-on-create check above, and for `s3:PutBucketTagging` (the `<Tagging>` body) and S3 Control's
+  `s3:TagResource` (its `Tags` body).
 - `aws:ResourceTag/<key>`: the target resource's current tags, for `ec2:CreateTags`,
   `ec2:DeleteTags`, `ec2:TerminateInstances` and `ec2:DescribeInstances` (the first
   `ResourceId.N` or `InstanceId.N`). A request naming several EC2 resources is evaluated
@@ -4498,11 +4513,11 @@ floci populates:
   They are on every request the enforcement filter checks, its `iam:PassRole` checks included,
   in the context S3 builds when it evaluates a bucket policy itself under `s3.enforce-auth`, in a
   role trust policy's context, and in that of a call an AWS service makes on its own behalf.
-- `aws:TagKeys`: the case-sensitive requested tag keys for all 16 IAM tagging actions
-  in the generated table (tag structures or a list of keys), EC2 `RunInstances` and
-  `CreateTags`, S3 `PutBucketTagging`, S3 Control `TagResource` (its `Tags` body) and
-  `UntagResource` (its `tagKeys` query parameters), and every operation in the tag-on-create table
-  whose action takes it, a create or a tagging operation such as SQS's `TagQueue`. S3 Control's come from `s3control-tag-condition-keys.json`, which
+- `aws:TagKeys`: the case-sensitive requested tag keys for every operation in the tag-on-create table
+  whose action takes it: a create such as EC2's `RunInstances`, a tagging operation such as SQS's
+  `TagQueue`, IAM's `TagRole` or EC2's `CreateTags`, and one removing tags, such as SQS's `UntagQueue`
+  or IAM's `UntagRole`, whose keys alone it carries. Also S3 `PutBucketTagging`, S3 Control `TagResource` (its `Tags` body) and
+  `UntagResource` (its `tagKeys` query parameters). S3 Control's come from `s3control-tag-condition-keys.json`, which
   `tools/aws/regen_s3control_tag_condition_keys.py` builds from the Service Reference's condition
   keys and botocore's `s3control` request members; S3's own were measured against AWS. `ForAllValues:StringEquals` can restrict the
   complete requested set without a `Null` guard; no tags still means absent context.

@@ -27,10 +27,10 @@ import java.util.Set;
  * logs:TagResource or logs:TagLogGroup permission." It is marked {@code anyTagging}, and any one of them allowing
  * every set of tags lets it through. An operation whose own action takes the request's tags while the Service
  * Reference lists no tagging action beside it, as Elastic Beanstalk's CreateApplication and a tagging operation such as
- * SQS's TagQueue, needs none, and its tags are read for its own action alone. Every operation of the namespaces it
- * reads is in it once: with the members to
- * read, or as one whose request carries no tags it can read. {@code make iam-tag-on-create-check} re-derives every
- * member from botocore and
+ * SQS's TagQueue, needs none, and its tags are read for its own action alone. One whose request carries no tags, such
+ * as SQS's UntagQueue, is read for the keys of the tags it removes. Every operation of the namespaces it reads is in it
+ * once: with the members to read, the lists of tag keys to read, or as one whose request carries no tags it can read.
+ * {@code make iam-tag-on-create-check} re-derives every member from botocore and
  * {@code make iam-tag-on-create-verify} checks every operation against AWS.
  *
  * <p>A missing or malformed resource is a build defect, so loading fails with
@@ -60,14 +60,23 @@ final class TagOnCreateMembers {
     }
 
     /**
+     * A top-level member of a request listing the keys of the tags the operation removes: {@code step} names it in a
+     * JSON or CBOR body, or in the query string where {@code inQueryString}, and {@code queryStep} in the Query
+     * protocol's form parameters, each into the list, whose elements are named by the step's key where the shape
+     * names them.
+     */
+    record KeyList(String path, PassedRoleMembers.Step step, PassedRoleMembers.Step queryStep, boolean inQueryString) {
+    }
+
+    /**
      * What an operation needs: the tagging actions, every one of them unless {@code anyTagging} says any one will do,
      * whether one takes the CreateAction key, whether the operation's own action takes the request's tags as well,
      * the keys naming a resource type's tags that take them too ({@code requestTagKeys}, as prefixes such as
-     * {@code s3tables:TableBucketTag/}), whether AWS grants the tagging actions on any resource ({@code *}), and its
-     * members.
+     * {@code s3tables:TableBucketTag/}), whether AWS grants the tagging actions on any resource ({@code *}), its
+     * members, and the lists of the keys of the tags it removes, for one whose request carries no tags.
      */
     record Entry(List<String> tagging, boolean createAction, boolean requestTags, List<String> requestTagKeys,
-                 boolean anyResource, boolean anyTagging, List<Member> members) {
+                 boolean anyResource, boolean anyTagging, List<Member> members, List<KeyList> tagKeys) {
     }
 
     /**
@@ -122,7 +131,13 @@ final class TagOnCreateMembers {
                         JsonNodes.asBoolean(entry.path("createAction"), false), requestTags,
                         requestTagKeys(operation.getKey(), entry.path("requestTagKeys"), requestTags),
                         JsonNodes.asBoolean(entry.path("anyResource"), false),
-                        JsonNodes.asBoolean(entry.path("anyTagging"), false), List.copyOf(members)));
+                        JsonNodes.asBoolean(entry.path("anyTagging"), false), List.copyOf(members),
+                        keyLists(operation.getKey(), entry, requestTags)));
+            } else if (entry.path("tagKeys").isArray() && !entry.path("tagKeys").isEmpty()
+                    && entry.path("tagging").isArray() && JsonNodes.asBoolean(entry.path("requestTags"), false)) {
+                entries.put(operation.getKey(), new Entry(entry.path("tagging").valueStream().map(JsonNodes::asText)
+                        .toList(), false, true, List.of(), false, false, List.of(),
+                        keyLists(operation.getKey(), entry, true)));
             } else {
                 throw new IllegalStateException(RESOURCE_NAME + " says nothing usable for " + operation.getKey());
             }
@@ -194,6 +209,44 @@ final class TagOnCreateMembers {
                     + " by resource type, though they are no list of tag specifications");
         }
         return new Member(path, steps, querySteps, key, value, resourceType);
+    }
+
+    /**
+     * The lists of the keys of the tags {@code operation} removes, which the entry gives beside its tags or alone: none
+     * where it gives none, and a refusal where its own action takes no tags of the request to check them with.
+     */
+    private static List<KeyList> keyLists(String operation, JsonNode entry, boolean requestTags) {
+        if (!entry.has("tagKeys")) {
+            return List.of();
+        }
+        if (!requestTags || !entry.path("tagKeys").isArray() || entry.path("tagKeys").isEmpty()) {
+            throw new IllegalStateException(RESOURCE_NAME + " reads " + operation + "'s tag keys, though its own "
+                    + "action takes no tags of the request or it names no list of them");
+        }
+        List<KeyList> lists = new ArrayList<>();
+        for (JsonNode list : entry.path("tagKeys")) {
+            lists.add(keyList(operation, list));
+        }
+        return List.copyOf(lists);
+    }
+
+    private static KeyList keyList(String operation, JsonNode list) {
+        String path = JsonNodes.asText(list.path("member"), "");
+        PassedRoleMembers.Step step = listStep(PassedRoleMembers.steps(path));
+        PassedRoleMembers.Step queryStep = list.hasNonNull("query")
+                ? listStep(PassedRoleMembers.steps(JsonNodes.asText(list.get("query")))) : step;
+        String location = list.hasNonNull("location") ? JsonNodes.asText(list.get("location")) : null;
+        if (step == null || queryStep == null || location != null && !"querystring".equals(location)) {
+            throw new IllegalStateException(RESOURCE_NAME + " reads " + operation + "'s tag keys at " + path
+                    + ", which is no path to a top-level list in the body or the query string");
+        }
+        return new KeyList(path, step, queryStep, location != null);
+    }
+
+    /** The one step of a path into a top-level list, or null for any other path. */
+    private static PassedRoleMembers.Step listStep(List<PassedRoleMembers.Step> steps) {
+        return steps == null || steps.size() != 1 || steps.getFirst().name() == null
+                || steps.getFirst().into() != PassedRoleMembers.Into.LIST ? null : steps.getFirst();
     }
 
     /** The steps of a path, or null for none or for one stepping into a list's or map's own lists or maps. */
