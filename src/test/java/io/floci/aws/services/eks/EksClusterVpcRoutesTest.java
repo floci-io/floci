@@ -187,11 +187,11 @@ class EksClusterVpcRoutesTest {
     }
 
     /**
-     * A setup abandoned (its container stopped, as when a replacement is rolled back) and the same container started
-     * again: the routes programmed before are of a namespace that is gone.
+     * A setup abandoned by a delete keeps the routes, as a delete that fails leaves the cluster running; a container
+     * replaced and started again (a replacement rolled back) holds none of the routes programmed before.
      */
     @Test
-    void routesProgrammedBeforeAnAbandonedSetupAreGoneOnceItsContainerStartsAgain() {
+    void routesProgrammedBeforeAContainerWasReplacedAreGoneOnceItStartsAgain() {
         Cluster peered = startClusterWithArn();
         tables(throughInstance("10.100.0.0/16"));
         when(firewall.runInNamespace(anyString(), anyString(), anyInt()))
@@ -199,16 +199,34 @@ class EksClusterVpcRoutesTest {
         manager.configureVpcRoutes(peered, CONTAINER_ID);
         assertEquals(1, manager.programmedVpcRoutes(peered).orElseThrow().size());
 
-        manager.abandonGuestSetup(CONTAINER_ID, "its container was stopped");
-        assertEquals(Optional.empty(), manager.programmedVpcRoutes(peered), "abandoned");
-        // A run while no start of it is known (as when its cluster is being stopped) is recorded for none.
+        // A delete abandons the setup first; if it fails, the cluster runs on with the routes it holds.
+        manager.abandonGuestSetup(CONTAINER_ID, "its cluster was deleted");
+        assertEquals(1, manager.programmedVpcRoutes(peered).orElseThrow().size(), "abandoned by a delete");
         manager.configureVpcRoutes(peered, CONTAINER_ID);
-        assertEquals(Optional.empty(), manager.programmedVpcRoutes(peered), "programmed after the abandon");
-        // However often it starts again, no start takes the number of the one the routes were programmed after.
+        assertEquals(1, manager.programmedVpcRoutes(peered).orElseThrow().size(), "programmed after it");
+        // Replaced, then adopted again as a replacement is rolled back: however often it starts again, no start takes
+        // the number of the one the routes were programmed after.
+        manager.abandonGuestSetup(CONTAINER_ID, "its container was replaced");
+        manager.forgetContainerStart(CONTAINER_ID);
+        assertEquals(Optional.empty(), manager.programmedVpcRoutes(peered), "replaced");
         for (int start = 1; start <= 3; start++) {
             manager.deferGuestSetup(CONTAINER_ID, true);
             assertEquals(Optional.empty(), manager.programmedVpcRoutes(peered), "started again, " + start);
         }
+    }
+
+    /** A run in a container with no start known (one that failed to start, or was replaced) is recorded for none. */
+    @Test
+    void aRunInAContainerWithNoStartKnownIsNotRecorded() {
+        Cluster peered = startClusterWithArn();
+        tables(throughInstance("10.100.0.0/16"));
+        when(firewall.runInNamespace(anyString(), anyString(), anyInt()))
+                .thenReturn(result(0, "set the route to 10.100.0.0/16\n"));
+        manager.forgetContainerStart(CONTAINER_ID);
+
+        manager.configureVpcRoutes(peered, CONTAINER_ID);
+
+        assertEquals(Optional.empty(), manager.programmedVpcRoutes(peered));
     }
 
     /** A run while the cluster has no container is recorded for none. */

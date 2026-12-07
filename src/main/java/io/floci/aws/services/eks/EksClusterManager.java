@@ -1215,6 +1215,7 @@ public class EksClusterManager
             info = lifecycleManager.startCreated(containerId, spec);
         } catch (Exception e) {
             abandonGuestSetup(containerId, "its container could not be started");
+            forgetContainerStart(containerId);
             try {
                 lifecycleManager.removeIfExistsStrict(containerName, true);
             } catch (RuntimeException cleanup) {
@@ -1339,6 +1340,7 @@ public class EksClusterManager
                     containerBuilder.resolveDockerNetwork(config.services().eks().dockerNetwork()));
         } catch (Exception e) {
             abandonGuestSetup(containerId, "its container could not be adopted");
+            forgetContainerStart(containerId);
             LOG.warnv("Could not adopt surviving k3s container {0} for EKS cluster {1} ({2}); recreating it",
                     cluster.getDockerName(), cluster.getName(), e.getMessage());
             return false;
@@ -1347,6 +1349,7 @@ public class EksClusterManager
         var publishedPort = info.publishedHostPort(K3S_API_SERVER_PORT);
         if (publishedPort.isEmpty()) {
             abandonGuestSetup(containerId, "its container publishes no API server port");
+            forgetContainerStart(containerId);
             LOG.warnv("Surviving k3s container {0} publishes no API server port; recreating it",
                     cluster.getDockerName());
             return false;
@@ -1409,6 +1412,7 @@ public class EksClusterManager
             unregisterMetadataEndpoint(cluster);
             closeQuietly(clusterLogHandles.remove(clusterResourceName(cluster)));
             abandonGuestSetup(oldId, "its container was replaced");
+            forgetContainerStart(oldId);
             cluster.setContainerId(null);
             startCluster(cluster, oldPort);
             LOG.infov("Replaced the k3s container of EKS cluster {0}", cluster.getName());
@@ -1543,12 +1547,19 @@ public class EksClusterManager
         }
     }
 
-    void abandonGuestSetup(String containerId, String reason) {
-        GuestSetup setup = containerId == null ? null : pendingGuestSetups.remove(containerId);
+    /**
+     * A container that failed to start or to be adopted, or was replaced, is one no programming is recorded for any
+     * more. A cluster's delete keeps it until its container is gone ({@link #unregisterMetadataEndpoint}), as a
+     * delete that fails leaves the cluster running.
+     */
+    void forgetContainerStart(String containerId) {
         if (containerId != null) {
-            // A container whose setup is abandoned is not one a programming is recorded for any more.
             containerStarts.remove(containerId);
         }
+    }
+
+    void abandonGuestSetup(String containerId, String reason) {
+        GuestSetup setup = containerId == null ? null : pendingGuestSetups.remove(containerId);
         if (setup != null) {
             abandon(setup, reason);
         }
@@ -4144,7 +4155,7 @@ public class EksClusterManager
                 programmedRoutes.remove(clusterKey);
             }
             // Read before the namespace is: a start after this makes what this run records stale. A container with no
-            // start known (its setup abandoned, its cluster going) has no namespace this run can be recorded for.
+            // start known (one that failed to start or was replaced) has no namespace this run can be recorded for.
             Long start = containerStarts.get(containerId);
             currentContainer = currentContainer && start != null;
             try {
