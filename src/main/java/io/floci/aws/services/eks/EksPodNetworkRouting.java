@@ -187,6 +187,9 @@ public final class EksPodNetworkRouting {
         List<String> lines = iptablesLines(answer);
         for (String chain : List.of("PREROUTING", "OUTPUT")) {
             lines.add("while $IPTABLES -t nat -D " + chain + " " + rule + " 2>/dev/null; do :; done");
+            // -D also stops on an error other than an absent rule: one still there fails the command, which is logged.
+            lines.add("if $IPTABLES -t nat -C " + chain + " " + rule + " 2>/dev/null; then"
+                    + " echo 'could not remove the " + chain + " rule' >&2; exit 1; fi");
             if (answer) {
                 lines.add("$IPTABLES -t nat -I " + chain + " 1 " + rule);
             }

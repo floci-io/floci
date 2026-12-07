@@ -164,18 +164,25 @@ class EksPrivateEndpointDockerNightlyIntegrationTest {
             await().atMost(Duration.ofSeconds(60)).pollInterval(Duration.ofSeconds(2)).untilAsserted(() ->
                     assertEquals("", status(routed, address), "the API server answered on 443 with private access off"));
         } finally {
-            if (cluster != null) {
-                eks.stopCluster(cluster);
+            // Each step runs whatever an earlier one threw, and the client is closed last.
+            List<Runnable> teardown = new ArrayList<>();
+            Cluster started = cluster;
+            if (started != null) {
+                teardown.add(() -> eks.stopCluster(started));
             }
-            clients.forEach(lifecycle::removeIfExists);
-            for (Runnable step : cleanup.reversed()) {
-                try {
-                    step.run();
-                } catch (RuntimeException ignored) {
-                    // Best effort: what a failed assertion left is in this test's resource namespace.
+            clients.forEach(id -> teardown.add(() -> lifecycle.removeIfExists(id)));
+            teardown.addAll(cleanup.reversed());
+            try {
+                for (Runnable step : teardown) {
+                    try {
+                        step.run();
+                    } catch (RuntimeException ignored) {
+                        // Best effort: what a failed assertion left is in this test's resource namespace.
+                    }
                 }
+            } finally {
+                client.close();
             }
-            client.close();
         }
     }
 

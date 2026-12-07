@@ -74,6 +74,7 @@ import io.floci.aws.services.eks.model.NodegroupStatus;
 import io.floci.aws.services.eks.model.OidcIdentity;
 import io.floci.aws.services.eks.model.ResourcesVpcConfig;
 import io.floci.aws.services.eks.model.StorageConfig;
+import io.floci.core.docker.FlociLabels;
 import io.floci.core.storage.StorageBackend;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
@@ -161,7 +162,7 @@ public class EksClusterManager
     private static final String DEFAULT_STORAGE_CLASS_LABEL = "io.floci.eks.default-storage-class";
     private static final String ENDPOINT_HOST_LABEL = "io.floci.eks.endpoint-host";
     // The private endpoint's host name the API server's certificate names (EksService.privateEndpointHost).
-    private static final String PRIVATE_ENDPOINT_HOST_LABEL = "io.floci.eks.private-endpoint-host";
+    private static final String PRIVATE_ENDPOINT_HOST_LABEL = FlociLabels.key("eks.private-endpoint-host");
     /** The part of every private endpoint's host name between its id and its Region. */
     private static final String PRIVATE_ENDPOINT_LABEL_INFIX = ".gr7.";
     /** Marks a node started behind {@link #RSHARE_ENTRYPOINT}, whose mounts are shared. */
@@ -3926,8 +3927,8 @@ public class EksClusterManager
                             answer ? "answer" : "stop answering", cluster.getName(), address, result.summary());
                 }
             } catch (RuntimeException e) {
-                LOG.warnv("Could not {0} the private endpoint of EKS cluster {1} on {2}: {3}",
-                        answer ? "answer" : "stop answering", cluster.getName(), address, e.getMessage());
+                LOG.warnv(e, "Could not {0} the private endpoint of EKS cluster {1} on {2}",
+                        answer ? "answer" : "stop answering", cluster.getName(), address);
             }
         }
     }

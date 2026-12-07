@@ -92,8 +92,12 @@ class EksPodNetworkRoutingTest {
                 "  exit 1",
                 "fi",
                 "while $IPTABLES -t nat -D PREROUTING " + rule + " 2>/dev/null; do :; done",
+                "if $IPTABLES -t nat -C PREROUTING " + rule + " 2>/dev/null; then echo 'could not remove the PREROUTING rule' >&2;"
+                        + " exit 1; fi",
                 "$IPTABLES -t nat -I PREROUTING 1 " + rule,
                 "while $IPTABLES -t nat -D OUTPUT " + rule + " 2>/dev/null; do :; done",
+                "if $IPTABLES -t nat -C OUTPUT " + rule + " 2>/dev/null; then echo 'could not remove the OUTPUT rule' >&2;"
+                        + " exit 1; fi",
                 "$IPTABLES -t nat -I OUTPUT 1 " + rule),
                 EksPodNetworkRouting.buildPrivateEndpointCommand("10.61.1.10", 6443, true)[2]);
         assertEquals(String.join("\n",
@@ -103,7 +107,11 @@ class EksPodNetworkRoutingTest {
                 "  exit 0",
                 "fi",
                 "while $IPTABLES -t nat -D PREROUTING " + rule + " 2>/dev/null; do :; done",
-                "while $IPTABLES -t nat -D OUTPUT " + rule + " 2>/dev/null; do :; done"),
+                "if $IPTABLES -t nat -C PREROUTING " + rule + " 2>/dev/null; then echo 'could not remove the PREROUTING rule' >&2;"
+                        + " exit 1; fi",
+                "while $IPTABLES -t nat -D OUTPUT " + rule + " 2>/dev/null; do :; done",
+                "if $IPTABLES -t nat -C OUTPUT " + rule + " 2>/dev/null; then echo 'could not remove the OUTPUT rule' >&2;"
+                        + " exit 1; fi"),
                 EksPodNetworkRouting.buildPrivateEndpointCommand("10.61.1.10", 6443, false)[2]);
         assertThrows(IllegalArgumentException.class,
                 () -> EksPodNetworkRouting.buildPrivateEndpointCommand("10.61.1.10; id", 6443, true));
