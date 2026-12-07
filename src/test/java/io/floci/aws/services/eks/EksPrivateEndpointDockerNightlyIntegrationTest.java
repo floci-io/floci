@@ -3,6 +3,7 @@ package io.floci.aws.services.eks;
 import com.github.dockerjava.api.DockerClient;
 import io.floci.aws.core.common.RequestScopes;
 import io.floci.aws.core.common.dns.DnsAnswer;
+import io.floci.aws.core.common.dns.DnsClientVpcSource.ClientVpc;
 import io.floci.aws.core.common.docker.ContainerBuilder;
 import io.floci.aws.core.common.docker.ContainerExec;
 import io.floci.aws.core.common.docker.ContainerLifecycleManager;
@@ -139,6 +140,13 @@ class EksPrivateEndpointDockerNightlyIntegrationTest {
             String address = cluster.getNodePrivateIp();
             assertEquals(Optional.of(List.of(address)),
                     eks.resolveAuthoritative(host.toLowerCase(Locale.ROOT), 1).map(DnsAnswer::addresses));
+            // A caller in the cluster's VPC is given the private endpoint; one in the peered VPC, or in none (the
+            // Docker host's), the published one.
+            assertEquals("https://" + host, EksService.reportedEndpoint(cluster,
+                    Optional.of(new ClientVpc(ACCOUNT, REGION, vpcA))));
+            assertEquals(cluster.getEndpoint(), EksService.reportedEndpoint(cluster,
+                    Optional.of(new ClientVpc(ACCOUNT, REGION, vpcB))));
+            assertEquals(cluster.getEndpoint(), EksService.reportedEndpoint(cluster, Optional.empty()));
 
             String routed = client("routed-" + suffix, vpcB, clients);
             program(routed, vpcB, subnetB);

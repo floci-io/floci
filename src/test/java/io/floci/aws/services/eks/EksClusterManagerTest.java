@@ -23,6 +23,7 @@ import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.AwsRegions;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RegionResolver;
+import io.floci.aws.core.common.dns.ClientVpcs;
 import io.floci.aws.core.common.dns.DnsAnswer;
 import io.floci.aws.core.common.dns.DnsClientVpcSource.ClientVpc;
 import io.floci.aws.core.common.dns.DnsForwardingRule;
@@ -7368,7 +7369,8 @@ class EksClusterManagerTest {
                     Mockito.mock(EksPodIdentityAssociationService.class),
                     Mockito.mock(EksAddonService.class),
                     mapper,
-                    Mockito.mock(EksClusterManager.class));
+                    Mockito.mock(EksClusterManager.class),
+                    null);
 
             for (Response response : List.of(
                     controller.createCluster(mapper.createObjectNode()),
@@ -7387,6 +7389,56 @@ class EksClusterManagerTest {
             assertEquals("internal-retry-token", cluster.getClientRequestToken());
         }
 
+        /**
+         * DescribeCluster gives a private-only cluster's private endpoint to a caller in its VPC while Floci's DNS
+         * resolves its name, and the published endpoint to any other caller, or to every caller without that DNS,
+         * leaving the stored cluster as it was.
+         */
+        @Test
+        void eksControllerGivesThePrivateEndpointToACallerInTheClustersVpc() {
+            String id = "0123456789ABCDEF0123456789ABCDEF";
+            Cluster cluster = new Cluster();
+            cluster.setName("private-api");
+            cluster.setArn("arn:aws:eks:us-east-1:000000000000:cluster/private-api");
+            cluster.setEndpoint("https://localhost:6440");
+            cluster.setNodePrivateIp("10.0.1.25");
+            cluster.setIdentity(new ClusterIdentity(new OidcIdentity("https://oidc.eks.us-east-1.amazonaws.com/id/" + id)));
+            ResourcesVpcConfig vpc = new ResourcesVpcConfig();
+            vpc.setVpcId("vpc-cluster");
+            vpc.setEndpointPrivateAccess(true);
+            vpc.setEndpointPublicAccess(false);
+            cluster.setResourcesVpcConfig(vpc);
+            EksService eksService = Mockito.mock(EksService.class);
+            when(eksService.requireClusterInRequestRegion("private-api")).thenReturn(cluster);
+            EksClusterManager manager = Mockito.mock(EksClusterManager.class);
+            ClientVpcs clientVpcs = Mockito.mock(ClientVpcs.class);
+            EksController controller = new EksController(eksService, Mockito.mock(EksAccessEntryService.class),
+                    Mockito.mock(EksPodIdentityAssociationService.class), Mockito.mock(EksAddonService.class),
+                    new ObjectMapper(), manager, clientVpcs);
+            ClientVpc inItsVpc = new ClientVpc("000000000000", "us-east-1", "vpc-cluster");
+            String privateEndpoint = "https://" + id + ".gr7.us-east-1.eks.amazonaws.com";
+
+            when(manager.privateEndpointResolves()).thenReturn(true);
+            when(clientVpcs.ofCurrentRequest()).thenReturn(Optional.of(inItsVpc));
+            assertEquals(privateEndpoint, describedEndpoint(controller));
+            when(clientVpcs.ofCurrentRequest()).thenReturn(Optional.of(new ClientVpc("000000000000", "us-east-1",
+                    "vpc-other")));
+            assertEquals("https://localhost:6440", describedEndpoint(controller));
+            when(clientVpcs.ofCurrentRequest()).thenReturn(Optional.empty());
+            assertEquals("https://localhost:6440", describedEndpoint(controller));
+
+            when(manager.privateEndpointResolves()).thenReturn(false);
+            when(clientVpcs.ofCurrentRequest()).thenReturn(Optional.of(inItsVpc));
+            assertEquals("https://localhost:6440", describedEndpoint(controller), "without Floci's DNS");
+            assertEquals("https://localhost:6440", cluster.getEndpoint(), "the stored cluster");
+        }
+
+        private static String describedEndpoint(EksController controller) {
+            @SuppressWarnings("unchecked")
+            Map<String, Object> body = (Map<String, Object>) controller.describeCluster("private-api").getEntity();
+            return ((Cluster) body.get("cluster")).getEndpoint();
+        }
+
         @Test
         void eksControllerStripsTokenFromAnOtherwiseBareCluster() throws Exception {
             Cluster cluster = new Cluster();
@@ -7403,7 +7455,8 @@ class EksClusterManagerTest {
                     JacksonConfig.jsonMapperBuilder()
                             .findAndAddModules()
                             .build(),
-                    Mockito.mock(EksClusterManager.class));
+                    Mockito.mock(EksClusterManager.class),
+                    null);
 
             @SuppressWarnings("unchecked")
             Map<String, Object> body = (Map<String, Object>) controller.describeCluster("token-only").getEntity();
@@ -7428,7 +7481,8 @@ class EksClusterManagerTest {
                     JacksonConfig.jsonMapperBuilder()
                             .findAndAddModules()
                             .build(),
-                    Mockito.mock(EksClusterManager.class));
+                    Mockito.mock(EksClusterManager.class),
+                    null);
 
             @SuppressWarnings("unchecked")
             Map<String, Object> body = (Map<String, Object>) controller.describeCluster("legacy-wire").getEntity();

@@ -2512,6 +2512,15 @@ public class EksClusterManager
     }
 
     /**
+     * Whether a cluster's private endpoint is given out: its nodes resolve names through Floci's embedded DNS
+     * ({@link #nodeDnsServerIp}), which answers the endpoint's name. Without it, the nodes and their pods couldn't
+     * resolve it, so every caller is given the published endpoint.
+     */
+    public boolean privateEndpointResolves() {
+        return nodeDnsServerIp().isPresent();
+    }
+
+    /**
      * Floci's embedded DNS server, when the cluster's node resolves through it: embedded DNS is on for EKS, so
      * the node gets it as its resolver, and the server is running and reachable from the cluster's Docker network.
      */

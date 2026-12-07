@@ -12,6 +12,7 @@ import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.RequestScopes;
 import io.floci.aws.core.common.ReservedTags;
 import io.floci.aws.core.common.TagHandler;
+import io.floci.aws.core.common.dns.DnsClientVpcSource.ClientVpc;
 import io.floci.aws.core.common.docker.UserDataPipeline;
 import io.floci.aws.core.resource.ExplorerResource;
 import io.floci.aws.core.resource.ResourceProvider;
@@ -1846,25 +1847,36 @@ public class EksService implements TagHandler, ResourceProvider, Ec2InstanceLaun
         return Optional.of(id + ".gr7." + region + ".eks." + AwsRegions.dnsSuffixFor(region));
     }
 
-    /** Whether the cluster's API server is reached only at its private endpoint: from its VPC, or one connected to it. */
-    public static boolean privateEndpointOnly(Cluster cluster) {
+    /**
+     * The cluster's private endpoint, {@code https://<privateEndpointHost>}, while private access is on and its node
+     * has an address in its VPC; empty for a cluster not started yet, or a node outside its VPC, which answers none.
+     */
+    public static Optional<String> privateEndpoint(Cluster cluster) {
         ResourcesVpcConfig vpc = cluster.getResourcesVpcConfig();
-        return vpc != null && Boolean.TRUE.equals(vpc.getEndpointPrivateAccess())
-                && Boolean.FALSE.equals(vpc.getEndpointPublicAccess());
+        String nodeAddress = cluster.getNodePrivateIp();
+        if (cluster.getEndpoint() == null || vpc == null || !Boolean.TRUE.equals(vpc.getEndpointPrivateAccess())
+                || nodeAddress == null || nodeAddress.isBlank()) {
+            return Optional.empty();
+        }
+        return privateEndpointHost(cluster).map(host -> "https://" + host);
     }
 
     /**
-     * The endpoint a client is given: the private endpoint, {@code https://<privateEndpointHost>}, when public access
-     * is off, as on AWS, where its host name then resolves to the cluster's addresses in its VPC; else, or for a node
-     * without an address in its VPC, which answers no private endpoint, the endpoint Floci publishes on the Docker host.
+     * The endpoint {@code caller} is given: the private endpoint ({@link #privateEndpoint}) when it is in the
+     * cluster's VPC, whose clients reach the node's address; else the endpoint Floci publishes on the Docker host,
+     * which every other client reaches, public access on or off. A caller no VPC source claims, the Docker host among
+     * them, gets the published one. A caller in a peered VPC does too: whether Floci's data plane carries its traffic
+     * to the node depends on the routes of both VPCs' subnets, and the private endpoint's name resolves for it all
+     * the same.
      */
-    public static String reportedEndpoint(Cluster cluster) {
-        String nodeAddress = cluster.getNodePrivateIp();
-        if (cluster.getEndpoint() != null && privateEndpointOnly(cluster) && nodeAddress != null
-                && !nodeAddress.isBlank()) {
-            Optional<String> host = privateEndpointHost(cluster);
-            if (host.isPresent()) {
-                return "https://" + host.get();
+    public static String reportedEndpoint(Cluster cluster, Optional<ClientVpc> caller) {
+        Optional<String> privateEndpoint = privateEndpoint(cluster);
+        if (privateEndpoint.isPresent() && caller.isPresent() && cluster.getArn() != null) {
+            AwsArnUtils.Arn arn = AwsArnUtils.parse(cluster.getArn());
+            ClientVpc from = caller.orElseThrow();
+            if (arn.accountId().equals(from.accountId()) && arn.region().equals(from.region())
+                    && from.vpcId().equals(cluster.getResourcesVpcConfig().getVpcId())) {
+                return privateEndpoint.get();
             }
         }
         return cluster.getEndpoint();

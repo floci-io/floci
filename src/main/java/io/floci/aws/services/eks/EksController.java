@@ -5,6 +5,7 @@ import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.MediaTypes;
 import io.floci.aws.core.common.PaginatedResult;
 import io.floci.aws.core.common.Pagination;
+import io.floci.aws.core.common.dns.ClientVpcs;
 import io.floci.aws.services.eks.model.Addon;
 import io.floci.aws.services.eks.model.AssociateAccessPolicyRequest;
 import io.floci.aws.services.eks.model.AssociatedAccessPolicy;
@@ -42,6 +43,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Optional;
 import java.util.Set;
 
 /**
@@ -79,17 +81,20 @@ public class EksController {
     private final EksAddonService addons;
     private final ObjectMapper objectMapper;
     private final EksClusterManager clusterManager;
+    private final ClientVpcs clientVpcs;
 
     @Inject
     public EksController(EksService eksService, EksAccessEntryService accessEntries,
                          EksPodIdentityAssociationService podIdentityAssociations,
-                         EksAddonService addons, ObjectMapper objectMapper, EksClusterManager clusterManager) {
+                         EksAddonService addons, ObjectMapper objectMapper, EksClusterManager clusterManager,
+                         ClientVpcs clientVpcs) {
         this.eksService = eksService;
         this.accessEntries = accessEntries;
         this.podIdentityAssociations = podIdentityAssociations;
         this.addons = addons;
         this.objectMapper = objectMapper;
         this.clusterManager = clusterManager;
+        this.clientVpcs = clientVpcs;
     }
 
     /**
@@ -139,15 +144,20 @@ public class EksController {
 
     /**
      * Sanitizes the cluster model before emitting it as an AWS API response.
-     * The endpoint is the one a client is given ({@link EksService#reportedEndpoint}).
+     * The endpoint is the one the caller is given ({@link EksService#reportedEndpoint(Cluster, Optional)}): the
+     * private endpoint for a caller in the cluster's VPC, found from the request's source address, while Floci's DNS
+     * resolves its name there.
      * explicitVersion is internal Floci metadata used for container image resolution
      * across restarts and must not be included on the wire. Clearing it on a copy
      * causes Jackson to omit the property due to @JsonInclude(NON_DEFAULT).
      */
     private Cluster toClusterResponse(Cluster stored) {
         Cluster cluster = stored == null ? null : EksService.withReportedDefaults(stored);
-        String reported = cluster == null ? null : EksService.reportedEndpoint(cluster);
-        if (cluster != null && !Objects.equals(cluster.getEndpoint(), reported)) {
+        String reported = cluster == null || EksService.privateEndpoint(cluster).isEmpty()
+                || clusterManager == null || !clusterManager.privateEndpointResolves() ? null
+                : EksService.reportedEndpoint(cluster, clientVpcs == null ? Optional.empty()
+                        : clientVpcs.ofCurrentRequest());
+        if (cluster != null && reported != null && !Objects.equals(cluster.getEndpoint(), reported)) {
             cluster = cluster.copy();
             cluster.setEndpoint(reported);
         }

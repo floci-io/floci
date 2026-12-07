@@ -21,10 +21,7 @@ import io.floci.aws.services.eks.model.ResourcesVpcConfig;
 import io.floci.aws.services.eks.model.StorageConfig;
 import io.floci.aws.services.eks.model.UpdateClusterConfigRequest;
 import io.floci.aws.services.eks.model.UpgradePolicy;
-import io.floci.aws.testing.ParallelLocks;
 import org.junit.jupiter.api.Test;
-import org.junit.jupiter.api.parallel.ResourceAccessMode;
-import org.junit.jupiter.api.parallel.ResourceLock;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.ArgumentCaptor;
@@ -45,7 +42,6 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.clearInvocations;
-import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
@@ -57,7 +53,6 @@ import static org.mockito.Mockito.when;
  * The EKS control-plane types in isolation: the physical id (Ref) and Fn::GetAtt keys each
  * publishes, the cluster name flowing into a nodegroup delete, and the already-gone tolerance.
  */
-@ResourceLock(value = ParallelLocks.PORTS, mode = ResourceAccessMode.READ)
 class EksCfnProvisionerTest {
 
     private final EksService eks = mock(EksService.class);
@@ -206,42 +201,6 @@ class EksCfnProvisionerTest {
         vpc.setEndpointPrivateAccess(false);
         vpc.setPublicAccessCidrs(List.of("0.0.0.0/0"));
         return vpc;
-    }
-
-    /**
-     * The stack's Endpoint follows the cluster's access: its private endpoint once an update leaves only private
-     * access on, and the published endpoint again once the update rolls back.
-     */
-    @Test
-    void theEndpointFollowsAnUpdateOfTheAccessAndItsRollback() throws Exception {
-        String id = "A1B2C3D4E5F60718293A4B5C6D7E8F90";
-        JsonNode before = props("{\"Name\": \"prod\", \"RoleArn\": \"arn:aws:iam::000000000000:role/eks\", "
-                + "\"ResourcesVpcConfig\": {\"SubnetIds\": [\"subnet-a\"], \"SecurityGroupIds\": [\"sg-1\"]}}");
-        ResourcesVpcConfig vpc = openVpc();
-        StackResource r = clusterWithVpc(vpc, before);
-        Cluster live = eks.describeCluster("prod");
-        live.setEndpoint("https://localhost:6440");
-        live.setNodePrivateIp("10.0.1.25");
-        live.setIdentity(new ClusterIdentity(new OidcIdentity("https://oidc.eks.us-east-1.amazonaws.com/id/" + id)));
-        doAnswer(call -> {
-            vpc.setEndpointPublicAccess(false);
-            vpc.setEndpointPrivateAccess(true);
-            return List.of();
-        }).when(eks).updateClusterConfig(eq("prod"), any());
-        doAnswer(call -> {
-            vpc.setEndpointPublicAccess(true);
-            vpc.setEndpointPrivateAccess(false);
-            return null;
-        }).when(eks).restoreClusterConfig(eq("prod"), any(), any(), any(), any());
-        JsonNode privateOnly = props("{\"Name\": \"prod\", \"RoleArn\": \"arn:aws:iam::000000000000:role/eks\", "
-                + "\"ResourcesVpcConfig\": {\"SubnetIds\": [\"subnet-a\"], \"SecurityGroupIds\": [\"sg-1\"], "
-                + "\"EndpointPublicAccess\": false, \"EndpointPrivateAccess\": true}}");
-
-        provisioner.provision(r, privateOnly, update(before, privateOnly));
-        assertEquals("https://" + id + ".gr7.us-east-1.eks.amazonaws.com", r.getAttributes().get("Endpoint"));
-
-        assertTrue(provisioner.rollbackUpdate(r));
-        assertEquals("https://localhost:6440", r.getAttributes().get("Endpoint"));
     }
 
     @Test
