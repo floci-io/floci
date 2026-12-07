@@ -110,6 +110,9 @@ public class SsmService implements ResourceProvider, StoredResourceArns {
             "/ssm/managed-instance/activation-tier", "standard"
     );
 
+    /** The resource part of a service setting ARN ahead of the setting id, which supplies the slash. */
+    private static final String SERVICE_SETTING_RESOURCE = "servicesetting";
+
     private final StorageBackend<String, Parameter> parameterStore;
     private final StorageBackend<String, List<ParameterHistory>> historyStore;
     private final StorageBackend<String, List<String>> documentPermissionStore;
@@ -2129,13 +2132,28 @@ public class SsmService implements ResourceProvider, StoredResourceArns {
      * Read a service setting for the calling account. Never-customized settings
      * report their account default with status "Default".
      */
-    public ServiceSetting getServiceSetting(String settingId, String region) {
+    public ServiceSetting getServiceSetting(String settingIdOrArn, String region) {
+        String settingId = resolveSettingId(settingIdOrArn, region);
         String defaultValue = requireKnownSetting(settingId);
         return serviceSettingStore.get(settingKey(region, settingId))
+                .map(stored -> withCurrentArn(stored, region))
                 .orElseGet(() -> defaultSetting(settingId, defaultValue, region));
     }
 
-    public void updateServiceSetting(String settingId, String settingValue, String region) {
+    /**
+     * A stored setting reports the ARN this request would mint, not the one saved with it: a record
+     * customized before ARNs followed the deployment's partition holds an {@code aws} ARN, which
+     * this request would then refuse as {@code SettingId}.
+     */
+    private ServiceSetting withCurrentArn(ServiceSetting stored, String region) {
+        ServiceSetting setting = new ServiceSetting(stored.getSettingId(), stored.getSettingValue(),
+                settingArn(stored.getSettingId(), region), stored.getStatus(), stored.getLastModifiedUser());
+        setting.setLastModifiedDate(stored.getLastModifiedDate());
+        return setting;
+    }
+
+    public void updateServiceSetting(String settingIdOrArn, String settingValue, String region) {
+        String settingId = resolveSettingId(settingIdOrArn, region);
         requireKnownSetting(settingId);
         ServiceSetting setting = new ServiceSetting(settingId, settingValue,
                 settingArn(settingId, region), "Customized",
@@ -2143,17 +2161,50 @@ public class SsmService implements ResourceProvider, StoredResourceArns {
         serviceSettingStore.put(settingKey(region, settingId), setting);
     }
 
-    public ServiceSetting resetServiceSetting(String settingId, String region) {
+    public ServiceSetting resetServiceSetting(String settingIdOrArn, String region) {
+        String settingId = resolveSettingId(settingIdOrArn, region);
         String defaultValue = requireKnownSetting(settingId);
         serviceSettingStore.delete(settingKey(region, settingId));
         return defaultSetting(settingId, defaultValue, region);
     }
 
+    /**
+     * AWS takes {@code SettingId} as either the bare id ({@code /ssm/parameter-store/...}) or the
+     * setting's full ARN, which is what the Terraform provider sends. An ARN resolves to its id
+     * only when it names this caller's partition, region and account; AWS answers every other
+     * ARN with a ValidationException, worded per failure as below and checked in this order.
+     */
+    private String resolveSettingId(String settingIdOrArn, String region) {
+        if (!AwsArnUtils.looksLikeArn(settingIdOrArn)) {
+            return settingIdOrArn;
+        }
+        if (!AwsArnUtils.isArn(settingIdOrArn)) {
+            throw new AwsException("ValidationException", "Invalid arn: " + settingIdOrArn, 400);
+        }
+        AwsArnUtils.Arn arn = AwsArnUtils.parse(settingIdOrArn);
+        if (!arn.resource().startsWith(SERVICE_SETTING_RESOURCE)) {
+            throw new AwsException("ValidationException",
+                    "Invalid settingId in ARN format. Relative Id must start with \" servicesetting\" . ", 400);
+        }
+        boolean callersSetting = "ssm".equals(arn.service())
+                && arn.region().equals(region)
+                && arn.partition().equals(regionResolver.partitionForRegion(region))
+                && arn.accountId().equals(regionResolver.getAccountId());
+        if (!callersSetting) {
+            throw new AwsException("ValidationException", "Invalid settingId : " + settingIdOrArn + ".", 400);
+        }
+        String settingId = arn.resource().substring(SERVICE_SETTING_RESOURCE.length());
+        if (!settingId.startsWith("/")) {
+            throw new AwsException("ValidationException",
+                    "The setting id must have fully qualified setting path.", 400);
+        }
+        return settingId;
+    }
+
     private String requireKnownSetting(String settingId) {
         String defaultValue = SERVICE_SETTING_DEFAULTS.get(settingId);
         if (defaultValue == null) {
-            throw new AwsException("ServiceSettingNotFound",
-                    "The specified service setting was not found: " + settingId, 400);
+            throw new AwsException("ServiceSettingNotFound", null, 400);
         }
         return defaultValue;
     }
@@ -2173,7 +2224,7 @@ public class SsmService implements ResourceProvider, StoredResourceArns {
 
     private String settingArn(String settingId, String region) {
         // Setting ids begin with "/", so concatenation yields .../servicesetting/ssm/...
-        return AwsArnUtils.Arn.of("ssm", region, regionResolver.getAccountId(), "servicesetting" + settingId).toString();
+        return regionResolver.buildArn("ssm", region, SERVICE_SETTING_RESOURCE + settingId);
     }
 
     private static String regionKey(String region, String name) {
