@@ -150,11 +150,15 @@ final class ProjectionEvaluator {
         for (List<PathSegment> earlier : earlierPaths) {
             if (covers(earlier, segments) || covers(segments, earlier)) {
                 throw new AwsException("ValidationException",
-                        "Invalid " + expressionType + ": Two document paths overlap with each other; "
-                        + "must remove or rewrite one of these paths; path one: " + render(earlier)
-                        + ", path two: " + render(segments), 400);
+                        "Invalid " + expressionType + ": "
+                        + twoPathsMessage("overlap", render(earlier), render(segments)), 400);
             }
         }
+    }
+
+    static String twoPathsMessage(String clash, String pathOne, String pathTwo) {
+        return "Two document paths " + clash + " with each other; must remove or rewrite one of these paths; "
+                + "path one: " + pathOne + ", path two: " + pathTwo;
     }
 
     private static boolean covers(List<PathSegment> outer, List<PathSegment> inner) {
