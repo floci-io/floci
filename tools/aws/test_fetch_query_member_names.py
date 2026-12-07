@@ -46,6 +46,15 @@ def test_the_last_release_speaking_query_gives_each_member_its_query_name():
         "https://raw.githubusercontent.com/boto/botocore/1.34.89/botocore/data/sqs/2012-11-05/service-2.json"]
 
 
+def test_a_member_naming_no_query_name_goes_by_the_one_of_the_shape_it_holds():
+    """botocore's Query serializer names a member by its own locationName, else by the one of the shape it holds."""
+    query = model("query", {"QueueUrl": {"shape": "String"}, "Tags": {"shape": "TagMap", "documentation": "The tags."},
+                            "Attributes": {"shape": "TagMap", "locationName": "Attribute"}})
+    query["shapes"]["TagMap"] = {"type": "map", "key": {"shape": "String"}, "value": {"shape": "String"},
+                                 "flattened": True, "locationName": "Tag"}
+    assert f.query_names(query) == {"CreateQueue": {"Attributes": "Attribute", "Tags": "Tag"}}
+
+
 def test_ec2_s_protocol_is_a_query_protocol():
     assert f.speaks_query({"metadata": {"protocol": "ec2"}})
     assert f.speaks_query({"metadata": {"protocol": "json", "protocols": ["json", "query"]}})
@@ -83,3 +92,4 @@ def test_the_vendored_file_is_what_its_fetcher_writes():
     sqs = vendored["clients"]["sqs"]
     assert (sqs["release"], sqs["next"]) == ("1.34.89", "1.34.90")
     assert sqs["operations"]["CreateQueue"] == {"Attributes": "Attribute", "tags": "Tag"}
+    assert sqs["operations"]["TagQueue"] == {"Tags": "Tag"}

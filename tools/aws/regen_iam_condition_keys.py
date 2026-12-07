@@ -39,8 +39,9 @@ Resource tag keys use the same fromTarget route as permissions boundaries for ex
 and users. A resource tag key on an action whose request names no role or user goes in fromResourceTags when
 iam-request-resources.json resolves the action's request to a resource of one of the pair's types that it gives the
 key's prefix (resourceTagKeys): the condition resolver reads it from the tags IAM holds on that resource, a policy's
-or an instance profile's as a role's. A create the generated tag-on-create table lists (iam-tag-on-create.json) acts
-on a resource that does not exist yet, whose request tags that table handles, and stays notRead. Unsupported targets
+or an instance profile's as a role's. A create the generated tag-on-create table lists with a tagging action
+(iam-tag-on-create.json) acts on a resource that does not exist yet, whose request tags that table handles, and stays
+notRead. Unsupported targets
 are recorded in notRead with a reason. requestTags
 lists the request tag keys of actions marked IsTaggingOnly in the reference, with their list
 and tag field names derived from botocore. --verify checks action/key coverage against the live
@@ -163,8 +164,11 @@ def entity_targets(request_resources):
 
 
 def tag_on_create_actions(tag_on_create):
-    """The IAM creates the tag-on-create table lists, whose request tags tag the resource they make."""
-    return {operation for operation in tag_on_create["operations"] if operation.startswith("iam:")}
+    """The IAM creates the tag-on-create table lists, whose request tags tag the resource they make: the operations it
+    lists with a tagging action beside their own. A tagging operation it lists for its own action alone tags the
+    resource it names, which exists."""
+    return {operation for operation, entry in tag_on_create["operations"].items()
+            if operation.startswith("iam:") and entry["tagging"]}
 
 
 def load_generated():

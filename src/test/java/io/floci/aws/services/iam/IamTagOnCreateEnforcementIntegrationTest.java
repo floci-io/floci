@@ -104,6 +104,85 @@ class IamTagOnCreateEnforcementIntegrationTest {
     }
 
     /**
+     * A tagging operation's own action is the one that tags, and the Service Reference gives it the request's tags:
+     * SQS's TagQueue is checked with the tags it adds, over the Query protocol and JSON, with nothing else to need.
+     */
+    @Test
+    void aTaggingOperationsOwnActionIsCheckedWithTheTagsItAdds() {
+        User user = user("tag-queue-own");
+        String url = admin("sqs").formParam("Action", "CreateQueue").formParam("QueueName", "tag-own-" + suffix())
+                .post("/").then().statusCode(200).extract().xmlPath()
+                .getString("CreateQueueResponse.CreateQueueResult.QueueUrl");
+        cleanup.register(() -> admin("sqs").formParam("Action", "DeleteQueue").formParam("QueueUrl", url).post("/"));
+        user.policy("{\"Effect\":\"Allow\",\"Action\":\"sqs:TagQueue\",\"Resource\":\"*\","
+                + "\"Condition\":{\"StringEquals\":{\"aws:RequestTag/team\":\"blue\"}}}");
+
+        refused(user.query("sqs", "TagQueue").formParam("QueueUrl", url).formParam("Tag.1.Key", "team")
+                .formParam("Tag.1.Value", "red").post("/").then(), "sqs:TagQueue");
+        refusedJson(user.json("sqs", "AmazonSQS.TagQueue", "1.0")
+                .body("{\"QueueUrl\":\"" + url + "\",\"Tags\":{\"team\":\"red\"}}").post("/").then(), "sqs:TagQueue");
+        user.query("sqs", "TagQueue").formParam("QueueUrl", url).formParam("Tag.1.Key", "team")
+                .formParam("Tag.1.Value", "blue").post("/").then().statusCode(200);
+        user.json("sqs", "AmazonSQS.TagQueue", "1.0")
+                .body("{\"QueueUrl\":\"" + url + "\",\"Tags\":{\"team\":\"blue\"}}").post("/").then().statusCode(200);
+    }
+
+    /**
+     * Auto Scaling's CreateOrUpdateTags gives each group it names tags of its own, so a key it gives a value for each
+     * is checked with every value, and a deny on one holds whichever its handler keeps last. Glue's TagResource is
+     * checked with the tags its {@code TagsToAdd} adds.
+     */
+    @Test
+    void aTaggingOperationIsCheckedWithEveryValueItGivesAKey() {
+        User user = user("tag-groups");
+        user.policy(allow("autoscaling:CreateOrUpdateTags") + "," + allow("glue:TagResource")
+                + ",{\"Effect\":\"Deny\",\"Action\":[\"autoscaling:CreateOrUpdateTags\",\"glue:TagResource\"],"
+                + "\"Resource\":\"*\","
+                + "\"Condition\":{\"StringEquals\":{\"aws:RequestTag/env\":\"prod\"}}}");
+
+        refused(groupTags(user, "prod", "dev").then(), "autoscaling:CreateOrUpdateTags");
+        refused(groupTags(user, "dev", "prod").then(), "autoscaling:CreateOrUpdateTags");
+        groupTags(user, "dev", "test").then().body(not(containsString("not authorized")));
+        String database = "arn:aws:glue:us-east-1:000000000000:database/tag-db-" + suffix();
+        refusedJson(glueTags(user, database, "prod").then(), "glue:TagResource");
+        glueTags(user, database, "dev").then().body(not(containsString("not authorized")));
+    }
+
+    /** CreateOrUpdateTags giving the key {@code env} the value {@code first} on one group, {@code second} on another. */
+    private static Response groupTags(User user, String first, String second) {
+        return user.query("autoscaling", "CreateOrUpdateTags").formParam("Version", "2011-01-01")
+                .formParam("Tags.member.1.ResourceId", "group-a")
+                .formParam("Tags.member.1.ResourceType", "auto-scaling-group")
+                .formParam("Tags.member.1.Key", "env").formParam("Tags.member.1.Value", first)
+                .formParam("Tags.member.2.ResourceId", "group-b")
+                .formParam("Tags.member.2.ResourceType", "auto-scaling-group")
+                .formParam("Tags.member.2.Key", "env").formParam("Tags.member.2.Value", second).post("/");
+    }
+
+    /** Glue's TagResource adding the tag {@code env} with {@code value} to {@code resource}. */
+    private static Response glueTags(User user, String resource, String value) {
+        return user.json("glue", "AWSGlue.TagResource", "1.1")
+                .body("{\"ResourceArn\":\"" + resource + "\",\"TagsToAdd\":{\"env\":\"" + value + "\"}}").post("/");
+    }
+
+    /**
+     * A create the Service Reference lists with no tagging action, while its own action takes the request's tags, is
+     * checked with them: Elastic Beanstalk's CreateApplication.
+     */
+    @Test
+    void aCreateListingNoTaggingActionIsCheckedWithTheTagsItCarries() {
+        User user = user("tag-beanstalk");
+        String application = "tag-app-" + suffix();
+        user.policy("{\"Effect\":\"Allow\",\"Action\":\"elasticbeanstalk:CreateApplication\",\"Resource\":\"*\","
+                + "\"Condition\":{\"StringEquals\":{\"aws:RequestTag/team\":\"blue\"}}}");
+
+        refused(createApplication(user, application, "red"), "elasticbeanstalk:CreateApplication");
+        createApplication(user, application, "blue").statusCode(200);
+        cleanup.register(() -> admin("elasticbeanstalk").formParam("Action", "DeleteApplication")
+                .formParam("Version", "2010-12-01").formParam("ApplicationName", application).post("/"));
+    }
+
+    /**
      * Only an action the Service Reference gives the request's tags to sees them: Cognito's
      * {@code CreateIdentityPool} does, {@code UpdateIdentityPool} does not, though both carry them.
      */
@@ -463,9 +542,9 @@ class IamTagOnCreateEnforcementIntegrationTest {
     /**
      * OpenSearch refuses a {@code TagList} that is not as its model has it, before it changes anything, so no reading
      * of one can differ from the tags a domain gets: under every grant and a deny on {@code team=red}, none of these
-     * creates a domain, among them a tag of the denied key with no value after it. An object whose structure's key is
-     * also its member's name is refused by the deny, its structure read as a tag. {@code AddTags} shares the reader,
-     * and tags at the model's limits are kept.
+     * creates a domain. A tag of the denied key with no value after it is refused by the deny, as every value a request
+     * gives a key is checked. An object whose structure's key is also its member's name is refused by the deny, its
+     * structure read as a tag. {@code AddTags} shares the reader, and tags at the model's limits are kept.
      */
     @ParameterizedTest
     @CsvSource({"/2021-01-01/opensearch/domain, es:CreateDomain",
@@ -484,7 +563,11 @@ class IamTagOnCreateEnforcementIntegrationTest {
         refusedRest(user.rest("es").body(domainWithTagList(name, "[" + red + "]")).post(path).then(), "es:AddTags");
         refusedRest(user.rest("es").body(domainWithTagList(name, inObject)).post(path).then(), "es:AddTags");
         for (String tagList : List.of("[" + red + ",{\"Key\":\"team\"}]",
-                "[" + red + ",{\"Key\":\"team\",\"Value\":null}]", "[{\"Value\":\"blue\"}]",
+                "[" + red + ",{\"Key\":\"team\",\"Value\":null}]")) {
+            refusedRest(user.rest("es").body(domainWithTagList(name, tagList)).post(path).then(), "es:AddTags");
+            admin("es").get("/2021-01-01/opensearch/domain/{name}", name).then().statusCode(409);
+        }
+        for (String tagList : List.of("[{\"Value\":\"blue\"}]",
                 "[{\"Key\":\"\",\"Value\":\"blue\"}]", "[{\"Key\":123,\"Value\":\"blue\"}]",
                 "[{\"Key\":\"team\",\"Value\":{\"a\":1}}]", "[\"team\"]",
                 "[{\"Key\":\"" + "k".repeat(129) + "\",\"Value\":\"blue\"}]",
@@ -694,6 +777,12 @@ class IamTagOnCreateEnforcementIntegrationTest {
             index++;
         }
         return request.post("/").then();
+    }
+
+    private static ValidatableResponse createApplication(User user, String name, String team) {
+        return user.query("elasticbeanstalk", "CreateApplication").formParam("Version", "2010-12-01")
+                .formParam("ApplicationName", name).formParam("Tags.member.1.Key", "team")
+                .formParam("Tags.member.1.Value", team).post("/").then();
     }
 
     private static Response createQueue(User user, String name, String team) {

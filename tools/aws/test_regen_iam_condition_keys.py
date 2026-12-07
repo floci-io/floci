@@ -351,7 +351,11 @@ def test_a_resource_tag_key_on_a_resource_the_request_resources_table_resolves_i
         "resourceTagKeys": {"iam": {"policy": ["aws:ResourceTag/"], "group": []}},
         "operations": {name: {"action": name, "resources": [{"types": ["policy"], "arn": "PolicyArn"}]}
                        for name in ("iam:GetPolicy", "iam:CreatePolicy")}})
-    creates = regen_iam_condition_keys.tag_on_create_actions({"operations": {"iam:CreatePolicy": {}, "s3:X": {}}})
+    # A tagging operation the table lists for its own action alone tags a policy that exists: no create.
+    creates = regen_iam_condition_keys.tag_on_create_actions({"operations": {
+        "iam:CreatePolicy": {"tagging": ["iam:TagPolicy"]}, "iam:TagPolicy": {"tagging": []},
+        "s3:X": {"tagging": ["s3:Y"]}}})
+    assert creates == {"iam:CreatePolicy"}
     _, targets, _, from_tags, not_read = classify(pairs, types, model, regen_iam_condition_keys.resource_tag_types(
         reference), tagged=tagged, creates=creates)
     assert targets == []

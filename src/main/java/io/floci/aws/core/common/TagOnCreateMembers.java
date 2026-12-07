@@ -25,7 +25,10 @@ import java.util.Set;
  * {@code anyResource}, and they are checked there. One is read where its API reference says the tags need either of
  * them, as CreateLogGroup's does: "To assign tags when you create a log group, you must have either the
  * logs:TagResource or logs:TagLogGroup permission." It is marked {@code anyTagging}, and any one of them allowing
- * every set of tags lets it through. Every operation of the namespaces it reads is in it once: with the members to
+ * every set of tags lets it through. An operation whose own action takes the request's tags while the Service
+ * Reference lists no tagging action beside it, as Elastic Beanstalk's CreateApplication and a tagging operation such as
+ * SQS's TagQueue, needs none, and its tags are read for its own action alone. Every operation of the namespaces it
+ * reads is in it once: with the members to
  * read, or as one whose request carries no tags it can read. {@code make iam-tag-on-create-check} re-derives every
  * member from botocore and
  * {@code make iam-tag-on-create-verify} checks every operation against AWS.
@@ -107,7 +110,8 @@ final class TagOnCreateMembers {
             if (entry.has("notRead")) {
                 notRead.add(operation.getKey());
             } else if (entry.path("tags").isArray() && !entry.path("tags").isEmpty()
-                    && entry.path("tagging").isArray() && !entry.path("tagging").isEmpty()) {
+                    && entry.path("tagging").isArray()
+                    && (!entry.path("tagging").isEmpty() || JsonNodes.asBoolean(entry.path("requestTags"), false))) {
                 List<Member> members = new ArrayList<>();
                 for (JsonNode member : entry.path("tags")) {
                     members.add(member(operation.getKey(), member));

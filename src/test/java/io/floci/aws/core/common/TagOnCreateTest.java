@@ -147,12 +147,14 @@ class TagOnCreateTest {
                 "{\"TableName\":\"t\",\"Tags\":[{\"Key\":{}}]}")).orElseThrow().checked());
     }
 
+    /** A key given twice keeps its last value, as the services keep it, and the value it replaced is checked too. */
     @Test
     void aTagWithNoValueIsReadWithAnEmptyOneAndAKeyGivenTwiceKeepsItsLastValue() {
         assertEquals(List.of(set(Map.of("team", ""))), sets("sns:CreateTopic", form("Name=t&Tags.member.1.Key=team")));
-        assertEquals(List.of(set(Map.of("team", "red", "env", ""))), sets("dynamodb:CreateTable", json(
-                "{\"TableName\":\"t\",\"Tags\":[{\"Key\":\"team\",\"Value\":\"blue\"},{\"Key\":\"env\"},"
-                        + "{\"Key\":\"team\",\"Value\":\"red\"}]}")));
+        assertEquals(List.of(set(Map.of("team", "red", "env", "")), set(Map.of("team", "blue"))),
+                sets("dynamodb:CreateTable", json(
+                        "{\"TableName\":\"t\",\"Tags\":[{\"Key\":\"team\",\"Value\":\"blue\"},{\"Key\":\"env\"},"
+                                + "{\"Key\":\"team\",\"Value\":\"red\"}]}")));
         // A value with no key tags nothing.
         assertEquals(Optional.empty(), TagOnCreate.of("sns:CreateTopic", form("Name=t&Tags.member.1.Value=v")));
     }
@@ -254,9 +256,17 @@ class TagOnCreateTest {
                         + "&TagList.Tag.8.Key=%20")));
     }
 
-    /** CloudWatch's handler reads an alarm's tags from {@code tags} too; other handlers read the member's name only. */
+    /**
+     * CloudWatch's handler reads an alarm's tags, and those TagResource adds, from {@code tags} too; other handlers
+     * read the member's name only.
+     */
     @Test
     void aBodysMemberIsReadUnderItsOwnNameAndAnAlarmsUnderTagsToo() {
+        Tagging tagged = TagOnCreate.of("cloudwatch:TagResource", json(
+                "{\"ResourceARN\":\"arn\",\"tags\":[{\"Key\":\"team\",\"Value\":\"blue\"}]}")).orElseThrow();
+        assertEquals(List.of(set(Map.of("team", "blue"))), tagged.sets());
+        assertEquals(List.of(Map.of("aws:RequestTag/team", List.of("blue"), "aws:TagKeys", List.of("team"))),
+                TagOnCreate.requestTagContexts(tagged));
         assertEquals(List.of(set(Map.of("team", "blue"))), sets("cloudwatch:PutMetricAlarm", json(
                 "{\"AlarmName\":\"a\",\"tags\":[{\"Key\":\"team\",\"Value\":\"blue\"}]}")));
         assertEquals(List.of(set(Map.of("team", "red"))), sets("cloudwatch:PutCompositeAlarm", json(
@@ -266,6 +276,44 @@ class TagOnCreateTest {
                 "{\"TableName\":\"t\",\"tags\":[{\"Key\":\"team\",\"Value\":\"blue\"}]}")).orElseThrow();
         assertEquals(List.of(), lower.sets());
         assertEquals(List.of(set(Map.of("team", "blue"))), lower.otherSpellings());
+    }
+
+    /**
+     * A key given two values is checked with each: Auto Scaling's CreateOrUpdateTags gives each group it names tags
+     * of its own, so a deny on either value holds, whichever its handler keeps.
+     */
+    @Test
+    void aKeyGivenTwoValuesIsCheckedWithEach() {
+        String groups = "Action=CreateOrUpdateTags"
+                + "&Tags.member.1.ResourceId=a&Tags.member.1.ResourceType=auto-scaling-group"
+                + "&Tags.member.1.Key=env&Tags.member.1.Value=dev&Tags.member.1.PropagateAtLaunch=true"
+                + "&Tags.member.2.ResourceId=b&Tags.member.2.ResourceType=auto-scaling-group"
+                + "&Tags.member.2.Key=env&Tags.member.2.Value=prod&Tags.member.2.PropagateAtLaunch=true";
+        Tagging tagging = TagOnCreate.of("autoscaling:CreateOrUpdateTags", form(groups)).orElseThrow();
+        assertEquals(List.of(set(Map.of("env", "prod")), set(Map.of("env", "dev"))), tagging.sets());
+        assertEquals(List.of(Map.of("aws:RequestTag/env", List.of("prod"), "aws:TagKeys", List.of("env")),
+                Map.of("aws:RequestTag/env", List.of("dev"), "aws:TagKeys", List.of("env"))),
+                TagOnCreate.requestTagContexts(tagging));
+        // A value given again adds nothing; a map's key is given once.
+        assertEquals(List.of(set(Map.of("env", "prod", "team", "a"))), sets("sqs:CreateQueue", json(
+                "{\"QueueName\":\"q\",\"tags\":{\"env\":\"prod\",\"team\":\"a\"}}")));
+        assertEquals(List.of(set(Map.of("env", "prod"))), sets("autoscaling:CreateOrUpdateTags", form(
+                groups.replace("Value=dev", "Value=prod"))));
+    }
+
+    /** Auto Scaling's handler reads its tags through AwsQueryLists: past a gap, and bare as well as under member. */
+    @Test
+    void autoScalingTagsAreReadAsItsHandlerReadsThem() {
+        assertEquals(List.of(set(Map.of("a", "1", "b", "2"))), sets("autoscaling:CreateOrUpdateTags", form(
+                "Action=CreateOrUpdateTags&Tags.member.1.ResourceId=g&Tags.member.1.Key=a&Tags.member.1.Value=1"
+                        + "&Tags.3.ResourceId=g&Tags.3.Key=b&Tags.3.Value=2")));
+    }
+
+    /** Glue's TagResource adds the map its API reference calls "Tags to add to this resource". */
+    @Test
+    void glueTagsToAddAreTheTagsItsTagResourceAdds() {
+        assertEquals(List.of(set(Map.of("team", "blue"))), sets("glue:TagResource", json(
+                "{\"ResourceArn\":\"arn\",\"TagsToAdd\":{\"team\":\"blue\"}}")));
     }
 
     @Test

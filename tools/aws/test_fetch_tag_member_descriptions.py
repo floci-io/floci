@@ -43,8 +43,23 @@ def test_a_member_whose_description_gives_its_tags_to_what_the_operation_makes_a
 
 
 @pytest.mark.parametrize("sentence", [
+    "The tags associated with the resource.",
+    "A list of tag key-value pairs to be added to the resource.",
+    "Tags to add to this resource.",
+    "A list of tags to add or update.",
+])
+def test_a_tagging_operation_s_member_giving_its_tags_to_the_resource_it_tags_attaches(sentence):
+    found = f.answer(request("ResourceTags", "attaches", "svc:TagResource"),
+                     page(parameter("ResourceTags", sentence), operation="TagResource"))
+    assert found["attaches"] is True
+    assert found["sentence"] == sentence
+
+
+@pytest.mark.parametrize("sentence", [
     "Tags that are required for resources that use CIDRs from this IPAM pool.",
     "The list of tags that a security profile uses to restrict access to resources in Amazon Connect.",
+    "Tags to apply to certificates issued through this ACME endpoint.",
+    "The Amazon EC2 tags on which to filter.",
 ])
 def test_a_member_holding_tags_of_something_else_does_not_attach(sentence):
     found = f.answer(request("AllowedTags", "attaches"), page(parameter("AllowedTags", sentence)))
@@ -77,6 +92,15 @@ def test_a_member_giving_no_tagging_actions_answers_nothing_and_build_leaves_it_
     built = f.build([request("tags", "eitherOf")], pages.__getitem__)
     assert built["tagging"] == [] and built["members"] == []
     assert built["requests"] == [request("tags", "eitherOf")]
+
+
+def test_an_operation_returning_nothing_ends_its_request_parameters_at_its_errors():
+    text = ('<div id="main-col-body"><h1 class="topictitle" id="API_TagThing">TagThing</h1>'
+            '<h2 id="request">Request Parameters</h2><div class="variablelist"><dl>'
+            + parameter("TagsToAdd", "Tags to add to this resource.") + '</dl></div>'
+            '<h2 id="errors">Errors</h2><div class="variablelist"><dl>'
+            + parameter("TagsToAdd", "An error, not this parameter.") + '</dl></div></div>')
+    assert f.answer(request("TagsToAdd", "attaches", "svc:TagThing"), text)["attaches"] is True
 
 
 def test_a_rest_api_s_body_parameters_and_an_ec2_numbered_name_are_read():
@@ -121,6 +145,8 @@ def test_the_vendored_file_is_what_its_fetcher_writes():
     assert attaches[("backup:CreateBackupPlan", "BackupPlanTags")] is True
     assert attaches[("connect:CreateSecurityProfile", "AllowedAccessControlTags")] is False
     assert attaches[("ec2:CreateIpamPool", "AllocationResourceTag")] is False
+    assert attaches[("glue:TagResource", "TagsToAdd")] is True
+    assert attaches[("codedeploy:CreateDeploymentGroup", "ec2TagFilters")] is False
     assert vendored["tagging"] == [{
         "operation": "logs:CreateLogGroup", "parameter": "tags",
         "page": "https://docs.aws.amazon.com/goto/WebAPI/logs-2014-03-28/CreateLogGroup",

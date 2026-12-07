@@ -3585,7 +3585,13 @@ operations, is checked from a second table generated the same way,
 operations for the `es` client alone, so a REST operation it lists for no client is read as the action
 of its own name, needing the tagging actions of the operations it lists that action for: the
 `opensearch` client's `CreateDomain` needs `es:AddTags`, as `CreateElasticsearchDomain`, listed with
-`es:CreateDomain`, does.
+`es:CreateDomain`, does. An operation whose own action takes `aws:RequestTag/<key>` or `aws:TagKeys`
+while the reference lists no tagging action beside it is in the table too, needing none: Elastic
+Beanstalk's `CreateApplication` and CodeArtifact's `CreateRepository`. So is every tagging operation
+itself (SQS's `TagQueue`, ACM's `AddTagsToCertificate`, any `TagResource`), whose own action is the one
+that tags: it makes nothing, so it needs no tagging action beside its own, and its own action is
+checked with the tags it adds. CloudWatch's `TagResource` tags "the specified CloudWatch resource", so
+it needs no `oam:TagResource`, though the reference lists that action beside it.
 When the request carries tags, the tagging action is checked for each resource's tags apart, with
 each tag as `aws:RequestTag/<key>` and their keys as `aws:TagKeys`, so a policy that allows tagging
 only with some tags or keys holds at creation too. A tag specification's tags are checked on the
@@ -3622,7 +3628,7 @@ its namespace's `CreateAction` key, as `ec2:CreateTags`, `ecs:TagResource`, Clou
 `TagResource` and Elastic Load Balancing's `AddTags` do, the key is the operation's name:
 `ec2:CreateAction` is `RunInstances` for an instance launched with tags. The operation's own action
 is checked with the same `aws:RequestTag/<key>` and `aws:TagKeys`, once for each resource's tags,
-wherever the Service Reference lists those keys for it or for a resource it acts on, which it does for 589 of the operations read, so
+wherever the Service Reference lists those keys for it or for a resource it acts on, as it does for most of the operations read, so
 "allow `sqs:CreateQueue` only with `aws:RequestTag/team`" and "deny it when `aws:RequestTag/team` is
 null" hold as on AWS; keys a service's own condition keys already give, as EC2's `RunInstances`
 does, are kept. It is checked once for each reading of the tags and refused if any is denied: the
@@ -3632,16 +3638,22 @@ gets it only where its handler applies it. A request that carries no tags needs 
 As with passed roles, an operation Floci does not serve is in the table too.
 - The tags are read from a top-level request member named `Tags`, `TagList`, `TagSpecifications` or
   the like that holds a tag list or map, as the Floci handler that applies them reads it, so the check
-  sees the tags the resource gets. A JSON or CBOR body's member is read under its own name, and an
-  alarm's in CloudWatch's `PutMetricAlarm` and `PutCompositeAlarm` under `tags` too. CodeDeploy
+  sees the tags the resource gets. A member with a word for tags among others in its name is read where
+  its API reference says it holds the tags the operation attaches: Glue's `TagsToAdd`, "Tags to add to
+  this resource.", and Elastic Beanstalk's, "A list of tags to add or update.", but not CodeDeploy's
+  `ec2TagFilters`, "The Amazon EC2 tags on which to filter." A JSON or CBOR body's member is read under
+  its own name, and CloudWatch's under `tags` too for an alarm's (`PutMetricAlarm` and
+  `PutCompositeAlarm`) and those `TagResource` adds. CodeDeploy
   accepts tag lists of objects with a textual `Key` and an optional textual `Value`; lowercase
   member names and numeric keys are rejected by its handler. Query form
   parameters are read under the spelling the SDK sends, from 1 to the first number with no key, and
   under the further spellings the RDS, DocumentDB, Neptune, ElastiCache and Redshift handlers read.
-  IAM's, STS's and CloudWatch's are read as those handlers read them, through the one Query list reader:
-  `Tags.member.N` or the bare `Tags.N`, at every number sent, in the order of the numbers, so a key
-  sent twice keeps the later number's value, as the resource does; an `AssumeRole` naming a key twice
-  is refused (see [STS](sts.md#session-tags)).
+  IAM's, STS's, CloudWatch's and Auto Scaling's are read as those handlers read them, through the one Query
+  list reader: `Tags.member.N` or the bare `Tags.N`, at every number sent, in the order of the numbers, so a
+  key sent twice keeps the later number's value, as the resource does; an `AssumeRole` naming a key twice
+  is refused (see [STS](sts.md#session-tags)). A key a request gives two values is checked with each,
+  whichever its handler keeps: Auto Scaling's `CreateOrUpdateTags` gives each group it names tags of its
+  own, so a deny on `env=prod` holds for a request tagging one group `env=dev` and another `env=prod`.
   EC2's are read from every tag specification, under `TagSpecification` or `TagSpecifications`, as EC2
   applies either, to the first that names no resource type. SQS's are read from `Tag.N.Key` and
   `Tag.N.Value` over the Query protocol: the pinned SQS model speaks JSON alone, so the name a member goes by
@@ -4489,8 +4501,8 @@ floci populates:
 - `aws:TagKeys`: the case-sensitive requested tag keys for all 16 IAM tagging actions
   in the generated table (tag structures or a list of keys), EC2 `RunInstances` and
   `CreateTags`, S3 `PutBucketTagging`, S3 Control `TagResource` (its `Tags` body) and
-  `UntagResource` (its `tagKeys` query parameters), and every create in the tag-on-create table
-  whose action takes it. S3 Control's come from `s3control-tag-condition-keys.json`, which
+  `UntagResource` (its `tagKeys` query parameters), and every operation in the tag-on-create table
+  whose action takes it, a create or a tagging operation such as SQS's `TagQueue`. S3 Control's come from `s3control-tag-condition-keys.json`, which
   `tools/aws/regen_s3control_tag_condition_keys.py` builds from the Service Reference's condition
   keys and botocore's `s3control` request members; S3's own were measured against AWS. `ForAllValues:StringEquals` can restrict the
   complete requested set without a `Null` guard; no tags still means absent context.
