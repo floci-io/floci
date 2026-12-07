@@ -37,6 +37,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
+import java.util.function.BiFunction;
 
 /**
  * Delivers the events a subscriber's filters matched to its target, in batches of at most {@code MaxBatchSize}. An
@@ -204,6 +205,11 @@ public class EventBridgeV2Delivery {
      * subscriber gets its first batch only, and the events after it as a waiting batch.
      */
     List<Batch> split(SubscriberV2 subscriber, List<PublishedEvent> events) {
+        return split(subscriber, events, this::evaluate);
+    }
+
+    private List<Batch> split(SubscriberV2 subscriber, List<PublishedEvent> events,
+                              BiFunction<SubscriberV2, PublishedEvent, Entry> evaluation) {
         int maxBatchSize = maxBatchSize(subscriber);
         long maxBytes = isFunction(subscriber) ? Long.MAX_VALUE : SqsService.AWS_MAXIMUM_MESSAGE_SIZE;
         boolean ordered = isOrdered(subscriber);
@@ -217,7 +223,7 @@ public class EventBridgeV2Delivery {
             if (ordered && next > 0 && full) {
                 break;
             }
-            Entry entry = evaluate(subscriber, events.get(next));
+            Entry entry = evaluation.apply(subscriber, events.get(next));
             full = full || bytes + entry.size() > maxBytes;
             if (ordered && next > 0 && (full || entry.body() == null)) {
                 break;
@@ -433,7 +439,7 @@ public class EventBridgeV2Delivery {
                 deadLetter(batch, scope, failure, condition, retries);
                 return;
             }
-            List<Batch> parts = ordered ? split(subscriber, batch.published()) : null;
+            List<Batch> parts = ordered ? split(subscriber, batch.published(), this::transform) : null;
             boolean cancelled;
             try {
                 cancelled = sleeper.sleep(delay, scope);
@@ -455,7 +461,7 @@ public class EventBridgeV2Delivery {
             }
             retries++;
             if (ordered) {
-                parts.replaceAll(this::withFreshParameters);
+                parts.replaceAll(this::withParameters);
             } else {
                 parts = split(subscriber, batch.published());
             }
@@ -470,14 +476,13 @@ public class EventBridgeV2Delivery {
         }
     }
 
-    /** Evaluates a queue batch's parameters again and keeps the bodies. Any other batch stays as it is. */
-    private Batch withFreshParameters(Batch batch) {
+    /** Evaluates the parameters of a queue batch that is only transformed. Any other batch stays as it is. */
+    private Batch withParameters(Batch batch) {
         if (!(batch instanceof QueueBatch queued) || queued.waiting()) {
             return batch;
         }
-        SubscriberV2 subscriber = queued.subscriber();
-        return batch(subscriber, queued.entries().stream().map(entry -> entry.body() == null ? entry
-                : withParameters(subscriber, entry.event(), entry.body())).toList());
+        return batch(queued.subscriber(), queued.entries().stream()
+                .map(entry -> withParameters(queued.subscriber(), entry)).toList());
     }
 
     // AWS waits about 0.5 s before the first retry and four times longer before each later one.
@@ -627,21 +632,28 @@ public class EventBridgeV2Delivery {
 
     /** Evaluates the event's text and then, for a queue, its parameters. A failure ends it there. */
     private Entry evaluate(SubscriberV2 subscriber, PublishedEvent event) {
-        String body;
+        Entry entry = transform(subscriber, event);
+        return isFunction(subscriber) ? entry : withParameters(subscriber, entry);
+    }
+
+    private Entry transform(SubscriberV2 subscriber, PublishedEvent event) {
         try {
-            body = isFunction(subscriber) ? element(subscriber, event) : transformedBody(subscriber, event);
+            return new Entry(event, isFunction(subscriber) ? element(subscriber, event)
+                    : transformedBody(subscriber, event), null, null);
         } catch (DeliveryFailureException e) {
             return new Entry(event, null, null, e.failure());
         }
-        return isFunction(subscriber) ? new Entry(event, body, null, null) : withParameters(subscriber, event, body);
     }
 
-    private Entry withParameters(SubscriberV2 subscriber, PublishedEvent event, String body) {
+    private Entry withParameters(SubscriberV2 subscriber, Entry entry) {
+        if (entry.body() == null) {
+            return entry;
+        }
         try {
-            return new Entry(event, body, queueParameters(subscriber.getInvokeConfiguration()
-                    .path("SqsParameters"), event), null);
+            return new Entry(entry.event(), entry.body(), queueParameters(subscriber.getInvokeConfiguration()
+                    .path("SqsParameters"), entry.event()), null);
         } catch (DeliveryFailureException e) {
-            return new Entry(event, body, null, e.failure());
+            return new Entry(entry.event(), entry.body(), null, e.failure());
         }
     }
 
