@@ -3267,6 +3267,69 @@
         "UpdateSensitivityInspectionTemplate": {"method": "PUT", "requestUri": "/templates/sensitivity-inspections/{id}"}
       }
     },
+    "marketplace-catalog": {
+      "credentialScope": "aws-marketplace",
+      "apiVersion": "2018-09-17",
+      "accessDeniedStatus": 403,
+      "operations": {
+        "BatchDescribeEntities": {"method": "POST", "requestUri": "/BatchDescribeEntities"},
+        "CancelChangeSet": {"method": "PATCH", "requestUri": "/CancelChangeSet"},
+        "DeleteResourcePolicy": {"method": "DELETE", "requestUri": "/DeleteResourcePolicy"},
+        "DescribeAssessment": {"method": "POST", "requestUri": "/DescribeAssessment"},
+        "DescribeChangeSet": {"method": "GET", "requestUri": "/DescribeChangeSet"},
+        "DescribeEntity": {"method": "GET", "requestUri": "/DescribeEntity"},
+        "GetResourcePolicy": {"method": "GET", "requestUri": "/GetResourcePolicy"},
+        "ListAssessments": {"method": "POST", "requestUri": "/ListAssessments"},
+        "ListChangeSets": {"method": "POST", "requestUri": "/ListChangeSets"},
+        "ListEntities": {"method": "POST", "requestUri": "/ListEntities"},
+        "ListTagsForResource": {"method": "POST", "requestUri": "/ListTagsForResource"},
+        "PutResourcePolicy": {"method": "POST", "requestUri": "/PutResourcePolicy"},
+        "StartAssessment": {"method": "POST", "requestUri": "/StartAssessment"},
+        "StartChangeSet": {"method": "POST", "requestUri": "/StartChangeSet"},
+        "TagResource": {"method": "POST", "requestUri": "/TagResource"},
+        "UntagResource": {"method": "POST", "requestUri": "/UntagResource"}
+      }
+    },
+    "marketplace-deployment": {
+      "credentialScope": "aws-marketplace",
+      "apiVersion": "2023-01-25",
+      "accessDeniedStatus": 403,
+      "operations": {
+        "GetDeploymentConfiguration": {"method": "GET", "requestUri": "/catalogs/{catalog}/products/{productId}/delivery-options/{deliveryOptionType}/deployment-configuration"},
+        "GetDeploymentConfigurationJob": {"method": "GET", "requestUri": "/catalogs/{catalog}/products/{productId}/delivery-options/{deliveryOptionType}/deployment-configuration/jobs/{jobId}"},
+        "ListDeploymentConfigurationJobs": {"method": "GET", "requestUri": "/catalogs/{catalog}/products/{productId}/delivery-options/{deliveryOptionType}/deployment-configuration/jobs"},
+        "ListTagsForResource": {"method": "GET", "requestUri": "/tags/{resourceArn}"},
+        "PutDeploymentParameter": {"method": "POST", "requestUri": "/catalogs/{catalog}/products/{productId}/deployment-parameters"},
+        "StartDeploymentConfigurationJob": {"method": "POST", "requestUri": "/catalogs/{catalog}/products/{productId}/delivery-options/{deliveryOptionType}/deployment-configuration/jobs"},
+        "TagResource": {"method": "POST", "requestUri": "/tags/{resourceArn}"},
+        "UntagResource": {"method": "DELETE", "requestUri": "/tags/{resourceArn}"}
+      }
+    },
+    "marketplace-discovery": {
+      "credentialScope": "aws-marketplace",
+      "apiVersion": "2026-02-05",
+      "accessDeniedStatus": 403,
+      "operations": {
+        "GetListing": {"method": "POST", "requestUri": "/2026-02-05/getListing"},
+        "GetOffer": {"method": "POST", "requestUri": "/2026-02-05/getOffer"},
+        "GetOfferSet": {"method": "POST", "requestUri": "/2026-02-05/getOfferSet"},
+        "GetOfferTerms": {"method": "POST", "requestUri": "/2026-02-05/getOfferTerms"},
+        "GetProduct": {"method": "POST", "requestUri": "/2026-02-05/getProduct"},
+        "ListFulfillmentOptions": {"method": "POST", "requestUri": "/2026-02-05/listFulfillmentOptions"},
+        "ListListingAttributes": {"method": "POST", "requestUri": "/2026-02-05/listListingAttributes"},
+        "ListPurchaseOptions": {"method": "POST", "requestUri": "/2026-02-05/listPurchaseOptions"},
+        "SearchFacets": {"method": "POST", "requestUri": "/2026-02-05/searchFacets"},
+        "SearchListings": {"method": "POST", "requestUri": "/2026-02-05/searchListings"}
+      }
+    },
+    "marketplace-reporting": {
+      "credentialScope": "aws-marketplace",
+      "apiVersion": "2018-05-10",
+      "accessDeniedStatus": 403,
+      "operations": {
+        "GetBuyerDashboard": {"method": "POST", "requestUri": "/getBuyerDashboard"}
+      }
+    },
     "mq": {
       "credentialScope": "mq",
       "apiVersion": "2017-11-27",

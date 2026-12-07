@@ -113,7 +113,8 @@ SERVICE_SUFFIX = ".amazonaws.com"
 # protocols and Smithy RPC v2 CBOR, and the REST ones whose routes Floci authorizes by operation.
 NAMESPACES = (
     "access-analyzer", "airflow", "apigateway", "appconfig", "application-autoscaling", "aps", "appsync", "athena",
-    "autoscaling", "backup", "batch", "bedrock", "bedrock-agentcore", "budgets", "cloudformation", "cloudfront",
+    "autoscaling", "aws-marketplace", "backup", "batch", "bedrock", "bedrock-agentcore", "budgets", "cloudformation",
+    "cloudfront",
     "cloudtrail",
     "cloudwatch", "codebuild", "codedeploy", "codepipeline", "cognito-identity", "cognito-idp",
     "comprehend", "config", "datasync", "dlm", "dms", "dsql", "ec2", "ecr", "ecs", "eks",
@@ -129,7 +130,6 @@ NAMESPACES = (
 # Namespaces Floci serves whose operations list iam:PassRole but are not read here yet, each with
 # why. `PassedRolesCoverageTest` fails for a namespace Floci serves that is in neither list.
 NOT_COVERED = {
-    "aws-marketplace": "REST routes no rule maps yet",
     "quicksight": "metadata-only REST subset; role passing and iam:PassRole checks are not implemented",
 }
 
@@ -172,9 +172,13 @@ NOT_IN_BOTOCORE = "the pinned botocore does not have the operation yet, so its r
 MEMBER_NOT_IN_BOTOCORE = "the pinned botocore does not have the member naming the role yet, so it cannot be read"
 RUNBOOK_PARAMETER = "the role is a parameter of the runbook it runs, not a member of the request"
 QUEUED_REQUEST = "the role is a member of the request of the service the job queues, which the request holds as a string"
+# AWS Marketplace's Catalog API reference gives an AMI change's role in its details document, whose shape the change
+# type gives: `DeliveryOptions[].Details.<option>.AmiSource.AccessRoleArn` (AddDeliveryOptions, UpdateDeliveryOptions).
+CHANGE_DETAILS = "the role is a member of a change's details document, whose shape its change type gives"
 
 # Operations whose request names no role this file can read.
 NOT_READ = {
+    "aws-marketplace:StartChangeSet": CHANGE_DETAILS,
     "batch:SubmitServiceJob": QUEUED_REQUEST,
     "config:PutConformancePack": NO_ROLE_MEMBER,
     "config:PutOrganizationConformancePack": NO_ROLE_MEMBER,

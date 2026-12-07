@@ -159,11 +159,13 @@ NAMESPACES = (
     "xray",
 )
 
-_NO_ROUTES = "REST routes no rule maps yet"
 # Namespaces Floci serves whose operations list a tagging action but are not read here yet, each with
 # why. `TagOnCreateNamespacesIntegrationTest` fails for a namespace Floci serves that is in neither list.
 NOT_COVERED = {
-    "aws-marketplace": _NO_ROUTES,
+    "aws-marketplace": "StartChangeSet's API reference says of ChangeSetTags only \"A list of objects specifying "
+                       "each key name and value for the ChangeSetTags property\"; the Catalog API's access control "
+                       "page says the tags go to the change set the request creates, which no vendored source reads "
+                       "yet",
     "batch": "CreateComputeEnvironment is checked as batch:TagResource or batch:SetCapacityTags, and nothing says "
              "which of its tag members each is for",
     "cloudfront": "its creation tags are a Tags structure holding Items, which this file does not read yet",
