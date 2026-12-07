@@ -878,13 +878,15 @@ when it resolves names through Floci's embedded DNS, as the containers Floci lau
   before, even with public access off: on AWS such a caller couldn't reach a private-only cluster at all, and a stack
   applied from the host keeps working. Floci tells the caller's VPC from the address its request comes from, as its
   DNS does: an instance's, a task's or a cluster node's address in its subnet. An EC2 instance in another VPC of
-  the cluster's Region gets the private endpoint too while the routes Floci programs carry its traffic to the node
+  the cluster's Region gets the private endpoint too while the routes Floci programmed carry its traffic to the node
   through a VPC peering connection, both ways: the instance's most specific route to the node's address (from its
-  subnet's route table) and the node's most specific route back to the instance's private address (from the tables of
-  the cluster's subnets) both go to the same active connection. Any other caller in a peered VPC gets the published
-  endpoint: one whose routes miss either way, an ECS task, in which Floci programs no routes, and a node of another
-  EKS cluster, whose routes aren't looked up for this. The private endpoint's name resolves for it all the same.
-  `CreateCluster` and
+  subnet's route table) and the node's most specific route back to the instance's private address both go to the
+  same active connection. The node's routes are the ones its last programming reported it set (from the tables of the
+  cluster's subnets); while it is being programmed again after a route table change, after its container starts
+  again, and when that programming fails or its output can't be read, the node is taken to hold none. Any other caller
+  in a peered VPC gets the published endpoint: one whose routes miss either way, an ECS task, in which Floci programs
+  no routes, and a node of another EKS cluster, whose routes aren't looked up for this. The private endpoint's name
+  resolves for it all the same. `CreateCluster` and
   `DeleteCluster` answer the same way. CloudFormation's `Endpoint` attribute is the published endpoint, since a
   stack's outputs are read from the host.
 - **When the cluster nodes don't resolve through Floci's DNS** (`floci.services.eks.embedded-dns: false`, or the
