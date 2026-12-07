@@ -40,4 +40,8 @@ public final class IcebergRestException extends RuntimeException {
     static IcebergRestException alreadyExists(String message) {
         return new IcebergRestException(409, "AlreadyExistsException", message);
     }
+
+    static IcebergRestException accessDenied(String message) {
+        return new IcebergRestException(403, "AccessDeniedException", message);
+    }
 }

@@ -1,5 +1,6 @@
 package io.floci.aws.services.glue.iceberg;
 
+import io.floci.aws.core.common.AccessDeniedIn;
 import io.floci.aws.core.common.MediaTypes;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
@@ -31,6 +32,7 @@ import tools.jackson.databind.node.ObjectNode;
 @ApplicationScoped
 @Produces(MediaTypes.APPLICATION_JSON_UTF8)
 @Consumes(MediaType.APPLICATION_JSON)
+@AccessDeniedIn(GlueIcebergAccessDenied.class)
 public class GlueIcebergController {
 
     private final GlueIcebergCatalog catalog;

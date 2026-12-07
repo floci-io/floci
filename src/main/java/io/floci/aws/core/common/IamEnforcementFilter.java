@@ -6,8 +6,6 @@ import io.floci.aws.services.cloudtrail.CloudTrailService;
 import io.floci.aws.services.cloudtrail.S3DataEvents;
 import io.floci.aws.services.cloudwatch.metrics.OtlpMetricsController;
 import io.floci.aws.services.cloudwatch.metrics.PromQlController;
-import io.floci.aws.services.glue.iceberg.GlueIcebergController;
-import io.floci.aws.services.glue.iceberg.IcebergRestExceptionMapper;
 import io.floci.aws.services.iam.AccessDeniedMessages;
 import io.floci.aws.services.iam.IamActionRegistry;
 import io.floci.aws.services.iam.IamAuthorizedActions;
@@ -144,13 +142,6 @@ public class IamEnforcementFilter implements ContainerRequestFilter {
     private static final Set<Class<?>> SIGV4_ONLY = Set.of(OtlpMetricsController.class, PromQlController.class);
 
     /**
-     * The {@code type} an Apache Iceberg REST catalog endpoint's {@code ErrorModel} gives a request IAM refuses, by
-     * the controller that serves the endpoint: AWS answers such a refusal in the Iceberg error model, not its own.
-     */
-    private static final Map<Class<?>, String> ICEBERG_ACCESS_DENIED_TYPES =
-            Map.of(GlueIcebergController.class, "AccessDeniedException");
-
-    /**
      * Implicit identity policy for the account-root principal: full access, bounded only by SCPs.
      * The account root is not a registered IAM identity, so it has no stored identity policy.
      */
@@ -177,6 +168,7 @@ public class IamEnforcementFilter implements ContainerRequestFilter {
     private final Clock clock;
     private final ResourceInfo resourceInfo;
     private final Instance<S3Service> s3ServiceProvider;
+    private final Instance<AccessDeniedModel> accessDeniedModels;
     private final RequestOperationResolver operationResolver;
 
     @Inject
@@ -198,7 +190,8 @@ public class IamEnforcementFilter implements ContainerRequestFilter {
                                 Instance<PassedRoleLookup> passedRoleLookups,
                                 Clock clock,
                                 @Context ResourceInfo resourceInfo,
-                                Instance<S3Service> s3ServiceProvider) {
+                                Instance<S3Service> s3ServiceProvider,
+                                Instance<AccessDeniedModel> accessDeniedModels) {
         this.config = config;
         this.accountResolver = accountResolver;
         this.iamService = iamService;
@@ -218,6 +211,7 @@ public class IamEnforcementFilter implements ContainerRequestFilter {
         this.clock = clock;
         this.resourceInfo = resourceInfo;
         this.s3ServiceProvider = s3ServiceProvider;
+        this.accessDeniedModels = accessDeniedModels;
         this.operationResolver =
                 new RequestOperationResolver(actionRegistry, queryServiceResolver, arnBuilder, catalog);
     }
@@ -244,7 +238,7 @@ public class IamEnforcementFilter implements ContainerRequestFilter {
         this(config, accountResolver, iamService, evaluator, actionRegistry,
                 queryServiceResolver, arnBuilder, requestContext,
                 conditionContextResolver, cloudTrailService, currentVertxRequest, catalog,
-                scpProvider, sessionAccountLookup, resourcePolicyProviders, passedRoleLookups, clock, resourceInfo, null);
+                scpProvider, sessionAccountLookup, resourcePolicyProviders, passedRoleLookups, clock, resourceInfo, null, null);
     }
 
     /** Package-private constructor for callers predating Query dispatch-aware enforcement. */
@@ -265,7 +259,7 @@ public class IamEnforcementFilter implements ContainerRequestFilter {
         this(config, accountResolver, iamService, evaluator, actionRegistry,
                 new AwsQueryServiceResolver(catalog), arnBuilder, requestContext,
                 conditionContextResolver, cloudTrailService, currentVertxRequest, catalog,
-                scpProvider, sessionAccountLookup, resourcePolicyProviders, null, Clock.systemUTC(), null, null);
+                scpProvider, sessionAccountLookup, resourcePolicyProviders, null, Clock.systemUTC(), null, null, null);
     }
 
     /** Package-private constructor for callers predating resourcePolicyProviders. */
@@ -285,7 +279,7 @@ public class IamEnforcementFilter implements ContainerRequestFilter {
         this(config, accountResolver, iamService, evaluator, actionRegistry,
                 new AwsQueryServiceResolver(catalog), arnBuilder, requestContext,
                 conditionContextResolver, cloudTrailService, currentVertxRequest, catalog,
-                scpProvider, sessionAccountLookup, null, null, Clock.systemUTC(), null, null);
+                scpProvider, sessionAccountLookup, null, null, Clock.systemUTC(), null, null, null);
     }
 
     /** Package-private constructor for testing with S3Service. */
@@ -307,7 +301,7 @@ public class IamEnforcementFilter implements ContainerRequestFilter {
         this(config, accountResolver, iamService, evaluator, actionRegistry,
                 new AwsQueryServiceResolver(catalog), arnBuilder, requestContext,
                 conditionContextResolver, cloudTrailService, currentVertxRequest, catalog,
-                scpProvider, sessionAccountLookup, resourcePolicyProviders, null, Clock.systemUTC(), null, s3ServiceProvider);
+                scpProvider, sessionAccountLookup, resourcePolicyProviders, null, Clock.systemUTC(), null, s3ServiceProvider, null);
     }
 
     @Override
@@ -1971,10 +1965,11 @@ public class IamEnforcementFilter implements ContainerRequestFilter {
     /** As above, answering {@code message}, such as one naming the policy type that refused the request. */
     private Response accessDeniedForRequest(String action, String credentialScope,
                                                  ContainerRequestContext ctx, String resourceArn, String message) {
-        Class<?> resourceClass = resourceInfo == null ? null : resourceInfo.getResourceClass();
-        String icebergType = resourceClass == null ? null : ICEBERG_ACCESS_DENIED_TYPES.get(resourceClass);
-        if (icebergType != null) {
-            return IcebergRestExceptionMapper.errorModel(403, icebergType, message);
+        Class<?> resourceClass = RoutedResource.resourceClass(resourceInfo);
+        AccessDeniedIn accessDeniedIn =
+                resourceClass == null ? null : resourceClass.getAnnotation(AccessDeniedIn.class);
+        if (accessDeniedIn != null && accessDeniedModels != null) {
+            return accessDeniedModels.select(accessDeniedIn.value()).get().accessDenied(message);
         }
         WireProtocol protocol = claimedProtocol(ctx);
         if (ProtocolErrorResponses.isCbor(protocol)) {

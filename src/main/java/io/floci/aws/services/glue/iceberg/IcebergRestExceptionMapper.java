@@ -14,16 +14,11 @@ public final class IcebergRestExceptionMapper implements ExceptionMapper<Iceberg
 
     @Override
     public Response toResponse(IcebergRestException exception) {
-        return errorModel(exception.code(), exception.type(), exception.getMessage());
-    }
-
-    /** The specification's {@code ErrorModel} for an error of {@code type}, answered with {@code code} as its status. */
-    public static Response errorModel(int code, String type, String message) {
         Map<String, Object> error = new LinkedHashMap<>();
-        error.put("message", message);
-        error.put("type", type);
-        error.put("code", code);
-        return Response.status(code)
+        error.put("message", exception.getMessage());
+        error.put("type", exception.type());
+        error.put("code", exception.code());
+        return Response.status(exception.code())
                 .type(MediaType.APPLICATION_JSON)
                 .entity(Map.of("error", error))
                 .build();
