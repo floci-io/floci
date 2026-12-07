@@ -4,6 +4,8 @@ import com.github.dockerjava.api.DockerClient;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.docker.ContainerBuilder;
 import io.floci.aws.core.common.docker.ContainerExec;
+import io.floci.aws.core.common.docker.ContainerLifecycleManager;
+import io.floci.aws.core.common.docker.ContainerLiveness;
 import io.floci.aws.core.common.docker.DockerHostResolver;
 import io.floci.aws.services.ec2.Ec2Service;
 import io.floci.aws.services.ec2.SecurityGroupFirewallManager;
@@ -22,6 +24,7 @@ import java.util.Map;
 import java.util.Optional;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.ArgumentMatchers.anyList;
@@ -53,6 +56,7 @@ class EksClusterVpcRoutesTest {
     private EmulatorConfig.EksServiceConfig eks;
     private ContainerBuilder containerBuilder;
     private DockerClient dockerClient;
+    private ContainerLifecycleManager lifecycleManager;
 
     @BeforeEach
     @SuppressWarnings("unchecked")
@@ -64,6 +68,7 @@ class EksClusterVpcRoutesTest {
         eks = mocked.eks();
         containerBuilder = mocked.containerBuilder();
         dockerClient = mocked.dockerClient();
+        lifecycleManager = mocked.lifecycleManager();
         ec2 = Mockito.mock(Ec2Service.class);
         manager.setEc2Service(ec2);
         firewall = Mockito.mock(SecurityGroupFirewallManager.class);
@@ -213,6 +218,44 @@ class EksClusterVpcRoutesTest {
             manager.deferGuestSetup(CONTAINER_ID, true);
             assertEquals(Optional.empty(), manager.programmedVpcRoutes(peered), "started again, " + start);
         }
+    }
+
+    /**
+     * A delete that fails keeps the cluster: the routes programmed before are stale (its node may have stopped), and
+     * a programming after it counts, as one succeeds only while the node runs.
+     */
+    @Test
+    void aDeleteThatFailsLeavesTheRoutesProgrammedAfterIt() {
+        Cluster peered = startClusterWithArn();
+        tables(throughInstance("10.100.0.0/16"));
+        when(firewall.runInNamespace(anyString(), anyString(), anyInt()))
+                .thenReturn(result(0, "set the route to 10.100.0.0/16\n"));
+        manager.configureVpcRoutes(peered, CONTAINER_ID);
+        doThrow(new IllegalStateException("removal refused")).when(lifecycleManager)
+                .stopAndRemoveStrict(eq(CONTAINER_ID), any(), eq(5), eq(true));
+
+        assertThrows(IllegalStateException.class, () -> manager.stopCluster(peered));
+
+        assertEquals(Optional.empty(), manager.programmedVpcRoutes(peered), "programmed before the delete");
+        manager.configureVpcRoutes(peered, CONTAINER_ID);
+        assertEquals(1, manager.programmedVpcRoutes(peered).orElseThrow().size(), "programmed after it");
+    }
+
+    /** A node that exits holds none of its routes, whether or not it is started again, until it is programmed again. */
+    @Test
+    void aNodeThatExitsHoldsNoneOfItsRoutes() {
+        Cluster peered = startClusterWithArn();
+        tables(throughInstance("10.100.0.0/16"));
+        when(firewall.runInNamespace(anyString(), anyString(), anyInt()))
+                .thenReturn(result(0, "set the route to 10.100.0.0/16\n"));
+        manager.configureVpcRoutes(peered, CONTAINER_ID);
+        when(lifecycleManager.probeContainer(CONTAINER_ID)).thenReturn(ContainerLiveness.UNKNOWN);
+
+        manager.restartExitedNode(new EksClusterManager.NodeExit(peered, CONTAINER_ID, 137));
+
+        assertEquals(Optional.empty(), manager.programmedVpcRoutes(peered), "left stopped");
+        manager.configureVpcRoutes(peered, CONTAINER_ID);
+        assertEquals(Optional.empty(), manager.programmedVpcRoutes(peered), "programmed while no start is known");
     }
 
     /** A run in a container with no start known (one that failed to start, or was replaced) is recorded for none. */

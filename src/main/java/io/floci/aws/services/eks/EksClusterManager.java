@@ -1412,7 +1412,6 @@ public class EksClusterManager
             unregisterMetadataEndpoint(cluster);
             closeQuietly(clusterLogHandles.remove(clusterResourceName(cluster)));
             abandonGuestSetup(oldId, "its container was replaced");
-            forgetContainerStart(oldId);
             cluster.setContainerId(null);
             startCluster(cluster, oldPort);
             LOG.infov("Replaced the k3s container of EKS cluster {0}", cluster.getName());
@@ -1540,7 +1539,7 @@ public class EksClusterManager
     /** Holds a container's guest setup until its API server answers, which {@link #isReady} checks. */
     void deferGuestSetup(String containerId, boolean logsFromNow) {
         // A container started again has a fresh namespace: none of the routes programmed in it before.
-        containerStarts.compute(containerId, (id, earlier) -> containerStartNumbers.incrementAndGet());
+        numberContainerStart(containerId);
         GuestSetup previous = pendingGuestSetups.put(containerId, new GuestSetup(logsFromNow));
         if (previous != null) {
             abandon(previous, "its container was started again");
@@ -1548,14 +1547,17 @@ public class EksClusterManager
     }
 
     /**
-     * A container that failed to start or to be adopted, or was replaced, is one no programming is recorded for any
-     * more. A cluster's delete keeps it until its container is gone ({@link #unregisterMetadataEndpoint}), as a
-     * delete that fails leaves the cluster running.
+     * A container that failed to start or to be adopted, exited, or is being stopped is one no programming is
+     * recorded for any more: what its namespace held is gone. A start numbers it again ({@link #deferGuestSetup}).
      */
     void forgetContainerStart(String containerId) {
         if (containerId != null) {
             containerStarts.remove(containerId);
         }
+    }
+
+    private void numberContainerStart(String containerId) {
+        containerStarts.compute(containerId, (id, earlier) -> containerStartNumbers.incrementAndGet());
     }
 
     void abandonGuestSetup(String containerId, String reason) {
@@ -1733,7 +1735,15 @@ public class EksClusterManager
         // port, so the delete fails and keeps the cluster record, its metadata endpoint, log
         // handle and port reservation; a retried delete releases them once the container is gone.
         flociStoppedNodeContainers.add(cluster.getContainerId());
-        lifecycleManager.stopAndRemoveStrict(cluster.getContainerId(), logStream, 5, true);
+        forgetContainerStart(cluster.getContainerId());
+        try {
+            lifecycleManager.stopAndRemoveStrict(cluster.getContainerId(), logStream, 5, true);
+        } catch (RuntimeException e) {
+            // The routes programmed before are stale either way; one programmed from now on counts if the node
+            // still runs, and can't be set in one that stopped.
+            numberContainerStart(cluster.getContainerId());
+            throw e;
+        }
         releaseClusterVpcLease(cluster, resourceName);
         unregisterMetadataEndpoint(cluster);
         // Removed by value so an overlapping delete cannot drop a handle it does not own.
@@ -3801,6 +3811,8 @@ public class EksClusterManager
         if (!containerId.equals(cluster.getContainerId()) || activeClusters.get(resourceName) != cluster) {
             return;
         }
+        // Exited, it holds none of the routes programmed in it; started again, it is numbered again.
+        forgetContainerStart(containerId);
         ContainerLiveness liveness = lifecycleManager.probeContainer(containerId);
         if (liveness == ContainerLiveness.UNKNOWN) {
             LOG.warnv("The k3s node container {0} of EKS cluster {1} exited (code {2}), and Docker can't say whether "
