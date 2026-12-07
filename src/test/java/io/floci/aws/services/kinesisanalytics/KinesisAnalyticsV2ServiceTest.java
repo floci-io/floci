@@ -810,22 +810,29 @@ class KinesisAnalyticsV2ServiceTest {
     @Test
     void readinessPollRetriesAStartingApplicationAfterAProbeThrows() {
         String account = "000000000000";
-        FlinkApplication app = storedApplication("demo", account, "us-east-1", ApplicationStatus.STARTING);
-        AccountAwareStorageBackend<FlinkApplication> store = AccountAwareStorageBackend.inMemory(account);
-        store.putForAccount(account, "us-east-1/demo", app);
+        FlinkApplication retrying = storedApplication("retrying", account, "us-east-1", ApplicationStatus.STARTING);
+        FlinkApplication healthy = storedApplication("healthy", account, "us-east-1", ApplicationStatus.STARTING);
+        AccountAwareStorageBackend<FlinkApplication> store = Mockito.spy(AccountAwareStorageBackend.inMemory(account));
+        store.putForAccount(account, "us-east-1/retrying", retrying);
+        store.putForAccount(account, "us-east-1/healthy", healthy);
+        // Put the failing probe first. The current poller catches its exception around the whole scan.
+        Mockito.doReturn(List.of(retrying, healthy)).when(store).scanAllAccounts();
         FlinkContainerManager manager = Mockito.mock(FlinkContainerManager.class);
-        when(manager.advanceToRunning(app))
+        when(manager.advanceToRunning(retrying))
                 .thenThrow(new IllegalStateException("readiness probe failed"))
                 .thenReturn(true);
+        when(manager.advanceToRunning(healthy)).thenReturn(true);
         KinesisAnalyticsV2Service realMode = buildService(false, manager, store);
 
         realMode.pollReadiness();
-        assertEquals(ApplicationStatus.STARTING, realMode.describeApplication("demo").getApplicationStatus());
-        Mockito.verify(manager).advanceToRunning(app);
+        assertEquals(ApplicationStatus.STARTING, realMode.describeApplication("retrying").getApplicationStatus());
+        Mockito.verify(manager).advanceToRunning(retrying);
 
         realMode.pollReadiness();
-        assertEquals(ApplicationStatus.RUNNING, realMode.describeApplication("demo").getApplicationStatus());
-        Mockito.verify(manager, Mockito.times(2)).advanceToRunning(app);
+        assertEquals(ApplicationStatus.RUNNING, realMode.describeApplication("retrying").getApplicationStatus());
+        assertEquals(ApplicationStatus.RUNNING, realMode.describeApplication("healthy").getApplicationStatus());
+        Mockito.verify(manager, Mockito.times(2)).advanceToRunning(retrying);
+        Mockito.verify(manager).advanceToRunning(healthy);
     }
 
     /**
