@@ -1638,12 +1638,13 @@ public class SsmJsonHandler {
                     : "filters." + (i + 1)) + ".member.";
             String given = JsonNodes.asText(filter.path(isLegacy ? "key" : "Key"), null);
             if (given == null) {
-                throw SmithyValidationErrors.validationException(SmithyValidationErrors.notNull(path + "key"));
+                throw SmithyValidationErrors.validationException(
+                        SmithyValidationErrors.notNullWithoutValue(path + "key"));
             }
             JsonNode values = filter.path(isLegacy ? "valueSet" : "Values");
             if (!values.isArray()) {
                 throw SmithyValidationErrors.validationException(
-                        SmithyValidationErrors.notNull(path + (isLegacy ? "valueSet" : "values")));
+                        SmithyValidationErrors.notNullWithoutValue(path + (isLegacy ? "valueSet" : "values")));
             }
             String key = isLegacy && !given.isEmpty()
                     ? Character.toUpperCase(given.charAt(0)) + given.substring(1) : given;
@@ -1655,8 +1656,10 @@ public class SsmJsonHandler {
                 throw SmithyValidationErrors.validationException("Cannot specify duplicate filter " + key);
             }
             List<String> texts = textValues(values);
-            if (texts.isEmpty()) {
-                throw new AwsException("InvalidFilterValue", "The filter value isn't valid.", 400);
+            String sizeViolation = SmithyValidationErrors.sizeOutOfRange(
+                    path + (isLegacy ? "valueSet" : "values"), texts.size(), 1, INSTANCE_FILTER_MAX_VALUES);
+            if (sizeViolation != null) {
+                throw SmithyValidationErrors.validationException(sizeViolation);
             }
             tagged |= tag;
             other |= !tag;
@@ -1675,10 +1678,11 @@ public class SsmJsonHandler {
     }
 
     private static void requireValidInstanceFilterValues(String key, List<String> values) {
+        List<String> allowed = INSTANCE_FILTER_VALUES.get(key);
         for (String value : values) {
-            if ("PlatformTypes".equals(key) && !INSTANCE_PLATFORM_TYPES.contains(value)) {
+            if (allowed != null && !allowed.contains(value)) {
                 throw new AwsException("InvalidInstanceInformationFilterValue",
-                        "PlatformTypes filter is invalid, valid values are Windows, Linux, MacOS", 400);
+                        key + " filter is invalid, valid values are " + String.join(", ", allowed), 400);
             }
             if ("ActivationIds".equals(key) && !ACTIVATION_ID_PATTERN.matcher(value).matches()) {
                 throw new AwsException("InvalidActivationId", "Invalid Activation Ids " + value, 400);
@@ -1688,13 +1692,23 @@ public class SsmJsonHandler {
                         + "Member must satisfy regular expression pattern: " + INSTANCE_ID_PATTERN.pattern(), 400);
             }
         }
+        if ("AgentVersion".equals(key) && values.size() > 1) {
+            throw new AwsException("InvalidInstanceInformationFilterValue",
+                    "AgentVersion filter may contain only one value.", 400);
+        }
     }
 
     private static final Set<String> INSTANCE_FILTER_KEYS =
             Set.of("InstanceIds", "AgentVersion", "PingStatus", "PlatformTypes", "ResourceType");
     private static final Set<String> VALUELESS_INSTANCE_FILTER_KEYS =
             Set.of("IamRole", "ActivationIds", "AssociationStatus", "SourceIds", "SourceTypes");
-    private static final Set<String> INSTANCE_PLATFORM_TYPES = Set.of("Windows", "Linux", "MacOS");
+    private static final int INSTANCE_FILTER_MAX_VALUES = 100;
+    /** The keys whose values are a closed set, each in the order AWS lists them in its refusal. */
+    private static final Map<String, List<String>> INSTANCE_FILTER_VALUES = Map.of(
+            "PlatformTypes", List.of("Windows", "Linux", "MacOS"),
+            "PingStatus", List.of("Online", "ConnectionLost", "Inactive"),
+            "ResourceType", List.of("EC2Instance", "ManagedInstance"),
+            "AssociationStatus", List.of("Pending", "Success", "Failed"));
     private static final Pattern ACTIVATION_ID_PATTERN =
             Pattern.compile("^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$");
     private static final Pattern INSTANCE_ID_PATTERN = Pattern.compile("(^i-(\\w{8}|\\w{17})$)|(^mi-\\w{17}$)");

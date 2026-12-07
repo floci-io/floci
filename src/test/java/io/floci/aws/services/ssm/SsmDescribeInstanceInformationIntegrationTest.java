@@ -18,6 +18,7 @@ import software.amazon.awssdk.services.ssm.model.SsmException;
 import java.util.List;
 import java.util.UUID;
 import java.util.function.Consumer;
+import java.util.stream.IntStream;
 
 import static io.restassured.RestAssured.given;
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -102,7 +103,11 @@ class SsmDescribeInstanceInformationIntegrationTest {
         try (SsmClient ssm = AwsTestClients.create(SsmClient.builder(), ACCOUNT, Region.US_EAST_1)) {
             for (String key : List.of("IamRole", "ActivationIds", "AssociationStatus", "SourceIds", "SourceTypes",
                     "tag-key", "tag:Team")) {
-                String value = "ActivationIds".equals(key) ? "123e4567-e89b-12d3-a456-426614174000" : "x";
+                String value = switch (key) {
+                    case "ActivationIds" -> "123e4567-e89b-12d3-a456-426614174000";
+                    case "AssociationStatus" -> "Success";
+                    default -> "x";
+                };
                 assertEquals(List.of(), ids(ssm.describeInstanceInformation(r -> r.filters(filter(key, value)))), key);
             }
             assertRefused(ssm, "ValidationException", "NotARealKey filter Key is invalid.",
@@ -142,13 +147,41 @@ class SsmDescribeInstanceInformationIntegrationTest {
     void aMissingKeyOrValuesAndADuplicateKeyAreValidationErrors() {
         try (SsmClient ssm = AwsTestClients.create(SsmClient.builder(), ACCOUNT, Region.US_EAST_1)) {
             assertRefused(ssm, "ValidationException",
-                    "Value null at 'filters.1.member.key' failed to satisfy constraint: Member must not be null",
+                    "Value at 'filters.1.member.key' failed to satisfy constraint: Member must not be null",
                     r -> r.filters(InstanceInformationStringFilter.builder().values("x").build()));
             assertRefused(ssm, "ValidationException",
-                    "Value null at 'filters.1.member.values' failed to satisfy constraint: Member must not be null",
+                    "Value at 'filters.1.member.values' failed to satisfy constraint: Member must not be null",
                     r -> r.filters(InstanceInformationStringFilter.builder().key("PingStatus").build()));
             assertRefused(ssm, "ValidationException", "Cannot specify duplicate filter PingStatus",
                     r -> r.filters(filter("PingStatus", "Online"), filter("PingStatus", "ConnectionLost")));
+        }
+    }
+
+    @Test
+    void valuesAreCountedAndClosedSetsAndSingleValuedKeysAreEnforced() {
+        try (SsmClient ssm = AwsTestClients.create(SsmClient.builder(), ACCOUNT, Region.US_EAST_1)) {
+            assertRefused(ssm, "ValidationException",
+                    "Value at 'filters.1.member.values' failed to satisfy constraint: "
+                            + "Member must have length greater than or equal to 1",
+                    r -> r.filters(InstanceInformationStringFilter.builder().key("PingStatus")
+                            .values(List.of()).build()));
+            assertRefused(ssm, "ValidationException",
+                    "Value at 'filters.1.member.values' failed to satisfy constraint: "
+                            + "Member must have length less than or equal to 100",
+                    r -> r.filters(InstanceInformationStringFilter.builder().key("AgentVersion")
+                            .values(IntStream.range(0, 101).mapToObj(i -> "v" + i).toList()).build()));
+            assertRefused(ssm, "InvalidInstanceInformationFilterValue",
+                    "PingStatus filter is invalid, valid values are Online, ConnectionLost, Inactive",
+                    r -> r.filters(filter("PingStatus", "online")));
+            assertRefused(ssm, "InvalidInstanceInformationFilterValue",
+                    "ResourceType filter is invalid, valid values are EC2Instance, ManagedInstance",
+                    r -> r.filters(filter("ResourceType", "Lambda")));
+            assertRefused(ssm, "InvalidInstanceInformationFilterValue",
+                    "AssociationStatus filter is invalid, valid values are Pending, Success, Failed",
+                    r -> r.filters(filter("AssociationStatus", "Done")));
+            assertRefused(ssm, "InvalidInstanceInformationFilterValue",
+                    "AgentVersion filter may contain only one value.",
+                    r -> r.filters(filter("AgentVersion", "3.2.2172.0", "3.2.2173.0")));
         }
     }
 
