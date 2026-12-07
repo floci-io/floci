@@ -435,8 +435,9 @@ class SsmTest {
     @Test
     void serviceSettingIsAddressableByItsArn() {
         String settingId = "/ssm/parameter-store/high-throughput-enabled";
-        String arn = ssm.getServiceSetting(GetServiceSettingRequest.builder().settingId(settingId).build())
-                .serviceSetting().arn();
+        ServiceSetting original = ssm.getServiceSetting(GetServiceSettingRequest.builder().settingId(settingId).build())
+                .serviceSetting();
+        String arn = original.arn();
         assertThat(arn).endsWith(":servicesetting" + settingId);
         try {
             ssm.updateServiceSetting(UpdateServiceSettingRequest.builder()
@@ -449,7 +450,12 @@ class SsmTest {
             assertThat(setting.settingValue()).isEqualTo("true");
             assertThat(setting.status()).isEqualTo("Customized");
         } finally {
-            ssm.resetServiceSetting(ResetServiceSettingRequest.builder().settingId(arn).build());
+            if ("Customized".equals(original.status())) {
+                ssm.updateServiceSetting(UpdateServiceSettingRequest.builder()
+                        .settingId(settingId).settingValue(original.settingValue()).build());
+            } else {
+                ssm.resetServiceSetting(ResetServiceSettingRequest.builder().settingId(arn).build());
+            }
         }
     }
 }
