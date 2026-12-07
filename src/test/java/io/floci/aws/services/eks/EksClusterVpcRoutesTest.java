@@ -186,6 +186,43 @@ class EksClusterVpcRoutesTest {
                 manager.programmedVpcRoutes(peered));
     }
 
+    /**
+     * A setup abandoned (its container stopped, as when a replacement is rolled back) and the same container started
+     * again: the routes programmed before are of a namespace that is gone.
+     */
+    @Test
+    void routesProgrammedBeforeAnAbandonedSetupAreGoneOnceItsContainerStartsAgain() {
+        Cluster peered = startClusterWithArn();
+        tables(throughInstance("10.100.0.0/16"));
+        when(firewall.runInNamespace(anyString(), anyString(), anyInt()))
+                .thenReturn(result(0, "set the route to 10.100.0.0/16\n"));
+        manager.configureVpcRoutes(peered, CONTAINER_ID);
+        assertEquals(1, manager.programmedVpcRoutes(peered).orElseThrow().size());
+
+        manager.abandonGuestSetup(CONTAINER_ID, "its container was stopped");
+        assertEquals(Optional.empty(), manager.programmedVpcRoutes(peered), "abandoned");
+        // However often it starts again, no start takes the number of the one the routes were programmed after.
+        for (int start = 1; start <= 3; start++) {
+            manager.deferGuestSetup(CONTAINER_ID, true);
+            assertEquals(Optional.empty(), manager.programmedVpcRoutes(peered), "started again, " + start);
+        }
+    }
+
+    /** A run while the cluster has no container is recorded for none. */
+    @Test
+    void aRunWhileTheClusterHasNoContainerIsNotRecorded() {
+        Cluster peered = startClusterWithArn();
+        tables(throughInstance("10.100.0.0/16"));
+        when(firewall.runInNamespace(anyString(), anyString(), anyInt()))
+                .thenReturn(result(0, "set the route to 10.100.0.0/16\n"));
+        peered.setContainerId(null);
+
+        manager.configureVpcRoutes(peered, CONTAINER_ID);
+
+        peered.setContainerId(CONTAINER_ID);
+        assertEquals(Optional.empty(), manager.programmedVpcRoutes(peered));
+    }
+
     /** A late run for a container the cluster no longer runs in leaves the current container's record as it is. */
     @Test
     void aRunForAnotherContainerLeavesTheRecordOfTheCurrentOne() {

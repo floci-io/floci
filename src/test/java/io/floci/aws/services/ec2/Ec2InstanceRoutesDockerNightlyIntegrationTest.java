@@ -17,9 +17,8 @@ import org.junit.jupiter.api.condition.EnabledIfSystemProperty;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
-import java.util.Set;
 import java.util.UUID;
-import java.util.stream.Collectors;
+import java.util.stream.Stream;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 
@@ -123,8 +122,8 @@ class Ec2InstanceRoutesDockerNightlyIntegrationTest {
         ContainerExec.Result kept = firewall.runInNamespace(namespaceOwner, VpcRoutes.script(due, FLOCI), 60);
         assertEquals(0, kept.exitCode(), kept.summary());
         // Its stdout and stderr lines, in either order.
-        assertEquals(Set.of("kept the route to 10.98.0.0/16 that is not Floci's", "set the route to 192.0.2.7/32"),
-                kept.stdout().trim().lines().collect(Collectors.toSet()));
+        assertEquals(Stream.of("kept the route to 10.98.0.0/16 that is not Floci's", "set the route to 192.0.2.7/32")
+                .sorted().toList(), kept.stdout().trim().lines().sorted().toList());
         assertEquals(List.of(due.get(1)), VpcRoutes.setBy(due, kept.stdout()));
         assertEquals("192.0.2.7 via " + gateway + " dev eth0", flociRoutes(namespaceOwner));
 
@@ -148,9 +147,10 @@ class Ec2InstanceRoutesDockerNightlyIntegrationTest {
                 new VpcRoutes.Entry(defaultGateway + "/32", gateway, "i-target"),
                 new VpcRoutes.Entry("10.99.0.0/16", gateway, "i-target")), FLOCI), 60);
         assertEquals(0, guarded.exitCode(), guarded.summary());
-        assertEquals(Set.of("left out the route to 192.0.2.0/24: it covers an address the namespace reaches Floci at",
+        assertEquals(Stream.of("left out the route to 192.0.2.0/24: it covers an address the namespace reaches Floci at",
                 "left out the route to " + defaultGateway + "/32: it covers an address the namespace reaches Floci at",
-                "set the route to 10.99.0.0/16"), guarded.stdout().trim().lines().collect(Collectors.toSet()));
+                "set the route to 10.99.0.0/16").sorted().toList(),
+                guarded.stdout().trim().lines().sorted().toList());
         assertEquals("10.99.0.0/16 via " + gateway + " dev eth0", flociRoutes(namespaceOwner));
 
         // Failing closed drops the routes through a gateway, keeps the blackholes, which only drop traffic, and sets

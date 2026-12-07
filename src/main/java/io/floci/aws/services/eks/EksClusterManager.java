@@ -337,12 +337,16 @@ public class EksClusterManager
     private final Map<String, Boolean> routedClusters = new ConcurrentHashMap<>();
     /**
      * By cluster: the routes its node's namespace holds from Floci's last programming that succeeded, the container
-     * it ran in and how many times that container had started then ({@link #containerStarts}). Dropped when a
-     * programming starts; one made before its container started again is of a namespace that is gone.
+     * it ran in and that container's last start then ({@link #containerStarts}). Dropped when a programming starts;
+     * one made before its container started again is of a namespace that is gone.
      */
     private final Map<String, ProgrammedRoutes> programmedRoutes = new ConcurrentHashMap<>();
-    /** By container: how many times it has started again ({@link #deferGuestSetup}), each with a fresh namespace. */
+    /**
+     * By container: its last start ({@link #deferGuestSetup}), each with a fresh namespace, numbered from
+     * {@link #containerStartNumbers}, so a start never takes the number of an earlier one, even once forgotten.
+     */
     private final Map<String, Long> containerStarts = new ConcurrentHashMap<>();
+    private final AtomicLong containerStartNumbers = new AtomicLong();
 
     private record ProgrammedRoutes(String containerId, long starts, List<EksVpcRouteProgramming.VpcRouteEntry> routes) {}
     private static final String ROUTES_FOUND_MARK = "--floci-routes--";
@@ -1532,7 +1536,7 @@ public class EksClusterManager
     /** Holds a container's guest setup until its API server answers, which {@link #isReady} checks. */
     void deferGuestSetup(String containerId, boolean logsFromNow) {
         // A container started again has a fresh namespace: none of the routes programmed in it before.
-        containerStarts.merge(containerId, 1L, Long::sum);
+        containerStarts.put(containerId, containerStartNumbers.incrementAndGet());
         GuestSetup previous = pendingGuestSetups.put(containerId, new GuestSetup(logsFromNow));
         if (previous != null) {
             abandon(previous, "its container was started again");

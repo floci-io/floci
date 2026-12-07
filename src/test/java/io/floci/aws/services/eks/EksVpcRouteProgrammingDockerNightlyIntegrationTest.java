@@ -15,9 +15,8 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.condition.EnabledIfSystemProperty;
 
 import java.util.List;
-import java.util.Set;
 import java.util.UUID;
-import java.util.stream.Collectors;
+import java.util.stream.Stream;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 
@@ -68,8 +67,9 @@ class EksVpcRouteProgrammingDockerNightlyIntegrationTest {
                     List.of("10.123.0.0/16", "10.124.0.0/16", "192.0.2.0/24"), FLOCI), 60);
             assertEquals(0, programmed.exitCode(), programmed.summary());
             // Its stdout and stderr lines, in either order.
-            assertEquals(Set.of("left out the route to 192.0.2.0/24: it covers an address the namespace reaches Floci at",
-                    "set the route to 10.124.0.0/16"), programmed.stdout().trim().lines().collect(Collectors.toSet()));
+            assertEquals(Stream.of("left out the route to 192.0.2.0/24: it covers an address the namespace reaches Floci at",
+                    "set the route to 10.124.0.0/16").sorted().toList(),
+                programmed.stdout().trim().lines().sorted().toList());
             // What Floci records the node holds: the route set, not the one left out.
             assertEquals(List.of(EksVpcRouteProgramming.scriptEntries(due).get(0)),
                     VpcRoutes.setBy(EksVpcRouteProgramming.scriptEntries(due), programmed.stdout()));
