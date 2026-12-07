@@ -293,7 +293,7 @@ row_notes:
     `Ref` returns the AppConfig ID of each. See [AppConfig](appconfig.md#cloudformation) for updates
     and replacement.
   AWS::AppSync: >-
-    `Ref` on `GraphQLApi` and `ApiKey` returns the id where AWS returns the ARN. See
+    `Ref` on `GraphQLApi` and `ApiKey` returns the ARN, as on AWS. See
     [AppSync](appsync.md#cloudformation) for `Ref` and `Fn::GetAtt` compared with AWS.
   AWS::Lambda: >-
     Inline `ZipFile` packages include the `cfn-response` (Node.js) / `cfnresponse` (Python) module
