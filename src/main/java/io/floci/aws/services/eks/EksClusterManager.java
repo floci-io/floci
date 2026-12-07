@@ -1547,8 +1547,9 @@ public class EksClusterManager
     }
 
     /**
-     * A container that failed to start or to be adopted, exited, or is being stopped is one no programming is
-     * recorded for any more: what its namespace held is gone. A start numbers it again ({@link #deferGuestSetup}).
+     * A container that failed to start or to be adopted, exited, or was stopped by a delete that then failed is one
+     * no programming is recorded for any more: what its namespace held is gone. A start numbers it again
+     * ({@link #deferGuestSetup}).
      */
     void forgetContainerStart(String containerId) {
         if (containerId != null) {
@@ -1734,14 +1735,18 @@ public class EksClusterManager
         // Strict: a container Docker could not remove may still be running and publishing the
         // port, so the delete fails and keeps the cluster record, its metadata endpoint, log
         // handle and port reservation; a retried delete releases them once the container is gone.
-        flociStoppedNodeContainers.add(cluster.getContainerId());
-        forgetContainerStart(cluster.getContainerId());
+        String containerId = cluster.getContainerId();
+        flociStoppedNodeContainers.add(containerId);
         try {
-            lifecycleManager.stopAndRemoveStrict(cluster.getContainerId(), logStream, 5, true);
+            lifecycleManager.stopAndRemoveStrict(containerId, logStream, 5, true);
         } catch (RuntimeException e) {
-            // The routes programmed before are stale either way; one programmed from now on counts if the node
-            // still runs, and can't be set in one that stopped.
-            numberContainerStart(cluster.getContainerId());
+            if (lifecycleManager.probeContainer(containerId) == ContainerLiveness.RUNNING) {
+                // The delete failed before the stop: the node runs on with its routes, and its exits are its own.
+                flociStoppedNodeContainers.remove(containerId);
+            } else {
+                // Stopped, or Docker can't say: none of the routes programmed in it are known to be there.
+                forgetContainerStart(containerId);
+            }
             throw e;
         }
         releaseClusterVpcLease(cluster, resourceName);
