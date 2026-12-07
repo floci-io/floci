@@ -79,9 +79,11 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.PrimitiveIterator;
+import java.util.Queue;
 import java.util.Set;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.ConcurrentLinkedQueue;
 import java.util.concurrent.Executor;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
@@ -205,6 +207,13 @@ public class EmrService implements Resettable, StoredResourceArns, ContainerTear
     private final SessionServers sessionServers;
     private final SessionOwner sessionOwner = new SessionOwner();
     private final IamService iamService;
+    // Attaches the instance groups' automatic scaling policies through Application Auto Scaling and CloudWatch, and
+    // whose to put in line. Attaching one takes Application Auto Scaling's lock of the group's target, which its alarm
+    // actions hold as they call this service, so it runs only where events are delivered: never in a call, nor
+    // holding this service.
+    private final EmrAutomaticScaling automaticScaling;
+    private final Queue<ScalingCheck> scalingChecks = new ConcurrentLinkedQueue<>();
+    private final Object[] scalingLocks = new Object[64];
     // Where a step's driver runs: image-template, with the release label for %s, and docker-network; null when
     // not set.
     private final String imageTemplate;
@@ -391,7 +400,8 @@ public class EmrService implements Resettable, StoredResourceArns, ContainerTear
     public EmrService(StorageFactory storageFactory, EmulatorConfig config, RegionResolver regionResolver,
                       EmrEventPublisher eventPublisher, EmrServerlessSparkRunner sparkRunner,
                       EmrBootstrapRunner bootstrapRunner, EmrClusterStorage clusterStorage,
-                      EmrReleaseImages releaseImages, IamService iamService, SparkConnectProxy proxy) {
+                      EmrReleaseImages releaseImages, IamService iamService, SparkConnectProxy proxy,
+                      EmrAutomaticScaling automaticScaling) {
         this(storageFactory, config, regionResolver, eventPublisher, Clock.systemUTC(),
                 Wakeups.timer(Clock.systemUTC()),
                 RUNNER_DOCKER.equalsIgnoreCase(config.services().emr().runnerMode()) ? sparkRunner : null,
@@ -404,30 +414,35 @@ public class EmrService implements Resettable, StoredResourceArns, ContainerTear
                         RUNNER_DOCKER.equalsIgnoreCase(config.services().emr().runnerMode()) ? sparkRunner : null,
                         Executors.newCachedThreadPool(Thread.ofPlatform().daemon().name("emr-session-", 0).factory()),
                         SessionServers.checkThread("emr-session-checks"), SessionServers.sparkConnectProbe(proxy),
-                        Clock.systemUTC()));
+                        Clock.systemUTC()), automaticScaling);
     }
 
     EmrService(StorageFactory storageFactory, EmulatorConfig config, RegionResolver regionResolver,
-               EmrEventPublisher eventPublisher, Clock clock, Wakeups wakeups) {
+               EmrEventPublisher eventPublisher, Clock clock, Wakeups wakeups, EmrAutomaticScaling automaticScaling) {
         this(storageFactory, config, regionResolver, eventPublisher, clock, wakeups, null, null, null, null,
-                Runnable::run, null);
+                Runnable::run, null, automaticScaling);
     }
 
     EmrService(StorageFactory storageFactory, EmulatorConfig config, RegionResolver regionResolver,
                EmrEventPublisher eventPublisher, Clock clock, Wakeups wakeups, SparkJobRunner sparkRunner,
                BootstrapRunner bootstrapRunner, ClusterStorage clusterStorage, ReleaseImages releaseImages,
-               Executor stepExecutor, IamService iamService) {
+               Executor stepExecutor, IamService iamService, EmrAutomaticScaling automaticScaling) {
         this(storageFactory, config, regionResolver, eventPublisher, clock, wakeups, sparkRunner, bootstrapRunner,
                 clusterStorage, releaseImages, stepExecutor, iamService,
                 new SessionServers(SessionServers.Kind.SPARK_CONNECT, sparkRunner, stepExecutor, null,
-                        (host, port) -> "not probed", clock));
+                        (host, port) -> "not probed", clock), automaticScaling);
     }
 
     EmrService(StorageFactory storageFactory, EmulatorConfig config, RegionResolver regionResolver,
                EmrEventPublisher eventPublisher, Clock clock, Wakeups wakeups, SparkJobRunner sparkRunner,
                BootstrapRunner bootstrapRunner, ClusterStorage clusterStorage, ReleaseImages releaseImages,
-               Executor stepExecutor, IamService iamService, SessionServers sessionServers) {
+               Executor stepExecutor, IamService iamService, SessionServers sessionServers,
+               EmrAutomaticScaling automaticScaling) {
         this.sessionServers = sessionServers;
+        this.automaticScaling = Objects.requireNonNull(automaticScaling, "automaticScaling");
+        for (int i = 0; i < scalingLocks.length; i++) {
+            scalingLocks[i] = new Object();
+        }
         this.clusterStore = storageFactory.create("emr", "emr-clusters.json",
                 new TypeReference<Map<String, EmrCluster>>() {});
         this.sessionStore = storageFactory.create("emr", "emr-sessions.json",
@@ -538,6 +553,11 @@ public class EmrService implements Resettable, StoredResourceArns, ContainerTear
             }
             if (!EmrClusterLifecycle.isTerminated(cluster.getState())) {
                 clustersUp.add(cluster.getId());
+            } else {
+                // What its groups' policies attached may outlive it, where the process ended before taking it down.
+                cluster.getInstanceGroups().stream().filter(group -> group.getAutoScalingPolicy() != null)
+                        .forEach(group -> scalingChecks.add(new ScalingCheck(entry.accountId(), regionOf(cluster),
+                                cluster.getId(), group.getId())));
             }
         }
         Set<String> histories = historiesKept();
@@ -549,6 +569,7 @@ public class EmrService implements Resettable, StoredResourceArns, ContainerTear
             clusterStorage.removeHistoriesBut(histories);
         }
         wakeAtStart.forEach(Runnable::run);
+        deliverQueuedScaling();
     }
 
     // A normal-scoped bean is built on first use, so without this a cluster left mid-change by a restart
@@ -681,6 +702,7 @@ public class EmrService implements Resettable, StoredResourceArns, ContainerTear
             // Their states and what runs of them follow the cluster's, from its start (see EmrClusterLifecycle).
             for (EmrInstanceGroup g : cluster.getInstanceGroups()) {
                 g.setId("ig-" + randomId(13));
+                resolveAutoScalingPolicy(g, id);
             }
             for (EmrInstanceFleet f : cluster.getInstanceFleets()) {
                 f.setId("if-" + randomId(13));
@@ -692,6 +714,7 @@ public class EmrService implements Resettable, StoredResourceArns, ContainerTear
                 cluster.setAutoTerminationSince(cluster.getCreationDateTime());
             }
             store(cluster);
+            queueScalingChecks(cluster);
             return cluster;
         });
     }
@@ -1929,7 +1952,9 @@ public class EmrService implements Resettable, StoredResourceArns, ContainerTear
             List<String> ids = new ArrayList<>();
             for (EmrInstanceGroup group : groups) {
                 addGroup(cluster, group);
+                resolveAutoScalingPolicy(group, clusterId);
                 ids.add(group.getId());
+                queueScalingCheck(cluster, group);
             }
             clusterStore.put(clusterId, cluster);
             resizeNodes(cluster);
@@ -2823,8 +2848,9 @@ public class EmrService implements Resettable, StoredResourceArns, ContainerTear
             rejectShutDownCluster(cluster, EmrService::jobFlowShutDownValidation);
             EmrInstanceGroup group = requireInstanceGroup(cluster, instanceGroupId);
             validateAutoScalingPolicy(policy, group.getInstanceGroupType());
-            group.setAutoScalingPolicy(policy.toString());
+            group.setAutoScalingPolicy(EmrAutomaticScaling.resolved(policy, clusterId).toString());
             clusterStore.put(clusterId, cluster);
+            queueScalingCheck(cluster, group);
             return group;
         });
     }
@@ -2833,8 +2859,10 @@ public class EmrService implements Resettable, StoredResourceArns, ContainerTear
         run(() -> {
             EmrCluster cluster = requireCluster(clusterId);
             rejectShutDownCluster(cluster, EmrService::jobFlowShutDownValidation);
-            requireInstanceGroup(cluster, instanceGroupId).setAutoScalingPolicy(null);
+            EmrInstanceGroup group = requireInstanceGroup(cluster, instanceGroupId);
+            group.setAutoScalingPolicy(null);
             clusterStore.put(clusterId, cluster);
+            queueScalingCheck(cluster, group);
         });
     }
 
@@ -2969,10 +2997,63 @@ public class EmrService implements Resettable, StoredResourceArns, ContainerTear
         if (!rules.isArray() || rules.isEmpty()) {
             throw invalid("AutoScalingPolicy.Rules must contain at least one rule.");
         }
+        Set<String> names = new HashSet<>();
         for (JsonNode rule : rules) {
             if (JsonNodes.asText(rule.path("Name"), "").isEmpty() || !rule.path("Action").isObject() || !rule.path("Trigger").isObject()) {
                 throw invalid("Each scaling rule needs a Name, an Action and a Trigger.");
             }
+            String name = JsonNodes.asText(rule.path("Name"), "");
+            // "Rule names must be unique within a scaling policy."
+            if (!names.add(name)) {
+                throw invalid("Scaling rule " + name + " is named twice; rule names must be unique within a policy.");
+            }
+            validateScalingRule(name, rule);
+        }
+    }
+
+    /**
+     * What a rule needs for its alarm and its scaling to be made: the members the model requires, each enum one of its
+     * values, periods of at least a second and no cooldown below none, as CloudWatch and Application Auto Scaling take
+     * them, and a name its alarm's can be made of (see {@link EmrAutomaticScaling#MAX_RULE_NAME}). No source gives
+     * AWS's answer to a rule without them, so the wording is Floci's.
+     */
+    private static void validateScalingRule(String name, JsonNode rule) {
+        if (name.length() > EmrAutomaticScaling.MAX_RULE_NAME) {
+            throw invalid("Scaling rule " + name + " has a name longer than " + EmrAutomaticScaling.MAX_RULE_NAME
+                    + " characters.");
+        }
+        JsonNode action = rule.path("Action").path("SimpleScalingPolicyConfiguration");
+        if (!action.path("ScalingAdjustment").isInt()) {
+            throw invalid("Scaling rule " + name + " needs an Action.SimpleScalingPolicyConfiguration with a"
+                    + " ScalingAdjustment.");
+        }
+        if (action.has("CoolDown") && !(action.path("CoolDown").isInt() && action.path("CoolDown").intValue() >= 0)) {
+            throw invalid("Scaling rule " + name + " has a CoolDown that is not a whole number of seconds from 0.");
+        }
+        if (action.has("AdjustmentType")
+                && !EmrAutomaticScaling.isAdjustmentType(JsonNodes.asText(action.path("AdjustmentType"), ""))) {
+            throw invalid("Scaling rule " + name + " has an AdjustmentType that is not CHANGE_IN_CAPACITY,"
+                    + " PERCENT_CHANGE_IN_CAPACITY or EXACT_CAPACITY.");
+        }
+        JsonNode alarm = rule.path("Trigger").path("CloudWatchAlarmDefinition");
+        if (!EmrAutomaticScaling.isComparison(JsonNodes.asText(alarm.path("ComparisonOperator"), ""))
+                || JsonNodes.asText(alarm.path("MetricName"), "").isEmpty() || !alarm.path("Period").isInt()
+                || !alarm.path("Threshold").isNumber()) {
+            throw invalid("Scaling rule " + name + " needs a Trigger.CloudWatchAlarmDefinition with a"
+                    + " ComparisonOperator, a MetricName, a Period and a Threshold.");
+        }
+        if (alarm.path("Period").intValue() < 1
+                || alarm.has("EvaluationPeriods") && !(alarm.path("EvaluationPeriods").isInt()
+                        && alarm.path("EvaluationPeriods").intValue() >= 1)) {
+            throw invalid("Scaling rule " + name + " has a Period or EvaluationPeriods that is not a whole number"
+                    + " from 1.");
+        }
+        if (alarm.has("Statistic") && !EmrAutomaticScaling.isStatistic(JsonNodes.asText(alarm.path("Statistic"), ""))) {
+            throw invalid("Scaling rule " + name + " has a Statistic that is not SAMPLE_COUNT, AVERAGE, SUM, MINIMUM"
+                    + " or MAXIMUM.");
+        }
+        if (alarm.has("Unit") && !EmrAutomaticScaling.UNITS.contains(JsonNodes.asText(alarm.path("Unit"), ""))) {
+            throw invalid("Scaling rule " + name + " has a Unit that is not one of the CloudWatch units.");
         }
     }
 
@@ -3228,6 +3309,7 @@ public class EmrService implements Resettable, StoredResourceArns, ContainerTear
             }
         } finally {
             eventPublisher.publishQueued();
+            deliverQueuedScaling();
         }
     }
 
@@ -3236,6 +3318,75 @@ public class EmrService implements Resettable, StoredResourceArns, ContainerTear
             body.run();
             return null;
         });
+    }
+
+    /** An instance group whose automatic scaling is to be put in line with what is stored, in its account. */
+    private record ScalingCheck(String accountId, String region, String clusterId, String groupId) { }
+
+    // A policy given with its group as the cluster or the group is created names the cluster as a put one does.
+    private static void resolveAutoScalingPolicy(EmrInstanceGroup group, String clusterId) {
+        if (group.getAutoScalingPolicy() != null) {
+            group.setAutoScalingPolicy(EmrAutomaticScaling.resolved(
+                    SNAPSHOT_MAPPER.readTree(group.getAutoScalingPolicy()), clusterId).toString());
+        }
+    }
+
+    private void queueScalingCheck(EmrCluster cluster, EmrInstanceGroup group) {
+        scalingChecks.add(new ScalingCheck(regionResolver.getAccountId(), regionOf(cluster), cluster.getId(),
+                group.getId()));
+    }
+
+    // Each of the cluster's groups with an automatic scaling policy.
+    private void queueScalingChecks(EmrCluster cluster) {
+        cluster.getInstanceGroups().stream().filter(group -> group.getAutoScalingPolicy() != null)
+                .forEach(group -> queueScalingCheck(cluster, group));
+    }
+
+    // The queued checks go where events are delivered, off the calling thread: an alarm action's resize calls this
+    // service holding the lock of its target, which attaching takes.
+    private void deliverQueuedScaling() {
+        if (!scalingChecks.isEmpty()) {
+            wakeups.deliver(this::checkQueuedScaling);
+        }
+    }
+
+    /**
+     * Puts the queued groups' automatic scaling in line with what is stored, each in its account. Two checks of one
+     * group wait for each other, and each reads the group as it is then, so the last leaves what was stored last
+     * whatever the order they ran in.
+     */
+    private void checkQueuedScaling() {
+        ScalingCheck check;
+        while ((check = scalingChecks.poll()) != null) {
+            ScalingCheck queued = check;
+            try {
+                RequestScopes.runAs(queued.accountId(), queued.region(), () -> alignScaling(queued));
+            } catch (RuntimeException e) {
+                LOG.warnv(e, "EMR could not attach or detach the automatic scaling policy of instance group {0} of"
+                        + " cluster {1} in account {2}", queued.groupId(), queued.clusterId(), queued.accountId());
+            }
+        }
+    }
+
+    // Reads the group's policy, none once its cluster has ended, and attaches it in place of what is attached.
+    private void alignScaling(ScalingCheck check) {
+        Object lock = scalingLocks[Math.floorMod(Objects.hash(check.accountId(), check.clusterId(), check.groupId()),
+                scalingLocks.length)];
+        synchronized (lock) {
+            JsonNode policy;
+            String role;
+            synchronized (this) {
+                EmrCluster cluster = findCluster(check.clusterId()).orElse(null);
+                String stored = cluster == null || EmrClusterLifecycle.isTerminated(cluster.getState()) ? null
+                        : cluster.getInstanceGroups().stream().filter(group -> check.groupId().equals(group.getId()))
+                        .map(EmrInstanceGroup::getAutoScalingPolicy).filter(Objects::nonNull).findFirst()
+                        .orElse(null);
+                policy = stored == null ? null : SNAPSHOT_MAPPER.readTree(stored);
+                role = cluster == null ? null : cluster.getAutoScalingRole();
+            }
+            eventPublisher.publishQueued();
+            automaticScaling.align(check.clusterId(), check.groupId(), policy, role, check.region());
+        }
     }
 
     /**
@@ -3252,7 +3403,7 @@ public class EmrService implements Resettable, StoredResourceArns, ContainerTear
      */
     private EmrCluster settle(EmrCluster cluster) {
         boolean interrupted = failInterruptedSteps(cluster) | failInterruptedBootstrap(cluster);
-        boolean changed = lifecycle.advance(cluster, now(), regionOf(cluster)) || interrupted;
+        boolean changed = advance(cluster) || interrupted;
         if (changed) {
             clusterStore.put(cluster.getId(), cluster);
         }
@@ -5142,10 +5293,23 @@ public class EmrService implements Resettable, StoredResourceArns, ContainerTear
 
     /** Stores a cluster a call changed, once every change that falls due by now is made. */
     private void store(EmrCluster cluster) {
-        lifecycle.advance(cluster, now(), regionOf(cluster));
+        advance(cluster);
         releaseEnded(cluster);
         clusterStore.put(cluster.getId(), cluster);
         wakeForNextChange(cluster);
+    }
+
+    /**
+     * Makes every change of the cluster that falls due by now, and whether there was one. What its groups' automatic
+     * scaling policies attached goes once it has ended.
+     */
+    private boolean advance(EmrCluster cluster) {
+        boolean endedBefore = EmrClusterLifecycle.isTerminated(cluster.getState());
+        boolean changed = lifecycle.advance(cluster, now(), regionOf(cluster));
+        if (!endedBefore && EmrClusterLifecycle.isTerminated(cluster.getState())) {
+            queueScalingChecks(cluster);
+        }
+        return changed;
     }
 
     private void wakeForNextChange(EmrCluster cluster) {
@@ -5528,6 +5692,7 @@ public class EmrService implements Resettable, StoredResourceArns, ContainerTear
                 LOG.warnv(e, "EMR could not bring cluster {0} up to date", id);
             }
             wakeups.deliver(eventPublisher::publishQueued);
+            deliverQueuedScaling();
         });
     }
 

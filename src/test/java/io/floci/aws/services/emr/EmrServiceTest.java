@@ -39,6 +39,15 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.ArgumentMatchers.isNull;
+import static org.mockito.Mockito.doAnswer;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.times;
+import static org.mockito.Mockito.verify;
 
 /**
  * The timed lifecycle: the durations {@code cluster-startup-delay-seconds}, {@code step-duration-seconds}
@@ -53,8 +62,12 @@ class EmrServiceTest {
     private static final String MANAGED_SCALING =
             "{\"ComputeLimits\":{\"UnitType\":\"Instances\",\"MinimumCapacityUnits\":1,\"MaximumCapacityUnits\":5}}";
     private static final String AUTO_TERMINATION = "{\"IdleTimeout\":3600}";
-    private static final String AUTO_SCALING = "{\"Constraints\":{\"MinCapacity\":1,\"MaxCapacity\":4},"
-            + "\"Rules\":[{\"Name\":\"scale-out\",\"Action\":{},\"Trigger\":{}}]}";
+    private static final String AUTO_SCALING = """
+            {"Constraints":{"MinCapacity":1,"MaxCapacity":4},"Rules":[{"Name":"scale-out",
+             "Action":{"SimpleScalingPolicyConfiguration":{"ScalingAdjustment":1}},
+             "Trigger":{"CloudWatchAlarmDefinition":{"ComparisonOperator":"LESS_THAN",
+              "MetricName":"YARNMemoryAvailablePercentage","Period":300,"Threshold":15,
+              "Dimensions":[{"Key":"JobFlowId","Value":"%s"}]}}}]}""";
     private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
 
     /**
@@ -714,7 +727,7 @@ class EmrServiceTest {
         String groupId = cluster.getInstanceGroups().get(0).getId();
         service.putManagedScalingPolicy(id, json(MANAGED_SCALING));
         service.putAutoTerminationPolicy(id, json(AUTO_TERMINATION));
-        service.putAutoScalingPolicy(id, groupId, json(AUTO_SCALING));
+        service.putAutoScalingPolicy(id, groupId, json(AUTO_SCALING.formatted("${emr.clusterId}")));
         service.terminateJobFlows(List.of(id));
         EmrCluster before = service.describeCluster(id);
         List<Executable> changes = List.of(
@@ -726,7 +739,7 @@ class EmrServiceTest {
                 () -> service.removeManagedScalingPolicy(id),
                 () -> service.putAutoTerminationPolicy(id, json(AUTO_TERMINATION)),
                 () -> service.removeAutoTerminationPolicy(id),
-                () -> service.putAutoScalingPolicy(id, groupId, json(AUTO_SCALING)),
+                () -> service.putAutoScalingPolicy(id, groupId, json(AUTO_SCALING.formatted("${emr.clusterId}"))),
                 () -> service.removeAutoScalingPolicy(id, groupId));
 
         AwsException modifying = assertThrows(AwsException.class, () -> service.modifyCluster(id, 4));
@@ -749,7 +762,8 @@ class EmrServiceTest {
         assertEquals(before.isUnhealthyNodeReplacement(), after.isUnhealthyNodeReplacement());
         assertEquals(json(MANAGED_SCALING).toString(), after.getManagedScalingPolicy());
         assertEquals(json(AUTO_TERMINATION).toString(), after.getAutoTerminationPolicy());
-        assertEquals(json(AUTO_SCALING).toString(), after.getInstanceGroups().get(0).getAutoScalingPolicy());
+        assertEquals(json(AUTO_SCALING.formatted(id)).toString(),
+                after.getInstanceGroups().get(0).getAutoScalingPolicy());
     }
 
     @Test
@@ -976,6 +990,207 @@ class EmrServiceTest {
         assertEquals("An instance fleet may only be modified when the cluster is running or waiting.",
                 refused.getMessage());
         assertEquals(Map.of("ErrorCode", "MODIFY_INSTANCE_FLEET_OF_RUNNING_JOBFLOW_ONLY"), refused.getExtendedData());
+    }
+
+    /**
+     * A put policy is stored naming its cluster where it says ${emr.clusterId}, and attached where events are
+     * delivered, with the cluster's AutoScalingRole; removing it takes down what it attached.
+     */
+    @Test
+    void aPutPolicyIsStoredNamingItsClusterAndAttachedWhereEventsAreDelivered() {
+        EmrServiceFixture fixture = new EmrServiceFixture(0, 0, 30);
+        EmrAutomaticScaling scaling = attachingOutsideTheService(fixture);
+        EmrService service = fixture.withAutomaticScaling(scaling);
+        EmrCluster withGroup = cluster("scaled", true);
+        withGroup.setAutoScalingRole("EMR_AutoScaling_DefaultRole");
+        withGroup.getInstanceGroups().add(group("CORE", 2));
+        EmrCluster cluster = service.runJobFlow(withGroup, REGION);
+        String id = cluster.getId();
+        String groupId = cluster.getInstanceGroups().get(0).getId();
+
+        service.putAutoScalingPolicy(id, groupId, json(AUTO_SCALING.formatted("${emr.clusterId}")));
+        fixture.deliver();
+
+        JsonNode resolved = json(AUTO_SCALING.formatted(id));
+        assertEquals(resolved.toString(),
+                service.describeCluster(id).getInstanceGroups().get(0).getAutoScalingPolicy());
+        verify(scaling).align(id, groupId, resolved, "EMR_AutoScaling_DefaultRole", REGION);
+
+        service.removeAutoScalingPolicy(id, groupId);
+        fixture.deliver();
+
+        verify(scaling).align(id, groupId, null, "EMR_AutoScaling_DefaultRole", REGION);
+    }
+
+    /** A policy given with its group, as the cluster is created or the group added, is attached as a put one is. */
+    @Test
+    void aPolicyGivenWithItsGroupIsAttachedAsTheClusterOrTheGroupIsCreated() {
+        EmrServiceFixture fixture = new EmrServiceFixture(0, 0, 30);
+        EmrAutomaticScaling scaling = attachingOutsideTheService(fixture);
+        EmrService service = fixture.withAutomaticScaling(scaling);
+        EmrCluster withGroup = cluster("scaled", true);
+        EmrInstanceGroup core = group("CORE", 2);
+        core.setAutoScalingPolicy(AUTO_SCALING.formatted("${emr.clusterId}"));
+        withGroup.getInstanceGroups().addAll(List.of(group("MASTER", 1), core));
+
+        EmrCluster cluster = service.runJobFlow(withGroup, REGION);
+        String id = cluster.getId();
+        EmrInstanceGroup task = group("TASK", 1);
+        task.setAutoScalingPolicy(AUTO_SCALING.formatted("${emr.clusterId}"));
+        String taskId = service.addInstanceGroups(id, List.of(task)).getFirst();
+        fixture.deliver();
+
+        JsonNode resolved = json(AUTO_SCALING.formatted(id));
+        verify(scaling).align(id, cluster.getInstanceGroups().get(1).getId(), resolved, null, REGION);
+        verify(scaling).align(id, taskId, resolved, null, REGION);
+        verify(scaling, times(2)).align(eq(id), anyString(), any(), isNull(), eq(REGION));
+    }
+
+    /** What a group's policy attached goes once its cluster has ended, and only then. */
+    @Test
+    void aClusterThatEndsTakesDownWhatItsGroupsPoliciesAttached() {
+        EmrServiceFixture fixture = new EmrServiceFixture(0, 0, 30);
+        EmrAutomaticScaling scaling = attachingOutsideTheService(fixture);
+        EmrService service = fixture.withAutomaticScaling(scaling);
+        EmrCluster cluster = service.runJobFlow(scaledCluster(), REGION);
+        String id = cluster.getId();
+        String groupId = cluster.getInstanceGroups().get(0).getId();
+        fixture.deliver();
+        service.terminateJobFlows(List.of(id));
+        fixture.pass(Duration.ofSeconds(29));
+
+        verify(scaling, never()).align(id, groupId, null, null, REGION);
+
+        fixture.pass(Duration.ofSeconds(1));
+
+        assertEquals("TERMINATED", service.describeCluster(id).getState());
+        verify(scaling).align(id, groupId, null, null, REGION);
+    }
+
+    /** A cluster that ends as it is terminated, with no time to shut down, takes down what its policies attached. */
+    @Test
+    void aClusterThatEndsAtOnceTakesDownWhatItsGroupsPoliciesAttached() {
+        EmrServiceFixture fixture = new EmrServiceFixture();
+        EmrAutomaticScaling scaling = attachingOutsideTheService(fixture);
+        EmrService service = fixture.withAutomaticScaling(scaling);
+        EmrCluster cluster = service.runJobFlow(scaledCluster(), REGION);
+        String id = cluster.getId();
+        fixture.deliver();
+
+        service.terminateJobFlows(List.of(id));
+        fixture.deliver();
+
+        verify(scaling).align(id, cluster.getInstanceGroups().get(0).getId(), null, null, REGION);
+    }
+
+    /**
+     * An alarm action's resize, which calls EMR holding Application Auto Scaling's lock of its target, attaches
+     * nothing on its thread, though a policy waits to be attached: attaching takes that lock, so it waits for delivery.
+     */
+    @Test
+    void anAlarmActionsResizeAttachesNothingOnItsThread() {
+        EmrServiceFixture fixture = new EmrServiceFixture();
+        EmrAutomaticScaling scaling = attachingOutsideTheService(fixture);
+        EmrService service = fixture.withAutomaticScaling(scaling);
+        EmrCluster withGroup = cluster("scaled", true);
+        withGroup.getInstanceGroups().add(group("CORE", 2));
+        EmrCluster cluster = service.runJobFlow(withGroup, REGION);
+        String id = cluster.getId();
+        String groupId = cluster.getInstanceGroups().get(0).getId();
+        service.putAutoScalingPolicy(id, groupId, json(AUTO_SCALING.formatted(id)));
+        Object targetLock = new Object();
+
+        synchronized (targetLock) {
+            service.describeCluster(id);
+            service.modifyInstanceGroups(id, REGION,
+                    List.of(new EmrService.InstanceGroupModification(groupId, 3, null, null)));
+        }
+
+        verify(scaling, never()).align(anyString(), anyString(), any(), any(), anyString());
+        fixture.deliver();
+        verify(scaling).align(id, groupId, json(AUTO_SCALING.formatted(id)), null, REGION);
+    }
+
+    /**
+     * A cluster that ended before Floci stopped, while what its policies attached was yet to be taken down, has it
+     * taken down once Floci starts again; a cluster still up keeps what it has.
+     */
+    @Test
+    void aClusterThatEndedBeforeARestartHasWhatItsPoliciesAttachedTakenDownOnStart() {
+        EmrServiceFixture fixture = new EmrServiceFixture();
+        EmrCluster ended = fixture.service.runJobFlow(scaledCluster(), REGION);
+        String up = fixture.service.runJobFlow(scaledCluster(), REGION).getId();
+        fixture.service.terminateJobFlows(List.of(ended.getId()));
+        EmrServiceFixture restarted = fixture.restart();
+        EmrAutomaticScaling scaling = attachingOutsideTheService(restarted);
+
+        restarted.withAutomaticScaling(scaling);
+        restarted.deliver();
+
+        verify(scaling).align(ended.getId(), ended.getInstanceGroups().get(0).getId(), null, null, REGION);
+        verify(scaling, never()).align(eq(up), anyString(), any(), any(), anyString());
+    }
+
+    // A cluster whose one group, its core, has an automatic scaling policy.
+    private static EmrCluster scaledCluster() {
+        EmrCluster cluster = cluster("scaled", true);
+        EmrInstanceGroup core = group("CORE", 2);
+        core.setAutoScalingPolicy(AUTO_SCALING.formatted("${emr.clusterId}"));
+        cluster.getInstanceGroups().add(core);
+        return cluster;
+    }
+
+    /**
+     * A rule needs what its alarm and its scaling are made of, each enum one of its values, periods of a second or
+     * more, a cooldown of none or more, and a name of its own in the policy that its alarm's name has room for.
+     */
+    @Test
+    void aRuleWithoutWhatItsAlarmOrScalingNeedsIsRefused() {
+        EmrServiceFixture fixture = new EmrServiceFixture();
+        EmrService service = fixture.service;
+        EmrCluster withGroup = cluster("scaled", true);
+        withGroup.getInstanceGroups().add(group("CORE", 2));
+        EmrCluster cluster = service.runJobFlow(withGroup, REGION);
+        String id = cluster.getId();
+        String groupId = cluster.getInstanceGroups().get(0).getId();
+        String valid = AUTO_SCALING.formatted(id);
+        String rule = valid.substring(valid.indexOf("{\"Name\""), valid.lastIndexOf("]}"));
+        List<String> refused = List.of(
+                valid.replace(rule, rule + "," + rule),
+                valid.replace("{\"ScalingAdjustment\":1}", "{}"),
+                valid.replace("{\"ScalingAdjustment\":1}", "{\"ScalingAdjustment\":1,\"AdjustmentType\":\"ONE_MORE\"}"),
+                valid.replace("\"LESS_THAN\"", "\"LESS\""),
+                valid.replace("\"Period\":300,", ""),
+                valid.replace("\"Threshold\":15", "\"Threshold\":\"low\""),
+                valid.replace("\"Period\":300,", "\"Period\":300,\"Statistic\":\"MEDIAN\","),
+                valid.replace("\"Period\":300,", "\"Period\":300,\"Unit\":\"Percent\","),
+                valid.replace("\"Period\":300,", "\"Period\":0,"),
+                valid.replace("\"Period\":300,", "\"Period\":300,\"EvaluationPeriods\":0,"),
+                valid.replace("{\"ScalingAdjustment\":1}", "{\"ScalingAdjustment\":1,\"CoolDown\":-1}"),
+                valid.replace("{\"ScalingAdjustment\":1}", "{\"ScalingAdjustment\":1,\"CoolDown\":\"long\"}"),
+                valid.replace("\"scale-out\"", "\"" + "r".repeat(EmrAutomaticScaling.MAX_RULE_NAME + 1) + "\""));
+
+        for (String policy : refused) {
+            AwsException e = assertThrows(AwsException.class,
+                    () -> service.putAutoScalingPolicy(id, groupId, json(policy)), policy);
+            assertEquals("InvalidRequestException", e.getErrorCode(), policy);
+        }
+        service.putAutoScalingPolicy(id, groupId, json(valid.replace("\"Period\":300,",
+                "\"Period\":300,\"Statistic\":\"MAXIMUM\",\"Unit\":\"PERCENT\",\"EvaluationPeriods\":2,")
+                .replace("{\"ScalingAdjustment\":1}", "{\"ScalingAdjustment\":1,\"CoolDown\":0}")
+                .replace("\"scale-out\"", "\"" + "r".repeat(EmrAutomaticScaling.MAX_RULE_NAME) + "\"")));
+    }
+
+    // An automatic scaling that attaches nothing, and fails the test where it is asked other than where events are
+    // delivered, or while the service is held.
+    private static EmrAutomaticScaling attachingOutsideTheService(EmrServiceFixture fixture) {
+        EmrAutomaticScaling scaling = mock(EmrAutomaticScaling.class);
+        doAnswer(invocation -> {
+            assertTrue(fixture.delivering(), "attached other than where events are delivered");
+            assertFalse(Thread.holdsLock(fixture.service), "attached while EmrService was held");
+            return null;
+        }).when(scaling).align(anyString(), anyString(), any(), any(), anyString());
+        return scaling;
     }
 
     private static JsonNode json(String text) {
