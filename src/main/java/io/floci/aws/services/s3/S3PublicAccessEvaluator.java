@@ -5,6 +5,8 @@ import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.services.iam.IamPolicyEvaluator;
 import io.floci.aws.services.iam.PolicyDocument;
 import io.floci.aws.services.iam.PublicAccessConditions;
+import io.floci.aws.services.iam.PublicAccessTrustedKeys;
+import io.floci.aws.services.iam.PublicAccessTrustedKeys.TrustedKey;
 import org.jboss.logging.Logger;
 import tools.jackson.core.JacksonException;
 import tools.jackson.databind.JsonNode;
@@ -13,9 +15,7 @@ import tools.jackson.databind.ObjectMapper;
 import java.util.Iterator;
 import java.util.Locale;
 import java.util.Map;
-import java.util.Set;
 import java.util.function.Predicate;
-import java.util.regex.Pattern;
 
 final class S3PublicAccessEvaluator {
 
@@ -23,28 +23,10 @@ final class S3PublicAccessEvaluator {
 
     /**
      * The condition keys that, pinned to a fixed value, keep a statement with a wildcard
-     * principal out of Block Public Access's definition of public.
+     * principal out of Block Public Access's definition of public, by each name in lower case.
+     * A key holding an IP address pins only a narrow range.
      */
-    private static final Set<String> NON_PUBLIC_CONDITION_KEYS = Set.of(
-            "aws:principalarn",
-            "aws:principalaccount",
-            "aws:principalorgid",
-            "aws:principalorgpaths",
-            "aws:sourcearn",
-            "aws:sourcevpc",
-            "aws:sourcevpce",
-            "aws:sourceowner",
-            "aws:sourceaccount",
-            "aws:userid",
-            "s3:dataaccesspointarn",
-            "s3:dataaccesspointaccount");
-
-    /** Recognised like the keys above, but the value additionally has to be a narrow range. */
-    private static final String SOURCE_IP_CONDITION_KEY = "aws:sourceip";
-    private static final String DATA_ACCESS_POINT_ARN_CONDITION_KEY = "s3:dataaccesspointarn";
-    private static final String PRINCIPAL_ARN_CONDITION_KEY = "aws:principalarn";
-    private static final Pattern BUCKET_POLICY_ACCESS_POINT_ARN = Pattern.compile(
-            "arn:[a-z0-9-]+:s3:[a-z0-9-]+:[0-9]{12}:accesspoint/[a-zA-Z0-9*?._-]+");
+    private static final Map<String, TrustedKey> NON_PUBLIC_CONDITION_KEYS = PublicAccessTrustedKeys.ofAnyCase("s3");
 
     enum PublicAccessDecision {
         ALLOW,
@@ -189,9 +171,9 @@ final class S3PublicAccessEvaluator {
      * containing neither a wildcard nor an IAM policy variable. A single public statement makes
      * the whole policy public, which is what {@code RestrictPublicBuckets} keys off.
      *
-     * <p>Bucket policies can use a wildcard in the resource part of {@code aws:PrincipalArn} or
-     * the access point name of {@code s3:DataAccessPointArn} when the 12-digit account is fixed.
-     * Floci does not model access points, so the different access-point-policy rule does not apply.
+     * <p>A key whose value may hold a wildcard as long as the account ID is fixed also pins with an
+     * ARN whose 12-digit account is fixed. Floci does not model access points, so the different
+     * access-point-policy rule does not apply.
      */
     static boolean policyIsPublic(ObjectMapper objectMapper, String policy) {
         if (policy == null || policy.isBlank()) {
@@ -240,21 +222,15 @@ final class S3PublicAccessEvaluator {
             Iterator<Map.Entry<String, JsonNode>> entries = operator.getValue().properties().iterator();
             while (entries.hasNext()) {
                 Map.Entry<String, JsonNode> entry = entries.next();
-                String key = entry.getKey().toLowerCase(Locale.ROOT);
-                if (DATA_ACCESS_POINT_ARN_CONDITION_KEY.equals(key)
-                        && allValuesFixed(entry.getValue(), S3PublicAccessEvaluator::isFixedAccountAccessPointArn)) {
-                    return true;
+                TrustedKey key = NON_PUBLIC_CONDITION_KEYS.get(entry.getKey().toLowerCase(Locale.ROOT));
+                if (key == null || key.holdsIpAddress() != operatorName.equalsIgnoreCase("IpAddress")) {
+                    continue;
                 }
-                if (NON_PUBLIC_CONDITION_KEYS.contains(key)
-                        && !operatorName.equalsIgnoreCase("IpAddress")
-                        && allValuesFixed(entry.getValue(), PRINCIPAL_ARN_CONDITION_KEY.equals(key)
-                                ? PublicAccessConditions::isFixedAccountArn
+                if (key.holdsIpAddress()
+                        ? allSourceIpRangesNarrow(entry.getValue())
+                        : allValuesFixed(entry.getValue(), key.fixedAccount()
+                                ? S3PublicAccessEvaluator::isFixedOrFixedAccountArn
                                 : PublicAccessConditions::isFixedValue)) {
-                    return true;
-                }
-                if (SOURCE_IP_CONDITION_KEY.equals(key)
-                        && operatorName.equalsIgnoreCase("IpAddress")
-                        && allSourceIpRangesNarrow(entry.getValue())) {
                     return true;
                 }
             }
@@ -287,8 +263,8 @@ final class S3PublicAccessEvaluator {
         return false;
     }
 
-    private static boolean isFixedAccountAccessPointArn(String value) {
-        return BUCKET_POLICY_ACCESS_POINT_ARN.matcher(value).matches();
+    private static boolean isFixedOrFixedAccountArn(String value) {
+        return PublicAccessConditions.isFixedValue(value) || PublicAccessConditions.isFixedAccountArn(value);
     }
 
     private static boolean allSourceIpRangesNarrow(JsonNode value) {

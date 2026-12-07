@@ -118,25 +118,33 @@ class S3PublicPolicyStatusTest {
     }
 
     @Test
-    void forAnyValueWithFixedPrincipalOrgPathIsNotPublic() {
+    void forAnyValueWithAFixedPrincipalOrgIdIsNotPublic() {
         assertFalse(isPublic("""
                 {"Statement":[{"Principal":"*","Resource":"*","Action":"s3:GetObject","Effect":"Allow",
-                "Condition":{"ForAnyValue:StringLike":{"aws:PrincipalOrgPaths":
-                ["o-a1b2c3d4e5/r-ab12/ou-ab12-11111111/"]}}}]}
+                "Condition":{"ForAnyValue:StringLike":{"aws:PrincipalOrgID":["o-a1b2c3d4e5"]}}}]}
                 """));
     }
 
     @Test
-    void forAllValuesOrWildcardOrgPathDoesNotNarrowPublicAccess() {
+    void forAllValuesOrAWildcardOrgIdDoesNotNarrowPublicAccess() {
         for (String operator : new String[] {"ForAllValues:StringLike", "ForAnyValue:StringLike"}) {
-            String path = operator.startsWith("ForAllValues")
-                    ? "o-a1b2c3d4e5/r-ab12/ou-ab12-11111111/"
-                    : "o-a1b2c3d4e5/r-ab12/ou-ab12-11111111/*";
+            String organization = operator.startsWith("ForAllValues") ? "o-a1b2c3d4e5" : "o-*";
             assertTrue(isPublic("""
                     {"Statement":[{"Principal":"*","Resource":"*","Action":"s3:GetObject","Effect":"Allow",
-                    "Condition":{"%s":{"aws:PrincipalOrgPaths":["%s"]}}}]}
-                    """.formatted(operator, path)));
+                    "Condition":{"%s":{"aws:PrincipalOrgID":["%s"]}}}]}
+                    """.formatted(operator, organization)));
         }
+    }
+
+    @Test
+    void aPrincipalOrgPathAloneIsPublic() {
+        // S3's page names its principal keys only by example, and the IAM user guide names the ones it reads,
+        // aws:PrincipalOrgID, aws:PrincipalAccount and aws:PrincipalArn; no AWS page names aws:PrincipalOrgPaths.
+        assertTrue(isPublic("""
+                {"Statement":[{"Principal":"*","Resource":"*","Action":"s3:GetObject","Effect":"Allow",
+                "Condition":{"ForAnyValue:StringLike":{"aws:PrincipalOrgPaths":
+                ["o-a1b2c3d4e5/r-ab12/ou-ab12-11111111/"]}}}]}
+                """));
     }
 
     @Test
