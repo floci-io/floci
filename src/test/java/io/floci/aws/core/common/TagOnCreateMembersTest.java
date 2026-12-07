@@ -115,11 +115,31 @@ class TagOnCreateMembersTest {
         assertEquals(List.of("sqs:TagQueue"), TagOnCreateMembers.of("sqs:CreateQueue").tagging());
     }
 
+    /**
+     * An operation whose own action takes the request's tags while the Service Reference lists no tagging action beside
+     * it needs none, and its tags are read for its own action: a create such as Elastic Beanstalk's CreateApplication,
+     * and a tagging operation such as SQS's TagQueue, whose Query form names its tags {@code Tag}.
+     */
+    @Test
+    void anOperationNeedingNoTaggingActionIsReadForItsOwnAction() throws Exception {
+        for (String operation : List.of("elasticbeanstalk:CreateApplication", "sqs:TagQueue")) {
+            Entry entry = TagOnCreateMembers.of(operation);
+            assertEquals(List.of(), entry.tagging(), operation);
+            assertTrue(entry.requestTags(), operation);
+        }
+        assertEquals(List.of(new Step("Tag", Into.MAP, null)),
+                TagOnCreateMembers.of("sqs:TagQueue").members().getFirst().querySteps());
+        Entry parsed = parse("{\"operations\":{\"a:B\":{\"tagging\":[],\"requestTags\":true,"
+                + "\"tags\":[{\"member\":\"Tags{}\"}]}}}").entries().get("a:B");
+        assertEquals(List.of(), parsed.tagging());
+        assertTrue(parsed.requestTags());
+    }
+
     @Test
     void aMalformedTableFailsToLoad() {
         assertThrows(IllegalStateException.class, () -> parse("{\"operations\":{}}"));
         assertThrows(IllegalStateException.class, () -> parse("{\"operations\":{\"a:B\":{\"tagging\":[\"a:Tag\"]}}}"));
-        // An operation whose tags the table reads names the tagging actions they need.
+        // An operation whose tags the table reads names the tagging actions they need, or its own action takes them.
         assertThrows(IllegalStateException.class, () -> parse("{\"operations\":{\"a:B\":{\"tagging\":[],"
                 + "\"tags\":[{\"member\":\"Tags{}\"}]}}}"));
         assertThrows(IllegalStateException.class, () -> member("{\"member\":\"Tags\"}"));

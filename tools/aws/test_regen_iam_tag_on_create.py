@@ -110,6 +110,26 @@ def test_only_operations_listing_an_action_that_adds_tags_are_kept_with_their_cl
                                          "requestTags": False, "clients": ["svc", "svcv2"]}}
 
 
+def test_an_operation_whose_own_action_takes_the_request_s_tags_is_kept_with_no_tagging_action():
+    document = reference("svc", {"CreateThing": [], "TagResource": [], "UntagResource": [], "GetThing": []},
+                         tagging={"TagResource": ["aws:RequestTag/${TagKey}", "aws:TagKeys"],
+                                  "UntagResource": ["aws:TagKeys"]},
+                         keys={"CreateThing": ["aws:RequestTag/${TagKey}"]})
+    found = r.tag_on_create_operations([document])
+    # A create listing no tagging action, and the tagging operations themselves, whose own action is the one that
+    # tags: no tagging action beside their own, which takes the request's tags. One taking none is left out.
+    assert found == {operation: {"tagging": [], "createAction": False, "requestTags": True, "clients": ["svc"]}
+                     for operation in ("svc:CreateThing", "svc:TagResource", "svc:UntagResource")}
+
+
+def test_a_tagging_operation_needs_no_tagging_action_beside_its_own_even_one_the_reference_lists():
+    document = reference("svc", {"TagResource": ["other:TagResource"]},
+                         tagging={"TagResource": ["aws:RequestTag/${TagKey}"]})
+    found = r.tag_on_create_operations([document, reference("other", {}, tagging={"TagResource": []})])
+    assert found == {"svc:TagResource": {"tagging": [], "createAction": False, "requestTags": True,
+                                         "clients": ["svc"]}}
+
+
 def test_an_action_the_reference_does_not_mark_as_only_tagging_is_no_tagging_action():
     document = reference("svc", {"CreateThing": ["svc:TagSession"]})
     assert r.tag_on_create_operations([document]) == {}
@@ -174,9 +194,19 @@ def test_a_rest_operation_the_reference_does_not_list_needs_the_tagging_of_the_o
     assert found["svc:CreateThing"] == {"tagging": ["svc:AddTags"], "createAction": False, "requestTags": True,
                                         "clients": ["svcv2"]}
     assert found["svc:CreateLegacyThing"]["clients"] == ["svc", "svcv2"]
-    # Listed with no tagging action, listed for another namespace only, the tagging action itself, or of no action:
-    # left out.
+    # Listed with no tagging action, listed for another namespace only, a tagging action whose action takes no request
+    # tags, or of no action: left out.
     assert set(found) == {"svc:CreateLegacyThing", "svc:CreateThing"}
+
+
+def test_a_rest_operation_the_reference_does_not_list_is_kept_where_its_own_action_takes_the_request_s_tags(
+        monkeypatch):
+    document = reference("svc", {"CreateThing": []}, tagging={"AddTags": ["aws:RequestTag/${TagKey}"],
+                                                              "RemoveTags": []})
+    found = r.with_rest_operations(r.tag_on_create_operations([document]), [document],
+                                   {"svcv2": {"AddTags", "RemoveTags"}}, {"svc": "svc", "svcv2": "svc"})
+    assert found == {"svc:AddTags": {"tagging": [], "createAction": False, "requestTags": True,
+                                     "clients": ["svcv2"]}}
 
 
 def test_an_unusable_namespace_is_rejected():
@@ -240,7 +270,7 @@ def test_an_ec2_query_name_wins_over_its_location_name():
 
 def test_members_named_otherwise_nested_deeper_or_holding_no_tags_are_not_read():
     m = model({"Op": "In"}, {
-        "In": structure(TagFilters="TagList", Config="Config", Tag="TagList", Tags="String",
+        "In": structure(Filters="TagList", Config="Config", Tag="TagList", Tags="String",
                         TagKeys="Keys"),
         "Config": structure(Tags="TagList"),
         "Keys": {"type": "list", "member": {"shape": "String"}},
@@ -250,6 +280,21 @@ def test_members_named_otherwise_nested_deeper_or_holding_no_tags_are_not_read()
     assert r.tag_members(m, "Op") == ([], r.NESTED_TAGS)
     m["shapes"]["Config"] = structure(Name="String")
     assert r.tag_members(m, "Op") == ([], r.NO_TAGS)
+
+
+def test_a_member_with_a_word_for_tags_in_its_name_is_read_where_its_api_reference_says_it_holds_the_tags(
+        corrections, tmp_path):
+    models = {"svc": model({"TagThing": "In"}, {"In": structure(Arn="String", TagsToAdd="TagMap",
+                                                                TagFilters="TagList"), **TAG_SHAPES})}
+    assert r.tag_members(models["svc"], "TagThing")[0] == [{"member": "TagsToAdd{}"},
+                                                           {"member": "TagFilters[]", "key": "Key", "value": "Value"}]
+    with pytest.raises(ValueError, match="says nothing of whether TagsToAdd holds"):
+        r.entry_for("svc:TagThing", upstream(request_tags=True), models)
+    # "Tags to add to this resource." and "The thing tags on which to filter."
+    descriptions(corrections, tmp_path, members={("svc:TagThing", "TagsToAdd"): True,
+                                                 ("svc:TagThing", "TagFilters"): False})
+    assert r.entry_for("svc:TagThing", upstream(request_tags=True), models) == {
+        "tagging": [], "requestTags": True, "tags": [{"member": "TagsToAdd{}"}]}
 
 
 def test_a_member_bound_to_the_uri_a_header_or_the_query_string_is_not_read():
@@ -278,6 +323,11 @@ def test_an_operation_reads_its_members_for_its_one_tagging_action(corrections):
     assert r.entry_for("svc:CreateThing", upstream("svc:TagResource", create_action=True, request_tags=True),
                        SIMPLE) == {"tagging": ["svc:TagResource"], "createAction": True, "requestTags": True,
                                    "tags": [{"member": "Tags[]", "key": "Key", "value": "Value"}]}
+
+
+def test_an_operation_needing_no_tagging_action_reads_its_members_for_its_own_action(corrections):
+    assert r.entry_for("svc:CreateThing", upstream(request_tags=True), SIMPLE) == {
+        "tagging": [], "requestTags": True, "tags": [{"member": "Tags[]", "key": "Key", "value": "Value"}]}
 
 
 def test_a_modeled_operation_without_tag_members_derives_no_tags(corrections):
@@ -738,7 +788,8 @@ def good_document() -> dict:
                   "tags": [{"member": "TagSpecification[item].Tag[item]", "key": "Key", "value": "Value"}]},
         "svc:B": {"tagging": ["svc:TagResource", "svc:TagThing"], "notRead": r.NOT_IN_BOTOCORE},
         "svc:C": {"tagging": ["svc:TagResource"], "notRead": "no member of the request carries tags"},
-        "svc:D": {"tagging": ["svc:TagResource"], "tags": [{"member": "tags{}", "query": "Tag{}"}]}}}
+        "svc:D": {"tagging": ["svc:TagResource"], "tags": [{"member": "tags{}", "query": "Tag{}"}]},
+        "svc:E": {"tagging": [], "requestTags": True, "tags": [{"member": "Tags[]", "key": "Key", "value": "Value"}]}}}
 
 
 def test_a_well_formed_document_validates():
@@ -765,7 +816,9 @@ def typed(document: dict) -> dict:
     (lambda d: d["operations"]["svc:A"].update(createAction=False), "unknown field"),
     (lambda d: d["operations"]["svc:A"].update(requestTags=False), "unknown field"),
     (lambda d: d["operations"]["svc:A"].update(tagging=["svc:CreateTags", "svc:TagResource"]), "not one tagging"),
-    (lambda d: d["operations"]["svc:C"].update(tagging=[]), "no usable tagging"),
+    (lambda d: d["operations"]["svc:C"].update(tagging=[]), "its own action takes no tags of the request"),
+    (lambda d: d["operations"]["svc:E"].pop("requestTags"), "its own action takes no tags of the request"),
+    (lambda d: d["operations"]["svc:C"].update(tagging="svc:TagResource"), "no usable tagging"),
     (lambda d: d["operations"].update({"other:E": {"tagging": ["other:TagResource"], "notRead": "x"}}),
      "namespace the file reads"),
     (lambda d: d["operations"]["svc:D"]["tags"][0].update(resourceType="ResourceType"), "no list of tag specifications"),
@@ -802,6 +855,7 @@ def test_verify_fails_on_a_claim_aws_does_not_make_and_reports_an_added_operatio
         "svc:A": found(["svc:CreateTags"], create_action=True),
         "svc:B": found(["svc:TagResource"]),
         "svc:D": found(["svc:TagResource"], create_action=True),
+        "svc:E": found([], request_tags=True),
         "svc:F": found(["svc:TagResource"]),
         "elsewhere:E": found(["elsewhere:TagResource"], clients=("elsewhere",))}
     untrue, added = r.verify_against(good_document(), upstream_operations)
@@ -829,7 +883,8 @@ def test_verify_fails_when_aws_lists_an_operation_for_a_client_the_file_does_not
         "svc:B": {"tagging": ["svc:TagResource", "svc:TagThing"], "createAction": False, "requestTags": False,
                   "clients": ["svc"]},
         "svc:C": {"tagging": ["svc:TagResource"], "createAction": False, "requestTags": False, "clients": ["svc"]},
-        "svc:D": {"tagging": ["svc:TagResource"], "createAction": False, "requestTags": False, "clients": ["svc"]}})
+        "svc:D": {"tagging": ["svc:TagResource"], "createAction": False, "requestTags": False, "clients": ["svc"]},
+        "svc:E": {"tagging": [], "createAction": False, "requestTags": True, "clients": ["svc"]}})
     assert untrue == ["AWS lists svc:A for ['svc', 'svcv2'], which the file does not read"]
 
 
@@ -847,6 +902,14 @@ def test_the_vendored_file_is_well_formed():
     assert document["resourceArns"]["ec2"]["instance"] == "arn:${Partition}:ec2:${Region}:${Account}:instance/*"
     assert document["resourceArns"]["ec2"]["image"] == "arn:${Partition}:ec2:${Region}::image/*"
     assert operations["budgets:CreateBudget"]["requestTags"] is True
+    # A tagging operation and a create the reference lists no tagging action for need none beside their own.
+    assert operations["sqs:TagQueue"] == {"tagging": [], "requestTags": True,
+                                          "tags": [{"member": "Tags{}", "query": "Tag{}"}]}
+    assert operations["elasticbeanstalk:CreateApplication"] == {
+        "tagging": [], "requestTags": True, "tags": [{"member": "Tags[]", "key": "Key", "value": "Value"}]}
+    assert operations["cloudwatch:TagResource"]["tagging"] == []
+    # Glue's TagsToAdd, "Tags to add to this resource."
+    assert operations["glue:TagResource"]["tags"] == [{"member": "TagsToAdd{}"}]
     assert operations["ecs:CreateGateway"]["tags"] == [
         {"member": "tags[]", "key": "key", "value": "value"}]
     assert operations["rds:CreateDBCapacityReservation"]["tags"] == [

@@ -7,10 +7,12 @@ questions about such a member are not in the Service Reference or in botocore's 
 answers both, in the member's own description:
 
 - Whether a member named other than a bare tag name (`ResourceTags`, `AllocationResourceTag`) holds the tags of the
-  resource the operation makes. Most do: "The tags to assign to the backup plan." Some hold tags of something else:
-  CreateIpamPool's `AllocationResourceTag` holds "Tags that are required for resources that use CIDRs from this IPAM
-  pool", and CreateSecurityProfile's `AllowedAccessControlTags` "The list of tags that a security profile uses to
-  restrict access to resources".
+  resource the operation makes, or of the one a tagging operation tags. Most do: "The tags to assign to the backup
+  plan.", Cost Explorer's TagResource "A list of tag key-value pairs to be added to the resource." Some hold tags of
+  something else: CreateIpamPool's `AllocationResourceTag` holds "Tags that are required for resources that use CIDRs
+  from this IPAM pool", CreateSecurityProfile's `AllowedAccessControlTags` "The list of tags that a security profile
+  uses to restrict access to resources", and CreateAcmeEndpoint's `CertificateTags` "Tags to apply to certificates
+  issued through this ACME endpoint."
 - Which of several tagging actions the Service Reference lists for an operation the tags it carries need. CreateLogGroup's
   `tags` says: "To assign tags when you create a log group, you must have either the logs:TagResource or logs:TagLogGroup
   permission."
@@ -52,11 +54,14 @@ GOTO = "https://docs.aws.amazon.com/goto/WebAPI/{uid}/{operation}"
 
 # A description whose first sentence gives the tags to what the operation makes or changes.
 ATTACHES_RE = re.compile(r"^(?:An optional list of |A list of |The |Optional )?(?:[Tt]ags|tag keys and values|"
-                         r"key-value pairs) (?:to assign to|to attach to|to associate with|that are assigned to) \S")
+                         r"(?:tag )?key-value pairs) (?:(?:to assign to|to attach to|to associate with|"
+                         r"that are assigned to|associated with|to be added to|to add to) \S|to add or update\.)")
 # A description whose first sentence gives the tags to something else: what may use the resource, or what it allows.
 OTHER_RES = (
     re.compile(r"^Tags that are required for resources that \S"),
     re.compile(r"^The list of tags that an? [\w ]+ uses to restrict access to \S"),
+    re.compile(r"^Tags to apply to [\w ]+ issued through this \S"),
+    re.compile(r"^The [\w -]+ tags on which to filter\.$"),
 )
 # A sentence saying the tags a create carries need either of two tagging actions.
 EITHER_RE = re.compile(r"^To assign tags when you create an? (?P<resource>[\w ]+), you must have either the "
@@ -82,13 +87,15 @@ def parameters(page: str, url: str, operation: str) -> dict[str, list[str]]:
     if title is None or title.group(1) != operation:
         raise ValueError(f"{url} is about {title.group(1) if title else 'no operation'}, not {operation}")
     headings = [(match.start(), match.group(1)) for match in HEADING_RE.finditer(page)]
-    # A REST API's page splits them into its URI's parameters and its body's.
-    start = next((at for at, heading in headings if heading.endswith("Request Parameters") or heading == "Request Body"),
-                 None)
-    end = next((at for at, heading in headings if start is not None and at > start and heading.startswith("Response")),
-               None)
+    # A REST API's page splits them into its URI's parameters and its body's. They end at the next heading, the
+    # response's, or its errors' where the operation returns nothing (Elastic Beanstalk's UpdateTagsForResource).
+    request = [heading.endswith("Request Parameters") or heading == "Request Body" for _at, heading in headings]
+    start = next((at for (at, _heading), part in zip(headings, request) if part), None)
+    end = next((at for (at, heading), part in zip(headings, request)
+                if start is not None and at > start and not part and (heading.startswith("Response")
+                                                                       or heading == "Errors")), None)
     if start is None or end is None:
-        raise ValueError(f"{url} has no request parameters before its response: its layout changed")
+        raise ValueError(f"{url} has no request parameters before its response or errors: its layout changed")
     found = {}
     for entry in ENTRY_RE.finditer(page, start, end):
         term = TERM_RE.search(entry.group("term"))

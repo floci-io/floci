@@ -18,10 +18,14 @@ sources, each answering what the other cannot:
   https://github.com/boto/botocore, the pinned release), which gives the request's members but
   not which of them AWS checks.
 
-An operation is read when it is not a tagging action itself and the reference lists, beside its
-own, an action that only tags and adds tags: one whose name starts with Tag, Add, Create, Put, Set or
-Replicate. That leaves out the untagging actions an update lists, which remove tags rather than
-attach them. A member of the operation's request carries the tags when it is a top-level member named
+An operation is read when the reference lists, beside its own action, an action that only tags and
+adds tags: one whose name starts with Tag, Add, Create, Put, Set or Replicate. That leaves out the
+untagging actions an update lists, which remove tags rather than attach them. It is read as well when
+its own action takes `aws:RequestTag/${TagKey}` or `aws:TagKeys` and the reference lists no such
+action beside it, with no tagging action: Elastic Beanstalk's CreateApplication. An operation whose
+own action only tags, such as SQS's TagQueue, makes nothing, so it needs no tagging action beside its
+own, which takes the tags for the resource the request names: CloudWatch's TagResource tags "the
+specified CloudWatch resource", though the reference lists `oam:TagResource` beside it. A member of the operation's request carries the tags when it is a top-level member named
 `Tags`, `TagList`, `TagsList`, `TagSpecification` or `TagSpecifications`, or ending in `Tags`
 (`ResourceTags`, `UserPoolTags`), and it holds a map of strings, a list of structures with a key and a
 value, or a list of structures holding one of those, as EC2's tag specifications do. A member nested
@@ -138,25 +142,20 @@ OUTPUT = REPO_ROOT / "src/main/resources/aws/iam-tag-on-create.json"
 # The IAM namespaces whose operations this file reads: those Floci serves over the JSON and Query
 # protocols and Smithy RPC v2 CBOR, and the REST ones whose routes Floci authorizes by operation.
 NAMESPACES = (
-    "access-analyzer", "acm", "airflow", "app-integrations", "appconfig", "application-autoscaling", "aps", "appsync",
-    "athena", "autoscaling", "backup",
-    "bcm-data-exports", "bcm-pricing-calculator", "bedrock", "bedrock-agentcore", "budgets", "ce",
-    "cloudformation", "cloudhsm",
-    "cloudtrail", "cloudwatch", "codedeploy", "codeguru-reviewer", "codepipeline", "cognito-identity", "cognito-idp",
-    "comprehend", "config", "connect", "controltower", "cur",
-    "datasync", "detective", "dlm", "dms", "dsql", "dynamodb", "ec2", "ecr", "ecs", "eks", "elasticache",
-    "elasticfilesystem",
-    "elasticloadbalancing", "elasticmapreduce", "emr-containers", "emr-serverless", "es", "events", "firehose", "fis", "globalaccelerator",
-    "glue",
-    "guardduty", "iam", "inspector2", "iot", "kafka", "kinesis", "kinesisanalytics", "kinesisvideo", "kms", "lambda", "lightsail", "logs", "macie2", "memorydb",
-    "mq", "network-firewall", "oam", "observabilityadmin", "organizations", "payment-cryptography", "pipes", "ram",
-    "rds",
-    "redshift",
-    "redshift-serverless", "rekognition", "resource-explorer-2", "resource-groups", "route53resolver", "rum", "s3tables",
-    "s3vectors", "sagemaker", "scheduler", "secretsmanager", "securityhub", "servicediscovery", "ses", "signer", "sns",
-    "sqs", "ssm", "sso", "states", "sts", "swf", "textract", "timestream-influxdb", "transcribe", "transfer",
-    "translate", "wafv2",
-    "xray",
+    "access-analyzer", "acm", "airflow", "apigateway", "app-integrations", "appconfig", "application-autoscaling",
+    "appsync", "aps", "athena", "autoscaling", "backup", "bcm-data-exports", "bcm-pricing-calculator", "bedrock",
+    "bedrock-agentcore", "budgets", "ce", "cloudformation", "cloudhsm", "cloudtrail", "cloudwatch", "codeartifact",
+    "codebuild", "codedeploy", "codeguru-reviewer", "codepipeline", "cognito-identity", "cognito-idp", "comprehend",
+    "config", "connect", "controltower", "cur", "datasync", "detective", "dlm", "dms", "dsql", "dynamodb", "ec2", "ecr",
+    "ecs", "eks", "elasticache", "elasticbeanstalk", "elasticfilesystem", "elasticloadbalancing", "elasticmapreduce",
+    "emr-containers", "emr-serverless", "es", "events", "firehose", "fis", "globalaccelerator", "glue", "guardduty",
+    "iam", "inspector2", "iot", "kafka", "kinesis", "kinesisanalytics", "kinesisvideo", "kms", "lambda", "lightsail",
+    "logs", "macie2", "memorydb", "mq", "network-firewall", "oam", "observabilityadmin", "organizations",
+    "payment-cryptography", "pipes", "ram", "rds", "rds-data", "redshift", "redshift-serverless", "rekognition",
+    "resource-explorer-2", "resource-groups", "route53", "route53resolver", "rum", "s3tables", "s3vectors", "sagemaker",
+    "scheduler", "secretsmanager", "securityhub", "servicediscovery", "servicequotas", "ses", "signer", "sns", "sqs",
+    "ssm", "sso", "states", "sts", "swf", "textract", "timestream-influxdb", "transcribe", "transfer", "translate",
+    "verifiedpermissions", "wafv2", "xray",
 )
 
 # Namespaces Floci serves whose operations list a tagging action but are not read here yet, each with
@@ -178,6 +177,9 @@ NOT_COVERED = {
 ADDING_ACTION_RE = re.compile(r"^(Tag|Add|Create|Put|Set|Replicate)")
 # A request member that carries the tags the operation attaches.
 TAG_MEMBER_RE = re.compile(r"^(\w*tags|tags?list|tagspecifications?)$", re.IGNORECASE)
+# The words of a member's name, as camel case splits it: `TagsToAdd` is Tags, To, Add.
+NAME_WORD_RE = re.compile(r"[A-Z]?[a-z0-9]+|[A-Z]+(?![a-z])")
+TAG_WORDS = {"tag", "tags"}
 # A step of a tag member's path named as tags and nothing else; a member with any other step (`ResourceTags`,
 # `AllocationResourceTag`) is read only where its API reference says it holds the tags of what the operation makes.
 BARE_TAG_STEP_RE = re.compile(r"^(tags?|tags?list|tagspecifications?)$", re.IGNORECASE)
@@ -299,9 +301,9 @@ def _takes_request_tags(namespace: str, name: str, authorized: list[dict], actio
 
 
 def tag_on_create_operations(documents: list[dict]) -> dict[str, dict]:
-    """Every operation of every namespace that lists an action adding tags beside its own, with those
-    actions, whether one takes its namespace's CreateAction key, whether the operation's own action takes
-    the request's tags, and the SDK clients it is listed for."""
+    """Every operation of every namespace that lists an action adding tags beside its own, or whose own action takes
+    the request's tags, with those actions, whether one takes its namespace's CreateAction key, whether the
+    operation's own action takes the request's tags, and the SDK clients it is listed for."""
     actions = _actions(documents)
     lowered = {key.lower(): action for key, action in actions.items()}
     resource_keys = _resource_keys(documents)
@@ -312,15 +314,15 @@ def tag_on_create_operations(documents: list[dict]) -> dict[str, dict]:
             name = operation.get("Name") if isinstance(operation, dict) else None
             if not isinstance(name, str):
                 raise ValueError(f"{namespace}: operation entry without a usable 'Name': {operation!r}")
-            if _tagging_only(actions.get(f"{namespace}:{name}")):
-                continue
             authorized = operation.get("AuthorizedActions") or []
             if not isinstance(authorized, list) or not all(isinstance(entry, dict) for entry in authorized):
                 raise ValueError(f"{namespace}:{name}: 'AuthorizedActions' is not a list of objects")
-            tagging = sorted({f"{entry.get('Service')}:{entry.get('Name')}" for entry in authorized
-                              if isinstance(entry.get("Name"), str) and ADDING_ACTION_RE.match(entry["Name"])
-                              and _tagging_only(actions.get(f"{entry.get('Service')}:{entry.get('Name')}"))})
-            if not tagging:
+            tagging = [] if _tagging_only(lowered.get(f"{namespace}:{name}".lower())) else sorted(
+                {f"{entry.get('Service')}:{entry.get('Name')}" for entry in authorized
+                 if isinstance(entry.get("Name"), str) and ADDING_ACTION_RE.match(entry["Name"])
+                 and _tagging_only(actions.get(f"{entry.get('Service')}:{entry.get('Name')}"))})
+            request_tags = _takes_request_tags(namespace, name, authorized, actions, lowered, resource_keys)
+            if not tagging and not request_tags:
                 continue
             create_action = any(f"{namespace_of(action)}:{CREATE_ACTION}"
                                 in actions[action].get("ActionConditionKeys", []) for action in tagging)
@@ -331,9 +333,7 @@ def tag_on_create_operations(documents: list[dict]) -> dict[str, dict]:
                                            "clients": set()})
             entry["tagging"] |= set(tagging)
             entry["createAction"] = entry["createAction"] or create_action
-            entry["requestTags"] = (entry["requestTags"]
-                                    or _takes_request_tags(namespace, name, authorized, actions, lowered,
-                                                           resource_keys))
+            entry["requestTags"] = entry["requestTags"] or request_tags
             entry["clients"] |= clients
     return {key: {"tagging": sorted(value["tagging"]), "createAction": value["createAction"],
                   "requestTags": value["requestTags"], "clients": sorted(value["clients"])}
@@ -353,8 +353,9 @@ def with_rest_operations(upstream: dict[str, dict], documents: list[dict], given
     as its operation names and read under the namespace `scopes` gives it: an operation `upstream` has gets the model
     among its clients, and one the reference lists for none of its clients is read as the action of its own name,
     needing the tagging actions `upstream` gives the operations of its namespace that the reference lists that action
-    for, and taking the request's tags when that action does. One with no action of its name, or no tagging action going
-    with it, is left out, so `--verify` reports a vendored one as no longer listed."""
+    for, and taking the request's tags when that action does. One with no action of its name, or neither a tagging action
+    going with it nor an action taking the request's tags, is left out, so `--verify` reports a vendored one as no
+    longer listed."""
     actions = _actions(documents)
     lowered = {key.lower(): action for key, action in actions.items()}
     resource_keys = _resource_keys(documents)
@@ -378,17 +379,19 @@ def with_rest_operations(upstream: dict[str, dict], documents: list[dict], given
                     found[operation] = {**found[operation], "clients": sorted(found[operation]["clients"] + [client])}
                 continue
             action = lowered.get(operation.lower())
-            if operation in listed or action is None or _tagging_only(action):
+            if operation in listed or action is None:
                 continue
-            tagging = sorted({tag for other in needing.get(operation.lower(), set()) if other in upstream
-                              for tag in upstream[other]["tagging"]})
-            if not tagging:
+            tagging = [] if _tagging_only(action) else sorted(
+                {tag for other in needing.get(operation.lower(), set()) if other in upstream
+                 for tag in upstream[other]["tagging"]})
+            request_tags = bool(REQUEST_TAG_KEYS & _condition_keys(namespace, action, resource_keys))
+            if not tagging and not request_tags:
                 continue
             found[operation] = {
                 "tagging": tagging,
                 "createAction": any(f"{namespace_of(tag)}:{CREATE_ACTION}"
                                     in actions[tag].get("ActionConditionKeys", []) for tag in tagging),
-                "requestTags": bool(REQUEST_TAG_KEYS & _condition_keys(namespace, action, resource_keys)),
+                "requestTags": request_tags,
                 "clients": [client],
             }
     return dict(sorted(found.items()))
@@ -450,7 +453,7 @@ def tag_members(model: dict, operation: str) -> tuple[list[dict], str | None]:
         return [], OPAQUE_PAYLOAD
     found = []
     for name, member in root.get("members", {}).items():
-        if member.get("location") not in BODY_LOCATIONS or not TAG_MEMBER_RE.match(name):
+        if member.get("location") not in BODY_LOCATIONS or not names_tags(name):
             continue
         serialized = serialized_name(name, member, model)
         collection = _collection(model, member["shape"])
@@ -473,6 +476,14 @@ def tag_members(model: dict, operation: str) -> tuple[list[dict], str | None]:
     if found:
         return found, None
     return [], NESTED_TAGS if _nested_tags(model, root) else NO_TAGS
+
+
+def names_tags(name: str) -> bool:
+    """Whether a top-level member's name says it may hold tags: named as tags (`Tags`, `ResourceTags`, `TagList`), or
+    with a word for tags among others of its own (Glue's `TagsToAdd`), which, being named otherwise, is read only where
+    its API reference says it holds the tags the operation attaches."""
+    words = [word.lower() for word in NAME_WORD_RE.findall(name)]
+    return bool(TAG_MEMBER_RE.match(name)) or (len(words) > 1 and bool(TAG_WORDS & set(words)))
 
 
 def _nested_tags(model: dict, root: dict) -> bool:
@@ -561,7 +572,7 @@ def entry_for(operation: str, upstream: dict, models: dict[str, dict]) -> dict:
                       else NOT_IN_BOTOCORE)
         return {**head, "notRead": reason}
     # Which of several tagging actions checks the tags is a question only for tags the request carries.
-    if len(upstream["tagging"]) != 1:
+    if len(upstream["tagging"]) > 1:
         needed, either = vendored_tagging(operation), vendored_either(operation)
         if needed is None and either is None:
             raise ValueError(f"{operation}: needs some of {upstream['tagging']}, and neither TAG_ACTION_SOURCES nor its "
@@ -855,9 +866,12 @@ def validate(document: dict) -> list[str]:
             problems.append(f"{operation} is not exactly one of tags and notRead")
             continue
         tagging = entry.get("tagging")
-        if not isinstance(tagging, list) or not tagging or not all(
+        if not isinstance(tagging, list) or not all(
                 isinstance(action, str) and OPERATION_RE.match(action) for action in tagging):
             problems.append(f"{operation} has no usable tagging")
+            continue
+        if not tagging and entry.get("requestTags") is not True:
+            problems.append(f"{operation} needs no tagging action and its own action takes no tags of the request")
             continue
         if (set(entry) - {"tagging", "createAction", "requestTags", "requestTagKeys", "anyResource", "anyTagging",
                           kinds[0]}
@@ -876,7 +890,7 @@ def validate(document: dict) -> list[str]:
                             f"actions on *")
         either = vendored_either(operation) if kinds[0] == "tags" else None
         given = either is not None and sorted(either) == sorted(tagging)
-        if entry.get("anyTagging", False) != (len(tagging) != 1 and given):
+        if entry.get("anyTagging", False) != (len(tagging) > 1 and given):
             problems.append(f"{operation} is {'' if entry.get('anyTagging') else 'not '}let through on any one of its "
                             f"tagging actions, while its API reference ({TAG_MEMBER_DESCRIPTIONS.name}) "
                             f"{'gives' if given else 'does not give'} them as either of them")
@@ -884,7 +898,7 @@ def validate(document: dict) -> list[str]:
             if not isinstance(entry[kinds[0]], str) or not entry[kinds[0]]:
                 problems.append(f"{operation} gives no reason for {kinds[0]}")
             continue
-        if len(tagging) != 1 and vendored_tagging(operation) != tagging and either != tagging:
+        if len(tagging) > 1 and vendored_tagging(operation) != tagging and either != tagging:
             problems.append(f"{operation} reads its tags for {tagging}, not one tagging action or the ones "
                             f"TAG_ACTION_SOURCES or its API reference give")
         members = entry["tags"]
@@ -981,7 +995,8 @@ def verify_against(vendored: dict, upstream: dict[str, dict],
     for operation, entry in vendored["operations"].items():
         actual = upstream.get(operation)
         if actual is None:
-            untrue.append(f"AWS no longer lists a tagging action for {operation}")
+            untrue.append(f"AWS no longer lists a tagging action for {operation}, nor gives its own action the "
+                          f"request's tags")
         elif actual["tagging"] != sorted(entry["tagging"]):
             untrue.append(f"AWS lists {actual['tagging']} for {operation}, not {entry['tagging']}")
         elif actual["createAction"] != entry.get("createAction", False):

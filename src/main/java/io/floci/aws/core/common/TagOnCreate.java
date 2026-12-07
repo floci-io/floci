@@ -37,8 +37,12 @@ import java.util.regex.Pattern;
  */
 final class TagOnCreate {
 
-    /** CloudWatch's handler reads an alarm's tags from {@code tags} when the body has no {@code Tags}. */
-    private static final Set<String> LOWER_CASE_TAGS = Set.of("cloudwatch:PutMetricAlarm", "cloudwatch:PutCompositeAlarm");
+    /**
+     * CloudWatch's handler reads an alarm's tags, and those TagResource adds, from {@code tags} when the body has no
+     * {@code Tags}.
+     */
+    private static final Set<String> LOWER_CASE_TAGS = Set.of("cloudwatch:PutMetricAlarm", "cloudwatch:PutCompositeAlarm",
+            "cloudwatch:TagResource");
 
     /**
      * The tags one resource gets, and the type of that resource where a tag specification names it, else null.
@@ -82,7 +86,8 @@ final class TagOnCreate {
     /**
      * What a request for {@code operation}, as {@code <namespace>:<Operation>}, needs to tag what it creates:
      * empty when the table does not read the operation or the request carries no tags. A tag's key given
-     * twice keeps its last value, as the services keep it.
+     * twice keeps its last value, as the services keep it, and each value it replaced is checked too
+     * ({@link ReadTags}).
      */
     static Optional<Tagging> of(String operation, ContainerRequestContext ctx) {
         TagOnCreateMembers.Entry entry = TagOnCreateMembers.of(operation);
@@ -178,14 +183,14 @@ final class TagOnCreate {
         });
         tags.forEach((tag, pair) -> {
             if (pair[0] != null) {
-                sets.computeIfAbsent(setOfTag.get(tag), ignored -> new LinkedHashMap<>())
+                sets.computeIfAbsent(setOfTag.get(tag), ignored -> new ReadTags())
                         .put(pair[0], pair[1] == null ? "" : pair[1]);
             }
         });
         List<TagSet> found = new ArrayList<>();
         sets.forEach((set, read) -> {
             String type = steps.size() == 2 ? set.substring(set.lastIndexOf('|') + 1) : null;
-            found.add(new TagSet("null".equals(type) ? null : type, Collections.unmodifiableMap(read)));
+            found.addAll(setsOf("null".equals(type) ? null : type, read));
         });
         return found;
     }
@@ -212,11 +217,7 @@ final class TagOnCreate {
             Map<String, Map<String, String>> asMap = new LinkedHashMap<>();
             anySpelling(top.getValue(), member, 0, null, asTags, asMap);
             for (Map<String, Map<String, String>> byType : List.of(asTags, asMap)) {
-                byType.forEach((type, tags) -> {
-                    if (!tags.isEmpty()) {
-                        found.add(new TagSet(type, Collections.unmodifiableMap(tags)));
-                    }
-                });
+                byType.forEach((type, tags) -> found.addAll(setsOf(type, tags)));
             }
         });
         return found;
@@ -229,7 +230,7 @@ final class TagOnCreate {
             return;
         }
         if (index == steps.size() - 1) {
-            Map<String, String> tags = asTags.computeIfAbsent(type, ignored -> new LinkedHashMap<>());
+            Map<String, String> tags = asTags.computeIfAbsent(type, ignored -> new ReadTags());
             // Every element is a tag, its key as text whatever it holds and a missing one empty, as a handler that
             // reads it with asText takes it; an object's values that are structures are elements too, as a handler
             // iterating it reads them.
@@ -244,7 +245,7 @@ final class TagOnCreate {
             // An object's members are a map's tags, a set of their own: in one with its elements, a member named as
             // a structure's key would replace the tag a handler iterating the object applies.
             if (value.isObject()) {
-                Map<String, String> map = asMap.computeIfAbsent(type, ignored -> new LinkedHashMap<>());
+                Map<String, String> map = asMap.computeIfAbsent(type, ignored -> new ReadTags());
                 value.properties().forEach(tag -> map.put(tag.getKey(), tag.getValue().isNull() ? ""
                         : JsonNodes.asText(tag.getValue())));
             }
@@ -283,8 +284,48 @@ final class TagOnCreate {
     }
 
     private static void add(Set<TagSet> sets, String type, Map<String, String> tags) {
+        sets.addAll(setsOf(type, tags));
+    }
+
+    /** The sets {@code tags} gives the resources of {@code type}: its own, and each of the values it replaced. */
+    private static List<TagSet> setsOf(String type, Map<String, String> tags) {
+        List<TagSet> sets = new ArrayList<>();
         if (!tags.isEmpty()) {
             sets.add(new TagSet(type, Collections.unmodifiableMap(tags)));
+        }
+        if (tags instanceof ReadTags read) {
+            read.replaced().forEach(replaced -> sets.add(new TagSet(type, Collections.unmodifiableMap(replaced))));
+        }
+        return sets;
+    }
+
+    /**
+     * Tags as a reader takes them, in order, a key given again keeping its last value, as the services keep it. The
+     * values it replaced are kept apart, in sets of their own: a list may give one key to several resources (Auto
+     * Scaling's {@code CreateOrUpdateTags}, a tag for each group it names), so every value a request gives a key is
+     * checked, and a deny on any of them holds.
+     */
+    private static final class ReadTags extends LinkedHashMap<String, String> {
+
+        private final List<Map<String, String>> replaced = new ArrayList<>();
+
+        @Override
+        public String put(String key, String value) {
+            String previous = super.put(key, value);
+            if (previous != null && !previous.equals(value)) {
+                Map<String, String> round = replaced.stream().filter(set -> !set.containsKey(key)).findFirst()
+                        .orElse(null);
+                if (round == null) {
+                    round = new LinkedHashMap<>();
+                    replaced.add(round);
+                }
+                round.put(key, previous);
+            }
+            return previous;
+        }
+
+        List<Map<String, String>> replaced() {
+            return replaced;
         }
     }
 
@@ -298,7 +339,7 @@ final class TagOnCreate {
         Set<TagSet> sets = new LinkedHashSet<>();
         for (Reading reading : readings(operation, member, ec2)) {
             if (steps.size() == 1) {
-                Map<String, String> tags = new LinkedHashMap<>();
+                Map<String, String> tags = new ReadTags();
                 read(form, reading, tags);
                 add(sets, null, tags);
                 continue;
@@ -313,7 +354,7 @@ final class TagOnCreate {
                         break;
                     }
                     read(form, gap(member, specification + "." + sdkPrefix(steps.get(1), ec2)),
-                            byType.computeIfAbsent(type, ignored -> new LinkedHashMap<>()));
+                            byType.computeIfAbsent(type, ignored -> new ReadTags()));
                 }
             }
             byType.forEach((type, tags) -> add(sets, type, tags));
@@ -353,8 +394,9 @@ final class TagOnCreate {
             case "redshift:Tags" -> List.of(gap(member, "Tags.member", "Tags.Tag"));
             case "redshift:TagList" -> List.of(new Reading(List.of("TagList.Tag"), Numbering.EVERY,
                     member.key(), member.value()));
-            // CloudWatchMetricsQueryHandler.parseTags, through AwsQueryLists
-            case "cloudwatch:Tags" -> List.of(sharedReader(member, first.name()));
+            // CloudWatchMetricsQueryHandler.parseTags and AutoScalingQueryHandler.parseTagRequests, through
+            // AwsQueryLists
+            case "cloudwatch:Tags", "autoscaling:Tags" -> List.of(sharedReader(member, first.name()));
             default -> List.of(gap(member, sdkPrefix(first, ec2)));
         };
     }
@@ -455,7 +497,7 @@ final class TagOnCreate {
         List<PassedRoleMembers.Step> steps = member.steps();
         PassedRoleMembers.Step step = steps.get(index);
         if (index == steps.size() - 1) {
-            Map<String, String> tags = byType.computeIfAbsent(type, ignored -> new LinkedHashMap<>());
+            Map<String, String> tags = byType.computeIfAbsent(type, ignored -> new ReadTags());
             if (step.into() == PassedRoleMembers.Into.LIST && value != null && value.isArray()) {
                 for (JsonNode tag : value) {
                     JsonNode key = tag.get(member.key());

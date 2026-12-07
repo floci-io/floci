@@ -6,7 +6,8 @@ Floci serves SQS over the Query protocol beside JSON (`regen_query_services.SERV
 moved SQS to JSON still send Query requests, but the pinned SQS model is JSON only, so it gives no member its Query
 name: `CreateQueue`'s `tags` map goes by `Tag` in a Query request (`Tag.1.Key`, `Tag.1.Value`). The last botocore release
 whose model of the client speaks Query (`RELEASES`) gives each name. This script copies, from that release's model, the
-name of every top-level request member whose Query name is not its own: its `locationName`. `--verify` checks the
+name of every top-level request member whose Query name is not its own: its `locationName`, or else the one of the shape
+it holds, as botocore's Query serializer names it: `TagQueue`'s `Tags` holds a `TagMap` whose `locationName` is `Tag`. `--verify` checks the
 release still gives them, and that it is the last one: the next release's model of the client no longer speaks Query.
 Nothing in the output is written by hand, and which clients need a release is not chosen here either: the tag-on-create
 generator requires one for exactly the clients Floci serves over Query whose pinned model does not speak it.
@@ -56,8 +57,9 @@ def query_names(model: dict) -> dict[str, dict[str, str]]:
         if "input" not in spec:
             continue
         members = model["shapes"][spec["input"]["shape"]].get("members", {})
-        renamed = {name: member["locationName"] for name, member in sorted(members.items())
-                   if member.get("locationName", name) != name}
+        named = {name: member.get("locationName", model["shapes"].get(member.get("shape"), {}).get("locationName", name))
+                 for name, member in sorted(members.items())}
+        renamed = {name: query for name, query in named.items() if query != name}
         if renamed:
             names[operation] = renamed
     return names
