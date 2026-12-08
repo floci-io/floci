@@ -2190,10 +2190,7 @@ public class DynamoDbService {
         long holdDeadline = 0;
         boolean committed = false;
         try {
-            for (ReentrantLock lock : toAcquire.values()) {
-                lock.lock();
-                acquired.add(lock);
-            }
+            lockAll(toAcquire.values(), acquired);
             rejectHeldParticipants(memberParticipants);
 
             List<Runnable> pendingStreamEvents = new ArrayList<>();
@@ -2300,11 +2297,20 @@ public class DynamoDbService {
             committed = true;
             return new AppliedTransactWrite(writeCapacity, replayCapacity);
         } finally {
-            for (int i = acquired.size() - 1; i >= 0; i--) {
-                acquired.get(i).unlock();
-            }
+            unlockAll(acquired);
             transactionConflicts.release(held, holdDeadline, committed);
         }
+    }
+
+    private static void lockAll(Collection<ReentrantLock> inParticipantOrder, List<ReentrantLock> acquired) {
+        for (ReentrantLock lock : inParticipantOrder) {
+            lock.lock();
+            acquired.add(lock);
+        }
+    }
+
+    private static void unlockAll(List<ReentrantLock> acquired) {
+        acquired.reversed().forEach(ReentrantLock::unlock);
     }
 
     /**
@@ -2384,6 +2390,8 @@ public class DynamoDbService {
             target = transactItem.get("Update");
         } else if (transactItem.has("ConditionCheck")) {
             target = transactItem.get("ConditionCheck");
+        } else if (transactItem.has("Get")) {
+            target = transactItem.get("Get");
         } else {
             return null;
         }
@@ -2641,6 +2649,27 @@ public class DynamoDbService {
     }
 
     public TransactGetResult transactGetItems(List<JsonNode> transactItems, String region) {
+        TreeMap<TransactParticipant, ReentrantLock> toAcquire = new TreeMap<>(PARTICIPANT_ORDER);
+        for (JsonNode transactItem : transactItems) {
+            try {
+                TransactParticipant participant = resolveParticipant(transactItem, region);
+                if (participant != null) {
+                    toAcquire.putIfAbsent(participant, lockFor(participant.storageKey(), participant.itemKey()));
+                }
+            } catch (AwsException ignored) {
+                // readTransactItems meets the same error and reports it.
+            }
+        }
+        List<ReentrantLock> acquired = new ArrayList<>(toAcquire.size());
+        try {
+            lockAll(toAcquire.values(), acquired);
+            return readTransactItems(transactItems, region);
+        } finally {
+            unlockAll(acquired);
+        }
+    }
+
+    private TransactGetResult readTransactItems(List<JsonNode> transactItems, String region) {
         List<JsonNode> results = new ArrayList<>();
         Map<String, DynamoDbWriteCapacity.Cost> capacity = new LinkedHashMap<>();
         List<TransactionCanceledException.CancellationReason> cancelReasons = new ArrayList<>();
