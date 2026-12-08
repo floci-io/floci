@@ -4,6 +4,8 @@ import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.Digests;
 import io.floci.aws.core.common.JsonNodes;
+import io.floci.aws.core.common.PaginatedResult;
+import io.floci.aws.core.common.Pagination;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
 import io.floci.core.storage.StorageBackend;
@@ -33,6 +35,7 @@ public class NetworkFirewallService {
     private static final String NOT_FOUND_MESSAGE =
             "No object with the provided name or resource identifier was found";
     private static final int MAX_TAGS_PER_RESOURCE = 50;
+    private static final int TAG_PAGE_SIZE = 100;
     private static final Pattern TAGGABLE_RESOURCE =
             Pattern.compile("(firewall|firewall-policy|stateless-rulegroup|stateful-rulegroup)/.+");
     private static final int AVAILABILITY_ZONES_PER_REGION = 6;
@@ -592,19 +595,57 @@ public class NetworkFirewallService {
         }
     }
 
-    // shortcut: no MaxResults/NextToken, the full tag list is returned; no pagination helper exists in this service.
-    public synchronized ObjectNode listTagsForResource(String arn, String region) {
+    /**
+     * One page of the tags the ARN names, paged on the tag key. The bounds a request must respect are
+     * the modeled ones, which {@link NetworkFirewallRequestShapes} answers before this runs; what is
+     * left here is {@code InvalidRequestException} for a token this listing did not mint. A resource
+     * holds at most {@value #MAX_TAGS_PER_RESOURCE} tags, so only a {@code MaxResults} below that cuts
+     * a page.
+     */
+    public synchronized ObjectNode listTagsForResource(String arn, Integer maxResults, String nextToken,
+                                                       String region) {
         requireResourceArn(arn, region);
-        ObjectNode result = objectMapper.createObjectNode();
-        ArrayNode tags = result.putArray("Tags");
+        ArrayNode held = null;
         for (StorageBackend<String, ObjectNode> store : List.of(ruleGroups, firewallPolicies, firewalls)) {
             ObjectNode stored = store.get(arn).orElse(null);
             if (stored != null) {
-                tags.addAll((ArrayNode) tagHolder(stored).withArray("Tags").deepCopy());
-                return result;
+                held = (ArrayNode) tagHolder(stored).withArray("Tags").deepCopy();
+                break;
             }
         }
-        throw notFound();
+        if (held == null) {
+            throw notFound();
+        }
+        // The cursor carries the occurrence within its key, not just the key: a create request can
+        // repeat a tag key (checkCreateTags validates each tag but not the set, while TagResource
+        // collapses repeats through removeKey), and Pagination resumes strictly after the cursor, so
+        // a key-only cursor would let a page ending on the first "k0" skip past the second one.
+        Map<String, Integer> seen = new LinkedHashMap<>();
+        List<Map.Entry<JsonNode, String>> entries = new ArrayList<>();
+        held.forEach(tag -> {
+            String key = JsonNodes.asText(tag.path("Key"));
+            entries.add(Map.entry(tag, key + "#" + seen.merge(key, 1, Integer::sum)));
+        });
+        PaginatedResult<Map.Entry<JsonNode, String>> page = Pagination.paginate(entries,
+                Map.Entry::getValue, tagPageSize(maxResults), nextToken, "ListTagsForResource:" + arn,
+                token -> new AwsException("InvalidRequestException", "Invalid pagination token.", 400));
+        ObjectNode result = objectMapper.createObjectNode();
+        ArrayNode tags = result.putArray("Tags");
+        page.items().forEach(entry -> tags.add(entry.getKey()));
+        if (page.nextToken() != null) {
+            result.put("NextToken", page.nextToken());
+        }
+        return result;
+    }
+
+    /**
+     * {@code MaxResults} as a page size. The modeled 0 to 100 is what
+     * {@link NetworkFirewallRequestShapes} holds the member to; what is settled here is the reading AWS
+     * gives the two ends the model cannot express, an absent member and a {@code MaxResults} of 0 each
+     * asking for a whole page, which the pager's shared bound of at least 1 would otherwise refuse.
+     */
+    private static int tagPageSize(Integer maxResults) {
+        return maxResults == null || maxResults == 0 ? TAG_PAGE_SIZE : maxResults;
     }
 
     /**
