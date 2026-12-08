@@ -16,6 +16,7 @@ import java.util.zip.ZipOutputStream;
 import static io.restassured.RestAssured.given;
 import static org.hamcrest.Matchers.equalTo;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNotEquals;
 
 /**
  * UpdateFunctionCode with {@code DryRun} changes nothing and publishes no version. As on AWS (measured in
@@ -121,9 +122,41 @@ class LambdaUpdateFunctionCodeDryRunIntegrationTest {
         assertEquals(revision, configuration().getString("RevisionId"));
     }
 
-    /** A dry run keeps the real call's checks: an unknown function, an architecture, a stale revision. */
+    /** Measured on AWS: the string "false" is read as false, so the update is made. */
+    @Test
+    void theStringFalseIsARealUpdate() throws Exception {
+        createFunction();
+        try {
+            stringFalseUpdates();
+        } finally {
+            deleteFunction();
+        }
+    }
+
+    private void stringFalseUpdates() throws Exception {
+        JsonPath before = configuration();
+        given()
+            .contentType("application/json")
+            .body("{\"ZipFile\": \"" + zipBase64("v4") + "\", \"DryRun\": \"false\"}")
+        .when()
+            .put("/2015-03-31/functions/" + fn + "/code")
+        .then()
+            .statusCode(200);
+        JsonPath after = configuration();
+        assertNotEquals(before.getString("CodeSha256"), after.getString("CodeSha256"));
+        assertNotEquals(before.getString("RevisionId"), after.getString("RevisionId"));
+    }
+
+    /**
+     * A dry run keeps the real call's checks: an unknown function, an architecture, a stale revision, an S3 object
+     * that can't be read, and a hot-reload path that can't be mounted.
+     */
     @ParameterizedTest
     @CsvSource(delimiter = '|', value = {
+            "SELF|{\"S3Bucket\": \"no-such-dry-run-bucket\", \"S3Key\": \"code.zip\", \"DryRun\": true}"
+                    + "|400|InvalidParameterValueException",
+            "SELF|{\"S3Bucket\": \"hot-reload\", \"S3Key\": \"relative/code\", \"DryRun\": true}"
+                    + "|400|InvalidParameterValueException",
             "no-such-dry-run-fn|{\"ZipFile\": \"UEsFBgAAAAAAAAAAAAAAAAAAAAAAAA==\", \"DryRun\": true}"
                     + "|404|ResourceNotFoundException",
             "SELF|{\"ZipFile\": \"UEsFBgAAAAAAAAAAAAAAAAAAAAAAAA==\", \"Architectures\": [\"sparc\"], \"DryRun\": true}"
