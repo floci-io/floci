@@ -562,7 +562,7 @@ class CloudFormationCloudFrontDistributionIntegrationTest {
             CfnRequests.deploy("CreateStack", stackName, distributionStack(c.getKey()), CFN_AUTH,
                     "ROLLBACK_COMPLETE");
 
-            assertThat(CfnStackWaits.failedResourceReason(stackName, CFN_AUTH), containsString(c.getValue()));
+            assertEquals(c.getValue(), CfnStackWaits.failedResourceReason(stackName, CFN_AUTH));
         }
     }
 
