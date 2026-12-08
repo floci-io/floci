@@ -4,6 +4,7 @@ import io.floci.aws.core.common.ResteasyRequests;
 import io.floci.aws.core.common.XmlBuilder;
 import io.floci.aws.core.common.auth.SigV4Canonicalization;
 import io.floci.aws.core.common.auth.SigV4RequestValidator;
+import io.floci.aws.core.common.auth.SigV4SignedRequest;
 import io.floci.aws.core.common.auth.SigV4aSignature;
 import io.floci.aws.services.iam.IamService;
 import io.quarkus.vertx.http.runtime.CurrentVertxRequest;
@@ -41,10 +42,7 @@ import static io.floci.aws.core.common.auth.SigV4RequestValidator.LEGACY_SECRET_
 public class PreSignedUrlFilter implements ContainerRequestFilter {
 
     private static final Logger LOG = Logger.getLogger(PreSignedUrlFilter.class);
-    private static final Set<String> PRESIGNED_AUTH_SIGNALS = Set.of(
-            "X-Amz-Algorithm",
-            "X-Amz-Credential",
-            "X-Amz-Signature");
+    private static final Set<String> PRESIGNED_AUTH_SIGNALS = SigV4SignedRequest.PRESIGN_SIGNAL_PARAMETERS;
     private static final Set<String> CHECKSUM_HEADERS_REQUIRING_SIGNATURE =
             Set.of(
                     "x-amz-checksum-algorithm",
