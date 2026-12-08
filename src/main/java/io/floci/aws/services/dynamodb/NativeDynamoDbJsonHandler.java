@@ -931,6 +931,7 @@ public class NativeDynamoDbJsonHandler {
 
         // Validate ProjectionExpression syntax and reserved words before item lookup
         if (projectionExpression != null) {
+            requireNonEmptyExpression(projectionExpression, "ProjectionExpression");
             DynamoDbExpressionSize.checkRead(projectionExpression, "ProjectionExpression");
             ProjectionEvaluator.validateExpression(projectionExpression, exprAttrNames);
         }
@@ -1412,6 +1413,8 @@ public class NativeDynamoDbJsonHandler {
             throw new AwsException("ValidationException",
                     "Invalid KeyConditionExpression: The expression can not be empty;", 400);
         }
+        requireNonEmptyExpression(filterExpr, "FilterExpression");
+        requireNonEmptyExpression(projectionExpression, "ProjectionExpression");
 
         DynamoDbExpressionSize.checkRead(keyConditionExpr, "KeyConditionExpression");
         DynamoDbExpressionSize.checkRead(filterExpr, "FilterExpression");
@@ -1572,6 +1575,8 @@ public class NativeDynamoDbJsonHandler {
         requireReadableValues(exclusiveStartKey, "");
         requireReadableFilterValues(scanFilter);
 
+        requireNonEmptyExpression(filterExpr, "FilterExpression");
+        requireNonEmptyExpression(projectionExpressionScan, "ProjectionExpression");
         DynamoDbExpressionSize.checkReadWithSize(filterExpr, "FilterExpression");
         DynamoDbExpressionSize.checkRead(projectionExpressionScan, "ProjectionExpression");
         DynamoDbAttributeValueValidator.requireValueNestingWithinLimit(exprAttrValues, false);
@@ -1900,6 +1905,7 @@ public class NativeDynamoDbJsonHandler {
         for (Map.Entry<String, JsonNode> entry : items.entrySet()) {
             JsonNode projection = entry.getValue().path("ProjectionExpression");
             if (projection.isString()) {
+                requireNonEmptyExpression(JsonNodes.asText(projection), "ProjectionExpression");
                 DynamoDbExpressionSize.checkRead(JsonNodes.asText(projection), "ProjectionExpression");
                 ProjectionEvaluator.validateExpression(JsonNodes.asText(projection),
                         entry.getValue().get("ExpressionAttributeNames"));

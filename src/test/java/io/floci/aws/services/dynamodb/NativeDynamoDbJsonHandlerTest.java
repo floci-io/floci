@@ -3941,6 +3941,27 @@ class NativeDynamoDbJsonHandlerTest {
     }
 
     @ParameterizedTest
+    @CsvSource(delimiter = '|', quoteCharacter = '`', textBlock = """
+            GetItem      | {"TableName":"Users","Key":{"userId":{"S":"a"}},"ProjectionExpression":""} | Invalid ProjectionExpression: The expression can not be empty;
+            Query        | {"TableName":"Users","KeyConditionExpression":"userId = :u","ExpressionAttributeValues":{":u":{"S":"a"}},"FilterExpression":""} | Invalid FilterExpression: The expression can not be empty;
+            Query        | {"TableName":"Users","KeyConditionExpression":"userId = :u","ExpressionAttributeValues":{":u":{"S":"a"}},"ProjectionExpression":""} | Invalid ProjectionExpression: The expression can not be empty;
+            Scan         | {"TableName":"Users","FilterExpression":""} | Invalid FilterExpression: The expression can not be empty;
+            Scan         | {"TableName":"Users","ProjectionExpression":""} | Invalid ProjectionExpression: The expression can not be empty;
+            BatchGetItem | {"RequestItems":{"Users":{"Keys":[{"userId":{"S":"a"}}],"ProjectionExpression":""}}} | Invalid ProjectionExpression: The expression can not be empty;
+            BatchGetItem | {"RequestItems":{"Users":{"Keys":[{"userId":{"S":"a"}},{"userId":{"S":"a"}}],"ProjectionExpression":""}}} | Invalid ProjectionExpression: The expression can not be empty;
+            """)
+    void aReadRefusesAnEmptyFilterOrProjectionExpression(String operation, String request, String message)
+            throws Exception {
+        createUsersTable("eu-west-1");
+        service.putItem("Users", item("userId", "a"), "eu-west-1");
+
+        AwsException ex = assertThrows(AwsException.class,
+                () -> handler.handle(operation, mapper.readTree(request), "eu-west-1"));
+        assertEquals("ValidationException", ex.getErrorCode());
+        assertEquals(message, ex.getMessage());
+    }
+
+    @ParameterizedTest
     @ValueSource(strings = {"{\"ExclusiveStartTableName\":\"Aaa\"}", "{\"ExclusiveStartTableName\":null}"})
     void listTablesAcceptsAStartNameNoTableHasAndANullOne(String request) throws Exception {
         createUsersTable("eu-west-1");
