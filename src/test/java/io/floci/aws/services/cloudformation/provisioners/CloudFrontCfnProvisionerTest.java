@@ -6,9 +6,11 @@ import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.services.cloudformation.CloudFormationTemplateEngine;
 import io.floci.aws.services.cloudformation.model.StackResource;
 import io.floci.aws.services.cloudfront.CloudFrontService;
+import io.floci.aws.services.cloudfront.model.CacheBehavior;
 import io.floci.aws.services.cloudfront.model.CachePolicy;
 import io.floci.aws.services.cloudfront.model.CloudFrontFunction;
 import io.floci.aws.services.cloudfront.model.ConnectionGroup;
+import io.floci.aws.services.cloudfront.model.DefaultCacheBehavior;
 import io.floci.aws.services.cloudfront.model.Distribution;
 import io.floci.aws.services.cloudfront.model.DistributionConfig;
 import io.floci.aws.services.cloudfront.model.DistributionTenant;
@@ -30,6 +32,7 @@ import tools.jackson.databind.ObjectMapper;
 
 import java.nio.charset.StandardCharsets;
 import java.time.Instant;
+import java.util.ArrayList;
 import java.util.Base64;
 import java.util.HashMap;
 import java.util.LinkedHashMap;
@@ -146,6 +149,14 @@ class CloudFrontCfnProvisionerTest {
         when(engine.resolve(any())).thenAnswer(inv -> {
             JsonNode node = inv.getArgument(0);
             return node == null || node.isMissingNode() || node.isNull() ? "" : JsonNodes.asText(node);
+        });
+        when(engine.resolveStringList(any())).thenAnswer(inv -> {
+            JsonNode node = inv.getArgument(0);
+            List<String> values = new ArrayList<>();
+            if (node != null && node.isArray()) {
+                node.forEach(item -> values.add(JsonNodes.asText(item)));
+            }
+            return values;
         });
         return new ProvisionContext(engine, REGION, "000000000000", "my-stack", priorPhysicalId);
     }
@@ -434,6 +445,64 @@ class CloudFrontCfnProvisionerTest {
         assertEquals("AWS::CloudFront::Distribution origin ConnectionTimeout must be an integer, but was 'lots'",
                 e.getMessage());
         verify(cloudFront, never()).createDistribution(any(), any());
+    }
+
+    @Test
+    void copiesEveryCacheBehaviorMemberTheTemplateSets() throws Exception {
+        when(cloudFront.createDistribution(any(), any())).thenReturn(distribution("E1DIST", "d111.cloudfront.net"));
+        String behavior = """
+                "TargetOriginId": "o1",
+                "ViewerProtocolPolicy": "https-only",
+                "AllowedMethods": ["GET", "HEAD", "OPTIONS"],
+                "CachedMethods": ["GET", "HEAD"],
+                "Compress": true,
+                "SmoothStreaming": true,
+                "CachePolicyId": "658327ea-f89d-4fab-a63d-7e88639e58f6",
+                "OriginRequestPolicyId": "88a5eaf4-2fd4-4709-b370-b4c650ea3fcf",
+                "FieldLevelEncryptionId": "FLE1",
+                "RealtimeLogConfigArn": "arn:aws:cloudfront::000000000000:realtime-log-config/logs",
+                "MinTTL": 1, "DefaultTTL": 2, "MaxTTL": 3,
+                "FunctionAssociations": [{"EventType": "viewer-request", "FunctionARN": "%s"}],
+                "LambdaFunctionAssociations": [{"EventType": "origin-response", "IncludeBody": true,
+                    "LambdaFunctionARN": "arn:aws:lambda:us-east-1:000000000000:function:edge:1"}]
+                """.formatted(FUNCTION_ARN);
+
+        provisioner.provision(resource(DISTRIBUTION), json("""
+                {"DistributionConfig": {
+                   "Origins": [{"Id": "o1", "DomainName": "origin.example.com"}],
+                   "DefaultCacheBehavior": {%s},
+                   "CacheBehaviors": [{"PathPattern": "/api/*", %s}]
+                }}
+                """.formatted(behavior, behavior)), distributionCtx(null));
+
+        ArgumentCaptor<Distribution> sent = ArgumentCaptor.forClass(Distribution.class);
+        verify(cloudFront).createDistribution(sent.capture(), any());
+        DefaultCacheBehavior dcb = sent.getValue().getConfig().getDefaultCacheBehavior();
+        CacheBehavior cb = sent.getValue().getConfig().getCacheBehaviors().getFirst();
+        assertEquals("658327ea-f89d-4fab-a63d-7e88639e58f6", dcb.getCachePolicyId());
+        assertEquals("658327ea-f89d-4fab-a63d-7e88639e58f6", cb.getCachePolicyId());
+        assertEquals("https-only", dcb.getViewerProtocolPolicy());
+        assertEquals(List.of("GET", "HEAD", "OPTIONS"), dcb.getAllowedMethods());
+        assertEquals(List.of("GET", "HEAD"), dcb.getCachedMethods());
+        assertTrue(dcb.isCompress());
+        assertTrue(dcb.isSmoothStreaming());
+        assertEquals("88a5eaf4-2fd4-4709-b370-b4c650ea3fcf", dcb.getOriginRequestPolicyId());
+        assertEquals("FLE1", dcb.getFieldLevelEncryptionId());
+        assertEquals("arn:aws:cloudfront::000000000000:realtime-log-config/logs", dcb.getRealtimeLogConfigArn());
+        assertEquals(1L, dcb.getMinTTL());
+        assertEquals(2L, dcb.getDefaultTTL());
+        assertEquals(3L, dcb.getMaxTTL());
+        assertEquals(List.of(Map.of("FunctionARN", FUNCTION_ARN, "EventType", "viewer-request")),
+                dcb.getFunctionAssociations());
+        assertEquals(List.of(Map.of("LambdaFunctionARN", "arn:aws:lambda:us-east-1:000000000000:function:edge:1",
+                "EventType", "origin-response", "IncludeBody", true)), dcb.getLambdaFunctionAssociations());
+        assertNull(dcb.getForwardedValues());
+        assertEquals("/api/*", cb.getPathPattern());
+        assertEquals(List.of("GET", "HEAD", "OPTIONS"), cb.getAllowedMethods());
+        assertTrue(cb.isCompress());
+        assertEquals("88a5eaf4-2fd4-4709-b370-b4c650ea3fcf", cb.getOriginRequestPolicyId());
+        assertEquals(dcb.getFunctionAssociations(), cb.getFunctionAssociations());
+        assertEquals(dcb.getLambdaFunctionAssociations(), cb.getLambdaFunctionAssociations());
     }
 
     @Test

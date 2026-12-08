@@ -5,6 +5,7 @@ import io.floci.aws.services.acm.AcmService;
 import io.floci.aws.services.acm.CertificateGenerator;
 import io.floci.aws.services.acm.model.KeyAlgorithm;
 import io.floci.aws.services.cloudfront.CloudFrontService;
+import io.floci.aws.services.cloudfront.model.DefaultCacheBehavior;
 import io.floci.aws.services.cloudfront.model.Distribution;
 import io.floci.aws.services.cloudfront.model.KeyGroup;
 import io.floci.aws.services.cloudfront.model.OriginAccessControl;
@@ -13,6 +14,7 @@ import io.floci.aws.services.s3.S3Service;
 import io.floci.aws.testing.CfnRequests;
 import io.floci.aws.testing.CfnStackWaits;
 import io.quarkus.test.junit.QuarkusTest;
+import io.restassured.path.xml.XmlPath;
 import jakarta.inject.Inject;
 import org.junit.jupiter.api.Test;
 
@@ -42,6 +44,8 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 @QuarkusTest
 class CloudFormationCloudFrontDistributionIntegrationTest {
 
+    private static final String CACHING_DISABLED = "4135ea2d-6df8-44a3-9df3-4b5a84be39ad";
+    private static final String CACHING_OPTIMIZED = "658327ea-f89d-4fab-a63d-7e88639e58f6";
     private static final String CFN_AUTH =
             "AWS4-HMAC-SHA256 Credential=test/20260205/us-east-1/cloudformation/aws4_request";
 
@@ -348,6 +352,253 @@ class CloudFormationCloudFrontDistributionIntegrationTest {
             .statusCode(200)
             .body(containsString(
                     "The parameter ConnectionAttempts must be between 1 and 3."));
+    }
+
+    @Test
+    void aliasesReturnedByAnIntrinsicReachTheDistribution() {
+        String suffix = Long.toString(System.nanoTime(), 36);
+        String stackName = "cfn-cloudfront-alias-intrinsic-" + suffix;
+        String chosen = "cfn-if-" + suffix + ".example.test";
+        String splitFirst = "cfn-split-a-" + suffix + ".example.test";
+        String splitSecond = "cfn-split-b-" + suffix + ".example.test";
+        String template = """
+                {
+                  "Parameters": {
+                    "Domain": {"Type": "String", "Default": "%s"},
+                    "Split": {"Type": "String", "Default": "%s"}
+                  },
+                  "Conditions": {"HasDomain": {"Fn::Not": [{"Fn::Equals": [{"Ref": "Domain"}, ""]}]}},
+                  "Resources": {
+                    "IfDist": %s,
+                    "SplitDist": %s
+                  }
+                }
+                """.formatted(chosen, splitFirst + "," + splitSecond,
+                aliasedDistribution("{\"Fn::If\": [\"HasDomain\", [{\"Ref\": \"Domain\"}], {\"Ref\": \"AWS::NoValue\"}]}"),
+                aliasedDistribution("{\"Fn::Split\": [\",\", {\"Ref\": \"Split\"}]}"));
+
+        CfnRequests.deploy("CreateStack", stackName, template, CFN_AUTH, "CREATE_COMPLETE");
+
+        assertEquals(List.of(chosen), cloudFrontService.getDistribution(
+                CfnRequests.physicalId(stackName, "IfDist", CFN_AUTH)).getConfig().getAliases());
+        assertEquals(List.of(splitFirst, splitSecond), cloudFrontService.getDistribution(
+                CfnRequests.physicalId(stackName, "SplitDist", CFN_AUTH)).getConfig().getAliases());
+    }
+
+    @Test
+    void aliasesLeftOutByAFalseConditionLeaveTheDistributionWithoutAliases() {
+        String suffix = Long.toString(System.nanoTime(), 36);
+        String stackName = "cfn-cloudfront-alias-novalue-" + suffix;
+        String template = """
+                {
+                  "Parameters": {"Domain": {"Type": "String", "Default": ""}},
+                  "Conditions": {"HasDomain": {"Fn::Not": [{"Fn::Equals": [{"Ref": "Domain"}, ""]}]}},
+                  "Resources": {"Dist": %s}
+                }
+                """.formatted(aliasedDistribution(
+                "{\"Fn::If\": [\"HasDomain\", [{\"Ref\": \"Domain\"}], {\"Ref\": \"AWS::NoValue\"}]}"));
+
+        CfnRequests.deploy("CreateStack", stackName, template, CFN_AUTH, "CREATE_COMPLETE");
+
+        List<String> aliases = cloudFrontService.getDistribution(
+                CfnRequests.physicalId(stackName, "Dist", CFN_AUTH)).getConfig().getAliases();
+        assertEquals(List.of(), aliases == null ? List.of() : aliases);
+    }
+
+    @Test
+    void updateStackAddsAliasesToADistributionCreatedWithoutThem() {
+        // Pins behavior that predates this change: upstream already applied a changed Aliases on update.
+        String suffix = Long.toString(System.nanoTime(), 36);
+        String stackName = "cfn-cloudfront-alias-update-" + suffix;
+        String alias = "cfn-alias-update-" + suffix + ".example.test";
+        CfnRequests.deploy("CreateStack", stackName,
+                "{\"Resources\": {\"Dist\": " + aliasedDistribution("[]") + "}}", CFN_AUTH, "CREATE_COMPLETE");
+        String distributionId = CfnRequests.physicalId(stackName, "Dist", CFN_AUTH);
+
+        String updated = """
+                {
+                  "Parameters": {"Domain": {"Type": "String", "Default": "%s"}},
+                  "Conditions": {"HasDomain": {"Fn::Not": [{"Fn::Equals": [{"Ref": "Domain"}, ""]}]}},
+                  "Resources": {"Dist": %s}
+                }
+                """.formatted(alias, aliasedDistribution(
+                "[{\"Fn::If\": [\"HasDomain\", {\"Ref\": \"Domain\"}, {\"Ref\": \"AWS::NoValue\"}]}]"));
+        CfnRequests.deploy("UpdateStack", stackName, updated, CFN_AUTH, "UPDATE_COMPLETE");
+
+        assertEquals(distributionId, CfnRequests.physicalId(stackName, "Dist", CFN_AUTH));
+        assertEquals(List.of(alias), cloudFrontService.getDistribution(distributionId).getConfig().getAliases());
+    }
+
+    @Test
+    void cacheBehaviorMembersReachTheDistribution() {
+        String suffix = Long.toString(System.nanoTime(), 36);
+        String stackName = "cfn-cloudfront-behaviors-" + suffix;
+        String behavior = """
+                "TargetOriginId": "origin",
+                "ViewerProtocolPolicy": "redirect-to-https",
+                "AllowedMethods": ["GET", "HEAD", "OPTIONS", "PUT", "PATCH", "POST", "DELETE"],
+                "CachedMethods": ["GET", "HEAD"],
+                "Compress": true,
+                "CachePolicyId": "4135ea2d-6df8-44a3-9df3-4b5a84be39ad",
+                "OriginRequestPolicyId": "b689b0a8-53d0-40ab-baf2-68738e2966ac"
+                """;
+        String template = """
+                {
+                  "Resources": {
+                    "Dist": {
+                      "Type": "AWS::CloudFront::Distribution",
+                      "Properties": {
+                        "DistributionConfig": {
+                          "Enabled": true,
+                          "Origins": [{
+                            "Id": "origin",
+                            "DomainName": "origin.example.com",
+                            "CustomOriginConfig": {"OriginProtocolPolicy": "https-only"}
+                          }],
+                          "DefaultCacheBehavior": {%s},
+                          "CacheBehaviors": [{"PathPattern": "/uploads/*", %s}]
+                        }
+                      }
+                    }
+                  }
+                }
+                """.formatted(behavior, behavior);
+
+        CfnRequests.deploy("CreateStack", stackName, template, CFN_AUTH, "CREATE_COMPLETE");
+        String distributionId = CfnRequests.physicalId(stackName, "Dist", CFN_AUTH);
+
+        for (String path : List.of("DefaultCacheBehavior", "CacheBehaviors.Items.CacheBehavior")) {
+            XmlPath config = given()
+            .when()
+                .get("/2020-05-31/distribution/" + distributionId + "/config")
+            .then()
+                .statusCode(200)
+                .extract().xmlPath();
+            String prefix = "DistributionConfig." + path + ".";
+            assertEquals("4135ea2d-6df8-44a3-9df3-4b5a84be39ad", config.getString(prefix + "CachePolicyId"));
+            assertEquals("b689b0a8-53d0-40ab-baf2-68738e2966ac", config.getString(prefix + "OriginRequestPolicyId"));
+            assertEquals("true", config.getString(prefix + "Compress"));
+            assertEquals(List.of("GET", "HEAD", "OPTIONS", "PUT", "PATCH", "POST", "DELETE"),
+                    config.getList(prefix + "AllowedMethods.Items.Method"));
+            assertEquals(List.of("GET", "HEAD"),
+                    config.getList(prefix + "AllowedMethods.CachedMethods.Items.Method"));
+            assertEquals("", config.getString(prefix + "ForwardedValues"),
+                    "a behavior with a cache policy carries no legacy ForwardedValues");
+        }
+    }
+
+    @Test
+    void updateStackChangesTheCacheBehaviorInPlace() {
+        String suffix = Long.toString(System.nanoTime(), 36);
+        String stackName = "cfn-cloudfront-behavior-update-" + suffix;
+        CfnRequests.deploy("CreateStack", stackName, behaviorTemplate(CACHING_OPTIMIZED, "[\"GET\", \"HEAD\"]"),
+                CFN_AUTH, "CREATE_COMPLETE");
+        String distributionId = CfnRequests.physicalId(stackName, "Dist", CFN_AUTH);
+
+        CfnRequests.deploy("UpdateStack", stackName, behaviorTemplate(CACHING_DISABLED,
+                "[\"GET\", \"HEAD\", \"OPTIONS\", \"PUT\", \"PATCH\", \"POST\", \"DELETE\"]"),
+                CFN_AUTH, "UPDATE_COMPLETE");
+
+        assertEquals(distributionId, CfnRequests.physicalId(stackName, "Dist", CFN_AUTH));
+        DefaultCacheBehavior behavior = cloudFrontService.getDistribution(distributionId).getConfig()
+                .getDefaultCacheBehavior();
+        assertEquals(CACHING_DISABLED, behavior.getCachePolicyId());
+        assertEquals(List.of("GET", "HEAD", "OPTIONS", "PUT", "PATCH", "POST", "DELETE"), behavior.getAllowedMethods());
+    }
+
+    private static String behaviorTemplate(String cachePolicyId, String allowedMethods) {
+        return """
+                {
+                  "Resources": {
+                    "Dist": {
+                      "Type": "AWS::CloudFront::Distribution",
+                      "Properties": {
+                        "DistributionConfig": {
+                          "Enabled": true,
+                          "Origins": [{
+                            "Id": "origin",
+                            "DomainName": "origin.example.com",
+                            "CustomOriginConfig": {"OriginProtocolPolicy": "https-only"}
+                          }],
+                          "DefaultCacheBehavior": {
+                            "TargetOriginId": "origin",
+                            "ViewerProtocolPolicy": "allow-all",
+                            "AllowedMethods": %s,
+                            "CachePolicyId": "%s"
+                          }
+                        }
+                      }
+                    }
+                  }
+                }
+                """.formatted(allowedMethods, cachePolicyId);
+    }
+
+    @Test
+    void edgeAssociationsTheApiRefusesAreRefusedOnBothBehaviorKinds() {
+        // The API parser refuses these as it reads the XML; a stack's distribution reaches only the
+        // service's check, so both behavior kinds are covered here.
+        String functionOnDefault = """
+                "DefaultCacheBehavior": {"TargetOriginId": "origin", "ViewerProtocolPolicy": "allow-all",
+                  "FunctionAssociations": [{"EventType": "origin-request",
+                    "FunctionARN": "arn:aws:cloudfront::000000000000:function/f"}]}
+                """;
+        String lambdaOnOrdered = """
+                "DefaultCacheBehavior": {"TargetOriginId": "origin", "ViewerProtocolPolicy": "allow-all"},
+                "CacheBehaviors": [{"PathPattern": "/api/*", "TargetOriginId": "origin",
+                  "ViewerProtocolPolicy": "allow-all",
+                  "LambdaFunctionAssociations": [{"EventType": "origin-response"}]}]
+                """;
+        Map<String, String> cases = Map.of(
+                functionOnDefault, "The event type for the CloudFront function association is not valid.",
+                lambdaOnOrdered, "The Lambda function association must include a LambdaFunctionARN.");
+        for (Map.Entry<String, String> c : cases.entrySet()) {
+            String stackName = "cfn-cloudfront-edge-assoc-" + Long.toString(System.nanoTime(), 36);
+            String template = """
+                    {
+                      "Resources": {
+                        "Dist": {
+                          "Type": "AWS::CloudFront::Distribution",
+                          "Properties": {
+                            "DistributionConfig": {
+                              "Enabled": true,
+                              "Origins": [{
+                                "Id": "origin",
+                                "DomainName": "origin.example.com",
+                                "CustomOriginConfig": {"OriginProtocolPolicy": "https-only"}
+                              }],
+                              %s
+                            }
+                          }
+                        }
+                      }
+                    }
+                    """.formatted(c.getKey());
+
+            CfnRequests.deploy("CreateStack", stackName, template, CFN_AUTH, "ROLLBACK_COMPLETE");
+
+            assertThat(CfnStackWaits.failedResourceReason(stackName, CFN_AUTH), containsString(c.getValue()));
+        }
+    }
+
+    private static String aliasedDistribution(String aliases) {
+        return """
+                {
+                  "Type": "AWS::CloudFront::Distribution",
+                  "Properties": {
+                    "DistributionConfig": {
+                      "Enabled": true,
+                      "Aliases": %s,
+                      "Origins": [{
+                        "Id": "origin",
+                        "DomainName": "origin.example.com",
+                        "CustomOriginConfig": {"OriginProtocolPolicy": "https-only"}
+                      }],
+                      "DefaultCacheBehavior": {"TargetOriginId": "origin", "ViewerProtocolPolicy": "allow-all"}
+                    }
+                  }
+                }
+                """.formatted(aliases);
     }
 
     private KeyGroup createKeyGroup(String name, String publicKeyId) {
