@@ -36,6 +36,7 @@ import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.locks.Lock;
 import java.util.concurrent.locks.ReentrantReadWriteLock;
+import java.util.function.Supplier;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
@@ -267,11 +268,20 @@ public class AthenaIcebergStatements {
         return new S3TablesAttachment(attachSql.toString(), searchPath, token);
     }
 
-    /** Whether a query reads {@code information_schema.columns}, of the context catalog or of one it names. */
+    /**
+     * Whether a query reads {@code information_schema.columns}, of the context catalog or of one it names. A comment
+     * inside the dotted name ends a reference, so the name is also found split over two that follow each other.
+     */
     private static boolean listsColumns(List<List<String>> references) {
-        for (List<String> name : references) {
+        for (int i = 0; i < references.size(); i++) {
+            List<String> name = references.get(i);
             int schema = name.indexOf("information_schema");
-            if (schema >= 0 && schema + 1 < name.size() && name.get(schema + 1).equals("columns")) {
+            if (schema < 0) {
+                continue;
+            }
+            String next = schema + 1 < name.size() ? name.get(schema + 1)
+                    : i + 1 < references.size() ? references.get(i + 1).getFirst() : null;
+            if ("columns".equals(next)) {
                 return true;
             }
         }
@@ -279,27 +289,43 @@ public class AthenaIcebergStatements {
     }
 
     /**
-     * A {@code DESCRIBE} of every table of the table bucket, which has the engine load each table's columns. A bucket
-     * or namespace the catalog cannot list gets none, leaving the engine to answer for it as it does any other query.
+     * A {@code DESCRIBE} of every table of the table bucket, which has the engine load each table's columns. The
+     * engine stops at the first statement that fails, so only a table the catalog loads here is described: a bucket
+     * or namespace the catalog cannot list, or a table whose metadata it cannot read, gets none, and the engine
+     * answers for it as it does any other query.
      */
     private String describeTables(String bucket) {
         String restCatalog = restCatalog(bucket);
         StringBuilder describes = new StringBuilder();
-        try {
-            for (JsonNode namespace : catalog.listNamespaces(restCatalog, null).path("namespaces")) {
-                String name = JsonNodes.asText(namespace.path(0));
-                for (JsonNode table : catalog.listTables(restCatalog, name).path("identifiers")) {
-                    describes.append("DESCRIBE ")
-                            .append(GlueViewDdlBuilder.quote(S3_TABLES_CATALOG_NAME + "/" + bucket)).append('.')
-                            .append(GlueViewDdlBuilder.quote(name)).append('.')
-                            .append(GlueViewDdlBuilder.quote(JsonNodes.asText(table.path("name")))).append(";\n");
+        for (String namespace : listed(bucket, () -> catalog.listNamespaces(restCatalog, null).path("namespaces"))) {
+            for (String table : listed(bucket, () -> catalog.listTables(restCatalog, namespace).path("identifiers"))) {
+                try {
+                    catalog.loadTable(restCatalog, namespace, table, null);
+                } catch (IcebergRestException e) {
+                    LOG.debugv("Not describing table {0}.{1} of table bucket {2}: {3}", namespace, table, bucket,
+                            e.getMessage());
+                    continue;
                 }
+                describes.append("DESCRIBE ")
+                        .append(GlueViewDdlBuilder.quote(S3_TABLES_CATALOG_NAME + "/" + bucket)).append('.')
+                        .append(GlueViewDdlBuilder.quote(namespace)).append('.')
+                        .append(GlueViewDdlBuilder.quote(table)).append(";\n");
             }
-        } catch (IcebergRestException e) {
-            LOG.debugv("Not describing the tables of table bucket {0}: {1}", bucket, e.getMessage());
-            return "";
         }
         return describes.toString();
+    }
+
+    /** The names of a catalog listing, namespaces or table identifiers, or none when the catalog refuses it. */
+    private static List<String> listed(String bucket, Supplier<JsonNode> listing) {
+        List<String> names = new ArrayList<>();
+        try {
+            for (JsonNode entry : listing.get()) {
+                names.add(JsonNodes.asText(entry.isArray() ? entry.path(0) : entry.path("name")));
+            }
+        } catch (IcebergRestException e) {
+            LOG.debugv("Not describing tables of table bucket {0}: {1}", bucket, e.getMessage());
+        }
+        return names;
     }
 
     /**
