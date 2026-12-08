@@ -2306,7 +2306,7 @@
     "glue-iceberg-rest": {
       "credentialScope": "glue",
       "apiVersion": "apache-iceberg-1.6.1",
-      "documented": {"page": "https://docs.aws.amazon.com/glue/latest/dg/iceberg-rest-apis.html", "definitions": ["https://raw.githubusercontent.com/apache/iceberg/apache-iceberg-1.6.1/open-api/rest-catalog-open-api.yaml"], "pageDiffers": ["DeleteNamespace: the page gives DELETE/iceberg/v1/catalogs/{catalog}/namespces/{ns}, its definition DELETE /v1/{prefix}/namespaces/{namespace}", "CreateTable: the page gives GET /iceberg/v1/catalogs/{catalog}/namespaces/{ns}/tables, its definition POST /v1/{prefix}/namespaces/{namespace}/tables"], "retrieved": "2026-11-15"},
+      "documented": {"page": "https://docs.aws.amazon.com/glue/latest/dg/iceberg-rest-apis.html", "definitions": ["https://raw.githubusercontent.com/apache/iceberg/apache-iceberg-1.6.1/open-api/rest-catalog-open-api.yaml"], "pageDiffers": ["DeleteNamespace: the page gives DELETE/iceberg/v1/catalogs/{catalog}/namespces/{ns}, its definition DELETE /v1/{prefix}/namespaces/{namespace}", "CreateTable: the page gives GET /iceberg/v1/catalogs/{catalog}/namespaces/{ns}/tables, its definition POST /v1/{prefix}/namespaces/{namespace}/tables"], "accessDenied": {"status": 403, "response": "ForbiddenResponse", "errorWrapperMember": "error"}, "retrieved": "2026-12-08"},
       "operations": {
         "CreateDatabase": {"method": "POST", "requestUri": "/iceberg/v1/catalogs/{catalog}/namespaces"},
         "CreateTable": {"method": "POST", "requestUri": "/iceberg/v1/catalogs/{catalog}/namespaces/{namespace}/tables"},
