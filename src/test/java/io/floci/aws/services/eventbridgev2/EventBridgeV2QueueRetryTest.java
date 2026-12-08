@@ -764,6 +764,27 @@ class EventBridgeV2QueueRetryTest {
     }
 
     @Test
+    void fifo_deleteSubscriberWhileARetryIsEvaluated_sendsNothingMore() {
+        transformer = jsonata("{% $string($events.Data) %}");
+        refusedMarkers.add("one");
+        gate = new CountDownLatch(1);
+        SubscriberV2 subscriber = subscribe("FIFO", "{\"MaxRetryAttempts\":1}");
+        put(entry("one", ""));
+        await().atMost(10, TimeUnit.SECONDS).untilAsserted(() -> assertEquals(1, sleeping.get()));
+        OrderedQueue<EventBridgeV2Delivery.Batch> queue = service.waitingInvocations(subscriber.getArn());
+        doAnswer(call -> {
+            service.deleteSubscriber(subscriber.getArn(), REGION);
+            return call.callRealMethod();
+        }).when(jsonata).evaluateEvents(any(), any(), any());
+
+        gate.countDown();
+        queue.drain(batch -> { });
+
+        assertTrue(queue.isClosed());
+        assertEquals(List.of("attempt one"), timeline);
+    }
+
+    @Test
     void fifo_theEventsAfterTheFirstBatchAreEvaluatedOnlyOnceTheBatchIsDone() {
         long start = Instant.parse(INGESTED).toEpochMilli();
         transformer = jsonata("{% {'detail': $events.Data.detail, 't': $millis()} %}");

@@ -396,6 +396,24 @@ class EventBridgeV2LambdaRetryTest {
     }
 
     @Test
+    void fifo_theEventsLeftOutOnARetry_areTriedOnceAfterTheEventAgeRanOut() {
+        transformer = failingWhen(failing("bad", START + 500, START + 60_000));
+        outcome = attempt -> {
+            if (attempt <= 3) {
+                clock.advance(Duration.ofSeconds(25));
+            }
+            return FUNCTION_ERROR;
+        };
+        subscribe("FIFO", "{\"MaxRetryAttempts\":185,\"MaxEventAgeInSeconds\":60}", true, null);
+
+        put(entry("a", null), badEntry(), entry("c", null));
+
+        List<String> expected = List.of("invoke a,bad,c", "wait 500", "invoke a", "wait 2000", "invoke a",
+                "dead-letter COMPUTE_EXECUTION_ERROR 1 2", "invoke bad,c", "dead-letter COMPUTE_EXECUTION_ERROR 2 1");
+        await().atMost(10, TimeUnit.SECONDS).untilAsserted(() -> assertEquals(expected, trace));
+    }
+
+    @Test
     void fifo_theEventsLeftOutOnARetry_keepTheEventAgeOfTheWholeBatch() {
         transformer = badFrom(START + 500);
         outcome = attempt -> FUNCTION_ERROR;
@@ -1028,8 +1046,7 @@ class EventBridgeV2LambdaRetryTest {
     }
 
     private static String badFrom(long millis) {
-        return jsonata("{% $events.Data.detail.bad and $millis() >= " + millis
-                + " ? $error('boom') : $string($events.Data) %}");
+        return failingWhen("$events.Data.detail.bad and $millis() >= " + millis);
     }
 
     private static String failing(String marker, long from, long until) {

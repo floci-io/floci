@@ -171,7 +171,8 @@ fails with `CUSTOMER_VALIDATION`. A queue refuses an empty body with `EmptyValue
   evaluated once it is delivered or dead-lettered. A parameter that fails fails the whole batch with
   `CUSTOMER_VALIDATION`.
 - Each retry evaluates the transformer and the parameters again. A transformation that fails only on a retry
-  splits the batch in the same way, and each part keeps the number of retries already made.
+  splits the batch in the same way, and each part keeps the number of retries already made. On a `FIFO`
+  subscriber an event that recovers can join its batch again.
 - A function receives a JSON array of events, each in the form `Transformer.Type` gives. The events one
   `PutEvents` call, webhook event or AWS service event makes for the subscriber go in one invocation, in
   sequence order. `BatchConfiguration.MaxBatchSize`, 10 when not set, caps the events in an invocation.

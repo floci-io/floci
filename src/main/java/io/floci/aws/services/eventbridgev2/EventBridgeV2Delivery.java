@@ -462,12 +462,15 @@ public class EventBridgeV2Delivery {
             }
             if (failure == null) {
                 first += sent.published().size();
-                if (first == events.size() || scope.isClosed()) {
+                if (first == events.size()) {
                     return;
                 }
             }
             int retry = retries[first] + 1;
             List<Batch> parts = split(subscriber, events.subList(first, events.size()));
+            if (scope.isClosed()) {
+                return;
+            }
             if (!isOrdered(subscriber) && parts.size() > 1) {
                 invoke(parts, retry, scope);
                 return;
