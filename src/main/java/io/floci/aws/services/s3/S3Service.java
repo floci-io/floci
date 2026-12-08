@@ -7902,10 +7902,11 @@ public class S3Service implements Resettable, ResourceProvider {
                 && lambdaServiceProvider == null && lambdaInvoker == null && eventBridgeService == null) {
             return;
         }
-        Bucket bucket = bucketStore.get(bucketName).orElse(null);
-        if (bucket == null) {
+        AccountAwareStorageBackend.OwnedEntry<Bucket> ownedBucket = resolveBucketEntry(bucketName).orElse(null);
+        if (ownedBucket == null) {
             return;
         }
+        Bucket bucket = ownedBucket.value();
         NotificationConfiguration config = bucket.getNotificationConfiguration();
         if (config == null || config.isEmpty()) {
             return;
@@ -7975,7 +7976,8 @@ public class S3Service implements Resettable, ResourceProvider {
                 Map<String, Object> entry = EventBridgeService.serviceEventEntry("aws.s3", detailType,
                         buildS3EventBridgeDetail(bucketName, key, eventName, obj, region),
                         S3ResourceArns.bucket(bucketPartition(bucketName), bucketName));
-                eventBridgeService.putEvents(List.of(entry), region);
+                String busAccount = ownedBucket.account().equals(ownerId()) ? null : ownedBucket.account();
+                eventBridgeService.putEvents(List.of(entry), region, busAccount);
                 LOG.debugv("Fired S3 event {0} to EventBridge default bus", eventName);
             } catch (Exception e) {
                 LOG.warnv("Failed to deliver S3 event to EventBridge: {0}", e.getMessage());
