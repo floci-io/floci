@@ -69,12 +69,16 @@ class AthenaTrinoDateTimeFunctionsSidecarIntegrationTest {
                 + "date_parse('2026-06-01 10:11:12.1', '%Y-%m-%d %H:%i:%s.%f') = TIMESTAMP '2026-06-01 10:11:12.100' AS one, "
                 + "date_parse('2026-06-01 10:11:12.123456', '%Y-%m-%d %H:%i:%s.%f') = TIMESTAMP '2026-06-01 10:11:12.123' AS six, "
                 + "date_parse('2026-06-01 10:11:12.123456789', '%Y-%m-%d %H:%i:%s.%f') = TIMESTAMP '2026-06-01 10:11:12.123' AS nine, "
-                + "date_parse('2026-06-01 10:11:12.999999999', '%Y-%m-%d %H:%i:%s.%f') = TIMESTAMP '2026-06-01 10:11:12.999' AS below");
+                + "date_parse('2026-06-01 10:11:12.999999999', '%Y-%m-%d %H:%i:%s.%f') = TIMESTAMP '2026-06-01 10:11:12.999' AS below, "
+                + "date_parse('9999-12-31 23:59:59.999', '%Y-%m-%d %H:%i:%s.%f') = TIMESTAMP '9999-12-31 23:59:59.999' AS late, "
+                + "date_parse('1600-01-01 00:00:00.1', '%Y-%m-%d %H:%i:%s.%f') = TIMESTAMP '1600-01-01 00:00:00.100' AS early");
 
         assertEquals(true, row.get("one"));
         assertEquals(true, row.get("six"));
         assertEquals(true, row.get("nine"));
         assertEquals(true, row.get("below"));
+        assertEquals(true, row.get("late"));
+        assertEquals(true, row.get("early"));
     }
 
     @Test

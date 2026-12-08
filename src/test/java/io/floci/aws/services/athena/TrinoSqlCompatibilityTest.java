@@ -33,7 +33,8 @@ class TrinoSqlCompatibilityTest {
 
     @Test
     void dateParseReadsUpToNineFractionDigitsAndIsoWeekDates() {
-        assertEquals("SELECT date_trunc('millisecond', strptime(x, '%Y-%m-%d %H:%M:%S.%n'))",
+        assertEquals("SELECT coalesce(date_trunc('millisecond', try_strptime(x, '%Y-%m-%d %H:%M:%S.%f')),"
+                        + " date_trunc('millisecond', strptime(x, '%Y-%m-%d %H:%M:%S.%n')))",
                 TrinoSqlCompatibility.translate("SELECT date_parse(x, '%Y-%m-%d %H:%i:%s.%f')"));
         assertEquals("SELECT date_trunc('millisecond', strptime(x, '%G-%V-%a'))",
                 TrinoSqlCompatibility.translate("SELECT date_parse(x, '%x-%v-%a')"));
@@ -45,6 +46,8 @@ class TrinoSqlCompatibilityTest {
                 TrinoSqlCompatibility.translate("SELECT date_parse(x, '%Y%z %n %G %q %A %B %- %%')"));
         assertEquals("SELECT date_trunc('millisecond', strptime(x, '%Y'))",
                 TrinoSqlCompatibility.translate("SELECT date_parse(x, '%Y%')"));
+        assertEquals("SELECT date_trunc('millisecond', strptime(x, '%Y%%f'))",
+                TrinoSqlCompatibility.translate("SELECT date_parse(x, '%Y%%f')"));
     }
 
     @Test

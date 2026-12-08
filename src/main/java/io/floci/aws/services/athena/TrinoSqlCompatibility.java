@@ -153,15 +153,15 @@ final class TrinoSqlCompatibility {
     private static final List<String> CAST_FUNCTIONS = List.of("TRY_CAST", "CAST");
     private static final List<String> PATH_FUNCTIONS = List.of("JSON_EXTRACT_SCALAR", "JSON_EXTRACT", "JSON_SIZE");
     private static final String DATE_PARSE = "DATE_PARSE";
-    /** Trino's MySQL-style date format specifiers, each as DuckDB's {@code strptime} spells it. */
+    /** Trino's MySQL-style date format specifiers but {@code %f}, each as DuckDB's {@code strptime} spells it. */
     private static final Map<Character, String> MYSQL_TO_DUCKDB_SPECIFIERS = Map.ofEntries(
             Map.entry('a', "%a"), Map.entry('b', "%b"), Map.entry('c', "%-m"), Map.entry('d', "%d"),
-            Map.entry('e', "%-d"), Map.entry('f', "%n"), Map.entry('H', "%H"), Map.entry('h', "%I"),
-            Map.entry('I', "%I"), Map.entry('i', "%M"), Map.entry('j', "%j"), Map.entry('k', "%-H"),
-            Map.entry('l', "%-I"), Map.entry('M', "%B"), Map.entry('m', "%m"), Map.entry('p', "%p"),
-            Map.entry('r', "%I:%M:%S %p"), Map.entry('S', "%S"), Map.entry('s', "%S"), Map.entry('T', "%H:%M:%S"),
-            Map.entry('v', "%V"), Map.entry('W', "%A"), Map.entry('x', "%G"), Map.entry('Y', "%Y"),
-            Map.entry('y', "%y"), Map.entry('%', "%%"));
+            Map.entry('e', "%-d"), Map.entry('H', "%H"), Map.entry('h', "%I"), Map.entry('I', "%I"),
+            Map.entry('i', "%M"), Map.entry('j', "%j"), Map.entry('k', "%-H"), Map.entry('l', "%-I"),
+            Map.entry('M', "%B"), Map.entry('m', "%m"), Map.entry('p', "%p"), Map.entry('r', "%I:%M:%S %p"),
+            Map.entry('S', "%S"), Map.entry('s', "%S"), Map.entry('T', "%H:%M:%S"), Map.entry('v', "%V"),
+            Map.entry('W', "%A"), Map.entry('x', "%G"), Map.entry('Y', "%Y"), Map.entry('y', "%y"),
+            Map.entry('%', "%%"));
     /** The specifiers Trino's {@code date_parse} refuses. */
     private static final String REFUSED_DATE_SPECIFIERS = "wUuVXD";
     /** The specifiers that read a part of the date, not of the time of day. */
@@ -525,16 +525,27 @@ final class TrinoSqlCompatibility {
             return "CASE WHEN (" + input + ") IS NULL THEN NULL ELSE CAST(error('INVALID_FUNCTION_ARGUMENT: %"
                     + refused + " not supported in date format string') AS TIMESTAMP) END";
         }
-        String parsed = "date_trunc('millisecond', strptime(" + input + ", '"
-                + duckDbTimeFormat(mysqlFormat).replace("'", "''") + "'))";
+        String parsed = parsedToMillis("strptime", input, duckDbTimeFormat(mysqlFormat, "%f"));
+        if (firstSpecifier(mysqlFormat, "f") != null) {
+            parsed = "coalesce(" + parsedToMillis("try_strptime", input, duckDbTimeFormat(mysqlFormat, "%f")) + ", "
+                    + parsedToMillis("strptime", input, duckDbTimeFormat(mysqlFormat, "%n")) + ")";
+        }
         if (firstSpecifier(mysqlFormat, "y") != null) {
             return "floci_two_digit_year(" + parsed + ")";
         }
         return firstSpecifier(mysqlFormat, DATE_SPECIFIERS) != null ? parsed : "(" + parsed + " + INTERVAL 70 YEAR)";
     }
 
-    /** A MySQL-style date format in the specifiers DuckDB's {@code strptime} reads. */
-    static String duckDbTimeFormat(String format) {
+    private static String parsedToMillis(String function, String input, String duckFormat) {
+        return "date_trunc('millisecond', " + function + "(" + input + ", '" + duckFormat.replace("'", "''") + "'))";
+    }
+
+    /**
+     * A MySQL-style date format in the specifiers DuckDB's {@code strptime} reads, with {@code %f} as
+     * {@code fraction}: DuckDB's {@code %f} reads up to six digits and {@code %n} up to nine, but only into a
+     * nanosecond timestamp, which ends in 2262.
+     */
+    private static String duckDbTimeFormat(String format, String fraction) {
         StringBuilder out = new StringBuilder(format.length() + 8);
         int i = 0;
         while (i < format.length()) {
@@ -546,7 +557,8 @@ final class TrinoSqlCompatibility {
             }
             if (i + 1 < format.length()) {
                 char specifier = format.charAt(i + 1);
-                out.append(MYSQL_TO_DUCKDB_SPECIFIERS.getOrDefault(specifier, String.valueOf(specifier)));
+                out.append(specifier == 'f' ? fraction
+                        : MYSQL_TO_DUCKDB_SPECIFIERS.getOrDefault(specifier, String.valueOf(specifier)));
             }
             i += 2;
         }
