@@ -448,6 +448,24 @@ class CloudFrontCfnProvisionerTest {
     }
 
     @Test
+    void aNonNumericCacheBehaviorTtlFailsTheStackInsteadOfAServerError() {
+        StackResource r = resource(DISTRIBUTION);
+
+        AwsException e = assertThrows(AwsException.class, () -> provisioner.provision(r, json("""
+                {"DistributionConfig": {
+                   "Origins": [{"Id": "o1", "DomainName": "origin.example.com"}],
+                   "DefaultCacheBehavior": {"TargetOriginId": "o1", "ViewerProtocolPolicy": "redirect-to-https",
+                                            "DefaultTTL": "a day"}
+                }}
+                """), distributionCtx(null)));
+
+        assertEquals("ValidationError", e.getErrorCode());
+        assertEquals("AWS::CloudFront::Distribution cache behavior DefaultTTL must be an integer, but was 'a day'",
+                e.getMessage());
+        verify(cloudFront, never()).createDistribution(any(), any());
+    }
+
+    @Test
     void copiesEveryCacheBehaviorMemberTheTemplateSets() throws Exception {
         when(cloudFront.createDistribution(any(), any())).thenReturn(distribution("E1DIST", "d111.cloudfront.net"));
         String behavior = """

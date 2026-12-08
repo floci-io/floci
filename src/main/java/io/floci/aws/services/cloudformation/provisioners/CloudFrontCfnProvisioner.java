@@ -981,34 +981,37 @@ public class CloudFrontCfnProvisioner implements CfnResourceProvisioner {
     }
 
     private List<Map<String, String>> cfnFunctionAssociations(JsonNode behavior, CloudFormationTemplateEngine engine) {
-        List<Map<String, String>> associations = new ArrayList<>();
-        JsonNode items = engine.resolveNodeOmittingNoValue(behavior.path("FunctionAssociations"));
+        return cfnAssociations(behavior.path("FunctionAssociations"), engine, item -> {
+            Map<String, String> association = new LinkedHashMap<>();
+            association.put("FunctionARN", cfnText(item, "FunctionARN", engine));
+            association.put("EventType", cfnText(item, "EventType", engine));
+            return association;
+        });
+    }
+
+    private List<Map<String, Object>> cfnLambdaFunctionAssociations(JsonNode behavior,
+                                                                    CloudFormationTemplateEngine engine) {
+        return cfnAssociations(behavior.path("LambdaFunctionAssociations"), engine, item -> {
+            Map<String, Object> association = new LinkedHashMap<>();
+            association.put("LambdaFunctionARN", cfnText(item, "LambdaFunctionARN", engine));
+            association.put("EventType", cfnText(item, "EventType", engine));
+            association.put("IncludeBody", cfnBool(item, "IncludeBody", engine, false));
+            return association;
+        });
+    }
+
+    private <T> List<T> cfnAssociations(JsonNode list, CloudFormationTemplateEngine engine,
+                                        Function<JsonNode, T> toAssociation) {
+        List<T> associations = new ArrayList<>();
+        JsonNode items = engine.resolveNodeOmittingNoValue(list);
         if (items != null && items.isArray()) {
             for (JsonNode item : items) {
-                Map<String, String> association = new LinkedHashMap<>();
-                association.put("FunctionARN", cfnText(item, "FunctionARN", engine));
-                association.put("EventType", cfnText(item, "EventType", engine));
-                associations.add(association);
+                associations.add(toAssociation.apply(item));
             }
         }
         return associations;
     }
 
-    private List<Map<String, Object>> cfnLambdaFunctionAssociations(JsonNode behavior,
-                                                                    CloudFormationTemplateEngine engine) {
-        List<Map<String, Object>> associations = new ArrayList<>();
-        JsonNode items = engine.resolveNodeOmittingNoValue(behavior.path("LambdaFunctionAssociations"));
-        if (items != null && items.isArray()) {
-            for (JsonNode item : items) {
-                Map<String, Object> association = new LinkedHashMap<>();
-                association.put("LambdaFunctionARN", cfnText(item, "LambdaFunctionARN", engine));
-                association.put("EventType", cfnText(item, "EventType", engine));
-                association.put("IncludeBody", cfnBool(item, "IncludeBody", engine, false));
-                associations.add(association);
-            }
-        }
-        return associations;
-    }
     /**
      * A cache behavior's legacy {@code ForwardedValues} under the model the REST controller stores, which serving
      * reads and the multi-tenant rules refuse; null when the template has none.
@@ -1079,29 +1082,25 @@ public class CloudFrontCfnProvisioner implements CfnResourceProvisioner {
      * validation it is. A missing or null property stays unset so the model's own default stands.
      */
     private Integer cfnInt(JsonNode parent, String field, CloudFormationTemplateEngine engine) {
-        String value = cfnText(parent, field, engine);
-        if (value.isEmpty()) {
-            return null;
-        }
-        try {
-            return Integer.valueOf(value.trim());
-        } catch (NumberFormatException notAnInteger) {
-            throw new AwsException("ValidationError",
-                    "AWS::CloudFront::Distribution origin " + field + " must be an integer, but was '"
-                            + value + "'", 400);
-        }
+        return cfnNumber(parent, field, engine, "origin", Integer::valueOf);
     }
 
+    /** As {@link #cfnInt}, for the cache behavior TTLs, which the model holds as longs. */
     private Long cfnLong(JsonNode parent, String field, CloudFormationTemplateEngine engine) {
+        return cfnNumber(parent, field, engine, "cache behavior", Long::valueOf);
+    }
+
+    private <T> T cfnNumber(JsonNode parent, String field, CloudFormationTemplateEngine engine, String block,
+                            Function<String, T> parse) {
         String value = cfnText(parent, field, engine);
         if (value.isEmpty()) {
             return null;
         }
         try {
-            return Long.valueOf(value.trim());
+            return parse.apply(value.trim());
         } catch (NumberFormatException notAnInteger) {
             throw new AwsException("ValidationError",
-                    "AWS::CloudFront::Distribution cache behavior " + field + " must be an integer, but was '"
+                    "AWS::CloudFront::Distribution " + block + " " + field + " must be an integer, but was '"
                             + value + "'", 400);
         }
     }
