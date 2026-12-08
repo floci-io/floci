@@ -1663,9 +1663,17 @@ public final class TestFixtures {
     }
 
     public static AcmClient acmClient() {
+        return acmClient(REGION);
+    }
+
+    /**
+     * An ACM client signing for {@code region}: a certificate CloudFront requests lives in the partition's
+     * global region ({@code us-east-1}, {@code cn-northwest-1}), which need not be {@link #region()}.
+     */
+    public static AcmClient acmClient(Region region) {
         return AcmClient.builder()
                 .endpointOverride(ENDPOINT)
-                .region(REGION)
+                .region(region)
                 .credentialsProvider(CREDENTIALS)
                 .build();
     }
