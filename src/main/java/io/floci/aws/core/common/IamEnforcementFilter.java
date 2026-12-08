@@ -539,7 +539,18 @@ public class IamEnforcementFilter implements ContainerRequestFilter {
         }
         // A create that carries tags is checked with them where its own action takes them, as the tagging
         // action it also needs is (see TagOnCreate); keys the service's own resolver gives are kept.
-        Optional<TagOnCreate.Tagging> tagOnCreate = TagOnCreate.of(resolvedOperation.operation(), ctx);
+        Optional<TagOnCreate.Tagging> tagOnCreate;
+        boolean restXml = catalog.byCredentialScope(credentialScope)
+                .filter(descriptor -> descriptor.supportsProtocol(ServiceProtocol.REST_XML)).isPresent();
+        try {
+            tagOnCreate = TagOnCreate.of(resolvedOperation.operation(), ctx, restXml);
+        } catch (AwsException e) {
+            if (!restXml || "s3".equals(credentialScope)) {
+                throw e;
+            }
+            ctx.abortWith(ProtocolErrorResponses.queryXml(e.getErrorCode(), e.getMessage(), e.getHttpStatus()));
+            return;
+        }
         List<Map<String, List<String>>> requestTags = tagOnCreate.filter(TagOnCreate.Tagging::requestTags)
                 .map(TagOnCreate::requestTagContexts).orElse(List.of());
         Map<String, List<String>> ownContext = conditionContext;

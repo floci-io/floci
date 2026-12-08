@@ -3333,7 +3333,8 @@ def creates_for(operation: str, types: list[str], formats: dict[str, str], membe
 
 def makes_for(operation: str, types: list[str], formats: dict[str, str], members: dict[str, str],
               arn_members: set[str] | None = None, labels: dict[str, str] | None = None,
-              aliased: set[str] | None = None, models: dict[str, dict] | None = None) -> list[dict]:
+              aliased: set[str] | None = None, models: dict[str, dict] | None = None,
+              action: str | None = None) -> list[dict]:
     """The resource a create whose action acts on no resource type makes: of the one type of its namespace named as
     the operation is past its verb, or else related to that name, named as the rule names a type an action acts on,
     its variables nothing fills open. AWS checks the tagging action a create's tags need on the resource being
@@ -3350,13 +3351,22 @@ def makes_for(operation: str, types: list[str], formats: dict[str, str], members
     created = stem(CREATING_RE.sub("", name))
     kinds = [kind for kind in formats if stem(kind) == created] \
         or [kind for kind in formats if related(created, stem(kind))]
+    resource_operation = operation
+    # A tagged operation may be authorized as the ordinary create (CreateDistributionWithTags).
+    # Use that action only to identify the created type; keep the operation's own request and response shapes.
+    if not kinds and not types and action and namespace_of(action) == namespace_of(operation):
+        action_name = action.split(":", 1)[1]
+        if CREATING_RE.match(action_name):
+            created = stem(CREATING_RE.sub("", action_name))
+            kinds = [kind for kind in formats if stem(kind) == created]
+            resource_operation = action
     if len(kinds) != 1:
         return []
     if types:
         made = made_by_a_create_of_other_types(operation, types, formats, kinds[0], members, arn_members, labels,
                                                aliased, models)
     else:
-        made = [resource for resource in resources_for(operation, kinds, formats, members, arn_members, labels,
+        made = [resource for resource in resources_for(resource_operation, kinds, formats, members, arn_members, labels,
                                                        aliased=aliased)
                 if resource.get("type") == kinds[0]][:1]
     minted = minted_by_the_create(models, name)
@@ -3919,7 +3929,7 @@ def entry_for(operation: str, upstream: dict, formats: dict[str, str], models: d
         entry["creates"] = creates
     makes = without_passed_roles(with_recorded_mints(makes_for(
         operation, types, formats, members, arn_members, path_labels(models, operation.split(":", 1)[1]),
-        alias_members(models, operation.split(":", 1)[1]), models), operation), operation)
+        alias_members(models, operation.split(":", 1)[1]), models, upstream["action"]), operation), operation)
     if makes:
         entry["makes"] = makes
     named = _named(resources) | _named(creates) | _named(makes)

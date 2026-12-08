@@ -13,6 +13,7 @@ import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
 
 import java.io.ByteArrayInputStream;
+import java.nio.charset.Charset;
 import java.nio.charset.StandardCharsets;
 import java.util.List;
 import java.util.Map;
@@ -20,12 +21,84 @@ import java.util.Optional;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
 
 /** How {@link TagOnCreate} reads the tags a request carries and the condition keys it checks them with. */
 class TagOnCreateTest {
+
+    @Test
+    void cloudFrontDirectTagPayloadSuppliesRequestTagsAndKeys() {
+        ContainerRequestContext ctx = mock(ContainerRequestContext.class);
+        String xml = "<Tags><Items><Tag><Key>team</Key><Value>blue</Value></Tag></Items></Tags>";
+        when(ctx.getEntityStream()).thenReturn(new ByteArrayInputStream(xml.getBytes(StandardCharsets.UTF_8)));
+        Tagging tagging = TagOnCreate.of("cloudfront:TagResource", ctx, true).orElseThrow();
+        assertEquals(List.of(Map.of("aws:RequestTag/team", List.of("blue"), "aws:TagKeys", List.of("team"))),
+                TagOnCreate.requestTagContexts(tagging));
+    }
+
+    @Test
+    void cloudFrontDirectUntagPayloadReadsEveryKeyTheControllerRemoves() {
+        ContainerRequestContext ctx = mock(ContainerRequestContext.class);
+        String xml = "<TagKeys xmlns:c='urn:test'><Items><c:Key>team</c:Key></Items>"
+                + "<Key>outside&amp;wrapper</Key></TagKeys>";
+        when(ctx.getEntityStream()).thenReturn(new ByteArrayInputStream(xml.getBytes(StandardCharsets.UTF_8)));
+        Tagging tagging = TagOnCreate.of("cloudfront:UntagResource", ctx, true).orElseThrow();
+        assertEquals(List.of(Map.of("aws:TagKeys", List.of("team", "outside&wrapper"))),
+                TagOnCreate.requestTagContexts(tagging));
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"UTF-8", "ISO-8859-1"})
+    void cloudFrontReadsTagsAsUtf8LikeTheStringEntityReader(String charset) {
+        String xml = "<CreateKeyValueStoreRequest><Tags><Items><Tag><Key>team</Key>"
+                + "<Value>caf\u00e9</Value></Tag></Items></Tags></CreateKeyValueStoreRequest>";
+        ContainerRequestContext ctx = mock(ContainerRequestContext.class);
+        when(ctx.getMediaType()).thenReturn(MediaType.valueOf("application/xml;charset=" + charset));
+        when(ctx.getEntityStream()).thenReturn(new ByteArrayInputStream(xml.getBytes(Charset.forName(charset))));
+        Tagging tagging = TagOnCreate.of("cloudfront:CreateKeyValueStore", ctx, true).orElseThrow();
+        String expected = "UTF-8".equals(charset) ? "caf\u00e9" : "caf\ufffd";
+        assertEquals(List.of(set(Map.of("team", expected))), tagging.sets());
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"", "<Key/>"})
+    void cloudFrontRejectsTagsWithoutANonemptyKey(String key) {
+        ContainerRequestContext ctx = mock(ContainerRequestContext.class);
+        String xml = "<Tags><Items><Tag><Key>team</Key><Value>blue</Value></Tag><Tag>"
+                + key + "<Value>invalid</Value></Tag></Items></Tags>";
+        when(ctx.getEntityStream()).thenReturn(new ByteArrayInputStream(xml.getBytes(StandardCharsets.UTF_8)));
+        AwsException error = assertThrows(AwsException.class, () -> TagOnCreate.of("cloudfront:TagResource", ctx, true));
+        assertEquals("InvalidTagging", error.getErrorCode());
+        assertEquals(400, error.getHttpStatus());
+    }
+
+    @Test
+    void cloudFrontChecksTheFinalTagMapTheXmlControllerAttaches() {
+        String xml = "<CreateKeyValueStoreRequest xmlns:c='urn:test'><Tags><Items>"
+                + "<c:Tag><c:Key>team</c:Key><c:Value>old</c:Value></c:Tag></Items></Tags>"
+                + "<Tag><Key>team</Key><Value>blue&amp;green</Value></Tag><Tag><Key>empty</Key></Tag>"
+                + "</CreateKeyValueStoreRequest>";
+        ContainerRequestContext ctx = mock(ContainerRequestContext.class);
+        when(ctx.getEntityStream()).thenReturn(new ByteArrayInputStream(xml.getBytes(StandardCharsets.UTF_8)));
+        Tagging tagging = TagOnCreate.of("cloudfront:CreateKeyValueStore", ctx, true).orElseThrow();
+        assertEquals(List.of("cloudfront:TagResource"), tagging.actions());
+        assertTrue(tagging.requestTags());
+        assertEquals(List.of(set(Map.of("team", "blue&green", "empty", ""))), tagging.sets());
+        assertEquals(List.of(Map.of("aws:RequestTag/team", List.of("blue&green"),
+                "aws:RequestTag/empty", List.of(""), "aws:TagKeys", List.of("team", "empty"))),
+                TagOnCreate.requestTagContexts(tagging));
+
+    }
+
+    @Test
+    void requestProtocolSelectsTheReaderEvenForAnXmlServiceOperation() {
+        Tagging tagging = TagOnCreate.of("cloudfront:TagResource",
+                json("{\"Tags\":{\"Items\":[{\"Key\":\"team\",\"Value\":\"blue\"}]}}"), false).orElseThrow();
+        assertEquals(List.of(set(Map.of("team", "blue"))), tagging.sets());
+    }
 
     @Test
     void controlTowerUsesModeledTagMapsAndChecksTheCreateActionWithTheirTags() {

@@ -1645,7 +1645,7 @@
     "cloudfront:CreateContinuousDeploymentPolicy": {"action": "cloudfront:CreateContinuousDeploymentPolicy", "types": [], "resources": [], "makes": [{"type": "continuous-deployment-policy", "fill": {}}]},
     "cloudfront:CreateDistribution": {"action": "cloudfront:CreateDistribution", "types": [], "resources": [], "makes": [{"type": "distribution", "fill": {}}]},
     "cloudfront:CreateDistributionTenant": {"action": "cloudfront:CreateDistributionTenant", "types": [], "resources": [], "makes": [{"type": "distribution-tenant", "fill": {}}]},
-    "cloudfront:CreateDistributionWithTags": {"action": "cloudfront:CreateDistribution", "types": [], "resources": []},
+    "cloudfront:CreateDistributionWithTags": {"action": "cloudfront:CreateDistribution", "types": [], "resources": [], "makes": [{"type": "distribution", "fill": {}}]},
     "cloudfront:CreateFieldLevelEncryptionConfig": {"action": "cloudfront:CreateFieldLevelEncryptionConfig", "types": [], "resources": [], "makes": [{"type": "field-level-encryption-config", "fill": {}}]},
     "cloudfront:CreateFieldLevelEncryptionProfile": {"action": "cloudfront:CreateFieldLevelEncryptionProfile", "types": [], "resources": [], "makes": [{"type": "field-level-encryption-profile", "fill": {}}]},
     "cloudfront:CreateFunction": {"action": "cloudfront:CreateFunction", "types": [], "resources": [], "makes": [{"type": "function", "fill": {}}]},

@@ -4982,3 +4982,50 @@ def test_redshift_serverless_get_credentials_is_checked_on_the_workgroup_it_name
     table = json.loads(r.OUTPUT.read_text(encoding="utf-8"))
     assert table["operations"]["redshift-serverless:GetCredentials"]["resources"] == [
         {"type": "workgroup", "fill": {}, "find": ["workgroupName"], "apis": ["json/2021-04-21"]}]
+
+
+def test_a_tagged_create_uses_its_mapped_action_only_to_identify_the_created_type():
+    formats = {"distribution": "arn:${Partition}:cloudfront::${Account}:distribution/${DistributionId}"}
+    upstream = {"action": "cloudfront:CreateDistribution", "types": []}
+    entry = r.entry_for("cloudfront:CreateDistributionWithTags", upstream, formats, {})
+    assert entry == {"action": "cloudfront:CreateDistribution", "types": [], "resources": [],
+                     "makes": [{"type": "distribution", "fill": {}}]}
+    assert r.makes_for("cloudfront:CreateDistributionWithTags", [], formats, {},
+                       action="other:CreateDistribution") == []
+    assert r.makes_for("cloudfront:CreateDistributionWithTags", [], formats, {},
+                       action="cloudfront:TagResource") == []
+    assert r.makes_for("cloudfront:CreateDistributionWithTags", [], formats, {"DistributionId": "Tagged.Id"},
+                       action=upstream["action"]) == [
+                           {"type": "distribution", "fill": {"DistributionId": "Tagged.Id"}}]
+
+
+def test_cloudfront_tagged_create_emits_the_account_distribution_resource_from_pinned_models():
+    from regen_partitions import resolve_botocore_data
+
+    document = json.loads(r.OUTPUT.read_text())
+    data, _ = resolve_botocore_data(None)
+    models = r.load_models(data, set(document["namespaces"]["cloudfront"]))
+    operation = "cloudfront:CreateDistributionWithTags"
+    entry = document["operations"][operation]
+    derived = r.with_read_apis(r.entry_for(operation, {"action": entry["action"], "types": entry["types"]},
+                                           document["arnFormats"]["cloudfront"], models, None,
+                                           document["forwardedActions"]), operation, models)
+    assert derived == entry
+    assert derived["action"] == "cloudfront:CreateDistribution"
+    assert derived["resources"] == []
+    assert derived["makes"] == [{"type": "distribution", "fill": {}}]
+
+
+def test_a_mapped_create_acting_on_other_types_does_not_gain_a_created_resource():
+    from regen_partitions import resolve_botocore_data
+
+    document = json.loads(r.OUTPUT.read_text())
+    data, _ = resolve_botocore_data(None)
+    models = r.load_models(data, set(document["namespaces"]["quicksight"]))
+    operation = "quicksight:CreateTopicV2"
+    entry = document["operations"][operation]
+    derived = r.with_read_apis(r.entry_for(operation, {"action": entry["action"], "types": entry["types"]},
+                                           document["arnFormats"]["quicksight"], models, None,
+                                           document["forwardedActions"]), operation, models)
+    assert derived == entry
+    assert "makes" not in derived

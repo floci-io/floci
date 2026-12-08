@@ -5,6 +5,7 @@ import jakarta.ws.rs.core.MultivaluedHashMap;
 import jakarta.ws.rs.core.MultivaluedMap;
 import tools.jackson.databind.JsonNode;
 
+import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.Collection;
 import java.util.Collections;
@@ -116,13 +117,46 @@ final class TagOnCreate {
      * ({@link ReadTags}).
      */
     static Optional<Tagging> of(String operation, ContainerRequestContext ctx) {
+        return of(operation, ctx, false);
+    }
+
+    static Optional<Tagging> of(String operation, ContainerRequestContext ctx, boolean restXml) {
         TagOnCreateMembers.Entry entry = TagOnCreateMembers.of(operation);
         if (entry == null) {
             return Optional.empty();
         }
+        if (restXml) {
+            return fromXml(entry, IamConditionContextResolver.bufferEntity(ctx));
+        }
         Map<String, String> form = IamConditionContextResolver.formParameters(ctx);
         return of(operation, entry, form, form.isEmpty() ? PassedRoles.jsonBody(ctx) : null,
                 ctx.getUriInfo() == null ? null : ctx.getUriInfo().getQueryParameters());
+    }
+
+    /** Read modeled XML tag elements with the same parser as the owning controller. */
+    private static Optional<Tagging> fromXml(TagOnCreateMembers.Entry entry, byte[] body) {
+        if (body == null) {
+            return Optional.empty();
+        }
+        String xml = new String(body, StandardCharsets.UTF_8);
+        Map<String, String> tags = new LinkedHashMap<>();
+        for (TagOnCreateMembers.Member member : entry.members()) {
+            PassedRoleMembers.Step last = member.steps().getLast();
+            if (last.into() == PassedRoleMembers.Into.LIST && !last.key().isEmpty()) {
+                tags.putAll(XmlTags.parse(xml, last.key(), member.key(), member.value()));
+            }
+        }
+        Set<List<String>> tagKeys = new LinkedHashSet<>();
+        for (TagOnCreateMembers.KeyList list : entry.tagKeys()) {
+            List<String> keys = XmlParser.extractAll(xml, list.step().key());
+            if (!keys.isEmpty()) {
+                tagKeys.add(keys);
+            }
+        }
+        return tags.isEmpty() && tagKeys.isEmpty() ? Optional.empty()
+                : Optional.of(new Tagging(entry.tagging(), setsOf(null, tags),
+                        List.of(), entry.createAction(), entry.requestTags(), entry.requestTagKeys(), entry.anyResource(),
+                        entry.anyTagging(), List.copyOf(tagKeys), List.of()));
     }
 
     /**
