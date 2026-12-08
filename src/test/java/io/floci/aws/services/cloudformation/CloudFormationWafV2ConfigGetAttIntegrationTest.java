@@ -13,6 +13,8 @@ import software.amazon.awssdk.services.cloudformation.CloudFormationClient;
 import software.amazon.awssdk.services.cloudformation.model.StackResourceDetail;
 import software.amazon.awssdk.services.config.ConfigClient;
 import software.amazon.awssdk.services.config.model.ConfigRule;
+import software.amazon.awssdk.services.ssm.SsmClient;
+import software.amazon.awssdk.services.ssm.model.ParameterType;
 
 import java.util.List;
 
@@ -343,6 +345,44 @@ class CloudFormationWafV2ConfigGetAttIntegrationTest {
             } finally {
                 CfnStackWaits.deleteStack(cfn, stackName);
                 CfnStackWaits.deleteStack(cfn, producer);
+            }
+        }
+    }
+
+    @Test
+    void failedUpdateDoesNotReplayConfigRuleWithDynamicReferenceFromParameter() {
+        String stackName = "cfn-config-ssm-rollback-" + Long.toString(System.nanoTime(), 36);
+        String parameterName = "/" + stackName + "/description";
+        String template = """
+                {"Parameters": {"Desc": {"Type": "String", "Default": "{{resolve:ssm:%s}}"}},
+                 "Resources": {"Rule": {"Type": "AWS::Config::ConfigRule", "Properties": {
+                    "ConfigRuleName": "%s",
+                    "Source": {"Owner": "AWS", "SourceIdentifier": "S3_BUCKET_VERSIONING_ENABLED"},
+                    "MaximumExecutionFrequency": "%s", "Description": {"Ref": "Desc"}}}%s}}""";
+        try (CloudFormationClient cfn = AwsTestClients.create(CloudFormationClient.builder(), "test", Region.US_EAST_1);
+             ConfigClient config = AwsTestClients.create(ConfigClient.builder(), "test", Region.US_EAST_1);
+             SsmClient ssm = AwsTestClients.create(SsmClient.builder(), "test", Region.US_EAST_1)) {
+            ssm.putParameter(request -> request.name(parameterName).type(ParameterType.STRING).value("one"));
+            CfnStackWaits.createStack(cfn, stackName,
+                    template.formatted(parameterName, stackName, "One_Hour", ""), "CREATE_COMPLETE");
+            try {
+                ssm.putParameter(request -> request.name(parameterName).type(ParameterType.STRING)
+                        .value("two").overwrite(true));
+                assertAll(
+                        () -> CfnStackWaits.updateStack(cfn, stackName, template.formatted(parameterName, stackName,
+                                "Six_Hours", CfnStackWaits.failingResourceAfter("Rule")), "UPDATE_ROLLBACK_FAILED"),
+                        () -> {
+                            StackResourceDetail rule = cfn.describeStackResource(request -> request
+                                    .stackName(stackName).logicalResourceId("Rule")).stackResourceDetail();
+                            assertEquals("UPDATE_FAILED", rule.resourceStatusAsString());
+                            assertEquals("Rollback is not implemented for AWS::Config::ConfigRule",
+                                    rule.resourceStatusReason());
+                        },
+                        () -> assertEquals("Six_Hours", config.describeConfigRules(request -> request
+                                .configRuleNames(stackName)).configRules().getFirst().maximumExecutionFrequencyAsString()));
+            } finally {
+                CfnStackWaits.deleteStack(cfn, stackName);
+                ssm.deleteParameter(request -> request.name(parameterName));
             }
         }
     }
