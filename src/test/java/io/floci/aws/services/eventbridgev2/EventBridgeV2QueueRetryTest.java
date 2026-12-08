@@ -33,6 +33,7 @@ import java.time.Instant;
 import java.time.ZoneId;
 import java.time.ZoneOffset;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -730,7 +731,7 @@ class EventBridgeV2QueueRetryTest {
     }
 
     @Test
-    void fifo_aRetryEvaluatesTheBodyBeforeTheWaitAndTheParametersAfterIt() {
+    void fifo_aRetryEvaluatesTheBodyAndTheParametersAfterTheWait() {
         long start = Instant.parse(INGESTED).toEpochMilli();
         transformer = jsonata("{% $string($millis()) %}");
         refusedMarkers.add("bytes13");
@@ -744,7 +745,7 @@ class EventBridgeV2QueueRetryTest {
         gate.countDown();
 
         await().atMost(10, TimeUnit.SECONDS).untilAsserted(() -> assertEquals(1, delivered.size()));
-        assertEquals(String.valueOf(start), delivered.get(0).body());
+        assertEquals(String.valueOf(start + 500), delivered.get(0).body());
         assertEquals(String.valueOf(start + 500), delivered.get(0).attributes().get("at").getStringValue());
         verify(jsonata, times(4)).evaluateEvents(any(), any(), any());
     }
@@ -765,7 +766,7 @@ class EventBridgeV2QueueRetryTest {
 
         await().atMost(10, TimeUnit.SECONDS).untilAsserted(() -> assertEquals(4, delivered.size()));
         assertEquals(List.of("one", "two", "three", "four"), deliveredMarkers());
-        assertEquals(List.of(start, start, start + 500, start + 500),
+        assertEquals(Collections.nCopies(4, start + 500),
                 delivered.stream().map(sent -> json(sent.body()).path("t").asLong()).toList());
     }
 
