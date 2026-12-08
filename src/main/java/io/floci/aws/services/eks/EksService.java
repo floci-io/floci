@@ -2071,6 +2071,19 @@ public class EksService implements TagHandler, ResourceProvider, Ec2InstanceLaun
                 .collect(Collectors.toList());
     }
 
+    /**
+     * Pages the node group names of {@code clusterName}, as {@code ListNodegroups} does. The page
+     * size follows the action's 1-100 range, and the internal lookups (such as the one behind
+     * {@code ListUpdates}) keep using the unpaged {@link #listNodeGroups(String)}.
+     */
+    public PaginatedResult<String> listNodeGroups(String clusterName, Integer maxResults, String nextToken) {
+        int limit = EksAccessEntryService.pageSize(maxResults);
+        List<String> names = listNodeGroups(clusterName);
+        return Pagination.paginate(names, name -> name, limit, nextToken,
+                "nodegroups:" + regionResolver.getAccountId() + ":" + regionResolver.getRegion() + ":" + clusterName,
+                token -> new AwsException("InvalidParameterException", "Invalid nextToken", 400));
+    }
+
     public PaginatedResult<String> listClusters(Integer maxResults, String nextToken) {
         int limit = EksAccessEntryService.pageSize(maxResults);
         List<String> names = listClusters().stream().sorted().toList();
