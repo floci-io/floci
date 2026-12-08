@@ -193,9 +193,7 @@ public class AppConfigService {
     }
 
     public synchronized Environment getEnvironment(String applicationIdentifier, String environmentIdentifier) {
-        Environment env = storedEnvironment(applicationIdentifier, environmentIdentifier);
-        String prefix = env.getApplicationId() + "::" + env.getId() + "::";
-        return withState(env, deploymentStore.scan(key -> key.startsWith(prefix)));
+        return withState(storedEnvironment(applicationIdentifier, environmentIdentifier));
     }
 
     /** Fails as {@link #getEnvironment} does when the environment does not exist, without deriving its state. */
@@ -206,6 +204,12 @@ public class AppConfigService {
     private Environment storedEnvironment(String applicationIdentifier, String environmentIdentifier) {
         String appId = resolveApplication(applicationIdentifier).getId();
         return resolveEnvironment(appId, environmentIdentifier);
+    }
+
+    /** {@link #withState(Environment, List)} over the environment's own deployments. */
+    private Environment withState(Environment env) {
+        String prefix = env.getApplicationId() + "::" + env.getId() + "::";
+        return withState(env, deploymentStore.scan(key -> key.startsWith(prefix)));
     }
 
     /**
@@ -317,8 +321,7 @@ public class AppConfigService {
         env.setDescription(description);
         env.setMonitors(checked);
         environmentStore.put(env.getId(), env);
-        String prefix = env.getApplicationId() + "::" + env.getId() + "::";
-        return withState(env, deploymentStore.scan(key -> key.startsWith(prefix)));
+        return withState(env);
     }
 
     /** The request's Monitors, checked against the limits AWS documents for CreateEnvironment. */
