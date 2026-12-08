@@ -1371,7 +1371,7 @@ public class NativeDynamoDbJsonHandler {
         Boolean scanIndexForward = request.has("ScanIndexForward")
                 ? JsonNodes.asBoolean(request.get("ScanIndexForward"), false) : null;
         String indexName = request.has("IndexName") ? JsonNodes.asText(request.get("IndexName")) : null;
-        JsonNode exclusiveStartKey = request.has("ExclusiveStartKey")
+        JsonNode exclusiveStartKey = request.hasNonNull("ExclusiveStartKey")
                 ? request.get("ExclusiveStartKey") : null;
         String select = request.has("Select") ? JsonNodes.asText(request.get("Select")) : null;
         String projectionExpression = request.has("ProjectionExpression")
@@ -1529,7 +1529,7 @@ public class NativeDynamoDbJsonHandler {
         JsonNode scanFilter = request.has("ScanFilter")
                 ? request.get("ScanFilter") : null;
         Integer limit = request.has("Limit") ? JsonNodes.asInt(request.get("Limit"), 0) : null;
-        JsonNode exclusiveStartKey = request.has("ExclusiveStartKey")
+        JsonNode exclusiveStartKey = request.hasNonNull("ExclusiveStartKey")
                 ? request.get("ExclusiveStartKey") : null;
         String select = request.has("Select") ? JsonNodes.asText(request.get("Select")) : null;
         String indexNameScan = request.has("IndexName") ? JsonNodes.asText(request.get("IndexName")) : null;

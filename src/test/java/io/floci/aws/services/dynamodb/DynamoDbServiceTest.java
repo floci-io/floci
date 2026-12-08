@@ -46,6 +46,7 @@ import java.time.Instant;
 import java.time.temporal.ChronoUnit;
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.HashMap;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -5576,6 +5577,103 @@ class DynamoDbServiceTest {
         assertEquals(List.of("u1"), userIds(restarted.pointInTimeState("Users", "us-east-1", "us-east-1", false, t1)));
         assertEquals(List.of("u1", "u2"),
                 userIds(restarted.pointInTimeState("Users", "us-east-1", "us-east-1", true, null)));
+    }
+
+    @Test
+    void pointInTimeHistoryStoredUnderOlderKeysRestoresTheSameItems() {
+        String region = "us-east-1";
+        StorageBackend<String, TableDefinition> tables = new InMemoryStorage<>();
+        StorageBackend<String, Map<String, JsonNode>> items = new InMemoryStorage<>();
+        StorageBackend<String, PointInTimeChange> changes = new InMemoryStorage<>();
+        DynamoDbService before = pointInTimeService(tables, items, new InMemoryStorage<>(), changes, 0);
+        before.createTable("Users", List.of(new KeySchemaElement("userId", "HASH"), new KeySchemaElement("n", "RANGE")),
+                List.of(new AttributeDefinition("userId", "S"), new AttributeDefinition("n", "N")), 5L, 5L, region);
+        before.updateContinuousBackups("Users", true, null, region);
+        before.putItem("Users", numbered("updated", "1"), null, null, null, region, null);
+        before.putItem("Users", numbered("deleted", "1"), null, null, null, region, null);
+        Instant restoreTime = clock.instant();
+        clock.advance(Duration.ofSeconds(1));
+        before.putItem("Users", numbered("kept", "1"), null, null, null, region, null);
+        before.putItem("Users", numbered("created-and-deleted", "1"), null, null, null, region, null);
+        before.deleteItem("Users", numberedKey("created-and-deleted"), region);
+        before.putItem("Users", numbered("updated", "2"), null, null, null, region, null);
+        before.deleteItem("Users", numberedKey("deleted"), region);
+
+        DynamoDbService restarted = pointInTimeService(tables, olderItems(items, "#1"), new InMemoryStorage<>(),
+                olderChanges(changes, "#1"), 0);
+
+        assertEquals(List.of("deleted=1", "updated=1"), restoredValues(restarted, restoreTime));
+    }
+
+    @Test
+    void pointInTimeHistoryOfAnItemDoesNotFollowAnotherItemWhoseOlderKeyIsItsCurrentKey() {
+        String region = "us-east-1";
+        StorageBackend<String, TableDefinition> tables = new InMemoryStorage<>();
+        StorageBackend<String, Map<String, JsonNode>> items = new InMemoryStorage<>();
+        StorageBackend<String, PointInTimeChange> changes = new InMemoryStorage<>();
+        DynamoDbService before = pointInTimeService(tables, items, new InMemoryStorage<>(), changes, 0);
+        before.createTable("Users", List.of(new KeySchemaElement("userId", "HASH")),
+                List.of(new AttributeDefinition("userId", "S")), 5L, 5L, region);
+        before.updateContinuousBackups("Users", true, null, region);
+        String hashOfA = DynamoDbKeyHash.hex(item("userId", "a"), List.of("userId"));
+        before.putItem("Users", item("userId", "a", "v", "1"), null, null, null, region, null);
+        before.putItem("Users", item("userId", hashOfA + "a", "v", "1"), null, null, null, region, null);
+        Instant restoreTime = clock.instant();
+        clock.advance(Duration.ofSeconds(1));
+        before.putItem("Users", item("userId", "a", "v", "2"), null, null, null, region, null);
+
+        DynamoDbService restarted = pointInTimeService(tables, items, new InMemoryStorage<>(), changes, 0);
+
+        assertEquals(List.of("a=1", hashOfA + "a=1"), restoredValues(restarted, restoreTime));
+    }
+
+    private ObjectNode numbered(String userId, String value) {
+        ObjectNode node = item("userId", userId, "v", value);
+        node.set("n", attributeValue("N", "1"));
+        return node;
+    }
+
+    private ObjectNode numberedKey(String userId) {
+        ObjectNode node = item("userId", userId);
+        node.set("n", attributeValue("N", "1"));
+        return node;
+    }
+
+    private static StorageBackend<String, Map<String, JsonNode>> olderItems(
+            StorageBackend<String, Map<String, JsonNode>> items, String sortKeyText) {
+        StorageBackend<String, Map<String, JsonNode>> older = new InMemoryStorage<>();
+        for (String key : items.keys()) {
+            Map<String, JsonNode> byOlderKey = new HashMap<>();
+            items.get(key).orElseThrow().forEach((itemKey, stored) ->
+                    byOlderKey.put(olderKey(itemKey, sortKeyText), stored));
+            older.put(key, byOlderKey);
+        }
+        return older;
+    }
+
+    private static StorageBackend<String, PointInTimeChange> olderChanges(
+            StorageBackend<String, PointInTimeChange> changes, String sortKeyText) {
+        StorageBackend<String, PointInTimeChange> older = new InMemoryStorage<>();
+        for (String key : changes.keys()) {
+            PointInTimeChange change = changes.get(key).orElseThrow();
+            PointInTimeChange stored = new PointInTimeChange(change.getSequence(), change.getTime(),
+                    olderKey(change.getItemKey(), sortKeyText), change.getOldItem());
+            stored.setItemKeyVersion(0);
+            older.put(key, stored);
+        }
+        return older;
+    }
+
+    private static String olderKey(String itemKey, String sortKeyText) {
+        String withoutHash = itemKey.substring(DynamoDbKeyHash.HEX_LENGTH);
+        int separator = withoutHash.indexOf('#');
+        return (separator < 0 ? withoutHash : withoutHash.substring(0, separator)) + sortKeyText;
+    }
+
+    private static List<String> restoredValues(DynamoDbService restarted, Instant restoreTime) {
+        return restarted.pointInTimeState("Users", "us-east-1", "us-east-1", false, restoreTime).items().stream()
+                .map(i -> i.path("userId").path("S").asString() + "=" + i.path("v").path("S").asString())
+                .sorted().toList();
     }
 
     @Test

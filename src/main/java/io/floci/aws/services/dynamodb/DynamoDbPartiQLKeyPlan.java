@@ -30,7 +30,6 @@ final class DynamoDbPartiQLKeyPlan {
     private final String partitionKey;
     private final String sortKey;
     private final TableDefinition table;
-    private final List<Cond> where;
     private final boolean everyBranchPinsPartition;
     private final List<Cond.Leaf> keyConditions = new ArrayList<>();
     private final List<Branch> branches;
@@ -71,7 +70,6 @@ final class DynamoDbPartiQLKeyPlan {
         this.partitionKey = accessPath.partitionKeyName();
         this.sortKey = accessPath.sortKeyName();
         this.table = table;
-        this.where = where;
         Cond conditions = new Cond.And(where);
         this.everyBranchPinsPartition = everyBranchPinsPartition(conditions);
         List<Spread> spread = spread(conditions);
@@ -88,10 +86,6 @@ final class DynamoDbPartiQLKeyPlan {
     boolean readsSeveralPartitions() {
         Key first = branches.getFirst().partition();
         return branches.stream().anyMatch(branch -> branch.partition().compareTo(first) != 0);
-    }
-
-    boolean readsNamedPartitions() {
-        return readsByKey() || (keyed() && !readsSeveralPartitions());
     }
 
     void requireKeyTypesMatchSchema() {
@@ -179,10 +173,6 @@ final class DynamoDbPartiQLKeyPlan {
     }
 
     List<KeyRead> keyReads(List<OrderTerm> orderBy) {
-        if (!readsByKey()) {
-            // DynamoDB scans here, but a scan of an index in Floci does not follow the index order yet.
-            return List.of(new KeyRead(branches.getFirst().partitionValue(), null, where, false));
-        }
         Optional<Boolean> sortTerm = directionOf(orderBy, sortKey);
         boolean rowsDescending = !orderBy.isEmpty() && sortTerm.orElse(true);
         boolean branchesDescending = readsSeveralPartitions() ? rowsDescending : sortTerm.orElse(false);
