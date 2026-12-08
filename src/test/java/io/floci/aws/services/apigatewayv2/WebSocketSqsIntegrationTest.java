@@ -163,7 +163,7 @@ class WebSocketSqsIntegrationTest {
 
     @Test
     void unsupportedServiceAnswersWithAnError() throws Exception {
-        route("$default", "arn:aws:apigateway:us-east-1:dynamodb:action/PutItem", "{}", null);
+        route("$default", "arn:aws:apigateway:us-east-1:ec2:action/RunInstances", "{}", null);
 
         assertInternalServerError();
     }

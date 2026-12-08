@@ -56,11 +56,22 @@ public class ApiGatewayIntegrationAuthorizer {
      */
     public boolean mayCall(String credentials, String action, String resourceArn, String region, String sourceArn,
                            String accountId) {
+        return mayCall(credentials, action, resourceArn, region, sourceArn, accountId, Map.of());
+    }
+
+    /**
+     * {@link #mayCall(String, String, String, String, String, String)} with the call's condition keys, such as the
+     * {@code aws:RequestTag/<key>} a create carries or the {@code iam:PassedToService} of a role it passes, which the
+     * target's resource policy and the role's policies see.
+     */
+    public boolean mayCall(String credentials, String action, String resourceArn, String region, String sourceArn,
+                           String accountId, Map<String, List<String>> conditionKeys) {
         if (!config.services().iam().enforcementEnabled()) {
             return true;
         }
         if (credentials == null || credentials.isBlank()) {
-            return serviceCalls.authorize(SERVICE, action, resourceArn, sourceArn, accountId) == Decision.ALLOW;
+            return serviceCalls.authorize(SERVICE, action, resourceArn, sourceArn, accountId, conditionKeys)
+                    == Decision.ALLOW;
         }
         if (passesCallerThrough(credentials)) {
             return true;
@@ -68,7 +79,7 @@ public class ApiGatewayIntegrationAuthorizer {
         Optional<String> refusal = serviceRoles.refusal(credentials, accountId, ServicePrincipals.of(SERVICE),
                 sourceArn, List.of());
         if (refusal.isEmpty()) {
-            refusal = roleAccess.refusal(credentials, action, resourceArn, region, Map.of());
+            refusal = roleAccess.refusal(credentials, action, resourceArn, region, conditionKeys);
         }
         refusal.ifPresent(reason -> LOG.infov("IAM enforcement DENY: API Gateway integration of {0}: {1}",
                 sourceArn, reason));
@@ -85,8 +96,17 @@ public class ApiGatewayIntegrationAuthorizer {
      */
     public boolean mayCallWithoutCallerIdentity(String credentials, String action, String resourceArn, String region,
             String sourceArn, String accountId) {
+        return mayCallWithoutCallerIdentity(credentials, action, resourceArn, region, sourceArn, accountId, Map.of());
+    }
+
+    /**
+     * {@link #mayCallWithoutCallerIdentity(String, String, String, String, String, String)} with the call's condition
+     * keys, as {@link #mayCall(String, String, String, String, String, String, Map)} takes them.
+     */
+    public boolean mayCallWithoutCallerIdentity(String credentials, String action, String resourceArn, String region,
+            String sourceArn, String accountId, Map<String, List<String>> conditionKeys) {
         return mayCall(passesCallerThrough(credentials) ? null : credentials, action, resourceArn, region, sourceArn,
-                accountId);
+                accountId, conditionKeys);
     }
 
     /** Whether the credentials are {@code arn:<partition>:iam::*:user/*}, the caller's identity and not a role. */
