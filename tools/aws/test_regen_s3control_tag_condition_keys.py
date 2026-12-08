@@ -1,53 +1,33 @@
-"""Action keys and request members for the S3 Control tag condition key table."""
+"""The actions of the S3 Control tag condition key table, those that take s3:ResourceAccount."""
 import json
 import subprocess
 
 import pytest
 
-from regen_s3control_tag_condition_keys import OUTPUT, action_keys, request_members, validate
+from regen_s3control_tag_condition_keys import OUTPUT, action_keys, validate
 
 
-def test_action_and_resource_keys_are_combined_and_filtered():
+def test_only_the_resource_account_key_is_kept_from_the_action_and_its_resources():
     reference = {"Name": "s3", "Resources": [{"Name": "job", "ConditionKeys": ["aws:RequestTag/${TagKey}", "s3:JobSuspendedCause", "s3:ResourceAccount"]}],
                  "Actions": [{"Name": "TagResource", "ActionConditionKeys": ["aws:TagKeys", "s3:authType"]},
                              {"Name": "PutJobTagging", "Resources": [{"Name": "job"}]},
                              {"Name": "ListAccessPoints", "ActionConditionKeys": ["s3:authType"]}]}
-    assert action_keys(reference) == {"s3:PutJobTagging": ["aws:RequestTag/${TagKey}", "s3:ResourceAccount"],
-                                      "s3:TagResource": ["aws:TagKeys"]}
+    assert action_keys(reference) == {"s3:PutJobTagging": ["s3:ResourceAccount"]}
 
 
-def test_body_tags_feed_both_keys_and_query_tag_keys_feed_tag_keys():
-    model = {"metadata": {"protocol": "rest-xml"}, "operations": {
-        "TagResource": {"input": {"shape": "TagIn"}},
-        "UntagResource": {"input": {"shape": "UntagIn"}},
-        "CreateJob": {"input": {"shape": "JobIn"}},
-        "ListAccessPoints": {"input": {"shape": "ListIn"}}}, "shapes": {
-        "TagIn": {"type": "structure", "members": {"ResourceArn": {"shape": "String", "location": "uri"},
-                                                   "Tags": {"shape": "TagList"}}},
-        "UntagIn": {"type": "structure", "members": {
-            "TagKeys": {"shape": "KeyList", "location": "querystring", "locationName": "tagKeys"}}},
-        "JobIn": {"type": "structure", "members": {"Manifest": {"shape": "Manifest"}}},
-        "Manifest": {"type": "structure", "members": {"Tags": {"shape": "TagList"}}},
-        "ListIn": {"type": "structure", "members": {"Bucket": {"shape": "String", "location": "querystring"}}},
-        "TagList": {"type": "list", "member": {"shape": "Tag", "locationName": "Tag"}},
-        "Tag": {"type": "structure", "members": {"Key": {"shape": "String"}, "Value": {"shape": "String"}}},
-        "KeyList": {"type": "list", "member": {"shape": "String"}},
-        "String": {"type": "string"}}}
-    tags = {"member": "Tags[Tag]", "key": "Key", "value": "Value"}
-    assert request_members(model) == {
-        "s3:TagResource": {"aws:RequestTag/${TagKey}": [tags], "aws:TagKeys": [tags]},
-        "s3:UntagResource": {"aws:TagKeys": [{"member": "tagKeys", "location": "querystring"}]}}
-
-
-def test_the_vendored_table_reads_tag_resource_and_untag_resource():
+def test_the_vendored_table_holds_the_resource_account_key_alone():
     document = json.loads(OUTPUT.read_text())
     assert validate(document) == []
-    assert document["actions"]["s3:TagResource"] == ["aws:RequestTag/${TagKey}", "aws:TagKeys", "s3:ResourceAccount"]
-    assert "aws:TagKeys" in document["actions"]["s3:UntagResource"]
-    assert document["members"]["s3:TagResource"]["aws:RequestTag/${TagKey}"] == [
-        {"member": "Tags[Tag]", "key": "Key", "value": "Value"}]
-    assert document["members"]["s3:UntagResource"] == {
-        "aws:TagKeys": [{"member": "tagKeys", "location": "querystring"}]}
+    assert set(document) == {"_source", "actions"}
+    assert document["actions"]["s3:GetObject"] == ["s3:ResourceAccount"]
+    assert document["actions"]["s3:TagResource"] == ["s3:ResourceAccount"]
+    assert "s3:PutAccessPointPublicAccessBlock" not in document["actions"]
+
+
+def test_a_table_with_another_key_is_refused():
+    assert validate({"actions": {"s3:TagResource": ["aws:TagKeys"]}}) == [
+        "s3:TagResource lists a key other than s3:ResourceAccount"]
+    assert validate({"actions": {}}) == ["actions is missing or empty"]
 
 
 @pytest.mark.parametrize("changed", [

@@ -7,6 +7,7 @@ import io.floci.aws.core.common.AwsNamespaces;
 import io.floci.aws.core.common.RequestContext;
 import io.floci.aws.core.common.XmlBuilder;
 import io.floci.aws.core.common.XmlParser;
+import io.floci.aws.core.common.XmlTags;
 import jakarta.enterprise.context.ContextNotActiveException;
 import jakarta.enterprise.inject.Instance;
 import jakarta.inject.Inject;
@@ -280,7 +281,8 @@ public class S3ControlController {
         try {
             AwsArnUtils.Arn arn = taggedBucketArn(resourceArn);
             String xml = new String(body, StandardCharsets.UTF_8);
-            Map<String, String> tags = XmlParser.extractPairs(xml, "Tag", "Key", "Value");
+            // Read as IAM reads them for the check (XmlTags#parse), so the tags stored are the tags checked.
+            Map<String, String> tags = XmlTags.parse(xml, "Tag", "Key", "Value");
             s3Service.mergeBucketTaggingForAccount(arn.accountId(), S3ControlArnUtils.bucketName(arn), tags);
             return Response.noContent().build();
         } catch (AwsException e) {

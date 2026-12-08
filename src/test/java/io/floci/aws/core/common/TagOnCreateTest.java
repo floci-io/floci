@@ -707,6 +707,44 @@ class TagOnCreateTest {
     }
 
     /**
+     * S3's CreateBucket carries its tags at {@code Tags/Tag} of its {@code CreateBucketConfiguration}, S3 Control's
+     * TagResource at {@code Tags/Tag}, and its UntagResource the keys it removes in its {@code tagKeys} query
+     * parameters. A list whose model names no elements, as S3 Control's {@code CreateJob} {@code Tags}, holds
+     * {@code member} ones, as REST-XML serializes it, read at the list's path alone.
+     */
+    @Test
+    void s3AndS3ControlRequestsAreReadAtTheirModeledMembers() {
+        assertEquals(List.of(set(Map.of("team", "blue"))), xmlSets("s3:CreateBucket",
+                xml("<CreateBucketConfiguration xmlns=\"http://s3.amazonaws.com/doc/2006-03-01/\">"
+                        + "<Tags><Tag><Key>team</Key><Value>blue</Value></Tag></Tags></CreateBucketConfiguration>")));
+        assertEquals(List.of(set(Map.of("team", "blue"))), xmlSets("s3:TagResource",
+                xml("<TagResourceRequest><Tags><Tag><Key>team</Key><Value>blue</Value></Tag></Tags>"
+                        + "</TagResourceRequest>")));
+        assertEquals(List.of(set(Map.of("team", "blue"))), xmlSets("s3:CreateJob",
+                xml("<CreateJobRequest><Tags><member><Key>team</Key><Value>blue</Value></member></Tags>"
+                        + "</CreateJobRequest>")));
+        // An unnamed list is read at its path alone: a manifest's Fields and an operation's TagSet hold members too.
+        assertEquals(List.of(set(Map.of("team", "blue"))), xmlSets("s3:CreateJob",
+                xml("<CreateJobRequest><Operation><S3PutObjectTagging><TagSet><member><Key>owner</Key>"
+                        + "<Value>x</Value></member></TagSet></S3PutObjectTagging></Operation><Manifest><Spec>"
+                        + "<Fields><member>Bucket</member><member>Key</member></Fields></Spec></Manifest>"
+                        + "<Tags><member><Key>team</Key><Value>blue</Value></member></Tags></CreateJobRequest>")));
+        assertEquals(Optional.empty(), TagOnCreate.of("s3:CreateJob", xml("<CreateJobRequest><Manifest><Spec>"
+                + "<Fields><member>Bucket</member></Fields></Spec></Manifest></CreateJobRequest>"), true));
+
+        ContainerRequestContext untag = xml("<UntagResourceRequest><tagKeys><member>owner</member></tagKeys>"
+                + "</UntagResourceRequest>");
+        UriInfo uri = mock(UriInfo.class);
+        MultivaluedMap<String, String> query = new MultivaluedHashMap<>();
+        query.addAll("tagKeys", "team", "env");
+        when(untag.getUriInfo()).thenReturn(uri);
+        when(uri.getQueryParameters()).thenReturn(query);
+        // The keys are in the query string alone: S3 Control reads none from a body.
+        assertEquals(List.of(Map.of("aws:TagKeys", List.of("team", "env"))),
+                TagOnCreate.requestTagContexts(TagOnCreate.of("s3:UntagResource", untag, true).orElseThrow()));
+    }
+
+    /**
      * CloudFront's and Route 53's handlers apply each {@code Tag} anywhere in the body, so those are the tags read, the
      * ones at the modeled path another spelling: a deny on a tag holds wherever the request puts it. A body that does
      * not parse to its end is read as far as those handlers read it. The keys their untagging removes are read at the

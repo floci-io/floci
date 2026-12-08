@@ -3685,14 +3685,18 @@ As with passed roles, an operation Floci does not serve is in the table too.
   this resource.", and Elastic Beanstalk's, "A list of tags to add or update.", but not CodeDeploy's
   `ec2TagFilters`, "The Amazon EC2 tags on which to filter." A JSON or CBOR body's member is read under
   its own name, and CloudWatch's under `tags` too for an alarm's (`PutMetricAlarm` and
-  `PutCompositeAlarm`) and those `TagResource` adds. An XML body's tags are read as the CloudFront and Route 53
-  handlers apply them: every element named as the member's list names its elements, wherever it sits, a key given
-  again keeping its last value, and a tag with no key refused as `InvalidTagging`, as CloudFront's handler refuses
-  it. The table gives the member's element below the body's document element, a list's elements under the name its
-  model gives them and a structure holding nothing but a tag list read through: CloudFront's creates at
-  `Tags/Items/Tag`, its `TagResource`, whose body is the `Tags` itself, at `Items/Tag`, and Route 53's
-  `CreateHealthCheckSource` at `Tags/Tag`. A map or a flattened list in an XML body, a structure wrapping one
-  included, fails the generation rather than being read wrong. CodeDeploy
+  `PutCompositeAlarm`) and those `TagResource` adds. An XML body's tags are read as the CloudFront, Route 53, S3
+  `CreateBucket` and S3 Control `TagResource` handlers apply them: every element named as the member's list names its
+  elements, wherever it sits, a key given again keeping its last value, and a tag with no key refused as
+  `InvalidTagging`, as those handlers refuse it. The table gives the member's element below the body's document
+  element, a list's elements under the name its model gives them and a structure holding nothing but a tag list read
+  through: CloudFront's creates at `Tags/Items/Tag`, its `TagResource`, whose body is the `Tags` itself, at
+  `Items/Tag`, Route 53's `CreateHealthCheckSource` at `Tags/Tag` and S3's `CreateBucket` at `Tags/Tag` below its
+  `CreateBucketConfiguration`. A list whose model names no elements holds `member` ones, as REST-XML serializes it, and
+  is read at its path alone, since other unnamed lists of the body hold `member` elements too: S3 Control's
+  `CreateJob` at `Tags/member`, not its manifest's `Fields`. A list of keys the model gives in the query string, as
+  S3 Control's `UntagResource` gives `tagKeys`, is read there alone. A map or a flattened list in an XML body, a
+  structure wrapping one included, fails the generation rather than being read wrong. CodeDeploy
   accepts tag lists of objects with a textual `Key` and an optional textual `Value`; lowercase
   member names and numeric keys are rejected by its handler. Query form
   parameters are read under the spelling the SDK sends, from 1 to the first number with no key, and
@@ -3735,6 +3739,14 @@ As with passed roles, an operation Floci does not serve is in the table too.
   table's `anyTagging`); a request both refuse is refused as the one the sentence names first, `logs:TagResource`,
   is. Tags sent as a list are read as any create's are under another spelling, so they need one too, though the
   Logs handler applies none.
+- S3 `CreateBucket`, which the Service Reference lists with no tagging action, needs `s3:TagResource` for the tags
+  of its `CreateBucketConfiguration`: its API reference's `Tags` says "You must have the s3:TagResource permission to
+  create a general purpose bucket with tags or the s3express:TagResource permission to create a directory bucket with
+  tags", vendored in the same file. The action of the operation's own namespace is checked as any create's one
+  tagging action is, on the bucket the request names; the `s3express` one is for a directory bucket, which an
+  `s3express` request creates. The fetcher asks this of the tag members of every operation of a namespace the
+  generator grants (`STATED_TAGGING_NAMESPACES`, S3 alone), and an operation the Service Reference lists a tagging
+  action for keeps that one.
 - RDS `CreateDataGroup`, which the Service Reference lists with `rds:AddTagsToDataGroup` and
   `rds:AddTagsToResource`, needs both, each checked as any create's one tagging action is. The Service
   Reference does not say whether a create's tags need one or both, so a vendored source,
@@ -3763,9 +3775,11 @@ As with passed roles, an operation Floci does not serve is in the table too.
   Batch's `computeResources.tags`, which go to the instances and take `batch:ComputeResourcesTag/<key>` rather
   than `aws:RequestTag/<key>`. A session's tags also need
   `sts:TagSession` in the role's trust policy, which is not checked, and service-specific request tag
-  keys such as `rds:req-tag/<key>` are not set. S3 checks `s3:PutObjectTagging` for an object it
-  creates with tags itself. A REST service is read once Floci routes its requests by operation, as
-  Inspector2 is; one it does not route yet is not read.
+  keys such as `rds:req-tag/<key>` are not set. S3's `CreateBucket` and S3 Control's requests are read as any
+  REST service's are; an object S3 creates with the tags of its `x-amz-tagging` header, which botocore
+  models as a header rather than a member holding tags, S3 checks `s3:PutObjectTagging` for itself. A REST
+  service is read once Floci routes its requests by operation, as Inspector2 is; one it does not route yet is
+  not read.
 
 A request that names its operation, in a Query `Action`, an `X-Amz-Target` header or a Smithy RPC v2
 path (`/service/<service>/operation/<operation>`), is authorized as the action AWS checks for that
@@ -4314,8 +4328,8 @@ floci populates:
 - `aws:RequestTag/<key>`: the tags named in the request itself, before they are applied, for
   every create and tagging operation in the tag-on-create table whose action takes it, IAM's
   `TagRole` and EC2's `RunInstances` and `CreateTags` among them, as described under the
-  tag-on-create check above, and for `s3:PutBucketTagging` (the `<Tagging>` body) and S3 Control's
-  `s3:TagResource` (its `Tags` body).
+  tag-on-create check above, S3's `CreateBucket` and S3 Control's `TagResource` among them, and for
+  `s3:PutBucketTagging` (the `<Tagging>` body).
 - `aws:ResourceTag/<key>`: the target resource's current tags, for `ec2:CreateTags`,
   `ec2:DeleteTags`, `ec2:TerminateInstances` and `ec2:DescribeInstances` (the first
   `ResourceId.N` or `InstanceId.N`). A request naming several EC2 resources is evaluated
@@ -4559,11 +4573,9 @@ floci populates:
 - `aws:TagKeys`: the case-sensitive requested tag keys for every operation in the tag-on-create table
   whose action takes it: a create such as EC2's `RunInstances`, a tagging operation such as SQS's
   `TagQueue`, IAM's `TagRole` or EC2's `CreateTags`, and one removing tags, such as SQS's `UntagQueue`
-  or IAM's `UntagRole`, whose keys alone it carries. Also S3 `PutBucketTagging`, S3 Control `TagResource` (its `Tags` body) and
-  `UntagResource` (its `tagKeys` query parameters). S3 Control's come from `s3control-tag-condition-keys.json`, which
-  `tools/aws/regen_s3control_tag_condition_keys.py` builds from the Service Reference's condition
-  keys and botocore's `s3control` request members; S3's own were measured against AWS. `ForAllValues:StringEquals` can restrict the
-  complete requested set without a `Null` guard; no tags still means absent context.
+  or IAM's `UntagRole`, whose keys alone it carries, S3 Control's `UntagResource` (its `tagKeys` query parameters)
+  among them. Also S3 `PutBucketTagging`, whose keys were measured against AWS. `ForAllValues:StringEquals` can
+  restrict the complete requested set without a `Null` guard; no tags still means absent context.
 - `dynamodb:LeadingKeys`, `dynamodb:Attributes`, `dynamodb:Select`: from the DynamoDB request
   body, for `GetItem`, `PutItem`, `UpdateItem`, `DeleteItem`, `Query`, `BatchGetItem` and
   `BatchWriteItem` (`dynamodb:Select` for `Query` and `Scan`). `LeadingKeys` holds the

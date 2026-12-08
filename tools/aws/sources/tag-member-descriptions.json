@@ -47,6 +47,17 @@
       "https://docs.aws.amazon.com/goto/WebAPI/redshift-2012-12-01/CreateRedshiftIdcApplication",
       "https://docs.aws.amazon.com/goto/WebAPI/resource-groups-2017-11-27/Untag",
       "https://docs.aws.amazon.com/goto/WebAPI/route53-2013-04-01/ChangeTagsForResource",
+      "https://docs.aws.amazon.com/goto/WebAPI/s3-2006-03-01/CreateBucket",
+      "https://docs.aws.amazon.com/goto/WebAPI/s3control-2018-08-20/CreateAccessGrant",
+      "https://docs.aws.amazon.com/goto/WebAPI/s3control-2018-08-20/CreateAccessGrantsInstance",
+      "https://docs.aws.amazon.com/goto/WebAPI/s3control-2018-08-20/CreateAccessGrantsLocation",
+      "https://docs.aws.amazon.com/goto/WebAPI/s3control-2018-08-20/CreateAccessPoint",
+      "https://docs.aws.amazon.com/goto/WebAPI/s3control-2018-08-20/CreateJob",
+      "https://docs.aws.amazon.com/goto/WebAPI/s3control-2018-08-20/CreateStorageLensGroup",
+      "https://docs.aws.amazon.com/goto/WebAPI/s3control-2018-08-20/PutJobTagging",
+      "https://docs.aws.amazon.com/goto/WebAPI/s3control-2018-08-20/PutStorageLensConfiguration",
+      "https://docs.aws.amazon.com/goto/WebAPI/s3control-2018-08-20/PutStorageLensConfigurationTagging",
+      "https://docs.aws.amazon.com/goto/WebAPI/s3control-2018-08-20/TagResource",
       "https://docs.aws.amazon.com/goto/WebAPI/servicecatalog-2015-12-10/UpdatePortfolio",
       "https://docs.aws.amazon.com/goto/WebAPI/servicecatalog-2015-12-10/UpdateProduct",
       "https://docs.aws.amazon.com/goto/WebAPI/sts-2011-06-15/AssumeRole",
@@ -54,7 +65,7 @@
     ],
     "fetcher": "tools/aws/fetch_tag_member_descriptions.py",
     "retrieved": "2026-12-08",
-    "note": "The sentence of each tag member's API reference description saying whether it holds the tags of what the operation makes, whether it lists the keys of the tags the operation removes, or which tagging actions the tags need, copied as it stands, and the guide pages' sentences answering what an API reference does not."
+    "note": "The sentence of each tag member's API reference description saying whether it holds the tags of what the operation makes, whether it lists the keys of the tags the operation removes, which tagging actions the tags need either of, or which they need, copied as it stands, and the guide pages' sentences answering what an API reference does not."
   },
   "requests": [
     {
@@ -362,6 +373,72 @@
       "parameter": "RemoveTagKeys",
       "question": "keys",
       "page": "https://docs.aws.amazon.com/goto/WebAPI/route53-2013-04-01/ChangeTagsForResource"
+    },
+    {
+      "operation": "s3:CreateAccessGrant",
+      "parameter": "Tags",
+      "question": "needs",
+      "page": "https://docs.aws.amazon.com/goto/WebAPI/s3control-2018-08-20/CreateAccessGrant"
+    },
+    {
+      "operation": "s3:CreateAccessGrantsInstance",
+      "parameter": "Tags",
+      "question": "needs",
+      "page": "https://docs.aws.amazon.com/goto/WebAPI/s3control-2018-08-20/CreateAccessGrantsInstance"
+    },
+    {
+      "operation": "s3:CreateAccessGrantsLocation",
+      "parameter": "Tags",
+      "question": "needs",
+      "page": "https://docs.aws.amazon.com/goto/WebAPI/s3control-2018-08-20/CreateAccessGrantsLocation"
+    },
+    {
+      "operation": "s3:CreateAccessPoint",
+      "parameter": "Tags",
+      "question": "needs",
+      "page": "https://docs.aws.amazon.com/goto/WebAPI/s3control-2018-08-20/CreateAccessPoint"
+    },
+    {
+      "operation": "s3:CreateBucket",
+      "parameter": "Tags",
+      "question": "needs",
+      "page": "https://docs.aws.amazon.com/goto/WebAPI/s3-2006-03-01/CreateBucket"
+    },
+    {
+      "operation": "s3:CreateJob",
+      "parameter": "Tags",
+      "question": "needs",
+      "page": "https://docs.aws.amazon.com/goto/WebAPI/s3control-2018-08-20/CreateJob"
+    },
+    {
+      "operation": "s3:CreateStorageLensGroup",
+      "parameter": "Tags",
+      "question": "needs",
+      "page": "https://docs.aws.amazon.com/goto/WebAPI/s3control-2018-08-20/CreateStorageLensGroup"
+    },
+    {
+      "operation": "s3:PutJobTagging",
+      "parameter": "Tags",
+      "question": "needs",
+      "page": "https://docs.aws.amazon.com/goto/WebAPI/s3control-2018-08-20/PutJobTagging"
+    },
+    {
+      "operation": "s3:PutStorageLensConfiguration",
+      "parameter": "Tags",
+      "question": "needs",
+      "page": "https://docs.aws.amazon.com/goto/WebAPI/s3control-2018-08-20/PutStorageLensConfiguration"
+    },
+    {
+      "operation": "s3:PutStorageLensConfigurationTagging",
+      "parameter": "Tags",
+      "question": "needs",
+      "page": "https://docs.aws.amazon.com/goto/WebAPI/s3control-2018-08-20/PutStorageLensConfigurationTagging"
+    },
+    {
+      "operation": "s3:TagResource",
+      "parameter": "Tags",
+      "question": "needs",
+      "page": "https://docs.aws.amazon.com/goto/WebAPI/s3control-2018-08-20/TagResource"
     },
     {
       "operation": "servicecatalog:UpdatePortfolio",
@@ -793,6 +870,18 @@
         "logs:TagLogGroup"
       ],
       "sentence": "To assign tags when you create a log group, you must have either the logs:TagResource or logs:TagLogGroup permission."
+    }
+  ],
+  "needs": [
+    {
+      "operation": "s3:CreateBucket",
+      "parameter": "Tags",
+      "page": "https://docs.aws.amazon.com/goto/WebAPI/s3-2006-03-01/CreateBucket",
+      "needs": [
+        "s3:TagResource",
+        "s3express:TagResource"
+      ],
+      "sentence": "You must have the s3:TagResource permission to create a general purpose bucket with tags or the s3express:TagResource permission to create a directory bucket with tags."
     }
   ],
   "scopedTagging": [

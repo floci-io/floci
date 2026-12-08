@@ -927,11 +927,10 @@ public class IamConditionContextResolver {
     // ── S3 ──────────────────────────────────────────────────────────────────────
 
     private Map<String, List<String>> s3ConditionContext(String action, ContainerRequestContext ctx) {
-        // S3 Control's request tag keys come from the generated table; S3's own below were measured
-        // against AWS, and do not all match the Service Reference.
+        // S3 Control's request tag keys are read as every service's are, by the tag-on-create table (TagOnCreate);
+        // S3's own below were measured against AWS, and do not all match the Service Reference.
         if (IamActionRegistry.isS3ControlRequest("s3", ctx)) {
-            return S3ControlTagConditionKeys.conditions(action, () -> bodyText(ctx),
-                    ctx.getUriInfo().getQueryParameters());
+            return null;
         }
         Map<String, List<String>> conditions = s3ActionConditionContext(action, ctx);
         // A version action is checked only for a request naming a version, and carries its id.

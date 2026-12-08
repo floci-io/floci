@@ -23,6 +23,7 @@ import io.floci.aws.core.common.StreamingResponses;
 import io.floci.aws.core.common.UuidShapes;
 import io.floci.aws.core.common.XmlBuilder;
 import io.floci.aws.core.common.XmlParser;
+import io.floci.aws.core.common.XmlTags;
 import io.floci.aws.core.common.auth.SigV4Canonicalization;
 import io.floci.aws.services.cloudtrail.CloudTrailService;
 import io.floci.aws.services.iam.IamPolicyEvaluator.ResourcePolicyDecision;
@@ -520,8 +521,8 @@ public class S3Controller {
                                 "The specified location-constraint is not valid.", 400);
                     }
                 }
-                creationTags = XmlParser.extractPairs(
-                        new String(body, StandardCharsets.UTF_8), "Tag", "Key", "Value");
+                // Read as IAM reads them for the check (XmlTags#parse), so the tags applied are the tags checked.
+                creationTags = XmlTags.parse(new String(body, StandardCharsets.UTF_8), "Tag", "Key", "Value");
             }
             String region = bucketRegionForCreate(locationConstraint, regionResolver.resolveRegion(httpHeaders));
             authorizeBucketCreationSettings(httpHeaders, uriInfo, bucket, region);

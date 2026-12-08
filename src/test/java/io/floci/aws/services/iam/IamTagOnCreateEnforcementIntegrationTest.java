@@ -1039,6 +1039,59 @@ class IamTagOnCreateEnforcementIntegrationTest {
     }
 
     /**
+     * S3's CreateBucket carries the tags it applies to the bucket in its {@code CreateBucketConfiguration}, and
+     * {@code s3:CreateBucket} takes {@code aws:RequestTag/<key>} and {@code aws:TagKeys}: it is checked with them, and
+     * the tags it applies are the ones checked, a tag giving its value twice keeping the later one.
+     */
+    @Test
+    void aBucketCreatedWithTagsIsCheckedWithThem() {
+        User user = user("tag-bucket");
+        user.policy(allow("s3:*") + "," + denyTeam("s3:CreateBucket", "red"));
+        String bucket = "tag-bucket-" + suffix();
+        cleanup.register(() -> EnforcementFixtures.removeBucket(baseUri.getPort(), auth(ADMIN, "s3"), bucket));
+
+        refused(user.xml("s3").body(bucketConfiguration(tag("team", "red"))).put("/" + bucket).then(),
+                "s3:CreateBucket");
+        admin("s3").head("/" + bucket).then().statusCode(404);
+        user.xml("s3").body(bucketConfiguration(tag("team", "blue"))).put("/" + bucket).then().statusCode(200);
+        admin("s3").get("/" + bucket + "?tagging").then().statusCode(200).body(containsString("<Key>team</Key>"))
+                .body(containsString("<Value>blue</Value>"));
+
+        String twice = "tag-bucket-twice-" + suffix();
+        cleanup.register(() -> EnforcementFixtures.removeBucket(baseUri.getPort(), auth(ADMIN, "s3"), twice));
+        String teamTwice = "<Tag><Key>team</Key><Value>%s</Value><Value>%s</Value></Tag>";
+        refused(user.xml("s3").body(bucketConfiguration(teamTwice.formatted("blue", "red"))).put("/" + twice).then(),
+                "s3:CreateBucket");
+        user.xml("s3").body(bucketConfiguration(teamTwice.formatted("red", "blue"))).put("/" + twice).then()
+                .statusCode(200);
+        admin("s3").get("/" + twice + "?tagging").then().statusCode(200).body(containsString("<Value>blue</Value>"))
+                .body(not(containsString("<Value>red</Value>")));
+    }
+
+    /**
+     * A bucket created with tags also needs {@code s3:TagResource}, as CreateBucket's API reference says of its
+     * {@code Tags}: "You must have the s3:TagResource permission to create a general purpose bucket with tags". One
+     * created with none needs {@code s3:CreateBucket} alone.
+     */
+    @Test
+    void aBucketCreatedWithTagsNeedsTagResource() {
+        User user = user("tag-bucket-tagging");
+        user.policy(allow("s3:CreateBucket"));
+        String bucket = "tag-bucket-tagging-" + suffix();
+        String plain = "tag-bucket-plain-" + suffix();
+        cleanup.register(() -> EnforcementFixtures.removeBucket(baseUri.getPort(), auth(ADMIN, "s3"), bucket));
+        cleanup.register(() -> EnforcementFixtures.removeBucket(baseUri.getPort(), auth(ADMIN, "s3"), plain));
+
+        refused(user.xml("s3").body(bucketConfiguration(tag("team", "blue"))).put("/" + bucket).then(),
+                "s3:TagResource");
+        admin("s3").head("/" + bucket).then().statusCode(404);
+        user.xml("s3").put("/" + plain).then().statusCode(200);
+
+        user.policy(allow("s3:CreateBucket") + "," + allow("s3:TagResource"));
+        user.xml("s3").body(bucketConfiguration(tag("team", "blue"))).put("/" + bucket).then().statusCode(200);
+    }
+
+    /**
      * Route 53's ChangeTagsForResource removes the keys inside {@code RemoveTagKeys} alone, so a request adding tags
      * alone removes none, and an allow on the tags it adds lets it through.
      */
@@ -1078,6 +1131,12 @@ class IamTagOnCreateEnforcementIntegrationTest {
     }
 
     /** A {@code Tag} element of the key and value given. */
+    /** A {@code CreateBucketConfiguration} carrying {@code tags}, inside its {@code Tags}. */
+    private static String bucketConfiguration(String tags) {
+        return "<CreateBucketConfiguration xmlns=\"http://s3.amazonaws.com/doc/2006-03-01/\"><Tags>" + tags
+                + "</Tags></CreateBucketConfiguration>";
+    }
+
     private static String tag(String key, String value) {
         return "<Tag><Key>" + key + "</Key><Value>" + value + "</Value></Tag>";
     }
