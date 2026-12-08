@@ -268,20 +268,11 @@ public class AthenaIcebergStatements {
         return new S3TablesAttachment(attachSql.toString(), searchPath, token);
     }
 
-    /**
-     * Whether a query reads {@code information_schema.columns}, of the context catalog or of one it names. A comment
-     * inside the dotted name ends a reference, so the name is also found split over two that follow each other.
-     */
+    /** Whether a query reads {@code information_schema.columns}, of the context catalog or of one it names. */
     private static boolean listsColumns(List<List<String>> references) {
-        for (int i = 0; i < references.size(); i++) {
-            List<String> name = references.get(i);
+        for (List<String> name : references) {
             int schema = name.indexOf("information_schema");
-            if (schema < 0) {
-                continue;
-            }
-            String next = schema + 1 < name.size() ? name.get(schema + 1)
-                    : i + 1 < references.size() ? references.get(i + 1).getFirst() : null;
-            if ("columns".equals(next)) {
+            if (schema >= 0 && schema + 1 < name.size() && name.get(schema + 1).equals("columns")) {
                 return true;
             }
         }

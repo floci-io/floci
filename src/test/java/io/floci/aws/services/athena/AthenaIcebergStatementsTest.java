@@ -239,7 +239,8 @@ class AthenaIcebergStatementsTest {
         when(tokens.mint(eq("111122223333"), eq("eu-west-1"), any())).thenReturn("tok");
         for (String query : List.of("SELECT * FROM orders", "SELECT table_name FROM information_schema.tables",
                 "SELECT 'information_schema.columns' FROM orders -- information_schema.columns",
-                "SELECT columns FROM orders")) {
+                "SELECT columns FROM orders", "SELECT information_schema, columns FROM orders",
+                "SELECT information_schema /* c */ columns FROM orders")) {
             assertFalse(statements.s3TablesAttachment(query, "s3tablescatalog/lake", "sales").attachSql()
                     .contains("DESCRIBE"), query);
         }
