@@ -429,6 +429,9 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
     // Fully qualified to tell the CDI Instance from the EC2 model Instance. Only the CDI constructor
     // receives it; null on the hand-built constructors, which reads as "nothing else uses a subnet".
     private jakarta.enterprise.inject.Instance<VpcDependencyProvider> vpcDependencyProviders;
+    // Only the CDI constructor receives it; null on the hand-built constructors, which tag every
+    // id of a type they do not model.
+    private jakarta.enterprise.inject.Instance<Ec2TaggableResourceProvider> taggableResourceProviders;
 
     public void addRouteTableListener(VpcRouteTableListener listener) {
         if (listener != null && !this.routeTableListeners.contains(listener)) {
@@ -787,7 +790,8 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
                       jakarta.enterprise.inject.Instance<ResourceGroupsService> resourceGroupsServices,
                       jakarta.enterprise.inject.Instance<Ec2LaunchTemplateSelections> launchTemplateSelections,
                       RegionResolver regionResolver, RamService ramService, Clock clock,
-                      VpcPeeringRouters peeringRouters) {
+                      VpcPeeringRouters peeringRouters,
+                      jakarta.enterprise.inject.Instance<Ec2TaggableResourceProvider> taggableResourceProviders) {
         this(config, containerManager, portForwardManager, amiImageResolver, imageCatalog,
                 instanceTypeCatalog, storageFactory, requestContextInstance, iamService, volumeBlockDeviceManager,
                 ramService);
@@ -798,6 +802,7 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
         this.instanceLaunchListenersInstance = instanceLaunchListenersInstance;
         this.ebsEncryptionService = ebsEncryptionService;
         this.vpcDependencyProviders = vpcDependencyProviders;
+        this.taggableResourceProviders = taggableResourceProviders;
         this.resourceGroupsServices = resourceGroupsServices;
         this.launchTemplateSelections = launchTemplateSelections;
         this.regionResolver = regionResolver;
@@ -12760,11 +12765,26 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
                 }
             }
             default -> {
-                // A valid EC2 id of a type Floci does not model: tagged as given.
-                return false;
+                // A type another EC2 service models, or a valid EC2 id of a type Floci does not
+                // model, which is tagged as given.
+                return requireProvidedResource(region, resourceId, prefix.group(1));
             }
         }
         return true;
+    }
+
+    /** Whether a provider models the type, and so found the resource; it throws when it did not. */
+    private boolean requireProvidedResource(String region, String resourceId, String prefix) {
+        if (taggableResourceProviders == null) {
+            return false;
+        }
+        for (Ec2TaggableResourceProvider provider : taggableResourceProviders) {
+            if (provider.resourceIdPrefix().equals(prefix)) {
+                provider.requireResource(region, resourceId);
+                return true;
+            }
+        }
+        return false;
     }
 
     private static void requireFound(boolean found, String code, String message) {
@@ -13156,6 +13176,9 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
         }
         if (resourceId.startsWith("eigw-")) {
             return "egress-only-internet-gateway";
+        }
+        if (resourceId.startsWith("cgw-")) {
+            return "customer-gateway";
         }
         if (resourceId.startsWith("rtb-")) {
             return "route-table";
