@@ -13,6 +13,7 @@ import java.nio.charset.StandardCharsets;
 import java.util.Map;
 
 import static io.floci.aws.services.cloudfront.CloudFrontPresignedS3Fixtures.CONTENT_TYPE;
+import static io.floci.aws.services.cloudfront.CloudFrontPresignedS3Fixtures.bucket;
 import static io.floci.aws.services.cloudfront.CloudFrontPresignedS3Fixtures.pathAndQuery;
 import static io.floci.aws.services.cloudfront.CloudFrontPresignedS3Fixtures.presignPut;
 import static io.floci.aws.services.cloudfront.CloudFrontPresignedS3Fixtures.toDistribution;
@@ -40,7 +41,7 @@ class CloudFrontS3PresignedEnforcedServingTest {
 
     @Test
     void presignedRequestsThroughTheDistributionAreAuthorizedAsTheSigner() {
-        String bucket = "cf-presigned-enforced-" + Long.toString(System.nanoTime(), 36);
+        String bucket = bucket("enforced");
         Distribution distribution = uploadDistribution(cloudFrontService, s3Service, bucket);
         byte[] body = "uploaded".getBytes(StandardCharsets.UTF_8);
         PresignedRequest put = presignPut(bucket, "uploads/a.png", body.length);

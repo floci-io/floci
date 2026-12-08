@@ -10,6 +10,7 @@ import software.amazon.awssdk.awscore.presigner.PresignedRequest;
 import java.nio.charset.StandardCharsets;
 
 import static io.floci.aws.services.cloudfront.CloudFrontPresignedS3Fixtures.CONTENT_TYPE;
+import static io.floci.aws.services.cloudfront.CloudFrontPresignedS3Fixtures.bucket;
 import static io.floci.aws.services.cloudfront.CloudFrontPresignedS3Fixtures.pathAndQuery;
 import static io.floci.aws.services.cloudfront.CloudFrontPresignedS3Fixtures.presignPut;
 import static io.floci.aws.services.cloudfront.CloudFrontPresignedS3Fixtures.toDistribution;
@@ -33,7 +34,7 @@ class CloudFrontS3PresignedDefaultServingTest {
 
     @Test
     void presignedPutThroughTheDistributionLandsInTheBucket() {
-        String bucket = "cf-presigned-default-" + Long.toString(System.nanoTime(), 36);
+        String bucket = bucket("default");
         Distribution distribution = uploadDistribution(cloudFrontService, s3Service, bucket);
         byte[] body = "uploaded".getBytes(StandardCharsets.UTF_8);
         PresignedRequest presigned = presignPut(bucket, "uploads/a.png", body.length);
@@ -50,7 +51,7 @@ class CloudFrontS3PresignedDefaultServingTest {
     void writeWithAnIncompletePresignIsRefusedAsUnsigned() {
         // Pins behavior main already has, so this change cannot regress it.
         // S3 reads a lone X-Amz-Date as no presign at all, so this is an unsigned write.
-        String bucket = "cf-presigned-partial-" + Long.toString(System.nanoTime(), 36);
+        String bucket = bucket("partial");
         Distribution distribution = uploadDistribution(cloudFrontService, s3Service, bucket);
 
         given()

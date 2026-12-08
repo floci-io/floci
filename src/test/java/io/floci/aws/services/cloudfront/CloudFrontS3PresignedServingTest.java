@@ -1,9 +1,6 @@
 package io.floci.aws.services.cloudfront;
 
-import io.floci.aws.services.cloudfront.model.DefaultCacheBehavior;
 import io.floci.aws.services.cloudfront.model.Distribution;
-import io.floci.aws.services.cloudfront.model.DistributionConfig;
-import io.floci.aws.services.cloudfront.model.Origin;
 import io.floci.aws.services.s3.S3Service;
 import io.floci.aws.testing.ValidateSignaturesProfile;
 import io.quarkus.test.junit.QuarkusTest;
@@ -11,8 +8,6 @@ import io.quarkus.test.junit.TestProfile;
 import io.restassured.response.Response;
 import jakarta.inject.Inject;
 import org.junit.jupiter.api.Test;
-import software.amazon.awssdk.auth.credentials.AwsBasicCredentials;
-import software.amazon.awssdk.auth.credentials.StaticCredentialsProvider;
 import software.amazon.awssdk.awscore.presigner.PresignedRequest;
 import software.amazon.awssdk.http.SdkHttpFullRequest;
 import software.amazon.awssdk.http.SdkHttpMethod;
@@ -21,12 +16,9 @@ import software.amazon.awssdk.http.auth.aws.signer.AwsV4FamilyHttpSigner.AuthLoc
 import software.amazon.awssdk.http.auth.aws.signer.AwsV4HttpSigner;
 import software.amazon.awssdk.http.auth.spi.signer.HttpSigner;
 import software.amazon.awssdk.identity.spi.AwsCredentialsIdentity;
-import software.amazon.awssdk.regions.Region;
 import software.amazon.awssdk.services.s3.model.CreateMultipartUploadRequest;
 import software.amazon.awssdk.services.s3.model.DeleteObjectRequest;
 import software.amazon.awssdk.services.s3.model.GetObjectRequest;
-import software.amazon.awssdk.services.s3.model.PutObjectRequest;
-import software.amazon.awssdk.services.s3.presigner.S3Presigner;
 
 import java.net.URI;
 import java.nio.charset.StandardCharsets;
@@ -34,14 +26,15 @@ import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
 import java.time.ZoneOffset;
-import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 
 import static io.floci.aws.services.cloudfront.CloudFrontPresignedS3Fixtures.ALL_VIEWER;
+import static io.floci.aws.services.cloudfront.CloudFrontPresignedS3Fixtures.ALL_VIEWER_EXCEPT_HOST_HEADER;
 import static io.floci.aws.services.cloudfront.CloudFrontPresignedS3Fixtures.CACHING_DISABLED;
 import static io.floci.aws.services.cloudfront.CloudFrontPresignedS3Fixtures.CACHING_OPTIMIZED;
 import static io.floci.aws.services.cloudfront.CloudFrontPresignedS3Fixtures.CONTENT_TYPE;
+import static io.floci.aws.services.cloudfront.CloudFrontPresignedS3Fixtures.bucket;
 import static io.floci.aws.services.cloudfront.CloudFrontPresignedS3Fixtures.distribution;
 import static io.floci.aws.services.cloudfront.CloudFrontPresignedS3Fixtures.pathAndQuery;
 import static io.floci.aws.services.cloudfront.CloudFrontPresignedS3Fixtures.presign;
@@ -263,26 +256,9 @@ class CloudFrontS3PresignedServingTest {
     @Test
     void presignedPutToAnS3OriginWithoutARestEndpointIsRefused() {
         String bucket = bucket("bare");
-        s3Service.createBucket(bucket, CloudFrontPresignedS3Fixtures.REGION);
-        Origin origin = new Origin();
-        origin.setId("bare");
         // A bare bucket name: Floci accepts it for reads, but it is no host S3 can verify a presign against.
-        origin.setDomainName(bucket);
-        origin.setS3OriginConfig(new LinkedHashMap<>(Map.of("OriginAccessIdentity", "")));
-        DefaultCacheBehavior behavior = new DefaultCacheBehavior();
-        behavior.setTargetOriginId("bare");
-        behavior.setViewerProtocolPolicy("allow-all");
-        behavior.setAllowedMethods(CloudFrontPresignedS3Fixtures.ALL_METHODS);
-        behavior.setCachedMethods(List.of("GET", "HEAD"));
-        behavior.setCachePolicyId(CACHING_DISABLED);
-        behavior.setOriginRequestPolicyId(CloudFrontPresignedS3Fixtures.ALL_VIEWER_EXCEPT_HOST_HEADER);
-        DistributionConfig config = new DistributionConfig();
-        config.setEnabled(true);
-        config.setOrigins(List.of(origin));
-        config.setDefaultCacheBehavior(behavior);
-        Distribution created = new Distribution();
-        created.setConfig(config);
-        Distribution distribution = cloudFrontService.createDistribution(created, Map.of());
+        Distribution distribution = distribution(cloudFrontService, s3Service, bucket, bucket, CACHING_DISABLED,
+                ALL_VIEWER_EXCEPT_HOST_HEADER, null);
         byte[] body = "uploaded".getBytes(StandardCharsets.UTF_8);
         PresignedRequest presigned = presignPut(bucket, "uploads/bare.png", body.length);
 
@@ -296,17 +272,9 @@ class CloudFrontS3PresignedServingTest {
         String bucket = "assets.s3-website-" + Long.toString(System.nanoTime(), 36);
         Distribution distribution = uploadDistribution(cloudFrontService, s3Service, bucket);
         byte[] body = "uploaded".getBytes(StandardCharsets.UTF_8);
-        PresignedRequest presigned;
-        try (S3Presigner presigner = S3Presigner.builder()
-                .region(Region.of(CloudFrontPresignedS3Fixtures.REGION))
-                .endpointOverride(URI.create("http://s3." + CloudFrontPresignedS3Fixtures.REGION + ".amazonaws.com"))
-                .credentialsProvider(StaticCredentialsProvider.create(AwsBasicCredentials.create("test", "test")))
-                .build()) {
-            presigned = presigner.presignPutObject(request -> request
-                    .signatureDuration(Duration.ofMinutes(15))
-                    .putObjectRequest(PutObjectRequest.builder().bucket(bucket).key("uploads/web.png")
-                            .contentType(CONTENT_TYPE).contentLength((long) body.length).ifNoneMatch("*").build()));
-        }
+        PresignedRequest presigned = presignPut(
+                URI.create("http://s3." + CloudFrontPresignedS3Fixtures.REGION + ".amazonaws.com"),
+                bucket, "uploads/web.png", body.length);
         assertEquals(bucket + ".s3." + CloudFrontPresignedS3Fixtures.REGION + ".amazonaws.com",
                 presigned.url().getHost());
 
@@ -462,10 +430,6 @@ class CloudFrontS3PresignedServingTest {
         .then()
             .statusCode(200)
             .header("Access-Control-Allow-Origin", equalTo("*"));
-    }
-
-    private static String bucket(String purpose) {
-        return "cf-presigned-" + purpose + "-" + Long.toString(System.nanoTime(), 36);
     }
 
     private static Response putTo(Distribution distribution, PresignedRequest presigned,

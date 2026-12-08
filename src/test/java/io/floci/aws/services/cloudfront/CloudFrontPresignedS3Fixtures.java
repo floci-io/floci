@@ -53,13 +53,26 @@ public final class CloudFrontPresignedS3Fixtures {
         return distribution(cloudFront, s3, bucket, CACHING_DISABLED, ALL_VIEWER_EXCEPT_HOST_HEADER, null);
     }
 
+    /** A bucket name unique to this run, so tests sharing one Floci never meet each other's objects. */
+    public static String bucket(String purpose) {
+        return "cf-presigned-" + purpose + "-" + Long.toString(System.nanoTime(), 36);
+    }
+
     public static Distribution distribution(CloudFrontService cloudFront, S3Service s3, String bucket,
                                      String cachePolicyId, String originRequestPolicyId, String originPath) {
+        return distribution(cloudFront, s3, bucket, bucket + ".s3." + REGION + ".amazonaws.com",
+                cachePolicyId, originRequestPolicyId, originPath);
+    }
+
+    /** As above, with the origin's {@code DomainName} given instead of the bucket's REST endpoint. */
+    public static Distribution distribution(CloudFrontService cloudFront, S3Service s3, String bucket,
+                                     String originDomainName, String cachePolicyId, String originRequestPolicyId,
+                                     String originPath) {
         s3.createBucket(bucket, REGION);
         s3.putBucketCors(bucket, CORS);
         Origin origin = new Origin();
         origin.setId("uploads");
-        origin.setDomainName(bucket + ".s3." + REGION + ".amazonaws.com");
+        origin.setDomainName(originDomainName);
         origin.setOriginPath(originPath);
         origin.setS3OriginConfig(new LinkedHashMap<>(Map.of("OriginAccessIdentity", "")));
         DefaultCacheBehavior behavior = new DefaultCacheBehavior();
@@ -79,17 +92,30 @@ public final class CloudFrontPresignedS3Fixtures {
     }
 
     public static <T extends PresignedRequest> T presign(Function<S3Presigner, T> request) {
-        try (S3Presigner presigner = S3Presigner.builder()
+        return presign(null, request);
+    }
+
+    /** As above, signed against {@code endpointOverride} when it is not null. */
+    public static <T extends PresignedRequest> T presign(URI endpointOverride, Function<S3Presigner, T> request) {
+        S3Presigner.Builder builder = S3Presigner.builder()
                 .region(Region.of(REGION))
-                .credentialsProvider(StaticCredentialsProvider.create(AwsBasicCredentials.create("test", "test")))
-                .build()) {
+                .credentialsProvider(StaticCredentialsProvider.create(AwsBasicCredentials.create("test", "test")));
+        if (endpointOverride != null) {
+            builder.endpointOverride(endpointOverride);
+        }
+        try (S3Presigner presigner = builder.build()) {
             return request.apply(presigner);
         }
     }
 
     /** A PUT presigned with a Content-Type, a Content-Length and {@code If-None-Match: *}, as kbdb signs it. */
     public static PresignedRequest presignPut(String bucket, String key, long contentLength) {
-        return presign(presigner -> presigner.presignPutObject(request -> request
+        return presignPut(null, bucket, key, contentLength);
+    }
+
+    /** As above, signed against {@code endpointOverride} when it is not null. */
+    public static PresignedRequest presignPut(URI endpointOverride, String bucket, String key, long contentLength) {
+        return presign(endpointOverride, presigner -> presigner.presignPutObject(request -> request
                 .signatureDuration(Duration.ofMinutes(15))
                 .putObjectRequest(PutObjectRequest.builder()
                         .bucket(bucket)
