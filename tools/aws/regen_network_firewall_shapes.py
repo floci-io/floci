@@ -18,8 +18,12 @@ Two readings are made here rather than left to the walk, and the file keeps noth
     does not expose. The cursor carries the tag key, which the model itself leaves unrestricted
     (`TagKey` is `^.*$`), so a key as ordinary as `ab~` has the listing mint `...YWJ-IzE`; over random
     printable-ASCII keys of one to twenty-four characters about one token in nine falls outside the
-    modeled alphabet, so the pattern would refuse the caller's own next page. The other vendored token
-    shapes here are bounds-only too, `eventbridgev2`, `kinesis` and `athena` among them.
+    modeled alphabet, so the pattern would refuse the caller's own next page. No other vendored listing
+    has that conflict: the tokens of `kinesis`, `eventbridgev2`, `athena`, `ecr`, `config`,
+    `logs-delivery`, `redshift-serverless` and `payment-cryptography` are modeled without an alphabet,
+    and the two that declare one - `resource-groups` and `kinesisvideo` - mint cursors inside it,
+    Resource Groups by paging in its own service and base64-encoding an opaque id with the standard
+    encoder (`ResourceGroupsService.java:211`) rather than through `Pagination`.
 
 Run from anywhere in the repo:
     python3 tools/aws/regen_network_firewall_shapes.py            # rewrite the vendored file in place
