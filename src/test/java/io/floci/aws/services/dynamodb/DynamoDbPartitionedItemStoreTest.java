@@ -415,6 +415,24 @@ class DynamoDbPartitionedItemStoreTest {
         return item;
     }
 
+    @Test
+    void storedBinarySortKeysWithTheSameBytesStaySeparateItemsAfterALoad() {
+        service.createTable("Blobs", List.of(new KeySchemaElement("id", "HASH"), new KeySchemaElement("b", "RANGE")),
+                List.of(new AttributeDefinition("id", "S"), new AttributeDefinition("b", "B")), 5L, 5L, REGION);
+        AccountAwareStorageBackend<Map<String, JsonNode>> itemStore = openItemStore();
+        ObjectNode notBase64 = key("s");
+        notBase64.set("b", mapper.createObjectNode().put("B", "!!!"));
+        ObjectNode base64 = key("s");
+        base64.set("b", mapper.createObjectNode().put("B", "ISEh"));
+        itemStore.put(REGION + "::Blobs", Map.of("s#!!!", notBase64, "s#ISEh", base64));
+
+        DynamoDbService loaded = new DynamoDbService(tableStore, itemStore, resolver);
+
+        assertEquals(2, loaded.scan("Blobs", null, null, null, null, null, null, REGION).items().size());
+        assertEquals(2, restart().scan("Blobs", null, null, null, null, null, null, REGION).items().size());
+        assertEquals(base64, loaded.getItem("Blobs", base64, REGION));
+    }
+
     private ObjectNode seriesKey(String n) {
         ObjectNode key = key("s");
         key.set("n", mapper.createObjectNode().put("N", n));

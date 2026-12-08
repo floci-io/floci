@@ -4941,7 +4941,12 @@ public class DynamoDbService {
     private String itemKey(JsonNode item, String pkName, String skName) {
         String key = partitionKeyPrefix(item, pkName);
         JsonNode skAttr = skName == null ? null : item.get(skName);
-        return skAttr == null ? key : key + "#" + HexFormat.of().formatHex(DynamoDbKeyHash.bytesOf(skAttr));
+        if (skAttr == null) {
+            return key;
+        }
+        String sortable = key + "#" + HexFormat.of().formatHex(DynamoDbKeyHash.bytesOf(skAttr));
+        // Earlier versions stored B keys that are not base64. Their bytes can equal those of another key.
+        return skAttr.has("B") ? sortable + "#" + extractScalarValue(skAttr) : sortable;
     }
 
     // '#' separates composite key segments in the in-memory map. Escape it and the escape
