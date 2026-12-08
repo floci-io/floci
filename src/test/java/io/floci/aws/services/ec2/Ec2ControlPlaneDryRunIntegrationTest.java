@@ -162,9 +162,9 @@ class Ec2ControlPlaneDryRunIntegrationTest {
             "CreateTransitGateway|Options.AmazonSideAsn=abc|InvalidParameterValue",
             "CreateTransitGatewayPeeringAttachment|TransitGatewayId=tgw-xyz&PeerTransitGatewayId=" + TGW
                     + "&PeerAccountId=000000000000&PeerRegion=us-west-2|InvalidTransitGatewayID.Malformed",
-            // Measured on AWS: CreateTransitGatewayVpcAttachment looks its resources up first.
+            // Measured on AWS: CreateTransitGatewayVpcAttachment looks its subnets up first, before the gateway.
             "CreateTransitGatewayVpcAttachment|TransitGatewayId=" + TGW + "&VpcId=vpc-0123456789abcdef0"
-                    + "&SubnetIds.1=subnet-0123456789abcdef0|InvalidTransitGatewayID.NotFound",
+                    + "&SubnetIds.1=subnet-0123456789abcdef0|InvalidSubnetID.NotFound",
             "ModifyClientVpnEndpoint|ClientVpnEndpointId=" + CLIENT_VPN + "&Description=d"
                     + "|InvalidClientVpnEndpointId.NotFound",
             "DeleteClientVpnEndpoint|ClientVpnEndpointId=" + CLIENT_VPN + "|InvalidClientVpnEndpointId.NotFound",
