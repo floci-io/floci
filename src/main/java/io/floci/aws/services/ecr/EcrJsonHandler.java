@@ -367,18 +367,10 @@ public class EcrJsonHandler {
     }
 
     private static Integer parseImageMaxResults(JsonNode request) {
-        JsonNode limit = request.get("maxResults");
-        if (limit != null && !limit.isNull() && (!limit.isIntegralNumber() || !JsonNodes.canConvertToInt(limit))) {
-            throw new AwsException("InvalidParameterException", "maxResults must be between 1 and 1000", 400);
-        }
-        return request.hasNonNull("maxResults") ? JsonNodes.asInt(limit, 0) : null;
+        return request.hasNonNull("maxResults") ? JsonNodes.asInt(request.get("maxResults"), 0) : null;
     }
 
     private static String parseImageNextToken(JsonNode request) {
-        JsonNode token = request.get("nextToken");
-        if (token != null && !token.isNull() && !token.isString()) {
-            throw new AwsException("InvalidParameterException", "Invalid nextToken", 400);
-        }
         return JsonNodes.asText(request.path("nextToken"), null);
     }
 
