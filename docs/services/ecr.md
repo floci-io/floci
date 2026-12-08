@@ -53,20 +53,20 @@ or non-string members and names outside 1-64 characters return `InvalidParameter
 These settings are metadata only: they do not start scanning, enforce registry policies,
 or change the registry's blob upload behavior.
 
-`ListImages` accepts `maxResults` from 1 to 1000 (default 100) and returns `nextToken`
-when another page remains. Tokens are scoped to the region, registry, and repository;
-local pages use stable tag order. `ListImages` and `DescribeImages` also list untagged
-images by digest, taken from the recorded pushes, and honour `filter.tagStatus`
-(`TAGGED`, `UNTAGGED` or `ANY`). `ANY` and `UNTAGGED` cost one manifest HEAD per tag while
-an untagged digest is recorded. With explicit `imageIds`, `DescribeImages` returns the
-requested images and does not apply `tagStatus`, because telling tagged from untagged for
-an explicit id would need the same walk of every tag. A registry error fails the call
-instead of returning an empty list.
+`ListImages` and `DescribeImages` accept `maxResults` from 1 to 1000 (default 100) and
+return `nextToken` when another page remains. Tokens are scoped to the action, region,
+registry, repository, and `tagStatus` filter; local pages use stable tag order.
+`ListImages` and `DescribeImages` also list untagged images by digest, taken from the
+recorded pushes, and honour `filter.tagStatus` (`TAGGED`, `UNTAGGED` or `ANY`). `ANY` and
+`UNTAGGED` cost one manifest HEAD per tag while an untagged digest is recorded. With
+explicit `imageIds`, `DescribeImages` refuses `maxResults` or `nextToken` with
+`InvalidParameterException`, returns the requested images, and does not apply `tagStatus`,
+because telling tagged from untagged for an explicit id would need the same walk of every
+tag. A registry error fails the call instead of returning an empty list.
 
 `ListImages` and `DescribeImages` requests are checked against the vendored model: an
 empty `imageIds` list, an unknown `tagStatus` or `imageStatus`, or a missing `repositoryName`
-is refused with the model's message, as AWS does. `imageStatus` and `DescribeImages`'
-`maxResults` and `nextToken` are accepted but not applied.
+is refused with the model's message, as AWS does. `imageStatus` is accepted but not applied.
 
 ### Admin Endpoints
 
