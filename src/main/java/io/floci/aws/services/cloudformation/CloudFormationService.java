@@ -4105,13 +4105,33 @@ public class CloudFormationService implements ResourceProvider {
     record RollbackDeployment(JsonNode previousResources, JsonNode attemptedResources, Map<String, JsonNode[]> comparedProperties,
                               CloudFormationTemplateEngine previousEngine, CloudFormationTemplateEngine attemptedEngine) {}
 
-    /** Resolving a dynamic reference again could target another resource or restore a newer value. */
+    /**
+     * Replay resolves the previous properties again, so anything read live at that point could target another
+     * resource or restore a newer value than the one the update replaced: {@code Fn::GetStackOutput} and
+     * {@code Fn::ImportValue} in the raw properties, and a dynamic reference anywhere in them once intrinsics are
+     * resolved (a parameter, mapping or {@code Fn::Sub} can carry one). Such a resource, or one whose properties no
+     * longer resolve, is not replayed.
+     */
     private boolean canRestorePreviousProperties(StackResource previous, StackResource resource, RollbackDeployment deployment) {
-        return deployment != null && "UPDATE_COMPLETE".equals(resource.getStatus())
-                && resource.getResourceType().equals(previous.getResourceType()) && dispatcher.rollsBackByPreviousProperties(previous)
-                && ProvisionContext.isUpdate(previous.getPhysicalId()) && previous.getPhysicalId().equals(resource.getPhysicalId())
-                && !CfnDynamicReferences.holdsDynamicReference(deployment.previousResources()
-                        .path(resource.getLogicalId()).path("Properties").toString());
+        if (deployment == null) {
+            return false;
+        }
+        JsonNode previousProperties = deployment.previousResources().path(resource.getLogicalId()).path("Properties");
+        if (!"UPDATE_COMPLETE".equals(resource.getStatus())
+                || !resource.getResourceType().equals(previous.getResourceType()) || !dispatcher.rollsBackByPreviousProperties(previous)
+                || !ProvisionContext.isUpdate(previous.getPhysicalId()) || !previous.getPhysicalId().equals(resource.getPhysicalId())
+                || CloudFormationTemplateEngine.containsGetStackOutput(previousProperties)
+                || !previousProperties.findValues("Fn::ImportValue").isEmpty()) {
+            return false;
+        }
+        try {
+            JsonNode resolved = deployment.previousEngine().resolveNodeWithoutDynamicReferences(previousProperties);
+            return !CfnDynamicReferences.holdsDynamicReference(resolved.toString());
+        } catch (RuntimeException e) {
+            LOG.warnv("Could not resolve the previous properties of {0} for rollback: {1}",
+                    resource.getLogicalId(), e.getMessage());
+            return false;
+        }
     }
 
     private boolean restoreByPreviousProperties(Stack stack, StackResource resource, StackResource previous,
