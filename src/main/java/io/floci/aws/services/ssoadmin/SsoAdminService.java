@@ -409,19 +409,18 @@ public class SsoAdminService implements Resettable, StoredResourceArns {
         if (accountId == null || accountId.isBlank() || instanceArn == null || instanceArn.isBlank()) {
             return Optional.empty();
         }
-        if (accountId.equals(defaultAccountId)
-                && AccountAwareStorageBackend.getInAccount(instances, accountId, accountId).isEmpty()) {
-            ensureBootstrapInstance(accountId, defaultRegion);
-        }
-        return AccountAwareStorageBackend.getInAccount(instances, accountId, accountId)
+        return listInstances(accountId).stream()
                 .filter(instance -> instanceArn.equals(instance.instanceArn()))
-                .map(instance -> {
-                    String ownerAccountId = instance.ownerAccountId() == null ? accountId : instance.ownerAccountId();
-                    String partition = AwsArnUtils.partitionOrDefault(
-                            instance.instanceArn(), AwsRegions.partitionFor(instance.primaryRegion()));
-                    return AwsArnUtils.Arn.global(partition, "identitystore", ownerAccountId,
-                            "identitystore/" + instance.identityStoreId()).toString();
-                });
+                .map(instance -> identityStoreArn(instance, accountId))
+                .findFirst();
+    }
+
+    private static String identityStoreArn(SsoInstance instance, String accountId) {
+        String ownerAccountId = instance.ownerAccountId() == null ? accountId : instance.ownerAccountId();
+        String partition = AwsArnUtils.partitionOrDefault(
+                instance.instanceArn(), AwsRegions.partitionFor(instance.primaryRegion()));
+        return AwsArnUtils.Arn.global(partition, "identitystore", ownerAccountId,
+                "identitystore/" + instance.identityStoreId()).toString();
     }
 
     public List<RegionMetadata> listRegionsForInstance(SsoInstance instance) {
@@ -1549,8 +1548,7 @@ public class SsoAdminService implements Resettable, StoredResourceArns {
         String ownerAccountId = instance.ownerAccountId() == null ? callerAccountId : instance.ownerAccountId();
         String applicationArn = globalArn("sso", region, ownerAccountId,
                 "application/" + instanceId + "/apl-" + shortId());
-        String identityStoreArn = globalArn("identitystore", region, ownerAccountId,
-                "identitystore/" + instance.identityStoreId());
+        String identityStoreArn = identityStoreArn(instance, callerAccountId);
         SsoApplication application = new SsoApplication(ownerAccountId, applicationArn, providerArn,
                 System.currentTimeMillis(), region, description, identityStoreArn, instanceArn, name,
                 portalOptions, status, tags);
