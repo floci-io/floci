@@ -2,7 +2,7 @@
   "_source": {
     "generator": "tools/aws/regen_iam_authorized_actions.py",
     "reference": "https://servicereference.us-east-1.amazonaws.com/",
-    "retrieved": "2026-12-07",
+    "retrieved": "2026-12-08",
     "note": "make iam-authorized-actions-verify checks every entry against AWS."
   },
   "authorizedActions": {
@@ -460,6 +460,24 @@
       "ListScrapers",
       "ListWorkspaces"
     ],
+    "athena": [
+      "GetCatalogs",
+      "GetExecutionEngine",
+      "GetExecutionEngines",
+      "GetNamespace",
+      "GetNamespaces",
+      "GetQueryExecutions",
+      "GetTable",
+      "GetTables",
+      "ListApplicationDPUSizes",
+      "ListCapacityReservations",
+      "ListDataCatalogs",
+      "ListEngineVersions",
+      "ListExecutors",
+      "ListSystemTableStatuses",
+      "ListWorkGroups",
+      "RunQuery"
+    ],
     "aws-marketplace": [
       "AcceptAgreementApproval",
       "AcceptAgreementApprovalRequest",
@@ -517,6 +535,7 @@
       "ListVerificationEvidence",
       "ListVerifications",
       "MeterUsage",
+      "PreparePunchoutOrder",
       "PutProcurementSystemConfiguration",
       "RegisterUsage",
       "RejectAgreementApproval",
@@ -524,6 +543,7 @@
       "RejectAgreementCancellationRequest",
       "RejectAgreementPaymentRequest",
       "ResolveCustomer",
+      "ResolvePunchoutConnection",
       "SearchAgreements",
       "SendAgreementCancellationRequest",
       "SendAgreementPaymentRequest",

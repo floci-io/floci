@@ -287,7 +287,7 @@ def test_shared_tag_alternative_collision_is_rejected():
 
 
 @pytest.mark.parametrize("name", ["payment-cryptography-data", "signer", "xray", "guardduty",
-                                  "resource-explorer-2"])
+                                  "resource-explorer-2", "athena"])
 def test_a_model_a_route_filter_moves_under_a_prefix_keeps_its_own_paths(name):
     # IAM matches a moved request on its path without the prefix its filter records, so the routes are the model's.
     doc = r.build({name: model("rest-json", "2020-01-01", GetThing=("GET", "/things/{ThingId}"))}, "test")

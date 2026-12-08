@@ -72,15 +72,15 @@ OUTPUT = REPO_ROOT / "src/main/resources/aws/rest-routes.json"
 # `payment-cryptography`, one scope for both of its planes, and OpenSearch Service's `opensearch` model for `es`.
 MODELS: tuple[str, ...] = (
     "accessanalyzer", "account", "amp", "apigateway", "apigatewayv2", "appconfig", "appconfigdata", "appintegrations",
-    "appsync", "backup", "batch", "bedrock", "bedrock-agent", "bedrock-agentcore", "bedrock-agentcore-control",
-    "bedrock-runtime", "cloudfront", "cloudfront-keyvaluestore", "codeartifact", "codeguru-reviewer", "connect",
-    "controlcatalog", "controltower", "detective", "dlm", "dsql", "efs", "eks", "emr-containers", "emr-serverless",
-    "es", "fis", "guardduty", "inspector2", "iot", "kafka", "kinesisvideo", "lakeformation", "lambda", "lambda-core",
-    "lambda-microvms", "lambda-web", "macie2", "marketplace-catalog", "marketplace-deployment",
-    "marketplace-discovery", "marketplace-reporting", "mq", "mwaa", "oam", "observabilityadmin", "opensearch",
-    "payment-cryptography-data", "pinpoint-email", "pipes", "quicksight", "ram", "rds-data", "resource-explorer-2",
-    "resource-groups", "route53", "rum", "s3", "s3control", "s3tables", "s3vectors", "scheduler", "securityhub",
-    "sesv2", "signer", "signin", "sso-oidc", "xray",
+    "appsync", "athena", "backup", "batch", "bedrock", "bedrock-agent", "bedrock-agentcore",
+    "bedrock-agentcore-control", "bedrock-runtime", "cloudfront", "cloudfront-keyvaluestore", "codeartifact",
+    "codeguru-reviewer", "connect", "controlcatalog", "controltower", "detective", "dlm", "dsql", "efs", "eks",
+    "emr-containers", "emr-serverless", "es", "fis", "guardduty", "inspector2", "iot", "kafka", "kinesisvideo",
+    "lakeformation", "lambda", "lambda-core", "lambda-microvms", "lambda-web", "macie2", "marketplace-catalog",
+    "marketplace-deployment", "marketplace-discovery", "marketplace-reporting", "mq", "mwaa", "oam",
+    "observabilityadmin", "opensearch", "payment-cryptography-data", "pinpoint-email", "pipes", "quicksight", "ram",
+    "rds-data", "resource-explorer-2", "resource-groups", "route53", "rum", "s3", "s3control", "s3tables", "s3vectors",
+    "scheduler", "securityhub", "sesv2", "signer", "signin", "sso-oidc", "xray",
 )
 
 
