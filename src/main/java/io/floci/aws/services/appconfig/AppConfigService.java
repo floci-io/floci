@@ -305,7 +305,7 @@ public class AppConfigService {
      * {@code AWS::AppConfig::Environment} does: all three are written, so a null description or
      * monitor list clears it. The monitors are checked as CreateEnvironment checks them, before
      * anything is written. Floci serves no UpdateEnvironment route; the CloudFormation provisioner
-     * is the only caller.
+     * is the only caller. The answer carries the State that {@link #getEnvironment} reports.
      */
     public synchronized Environment updateEnvironment(String applicationId, String environmentId, String name,
                                                       String description, Object monitors) {
@@ -317,7 +317,8 @@ public class AppConfigService {
         env.setDescription(description);
         env.setMonitors(checked);
         environmentStore.put(env.getId(), env);
-        return env;
+        String prefix = env.getApplicationId() + "::" + env.getId() + "::";
+        return withState(env, deploymentStore.scan(key -> key.startsWith(prefix)));
     }
 
     /** The request's Monitors, checked against the limits AWS documents for CreateEnvironment. */

@@ -90,6 +90,9 @@ class AppConfigDeploymentLifecycleTest {
         assertEquals("Deploying", environmentState(service, scope));
         assertEquals(Map.of(scope.env(), "Deploying", other, "ReadyForDeployment"), listedStates(service, scope),
                 "each listed environment follows its own deployments");
+        assertEquals("Deploying", service.updateEnvironment(scope.app(), scope.env(), "renamed", null, null).getState(),
+                "an update answers the environment as GetEnvironment does");
+        assertEquals("Deploying", environmentState(service, scope));
         service.stopDeployment(scope.app(), scope.env(), baking.getDeploymentNumber(), true);
         assertEquals("RolledBack", environmentState(service, scope));
 
