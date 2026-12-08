@@ -1,12 +1,8 @@
 package io.floci.aws.services.sns;
 
-import io.floci.aws.core.common.RegionResolver;
-import io.floci.aws.services.sqs.SqsService;
-import io.floci.aws.services.sqs.SqsServiceFactory;
 import io.floci.aws.services.sqs.model.Message;
 import io.floci.aws.services.sqs.model.MessageAttributeValue;
 import io.floci.aws.testing.ParallelLocks;
-import io.floci.core.storage.InMemoryStorage;
 import jakarta.ws.rs.core.MultivaluedHashMap;
 import jakarta.ws.rs.core.MultivaluedMap;
 import jakarta.ws.rs.core.Response;
@@ -29,32 +25,20 @@ import static org.junit.jupiter.api.Assertions.*;
 @ResourceLock(value = ParallelLocks.PORTS, mode = ResourceAccessMode.READ)
 class SnsQueryHandlerPublishBatchTest {
 
-    private static final String REGION = "us-east-1";
-    private static final String ACCOUNT = "000000000000";
-    private static final String BASE_URL = "http://localhost:4566";
+    private static final String REGION = SnsBatchFixture.REGION;
 
-    private SnsService snsService;
-    private SqsService sqsService;
+    private final SnsBatchFixture fixture = new SnsBatchFixture();
     private SnsQueryHandler handler;
 
     @BeforeEach
     void setUp() {
-        RegionResolver regionResolver = new RegionResolver(REGION, ACCOUNT);
-        sqsService = SqsServiceFactory.createInMemory(BASE_URL, regionResolver);
-        snsService = new SnsService(new InMemoryStorage<>(), new InMemoryStorage<>(),
-                regionResolver, sqsService, null);
-        handler = new SnsQueryHandler(snsService);
+        handler = new SnsQueryHandler(fixture.snsService);
     }
 
     @Test
     void publishBatch_forwardsPerEntryMessageAttributesToSubscribedSqsQueue() {
         // Arrange — raw delivery so SQS messages carry the SNS attributes directly
-        sqsService.createQueue("batch-attrs-queue", Map.of(), REGION);
-        String queueArn = "arn:aws:sqs:" + REGION + ":" + ACCOUNT + ":batch-attrs-queue";
-
-        snsService.createTopic("batch-attrs-topic", Map.of(), null, REGION);
-        String topicArn = "arn:aws:sns:" + REGION + ":" + ACCOUNT + ":batch-attrs-topic";
-        snsService.subscribe(topicArn, "sqs", queueArn, REGION, Map.of("RawMessageDelivery", "true"));
+        String topicArn = fixture.topicWithRawQueue("batch-attrs");
 
         MultivaluedMap<String, String> params = new MultivaluedHashMap<>();
         params.add("TopicArn", topicArn);
@@ -74,8 +58,7 @@ class SnsQueryHandlerPublishBatchTest {
         assertEquals(200, response.getStatus());
         assertTrue(((String) response.getEntity()).contains("<Successful>"));
 
-        List<Message> messages = sqsService.receiveMessage(
-                BASE_URL + "/" + ACCOUNT + "/batch-attrs-queue", 10, 30, 0, REGION);
+        List<Message> messages = fixture.receive("batch-attrs");
         assertEquals(2, messages.size());
 
         for (Message m : messages) {
@@ -95,7 +78,7 @@ class SnsQueryHandlerPublishBatchTest {
 
     @Test
     void publishBatch_undecodableBinaryAttribute_refusesTheWholeRequestAndDeliversNothing() {
-        String topicArn = topicWithRawQueue("partial-fail");
+        String topicArn = fixture.topicWithRawQueue("partial-fail");
         MultivaluedMap<String, String> params = new MultivaluedHashMap<>();
         params.add("TopicArn", topicArn);
         params.add("PublishBatchRequestEntries.member.1.Id", "bad");
@@ -111,12 +94,12 @@ class SnsQueryHandlerPublishBatchTest {
         String body = (String) response.getEntity();
         assertTrue(body.contains("<Code>MalformedInput</Code>"));
         assertTrue(body.contains("Invalid Base64 encoding"));
-        assertTrue(receive("partial-fail").isEmpty());
+        assertTrue(fixture.receive("partial-fail").isEmpty());
     }
 
     @Test
     void publishBatch_binaryAttributeWithCharactersOutsideTheAlphabet_isDecodedAfterDroppingThem() {
-        String topicArn = topicWithRawQueue("lenient");
+        String topicArn = fixture.topicWithRawQueue("lenient");
         MultivaluedMap<String, String> params = new MultivaluedHashMap<>();
         params.add("TopicArn", topicArn);
         params.add("PublishBatchRequestEntries.member.1.Id", "e1");
@@ -129,13 +112,13 @@ class SnsQueryHandlerPublishBatchTest {
         Response response = handler.handle("PublishBatch", params, REGION);
 
         assertEquals(200, response.getStatus());
-        assertEquals("abc", new String(receive("lenient").get(0).getMessageAttributes().get("blob")
+        assertEquals("abc", new String(fixture.receive("lenient").get(0).getMessageAttributes().get("blob")
                 .getBinaryValue(), StandardCharsets.UTF_8));
     }
 
     @Test
     void publishBatch_messageStructureOfAnEntry_isApplied() {
-        String topicArn = topicWithRawQueue("structure");
+        String topicArn = fixture.topicWithRawQueue("structure");
         MultivaluedMap<String, String> params = new MultivaluedHashMap<>();
         params.add("TopicArn", topicArn);
         putBatchEntry(params, 1, "e1", "{\"default\":\"d\",\"sqs\":\"for sqs\"}");
@@ -144,14 +127,14 @@ class SnsQueryHandlerPublishBatchTest {
         Response response = handler.handle("PublishBatch", params, REGION);
 
         assertEquals(200, response.getStatus());
-        List<Message> messages = receive("structure");
+        List<Message> messages = fixture.receive("structure");
         assertEquals(1, messages.size());
         assertEquals("for sqs", messages.get(0).getBody());
     }
 
     @Test
     void publishBatch_entryWithoutId_isReportedByItsPosition() {
-        String topicArn = topicWithRawQueue("no-id");
+        String topicArn = fixture.topicWithRawQueue("no-id");
         MultivaluedMap<String, String> params = new MultivaluedHashMap<>();
         params.add("TopicArn", topicArn);
         params.add("PublishBatchRequestEntries.member.1.Message", "m");
@@ -166,7 +149,7 @@ class SnsQueryHandlerPublishBatchTest {
 
     @Test
     void publishBatch_withoutTheList_isAMissingMember() {
-        String topicArn = topicWithRawQueue("no-list");
+        String topicArn = fixture.topicWithRawQueue("no-list");
         MultivaluedMap<String, String> params = new MultivaluedHashMap<>();
         params.add("TopicArn", topicArn);
 
@@ -181,7 +164,7 @@ class SnsQueryHandlerPublishBatchTest {
 
     @Test
     void publishBatch_withAnEmptyList_isAnEmptyBatchRequest() {
-        String topicArn = topicWithRawQueue("empty-list");
+        String topicArn = fixture.topicWithRawQueue("empty-list");
         MultivaluedMap<String, String> params = new MultivaluedHashMap<>();
         params.add("TopicArn", topicArn);
         params.add("PublishBatchRequestEntries", "");
@@ -192,28 +175,10 @@ class SnsQueryHandlerPublishBatchTest {
         assertTrue(((String) response.getEntity()).contains("<Code>EmptyBatchRequest</Code>"));
     }
 
-    private String topicWithRawQueue(String name) {
-        sqsService.createQueue(name + "-queue", Map.of(), REGION);
-        String queueArn = "arn:aws:sqs:" + REGION + ":" + ACCOUNT + ":" + name + "-queue";
-        snsService.createTopic(name + "-topic", Map.of(), null, REGION);
-        String topicArn = "arn:aws:sns:" + REGION + ":" + ACCOUNT + ":" + name + "-topic";
-        snsService.subscribe(topicArn, "sqs", queueArn, REGION, Map.of("RawMessageDelivery", "true"));
-        return topicArn;
-    }
-
-    private List<Message> receive(String name) {
-        return sqsService.receiveMessage(BASE_URL + "/" + ACCOUNT + "/" + name + "-queue", 10, 30, 0, REGION);
-    }
-
     @Test
     void publishBatch_entryWithoutMessageAttributes_doesNotPolluteOtherEntries() {
         // Arrange
-        sqsService.createQueue("mixed-attrs-queue", Map.of(), REGION);
-        String queueArn = "arn:aws:sqs:" + REGION + ":" + ACCOUNT + ":mixed-attrs-queue";
-
-        snsService.createTopic("mixed-attrs-topic", Map.of(), null, REGION);
-        String topicArn = "arn:aws:sns:" + REGION + ":" + ACCOUNT + ":mixed-attrs-topic";
-        snsService.subscribe(topicArn, "sqs", queueArn, REGION, Map.of("RawMessageDelivery", "true"));
+        String topicArn = fixture.topicWithRawQueue("mixed-attrs");
 
         MultivaluedMap<String, String> params = new MultivaluedHashMap<>();
         params.add("TopicArn", topicArn);
@@ -224,8 +189,7 @@ class SnsQueryHandlerPublishBatchTest {
         handler.handle("PublishBatch", params, REGION);
 
         // Assert
-        List<Message> messages = sqsService.receiveMessage(
-                BASE_URL + "/" + ACCOUNT + "/mixed-attrs-queue", 10, 30, 0, REGION);
+        List<Message> messages = fixture.receive("mixed-attrs");
         assertEquals(2, messages.size());
 
         for (Message m : messages) {
