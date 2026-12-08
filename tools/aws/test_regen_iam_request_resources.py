@@ -143,6 +143,17 @@ def test_a_create_whose_action_acts_on_no_type_makes_the_one_named_as_it_is():
     assert r.makes_for("svc:CreatePool", [], VIEWS, {}) == []
 
 
+def test_a_create_named_after_no_type_makes_the_one_its_action_is_named_after():
+    # CloudFront's CreateDistributionWithTags is authorized as cloudfront:CreateDistribution and makes a distribution.
+    assert r.makes_for("svc:CreateIndexWithTags", [], VIEWS, members("ClientToken"), action="svc:CreateIndex") == [
+        {"type": "index", "fill": {}}]
+    # Its own name wins where it names one type, and an action named after no type, or not a create, gives none.
+    assert r.makes_for("svc:CreateIndex", [], VIEWS, members("ClientToken"), action="svc:CreateView") == [
+        {"type": "index", "fill": {}}]
+    assert r.makes_for("svc:CreateIndexWithTags", [], VIEWS, {}, action="svc:CreateSearch") == []
+    assert r.makes_for("svc:CreateIndexWithTags", [], VIEWS, {}, action="svc:DescribeIndex") == []
+
+
 def test_a_create_joining_a_related_type_by_a_member_of_its_own_makes_the_type_named_as_it_is(tmp_path):
     # MemoryDB's CreateCluster names the multi-Region cluster it may join and makes a cluster, whose tags it carries.
     write_models(tmp_path, {"svc": model({
@@ -5016,7 +5027,9 @@ def test_cloudfront_tagged_create_emits_the_account_distribution_resource_from_p
     assert derived["makes"] == [{"type": "distribution", "fill": {}}]
 
 
-def test_a_mapped_create_acting_on_other_types_does_not_gain_a_created_resource():
+def test_a_mapped_create_acting_on_other_types_makes_what_the_create_it_is_authorized_as_makes():
+    """QuickSight's CreateTopicV2 is authorized as quicksight:CreateTopic, with the same request: its tags are checked
+    on the topic CreateTopic makes."""
     from regen_partitions import resolve_botocore_data
 
     document = json.loads(r.OUTPUT.read_text())
@@ -5028,4 +5041,5 @@ def test_a_mapped_create_acting_on_other_types_does_not_gain_a_created_resource(
                                            document["arnFormats"]["quicksight"], models, None,
                                            document["forwardedActions"]), operation, models)
     assert derived == entry
-    assert "makes" not in derived
+    assert derived["makes"] == document["operations"]["quicksight:CreateTopic"]["makes"] == [
+        {"type": "topic", "fill": {"ResourceId": "TopicId"}}]

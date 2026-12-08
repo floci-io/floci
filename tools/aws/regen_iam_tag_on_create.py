@@ -151,19 +151,19 @@ OUTPUT = REPO_ROOT / "src/main/resources/aws/iam-tag-on-create.json"
 NAMESPACES = (
     "access-analyzer", "acm", "airflow", "apigateway", "app-integrations", "appconfig", "application-autoscaling",
     "appsync", "aps", "athena", "autoscaling", "aws-marketplace", "backup", "batch", "bcm-data-exports",
-    "bcm-pricing-calculator", "bedrock", "bedrock-agentcore", "budgets", "ce", "cloudformation", "cloudfront", "cloudhsm",
-    "cloudtrail", "cloudwatch", "codeartifact", "codebuild", "codedeploy", "codeguru-reviewer", "codepipeline",
-    "cognito-identity", "cognito-idp", "comprehend", "config", "connect", "controltower", "cur", "datasync",
-    "detective", "dlm", "dms", "dsql", "dynamodb", "ec2", "ecr", "ecs", "eks", "elasticache", "elasticbeanstalk",
-    "elasticfilesystem", "elasticloadbalancing", "elasticmapreduce", "emr-containers", "emr-serverless", "es", "events",
-    "firehose", "fis", "globalaccelerator", "glue", "guardduty", "iam", "inspector2", "iot", "kafka", "kinesis",
-    "kinesisanalytics", "kinesisvideo", "kms", "lambda", "lightsail", "logs", "macie2", "memorydb", "mq",
-    "network-firewall", "oam", "observabilityadmin", "organizations", "payment-cryptography", "pipes", "quicksight",
-    "ram", "rds", "rds-data", "redshift", "redshift-serverless", "rekognition", "resource-explorer-2",
-    "resource-groups", "route53", "route53resolver", "rum", "s3tables", "s3vectors", "sagemaker", "scheduler",
-    "secretsmanager", "securityhub", "servicecatalog", "servicediscovery", "servicequotas", "ses", "signer", "sns",
-    "sqs", "ssm", "sso", "states", "sts", "swf", "textract", "timestream-influxdb", "transcribe", "transfer",
-    "translate", "verifiedpermissions", "wafv2", "xray",
+    "bcm-pricing-calculator", "bedrock", "bedrock-agentcore", "budgets", "ce", "cloudformation", "cloudfront",
+    "cloudhsm", "cloudtrail", "cloudwatch", "codeartifact", "codebuild", "codedeploy", "codeguru-reviewer",
+    "codepipeline", "cognito-identity", "cognito-idp", "comprehend", "config", "connect", "controltower", "cur",
+    "datasync", "detective", "dlm", "dms", "dsql", "dynamodb", "ec2", "ecr", "ecs", "eks", "elasticache",
+    "elasticbeanstalk", "elasticfilesystem", "elasticloadbalancing", "elasticmapreduce", "emr-containers",
+    "emr-serverless", "es", "events", "firehose", "fis", "globalaccelerator", "glue", "guardduty", "iam", "inspector2",
+    "iot", "kafka", "kinesis", "kinesisanalytics", "kinesisvideo", "kms", "lambda", "lightsail", "logs", "macie2",
+    "memorydb", "mq", "network-firewall", "oam", "observabilityadmin", "organizations", "payment-cryptography",
+    "pipes", "quicksight", "ram", "rds", "rds-data", "redshift", "redshift-serverless", "rekognition",
+    "resource-explorer-2", "resource-groups", "route53", "route53resolver", "rum", "s3tables", "s3vectors",
+    "sagemaker", "scheduler", "secretsmanager", "securityhub", "servicecatalog", "servicediscovery", "servicequotas",
+    "ses", "signer", "sns", "sqs", "ssm", "sso", "states", "sts", "swf", "textract", "timestream-influxdb",
+    "transcribe", "transfer", "translate", "verifiedpermissions", "wafv2", "xray",
 )
 
 # Namespaces Floci serves whose operations list a tagging action but are not read here yet, each with
@@ -194,8 +194,8 @@ VALUE_NAMES = {"value", "tagvalue"}
 CREATE_ACTION = "CreateAction"
 # The condition keys that give an action the tags a request carries.
 REQUEST_TAG_KEYS = {"aws:RequestTag/${TagKey}", "aws:TagKeys"}
-# The protocols whose requests TagOnCreate reads: form parameters, EC2's among them, or a JSON or CBOR body.
-READ_PROTOCOLS = {"json", "query", "ec2", "rest-json", "smithy-rpc-v2-cbor"}
+# The protocols whose requests TagOnCreate reads: form parameters, EC2's among them, or a JSON, CBOR or XML body.
+READ_PROTOCOLS = {"json", "query", "ec2", "rest-json", "rest-xml", "smithy-rpc-v2-cbor"}
 # The member of a tag specification that names the type of the resource its tags go to.
 RESOURCE_TYPE = "resourcetype"
 # The variables of an ARN format a resource's ARN is built with before its name is known; the rest become `*`.
@@ -410,9 +410,8 @@ def _protocols(model: dict) -> set[str]:
 
 
 def readable(model: dict) -> bool:
-    """Whether the model uses a supported form, JSON, CBOR, or CloudFront XML body."""
-    return bool(READ_PROTOCOLS & _protocols(model)) or (
-        "rest-xml" in _protocols(model) and model["metadata"].get("endpointPrefix") == "cloudfront")
+    """Whether the model's requests come as form parameters or a JSON or CBOR body."""
+    return bool(READ_PROTOCOLS & _protocols(model))
 
 
 def _pair(model: dict, shape: dict) -> tuple[str, str] | None:
@@ -431,12 +430,6 @@ def _collection(model: dict, shape_name: str) -> dict | None:
     """How a shape holds tags, as the vendored path's last step and a tag structure's key and value
     names: a map of strings, or a list of tag structures. None for any other shape."""
     shape = model["shapes"][shape_name]
-    if (shape["type"] == "structure" and set(shape.get("members", {})) == {"Items"}
-            and "rest-xml" in _protocols(model)):
-        member = shape["members"]["Items"]
-        nested = _collection(model, member["shape"])
-        if nested is not None:
-            return {**nested, "step": "." + serialized_name("Items", member, model) + nested["step"]}
     if shape["type"] == "map":
         key = model["shapes"][shape["key"]["shape"]]
         value = model["shapes"][shape["value"]["shape"]]
@@ -448,8 +441,58 @@ def _collection(model: dict, shape_name: str) -> dict | None:
     return None
 
 
+def _wrapped(model: dict, shape_name: str) -> dict | None:
+    """How a structure holding nothing but a tag collection holds tags, as `_collection` gives the collection, with the
+    wire name of the structure's one member leading its step: CloudFront's `Tags` holds them in `Items`, a list of
+    `Tag` structures. None for any other shape."""
+    shape = model["shapes"][shape_name]
+    members = shape.get("members", {}) if shape["type"] == "structure" else {}
+    if len(members) != 1:
+        return None
+    (name, member), = members.items()
+    collection = _collection(model, member["shape"])
+    if collection is None:
+        return None
+    return {**collection, "step": "." + serialized_name(name, member, model) + collection["step"]}
+
+
+def _body(model: dict, root: dict) -> tuple[list[tuple[str, dict]], dict | None] | None:
+    """The members at the top of the request's body, with the member that is its payload where it has one: a
+    structure payload is the whole body, an XML one's document element, its members at the top and the payload member
+    itself above them. None for an opaque payload, a blob, a string or an event stream."""
+    payload = root.get("payload")
+    if payload is None:
+        return [(name, member) for name, member in root.get("members", {}).items()
+                if member.get("location") in BODY_LOCATIONS], None
+    carrier = root["members"][payload]
+    shape = model["shapes"][carrier["shape"]]
+    if shape["type"] != "structure" or shape.get("eventstream"):
+        return None
+    return list(shape.get("members", {}).items()), {"name": payload, **carrier}
+
+
+def _xml_readable(model: dict, operation: str, collection: dict, shape_name: str) -> None:
+    """Fails for a tag map, or a flattened list of tags, in an XML body, the list a structure wraps included
+    (CloudFront's `Tags` holds its `Items`): neither nests as the paths' steps do."""
+    shape = model["shapes"][shape_name]
+    if shape["type"] == "structure":
+        # A structure here only wraps the collection (`_wrapped`): the list is its one member's.
+        shape = model["shapes"][next(iter(shape["members"].values()))["shape"]]
+    if "rest-xml" in _protocols(model) and (collection["step"].endswith("{}") or shape.get("flattened")):
+        raise ValueError(f"{operation}: its tags in an XML body are a map or a flattened list, which TagOnCreate does "
+                         f"not read")
+
+
+def naming(member: dict) -> str:
+    """The path a tag member's name is judged by: its own, or the one its request names it by where the path steps
+    into a structure that only wraps the tags (`Tags.Items[Tag]`, named `Tags`), or starts below the payload that
+    holds them (CloudFront's TagResource sends `Tags` as its body, the tags at `Items[Tag]`)."""
+    return member.get("named", member["member"])
+
+
 def tag_members(model: dict, operation: str) -> tuple[list[dict], str | None]:
-    """The request's tag members, or the model-derived reason none can be read."""
+    """The request's tag members, or the model-derived reason none can be read. A member stepping through a structure
+    that only wraps the tags, or below the payload holding them, carries the path it is named by as `named`."""
     if operation not in model["operations"]:
         return [], NOT_IN_BOTOCORE
     spec = model["operations"][operation]
@@ -460,25 +503,30 @@ def tag_members(model: dict, operation: str) -> tuple[list[dict], str | None]:
     if not readable(model):
         return [], UNREADABLE_PROTOCOL
     root = model["shapes"][spec["input"]["shape"]]
-    if root.get("payload") is not None:
-        payload = root["members"][root["payload"]]
-        shape = model["shapes"][payload["shape"]]
-        if "rest-xml" not in _protocols(model) or shape["type"] != "structure":
-            return [], OPAQUE_PAYLOAD
-        if names_tags(root["payload"]):
-            collection = _collection(model, payload["shape"])
-            if collection is not None:
-                return [{"member": serialized_name(root["payload"], payload, model)
-                         + collection.pop("step"), **collection}], None
-        root = shape
+    body = _body(model, root)
+    if body is None:
+        return [], OPAQUE_PAYLOAD
+    members, payload = body
+    if payload is not None and names_tags(payload["name"]):
+        wrapped = _wrapped(model, payload["shape"])
+        if wrapped is not None:
+            _xml_readable(model, operation, wrapped, payload["shape"])
+            return [{"member": wrapped.pop("step")[1:], **wrapped,
+                     "named": serialized_name(payload["name"], payload, model)}], None
     found = []
-    for name, member in root.get("members", {}).items():
-        if member.get("location") not in BODY_LOCATIONS or not names_tags(name):
+    for name, member in members:
+        if not names_tags(name):
             continue
         serialized = serialized_name(name, member, model)
         collection = _collection(model, member["shape"])
         if collection is not None:
+            _xml_readable(model, operation, collection, member["shape"])
             found.append({"member": serialized + collection.pop("step"), **collection})
+            continue
+        wrapped = _wrapped(model, member["shape"])
+        if wrapped is not None:
+            _xml_readable(model, operation, wrapped, member["shape"])
+            found.append({"member": serialized + wrapped.pop("step"), **wrapped, "named": serialized})
             continue
         shape = model["shapes"][member["shape"]]
         if shape["type"] != "list":
@@ -566,36 +614,54 @@ def tag_key_members(model: dict, operation: str) -> list[tuple[str, dict]]:
     if not isinstance(spec, dict) or "input" not in spec or not readable(model):
         return []
     root = model["shapes"][spec["input"]["shape"]]
-    if root.get("payload") is not None:
-        name = root["payload"]
-        payload = root["members"][name]
-        shape = model["shapes"][payload["shape"]]
-        if ("rest-xml" not in _protocols(model)
-                or not TAG_KEY_WORDS & {word.lower() for word in NAME_WORD_RE.findall(name)}
-                or shape["type"] != "structure" or set(shape.get("members", {})) != {"Items"}):
-            return []
-        items = shape["members"]["Items"]
-        listed = model["shapes"][items["shape"]]
-        if listed["type"] != "list" or model["shapes"][listed["member"]["shape"]]["type"] != "string":
-            return []
-        return [(name, {"member": serialized_name(name, payload, model) + "."
-                        + serialized_name("Items", items, model)
-                        + "[" + listed["member"].get("locationName", "") + "]"})]
+    body = _body(model, root)
+    if body is None:
+        return []
+    members, payload = body
+    if payload is not None and TAG_KEY_WORDS & {word.lower() for word in NAME_WORD_RE.findall(payload["name"])}:
+        # CloudFront's UntagResource sends `TagKeys` as its body, the keys at `Items[Key]`.
+        listed = _key_list(model, operation, payload["name"], payload["shape"], wrapped=True)
+        if listed is not None:
+            return [(payload["name"], {**listed, "member": listed["member"][1:]})]
+    if payload is None:
+        members = [(name, member) for name, member in root.get("members", {}).items()
+                   if member.get("location") in KEY_LIST_LOCATIONS]
     found = []
-    for name, member in root.get("members", {}).items():
-        shape = model["shapes"][member["shape"]]
-        if (member.get("location") not in KEY_LIST_LOCATIONS or shape["type"] != "list"
-                or model["shapes"][shape["member"]["shape"]]["type"] != "string"
-                or not TAG_KEY_WORDS & {word.lower() for word in NAME_WORD_RE.findall(name)}):
+    for name, member in members:
+        if not TAG_KEY_WORDS & {word.lower() for word in NAME_WORD_RE.findall(name)}:
             continue
-        if shape.get("flattened") and speaks_query(model) and shape["member"].get("locationName"):
-            raise ValueError(f"{operation}: {name} is a flattened list naming its elements, whose Query name this "
-                             f"file does not read")
-        listed = {"member": serialized_name(name, member, model) + "[" + shape["member"].get("locationName", "") + "]"}
+        listed = _key_list(model, operation, name, member["shape"])
+        if listed is None:
+            continue
+        listed = {**listed, "member": serialized_name(name, member, model) + listed["member"]}
         if member.get("location") == "querystring":
             listed["location"] = "querystring"
         found.append((name, listed))
     return found
+
+
+def _key_list(model: dict, operation: str, name: str, shape_name: str, wrapped: bool = False) -> dict | None:
+    """The steps into a list of strings, `[<element>]`, or, when `wrapped`, into a structure holding nothing but one,
+    `.<member>[<element>]`, read where that structure is the payload, the keys being a list at the top of the body
+    (CloudFront's UntagResource sends `TagKeys`, its keys in `Items`); None for any other shape."""
+    shape = model["shapes"][shape_name]
+    if shape["type"] == "structure" and wrapped:
+        members = shape.get("members", {})
+        if len(members) != 1:
+            return None
+        (inner_name, inner), = members.items()
+        listed = _key_list(model, operation, inner_name, inner["shape"])
+        return None if listed is None else {"member": "." + serialized_name(inner_name, inner, model)
+                                            + listed["member"]}
+    if shape["type"] != "list" or model["shapes"][shape["member"]["shape"]]["type"] != "string":
+        return None
+    # A flattened list's elements stand where the list would, which no step names in an XML body, whatever they are
+    # named; a Query form reads one unless it names its elements.
+    if shape.get("flattened") and ("rest-xml" in _protocols(model)
+                                   or speaks_query(model) and shape["member"].get("locationName")):
+        raise ValueError(f"{operation}: {name} is a flattened list, which this file does not read in an XML body or "
+                         f"under the name it gives its elements")
+    return {"member": "[" + shape["member"].get("locationName", "") + "]"}
 
 
 def named_as_tag_keys(path: str, name: str = "") -> bool:
@@ -617,11 +683,7 @@ def _steps(path: str) -> list[str]:
 
 def named_otherwise(path: str) -> bool:
     """Whether a step of the tag member at `path` goes by a name other than a bare tag name (`ResourceTags`)."""
-    steps = _steps(path)
-    # CloudFront models a tag list as Tags.Items[Tag]; Items is its collection wrapper, not another tag purpose.
-    if path.endswith(".Items[Tag]") and len(steps) > 1 and BARE_TAG_STEP_RE.match(steps[-2]):
-        steps = steps[:-1]
-    return any(not BARE_TAG_STEP_RE.match(step) for step in steps)
+    return any(not BARE_TAG_STEP_RE.match(step) for step in _steps(path))
 
 
 def speaks_query(model: dict) -> bool:
@@ -661,9 +723,10 @@ def entry_for(operation: str, upstream: dict, models: dict[str, dict]) -> dict:
     members: dict[str, dict] = {}
     for client, (found, _reason) in readings.items():
         for member in found:
-            if named_otherwise(member["member"]) and not attaches(operation, member["member"]):
+            if named_otherwise(naming(member)) and not attaches(operation, naming(member)):
                 continue
-            members.setdefault(member["member"], with_query_name(member, operation, client, models[client]))
+            read = {key: value for key, value in member.items() if key != "named"}
+            members.setdefault(member["member"], with_query_name(read, operation, client, models[client]))
     # A tagging action checked only for one member is checked for that member's tags alone, wherever it sits, and the
     # others need the rest.
     scoped = {action: member for action, member in vendored_scoped(operation).items()
@@ -877,9 +940,9 @@ def requests_for(tagging: dict[str, list[str]], namespaces: dict[str, list[str]]
         models = load_models(data, set(namespaces.get(namespace_of(operation), []))).values()
         for model in models:
             for member in tag_members(model, name)[0]:
-                parameter = _steps(member["member"])[0]
-                questions = (["attaches"] if named_otherwise(member["member"]) else []) + (["eitherOf"] if several
-                                                                                            else [])
+                parameter = _steps(naming(member))[0]
+                questions = (["attaches"] if named_otherwise(naming(member)) else []) + (["eitherOf"] if several
+                                                                                         else [])
                 for question in questions:
                     requests.setdefault((operation, parameter, question), {
                         "operation": operation, "parameter": parameter, "question": question,
@@ -1145,8 +1208,7 @@ def all_tagging(entry: dict) -> list[str]:
 
 def _key_member_problems(operation: str, member: object) -> list[str]:
     path = member.get("member") if isinstance(member, dict) else None
-    pattern = r"^\w+(?:\.Items)?\[\w*]$"
-    if not isinstance(path, str) or not re.match(pattern, path):
+    if not isinstance(path, str) or not re.match(r"^\w+\[\w*]$", path):
         return [f"{operation} reads {member!r}, which is no path to a top-level list of tag keys"]
     problems = []
     query = member.get("query")

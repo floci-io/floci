@@ -3344,35 +3344,38 @@ def makes_for(operation: str, types: list[str], formats: dict[str, str], members
     for the connection Glue's `CreateConnection` makes, whose action acts on its connection type and catalog), the
     create itself staying checked on those. A variable the create's response answers and its request carries no
     member of that name is one the service mints, so it stays open whatever member a rule would fill it from: Transfer
-    Family's `ImportCertificate` answers the `CertificateId` of the certificate its `Certificate` holds."""
+    Family's `ImportCertificate` answers the `CertificateId` of the certificate its `Certificate` holds. A create whose
+    name names no one type makes the one the name of the action the Service Reference authorizes it as names:
+    CloudFront's `CreateDistributionWithTags`, authorized as `cloudfront:CreateDistribution`, makes a `distribution`."""
     name = operation.split(":", 1)[1]
     if not CREATING_RE.match(name):
         return made_as_answered(operation, types, formats, models)
-    created = stem(CREATING_RE.sub("", name))
-    kinds = [kind for kind in formats if stem(kind) == created] \
-        or [kind for kind in formats if related(created, stem(kind))]
-    resource_operation = operation
-    # A tagged operation may be authorized as the ordinary create (CreateDistributionWithTags).
-    # Use that action only to identify the created type; keep the operation's own request and response shapes.
-    if not kinds and not types and action and namespace_of(action) == namespace_of(operation):
-        action_name = action.split(":", 1)[1]
-        if CREATING_RE.match(action_name):
-            created = stem(CREATING_RE.sub("", action_name))
-            kinds = [kind for kind in formats if stem(kind) == created]
-            resource_operation = action
+    create = operation
+    kinds = made_kinds(name, formats)
+    if (len(kinds) != 1 and action is not None and namespace_of(action) == namespace_of(operation)
+            and CREATING_RE.match(action.split(":", 1)[1])):
+        create = action
+        kinds = made_kinds(action.split(":", 1)[1], formats)
     if len(kinds) != 1:
         return []
     if types:
         made = made_by_a_create_of_other_types(operation, types, formats, kinds[0], members, arn_members, labels,
                                                aliased, models)
     else:
-        made = [resource for resource in resources_for(resource_operation, kinds, formats, members, arn_members, labels,
+        made = [resource for resource in resources_for(create, kinds, formats, members, arn_members, labels,
                                                        aliased=aliased)
                 if resource.get("type") == kinds[0]][:1]
     minted = minted_by_the_create(models, name)
     return [{**resource, "fill": {variable: member for variable, member in resource["fill"].items()
                                   if variable not in minted}}
             if minted & set(resource.get("fill", {})) else resource for resource in made]
+
+
+def made_kinds(name: str, formats: dict[str, str]) -> list[str]:
+    """The types of its namespace a create's name names past its verb: the one named so, or else those related."""
+    created = stem(CREATING_RE.sub("", name))
+    return [kind for kind in formats if stem(kind) == created] \
+        or [kind for kind in formats if related(created, stem(kind))]
 
 
 def minted_as_its_own_id(models: dict[str, dict] | None, operation: str, kind: str, variables: list[str]) -> set[str]:

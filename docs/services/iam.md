@@ -3604,9 +3604,17 @@ own action is checked with them as `aws:TagKeys`, so "deny `sqs:UntagQueue` when
 in the request or in the model (QuickSight's `UntagResource` sends its `TagKeys` as `keys`), in the
 body, a Query form (SQS's `TagKey.N`) or the query string (Lambda's `tagKeys`), or one named otherwise
 where its API reference says it lists them: Glue's `TagsToRemove`, "Tags to remove from this
-resource.", and Service Catalog's `UpdatePortfolio` `RemoveTags`, "The tags to remove." An operation that adds some tags and removes others, Elastic Beanstalk's
+resource.", and Service Catalog's `UpdatePortfolio` `RemoveTags`, "The tags to remove." An XML body's keys are
+read at their elements below its document element, where the handlers removing them read them: CloudFront's
+`UntagResource` sends its `TagKeys` as the body, the keys at `Items/Key`, and Route 53's `ChangeTagsForResource`
+lists them at `RemoveTagKeys/Key`, so the keys of the tags it adds are not keys it removes. An operation that adds
+some tags and removes others, Elastic Beanstalk's
 `UpdateTagsForResource`, is checked with the tags its `TagsToAdd` adds and, apart, with the keys its
-`TagsToRemove` lists. A Query form's list is read as the handler serving the operation reads it (SQS's
+`TagsToRemove` lists, and Route 53's `ChangeTagsForResource` with those its `AddTags` adds, "A complex type that
+contains a list of the tags that you want to add to the specified health check, health check source, or hosted
+zone", and the keys its `RemoveTagKeys` lists, "A complex type that contains a list of the tags that you want to
+delete from the specified health check or hosted zone." A Query form's list is read as the handler serving the
+operation reads it (SQS's
 `TagKey.N` up to the first missing number, IAM's through its shared list reader), and each other
 spelling of the list is a list of its own, so a key a handler ignores is never checked in one list
 with the keys it removes. A list sent as an object is read by its values, as the CloudWatch Logs and
@@ -3636,7 +3644,9 @@ checked on its namespace and on `service/*`, and its tags on `service/*`; CodePi
 whose action acts on no resource type is checked on `*`, and its tags on the resource it makes, of the
 type it is named after with the ids its service mints open, where its tagging action acts on that type:
 Resource Explorer's `CreateView` on `view/<ViewName>/*`, OAM's `CreateSink` on `sink/*`, ACM's
-`RequestCertificate` on `certificate/*`; a Cloud Map namespace's tags, whose `TagResource` acts on no
+`RequestCertificate` on `certificate/*`; a create named after no type on the type the name of the action it is
+authorized as names, CloudFront's `CreateDistributionWithTags`, authorized as `cloudfront:CreateDistribution`, on
+`distribution/*`; a Cloud Map namespace's tags, whose `TagResource` acts on no
 type, stay on `*`. So are the tags of a create whose action acts on other types alone, when its request
 names every variable of the resource it makes, a field of a structure included: Glue's `CreateConnection` is
 checked on its connection type and the catalog, and its tags on `connection/<ConnectionInput.Name>`. An id its
@@ -3675,7 +3685,14 @@ As with passed roles, an operation Floci does not serve is in the table too.
   this resource.", and Elastic Beanstalk's, "A list of tags to add or update.", but not CodeDeploy's
   `ec2TagFilters`, "The Amazon EC2 tags on which to filter." A JSON or CBOR body's member is read under
   its own name, and CloudWatch's under `tags` too for an alarm's (`PutMetricAlarm` and
-  `PutCompositeAlarm`) and those `TagResource` adds. CodeDeploy
+  `PutCompositeAlarm`) and those `TagResource` adds. An XML body's tags are read as the CloudFront and Route 53
+  handlers apply them: every element named as the member's list names its elements, wherever it sits, a key given
+  again keeping its last value, and a tag with no key refused as `InvalidTagging`, as CloudFront's handler refuses
+  it. The table gives the member's element below the body's document element, a list's elements under the name its
+  model gives them and a structure holding nothing but a tag list read through: CloudFront's creates at
+  `Tags/Items/Tag`, its `TagResource`, whose body is the `Tags` itself, at `Items/Tag`, and Route 53's
+  `CreateHealthCheckSource` at `Tags/Tag`. A map or a flattened list in an XML body, a structure wrapping one
+  included, fails the generation rather than being read wrong. CodeDeploy
   accepts tag lists of objects with a textual `Key` and an optional textual `Value`; lowercase
   member names and numeric keys are rejected by its handler. Query form
   parameters are read under the spelling the SDK sends, from 1 to the first number with no key, and
@@ -3744,8 +3761,7 @@ As with passed roles, an operation Floci does not serve is in the table too.
   tags are in a structure nested below its top-level members, as EC2's `RequestSpotFleet` holds them in its
   `SpotFleetRequestConfig` and Bedrock AgentCore's `CreateRegistry` deep in its authorizer configuration, and
   Batch's `computeResources.tags`, which go to the instances and take `batch:ComputeResourcesTag/<key>` rather
-  than `aws:RequestTag/<key>`. CloudFront's creation tags, a `Tags` structure holding `Items` in an XML body, are
-  not read yet. A session's tags also need
+  than `aws:RequestTag/<key>`. A session's tags also need
   `sts:TagSession` in the role's trust policy, which is not checked, and service-specific request tag
   keys such as `rds:req-tag/<key>` are not set. S3 checks `s3:PutObjectTagging` for an object it
   creates with tags itself. A REST service is read once Floci routes its requests by operation, as

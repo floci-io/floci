@@ -46,6 +46,7 @@
       "https://docs.aws.amazon.com/goto/WebAPI/marketplace-catalog-2018-09-17/StartChangeSet",
       "https://docs.aws.amazon.com/goto/WebAPI/redshift-2012-12-01/CreateRedshiftIdcApplication",
       "https://docs.aws.amazon.com/goto/WebAPI/resource-groups-2017-11-27/Untag",
+      "https://docs.aws.amazon.com/goto/WebAPI/route53-2013-04-01/ChangeTagsForResource",
       "https://docs.aws.amazon.com/goto/WebAPI/servicecatalog-2015-12-10/UpdatePortfolio",
       "https://docs.aws.amazon.com/goto/WebAPI/servicecatalog-2015-12-10/UpdateProduct",
       "https://docs.aws.amazon.com/goto/WebAPI/sts-2011-06-15/AssumeRole",
@@ -351,6 +352,18 @@
       "page": "https://docs.aws.amazon.com/goto/WebAPI/resource-groups-2017-11-27/Untag"
     },
     {
+      "operation": "route53:ChangeTagsForResource",
+      "parameter": "AddTags",
+      "question": "attaches",
+      "page": "https://docs.aws.amazon.com/goto/WebAPI/route53-2013-04-01/ChangeTagsForResource"
+    },
+    {
+      "operation": "route53:ChangeTagsForResource",
+      "parameter": "RemoveTagKeys",
+      "question": "keys",
+      "page": "https://docs.aws.amazon.com/goto/WebAPI/route53-2013-04-01/ChangeTagsForResource"
+    },
+    {
       "operation": "servicecatalog:UpdatePortfolio",
       "parameter": "AddTags",
       "question": "attaches",
@@ -635,6 +648,13 @@
       "sentence": "Tags to add to this resource."
     },
     {
+      "operation": "route53:ChangeTagsForResource",
+      "parameter": "AddTags",
+      "page": "https://docs.aws.amazon.com/goto/WebAPI/route53-2013-04-01/ChangeTagsForResource",
+      "attaches": true,
+      "sentence": "A complex type that contains a list of the tags that you want to add to the specified health check, health check source, or hosted zone and/or the tags that you want to edit Value for."
+    },
+    {
       "operation": "servicecatalog:UpdatePortfolio",
       "parameter": "AddTags",
       "page": "https://docs.aws.amazon.com/goto/WebAPI/servicecatalog-2015-12-10/UpdatePortfolio",
@@ -733,6 +753,13 @@
       "page": "https://docs.aws.amazon.com/goto/WebAPI/resource-groups-2017-11-27/Untag",
       "keys": true,
       "sentence": "The keys of the tags to be removed."
+    },
+    {
+      "operation": "route53:ChangeTagsForResource",
+      "parameter": "RemoveTagKeys",
+      "page": "https://docs.aws.amazon.com/goto/WebAPI/route53-2013-04-01/ChangeTagsForResource",
+      "keys": true,
+      "sentence": "A complex type that contains a list of the tags that you want to delete from the specified health check or hosted zone."
     },
     {
       "operation": "servicecatalog:UpdatePortfolio",

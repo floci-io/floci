@@ -1561,8 +1561,9 @@ public class CloudFrontController {
                 Map<String, String> tags = parseTags(body);
                 service.tagResource(resource, tags);
             } else if ("Untag".equals(operation)) {
-                List<String> keys = XmlParser.extractAll(body, "Key");
-                service.untagResource(resource, keys);
+                // The keys are the TagKeys document element's Items/Key, as the API reference models them.
+                Map<String, List<String>> keys = XmlParser.valuesAt(body, List.of("Items.Key"));
+                service.untagResource(resource, keys == null ? List.of() : keys.getOrDefault("Items.Key", List.of()));
             } else {
                 throw new AwsException("InvalidArgument", "Unknown tagging operation.", 400);
             }
