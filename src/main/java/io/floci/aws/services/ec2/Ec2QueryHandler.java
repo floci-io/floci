@@ -3783,11 +3783,28 @@ public class Ec2QueryHandler {
         // An unknown or malformed endpoint is answered with DryRunOperation too, as AWS answers it (measured in
         // us-east-1).
         checkDryRun(p);
-        service.deleteVpcEndpoints(region, endpointIds);
+        // An unknown or malformed endpoint goes under unsuccessful while the others are deleted, as AWS answers it
+        // (measured in us-east-1, with this code). AWS answered "user <account> does not own a resource <id>" for
+        // four of the five IDs measured, malformed and short ones among them, and "The Vpc Endpoint Id '<id>' does
+        // not exist" for one well-formed ID, with no input that tells the two apart; Floci gives the first.
+        String account = service.callerAccountId();
+        XmlBuilder unsuccessful = new XmlBuilder();
+        for (String notFound : service.deleteEachVpcEndpoint(region, endpointIds).notFound()) {
+            // The ID is echoed as the request gave it, a character XML 1.0 can't carry replaced, so the response
+            // stays readable after the others were deleted.
+            String endpointId = XmlBuilder.cleaned(notFound);
+            unsuccessful.start("item")
+                    .start("error")
+                    .elem("code", "InvalidVpcEndpoint.NotFound")
+                    .elem("message", "user " + account + " does not own a resource " + endpointId)
+                    .end("error")
+                    .elem("resourceId", endpointId)
+                    .end("item");
+        }
         XmlBuilder xml = new XmlBuilder()
                 .start("DeleteVpcEndpointsResponse", AwsNamespaces.EC2)
                 .elem("requestId", UUID.randomUUID().toString())
-                .start("unsuccessful").end("unsuccessful")
+                .start("unsuccessful").raw(unsuccessful.build()).end("unsuccessful")
                 .end("DeleteVpcEndpointsResponse");
         return xmlResponse(xml.build());
     }

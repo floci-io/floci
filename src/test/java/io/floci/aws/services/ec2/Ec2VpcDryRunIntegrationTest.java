@@ -334,7 +334,7 @@ class Ec2VpcDryRunIntegrationTest {
 
     /**
      * The real call refuses each of these, but its dry run is answered with DryRunOperation, as AWS answered the
-     * Elastic IP, network interface, VPC endpoint deletion and peering creation and options calls (measured in
+     * Elastic IP, network interface and peering creation and options calls (measured in
      * us-east-1): their dry run checks the caller's permission, not the resources the request names. Neither changes
      * anything.
      */
@@ -388,8 +388,6 @@ class Ec2VpcDryRunIntegrationTest {
                     + " | InvalidParameterValue",
             "CreateNatGateway | SubnetId={freeSubnet} ConnectivityType=private AllocationId={address}"
                     + " | InvalidParameterCombination",
-            // Measured on AWS: an unknown endpoint.
-            "DeleteVpcEndpoints | VpcEndpointId.1=" + MISSING_ENDPOINT + " | InvalidVpcEndpointId.NotFound",
             // Measured on AWS: an unknown requester VPC. (AWS answered an unknown peer VPC or Region so too, which
             // Floci's real call accepts, as a VPC of another account or Region it doesn't hold.)
             "CreateVpcPeeringConnection | VpcId=" + MISSING_VPC + " PeerVpcId={vpc} | InvalidVpcID.NotFound",

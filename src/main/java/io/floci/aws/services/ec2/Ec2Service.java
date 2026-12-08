@@ -8664,13 +8664,47 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
                 .collect(Collectors.toList());
     }
 
+    /**
+     * Deletes every endpoint named, or none: an unknown one fails the call with {@code InvalidVpcEndpointId.NotFound}
+     * before anything is deleted.
+     */
     public List<VpcEndpoint> deleteVpcEndpoints(String region, List<String> endpointIds) {
         ensureDefaultResources(region);
+        // Checked and deleted under one hold of the topology lock, which every endpoint deletion takes first, so a
+        // concurrent one can't remove an endpoint between the check and the deletion and leave the rest deleted.
+        synchronized (attachmentTopologyLock(region)) {
+            for (String endpointId : endpointIds) {
+                getRequiredVpcEndpoint(region, endpointId);
+            }
+            VpcEndpointDeletion deletion = deleteEachVpcEndpoint(region, endpointIds);
+            if (!deletion.notFound().isEmpty()) {
+                throw vpcEndpointNotFound(deletion.notFound().getFirst());
+            }
+            return deletion.deleted();
+        }
+    }
+
+    /** The endpoints a {@code DeleteVpcEndpoints} request deleted, and the IDs it named that don't exist. */
+    public record VpcEndpointDeletion(List<VpcEndpoint> deleted, List<String> notFound) {
+    }
+
+    /**
+     * Deletes each endpoint named that exists and reports the rest, as AWS answers {@code DeleteVpcEndpoints}: an
+     * unknown endpoint goes under {@code Unsuccessful} while the others are deleted.
+     */
+    public VpcEndpointDeletion deleteEachVpcEndpoint(String region, List<String> endpointIds) {
+        ensureDefaultResources(region);
         List<VpcEndpoint> deleted = new ArrayList<>();
-        for (String endpointId : endpointIds) {
+        List<String> notFound = new ArrayList<>();
+        // An ID named twice is deleted once, not then reported as not found.
+        for (String endpointId : new LinkedHashSet<>(endpointIds)) {
             synchronized (attachmentTopologyLock(region)) {
                 synchronized (lockFor(key(region, endpointId))) {
-                    VpcEndpoint endpoint = getRequiredVpcEndpoint(region, endpointId);
+                    VpcEndpoint endpoint = vpcEndpoints.get(key(region, endpointId)).orElse(null);
+                    if (endpoint == null) {
+                        notFound.add(endpointId);
+                        continue;
+                    }
                     endpoint.setState("deleted");
                     vpcEndpoints.delete(key(region, endpointId));
                     removeTags(region, endpointId);
@@ -8678,7 +8712,7 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
                 }
             }
         }
-        return deleted;
+        return new VpcEndpointDeletion(deleted, notFound);
     }
 
     /**
@@ -9065,11 +9099,15 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
                 "No unused fallback IPv4 address is available for endpoint " + endpoint.getVpcEndpointId(), 400);
     }
 
+    private static AwsException vpcEndpointNotFound(String endpointId) {
+        return new AwsException("InvalidVpcEndpointId.NotFound",
+                "The vpcEndpoint ID '" + endpointId + "' does not exist", 400);
+    }
+
     private VpcEndpoint getRequiredVpcEndpoint(String region, String endpointId) {
         VpcEndpoint endpoint = vpcEndpoints.get(key(region, endpointId)).orElse(null);
         if (endpoint == null) {
-            throw new AwsException("InvalidVpcEndpointId.NotFound",
-                    "The vpcEndpoint ID '" + endpointId + "' does not exist", 400);
+            throw vpcEndpointNotFound(endpointId);
         }
         return endpoint;
     }
