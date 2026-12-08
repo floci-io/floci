@@ -685,7 +685,9 @@ spec:
 ```
 
 - **Load balancer.** Named `k8s-<namespace>-<name>-<hash>`, with the scheme and subnets (`subnets.ids`) of the class's
-  `IngressClassParams`, else the `alb.ingress.kubernetes.io/scheme` annotation and the cluster's subnets. As in
+  `IngressClassParams`, else the `alb.ingress.kubernetes.io/scheme` annotation and one cluster subnet per Availability
+  Zone tagged `kubernetes.io/role/elb` for an internet-facing ALB or `kubernetes.io/role/internal-elb` for an internal
+  ALB (tag value `1` or empty). As in
   ELBv2, it needs two subnets in two Availability Zones; an Ingress that can't have one is logged and the others are
   served. An Ingress whose class names `IngressClassParams` that aren't there is logged and its load balancer left as
   it is, as the Load Balancer Controller fails it: the annotations don't stand in for the class's settings.

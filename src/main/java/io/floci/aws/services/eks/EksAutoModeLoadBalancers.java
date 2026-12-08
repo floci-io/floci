@@ -4,6 +4,7 @@ import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.RequestScopes;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
+import io.floci.aws.services.ec2.Ec2Service;
 import io.floci.aws.services.ec2.model.Instance;
 import io.floci.aws.services.eks.model.Cluster;
 import io.floci.aws.services.eks.model.ElasticLoadBalancing;
@@ -75,13 +76,13 @@ public class EksAutoModeLoadBalancers implements EksAutoModeCleanup {
 
     @Inject
     public EksAutoModeLoadBalancers(EksService eksService, EksClusterManager clusterManager, ElbV2Service elb,
-                                    EmulatorConfig config) {
+                                    Ec2Service ec2, EmulatorConfig config) {
         this.eksService = eksService;
         this.clusterManager = clusterManager;
         this.elb = elb;
         this.resources = new EksAutoModeElb(elb);
         this.kubectl = new EksAutoModeKubectl(clusterManager);
-        this.ingresses = new EksAutoModeIngresses(elb, resources, kubectl);
+        this.ingresses = new EksAutoModeIngresses(ec2, elb, resources, kubectl);
         this.config = config;
     }
 
