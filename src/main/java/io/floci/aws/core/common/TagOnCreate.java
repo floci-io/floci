@@ -215,7 +215,8 @@ final class TagOnCreate {
             if (body != null && body.isObject()) {
                 tagKeys.addAll(keysInBody(body, list.step()));
             }
-            if (xml != null) {
+            // No REST-XML service takes a list the model gives in the query string in its body.
+            if (xml != null && !list.inQueryString()) {
                 tagKeys.addAll(keysAt(xml, list.step()));
             }
         }
@@ -236,13 +237,22 @@ final class TagOnCreate {
      * The tags of every element anywhere in a REST-XML body named as the member's list names its elements, as the
      * handlers read them ({@link XmlTags#parse}): CloudFront's and Route 53's apply each {@code Tag} they find,
      * wherever it sits, its {@code Key} and its {@code Value}, empty when it has none, a key given again keeping its
-     * last value, and CloudFront's refuses one with no key as {@code InvalidTagging}, as this does. None for a member
-     * whose list names no elements, which {@code regen_iam_tag_on_create.py} gives no XML body.
+     * last value, and CloudFront's refuses one with no key as {@code InvalidTagging}, as this does; S3's
+     * {@code CreateBucket} and S3 Control's {@code TagResource} read theirs the same way. A list whose model names no
+     * elements holds {@code member} ones, as REST-XML serializes it (S3 Control's {@code CreateJob} {@code Tags}), and
+     * is read at its path alone ({@link XmlTags#parseAt}): an unnamed list elsewhere in the body, such as a job
+     * manifest's {@code Fields}, holds {@code member} elements too. None for a member that is no list of tags, which
+     * {@code regen_iam_tag_on_create.py} gives no XML body.
      */
     private static List<TagSet> anyElement(String xml, TagOnCreateMembers.Member member) {
         PassedRoleMembers.Step last = member.steps().getLast();
-        if (last.into() != PassedRoleMembers.Into.LIST || last.key().isEmpty() || member.key() == null) {
+        if (last.into() != PassedRoleMembers.Into.LIST || member.key() == null) {
             return List.of();
+        }
+        if (last.key().isEmpty()) {
+            return PassedRoles.xmlPath(member.steps())
+                    .map(path -> setsOf(null, XmlTags.parseAt(xml, path, member.key(), member.value())))
+                    .orElse(List.of());
         }
         return setsOf(null, XmlTags.parse(xml, last.key(), member.key(), member.value()));
     }

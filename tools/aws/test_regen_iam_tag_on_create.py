@@ -64,18 +64,22 @@ def corrections(monkeypatch, tmp_path):
 
 def descriptions(monkeypatch, tmp_path, members: dict[tuple[str, str], bool] | None = None,
                  tagging: dict[str, tuple[str, list[str]]] | None = None, requests: list[dict] | None = None,
-                 keys: dict[tuple[str, str], bool] | None = None, scoped: dict[str, tuple[str, str]] | None = None):
+                 keys: dict[tuple[str, str], bool] | None = None, scoped: dict[str, tuple[str, str]] | None = None,
+                 needs: dict[str, tuple[str, list[str]]] | None = None):
     """What the API reference says of tag members, as fetch_tag_member_descriptions writes it: `members` gives an
     operation's parameter whether it holds the tags of what the operation makes, `tagging` an operation the parameter
     and the tagging actions its tags need either of, `keys` an operation's list of strings whether it lists the keys of
-    the tags it removes, and `requests` the members asked about, those three by default. `scoped` gives an operation
-    the tagging action a guide says is checked for one member alone, and that member."""
-    members, tagging, keys = members or {}, tagging or {}, keys or {}
+    the tags it removes, and `requests` the members asked about, those and `needs` by default. `scoped` gives an
+    operation the tagging action a guide says is checked for one member alone, and that member, and `needs` an
+    operation the parameter and the tagging actions its API reference says the tags need."""
+    members, tagging, keys, needs = members or {}, tagging or {}, keys or {}, needs or {}
     asked = [{"operation": operation, "parameter": parameter, "question": "attaches"}
              for operation, parameter in members]
     asked += [{"operation": operation, "parameter": parameter, "question": "keys"} for operation, parameter in keys]
     asked += [{"operation": operation, "parameter": parameter, "question": "eitherOf"}
               for operation, (parameter, _actions) in tagging.items()]
+    asked += [{"operation": operation, "parameter": parameter, "question": "needs"}
+              for operation, (parameter, _actions) in needs.items()]
     path = tmp_path / "inputs" / "tag-member-descriptions.json"
     path.parent.mkdir(exist_ok=True)
     path.write_text(json.dumps({
@@ -86,6 +90,8 @@ def descriptions(monkeypatch, tmp_path, members: dict[tuple[str, str], bool] | N
                  for (operation, parameter), value in keys.items()],
         "tagging": [{"operation": operation, "parameter": parameter, "eitherOf": list(actions)}
                     for operation, (parameter, actions) in tagging.items()],
+        "needs": [{"operation": operation, "parameter": parameter, "needs": list(actions)}
+                  for operation, (parameter, actions) in needs.items()],
         "scopedTagging": [{"operation": operation, "action": action, "member": member}
                           for operation, (action, member) in (scoped or {}).items()]}), encoding="utf-8")
     monkeypatch.setattr(r, "TAG_MEMBER_DESCRIPTIONS", path)
@@ -920,6 +926,53 @@ def test_members_named_otherwise_and_operations_with_several_tagging_actions_are
                                                                                        "svc:TagResource"]}])
     assert r.requests_for(tagging, {"svc": ["svc"]}, tmp_path) == [
         asked("svc:CreateOther", "attaches"), asked("svc:CreateThing", "attaches")]
+
+
+def test_the_tag_members_of_a_granted_namespace_are_asked_whether_the_tags_need_a_tagging_action(corrections,
+                                                                                                  tmp_path):
+    corrections.setattr(r, "STATED_TAGGING_NAMESPACES", ("svc",))
+    models = {"svc": model({"CreatePlain": "Plain", "CreateListed": "Plain"},
+                           {"Plain": structure(Tags="TagList"), **TAG_SHAPES})}
+    models["svc"]["metadata"]["uid"] = "svc-2020-01-01"
+    write_models(tmp_path, models)
+    tagging = {"svc:CreatePlain": [], "svc:CreateListed": ["svc:TagResource"]}
+
+    def asked(operation):
+        return {"operation": operation, "parameter": "Tags", "question": "needs", "uid": "svc-2020-01-01"}
+
+    # Whatever the reference lists, so the question stays the same once the answer joins the operation's actions.
+    assert r.requests_for(tagging, {"svc": ["svc"]}, tmp_path) == [asked("svc:CreateListed"), asked("svc:CreatePlain")]
+    corrections.setattr(r, "STATED_TAGGING_NAMESPACES", ())
+    assert r.requests_for(tagging, {"svc": ["svc"]}, tmp_path) == []
+
+
+def test_an_operation_listed_with_no_tagging_action_needs_the_ones_of_its_namespace_its_api_reference_names(
+        corrections, tmp_path):
+    documents = [reference("svc", {"CreatePlain": [], "CreateListed": ["svc:TagResource"]},
+                           tagging={"TagResource": [], "TagThing": ["svc:CreateAction"]})]
+    upstream = {"svc:CreatePlain": {"tagging": [], "createAction": False, "requestTags": True, "clients": ["svc"]},
+                "svc:CreateListed": {"tagging": ["svc:TagResource"], "createAction": False, "requestTags": False,
+                                     "clients": ["svc"]}}
+    descriptions(corrections, tmp_path, needs={"svc:CreatePlain": ("Tags", ["svc:TagThing", "other:TagResource"]),
+                                               "svc:CreateListed": ("Tags", ["svc:TagThing"])})
+    found = r.with_stated_tagging(upstream, documents)
+    # Another namespace's action is for what a request of that namespace creates; the reference's own list stands.
+    assert found["svc:CreatePlain"] == {"tagging": ["svc:TagThing"], "createAction": True, "requestTags": True,
+                                        "clients": ["svc"]}
+    assert found["svc:CreateListed"] == upstream["svc:CreateListed"]
+    assert r.stated_tagging_problems(documents, upstream) == []
+
+
+def test_a_stated_tagging_action_the_reference_does_not_list_as_only_tagging_fails(corrections, tmp_path):
+    documents = [reference("svc", {"CreatePlain": []})]
+    upstream = {"svc:CreatePlain": {"tagging": [], "createAction": False, "requestTags": True, "clients": ["svc"]}}
+    descriptions(corrections, tmp_path, needs={"svc:CreatePlain": ("Tags", ["svc:CreatePlain"]),
+                                               "svc:Gone": ("Tags", ["svc:TagResource"])})
+    assert r.stated_tagging_problems(documents, upstream) == [
+        "tag-member-descriptions.json gives svc:CreatePlain svc:CreatePlain, which the reference does not list as an "
+        "action that only tags",
+        "tag-member-descriptions.json gives svc:Gone a tagging action, while the reference lists no tagging action for "
+        "it nor gives its own action the request's tags"]
 
 
 # --------------------------------------------------------------------------- #

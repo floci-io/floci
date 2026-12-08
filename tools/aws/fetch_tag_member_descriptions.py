@@ -32,6 +32,11 @@ description that answers the question, as it stands:
   (`OTHER_KEYS_RES`), refused when it says neither.
 - a sentence saying the tags need either of two tagging actions (`EITHER_RE`). A member none of whose sentences says
   it gives nothing, and the generator refuses the operation until a page does.
+- a sentence saying the tags a create carries need a tagging action (`NEEDS_RE`), asked of the tag members of every
+  operation of a namespace the generator grants (`regen_iam_tag_on_create.STATED_TAGGING_NAMESPACES`): CreateBucket's
+  `Tags` says "You must have the s3:TagResource permission to create a general purpose bucket with tags or the
+  s3express:TagResource permission to create a directory bucket with tags." Every action the sentence names is copied,
+  and a member none of whose sentences says it gives nothing.
 
 Where an operation's API reference does not say whether a member holds the tags of what the request creates, the
 guide page `GUIDE_PAGES` gives for the operation may, in a sentence it copies the same way (`GUIDE_ATTACHES_RE`).
@@ -107,6 +112,9 @@ OTHER_KEYS_RES = (
 # A sentence saying the tags a create carries need either of two tagging actions.
 EITHER_RE = re.compile(r"^To assign tags when you create an? (?P<resource>[\w ]+), you must have either the "
                        r"(?P<first>[a-z0-9-]+:[A-Za-z]+) or (?P<second>[a-z0-9-]+:[A-Za-z]+) permission\.$")
+# A sentence saying the tags a create carries need a tagging action, or one for each kind of what it creates.
+NEEDS_RE = re.compile(r"^You must have the (?P<first>[a-z0-9-]+:[A-Za-z]+) permission to create an? [\w ]+ with tags"
+                      r"(?: or the (?P<second>[a-z0-9-]+:[A-Za-z]+) permission to create an? [\w ]+ with tags)?\.$")
 
 # The guide page that says whether a member holds the tags of what the request creates where an operation's API
 # reference does not, by the operation it is about.
@@ -216,9 +224,9 @@ def scoped_tagging(page: str, url: str) -> list[dict]:
 
 def answer(request: dict, page: str, guide: str | None = None) -> dict | None:
     """What the page says to `request`'s question about its parameter: whether the tags go to what the operation
-    makes (`attaches`), or which tagging actions the tags need (`eitherOf`); None where a page gives no tagging
-    actions. Where the API reference says neither of `attaches`, the guide page of the operation (`GUIDE_PAGES`),
-    given as `guide`, may say it holds them."""
+    makes (`attaches`), which tagging actions the tags need either of (`eitherOf`), or which they need (`needs`); None
+    where a page gives no tagging actions. Where the API reference says neither of `attaches`, the guide page of the
+    operation (`GUIDE_PAGES`), given as `guide`, may say it holds them."""
     operation, parameter, url = request["operation"], request["parameter"], request["page"]
     described = parameters(page, url, operation.split(":", 1)[1]).get(parameter)
     if not described:
@@ -243,6 +251,15 @@ def answer(request: dict, page: str, guide: str | None = None) -> dict | None:
             return {**head, "page": GUIDE_PAGES[operation], "attaches": True, "sentence": said}
         raise ValueError(f"{url} says neither that {parameter} holds the tags of what {operation} makes nor that it "
                          f"holds tags of something else: {first!r}")
+    if request["question"] == "needs":
+        for paragraph in described:
+            for sentence in sentences(paragraph):
+                found = NEEDS_RE.match(sentence)
+                if found is not None:
+                    named = (found.group("first"), found.group("second"))
+                    return {**head, "needs": list(dict.fromkeys(action for action in named if action)),
+                            "sentence": sentence}
+        return None
     for paragraph in described:
         for sentence in sentences(paragraph):
             found = EITHER_RE.match(sentence)
@@ -255,7 +272,7 @@ def answer(request: dict, page: str, guide: str | None = None) -> dict | None:
 def build(requests: list[dict], fetch, scoped_pages: tuple[str, ...] = SCOPED_PAGES) -> dict:
     """The answers of every request, and what each of `scoped_pages` says, each page read once."""
     pages: dict[str, str] = {}
-    answers: dict[str, list[dict]] = {"attaches": [], "keys": [], "eitherOf": []}
+    answers: dict[str, list[dict]] = {"attaches": [], "keys": [], "eitherOf": [], "needs": []}
     for request in sorted(requests, key=lambda item: (item["operation"], item["parameter"], item["question"])):
         if request["page"] not in pages:
             pages[request["page"]] = fetch(request["page"])
@@ -276,9 +293,9 @@ def build(requests: list[dict], fetch, scoped_pages: tuple[str, ...] = SCOPED_PA
             "fetcher": str(Path(__file__).resolve().relative_to(REPO_ROOT)),
             "retrieved": datetime.now(timezone.utc).strftime("%Y-%m-%d"),
             "note": "The sentence of each tag member's API reference description saying whether it holds the tags "
-                    "of what the operation makes, whether it lists the keys of the tags the operation removes, or "
-                    "which tagging actions the tags need, copied as it stands, and the guide pages' sentences "
-                    "answering what an API reference does not.",
+                    "of what the operation makes, whether it lists the keys of the tags the operation removes, which "
+                    "tagging actions the tags need either of, or which they need, copied as it stands, and the guide "
+                    "pages' sentences answering what an API reference does not.",
         },
         "requests": [{key: request[key] for key in ("operation", "parameter", "question", "page")}
                      for request in sorted(requests, key=lambda item: (item["operation"], item["parameter"],
@@ -286,6 +303,7 @@ def build(requests: list[dict], fetch, scoped_pages: tuple[str, ...] = SCOPED_PA
         "members": answers["attaches"],
         "keys": answers["keys"],
         "tagging": answers["eitherOf"],
+        "needs": answers["needs"],
         "scopedTagging": scoped,
     }
 
@@ -348,7 +366,8 @@ def main(argv: list[str] | None = None, fetch=fetch_url) -> int:
         return 2
     OUTPUT.write_text(json.dumps(built, indent=2) + "\n", encoding="utf-8")
     print(f"wrote {OUTPUT.relative_to(REPO_ROOT)} ({len(built['members'])} member(s), {len(built['keys'])} list(s) of "
-          f"tag keys, {len(built['tagging'])} operation(s) needing either of two tagging actions)")
+          f"tag keys, {len(built['tagging'])} operation(s) needing either of two tagging actions, "
+          f"{len(built['needs'])} needing a tagging action)")
     return 0
 
 

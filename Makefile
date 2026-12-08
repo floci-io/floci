@@ -1146,11 +1146,11 @@ iam-condition-keys-verify: ## Check every IAM condition key and action pair agai
 	$(PYTHON) tools/aws/regen_iam_condition_keys.py --verify
 
 .PHONY: s3control-tag-condition-keys-sync s3control-tag-condition-keys-check s3control-tag-condition-keys-verify
-s3control-tag-condition-keys-sync: ## Regenerate the S3 Control tag condition keys from AWS and botocore
+s3control-tag-condition-keys-sync: ## Regenerate the S3 actions taking s3:ResourceAccount from AWS
 	$(PYTHON) tools/aws/regen_s3control_tag_condition_keys.py
-s3control-tag-condition-keys-check: ## Check the S3 Control tag condition request members against pinned botocore
+s3control-tag-condition-keys-check: ## Check offline that the S3 s3:ResourceAccount action table is well formed
 	$(PYTHON) tools/aws/regen_s3control_tag_condition_keys.py --check
-s3control-tag-condition-keys-verify: ## Check the S3 Control tag condition action keys against AWS
+s3control-tag-condition-keys-verify: ## Check the S3 actions taking s3:ResourceAccount against AWS
 	$(PYTHON) tools/aws/regen_s3control_tag_condition_keys.py --verify
 
 .PHONY: request-condition-keys-sync request-condition-keys-check request-condition-keys-verify

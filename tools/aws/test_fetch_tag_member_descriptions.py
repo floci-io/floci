@@ -100,6 +100,28 @@ def test_a_member_giving_no_tagging_actions_answers_nothing_and_build_leaves_it_
     assert built["requests"] == [request("tags", "eitherOf")]
 
 
+NEEDS = ("You must have the svc:TagResource permission to create a general purpose thing with tags or the "
+         "other:TagResource permission to create a directory thing with tags.")
+
+
+def test_a_sentence_saying_the_tags_need_tagging_actions_is_copied_with_every_action_it_names():
+    found = f.answer(request("Tags", "needs"), page(parameter("Tags", "An array of tags. Tags are pairs.", NEEDS)))
+    assert found == {"operation": "svc:CreateThing", "parameter": "Tags", "page": URL,
+                     "needs": ["svc:TagResource", "other:TagResource"], "sentence": NEEDS}
+    one = "You must have the svc:TagResource permission to create a thing with tags."
+    assert f.answer(request("Tags", "needs"), page(parameter("Tags", one)))["needs"] == ["svc:TagResource"]
+
+
+def test_a_member_saying_its_tags_need_no_tagging_action_answers_nothing_and_build_keeps_the_request():
+    pages = {URL: page(parameter("Tags", ASSIGN, EITHER))}
+    assert f.answer(request("Tags", "needs"), pages[URL]) is None
+    built = f.build([request("Tags", "needs")], pages.__getitem__, ())
+    assert built["needs"] == [] and built["tagging"] == []
+    assert built["requests"] == [request("Tags", "needs")]
+    # Nor is a sentence saying the tags need a tagging action read as one giving either of two.
+    assert f.answer(request("Tags", "eitherOf"), page(parameter("Tags", NEEDS))) is None
+
+
 @pytest.mark.parametrize("sentence", [
     "The tag keys.",
     "A list of tag keys to remove.",
