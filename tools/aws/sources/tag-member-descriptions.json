@@ -1,6 +1,7 @@
 {
   "_source": {
     "pages": [
+      "https://docs.aws.amazon.com/batch/latest/userguide/capacity-tags-access-policy.html",
       "https://docs.aws.amazon.com/goto/WebAPI/acm-2015-12-08/CreateAcmeEndpoint",
       "https://docs.aws.amazon.com/goto/WebAPI/apigateway-2015-07-09/PutIntegration",
       "https://docs.aws.amazon.com/goto/WebAPI/backup-2018-11-15/CreateBackupPlan",
@@ -42,13 +43,17 @@
       "https://docs.aws.amazon.com/goto/WebAPI/glue-2017-03-31/UntagResource",
       "https://docs.aws.amazon.com/goto/WebAPI/logs-2014-03-28/CreateLogGroup",
       "https://docs.aws.amazon.com/goto/WebAPI/logs-2014-03-28/UntagLogGroup",
+      "https://docs.aws.amazon.com/goto/WebAPI/marketplace-catalog-2018-09-17/StartChangeSet",
       "https://docs.aws.amazon.com/goto/WebAPI/redshift-2012-12-01/CreateRedshiftIdcApplication",
       "https://docs.aws.amazon.com/goto/WebAPI/resource-groups-2017-11-27/Untag",
-      "https://docs.aws.amazon.com/goto/WebAPI/sts-2011-06-15/AssumeRole"
+      "https://docs.aws.amazon.com/goto/WebAPI/servicecatalog-2015-12-10/UpdatePortfolio",
+      "https://docs.aws.amazon.com/goto/WebAPI/servicecatalog-2015-12-10/UpdateProduct",
+      "https://docs.aws.amazon.com/goto/WebAPI/sts-2011-06-15/AssumeRole",
+      "https://docs.aws.amazon.com/marketplace/latest/developerguide/catalog-api-access-control.html"
     ],
     "fetcher": "tools/aws/fetch_tag_member_descriptions.py",
-    "retrieved": "2026-12-07",
-    "note": "The sentence of each tag member's API reference description saying whether it holds the tags of what the operation makes, whether it lists the keys of the tags the operation removes, or which tagging actions the tags need, copied as it stands."
+    "retrieved": "2026-12-08",
+    "note": "The sentence of each tag member's API reference description saying whether it holds the tags of what the operation makes, whether it lists the keys of the tags the operation removes, or which tagging actions the tags need, copied as it stands, and the guide pages' sentences answering what an API reference does not."
   },
   "requests": [
     {
@@ -62,6 +67,12 @@
       "parameter": "cacheKeyParameters",
       "question": "keys",
       "page": "https://docs.aws.amazon.com/goto/WebAPI/apigateway-2015-07-09/PutIntegration"
+    },
+    {
+      "operation": "aws-marketplace:StartChangeSet",
+      "parameter": "ChangeSetTags",
+      "question": "attaches",
+      "page": "https://docs.aws.amazon.com/goto/WebAPI/marketplace-catalog-2018-09-17/StartChangeSet"
     },
     {
       "operation": "backup:CreateBackupPlan",
@@ -340,6 +351,30 @@
       "page": "https://docs.aws.amazon.com/goto/WebAPI/resource-groups-2017-11-27/Untag"
     },
     {
+      "operation": "servicecatalog:UpdatePortfolio",
+      "parameter": "AddTags",
+      "question": "attaches",
+      "page": "https://docs.aws.amazon.com/goto/WebAPI/servicecatalog-2015-12-10/UpdatePortfolio"
+    },
+    {
+      "operation": "servicecatalog:UpdatePortfolio",
+      "parameter": "RemoveTags",
+      "question": "keys",
+      "page": "https://docs.aws.amazon.com/goto/WebAPI/servicecatalog-2015-12-10/UpdatePortfolio"
+    },
+    {
+      "operation": "servicecatalog:UpdateProduct",
+      "parameter": "AddTags",
+      "question": "attaches",
+      "page": "https://docs.aws.amazon.com/goto/WebAPI/servicecatalog-2015-12-10/UpdateProduct"
+    },
+    {
+      "operation": "servicecatalog:UpdateProduct",
+      "parameter": "RemoveTags",
+      "question": "keys",
+      "page": "https://docs.aws.amazon.com/goto/WebAPI/servicecatalog-2015-12-10/UpdateProduct"
+    },
+    {
       "operation": "sts:AssumeRole",
       "parameter": "TransitiveTagKeys",
       "question": "keys",
@@ -353,6 +388,13 @@
       "page": "https://docs.aws.amazon.com/goto/WebAPI/acm-2015-12-08/CreateAcmeEndpoint",
       "attaches": false,
       "sentence": "Tags to apply to certificates issued through this ACME endpoint."
+    },
+    {
+      "operation": "aws-marketplace:StartChangeSet",
+      "parameter": "ChangeSetTags",
+      "page": "https://docs.aws.amazon.com/marketplace/latest/developerguide/catalog-api-access-control.html",
+      "attaches": true,
+      "sentence": "This request adds a tag to the change set that's created with this request by including the tag in the ChangeSetTags property."
     },
     {
       "operation": "backup:CreateBackupPlan",
@@ -591,6 +633,20 @@
       "page": "https://docs.aws.amazon.com/goto/WebAPI/glue-2017-03-31/TagResource",
       "attaches": true,
       "sentence": "Tags to add to this resource."
+    },
+    {
+      "operation": "servicecatalog:UpdatePortfolio",
+      "parameter": "AddTags",
+      "page": "https://docs.aws.amazon.com/goto/WebAPI/servicecatalog-2015-12-10/UpdatePortfolio",
+      "attaches": true,
+      "sentence": "The tags to add."
+    },
+    {
+      "operation": "servicecatalog:UpdateProduct",
+      "parameter": "AddTags",
+      "page": "https://docs.aws.amazon.com/goto/WebAPI/servicecatalog-2015-12-10/UpdateProduct",
+      "attaches": true,
+      "sentence": "The tags to add to the product."
     }
   ],
   "keys": [
@@ -679,6 +735,20 @@
       "sentence": "The keys of the tags to be removed."
     },
     {
+      "operation": "servicecatalog:UpdatePortfolio",
+      "parameter": "RemoveTags",
+      "page": "https://docs.aws.amazon.com/goto/WebAPI/servicecatalog-2015-12-10/UpdatePortfolio",
+      "keys": true,
+      "sentence": "The tags to remove."
+    },
+    {
+      "operation": "servicecatalog:UpdateProduct",
+      "parameter": "RemoveTags",
+      "page": "https://docs.aws.amazon.com/goto/WebAPI/servicecatalog-2015-12-10/UpdateProduct",
+      "keys": true,
+      "sentence": "The tags to remove from the product."
+    },
+    {
       "operation": "sts:AssumeRole",
       "parameter": "TransitiveTagKeys",
       "page": "https://docs.aws.amazon.com/goto/WebAPI/sts-2011-06-15/AssumeRole",
@@ -696,6 +766,22 @@
         "logs:TagLogGroup"
       ],
       "sentence": "To assign tags when you create a log group, you must have either the logs:TagResource or logs:TagLogGroup permission."
+    }
+  ],
+  "scopedTagging": [
+    {
+      "operation": "batch:CreateComputeEnvironment",
+      "action": "batch:SetCapacityTags",
+      "member": "capacityTags",
+      "page": "https://docs.aws.amazon.com/batch/latest/userguide/capacity-tags-access-policy.html",
+      "sentence": "batch:SetCapacityTags is a permission-only action. It is not a standalone API operation. Instead, AWS Batch evaluates it as an additional authorization check whenever a CreateComputeEnvironment or UpdateComputeEnvironment request includes capacityTags. If the request does not include capacityTags, the check is not performed."
+    },
+    {
+      "operation": "batch:UpdateComputeEnvironment",
+      "action": "batch:SetCapacityTags",
+      "member": "capacityTags",
+      "page": "https://docs.aws.amazon.com/batch/latest/userguide/capacity-tags-access-policy.html",
+      "sentence": "batch:SetCapacityTags is a permission-only action. It is not a standalone API operation. Instead, AWS Batch evaluates it as an additional authorization check whenever a CreateComputeEnvironment or UpdateComputeEnvironment request includes capacityTags. If the request does not include capacityTags, the check is not performed."
     }
   ]
 }

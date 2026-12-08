@@ -33,6 +33,20 @@ description that answers the question, as it stands:
 - a sentence saying the tags need either of two tagging actions (`EITHER_RE`). A member none of whose sentences says
   it gives nothing, and the generator refuses the operation until a page does.
 
+Where an operation's API reference does not say whether a member holds the tags of what the request creates, the
+guide page `GUIDE_PAGES` gives for the operation may, in a sentence it copies the same way (`GUIDE_ATTACHES_RE`).
+StartChangeSet's `ChangeSetTags` says only "A list of objects specifying each key name and value for the
+ChangeSetTags property.", and the AWS Marketplace Catalog API's access control page says "This request adds a tag to
+the change set that's created with this request by including the tag in the ChangeSetTags property."
+
+A tagging action the Service Reference lists for an operation may be checked only for one member of its request, which
+its API reference does not say either. Each page in `SCOPED_PAGES` is read for a paragraph saying so (`SCOPED_RE`),
+copied as it stands, each operation it names given that action and member (`scopedTagging`): the Batch User Guide's
+"batch:SetCapacityTags is a permission-only action. It is not a standalone API operation. Instead, AWS Batch evaluates
+it as an additional authorization check whenever a CreateComputeEnvironment or UpdateComputeEnvironment request
+includes capacityTags. If the request does not include capacityTags, the check is not performed." A page saying it of
+no action is refused.
+
 A page about another operation, or naming no such parameter, is refused. Nothing in the output is written by hand: the
 generator takes each answer as it stands, checked against the Service Reference's tagging actions.
 
@@ -60,7 +74,7 @@ GOTO = "https://docs.aws.amazon.com/goto/WebAPI/{uid}/{operation}"
 # A description whose first sentence gives the tags to what the operation makes or changes.
 ATTACHES_RE = re.compile(r"^(?:An optional list of |A list of |The |Optional )?(?:[Tt]ags|tag keys and values|"
                          r"(?:tag )?key-value pairs) (?:(?:to assign to|to attach to|to associate with|"
-                         r"that are assigned to|associated with|to be added to|to add to) \S|to add or update\.)")
+                         r"that are assigned to|associated with|to be added to|to add to) \S|to add(?: or update)?\.)")
 # A description whose first sentence gives the tags to something else: what may use the resource, or what it allows.
 OTHER_RES = (
     re.compile(r"^Tags that are required for resources that \S"),
@@ -74,7 +88,7 @@ KEYS_RES = (
                r"with tags that need to be removed from \S)"),
     re.compile(r"^(?:Specifies the|The) keys (?:in|of) the tags (?:that you want to remove|to be removed)\.$"),
     re.compile(r"^The key that's associated with the tag\.$"),
-    re.compile(r"^Tags to remove from this \w+\.$"),
+    re.compile(r"^(?:The t|T)ags to remove(?: from (?:this|the) \w+)?\.$"),
 )
 # A description whose first sentence lists something other than tag keys.
 OTHER_KEYS_RES = (
@@ -87,6 +101,28 @@ OTHER_KEYS_RES = (
 # A sentence saying the tags a create carries need either of two tagging actions.
 EITHER_RE = re.compile(r"^To assign tags when you create an? (?P<resource>[\w ]+), you must have either the "
                        r"(?P<first>[a-z0-9-]+:[A-Za-z]+) or (?P<second>[a-z0-9-]+:[A-Za-z]+) permission\.$")
+
+# The guide page that says whether a member holds the tags of what the request creates where an operation's API
+# reference does not, by the operation it is about.
+GUIDE_PAGES = {
+    "aws-marketplace:StartChangeSet":
+        "https://docs.aws.amazon.com/marketplace/latest/developerguide/catalog-api-access-control.html",
+}
+# The guide pages saying a tagging action is checked only when a request carries one member.
+SCOPED_PAGES = (
+    "https://docs.aws.amazon.com/batch/latest/userguide/capacity-tags-access-policy.html",
+)
+# A guide's sentence saying a request's member holds the tags of what the request creates.
+GUIDE_ATTACHES_RE = re.compile(r"^This request adds a tag to the (?P<resource>[\w ]+) that['\u2019]s created with this "
+                               r"request by including the tag in the (?P<parameter>\w+) property\.$")
+# A guide's paragraph saying a tagging action is checked only when a request carries one member.
+SCOPED_RE = re.compile(r"^(?P<action>[a-z0-9-]+:[A-Za-z]+) is a permission-only action\. It is not a standalone API "
+                       r"operation\. Instead, [\w ]+ evaluates it as an additional authorization check whenever an? "
+                       r"(?P<operations>[A-Z]\w+(?: or [A-Z]\w+)*) request includes (?P<member>\w+)\. If the request "
+                       r"does not include (?P=member), the check is not performed\.$")
+MAIN_RE = re.compile(r'<div id="main-col-body">(.*?)<div id="(?:js_error_message|footer)', re.S)
+GUIDE_PARAGRAPH_RE = re.compile(r"<p\b[^>]*>(.*?)</p>", re.S)
+CODE_SPACE_RE = re.compile(r" (?=[.,;:])")
 
 TITLE_RE = re.compile(r'<h1 class="topictitle"[^>]*>\s*([^<]+?)\s*</h1>')
 HEADING_RE = re.compile(r"<h2[^>]*>\s*([^<]+?)\s*</h2>")
@@ -133,10 +169,50 @@ def sentences(paragraph: str) -> list[str]:
     return [sentence for sentence in SENTENCE_END_RE.split(paragraph) if sentence]
 
 
-def answer(request: dict, page: str) -> dict | None:
+def guide_paragraphs(page: str, url: str) -> list[str]:
+    """The paragraphs of a guide page's body, as text, without the space a code span leaves before the punctuation
+    after it (`includes <code>capacityTags</code>.`)."""
+    body = MAIN_RE.search(page)
+    if body is None:
+        raise ValueError(f"{url} has no body: its layout changed")
+    return [CODE_SPACE_RE.sub("", text(paragraph)) for paragraph in GUIDE_PARAGRAPH_RE.findall(body.group(1))]
+
+
+def guide_attaches(operation: str, parameter: str, page: str, url: str) -> str | None:
+    """The guide's sentence saying `parameter` of a request for `operation` holds the tags of what it creates."""
+    name = operation.split(":", 1)[1]
+    for paragraph in guide_paragraphs(page, url):
+        if name not in paragraph:
+            continue
+        for sentence in sentences(paragraph):
+            found = GUIDE_ATTACHES_RE.match(sentence)
+            if found is not None and found.group("parameter") == parameter:
+                return sentence
+    return None
+
+
+def scoped_tagging(page: str, url: str) -> list[dict]:
+    """The tagging actions the guide says are checked only when a request carries one member, for each operation it
+    names, in the action's namespace; a page saying it of none is refused."""
+    scoped = []
+    for paragraph in guide_paragraphs(page, url):
+        found = SCOPED_RE.match(paragraph)
+        if found is None:
+            continue
+        namespace = found.group("action").split(":", 1)[0]
+        for name in found.group("operations").split(" or "):
+            scoped.append({"operation": f"{namespace}:{name}", "action": found.group("action"),
+                           "member": found.group("member"), "page": url, "sentence": paragraph})
+    if not scoped:
+        raise ValueError(f"{url} no longer says a tagging action is checked only for one member: its wording changed")
+    return scoped
+
+
+def answer(request: dict, page: str, guide: str | None = None) -> dict | None:
     """What the page says to `request`'s question about its parameter: whether the tags go to what the operation
     makes (`attaches`), or which tagging actions the tags need (`eitherOf`); None where a page gives no tagging
-    actions."""
+    actions. Where the API reference says neither of `attaches`, the guide page of the operation (`GUIDE_PAGES`),
+    given as `guide`, may say it holds them."""
     operation, parameter, url = request["operation"], request["parameter"], request["page"]
     described = parameters(page, url, operation.split(":", 1)[1]).get(parameter)
     if not described:
@@ -156,6 +232,9 @@ def answer(request: dict, page: str) -> dict | None:
             return {**head, "attaches": True, "sentence": first}
         if any(pattern.match(first) for pattern in OTHER_RES):
             return {**head, "attaches": False, "sentence": first}
+        said = None if guide is None else guide_attaches(operation, parameter, guide, GUIDE_PAGES[operation])
+        if said is not None:
+            return {**head, "page": GUIDE_PAGES[operation], "attaches": True, "sentence": said}
         raise ValueError(f"{url} says neither that {parameter} holds the tags of what {operation} makes nor that it "
                          f"holds tags of something else: {first!r}")
     for paragraph in described:
@@ -167,16 +246,24 @@ def answer(request: dict, page: str) -> dict | None:
     return None
 
 
-def build(requests: list[dict], fetch) -> dict:
-    """The answers of every request, each page read once."""
+def build(requests: list[dict], fetch, scoped_pages: tuple[str, ...] = SCOPED_PAGES) -> dict:
+    """The answers of every request, and what each of `scoped_pages` says, each page read once."""
     pages: dict[str, str] = {}
     answers: dict[str, list[dict]] = {"attaches": [], "keys": [], "eitherOf": []}
     for request in sorted(requests, key=lambda item: (item["operation"], item["parameter"], item["question"])):
         if request["page"] not in pages:
             pages[request["page"]] = fetch(request["page"])
-        found = answer(request, pages[request["page"]])
+        guide = GUIDE_PAGES.get(request["operation"])
+        if guide is not None and guide not in pages:
+            pages[guide] = fetch(guide)
+        found = answer(request, pages[request["page"]], None if guide is None else pages[guide])
         if found is not None:
             answers[request["question"]].append(found)
+    scoped = []
+    for url in scoped_pages:
+        if url not in pages:
+            pages[url] = fetch(url)
+        scoped += scoped_tagging(pages[url], url)
     return {
         "_source": {
             "pages": sorted(pages),
@@ -184,7 +271,8 @@ def build(requests: list[dict], fetch) -> dict:
             "retrieved": datetime.now(timezone.utc).strftime("%Y-%m-%d"),
             "note": "The sentence of each tag member's API reference description saying whether it holds the tags "
                     "of what the operation makes, whether it lists the keys of the tags the operation removes, or "
-                    "which tagging actions the tags need, copied as it stands.",
+                    "which tagging actions the tags need, copied as it stands, and the guide pages' sentences "
+                    "answering what an API reference does not.",
         },
         "requests": [{key: request[key] for key in ("operation", "parameter", "question", "page")}
                      for request in sorted(requests, key=lambda item: (item["operation"], item["parameter"],
@@ -192,6 +280,7 @@ def build(requests: list[dict], fetch) -> dict:
         "members": answers["attaches"],
         "keys": answers["keys"],
         "tagging": answers["eitherOf"],
+        "scopedTagging": scoped,
     }
 
 
@@ -215,9 +304,9 @@ def fetch_all(fetch=fetch_url) -> tuple:
     return (cached(fetch),)
 
 
-def stale(vendored: dict, fetch) -> bool:
+def stale(vendored: dict, fetch, scoped_pages: tuple[str, ...] = SCOPED_PAGES) -> bool:
     """Whether the pages now answer the vendored requests otherwise than the file, its date aside."""
-    built = build(vendored.get("requests", []), fetch)
+    built = build(vendored.get("requests", []), fetch, scoped_pages)
     return any(vendored.get(key) != built[key] for key in built if key != "_source")
 
 

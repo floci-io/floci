@@ -539,20 +539,6 @@ MEASURED: dict[str, tuple[list[dict], str]] = {
        for operation in ("SendTaskSuccess", "SendTaskFailure", "SendTaskHeartbeat")},
     **{operation: ([{"action": "kms:Decrypt", "of": "snapshot"}], _SNAPSHOT_KEY_EVIDENCE)
        for operation in ("redshift:RestoreFromClusterSnapshot", "redshift-serverless:RestoreFromSnapshot")},
-    "iam:UpdateDelegationRequest": (
-        [{"type": "delegation-request", "fill": {"DelegationRequestId": "DelegationRequestId"}}],
-        "the IAM API reference, 'UpdateDelegationRequest' "
-        "(https://docs.aws.amazon.com/IAM/latest/APIReference/API_UpdateDelegationRequest.html): 'Once a delegation "
-        "request has an owner, that owner gets a default permission to update the delegation request', its "
-        "DelegationRequestId being 'The unique identifier of the delegation request to update'; and the IAM User "
-        "Guide, 'IAM temporary delegation' "
-        "(https://docs.aws.amazon.com/IAM/latest/UserGuide/access_policies-temporary-delegation.html): its permissions "
-        "table lists 'iam:UpdateDelegationRequest Forward a delegation request to an administrator for approval', and "
-        "'By default, IAM principals who initiate a delegation request are automatically granted permissions to manage "
-        "that specific request. They can associate it with their account, view request details, reject a request, "
-        "forward it to an administrator for approval, release the exchange token to the product provider after admin "
-        "approval, and list delegation requests that they own'; the Service Reference lists the other delegation "
-        "request actions on delegation-request and not this one"),
 }
 
 # ---------------------------------------------------------------------------------------------------------------------
@@ -3396,6 +3382,18 @@ def minted_as_its_own_id(models: dict[str, dict] | None, operation: str, kind: s
     return found
 
 
+def minted_as_the_types_id(models: dict[str, dict] | None, operation: str, kind: str,
+                           variables: list[str]) -> set[str]:
+    """The one id variable of the type a create makes, whatever its format names it, when the create's response answers
+    the id named after that type as a top-level member its request carries none of: one its service mints.
+    Marketplace's `StartChangeSet` answers the `ChangeSetId` of the change set whose ARN ends in `${ResourceId}`."""
+    ids = [variable for variable in variables if kind_of(variable) == "id"]
+    if len(ids) != 1:
+        return set()
+    return set(ids) if any(stem(member) == stem(kind) and kind_of(member) == "id"
+                           for member in minted_by_the_create(models, operation)) else set()
+
+
 def made_as_answered(operation: str, types: list[str], formats: dict[str, str],
                      models: dict[str, dict] | None) -> list[dict]:
     """The resource an operation not named as a create makes, when its action acts on no type, its request carries
@@ -3451,12 +3449,15 @@ def made_by_a_create_of_other_types(operation: str, types: list[str], formats: d
     if kind in types or any(related(created, stem(other)) for other in types if other not in joined) or not models:
         return []
     shapes = member_shapes(models, name)
-    if not any(stem(member) == "tag" for member in shapes):
+    # A member carries tags when it is named so, or holds botocore's tag list under a name of its own: Marketplace's
+    # `ChangeSetTags` holds a `TagList`.
+    if not any(stem(member) == "tag" or stem(shape) == "tag" for member, shape in shapes.items()):
         return []
     found = with_documented(operation, [kind], formats, models,
                             resources_for(operation, [kind], formats, members, arn_members, labels, shapes, aliased))
     variables = [v for v in VARIABLE_RE.findall(formats[kind]) if v not in KNOWN_VARIABLES]
-    named = set(variables) - minted_by_the_create(models, name) - minted_as_its_own_id(models, name, kind, variables)
+    named = (set(variables) - minted_by_the_create(models, name) - minted_as_its_own_id(models, name, kind, variables)
+             - minted_as_the_types_id(models, name, kind, variables))
     return [resource for resource in found if resource.get("type") == kind and variables
             and set(resource.get("fill", {})) | (set(variables) - named) == set(variables)
             and set(resource) == {"type", "fill"}][:1]

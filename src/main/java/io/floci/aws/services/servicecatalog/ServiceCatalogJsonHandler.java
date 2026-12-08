@@ -171,8 +171,14 @@ public class ServiceCatalogJsonHandler {
         return Response.ok(response).build();
     }
 
+    /** A portfolio's detail, with its tags beside it, as DescribePortfolio and UpdatePortfolio answer them. */
     private Response portfolioResponse(ObjectNode portfolio) {
-        return Response.ok(objectMapper.createObjectNode().set("PortfolioDetail", portfolio)).build();
+        ObjectNode response = objectMapper.createObjectNode();
+        response.set("PortfolioDetail", portfolio);
+        if (portfolio.has("Tags")) {
+            response.set("Tags", portfolio.get("Tags").deepCopy());
+        }
+        return Response.ok(response).build();
     }
 
     private Response listProducts() {
@@ -220,6 +226,10 @@ public class ServiceCatalogJsonHandler {
     private Response productResponse(ObjectNode product) {
         ObjectNode response = objectMapper.createObjectNode();
         response.set("ProductViewDetail", productView(product));
+        // DescribeProductAsAdmin and UpdateProduct answer the product's tags beside its view.
+        if (product.has("Tags")) {
+            response.set("Tags", product.get("Tags").deepCopy());
+        }
         ArrayNode artifacts = response.putArray("ProvisioningArtifactDetails");
         JsonNode ids = product.path("ProvisioningArtifactIds");
         JsonNode names = product.path("ProvisioningArtifactNames");
