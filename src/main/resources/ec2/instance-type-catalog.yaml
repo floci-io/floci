@@ -199,6 +199,49 @@ instanceTypes:
       - networkCardIndex: 0
         maximumNetworkInterfaces: 3
 
+  - instanceType: r6g.large
+    processorManufacturer: AWS
+    vcpu: 2
+    memoryMib: 16384
+    supportedArchitectures:
+      - arm64
+    currentGeneration: true
+    encryptionInTransitSupported: false
+    defaultNetworkCardIndex: 0
+    ipv4AddressesPerInterface: 10
+    networkCards:
+      - networkCardIndex: 0
+        maximumNetworkInterfaces: 3
+
+  - instanceType: r6g.xlarge
+    processorManufacturer: AWS
+    vcpu: 4
+    memoryMib: 32768
+    supportedArchitectures:
+      - arm64
+    currentGeneration: true
+    encryptionInTransitSupported: false
+    defaultNetworkCardIndex: 0
+    ipv4AddressesPerInterface: 15
+    networkCards:
+      - networkCardIndex: 0
+        maximumNetworkInterfaces: 4
+
+  - instanceType: r6gd.large
+    processorManufacturer: AWS
+    vcpu: 2
+    memoryMib: 16384
+    localStorageGiB: 118
+    supportedArchitectures:
+      - arm64
+    currentGeneration: true
+    encryptionInTransitSupported: false
+    defaultNetworkCardIndex: 0
+    ipv4AddressesPerInterface: 10
+    networkCards:
+      - networkCardIndex: 0
+        maximumNetworkInterfaces: 3
+
   # Storage optimized: one 468 GB AWS Nitro SSD.
   - instanceType: i4i.large
     processorManufacturer: Intel
