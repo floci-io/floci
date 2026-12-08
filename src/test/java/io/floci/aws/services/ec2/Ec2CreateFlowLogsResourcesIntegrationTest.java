@@ -2,7 +2,6 @@ package io.floci.aws.services.ec2;
 
 import io.floci.aws.testing.QueryRequests;
 import io.quarkus.test.junit.QuarkusTest;
-import io.restassured.path.xml.XmlPath;
 import io.restassured.specification.RequestSpecification;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
@@ -11,6 +10,7 @@ import org.junit.jupiter.params.provider.CsvSource;
 import java.util.List;
 import java.util.concurrent.atomic.AtomicLong;
 
+import static io.floci.aws.services.ec2.Ec2QueryCalls.ec2;
 import static org.hamcrest.Matchers.equalTo;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 
@@ -28,7 +28,7 @@ class Ec2CreateFlowLogsResourcesIntegrationTest {
 
     @Test
     void aBatchNamingAnUnknownVpcIsRefusedAndCreatesNothing() {
-        String vpc = ec2("CreateVpc", "CidrBlock", "10.95.0.0/16").getString("CreateVpcResponse.vpc.vpcId");
+        String vpc = ec2(account, "CreateVpc", "CidrBlock", "10.95.0.0/16").getString("CreateVpcResponse.vpc.vpcId");
 
         for (String dryRun : List.of("false", "true")) {
             createFlowLogs("VPC", vpc, "vpc-0000000000000dead").formParam("DryRun", dryRun).post("/").then()
@@ -37,32 +37,34 @@ class Ec2CreateFlowLogsResourcesIntegrationTest {
                     .body("Response.Errors.Error.Message", equalTo("Unknown resource vpc-0000000000000dead"));
         }
 
-        assertEquals(List.of(), ec2("DescribeFlowLogs").getList("DescribeFlowLogsResponse.flowLogSet.item.flowLogId"));
+        assertEquals(List.of(), ec2(account,
+                "DescribeFlowLogs").getList("DescribeFlowLogsResponse.flowLogSet.item.flowLogId"));
     }
 
     @Test
     void aBatchOfKnownVpcsIsCreated() {
-        String first = ec2("CreateVpc", "CidrBlock", "10.96.0.0/16").getString("CreateVpcResponse.vpc.vpcId");
-        String second = ec2("CreateVpc", "CidrBlock", "10.97.0.0/16").getString("CreateVpcResponse.vpc.vpcId");
+        String first = ec2(account, "CreateVpc", "CidrBlock", "10.96.0.0/16").getString("CreateVpcResponse.vpc.vpcId");
+        String second = ec2(account, "CreateVpc", "CidrBlock", "10.97.0.0/16").getString("CreateVpcResponse.vpc.vpcId");
 
         createFlowLogs("VPC", first, second).post("/").then().statusCode(200);
 
-        assertEquals(2, ec2("DescribeFlowLogs").getList("DescribeFlowLogsResponse.flowLogSet.item.flowLogId").size());
+        assertEquals(2, ec2(account,
+                "DescribeFlowLogs").getList("DescribeFlowLogsResponse.flowLogSet.item.flowLogId").size());
     }
 
     @Test
     void aResourceOfEachTypeThatExistsIsAccepted() {
-        String vpc = ec2("CreateVpc", "CidrBlock", "10.98.0.0/16").getString("CreateVpcResponse.vpc.vpcId");
-        String subnet = ec2("CreateSubnet", "VpcId", vpc, "CidrBlock", "10.98.1.0/24", "AvailabilityZone",
+        String vpc = ec2(account, "CreateVpc", "CidrBlock", "10.98.0.0/16").getString("CreateVpcResponse.vpc.vpcId");
+        String subnet = ec2(account, "CreateSubnet", "VpcId", vpc, "CidrBlock", "10.98.1.0/24", "AvailabilityZone",
                 "us-east-1a").getString("CreateSubnetResponse.subnet.subnetId");
-        String networkInterface = ec2("CreateNetworkInterface", "SubnetId", subnet)
+        String networkInterface = ec2(account, "CreateNetworkInterface", "SubnetId", subnet)
                 .getString("CreateNetworkInterfaceResponse.networkInterface.networkInterfaceId");
-        String endpointInterface = ec2("CreateVpcEndpoint", "VpcId", vpc, "VpcEndpointType", "Interface",
+        String endpointInterface = ec2(account, "CreateVpcEndpoint", "VpcId", vpc, "VpcEndpointType", "Interface",
                 "ServiceName", "com.amazonaws.us-east-1.ec2", "SubnetId.1", subnet)
                 .getString("CreateVpcEndpointResponse.vpcEndpoint.networkInterfaceIdSet.item");
-        String gateway = ec2("CreateTransitGateway")
+        String gateway = ec2(account, "CreateTransitGateway")
                 .getString("CreateTransitGatewayResponse.transitGateway.transitGatewayId");
-        String attachment = ec2("CreateTransitGatewayVpcAttachment", "TransitGatewayId", gateway, "VpcId", vpc,
+        String attachment = ec2(account, "CreateTransitGatewayVpcAttachment", "TransitGatewayId", gateway, "VpcId", vpc,
                 "SubnetIds.1", subnet)
                 .getString("CreateTransitGatewayVpcAttachmentResponse.transitGatewayVpcAttachment"
                         + ".transitGatewayAttachmentId");
@@ -72,7 +74,8 @@ class Ec2CreateFlowLogsResourcesIntegrationTest {
         createFlowLogs("TransitGateway", gateway).post("/").then().statusCode(200);
         createFlowLogs("TransitGatewayAttachment", attachment).post("/").then().statusCode(200);
 
-        assertEquals(5, ec2("DescribeFlowLogs").getList("DescribeFlowLogsResponse.flowLogSet.item.flowLogId").size());
+        assertEquals(5, ec2(account,
+                "DescribeFlowLogs").getList("DescribeFlowLogsResponse.flowLogSet.item.flowLogId").size());
     }
 
     @ParameterizedTest
@@ -100,10 +103,5 @@ class Ec2CreateFlowLogsResourcesIntegrationTest {
             request = request.formParam("ResourceId." + (i + 1), ids[i]);
         }
         return request;
-    }
-
-    private XmlPath ec2(String action, String... params) {
-        return QueryRequests.request(account, "ec2", action, params).post("/").then().statusCode(200)
-                .extract().xmlPath();
     }
 }

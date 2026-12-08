@@ -2442,7 +2442,6 @@ public class Ec2QueryHandler {
     // ─── IPAM ─────────────────────────────────────────────────────────────────
 
     private Response handleEnableIpamOrgAdmin(MultivaluedMap<String, String> p) {
-        // Answered before any lookup, as AWS answers it for an unknown or malformed resource (measured in us-east-1).
         checkDryRun(p, "DelegatedAdminAccountId");
         ipamService.enableIpamOrganizationAdminAccount(p.getFirst("DelegatedAdminAccountId"));
         XmlBuilder xml = new XmlBuilder()
@@ -2454,7 +2453,6 @@ public class Ec2QueryHandler {
     }
 
     private Response handleDisableIpamOrgAdmin(MultivaluedMap<String, String> p) {
-        // Answered before any lookup, as AWS answers it for an unknown or malformed resource (measured in us-east-1).
         checkDryRun(p, "DelegatedAdminAccountId");
         ipamService.disableIpamOrganizationAdminAccount(p.getFirst("DelegatedAdminAccountId"));
         XmlBuilder xml = new XmlBuilder()
@@ -2728,7 +2726,6 @@ public class Ec2QueryHandler {
     }
 
     private Response handleProvisionIpamPoolCidr(MultivaluedMap<String, String> p, String region) {
-        // Answered before any lookup, as AWS answers it for an unknown or malformed resource (measured in us-east-1).
         checkDryRun(p, "IpamPoolId");
         IpamPoolCidr cidr = ipamService.provisionIpamPoolCidr(region,
                 p.getFirst("IpamPoolId"), p.getFirst("Cidr"), p.getFirst("ClientToken"));
@@ -2761,7 +2758,6 @@ public class Ec2QueryHandler {
     private Response handleAllocateIpamPoolCidr(MultivaluedMap<String, String> p, String region) {
         Integer netmaskLength = parseOptionalInt(p.getFirst("NetmaskLength"), "NetmaskLength");
         List<Tag> allocationTags = parseTagsForResource(p, "ipam-pool-allocation");
-        // Answered before any lookup, as AWS answers it for an unknown or malformed resource (measured in us-east-1).
         checkDryRun(p, "IpamPoolId");
         IpamPoolAllocation allocation = ipamService.allocateIpamPoolCidr(region,
                 p.getFirst("IpamPoolId"),
@@ -2780,7 +2776,6 @@ public class Ec2QueryHandler {
     }
 
     private Response handleReleaseIpamPoolAllocation(MultivaluedMap<String, String> p, String region) {
-        // Answered before any lookup, as AWS answers it for an unknown or malformed resource (measured in us-east-1).
         checkDryRun(p, "IpamPoolId", "Cidr", "IpamPoolAllocationId");
         ipamService.releaseIpamPoolAllocation(region,
                 p.getFirst("IpamPoolId"),
@@ -3025,7 +3020,6 @@ public class Ec2QueryHandler {
         Long currentVersion = longOrNull(p, "CurrentVersion");
         Integer maxEntries = intOrNull(p, "MaxEntries");
         List<PrefixListEntry> addEntries = parsePrefixListEntries(p, "AddEntry");
-        // Answered before any lookup, as AWS answers it for an unknown or malformed resource (measured in us-east-1).
         checkDryRun(p, "PrefixListId");
         ManagedPrefixList list = service.modifyManagedPrefixList(
                 region,
@@ -3044,7 +3038,6 @@ public class Ec2QueryHandler {
     }
 
     private Response handleDeleteManagedPrefixList(MultivaluedMap<String, String> p, String region) {
-        // Answered before any lookup, as AWS answers it for an unknown or malformed resource (measured in us-east-1).
         checkDryRun(p, "PrefixListId");
         ManagedPrefixList list = service.deleteManagedPrefixList(region, p.getFirst("PrefixListId"));
         XmlBuilder xml = new XmlBuilder()
@@ -5009,7 +5002,6 @@ public class Ec2QueryHandler {
 
     private Response handleCreateNetworkAcl(MultivaluedMap<String, String> p, String region) {
         List<Tag> tags = parseTagsForResource(p, "network-acl");
-        // Answered before any lookup, as AWS answers it for an unknown or malformed resource (measured in us-east-1).
         checkDryRun(p, "VpcId");
         NetworkAcl acl = service.createNetworkAcl(region, p.getFirst("VpcId"));
         applyResourceTags(tags, region, acl.getNetworkAclId());
@@ -5048,7 +5040,7 @@ public class Ec2QueryHandler {
         // An unknown or malformed network ACL, a rule number out of range or a malformed CIDR block is answered with
         // DryRunOperation, as AWS answers it (measured in us-east-1).
         // Its numbers are parsed first, so one that isn't a number, or is blank, is refused with InvalidParameterValue
-        // rather than failing the request. A missing Egress reads as false, dry run or not, as on main.
+        // rather than failing the request. A missing Egress reads as false, dry run or not.
         Integer ruleNumber = intOrNull(p, "RuleNumber");
         Integer icmpType = intOrNull(p, "Icmp.Type");
         Integer icmpCode = intOrNull(p, "Icmp.Code");
@@ -5087,7 +5079,6 @@ public class Ec2QueryHandler {
     }
 
     private Response handleReplaceNetworkAclAssociation(MultivaluedMap<String, String> p, String region) {
-        // Answered before any lookup, as AWS answers it for an unknown or malformed resource (measured in us-east-1).
         checkDryRun(p, "AssociationId", "NetworkAclId");
         NetworkAclAssociation assoc = service.replaceNetworkAclAssociation(region,
                 p.getFirst("AssociationId"), p.getFirst("NetworkAclId"));
@@ -5306,7 +5297,6 @@ public class Ec2QueryHandler {
     }
 
     private Response handleCancelCapacityReservation(MultivaluedMap<String, String> p, String region) {
-        // Answered before any lookup, as AWS answers it for an unknown or malformed resource (measured in us-east-1).
         checkDryRun(p, "CapacityReservationId");
         service.cancelCapacityReservation(region, p.getFirst("CapacityReservationId"));
         return booleanResponse("CancelCapacityReservation");

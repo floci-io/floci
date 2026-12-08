@@ -1,6 +1,5 @@
 package io.floci.aws.services.ec2;
 
-import io.floci.aws.core.common.XmlParser;
 import io.floci.aws.testing.QueryRequests;
 import io.quarkus.test.junit.QuarkusTest;
 import io.restassured.path.xml.XmlPath;
@@ -8,14 +7,13 @@ import io.restassured.response.Response;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
-import org.w3c.dom.Document;
-import org.w3c.dom.NodeList;
-import org.w3c.dom.ls.DOMImplementationLS;
 
-import java.util.LinkedHashMap;
-import java.util.Map;
 import java.util.concurrent.atomic.AtomicLong;
 
+import static io.floci.aws.services.ec2.Ec2QueryCalls.body;
+import static io.floci.aws.services.ec2.Ec2QueryCalls.dryRun;
+import static io.floci.aws.services.ec2.Ec2QueryCalls.ec2;
+import static io.floci.aws.services.ec2.Ec2QueryCalls.params;
 import static org.hamcrest.Matchers.equalTo;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 
@@ -81,7 +79,7 @@ class Ec2NetworkAclPrefixListIpamDryRunIntegrationTest {
             "DisableIpamOrganizationAdminAccount|DelegatedAdminAccountId=000000000000"
     })
     void aDryRunIsAnsweredWithDryRunOperation(String action, String query) {
-        dryRun(action, query).then()
+        dryRun(account, action, query).then()
                 .statusCode(412)
                 .body("Response.Errors.Error.Code", equalTo("DryRunOperation"))
                 .body("Response.Errors.Error.Message",
@@ -110,7 +108,7 @@ class Ec2NetworkAclPrefixListIpamDryRunIntegrationTest {
             "DeleteNetworkAclEntry|NetworkAclId=" + ACL + "&RuleNumber=100&Egress=false|InvalidNetworkAclID.NotFound"
     })
     void aDryRunTheRealCallWouldRefuseKeepsItsError(String action, String query, String errorCode) {
-        dryRun(action, query).then()
+        dryRun(account, action, query).then()
                 .statusCode(400)
                 .body("Response.Errors.Error.Code", equalTo(errorCode));
         QueryRequests.request(account, "ec2", action).formParams(params(query)).post("/").then()
@@ -130,7 +128,7 @@ class Ec2NetworkAclPrefixListIpamDryRunIntegrationTest {
             "ReleaseIpamPoolAllocation|IpamPoolId=" + POOL + "&Cidr=10.0.0.0/24"
     })
     void aDryRunWithoutARequiredMemberIsRefused(String action, String query) {
-        dryRun(action, query).then()
+        dryRun(account, action, query).then()
                 .statusCode(400)
                 .body("Response.Errors.Error.Code", equalTo("MissingParameter"));
     }
@@ -152,31 +150,32 @@ class Ec2NetworkAclPrefixListIpamDryRunIntegrationTest {
 
     @Test
     void aDryRunOfEachCallLeavesTheResourcesAsTheyWere() {
-        String vpc = ec2("CreateVpc", "CidrBlock", "10.70.0.0/16").getString("CreateVpcResponse.vpc.vpcId");
-        String subnet = ec2("CreateSubnet", "VpcId", vpc, "CidrBlock", "10.70.1.0/24", "AvailabilityZone",
+        String vpc = ec2(account, "CreateVpc", "CidrBlock", "10.70.0.0/16").getString("CreateVpcResponse.vpc.vpcId");
+        String subnet = ec2(account, "CreateSubnet", "VpcId", vpc, "CidrBlock", "10.70.1.0/24", "AvailabilityZone",
                 "us-east-1a").getString("CreateSubnetResponse.subnet.subnetId");
-        String acl = ec2("CreateNetworkAcl", "VpcId", vpc).getString("CreateNetworkAclResponse.networkAcl.networkAclId");
-        ec2("CreateNetworkAclEntry", "NetworkAclId", acl, "RuleNumber", "100", "Protocol", "-1",
+        String acl = ec2(account, "CreateNetworkAcl", "VpcId",
+                vpc).getString("CreateNetworkAclResponse.networkAcl.networkAclId");
+        ec2(account, "CreateNetworkAclEntry", "NetworkAclId", acl, "RuleNumber", "100", "Protocol", "-1",
                 "RuleAction", "allow", "Egress", "false", "CidrBlock", "10.0.0.0/16");
-        String association = ec2("DescribeNetworkAcls", "Filter.1.Name", "association.subnet-id",
+        String association = ec2(account, "DescribeNetworkAcls", "Filter.1.Name", "association.subnet-id",
                 "Filter.1.Value.1", subnet).getString(
                 "DescribeNetworkAclsResponse.networkAclSet.item.associationSet.item.networkAclAssociationId");
-        String prefixList = ec2("CreateManagedPrefixList", "PrefixListName", "kept", "MaxEntries", "5",
+        String prefixList = ec2(account, "CreateManagedPrefixList", "PrefixListName", "kept", "MaxEntries", "5",
                 "AddressFamily", "IPv4", "Entry.1.Cidr", "10.1.0.0/16")
                 .getString("CreateManagedPrefixListResponse.prefixList.prefixListId");
-        String reservation = ec2("CreateCapacityReservation", "InstanceType", "t3.micro",
+        String reservation = ec2(account, "CreateCapacityReservation", "InstanceType", "t3.micro",
                 "InstancePlatform", "Linux/UNIX", "InstanceCount", "1", "AvailabilityZone", "us-east-1a")
                 .getString("CreateCapacityReservationResponse.capacityReservation.capacityReservationId");
-        String ipam = ec2("CreateIpam").getString("CreateIpamResponse.ipam.ipamId");
-        String scope = ec2("DescribeIpams", "IpamId.1", ipam)
+        String ipam = ec2(account, "CreateIpam").getString("CreateIpamResponse.ipam.ipamId");
+        String scope = ec2(account, "DescribeIpams", "IpamId.1", ipam)
                 .getString("DescribeIpamsResponse.ipamSet.item.privateDefaultScopeId");
-        String pool = ec2("CreateIpamPool", "IpamScopeId", scope, "AddressFamily", "ipv4")
+        String pool = ec2(account, "CreateIpamPool", "IpamScopeId", scope, "AddressFamily", "ipv4")
                 .getString("CreateIpamPoolResponse.ipamPool.ipamPoolId");
-        ec2("ProvisionIpamPoolCidr", "IpamPoolId", pool, "Cidr", "10.80.0.0/16");
-        XmlPath allocated = ec2("AllocateIpamPoolCidr", "IpamPoolId", pool, "NetmaskLength", "24");
+        ec2(account, "ProvisionIpamPoolCidr", "IpamPoolId", pool, "Cidr", "10.80.0.0/16");
+        XmlPath allocated = ec2(account, "AllocateIpamPoolCidr", "IpamPoolId", pool, "NetmaskLength", "24");
         String allocation = allocated.getString("AllocateIpamPoolCidrResponse.ipamPoolAllocation.ipamPoolAllocationId");
         String allocationCidr = allocated.getString("AllocateIpamPoolCidrResponse.ipamPoolAllocation.cidr");
-        String defaultAcl = ec2("DescribeNetworkAcls", "Filter.1.Name", "vpc-id", "Filter.1.Value.1", vpc,
+        String defaultAcl = ec2(account, "DescribeNetworkAcls", "Filter.1.Name", "vpc-id", "Filter.1.Value.1", vpc,
                 "Filter.2.Name", "default", "Filter.2.Value.1", "true")
                 .getString("DescribeNetworkAclsResponse.networkAclSet.item.networkAclId");
         String before = snapshot(prefixList, pool);
@@ -203,7 +202,7 @@ class Ec2NetworkAclPrefixListIpamDryRunIntegrationTest {
                 {"AllocateIpamPoolCidr", "IpamPoolId=" + pool + "&NetmaskLength=24"},
                 {"ReleaseIpamPoolAllocation", "IpamPoolId=" + pool + "&Cidr=" + allocationCidr
                         + "&IpamPoolAllocationId=" + allocation}}) {
-            dryRun(call[0], call[1]).then().statusCode(412)
+            dryRun(account, call[0], call[1]).then().statusCode(412)
                     .body("Response.Errors.Error.Code", equalTo("DryRunOperation"));
         }
 
@@ -213,48 +212,11 @@ class Ec2NetworkAclPrefixListIpamDryRunIntegrationTest {
     /** Every network ACL, prefix list and capacity reservation of this test's account, and the pool's CIDRs. */
     private String snapshot(String prefixList, String pool) {
         return String.join("\n",
-                body("DescribeNetworkAcls"),
-                body("DescribeManagedPrefixLists"),
-                body("GetManagedPrefixListEntries", "PrefixListId", prefixList),
-                body("DescribeCapacityReservations"),
-                body("GetIpamPoolCidrs", "IpamPoolId", pool),
-                body("GetIpamPoolAllocations", "IpamPoolId", pool));
-    }
-
-    /** The response to {@code action} without its {@code requestId}, which differs on every call. */
-    private String body(String action, String... params) {
-        String xml = QueryRequests.request(account, "ec2", action, params).post("/").then().statusCode(200)
-                .extract().asString();
-        try {
-            Document document = XmlParser.parseDocument(xml);
-            NodeList requestIds = document.getElementsByTagName("requestId");
-            for (int i = requestIds.getLength() - 1; i >= 0; i--) {
-                requestIds.item(i).getParentNode().removeChild(requestIds.item(i));
-            }
-            return ((DOMImplementationLS) document.getImplementation()).createLSSerializer().writeToString(document);
-        } catch (Exception e) {
-            throw new AssertionError("Unreadable " + action + " response: " + xml, e);
-        }
-    }
-
-    private Response dryRun(String action, String query) {
-        return QueryRequests.request(account, "ec2", action).formParams(params(query))
-                .formParam("DryRun", "true").post("/");
-    }
-
-    private static Map<String, String> params(String query) {
-        Map<String, String> params = new LinkedHashMap<>();
-        if (query != null && !query.isEmpty()) {
-            for (String pair : query.split("&")) {
-                String[] kv = pair.split("=", 2);
-                params.put(kv[0], kv[1]);
-            }
-        }
-        return params;
-    }
-
-    private XmlPath ec2(String action, String... params) {
-        return QueryRequests.request(account, "ec2", action, params).post("/").then().statusCode(200)
-                .extract().xmlPath();
+                body(account, "DescribeNetworkAcls"),
+                body(account, "DescribeManagedPrefixLists"),
+                body(account, "GetManagedPrefixListEntries", "PrefixListId", prefixList),
+                body(account, "DescribeCapacityReservations"),
+                body(account, "GetIpamPoolCidrs", "IpamPoolId", pool),
+                body(account, "GetIpamPoolAllocations", "IpamPoolId", pool));
     }
 }
