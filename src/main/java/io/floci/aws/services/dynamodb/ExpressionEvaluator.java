@@ -18,7 +18,7 @@ import java.util.Map;
 import java.util.Set;
 import java.util.TreeSet;
 import java.util.function.Function;
-import java.util.regex.Pattern;
+import java.util.stream.IntStream;
 
 /**
  * Proper tokenizer/parser/evaluator for DynamoDB filter expressions and key condition expressions.
@@ -676,7 +676,7 @@ final class ExpressionEvaluator {
 
     private static boolean operandsIdentical(Operand a, Operand b, JsonNode names) {
         if (a instanceof PathOperand pa && b instanceof PathOperand pb) {
-            return resolvePathString(pa, names).equals(resolvePathString(pb, names));
+            return samePath(pa, pb, names);
         }
         if (a instanceof PlaceholderOperand xa && b instanceof PlaceholderOperand xb) {
             return xa.name().equals(xb.name());
@@ -786,9 +786,6 @@ final class ExpressionEvaluator {
 
     // ── Evaluator ──
 
-    private static final String DOT_ESCAPE = "\uFF0E";
-    private static final Pattern LIST_INDEX_SEGMENT = Pattern.compile("\\[\\d+\\]");
-
     /**
      * Evaluates a parsed expression against a DynamoDB item.
      *
@@ -847,7 +844,7 @@ final class ExpressionEvaluator {
 
         JsonNode leftNode = resolveAttributeValue(cmp.left(), item, exprAttrNames, exprAttrValues);
         JsonNode rightNode = resolveAttributeValue(cmp.right(), item, exprAttrNames, exprAttrValues);
-        if (leftNode == null || rightNode == null || !sameType(leftNode, rightNode)) return false;
+        if (leftNode == null || rightNode == null || !areOrdered(leftNode, rightNode)) return false;
         int cmpResult = compareAttributeValues(leftNode, rightNode);
         return switch (cmp.op()) {
             case LT -> cmpResult < 0;
@@ -863,12 +860,13 @@ final class ExpressionEvaluator {
         JsonNode val = resolveAttributeValue(bet.value(), item, exprAttrNames, exprAttrValues);
         JsonNode low = resolveAttributeValue(bet.low(), item, exprAttrNames, exprAttrValues);
         JsonNode high = resolveAttributeValue(bet.high(), item, exprAttrNames, exprAttrValues);
-        if (val == null || low == null || high == null || !sameType(val, low) || !sameType(val, high)) return false;
+        if (val == null || low == null || high == null || !areOrdered(val, low) || !areOrdered(val, high)) return false;
         return compareAttributeValues(val, low) >= 0 && compareAttributeValues(val, high) <= 0;
     }
 
-    private static boolean sameType(JsonNode left, JsonNode right) {
-        return left.propertyNames().iterator().next().equals(right.propertyNames().iterator().next());
+    private static boolean areOrdered(JsonNode left, JsonNode right) {
+        return (left.has("S") && right.has("S")) || (left.has("N") && right.has("N"))
+                || (left.has("B") && right.has("B"));
     }
 
     private static boolean evaluateIn(InExpr in, JsonNode item,
@@ -892,18 +890,15 @@ final class ExpressionEvaluator {
         return switch (funcLower) {
             case "attribute_exists" -> {
                 if (func.args().isEmpty()) yield false;
-                String path = resolveAttributePath(func.args().getFirst(), exprAttrNames);
-                yield item != null && resolveNestedAttribute(item, path) != null;
+                yield resolveAttributeValue(func.args().getFirst(), item, exprAttrNames, exprAttrValues) != null;
             }
             case "attribute_not_exists" -> {
                 if (func.args().isEmpty()) yield false;
-                String path = resolveAttributePath(func.args().getFirst(), exprAttrNames);
-                yield item == null || resolveNestedAttribute(item, path) == null;
+                yield resolveAttributeValue(func.args().getFirst(), item, exprAttrNames, exprAttrValues) == null;
             }
             case "begins_with" -> {
                 if (func.args().size() < 2) yield false;
-                String path = resolveAttributePath(func.args().get(0), exprAttrNames);
-                JsonNode attrNode = item != null ? resolveNestedAttribute(item, path) : null;
+                JsonNode attrNode = resolveAttributeValue(func.args().get(0), item, exprAttrNames, exprAttrValues);
                 JsonNode prefixNode = resolveAttributeValue(func.args().get(1), item, exprAttrNames, exprAttrValues);
                 if (attrNode == null || prefixNode == null) yield false;
                 if (attrNode.has("B") && prefixNode.has("B")) {
@@ -915,9 +910,8 @@ final class ExpressionEvaluator {
                     }
                     yield true;
                 }
-                String actual = extractScalarValue(attrNode);
-                String prefix = extractScalarValue(prefixNode);
-                yield actual != null && prefix != null && actual.startsWith(prefix);
+                yield attrNode.has("S") && prefixNode.has("S")
+                        && JsonNodes.asText(attrNode.get("S")).startsWith(JsonNodes.asText(prefixNode.get("S")));
             }
             case "contains" -> {
                 if (func.args().size() < 2) yield false;
@@ -926,8 +920,7 @@ final class ExpressionEvaluator {
             }
             case "attribute_type" -> {
                 if (func.args().size() < 2) yield false;
-                String attrPath = resolveAttributePath(func.args().get(0), exprAttrNames);
-                JsonNode attrVal = item != null ? resolveNestedAttribute(item, attrPath) : null;
+                JsonNode attrVal = resolveAttributeValue(func.args().get(0), item, exprAttrNames, exprAttrValues);
                 JsonNode typeNode = resolveAttributeValue(func.args().get(1), item, exprAttrNames, exprAttrValues);
                 if (attrVal == null || typeNode == null) yield false;
                 String typeCode = typeNode.has("S") ? JsonNodes.asText(typeNode.get("S")) : JsonNodes.asText(typeNode);
@@ -939,9 +932,7 @@ final class ExpressionEvaluator {
 
     private static boolean evaluateContains(Operand pathOperand, Operand searchOperand,
                                              JsonNode item, JsonNode exprAttrNames, JsonNode exprAttrValues) {
-        if (item == null) return false;
-        String path = resolveAttributePath(pathOperand, exprAttrNames);
-        JsonNode attrNode = resolveNestedAttribute(item, path);
+        JsonNode attrNode = resolveAttributeValue(pathOperand, item, exprAttrNames, exprAttrValues);
         if (attrNode == null) return false;
 
         JsonNode searchAttrValue = resolveAttributeValue(searchOperand, item, exprAttrNames, exprAttrValues);
@@ -997,49 +988,16 @@ final class ExpressionEvaluator {
     // ── Operand resolution ──
 
     /**
-     * Resolves an operand to a scalar string value (for comparisons and BETWEEN).
-     */
-    private static String resolveScalar(Operand operand, JsonNode item,
-                                         JsonNode exprAttrNames, JsonNode exprAttrValues) {
-        return switch (operand) {
-            case PlaceholderOperand p -> {
-                if (exprAttrValues != null) {
-                    yield extractScalarValue(exprAttrValues.get(p.name()));
-                }
-                yield null;
-            }
-            case PathOperand path -> {
-                String resolvedPath = resolvePathString(path, exprAttrNames);
-                JsonNode attrNode = item != null ? resolveNestedAttribute(item, resolvedPath) : null;
-                yield extractScalarValue(attrNode);
-            }
-            case FunctionOperand func -> {
-                // size() returns a number
-                if ("size".equalsIgnoreCase(func.functionName()) && !func.args().isEmpty()) {
-                    String path = resolveAttributePath(func.args().getFirst(), exprAttrNames);
-                    JsonNode attrNode = item != null ? resolveNestedAttribute(item, path) : null;
-                    yield attrNode != null ? String.valueOf(computeSize(attrNode)) : null;
-                }
-                yield null;
-            }
-        };
-    }
-
-    /**
-     * Resolves an operand to its raw DynamoDB attribute value node (for IN and contains).
+     * Resolves an operand to its raw DynamoDB attribute value node.
      */
     private static JsonNode resolveAttributeValue(Operand operand, JsonNode item,
                                                     JsonNode exprAttrNames, JsonNode exprAttrValues) {
         return switch (operand) {
             case PlaceholderOperand p -> exprAttrValues != null ? exprAttrValues.get(p.name()) : null;
-            case PathOperand path -> {
-                String resolvedPath = resolvePathString(path, exprAttrNames);
-                yield item != null ? resolveNestedAttribute(item, resolvedPath) : null;
-            }
+            case PathOperand path -> resolvePath(path, item, exprAttrNames);
             case FunctionOperand func -> {
                 if ("size".equalsIgnoreCase(func.functionName()) && !func.args().isEmpty()) {
-                    String path = resolveAttributePath(func.args().getFirst(), exprAttrNames);
-                    JsonNode attrNode = item != null ? resolveNestedAttribute(item, path) : null;
+                    JsonNode attrNode = resolveAttributeValue(func.args().getFirst(), item, exprAttrNames, exprAttrValues);
                     if (attrNode != null) {
                         ObjectNode numNode = JsonNodeFactory.instance.objectNode();
                         numNode.put("N", String.valueOf(computeSize(attrNode)));
@@ -1053,30 +1011,37 @@ final class ExpressionEvaluator {
 
     // ── Attribute path resolution ──
 
-    private static String resolveAttributePath(Operand operand, JsonNode exprAttrNames) {
-        if (operand instanceof PathOperand path) {
-            return resolvePathString(path, exprAttrNames);
-        }
-        return operand.toString();
-    }
-
-    private static String resolvePathString(PathOperand path, JsonNode exprAttrNames) {
-        StringBuilder sb = new StringBuilder();
+    private static JsonNode resolvePath(PathOperand path, JsonNode item, JsonNode exprAttrNames) {
+        JsonNode current = null;
         for (int i = 0; i < path.segments().size(); i++) {
             String segment = path.segments().get(i);
-            if (segment.startsWith("[")) {
-                // List index: append directly without preceding dot
-                sb.append(segment);
-            } else {
-                if (i > 0) sb.append(".");
-                String resolved = resolveAttributeName(segment, exprAttrNames);
-                if (segment.startsWith("#") && resolved != null) {
-                    resolved = resolved.replace(".", DOT_ESCAPE);
-                }
-                sb.append(resolved);
+            boolean index = isListIndex(segment);
+            JsonNode parent = i == 0 ? item : current.get(index ? "L" : "M");
+            if (parent == null) {
+                return null;
+            }
+            current = index
+                    ? parent.get(Integer.parseInt(segment.substring(1, segment.length() - 1)))
+                    : parent.get(resolveAttributeName(segment, exprAttrNames));
+            if (current == null) {
+                return null;
             }
         }
-        return sb.toString();
+        return current;
+    }
+
+    private static boolean samePath(PathOperand a, PathOperand b, JsonNode exprAttrNames) {
+        return a.segments().size() == b.segments().size()
+                && IntStream.range(0, a.segments().size()).allMatch(i -> {
+                    String left = a.segments().get(i);
+                    String right = b.segments().get(i);
+                    return isListIndex(left) == isListIndex(right)
+                            && resolveAttributeName(left, exprAttrNames).equals(resolveAttributeName(right, exprAttrNames));
+                });
+    }
+
+    private static boolean isListIndex(String segment) {
+        return segment.startsWith("[");
     }
 
     // ── Helpers (self-contained, replicated from DynamoDbService) ──
@@ -1098,55 +1063,6 @@ final class ExpressionEvaluator {
         if (attrValue.has("B")) return JsonNodes.asText(attrValue.get("B"));
         if (attrValue.has("BOOL")) return JsonNodes.asText(attrValue.get("BOOL"));
         return JsonNodes.asText(attrValue);
-    }
-
-    // Tokenizes a resolved path string (e.g. "a.b[0].c") into segments.
-    // Each segment is either a plain attribute name or a "[n]" list index string.
-    private static List<String> parsePathSegments(String path) {
-        ArrayList<String> segs = new ArrayList<>();
-        for (String dotPart : path.split("\\.")) {
-            dotPart = dotPart.replace(DOT_ESCAPE, ".");
-            int brk = dotPart.indexOf('[');
-            if (brk < 0) {
-                if (!dotPart.isEmpty()) segs.add(dotPart);
-            } else {
-                if (brk > 0) segs.add(dotPart.substring(0, brk));
-                String rest = dotPart.substring(brk);
-                int p = 0;
-                while (p < rest.length() && rest.charAt(p) == '[') {
-                    int close = rest.indexOf(']', p);
-                    if (close < 0) break;
-                    segs.add(rest.substring(p, close + 1)); // "[n]"
-                    p = close + 1;
-                }
-            }
-        }
-        return segs;
-    }
-
-    private static JsonNode resolveNestedAttribute(JsonNode item, String path) {
-        List<String> segments = parsePathSegments(path);
-        JsonNode current = item;
-        for (int i = 0; i < segments.size(); i++) {
-            if (current == null) return null;
-            String segment = segments.get(i);
-            if (LIST_INDEX_SEGMENT.matcher(segment).matches()) {
-                // List index navigation
-                int idx = Integer.parseInt(segment.substring(1, segment.length() - 1));
-                JsonNode listNode = current.has("L") ? current.get("L") : (current.isArray() ? current : null);
-                if (listNode == null || !listNode.isArray() || idx >= listNode.size()) return null;
-                current = listNode.get(idx);
-            } else if (i == 0) {
-                current = current.get(segment);
-            } else {
-                if (current.has("M")) {
-                    current = current.get("M").get(segment);
-                } else {
-                    current = current.get(segment);
-                }
-            }
-        }
-        return current;
     }
 
     static boolean attributeValuesEqual(JsonNode a, JsonNode b) {

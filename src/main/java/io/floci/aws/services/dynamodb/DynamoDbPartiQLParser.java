@@ -268,8 +268,8 @@ public class DynamoDbPartiQLParser {
 
             default Stream<String> attributes() {
                 return Stream.concat(Stream.of(path().root()), operands().stream()
-                        .filter(operand -> operand instanceof PVal.Attribute)
-                        .map(operand -> ((PVal.Attribute) operand).path().root()));
+                        .flatMap(operand -> operand instanceof PVal.Attribute attribute
+                                ? Stream.of(attribute.path().root()) : Stream.empty()));
             }
         }
 

@@ -60,7 +60,8 @@ class DynamoDbPartiQLNameOperandIntegrationTest {
             {"pk": {"S": "p"}, "sk": {"S": "r1"}, "a": {"S": "x"}, "b": {"S": "x"}, "c": {"S": "y"},
              "n": {"N": "1"}, "n2": {"N": "1"}, "m": {"N": "2"}, "g": {"S": "g"}, "gs": {"S": "1"},
              "samepk": {"S": "p"}, "samesk": {"S": "r1"}, "size": {"S": "x"}, "b c": {"S": "x"},
-             "map": {"M": {"x": {"S": "x"}}}, "l": {"L": [{"S": "x"}, {"N": "1"}]}}
+             "map": {"M": {"x": {"S": "x"}}}, "l": {"L": [{"S": "x"}, {"N": "1"}]},
+             "t": {"BOOL": true}, "t2": {"BOOL": true}, "ten": {"S": "10"}, "l[0]": {"S": "y"}}
             """);
         put("""
             {"pk": {"S": "p"}, "sk": {"S": "r2"}, "a": {"S": "x"}, "b": {"S": "y"}, "c": {"S": "w"},
@@ -105,7 +106,24 @@ class DynamoDbPartiQLNameOperandIntegrationTest {
         size(a) = n | p/r1
         NOT a = b | p/r2 p/r3 q/r1
         """)
-    void comparesTwoAttributes(String where, String rows) throws Exception {
+    void comparesTwoAttributes(String where, String rows) {
+        assertEquals(page(rows, "2"), answer(select(where), 0));
+    }
+
+    @ParameterizedTest
+    @CsvSource(delimiter = '|', quoteCharacter = '`', textBlock = """
+        t <= t2 | -
+        t BETWEEN t2 AND t2 | -
+        begins_with(ten, n) | -
+        a >= b.S | -
+        a BETWEEN b.S AND c | -
+        begins_with(a, b.S) | -
+        a = l.L[0] | -
+        a = "l[0]" | -
+        c = "l[0]" | p/r1
+        contains("l[0]", l[0]) | -
+        """)
+    void matchesOnlyTheTypesAndPathsOfTheItem(String where, String rows) {
         assertEquals(page(rows, "2"), answer(select(where), 0));
     }
 
@@ -123,7 +141,7 @@ class DynamoDbPartiQLNameOperandIntegrationTest {
         pk = 'p' AND sk IN ['r9', samesk] AND sk <> 'z' | p/r1 | 2
         pk = 'p' AND sk IN [samesk, 'r2', 'r3'] | p/r2 p/r3 | 1
         """)
-    void readsTheTableByTheLiteralsOfAKeyCondition(String where, String rows, String units) throws Exception {
+    void readsTheTableByTheLiteralsOfAKeyCondition(String where, String rows, String units) {
         assertEquals(page(rows, units), answer(select(where), 0));
     }
 
@@ -135,7 +153,7 @@ class DynamoDbPartiQLNameOperandIntegrationTest {
         pk = 'p' AND NOT sk IN [samesk] | p/r2 p/r3
         pk = 'p' AND pk < samesk | p/r1 p/r2
         """)
-    void scansForATestNoKeyConditionHolds(String where, String rows) throws Exception {
+    void scansForATestNoKeyConditionHolds(String where, String rows) {
         assertEquals(page(rows, "2"), answer(select(where), 0));
     }
 
@@ -152,7 +170,7 @@ class DynamoDbPartiQLNameOperandIntegrationTest {
         pk = 'p' AND sk = "r1" | sk
         pk = 'p' AND sk = samesk AND pk = samepk | sk
         """)
-    void refusesAKeyInTheFilterOfAKeyRead(String where, String key) throws Exception {
+    void refusesAKeyInTheFilterOfAKeyRead(String where, String key) {
         assertEquals(FILTER_KEY + key, answer(select(where), 0));
     }
 
@@ -162,7 +180,7 @@ class DynamoDbPartiQLNameOperandIntegrationTest {
         pk = 'p' AND (sk = 'r1' OR samesk = sk)
         pk = 'p' AND (a = b OR pk = samesk)
         """)
-    void splitsAnOrThatTestsAKey(String where) throws Exception {
+    void splitsAnOrThatTestsAKey(String where) {
         assertEquals("Overlapping conditions with range keys are not supported in where clause",
                 answer(select(where), 0));
     }
@@ -172,7 +190,7 @@ class DynamoDbPartiQLNameOperandIntegrationTest {
         (pk = 'p' AND a = b) OR (pk = 'q' AND samesk = sk) | 1 | [p/r1] 0.5 ; [] 0.5 ; [] 0.5 ; [] 0.5 ; Filter Expression can only contain non-primary key attributes: Primary key attribute: sk
         (pk = 'p' AND a = b) OR (pk = 'q' AND samesk = sk) | 2 | [p/r1] 0.5 ; [] 0.5 ; Filter Expression can only contain non-primary key attributes: Primary key attribute: sk
         """)
-    void refusesABranchAfterTheGoodOnes(String where, int limit, String pages) throws Exception {
+    void refusesABranchAfterTheGoodOnes(String where, int limit, String pages) {
         assertEquals(pages, answer(select(where), limit));
     }
 
@@ -187,7 +205,7 @@ class DynamoDbPartiQLNameOperandIntegrationTest {
         n BETWEEN n AND m | BETWEEN | [n]
         a IN [a] | IN | [a]
         """)
-    void refusesAPathComparedWithItself(String where, String operator, String path) throws Exception {
+    void refusesAPathComparedWithItself(String where, String operator, String path) {
         assertEquals("The first operand must be distinct from the remaining operands for this operator or "
                 + "function; operator: " + operator + ", first operand: " + path, answer(select(where), 0));
     }
@@ -198,7 +216,7 @@ class DynamoDbPartiQLNameOperandIntegrationTest {
         a = a AND n < true | The first operand must be distinct from the remaining operands for this operator or function; operator: =, first operand: [a]
         n < true AND a = a | Incorrect operand type for operator or function; operator or function: <, operand type: BOOL
         """)
-    void reportsTheFirstErrorInWrittenOrder(String where, String message) throws Exception {
+    void reportsTheFirstErrorInWrittenOrder(String where, String message) {
         assertEquals(message, answer(select(where), 0));
     }
 
@@ -221,7 +239,7 @@ class DynamoDbPartiQLNameOperandIntegrationTest {
         a IN [a, "#z"] | An expression attribute name used in the document path is not defined; attribute name: #z
         a BETWEEN "#z" AND true | An expression attribute name used in the document path is not defined; attribute name: #z
         """)
-    void refusesNamesThatAreNoAttribute(String where, String message) throws Exception {
+    void refusesNamesThatAreNoAttribute(String where, String message) {
         String statement = select(where);
         int star = statement.indexOf('*', statement.indexOf("WHERE"));
         String expected = message.endsWith(" at") ? message + " 1:" + (star + 1) + ":1" : message;
@@ -241,7 +259,7 @@ class DynamoDbPartiQLNameOperandIntegrationTest {
         lkeys | pk = 'p' AND n = a | Filter Expression can only contain non-primary key attributes: Primary key attribute: n
         lkeys | pk = 'p' AND m > n | Filter Expression can only contain non-primary key attributes: Primary key attribute: n
         """)
-    void seesOnlyTheIndexAttributes(String index, String where, String expected) throws Exception {
+    void seesOnlyTheIndexAttributes(String index, String where, String expected) {
         assertEquals(expected, answer("SELECT * FROM " + FROM + ".\"" + index + "\" WHERE " + where, 0));
     }
 
@@ -266,7 +284,7 @@ class DynamoDbPartiQLNameOperandIntegrationTest {
         pk IN ['p', samepk] AND sk = 'r3' | BATCH_SELECT | ["p/r3"]
         pk IN ['p', samepk] AND sk = 'r3' | TX_SELECT | ["p/r3"]
         """)
-    void needsALiteralForTheKeyOfAWrite(String where, String verb, String expected) throws Exception {
+    void needsALiteralForTheKeyOfAWrite(String where, String verb, String expected) {
         String update = "UPDATE " + FROM + " SET z = 1 WHERE " + where;
         String exists = "EXISTS(" + select(where) + ") ;; UPDATE " + FROM + " SET z = 1 WHERE pk = 'q' AND sk = 'r1'";
         String actual = switch (verb) {
@@ -289,7 +307,7 @@ class DynamoDbPartiQLNameOperandIntegrationTest {
         return "[" + rows.replace("-", "") + "] " + units;
     }
 
-    private static String answer(String statement, int limit) throws Exception {
+    private static String answer(String statement, int limit) {
         List<String> pages = new ArrayList<>();
         String token = null;
         do {
@@ -318,15 +336,15 @@ class DynamoDbPartiQLNameOperandIntegrationTest {
         return String.join(" ; ", pages);
     }
 
-    private static String batch(String statement) throws Exception {
+    private static String batch(String statement) {
         return statements("BatchExecuteStatement", "Statements", statement);
     }
 
-    private static String transaction(String statements) throws Exception {
+    private static String transaction(String statements) {
         return statements("ExecuteTransaction", "TransactStatements", statements);
     }
 
-    private static String statements(String action, String member, String statements) throws Exception {
+    private static String statements(String action, String member, String statements) {
         ArrayNode members = MAPPER.createArrayNode();
         for (String statement : statements.split(" ;; ")) {
             members.add(MAPPER.createObjectNode().put("Statement", statement));
