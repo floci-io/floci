@@ -81,6 +81,106 @@
     "UpdateSystemTableConfiguration": "UpdateSystemTableConfigurationInput",
     "UpdateWorkGroup": "UpdateWorkGroupInput"
   },
+  "query": {
+    "DeleteDataCatalog": [
+      "DeleteCatalogOnly"
+    ],
+    "DeleteWorkGroup": [
+      "RecursiveDeleteOption"
+    ],
+    "GetDataCatalog": [
+      "WorkGroup"
+    ],
+    "GetDatabase": [
+      "WorkGroup"
+    ],
+    "GetQueryResults": [
+      "NextToken",
+      "MaxResults",
+      "QueryResultType"
+    ],
+    "GetTableMetadata": [
+      "WorkGroup"
+    ],
+    "ListApplicationDPUSizes": [
+      "MaxResults",
+      "NextToken"
+    ],
+    "ListCalculationExecutions": [
+      "StateFilter",
+      "MaxResults",
+      "NextToken"
+    ],
+    "ListCapacityReservations": [
+      "NextToken",
+      "MaxResults"
+    ],
+    "ListDataCatalogs": [
+      "NextToken",
+      "MaxResults",
+      "WorkGroup"
+    ],
+    "ListDatabases": [
+      "NextToken",
+      "MaxResults",
+      "WorkGroup",
+      "AttributesToGet"
+    ],
+    "ListEngineVersions": [
+      "NextToken",
+      "MaxResults"
+    ],
+    "ListExecutors": [
+      "ExecutorStateFilter",
+      "MaxResults",
+      "NextToken"
+    ],
+    "ListNamedQueries": [
+      "NextToken",
+      "MaxResults",
+      "WorkGroup"
+    ],
+    "ListNotebookSessions": [
+      "MaxResults",
+      "NextToken"
+    ],
+    "ListPreparedStatements": [
+      "NextToken",
+      "MaxResults"
+    ],
+    "ListQueryExecutions": [
+      "NextToken",
+      "MaxResults",
+      "WorkGroup"
+    ],
+    "ListSessions": [
+      "StateFilter",
+      "MaxResults",
+      "NextToken"
+    ],
+    "ListSystemTableStatuses": [
+      "NextToken",
+      "MaxResults"
+    ],
+    "ListTableMetadata": [
+      "Expression",
+      "NextToken",
+      "MaxResults",
+      "WorkGroup",
+      "AttributesToGet"
+    ],
+    "ListTagsForResource": [
+      "NextToken",
+      "MaxResults"
+    ],
+    "ListWorkGroups": [
+      "NextToken",
+      "MaxResults"
+    ],
+    "UntagResource": [
+      "TagKeys"
+    ]
+  },
   "shapes": {
     "AclConfiguration": {
       "type": "structure",
