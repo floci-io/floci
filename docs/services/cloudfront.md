@@ -523,8 +523,33 @@ These operations store what they are given and return it, so code that manages t
   behavior that references one forwards what its settings select. The four Amplify-only managed
   cache policies (`Amplify-Default`, `Amplify-DefaultNoCookies`, `Amplify-ImageOptimization` and
   `Amplify-StaticContent`) are not modeled: a behavior that references one forwards nothing.
-- In-process S3 origins do not apply forwarding settings: viewer query strings, cookies and headers
-  do not change the S3 read, apart from the viewer's `Range` and `If-Range` on a GET or HEAD.
+- Except for the presigned requests below, in-process S3 origins do not apply forwarding settings:
+  viewer query strings, cookies and headers do not change the S3 read, apart from the viewer's
+  `Range` and `If-Range` on a GET or HEAD.
+- A request to an S3 origin, of any method but `OPTIONS`, whose forwarded query string carries a
+  SigV4 presigned-URL parameter that S3 reads as a presign (`X-Amz-Algorithm`, `X-Amz-Credential` or
+  `X-Amz-Signature`) is sent to Floci's S3 with the origin's domain name as `Host`, carrying the
+  headers the behavior forwards. A write is sent on only when the query carries every parameter a
+  presigned URL needs (`X-Amz-Algorithm`, `X-Amz-Credential`, `X-Amz-Date`, `X-Amz-Expires`,
+  `X-Amz-SignedHeaders` and a nonblank `X-Amz-Signature`); otherwise it is an unsigned write, refused
+  with 403. S3 then answers the request as it answers the same request sent to the bucket: it refuses
+  an expired URL, verifies the signature against that host when `floci.auth.validate-signatures` or
+  `floci.services.s3.enforce-auth` is on (so a tampered URL is refused), and applies conditional
+  headers such as `If-None-Match` and a read's `Range`. So a URL presigned for
+  `<bucket>.s3.<region>.amazonaws.com` can be sent to the distribution, as on AWS. With neither
+  setting on, Floci's S3 verifies no signature, so a presigned write through a distribution is no
+  more checked than one sent to the bucket. The behavior has to forward the query string and the
+  signed headers, for example with the managed `AllViewerExceptHostHeader` origin request policy.
+  Forwarded `X-Forwarded-Host`, `Forwarded`, `X-Forwarded-Port` and `X-Forwarded-Proto` are dropped,
+  since S3 routes on `Host` alone. Under a behavior that forwards no query string, S3 sees no
+  presigned URL, as on AWS: a write is refused with 403 and a read is served as an anonymous one.
+  Floci answers 502 without sending the request on when the behavior forwards the viewer's `Host`,
+  which names the distribution rather than the bucket, or when the origin's domain name is not a
+  virtual-hosted S3 REST endpoint (a bare bucket name or a website endpoint), which names no host S3
+  could verify the signature against. CloudFront verifies no SigV4 signature itself, so
+  `floci.auth.validate-signatures` does not check a viewer request's presigned query, and a browser
+  preflight to a presigned URL is answered from the bucket's CORS rules. A viewer `Authorization`
+  header is still verified, since OAC `no-override` reads take their principal from it.
 - Origin responses are streamed to the viewer, from in-process S3 origins and custom origins alike,
   so a large object is never held in memory. A custom origin's `Content-Length` is passed on, and a
   response it sends chunked stays chunked. Floci does not cache, so it serves objects larger than
@@ -945,6 +970,7 @@ signatures must still return 403. Verify those cases through the proxy after con
 - CloudFormation provisioning of custom `AWS::CloudFront::ResponseHeadersPolicy` resources
   (literal custom or managed policy IDs are supported on distributions)
 - Persistent edge caching and global CDN propagation
-- Forwarding POST, PUT, PATCH and DELETE to S3 origins. AWS passes them to S3, which evaluates them
-  against the bucket policy (OAC supports `PUT` and `DELETE`); Floci's in-process S3 origin answers
-  them with 403 `Access Denied`, as S3 does for a request that holds no write grant.
+- Forwarding POST, PUT, PATCH and DELETE without a presigned query to S3 origins. AWS passes them to
+  S3, which evaluates them against the bucket policy (OAC supports `PUT` and `DELETE`); Floci's
+  in-process S3 origin answers them with 403 `Access Denied`, as S3 does for a request that holds no
+  write grant. A presigned request is forwarded: see the S3 origin notes above.
