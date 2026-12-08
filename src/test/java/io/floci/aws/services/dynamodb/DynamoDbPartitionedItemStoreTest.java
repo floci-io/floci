@@ -143,6 +143,43 @@ class DynamoDbPartitionedItemStoreTest {
     }
 
     @Test
+    void itemsOfATableWithANumberSortKeyStoredUnderOlderKeysAreReadUpdatedAndDeletedAfterALoad() {
+        service.createTable("Series", List.of(new KeySchemaElement("id", "HASH"), new KeySchemaElement("n", "RANGE")),
+                List.of(new AttributeDefinition("id", "S"), new AttributeDefinition("n", "N")), 5L, 5L, REGION);
+        AccountAwareStorageBackend<Map<String, JsonNode>> itemStore = openItemStore();
+        itemStore.put(REGION + "::Series", Map.of(
+                "s#-3.5", seriesItem("-3.5", "old"),
+                "s#10", seriesItem("10", "old"),
+                "s#100", seriesItem("100", "old")));
+        DynamoDbService loaded = new DynamoDbService(tableStore, itemStore, resolver);
+
+        assertEquals("old", value(loaded.getItem("Series", seriesKey("-3.5"), REGION)));
+        loaded.updateItem("Series", seriesKey("10"), null, "SET v = :v", null,
+                mapper.createObjectNode().set(":v", attribute("new")), "NONE", REGION);
+        loaded.deleteItem("Series", seriesKey("100"), REGION);
+
+        DynamoDbService restarted = restart();
+        assertEquals("old", value(restarted.getItem("Series", seriesKey("-3.5"), REGION)));
+        assertEquals("new", value(restarted.getItem("Series", seriesKey("10"), REGION)));
+        assertNull(restarted.getItem("Series", seriesKey("100"), REGION));
+        assertEquals(2, restarted.scan("Series", null, null, null, null, null, null, REGION).items().size());
+    }
+
+    @Test
+    void aStoreHoldingAnItemWithABinaryKeyThatIsNotBase64StillLoads() {
+        service.createTable("Blobs", List.of(new KeySchemaElement("id", "HASH")),
+                List.of(new AttributeDefinition("id", "B")), 5L, 5L, REGION);
+        AccountAwareStorageBackend<Map<String, JsonNode>> itemStore = openItemStore();
+        ObjectNode stored = mapper.createObjectNode();
+        stored.set("id", mapper.createObjectNode().put("B", "!!!"));
+        itemStore.put(REGION + "::Blobs", Map.of("!!!", stored));
+
+        DynamoDbService loaded = new DynamoDbService(tableStore, itemStore, resolver);
+
+        assertEquals(1, loaded.scan("Blobs", null, null, null, null, null, null, REGION).items().size());
+    }
+
+    @Test
     void deletingATableRemovesItsFile() throws Exception {
         service.putItem("Nodes", item("node-1", "beat-1"), REGION);
         assertTrue(Files.exists(tableFile("Nodes")));
@@ -374,6 +411,18 @@ class DynamoDbPartitionedItemStoreTest {
 
     private ObjectNode item(String id, String value) {
         ObjectNode item = key(id);
+        item.set("v", attribute(value));
+        return item;
+    }
+
+    private ObjectNode seriesKey(String n) {
+        ObjectNode key = key("s");
+        key.set("n", mapper.createObjectNode().put("N", n));
+        return key;
+    }
+
+    private ObjectNode seriesItem(String n, String value) {
+        ObjectNode item = seriesKey(n);
         item.set("v", attribute(value));
         return item;
     }

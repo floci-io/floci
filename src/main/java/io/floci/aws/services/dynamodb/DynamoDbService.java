@@ -71,6 +71,7 @@ import java.util.Collections;
 import java.util.Comparator;
 import java.util.HashMap;
 import java.util.HashSet;
+import java.util.HexFormat;
 import java.util.Iterator;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
@@ -385,8 +386,9 @@ public class DynamoDbService {
     private void rekeyPointInTimeChanges(Map<String, TableDefinition> persistedTables) {
         persistedTables.forEach((scopedKey, table) -> {
             ConcurrentSkipListMap<String, JsonNode> items = itemsByTable.get(scopedKey);
-            pointInTimeRecovery.rekey(scopedKey, items == null ? Set.of() : items.keySet(),
-                    oldItem -> buildItemKeyFromNode(oldItem, table.getPartitionKeyName(), table.getSortKeyName()));
+            pointInTimeRecovery.rekey(scopedKey, items == null ? List.of() : items.values(),
+                    item -> buildItemKeyFromNode(item, table.getPartitionKeyName(), table.getSortKeyName()),
+                    item -> olderItemKey(item, table.getPartitionKeyName(), table.getSortKeyName()));
         });
     }
 
@@ -1881,8 +1883,9 @@ public class DynamoDbService {
         }
 
         Comparator<JsonNode> order = itemOrder(table, accessPath);
-        DynamoDbScanRows rows = new DynamoDbScanRows(items, accessPath, order, segmentStart, segmentEnd,
-                exclusiveStartKey);
+        Iterator<DynamoDbScanRows.Row> rows = DynamoDbScanRows.of(items, accessPath, order, segmentStart, segmentEnd,
+                exclusiveStartKey, exclusiveStartKey == null ? null
+                        : buildItemKeyFromNode(exclusiveStartKey, table.getPartitionKeyName(), table.getSortKeyName()));
         Map<Integer, Long> bytesByPartition = new HashMap<>();
 
         // Parsed when the first item is evaluated, so a scan that evaluates no item doesn't read it.
@@ -1931,10 +1934,10 @@ public class DynamoDbService {
             if ((limit != null && limit > 0 && totalScanned >= limit) || MAX_RESPONSE_BYTES <= accSize) {
                 stoppedHash = row.hash();
                 boolean segmentEnded = !rows.hasNext() && segmentIndex < segmentCount - 1
-                        && new DynamoDbScanRows(items, accessPath, order,
+                        && DynamoDbScanRows.of(items, accessPath, order,
                                 DynamoDbKeyHash.rangeStart(segmentIndex + 1, segmentCount),
                                 DynamoDbKeyHash.rangeEnd(DynamoDbKeyHash.rangeOf(stoppedHash, partitions), partitions),
-                                null).hasNext();
+                                null, null).hasNext();
                 if (!segmentEnded) {
                     lastEvaluatedKey = buildKeyNode(table, item, accessPath);
                 }
@@ -4915,9 +4918,9 @@ public class DynamoDbService {
             throw missingKeyException(surface);
         }
         validateKeyAttributeValue(table, pkAttr, pkName, surface);
+        DynamoDbAttributeValueValidator.requireBase64(pkAttr);
         validateKeySize(pkAttr, true);
 
-        String pk = DynamoDbKeyHash.hex(item, List.of(pkName)) + encodeKeySegment(extractScalarValue(pkAttr));
         String skName = table.getSortKeyName();
         if (skName != null) {
             JsonNode skAttr = item.get(skName);
@@ -4925,10 +4928,20 @@ public class DynamoDbService {
                 throw missingKeyException(surface);
             }
             validateKeyAttributeValue(table, skAttr, skName, surface);
+            DynamoDbAttributeValueValidator.requireBase64(skAttr);
             validateKeySize(skAttr, false);
-            return pk + "#" + encodeKeySegment(extractScalarValue(skAttr));
         }
-        return pk;
+        return itemKey(item, pkName, skName);
+    }
+
+    private String partitionKeyPrefix(JsonNode item, String pkName) {
+        return DynamoDbKeyHash.hex(item, List.of(pkName)) + encodeKeySegment(extractScalarValue(item.get(pkName)));
+    }
+
+    private String itemKey(JsonNode item, String pkName, String skName) {
+        String key = partitionKeyPrefix(item, pkName);
+        JsonNode skAttr = skName == null ? null : item.get(skName);
+        return skAttr == null ? key : key + "#" + HexFormat.of().formatHex(DynamoDbKeyHash.bytesOf(skAttr));
     }
 
     // '#' separates composite key segments in the in-memory map. Escape it and the escape
@@ -5110,26 +5123,13 @@ public class DynamoDbService {
         return DynamoDbKeyValueErrors.emptyIndexKeyValue(type, indexName, attrName);
     }
 
-    private String buildItemKeyFromNode(JsonNode item, String pkName, String skName) {
-        return buildItemKeyFromNode(item, pkName, skName == null ? List.of() : List.of(skName));
+    private String olderItemKey(JsonNode item, String pkName, String skName) {
+        String key = encodeKeySegment(extractScalarValue(item.get(pkName)));
+        return skName == null ? key : key + "#" + encodeKeySegment(extractScalarValue(item.get(skName)));
     }
 
-    // Builds a cursor-matching string from the partition key plus every sort-key component in
-    // key-schema order. A composite (multi-RANGE) index cursor must incorporate all components,
-    // otherwise rows sharing the first RANGE value collapse to the same key and pagination can
-    // skip or duplicate items. See floci-io/floci#1675.
-    private String buildItemKeyFromNode(JsonNode item, String pkName, List<String> skNames) {
-        JsonNode pkAttr = item.get(pkName);
-        if (pkAttr == null) return "";
-        StringBuilder key = new StringBuilder(DynamoDbKeyHash.hex(item, List.of(pkName)))
-                .append(encodeKeySegment(extractScalarValue(pkAttr)));
-        for (String skName : skNames) {
-            JsonNode skAttr = item.get(skName);
-            if (skAttr != null) {
-                key.append("#").append(encodeKeySegment(extractScalarValue(skAttr)));
-            }
-        }
-        return key.toString();
+    private String buildItemKeyFromNode(JsonNode item, String pkName, String skName) {
+        return item.get(pkName) == null ? "" : itemKey(item, pkName, skName);
     }
 
     // Emits a LastEvaluatedKey carrying every key attribute of the access path, partition keys first,
@@ -5284,8 +5284,8 @@ public class DynamoDbService {
             return items.values();
         }
         String pkName = accessPath.partitionKeyName();
-        String encodedPk = DynamoDbKeyHash.hex(JsonNodeFactory.instance.objectNode().set(pkName, partitionKeyValue),
-                List.of(pkName)) + encodeKeySegment(extractScalarValue(partitionKeyValue));
+        String encodedPk = partitionKeyPrefix(JsonNodeFactory.instance.objectNode().set(pkName, partitionKeyValue),
+                pkName);
         if (accessPath.sortKeyName() == null) {
             return items.subMap(encodedPk, true, encodedPk, true).values();
         }

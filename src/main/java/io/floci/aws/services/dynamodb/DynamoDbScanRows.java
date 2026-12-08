@@ -27,17 +27,27 @@ final class DynamoDbScanRows implements Iterator<DynamoDbScanRows.Row> {
     private final String startHash;
     private final Deque<Row> ready = new ArrayDeque<>();
 
-    DynamoDbScanRows(ConcurrentSkipListMap<String, JsonNode> items, DynamoDbAccessPath accessPath,
-                     Comparator<JsonNode> order, String firstHash, String lastHash, JsonNode exclusiveStartKey) {
+    private DynamoDbScanRows(Iterator<Map.Entry<String, List<JsonNode>>> partitions, DynamoDbAccessPath accessPath,
+                             Comparator<JsonNode> order, JsonNode exclusiveStartKey, String startHash) {
+        this.partitions = partitions;
+        this.indexKeys = List.copyOf(accessPath.keyAttributeNames());
         this.order = order;
         this.exclusiveStartKey = exclusiveStartKey;
-        this.startHash = exclusiveStartKey == null
+        this.startHash = startHash;
+    }
+
+    static Iterator<Row> of(ConcurrentSkipListMap<String, JsonNode> items, DynamoDbAccessPath accessPath,
+                            Comparator<JsonNode> order, String firstHash, String lastHash,
+                            JsonNode exclusiveStartKey, String startItemKey) {
+        if (!accessPath.isIndex()) {
+            return walkedInItemKeyOrder(items, startItemKey == null ? firstHash : startItemKey, lastHash);
+        }
+        String startHash = exclusiveStartKey == null
                 ? null : DynamoDbKeyHash.hex(exclusiveStartKey, accessPath.partitionKeyNames());
-        this.indexKeys = accessPath.isIndex() ? List.copyOf(accessPath.keyAttributeNames()) : List.of();
-        String from = startHash != null && firstHash.compareTo(startHash) < 0 ? startHash : firstHash;
-        this.partitions = accessPath.isGlobalSecondaryIndex()
-                ? groupedByHash(items, accessPath, from, lastHash)
-                : walkedInKeyOrder(items, from, lastHash);
+        String from = startHash == null ? firstHash : startHash;
+        return new DynamoDbScanRows(accessPath.isGlobalSecondaryIndex()
+                ? groupedByHash(items, accessPath, from, lastHash) : walkedInKeyOrder(items, from, lastHash),
+                accessPath, order, exclusiveStartKey, startHash);
     }
 
     @Override
@@ -77,6 +87,29 @@ final class DynamoDbScanRows implements Iterator<DynamoDbScanRows.Row> {
             throw new NoSuchElementException();
         }
         return ready.poll();
+    }
+
+    private static Iterator<Row> walkedInItemKeyOrder(ConcurrentSkipListMap<String, JsonNode> items,
+                                                      String after, String lastHash) {
+        Iterator<Map.Entry<String, JsonNode>> entries = items.tailMap(after, false).entrySet().iterator();
+        return new Iterator<>() {
+            private Map.Entry<String, JsonNode> pending = entries.hasNext() ? entries.next() : null;
+
+            @Override
+            public boolean hasNext() {
+                return pending != null && hashOf(pending).compareTo(lastHash) <= 0;
+            }
+
+            @Override
+            public Row next() {
+                if (!hasNext()) {
+                    throw new NoSuchElementException();
+                }
+                Row row = new Row(hashOf(pending), pending.getValue());
+                pending = entries.hasNext() ? entries.next() : null;
+                return row;
+            }
+        };
     }
 
     // The item map keys start with the hash, so one partition after the other is read as the walk goes on.

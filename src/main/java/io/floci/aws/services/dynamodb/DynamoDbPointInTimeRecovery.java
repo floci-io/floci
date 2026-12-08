@@ -81,30 +81,31 @@ final class DynamoDbPointInTimeRecovery {
         changesByTable.clear();
     }
 
-    /**
-     * Gives each change the current key of its item, for a log stored under keys without the hash prefix.
-     * A change that already has a current key is not in the map and stays, so it is safe at each start.
-     */
-    void rekey(String scopedKey, Collection<String> liveItemKeys, Function<JsonNode, String> keyOf) {
+    /** Gives each change stored with an older item key form the current key of its item. */
+    void rekey(String scopedKey, Collection<JsonNode> liveItems, Function<JsonNode, String> currentKeyOf,
+               Function<JsonNode, String> oldKeyOf) {
         Changes changes = changesByTable.get(scopedKey);
         if (changes == null) {
             return;
         }
         synchronized (changes) {
+            if (changes.list.stream().allMatch(change -> change.getItemKeyVersion() != 0)) {
+                return;
+            }
             Map<String, String> currentKeys = new HashMap<>();
-            for (String itemKey : liveItemKeys) {
-                currentKeys.put(itemKey.substring(DynamoDbKeyHash.HEX_LENGTH), itemKey);
+            for (JsonNode item : liveItems) {
+                currentKeys.put(oldKeyOf.apply(item), currentKeyOf.apply(item));
             }
             for (PointInTimeChange change : changes.list) {
                 if (change.getOldItem() != null) {
-                    String itemKey = keyOf.apply(change.getOldItem());
-                    currentKeys.put(itemKey.substring(DynamoDbKeyHash.HEX_LENGTH), itemKey);
+                    currentKeys.put(oldKeyOf.apply(change.getOldItem()), currentKeyOf.apply(change.getOldItem()));
                 }
             }
             for (PointInTimeChange change : changes.list) {
-                String currentKey = currentKeys.get(change.getItemKey());
+                String currentKey = change.getItemKeyVersion() == 0 ? currentKeys.get(change.getItemKey()) : null;
                 if (currentKey != null) {
                     change.setItemKey(currentKey);
+                    change.setItemKeyVersion(PointInTimeChange.CURRENT_ITEM_KEY_VERSION);
                 }
             }
         }

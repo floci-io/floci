@@ -7,6 +7,7 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.MethodSource;
+import software.amazon.awssdk.core.SdkBytes;
 import software.amazon.awssdk.regions.Region;
 import software.amazon.awssdk.services.dynamodb.DynamoDbClient;
 import software.amazon.awssdk.services.dynamodb.model.AttributeDefinition;
@@ -25,8 +26,10 @@ import software.amazon.awssdk.services.dynamodb.model.ReturnConsumedCapacity;
 import software.amazon.awssdk.services.dynamodb.model.ScalarAttributeType;
 import software.amazon.awssdk.services.dynamodb.model.ScanResponse;
 
+import java.math.BigDecimal;
 import java.util.ArrayList;
 import java.util.HashMap;
+import java.util.HexFormat;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -71,6 +74,13 @@ class DynamoDbScanOrderIntegrationTest {
         @Override
         public String toString() {
             return name;
+        }
+    }
+
+    record SortKeys(String type, List<String> values, String start, List<String> scan, List<String> scanFrom) {
+        @Override
+        public String toString() {
+            return type;
         }
     }
 
@@ -126,15 +136,101 @@ class DynamoDbScanOrderIntegrationTest {
 
     @AfterAll
     static void deleteTables() {
-        client.deleteTable(r -> r.tableName(TABLE));
-        client.deleteTable(r -> r.tableName(TIE_TABLE));
-        client.close();
+        try {
+            client.deleteTable(r -> r.tableName(TABLE));
+        } finally {
+            try {
+                client.deleteTable(r -> r.tableName(TIE_TABLE));
+            } finally {
+                client.close();
+            }
+        }
     }
 
     @ParameterizedTest(name = "{0}")
     @MethodSource({"orders", "segments", "startKeys", "segmentErrors"})
     void scanWalksTheWayDynamoDbDoes(Walk walk) {
         assertEquals(walk.pages(), walkOf(walk));
+    }
+
+    @Test
+    void tableScanPagesThroughOnePartitionInSortKeyOrderFromAStartKeyThatNamesNoItem() {
+        String table = "one-partition-" + UUID.randomUUID();
+        client.createTable(CreateTableRequest.builder().tableName(table).billingMode(BillingMode.PAY_PER_REQUEST)
+                .attributeDefinitions(definition("pk", ScalarAttributeType.S), definition("sk", ScalarAttributeType.N))
+                .keySchema(element("pk", KeyType.HASH), element("sk", KeyType.RANGE)).build());
+        try {
+            for (String sk : List.of("100", "-9", "0.5", "10", "-10", "9", "0")) {
+                client.putItem(r -> r.tableName(table).item(Map.of("pk", AttributeValue.builder().s("p").build(),
+                        "sk", AttributeValue.builder().n(sk).build())));
+            }
+
+            assertEquals(List.of("-10", "-9", "0", "0.5", "9", "10", "100"), sortKeysOf(table, null));
+            assertEquals(List.of("9", "10", "100"), sortKeysOf(table, key("pk", "p", "sk", 5)));
+        } finally {
+            client.deleteTable(r -> r.tableName(table));
+        }
+    }
+
+    @ParameterizedTest(name = "{0}")
+    @MethodSource("sortKeySets")
+    void tableScanOrdersSortKeysOfOnePartitionLikeDynamoDb(SortKeys set) {
+        String table = "sort-keys-" + UUID.randomUUID();
+        client.createTable(CreateTableRequest.builder().tableName(table).billingMode(BillingMode.PAY_PER_REQUEST)
+                .attributeDefinitions(definition("pk", ScalarAttributeType.S),
+                        definition("sk", ScalarAttributeType.fromValue(set.type())))
+                .keySchema(element("pk", KeyType.HASH), element("sk", KeyType.RANGE)).build());
+        try {
+            for (String value : set.values()) {
+                client.putItem(r -> r.tableName(table).item(Map.of("pk", AttributeValue.builder().s("p").build(),
+                        "sk", sortKey(set.type(), value))));
+            }
+
+            assertEquals(set.scan().stream().map(v -> normalized(set.type(), v)).toList(),
+                    sortKeysOf(table, null).stream().map(v -> normalized(set.type(), v)).toList());
+            assertEquals(set.scanFrom().stream().map(v -> normalized(set.type(), v)).toList(),
+                    sortKeysOf(table, Map.of("pk", AttributeValue.builder().s("p").build(),
+                            "sk", sortKey(set.type(), set.start())), false).stream()
+                            .map(v -> normalized(set.type(), v)).toList());
+        } finally {
+            client.deleteTable(r -> r.tableName(table));
+        }
+    }
+
+    private static AttributeValue sortKey(String type, String value) {
+        return switch (type) {
+            case "N" -> AttributeValue.builder().n(value).build();
+            case "B" -> AttributeValue.builder().b(SdkBytes.fromByteArray(HexFormat.of().parseHex(value))).build();
+            default -> AttributeValue.builder().s(value).build();
+        };
+    }
+
+    private static String normalized(String type, String value) {
+        return "N".equals(type) ? new BigDecimal(value).stripTrailingZeros().toPlainString() : value;
+    }
+
+    private static List<String> sortKeysOf(String table, Map<String, AttributeValue> start) {
+        return sortKeysOf(table, start, true);
+    }
+
+    private static List<String> sortKeysOf(String table, Map<String, AttributeValue> start, boolean onePerPage) {
+        List<String> sortKeys = new ArrayList<>();
+        do {
+            Map<String, AttributeValue> from = start;
+            ScanResponse response = client.scan(r -> r.tableName(table).limit(onePerPage ? 1 : null)
+                    .exclusiveStartKey(from));
+            response.items().forEach(item -> sortKeys.add(sortKeyText(item.get("sk"))));
+            start = response.hasLastEvaluatedKey() && !response.lastEvaluatedKey().isEmpty()
+                    ? response.lastEvaluatedKey() : null;
+        } while (start != null && sortKeys.size() < MAX_PAGES);
+        return sortKeys;
+    }
+
+    private static String sortKeyText(AttributeValue sortKey) {
+        if (sortKey.n() != null) {
+            return sortKey.n();
+        }
+        return sortKey.s() != null ? sortKey.s() : HexFormat.of().formatHex(sortKey.b().asByteArray());
     }
 
     @ParameterizedTest(name = "{0}")
@@ -261,6 +357,101 @@ class DynamoDbScanOrderIntegrationTest {
                         "ValidationException: The provided starting key is invalid: Invalid ExclusiveStartKey. Please use ExclusiveStartKey with correct Segment. TotalSegments: 2 Segment: 1"),
                 walk("T.gsi esk q1(p0) seg 1/2", "gsi", null, 1, 2, key("pk", "a", "sk", 5, "g", "q1", "gs", 1),
                         "ValidationException: The provided starting key is invalid: Invalid ExclusiveStartKey. Please use ExclusiveStartKey with correct Segment. TotalSegments: 2 Segment: 1"));
+    }
+
+    static Stream<SortKeys> sortKeySets() {
+        return Stream.of(
+                new SortKeys("S", List.of(
+                        "\ud83d\ude00",
+                        "a",
+                        "\uff21",
+                        "a#b",
+                        "a\\b",
+                        "ab",
+                        "A",
+                        "\ue000",
+                        "\udbff\udfff",
+                        "\u00e9",
+                        "a "),
+                        "a!",
+                        List.of(
+                        "A",
+                        "a",
+                        "a ",
+                        "a#b",
+                        "a\\b",
+                        "ab",
+                        "\u00e9",
+                        "\ue000",
+                        "\uff21",
+                        "\ud83d\ude00",
+                        "\udbff\udfff"),
+                        List.of(
+                        "a#b",
+                        "a\\b",
+                        "ab",
+                        "\u00e9",
+                        "\ue000",
+                        "\uff21",
+                        "\ud83d\ude00",
+                        "\udbff\udfff")),
+                new SortKeys("N", List.of(
+                        "100",
+                        "-9",
+                        "0",
+                        "10",
+                        "9",
+                        "-10",
+                        "0.5",
+                        "1E-130",
+                        "-1E-130",
+                        "9.9E+125",
+                        "-9.9E+125",
+                        "12345678901234567890123456789012345678",
+                        "-1",
+                        "-1.5"),
+                        "5",
+                        List.of(
+                        "-990000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000",
+                        "-10",
+                        "-9",
+                        "-1.5",
+                        "-1",
+                        "-0.0000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000001",
+                        "0",
+                        "0.0000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000001",
+                        "0.5",
+                        "9",
+                        "10",
+                        "100",
+                        "12345678901234567890123456789012345678",
+                        "990000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000"),
+                        List.of(
+                        "9",
+                        "10",
+                        "100",
+                        "12345678901234567890123456789012345678",
+                        "990000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000")),
+                new SortKeys("B", List.of(
+                        "80",
+                        "00ff",
+                        "ff",
+                        "00",
+                        "7f",
+                        "ff00"),
+                        "01",
+                        List.of(
+                        "00",
+                        "00ff",
+                        "7f",
+                        "80",
+                        "ff",
+                        "ff00"),
+                        List.of(
+                        "7f",
+                        "80",
+                        "ff",
+                        "ff00")));
     }
 
     static Stream<TieWalk> tieWalks() {

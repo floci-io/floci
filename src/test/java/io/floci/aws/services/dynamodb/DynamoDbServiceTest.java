@@ -5580,7 +5580,33 @@ class DynamoDbServiceTest {
     }
 
     @Test
-    void pointInTimeHistoryStoredUnderKeysWithoutAHashRestoresTheSameItems() {
+    void pointInTimeHistoryStoredUnderOlderKeysRestoresTheSameItems() {
+        String region = "us-east-1";
+        StorageBackend<String, TableDefinition> tables = new InMemoryStorage<>();
+        StorageBackend<String, Map<String, JsonNode>> items = new InMemoryStorage<>();
+        StorageBackend<String, PointInTimeChange> changes = new InMemoryStorage<>();
+        DynamoDbService before = pointInTimeService(tables, items, new InMemoryStorage<>(), changes, 0);
+        before.createTable("Users", List.of(new KeySchemaElement("userId", "HASH"), new KeySchemaElement("n", "RANGE")),
+                List.of(new AttributeDefinition("userId", "S"), new AttributeDefinition("n", "N")), 5L, 5L, region);
+        before.updateContinuousBackups("Users", true, null, region);
+        before.putItem("Users", numbered("updated", "1"), null, null, null, region, null);
+        before.putItem("Users", numbered("deleted", "1"), null, null, null, region, null);
+        Instant restoreTime = clock.instant();
+        clock.advance(Duration.ofSeconds(1));
+        before.putItem("Users", numbered("kept", "1"), null, null, null, region, null);
+        before.putItem("Users", numbered("created-and-deleted", "1"), null, null, null, region, null);
+        before.deleteItem("Users", numberedKey("created-and-deleted"), region);
+        before.putItem("Users", numbered("updated", "2"), null, null, null, region, null);
+        before.deleteItem("Users", numberedKey("deleted"), region);
+
+        DynamoDbService restarted = pointInTimeService(tables, olderItems(items, "#1"), new InMemoryStorage<>(),
+                olderChanges(changes, "#1"), 0);
+
+        assertEquals(List.of("deleted=1", "updated=1"), restoredValues(restarted, restoreTime));
+    }
+
+    @Test
+    void pointInTimeHistoryOfAnItemDoesNotFollowAnotherItemWhoseOlderKeyIsItsCurrentKey() {
         String region = "us-east-1";
         StorageBackend<String, TableDefinition> tables = new InMemoryStorage<>();
         StorageBackend<String, Map<String, JsonNode>> items = new InMemoryStorage<>();
@@ -5589,35 +5615,65 @@ class DynamoDbServiceTest {
         before.createTable("Users", List.of(new KeySchemaElement("userId", "HASH")),
                 List.of(new AttributeDefinition("userId", "S")), 5L, 5L, region);
         before.updateContinuousBackups("Users", true, null, region);
-        before.putItem("Users", item("userId", "updated", "v", "1"), null, null, null, region, null);
-        before.putItem("Users", item("userId", "deleted", "v", "1"), null, null, null, region, null);
+        String hashOfA = DynamoDbKeyHash.hex(item("userId", "a"), List.of("userId"));
+        before.putItem("Users", item("userId", "a", "v", "1"), null, null, null, region, null);
+        before.putItem("Users", item("userId", hashOfA + "a", "v", "1"), null, null, null, region, null);
         Instant restoreTime = clock.instant();
         clock.advance(Duration.ofSeconds(1));
-        before.putItem("Users", item("userId", "kept", "v", "1"), null, null, null, region, null);
-        before.putItem("Users", item("userId", "created-and-deleted", "v", "1"), null, null, null, region, null);
-        before.deleteItem("Users", item("userId", "created-and-deleted"), region);
-        before.putItem("Users", item("userId", "updated", "v", "2"), null, null, null, region, null);
-        before.deleteItem("Users", item("userId", "deleted"), region);
+        before.putItem("Users", item("userId", "a", "v", "2"), null, null, null, region, null);
 
-        StorageBackend<String, Map<String, JsonNode>> legacyItems = new InMemoryStorage<>();
+        DynamoDbService restarted = pointInTimeService(tables, items, new InMemoryStorage<>(), changes, 0);
+
+        assertEquals(List.of("a=1", hashOfA + "a=1"), restoredValues(restarted, restoreTime));
+    }
+
+    private ObjectNode numbered(String userId, String value) {
+        ObjectNode node = item("userId", userId, "v", value);
+        node.set("n", attributeValue("N", "1"));
+        return node;
+    }
+
+    private ObjectNode numberedKey(String userId) {
+        ObjectNode node = item("userId", userId);
+        node.set("n", attributeValue("N", "1"));
+        return node;
+    }
+
+    private static StorageBackend<String, Map<String, JsonNode>> olderItems(
+            StorageBackend<String, Map<String, JsonNode>> items, String sortKeyText) {
+        StorageBackend<String, Map<String, JsonNode>> older = new InMemoryStorage<>();
         for (String key : items.keys()) {
-            Map<String, JsonNode> withoutHash = new HashMap<>();
+            Map<String, JsonNode> byOlderKey = new HashMap<>();
             items.get(key).orElseThrow().forEach((itemKey, stored) ->
-                    withoutHash.put(itemKey.substring(DynamoDbKeyHash.HEX_LENGTH), stored));
-            legacyItems.put(key, withoutHash);
+                    byOlderKey.put(olderKey(itemKey, sortKeyText), stored));
+            older.put(key, byOlderKey);
         }
-        StorageBackend<String, PointInTimeChange> legacyChanges = new InMemoryStorage<>();
+        return older;
+    }
+
+    private static StorageBackend<String, PointInTimeChange> olderChanges(
+            StorageBackend<String, PointInTimeChange> changes, String sortKeyText) {
+        StorageBackend<String, PointInTimeChange> older = new InMemoryStorage<>();
         for (String key : changes.keys()) {
             PointInTimeChange change = changes.get(key).orElseThrow();
-            legacyChanges.put(key, new PointInTimeChange(change.getSequence(), change.getTime(),
-                    change.getItemKey().substring(DynamoDbKeyHash.HEX_LENGTH), change.getOldItem()));
+            PointInTimeChange stored = new PointInTimeChange(change.getSequence(), change.getTime(),
+                    olderKey(change.getItemKey(), sortKeyText), change.getOldItem());
+            stored.setItemKeyVersion(0);
+            older.put(key, stored);
         }
-        DynamoDbService restarted = pointInTimeService(tables, legacyItems, new InMemoryStorage<>(), legacyChanges, 0);
+        return older;
+    }
 
-        List<String> restored = restarted.pointInTimeState("Users", region, region, false, restoreTime).items().stream()
+    private static String olderKey(String itemKey, String sortKeyText) {
+        String withoutHash = itemKey.substring(DynamoDbKeyHash.HEX_LENGTH);
+        int separator = withoutHash.indexOf('#');
+        return (separator < 0 ? withoutHash : withoutHash.substring(0, separator)) + sortKeyText;
+    }
+
+    private static List<String> restoredValues(DynamoDbService restarted, Instant restoreTime) {
+        return restarted.pointInTimeState("Users", "us-east-1", "us-east-1", false, restoreTime).items().stream()
                 .map(i -> i.path("userId").path("S").asString() + "=" + i.path("v").path("S").asString())
                 .sorted().toList();
-        assertEquals(List.of("deleted=1", "updated=1"), restored);
     }
 
     @Test

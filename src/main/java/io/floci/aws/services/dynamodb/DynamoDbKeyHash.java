@@ -111,12 +111,18 @@ final class DynamoDbKeyHash {
         return Digests.md5(bytes.toByteArray());
     }
 
-    private static byte[] bytesOf(JsonNode value) {
+    static byte[] bytesOf(JsonNode value) {
         if (value.has("S")) {
             return JsonNodes.asText(value.get("S")).getBytes(StandardCharsets.UTF_8);
         }
         if (value.has("B")) {
-            return Base64.getDecoder().decode(JsonNodes.asText(value.get("B")));
+            String text = JsonNodes.asText(value.get("B"));
+            try {
+                return Base64.getDecoder().decode(text);
+            } catch (IllegalArgumentException ignored) {
+                // Earlier versions stored B keys that are not base64.
+                return text.getBytes(StandardCharsets.UTF_8);
+            }
         }
         if (value.has("N")) {
             return numberBytes(new BigDecimal(JsonNodes.asText(value.get("N"))));
