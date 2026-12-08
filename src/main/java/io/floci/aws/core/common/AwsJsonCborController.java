@@ -415,8 +415,9 @@ public class AwsJsonCborController {
         return request;
     }
 
-    // Package-private: PassedRoles reads the same body before this controller runs.
-    static boolean isGZipped(List<String> contentEncodingHeaders) {
+    // Shared: PassedRoles reads the same body before this controller runs, and AthenaRestController reads a
+    // REST-JSON body as PassedRoles did.
+    public static boolean isGZipped(List<String> contentEncodingHeaders) {
         if (contentEncodingHeaders == null) {
             return false;
         }
@@ -510,7 +511,7 @@ public class AwsJsonCborController {
         }
     }
 
-    static byte[] decodeBody(byte[] compressed) {
+    public static byte[] decodeBody(byte[] compressed) {
         return decodeBody(compressed, 10 * 1024 * 1024, "PayloadTooLargeException");
     }
 

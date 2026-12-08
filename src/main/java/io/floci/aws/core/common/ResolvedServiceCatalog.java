@@ -12,6 +12,7 @@ import io.floci.aws.services.appintegrations.AppIntegrationsController;
 import io.floci.aws.services.appsync.AppSyncController;
 import io.floci.aws.services.appsync.graphql.AppSyncExecutionController;
 import io.floci.aws.services.aps.ApsController;
+import io.floci.aws.services.athena.AthenaRestController;
 import io.floci.aws.services.backup.BackupController;
 import io.floci.aws.services.batch.BatchController;
 import io.floci.aws.services.bedrock.BedrockController;
@@ -399,8 +400,8 @@ public class ResolvedServiceCatalog implements StorageCatalog {
                         Set.of("CertificateManager."), Set.of("acm"), Set.of(), Set.of()),
                 descriptor("athena", "athena", config.services().athena().enabled(), true,
                         "athena", config.storage().mode(), 5000L, null, ServiceProtocol.JSON,
-                        protocols(ServiceProtocol.JSON),
-                        Set.of("AmazonAthena."), Set.of("athena"), Set.of(), Set.of()),
+                        protocols(ServiceProtocol.JSON, ServiceProtocol.REST_JSON),
+                        Set.of("AmazonAthena."), Set.of("athena"), Set.of(), Set.of(AthenaRestController.class)),
                 descriptor("glue", "glue", config.services().glue().enabled(), true,
                         "glue", config.storage().mode(), 5000L, null, ServiceProtocol.JSON,
                         protocols(ServiceProtocol.JSON),

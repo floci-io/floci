@@ -871,7 +871,7 @@ final class PassedRoles {
                 body = AwsJsonCborController.decodeBody(body);
             }
             MediaType mediaType = ResteasyRequests.mediaType(ctx);
-            JsonNode node = (isCbor(mediaType) ? CBOR_MAPPER : MAPPER).readTree(body);
+            JsonNode node = (ResteasyRequests.isCbor(mediaType) ? CBOR_MAPPER : MAPPER).readTree(body);
             ctx.setProperty(IamConditionContextResolver.BUFFERED_JSON_BODY, node);
             return node;
         } catch (JacksonException | AwsException e) {
@@ -879,14 +879,6 @@ final class PassedRoles {
             LOG.debugv(e, "Request body cannot be read, so it passes no role");
             return null;
         }
-    }
-
-    /** Both CBOR content types arrive as {@code application/cbor}, as {@code ResourceArnBuilder} reads them. */
-    private static boolean isCbor(MediaType mediaType) {
-        return mediaType != null
-                && "application".equalsIgnoreCase(mediaType.getType())
-                && ("cbor".equalsIgnoreCase(mediaType.getSubtype())
-                        || "x-amz-cbor-1.1".equalsIgnoreCase(mediaType.getSubtype()));
     }
 
     private static String blankToNull(String value) {

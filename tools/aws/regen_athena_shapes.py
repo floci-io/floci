@@ -3,8 +3,7 @@
 
 AthenaRequestShapes checks each request through RequestConstraintCheck using the model's
 types, required members, bounds, patterns and enums. The file also names the members each
-operation carries in the query string, for a reader of the REST-JSON protocol Athena's model gives.
-Nothing reads them yet.
+operation carries in the query string, which AthenaRestController reads from a REST-JSON request.
 
 Run from anywhere in the repo:
     python3 tools/aws/regen_athena_shapes.py

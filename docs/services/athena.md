@@ -1,7 +1,9 @@
 # Athena
 
-**Protocol:** JSON 1.1
+**Protocol:** REST JSON and JSON 1.1
 **Endpoint:** `http://localhost:4566/`
+
+Floci answers both protocols on the same endpoint. AWS moved Athena's API model to REST JSON in December 2026, and the clients released from then send it, such as `GET /workgroups`: botocore 1.44.17, AWS CLI 2.43.1, AWS SDK for Java 2.59.15, `@aws-sdk/client-athena` 3.1183.0 and AWS SDK for Go `service/athena` v1.69.0. Earlier ones send JSON 1.1, `POST /` with `X-Amz-Target: AmazonAthena.*`. A REST JSON request has to be signed for `athena`, as every SDK signs it: its paths are also S3 path-style bucket paths, and a request not signed for Athena goes to S3.
 
 Floci emulates Amazon Athena with **real SQL execution** powered by a [floci-duck](https://hub.docker.com/r/floci/floci-duck) sidecar container running DuckDB. When a query is submitted, Floci spins up the sidecar on first use, registers every Glue database as a DuckDB schema (`CREATE SCHEMA IF NOT EXISTS "<schema>"`) with qualified views (`"<db>"."<table>"`) pointing to S3 data, creates unqualified view aliases for the query context database in DuckDB's default `main` schema, then executes the SQL and stores results as CSV in S3.
 
