@@ -40,6 +40,12 @@ class SsmServiceSettingIamEnforcementIntegrationTest {
                   "Action":["ssm:GetServiceSetting","ssm:UpdateServiceSetting","ssm:ResetServiceSetting"],
                   "Resource":"%s"}]}""".formatted(arn));
 
+        cleanup.register(() -> {
+            try (SsmClient admin = AwsTestClients.create(SsmClient.builder(), account, Region.US_EAST_1)) {
+                admin.resetServiceSetting(request -> request.settingId(settingId));
+            }
+        });
+
         try (SsmClient user = AwsTestClients.create(SsmClient.builder(), credentials.accessKeyId(),
                 credentials.secretAccessKey(), Region.US_EAST_1)) {
             assertDoesNotThrow(() -> user.updateServiceSetting(request -> request
