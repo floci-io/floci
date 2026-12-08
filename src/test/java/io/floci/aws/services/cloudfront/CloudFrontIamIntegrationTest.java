@@ -278,6 +278,48 @@ class CloudFrontIamIntegrationTest {
         }
     }
 
+    @ParameterizedTest
+    @CsvSource({"false,false", "false,true", "true,false", "true,true"})
+    void distributionCreateUsesTheAuthorizedRoutesXmlShape(boolean taggedRoute, boolean taggedBody) throws Exception {
+        String reference = "cf-route-tags-" + UUID.randomUUID();
+        String policy = """
+                {"Version":"2012-10-17","Statement":[
+                  {"Effect":"Allow","Action":"cloudfront:CreateDistribution","Resource":"*"},
+                  {"Effect":"Deny","Action":"cloudfront:TagResource","Resource":"*"}
+                ]}
+                """;
+        String config = "<DistributionConfig><CallerReference>" + reference
+                + "</CallerReference><Comment>route tag boundary</Comment><Enabled>false</Enabled>"
+                + "</DistributionConfig>";
+        String body = taggedBody ? "<DistributionConfigWithTags>" + config
+                + "<Tags><Items><Tag><Key>team</Key><Value>blue</Value></Tag></Items></Tags>"
+                + "</DistributionConfigWithTags>" : config;
+        int expectedStatus = taggedRoute && taggedBody ? 403 : taggedRoute != taggedBody ? 400 : 201;
+        try (SignedIamUsers.User user = SignedIamUsers.createUser(endpoint, "cf-route-tags-", "access", policy)) {
+            Response response = send(user.signer("cloudfront"), "POST",
+                    API + "/distribution" + (taggedRoute ? "?WithTags" : ""), body);
+            List<Distribution> stored = distributionsWithReference(reference);
+            assertAll(
+                    () -> response.then().statusCode(expectedStatus),
+                    () -> assertEquals(expectedStatus == 201 ? 1 : 0, stored.size()));
+            if (expectedStatus == 403) {
+                denied(response, "cloudfront:TagResource");
+            } else if (expectedStatus == 400) {
+                response.then().body(containsString("<Code>InvalidArgument</Code>"));
+            } else {
+                assertEquals(Map.of(), service.listTagsForResource(stored.getFirst().getArn()));
+            }
+        } finally {
+            for (Distribution distribution : distributionsWithReference(reference)) {
+                send(admin, "DELETE", API + "/distribution/" + distribution.getId(), null,
+                        Map.of("if-match", distribution.getEtag())).then().statusCode(204);
+                send(admin, "GET", API + "/distribution/" + distribution.getId(), null).then().statusCode(404);
+                assertEquals(Map.of(), service.listTagsForResource(distribution.getArn()));
+            }
+            assertEquals(List.of(), distributionsWithReference(reference));
+        }
+    }
+
     @Test
     void taggedDistributionAcceptsAnAccountScopedTaggingGrant() throws Exception {
         taggedDistributionCreate("arn:aws:cloudfront::000000000000:distribution/*", false, 201);

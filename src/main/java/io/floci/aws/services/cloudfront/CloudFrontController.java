@@ -70,13 +70,12 @@ public class CloudFrontController {
 
     @POST
     @Path("/distribution")
-    public Response createDistribution(@QueryParam("WithTags") String withTags, String body) {
+    public Response createDistribution(@Context UriInfo uriInfo, String body) {
         try {
+            boolean withTags = uriInfo.getQueryParameters().containsKey("WithTags");
+            validateRequestXml(body, withTags ? "DistributionConfigWithTags" : "DistributionConfig");
             DistributionConfig config = parseDistributionConfig(body);
-            Map<String, String> tags = new LinkedHashMap<>();
-            if (withTags != null || "DistributionConfigWithTags".equals(XmlParser.rootElementName(body))) {
-                tags = parseTags(body);
-            }
+            Map<String, String> tags = withTags ? parseTags(body) : Map.of();
             Distribution dist = new Distribution();
             dist.setConfig(config);
             dist = service.createDistribution(dist, tags);
