@@ -16,6 +16,12 @@ different page size. Final pages omit `NextPageToken`. Invalid sizes, malformed
 tokens, and tokens longer than 2024 characters return `InvalidParametersException`.
 The existing seeded Control Tower portfolio participates in pagination.
 
+`DescribePortfolioShares` pages the same way, with the same bounds and the same
+emulator default of 100. Its cursor is a share's `Type` and `PrincipalId`
+together, and its token is scoped to the portfolio that minted it, so a share
+listed as an account and one listed as an organizational unit keep their own
+positions, and a page never counts shares its `Type` filter excluded.
+
 ## Supported Actions
 
 <!-- floci:actions:start -->
@@ -48,7 +54,7 @@ The existing seeded Control Tower portfolio participates in pagination.
 | `CreatePortfolioShare` | Share a portfolio with an account or organization node; completes immediately. |
 | `DescribePortfolioShareStatus` | Report the status of a share operation by its token; always terminal. |
 | `DescribeProduct` | Return a product's consumer view; omits `Budgets` and `LaunchPaths`, and a `Name` given instead of `Id` is still resolved as an id. |
-| `DescribePortfolioShares` | List a portfolio's shares; every share reports `Accepted: true` and no pagination token is emitted. |
+| `DescribePortfolioShares` | List a portfolio's shares with `PageSize` / `PageToken` pagination; every share reports `Accepted: true`. |
 | `ListPortfoliosForProduct` | List the portfolios a product is associated with. |
 | `CopyProduct` | Copy a product's metadata synchronously; the returned copy token is already terminal. |
 | `DescribeProvisioningArtifact` | Return a provisioning artifact's details; omits the template `Info` map. |
@@ -184,9 +190,11 @@ When the resolved product is the Account Factory product, `ProvisionProduct` cre
   (`ACCOUNT:<AccountId>` or `<OrganizationNode.Type>:<OrganizationNode.Value>`), the same key
   `CreatePortfolioShare`/`UpdatePortfolioShare` write. It does not accept `PortfolioShareToken` as
   an alternate lookup key, matching the request shape AWS documents for this operation.
-- **`DescribePortfolioShares` does not paginate.** All shares for a portfolio are returned in
-  one response and no `NextPageToken` is emitted, rather than advertising a token the emulator
-  would not honour.
+- **`DescribePortfolioShares` orders a portfolio's shares by their `Type` + `PrincipalId` cursor.**
+  AWS leaves the order of a share listing unspecified; sorting is what lets a token name a position,
+  so a resumed page reads the shares stored at resume time and a share deleted between pages simply
+  does not appear. An omitted or zero `PageSize` means the model maximum of 100, which AWS does not
+  document for this operation.
 - **`DescribeProduct` omits `Budgets` and `LaunchPaths`.** Neither budgets nor launch paths are
   modelled, so the fields are absent rather than returned empty.
 - **`DescribeProvisioningArtifact` omits `Info`.** The CloudFormation template URL map is not

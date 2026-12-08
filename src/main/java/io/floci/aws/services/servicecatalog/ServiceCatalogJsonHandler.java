@@ -64,7 +64,7 @@ public class ServiceCatalogJsonHandler {
                 case "DescribePortfolioShareStatus" -> shareStatusResponse(
                         service.describePortfolioShareStatus(text(request, "PortfolioShareToken")));
                 case "DescribeProduct" -> describeProductForUser(request);
-                case "DescribePortfolioShares" -> describePortfolioShares(request);
+                case "DescribePortfolioShares" -> describePortfolioShares(request, region, accountId);
                 case "ListPortfoliosForProduct" -> listPortfoliosForProduct(text(request, "ProductId"));
                 case "CopyProduct" -> copyProductResponse(service.copyProduct(request, region, accountId));
                 case "DescribeProvisioningArtifact" -> describeProvisioningArtifact(request);
@@ -303,7 +303,13 @@ public class ServiceCatalogJsonHandler {
         return Response.ok(response).build();
     }
 
-    private Response describePortfolioShares(JsonNode request) {
+    private Response describePortfolioShares(JsonNode request, String region, String accountId) {
+        Integer pageSize = Pagination.parseMaxResults(request, "PageSize", "InvalidParametersException");
+        if (pageSize != null && pageSize == 0) {
+            pageSize = null;
+        }
+        String pageToken = Pagination.parseNextToken(request, "PageToken", "InvalidParametersException");
+        String portfolioId = text(request, "PortfolioId");
         ObjectNode response = objectMapper.createObjectNode();
         ArrayNode details = response.putArray("PortfolioShareDetails");
         String type = text(request, "Type");
@@ -315,7 +321,19 @@ public class ServiceCatalogJsonHandler {
             ServiceCatalogService.requireEnum(type, "Type",
                     ServiceCatalogService.DESCRIBE_PORTFOLIO_SHARE_TYPES);
         }
-        service.describePortfolioShares(text(request, "PortfolioId"), type).forEach(details::add);
+        // The type and principal together are what the share store keys a row under, so they are the only
+        // cursor unique per row: this emulator takes any OrganizationNode.Value without a format check, so
+        // one id can sit under two share types, and either half alone would put two shares on one cursor
+        // and drop the second past every page.
+        PaginatedResult<ObjectNode> page = Pagination.paginate(
+                service.describePortfolioShares(portfolioId, type),
+                item -> text(item, "Type") + ":" + text(item, "PrincipalId"), pageSize, pageToken,
+                100, 100, 2024, "InvalidParametersException",
+                "DescribePortfolioShares:" + accountId + ":" + region + ":" + portfolioId);
+        page.items().forEach(details::add);
+        if (page.nextToken() != null) {
+            response.put("NextPageToken", page.nextToken());
+        }
         return Response.ok(response).build();
     }
 
