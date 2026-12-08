@@ -13,6 +13,7 @@ import io.floci.aws.core.common.docker.ContainerSpec;
 import io.floci.aws.core.common.docker.DockerHostResolver;
 import io.floci.aws.core.common.docker.PortAllocator;
 import io.floci.aws.testing.ParallelLocks;
+import io.floci.aws.testutil.LogCapture;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -25,6 +26,7 @@ import org.mockito.junit.jupiter.MockitoExtension;
 
 import java.net.InetSocketAddress;
 import java.net.ServerSocket;
+import java.net.Socket;
 import java.net.URI;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
@@ -109,11 +111,11 @@ class KarapaceManagerTest {
 
     /** Stands in for Karapace's own {@code GET /_health}, which {@code isReady} polls. */
     private int startFakeRestServer() throws Exception {
-        return startFakeRestServer(() -> 200);
+        return startFakeRestServer(0, () -> 200);
     }
 
-    private int startFakeRestServer(IntSupplier healthStatus) throws Exception {
-        fakeRestServer = HttpServer.create(new InetSocketAddress("localhost", 0), 0);
+    private int startFakeRestServer(int port, IntSupplier healthStatus) throws Exception {
+        fakeRestServer = HttpServer.create(new InetSocketAddress("localhost", port), 0);
         fakeRestServer.createContext("/_health", exchange -> {
             byte[] body = "{}".getBytes(StandardCharsets.UTF_8);
             exchange.sendResponseHeaders(healthStatus.getAsInt(), body.length);
@@ -186,7 +188,7 @@ class KarapaceManagerTest {
     void ensureStartedRetriesAnUnavailableBridgeUntilItIsHealthy() throws Exception {
         manager = newManager(Duration.ofSeconds(10));
         AtomicInteger probes = new AtomicInteger();
-        int hostPort = startFakeRestServer(() -> probes.incrementAndGet() == 1 ? 503 : 200);
+        int hostPort = startFakeRestServer(0, () -> probes.incrementAndGet() == 1 ? 503 : 200);
         when(containerDetector.isRunningInContainer()).thenReturn(false);
         when(portAllocator.allocate(9500, 9599)).thenReturn(hostPort);
         ContainerInfo info = new ContainerInfo("container-1",
@@ -197,6 +199,37 @@ class KarapaceManagerTest {
 
         assertEquals(URI.create("http://localhost:" + hostPort + "/"), endpoint);
         assertEquals(2, probes.get());
+        verify(lifecycleManager).createAndStart(any());
+        verify(lifecycleManager, never()).stopAndRemoveStrict(any(), any());
+    }
+
+    @Test
+    void ensureStartedRetriesARefusedConnectionUntilTheBridgeListens() throws Exception {
+        manager = newManager(Duration.ofSeconds(10));
+        AtomicInteger healthyProbes = new AtomicInteger();
+        // A bound client socket reserves the port without listening for connections.
+        try (Socket reservation = new Socket()) {
+            reservation.bind(new InetSocketAddress("localhost", 0));
+            int port = reservation.getLocalPort();
+            URI endpoint = URI.create("http://localhost:" + port + "/");
+            when(containerDetector.isRunningInContainer()).thenReturn(false);
+            when(portAllocator.allocate(9500, 9599)).thenReturn(port);
+            when(lifecycleManager.createAndStart(any())).thenReturn(new ContainerInfo("container-1",
+                    Map.of(REST_PORT, new EndpointInfo("localhost", port))));
+
+            LogCapture.listenFromThisThread(KarapaceManager.class, record -> {
+                if (LogCapture.formatted(record).startsWith("Karapace not ready yet at " + endpoint)) {
+                    assertDoesNotThrow(() -> {
+                        reservation.close();
+                        startFakeRestServer(port, () -> {
+                            healthyProbes.incrementAndGet();
+                            return 200;
+                        });
+                    });
+                }
+            }, () -> assertEquals(endpoint, manager.ensureStarted("broker:9092")));
+        }
+        assertEquals(1, healthyProbes.get());
         verify(lifecycleManager).createAndStart(any());
         verify(lifecycleManager, never()).stopAndRemoveStrict(any(), any());
     }
@@ -431,7 +464,7 @@ class KarapaceManagerTest {
     @Test
     void failedReadinessCleanupRetriesBeforeAllocatingAReplacement() throws Exception {
         AtomicInteger healthStatus = new AtomicInteger(503);
-        int hostPort = startFakeRestServer(healthStatus::get);
+        int hostPort = startFakeRestServer(0, healthStatus::get);
         when(containerDetector.isRunningInContainer()).thenReturn(false);
         when(portAllocator.allocate(9500, 9599)).thenReturn(hostPort);
         when(lifecycleManager.createAndStart(any())).thenReturn(
