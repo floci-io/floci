@@ -604,6 +604,19 @@ class EventBridgeV2ServiceTest {
         assertNull(service.findSubscriber(created.getArn(), REGION).orElseThrow().getBatchConfiguration());
     }
 
+    @Test
+    void updateSubscriber_storedMaxBatchSizeOverTheLimitOfTheTarget_doesNotBlockOtherChanges() {
+        SubscriberV2 created = service.createSubscriber(json(targetRequest(QUEUE, "", "")), REGION);
+        JsonNode stored = json("{\"MaxBatchSize\":100}");
+        service.findSubscriber(created.getArn(), REGION).orElseThrow().setBatchConfiguration(stored);
+
+        SubscriberV2 stopped = service.updateSubscriber(json("{\"SubscriberArn\":\"" + created.getArn()
+                + "\",\"State\":\"STOPPED\"}"), REGION);
+
+        assertEquals("STOPPED", stopped.getState());
+        assertEquals(stored, stopped.getBatchConfiguration());
+    }
+
     private void assertInvalidInput(String message, String request) {
         AwsException e = assertThrows(AwsException.class, () -> service.createSubscriber(json(request), REGION));
         assertEquals("InvalidInputException", e.getErrorCode());

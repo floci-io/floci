@@ -27,7 +27,6 @@ import tools.jackson.databind.ObjectMapper;
 import tools.jackson.databind.node.ArrayNode;
 import tools.jackson.databind.node.ObjectNode;
 
-import java.nio.charset.StandardCharsets;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.List;
@@ -35,6 +34,7 @@ import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 
@@ -45,6 +45,7 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
 
@@ -63,7 +64,7 @@ class EventBridgeV2TopicDeliveryTest {
     }
 
     private final List<Published> published = new CopyOnWriteArrayList<>();
-    private final List<String> deadLetters = new CopyOnWriteArrayList<>();
+    private final List<String> sentToQueues = new CopyOnWriteArrayList<>();
     private final Set<String> refusedMarkers = ConcurrentHashMap.newKeySet();
     private final AtomicInteger subscribers = new AtomicInteger();
     private volatile AwsException publishFailure;
@@ -72,6 +73,7 @@ class EventBridgeV2TopicDeliveryTest {
     private SnsService snsService;
     private EventBridgeV2Service service;
     private String bus;
+    private String subscriberArn;
 
     @BeforeEach
     void setUp() {
@@ -95,7 +97,7 @@ class EventBridgeV2TopicDeliveryTest {
         bus = service.createEventBus(json("{\"Name\":\"orders\"}"), REGION).getArn();
         when(snsService.publishBatch(any(), any(), any())).thenAnswer(this::publish);
         when(sqsService.sendMessage(any(), any(), any(), any(), any(), any(), any())).thenAnswer(call -> {
-            deadLetters.add(call.getArgument(1));
+            sentToQueues.add(call.getArgument(1));
             return null;
         });
     }
@@ -106,7 +108,7 @@ class EventBridgeV2TopicDeliveryTest {
     }
 
     @Test
-    void firstAttempt_publishesOneMessagePerEventInOneBatchBeforePutEventsReturns() {
+    void firstAttempt_publishesOneMessagePerEventInOneBatch() {
         subscribe(null, null, null);
 
         put(entry("one", ""), entry("two", ""), entry("three", ""));
@@ -116,7 +118,7 @@ class EventBridgeV2TopicDeliveryTest {
         assertEquals(REGION, published.get(0).region());
         assertEquals(List.of("one", "two", "three"), markers(0));
         assertEquals(List.of("0", "1", "2"), ids(0));
-        assertEquals(List.of(), deadLetters);
+        assertEquals(List.of(), sentToQueues);
     }
 
     @Test
@@ -147,7 +149,7 @@ class EventBridgeV2TopicDeliveryTest {
     void bodiesAtNinetyFivePercentOfTheLimit_stayInOneBatch() {
         subscribe(null, null, null);
 
-        putRaw(rawJson(124_518), rawJson(124_518));
+        putRaw(RawEntries.jsonOfLength(124_518), RawEntries.jsonOfLength(124_518));
 
         assertEquals(1, published.size());
         assertEquals(2, published.get(0).entries().size());
@@ -157,7 +159,7 @@ class EventBridgeV2TopicDeliveryTest {
     void bodiesOneByteOverNinetyFivePercentOfTheLimit_areSplit() {
         subscribe(null, null, null);
 
-        putRaw(rawJson(124_518), rawJson(124_519));
+        putRaw(RawEntries.jsonOfLength(124_518), RawEntries.jsonOfLength(124_519));
 
         assertEquals(2, published.size());
     }
@@ -166,7 +168,7 @@ class EventBridgeV2TopicDeliveryTest {
     void eventOverTheLimitAlone_isABatchOfItsOwn() {
         subscribe(null, null, null);
 
-        putRaw(rawJson(1_000), rawJson(300_000), rawJson(1_000));
+        putRaw(RawEntries.jsonOfLength(1_000), RawEntries.jsonOfLength(300_000), RawEntries.jsonOfLength(1_000));
 
         assertEquals(List.of(1, 1, 1), List.of(published.get(0).entries().size(), published.get(1).entries().size(),
                 published.get(2).entries().size()));
@@ -215,7 +217,7 @@ class EventBridgeV2TopicDeliveryTest {
 
         assertNull(published.get(0).entries().get(0).get("MessageGroupId"));
         assertNull(published.get(0).entries().get(0).get("Subject"));
-        assertEquals(List.of(), deadLetters);
+        assertEquals(List.of(), sentToQueues);
     }
 
     @Test
@@ -377,7 +379,7 @@ class EventBridgeV2TopicDeliveryTest {
         await().atMost(10, TimeUnit.SECONDS).untilAsserted(() -> assertEquals(2, published.size()));
         assertEquals(markers(0), markers(1));
         assertEquals(List.of("one", "two"), markers(1));
-        assertEquals(List.of(), deadLetters);
+        assertEquals(List.of(), sentToQueues);
     }
 
     @Test
@@ -405,7 +407,28 @@ class EventBridgeV2TopicDeliveryTest {
 
         await().atMost(10, TimeUnit.SECONDS).untilAsserted(() -> assertEquals(3, published.size()));
         assertEquals(List.of("one", "one", "two"), List.of(markers(0).get(0), markers(1).get(0), markers(2).get(0)));
-        assertEquals(List.of(), deadLetters);
+        assertEquals(List.of(), sentToQueues);
+    }
+
+    @Test
+    void slowTopic_holdsUpNeitherThePublisherNorAnotherSubscriber() {
+        CountDownLatch release = new CountDownLatch(1);
+        doAnswer(call -> {
+            release.await(10, TimeUnit.SECONDS);
+            return publish(call);
+        }).when(snsService).publishBatch(any(), any(), any());
+        subscribe(null, null, null);
+        service.createSubscriber(json("{\"Name\":\"queue\",\"EventBusArn\":\"" + bus + "\",\"InvokeConfiguration\":"
+                + "{\"TargetArn\":\"" + QUEUE_ARN_PREFIX + "q\",\"RoleArn\":\"" + ROLE + "\"}}"), REGION);
+
+        service.putEvents(json("{\"EventBusArn\":\"" + bus + "\",\"Entries\":[{\"Source\":\"a\",\"DetailType\":\"t\","
+                + "\"Detail\":\"{}\"}]}"), REGION);
+
+        assertEquals(1, sentToQueues.size());
+        assertEquals(List.of(), published);
+        release.countDown();
+        awaitWorker();
+        assertEquals(1, published.size());
     }
 
     private Object publish(InvocationOnMock call) {
@@ -442,11 +465,11 @@ class EventBridgeV2TopicDeliveryTest {
     }
 
     private void awaitDeadLetters(int count) {
-        await().atMost(10, TimeUnit.SECONDS).untilAsserted(() -> assertEquals(count, deadLetters.size()));
+        await().atMost(10, TimeUnit.SECONDS).untilAsserted(() -> assertEquals(count, sentToQueues.size()));
     }
 
     private JsonNode record(int index) {
-        return json(deadLetters.get(index));
+        return json(sentToQueues.get(index));
     }
 
     private SubscriberV2 subscribeWith(String snsParameters, String retryPolicy, String batchConfiguration) {
@@ -475,7 +498,9 @@ class EventBridgeV2TopicDeliveryTest {
             request.set("BatchConfiguration", json(batchConfiguration));
         }
         request.putObject("OnFailureConfiguration").put("Arn", QUEUE_ARN_PREFIX + "dead");
-        return service.createSubscriber(request, REGION);
+        SubscriberV2 subscriber = service.createSubscriber(request, REGION);
+        subscriberArn = subscriber.getArn();
+        return subscriber;
     }
 
     private void put(ObjectNode... entries) {
@@ -486,6 +511,7 @@ class EventBridgeV2TopicDeliveryTest {
             array.add(entry);
         }
         service.putEvents(request, REGION);
+        awaitWorker();
     }
 
     private void putRaw(ObjectNode... entries) {
@@ -496,11 +522,11 @@ class EventBridgeV2TopicDeliveryTest {
             array.add(entry);
         }
         service.putRawEvents(request, REGION);
+        awaitWorker();
     }
 
-    private static ObjectNode rawJson(int length) {
-        return RawEntries.of(("\"" + "a".repeat(length - 2) + "\"").getBytes(StandardCharsets.UTF_8),
-                "application/json");
+    private void awaitWorker() {
+        await().atMost(10, TimeUnit.SECONDS).until(() -> !service.waitingInvocations(subscriberArn).isBusy());
     }
 
     private static ObjectNode entry(String marker, String extraDetail) {

@@ -195,13 +195,15 @@ public class EventBridgeV2Delivery {
 
     /**
      * Makes the batches to send for the events one publish matched to the subscriber, in sequence order. Nothing is
-     * sent here. The caller makes the first attempt of a queue's or a topic's batches on the publishing thread, and
-     * queues a function's batches to invoke in order, so a slow function holds up neither the publisher nor the bus.
-     * A FIFO subscriber gets one waiting batch, because its events are evaluated when their turn comes. So does a
-     * function with a {@code JSONATA} transformer, because its expressions do not run on the publishing thread.
+     * sent here. The caller makes the first attempt of a queue's batches on the publishing thread, and queues a topic's
+     * or a function's batches to send in order, so a slow one holds up neither the publisher nor the bus.
+     * A FIFO subscriber gets one waiting batch, because its events are evaluated when their turn comes. So do a topic
+     * and a function with a {@code JSONATA} transformer, because their expressions do not run on the publishing thread.
      */
     List<Batch> deliver(SubscriberV2 subscriber, List<PublishedEvent> events) {
-        if (isOrdered(subscriber) || isFunction(subscriber) && "JSONATA".equals(transformerType(subscriber))) {
+        TargetType type = TargetType.of(subscriber);
+        if (isOrdered(subscriber) || type == TargetType.TOPIC
+                || type == TargetType.FUNCTION && "JSONATA".equals(transformerType(subscriber))) {
             return List.of(waiting(subscriber, events));
         }
         return split(subscriber, events);

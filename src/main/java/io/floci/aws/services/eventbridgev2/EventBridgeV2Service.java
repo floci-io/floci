@@ -996,8 +996,8 @@ public class EventBridgeV2Service implements Resettable {
      * queued them, which is sequence order, holding the bus's sending lock, so a request that took later sequence
      * numbers never sends ahead of an earlier one. Every
      * caller drains after queueing its own deliveries, so none is left queued, and a caller returns only once its own
-     * have been sent, by itself or by the caller that held the lock before it. Sending a queue's or a topic's batches
-     * means its first attempt. A function's batches are queued to be invoked in the background.
+     * have been sent, by itself or by the caller that held the lock before it. Sending a queue's batches means its
+     * first attempt. A topic's or a function's batches are queued to be sent in the background.
      */
     private void send(OrderedQueue<Map.Entry<SubscriberV2, List<PublishedEvent>>> ordered) {
         ordered.drain(next -> {
@@ -1014,8 +1014,8 @@ public class EventBridgeV2Service implements Resettable {
         if (batches.isEmpty()) {
             return;
         }
-        if (batches.get(0) instanceof EventBridgeV2Delivery.MessageBatch) {
-            sendMessages(subscriber, batches);
+        if (TargetType.of(subscriber) == TargetType.QUEUE) {
+            sendToQueue(subscriber, batches);
         } else {
             queueInvocations(subscriber, batches);
         }
@@ -1036,12 +1036,12 @@ public class EventBridgeV2Service implements Resettable {
     }
 
     /**
-     * Makes the first attempt of a queue's or a topic's batches on the calling thread, so the messages are sent when
-     * the publish returns. A failed batch retries in the background. An UNORDERED subscriber's later batches are still
+     * Makes the first attempt of a queue's batches on the calling thread, so the messages are in the queue when the
+     * publish returns. A failed batch retries in the background. An UNORDERED subscriber's later batches are still
      * attempted at once. A FIFO subscriber's failed batch and the batches after it go to its worker, which also takes
      * the batches of later publishes until it is idle, so no batch is attempted ahead of one that is waiting.
      */
-    private void sendMessages(SubscriberV2 subscriber, List<EventBridgeV2Delivery.Batch> batches) {
+    private void sendToQueue(SubscriberV2 subscriber, List<EventBridgeV2Delivery.Batch> batches) {
         boolean ordered = "FIFO".equals(subscriber.getType());
         OrderedQueue<EventBridgeV2Delivery.Batch> scope;
         boolean joined;
@@ -1217,9 +1217,12 @@ public class EventBridgeV2Service implements Resettable {
         subscriber.setInvokeConfiguration(invokeConfiguration(request, region));
         subscriber.setFilterConfiguration(filterConfiguration);
         subscriber.setTransformer(transformer(request));
-        subscriber.setBatchConfiguration(boundedIntegers(request, "BatchConfiguration",
-                Map.of("MaxBatchSize", new int[] {1, 500}, "MaxBatchWindowInSeconds", new int[] {0, 300})));
-        requireTargetMaxBatchSize(subscriber);
+        JsonNode batchConfiguration = boundedIntegers(request, "BatchConfiguration",
+                Map.of("MaxBatchSize", new int[] {1, 500}, "MaxBatchWindowInSeconds", new int[] {0, 300}));
+        if (batchConfiguration != null && !batchConfiguration.equals(subscriber.getBatchConfiguration())) {
+            requireTargetMaxBatchSize(TargetType.of(subscriber), batchConfiguration.get("MaxBatchSize"));
+        }
+        subscriber.setBatchConfiguration(batchConfiguration);
         JsonNode retryPolicy = boundedIntegers(request, "RetryPolicy",
                 Map.of("MaxRetryAttempts", new int[] {0, 185}, "MaxEventAgeInSeconds", new int[] {60, 86400}));
         if (retryPolicy != null) {
@@ -1468,13 +1471,11 @@ public class EventBridgeV2Service implements Resettable {
         return normalized;
     }
 
-    private static void requireTargetMaxBatchSize(SubscriberV2 subscriber) {
-        JsonNode maxBatchSize = subscriber.getBatchConfiguration() == null ? null
-                : subscriber.getBatchConfiguration().get("MaxBatchSize");
+    private static void requireTargetMaxBatchSize(TargetType type, JsonNode maxBatchSize) {
         if (maxBatchSize == null || maxBatchSize.isNull()) {
             return;
         }
-        int limit = TargetType.of(subscriber).maxBatchSizeLimit();
+        int limit = type.maxBatchSizeLimit();
         if (JsonNodes.intValue(maxBatchSize) > limit) {
             throw invalidInput("BatchConfiguration.MaxBatchSize must be between 1 and " + limit + " for this target");
         }

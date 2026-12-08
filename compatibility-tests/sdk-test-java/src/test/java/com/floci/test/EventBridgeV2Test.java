@@ -18,6 +18,7 @@ import software.amazon.awssdk.services.sqs.model.Message;
 import software.amazon.awssdk.services.sqs.model.QueueAttributeName;
 
 import java.time.Instant;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 
@@ -122,8 +123,11 @@ class EventBridgeV2Test {
                         entry -> entry.source("com.shop").detailType("Order Placed").detail("{\"total\":750}"),
                         entry -> entry.source("com.shop").detailType("Order Placed").detail("{\"total\":5}")));
 
-                List<Message> messages = sqs.receiveMessage(request -> request.queueUrl(queueUrl)
-                        .maxNumberOfMessages(10).waitTimeSeconds(2)).messages();
+                List<Message> messages = new ArrayList<>();
+                for (int poll = 0; poll < 5 && messages.size() < 2; poll++) {
+                    messages.addAll(sqs.receiveMessage(request -> request.queueUrl(queueUrl)
+                            .maxNumberOfMessages(10).waitTimeSeconds(2)).messages());
+                }
                 assertThat(messages).hasSize(2);
                 assertThat(messages).extracting(Message::body).anyMatch(body -> body.contains("\"total\":750"));
             } finally {

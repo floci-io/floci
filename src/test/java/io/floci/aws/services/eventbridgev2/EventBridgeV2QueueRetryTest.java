@@ -28,7 +28,6 @@ import tools.jackson.databind.ObjectMapper;
 import tools.jackson.databind.node.ArrayNode;
 import tools.jackson.databind.node.ObjectNode;
 
-import java.nio.charset.StandardCharsets;
 import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
@@ -928,7 +927,7 @@ class EventBridgeV2QueueRetryTest {
     void bodiesAtNinetyFivePercentOfTheLimit_stayInOneBatch() {
         subscribe(null, "{\"MaxRetryAttempts\":0}");
 
-        putRaw(rawJson(500_000), rawJson(496_147));
+        putRaw(RawEntries.jsonOfLength(500_000), RawEntries.jsonOfLength(496_147));
 
         ArgumentCaptor<Integer> sizes = ArgumentCaptor.forClass(Integer.class);
         verify(sqsService).validateBatchPayloadSize(any(), any(), sizes.capture());
@@ -939,7 +938,7 @@ class EventBridgeV2QueueRetryTest {
     void bodiesOneByteOverNinetyFivePercentOfTheLimit_areSplit() {
         subscribe(null, "{\"MaxRetryAttempts\":0}");
 
-        putRaw(rawJson(500_000), rawJson(496_148));
+        putRaw(RawEntries.jsonOfLength(500_000), RawEntries.jsonOfLength(496_148));
 
         ArgumentCaptor<Integer> sizes = ArgumentCaptor.forClass(Integer.class);
         verify(sqsService, times(2)).validateBatchPayloadSize(any(), any(), sizes.capture());
@@ -1007,11 +1006,6 @@ class EventBridgeV2QueueRetryTest {
             array.add(entry);
         }
         service.putRawEvents(request, REGION);
-    }
-
-    private static ObjectNode rawJson(int length) {
-        return RawEntries.of(("\"" + "a".repeat(length - 2) + "\"").getBytes(StandardCharsets.UTF_8),
-                "application/json");
     }
 
     private static ObjectNode rawBytes(int length) {

@@ -149,7 +149,7 @@ body with `EmptyValue`, and a topic with `InvalidParameter`.
   or a topic it is the event, in the `WITH_METADATA` form. For a function's `LambdaParameters` it is an array of the
   batch's events. `$now()` and `$millis()` give one instant for all parameters of an event, and another one
   in the transformer. An expression may run for 1 second and nest 100 levels deep. Past that it fails with
-  `U1003` or `U1001`. The expressions of a queue or topic subscriber run before `PutEvents` returns.
+  `U1003` or `U1001`. The expressions of a queue subscriber run before `PutEvents` returns.
 - `SqsParameters` (`MessageGroupId`, `MessageDeduplicationId`, `DelaySeconds`, `MessageAttributes`),
   `SnsParameters` (`MessageGroupId`, `MessageDeduplicationId`, `Subject`, `MessageStructure`,
   `MessageAttributes`) and
@@ -161,7 +161,8 @@ body with `EmptyValue`, and a topic with `InvalidParameter`.
   does not parse.
 - A queue or a topic gets the events one `PutEvents` call, webhook event or AWS service event makes for the
   subscriber in batches of up to `BatchConfiguration.MaxBatchSize`, 10 when not set. It gets one message per
-  event, at once and in the bus's sequence order, also across concurrent `PutEvents` requests. A failed batch is
+  event, in the bus's sequence order, also across concurrent `PutEvents` requests. The messages are in a queue
+  before `PutEvents` returns. A topic never holds up `PutEvents`. A failed batch is
   retried and dead-lettered as a function's is. A retry sends the whole batch again, so a queue or a topic can
   get an event twice.
 - Such a batch fails with `RESOURCE_NOT_FOUND` when the queue or topic does not exist. It fails with

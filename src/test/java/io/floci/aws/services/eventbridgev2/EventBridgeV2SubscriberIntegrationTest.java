@@ -120,36 +120,37 @@ class EventBridgeV2SubscriberIntegrationTest {
                                     .messageAttributes(Map.of("id", SnsMessageAttributeValue.builder()
                                             .dataType("String").stringValue("{% $events.Data.detail.id %}")
                                             .build()))))).subscriberArn();
+            try {
+                events.putEvents(request -> request.eventBusArn(bus).entries(
+                        entry -> entry.source("com.shop").detailType("Order Placed").detail("{\"id\":\"o-1\"}"),
+                        entry -> entry.source("com.shop").detailType("Order Placed").detail("{\"id\":\"o-2\"}"),
+                        entry -> entry.source("com.shop").detailType("Order Placed").detail("{\"id\":\"o-3\"}")));
 
-            events.putEvents(request -> request.eventBusArn(bus).entries(
-                    entry -> entry.source("com.shop").detailType("Order Placed").detail("{\"id\":\"o-1\"}"),
-                    entry -> entry.source("com.shop").detailType("Order Placed").detail("{\"id\":\"o-2\"}"),
-                    entry -> entry.source("com.shop").detailType("Order Placed").detail("{\"id\":\"o-3\"}")));
-
-            List<Message> raw = await().atMost(Duration.ofSeconds(10)).until(() -> receiveAll(sqs, rawUrl),
-                    found -> found.size() == 3);
-            assertEquals(Set.of("o-1", "o-2", "o-3"), raw.stream()
-                    .map(message -> message.messageAttributes().get("id").stringValue()).collect(Collectors.toSet()));
-            for (Message message : raw) {
-                assertEquals(message.messageAttributes().get("id").stringValue(),
-                        MAPPER.readTree(message.body()).path("detail").path("id").asString());
+                List<Message> raw = await().atMost(Duration.ofSeconds(10)).until(() -> receiveAll(sqs, rawUrl),
+                        found -> found.size() == 3);
+                assertEquals(Set.of("o-1", "o-2", "o-3"), raw.stream()
+                        .map(message -> message.messageAttributes().get("id").stringValue()).collect(Collectors.toSet()));
+                for (Message message : raw) {
+                    assertEquals(message.messageAttributes().get("id").stringValue(),
+                            MAPPER.readTree(message.body()).path("detail").path("id").asString());
+                }
+                List<Message> envelopes = await().atMost(Duration.ofSeconds(10)).until(() -> receiveAll(sqs, envelopeUrl),
+                        found -> found.size() == 3);
+                Set<String> subjects = new HashSet<>();
+                for (Message message : envelopes) {
+                    JsonNode envelope = MAPPER.readTree(message.body());
+                    subjects.add(envelope.path("Subject").asString());
+                    String id = MAPPER.readTree(envelope.path("Message").asString()).path("detail").path("id").asString();
+                    assertEquals(id, envelope.path("MessageAttributes").path("id").path("Value").asString());
+                }
+                assertEquals(Set.of("order o-1", "order o-2", "order o-3"), subjects);
+            } finally {
+                events.deleteSubscriber(request -> request.subscriberArn(subscriber));
+                events.deleteEventBus(request -> request.eventBusArn(bus));
+                sns.deleteTopic(request -> request.topicArn(topicArn));
+                sqs.deleteQueue(request -> request.queueUrl(rawUrl));
+                sqs.deleteQueue(request -> request.queueUrl(envelopeUrl));
             }
-            List<Message> envelopes = await().atMost(Duration.ofSeconds(10)).until(() -> receiveAll(sqs, envelopeUrl),
-                    found -> found.size() == 3);
-            Set<String> subjects = new HashSet<>();
-            for (Message message : envelopes) {
-                JsonNode envelope = MAPPER.readTree(message.body());
-                subjects.add(envelope.path("Subject").asString());
-                String id = MAPPER.readTree(envelope.path("Message").asString()).path("detail").path("id").asString();
-                assertEquals(id, envelope.path("MessageAttributes").path("id").path("Value").asString());
-            }
-            assertEquals(Set.of("order o-1", "order o-2", "order o-3"), subjects);
-
-            events.deleteSubscriber(request -> request.subscriberArn(subscriber));
-            events.deleteEventBus(request -> request.eventBusArn(bus));
-            sns.deleteTopic(request -> request.topicArn(topicArn));
-            sqs.deleteQueue(request -> request.queueUrl(rawUrl));
-            sqs.deleteQueue(request -> request.queueUrl(envelopeUrl));
         }
     }
 
