@@ -50,13 +50,11 @@ import tools.jackson.databind.node.ArrayNode;
 import tools.jackson.databind.node.JsonNodeFactory;
 import tools.jackson.databind.node.ObjectNode;
 
-import java.io.BufferedReader;
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
-import java.io.InputStream;
-import java.io.InputStreamReader;
 import java.math.BigDecimal;
 import java.nio.ByteBuffer;
+import java.nio.charset.CharacterCodingException;
 import java.nio.charset.StandardCharsets;
 import java.time.Clock;
 import java.time.Duration;
@@ -94,7 +92,6 @@ import java.util.function.Function;
 import java.util.function.Supplier;
 import java.util.stream.Collectors;
 import java.util.stream.IntStream;
-import java.util.zip.GZIPInputStream;
 import java.util.zip.GZIPOutputStream;
 
 import static io.floci.aws.services.dynamodb.DynamoDbTimestamps.epochSeconds;
@@ -6232,19 +6229,15 @@ public class DynamoDbService {
         String bucket = JsonNodes.asText(source.path("S3Bucket"));
         String prefix = JsonNodes.asText(source.path("S3KeyPrefix"), "");
         String bucketOwner = JsonNodes.asText(source.path("S3BucketOwner"), null);
+        DynamoDbS3InputReader s3Input = new DynamoDbS3InputReader(s3Service);
         try {
-            // AWS reads another account's bucket only when its policy grants it. floci has no bucket policies.
-            if (bucketOwner != null && !bucketOwner.equals(regionResolver.getAccountId())) {
-                throw new AwsException("AccessDenied",
-                        "Access Denied (Service: Amazon S3; Status Code: 403; Error Code: AccessDenied)", 403);
-            }
-            List<S3Object> objects = s3Service.listObjects(bucket, prefix, null, Integer.MAX_VALUE);
+            List<S3Object> objects = s3Input.list(bucket, prefix, bucketOwner, regionResolver.getAccountId());
             if (objects.isEmpty()) {
                 failImport(desc, "S3NoSuchKey", "No objects found under s3://" + bucket + "/" + prefix);
             } else {
                 for (S3Object object : objects) {
                     try {
-                        importObject(desc, tableName, region, bucket, object.getKey());
+                        importObject(desc, tableName, region, s3Input, bucket, object.getKey());
                     } catch (IOException | RuntimeException e) {
                         desc.setErrorCount(desc.getErrorCount() + 1);
                         LOG.warnv("Import {0} skipped object {1}: {2}", desc.getImportArn(), object.getKey(), e.getMessage());
@@ -6253,13 +6246,12 @@ public class DynamoDbService {
                 desc.setImportStatus("COMPLETED");
             }
         } catch (AwsException e) {
-            switch (e.getErrorCode()) {
-                case "NoSuchBucket" -> failImport(desc, "S3NoSuchBucket", "The specified bucket does not exist: " + bucket);
-                case "AccessDenied" -> failImport(desc, "S3AccessDenied", e.getMessage());
-                default -> {
-                    LOG.errorv(e, "Import failed: {0}", desc.getImportArn());
-                    failImport(desc, "S3" + e.getErrorCode(), e.getMessage());
-                }
+            Optional<DynamoDbS3InputReader.Failure> failure = DynamoDbS3InputReader.bucketFailure(e, bucket);
+            if (failure.isPresent()) {
+                failImport(desc, failure.get().code(), failure.get().message());
+            } else {
+                LOG.errorv(e, "Import failed: {0}", desc.getImportArn());
+                failImport(desc, "S3" + e.getErrorCode(), e.getMessage());
             }
         } catch (Exception e) {
             LOG.errorv(e, "Import failed: {0}", desc.getImportArn());
@@ -6276,13 +6268,24 @@ public class DynamoDbService {
     }
 
     private void importObject(ImportTableDescription desc, String tableName, String region,
-                              String bucket, String key) throws IOException {
-        long size = s3Service.getObjectMetadata(bucket, key, null).getSize();
-        desc.setProcessedSizeBytes(desc.getProcessedSizeBytes() + size);
-        try (InputStream raw = s3Service.openObjectStream(bucket, key, null);
-             BufferedReader reader = new BufferedReader(new InputStreamReader(decompress(desc, raw), StandardCharsets.UTF_8))) {
-            String line;
-            while ((line = reader.readLine()) != null) {
+                              DynamoDbS3InputReader s3Input, String bucket, String key) throws IOException {
+        try (DynamoDbS3InputReader.ObjectLines lines = s3Input.open(bucket, key,
+                "GZIP".equals(desc.getInputCompressionType()))) {
+            desc.setProcessedSizeBytes(desc.getProcessedSizeBytes() + lines.object().getSize());
+            while (true) {
+                String line;
+                try {
+                    line = lines.next();
+                } catch (CharacterCodingException e) {
+                    // A line that is not UTF-8 is skipped like any other line that is not an item.
+                    desc.setProcessedItemCount(desc.getProcessedItemCount() + 1);
+                    desc.setErrorCount(desc.getErrorCount() + 1);
+                    LOG.debugv("Import {0} skipped a line of {1}: {2}", desc.getImportArn(), key, e.getMessage());
+                    continue;
+                }
+                if (line == null) {
+                    break;
+                }
                 if (line.isBlank()) {
                     continue;
                 }
@@ -6300,10 +6303,6 @@ public class DynamoDbService {
                 }
             }
         }
-    }
-
-    private static InputStream decompress(ImportTableDescription desc, InputStream raw) throws IOException {
-        return "GZIP".equals(desc.getInputCompressionType()) ? new GZIPInputStream(raw) : raw;
     }
 
     private static void requireNotCreating(TableDefinition table) {
