@@ -539,20 +539,6 @@ MEASURED: dict[str, tuple[list[dict], str]] = {
        for operation in ("SendTaskSuccess", "SendTaskFailure", "SendTaskHeartbeat")},
     **{operation: ([{"action": "kms:Decrypt", "of": "snapshot"}], _SNAPSHOT_KEY_EVIDENCE)
        for operation in ("redshift:RestoreFromClusterSnapshot", "redshift-serverless:RestoreFromSnapshot")},
-    "iam:UpdateDelegationRequest": (
-        [{"type": "delegation-request", "fill": {"DelegationRequestId": "DelegationRequestId"}}],
-        "the IAM API reference, 'UpdateDelegationRequest' "
-        "(https://docs.aws.amazon.com/IAM/latest/APIReference/API_UpdateDelegationRequest.html): 'Once a delegation "
-        "request has an owner, that owner gets a default permission to update the delegation request', its "
-        "DelegationRequestId being 'The unique identifier of the delegation request to update'; and the IAM User "
-        "Guide, 'IAM temporary delegation' "
-        "(https://docs.aws.amazon.com/IAM/latest/UserGuide/access_policies-temporary-delegation.html): its permissions "
-        "table lists 'iam:UpdateDelegationRequest Forward a delegation request to an administrator for approval', and "
-        "'By default, IAM principals who initiate a delegation request are automatically granted permissions to manage "
-        "that specific request. They can associate it with their account, view request details, reject a request, "
-        "forward it to an administrator for approval, release the exchange token to the product provider after admin "
-        "approval, and list delegation requests that they own'; the Service Reference lists the other delegation "
-        "request actions on delegation-request and not this one"),
 }
 
 # ---------------------------------------------------------------------------------------------------------------------

@@ -1786,6 +1786,17 @@ MEASURED_FORMATS = {"thing": "arn:${Partition}:probed:${Region}:${Account}:thing
 PROBED = "real AWS probes in https://example.com/probes accept an allow and enforce a deny on thing/*"
 
 
+def test_update_delegation_request_uses_the_resource_type_the_reference_now_lists():
+    operation = "iam:UpdateDelegationRequest"
+    formats = {"delegation-request":
+               "arn:${Partition}:iam::${Account}:delegation-request/${DelegationRequestId}"}
+    models = {"iam": model({"UpdateDelegationRequest": {"DelegationRequestId": "String"}}, protocol="query")}
+    entry = r.entry_for(operation, {"action": operation, "types": ["delegation-request"]}, formats, models)
+    assert entry == {
+        "action": operation, "types": ["delegation-request"],
+        "resources": [{"type": "delegation-request", "fill": {"DelegationRequestId": "DelegationRequestId"}}]}
+
+
 def measured_documents(tmp_path, listed: list[str]) -> list[dict]:
     probed = model({"ListThings": {"StartName": "String"}})
     probed["metadata"]["endpointPrefix"] = "probed"
