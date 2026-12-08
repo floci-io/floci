@@ -1,0 +1,345 @@
+{
+  "_source": {
+    "generator": "tools/aws/regen_sqs_shapes.py",
+    "botocore": "botocore 1.44.18 (installed package)"
+  },
+  "operations": {
+    "AddPermission": "AddPermissionRequest",
+    "CancelMessageMoveTask": "CancelMessageMoveTaskRequest",
+    "ChangeMessageVisibility": "ChangeMessageVisibilityRequest",
+    "ChangeMessageVisibilityBatch": "ChangeMessageVisibilityBatchRequest",
+    "CreateQueue": "CreateQueueRequest",
+    "DeleteMessage": "DeleteMessageRequest",
+    "DeleteMessageBatch": "DeleteMessageBatchRequest",
+    "DeleteQueue": "DeleteQueueRequest",
+    "GetQueueAttributes": "GetQueueAttributesRequest",
+    "GetQueueUrl": "GetQueueUrlRequest",
+    "ListDeadLetterSourceQueues": "ListDeadLetterSourceQueuesRequest",
+    "ListMessageMoveTasks": "ListMessageMoveTasksRequest",
+    "ListQueueTags": "ListQueueTagsRequest",
+    "ListQueues": "ListQueuesRequest",
+    "PurgeQueue": "PurgeQueueRequest",
+    "ReceiveMessage": "ReceiveMessageRequest",
+    "RemovePermission": "RemovePermissionRequest",
+    "SendMessage": "SendMessageRequest",
+    "SendMessageBatch": "SendMessageBatchRequest",
+    "SetQueueAttributes": "SetQueueAttributesRequest",
+    "StartMessageMoveTask": "StartMessageMoveTaskRequest",
+    "TagQueue": "TagQueueRequest",
+    "UntagQueue": "UntagQueueRequest"
+  },
+  "shapes": {
+    "AWSAccountIdList": {
+      "type": "list",
+      "member": "String"
+    },
+    "ActionNameList": {
+      "type": "list",
+      "member": "String"
+    },
+    "AddPermissionRequest": {
+      "type": "structure",
+      "members": {
+        "QueueUrl": "String",
+        "Label": "String",
+        "AWSAccountIds": "AWSAccountIdList",
+        "Actions": "ActionNameList"
+      }
+    },
+    "AttributeNameList": {
+      "type": "list",
+      "member": "QueueAttributeName"
+    },
+    "Binary": {
+      "type": "blob"
+    },
+    "BinaryList": {
+      "type": "list",
+      "member": "Binary"
+    },
+    "BoxedInteger": {
+      "type": "integer"
+    },
+    "CancelMessageMoveTaskRequest": {
+      "type": "structure",
+      "members": {
+        "TaskHandle": "String"
+      }
+    },
+    "ChangeMessageVisibilityBatchRequest": {
+      "type": "structure",
+      "members": {
+        "QueueUrl": "String",
+        "Entries": "ChangeMessageVisibilityBatchRequestEntryList"
+      }
+    },
+    "ChangeMessageVisibilityBatchRequestEntry": {
+      "type": "structure",
+      "members": {
+        "Id": "String",
+        "ReceiptHandle": "String",
+        "VisibilityTimeout": "NullableInteger"
+      }
+    },
+    "ChangeMessageVisibilityBatchRequestEntryList": {
+      "type": "list",
+      "member": "ChangeMessageVisibilityBatchRequestEntry"
+    },
+    "ChangeMessageVisibilityRequest": {
+      "type": "structure",
+      "members": {
+        "QueueUrl": "String",
+        "ReceiptHandle": "String",
+        "VisibilityTimeout": "NullableInteger"
+      }
+    },
+    "CreateQueueRequest": {
+      "type": "structure",
+      "members": {
+        "QueueName": "String",
+        "Attributes": "QueueAttributeMap",
+        "tags": "TagMap"
+      }
+    },
+    "DeleteMessageBatchRequest": {
+      "type": "structure",
+      "members": {
+        "QueueUrl": "String",
+        "Entries": "DeleteMessageBatchRequestEntryList"
+      }
+    },
+    "DeleteMessageBatchRequestEntry": {
+      "type": "structure",
+      "members": {
+        "Id": "String",
+        "ReceiptHandle": "String"
+      }
+    },
+    "DeleteMessageBatchRequestEntryList": {
+      "type": "list",
+      "member": "DeleteMessageBatchRequestEntry"
+    },
+    "DeleteMessageRequest": {
+      "type": "structure",
+      "members": {
+        "QueueUrl": "String",
+        "ReceiptHandle": "String"
+      }
+    },
+    "DeleteQueueRequest": {
+      "type": "structure",
+      "members": {
+        "QueueUrl": "String"
+      }
+    },
+    "GetQueueAttributesRequest": {
+      "type": "structure",
+      "members": {
+        "QueueUrl": "String",
+        "AttributeNames": "AttributeNameList"
+      }
+    },
+    "GetQueueUrlRequest": {
+      "type": "structure",
+      "members": {
+        "QueueName": "String",
+        "QueueOwnerAWSAccountId": "String"
+      }
+    },
+    "ListDeadLetterSourceQueuesRequest": {
+      "type": "structure",
+      "members": {
+        "QueueUrl": "String",
+        "NextToken": "Token",
+        "MaxResults": "BoxedInteger"
+      }
+    },
+    "ListMessageMoveTasksRequest": {
+      "type": "structure",
+      "members": {
+        "SourceArn": "String",
+        "MaxResults": "NullableInteger"
+      }
+    },
+    "ListQueueTagsRequest": {
+      "type": "structure",
+      "members": {
+        "QueueUrl": "String"
+      }
+    },
+    "ListQueuesRequest": {
+      "type": "structure",
+      "members": {
+        "QueueNamePrefix": "String",
+        "NextToken": "Token",
+        "MaxResults": "BoxedInteger"
+      }
+    },
+    "MessageAttributeName": {
+      "type": "string"
+    },
+    "MessageAttributeNameList": {
+      "type": "list",
+      "member": "MessageAttributeName"
+    },
+    "MessageAttributeValue": {
+      "type": "structure",
+      "members": {
+        "StringValue": "String",
+        "BinaryValue": "Binary",
+        "StringListValues": "StringList",
+        "BinaryListValues": "BinaryList",
+        "DataType": "String"
+      }
+    },
+    "MessageBodyAttributeMap": {
+      "type": "map",
+      "value": "MessageAttributeValue"
+    },
+    "MessageBodySystemAttributeMap": {
+      "type": "map",
+      "value": "MessageSystemAttributeValue"
+    },
+    "MessageSystemAttributeList": {
+      "type": "list",
+      "member": "MessageSystemAttributeName"
+    },
+    "MessageSystemAttributeName": {
+      "type": "string"
+    },
+    "MessageSystemAttributeValue": {
+      "type": "structure",
+      "members": {
+        "StringValue": "String",
+        "BinaryValue": "Binary",
+        "StringListValues": "StringList",
+        "BinaryListValues": "BinaryList",
+        "DataType": "String"
+      }
+    },
+    "NullableInteger": {
+      "type": "integer"
+    },
+    "PurgeQueueRequest": {
+      "type": "structure",
+      "members": {
+        "QueueUrl": "String"
+      }
+    },
+    "QueueAttributeMap": {
+      "type": "map",
+      "value": "String"
+    },
+    "QueueAttributeName": {
+      "type": "string"
+    },
+    "ReceiveMessageRequest": {
+      "type": "structure",
+      "members": {
+        "QueueUrl": "String",
+        "AttributeNames": "AttributeNameList",
+        "MessageSystemAttributeNames": "MessageSystemAttributeList",
+        "MessageAttributeNames": "MessageAttributeNameList",
+        "MaxNumberOfMessages": "NullableInteger",
+        "VisibilityTimeout": "NullableInteger",
+        "WaitTimeSeconds": "NullableInteger",
+        "ReceiveRequestAttemptId": "String"
+      }
+    },
+    "RemovePermissionRequest": {
+      "type": "structure",
+      "members": {
+        "QueueUrl": "String",
+        "Label": "String"
+      }
+    },
+    "SendMessageBatchRequest": {
+      "type": "structure",
+      "members": {
+        "QueueUrl": "String",
+        "Entries": "SendMessageBatchRequestEntryList"
+      }
+    },
+    "SendMessageBatchRequestEntry": {
+      "type": "structure",
+      "members": {
+        "Id": "String",
+        "MessageBody": "String",
+        "DelaySeconds": "NullableInteger",
+        "MessageAttributes": "MessageBodyAttributeMap",
+        "MessageSystemAttributes": "MessageBodySystemAttributeMap",
+        "MessageDeduplicationId": "String",
+        "MessageGroupId": "String"
+      }
+    },
+    "SendMessageBatchRequestEntryList": {
+      "type": "list",
+      "member": "SendMessageBatchRequestEntry"
+    },
+    "SendMessageRequest": {
+      "type": "structure",
+      "members": {
+        "QueueUrl": "String",
+        "MessageBody": "String",
+        "DelaySeconds": "NullableInteger",
+        "MessageAttributes": "MessageBodyAttributeMap",
+        "MessageSystemAttributes": "MessageBodySystemAttributeMap",
+        "MessageDeduplicationId": "String",
+        "MessageGroupId": "String"
+      }
+    },
+    "SetQueueAttributesRequest": {
+      "type": "structure",
+      "members": {
+        "QueueUrl": "String",
+        "Attributes": "QueueAttributeMap"
+      }
+    },
+    "StartMessageMoveTaskRequest": {
+      "type": "structure",
+      "members": {
+        "SourceArn": "String",
+        "DestinationArn": "String",
+        "MaxNumberOfMessagesPerSecond": "NullableInteger"
+      }
+    },
+    "String": {
+      "type": "string"
+    },
+    "StringList": {
+      "type": "list",
+      "member": "String"
+    },
+    "TagKey": {
+      "type": "string"
+    },
+    "TagKeyList": {
+      "type": "list",
+      "member": "TagKey"
+    },
+    "TagMap": {
+      "type": "map",
+      "value": "TagValue"
+    },
+    "TagQueueRequest": {
+      "type": "structure",
+      "members": {
+        "QueueUrl": "String",
+        "Tags": "TagMap"
+      }
+    },
+    "TagValue": {
+      "type": "string"
+    },
+    "Token": {
+      "type": "string"
+    },
+    "UntagQueueRequest": {
+      "type": "structure",
+      "members": {
+        "QueueUrl": "String",
+        "TagKeys": "TagKeyList"
+      }
+    }
+  }
+}

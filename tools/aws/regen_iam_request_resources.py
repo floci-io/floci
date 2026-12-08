@@ -380,6 +380,7 @@ import fetch_rds_cluster_group_permissions
 import fetch_required_resource_types
 import fetch_s3_tag_inheritance
 import fetch_secretsmanager_required_permissions
+import fetch_sqs_owner_accounts
 import fetch_sqs_redrive_permissions
 import fetch_ssm_session_permissions
 from regen_iam_authorized_actions import (ROUTES as ROUTES_FILE, authorized_actions, fetch_references,
@@ -2452,6 +2453,31 @@ def _nested_arns(model: dict, name: str, shape: dict) -> list[str]:
                           if re.search(r"arns?$", sub, re.IGNORECASE)
                           and _strings(model, model["shapes"][nested["shape"]]) == ""]
     return found
+
+
+# The API reference explicitly identifies the owner of the queue named by GetQueueUrl.
+OWNER_ACCOUNT_SOURCES = {"sqs": REPO_ROOT / "tools/aws/sources/sqs-owner-accounts.json"}
+OWNER_ACCOUNT_FETCHERS = {"sqs": fetch_sqs_owner_accounts}
+
+
+def owner_account_members(models: dict[str, dict], operation: str) -> set[str]:
+    namespace, name = operation.split(":", 1)
+    source = OWNER_ACCOUNT_SOURCES.get(namespace)
+    if source is None:
+        return set()
+    members = set()
+    for row in json.loads(source.read_text(encoding="utf-8"))["owners"]:
+        if row["operation"] != name:
+            continue
+        parameter = row["parameter"]
+        if not OWNER_ACCOUNT_FETCHERS[namespace].OWNER_RE.match(row["sentence"]):
+            raise ValueError(f"{operation}: vendored sentence does not identify the queue owner")
+        shape = _request_shapes(models, name).get(parameter)
+        if shape is None or not any(model["shapes"].get(shape, {}).get("type") == "string"
+                                    for model in models.values()):
+            raise ValueError(f"{operation}: vendored owner parameter {parameter} is not a modeled string")
+        members.add(parameter)
+    return members
 
 
 def account_members(models: dict[str, dict], operation: str) -> list[str]:
@@ -5314,8 +5340,13 @@ def read_resources(operation: str, types: list[str], formats: dict[str, str], mo
     resources = with_absent_arn(resources, formats, optional)
     resources = with_absent_account(resources, formats, account_members(models, name), optional)
     resources = with_map_fields(resources, types, formats, map_fields(models, name))
-    resources = with_account_variables(resources, formats, account_members(models, name), region_members(models, name))
-    resources = with_account(resources, formats, account_members(models, name))
+    owner_accounts = owner_account_members(models, operation)
+    accounts = sorted(set(account_members(models, name)) | owner_accounts)
+    resources = with_account_variables(resources, formats, accounts, region_members(models, name))
+    resources = with_account(resources, formats, accounts)
+    resources = [dict(resource, accountOnly=True)
+                 if resource.get("account") in owner_accounts and resource.get("fill") and not resource.get("find")
+                 else resource for resource in resources]
     resources = with_structure_account(resources, formats, structure_account_members(models, name, types))
     resources = with_structure_names(resources, formats, structure_name_fields(models, name, types))
     resources = with_nested_type_selectors(resources, types, formats, nested_type_selectors(models, name, types))
@@ -6646,12 +6677,15 @@ def _resource_problems(operation: str, resource: object, types: set[str], format
     if not isinstance(resource, dict) or not ({"types", "arn"} <= set(resource) <= {"types", "arn", "made", "endpoint"}
                                               or {"types", "through"} <= set(resource) <= {"types", "through", "when",
                                                                                             "endpoint"}
-                                              or {"type", "fill"} <= set(resource) <= {"type", "fill", "when", "unless", "arnOf", "account",
+                                              or {"type", "fill"} <= set(resource) <= {"type", "fill", "when", "unless", "arnOf", "account", "accountOnly",
                                                                                        "fixed", "made", "find", "endpoint",
                                                                                        "default", "whenDefault", "unlessDefault",
                                                                                        "defaults", "partialArn", "path",
                                                                                        "renames"}):
         return [f"{operation} names {resource!r}, which is neither an ARN member nor a type's variables"]
+    if "accountOnly" in resource and (resource["accountOnly"] is not True or not resource.get("account")
+                                       or not resource.get("fill") or resource.get("find")):
+        return [f"{operation} names {resource!r} with accountOnly, not true beside an account and filled variables"]
     for key in ("whenDefault", "unlessDefault"):
         pair = resource.get(key)
         if key in resource and (not isinstance(pair, dict) or len(pair) != 1
@@ -7062,6 +7096,7 @@ def main(argv: list[str] | None = None) -> int:
             untrue += verify_sources(SAMPLE_SOURCES, SAMPLE_FETCHERS)
             # A call of its own: DMS has an ARN format source too, which one dict of both would lose.
             untrue += verify_sources(TAG_KEY_FORMAT_SOURCES, TAG_KEY_FORMAT_FETCHERS)
+            untrue += verify_sources(OWNER_ACCOUNT_SOURCES, OWNER_ACCOUNT_FETCHERS)
             untrue += verify_required_type_source()
         except OSError as e:
             print(f"error: {e}", file=sys.stderr)

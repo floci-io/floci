@@ -1106,9 +1106,10 @@ public final class RequestResources {
         }
         for (Filling filling : fillings) {
             AwsArnUtils.Arn from = filling.from();
-            if (from == null && account.equals(accountId)) {
+            if (from == null && (account.equals(accountId) || resource.accountOnly())) {
                 arns.add(withId(format.checked(render(format.format(), filling.variables(), partition, region,
-                        account)), format, resource.types().getFirst(), filling.variables(), stored, region));
+                        account)), format, resource.types().getFirst(), filling.variables(),
+                        account.equals(accountId) ? stored : null, region));
             } else if (from == null) {
                 // Another account's resource the account member names is named as an ARN the request gives is: in
                 // that account and as the caller's of that name, whichever its handler acts on.

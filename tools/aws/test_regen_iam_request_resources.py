@@ -5,7 +5,9 @@ Run with: pytest tools/aws -q  (or: make iam-request-resources-test)
 from __future__ import annotations
 
 import json
+import re
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -4309,6 +4311,48 @@ def test_a_resource_named_after_its_path_or_signed_for_is_checked():
 
 
 
+def test_botocore_prose_does_not_grant_resource_owner_scope(tmp_path):
+    service = model({"GetThing": {"ThingOwnerAWSAccountId": "String"}})
+    shape = service["operations"]["GetThing"]["input"]["shape"]
+    service["shapes"][shape]["members"]["ThingOwnerAWSAccountId"]["documentation"] = (
+        "<p>The AWS account ID of the account that created the thing.</p>")
+    write_models(tmp_path, {"svc": service})
+    models = r.load_models(tmp_path, {"svc"})
+    assert r.account_members(models, "GetThing") == []
+    assert r.owner_account_members(models, "svc:GetThing") == set()
+
+
+def test_vendored_sqs_owner_scope_is_emitted_by_resource_generation(tmp_path):
+    service = model({"GetQueueUrl": {"QueueName": "String", "QueueOwnerAWSAccountId": "String"},
+                     "CreateQueue": {"QueueName": "String", "QueueOwnerAWSAccountId": "String"}})
+    write_models(tmp_path, {"sqs": service})
+    models = r.load_models(tmp_path, {"sqs"})
+    formats = {"queue": "arn:${Partition}:sqs:${Region}:${Account}:${QueueName}"}
+    assert r.read_resources("sqs:GetQueueUrl", ["queue"], formats, models) == [
+        {"type": "queue", "fill": {"QueueName": "QueueName"},
+         "account": "QueueOwnerAWSAccountId", "accountOnly": True}]
+    assert r.read_resources("sqs:CreateQueue", ["queue"], formats, models) == [
+        {"type": "queue", "fill": {"QueueName": "QueueName"}}]
+
+
+def test_vendored_owner_uses_its_namespaces_fetcher(tmp_path, monkeypatch):
+    service = model({"GetThing": {"Owner": "String"}})
+    write_models(tmp_path, {"svc": service})
+    source = tmp_path / "owners.json"
+    source.write_text(json.dumps({"owners": [{"operation": "GetThing", "parameter": "Owner",
+                                            "sentence": "The thing owner."}]}))
+    monkeypatch.setitem(r.OWNER_ACCOUNT_SOURCES, "svc", source)
+    monkeypatch.setitem(r.OWNER_ACCOUNT_FETCHERS, "svc", SimpleNamespace(OWNER_RE=re.compile(r"The thing owner\.")))
+    assert r.owner_account_members(r.load_models(tmp_path, {"svc"}), "svc:GetThing") == {"Owner"}
+
+
+def test_vendored_owner_requires_a_modeled_string(tmp_path):
+    service = model({"GetQueueUrl": {"QueueName": "String"}})
+    write_models(tmp_path, {"sqs": service})
+    with pytest.raises(ValueError, match="not a modeled string"):
+        r.owner_account_members(r.load_models(tmp_path, {"sqs"}), "sqs:GetQueueUrl")
+
+
 def reference_endpoint_model():
     return {"ec2": {"operations": {"CreateVpcEndpoint": {"output": {"shape": "Result"}}}, "shapes": {
         "Result": {"type": "structure", "members": {"VpcEndpoint": {
@@ -4993,6 +5037,19 @@ def test_redshift_serverless_get_credentials_is_checked_on_the_workgroup_it_name
     table = json.loads(r.OUTPUT.read_text(encoding="utf-8"))
     assert table["operations"]["redshift-serverless:GetCredentials"]["resources"] == [
         {"type": "workgroup", "fill": {}, "find": ["workgroupName"], "apis": ["json/2021-04-21"]}]
+
+
+@pytest.mark.parametrize("extra", [
+    {"account": "OwnerAccountId", "accountOnly": False},
+    {"account": "OwnerAccountId", "accountOnly": "true"},
+    {"accountOnly": True},
+    {"account": "OwnerAccountId", "accountOnly": True, "find": ["QueueUrl"]},
+])
+def test_owner_account_scope_rejects_ambiguous_or_unbound_metadata(extra):
+    resource = {"type": "queue", "fill": {"QueueName": "QueueName"}, **extra}
+    formats = {"queue": "arn:${Partition}:sqs:${Region}:${Account}:${QueueName}"}
+    assert any("accountOnly" in problem for problem in r._resource_problems(
+        "sqs:GetQueueUrl", resource, {"queue"}, formats))
 
 
 def test_a_tagged_create_uses_its_mapped_action_only_to_identify_the_created_type():

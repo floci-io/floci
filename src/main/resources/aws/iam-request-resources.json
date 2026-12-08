@@ -9585,7 +9585,7 @@
     "sqs:DeleteMessageBatch": {"action": "sqs:DeleteMessage", "types": ["queue"], "resources": [{"type": "queue", "fill": {}, "find": ["QueueUrl"], "apis": ["json/2012-11-05"]}]},
     "sqs:DeleteQueue": {"action": "sqs:DeleteQueue", "types": ["queue"], "resources": [{"type": "queue", "fill": {}, "find": ["QueueUrl"], "apis": ["json/2012-11-05"]}]},
     "sqs:GetQueueAttributes": {"action": "sqs:GetQueueAttributes", "types": ["queue"], "resources": [{"type": "queue", "fill": {}, "find": ["QueueUrl"], "apis": ["json/2012-11-05"]}]},
-    "sqs:GetQueueUrl": {"action": "sqs:GetQueueUrl", "types": ["queue"], "resources": [{"type": "queue", "fill": {"QueueName": "QueueName"}, "apis": ["json/2012-11-05"]}]},
+    "sqs:GetQueueUrl": {"action": "sqs:GetQueueUrl", "types": ["queue"], "resources": [{"type": "queue", "fill": {"QueueName": "QueueName"}, "account": "QueueOwnerAWSAccountId", "accountOnly": true, "apis": ["json/2012-11-05"]}]},
     "sqs:ListDeadLetterSourceQueues": {"action": "sqs:ListDeadLetterSourceQueues", "types": ["queue"], "resources": [{"type": "queue", "fill": {}, "find": ["QueueUrl"], "apis": ["json/2012-11-05"]}]},
     "sqs:ListMessageMoveTasks": {"action": "sqs:ListMessageMoveTasks", "types": ["queue"], "actions": {"sqs:ListMessageMoveTasks": ["queue"], "sqs:GetQueueAttributes": ["queue"]}, "resources": [{"types": ["queue"], "arn": "SourceArn", "action": "sqs:ListMessageMoveTasks", "apis": ["json/2012-11-05"]}, {"types": ["queue"], "arn": "SourceArn", "action": "sqs:GetQueueAttributes", "apis": ["json/2012-11-05"]}]},
     "sqs:ListQueueTags": {"action": "sqs:ListQueueTags", "types": ["queue"], "resources": [{"type": "queue", "fill": {}, "find": ["QueueUrl"], "apis": ["json/2012-11-05"]}]},
