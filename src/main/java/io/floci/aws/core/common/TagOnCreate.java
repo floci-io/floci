@@ -136,9 +136,17 @@ final class TagOnCreate {
                 }
             }
         }
-        return tags.isEmpty() ? Optional.empty() : Optional.of(new Tagging(entry.tagging(), setsOf(null, tags),
-                List.of(), entry.createAction(), entry.requestTags(), entry.requestTagKeys(), entry.anyResource(),
-                entry.anyTagging(), List.of()));
+        Set<List<String>> tagKeys = new LinkedHashSet<>();
+        for (TagOnCreateMembers.KeyList list : entry.tagKeys()) {
+            List<String> keys = XmlParser.extractAll(xml, list.step().key());
+            if (!keys.isEmpty()) {
+                tagKeys.add(keys);
+            }
+        }
+        return tags.isEmpty() && tagKeys.isEmpty() ? Optional.empty()
+                : Optional.of(new Tagging(entry.tagging(), setsOf(null, tags),
+                        List.of(), entry.createAction(), entry.requestTags(), entry.requestTagKeys(), entry.anyResource(),
+                        entry.anyTagging(), List.copyOf(tagKeys)));
     }
 
     /**

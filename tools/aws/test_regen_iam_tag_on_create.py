@@ -1118,3 +1118,26 @@ def test_cloudfront_xml_does_not_enable_other_rest_xml_services():
 ])
 def test_cloudfront_xml_collection_wrapper_preserves_other_purpose_checks(path, expected):
     assert r.named_otherwise(path) is expected
+
+
+@pytest.mark.parametrize("operation,payload,shape,expected", [
+    ("TagResource", "Tags", "XmlTags", {"tagging": [], "requestTags": True,
+     "tags": [{"member": "Tags.Items[Tag]", "key": "Key", "value": "Value"}]}),
+    ("UntagResource", "TagKeys", "XmlKeys", {"tagging": [], "requestTags": True,
+     "tagKeys": [{"member": "TagKeys.Items[Key]"}]}),
+])
+def test_cloudfront_direct_payload_emits_tag_conditions(corrections, operation, payload, shape, expected):
+    m = model({operation: "In"}, {
+        "In": {"type": "structure", "payload": payload, "members": {payload: {"shape": "Payload"}}},
+        "Payload": structure(Items=shape),
+        "XmlTags": {"type": "list", "member": {"shape": "Tag", "locationName": "Tag"}},
+        "XmlKeys": {"type": "list", "member": {"shape": "String", "locationName": "Key"}},
+        **TAG_SHAPES,
+    }, protocol="rest-xml")
+    m["metadata"]["endpointPrefix"] = "cloudfront"
+    assert r.entry_for("cloudfront:" + operation, {
+        "tagging": [], "createAction": False, "requestTags": True,
+    }, {"cloudfront": m}) == expected
+    if operation == "UntagResource":
+        assert r._key_member_problems("cloudfront:" + operation, expected["tagKeys"][0]) == []
+        assert r._key_member_problems("other:" + operation, expected["tagKeys"][0])

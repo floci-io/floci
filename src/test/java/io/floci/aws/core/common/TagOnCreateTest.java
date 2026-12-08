@@ -28,6 +28,27 @@ import static org.mockito.Mockito.when;
 /** How {@link TagOnCreate} reads the tags a request carries and the condition keys it checks them with. */
 class TagOnCreateTest {
 
+    @Test
+    void cloudFrontDirectTagPayloadSuppliesRequestTagsAndKeys() {
+        ContainerRequestContext ctx = mock(ContainerRequestContext.class);
+        String xml = "<Tags><Items><Tag><Key>team</Key><Value>blue</Value></Tag></Items></Tags>";
+        when(ctx.getEntityStream()).thenReturn(new ByteArrayInputStream(xml.getBytes(StandardCharsets.UTF_8)));
+        Tagging tagging = TagOnCreate.of("cloudfront:TagResource", ctx).orElseThrow();
+        assertEquals(List.of(Map.of("aws:RequestTag/team", List.of("blue"), "aws:TagKeys", List.of("team"))),
+                TagOnCreate.requestTagContexts(tagging));
+    }
+
+    @Test
+    void cloudFrontDirectUntagPayloadReadsEveryKeyTheControllerRemoves() {
+        ContainerRequestContext ctx = mock(ContainerRequestContext.class);
+        String xml = "<TagKeys xmlns:c='urn:test'><Items><c:Key>team</c:Key></Items>"
+                + "<Key>outside&amp;wrapper</Key></TagKeys>";
+        when(ctx.getEntityStream()).thenReturn(new ByteArrayInputStream(xml.getBytes(StandardCharsets.UTF_8)));
+        Tagging tagging = TagOnCreate.of("cloudfront:UntagResource", ctx).orElseThrow();
+        assertEquals(List.of(Map.of("aws:TagKeys", List.of("team", "outside&wrapper"))),
+                TagOnCreate.requestTagContexts(tagging));
+    }
+
     @ParameterizedTest
     @ValueSource(strings = {"UTF-8", "ISO-8859-1"})
     void cloudFrontReadsTagsAsUtf8LikeTheStringEntityReader(String charset) {

@@ -12,6 +12,7 @@ import io.restassured.response.Response;
 import jakarta.inject.Inject;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
 
 import java.net.URI;
@@ -58,6 +59,57 @@ class CloudFrontIamIntegrationTest {
 
     @TestHTTPResource("/")
     URI endpoint;
+
+    @ParameterizedTest
+    @CsvSource({"Tag,false", "Tag,true", "Untag,false", "Untag,true"})
+    void directTagOperationsHonorConditionalGrantsAndDeniesBeforeMutation(String operation, boolean deny)
+            throws Exception {
+        String name = "direct-tags-" + UUID.randomUUID();
+        String path = API + "/key-value-store/" + name;
+        try {
+            String arn = send(admin, "POST", API + "/key-value-store",
+                    "<CreateKeyValueStoreRequest><Name>" + name + "</Name></CreateKeyValueStoreRequest>")
+                    .then().statusCode(201).extract().xmlPath().getString("KeyValueStore.ARN");
+            String taggingPath = API + "/tagging?Resource=" + URLEncoder.encode(arn, StandardCharsets.UTF_8);
+            String tagBody = "<Tags><Items><Tag><Key>team</Key><Value>blue</Value></Tag></Items></Tags>";
+            String body = "Tag".equals(operation) ? tagBody : "<TagKeys><Items><Key>team</Key></Items></TagKeys>";
+            String action = "cloudfront:" + operation + "Resource";
+            String condition = "Tag".equals(operation)
+                    ? "\"StringEquals\":{\"aws:RequestTag/team\":\"blue\"}"
+                    : "\"ForAnyValue:StringEquals\":{\"aws:TagKeys\":\"team\"}";
+            String mutationPath = taggingPath + "&Operation=" + operation;
+            if ("Untag".equals(operation)) {
+                send(admin, "POST", taggingPath + "&Operation=Tag", tagBody).then().statusCode(204);
+            }
+            String effect = deny ? "Deny" : "Allow";
+            String statement = """
+                    {"Effect":"%s","Action":"%s","Resource":"%s","Condition":{%s}}
+                    """.formatted(effect, action, arn, condition);
+            if (deny) {
+                statement = """
+                        {"Effect":"Allow","Action":"%s","Resource":"%s"},
+                        """.formatted(action, arn) + statement;
+            }
+            String policy = "{\"Version\":\"2012-10-17\",\"Statement\":[" + statement + "]}";
+            try (SignedIamUsers.User user = SignedIamUsers.createUser(endpoint, "cf-direct-", "access", policy)) {
+                Response response = send(user.signer("cloudfront"), "POST", mutationPath, body);
+                boolean retained = "Tag".equals(operation) != deny;
+                Map<String, String> expectedTags = retained ? Map.of("team", "blue") : Map.of();
+                int expectedStatus = deny ? 403 : 204;
+                assertAll(() -> response.then().statusCode(expectedStatus),
+                        () -> assertEquals(expectedTags, service.listTagsForResource(arn)));
+                if (deny) {
+                    denied(response, action);
+                }
+            }
+        } finally {
+            Response stored = send(admin, "GET", path, null);
+            if (stored.statusCode() == 200) {
+                send(admin, "DELETE", path, null, Map.of("if-match", stored.header("ETag"))).then().statusCode(204);
+            }
+            send(admin, "GET", path, null).then().statusCode(404);
+        }
+    }
 
     @Test
     void callerWithoutPermissionsIsRefusedBeforeAnythingIsCreated() throws Exception {

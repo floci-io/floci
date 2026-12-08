@@ -233,6 +233,22 @@ class TagOnCreateMembersTest {
                                     entry.tagging(), List.of(), List.of(), entry.createAction(), entry.requestTags(),
                                     entry.requestTagKeys(), entry.anyResource(), entry.anyTagging(),
                                     List.of(List.of("team", "env"))));
+                            if (operation.getKey().startsWith("cloudfront:")) {
+                                XmlBuilder xml = new XmlBuilder();
+                                List<Step> steps = PassedRoleMembers.steps(list.path());
+                                for (Step step : steps) {
+                                    xml.start(step.name());
+                                }
+                                xml.elem(list.step().key(), "team").elem(list.step().key(), "env");
+                                for (Step step : steps.reversed()) {
+                                    xml.end(step.name());
+                                }
+                                ContainerRequestContext ctx = mock(ContainerRequestContext.class);
+                                when(ctx.getEntityStream()).thenReturn(new ByteArrayInputStream(
+                                        xml.build().getBytes(StandardCharsets.UTF_8)));
+                                assertEquals(expected, TagOnCreate.of(operation.getKey(), ctx));
+                                return;
+                            }
                             String name = list.step().name();
                             assertEquals(expected, TagOnCreate.of(operation.getKey(), list.inQueryString()
                                     ? query(name, "team", "env") : json("{\"" + name + "\":[\"team\",\"env\"]}")));
