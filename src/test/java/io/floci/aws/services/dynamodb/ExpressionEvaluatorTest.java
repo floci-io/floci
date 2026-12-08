@@ -603,8 +603,8 @@ class ExpressionEvaluatorTest {
                 l.L[0] = k[0]         | false
                 m.S = k[0]            | true
                 m.S.S = k[0]          | false
-                #x = literal          | true
-                #x = k[0]             | false
+                literal = #x          | true
+                k[0] = #x             | false
                 """)
         void matchesOnlyOrderedTypesAndPathsOfTheItem(String expression, boolean expected) throws Exception {
             JsonNode i = item("""
