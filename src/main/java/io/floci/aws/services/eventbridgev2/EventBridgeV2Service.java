@@ -1065,13 +1065,14 @@ public class EventBridgeV2Service implements Resettable {
                 pending.addAll(delivery.split(subscriber, batch.published()));
                 continue;
             }
+            Instant firstAttempt = clock.instant();
             EventBridgeV2Delivery.Failure failure = delivery.attempt(batch);
             if (failure == null) {
                 continue;
             }
             if (ordered) {
                 List<EventBridgeV2Delivery.Batch> remaining = new ArrayList<>();
-                remaining.add(batch.withFailure(failure));
+                remaining.add(batch.withFailure(failure, firstAttempt));
                 remaining.addAll(pending);
                 handOff(subscriber, scope, remaining);
                 return;
