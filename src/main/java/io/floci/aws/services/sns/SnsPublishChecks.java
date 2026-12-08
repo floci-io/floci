@@ -302,10 +302,6 @@ final class SnsPublishChecks {
         }
     }
 
-    static boolean isExplicitDeduplicationId(String deduplicationId) {
-        return deduplicationId != null && !deduplicationId.isEmpty();
-    }
-
     private static AwsException invalidParameter(String reason) {
         return new AwsException("InvalidParameter", "Invalid parameter: " + reason, 400);
     }

@@ -1401,16 +1401,10 @@ public class SnsService implements Resettable, ResourceProvider {
         SnsPublishChecks.checkGroupAndDeduplication(isFifo, contentBased, messageGroupId, messageDeduplicationId);
         requireWithinMaxMessageSize(payloadSize, maxMessageSize(topic));
 
-        String dedupId = messageDeduplicationId;
-        if (isFifo) {
-            if (!SnsPublishChecks.isExplicitDeduplicationId(dedupId) && contentBased) {
-                dedupId = Digests.sha256Hex(message);
-            }
-            if (dedupId != null && isDuplicate(effectiveArn, messageGroupId, dedupId,
-                    isGroupScopedDeduplication(topic))) {
-                LOG.debugv("FIFO dedup: skipping duplicate for topic {0}, dedupId {1}", effectiveArn, dedupId);
-                return UUID.randomUUID().toString();
-            }
+        String dedupId = deduplicationId(message, messageDeduplicationId, isFifo && contentBased);
+        if (isFifo && isDuplicate(effectiveArn, messageGroupId, dedupId, isGroupScopedDeduplication(topic))) {
+            LOG.debugv("FIFO dedup: skipping duplicate for topic {0}, dedupId {1}", effectiveArn, dedupId);
+            return UUID.randomUUID().toString();
         }
 
         String messageId = UUID.randomUUID().toString();
@@ -1435,6 +1429,11 @@ public class SnsService implements Resettable, ResourceProvider {
         }
         LOG.debugv("Published message {0} to topic {1}", messageId, effectiveArn);
         return messageId;
+    }
+
+    private static String deduplicationId(String message, String requestedId, boolean contentBased) {
+        boolean requested = requestedId != null && !requestedId.isEmpty();
+        return contentBased && !requested ? Digests.sha256Hex(message) : requestedId;
     }
 
     // --- Mobile push (iOS / Android) ---
@@ -1889,13 +1888,9 @@ public class SnsService implements Resettable, ResourceProvider {
             String subject = (String) entry.get("Subject");
             String messageStructure = (String) entry.get("MessageStructure");
             String messageGroupId = (String) entry.get("MessageGroupId");
-            String messageDeduplicationId = (String) entry.get("MessageDeduplicationId");
-
-            if (isFifo && !SnsPublishChecks.isExplicitDeduplicationId(messageDeduplicationId) && contentBased) {
-                messageDeduplicationId = Digests.sha256Hex(message);
-            }
-            if (isFifo && messageDeduplicationId != null && isDuplicate(topicArn, messageGroupId,
-                    messageDeduplicationId, groupScopedDedup)) {
+            String messageDeduplicationId = deduplicationId(message, (String) entry.get("MessageDeduplicationId"),
+                    isFifo && contentBased);
+            if (isFifo && isDuplicate(topicArn, messageGroupId, messageDeduplicationId, groupScopedDedup)) {
                 successful.add(new String[]{id, UUID.randomUUID().toString()});
                 continue;
             }
