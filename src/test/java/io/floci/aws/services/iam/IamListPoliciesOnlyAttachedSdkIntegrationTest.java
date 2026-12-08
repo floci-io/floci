@@ -47,16 +47,20 @@ class IamListPoliciesOnlyAttachedSdkIntegrationTest {
         String roleName = "sdk-only-attached-" + suffix;
         String attachedName = "sdk-attached-" + suffix;
         String unattachedName = "sdk-unattached-" + suffix;
+        String attachedArn = null;
+        String unattachedArn = null;
+        Set<String> seen = new LinkedHashSet<>();
+        int pages = 0;
         try (IamClient iam = AwsTestClients.create(IamClient.builder(), "test", Region.US_EAST_1, endpoint)) {
-            iam.createRole(request -> request.roleName(roleName).assumeRolePolicyDocument(TRUST_POLICY));
-            String attachedArn = iam.createPolicy(request -> request.policyName(attachedName)
-                    .policyDocument(POLICY_DOCUMENT)).policy().arn();
-            String unattachedArn = iam.createPolicy(request -> request.policyName(unattachedName)
-                    .policyDocument(POLICY_DOCUMENT)).policy().arn();
-            Set<String> seen = new LinkedHashSet<>();
-            int pages = 0;
             try {
-                iam.attachRolePolicy(request -> request.roleName(roleName).policyArn(attachedArn));
+                iam.createRole(request -> request.roleName(roleName).assumeRolePolicyDocument(TRUST_POLICY));
+                attachedArn = iam.createPolicy(request -> request.policyName(attachedName)
+                        .policyDocument(POLICY_DOCUMENT)).policy().arn();
+                unattachedArn = iam.createPolicy(request -> request.policyName(unattachedName)
+                        .policyDocument(POLICY_DOCUMENT)).policy().arn();
+                String attached = attachedArn;
+                String unattached = unattachedArn;
+                iam.attachRolePolicy(request -> request.roleName(roleName).policyArn(attached));
                 iam.attachRolePolicy(request -> request.roleName(roleName).policyArn(MANAGED_POLICY_ARN));
                 String marker = null;
                 do {
@@ -78,11 +82,11 @@ class IamListPoliciesOnlyAttachedSdkIntegrationTest {
                 } while (marker != null && pages < 50);
                 assertTrue(pages > 1, "two attached policies at MaxItems=1 must answer more than one page");
                 assertEquals(pages, seen.size(), "one policy per page means one new ARN per page");
-                assertTrue(seen.containsAll(List.of(attachedArn, MANAGED_POLICY_ARN)),
+                assertTrue(seen.containsAll(List.of(attached, MANAGED_POLICY_ARN)),
                         "both attached policies must reach the filtered listing: " + seen);
-                assertFalse(seen.contains(unattachedArn), "the unattached policy must stay off the listing");
+                assertFalse(seen.contains(unattached), "the unattached policy must stay off the listing");
 
-                iam.detachRolePolicy(request -> request.roleName(roleName).policyArn(attachedArn));
+                iam.detachRolePolicy(request -> request.roleName(roleName).policyArn(attached));
                 iam.detachRolePolicy(request -> request.roleName(roleName).policyArn(MANAGED_POLICY_ARN));
                 Set<String> afterDetach = new LinkedHashSet<>();
                 String resumed = null;
@@ -93,13 +97,20 @@ class IamListPoliciesOnlyAttachedSdkIntegrationTest {
                     response.policies().forEach(policy -> afterDetach.add(policy.arn()));
                     resumed = response.isTruncated() ? response.marker() : null;
                 } while (resumed != null);
-                assertFalse(afterDetach.contains(attachedArn),
+                assertFalse(afterDetach.contains(attached),
                         "detaching must take the customer policy out of the filtered listing");
             } finally {
-                quietly(() -> iam.detachRolePolicy(request -> request.roleName(roleName).policyArn(attachedArn)));
-                quietly(() -> iam.detachRolePolicy(request -> request.roleName(roleName).policyArn(MANAGED_POLICY_ARN)));
-                quietly(() -> iam.deletePolicy(request -> request.policyArn(attachedArn)));
-                quietly(() -> iam.deletePolicy(request -> request.policyArn(unattachedArn)));
+                String attached = attachedArn;
+                String unattached = unattachedArn;
+                if (attached != null) {
+                    quietly(() -> iam.detachRolePolicy(request -> request.roleName(roleName).policyArn(attached)));
+                    quietly(() -> iam.deletePolicy(request -> request.policyArn(attached)));
+                }
+                if (unattached != null) {
+                    quietly(() -> iam.deletePolicy(request -> request.policyArn(unattached)));
+                }
+                quietly(() -> iam.detachRolePolicy(request -> request.roleName(roleName)
+                        .policyArn(MANAGED_POLICY_ARN)));
                 quietly(() -> iam.deleteRole(request -> request.roleName(roleName)));
             }
         }
