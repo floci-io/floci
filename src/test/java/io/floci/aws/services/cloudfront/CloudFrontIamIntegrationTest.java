@@ -1,5 +1,6 @@
 package io.floci.aws.services.cloudfront;
 
+import io.floci.aws.services.cloudfront.model.Distribution;
 import io.floci.aws.testing.SignedIamEnforcementProfile;
 import io.floci.aws.testing.SignedIamUsers;
 import io.floci.aws.testing.SignedRestRequests;
@@ -8,6 +9,7 @@ import io.quarkus.test.common.http.TestHTTPResource;
 import io.quarkus.test.junit.QuarkusTest;
 import io.quarkus.test.junit.TestProfile;
 import io.restassured.response.Response;
+import jakarta.inject.Inject;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
@@ -16,6 +18,7 @@ import java.net.URI;
 import java.net.URLEncoder;
 import java.nio.charset.Charset;
 import java.nio.charset.StandardCharsets;
+import java.util.List;
 import java.util.Map;
 import java.util.UUID;
 
@@ -49,6 +52,9 @@ class CloudFrontIamIntegrationTest {
             </CachePolicyConfig>""";
 
     private final AwsRequestSigner admin = AwsRequestSigner.signedAs("test", "test", "cloudfront");
+
+    @Inject
+    CloudFrontService service;
 
     @TestHTTPResource("/")
     URI endpoint;
@@ -112,6 +118,62 @@ class CloudFrontIamIntegrationTest {
             send(user.signer("cloudfront"), "GET", API + "/cache-policy", null).then().statusCode(200)
                     .body(containsString("<CachePolicyList"));
         }
+    }
+
+    @Test
+    void taggedDistributionAcceptsAnAccountScopedTaggingGrant() throws Exception {
+        taggedDistributionCreate("arn:aws:cloudfront::000000000000:distribution/*", false, 201);
+    }
+
+    @Test
+    void taggedDistributionRejectsAnAccountScopedTaggingDenyBeforeMutation() throws Exception {
+        taggedDistributionCreate("arn:aws:cloudfront::000000000000:distribution/*", true, 403);
+    }
+
+    @Test
+    void taggedDistributionRejectsAnotherAccountsTaggingGrantBeforeMutation() throws Exception {
+        taggedDistributionCreate("arn:aws:cloudfront::111111111111:distribution/*", false, 403);
+    }
+
+    private void taggedDistributionCreate(String taggingResource, boolean explicitDeny, int expectedStatus)
+            throws Exception {
+        String reference = "cf-scoped-tags-" + UUID.randomUUID();
+        String policy = "{\"Version\":\"2012-10-17\",\"Statement\":["
+                + "{\"Effect\":\"Allow\",\"Action\":\"cloudfront:CreateDistribution\",\"Resource\":\"*\"},"
+                + (explicitDeny ? "{\"Effect\":\"Allow\",\"Action\":\"cloudfront:TagResource\",\"Resource\":\"*\"}," : "")
+                + "{\"Effect\":\"" + (explicitDeny ? "Deny" : "Allow") + "\",\"Action\":\"cloudfront:TagResource\","
+                + "\"Resource\":\"" + taggingResource + "\"}]}";
+        try (SignedIamUsers.User user = SignedIamUsers.createUser(endpoint, "cf-scoped-", "access", policy)) {
+            Response response = send(user.signer("cloudfront"), "POST", API + "/distribution?WithTags",
+                    "<DistributionConfigWithTags><DistributionConfig><CallerReference>" + reference
+                            + "</CallerReference><Comment>scoped tagging</Comment><Enabled>false</Enabled>"
+                            + "</DistributionConfig><Tags><Items><Tag><Key>team</Key><Value>blue</Value>"
+                            + "</Tag></Items></Tags></DistributionConfigWithTags>");
+            List<Distribution> stored = distributionsWithReference(reference);
+            assertAll(
+                    () -> response.then().statusCode(expectedStatus),
+                    () -> assertEquals(expectedStatus == 201 ? 1 : 0, stored.size()));
+            if (expectedStatus == 403) {
+                denied(response, "cloudfront:TagResource");
+            } else {
+                send(admin, "GET", API + "/tagging?Resource="
+                        + URLEncoder.encode(stored.getFirst().getArn(), StandardCharsets.UTF_8), null)
+                        .then().statusCode(200)
+                        .body(containsString("<Key>team</Key>"), containsString("<Value>blue</Value>"));
+            }
+        } finally {
+            for (Distribution distribution : distributionsWithReference(reference)) {
+                send(admin, "DELETE", API + "/distribution/" + distribution.getId(), null,
+                        Map.of("if-match", distribution.getEtag())).then().statusCode(204);
+                send(admin, "GET", API + "/distribution/" + distribution.getId(), null).then().statusCode(404);
+            }
+            assertEquals(List.of(), distributionsWithReference(reference));
+        }
+    }
+
+    private List<Distribution> distributionsWithReference(String reference) {
+        return service.listDistributions(null, Integer.MAX_VALUE).stream()
+                .filter(distribution -> reference.equals(distribution.getConfig().getCallerReference())).toList();
     }
 
     @Test
