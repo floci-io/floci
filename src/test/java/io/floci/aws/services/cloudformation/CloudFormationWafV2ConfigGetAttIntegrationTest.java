@@ -14,6 +14,8 @@ import software.amazon.awssdk.services.cloudformation.model.StackResourceDetail;
 import software.amazon.awssdk.services.config.ConfigClient;
 import software.amazon.awssdk.services.config.model.ConfigRule;
 
+import java.util.List;
+
 import static io.restassured.RestAssured.given;
 import static org.hamcrest.Matchers.containsString;
 import static org.hamcrest.Matchers.hasKey;
@@ -298,6 +300,49 @@ class CloudFormationWafV2ConfigGetAttIntegrationTest {
                 assertNull(rule.description());
             } finally {
                 CfnStackWaits.deleteStack(cfn, stackName);
+            }
+        }
+    }
+
+    @Test
+    void failedUpdateDoesNotReplayConfigRuleNameFromChangedStackOutput() {
+        String stackName = "cfn-config-output-rollback-" + Long.toString(System.nanoTime(), 36);
+        String producer = stackName + "-producer";
+        String ruleName = stackName + "-rule";
+        String newName = ruleName + "-new";
+        String producerTemplate = "{\"Outputs\": {\"RuleName\": {\"Value\": \"%s\"}}}";
+        String consumerTemplate = """
+                {"Resources": {"Rule": {"Type": "AWS::Config::ConfigRule", "Properties": {
+                    "ConfigRuleName": %s,
+                    "Source": {"Owner": "AWS", "SourceIdentifier": "S3_BUCKET_VERSIONING_ENABLED"},
+                    "MaximumExecutionFrequency": "%s"}}%s}}""";
+        String outputReference = """
+                {"Fn::GetStackOutput": {"StackName": "%s", "OutputName": "RuleName"}}""".formatted(producer);
+        try (CloudFormationClient cfn = AwsTestClients.create(CloudFormationClient.builder(), "test", Region.US_EAST_1);
+             ConfigClient config = AwsTestClients.create(ConfigClient.builder(), "test", Region.US_EAST_1)) {
+            CfnStackWaits.createStack(cfn, producer, producerTemplate.formatted(ruleName), "CREATE_COMPLETE");
+            try {
+                CfnStackWaits.createStack(cfn, stackName,
+                        consumerTemplate.formatted(outputReference, "One_Hour", ""), "CREATE_COMPLETE");
+                CfnStackWaits.updateStack(cfn, producer, producerTemplate.formatted(newName), "UPDATE_COMPLETE");
+                assertAll(
+                        () -> CfnStackWaits.updateStack(cfn, stackName, consumerTemplate.formatted("\"" + ruleName + "\"",
+                                "Six_Hours", CfnStackWaits.failingResourceAfter("Rule")), "UPDATE_ROLLBACK_FAILED"),
+                        () -> {
+                            StackResourceDetail rule = cfn.describeStackResource(request -> request
+                                    .stackName(stackName).logicalResourceId("Rule")).stackResourceDetail();
+                            assertEquals("UPDATE_FAILED", rule.resourceStatusAsString());
+                            assertEquals("Rollback is not implemented for AWS::Config::ConfigRule", rule.resourceStatusReason());
+                        },
+                        () -> {
+                            List<ConfigRule> rules = config.describeConfigRules().configRules().stream()
+                                    .filter(rule -> List.of(ruleName, newName).contains(rule.configRuleName())).toList();
+                            assertEquals(List.of(ruleName), rules.stream().map(ConfigRule::configRuleName).toList());
+                            assertEquals("Six_Hours", rules.getFirst().maximumExecutionFrequencyAsString());
+                        });
+            } finally {
+                CfnStackWaits.deleteStack(cfn, stackName);
+                CfnStackWaits.deleteStack(cfn, producer);
             }
         }
     }

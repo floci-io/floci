@@ -4105,13 +4105,21 @@ public class CloudFormationService implements ResourceProvider {
     record RollbackDeployment(JsonNode previousResources, JsonNode attemptedResources, Map<String, JsonNode[]> comparedProperties,
                               CloudFormationTemplateEngine previousEngine, CloudFormationTemplateEngine attemptedEngine) {}
 
-    /** Resolving a dynamic reference again could target another resource or restore a newer value. */
+    /**
+     * Replaying a dynamic reference, {@code Fn::GetStackOutput} or {@code Fn::ImportValue} reads the value live, which
+     * could target another resource or restore a newer value than the one the update replaced.
+     */
     private boolean canRestorePreviousProperties(StackResource previous, StackResource resource, RollbackDeployment deployment) {
-        return deployment != null && "UPDATE_COMPLETE".equals(resource.getStatus())
+        if (deployment == null) {
+            return false;
+        }
+        JsonNode previousProperties = deployment.previousResources().path(resource.getLogicalId()).path("Properties");
+        return "UPDATE_COMPLETE".equals(resource.getStatus())
                 && resource.getResourceType().equals(previous.getResourceType()) && dispatcher.rollsBackByPreviousProperties(previous)
                 && ProvisionContext.isUpdate(previous.getPhysicalId()) && previous.getPhysicalId().equals(resource.getPhysicalId())
-                && !CfnDynamicReferences.holdsDynamicReference(deployment.previousResources()
-                        .path(resource.getLogicalId()).path("Properties").toString());
+                && !CfnDynamicReferences.holdsDynamicReference(previousProperties.toString())
+                && !CloudFormationTemplateEngine.containsGetStackOutput(previousProperties)
+                && previousProperties.findValues("Fn::ImportValue").isEmpty();
     }
 
     private boolean restoreByPreviousProperties(Stack stack, StackResource resource, StackResource previous,
