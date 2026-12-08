@@ -66,11 +66,11 @@ class EksPrivateEndpointTest {
         ClientVpc peered = new ClientVpc("000000000000", "us-east-1", "vpc-peered");
         Cluster cluster = cluster("us-east-1", true, false);
 
-        assertEquals(privateEndpoint, EksService.reportedEndpoint(cluster, Optional.of(peered), peered::equals));
-        assertEquals(PUBLISHED, EksService.reportedEndpoint(cluster, Optional.of(peered), other -> false));
-        assertEquals(PUBLISHED, EksService.reportedEndpoint(cluster, Optional.empty(), other -> true));
+        assertEquals(privateEndpoint, EksService.reportedEndpoint(cluster, peered, peered::equals));
+        assertEquals(PUBLISHED, EksService.reportedEndpoint(cluster, peered, other -> false));
+        assertEquals(PUBLISHED, EksService.reportedEndpoint(cluster, null, other -> true));
         assertEquals(PUBLISHED, EksService.reportedEndpoint(cluster("us-east-1", false, false),
-                Optional.of(peered), other -> true), "private access off");
+                peered, other -> true), "private access off");
     }
 
     /**

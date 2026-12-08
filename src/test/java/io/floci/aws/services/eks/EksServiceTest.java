@@ -364,6 +364,13 @@ class EksServiceTest {
         when(nodes.programmedVpcRoutes(cluster)).thenReturn(Optional.of(List.of(
                 new EksVpcRouteProgramming.VpcRouteEntry("10.71.0.0/16", null, true))));
         assertFalse(service.reachesNodeThroughPeering(cluster, caller, callerAddress));
+
+        // A connection deleted, whose router is still there until its removal runs: its tunnel is about to go.
+        when(nodes.programmedVpcRoutes(cluster)).thenReturn(Optional.of(List.of(
+                new EksVpcRouteProgramming.VpcRouteEntry("10.71.0.0/16", "10.70.255.2", true))));
+        assertTrue(service.reachesNodeThroughPeering(cluster, caller, callerAddress));
+        ec2.deleteVpcPeeringConnection(region, pcxId);
+        assertFalse(service.reachesNodeThroughPeering(cluster, caller, callerAddress));
     }
 
     /** A service whose requests are in {@code region}, sharing the EC2 service of {@link #eksService}. */

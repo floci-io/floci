@@ -10447,8 +10447,9 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
     }
 
     /**
-     * The routes Floci programs in {@code instance} from its subnet's table ({@link Ec2InstanceRoutes}), or empty
-     * while it isn't running, or Floci programs no routes in instances.
+     * The routes {@code instance}'s namespace holds from Floci: those its last program that succeeded reported it set
+     * from its subnet's table ({@link Ec2InstanceRoutes}); empty while it isn't running, or Floci programs no routes
+     * in instances.
      */
     public Optional<List<VpcRoutes.Entry>> programmedRoutesOf(Instance instance) {
         return instanceRoutes == null || instance == null ? Optional.empty()
@@ -14977,6 +14978,12 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
                                                      String vpcId) {
         return peeringRouters == null ? Optional.empty()
                 : peeringRouters.address(vpcPeeringConnectionId, accountId, region, vpcId);
+    }
+
+    /** Whether the VPC peering connection {@code vpcPeeringConnectionId}, of any account, is active now. */
+    public boolean isVpcPeeringConnectionActive(String vpcPeeringConnectionId) {
+        return vpcPeeringConnectionId != null && allVpcPeeringConnections().stream()
+                .anyMatch(pcx -> vpcPeeringConnectionId.equals(pcx.getVpcPeeringConnectionId()) && isActive(pcx));
     }
 
     /**

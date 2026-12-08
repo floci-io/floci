@@ -278,6 +278,11 @@ class Ec2ServiceTest {
         assertEquals(Optional.empty(), service.instanceAt(account, "us-east-1", "vpc-other", "172.17.0.9"));
         assertEquals(Optional.empty(), service.instanceAt(account, "us-west-2", vpc, "172.17.0.9"));
         assertEquals(Optional.empty(), service.instanceAt("999999999999", "us-east-1", vpc, "172.17.0.9"));
+        Instance stored = service.findInstanceForAccount(account, "us-east-1", id).orElseThrow();
+        stored.setClusterNodeCopy(true);
+        assertEquals(Optional.empty(), service.instanceAt(account, "us-east-1", vpc, "172.17.0.9"),
+                "an EKS node's copy");
+        stored.setClusterNodeCopy(false);
 
         service.stopInstances("us-east-1", List.of(id));
         assertEquals(Optional.empty(), service.instanceAt(account, "us-east-1", vpc, "172.17.0.9"),

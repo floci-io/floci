@@ -1405,6 +1405,8 @@ public class EksClusterManager
             docker.renameContainerCmd(oldId).withName(backupName).exec();
             renamed = true;
             flociStoppedNodeContainers.add(oldId);
+            // What the stopped node's namespace held is gone; a rollback that adopts it numbers its start again.
+            forgetContainerStart(oldId);
             docker.stopContainerCmd(oldId).exec();
             if (lease != null && ec2 != null) {
                 ec2.detachContainerFromVpc(lease.accountId(), lease.region(), lease.vpcId(), oldId);
@@ -1547,9 +1549,9 @@ public class EksClusterManager
     }
 
     /**
-     * A container that failed to start or to be adopted, exited, or that a delete stops (even one that then fails) is
-     * one no programming is recorded for any more: what its namespace holds isn't known. A start numbers it again
-     * ({@link #deferGuestSetup}).
+     * A container that failed to start or to be adopted, exited, or that a delete or a replacement stops (even one
+     * that then fails) is one no programming is recorded for any more: what its namespace holds isn't known. A start
+     * numbers it again ({@link #deferGuestSetup}).
      */
     void forgetContainerStart(String containerId) {
         if (containerId != null) {

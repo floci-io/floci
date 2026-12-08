@@ -76,17 +76,59 @@ class Ec2InstanceRoutesTest {
         assertEquals(throughRouter, routes.routesOf(app));
     }
 
-    /** The routes a running instance is given, as a caller asks for them; none while Floci programs none. */
+    /**
+     * The routes a running instance's namespace holds from Floci, as a caller asks for them: those its last program
+     * that succeeded reported it set, not those its table gives it. None before the first program, after one that
+     * failed, or for a route the program kept as the guest's own; nothing while Floci programs none or the instance
+     * doesn't run.
+     */
     @Test
-    void theProgrammedRoutesOfAnInstanceAreItsRoutesWhileItRunsAndFlociProgramsThem() {
+    void theProgrammedRoutesOfAnInstanceAreTheOnesItsLastProgramReportedItSet() {
         subnetTable.getRoutes().add(route("10.99.0.0/16", "i-router"));
 
+        assertEquals(Optional.of(List.of()), routes.programmedRoutesOf(app));
+        programReporting(new ContainerExec.Result(0, "set the route to 10.99.0.0/16", "", false));
         assertEquals(Optional.of(throughRouter), routes.programmedRoutesOf(app));
+        programReporting(new ContainerExec.Result(0, "kept the route to 10.99.0.0/16: it isn't Floci's", "", false));
+        assertEquals(Optional.of(List.of()), routes.programmedRoutesOf(app));
+        programReporting(new ContainerExec.Result(0, "set the route to 10.99.0.0/16", "", false));
+        programReporting(new ContainerExec.Result(1, "set the route to 10.99.0.0/16", "RTNETLINK answers: error",
+                false));
+        assertEquals(Optional.of(List.of()), routes.programmedRoutesOf(app));
+        programReporting(new ContainerExec.Result(0, "set the route to 10.99.0.0/16", "", false));
+        programReporting(new ContainerExec.Result(0, "set the route to 10.99.0.0/16", "", true));
+        assertEquals(Optional.of(List.of()), routes.programmedRoutesOf(app));
+
+        programReporting(new ContainerExec.Result(0, "set the route to 10.99.0.0/16", "", false));
         enabled.set(false);
         assertEquals(Optional.empty(), routes.programmedRoutesOf(app));
         enabled.set(true);
         app.setState(InstanceState.stopped());
         assertEquals(Optional.empty(), routes.programmedRoutesOf(app));
+    }
+
+    /** A reboot or a stop takes the namespace that held the routes; the next one holds none until it is programmed. */
+    @Test
+    void aRebootOrAStopForgetsTheRoutesTheNamespaceHeld() {
+        subnetTable.getRoutes().add(route("10.99.0.0/16", "i-router"));
+        programReporting(new ContainerExec.Result(0, "set the route to 10.99.0.0/16", "", false));
+
+        routes.namespaceRestarting(app);
+
+        assertEquals(Optional.of(List.of()), routes.programmedRoutesOf(app));
+
+        programReporting(new ContainerExec.Result(0, "set the route to 10.99.0.0/16", "", false));
+        app.setState(InstanceState.stopped());
+        routes.namespaceGone(app);
+        app.setState(InstanceState.running());
+
+        assertEquals(Optional.of(List.of()), routes.programmedRoutesOf(app));
+    }
+
+    /** Programs {@link #app}'s namespace, its run answering {@code result}. */
+    private void programReporting(ContainerExec.Result result) {
+        when(containers.runInNetworkNamespace(eq(app), anyString(), anyInt())).thenReturn(Optional.of(result));
+        routes.namespaceReady(app, false);
     }
 
     /** Over IP-in-IP to the router of the connection on the instance's VPC network, while it has one. */

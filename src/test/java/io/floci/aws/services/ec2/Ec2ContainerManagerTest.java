@@ -2002,6 +2002,43 @@ class Ec2ContainerManagerTest {
         assertEquals(1, shutDown.size(), "only the exit after the reboot is the guest's");
     }
 
+    /** The namespace that held the instance's routes goes before the container restarts, and a new one comes up. */
+    @Test
+    void aRebootTellsTheNamespaceListenerBeforeTheRestartAndAfterIt() throws Exception {
+        LaunchHarness harness = launchHarness();
+        List<ResultCallback<WaitResponse>> exitWatches = stubExitWatches(harness);
+        List<String> events = new CopyOnWriteArrayList<>();
+        harness.manager.setNamespaceListener(new Ec2ContainerManager.NamespaceListener() {
+            @Override
+            public void namespaceReady(Instance instance, boolean mayHoldRoutes) {
+                events.add("ready");
+            }
+
+            @Override
+            public void namespaceGone(Instance instance) {
+                events.add("gone");
+            }
+
+            @Override
+            public void namespaceRestarting(Instance instance) {
+                events.add("restarting");
+            }
+        });
+        RestartContainerCmd restart = mock(RestartContainerCmd.class, RETURNS_SELF);
+        when(harness.dockerClient.restartContainerCmd(TEST_CONTAINER_ID)).thenReturn(restart);
+        when(restart.exec()).thenAnswer(invocation -> {
+            events.add("restart");
+            return null;
+        });
+        Instance instance = launchRunningInstance(harness, "i-reboot-namespace", exitWatches);
+        events.clear();
+
+        harness.manager.reboot(instance);
+        awaitUntil(() -> events.contains("ready"), Duration.ofSeconds(5));
+
+        assertEquals(List.of("restarting", "restart", "ready"), events);
+    }
+
     @Test
     void aRebootRequestedWhileAnotherRunsIsNotReportedAsAGuestShutdown() throws Exception {
         LaunchHarness harness = launchHarness();

@@ -1874,19 +1874,19 @@ public class EksService implements TagHandler, ResourceProvider, Ec2InstanceLaun
      * them, gets the published one, and so does a caller in another VPC.
      */
     public static String reportedEndpoint(Cluster cluster, Optional<ClientVpc> caller) {
-        return reportedEndpoint(cluster, caller, other -> false);
+        return reportedEndpoint(cluster, caller.orElse(null), other -> false);
     }
 
     /**
      * As above; a caller in another VPC gets the private endpoint too when {@code reachesNode} holds for it, as for
      * one whose traffic reaches the node through a VPC peering connection ({@link #reachesNodeThroughPeering}).
+     * {@code caller} is null for one no VPC source claims.
      */
-    public static String reportedEndpoint(Cluster cluster, Optional<ClientVpc> caller,
-            Predicate<ClientVpc> reachesNode) {
+    public static String reportedEndpoint(Cluster cluster, ClientVpc caller, Predicate<ClientVpc> reachesNode) {
         Optional<String> privateEndpoint = privateEndpoint(cluster);
-        if (privateEndpoint.isPresent() && caller.isPresent() && cluster.getArn() != null) {
+        if (privateEndpoint.isPresent() && caller != null && cluster.getArn() != null) {
             AwsArnUtils.Arn arn = AwsArnUtils.parse(cluster.getArn());
-            ClientVpc from = caller.orElseThrow();
+            ClientVpc from = caller;
             if (arn.accountId().equals(from.accountId()) && arn.region().equals(from.region())
                     && from.vpcId().equals(cluster.getResourcesVpcConfig().getVpcId())) {
                 return privateEndpoint.get();
@@ -1901,8 +1901,9 @@ public class EksService implements TagHandler, ResourceProvider, Ec2InstanceLaun
     /**
      * Whether the traffic of {@code caller}, a client at {@code callerAddress} in another VPC of the cluster's
      * Region, reaches the cluster's node through a VPC peering connection, both ways, by the routes Floci programs.
-     * The caller is a running EC2 instance there whose most specific programmed route to the node's address goes to
-     * a connection's router on its VPC's network. The most specific route back to the instance's private address,
+     * The caller is a running EC2 instance there whose most specific route to the node's address, among those its
+     * namespace holds from Floci's last programming that succeeded ({@link Ec2Service#programmedRoutesOf}), goes to
+     * an active connection's router on its VPC's network. The most specific route back to the instance's private address,
      * among the routes the node holds from Floci's last programming that succeeded
      * ({@link EksClusterManager#programmedVpcRoutes}, from the tables of every subnet of the cluster), goes to the
      * same connection's router on the cluster's VPC's network. A caller that isn't an EC2 instance (an ECS task, in
@@ -1952,19 +1953,21 @@ public class EksService implements TagHandler, ResourceProvider, Ec2InstanceLaun
             }
             List<RouteTable> clusterTables = ec2Service.describeRouteTables(arn.accountId(), arn.region(), List.of(),
                     Map.of("vpc-id", List.of(vpc.getVpcId())));
-            // The connection whose router has those two addresses: routes of the cluster's VPC go to it.
+            // The active connection whose router has those two addresses: routes of the cluster's VPC go to it. A
+            // deleted one keeps its router until its removal runs, and its tunnel goes with it.
             return clusterTables.stream()
                     .flatMap(table -> table.getRoutes() == null ? Stream.<Route>empty() : table.getRoutes().stream())
                     .map(Route::getVpcPeeringConnectionId)
                     .filter(id -> id != null && !id.isBlank())
                     .distinct()
-                    .anyMatch(id -> out.equals(ec2Service.vpcPeeringRouterAddress(id, caller.accountId(),
+                    .anyMatch(id -> ec2Service.isVpcPeeringConnectionActive(id)
+                            && out.equals(ec2Service.vpcPeeringRouterAddress(id, caller.accountId(),
                                     caller.region(), caller.vpcId()))
                             && back.equals(ec2Service.vpcPeeringRouterAddress(id, arn.accountId(), arn.region(),
                                     vpc.getVpcId())));
         } catch (RuntimeException e) {
-            LOG.debugv("Could not tell whether {0} reaches EKS cluster {1} through a peering connection: {2}",
-                    callerAddress, cluster.getName(), e.getMessage());
+            LOG.warnv(e, "Could not tell whether {0} reaches EKS cluster {1} through a peering connection;"
+                    + " it is given the published endpoint", callerAddress, cluster.getName());
             return false;
         }
     }

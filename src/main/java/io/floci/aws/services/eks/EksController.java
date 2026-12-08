@@ -6,6 +6,7 @@ import io.floci.aws.core.common.MediaTypes;
 import io.floci.aws.core.common.PaginatedResult;
 import io.floci.aws.core.common.Pagination;
 import io.floci.aws.core.common.dns.ClientVpcs;
+import io.floci.aws.core.common.dns.DnsClientVpcSource.ClientVpc;
 import io.floci.aws.services.eks.model.Addon;
 import io.floci.aws.services.eks.model.AssociateAccessPolicyRequest;
 import io.floci.aws.services.eks.model.AssociatedAccessPolicy;
@@ -144,7 +145,7 @@ public class EksController {
     }
 
     /**
-     * The endpoint the current caller is given ({@link EksService#reportedEndpoint(Cluster, Optional, Predicate)}):
+     * The endpoint the current caller is given ({@link EksService#reportedEndpoint(Cluster, ClientVpc, Predicate)}):
      * the private one in the cluster's VPC, or in a VPC whose routes reach the node through a peering connection.
      */
     private String reportedEndpoint(Cluster cluster) {
@@ -152,7 +153,7 @@ public class EksController {
             return EksService.reportedEndpoint(cluster, Optional.empty());
         }
         Optional<String> address = clientVpcs.currentRequestAddress();
-        return EksService.reportedEndpoint(cluster, clientVpcs.ofCurrentRequest(),
+        return EksService.reportedEndpoint(cluster, clientVpcs.ofCurrentRequest().orElse(null),
                 caller -> address.isPresent() && eksService.reachesNodeThroughPeering(cluster, caller, address.get()));
     }
 

@@ -26,6 +26,7 @@ import java.util.Optional;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyBoolean;
 import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.ArgumentMatchers.anyList;
 import static org.mockito.ArgumentMatchers.anyMap;
@@ -259,6 +260,32 @@ class EksClusterVpcRoutesTest {
         assertEquals(Optional.empty(), manager.programmedVpcRoutes(peered), "left stopped");
         manager.configureVpcRoutes(peered, CONTAINER_ID);
         assertEquals(Optional.empty(), manager.programmedVpcRoutes(peered), "programmed while no start is known");
+        manager.deferGuestSetup(CONTAINER_ID, true);
+        assertEquals(Optional.empty(), manager.programmedVpcRoutes(peered), "started again, not programmed yet");
+        manager.configureVpcRoutes(peered, CONTAINER_ID);
+        assertEquals(1, manager.programmedVpcRoutes(peered).orElseThrow().size(), "started and programmed again");
+    }
+
+    /**
+     * A replacement stops the node before it detaches it from its VPC: from that stop on, its routes are no longer
+     * counted, even when the replacement fails and so does its rollback, leaving the cluster on the stopped node.
+     */
+    @Test
+    void aReplacementForgetsTheNodesRoutesWhenItStopsIt() throws Exception {
+        Cluster peered = startClusterWithArn();
+        tables(throughInstance("10.100.0.0/16"));
+        when(firewall.runInNamespace(anyString(), anyString(), anyInt()))
+                .thenReturn(result(0, "set the route to 10.100.0.0/16\n"));
+        manager.configureVpcRoutes(peered, CONTAINER_ID);
+        assertEquals(1, manager.programmedVpcRoutes(peered).orElseThrow().size());
+        when(dockerClient.stopContainerCmd(CONTAINER_ID).exec()).thenThrow(new RuntimeException("stop failed"));
+        doThrow(new RuntimeException("remove failed")).when(lifecycleManager)
+                .removeIfExistsStrict(eq(peered.getDockerName()), anyBoolean());
+
+        assertThrows(IllegalStateException.class, () -> manager.restartForNodeCapacity(peered, null));
+
+        assertEquals(CONTAINER_ID, peered.getContainerId());
+        assertEquals(Optional.empty(), manager.programmedVpcRoutes(peered));
     }
 
     /** A run in a container with no start known (one that failed to start, or was replaced) is recorded for none. */
