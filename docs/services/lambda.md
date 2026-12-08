@@ -13,7 +13,7 @@ Floci Lambda runs your function code locally inside real Docker containers - clo
 | `GetFunction` | Get function details and download URL |
 | `GetFunctionConfiguration` | Get runtime configuration |
 | `ListFunctions` | List all functions |
-| `UpdateFunctionCode` | Upload new code |
+| `UpdateFunctionCode` | Upload new code; with `DryRun`, answers with the function as it is after the same checks, changing nothing and publishing no version |
 | `UpdateFunctionConfiguration` | Update runtime, handler, memory, timeout, environment, architectures, tracing, layers, and more |
 | `DeleteFunction` | Remove a function |
 | `Invoke` | Invoke a function synchronously or asynchronously. A durable function starts a durable execution |
