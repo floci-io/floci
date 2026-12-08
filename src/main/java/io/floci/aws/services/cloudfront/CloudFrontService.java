@@ -346,6 +346,7 @@ public class CloudFrontService implements ServerCertificateReferenceProvider {
         ensureAliasesAvailable(dist.getConfig(), null);
         validateOriginSettings(dist.getConfig());
         validateOriginCustomHeaders(dist.getConfig());
+        validateEdgeAssociations(dist.getConfig());
         validateResponseHeadersPolicyReferences(dist.getConfig(), null);
         validateTrustedKeyGroups(dist.getConfig());
         validateOriginAccessControls(dist.getConfig());
@@ -386,6 +387,7 @@ public class CloudFrontService implements ServerCertificateReferenceProvider {
         ensureAliasesAvailable(updated.getConfig(), id);
         validateOriginSettings(updated.getConfig());
         validateOriginCustomHeaders(updated.getConfig());
+        validateEdgeAssociations(updated.getConfig());
         validateResponseHeadersPolicyReferences(updated.getConfig(), id);
         validateTrustedKeyGroups(updated.getConfig());
         validateOriginAccessControls(updated.getConfig());
@@ -507,6 +509,72 @@ public class CloudFrontService implements ServerCertificateReferenceProvider {
                     "The CloudFrontDefaultCertificate specified is not valid.", 400);
         }
         return parsed;
+    }
+
+    // Event types accepted by AWS for each association kind. Lambda@Edge runs at all
+    // four points; CloudFront Functions only at the viewer edge.
+    private static final Set<String> LAMBDA_EVENT_TYPES = Set.of(
+            "viewer-request", "viewer-response", "origin-request", "origin-response");
+    private static final Set<String> FUNCTION_EVENT_TYPES = Set.of(
+            "viewer-request", "viewer-response");
+
+    static void validateLambdaFunctionAssociations(List<Map<String, Object>> associations) {
+        for (Map<String, Object> a : associations) {
+            if (associationText(a.get("LambdaFunctionARN")).isEmpty()) {
+                throw new AwsException("InvalidArgument",
+                        "The Lambda function association must include a LambdaFunctionARN.", 400);
+            }
+            if (!LAMBDA_EVENT_TYPES.contains(associationText(a.get("EventType")))) {
+                throw new AwsException("InvalidArgument",
+                        "The event type for the Lambda function association is not valid.", 400);
+            }
+        }
+    }
+
+    static void validateFunctionAssociations(List<Map<String, String>> associations) {
+        for (Map<String, String> a : associations) {
+            if (associationText(a.get("FunctionARN")).isEmpty()) {
+                throw new AwsException("InvalidArgument",
+                        "The CloudFront function association must include a FunctionARN.", 400);
+            }
+            if (!FUNCTION_EVENT_TYPES.contains(associationText(a.get("EventType")))) {
+                throw new AwsException("InvalidArgument",
+                        "The event type for the CloudFront function association is not valid.", 400);
+            }
+        }
+    }
+
+    /**
+     * Checks every behavior's edge associations, whichever way the configuration arrived: the API
+     * parser checks them as it reads the XML, and a CloudFormation stack reaches only this check.
+     */
+    private static void validateEdgeAssociations(DistributionConfig config) {
+        if (config == null) {
+            return;
+        }
+        DefaultCacheBehavior dflt = config.getDefaultCacheBehavior();
+        if (dflt != null) {
+            validateEdgeAssociations(dflt.getLambdaFunctionAssociations(), dflt.getFunctionAssociations());
+        }
+        if (config.getCacheBehaviors() != null) {
+            for (CacheBehavior behavior : config.getCacheBehaviors()) {
+                validateEdgeAssociations(behavior.getLambdaFunctionAssociations(), behavior.getFunctionAssociations());
+            }
+        }
+    }
+
+    private static void validateEdgeAssociations(List<Map<String, Object>> lambdaAssociations,
+                                                 List<Map<String, String>> functionAssociations) {
+        if (lambdaAssociations != null) {
+            validateLambdaFunctionAssociations(lambdaAssociations);
+        }
+        if (functionAssociations != null) {
+            validateFunctionAssociations(functionAssociations);
+        }
+    }
+
+    private static String associationText(Object value) {
+        return value == null ? "" : value.toString();
     }
 
     /**

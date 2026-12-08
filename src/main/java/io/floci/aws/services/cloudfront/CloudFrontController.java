@@ -3840,39 +3840,6 @@ public class CloudFrontController {
         }
     }
 
-    // Event types accepted by AWS for each association kind. Lambda@Edge runs at all
-    // four points; CloudFront Functions only at the viewer edge.
-    private static final Set<String> LAMBDA_EVENT_TYPES = Set.of(
-            "viewer-request", "viewer-response", "origin-request", "origin-response");
-    private static final Set<String> FUNCTION_EVENT_TYPES = Set.of(
-            "viewer-request", "viewer-response");
-
-    private void validateLambdaFunctionAssociations(List<Map<String, Object>> associations) {
-        for (Map<String, Object> a : associations) {
-            if (str(a.get("LambdaFunctionARN")).isEmpty()) {
-                throw new AwsException("InvalidArgument",
-                        "The Lambda function association must include a LambdaFunctionARN.", 400);
-            }
-            if (!LAMBDA_EVENT_TYPES.contains(str(a.get("EventType")))) {
-                throw new AwsException("InvalidArgument",
-                        "The event type for the Lambda function association is not valid.", 400);
-            }
-        }
-    }
-
-    private void validateFunctionAssociations(List<Map<String, String>> associations) {
-        for (Map<String, String> a : associations) {
-            if (str(a.get("FunctionARN")).isEmpty()) {
-                throw new AwsException("InvalidArgument",
-                        "The CloudFront function association must include a FunctionARN.", 400);
-            }
-            if (!FUNCTION_EVENT_TYPES.contains(str(a.get("EventType")))) {
-                throw new AwsException("InvalidArgument",
-                        "The event type for the CloudFront function association is not valid.", 400);
-            }
-        }
-    }
-
     private static int parseAssociationsQuantity(String value) {
         try {
             int quantity = Integer.parseInt(value.trim());
@@ -4180,8 +4147,8 @@ public class CloudFrontController {
         }
         validateAssociationsQuantity(lambdaAssociationsQuantity, lambdaAssociations.size());
         validateAssociationsQuantity(functionAssociationsQuantity, functionAssociations.size());
-        validateLambdaFunctionAssociations(lambdaAssociations);
-        validateFunctionAssociations(functionAssociations);
+        CloudFrontService.validateLambdaFunctionAssociations(lambdaAssociations);
+        CloudFrontService.validateFunctionAssociations(functionAssociations);
         if (!lambdaAssociations.isEmpty()) {
             target.setLambdaFunctionAssociations(lambdaAssociations);
         }

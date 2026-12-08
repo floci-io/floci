@@ -726,6 +726,16 @@ These operations store what they are given and return it, so code that manages t
   because no AWS answer records their error. An omitted `ViewerCertificate` on a `tenant-only`
   distribution reads as the default certificate, the same as on a standard one. AWS documents no
   default for that case.
+- `AWS::CloudFront::Distribution` carries the cache behavior members Floci's `CreateDistribution`
+  models: `CachePolicyId`, `OriginRequestPolicyId`, `AllowedMethods` and `CachedMethods`,
+  `Compress`, `SmoothStreaming`, the TTLs, `FieldLevelEncryptionId`, `RealtimeLogConfigArn`,
+  `TrustedKeyGroups`, legacy `ForwardedValues`, `FunctionAssociations` and
+  `LambdaFunctionAssociations`. Neither path models legacy `TrustedSigners` or `GrpcConfig`.
+  Function and Lambda@Edge associations get the same checks as in a `CreateDistribution` request:
+  each needs an ARN and an event type its kind allows. They are stored and returned, but neither
+  kind runs when a viewer request is served. List properties such as `Aliases` can be written as an
+  intrinsic that returns a list (`Fn::If` choosing a list, `Fn::Split`), and an `AWS::NoValue` item
+  or branch is left out.
 - Up to 20 custom response headers policies can be created, and one policy can be associated with
   up to 100 distributions.
 - The five AWS managed response headers policy IDs are available and can be selected with
@@ -964,6 +974,8 @@ signatures must still return 403. Verify those cases through the proxy after con
   `InvalidArgument`
 - Running CloudFront Functions, so the key value store can only be read and written through its API, not
   from a function with `cf.kvs()`
+- Running Lambda@Edge functions: a `LambdaFunctionAssociations` entry is validated and stored, and a
+  request is served without invoking it
 - CloudFormation provisioning of `AWS::CloudFront::KeyValueStore`, and `KeyValueStoreAssociations` on
   `AWS::CloudFront::Function`
 - Publishing the additional metrics a monitoring subscription turns on
