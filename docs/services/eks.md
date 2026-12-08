@@ -518,9 +518,12 @@ launches nodes on AWS. Floci checks every 10 seconds.
   an Auto Mode node does: a guest shares the Docker host's kernel, so its kubelet sees the host's CPUs and memory,
   and the node's `NodeConfig` reserves the difference as `systemReserved` (Floci's own setting, read from the Docker
   host, less what nodeadm's CPU tiers take from the host's cores beyond the type's own; none when the host is no
-  bigger than the type), with nodeadm's usual reservations on top. Otherwise the instance joins with the Ready node Floci registers and keeps Ready for
-  every joined instance (see [Node metadata](#node-metadata-and-aws-outcome-alignment)), and pods are scheduled to
-  it but don't start.
+  bigger than the type), with nodeadm's usual reservations on top. When the recommended AMI has no worker
+  image whose kubelet registers a node, Auto Mode does not launch it for a pending pod. An Auto Mode instance
+  already joined without a kubelet gets a synthetic Ready node that is cordoned and tainted
+  `io.floci.eks/no-kubelet:NoSchedule`, so the scheduler cannot put ordinary pods on it. Other joined
+  instances without a kubelet keep the synthetic registration described in
+  [Node metadata](#node-metadata-and-aws-outcome-alignment).
 - **Node.** The instance joins the cluster through its EKS bootstrap user data (a nodeadm `NodeConfig`), as any
   instance does. Its `apiServerEndpoint` is the API server's address in the cluster's VPC (the cluster node's
   address in its subnet, port 6443), as an EKS private endpoint answers inside the VPC: the endpoint

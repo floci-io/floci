@@ -5371,6 +5371,12 @@ public class EksClusterManager
             Map<String, Object> spec = new LinkedHashMap<>();
             spec.put("providerID", providerId);
             List<Map<String, String>> taints = EksBootstrapUserData.registerWithTaints(instance.getUserData());
+            if (autoModeInstance(instance)) {
+                // A synthetic node has no kubelet to run pods; keep it out of scheduling, including after replay.
+                taints.removeIf(taint -> "io.floci.eks/no-kubelet".equals(taint.get("key")));
+                taints.add(Map.of("key", "io.floci.eks/no-kubelet", "value", "", "effect", "NoSchedule"));
+                spec.put("unschedulable", true);
+            }
             if (!taints.isEmpty()) {
                 spec.put("taints", taints);
             }

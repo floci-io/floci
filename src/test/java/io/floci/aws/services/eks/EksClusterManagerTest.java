@@ -6183,6 +6183,9 @@ class EksClusterManagerTest {
             String applyScript = commands.getAllValues().getFirst()[2];
             assertTrue(applyScript.contains("\"name\":\"i-0auto1234567890ab\""), applyScript);
             assertTrue(applyScript.contains("\"kubernetes.io/hostname\":\"i-0auto1234567890ab\""), applyScript);
+            assertTrue(applyScript.contains("\"unschedulable\":true"), applyScript);
+            assertTrue(applyScript.contains("\"key\":\"io.floci.eks/no-kubelet\""), applyScript);
+            assertTrue(applyScript.contains("\"effect\":\"NoSchedule\""), applyScript);
             String[] patch = commands.getAllValues().get(1);
             assertEquals("i-0auto1234567890ab", patch[3]);
             assertTrue(patch[7].contains("{\"type\":\"InternalIP\",\"address\":\"10.0.1.80\"},"

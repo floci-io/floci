@@ -8,6 +8,7 @@ import io.floci.aws.core.common.RequestScopes;
 import io.floci.aws.core.common.ServicePrincipals;
 import io.floci.aws.core.common.docker.ContainerExec;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
+import io.floci.aws.services.ec2.Ec2ImageCatalog.CatalogImage;
 import io.floci.aws.services.ec2.Ec2InstanceTypeCatalog;
 import io.floci.aws.services.ec2.Ec2Service;
 import io.floci.aws.services.ec2.model.Instance;
@@ -731,11 +732,15 @@ public class EksAutoModeCompute implements EksAutoModeCleanup {
                 .findFirst().orElseThrow(() -> new IllegalStateException("its NodeClass has no subnet in "
                         + launch.zone()));
         String architecture = EksAutoModeNodes.architecture(launch.instanceType());
-        String imageId = EksAmiReleaseVersions.recommendedImage(clusterManager.imageCatalog(), cluster.getVersion(),
+        CatalogImage image = EksAmiReleaseVersions.recommendedImage(clusterManager.imageCatalog(), cluster.getVersion(),
                         "arm64".equals(architecture) ? "AL2023_ARM_64_STANDARD" : "AL2023_x86_64_STANDARD")
-                .map(image -> image.imageId)
                 .orElseThrow(() -> new IllegalStateException("the image catalog has no EKS optimized Amazon Linux "
                         + "2023 " + architecture + " image for Kubernetes " + cluster.getVersion()));
+        if (!Boolean.TRUE.equals(image.kubeletRegistersNode)) {
+            throw new IllegalStateException("the EKS optimized image " + image.imageId
+                    + " has no worker image with a kubelet");
+        }
+        String imageId = image.imageId;
         // A cluster deleted since the pass began keeps nothing this pass would make.
         if (!stillRunning(cluster)) {
             return null;

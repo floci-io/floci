@@ -73,6 +73,7 @@ class EksAutoModeComputeTest {
               "subnetSelectorTerms": [{"id": "subnet-a"}, {"id": "subnet-b"}],
               "securityGroupSelectorTerms": [{"id": "sg-cluster"}]}}]}""";
 
+    private final Ec2ImageCatalog imageCatalog = new Ec2ImageCatalog();
     private final EksClusterManager clusterManager = mock(EksClusterManager.class);
     private final Ec2Service ec2 = mock(Ec2Service.class);
     private final IamService iam = mock(IamService.class);
@@ -94,7 +95,11 @@ class EksAutoModeComputeTest {
                 });
         when(clusterManager.execInContainerForResult(eq("k3s-1"), argThat(cmd -> cmd.length > 1 && !"get".equals(cmd[1])),
                 anyInt())).thenReturn(new ContainerExec.Result(0, "", "", false));
-        when(clusterManager.imageCatalog()).thenReturn(new Ec2ImageCatalog());
+        for (String amiType : List.of("AL2023_x86_64_STANDARD", "AL2023_ARM_64_STANDARD")) {
+            EksAmiReleaseVersions.recommendedImage(imageCatalog, EksService.DEFAULT_K8S_VERSION, amiType)
+                    .orElseThrow().kubeletRegistersNode = true;
+        }
+        when(clusterManager.imageCatalog()).thenReturn(imageCatalog);
         when(ec2.describeInstances(eq(REGION), anyList(), any())).thenReturn(List.of());
         when(eksService.runningClusters()).thenReturn(List.of(new AccountAwareStorageBackend.AccountEntry<>(
                 "000000000000", "prod", cluster("prod"))));
@@ -247,6 +252,16 @@ class EksAutoModeComputeTest {
 
         verify(clusterManager).execInContainerForResult(eq("k3s-1"),
                 eq(new String[]{"kubectl", "certificate", "approve", "csr-own"}), anyInt());
+    }
+
+    /** A pool without a kubelet-capable worker image must leave its pending pod unplaced. */
+    @Test
+    void anUnschedulablePodDoesNotLaunchAnInstanceWithoutAWorkerImage() {
+        EksAmiReleaseVersions.recommendedImage(imageCatalog, EksService.DEFAULT_K8S_VERSION,
+                "AL2023_x86_64_STANDARD").orElseThrow().kubeletRegistersNode = false;
+        compute.reconcile(cluster("prod"), REGION);
+
+        verifyNoInstanceLaunched();
     }
 
     @Test
