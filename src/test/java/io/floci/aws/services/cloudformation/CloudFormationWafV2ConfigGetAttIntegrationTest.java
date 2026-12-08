@@ -1,5 +1,6 @@
 package io.floci.aws.services.cloudformation;
 
+import io.floci.aws.testing.AwsTestClients;
 import io.floci.aws.testing.CfnStackWaits;
 import io.floci.aws.testing.RestAssuredJsonUtils;
 import io.quarkus.test.junit.QuarkusTest;
@@ -7,11 +8,19 @@ import io.restassured.response.ValidatableResponse;
 import org.hamcrest.Matchers;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
+import software.amazon.awssdk.regions.Region;
+import software.amazon.awssdk.services.cloudformation.CloudFormationClient;
+import software.amazon.awssdk.services.cloudformation.model.StackResourceDetail;
+import software.amazon.awssdk.services.config.ConfigClient;
+import software.amazon.awssdk.services.config.model.ConfigRule;
 
 import static io.restassured.RestAssured.given;
 import static org.hamcrest.Matchers.containsString;
 import static org.hamcrest.Matchers.hasKey;
 import static org.hamcrest.Matchers.not;
+import static org.junit.jupiter.api.Assertions.assertAll;
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNull;
 
 /**
  * End-to-end check that CloudFormation registers real {@code Fn::GetAtt} attributes for
@@ -255,6 +264,42 @@ class CloudFormationWafV2ConfigGetAttIntegrationTest {
             .statusCode(200)
             .body("ConfigRules[0].Scope.TagKey", Matchers.equalTo("env"))
             .body("ConfigRules[0].Scope", not(hasKey("ComplianceResourceTypes")));
+    }
+
+    @Test
+    void failedUpdateRestoresConfigRuleFrequencyAndClearsAddedDescription() {
+        String stackName = "cfn-config-rollback-" + Long.toString(System.nanoTime(), 36);
+        String ruleName = stackName + "-rule";
+        String template = """
+                {"Resources": {
+                  "Rule": {"Type": "AWS::Config::ConfigRule", "Properties": {
+                    "ConfigRuleName": "%s",
+                    "Source": {"Owner": "AWS", "SourceIdentifier": "S3_BUCKET_VERSIONING_ENABLED"},
+                    "MaximumExecutionFrequency": "%s"%s
+                  }}%s
+                }}""";
+        try (CloudFormationClient cfn = AwsTestClients.create(CloudFormationClient.builder(), "test", Region.US_EAST_1);
+             ConfigClient config = AwsTestClients.create(ConfigClient.builder(), "test", Region.US_EAST_1)) {
+            CfnStackWaits.createStack(cfn, stackName, template.formatted(ruleName, "One_Hour", "", ""), "CREATE_COMPLETE");
+            try {
+                String update = template.formatted(ruleName, "Six_Hours", ", \"Description\": \"changed\"",
+                        CfnStackWaits.failingResourceAfter("Rule"));
+                assertAll(
+                        () -> CfnStackWaits.updateStack(cfn, stackName, update, "UPDATE_ROLLBACK_COMPLETE"),
+                        () -> {
+                            StackResourceDetail resource = cfn.describeStackResource(request -> request
+                                    .stackName(stackName).logicalResourceId("Rule")).stackResourceDetail();
+                            assertEquals("UPDATE_COMPLETE", resource.resourceStatusAsString(), resource.resourceStatusReason());
+                        });
+
+                ConfigRule rule = config.describeConfigRules(request -> request.configRuleNames(ruleName))
+                        .configRules().getFirst();
+                assertEquals("One_Hour", rule.maximumExecutionFrequencyAsString());
+                assertNull(rule.description());
+            } finally {
+                CfnStackWaits.deleteStack(cfn, stackName);
+            }
+        }
     }
 
     private void createStack(String stackName, String template) {
