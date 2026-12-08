@@ -674,17 +674,7 @@ class Ec2ServiceTest {
     @Test
     void launchAttachesTheVolumesItCreatesOnceTheInstanceRuns() {
         Ec2VolumeBlockDeviceManager devices = mock(Ec2VolumeBlockDeviceManager.class);
-        Ec2ContainerManager containerManager = mock(Ec2ContainerManager.class);
-        doAnswer(invocation -> {
-            invocation.<Runnable>getArgument(7).run();
-            return null;
-        }).when(containerManager).launch(any(Instance.class), any(ResolvedAmiImage.class), any(), anyString(),
-                any(), anyList(), anyMap(), any(Runnable.class));
-        AmiImageResolver resolver = mock(AmiImageResolver.class);
-        when(resolver.resolveImage("ami-test")).thenReturn(ResolvedAmiImage.minimal("guest:latest"));
-        Ec2Service service = new Ec2Service(mockConfig(false), containerManager,
-                mock(Ec2PortForwardManager.class), resolver, mock(Ec2ImageCatalog.class),
-                new Ec2InstanceTypeCatalog(), new InMemoryStorageFactory(), null, null, devices);
+        Ec2Service service = serviceLaunchingAmiTest(mock(Ec2ContainerManager.class), devices);
 
         Reservation launch = launchKeepingADataVolume(service);
 
@@ -703,17 +693,7 @@ class Ec2ServiceTest {
     @ValueSource(strings = {"missing", "blank", "in use", "free"})
     void createImageChecksTheNameBeforeRebootingTheInstance(String name) {
         Ec2ContainerManager containerManager = mock(Ec2ContainerManager.class);
-        doAnswer(invocation -> {
-            invocation.<Runnable>getArgument(7).run();
-            return null;
-        }).when(containerManager).launch(any(Instance.class), any(ResolvedAmiImage.class), any(), anyString(),
-                any(), anyList(), anyMap(), any(Runnable.class));
-        AmiImageResolver resolver = mock(AmiImageResolver.class);
-        when(resolver.resolveImage("ami-test")).thenReturn(ResolvedAmiImage.minimal("guest:latest"));
-        Ec2Service service = new Ec2Service(mockConfig(false), containerManager,
-                mock(Ec2PortForwardManager.class), resolver, mock(Ec2ImageCatalog.class),
-                new Ec2InstanceTypeCatalog(), new InMemoryStorageFactory(), null, null,
-                mock(Ec2VolumeBlockDeviceManager.class));
+        Ec2Service service = serviceLaunchingAmiTest(containerManager, mock(Ec2VolumeBlockDeviceManager.class));
         Instance instance = launchKeepingADataVolume(service).getInstances().getFirst();
         service.registerImage("us-east-1", "taken", null, null, null, List.of());
         String requested = switch (name) {
@@ -750,6 +730,24 @@ class Ec2ServiceTest {
 
         assertEquals("MissingParameter", refused.getErrorCode());
         assertEquals("The request must contain the parameter Name", refused.getMessage());
+    }
+
+    /**
+     * A service whose launches of {@code ami-test} run: the container manager's {@code launch} runs its callback, as
+     * a started container would.
+     */
+    private static Ec2Service serviceLaunchingAmiTest(Ec2ContainerManager containerManager,
+                                                      Ec2VolumeBlockDeviceManager devices) {
+        doAnswer(invocation -> {
+            invocation.<Runnable>getArgument(7).run();
+            return null;
+        }).when(containerManager).launch(any(Instance.class), any(ResolvedAmiImage.class), any(), anyString(),
+                any(), anyList(), anyMap(), any(Runnable.class));
+        AmiImageResolver resolver = mock(AmiImageResolver.class);
+        when(resolver.resolveImage("ami-test")).thenReturn(ResolvedAmiImage.minimal("guest:latest"));
+        return new Ec2Service(mockConfig(false), containerManager, mock(Ec2PortForwardManager.class), resolver,
+                mock(Ec2ImageCatalog.class), new Ec2InstanceTypeCatalog(), new InMemoryStorageFactory(), null, null,
+                devices);
     }
 
     private static Reservation launchKeepingADataVolume(Ec2Service service) {
