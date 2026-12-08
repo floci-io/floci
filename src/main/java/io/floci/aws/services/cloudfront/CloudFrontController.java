@@ -1446,8 +1446,8 @@ public class CloudFrontController {
             String name = XmlParser.extractFirst(body, "Name", null);
             String comment = XmlParser.extractFirst(body, "Comment", null);
             boolean hasImportSource = XmlParser.extractElementTree(body, "ImportSource") != null;
-            KeyValueStore kvs = service.createKeyValueStore(name, comment, hasImportSource);
             Map<String, String> tags = parseTags(body);
+            KeyValueStore kvs = service.createKeyValueStore(name, comment, hasImportSource);
             if (!tags.isEmpty()) {
                 service.tagResource(kvs.getArn(), tags);
             }
@@ -4810,9 +4810,10 @@ public class CloudFrontController {
         List<Map<String, String>> groups = XmlParser.extractGroups(body, "Tag");
         for (Map<String, String> group : groups) {
             String key = group.get("Key");
-            if (key != null) {
-                tags.put(key, group.getOrDefault("Value", ""));
+            if (key == null || key.isEmpty()) {
+                throw new AwsException("InvalidTagging", "Tag Key must not be empty.", 400);
             }
+            tags.put(key, group.getOrDefault("Value", ""));
         }
         return tags;
     }

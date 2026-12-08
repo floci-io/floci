@@ -130,9 +130,10 @@ final class TagOnCreate {
             if (last.into() == PassedRoleMembers.Into.LIST && !last.key().isEmpty()) {
                 for (Map<String, String> tag : XmlParser.extractGroups(xml, last.key())) {
                     String key = tag.get(member.key());
-                    if (key != null) {
-                        tags.put(key, tag.getOrDefault(member.value(), ""));
+                    if (key == null || key.isEmpty()) {
+                        throw new AwsException("InvalidTagging", "Tag Key must not be empty.", 400);
                     }
+                    tags.put(key, tag.getOrDefault(member.value(), ""));
                 }
             }
         }

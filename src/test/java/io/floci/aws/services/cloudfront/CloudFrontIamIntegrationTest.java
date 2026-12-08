@@ -73,6 +73,39 @@ class CloudFrontIamIntegrationTest {
     @TestHTTPResource("/")
     URI endpoint;
 
+    @ParameterizedTest
+    @ValueSource(strings = {"", "<Key/>"})
+    void signedMalformedTagsRejectCreateAndUpdateBeforeMutation(String key) throws Exception {
+        String name = "invalid-tags-" + UUID.randomUUID();
+        String path = API + "/key-value-store/" + name;
+        String policy = "{\"Version\":\"2012-10-17\",\"Statement\":[{\"Effect\":\"Allow\","
+                + "\"Action\":[\"cloudfront:CreateKeyValueStore\",\"cloudfront:TagResource\"],\"Resource\":\"*\"}]}";
+        String tags = "<Tags><Items><Tag><Key>team</Key><Value>blue</Value></Tag><Tag>"
+                + key + "<Value>invalid</Value></Tag></Items></Tags>";
+        try (SignedIamUsers.User user = SignedIamUsers.createUser(endpoint, "cf-invalid-tags-", "access", policy)) {
+            Response create = send(user.signer("cloudfront"), "POST", API + "/key-value-store",
+                    "<CreateKeyValueStoreRequest><Name>" + name + "</Name>" + tags + "</CreateKeyValueStoreRequest>");
+            create.then().statusCode(400).body(containsString("InvalidTagging"));
+            send(admin, "GET", path, null).then().statusCode(404);
+            String arn = send(admin, "POST", API + "/key-value-store",
+                    "<CreateKeyValueStoreRequest><Name>" + name + "</Name><Tags><Items>"
+                            + "<Tag><Key>optional</Key></Tag></Items></Tags></CreateKeyValueStoreRequest>")
+                    .then().statusCode(201).extract().xmlPath().getString("KeyValueStore.ARN");
+            assertEquals(Map.of("optional", ""), service.listTagsForResource(arn));
+            send(user.signer("cloudfront"), "POST", API + "/tagging?Operation=Tag&Resource="
+                    + URLEncoder.encode(arn, StandardCharsets.UTF_8), tags)
+                    .then().statusCode(400).body(containsString("InvalidTagging"));
+            assertEquals(Map.of("optional", ""), service.listTagsForResource(arn));
+        } finally {
+            Response stored = send(admin, "GET", path, null);
+            if (stored.statusCode() == 200) {
+                send(admin, "DELETE", path, null, Map.of("if-match", stored.header("ETag")))
+                        .then().statusCode(204);
+            }
+            send(admin, "GET", path, null).then().statusCode(404);
+        }
+    }
+
     @Test
     void sdkFunctionCreateRetainsTagsRequiredByItsGrant() throws Exception {
         String name = "tagged-function-" + UUID.randomUUID();

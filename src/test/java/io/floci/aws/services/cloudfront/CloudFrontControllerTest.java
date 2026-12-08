@@ -10,6 +10,8 @@ import jakarta.ws.rs.core.MultivaluedHashMap;
 import jakarta.ws.rs.core.Response;
 import jakarta.ws.rs.core.UriInfo;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.ArgumentCaptor;
 
 import java.nio.charset.StandardCharsets;
@@ -25,9 +27,28 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 
 class CloudFrontControllerTest {
+
+    @ParameterizedTest
+    @ValueSource(strings = {"", "<Key/>"})
+    void malformedTagsAreRejectedBeforeKeyValueStoreCreationOrTagMutation(String key) {
+        CloudFrontService service = mock(CloudFrontService.class);
+        CloudFrontController controller = new CloudFrontController(service);
+        String tags = "<Tags><Items><Tag><Key>team</Key><Value>blue</Value></Tag><Tag>"
+                + key + "<Value>invalid</Value></Tag></Items></Tags>";
+        try (Response create = controller.createKeyValueStore(
+                "<CreateKeyValueStoreRequest><Name>invalid-tags</Name>" + tags + "</CreateKeyValueStoreRequest>");
+             Response tag = controller.tagging("Tag", "arn:aws:cloudfront::000000000000:key-value-store/store", tags)) {
+            for (Response response : List.of(create, tag)) {
+                assertEquals(400, response.getStatus());
+                assertEquals("InvalidTagging", XmlParser.extractFirst((String) response.getEntity(), "Code", null));
+            }
+            verifyNoInteractions(service);
+        }
+    }
 
     @Test
     void listDistributionsStopsAtTheExactEndOfASecondPage() {
