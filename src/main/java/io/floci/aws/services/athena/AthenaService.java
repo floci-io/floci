@@ -1566,7 +1566,7 @@ public class AthenaService {
 
             String line;
             while ((line = reader.readLine()) != null) {
-                rows.add(toRow(CsvParser.parseLine(line).toArray(String[]::new), athenaTypes));
+                rows.add(toRow(CsvParser.parseLineWithNulls(line).toArray(String[]::new), athenaTypes));
             }
         } catch (Exception e) {
             LOG.debugv("CSV parse error: {0}", e.getMessage());
