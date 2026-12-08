@@ -72,7 +72,7 @@ class GraphqlSidecarManagerTest {
 
     @Test
     void contractOneSidecarIsAvailable() throws Exception {
-        String url = startFakeSidecar(200, "{\"status\":\"ok\",\"name\":\"graphql\",\"version\":\"0.2.0\",\"contract\":\"1\"}");
+        String url = startFakeSidecar(200, "{\"status\":\"ok\",\"name\":\"graphql\",\"version\":\"0.2.1\",\"contract\":\"1\"}");
         when(appsync.graphqlUrl()).thenReturn(Optional.of(url));
 
         GraphqlSidecarManager manager = manager();
@@ -86,7 +86,7 @@ class GraphqlSidecarManagerTest {
     void otherContractMajorFailsFastNamingTheFix() throws Exception {
         String url = startFakeSidecar(200, "{\"status\":\"ok\",\"name\":\"graphql\",\"version\":\"1.3.0\",\"contract\":\"2\"}");
         when(appsync.graphqlUrl()).thenReturn(Optional.of(url));
-        when(appsync.graphqlImage()).thenReturn("floci/floci-sidecar-graphql:0.2.0");
+        when(appsync.graphqlImage()).thenReturn("floci/floci-sidecar-graphql:0.2.1");
 
         GraphqlSidecarManager manager = manager();
 
@@ -96,7 +96,7 @@ class GraphqlSidecarManagerTest {
         assertThat(available.getMessage(), containsString("requires contract 1"));
         assertThat(available.getMessage(), containsString("graphql 1.3.0"));
         assertThat(ready.getMessage(), containsString(GraphqlSidecarManager.IMAGE_ENV));
-        assertThat(ready.getMessage(), containsString("floci/floci-sidecar-graphql:0.2.0"));
+        assertThat(ready.getMessage(), containsString("floci/floci-sidecar-graphql:0.2.1"));
         assertThat(ready.getMessage(), containsString(GraphqlSidecarManager.URL_ENV));
         assertNull(getField(manager, "resolvedUrl"));
     }
