@@ -13292,16 +13292,24 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
     }
 
     /**
-     * As above; with {@code dryRun} the gateway must exist, and the request is then answered with
-     * DryRunOperation, the gateway kept.
+     * As above. A gateway still attached to a VPC is refused with {@code DependencyViolation} until it is
+     * detached, as AWS refuses it, so no route keeps pointing at a gateway that is gone. With {@code dryRun}
+     * the gateway must exist and be detached, and the request is then answered with DryRunOperation, the
+     * gateway kept.
      */
     public void deleteInternetGateway(String region, String igwId, boolean dryRun) {
         ensureDefaultResources(region);
-        getRequiredInternetGateway(region, igwId);
-        if (dryRun) {
-            throw dryRunOperation();
+        synchronized (attachmentTopologyLock(region)) {
+            InternetGateway igw = getRequiredInternetGateway(region, igwId);
+            if (!igw.getAttachments().isEmpty()) {
+                throw new AwsException("DependencyViolation",
+                        "The internetGateway '" + igwId + "' has dependencies and cannot be deleted.", 400);
+            }
+            if (dryRun) {
+                throw dryRunOperation();
+            }
+            internetGateways.delete(key(region, igwId));
         }
-        internetGateways.delete(key(region, igwId));
     }
 
     public void attachInternetGateway(String region, String igwId, String vpcId) {

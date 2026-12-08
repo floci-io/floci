@@ -252,6 +252,32 @@ class Ec2ServiceTest {
     }
 
     @Test
+    void deleteInternetGateway_attached_refusedUntilDetached() {
+        Ec2Service service = mockModeService();
+        String vpcId = service.createVpc("us-east-1", "10.92.0.0/16", false).getVpcId();
+        String igwId = service.createInternetGateway("us-east-1").getInternetGatewayId();
+        service.attachInternetGateway("us-east-1", igwId, vpcId);
+
+        for (boolean dryRun : List.of(false, true)) {
+            AwsException error = assertThrows(AwsException.class,
+                    () -> service.deleteInternetGateway("us-east-1", igwId, dryRun));
+            assertEquals("DependencyViolation", error.getErrorCode());
+            assertEquals(400, error.getHttpStatus());
+            assertEquals("The internetGateway '" + igwId + "' has dependencies and cannot be deleted.",
+                    error.getMessage());
+        }
+        assertEquals(1, service.describeInternetGateways("us-east-1", List.of(igwId), Map.of()).size());
+
+        service.detachInternetGateway("us-east-1", igwId, vpcId);
+        AwsException dryRun = assertThrows(AwsException.class,
+                () -> service.deleteInternetGateway("us-east-1", igwId, true));
+        assertEquals("DryRunOperation", dryRun.getErrorCode());
+        service.deleteInternetGateway("us-east-1", igwId);
+
+        assertEquals(List.of(), service.describeInternetGateways("us-east-1", List.of(igwId), Map.of()));
+    }
+
+    @Test
     void deletingAllUserTagsPreservesTheAutoscalingMembershipTag() {
         Ec2Service service = mockModeService();
         Tag membership = new Tag("aws:autoscaling:groupName", "group");
