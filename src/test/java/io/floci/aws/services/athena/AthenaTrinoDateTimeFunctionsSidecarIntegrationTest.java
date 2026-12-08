@@ -36,6 +36,20 @@ class AthenaTrinoDateTimeFunctionsSidecarIntegrationTest {
     }
 
     @Test
+    void dateParseReadsAStringByAMySqlStyleFormat() {
+        Map<String, Object> row = row(duck, "SELECT "
+                + "date_parse('2026-06-01', '%Y-%m-%d') = TIMESTAMP '2026-06-01 00:00:00' AS date_only, "
+                + "date_parse('2026-06-01 13:45:09', '%Y-%m-%d %H:%i:%s') = TIMESTAMP '2026-06-01 13:45:09' AS time, "
+                + "date_parse('June 3, 2026 1:05 PM', '%M %e, %Y %l:%i %p') = TIMESTAMP '2026-06-03 13:05:00' AS words, "
+                + "date_parse('2026-06-01 10:11:12.345', '%Y-%m-%d %H:%i:%s.%f') = TIMESTAMP '2026-06-01 10:11:12.345' AS millis");
+
+        assertEquals(true, row.get("date_only"));
+        assertEquals(true, row.get("time"));
+        assertEquals(true, row.get("words"));
+        assertEquals(true, row.get("millis"));
+    }
+
+    @Test
     void fromIso8601TimestampReadsADateTimeWithAnOffsetAsThatInstant() {
         Map<String, Object> row = row(duck, "SELECT "
                 + "from_iso8601_timestamp('2026-12-02T08:22:50Z') = TIMESTAMP '2026-12-02 08:22:50 UTC' AS utc, "

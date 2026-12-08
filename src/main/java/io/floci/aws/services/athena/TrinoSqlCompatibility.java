@@ -7,6 +7,7 @@ import java.util.ArrayList;
 import java.util.Deque;
 import java.util.List;
 import java.util.Locale;
+import java.util.Map;
 import java.util.Set;
 import java.util.function.IntPredicate;
 import java.util.regex.Pattern;
@@ -59,6 +60,9 @@ import java.util.regex.Pattern;
  *       which can name any member, a bracketed {@code ["a\"b"]} included. A path with a wildcard
  *       keeps its JSONPath form, and the macros still turn a computed path's bracketed members
  *       ({@code $["a b"]}) into DuckDB's {@code $."a b"}.</li>
+ *   <li>{@code date_parse(string, format)} with a literal MySQL-style format, into DuckDB's {@code strptime} with
+ *       the format's specifiers spelled as DuckDB does ({@code %i} for minutes is {@code %M}, {@code %M} for the
+ *       month name is {@code %B}, ...), cut to milliseconds.</li>
  *   <li>a multi-argument {@code UNNEST} source, which DuckDB's one-argument {@code unnest} rejects, into a
  *       lateral subquery holding one {@code unnest} per array (see {@link #multiArgumentUnnest}).</li>
  *   <li>a {@code to_iso8601} whose argument is {@code with_timezone}, {@code from_iso8601_timestamp},
@@ -146,6 +150,12 @@ final class TrinoSqlCompatibility {
 
     private static final List<String> CAST_FUNCTIONS = List.of("TRY_CAST", "CAST");
     private static final List<String> PATH_FUNCTIONS = List.of("JSON_EXTRACT_SCALAR", "JSON_EXTRACT", "JSON_SIZE");
+    private static final String DATE_PARSE = "DATE_PARSE";
+    /** Trino's MySQL-style date format specifiers that DuckDB spells differently; the others are the same. */
+    private static final Map<Character, String> MYSQL_TO_DUCKDB_SPECIFIERS = Map.ofEntries(
+            Map.entry('c', "%-m"), Map.entry('e', "%-d"), Map.entry('h', "%I"), Map.entry('i', "%M"),
+            Map.entry('k', "%-H"), Map.entry('l', "%-I"), Map.entry('M', "%B"), Map.entry('r', "%I:%M:%S %p"),
+            Map.entry('s', "%S"), Map.entry('T', "%H:%M:%S"), Map.entry('W', "%A"));
     private static final String TO_ISO8601 = "TO_ISO8601";
     private static final String UNNEST = "UNNEST";
     private static final List<String> AS = List.of("AS");
@@ -206,6 +216,11 @@ final class TrinoSqlCompatibility {
                 continue;
             }
             String inner = sql.substring(open + 1, close);
+            if (DATE_PARSE.equals(function)) {
+                out.append(translateDateParse(inner, sql.substring(i, close + 1)));
+                i = close + 1;
+                continue;
+            }
             out.append(sql, i, open + 1)
                     .append(CAST_FUNCTIONS.contains(function) ? translateCast(inner) : translatePathCall(inner))
                     .append(')');
@@ -476,6 +491,41 @@ final class TrinoSqlCompatibility {
         String path = arguments.get(1);
         String pointer = jsonPointerLiteral(path.trim());
         return translateSyntax(arguments.get(0)) + "," + (pointer == null ? translateSyntax(path) : " " + pointer);
+    }
+
+    /**
+     * {@code date_parse(string, format)} with a literal MySQL-style format as {@code strptime} with DuckDB's, cut to
+     * milliseconds, the precision of Trino's result. DuckDB's {@code strptime} takes only a constant format, so a
+     * format that is computed is left as written for DuckDB to reject. A specifier DuckDB has no counterpart for is
+     * left in the format and fails there, as it does on Trino for {@code %D}, {@code %U} and the like.
+     */
+    private static String translateDateParse(String inner, String call) {
+        List<String> arguments = splitTopLevel(inner, true);
+        if (arguments.size() != 2 || !isStringLiteral(arguments.get(1).trim())) {
+            return call.substring(0, call.indexOf('(') + 1) + translateSyntax(inner) + ")";
+        }
+        String format = arguments.get(1).trim();
+        String duckFormat = duckDbTimeFormat(format.substring(1, format.length() - 1).replace("''", "'"))
+                .replace("'", "''");
+        return "date_trunc('millisecond', strptime(" + translateSyntax(arguments.get(0)) + ", '" + duckFormat + "'))";
+    }
+
+    /** A MySQL-style date format in the specifiers DuckDB's {@code strptime} reads. */
+    static String duckDbTimeFormat(String format) {
+        StringBuilder out = new StringBuilder(format.length() + 8);
+        int i = 0;
+        while (i < format.length()) {
+            char c = format.charAt(i);
+            if (c != '%' || i + 1 == format.length()) {
+                out.append(c);
+                i++;
+                continue;
+            }
+            char specifier = format.charAt(i + 1);
+            out.append(MYSQL_TO_DUCKDB_SPECIFIERS.getOrDefault(specifier, "%" + specifier));
+            i += 2;
+        }
+        return out.toString();
     }
 
     /** The text replacing a construct, and the index just past the construct it replaces. */
@@ -992,7 +1042,7 @@ final class TrinoSqlCompatibility {
         if (i > 0 && isIdentifierChar(sql.charAt(i - 1))) {
             return null;
         }
-        for (List<String> names : List.of(CAST_FUNCTIONS, PATH_FUNCTIONS)) {
+        for (List<String> names : List.of(CAST_FUNCTIONS, PATH_FUNCTIONS, List.of(DATE_PARSE))) {
             for (String name : names) {
                 if (sql.regionMatches(true, i, name, 0, name.length())) {
                     int j = i + name.length();

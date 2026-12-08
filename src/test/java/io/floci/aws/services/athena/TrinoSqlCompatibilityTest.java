@@ -13,6 +13,25 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 class TrinoSqlCompatibilityTest {
 
     @Test
+    void dateParseBecomesStrptimeWithTheFormatInDuckDbSpecifiers() {
+        assertEquals("SELECT date_trunc('millisecond', strptime(d, '%Y-%m-%d %H:%M:%S'))",
+                TrinoSqlCompatibility.translate("SELECT date_parse(d, '%Y-%m-%d %H:%i:%s')"));
+        assertEquals("SELECT date_trunc('millisecond', strptime('June 3', '%B %-d'))",
+                TrinoSqlCompatibility.translate("SELECT DATE_PARSE('June 3', '%M %e')"));
+        assertEquals("SELECT date_trunc('millisecond', strptime(x, '%I:%M:%S %p %H:%M:%S %A %%'))",
+                TrinoSqlCompatibility.translate("SELECT date_parse(x, '%r %T %W %%')"));
+    }
+
+    @Test
+    void dateParseTranslatesItsArgumentAndLeavesAComputedFormatAlone() {
+        assertEquals("SELECT date_trunc('millisecond', strptime(CAST(x AS VARCHAR), '%Y'))",
+                TrinoSqlCompatibility.translate("SELECT date_parse(CAST(x AS VARCHAR), '%Y')"));
+        assertEquals("SELECT date_parse(x, fmt)", TrinoSqlCompatibility.translate("SELECT date_parse(x, fmt)"));
+        assertEquals("SELECT 'date_parse(x, ''%i'')'", TrinoSqlCompatibility.translate("SELECT 'date_parse(x, ''%i'')'"));
+        assertEquals("SELECT my_date_parse(x, '%i')", TrinoSqlCompatibility.translate("SELECT my_date_parse(x, '%i')"));
+    }
+
+    @Test
     void castToATrinoArrayTypeBecomesADuckDbList() {
         assertEquals("SELECT CAST(json_parse(col) AS JSON[]) FROM t",
                 TrinoSqlCompatibility.translate("SELECT CAST(json_parse(col) AS ARRAY<JSON>) FROM t"));
