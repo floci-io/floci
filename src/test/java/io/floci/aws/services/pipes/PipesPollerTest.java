@@ -161,6 +161,33 @@ class PipesPollerTest {
     }
 
     @Test
+    void stoppingOnePipePreservesTheOtherTimerUntilReset() throws Exception {
+        Pipe stream = dynamoDbPipe("{}");
+        Pipe kafka = selfManagedKafkaPipe();
+        long streamTimer = 11L;
+        long kafkaTimer = 22L;
+        long restartedStreamTimer = 33L;
+        when(vertx.setPeriodic(eq(PipesPoller.POLL_INTERVAL_MS), any()))
+                .thenReturn(streamTimer, kafkaTimer, restartedStreamTimer);
+        poller.startPolling(stream);
+        poller.startPolling(kafka);
+
+        poller.stopPolling(stream);
+        verify(vertx).cancelTimer(streamTimer);
+        verify(vertx, never()).cancelTimer(kafkaTimer);
+        assertFalse(poller.isPolling(stream));
+        assertTrue(poller.isPolling(kafka));
+
+        poller.startPolling(stream);
+        poller.clear();
+        verify(vertx).cancelTimer(kafkaTimer);
+        verify(vertx).cancelTimer(restartedStreamTimer);
+        verify(vertx).cancelTimer(streamTimer);
+        assertFalse(poller.isPolling(stream));
+        assertFalse(poller.isPolling(kafka));
+    }
+
+    @Test
     void aSourceWithoutAnArnRegionPollsInTheDeploymentDefaultRegion() throws Exception {
         PipesPoller chinaPoller = pollerOver(streams, new RegionResolver("cn-north-1", "000000000000"));
         Pipe pipe = selfManagedKafkaPipe();
