@@ -1080,7 +1080,9 @@ A repeated `ClientToken` returns the endpoint the first call created (`Idempoten
 `InstanceType`, `InstancePlatform` and `InstanceCount` are required, matching the AWS API, and
 one of `AvailabilityZone` or `AvailabilityZoneId` must be given; a request missing any of
 these is rejected with `MissingParameter`. `InstanceCount` must be greater than `0` on create
-and on modify, otherwise `InvalidParameterValue`. `InstanceMatchCriteria` defaults to `open`,
+and on modify, otherwise `InvalidParameterValue`. A dry run of `CreateCapacityReservation`
+checks only that the three are given and that its numbers and dates parse: as on AWS, a missing
+Availability Zone or a count of `0` is answered with `DryRunOperation`. `InstanceMatchCriteria` defaults to `open`,
 `Tenancy` defaults to `default` and `EndDateType` defaults to `unlimited`. Creation is
 synchronous: the reservation comes back `active` on the create response rather than passing
 through `payment-pending`/`assessing`. `DescribeCapacityReservations` supports the

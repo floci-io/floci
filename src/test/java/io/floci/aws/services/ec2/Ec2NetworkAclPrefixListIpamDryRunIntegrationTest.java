@@ -1,5 +1,6 @@
 package io.floci.aws.services.ec2;
 
+import io.floci.aws.core.common.XmlParser;
 import io.floci.aws.testing.QueryRequests;
 import io.quarkus.test.junit.QuarkusTest;
 import io.restassured.path.xml.XmlPath;
@@ -7,6 +8,9 @@ import io.restassured.response.Response;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
+import org.w3c.dom.Document;
+import org.w3c.dom.NodeList;
+import org.w3c.dom.ls.DOMImplementationLS;
 
 import java.util.LinkedHashMap;
 import java.util.Map;
@@ -46,6 +50,9 @@ class Ec2NetworkAclPrefixListIpamDryRunIntegrationTest {
                     + "&Egress=false&CidrBlock=10.0.0.0/16",
             "CreateNetworkAclEntry|NetworkAclId=" + ACL + "&RuleNumber=100&Protocol=-1&RuleAction=allow"
                     + "&Egress=false&CidrBlock=nope",
+            // Egress isn't required: the real call reads a missing one as false.
+            "CreateNetworkAclEntry|NetworkAclId=" + ACL + "&RuleNumber=100&Protocol=-1&RuleAction=allow"
+                    + "&CidrBlock=10.0.0.0/16",
             "ReplaceNetworkAclEntry|NetworkAclId=" + ACL + ENTRY,
             "ReplaceNetworkAclAssociation|AssociationId=aclassoc-0123456789abcdef0&NetworkAclId=" + ACL,
             "ReplaceNetworkAclAssociation|AssociationId=aclassoc-xyz&NetworkAclId=" + ACL,
@@ -90,6 +97,10 @@ class Ec2NetworkAclPrefixListIpamDryRunIntegrationTest {
             "AllocateIpamPoolCidr|IpamPoolId=" + POOL + "&NetmaskLength=abc|InvalidParameterValue",
             "CreateNetworkAclEntry|NetworkAclId=" + ACL + "&RuleNumber=abc&Protocol=-1&RuleAction=allow"
                     + "&Egress=false&CidrBlock=10.0.0.0/16|InvalidParameterValue",
+            "ReplaceNetworkAclEntry|NetworkAclId=" + ACL + "&RuleNumber=100&Protocol=6&RuleAction=allow"
+                    + "&Egress=false&CidrBlock=10.0.0.0/16&PortRange.From=&PortRange.To=80|InvalidParameterValue",
+            "CreateNetworkAclEntry|NetworkAclId=" + ACL + "&RuleNumber=100&Protocol=1&RuleAction=allow"
+                    + "&Egress=false&CidrBlock=10.0.0.0/16&Icmp.Type=&Icmp.Code=0|InvalidParameterValue",
             "CreateCapacityReservation|InstanceType=t3.micro&InstancePlatform=Linux/UNIX&InstanceCount=1"
                     + "&EndDate=notadate|InvalidParameterValue",
             // Measured on AWS: the network ACL deletes look the ACL up first. AWS refuses an unknown or malformed
@@ -210,9 +221,20 @@ class Ec2NetworkAclPrefixListIpamDryRunIntegrationTest {
                 body("GetIpamPoolAllocations", "IpamPoolId", pool));
     }
 
+    /** The response to {@code action} without its {@code requestId}, which differs on every call. */
     private String body(String action, String... params) {
-        return QueryRequests.request(account, "ec2", action, params).post("/").then().statusCode(200).extract()
-                .asString().replaceAll("<requestId>[^<]*</requestId>", "");
+        String xml = QueryRequests.request(account, "ec2", action, params).post("/").then().statusCode(200)
+                .extract().asString();
+        try {
+            Document document = XmlParser.parseDocument(xml);
+            NodeList requestIds = document.getElementsByTagName("requestId");
+            for (int i = requestIds.getLength() - 1; i >= 0; i--) {
+                requestIds.item(i).getParentNode().removeChild(requestIds.item(i));
+            }
+            return ((DOMImplementationLS) document.getImplementation()).createLSSerializer().writeToString(document);
+        } catch (Exception e) {
+            throw new AssertionError("Unreadable " + action + " response: " + xml, e);
+        }
     }
 
     private Response dryRun(String action, String query) {

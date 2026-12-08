@@ -5047,14 +5047,14 @@ public class Ec2QueryHandler {
     private Response handleNetworkAclEntry(MultivaluedMap<String, String> p, String region, String action) {
         // An unknown or malformed network ACL, a rule number out of range or a malformed CIDR block is answered with
         // DryRunOperation, as AWS answers it (measured in us-east-1).
-        // Its numbers are parsed first, so one that isn't a number is refused with InvalidParameterValue rather
-        // than failing the request.
-        Integer ruleNumber = parseOptionalInt(p.getFirst("RuleNumber"), "RuleNumber");
-        Integer icmpType = parseOptionalInt(p.getFirst("Icmp.Type"), "Icmp.Type");
-        Integer icmpCode = parseOptionalInt(p.getFirst("Icmp.Code"), "Icmp.Code");
-        Integer from = parseOptionalInt(p.getFirst("PortRange.From"), "PortRange.From");
-        Integer to = parseOptionalInt(p.getFirst("PortRange.To"), "PortRange.To");
-        checkDryRun(p, "NetworkAclId", "RuleNumber", "Protocol", "RuleAction", "Egress");
+        // Its numbers are parsed first, so one that isn't a number, or is blank, is refused with InvalidParameterValue
+        // rather than failing the request. A missing Egress reads as false, dry run or not, as on main.
+        Integer ruleNumber = intOrNull(p, "RuleNumber");
+        Integer icmpType = intOrNull(p, "Icmp.Type");
+        Integer icmpCode = intOrNull(p, "Icmp.Code");
+        Integer from = intOrNull(p, "PortRange.From");
+        Integer to = intOrNull(p, "PortRange.To");
+        checkDryRun(p, "NetworkAclId", "RuleNumber", "Protocol", "RuleAction");
         requiredParam(p, "RuleNumber");
         service.createNetworkAclEntry(region,
                 p.getFirst("NetworkAclId"),
@@ -5073,13 +5073,10 @@ public class Ec2QueryHandler {
     }
 
     private Response handleDeleteNetworkAclEntry(MultivaluedMap<String, String> p, String region) {
-        Integer ruleNumber = parseOptionalInt(p.getFirst("RuleNumber"), "RuleNumber");
+        Integer ruleNumber = intOrNull(p, "RuleNumber");
         boolean dryRun = dryRun(p);
         requiredParam(p, "NetworkAclId");
         requiredParam(p, "RuleNumber");
-        if (dryRun) {
-            requiredParam(p, "Egress");
-        }
         // AWS looks the network ACL up first, so the dry run is answered once it is found (measured in us-east-1).
         service.deleteNetworkAclEntry(region,
                 p.getFirst("NetworkAclId"),
