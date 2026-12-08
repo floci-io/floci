@@ -74,7 +74,9 @@ public class EventBridgeV2Delivery {
         /** The failure of an attempt already made, or of a transformation, which the batch holds from the start. */
         Failure failure();
 
-        Batch withFailure(Failure failed);
+        Instant firstAttempt();
+
+        Batch withFailure(Failure failed, Instant attempted);
 
         /** Whether the events still have to be evaluated and split. */
         boolean waiting();
@@ -85,15 +87,15 @@ public class EventBridgeV2Delivery {
      * batch whose transformation failed.
      */
     record LambdaBatch(SubscriberV2 subscriber, List<PublishedEvent> published, List<String> elements,
-                       boolean singleEvent, Failure failure) implements Batch {
+                       boolean singleEvent, Failure failure, Instant firstAttempt) implements Batch {
 
         String payload() {
             return singleEvent ? elements.get(0) : "[" + String.join(",", elements) + "]";
         }
 
         @Override
-        public LambdaBatch withFailure(Failure failed) {
-            return new LambdaBatch(subscriber, published, elements, singleEvent, failed);
+        public LambdaBatch withFailure(Failure failed, Instant attempted) {
+            return new LambdaBatch(subscriber, published, elements, singleEvent, failed, attempted);
         }
 
         @Override
@@ -103,11 +105,11 @@ public class EventBridgeV2Delivery {
     }
 
     record QueueBatch(SubscriberV2 subscriber, List<PublishedEvent> published, List<Entry> entries,
-                      Failure failure) implements Batch {
+                      Failure failure, Instant firstAttempt) implements Batch {
 
         @Override
-        public QueueBatch withFailure(Failure failed) {
-            return new QueueBatch(subscriber, published, entries, failed);
+        public QueueBatch withFailure(Failure failed, Instant attempted) {
+            return new QueueBatch(subscriber, published, entries, failed, attempted);
         }
 
         @Override
@@ -248,8 +250,8 @@ public class EventBridgeV2Delivery {
 
     private static Batch waiting(SubscriberV2 subscriber, List<PublishedEvent> events) {
         return isFunction(subscriber)
-                ? new LambdaBatch(subscriber, events, null, maxBatchSize(subscriber) == 1, null)
-                : new QueueBatch(subscriber, events, null, null);
+                ? new LambdaBatch(subscriber, events, null, maxBatchSize(subscriber) == 1, null, null)
+                : new QueueBatch(subscriber, events, null, null, null);
     }
 
     /** The batch of the evaluated entries. When several failed, it holds the last failure. */
@@ -262,10 +264,10 @@ public class EventBridgeV2Delivery {
             }
         }
         if (!isFunction(subscriber)) {
-            return new QueueBatch(subscriber, events, entries, failure);
+            return new QueueBatch(subscriber, events, entries, failure, null);
         }
         List<String> elements = failure == null ? entries.stream().map(Entry::body).toList() : List.of();
-        return new LambdaBatch(subscriber, events, elements, maxBatchSize(subscriber) == 1, failure);
+        return new LambdaBatch(subscriber, events, elements, maxBatchSize(subscriber) == 1, failure, null);
     }
 
     private static boolean isFunction(SubscriberV2 subscriber) {
@@ -311,13 +313,13 @@ public class EventBridgeV2Delivery {
                 pending.addAll(split(batch.subscriber(), batch.published()));
                 continue;
             }
-            Instant started = clock.instant();
+            Instant firstAttempt = batch.firstAttempt() == null ? clock.instant() : batch.firstAttempt();
             Failure failure = attempt(batch);
             if (failure == null) {
                 continue;
             }
             if (isOrdered(batch.subscriber())) {
-                retry(batch, scope, failure, retries, started);
+                retry(batch, scope, failure, retries, firstAttempt);
             } else {
                 retryInBackground(batch, scope, failure, retries);
             }

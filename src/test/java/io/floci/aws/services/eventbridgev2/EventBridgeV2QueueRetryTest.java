@@ -94,6 +94,7 @@ class EventBridgeV2QueueRetryTest {
     private volatile boolean targetExists = true;
     private volatile CountDownLatch sendEntered;
     private volatile CountDownLatch sendRelease;
+    private volatile Duration firstSend = Duration.ZERO;
     private String targetName = "target";
     private String deadLetterName = "dead";
     private SubscriberV2 waitingSubscriber;
@@ -347,6 +348,18 @@ class EventBridgeV2QueueRetryTest {
                 Duration.ofSeconds(32)), waits);
         assertEquals("MaximumEventAgeInSeconds", record(0).path("exhaustedRetryCondition").asString());
         assertEquals(4, record(0).path("retryAttempts").asInt());
+    }
+
+    @Test
+    void fifo_theFirstAttemptCountsTowardsTheEventAge() {
+        firstSend = Duration.ofSeconds(40);
+        create("FIFO", "{\"DelaySeconds\":\"9999\"}", "{\"MaxRetryAttempts\":185,\"MaxEventAgeInSeconds\":60}", null);
+
+        put(entry("one", ""));
+
+        awaitDeadLetters(1);
+        assertEquals("MaximumEventAgeInSeconds", record(0).path("exhaustedRetryCondition").asString());
+        assertEquals(3, record(0).path("retryAttempts").asInt());
     }
 
     @Test
@@ -984,7 +997,9 @@ class EventBridgeV2QueueRetryTest {
             timeline.add("dead-letter");
             return null;
         }
-        targetCalls.incrementAndGet();
+        if (targetCalls.incrementAndGet() == 1) {
+            clock.advance(firstSend);
+        }
         String marker = marker(sent.body());
         timeline.add("attempt " + marker);
         CountDownLatch release = sendRelease;
