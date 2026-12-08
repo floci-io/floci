@@ -1758,13 +1758,17 @@ always a virtual one.
 | Action | Description |
 |--------|-------------|
 | GetAccountSummary | Returns entity counts (users, groups, roles, customer-managed policies, instance profiles, MFA devices) and IAM quota values. `Providers` counts OIDC providers only; SAML providers are not included. Resources Floci does not track (the account password) are reported as zero rather than omitted. |
-| GetAccountAuthorizationDetails | Returns every user, group and role in the account, and the policies relevant to them: every local (customer-managed) policy, and every AWS-managed policy actually attached to or used as a permissions boundary by something in the account. |
+| GetAccountAuthorizationDetails | Returns the account's users, groups and roles, and the policies relevant to them: every local (customer-managed) policy, and every AWS-managed policy actually attached to or used as a permissions boundary by something in the account. `Filter` narrows which of those types come back. |
 | GenerateCredentialReport | Generates (or, within 4 hours of the last one, reuses) the account's credential report. |
 | GetCredentialReport | Returns the most recently generated credential report as Base64-encoded CSV. |
 
-`Filter` is not honored: the response includes every user, group, role and relevant policy, and
-`MaxItems` and `Marker` page the four lists as one. `AttachmentCount` and `PermissionsBoundaryUsageCount` are computed by
-scanning the account's own users, groups and roles rather than read off a stored counter, so they
+`Filter` names the entity types to answer with: a request for `Role` returns roles and no members of
+any other list, while `LocalManagedPolicy` and `AWSManagedPolicy` split the policies list, which holds
+both kinds, by ARN. The lists a filter drops keep their elements in the response and hold nothing, so
+a caller reads an empty list rather than a missing one. `MaxItems` and `Marker` page the types a
+filter leaves in as one sequence, so a filtered call pages what it asked for. `AttachmentCount` and
+`PermissionsBoundaryUsageCount` are computed by scanning the account's own users, groups and roles
+rather than read off a stored counter, so they
 are correctly scoped to the calling account even for an AWS-managed policy (see the note on
 `IamService.getAccountAuthorizationDetails` for why that distinction matters). Policy documents are
 returned as plain JSON, not URL-encoded as AWS documents them; this matches every other IAM action
