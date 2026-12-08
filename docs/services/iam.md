@@ -2617,6 +2617,8 @@ requests. REST-JSON requests return HTTP 403 `AccessDeniedException`; AWS Query 
 requests retain HTTP 403 XML `AccessDenied` responses, except SNS's, which return HTTP 403
 `AuthorizationError`, the error every SNS operation lists for a caller denied access, whichever
 action is denied. The routed protocol determines the status, not just the request's content type.
+Glue's [Iceberg REST endpoint](glue.md#iceberg-rest-endpoint) answers in Apache Iceberg's error model
+instead, HTTP 403 `{"error":{...,"type":"AccessDeniedException"}}`, as AWS does.
 
 The message names the caller, the action, the resource and the policy type that refused the request,
 in the format the IAM User Guide gives most denials ("Access denied error message examples"):

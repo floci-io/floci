@@ -137,6 +137,11 @@ DEFINITION_LINK = re.compile(r"https://github\.com/([^/\s]+)/([^/\s]+)/blob/([^/
 DEFINITION_METHOD = re.compile(r"^    (get|post|put|delete|head|patch|options):\s*$")
 DEFINITION_PATH = re.compile(r"^  (/\S*):\s*$")
 PAGE_ROUTE = re.compile(r"^([A-Z]+)\s*(/\S*)$")
+DEFINITION_KEY = re.compile(r"^(\s*)(?:'([^']*)'|\"([^\"]*)\"|([^\s:'\"-][^:]*)):\s*(\S.*)?$")
+DEFINITION_REF = re.compile(r"^\s*\$ref:\s*'#/components/(responses|schemas)/([A-Za-z0-9_.-]+)'\s*$")
+DEFINITION_ITEM = re.compile(r"^\s*-\s*(\S+)\s*$")
+# An Apache Iceberg REST catalog error, the specification's ErrorModel, names these members, the ones a refusal fills.
+ERROR_MODEL_MEMBERS = ("message", "type", "code")
 
 
 def access_denied_status(model: dict) -> int | None:
@@ -224,6 +229,95 @@ def defined_route(definition: str, line: int, link: str) -> tuple[str, str]:
     raise SystemExit(f"error: {link} anchors a method under no path")
 
 
+def indent_of(line: str) -> int:
+    return len(line) - len(line.lstrip())
+
+
+def content(line: str) -> bool:
+    return bool(line.strip()) and not line.lstrip().startswith("#")
+
+
+def block_end(lines: list[str], index: int) -> int:
+    """The line past the block of the key on line `index` of an OpenAPI definition: the next line no deeper."""
+    end = index + 1
+    while end < len(lines) and (not content(lines[end]) or indent_of(lines[end]) > indent_of(lines[index])):
+        end += 1
+    return end
+
+
+def definition_child(lines: list[str], start: int, end: int, key: str) -> int | None:
+    """The line of `key` among the keys of the shallowest indent in lines `start` to `end` of a definition."""
+    keyed = [index for index in range(start, end) if content(lines[index])]
+    if not keyed:
+        return None
+    depth = min(indent_of(lines[index]) for index in keyed)
+    for index in keyed:
+        match = DEFINITION_KEY.match(lines[index])
+        if indent_of(lines[index]) == depth and match is not None \
+                and next(group for group in match.groups()[1:4] if group is not None) == key:
+            return index
+    return None
+
+
+def definition_path(lines: list[str], index: int, *keys: str) -> int | None:
+    """The line the keys lead to from the block of the key on line `index` (the document itself when -1)."""
+    for key in keys:
+        end = len(lines) if index < 0 else block_end(lines, index)
+        index = definition_child(lines, index + 1, end, key)
+        if index is None:
+            return None
+    return index
+
+
+def definition_ref(lines: list[str], index: int | None, kind: str) -> str | None:
+    """The component of `kind` the block of the key on line `index` names by its `$ref`."""
+    if index is None:
+        return None
+    for line in lines[index + 1:block_end(lines, index)]:
+        match = DEFINITION_REF.match(line)
+        if match is not None and match.group(1) == kind:
+            return match.group(2)
+    return None
+
+
+def forbidden_response(definition: str, line: int, link: str) -> str:
+    """The response component the operation whose method key is on the line answers a 403 with."""
+    lines = definition.split("\n")
+    name = definition_ref(lines, definition_path(lines, line - 1, "responses", "403"), "responses")
+    if name is None:
+        raise SystemExit(f"error: {link} answers no 403 with a response component")
+    return name
+
+
+def access_denied(definition: str, response: str, link: str) -> dict:
+    """How the definition's 403 response component answers a refused request: its status, and its error wrapper member,
+    the member of its body holding the specification's ErrorModel, whose members a refusal fills."""
+    lines = definition.split("\n")
+    wrapper = definition_ref(lines, definition_path(lines, -1, "components", "responses", response, "content",
+                                                    "application/json", "schema"), "schemas")
+    if wrapper is None:
+        raise SystemExit(f"error: {link}: the response {response} names no JSON schema")
+    wrapper_line = definition_path(lines, -1, "components", "schemas", wrapper)
+    required = definition_items(lines, definition_path(lines, -1, "components", "schemas", wrapper, "required"))
+    if wrapper_line is None or len(required) != 1:
+        raise SystemExit(f"error: {link}: the schema {wrapper} does not wrap one member")
+    member = required[0]
+    model = definition_ref(lines, definition_path(lines, wrapper_line, "properties", member), "schemas")
+    members = definition_items(lines, definition_path(lines, -1, "components", "schemas", model or "", "required"))
+    if model is None or not set(ERROR_MODEL_MEMBERS) <= set(members):
+        raise SystemExit(f"error: {link}: the schema {wrapper} does not wrap an error requiring "
+                         f"{', '.join(ERROR_MODEL_MEMBERS)} in {member}")
+    return {"status": 403, "response": response, "errorWrapperMember": member}
+
+
+def definition_items(lines: list[str], index: int | None) -> list[str]:
+    """The items of the list under the key on line `index`."""
+    if index is None:
+        return []
+    return [match.group(1) for match in (DEFINITION_ITEM.match(line) for line in lines[index + 1:block_end(lines, index)])
+            if match is not None]
+
+
 def documented_route(page_route: str, defined_path: str) -> tuple[str, str, list[str] | None, bool]:
     """The route of a documented operation: its definition's path under the root and the prefix the page's REST path
     gives it, the definition's `{prefix}` taking the segments the page puts in its place. Returns the page's method,
@@ -281,6 +375,7 @@ def build_documented(spec: dict[str, str], fetch=fetch_url) -> dict:
     prefixes = set()
     differences = []
     operations: dict[str, dict] = {}
+    refusals: dict[str, dict] = {}
     for row in rows:
         name = row["Operation name"]
         action, event = row.get("IAM action", ""), row.get("CloudTrail event", "")
@@ -292,6 +387,9 @@ def build_documented(spec: dict[str, str], fetch=fetch_url) -> dict:
             definitions[raw] = fetch(raw)
         refs.add(ref)
         method, defined = defined_route(definitions[raw], line, row["Open API definition"])
+        response = forbidden_response(definitions[raw], line, row["Open API definition"])
+        if response not in refusals:
+            refusals[response] = access_denied(definitions[raw], response, row["Open API definition"])
         page_method, route, prefix, differs = documented_route(row.get("REST path", ""), defined)
         if prefix is not None:
             prefixes.add("/".join(prefix))
@@ -308,11 +406,14 @@ def build_documented(spec: dict[str, str], fetch=fetch_url) -> dict:
     if len(prefixes) > 1 or len(refs) > 1:
         raise SystemExit(f"error: {spec['page']} gives its routes more than one prefix {sorted(prefixes)} or "
                          f"definition {sorted(refs)}")
+    if len(refusals) != 1:
+        raise SystemExit(f"error: {spec['page']} links operations answering a 403 with more than one response "
+                         f"{sorted(refusals)}")
     return {
         "credentialScope": scope,
         "apiVersion": next(iter(refs)),
         "documented": {"page": spec["page"], "definitions": sorted(definitions), "pageDiffers": differences,
-                       "retrieved": date.today().isoformat()},
+                       "accessDenied": next(iter(refusals.values())), "retrieved": date.today().isoformat()},
         "operations": dict(sorted(operations.items())),
     }
 
