@@ -13,6 +13,7 @@ import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
 
 import java.io.ByteArrayInputStream;
+import java.nio.charset.Charset;
 import java.nio.charset.StandardCharsets;
 import java.util.List;
 import java.util.Map;
@@ -26,6 +27,19 @@ import static org.mockito.Mockito.when;
 
 /** How {@link TagOnCreate} reads the tags a request carries and the condition keys it checks them with. */
 class TagOnCreateTest {
+
+    @ParameterizedTest
+    @ValueSource(strings = {"UTF-8", "ISO-8859-1"})
+    void cloudFrontReadsTagsAsUtf8LikeTheStringEntityReader(String charset) {
+        String xml = "<CreateKeyValueStoreRequest><Tags><Items><Tag><Key>team</Key>"
+                + "<Value>caf\u00e9</Value></Tag></Items></Tags></CreateKeyValueStoreRequest>";
+        ContainerRequestContext ctx = mock(ContainerRequestContext.class);
+        when(ctx.getMediaType()).thenReturn(MediaType.valueOf("application/xml;charset=" + charset));
+        when(ctx.getEntityStream()).thenReturn(new ByteArrayInputStream(xml.getBytes(Charset.forName(charset))));
+        Tagging tagging = TagOnCreate.of("cloudfront:CreateKeyValueStore", ctx).orElseThrow();
+        String expected = "UTF-8".equals(charset) ? "caf\u00e9" : "caf\ufffd";
+        assertEquals(List.of(set(Map.of("team", expected))), tagging.sets());
+    }
 
     @Test
     void cloudFrontReadsEveryTagTheXmlControllerAttaches() {

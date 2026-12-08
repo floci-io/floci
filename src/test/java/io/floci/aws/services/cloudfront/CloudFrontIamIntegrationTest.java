@@ -9,17 +9,22 @@ import io.quarkus.test.junit.QuarkusTest;
 import io.quarkus.test.junit.TestProfile;
 import io.restassured.response.Response;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 
 import java.net.URI;
 import java.net.URLEncoder;
+import java.nio.charset.Charset;
 import java.nio.charset.StandardCharsets;
 import java.util.Map;
 import java.util.UUID;
 
 import static io.floci.aws.testing.SignedRestRequests.denied;
+import static io.restassured.RestAssured.given;
 import static org.hamcrest.Matchers.containsString;
 import static org.hamcrest.Matchers.not;
 import static org.junit.jupiter.api.Assertions.assertAll;
+import static org.junit.jupiter.api.Assertions.assertEquals;
 
 /**
  * CloudFront requests are checked against the caller's policies through its generated routes and request
@@ -139,6 +144,66 @@ class CloudFrontIamIntegrationTest {
     void taggingActionSeesTagKeysBeforeMutation() throws Exception {
         keyValueStoreCreate("tag-condition", true, "cloudfront:TagResource", 403,
                 ",\"Condition\":{\"ForAnyValue:StringEquals\":{\"aws:TagKeys\":\"team\"}}");
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"UTF-8", "ISO-8859-1"})
+    void tagDenyUsesTheSameDecodedValueAsTheController(String charset) throws Exception {
+        encodedKeyValueStoreCreate(charset, "UTF-8".equals(charset) ? "caf\u00e9" : "caf\ufffd", 403);
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"UTF-8", "ISO-8859-1"})
+    void tagAllowRetainsTheSameDecodedValueAsTheController(String charset) throws Exception {
+        encodedKeyValueStoreCreate(charset, "other", 201);
+    }
+
+    @Test
+    void utf16XmlIsRejectedBeforeMutation() throws Exception {
+        encodedKeyValueStoreCreate("UTF-16", "other", 400);
+    }
+
+    private void encodedKeyValueStoreCreate(String charset, String deniedValue, int expectedStatus) throws Exception {
+        String name = "encoded-" + UUID.randomUUID().toString().substring(0, 8);
+        String path = API + "/key-value-store/" + name;
+        String policy = "{\"Version\":\"2012-10-17\",\"Statement\":[{\"Effect\":\"Allow\",\"Action\":\"cloudfront:*\","
+                        + "\"Resource\":\"*\"},{\"Effect\":\"Deny\",\"Action\":\"cloudfront:CreateKeyValueStore\","
+                        + "\"Resource\":\"*\",\"Condition\":{\"StringEquals\":{\"aws:RequestTag/team\":\""
+                        + deniedValue.replace("\ufffd", "\\ufffd") + "\"}}}]}";
+        try (SignedIamUsers.User user = SignedIamUsers.createUser(endpoint, "cf-encoding-", "access", policy)) {
+            String storedPolicy = SignedIamUsers.iam(endpoint, "GetUserPolicy",
+                    Map.of("UserName", user.name(), "PolicyName", "access")).then().statusCode(200)
+                    .extract().xmlPath().getString("GetUserPolicyResponse.GetUserPolicyResult.PolicyDocument");
+            assertEquals(policy, storedPolicy, "The policy fixture must preserve the condition value");
+            String xml = "<CreateKeyValueStoreRequest><Name>" + name + "</Name>"
+                    + "<Tags><Items><Tag><Key>team</Key><Value>caf\u00e9</Value></Tag></Items></Tags>"
+                    + "</CreateKeyValueStoreRequest>";
+            Response response = given().filter(user.signer("cloudfront").signingContentType())
+                    .contentType("application/xml;charset=" + charset).body(xml.getBytes(Charset.forName(charset)))
+                    .post(endpoint.resolve(API + "/key-value-store"));
+            Response stored = send(admin, "GET", path, null);
+            assertAll(
+                    () -> response.then().statusCode(expectedStatus),
+                    () -> stored.then().statusCode(expectedStatus == 201 ? 200 : 404));
+            if (expectedStatus == 403) {
+                denied(response, "cloudfront:CreateKeyValueStore");
+            } else if (expectedStatus == 201) {
+                String arn = stored.xmlPath().getString("KeyValueStore.ARN");
+                String expected = "UTF-8".equals(charset) ? "caf\u00e9" : "caf\ufffd";
+                send(admin, "GET", API + "/tagging?Resource="
+                        + URLEncoder.encode(arn, StandardCharsets.UTF_8), null).then().statusCode(200)
+                        .body(containsString("<Value>" + expected + "</Value>"));
+            } else {
+                response.then().body(containsString("InvalidArgument"));
+            }
+        } finally {
+            Response stored = send(admin, "GET", path, null);
+            if (stored.statusCode() == 200) {
+                send(admin, "DELETE", path, null, Map.of("if-match", stored.header("ETag")))
+                        .then().statusCode(204);
+            }
+            send(admin, "GET", path, null).then().statusCode(404);
+        }
     }
 
     private void keyValueStoreCreate(String prefix, boolean tagged, String deniedAction, int expectedStatus,
