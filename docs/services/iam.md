@@ -886,12 +886,13 @@ reused password and nothing records one. A recording moves that one sentence and
 
 | Action | Description |
 |--------|-------------|
-| CreateOpenIDConnectProvider | Creates an OIDC identity provider from an https URL. |
-| GetOpenIDConnectProvider | Returns a provider's URL, client IDs, thumbprints and tags. |
+| CreateOpenIDConnectProvider | Creates an OIDC identity provider from an https URL, with optional trusted identity propagation configuration. |
+| GetOpenIDConnectProvider | Returns a provider's URL, client IDs, thumbprints, tags, context provider, Identity Center instance ARN and resolved identity store ARN. |
 | ListOpenIDConnectProviders | Lists the ARNs of stored OIDC providers. |
 | DeleteOpenIDConnectProvider | Deletes an OIDC identity provider. |
 | AddClientIDToOpenIDConnectProvider | Adds a client ID (audience) to a provider. |
 | RemoveClientIDFromOpenIDConnectProvider | Removes a client ID from a provider. |
+| UpdateOpenIDConnectProvider | Sets, replaces or removes the trusted identity propagation `ContextProvider` or IAM Identity Center instance association. |
 | UpdateOpenIDConnectProviderThumbprint | Replaces a provider's thumbprint list. |
 | TagOpenIDConnectProvider | Adds tags to a provider. |
 | UntagOpenIDConnectProvider | Removes tags from a provider. |
@@ -913,6 +914,16 @@ was never added, both succeed and change nothing, as they do on AWS.
 
 Thumbprints are stored and echoed back but never validated against the remote endpoint, since
 nothing here performs the TLS handshake they describe.
+
+`CreateOpenIDConnectProvider` and `UpdateOpenIDConnectProvider` accept `ContextProvider`
+(`SubjectSourceKey`, optional mutually exclusive `SubjectTypeValue` or `SubjectTypeSourceKey`,
+and 0 to 10 `KeyDefinitionList` mappings) and `IdentityCenterInstanceArn`. Associating an
+Identity Center instance requires a `ContextProvider`, a single `UpdateOpenIDConnectProvider`
+request may change either the context provider or the Identity Center association (not both, and
+not a value beside its own `Remove...` flag), and `RemoveContextProvider` is refused while an
+Identity Center instance is still associated. When an associated instance exists in Floci's SSO
+Admin for the calling account, `GetOpenIDConnectProvider` also returns its resolved
+`IdentityStoreArn`.
 
 ### SAML Identity Providers
 
