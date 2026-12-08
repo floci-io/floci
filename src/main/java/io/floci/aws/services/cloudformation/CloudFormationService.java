@@ -803,8 +803,9 @@ public class CloudFormationService implements ResourceProvider {
                 // A CREATE change set puts a brand-new stack into REVIEW_IN_PROGRESS. Record the
                 // matching stack-level event (as AWS and LocalStack do) so DescribeStackEvents is
                 // non-empty straight after change-set creation — tooling such as the AWS SAM CLI
-                // reads StackEvents[0] there and otherwise fails with an IndexError.
-                if (isCreateType) {
+                // reads StackEvents[0] there and otherwise fails with an IndexError. CreateStack builds the
+                // same placeholder for the moment before it executes, but AWS records no such event for it.
+                if (isCreateType && explicitChangeSet) {
                     addEvent(target, target.getStackName(), target.getStackId(),
                             STACK_TYPE, "REVIEW_IN_PROGRESS", "User Initiated");
                 }
@@ -5905,6 +5906,7 @@ public class CloudFormationService implements ResourceProvider {
         event.setResourceType(resourceType);
         event.setResourceStatus(status);
         event.setResourceStatusReason(reason);
+        event.setClientRequestToken(stack.getClientRequestToken());
         stack.getEvents().add(event);
     }
 
