@@ -1218,6 +1218,45 @@ class NetworkFirewallIntegrationTest {
             .statusCode(200).body("Tags.size()", equalTo(5));
     }
 
+    @Test
+    void listTagsResources_withARepeatedTagKey_pagesEveryEntry() {
+        String name = "repeated-key-tags-rg";
+        call("CreateRuleGroup", "{\"RuleGroupName\":\"" + name + "\",\"Type\":\"STATEFUL\","
+                + "\"Capacity\":100,\"RuleGroup\":{\"RulesSource\":{\"RulesString\":\"pass ip any any\"}},"
+                + "\"Tags\":[{\"Key\":\"k0\",\"Value\":\"first\"},{\"Key\":\"k0\",\"Value\":\"second\"},"
+                + "{\"Key\":\"k1\",\"Value\":\"third\"}]}")
+            .statusCode(200);
+        String arn = "arn:aws:network-firewall:us-east-1:723679240095:stateful-rulegroup/" + name;
+        JsonPath first = tagPage(arn, 1, null);
+        JsonPath second = tagPage(arn, 1, first.getString("NextToken"));
+        JsonPath third = tagPage(arn, 1, second.getString("NextToken"));
+
+        assertAll(
+            () -> assertEquals(List.of("k0", "k0", "k1"),
+                    List.of(first.getString("Tags[0].Key"), second.getString("Tags[0].Key"),
+                            third.getString("Tags[0].Key"))),
+            () -> assertEquals(List.of("first", "second", "third"),
+                    List.of(first.getString("Tags[0].Value"), second.getString("Tags[0].Value"),
+                            third.getString("Tags[0].Value"))),
+            () -> assertTrue(first.getMap("$").containsKey("NextToken")),
+            () -> assertTrue(second.getMap("$").containsKey("NextToken")),
+            () -> assertFalse(third.getMap("$").containsKey("NextToken")));
+    }
+
+    @Test
+    void listTagsResources_withAnEmptyOrOverlongToken_isRefused() {
+        String arn = ruleGroupWithTags("tag-token-length-rg", 5);
+        call("ListTagsForResource", "{\"ResourceArn\":\"" + arn + "\",\"NextToken\":\"\"}")
+            .statusCode(400).body("__type", equalTo("InvalidRequestException"));
+        for (int length : new int[] {4096, 4097}) {
+            call("ListTagsForResource", "{\"ResourceArn\":\"" + arn + "\",\"NextToken\":\""
+                    + "t".repeat(length) + "\"}")
+                .statusCode(400).body("__type", equalTo("InvalidRequestException"));
+        }
+        call("ListTagsForResource", "{\"ResourceArn\":\"" + arn + "\"}")
+            .statusCode(200).body("Tags.size()", equalTo(5));
+    }
+
     private static String ruleGroupWithTags(String name, int tagCount) {
         String arn = createRuleGroupArn(name);
         call("TagResource", "{\"ResourceArn\":\"" + arn + "\",\"Tags\":" + manyTags(tagCount) + "}")
