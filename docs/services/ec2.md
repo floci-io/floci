@@ -685,7 +685,7 @@ Nested launch-template tags follow AWS's case-sensitive check: `aws:` is rejecte
 |--------|-------------|
 | CreateInternetGateway | Creates an internet gateway. |
 | DescribeInternetGateways | Lists or returns stored internet gateways. |
-| DeleteInternetGateway | Deletes an internet gateway. |
+| DeleteInternetGateway | Deletes an internet gateway. Fails with `DependencyViolation` while the gateway is still attached to a VPC; detach it first. |
 | AttachInternetGateway | Attaches an internet gateway to a VPC. |
 | DetachInternetGateway | Detaches an internet gateway from a VPC. |
 | CreateEgressOnlyInternetGateway | Creates an egress-only internet gateway attached to an existing VPC (`InvalidVpcID.NotFound` otherwise). Tags are validated before the gateway is created, so a rejected tag leaves nothing behind. A retry with the same `ClientToken` returns the gateway the first call created, unchanged; the same token with a different `VpcId` or different `TagSpecification` tags fails with `IdempotentParameterMismatch`. `DryRun=true` is answered with `DryRunOperation` once the tags are valid, before the VPC is looked up, as AWS answers it: an unknown or empty `VpcId` still gets it, and nothing is created. |
