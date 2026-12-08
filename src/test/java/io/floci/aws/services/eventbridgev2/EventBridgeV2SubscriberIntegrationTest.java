@@ -20,11 +20,13 @@ import software.amazon.awssdk.services.eventbridgev2.model.PutRawEventsResponse;
 import software.amazon.awssdk.services.eventbridgev2.model.ResourceAlreadyExistsException;
 import software.amazon.awssdk.services.eventbridgev2.model.ResourceInUseException;
 import software.amazon.awssdk.services.eventbridgev2.model.ResourceNotFoundException;
+import software.amazon.awssdk.services.eventbridgev2.model.SnsMessageAttributeValue;
 import software.amazon.awssdk.services.eventbridgev2.model.SqsMessageAttributeValue;
 import software.amazon.awssdk.services.eventbridgev2.model.SubscriberState;
 import software.amazon.awssdk.services.eventbridgev2.model.SubscriberSummary;
 import software.amazon.awssdk.services.eventbridgev2.model.TransformerType;
 import software.amazon.awssdk.services.eventbridgev2.model.UpdateSubscriberResponse;
+import software.amazon.awssdk.services.sns.SnsClient;
 import software.amazon.awssdk.services.sqs.SqsClient;
 import software.amazon.awssdk.services.sqs.model.Message;
 import software.amazon.awssdk.services.sqs.model.MessageAttributeValue;
@@ -35,6 +37,7 @@ import tools.jackson.databind.ObjectMapper;
 import java.net.URI;
 import java.time.Duration;
 import java.util.ArrayList;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -51,7 +54,7 @@ import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
-/** An EventBridge V2 subscriber delivers the events its filters match to an Amazon SQS queue, through the SDKs. */
+/** An EventBridge V2 subscriber delivers the events its filters match to a queue or a topic, through the SDKs. */
 @QuarkusTest
 class EventBridgeV2SubscriberIntegrationTest {
 
@@ -97,6 +100,57 @@ class EventBridgeV2SubscriberIntegrationTest {
             assertThrows(ResourceNotFoundException.class, () -> events.putEvents(request -> request.eventBusArn(bus)
                     .entries(entry -> entry.source("com.shop").detailType("Order Placed").detail("{}"))));
             sqs.deleteQueue(request -> request.queueUrl(queueUrl));
+        }
+    }
+
+    @Test
+    void aSubscriberPublishesOneMessagePerEventToATopicWithItsParameters() throws Exception {
+        String suffix = suffix();
+        try (EventBridgeV2Client events = events(); SqsClient sqs = sqs(); SnsClient sns = sns()) {
+            String rawUrl = sqs.createQueue(request -> request.queueName("v2-topic-raw-" + suffix)).queueUrl();
+            String envelopeUrl = sqs.createQueue(request -> request.queueName("v2-topic-envelope-" + suffix)).queueUrl();
+            String topicArn = sns.createTopic(request -> request.name("v2-topic-" + suffix)).topicArn();
+            sns.subscribe(request -> request.topicArn(topicArn).protocol("sqs").endpoint(queueArn(sqs, rawUrl))
+                    .attributes(Map.of("RawMessageDelivery", "true")));
+            sns.subscribe(request -> request.topicArn(topicArn).protocol("sqs").endpoint(queueArn(sqs, envelopeUrl)));
+            String bus = events.createEventBus(request -> request.name("v2-topic-" + suffix)).eventBusArn();
+            String subscriber = events.createSubscriber(request -> request.name("topic").eventBusArn(bus)
+                    .invokeConfiguration(invoke -> invoke.targetArn(topicArn).roleArn(ROLE)
+                            .snsParameters(parameters -> parameters.subject("{% 'order ' & $events.Data.detail.id %}")
+                                    .messageAttributes(Map.of("id", SnsMessageAttributeValue.builder()
+                                            .dataType("String").stringValue("{% $events.Data.detail.id %}")
+                                            .build()))))).subscriberArn();
+            try {
+                events.putEvents(request -> request.eventBusArn(bus).entries(
+                        entry -> entry.source("com.shop").detailType("Order Placed").detail("{\"id\":\"o-1\"}"),
+                        entry -> entry.source("com.shop").detailType("Order Placed").detail("{\"id\":\"o-2\"}"),
+                        entry -> entry.source("com.shop").detailType("Order Placed").detail("{\"id\":\"o-3\"}")));
+
+                List<Message> raw = await().atMost(Duration.ofSeconds(10)).until(() -> receiveAll(sqs, rawUrl),
+                        found -> found.size() == 3);
+                assertEquals(Set.of("o-1", "o-2", "o-3"), raw.stream()
+                        .map(message -> message.messageAttributes().get("id").stringValue()).collect(Collectors.toSet()));
+                for (Message message : raw) {
+                    assertEquals(message.messageAttributes().get("id").stringValue(),
+                            MAPPER.readTree(message.body()).path("detail").path("id").asString());
+                }
+                List<Message> envelopes = await().atMost(Duration.ofSeconds(10)).until(() -> receiveAll(sqs, envelopeUrl),
+                        found -> found.size() == 3);
+                Set<String> subjects = new HashSet<>();
+                for (Message message : envelopes) {
+                    JsonNode envelope = MAPPER.readTree(message.body());
+                    subjects.add(envelope.path("Subject").asString());
+                    String id = MAPPER.readTree(envelope.path("Message").asString()).path("detail").path("id").asString();
+                    assertEquals(id, envelope.path("MessageAttributes").path("id").path("Value").asString());
+                }
+                assertEquals(Set.of("order o-1", "order o-2", "order o-3"), subjects);
+            } finally {
+                events.deleteSubscriber(request -> request.subscriberArn(subscriber));
+                events.deleteEventBus(request -> request.eventBusArn(bus));
+                sns.deleteTopic(request -> request.topicArn(topicArn));
+                sqs.deleteQueue(request -> request.queueUrl(rawUrl));
+                sqs.deleteQueue(request -> request.queueUrl(envelopeUrl));
+            }
         }
     }
 
@@ -603,6 +657,20 @@ class EventBridgeV2SubscriberIntegrationTest {
     private static List<Message> receive(SqsClient sqs, String queueUrl) {
         return sqs.receiveMessage(request -> request.queueUrl(queueUrl).maxNumberOfMessages(10).waitTimeSeconds(0))
                 .messages();
+    }
+
+    private static List<Message> receiveAll(SqsClient sqs, String queueUrl) {
+        return sqs.receiveMessage(request -> request.queueUrl(queueUrl).maxNumberOfMessages(10).waitTimeSeconds(0)
+                .messageAttributeNames("All").visibilityTimeout(0)).messages();
+    }
+
+    private static SnsClient sns() {
+        return SnsClient.builder()
+                .endpointOverride(endpoint())
+                .httpClientBuilder(UrlConnectionHttpClient.builder())
+                .region(Region.US_EAST_1)
+                .credentialsProvider(StaticCredentialsProvider.create(AwsBasicCredentials.create("test", "test")))
+                .build();
     }
 
     private static String queueArn(SqsClient sqs, String queueUrl) {

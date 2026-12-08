@@ -12,6 +12,7 @@ import io.floci.aws.services.kms.KmsService;
 import io.floci.aws.services.lambda.LambdaService;
 import io.floci.aws.services.lambda.model.InvokeResult;
 import io.floci.aws.services.secretsmanager.SecretsManagerService;
+import io.floci.aws.services.sns.SnsService;
 import io.floci.aws.services.sqs.SqsService;
 import io.floci.aws.services.sqs.model.MessageAttributeValue;
 import io.floci.aws.services.stepfunctions.JsonataEvaluator;
@@ -110,8 +111,8 @@ class EventBridgeV2LambdaRetryTest {
         EmulatorConfig config = mock(EmulatorConfig.class);
         when(config.baseUrl()).thenReturn("http://floci.test:4566");
         clock = new ManualClock(Instant.parse(INGESTED));
-        EventBridgeV2Delivery delivery = new EventBridgeV2Delivery(sqsService, lambdaService, config, clock,
-                new JsonataEvaluator(MAPPER), (duration, scope) -> {
+        EventBridgeV2Delivery delivery = new EventBridgeV2Delivery(sqsService, mock(SnsService.class), lambdaService,
+                config, clock, new JsonataEvaluator(MAPPER), (duration, scope) -> {
                     sleeping.incrementAndGet();
                     if (waitOnScope) {
                         boolean cancelled = scope.awaitClosed(Duration.ofHours(1));

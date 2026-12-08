@@ -71,6 +71,7 @@ class EventBridgeV2ServiceTest {
     private static final String CONTENT_BASED = ",\"DeduplicationConfiguration\":"
             + "{\"DeduplicationType\":\"CONTENT_BASED\"}";
 
+    private String ordersBus;
     private EventBridgeV2Service service;
     private EventBridgeV2Delivery delivery;
     private KmsService kms;
@@ -487,6 +488,152 @@ class EventBridgeV2ServiceTest {
                 + QUEUE + "\",\"RoleArn\":\"" + ROLE + "\",\"SqsParameters\":" + parameters + "}}";
 
         service.createSubscriber(json(request), REGION);
+    }
+
+    private static final String TOPIC = "arn:aws:sns:us-east-1:000000000000:orders";
+    private static final String FUNCTION = "arn:aws:lambda:us-east-1:000000000000:function:handler";
+
+    static Stream<Arguments> refusedSnsParameters() {
+        return Stream.of(
+                Arguments.of("{\"MessageGroupId\":\" {% x %}\"}", "SnsParameters.MessageGroupId" + INVALID),
+                Arguments.of("{\"MessageDeduplicationId\":\"{% 1 + %}\"}",
+                        "SnsParameters.MessageDeduplicationId" + INVALID),
+                Arguments.of("{\"MessageStructure\":\"{% %}\"}", "SnsParameters.MessageStructure" + INVALID),
+                Arguments.of("{\"Subject\":\"{% x %} \"}", "SnsParameters.Subject" + INVALID),
+                Arguments.of("{\"Subject\":\"{% 1 + %}\",\"MessageStructure\":\"{% 1 + %}\"}",
+                        "SnsParameters.MessageStructure" + INVALID),
+                Arguments.of("{\"MessageStructure\":\"{% 1 + %}\",\"MessageDeduplicationId\":\"{% 1 + %}\"}",
+                        "SnsParameters.MessageDeduplicationId" + INVALID),
+                Arguments.of("{\"MessageDeduplicationId\":\"{% 1 + %}\",\"MessageGroupId\":\"{% 1 + %}\"}",
+                        "SnsParameters.MessageGroupId" + INVALID),
+                Arguments.of("{\"Subject\":\"{% 1 + %}\",\"MessageAttributes\":{\"{% 1 + %}\":{\"DataType\":"
+                        + "\"String\",\"StringValue\":\"x\"}}}", "SnsParameters.Subject" + INVALID),
+                Arguments.of("{\"MessageAttributes\":{\"{% 1 + %}\":{\"DataType\":\"String\",\"StringValue\":\"x\"}}}",
+                        "SnsParameters.MessageAttributes key" + INVALID),
+                Arguments.of("{\"MessageAttributes\":{\"k\":{\"DataType\":\"String\",\"StringValue\":\" {% x %}\"}}}",
+                        "SnsParameters.MessageAttributes.k.StringValue" + INVALID),
+                Arguments.of("{\"MessageAttributes\":{\"k\":{\"DataType\":\"Binary\",\"BinaryValue\":\"{% x %}\"}}}",
+                        "SnsParameters.MessageAttributes.k.BinaryValue" + BINARY));
+    }
+
+    @ParameterizedTest
+    @MethodSource("refusedSnsParameters")
+    void createSubscriber_snsParameterThatIsNotAValidExpression_awsMessage(String parameters, String message) {
+        AwsException e = assertThrows(AwsException.class, () -> service.createSubscriber(json(
+                targetRequest(TOPIC, "\"SnsParameters\":" + parameters, "")), REGION));
+
+        assertEquals("InvalidInputException", e.getErrorCode());
+        assertEquals(message, e.getMessage());
+    }
+
+    @Test
+    void createSubscriber_topicWithAllSnsParameters_isStoredAndDescribedAsGiven() {
+        String parameters = "{\"MessageGroupId\":\"{% $events.Data.id %}\",\"MessageDeduplicationId\":\"d\","
+                + "\"MessageStructure\":\"json\",\"Subject\":\"{% 'a' & 'b' %}\",\"MessageAttributes\":{\"k\":"
+                + "{\"DataType\":\"String\",\"StringValue\":\"v\"},\"b\":{\"DataType\":\"Binary\","
+                + "\"BinaryValue\":\"AQID\"}}}";
+
+        SubscriberV2 created = service.createSubscriber(json(targetRequest(TOPIC, "\"SnsParameters\":" + parameters,
+                "")), REGION);
+
+        SubscriberV2 described = service.describeSubscriber(json("{\"SubscriberArn\":\"" + created.getArn() + "\"}"),
+                REGION);
+        assertEquals(json(parameters), described.getInvokeConfiguration().path("SnsParameters"));
+        assertEquals(TOPIC, described.getInvokeConfiguration().path("TargetArn").asString());
+    }
+
+    @Test
+    void createSubscriber_parameterBlockOfAnotherTarget_awsMessage() {
+        assertInvalidInput("SqsParameters is not supported for target " + TOPIC + ". Expected SnsParameters",
+                targetRequest(TOPIC, "\"SqsParameters\":{}", ""));
+        assertInvalidInput("SnsParameters is not supported for target " + QUEUE + ". Expected SqsParameters",
+                targetRequest(QUEUE, "\"SnsParameters\":{}", ""));
+        assertInvalidInput("SnsParameters is not supported for target " + FUNCTION + ". Expected LambdaParameters",
+                targetRequest(FUNCTION, "\"SnsParameters\":{}", ""));
+        assertInvalidInput("LambdaParameters is not supported for target " + TOPIC + ". Expected SnsParameters",
+                targetRequest(TOPIC, "\"LambdaParameters\":{}", ""));
+    }
+
+    @Test
+    void createSubscriber_snsParametersHaveNoDelaySecondsOrSystemAttributesToCheck() {
+        service.createSubscriber(json(targetRequest(TOPIC, "\"SnsParameters\":{\"DelaySeconds\":\"{% 1 + %}\","
+                + "\"MessageSystemAttributes\":{\"{% 1 + %}\":{}}}", "")), REGION);
+    }
+
+    static Stream<Arguments> maxBatchSizes() {
+        return Stream.of(
+                Arguments.of(QUEUE, 10, true), Arguments.of(QUEUE, 11, false),
+                Arguments.of(TOPIC, 10, true), Arguments.of(TOPIC, 11, false),
+                Arguments.of(FUNCTION, 100, true), Arguments.of(FUNCTION, 101, false));
+    }
+
+    @ParameterizedTest
+    @MethodSource("maxBatchSizes")
+    void createSubscriber_maxBatchSizeByTarget(String target, int maxBatchSize, boolean accepted) {
+        String request = targetRequest(target, "", ",\"BatchConfiguration\":{\"MaxBatchSize\":" + maxBatchSize + "}");
+        if (accepted) {
+            service.createSubscriber(json(request), REGION);
+            return;
+        }
+        int limit = FUNCTION.equals(target) ? 100 : 10;
+        assertInvalidInput("BatchConfiguration.MaxBatchSize must be between 1 and " + limit + " for this target",
+                request);
+    }
+
+    @Test
+    void createSubscriber_maxBatchSizeOver500_keepsTheGeneralBound() {
+        assertInvalidInput("BatchConfiguration.MaxBatchSize must be between 1 and 500.",
+                targetRequest(QUEUE, "", ",\"BatchConfiguration\":{\"MaxBatchSize\":501}"));
+    }
+
+    @Test
+    void createSubscriber_theBatchSizeOfTheTargetComesAfterTheParameters() {
+        assertInvalidInput("SnsParameters.Subject" + INVALID, targetRequest(TOPIC,
+                "\"SnsParameters\":{\"Subject\":\"{% 1 + %}\"}", ",\"BatchConfiguration\":{\"MaxBatchSize\":11}"));
+    }
+
+    @Test
+    void updateSubscriber_maxBatchSizeOverTheLimitOfTheTarget_refused() {
+        SubscriberV2 created = service.createSubscriber(json(targetRequest(TOPIC, "", "")), REGION);
+
+        AwsException e = assertThrows(AwsException.class, () -> service.updateSubscriber(json("{\"SubscriberArn\":\""
+                + created.getArn() + "\",\"BatchConfiguration\":{\"MaxBatchSize\":11}}"), REGION));
+
+        assertEquals("InvalidInputException", e.getErrorCode());
+        assertEquals("BatchConfiguration.MaxBatchSize must be between 1 and 10 for this target", e.getMessage());
+        assertNull(service.findSubscriber(created.getArn(), REGION).orElseThrow().getBatchConfiguration());
+    }
+
+    @Test
+    void updateSubscriber_storedMaxBatchSizeOverTheLimitOfTheTarget_doesNotBlockOtherChanges() {
+        SubscriberV2 created = service.createSubscriber(json(targetRequest(QUEUE, "", "")), REGION);
+        JsonNode stored = json("{\"MaxBatchSize\":100}");
+        service.findSubscriber(created.getArn(), REGION).orElseThrow().setBatchConfiguration(stored);
+
+        SubscriberV2 stopped = service.updateSubscriber(json("{\"SubscriberArn\":\"" + created.getArn()
+                + "\",\"State\":\"STOPPED\"}"), REGION);
+
+        assertEquals("STOPPED", stopped.getState());
+        assertEquals(stored, stopped.getBatchConfiguration());
+    }
+
+    private void assertInvalidInput(String message, String request) {
+        AwsException e = assertThrows(AwsException.class, () -> service.createSubscriber(json(request), REGION));
+        assertEquals("InvalidInputException", e.getErrorCode());
+        assertEquals(message, e.getMessage());
+    }
+
+    private String ordersBus() {
+        if (ordersBus == null) {
+            ordersBus = bus("orders");
+        }
+        return ordersBus;
+    }
+
+    private String targetRequest(String target, String parameters, String extra) {
+        return "{\"Name\":\"s\",\"EventBusArn\":\"" + ordersBus() + "\",\"InvokeConfiguration\":{\"TargetArn\":\""
+                + target + "\",\"RoleArn\":\"" + ROLE + "\"" + (parameters.isEmpty() ? "" : "," + parameters) + "}"
+                + extra + "}";
     }
 
     static Stream<Arguments> refusedTransformers() {

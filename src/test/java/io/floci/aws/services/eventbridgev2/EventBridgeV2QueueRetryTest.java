@@ -11,6 +11,7 @@ import io.floci.aws.services.eventbridgev2.model.SubscriberV2;
 import io.floci.aws.services.kms.KmsService;
 import io.floci.aws.services.lambda.LambdaService;
 import io.floci.aws.services.secretsmanager.SecretsManagerService;
+import io.floci.aws.services.sns.SnsService;
 import io.floci.aws.services.sqs.SqsService;
 import io.floci.aws.services.sqs.model.MessageAttributeValue;
 import io.floci.aws.services.stepfunctions.JsonataEvaluator;
@@ -112,8 +113,8 @@ class EventBridgeV2QueueRetryTest {
         EmulatorConfig config = mock(EmulatorConfig.class);
         when(config.baseUrl()).thenReturn("http://floci.test:4566");
         clock = new ManualClock(Instant.parse(INGESTED));
-        EventBridgeV2Delivery delivery = new EventBridgeV2Delivery(sqsService, mock(LambdaService.class), config,
-                clock, jsonata, (duration, scope) -> {
+        EventBridgeV2Delivery delivery = new EventBridgeV2Delivery(sqsService, mock(SnsService.class),
+                mock(LambdaService.class), config, clock, jsonata, (duration, scope) -> {
                     sleeping.incrementAndGet();
                     if (waitOnScope) {
                         boolean cancelled = scope.awaitClosed(Duration.ofHours(1));
@@ -839,8 +840,8 @@ class EventBridgeV2QueueRetryTest {
         };
         EmulatorConfig config = mock(EmulatorConfig.class);
         when(config.baseUrl()).thenReturn("http://floci.test:4566");
-        EventBridgeV2Delivery delivery = new EventBridgeV2Delivery(sqsService, mock(LambdaService.class), config,
-                ticking, new JsonataEvaluator(MAPPER), (duration, scope) -> false);
+        EventBridgeV2Delivery delivery = new EventBridgeV2Delivery(sqsService, mock(SnsService.class),
+                mock(LambdaService.class), config, ticking, new JsonataEvaluator(MAPPER), (duration, scope) -> false);
         SubscriberV2 subscriber = new SubscriberV2();
         subscriber.setArn("arn:aws:events:us-east-1:000000000000:subscriber/t/abc");
         String now = "{% $string($millis()) %}";
@@ -920,6 +921,68 @@ class EventBridgeV2QueueRetryTest {
         ArgumentCaptor<Integer> sizes = ArgumentCaptor.forClass(Integer.class);
         verify(sqsService, times(3)).validateBatchPayloadSize(any(), any(), sizes.capture());
         assertEquals(List.of(133_336, 1_066_668, 133_336), sizes.getAllValues());
+    }
+
+    @Test
+    void bodiesAtNinetyFivePercentOfTheLimit_stayInOneBatch() {
+        subscribe(null, "{\"MaxRetryAttempts\":0}");
+
+        putRaw(RawEntries.jsonOfLength(500_000), RawEntries.jsonOfLength(496_147));
+
+        ArgumentCaptor<Integer> sizes = ArgumentCaptor.forClass(Integer.class);
+        verify(sqsService).validateBatchPayloadSize(any(), any(), sizes.capture());
+        assertEquals(List.of(996_147), sizes.getAllValues());
+    }
+
+    @Test
+    void bodiesOneByteOverNinetyFivePercentOfTheLimit_areSplit() {
+        subscribe(null, "{\"MaxRetryAttempts\":0}");
+
+        putRaw(RawEntries.jsonOfLength(500_000), RawEntries.jsonOfLength(496_148));
+
+        ArgumentCaptor<Integer> sizes = ArgumentCaptor.forClass(Integer.class);
+        verify(sqsService, times(2)).validateBatchPayloadSize(any(), any(), sizes.capture());
+        assertEquals(List.of(500_000, 496_148), sizes.getAllValues());
+    }
+
+    @Test
+    void binaryValueThatIsNotBase64_failsTheBatchBeforeAnythingIsSent() {
+        subscribeWith("{\"MessageAttributes\":{\"k\":{\"DataType\":\"Binary\",\"BinaryValue\":\"not base64!\"}}}",
+                "{\"MaxRetryAttempts\":0}", null);
+
+        put(entry("one", ""), entry("two", ""));
+
+        awaitDeadLetters(1);
+        assertEquals(List.of(), delivered);
+        assertEquals("CUSTOMER_VALIDATION", record(0).path("errorCode").asString());
+        assertEquals("Message attribute 'k' binaryValue is not valid base64", record(0).path("errorMessage").asString());
+        assertFalse(record(0).path("failedMessages").get(0).has("targetRequestId"));
+    }
+
+    @Test
+    void binaryValueThatIsNotBase64_isCheckedAfterTheExpressionsOfTheBatch() {
+        subscribeWith("{\"MessageAttributes\":{\"k\":{\"DataType\":\"Binary\",\"BinaryValue\":\"not base64!\"}},"
+                + "\"MessageGroupId\":\"{% $events.Data.detail.n = 'one' ? $error('group') : 'g' %}\"}",
+                "{\"MaxRetryAttempts\":0}", null);
+
+        put(entry("one", ""), entry("two", ""));
+
+        awaitDeadLetters(1);
+        assertEquals("JSONata target parameter expression evaluation failed: JSONata expression evaluation failed. "
+                + "D3137: group", record(0).path("errorMessage").asString());
+    }
+
+    @Test
+    void attributeWithoutADataType_isRefusedByTheQueue() {
+        subscribeWith("{\"MessageAttributes\":{\"k\":{\"StringValue\":\"v\"}}}", "{\"MaxRetryAttempts\":0}", null);
+
+        put(entry("one", ""));
+
+        awaitDeadLetters(1);
+        assertEquals(List.of(), delivered);
+        assertEquals("PARTIAL_BATCH_FAILURE", record(0).path("errorCode").asString());
+        assertEquals("The target rejected one or more batch entries. Target error codes: InvalidParameterValue.",
+                record(0).path("errorMessage").asString());
     }
 
     @Test
