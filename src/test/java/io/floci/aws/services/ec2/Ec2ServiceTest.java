@@ -6137,12 +6137,14 @@ class Ec2ServiceTest {
     void registerImageNamesAreScopedToRegion() {
         Ec2Service service = mockModeService();
 
-        service.registerImage("us-east-1", "shared-name", null, null, null, List.of());
+        Image holder = service.registerImage("us-east-1", "shared-name", null, null, null, List.of());
         service.registerImage("us-west-2", "shared-name", null, null, null, List.of());
 
         AwsException error = assertThrows(AwsException.class,
                 () -> service.registerImage("us-east-1", "shared-name", null, null, null, List.of()));
         assertEquals("InvalidAMIName.Duplicate", error.getErrorCode());
+        // AWS's wording names the AMI that holds the name.
+        assertEquals("AMI name shared-name is already in use by AMI " + holder.getImageId(), error.getMessage());
     }
 
     @Test

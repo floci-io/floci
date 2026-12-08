@@ -11225,19 +11225,23 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
         }
     }
 
-    /** Refuses a name another image of the Region holds. Callers hold {@code imageRegistryLock}. */
+    /**
+     * Refuses a name another image of the Region holds, naming that image as AWS does. Callers hold
+     * {@code imageRegistryLock}.
+     */
     private void requireImageNameFree(String region, String name) {
-        boolean duplicateName = registeredImages.scan(k -> true).stream()
+        Optional<Image> holder = registeredImages.scan(k -> true).stream()
                 .filter(img -> region.equals(img.getRegion()))
                 // A deregistered AMI no longer holds its name: "If you have recently deregistered
                 // an AMI with the same name, allow enough time for the change to propagate"
                 // (InvalidAMIName.Duplicate). Floci has no propagation delay, so the name is free
                 // immediately -- which is what Packer's force_deregister then rebuild relies on.
                 .filter(img -> !DEREGISTERED_STATE.equals(img.getState()))
-                .anyMatch(img -> name.equals(img.getName()));
-        if (duplicateName) {
+                .filter(img -> name.equals(img.getName()))
+                .findFirst();
+        if (holder.isPresent()) {
             throw new AwsException("InvalidAMIName.Duplicate",
-                    "AMI name '" + name + "' is already in use.", 400);
+                    "AMI name " + name + " is already in use by AMI " + holder.get().getImageId(), 400);
         }
     }
 
