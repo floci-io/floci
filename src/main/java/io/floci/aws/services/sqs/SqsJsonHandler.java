@@ -169,8 +169,20 @@ public class SqsJsonHandler {
     }
 
     private Response handleGetQueueUrl(JsonNode request, String region) {
+        try {
+            SqsRequestShapes.check("GetQueueUrl", request);
+        } catch (AwsException failure) {
+            if (!"com.amazon.coral.service#SerializationException".equals(failure.getErrorCode())) {
+                throw failure;
+            }
+            ObjectNode error = objectMapper.createObjectNode();
+            error.put("__type", failure.getErrorCode());
+            error.put("Message", failure.getMessage());
+            return Response.status(failure.getHttpStatus()).entity(error).build();
+        }
         String queueName = JsonNodes.asText(request.path("QueueName"), null);
-        String queueUrl = sqsService.getQueueUrl(queueName, region);
+        String owner = JsonNodes.asText(request.path("QueueOwnerAWSAccountId"), null);
+        String queueUrl = sqsService.getQueueUrl(queueName, region, owner);
         ObjectNode response = objectMapper.createObjectNode();
         response.put("QueueUrl", queueUrl);
         return Response.ok(response).build();

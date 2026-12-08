@@ -118,6 +118,36 @@ class RequestResourceMembersTest {
         }
     }
 
+    @Test
+    void anOwnerAccountScopeIsExplicitAndRequiresABoundAccountAndIdentifier() throws Exception {
+        ObjectNode document = (ObjectNode) MAPPER.readTree("""
+                {
+                  "namespaces": {"example": ["example"]},
+                  "arnFormats": {"example": {"thing": "arn:${Partition}:example:${Region}:${Account}:thing/${Name}"}},
+                  "operations": {"example:Read": {"resources": [{
+                    "type": "thing", "fill": {"Name": "Name"}, "account": "OwnerAccountId",
+                    "accountOnly": true, "apis": ["json/2012-11-05"]
+                  }]}}
+                }
+                """);
+        assertTrue(parse(document.toString()).operations().get("example:Read").getFirst().accountOnly());
+        ObjectNode implicit = document.deepCopy();
+        ((ObjectNode) implicit.path("operations").path("example:Read").path("resources").get(0)).remove("accountOnly");
+        assertFalse(parse(implicit.toString()).operations().get("example:Read").getFirst().accountOnly());
+        for (int variant = 0; variant < 4; variant++) {
+            ObjectNode changed = document.deepCopy();
+            ObjectNode resource = (ObjectNode) changed.path("operations").path("example:Read").path("resources").get(0);
+            switch (variant) {
+                case 0 -> resource.put("accountOnly", false);
+                case 1 -> resource.put("accountOnly", "true");
+                case 2 -> resource.remove("account");
+                default -> resource.putObject("fill");
+            }
+            IllegalStateException failure = assertThrows(IllegalStateException.class, () -> parse(changed.toString()));
+            assertTrue(failure.getMessage().contains("accountOnly"), failure.getMessage());
+        }
+    }
+
     /**
      * The types the table gives as lying within a type's format are its narrower ones, which an ARN fitting both is
      * read as; a list naming a type its namespace has no format for, the type itself, or nothing, is refused.
@@ -986,10 +1016,12 @@ class RequestResourceMembersTest {
      * The ARNs a resource in another account names, by its account member or by an ARN of a format giving its account
      * as written (Backup's recovery point, {@code *}), each followed by the caller's resource of that name, which the
      * reader names too, as it names an ARN of another account, the test's services acting on none of them in that
-     * account; one AWS owns, in the account {@code aws}, is checked in that account alone.
+     * account; one AWS owns, in the account {@code aws}, is checked in that account alone. A documented owner
+     * account marked {@code accountOnly} names only that account's resource.
      */
     private static List<String> withTheCallersToo(List<String> arns, Resource resource) {
-        if (resource.account() == null && resource.arn() == null || !resource.find().isEmpty()) {
+        if (resource.accountOnly() || resource.account() == null && resource.arn() == null
+                || !resource.find().isEmpty()) {
             return arns;
         }
         List<String> named = new ArrayList<>();
