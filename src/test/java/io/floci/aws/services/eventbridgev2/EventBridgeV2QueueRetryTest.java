@@ -55,6 +55,7 @@ import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.spy;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
@@ -97,6 +98,7 @@ class EventBridgeV2QueueRetryTest {
     private SubscriberV2 waitingSubscriber;
 
     private ManualClock clock;
+    private JsonataEvaluator jsonata;
     private SqsService sqsService;
     private EventBridgeV2Service service;
     private String bus;
@@ -104,11 +106,12 @@ class EventBridgeV2QueueRetryTest {
     @BeforeEach
     void setUp() {
         sqsService = mock(SqsService.class);
+        jsonata = spy(new JsonataEvaluator(MAPPER));
         EmulatorConfig config = mock(EmulatorConfig.class);
         when(config.baseUrl()).thenReturn("http://floci.test:4566");
         clock = new ManualClock(Instant.parse(INGESTED));
         EventBridgeV2Delivery delivery = new EventBridgeV2Delivery(sqsService, mock(LambdaService.class), config,
-                clock, new JsonataEvaluator(MAPPER), (duration, scope) -> {
+                clock, jsonata, (duration, scope) -> {
                     sleeping.incrementAndGet();
                     if (waitOnScope) {
                         boolean cancelled = scope.awaitClosed(Duration.ofHours(1));
@@ -743,6 +746,7 @@ class EventBridgeV2QueueRetryTest {
         await().atMost(10, TimeUnit.SECONDS).untilAsserted(() -> assertEquals(1, delivered.size()));
         assertEquals(String.valueOf(start), delivered.get(0).body());
         assertEquals(String.valueOf(start + 500), delivered.get(0).attributes().get("at").getStringValue());
+        verify(jsonata, times(4)).evaluateEvents(any(), any(), any());
     }
 
     @Test
@@ -853,6 +857,23 @@ class EventBridgeV2QueueRetryTest {
         verify(sqsService).validateBatchPayloadSize(any(), any(), sizes.capture());
         assertEquals(List.of(3 * 266_668), sizes.getAllValues());
         assertEquals(3, delivered.size());
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"FIFO", "UNORDERED"})
+    void attributesThatTakeTheBodiesOverTheLimit_doNotSplitTheBatch(String type) {
+        refusedMarkers.add("a");
+        create(type, "{\"MessageAttributes\":{\"pad\":{\"DataType\":\"String\",\"StringValue\":"
+                + "\"{% $events.Data.detail.pad %}\"}}}", "{\"MaxRetryAttempts\":1}", null);
+        String pad = ",\"pad\":\"" + "p".repeat(200_000) + "\"";
+
+        put(entry("a", pad), entry("b", pad), entry("c", pad));
+
+        awaitDeadLetters(1);
+        ArgumentCaptor<Integer> sizes = ArgumentCaptor.forClass(Integer.class);
+        verify(sqsService, times(2)).validateBatchPayloadSize(any(), any(), sizes.capture());
+        assertTrue(sizes.getAllValues().stream().allMatch(size -> size > 1_200_000), sizes.getAllValues().toString());
+        assertEquals(3, record(0).path("failedMessages").size());
     }
 
     @Test

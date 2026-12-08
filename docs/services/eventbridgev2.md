@@ -131,8 +131,9 @@ which is one of `application/json`, `application/octet-stream`, `application/avr
 
 A `RAW` delivery passes JSON on as it was sent, and bytes as their Base64 text, which a function gets as a
 JSON string. A `WITH_METADATA` delivery holds the parsed JSON, so `1.50` becomes `1.5`, or the Base64 text, or
-`null` for empty bytes. A `DATA` filter never matches bytes. Events that would take a queue batch over 1,048,576
-bytes go in the next batch. A queue refuses an empty body with `EmptyValue`.
+`null` for empty bytes. A `DATA` filter never matches bytes. Events whose bodies would take a queue batch over
+1,048,576 bytes go in the next batch. Message attributes do not count here, so a batch that they take over the limit
+fails with `CUSTOMER_VALIDATION`. A queue refuses an empty body with `EmptyValue`.
 
 ### Delivery
 
