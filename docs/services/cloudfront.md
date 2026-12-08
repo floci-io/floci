@@ -726,10 +726,11 @@ These operations store what they are given and return it, so code that manages t
   because no AWS answer records their error. An omitted `ViewerCertificate` on a `tenant-only`
   distribution reads as the default certificate, the same as on a standard one. AWS documents no
   default for that case.
-- `AWS::CloudFront::Distribution` carries every cache behavior member a `CreateDistribution` request
-  can set: `CachePolicyId`, `OriginRequestPolicyId`, `AllowedMethods` and `CachedMethods`,
+- `AWS::CloudFront::Distribution` carries the cache behavior members Floci's `CreateDistribution`
+  models: `CachePolicyId`, `OriginRequestPolicyId`, `AllowedMethods` and `CachedMethods`,
   `Compress`, `SmoothStreaming`, the TTLs, `FieldLevelEncryptionId`, `RealtimeLogConfigArn`,
-  `FunctionAssociations` and `LambdaFunctionAssociations`. Legacy `TrustedSigners` is not modeled.
+  `TrustedKeyGroups`, legacy `ForwardedValues`, `FunctionAssociations` and
+  `LambdaFunctionAssociations`. Neither path models legacy `TrustedSigners` or `GrpcConfig`.
   Function and Lambda@Edge associations get the same checks as in a `CreateDistribution` request:
   each needs an ARN and an event type its kind allows. They are stored and returned, but neither
   kind runs when a viewer request is served. List properties such as `Aliases` can be written as an
