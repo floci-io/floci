@@ -4011,6 +4011,16 @@ public class RedshiftService implements ManagedSecretRotator {
 
     public synchronized SnapshotSchedule createSnapshotSchedule(String scheduleIdentifier, String description,
                                                                 List<String> definitions, Map<String, String> tags) {
+        return createSnapshotSchedule(scheduleIdentifier, description, definitions, tags, false);
+    }
+
+    /**
+     * As above; with {@code dryRun}, returns the schedule the call would create after every check it makes, and
+     * stores nothing, as AWS answers a dry run (measured in us-east-1).
+     */
+    public synchronized SnapshotSchedule createSnapshotSchedule(String scheduleIdentifier, String description,
+                                                                List<String> definitions, Map<String, String> tags,
+                                                                boolean dryRun) {
         String id = (scheduleIdentifier == null || scheduleIdentifier.isBlank())
                 ? UUID.randomUUID().toString().replace("-", "")
                 : scheduleIdentifier;
@@ -4026,6 +4036,9 @@ public class RedshiftService implements ManagedSecretRotator {
         schedule.setUpdatedAt(Instant.now());
         if (tags != null && !tags.isEmpty()) {
             schedule.setTags(new LinkedHashMap<>(tags));
+        }
+        if (dryRun) {
+            return schedule;
         }
         snapshotSchedules.put(regionalKey(id), schedule);
         snapshotSchedules.flush();
