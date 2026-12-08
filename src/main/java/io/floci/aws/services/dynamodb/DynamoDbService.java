@@ -88,7 +88,6 @@ import java.util.concurrent.CompletionException;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ConcurrentSkipListMap;
 import java.util.concurrent.Executor;
-import java.util.concurrent.locks.ReentrantLock;
 import java.util.function.Consumer;
 import java.util.function.Function;
 import java.util.function.Supplier;
@@ -134,11 +133,9 @@ public class DynamoDbService {
     // itemKey is "pk" or "pk#sk" depending on table schema
     private final ConcurrentHashMap<String, ConcurrentSkipListMap<String, JsonNode>> itemsByTable = new ConcurrentHashMap<>();
 
-    // Per-item locks: storageKey -> itemKey -> ReentrantLock. Locks are created lazily
-    // on first access and cleared with the table (see deleteTable); transactWriteItems
-    // relies on ReentrantLock's re-entrancy so the inner put/update/delete calls do
-    // not deadlock after the outer transaction already took each participant's lock.
-    private final ConcurrentHashMap<String, ConcurrentHashMap<String, ReentrantLock>> itemLocks = new ConcurrentHashMap<>();
+    // transactWriteItems relies on the re-entrancy of these locks so the inner put/update/delete
+    // calls do not deadlock after the outer transaction already took each participant's lock.
+    private final DynamoDbItemLocks itemLocks = new DynamoDbItemLocks();
     // Held from an account quota check until the capacity it allowed is stored.
     private final Object capacityLock = new Object();
     // Held from a resource policy revision check until the policy it allowed is stored.
@@ -361,11 +358,10 @@ public class DynamoDbService {
         recoverInterruptedJobs();
     }
 
-    /** Emulator reset: drops the in-process item cache, locks and idempotency tokens, and stream state. */
+    /** Emulator reset: drops the in-process item cache and idempotency tokens, and stream state. */
     public void clearProcessState() {
         itemsByTable.clear();
         transactionConflicts.clear();
-        itemLocks.clear();
         txIdempotency.clear();
         pointInTimeRecovery.clear();
         if (streamService != null) {
@@ -1103,7 +1099,6 @@ public class DynamoDbService {
         pointInTimeRecovery.drop(regionResolver.getAccountId(), storageKey);
         tableStore.delete(storageKey);
         itemsByTable.remove(scopedItemsKey(storageKey));
-        itemLocks.remove(scopedItemsKey(storageKey));
         if (itemStore != null) {
             itemStore.delete(storageKey);
         }
@@ -2165,13 +2160,13 @@ public class DynamoDbService {
     private AppliedTransactWrite applyTransactWrite(List<JsonNode> transactItems, String region) {
         // Acquire every participant's item lock in a deterministic (storageKey, itemKey)
         // order before evaluating conditions or applying writes. Total-ordered acquisition
-        // prevents deadlock across concurrent transactions; ReentrantLock lets the inner
+        // prevents deadlock across concurrent transactions; re-entrant locks let the inner
         // putItem/updateItem/deleteItem calls re-enter the same lock for free.
         //
         // Ordering compares storageKey and itemKey as separate tuple fields. The item key's
         // PK/SK segments are escaped before they are joined, so delimiter bytes inside a
         // user-supplied key cannot collapse distinct transaction participants.
-        TreeMap<TransactParticipant, ReentrantLock> toAcquire = new TreeMap<>(PARTICIPANT_ORDER);
+        TreeMap<TransactParticipant, DynamoDbTransactionConflicts.Item> toAcquire = new TreeMap<>(PARTICIPANT_ORDER);
         Set<TransactParticipant> seenParticipants = new HashSet<>();
         List<TransactParticipant> memberParticipants = new ArrayList<>();
         for (JsonNode transactItem : transactItems) {
@@ -2182,10 +2177,10 @@ public class DynamoDbService {
                 throw new AwsException("ValidationException",
                         "Transaction request cannot include multiple operations on one item", 400);
             }
-            toAcquire.putIfAbsent(p, lockFor(p.storageKey, p.itemKey));
+            toAcquire.putIfAbsent(p, scopedItem(p.storageKey, p.itemKey));
         }
 
-        List<ReentrantLock> acquired = new ArrayList<>(toAcquire.size());
+        List<DynamoDbTransactionConflicts.Item> acquired = new ArrayList<>(toAcquire.size());
         List<DynamoDbTransactionConflicts.Item> held = List.of();
         long holdDeadline = 0;
         boolean committed = false;
@@ -2226,9 +2221,7 @@ public class DynamoDbService {
             if (hasFailed) {
                 throw new TransactionCanceledException(cancellationReasons);
             }
-            held = toAcquire.keySet().stream()
-                    .map(p -> new DynamoDbTransactionConflicts.Item(scopedItemsKey(p.storageKey()), p.itemKey()))
-                    .toList();
+            held = List.copyOf(toAcquire.values());
             holdDeadline = transactionConflicts.hold(held);
             List<JsonNode> oldImages = stagedImages(memberParticipants, staged);
             for (JsonNode transactItem : transactItems) {
@@ -2302,15 +2295,16 @@ public class DynamoDbService {
         }
     }
 
-    private static void lockAll(Collection<ReentrantLock> inParticipantOrder, List<ReentrantLock> acquired) {
-        for (ReentrantLock lock : inParticipantOrder) {
-            lock.lock();
-            acquired.add(lock);
+    private void lockAll(Collection<DynamoDbTransactionConflicts.Item> inParticipantOrder,
+                         List<DynamoDbTransactionConflicts.Item> acquired) {
+        for (DynamoDbTransactionConflicts.Item item : inParticipantOrder) {
+            itemLocks.lock(item);
+            acquired.add(item);
         }
     }
 
-    private static void unlockAll(List<ReentrantLock> acquired) {
-        acquired.reversed().forEach(ReentrantLock::unlock);
+    private void unlockAll(List<DynamoDbTransactionConflicts.Item> acquired) {
+        acquired.reversed().forEach(itemLocks::unlock);
     }
 
     /**
@@ -2649,18 +2643,18 @@ public class DynamoDbService {
     }
 
     public TransactGetResult transactGetItems(List<JsonNode> transactItems, String region) {
-        TreeMap<TransactParticipant, ReentrantLock> toAcquire = new TreeMap<>(PARTICIPANT_ORDER);
+        TreeMap<TransactParticipant, DynamoDbTransactionConflicts.Item> toAcquire = new TreeMap<>(PARTICIPANT_ORDER);
         for (JsonNode transactItem : transactItems) {
             try {
                 TransactParticipant participant = resolveParticipant(transactItem, region);
                 if (participant != null) {
-                    toAcquire.putIfAbsent(participant, lockFor(participant.storageKey(), participant.itemKey()));
+                    toAcquire.putIfAbsent(participant, scopedItem(participant.storageKey(), participant.itemKey()));
                 }
             } catch (AwsException ignored) {
                 // readTransactItems meets the same error and reports it.
             }
         }
-        List<ReentrantLock> acquired = new ArrayList<>(toAcquire.size());
+        List<DynamoDbTransactionConflicts.Item> acquired = new ArrayList<>(toAcquire.size());
         try {
             lockAll(toAcquire.values(), acquired);
             return readTransactItems(transactItems, region);
@@ -4867,44 +4861,22 @@ public class DynamoDbService {
                 : itemsByTable.get(scopedItemsKey(storageKey));
     }
 
-    private ReentrantLock lockFor(String storageKey, String itemKey) {
-        return lockForScopedKey(scopedItemsKey(storageKey), itemKey);
-    }
-
-    // The sweeper has no request scope, so it locks with the raw account-scoped key instead of scopedItemsKey.
-    private ReentrantLock lockForScopedKey(String scopedKey, String itemKey) {
-        return itemLocks
-                .computeIfAbsent(scopedKey, k -> new ConcurrentHashMap<>())
-                .computeIfAbsent(itemKey, k -> new ReentrantLock());
-    }
-
-    private void withItemLock(String storageKey, String itemKey, Runnable body) {
-        ReentrantLock lock = lockFor(storageKey, itemKey);
-        lock.lock();
-        try {
-            body.run();
-        } finally {
-            lock.unlock();
-        }
+    private DynamoDbTransactionConflicts.Item scopedItem(String storageKey, String itemKey) {
+        return new DynamoDbTransactionConflicts.Item(scopedItemsKey(storageKey), itemKey);
     }
 
     private <T> T withItemLock(String storageKey, String itemKey, Supplier<T> body) {
-        ReentrantLock lock = lockFor(storageKey, itemKey);
-        lock.lock();
-        try {
-            return body.get();
-        } finally {
-            lock.unlock();
-        }
+        return withScopedItemLock(scopedItemsKey(storageKey), itemKey, body);
     }
 
+    // The sweeper has no request scope, so it locks with the raw account-scoped key instead of scopedItemsKey.
     private <T> T withScopedItemLock(String scopedKey, String itemKey, Supplier<T> body) {
-        ReentrantLock lock = lockForScopedKey(scopedKey, itemKey);
-        lock.lock();
+        DynamoDbTransactionConflicts.Item item = new DynamoDbTransactionConflicts.Item(scopedKey, itemKey);
+        itemLocks.lock(item);
         try {
             return body.get();
         } finally {
-            lock.unlock();
+            itemLocks.unlock(item);
         }
     }
 

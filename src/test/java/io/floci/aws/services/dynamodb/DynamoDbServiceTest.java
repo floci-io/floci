@@ -4549,9 +4549,9 @@ class DynamoDbServiceTest {
         FutureTask<DynamoDbService.TransactGetResult> read = new FutureTask<>(() ->
                 service.transactGetItems(List.of(transactGet("a"), transactGet("b")), "us-east-1"));
         try {
-            Thread.ofPlatform().start(delete);
+            Thread.ofPlatform().daemon().start(delete);
             assertTrue(deleting.await(5, TimeUnit.SECONDS));
-            Thread reader = Thread.ofPlatform().start(read);
+            Thread reader = Thread.ofPlatform().daemon().start(read);
             await().until(() -> Set.of(Thread.State.WAITING, Thread.State.TERMINATED).contains(reader.getState()));
         } finally {
             release.countDown();
@@ -4571,14 +4571,22 @@ class DynamoDbServiceTest {
                 service.transactWriteItems(transfer, "us-east-1");
             }
         }, null);
-        Thread.ofPlatform().start(transfers);
+        CountDownLatch reading = new CountDownLatch(1);
+        FutureTask<Void> reads = new FutureTask<>(() -> {
+            do {
+                List<JsonNode> items = service.transactGetItems(
+                        List.of(transactGet("a"), transactGet("b")), "us-east-1").items();
+                assertEquals(0, items.stream().mapToInt(item -> Integer.parseInt(item.path("n").path("N").asString())).sum());
+                reading.countDown();
+            } while (!transfers.isDone());
+        }, null);
 
-        while (!transfers.isDone()) {
-            List<JsonNode> items = service.transactGetItems(
-                    List.of(transactGet("a"), transactGet("b")), "us-east-1").items();
-            assertEquals(0, items.stream().mapToInt(item -> Integer.parseInt(item.path("n").path("N").asString())).sum());
-        }
-        transfers.get();
+        Thread.ofPlatform().daemon().start(reads);
+        assertTrue(reading.await(5, TimeUnit.SECONDS));
+        Thread.ofPlatform().daemon().start(transfers);
+
+        transfers.get(30, TimeUnit.SECONDS);
+        reads.get(30, TimeUnit.SECONDS);
     }
 
     private JsonNode transactGet(String userId) {
