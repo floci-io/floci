@@ -213,6 +213,24 @@ public class EventBridgeService implements ResourceProvider, StoredResourceArns 
         });
     }
 
+    /** {@link #getOrCreateDefaultBus(String)} in {@code accountId}, or in the caller's account when it is null. */
+    private EventBus getOrCreateDefaultBus(String region, String accountId) {
+        if (accountId == null) {
+            return getOrCreateDefaultBus(region);
+        }
+        String key = busKey(region, "default");
+        return getInAccount(busStore, accountId, key).orElseGet(() -> {
+            EventBus bus = new EventBus(
+                    "default",
+                    regionResolver.buildArn("events", region, accountId, "event-bus/default"),
+                    null,
+                    Instant.now()
+            );
+            putInAccount(busStore, accountId, key, bus);
+            return bus;
+        });
+    }
+
     public EventBus createEventBus(String name, String description,
                                    Map<String, String> tags, String region) {
         return createEventBus(name, null, description, tags, region);
@@ -1306,7 +1324,7 @@ public class EventBridgeService implements ResourceProvider, StoredResourceArns 
             String busStoreKey = busKey(region, effectiveBus);
 
             if ("default".equals(effectiveBus)) {
-                getOrCreateDefaultBus(region);
+                getOrCreateDefaultBus(region, accountId);
             } else if (getInAccount(busStore, accountId, busStoreKey).isEmpty()) {
                 if (dropForMissingBus) {
                     LOG.infov("PutEvents dropped an event for event bus {0}, which does not exist in {1}",
