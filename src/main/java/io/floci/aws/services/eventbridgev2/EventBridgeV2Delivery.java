@@ -5,7 +5,6 @@ import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.RequestScopes;
-import io.floci.aws.core.common.SmithyValidationErrors;
 import io.floci.aws.services.eventbridgev2.model.SubscriberV2;
 import io.floci.aws.services.lambda.LambdaService;
 import io.floci.aws.services.lambda.model.InvocationType;
@@ -770,19 +769,12 @@ public class EventBridgeV2Delivery {
 
     private Failure sendToTopic(List<Entry> entries, String topicArn, String region) {
         String requestId = UUID.randomUUID().toString();
-        List<String> missingDataTypes = new ArrayList<>();
         List<Map<String, Object>> publishEntries = new ArrayList<>();
         for (int position = 0; position < entries.size(); position++) {
             Entry entry = entries.get(position);
             MessageParameters parameters = entry.parameters();
             Map<String, MessageAttributeValue> attributes = new LinkedHashMap<>();
             for (MessageAttribute attribute : parameters.attributes()) {
-                if (attribute.dataType() == null) {
-                    missingDataTypes.add(SmithyValidationErrors.notNull("publishBatchRequestEntries."
-                            + (position + 1) + ".member.messageAttributes." + attribute.name()
-                            + ".member.dataType"));
-                    continue;
-                }
                 attributes.put(attribute.name(), attribute.binaryValue() == null
                         ? new MessageAttributeValue(attribute.stringValue(), attribute.dataType())
                         : new MessageAttributeValue(Base64.getDecoder().decode(attribute.binaryValue()),
@@ -797,9 +789,6 @@ public class EventBridgeV2Delivery {
             publishEntry.put("MessageDeduplicationId", parameters.deduplicationId());
             publishEntry.put("MessageAttributes", attributes);
             publishEntries.add(publishEntry);
-        }
-        if (!missingDataTypes.isEmpty()) {
-            return new Failure("CUSTOMER_VALIDATION", SmithyValidationErrors.message(missingDataTypes), requestId);
         }
         SnsService.BatchPublishResult result;
         try {

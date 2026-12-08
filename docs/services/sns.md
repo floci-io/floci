@@ -281,6 +281,7 @@ unwrapped.
 A topic whose name ends in `.fifo` is a FIFO topic. `Publish` and `PublishBatch` require a
 `MessageGroupId`, and a message is deduplicated against its `MessageDeduplicationId` for five
 minutes. Set `ContentBasedDeduplication` on the topic to derive that id from the message body.
+An entry that SNS refuses fails the whole `PublishBatch` on a FIFO topic, and only that entry on a standard topic.
 
 The `FifoThroughputScope` attribute decides how wide that deduplication reaches:
 

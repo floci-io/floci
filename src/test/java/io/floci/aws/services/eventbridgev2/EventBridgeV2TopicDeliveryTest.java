@@ -58,7 +58,6 @@ class EventBridgeV2TopicDeliveryTest {
     private static final String QUEUE_ARN_PREFIX = "arn:aws:sqs:us-east-1:000000000000:";
     private static final String ROLE = "arn:aws:iam::000000000000:role/EventBusDelivery";
     private static final String NO_RETRIES = "{\"MaxRetryAttempts\":0}";
-    private static final String DATA_TYPE_PATH = "publishBatchRequestEntries.%d.member.messageAttributes.k.member.dataType";
 
     private record Published(String topicArn, List<Map<String, Object>> entries, String region) {
     }
@@ -291,33 +290,6 @@ class EventBridgeV2TopicDeliveryTest {
         assertEquals("CUSTOMER_VALIDATION", record(0).path("errorCode").asString());
         assertEquals("Message attribute 'k' binaryValue is not valid base64", record(0).path("errorMessage").asString());
         assertFalse(record(0).path("failedMessages").get(0).has("targetRequestId"));
-    }
-
-    @Test
-    void attributeWithoutADataType_failsTheWholeBatchWithARequestIdBeforeTheTopicIsLookedUp() {
-        subscribeWith("{\"MessageAttributes\":{\"k\":{\"StringValue\":\"v\"}}}", NO_RETRIES, null);
-
-        put(entry("one", ""));
-
-        awaitDeadLetters(1);
-        assertEquals(List.of(), published);
-        assertEquals("CUSTOMER_VALIDATION", record(0).path("errorCode").asString());
-        assertEquals("1 validation error detected: Value null at '" + DATA_TYPE_PATH.formatted(1)
-                + "' failed to satisfy constraint: Member must not be null", record(0).path("errorMessage").asString());
-        assertTrue(record(0).path("failedMessages").get(0).hasNonNull("targetRequestId"));
-    }
-
-    @Test
-    void twoEventsWithoutADataType_reportEachByItsPositionInTheBatch() {
-        subscribeWith("{\"MessageAttributes\":{\"k\":{\"StringValue\":\"v\"}}}", NO_RETRIES, null);
-
-        put(entry("one", ""), entry("two", ""));
-
-        awaitDeadLetters(1);
-        assertEquals("2 validation errors detected: Value null at '" + DATA_TYPE_PATH.formatted(1)
-                + "' failed to satisfy constraint: Member must not be null; Value null at '"
-                + DATA_TYPE_PATH.formatted(2) + "' failed to satisfy constraint: Member must not be null",
-                record(0).path("errorMessage").asString());
     }
 
     @Test

@@ -15,6 +15,7 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.parallel.ResourceAccessMode;
 import org.junit.jupiter.api.parallel.ResourceLock;
 
+import java.nio.charset.StandardCharsets;
 import java.util.List;
 import java.util.Map;
 
@@ -93,46 +94,115 @@ class SnsQueryHandlerPublishBatchTest {
     }
 
     @Test
-    void publishBatch_invalidBinaryAttribute_failsOnlyOffendingEntryAndProcessesRest() {
-        // Arrange
-        sqsService.createQueue("partial-fail-queue", Map.of(), REGION);
-        String queueArn = "arn:aws:sqs:" + REGION + ":" + ACCOUNT + ":partial-fail-queue";
-
-        snsService.createTopic("partial-fail-topic", Map.of(), null, REGION);
-        String topicArn = "arn:aws:sns:" + REGION + ":" + ACCOUNT + ":partial-fail-topic";
-        snsService.subscribe(topicArn, "sqs", queueArn, REGION, Map.of("RawMessageDelivery", "true"));
-
+    void publishBatch_undecodableBinaryAttribute_refusesTheWholeRequestAndDeliversNothing() {
+        String topicArn = topicWithRawQueue("partial-fail");
         MultivaluedMap<String, String> params = new MultivaluedHashMap<>();
         params.add("TopicArn", topicArn);
-
-        // Entry 1: invalid base64 BinaryValue — must NOT abort the batch
         params.add("PublishBatchRequestEntries.member.1.Id", "bad");
         params.add("PublishBatchRequestEntries.member.1.Message", "ignored");
         params.add("PublishBatchRequestEntries.member.1.MessageAttributes.entry.1.Name", "blob");
         params.add("PublishBatchRequestEntries.member.1.MessageAttributes.entry.1.Value.DataType", "Binary");
-        params.add("PublishBatchRequestEntries.member.1.MessageAttributes.entry.1.Value.BinaryValue", "@@@-not-base64-@@@");
+        params.add("PublishBatchRequestEntries.member.1.MessageAttributes.entry.1.Value.BinaryValue", "Y");
+        putBatchEntry(params, 2, "good", "valid-message");
 
-        // Entry 2: valid — must be published
-        putBatchEntry(params, 2, "good", "valid-message", attr("kind", "String", "ok"));
-
-        // Act
         Response response = handler.handle("PublishBatch", params, REGION);
 
-        // Assert — HTTP 200, partial-failure semantics (matches real AWS SNS)
-        assertEquals(200, response.getStatus(),
-                "PublishBatch must return 200 with per-entry failures, not abort the whole batch");
+        assertEquals(400, response.getStatus());
         String body = (String) response.getEntity();
-        assertTrue(body.contains("<Failed>"), "response must contain Failed list");
-        assertTrue(body.contains("<Id>bad</Id>"), "bad entry must appear in Failed list");
-        assertTrue(body.contains("<Code>InvalidParameterValue</Code>"), "Failed entry must carry InvalidParameterValue code");
-        assertTrue(body.contains("<SenderFault>true</SenderFault>"), "Failed entry must carry SenderFault=true");
-        assertTrue(body.contains("<Id>good</Id>"), "good entry must appear in Successful list");
+        assertTrue(body.contains("<Code>MalformedInput</Code>"));
+        assertTrue(body.contains("Invalid Base64 encoding"));
+        assertTrue(receive("partial-fail").isEmpty());
+    }
 
-        // Good entry must have been delivered to SQS; bad entry must NOT
-        List<Message> messages = sqsService.receiveMessage(
-                BASE_URL + "/" + ACCOUNT + "/partial-fail-queue", 10, 30, 0, REGION);
-        assertEquals(1, messages.size(), "only the valid entry should be delivered");
-        assertEquals("valid-message", messages.get(0).getBody());
+    @Test
+    void publishBatch_binaryAttributeWithCharactersOutsideTheAlphabet_isDecodedAfterDroppingThem() {
+        String topicArn = topicWithRawQueue("lenient");
+        MultivaluedMap<String, String> params = new MultivaluedHashMap<>();
+        params.add("TopicArn", topicArn);
+        params.add("PublishBatchRequestEntries.member.1.Id", "e1");
+        params.add("PublishBatchRequestEntries.member.1.Message", "m");
+        params.add("PublishBatchRequestEntries.member.1.MessageAttributes.entry.1.Name", "blob");
+        params.add("PublishBatchRequestEntries.member.1.MessageAttributes.entry.1.Value.DataType", "Binary");
+        params.add("PublishBatchRequestEntries.member.1.MessageAttributes.entry.1.Value.BinaryValue",
+                "YW !Jj");
+
+        Response response = handler.handle("PublishBatch", params, REGION);
+
+        assertEquals(200, response.getStatus());
+        assertEquals("abc", new String(receive("lenient").get(0).getMessageAttributes().get("blob")
+                .getBinaryValue(), StandardCharsets.UTF_8));
+    }
+
+    @Test
+    void publishBatch_messageStructureOfAnEntry_isApplied() {
+        String topicArn = topicWithRawQueue("structure");
+        MultivaluedMap<String, String> params = new MultivaluedHashMap<>();
+        params.add("TopicArn", topicArn);
+        putBatchEntry(params, 1, "e1", "{\"default\":\"d\",\"sqs\":\"for sqs\"}");
+        params.add("PublishBatchRequestEntries.member.1.MessageStructure", "json");
+
+        Response response = handler.handle("PublishBatch", params, REGION);
+
+        assertEquals(200, response.getStatus());
+        List<Message> messages = receive("structure");
+        assertEquals(1, messages.size());
+        assertEquals("for sqs", messages.get(0).getBody());
+    }
+
+    @Test
+    void publishBatch_entryWithoutId_isReportedByItsPosition() {
+        String topicArn = topicWithRawQueue("no-id");
+        MultivaluedMap<String, String> params = new MultivaluedHashMap<>();
+        params.add("TopicArn", topicArn);
+        params.add("PublishBatchRequestEntries.member.1.Message", "m");
+
+        Response response = handler.handle("PublishBatch", params, REGION);
+
+        assertEquals(400, response.getStatus());
+        String body = (String) response.getEntity();
+        assertTrue(body.contains("<Code>ValidationError</Code>"));
+        assertTrue(body.contains("publishBatchRequestEntries.1.member.id"));
+    }
+
+    @Test
+    void publishBatch_withoutTheList_isAMissingMember() {
+        String topicArn = topicWithRawQueue("no-list");
+        MultivaluedMap<String, String> params = new MultivaluedHashMap<>();
+        params.add("TopicArn", topicArn);
+
+        Response response = handler.handle("PublishBatch", params, REGION);
+
+        assertEquals(400, response.getStatus());
+        String body = (String) response.getEntity();
+        assertTrue(body.contains("<Code>ValidationError</Code>"));
+        assertTrue(body.contains("1 validation error detected: Value null at"));
+        assertTrue(body.contains("publishBatchRequestEntries"));
+    }
+
+    @Test
+    void publishBatch_withAnEmptyList_isAnEmptyBatchRequest() {
+        String topicArn = topicWithRawQueue("empty-list");
+        MultivaluedMap<String, String> params = new MultivaluedHashMap<>();
+        params.add("TopicArn", topicArn);
+        params.add("PublishBatchRequestEntries", "");
+
+        Response response = handler.handle("PublishBatch", params, REGION);
+
+        assertEquals(400, response.getStatus());
+        assertTrue(((String) response.getEntity()).contains("<Code>EmptyBatchRequest</Code>"));
+    }
+
+    private String topicWithRawQueue(String name) {
+        sqsService.createQueue(name + "-queue", Map.of(), REGION);
+        String queueArn = "arn:aws:sqs:" + REGION + ":" + ACCOUNT + ":" + name + "-queue";
+        snsService.createTopic(name + "-topic", Map.of(), null, REGION);
+        String topicArn = "arn:aws:sns:" + REGION + ":" + ACCOUNT + ":" + name + "-topic";
+        snsService.subscribe(topicArn, "sqs", queueArn, REGION, Map.of("RawMessageDelivery", "true"));
+        return topicArn;
+    }
+
+    private List<Message> receive(String name) {
+        return sqsService.receiveMessage(BASE_URL + "/" + ACCOUNT + "/" + name + "-queue", 10, 30, 0, REGION);
     }
 
     @Test
