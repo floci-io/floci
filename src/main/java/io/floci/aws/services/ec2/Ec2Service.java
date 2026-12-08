@@ -3476,16 +3476,40 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
         // them outside it lets a concurrent delete land in between, leaving an attachment that
         // names a gateway, VPC or subnet which no longer exists.
         synchronized (attachmentTopologyLock(region)) {
+            // SubnetIds is required on the request, and modify refuses to leave an attachment
+            // without any, so creation must not be a way to produce what modify forbids. AWS refuses every missing
+            // parameter first, naming them all (measured in us-east-1, the real call and its dry run alike).
+            List<String> missing = new ArrayList<>();
+            if (subnetIds == null || subnetIds.isEmpty()) {
+                missing.add("SubnetIds");
+            }
+            if (!isSet(transitGatewayId)) {
+                missing.add("TransitGatewayId");
+            }
+            if (!isSet(vpcId)) {
+                missing.add("VpcId");
+            }
+            if (missing.size() == 1) {
+                throw new AwsException("MissingParameter",
+                        "The request must contain the parameter " + missing.get(0) + ".", 400);
+            }
+            if (!missing.isEmpty()) {
+                // AWS's wording, measured; one missing parameter keeps Floci's own, as its other calls do.
+                throw new AwsException("MissingParameter", "The request must include the following parameters: "
+                        + String.join(", ", missing) + ". Add the required parameters and retry the request.", 400);
+            }
+            // Then it looks the subnets up, before the gateway and the VPC, even a malformed gateway id, and a
+            // malformed subnet id is one that doesn't exist (measured as above).
+            for (String subnetId : subnetIds) {
+                if (subnets.get(key(region, subnetId)).isEmpty()) {
+                    throw new AwsException("InvalidSubnetID.NotFound",
+                            "The subnet ID '" + subnetId + "' does not exist", 400);
+                }
+            }
             // A consumer may attach its own VPC to a gateway shared through an accepted RAM share.
             // The gateway itself stays owner-only; see getRequiredTransitGateway.
             TransitGateway gateway = findTransitGatewayForRead(region, transitGatewayId);
             getRequiredVpc(region, vpcId);
-            // SubnetIds is required on the request, and modify refuses to leave an attachment
-            // without any, so creation must not be a way to produce what modify forbids.
-            if (subnetIds == null || subnetIds.isEmpty()) {
-                throw new AwsException("MissingParameter",
-                        "The request must contain the parameter SubnetIds.", 400);
-            }
             requireAttachableSubnets(region, vpcId, subnetIds, List.of());
             boolean alreadyAttached = liveVpcAttachments().stream()
                     .filter(existing -> region.equals(existing.getRegion()))
