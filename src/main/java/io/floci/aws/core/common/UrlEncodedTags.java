@@ -1,0 +1,84 @@
+package io.floci.aws.core.common;
+
+import java.net.URLDecoder;
+import java.nio.charset.StandardCharsets;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+
+/**
+ * A tag set sent as a URL-encoded query string, {@code k=v&k=v}, as S3 takes an object's tags in its
+ * {@code x-amz-tagging} header: "The tag-set must be encoded as URL Query parameters." The S3 handler applies the
+ * tags this reads, and IAM checks the same ones ({@link TagOnCreate}), so the tags checked are the tags stored.
+ */
+public final class UrlEncodedTags {
+
+    private static final int MAX_TAGS = 10;
+    private static final int MAX_BYTES = 8 * 1024;
+
+    private UrlEncodedTags() {
+    }
+
+    /**
+     * The tags of {@code value}, in the order it gives them; empty for null or empty input. A value over 8 KB, a pair
+     * with no {@code =}, an empty key, a key given twice or an undecodable escape is refused as
+     * {@code InvalidArgument}, and more than 10 tags as {@code BadRequest}.
+     *
+     * <p>Note: these error codes match real-AWS S3 behavior observed in practice but are not in the S3 Smithy service
+     * model.
+     */
+    public static Map<String, String> parse(String value) {
+        if (value == null || value.isEmpty()) {
+            return Map.of();
+        }
+        if (value.getBytes(StandardCharsets.UTF_8).length > MAX_BYTES) {
+            throw new AwsException("InvalidArgument", "The x-amz-tagging header exceeds the 8 KB limit.", 400);
+        }
+        Map<String, String> tags = new LinkedHashMap<>();
+        for (String pair : value.split("&")) {
+            if (pair.isEmpty()) {
+                continue;
+            }
+            int eq = pair.indexOf('=');
+            if (eq < 0) {
+                throw new AwsException("InvalidArgument",
+                        "The x-amz-tagging header is malformed: missing '=' in pair.", 400);
+            }
+            if (eq == 0) {
+                throw new AwsException("InvalidArgument", "The x-amz-tagging header is malformed: empty tag key.", 400);
+            }
+            String key = decode(pair.substring(0, eq));
+            if (tags.put(key, decode(pair.substring(eq + 1))) != null) {
+                throw new AwsException("InvalidArgument",
+                        "The x-amz-tagging header contains duplicate tag key: " + key, 400);
+            }
+        }
+        if (tags.size() > MAX_TAGS) {
+            throw new AwsException("BadRequest", "Object tags cannot be greater than " + MAX_TAGS, 400);
+        }
+        return tags;
+    }
+
+    /**
+     * The value a request sends a tag set in, {@code headerValue}, the header {@code name} as sent, empty too, or
+     * where the request has no such header, the first query parameter of that name, which an SDK presigner hoists the
+     * header into while signing only {@code host}; null where it has neither. The handler applying the tags and IAM
+     * checking them both read it here, so they read the same value.
+     */
+    public static String headerOrQuery(String headerValue, Map<String, List<String>> query, String name) {
+        if (headerValue != null || query == null) {
+            return headerValue;
+        }
+        List<String> values = query.get(name);
+        return values == null || values.isEmpty() ? null : values.getFirst();
+    }
+
+    private static String decode(String component) {
+        try {
+            return URLDecoder.decode(component, StandardCharsets.UTF_8);
+        } catch (IllegalArgumentException e) {
+            throw new AwsException("InvalidArgument",
+                    "The x-amz-tagging header is malformed: invalid percent-encoding.", 400);
+        }
+    }
+}

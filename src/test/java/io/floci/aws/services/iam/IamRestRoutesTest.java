@@ -241,7 +241,8 @@ class IamRestRoutesTest {
      * Operations sharing a route are told apart by what botocore requires their request to carry: S3's UploadPart, on
      * {@code PUT /{Bucket}/{Key+}} with PutObject, requires {@code partNumber} and {@code uploadId}, and CopyObject the
      * {@code x-amz-copy-source} header. The route requiring more wins when the request carries it all, a header is
-     * matched whatever its case, and with no headers known a route requiring one cannot be told to match.
+     * matched whatever its case and only with a value, as S3 runs a request whose {@code x-amz-copy-source} is empty
+     * as the plain write, and with no headers known a route requiring one cannot be told to match.
      */
     @Test
     void operationsSharingARouteAreToldApartByWhatTheirRequestMustCarry() {
@@ -267,6 +268,10 @@ class IamRestRoutesTest {
         // One of the two query parameters is not enough, and without headers a copy is read as the plain write.
         assertEquals(Optional.of("PutObject"), operation(table, query("partNumber", "1"), none));
         assertEquals(Optional.of("PutObject"), table.operation("obj", "PUT", "/b/k", null));
+        MultivaluedMap<String, String> empty = new MultivaluedHashMap<>();
+        empty.add("x-amz-copy-source", "");
+        assertEquals(Optional.of("PutObject"), operation(table, null, empty));
+        assertEquals(Optional.of("UploadPart"), operation(table, part, empty));
         assertEquals(Optional.of("objects"), table.match("obj", "PUT", "/b/k", null, false, copy)
                 .map(IamRestRoutes.Match::model));
     }

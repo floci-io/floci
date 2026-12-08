@@ -473,6 +473,8 @@ public class IamEnforcementFilter implements ContainerRequestFilter {
         List<String> resources = resolveResourceArns(credentialScope,
                 targetResources(credentialScope, resolvedOperation.operation(), ctx, region, accountId));
 
+        boolean restXml = catalog.byCredentialScope(credentialScope)
+                .filter(descriptor -> descriptor.supportsProtocol(ServiceProtocol.REST_XML)).isPresent();
         Optional<PresignedScope> presignedScope = iamService.presignedScope(akid);
         if (presignedScope.isPresent()) {
             PresignedScope scope = presignedScope.get();
@@ -489,13 +491,14 @@ public class IamEnforcementFilter implements ContainerRequestFilter {
                 return;
             }
             // An object created with an ACL, tags, a retention period or a legal hold also needs
-            // that setting's own action. Generated URLs grant only their object operation (and
-            // GetObject for conditional writes), so such an unsigned header must not add
-            // permissions to the scoped session.
+            // that setting's own action, the tags' from the tag-on-create table (TagOnCreate).
+            // Generated URLs grant only their object operation (and GetObject for conditional
+            // writes), so such an unsigned header must not add permissions to the scoped session.
             if ("s3:PutObject".equals(action) && isObjectCreation(ctx)) {
-                List<String> creationActions =
-                        S3ObjectActions.objectCreationActions(ctx::getHeaderString, requestTagging(ctx),
-                                S3ObjectActions.isCopy(ctx.getMethod(), ctx::getHeaderString));
+                List<String> creationActions = new ArrayList<>(
+                        S3ObjectActions.objectCreationActions(ctx::getHeaderString));
+                TagOnCreate.of(resolvedOperation.operation(), ctx, restXml)
+                        .ifPresent(tagging -> creationActions.addAll(tagging.actions()));
                 if (!creationActions.isEmpty()) {
                     ctx.abortWith(accessDeniedForRequest(creationActions.getFirst(), credentialScope, ctx));
                     return;
@@ -540,8 +543,6 @@ public class IamEnforcementFilter implements ContainerRequestFilter {
         // A create that carries tags is checked with them where its own action takes them, as the tagging
         // action it also needs is (see TagOnCreate); keys the service's own resolver gives are kept.
         Optional<TagOnCreate.Tagging> tagOnCreate;
-        boolean restXml = catalog.byCredentialScope(credentialScope)
-                .filter(descriptor -> descriptor.supportsProtocol(ServiceProtocol.REST_XML)).isPresent();
         try {
             tagOnCreate = TagOnCreate.of(resolvedOperation.operation(), ctx, restXml);
         } catch (AwsException e) {
@@ -719,14 +720,12 @@ public class IamEnforcementFilter implements ContainerRequestFilter {
             }
             requestContext.setIamGovernanceBypass(overrides);
         }
-        // An object created with an ACL, tags, a retention period or a legal hold also needs that
-        // setting's own action, as the permissions table says for PutObject, CopyObject and
-        // CreateMultipartUpload. Each is checked with the PutObject context, which carries the
-        // request's tags and Object Lock settings.
+        // An object created with an ACL, a retention period or a legal hold also needs that setting's
+        // own action, as the permissions table says for PutObject, CopyObject and
+        // CreateMultipartUpload; its tags need the tag-on-create table's (above). Each is checked with
+        // the PutObject context, which carries the request's tags and Object Lock settings.
         if ("s3:PutObject".equals(action) && isObjectCreation(ctx)) {
-            for (String creationAction
-                    : S3ObjectActions.objectCreationActions(ctx::getHeaderString, requestTagging(ctx),
-                                S3ObjectActions.isCopy(ctx.getMethod(), ctx::getHeaderString))) {
+            for (String creationAction : S3ObjectActions.objectCreationActions(ctx::getHeaderString)) {
                 if (abortIfDenied(ctx, caller, principal, creationAction, action, credentialScope, checkedOn,
                         targetContexts, region, accountId, akid)) {
                     return;
@@ -826,12 +825,6 @@ public class IamEnforcementFilter implements ContainerRequestFilter {
             return !params.containsKey("uploadId");
         }
         return "POST".equalsIgnoreCase(ctx.getMethod()) && params.containsKey("uploads");
-    }
-
-    /** The request's {@code x-amz-tagging}: the header, or the query parameter a presigner may place it in. */
-    private static String requestTagging(ContainerRequestContext ctx) {
-        String header = ctx.getHeaderString("x-amz-tagging");
-        return header != null ? header : ctx.getUriInfo().getQueryParameters().getFirst("x-amz-tagging");
     }
 
     private static boolean isPlainDeleteObject(ContainerRequestContext ctx) {

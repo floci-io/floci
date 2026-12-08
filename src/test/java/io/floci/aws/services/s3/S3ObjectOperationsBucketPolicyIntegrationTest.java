@@ -202,6 +202,21 @@ class S3ObjectOperationsBucketPolicyIntegrationTest {
                 .then().statusCode(200);
     }
 
+    /**
+     * The s3:PutObjectTagging a tagged creation needs is offered the keys the Service Reference gives that action,
+     * the request's tags, and not the creation's Object Lock keys, which s3:PutObject and their own actions take.
+     */
+    @Test
+    void theTaggingActionACreationNeedsIsOfferedOnlyItsTagKeys() {
+        String bucket = lockedBucket();
+        policy(bucket, denyWhen("{\"StringEquals\":{\"s3:object-lock-legal-hold\":\"ON\"}}", "s3:PutObjectTagging")
+                + "," + denyWhen("{\"StringEquals\":{\"s3:RequestObjectTag/env\":\"secret\"}}", "s3:PutObjectTagging"));
+        owner().header("x-amz-tagging", "env=a").header("x-amz-object-lock-legal-hold", "ON").body("x")
+                .when().put(bucket + "/held").then().statusCode(200);
+        owner().header("x-amz-tagging", "env=secret").header("x-amz-object-lock-legal-hold", "ON").body("x")
+                .when().put(bucket + "/secret").then().statusCode(403);
+    }
+
     @Test
     void theTaggingRetentionAndLegalHoldBodiesOfferTheirKeys() {
         String bucket = lockedBucket();

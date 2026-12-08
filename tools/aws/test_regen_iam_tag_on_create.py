@@ -975,6 +975,124 @@ def test_a_stated_tagging_action_the_reference_does_not_list_as_only_tagging_fai
         "it nor gives its own action the request's tags"]
 
 
+TYPED_KEYS = ["svc:RequestThingTag/<key>", "svc:RequestThingTagKeys"]
+TYPED_NAMES = {"tag": "svc:RequestThingTag/", "keys": "svc:RequestThingTagKeys"}
+
+
+def test_actions_taking_the_request_s_tags_under_keys_named_after_a_type_are_read_under_them(corrections):
+    corrections.setattr(r, "TYPED_REQUEST_TAG_NAMESPACES", ("svc",))
+    documents = [reference("svc", {"PutThing": ["svc:TagThing"], "TagThing": [], "GetThing": []},
+                           tagging={"TagThing": TYPED_KEYS}, keys={"PutThing": TYPED_KEYS,
+                                                                   "GetThing": ["svc:RequestThingTag/<key>"]})]
+    found = r.tag_on_create_operations(documents)
+    assert found["svc:PutThing"] == {"tagging": ["svc:TagThing"], "createAction": False, "requestTags": True,
+                                     "clients": ["svc"], "requestTagNames": TYPED_NAMES}
+    # A tagging operation's own action takes them too; a key without its list of keys is not the pair.
+    assert found["svc:TagThing"] == {"tagging": [], "createAction": False, "requestTags": True, "clients": ["svc"],
+                                     "requestTagNames": TYPED_NAMES}
+    assert "svc:GetThing" not in found
+    # Not granted, the keys are not read.
+    corrections.setattr(r, "TYPED_REQUEST_TAG_NAMESPACES", ())
+    assert r.tag_on_create_operations(documents)["svc:PutThing"] == {
+        "tagging": ["svc:TagThing"], "createAction": False, "requestTags": False, "clients": ["svc"]}
+
+
+def test_actions_taking_the_request_s_tags_under_different_keys_fail(corrections):
+    corrections.setattr(r, "TYPED_REQUEST_TAG_NAMESPACES", ("svc",))
+    documents = [reference("svc", {"PutThing": ["svc:TagThing"]}, tagging={"TagThing": TYPED_KEYS},
+                           keys={"PutThing": ["aws:RequestTag/${TagKey}", "aws:TagKeys"]})]
+    with pytest.raises(ValueError, match="svc:PutThing: its actions take the request's tags under different keys"):
+        r.tag_on_create_operations(documents)
+    # One action taking both is two readings too: the table checks the tags under one pair of keys.
+    documents = [reference("svc", {"PutThing": []}, keys={"PutThing": TYPED_KEYS + ["aws:RequestTag/${TagKey}",
+                                                                                     "aws:TagKeys"]})]
+    with pytest.raises(ValueError, match="svc:PutThing: its actions take the request's tags under different keys"):
+        r.tag_on_create_operations(documents)
+
+
+def header_model(documentation: str, directive: list[str] | None = None) -> dict:
+    """A REST-XML model whose PutThing sends `Tagging` in a header, documented as `documentation`, and a directive."""
+    members = {"Tagging": {"shape": "TagHeader", "location": "header", "locationName": "x-amz-tagging",
+                           "documentation": documentation},
+               "Other": {"shape": "TagHeader", "location": "header", "locationName": "x-amz-other",
+                         "documentation": "<p>The tag-set for the thing.</p>"}}
+    shapes = {"In": {"type": "structure", "members": members}, "TagHeader": {"type": "string"}}
+    if directive is not None:
+        members["Directive"] = {"shape": "Directive", "location": "header", "locationName": "x-amz-directive"}
+        shapes["Directive"] = {"type": "string", "enum": directive}
+    return model({"PutThing": "In"}, shapes, protocol="rest-xml")
+
+
+ENCODED = "<p>The tag-set for the thing. The tag-set must be encoded as URL Query parameters.</p>"
+APPLIED = ("<p>This value must be used in conjunction with the <code>x-amz-directive</code> if you choose "
+           "<code>REPLACE</code> for the <code>x-amz-directive</code>.</p>")
+
+
+def test_a_header_member_documented_as_a_query_string_tag_set_is_read_from_its_header(corrections):
+    header = {"member": "Tagging", "header": "x-amz-tagging", "encoding": "query"}
+    assert r.header_tag_members(header_model(ENCODED), "PutThing") == [header]
+    assert r.header_tag_members(header_model(ENCODED + APPLIED, ["COPY", "REPLACE"]), "PutThing") == [
+        {**header, "when": {"header": "x-amz-directive", "is": "REPLACE"}}]
+    with pytest.raises(ValueError, match="applies Tagging only when x-amz-directive is REPLACE, which no header "
+                                         "member of the request takes"):
+        r.header_tag_members(header_model(ENCODED + APPLIED, ["COPY"]), "PutThing")
+    upstream = {"tagging": ["svc:TagThing"], "createAction": False, "requestTags": True,
+                "requestTagNames": TYPED_NAMES}
+    corrections.setattr(r, "HEADER_TAG_NAMESPACES", ("svc",))
+    assert r.entry_for("svc:PutThing", upstream, {"svc": header_model(ENCODED)}) == {
+        "tagging": ["svc:TagThing"], "requestTags": True, "requestTagNames": TYPED_NAMES, "tags": [header]}
+    corrections.setattr(r, "HEADER_TAG_NAMESPACES", ())
+    assert r.entry_for("svc:PutThing", upstream, {"svc": header_model(ENCODED)}) == {
+        "tagging": ["svc:TagThing"], "requestTags": True, "requestTagNames": TYPED_NAMES, "notRead": r.NO_TAGS}
+
+
+def test_s3_s_tag_set_is_a_bare_tag_name():
+    assert not r.named_otherwise("TagSet[Tag]")
+    assert r.named_otherwise("AllowedTagSet[Tag]")
+
+
+def test_a_document_reads_a_header_and_typed_keys_only_where_their_namespace_is_granted(corrections):
+    corrections.setattr(r, "HEADER_TAG_NAMESPACES", ("svc",))
+    corrections.setattr(r, "TYPED_REQUEST_TAG_NAMESPACES", ("svc",))
+    document = good_document()
+    document["operations"]["svc:F"] = {"tagging": ["svc:TagThing"], "requestTags": True,
+                                       "requestTagNames": dict(TYPED_NAMES),
+                                       "tags": [{"member": "Tagging", "header": "x-amz-tagging", "encoding": "query",
+                                                 "when": {"header": "x-amz-directive", "is": "REPLACE"}}]}
+    assert r.validate(document) == []
+    document["operations"]["svc:F"]["requestTagNames"]["keys"] = "svc:RequestOtherTagKeys"
+    assert any("svc:F reads the request's tags under" in p for p in r.validate(document))
+    # Present, the names are a pair, never null, and only for an operation whose own action takes the tags.
+    document["operations"]["svc:F"]["requestTagNames"] = None
+    assert any("svc:F reads the request's tags under None" in p for p in r.validate(document))
+    document["operations"]["svc:F"]["requestTagNames"] = {"tag": 1, "keys": 2}
+    assert any("svc:F reads the request's tags under" in p for p in r.validate(document))
+    document["operations"]["svc:F"]["requestTagNames"] = dict(TYPED_NAMES)
+    del document["operations"]["svc:F"]["requestTags"]
+    assert any("while its own action takes no request tags" in p for p in r.validate(document))
+    document["operations"]["svc:F"]["requestTags"] = True
+    document["operations"]["svc:F"]["tags"][0]["encoding"] = "json"
+    assert any("no header holding a tag set" in p for p in r.validate(document))
+    document["operations"]["svc:F"]["tags"][0]["encoding"] = "query"
+    corrections.setattr(r, "HEADER_TAG_NAMESPACES", ())
+    corrections.setattr(r, "TYPED_REQUEST_TAG_NAMESPACES", ())
+    problems = r.validate(document)
+    assert any("HEADER_TAG_NAMESPACES does not grant svc" in p for p in problems), problems
+    assert any("svc:F reads the request's tags under" in p for p in problems), problems
+
+
+def test_verify_fails_where_aws_takes_the_request_s_tags_under_other_keys():
+    document = good_document()
+    upstream = {operation: {"tagging": r.all_tagging(entry), "createAction": entry.get("createAction", False),
+                            "requestTags": entry.get("requestTags", False), "clients": ["svc"]}
+                for operation, entry in document["operations"].items()}
+    assert r.verify_against(document, upstream) == ([], [])
+    upstream["svc:E"]["requestTagNames"] = TYPED_NAMES
+    untrue, _added = r.verify_against(document, upstream)
+    assert untrue == ["AWS's actions for svc:E take the request's tags under "
+                      f"{TYPED_NAMES}, not aws:RequestTag and aws:TagKeys"]
+
+
 # --------------------------------------------------------------------------- #
 # The whole document
 # --------------------------------------------------------------------------- #

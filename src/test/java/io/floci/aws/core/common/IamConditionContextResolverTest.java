@@ -698,42 +698,21 @@ class IamConditionContextResolverTest {
         assertNull(resolver.resolve("s3", "s3:GetObject", containerRequest));
     }
 
+    /**
+     * The tags an object creation or a PutObjectTagging sets are the tag-on-create table's (TagOnCreate), which the
+     * filter adds to these keys, so the resolver gives none of them.
+     */
     @Test
-    void objectTagKeysDecodeHeadersAndRetainCaseWithoutDuplicates() {
+    void requestObjectTagKeysAreLeftToTheTagOnCreateTable() {
         ContainerRequestContext request = s3Request("/bucket/object", "");
-        when(request.getHeaderString("x-amz-tagging"))
-                .thenReturn("%54eam=one&Team=two&team=three&Cost%20Center=four&bad=%zz");
-        Map<String, List<String>> conditions = resolver.resolve("s3", "s3:PutObject", request);
-        assertEquals(List.of("Team", "team", "Cost Center"), conditions.get("s3:RequestObjectTagKeys"));
-        assertEquals(List.of("two"), conditions.get("s3:RequestObjectTag/Team"));
-        assertFalse(conditions.containsKey("s3:RequestObjectTag/bad"));
-    }
-
-    @Test
-    void queryObjectTagKeysUseHeaderPrecedenceIncludingAnEmptyHeader() {
-        ContainerRequestContext request = s3Request("/bucket/object", "");
-        request.getUriInfo().getQueryParameters().putSingle("x-amz-tagging", "%54eam=payments");
-        Map<String, List<String>> query = resolver.resolve("s3", "s3:PutObject", request);
-        assertEquals(List.of("Team"), query.get("s3:RequestObjectTagKeys"));
-        assertEquals(List.of("payments"), query.get("s3:RequestObjectTag/Team"));
-        when(request.getHeaderString("x-amz-tagging")).thenReturn("Other=value");
-        assertEquals(List.of("Other"), resolver.resolve("s3", "s3:PutObject", request)
-                .get("s3:RequestObjectTagKeys"));
-        when(request.getHeaderString("x-amz-tagging")).thenReturn("");
+        when(request.getHeaderString("x-amz-tagging")).thenReturn("Team=one");
         assertNull(resolver.resolve("s3", "s3:PutObject", request));
-    }
-
-    @Test
-    void objectTagKeysComeOnlyFromTheRequestedXmlTags() {
-        ContainerRequestContext request = s3Request("/bucket/object",
-                "<Tagging><TagSet><Tag><Key>Team</Key><Value>payments</Value></Tag>"
-                        + "<Tag><Key>Cost&amp;Center</Key><Value>42</Value></Tag></TagSet></Tagging>");
-        when(request.getUriInfo().getQueryParameters()).thenReturn(new MultivaluedHashMap<>());
+        ContainerRequestContext tagging = s3Request("/bucket/object",
+                "<Tagging><TagSet><Tag><Key>Team</Key><Value>payments</Value></Tag></TagSet></Tagging>");
+        when(tagging.getUriInfo().getQueryParameters()).thenReturn(new MultivaluedHashMap<>());
         when(s3Service.getObjectTagging("bucket", "object", null)).thenReturn(Map.of("Previous", "old"));
-        Map<String, List<String>> conditions = resolver.resolve("s3", "s3:PutObjectTagging", request);
-        assertEquals(Set.of("Team", "Cost&Center"), new HashSet<>(conditions.get("s3:RequestObjectTagKeys")));
-        assertEquals(List.of("old"), conditions.get("s3:ExistingObjectTag/Previous"));
-        assertEquals(List.of("42"), conditions.get("s3:RequestObjectTag/Cost&Center"));
+        assertEquals(Map.of("s3:ExistingObjectTag/Previous", List.of("old")),
+                resolver.resolve("s3", "s3:PutObjectTagging", tagging));
     }
 
     @Test
@@ -776,7 +755,8 @@ class IamConditionContextResolverTest {
         Map<String, List<String>> put = resolver.resolve("s3", "s3:PutObjectVersionTagging", request);
         assertEquals(List.of("v1"), put.get("s3:versionid"));
         assertEquals(List.of("a"), put.get("s3:ExistingObjectTag/env"));
-        assertEquals(List.of("payments"), put.get("s3:RequestObjectTag/Team"));
+        // The tags it sets are the tag-on-create table's.
+        assertFalse(put.containsKey("s3:RequestObjectTag/Team"));
     }
 
     @Test

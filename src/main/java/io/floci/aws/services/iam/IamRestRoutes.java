@@ -113,12 +113,15 @@ final class IamRestRoutes {
         }
 
         /**
-         * Whether the request carries every header the route's operation requires; with no headers known, a route
-         * requiring one cannot be told to match.
+         * Whether the request carries every header the route's operation requires, each with a value: S3 runs a
+         * request whose {@code x-amz-copy-source} is empty as the PutObject or UploadPart it shares the route with,
+         * not as a copy. With no headers known, a route requiring one cannot be told to match.
          */
         boolean carries(MultivaluedMap<String, String> headers) {
             return requiredHeaders.isEmpty() || headers != null && requiredHeaders.stream()
-                    .allMatch(header -> headers.keySet().stream().anyMatch(header::equalsIgnoreCase));
+                    .allMatch(header -> headers.entrySet().stream().anyMatch(sent -> header.equalsIgnoreCase(
+                            sent.getKey()) && sent.getValue() != null
+                            && sent.getValue().stream().anyMatch(value -> value != null && !value.isEmpty())));
         }
 
         /**

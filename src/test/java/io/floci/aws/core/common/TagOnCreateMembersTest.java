@@ -181,6 +181,43 @@ class TagOnCreateMembersTest {
     }
 
     @Test
+    void aMemberInAHeaderAndTheKeysTheTagsAreCheckedUnderAreRead() throws Exception {
+        Member header = member("{\"member\":\"Tagging\",\"header\":\"x-amz-tagging\",\"encoding\":\"query\","
+                + "\"when\":{\"header\":\"x-amz-tagging-directive\",\"is\":\"REPLACE\"}}");
+        assertEquals("x-amz-tagging", header.header());
+        assertEquals(new TagOnCreateMembers.AppliedWhen("x-amz-tagging-directive", "REPLACE"), header.when());
+        assertEquals(List.of(), header.steps());
+        assertNull(member("{\"member\":\"Tagging\",\"header\":\"x-amz-tagging\",\"encoding\":\"query\"}").when());
+        Entry entry = parse("{\"operations\":{\"a:B\":{\"tagging\":[],\"requestTags\":true,\"requestTagNames\":"
+                + "{\"tag\":\"a:RequestThingTag/\",\"keys\":\"a:RequestThingTagKeys\"},"
+                + "\"tags\":[{\"member\":\"Tags{}\"}]}}}").entries().get("a:B");
+        assertEquals(new TagOnCreateMembers.RequestTagNames("a:RequestThingTag/", "a:RequestThingTagKeys"),
+                entry.requestTagNames());
+        assertEquals(TagOnCreateMembers.RequestTagNames.AWS, parse("{\"operations\":{\"a:B\":{\"tagging\":[],"
+                + "\"requestTags\":true,\"tags\":[{\"member\":\"Tags{}\"}]}}}").entries().get("a:B").requestTagNames());
+    }
+
+    @Test
+    void aMalformedHeaderMemberOrKeyNamesFailToLoad() {
+        for (String header : List.of("{\"member\":\"Tagging\",\"header\":\"x-amz-tagging\"}",
+                "{\"member\":\"Tagging\",\"header\":\"x-amz-tagging\",\"encoding\":\"json\"}",
+                "{\"member\":\"Tags[]\",\"header\":\"x-amz-tagging\",\"encoding\":\"query\"}",
+                "{\"member\":\"Tagging\",\"header\":\"X Amz\",\"encoding\":\"query\"}",
+                "{\"member\":\"Tagging\",\"header\":\"x-amz-tagging\",\"encoding\":\"query\","
+                        + "\"when\":{\"is\":\"R\"}}")) {
+            assertThrows(IllegalStateException.class, () -> member(header), header);
+        }
+        // The keys the tags are checked under are a prefix and a key, for an operation whose own action takes them.
+        for (String names : List.of("\"requestTags\":true,\"requestTagNames\":{\"tag\":\"a:RequestThingTag\","
+                        + "\"keys\":\"a:RequestThingTagKeys\"}",
+                "\"requestTags\":true,\"requestTagNames\":{\"tag\":\"a:RequestThingTag/\"}",
+                "\"requestTagNames\":{\"tag\":\"a:RequestThingTag/\",\"keys\":\"a:RequestThingTagKeys\"}")) {
+            assertThrows(IllegalStateException.class, () -> parse("{\"operations\":{\"a:B\":{\"tagging\":[\"a:T\"],"
+                    + names + ",\"tags\":[{\"member\":\"Tags{}\"}]}}}"), names);
+        }
+    }
+
+    @Test
     void aMalformedListOfTagKeysFailsToLoad() {
         // The keys of the tags removed are read for an operation whose own action takes them.
         assertThrows(IllegalStateException.class, () -> parse("{\"operations\":{\"a:B\":{\"tagging\":[],"
@@ -228,10 +265,34 @@ class TagOnCreateMembersTest {
     @TestFactory
     Stream<DynamicTest> everyMemberOfTheTableIsReadFromItsBody() {
         return TagOnCreateMembers.table().entries().entrySet().stream()
-                .flatMap(operation -> operation.getValue().members().stream().map(member -> DynamicTest.dynamicTest(
-                        operation.getKey() + " " + member.path(), () -> assertEquals(expected(operation.getValue(), member),
-                                TagOnCreate.of(operation.getKey(), requestBody(operation.getKey(), member),
-                                        operation.getKey().startsWith("cloudfront:"))))));
+                .flatMap(operation -> operation.getValue().members().stream()
+                        .filter(member -> member.header() == null)
+                        .map(member -> DynamicTest.dynamicTest(operation.getKey() + " " + member.path(),
+                                () -> assertEquals(expected(operation.getValue(), member),
+                                        TagOnCreate.of(operation.getKey(), requestBody(operation.getKey(), member),
+                                                operation.getKey().startsWith("cloudfront:"))))));
+    }
+
+    /**
+     * Each member in a header, as the SDK sends it, and not under another value of the header it is applied under
+     * ({@code x-amz-tagging-directive: COPY} for a CopyObject's).
+     */
+    @TestFactory
+    Stream<DynamicTest> everyMemberOfTheTableInAHeaderIsReadFromIt() {
+        return TagOnCreateMembers.table().entries().entrySet().stream()
+                .flatMap(operation -> operation.getValue().members().stream()
+                        .filter(member -> member.header() != null)
+                        .map(member -> DynamicTest.dynamicTest(operation.getKey() + " " + member.header(), () -> {
+                            ContainerRequestContext ctx = json("");
+                            when(ctx.getHeaderString(member.header())).thenReturn("team=blue");
+                            if (member.when() != null) {
+                                when(ctx.getHeaderString(member.when().header())).thenReturn("other");
+                                assertEquals(Optional.empty(), TagOnCreate.of(operation.getKey(), ctx, true));
+                                when(ctx.getHeaderString(member.when().header())).thenReturn(member.when().value());
+                            }
+                            assertEquals(expected(operation.getValue(), member),
+                                    TagOnCreate.of(operation.getKey(), ctx, true));
+                        })));
     }
 
     /** Each member a form can carry, as the SDK sends it. */
@@ -255,7 +316,7 @@ class TagOnCreateMembersTest {
                             Optional<TagOnCreate.Tagging> expected = Optional.of(new TagOnCreate.Tagging(
                                     entry.tagging(), List.of(), List.of(), entry.createAction(), entry.requestTags(),
                                     entry.requestTagKeys(), entry.anyResource(), entry.anyTagging(),
-                                    List.of(List.of("team", "env")), List.of()));
+                                    List.of(List.of("team", "env")), List.of(), entry.requestTagNames()));
                             if (operation.getKey().startsWith("cloudfront:")) {
                                 XmlBuilder xml = new XmlBuilder().start("Request");
                                 List<Step> steps = PassedRoleMembers.steps(list.path());
@@ -324,7 +385,7 @@ class TagOnCreateMembersTest {
                 .toList();
         return Optional.of(new TagOnCreate.Tagging(entry.tagging(), scoped.isEmpty() ? set : List.of(), List.of(),
                 entry.createAction(), entry.requestTags(), entry.requestTagKeys(), entry.anyResource(),
-                entry.anyTagging(), List.of(), scoped));
+                entry.anyTagging(), List.of(), scoped, entry.requestTagNames()));
     }
 
     /**
