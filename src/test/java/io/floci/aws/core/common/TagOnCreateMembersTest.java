@@ -23,6 +23,7 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.stream.Collectors;
 import java.util.stream.Stream;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -139,6 +140,27 @@ class TagOnCreateMembersTest {
     }
 
     /**
+     * A member AWS checks a tagging action of its own for names it, in place of the entry's: Batch checks
+     * {@code batch:SetCapacityTags} for a compute environment's {@code computeResources.capacityTags} alone, and
+     * {@code batch:TagResource} for the compute environment's own {@code tags}. An update carrying no other tags needs
+     * no tagging action of its own, and a member naming none, or one by resource type, fails to load.
+     */
+    @Test
+    void aMemberCheckedForATaggingActionOfItsOwnNamesIt() throws Exception {
+        Entry create = TagOnCreateMembers.of("batch:CreateComputeEnvironment");
+        assertEquals(List.of("batch:TagResource"), create.tagging());
+        assertEquals(Map.of("computeResources.capacityTags{}", List.of("batch:SetCapacityTags"), "tags{}", List.of()),
+                create.members().stream().collect(Collectors.toMap(Member::path, Member::tagging)));
+        Entry update = TagOnCreateMembers.of("batch:UpdateComputeEnvironment");
+        assertEquals(List.of(), update.tagging());
+        assertFalse(update.requestTags());
+        assertEquals(List.of(List.of("batch:SetCapacityTags")), update.members().stream().map(Member::tagging).toList());
+        assertThrows(IllegalStateException.class, () -> member("{\"member\":\"Tags{}\",\"tagging\":[]}"));
+        assertThrows(IllegalStateException.class, () -> member("{\"member\":\"Specs[].Tags[]\",\"key\":\"K\","
+                + "\"value\":\"V\",\"resourceType\":\"Type\",\"tagging\":[\"a:T\"]}"));
+    }
+
+    /**
      * An operation whose request carries no tags while its own action takes them is read for the keys of the tags it
      * removes: SQS's UntagQueue lists them as {@code TagKeys}, which its Query form names {@code TagKey}, and Lambda's
      * UntagResource in its query string.
@@ -232,7 +254,7 @@ class TagOnCreateMembersTest {
                             Optional<TagOnCreate.Tagging> expected = Optional.of(new TagOnCreate.Tagging(
                                     entry.tagging(), List.of(), List.of(), entry.createAction(), entry.requestTags(),
                                     entry.requestTagKeys(), entry.anyResource(), entry.anyTagging(),
-                                    List.of(List.of("team", "env"))));
+                                    List.of(List.of("team", "env")), List.of()));
                             String name = list.step().name();
                             assertEquals(expected, TagOnCreate.of(operation.getKey(), list.inQueryString()
                                     ? query(name, "team", "env") : json("{\"" + name + "\":[\"team\",\"env\"]}")));
@@ -249,10 +271,18 @@ class TagOnCreateMembersTest {
                 operation, () -> assertEquals(Optional.empty(), TagOnCreate.of(operation, json("{\"Name\":\"n\"}")))));
     }
 
+    /**
+     * The tag {@code team=blue} at the member, among the sets every tagging action of the entry is checked for, or,
+     * for a member AWS checks a tagging action of its own for, apart, for that action alone.
+     */
     private static Optional<TagOnCreate.Tagging> expected(Entry entry, Member member) {
-        return Optional.of(new TagOnCreate.Tagging(entry.tagging(), List.of(new TagOnCreate.TagSet(
-                member.resourceType() == null ? null : "thing", Map.of("team", "blue"))), List.of(), entry.createAction(),
-                entry.requestTags(), entry.requestTagKeys(), entry.anyResource(), entry.anyTagging(), List.of()));
+        List<TagOnCreate.TagSet> set = List.of(new TagOnCreate.TagSet(member.resourceType() == null ? null : "thing",
+                Map.of("team", "blue")));
+        List<TagOnCreate.Scoped> scoped = member.tagging().stream().map(action -> new TagOnCreate.Scoped(action, set))
+                .toList();
+        return Optional.of(new TagOnCreate.Tagging(entry.tagging(), scoped.isEmpty() ? set : List.of(), List.of(),
+                entry.createAction(), entry.requestTags(), entry.requestTagKeys(), entry.anyResource(),
+                entry.anyTagging(), List.of(), scoped));
     }
 
     /**

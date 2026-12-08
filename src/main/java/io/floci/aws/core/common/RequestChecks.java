@@ -67,19 +67,29 @@ public final class RequestChecks {
         }
         checks.addAll(passedRoles(operation, body, partition, region, accountId, roles));
         for (String tagAction : tagging.map(TagOnCreate.Tagging::actions).orElse(List.of())) {
-            // A create tags the resource it makes, not the parent it makes it in, as the filter checks it.
-            List<String> created = RequestResources.created(operation, tagAction, body, partition, region, accountId);
-            List<String> made = created.isEmpty() ? resources : created;
-            for (TagOnCreate.TagSet set : tagging.get().checked()) {
-                Map<String, List<String>> context = TagOnCreate.conditionContext(tagging.get(), tagAction, set,
-                        operation);
-                for (String resource : TagOnCreate.resources(tagging.get(), operation, set, partition, region,
-                        accountId, made)) {
-                    checks.add(new Check(tagAction, resource, Map.copyOf(context)));
-                }
-            }
+            checks.addAll(tagChecks(operation, body, tagging.get(), tagAction, tagging.get().checked(), resources,
+                    partition, region, accountId));
+        }
+        // A member AWS checks a tagging action of its own for is checked for that action alone, as the filter does.
+        for (TagOnCreate.Scoped scoped : tagging.map(TagOnCreate.Tagging::scoped).orElse(List.of())) {
+            checks.addAll(tagChecks(operation, body, tagging.get(), scoped.action(), scoped.sets(), resources,
+                    partition, region, accountId));
         }
         return List.copyOf(checks);
+    }
+
+    /** {@code tagAction} for each of {@code sets}, on the resources each goes to. */
+    private static List<Check> tagChecks(String operation, JsonNode body, TagOnCreate.Tagging tagging,
+                                         String tagAction, List<TagOnCreate.TagSet> sets, List<String> resources,
+                                         String partition, String region, String accountId) {
+        List<String> created = RequestResources.created(operation, tagAction, body, partition, region, accountId);
+        List<Check> checks = new ArrayList<>();
+        for (TagOnCreate.TagCheck check : TagOnCreate.checks(tagging, operation, tagAction, sets, created, resources,
+                partition, region, accountId)) {
+            check.resources().forEach(resource -> checks.add(new Check(tagAction, resource,
+                    Map.copyOf(check.context()))));
+        }
+        return checks;
     }
 
     /**

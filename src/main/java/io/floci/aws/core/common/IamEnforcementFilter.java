@@ -1065,49 +1065,66 @@ public class IamEnforcementFilter implements ContainerRequestFilter {
      * {@code aws:TagKeys}, the operation as the namespace's {@code CreateAction} key where the tagging action
      * takes one, and the keys that say who is calling. Where any one of the actions will do
      * ({@link TagOnCreate.Tagging#anyTagging}), one allowing every set lets the request through, and one refused by
-     * all of them is refused as the first action is. Returns true when the request was aborted.
+     * all of them is refused as the first action is. A member AWS checks a tagging action of its own for
+     * ({@link TagOnCreate.Tagging#scoped}) is checked for that action alone, the same way. Returns true when the
+     * request was aborted.
      */
     private boolean abortIfTagOnCreateDenied(ContainerRequestContext ctx, CallerContext caller,
                                              RequestPrincipal principal, CallerArns callerArns, String action,
                                              String operation, TagOnCreate.Tagging tagging,
                                              String credentialScope, List<String> resources,
                                              String region, String accountId, String akid) {
-        Denial first = null;
+        Denial refused = null;
         for (String tagAction : tagging.actions()) {
-            // A create tags the resource it makes, not the parent it makes it in (see RequestResources.created).
-            List<String> created = RequestResources.created(operation, tagAction, ctx,
-                    requestPartition(), region, accountId, IamActionRegistry.pathLabels(credentialScope, ctx));
-            List<String> made = created.isEmpty() ? resources : created;
-            Denial denial = null;
-            for (TagOnCreate.TagSet set : tagging.checked()) {
-                Map<String, List<String>> context = TagOnCreate.conditionContext(tagging, tagAction, set, operation);
-                if (callerArns != null) {
-                    callerArns.putPrincipalKeys(context);
-                }
-                List<String> tagged = TagOnCreate.resources(tagging, operation, set, requestPartition(), region,
-                        accountId, made);
-                denial = firstDenial(ctx, caller, principal, tagAction, action, credentialScope, tagged,
-                        List.of(context), region, accountId);
-                if (denial != null) {
-                    break;
-                }
+            Denial denial = tagOnCreateDenial(ctx, caller, principal, callerArns, action, operation, tagging,
+                    tagAction, tagging.checked(), credentialScope, resources, region, accountId);
+            if (!tagging.anyTagging() && denial != null) {
+                refused = denial;
+                break;
             }
-            if (denial == null && tagging.anyTagging()) {
-                return false;
+            if (tagging.anyTagging() && denial == null) {
+                refused = null;
+                break;
             }
-            if (denial != null && !tagging.anyTagging()) {
-                abortWith(ctx, caller, denial, credentialScope, region, accountId, akid);
-                return true;
-            }
-            if (first == null) {
-                first = denial;
+            if (refused == null) {
+                refused = denial;
             }
         }
-        if (first != null) {
-            abortWith(ctx, caller, first, credentialScope, region, accountId, akid);
+        for (TagOnCreate.Scoped scoped : tagging.scoped()) {
+            if (refused != null) {
+                break;
+            }
+            refused = tagOnCreateDenial(ctx, caller, principal, callerArns, action, operation, tagging,
+                    scoped.action(), scoped.sets(), credentialScope, resources, region, accountId);
+        }
+        if (refused != null) {
+            abortWith(ctx, caller, refused, credentialScope, region, accountId, akid);
             return true;
         }
         return false;
+    }
+
+    /** The first of {@code sets} the caller is refused {@code tagAction} for; null where it is allowed all of them. */
+    private Denial tagOnCreateDenial(ContainerRequestContext ctx, CallerContext caller, RequestPrincipal principal,
+                                     CallerArns callerArns, String action, String operation,
+                                     TagOnCreate.Tagging tagging, String tagAction, List<TagOnCreate.TagSet> sets,
+                                     String credentialScope, List<String> resources, String region,
+                                     String accountId) {
+        List<String> created = RequestResources.created(operation, tagAction, ctx,
+                requestPartition(), region, accountId, IamActionRegistry.pathLabels(credentialScope, ctx));
+        for (TagOnCreate.TagCheck check : TagOnCreate.checks(tagging, operation, tagAction, sets, created, resources,
+                requestPartition(), region, accountId)) {
+            Map<String, List<String>> context = new HashMap<>(check.context());
+            if (callerArns != null) {
+                callerArns.putPrincipalKeys(context);
+            }
+            Denial denial = firstDenial(ctx, caller, principal, tagAction, action, credentialScope, check.resources(),
+                    List.of(context), region, accountId);
+            if (denial != null) {
+                return denial;
+            }
+        }
+        return null;
     }
 
     /** What {@link PassedRoles} looks up, in the request's account and Region. */

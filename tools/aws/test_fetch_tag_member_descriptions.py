@@ -55,6 +55,12 @@ def test_a_tagging_operation_s_member_giving_its_tags_to_the_resource_it_tags_at
     assert found["sentence"] == sentence
 
 
+def test_a_member_whose_description_gives_the_tags_to_add_attaches():
+    found = f.answer(request("AddTags", "attaches", "svc:UpdateThing"),
+                     page(parameter("AddTags", "The tags to add."), operation="UpdateThing"))
+    assert found["attaches"] is True and found["sentence"] == "The tags to add."
+
+
 @pytest.mark.parametrize("sentence", [
     "Tags that are required for resources that use CIDRs from this IPAM pool.",
     "The list of tags that a security profile uses to restrict access to resources in Amazon Connect.",
@@ -89,7 +95,7 @@ def test_the_tagging_actions_keep_the_order_the_sentence_names_them_in():
 def test_a_member_giving_no_tagging_actions_answers_nothing_and_build_leaves_it_out():
     pages = {URL: page(parameter("tags", ASSIGN))}
     assert f.answer(request("tags", "eitherOf"), pages[URL]) is None
-    built = f.build([request("tags", "eitherOf")], pages.__getitem__)
+    built = f.build([request("tags", "eitherOf")], pages.__getitem__, ())
     assert built["tagging"] == [] and built["members"] == []
     assert built["requests"] == [request("tags", "eitherOf")]
 
@@ -103,6 +109,8 @@ def test_a_member_giving_no_tagging_actions_answers_nothing_and_build_leaves_it_
     "The keys of the tags to be removed.",
     "The key that's associated with the tag.",
     "Tags to remove from this resource.",
+    "The tags to remove.",
+    "The tags to remove from the product.",
 ])
 def test_a_list_whose_description_names_the_keys_of_the_tags_removed_lists_tag_keys(sentence):
     found = f.answer(request("Keys", "keys", "svc:UntagThing"),
@@ -110,7 +118,7 @@ def test_a_list_whose_description_names_the_keys_of_the_tags_removed_lists_tag_k
     assert found == {"operation": "svc:UntagThing", "parameter": "Keys", "page": URL, "keys": True,
                      "sentence": sentence}
     built = f.build([request("Keys", "keys", "svc:UntagThing")],
-                    lambda url: page(parameter("Keys", sentence), operation="UntagThing"))
+                    lambda url: page(parameter("Keys", sentence), operation="UntagThing"), ())
     assert built["keys"] == [found] and built["members"] == [] and built["tagging"] == []
 
 
@@ -169,10 +177,10 @@ def test_each_page_is_read_once_and_stale_compares_everything_but_the_date():
         return page(parameter("ResourceTags", ASSIGN, EITHER))
 
     requests = [request("ResourceTags", "attaches"), request("ResourceTags", "eitherOf")]
-    built = f.build(requests, fetch)
+    built = f.build(requests, fetch, ())
     assert reads == [URL]
-    assert not f.stale(dict(built, _source={"retrieved": "2000-01-01"}), f.cached(fetch))
-    assert f.stale(built, lambda url: page(parameter("ResourceTags", ASSIGN)))
+    assert not f.stale(dict(built, _source={"retrieved": "2000-01-01"}), f.cached(fetch), ())
+    assert f.stale(built, lambda url: page(parameter("ResourceTags", ASSIGN)), ())
 
 
 def test_the_vendored_file_is_what_its_fetcher_writes():
@@ -188,6 +196,10 @@ def test_the_vendored_file_is_what_its_fetcher_writes():
     assert attaches[("ec2:CreateIpamPool", "AllocationResourceTag")] is False
     assert attaches[("glue:TagResource", "TagsToAdd")] is True
     assert attaches[("codedeploy:CreateDeploymentGroup", "ec2TagFilters")] is False
+    assert attaches[("aws-marketplace:StartChangeSet", "ChangeSetTags")] is True
+    assert {(item["operation"], item["action"], item["member"]) for item in vendored["scopedTagging"]} == {
+        ("batch:CreateComputeEnvironment", "batch:SetCapacityTags", "capacityTags"),
+        ("batch:UpdateComputeEnvironment", "batch:SetCapacityTags", "capacityTags")}
     keys = {(item["operation"], item["parameter"]): item["keys"] for item in vendored["keys"]}
     assert keys[("glue:UntagResource", "TagsToRemove")] is True
     assert keys[("logs:UntagLogGroup", "tags")] is True
@@ -198,3 +210,58 @@ def test_the_vendored_file_is_what_its_fetcher_writes():
         "eitherOf": ["logs:TagResource", "logs:TagLogGroup"],
         "sentence": "To assign tags when you create a log group, you must have either the logs:TagResource or "
                     "logs:TagLogGroup permission."}]
+
+
+GUIDE = "https://docs.aws.amazon.com/svc/latest/guide/access-control.html"
+SCOPED = "https://docs.aws.amazon.com/svc/latest/guide/thing-tags.html"
+
+
+def guide(*paragraphs: str) -> str:
+    """A guide page's body, as the AWS documentation marks it up."""
+    body = "".join(f"<p>{paragraph}</p>" for paragraph in paragraphs)
+    return f'<div id="main-col-body"><h1 class="topictitle">Access</h1>{body}</div><div id="footer"></div>'
+
+
+ADDS = ("The following is an example of a CreateThing request. This request adds a tag to the thing set that's created "
+        "with this request by including the tag in the <code>ResourceTags</code> property.")
+
+
+def test_a_guide_sentence_on_the_operation_answers_what_its_api_reference_does_not(monkeypatch):
+    monkeypatch.setitem(f.GUIDE_PAGES, "svc:CreateThing", GUIDE)
+    reference = page(parameter("ResourceTags", "A list of objects specifying each key name and value."))
+    with pytest.raises(ValueError, match="says neither that ResourceTags holds"):
+        f.answer(request("ResourceTags", "attaches"), reference)
+    found = f.answer(request("ResourceTags", "attaches"), reference, guide(ADDS))
+    assert found == {"operation": "svc:CreateThing", "parameter": "ResourceTags", "page": GUIDE, "attaches": True,
+                     "sentence": "This request adds a tag to the thing set that's created with this request by "
+                                 "including the tag in the ResourceTags property."}
+    # A sentence about another member, or in a paragraph about another operation, says nothing of this one.
+    with pytest.raises(ValueError, match="says neither"):
+        f.answer(request("ResourceTags", "attaches"), reference, guide(ADDS.replace("ResourceTags", "OtherTags")))
+    with pytest.raises(ValueError, match="says neither"):
+        f.answer(request("ResourceTags", "attaches"), reference, guide(ADDS.replace("CreateThing", "DeleteThing")))
+    built = f.build([request("ResourceTags", "attaches")], {URL: reference, GUIDE: guide(ADDS)}.__getitem__, ())
+    assert built["members"] == [found]
+
+
+PERMISSION_ONLY = ("<code>svc:SetThingTags</code> is a permission-only action. It is not a standalone API operation. "
+                   "Instead, the service evaluates it as an additional authorization check whenever a "
+                   "<code>CreateThing</code> or <code>UpdateThing</code> request includes <code>thingTags</code>. If "
+                   "the request does not include <code>thingTags</code>, the check is not performed.")
+
+
+def test_a_guide_paragraph_checking_a_tagging_action_for_one_member_alone_gives_each_operation_it_names():
+    built = f.build([], {SCOPED: guide("Control access to thing tags.", PERMISSION_ONLY)}.__getitem__, (SCOPED,))
+    sentence = ("svc:SetThingTags is a permission-only action. It is not a standalone API operation. Instead, the "
+                "service evaluates it as an additional authorization check whenever a CreateThing or UpdateThing "
+                "request includes thingTags. If the request does not include thingTags, the check is not performed.")
+    assert built["scopedTagging"] == [
+        {"operation": "svc:CreateThing", "action": "svc:SetThingTags", "member": "thingTags", "page": SCOPED,
+         "sentence": sentence},
+        {"operation": "svc:UpdateThing", "action": "svc:SetThingTags", "member": "thingTags", "page": SCOPED,
+         "sentence": sentence}]
+    assert SCOPED in built["_source"]["pages"]
+    with pytest.raises(ValueError, match="no longer says a tagging action is checked only for one member"):
+        f.build([], {SCOPED: guide(PERMISSION_ONLY.replace("permission-only", "standalone"))}.__getitem__, (SCOPED,))
+    with pytest.raises(ValueError, match="has no body"):
+        f.build([], {SCOPED: "<html></html>"}.__getitem__, (SCOPED,))
