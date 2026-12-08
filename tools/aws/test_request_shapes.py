@@ -334,6 +334,28 @@ def test_build_constraints_keeps_the_sensitive_mark_only_when_asked():
     assert "sensitive" not in asked["shapes"]["Kind"]
 
 
+def test_build_constraints_names_the_query_string_members_only_when_asked():
+    model = deepcopy(CONSTRAINED_MODEL)
+    model["shapes"]["PutRequest"]["members"]["kind"] = {"shape": "Kind", "location": "querystring"}
+
+    asked = r.build_constraints(model, ("Put", "Unused"), "botocore test", "tools/aws/regen_x_shapes.py", query=True)
+    default = r.build_constraints(model, ("Put", "Unused"), "botocore test", "tools/aws/regen_x_shapes.py")
+
+    # The URI member and the body members stay out, and so does an operation with no query string member.
+    assert asked["query"] == {"Put": ["kind"]}
+    assert asked["shapes"] == default["shapes"]
+    assert "query" not in default
+
+
+def test_build_constraints_refuses_a_query_string_member_sent_under_another_name():
+    model = deepcopy(CONSTRAINED_MODEL)
+    model["shapes"]["PutRequest"]["members"]["kind"] = {"shape": "Kind", "location": "querystring",
+                                                        "locationName": "k"}
+
+    with pytest.raises(ValueError, match="kind"):
+        r.build_constraints(model, ("Put",), "botocore test", "tools/aws/regen_x_shapes.py", query=True)
+
+
 def test_build_constraints_refuses_an_operation_the_model_does_not_name():
     # A misspelled name in a generator's OPERATIONS fails the generation rather than vendoring a
     # file quietly missing that operation, which --check would then call up to date.

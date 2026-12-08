@@ -106,6 +106,7 @@ import io.floci.aws.services.ec2.model.VpcPeeringConnectionStateReason;
 import io.floci.aws.services.ec2.model.VpcPeeringConnectionVpcInfo;
 import io.floci.aws.services.ec2.net.Cidr4;
 import io.floci.aws.services.ec2.net.VpcNetworkManager;
+import io.floci.aws.services.ec2.net.VpcRoutes;
 import io.floci.aws.services.ec2.portforward.Ec2PortForwardManager;
 import io.floci.aws.services.iam.IamPolicyEvaluator;
 import io.floci.aws.services.iam.IamService;
@@ -3481,16 +3482,38 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
         // them outside it lets a concurrent delete land in between, leaving an attachment that
         // names a gateway, VPC or subnet which no longer exists.
         synchronized (attachmentTopologyLock(region)) {
+            // SubnetIds is required on the request, and modify refuses to leave an attachment
+            // without any, so creation must not be a way to produce what modify forbids. AWS refuses every missing
+            // parameter first, naming them all (measured in us-east-1, the real call and its dry run alike).
+            List<String> missing = new ArrayList<>();
+            if (subnetIds == null || subnetIds.isEmpty()) {
+                missing.add("SubnetIds");
+            }
+            if (!isSet(transitGatewayId)) {
+                missing.add("TransitGatewayId");
+            }
+            if (!isSet(vpcId)) {
+                missing.add("VpcId");
+            }
+            if (missing.size() == 1) {
+                // AWS's wording for this call (AWS's emulator evaluation suite, tgwc-traj-vpc-attachment-to-absent-tgw).
+                throw new AwsException("MissingParameter", "The request must include the " + missing.get(0)
+                        + " parameter. Add the required parameter and retry the request.", 400);
+            }
+            if (!missing.isEmpty()) {
+                // AWS's wording, measured.
+                throw new AwsException("MissingParameter", "The request must include the following parameters: "
+                        + String.join(", ", missing) + ". Add the required parameters and retry the request.", 400);
+            }
+            // Then it looks the subnets up, before the gateway and the VPC, even a malformed gateway id, and a
+            // malformed subnet id is one that doesn't exist (measured as above).
+            for (String subnetId : subnetIds) {
+                requireSubnet(region, subnetId);
+            }
             // A consumer may attach its own VPC to a gateway shared through an accepted RAM share.
             // The gateway itself stays owner-only; see getRequiredTransitGateway.
             TransitGateway gateway = findTransitGatewayForRead(region, transitGatewayId);
             getRequiredVpc(region, vpcId);
-            // SubnetIds is required on the request, and modify refuses to leave an attachment
-            // without any, so creation must not be a way to produce what modify forbids.
-            if (subnetIds == null || subnetIds.isEmpty()) {
-                throw new AwsException("MissingParameter",
-                        "The request must contain the parameter SubnetIds.", 400);
-            }
             requireAttachableSubnets(region, vpcId, subnetIds, List.of());
             boolean alreadyAttached = liveVpcAttachments().stream()
                     .filter(existing -> region.equals(existing.getRegion()))
@@ -10470,6 +10493,34 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
         return findExternalInstance(accountId, region, instanceId);
     }
 
+    /**
+     * The running instance of {@code accountId}'s VPC {@code vpcId} in {@code region} whose container IMDS knows at
+     * {@code address} (any of its Docker attachments' addresses, as {@link Ec2MetadataServer} finds a client, and the
+     * VPC source of {@code ClientVpcs} with it), as it is stored now; empty for any other, and for an EKS cluster
+     * node's copy.
+     */
+    public Optional<Instance> instanceAt(String accountId, String region, String vpcId, String address) {
+        if (containerManager == null || accountId == null || region == null || vpcId == null || address == null) {
+            return Optional.empty();
+        }
+        return containerManager.instanceRegisteredAt(address)
+                .filter(registered -> accountId.equals(registered.getOwnerId()) && registered.getInstanceId() != null)
+                .flatMap(registered -> findInstanceForAccount(accountId, region, registered.getInstanceId()))
+                .filter(instance -> region.equals(instance.getRegion()) && vpcId.equals(instance.getVpcId())
+                        && !instance.isClusterNodeCopy() && instance.getState() != null
+                        && "running".equals(instance.getState().getName()));
+    }
+
+    /**
+     * The routes {@code instance}'s namespace holds from Floci: those its last program that succeeded reported it set
+     * from its subnet's table ({@link Ec2InstanceRoutes}); empty while it isn't running, or Floci programs no routes
+     * in instances.
+     */
+    public Optional<List<VpcRoutes.Entry>> programmedRoutesOf(Instance instance) {
+        return instanceRoutes == null || instance == null ? Optional.empty()
+                : instanceRoutes.programmedRoutesOf(instance);
+    }
+
     public Optional<Instance> getInstance(String region, String instanceId) {
         return instances.get(key(region, instanceId));
     }
@@ -11225,19 +11276,23 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
         }
     }
 
-    /** Refuses a name another image of the Region holds. Callers hold {@code imageRegistryLock}. */
+    /**
+     * Refuses a name another image of the Region holds, naming that image as AWS does. Callers hold
+     * {@code imageRegistryLock}.
+     */
     private void requireImageNameFree(String region, String name) {
-        boolean duplicateName = registeredImages.scan(k -> true).stream()
+        Optional<Image> holder = registeredImages.scan(k -> true).stream()
                 .filter(img -> region.equals(img.getRegion()))
                 // A deregistered AMI no longer holds its name: "If you have recently deregistered
                 // an AMI with the same name, allow enough time for the change to propagate"
                 // (InvalidAMIName.Duplicate). Floci has no propagation delay, so the name is free
                 // immediately -- which is what Packer's force_deregister then rebuild relies on.
                 .filter(img -> !DEREGISTERED_STATE.equals(img.getState()))
-                .anyMatch(img -> name.equals(img.getName()));
-        if (duplicateName) {
+                .filter(img -> name.equals(img.getName()))
+                .findFirst();
+        if (holder.isPresent()) {
             throw new AwsException("InvalidAMIName.Duplicate",
-                    "AMI name '" + name + "' is already in use.", 400);
+                    "AMI name " + name + " is already in use by AMI " + holder.get().getImageId(), 400);
         }
     }
 
@@ -13292,16 +13347,24 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
     }
 
     /**
-     * As above; with {@code dryRun} the gateway must exist, and the request is then answered with
-     * DryRunOperation, the gateway kept.
+     * As above. A gateway still attached to a VPC is refused with {@code DependencyViolation} until it is
+     * detached, as AWS refuses it, so no route keeps pointing at a gateway that is gone. With {@code dryRun}
+     * the gateway must exist and be detached, and the request is then answered with DryRunOperation, the
+     * gateway kept.
      */
     public void deleteInternetGateway(String region, String igwId, boolean dryRun) {
         ensureDefaultResources(region);
-        getRequiredInternetGateway(region, igwId);
-        if (dryRun) {
-            throw dryRunOperation();
+        synchronized (attachmentTopologyLock(region)) {
+            InternetGateway igw = getRequiredInternetGateway(region, igwId);
+            if (!igw.getAttachments().isEmpty()) {
+                throw new AwsException("DependencyViolation",
+                        "The internetGateway '" + igwId + "' has dependencies and cannot be deleted.", 400);
+            }
+            if (dryRun) {
+                throw dryRunOperation();
+            }
+            internetGateways.delete(key(region, igwId));
         }
-        internetGateways.delete(key(region, igwId));
     }
 
     public void attachInternetGateway(String region, String igwId, String vpcId) {
@@ -15027,6 +15090,12 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
                                                      String vpcId) {
         return peeringRouters == null ? Optional.empty()
                 : peeringRouters.address(vpcPeeringConnectionId, accountId, region, vpcId);
+    }
+
+    /** Whether the VPC peering connection {@code vpcPeeringConnectionId}, of any account, is active now. */
+    public boolean isVpcPeeringConnectionActive(String vpcPeeringConnectionId) {
+        return vpcPeeringConnectionId != null && allVpcPeeringConnections().stream()
+                .anyMatch(pcx -> vpcPeeringConnectionId.equals(pcx.getVpcPeeringConnectionId()) && isActive(pcx));
     }
 
     /**

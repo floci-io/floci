@@ -595,10 +595,10 @@ public final class RequestResources {
      * As {@link #created(String, ContainerRequestContext, String, String, String, Map)}, for a request whose tags need
      * the {@code tagging} action: a create whose action acts on no resource type, or on other types alone (Glue's
      * {@code CreateConnection}), tags the resource it makes ({@code makes}) where that action acts on the resource's
-     * type, as AWS checks a tagging action on the resource
-     * being tagged, and its tags go where the operation is checked otherwise (a Cloud Map namespace, whose
-     * {@code TagResource} acts on no type, on {@code *}); a null {@code tagging}, or one the table does not hold, acts
-     * on it.
+     * type, as AWS checks a tagging action on the resource being tagged; a resource it makes of a type the action does
+     * not take is tagged as the narrower type of it the action takes ({@link #taggedAs}), and its tags go where the
+     * operation is checked otherwise (a Cloud Map namespace, whose {@code TagResource} acts on no type, on {@code *});
+     * a null {@code tagging}, or one the table does not hold, acts on it.
      */
     public static List<String> created(String operation, String tagging, ContainerRequestContext ctx, String partition,
                                        String region, String accountId, Map<String, String> labels) {
@@ -628,7 +628,8 @@ public final class RequestResources {
         List<RequestResourceMembers.Created> creates = operation == null ? null : table.creates().get(operation);
         List<RequestResourceMembers.Resource> made = operation == null || creates != null ? List.of()
                 : serving.apply(table.operations().getOrDefault(operation, List.of())).stream()
-                        .filter(RequestResourceMembers.Resource::made).toList();
+                        .filter(RequestResourceMembers.Resource::made)
+                        .map(resource -> taggedAs(table, operation, tagging, resource)).toList();
         if (creates == null && made.isEmpty() && operation != null) {
             made = table.makes().getOrDefault(operation, List.of()).stream()
                     .filter(resource -> tagging == null || table.types().getOrDefault(tagging, resource.types())
@@ -659,6 +660,26 @@ public final class RequestResources {
             }
         }
         return List.copyOf(arns);
+    }
+
+    /**
+     * The resource a create makes as {@code tagging} takes it: itself where the action takes its type, or where no
+     * tagging action is asked about; otherwise as the one type the action takes whose format lies within its own
+     * ({@code narrowerFormats}), each variable that type adds left open. Batch's RegisterJobDefinition makes a
+     * {@code job-definition}, while {@code batch:TagResource} takes the {@code job-definition-revision} it registers,
+     * {@code job-definition/<name>:*}.
+     */
+    private static RequestResourceMembers.Resource taggedAs(RequestResourceMembers.Table table, String operation,
+                                                            String tagging, RequestResourceMembers.Resource resource) {
+        List<String> taken = tagging == null ? null : table.types().get(tagging);
+        String type = resource.types().getFirst();
+        if (taken == null || taken.contains(type)) {
+            return resource;
+        }
+        RequestResourceMembers.ArnFormat format = formats(table, operation).get(type);
+        List<String> narrower = format == null ? List.of()
+                : format.narrower().stream().filter(taken::contains).sorted().toList();
+        return narrower.size() == 1 ? resource.withTypes(narrower) : resource;
     }
 
     /**

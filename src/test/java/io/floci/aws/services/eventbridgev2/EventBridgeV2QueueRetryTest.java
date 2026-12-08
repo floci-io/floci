@@ -33,6 +33,7 @@ import java.time.Instant;
 import java.time.ZoneId;
 import java.time.ZoneOffset;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -93,6 +94,7 @@ class EventBridgeV2QueueRetryTest {
     private volatile boolean targetExists = true;
     private volatile CountDownLatch sendEntered;
     private volatile CountDownLatch sendRelease;
+    private volatile Duration firstSend = Duration.ZERO;
     private String targetName = "target";
     private String deadLetterName = "dead";
     private SubscriberV2 waitingSubscriber;
@@ -346,6 +348,18 @@ class EventBridgeV2QueueRetryTest {
                 Duration.ofSeconds(32)), waits);
         assertEquals("MaximumEventAgeInSeconds", record(0).path("exhaustedRetryCondition").asString());
         assertEquals(4, record(0).path("retryAttempts").asInt());
+    }
+
+    @Test
+    void fifo_theFirstAttemptCountsTowardsTheEventAge() {
+        firstSend = Duration.ofSeconds(40);
+        create("FIFO", "{\"DelaySeconds\":\"9999\"}", "{\"MaxRetryAttempts\":185,\"MaxEventAgeInSeconds\":60}", null);
+
+        put(entry("one", ""));
+
+        awaitDeadLetters(1);
+        assertEquals("MaximumEventAgeInSeconds", record(0).path("exhaustedRetryCondition").asString());
+        assertEquals(3, record(0).path("retryAttempts").asInt());
     }
 
     @Test
@@ -730,7 +744,7 @@ class EventBridgeV2QueueRetryTest {
     }
 
     @Test
-    void fifo_aRetryEvaluatesTheBodyBeforeTheWaitAndTheParametersAfterIt() {
+    void fifo_aRetryEvaluatesTheBodyAndTheParametersAfterTheWait() {
         long start = Instant.parse(INGESTED).toEpochMilli();
         transformer = jsonata("{% $string($millis()) %}");
         refusedMarkers.add("bytes13");
@@ -744,9 +758,30 @@ class EventBridgeV2QueueRetryTest {
         gate.countDown();
 
         await().atMost(10, TimeUnit.SECONDS).untilAsserted(() -> assertEquals(1, delivered.size()));
-        assertEquals(String.valueOf(start), delivered.get(0).body());
+        assertEquals(String.valueOf(start + 500), delivered.get(0).body());
         assertEquals(String.valueOf(start + 500), delivered.get(0).attributes().get("at").getStringValue());
         verify(jsonata, times(4)).evaluateEvents(any(), any(), any());
+    }
+
+    @Test
+    void fifo_deleteSubscriberWhileARetryIsEvaluated_sendsNothingMore() {
+        transformer = jsonata("{% $string($events.Data) %}");
+        refusedMarkers.add("one");
+        gate = new CountDownLatch(1);
+        SubscriberV2 subscriber = subscribe("FIFO", "{\"MaxRetryAttempts\":1}");
+        put(entry("one", ""));
+        await().atMost(10, TimeUnit.SECONDS).untilAsserted(() -> assertEquals(1, sleeping.get()));
+        OrderedQueue<EventBridgeV2Delivery.Batch> queue = service.waitingInvocations(subscriber.getArn());
+        doAnswer(call -> {
+            service.deleteSubscriber(subscriber.getArn(), REGION);
+            return call.callRealMethod();
+        }).when(jsonata).evaluateEvents(any(), any(), any());
+
+        gate.countDown();
+        queue.drain(batch -> { });
+
+        assertTrue(queue.isClosed());
+        assertEquals(List.of("attempt one"), timeline);
     }
 
     @Test
@@ -765,7 +800,7 @@ class EventBridgeV2QueueRetryTest {
 
         await().atMost(10, TimeUnit.SECONDS).untilAsserted(() -> assertEquals(4, delivered.size()));
         assertEquals(List.of("one", "two", "three", "four"), deliveredMarkers());
-        assertEquals(List.of(start, start, start + 500, start + 500),
+        assertEquals(Collections.nCopies(4, start + 500),
                 delivered.stream().map(sent -> json(sent.body()).path("t").asLong()).toList());
     }
 
@@ -983,7 +1018,9 @@ class EventBridgeV2QueueRetryTest {
             timeline.add("dead-letter");
             return null;
         }
-        targetCalls.incrementAndGet();
+        if (targetCalls.incrementAndGet() == 1) {
+            clock.advance(firstSend);
+        }
         String marker = marker(sent.body());
         timeline.add("attempt " + marker);
         CountDownLatch release = sendRelease;

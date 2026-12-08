@@ -477,30 +477,66 @@ def test_a_label_its_controller_lets_span_slashes_keeps_the_models_one_segment()
 PAGE = "https://docs.aws.amazon.com/glue/latest/dg/iceberg-rest-apis.html"
 SPEC = "https://github.com/apache/iceberg/blob/apache-iceberg-1.6.1/open-api/rest-catalog-open-api.yaml"
 RAW = "https://raw.githubusercontent.com/apache/iceberg/apache-iceberg-1.6.1/open-api/rest-catalog-open-api.yaml"
-DEFINITION_LINES = [
-    "paths:",                                          # 1
-    "  /v1/config:",                                   # 2
-    "    get:",                                        # 3
-    "      operationId: getConfig",                    # 4
-    "  /v1/{prefix}/namespaces:",                      # 5
-    "    parameters:",                                 # 6
-    "      - $ref: '#/components/parameters/prefix'",  # 7
-    "    get:",                                        # 8
-    "      operationId: listNamespaces",               # 9
-    "  /v1/{prefix}/namespaces/{namespace}:",          # 10
-    "    get:",                                        # 11
-    "      operationId: loadNamespaceMetadata",        # 12
-    "    delete:",                                     # 13
-    "      operationId: dropNamespace",                # 14
-    "  /v1/{prefix}/namespaces/{namespace}/tables:",   # 15
-    "    post:",                                       # 16
-    "      operationId: createTable",                  # 17
-    "  /v1/{prefix}/namespaces/{namespace}/tables/{table}:",  # 18
-    "    get:",                                        # 19
-    "      operationId: loadTable",                    # 20
-    "    head:",                                       # 21
-    "      operationId: tableExists",                  # 22
+FORBIDDEN = ["      responses:", "        403:", "          $ref: '#/components/responses/ForbiddenResponse'"]
+COMPONENTS = [
+    "components:",
+    "  responses:",
+    "    ForbiddenResponse:",
+    "      description: Forbidden. Authenticated user does not have the necessary permissions.",
+    "      content:",
+    "        application/json:",
+    "          schema:",
+    "            $ref: '#/components/schemas/IcebergErrorResponse'",
+    "  schemas:",
+    "    ErrorModel:",
+    "      type: object",
+    "      required:",
+    "        - message",
+    "        - type",
+    "        - code",
+    "    IcebergErrorResponse:",
+    "      type: object",
+    "      required:",
+    "        - error",
+    "      properties:",
+    "        error:",
+    "          $ref: '#/components/schemas/ErrorModel'",
 ]
+DEFINITION_LINES = [
+    "paths:",
+    "  /v1/config:",
+    "    get:",
+    "      operationId: getConfig",
+    *FORBIDDEN,
+    "  /v1/{prefix}/namespaces:",
+    "    parameters:",
+    "      - $ref: '#/components/parameters/prefix'",
+    "    get:",
+    "      operationId: listNamespaces",
+    *FORBIDDEN,
+    "  /v1/{prefix}/namespaces/{namespace}:",
+    "    get:",
+    "      operationId: loadNamespaceMetadata",
+    *FORBIDDEN,
+    "    delete:",
+    "      operationId: dropNamespace",
+    *FORBIDDEN,
+    "  /v1/{prefix}/namespaces/{namespace}/tables:",
+    "    post:",
+    "      operationId: createTable",
+    *FORBIDDEN,
+    "  /v1/{prefix}/namespaces/{namespace}/tables/{table}:",
+    "    get:",
+    "      operationId: loadTable",
+    *FORBIDDEN,
+    "    head:",
+    "      operationId: tableExists",
+    *FORBIDDEN,
+    *COMPONENTS,
+]
+# The line of each operation's method key, the line its definition link anchors.
+LINE = {line.split(": ", 1)[1]: number - 1 for number, line in enumerate(DEFINITION_LINES, 1)
+        if line.startswith("      operationId: ")}
 
 
 def operation_table(name: str, kind: str, path: str, action: str, event: str, line: int,
@@ -519,23 +555,23 @@ def page(*tables: str) -> str:
 
 ICEBERG = "Iceberg REST Catalog API"
 SERVED = page(
-    operation_table("GetConfig", ICEBERG, "GET /iceberg/v1/config", "glue:GetCatalog", "glue:GetCatalog", 3),
+    operation_table("GetConfig", ICEBERG, "GET /iceberg/v1/config", "glue:GetCatalog", "glue:GetCatalog", LINE["getConfig"]),
     operation_table("ListNamespaces", ICEBERG, "GET/iceberg/v1/catalogs/{catalog}/namespaces", "glue:GetDatabase",
-                    "glue:GetDatabase", 8),
+                    "glue:GetDatabase", LINE["listNamespaces"]),
     operation_table("LoadNamespaceMetadata", ICEBERG, "GET/iceberg/v1/catalogs/{catalog}/namespaces/{ns}",
-                    "glue:GetDatabase", "glue:GetDatabase", 11),
+                    "glue:GetDatabase", "glue:GetDatabase", LINE["loadNamespaceMetadata"]),
     operation_table("DeleteNamespace", ICEBERG, "DELETE/iceberg/v1/catalogs/{catalog}/namespces/{ns}",
-                    "glue:DeleteDatabase", "glue:DeleteDatabase", 13),
+                    "glue:DeleteDatabase", "glue:DeleteDatabase", LINE["dropNamespace"]),
     operation_table("CreateTable", ICEBERG, "GET /iceberg/v1/catalogs/{catalog}/namespaces/{ns}/tables",
-                    "glue:CreateTable", "glue:CreateTable", 16),
+                    "glue:CreateTable", "glue:CreateTable", LINE["createTable"]),
     operation_table("CreateTable", "AWS Glue extensions API",
                     "POST/extensions/v1/catalogs/{catalog}/namespaces/{ns}/tables", "glue:CreateTable",
                     "glue:CreateTable", 107,
                     "https://github.com/awslabs/glue-extensions-for-iceberg/blob/main/glue-extensions-api.yaml"),
     operation_table("LoadTable", ICEBERG, "GET /iceberg/v1/catalogs/{catalog}/namespaces/{ns}/tables/{table}",
-                    "glue:GetTable", "glue:GetTable", 19),
+                    "glue:GetTable", "glue:GetTable", LINE["loadTable"]),
     operation_table("TableExists", ICEBERG, "HEAD/iceberg/v1/catalogs/{catalog}/namespaces/{ns}/tables/{table}",
-                    "glue:GetTable", "glue:GetTable", 21),
+                    "glue:GetTable", "glue:GetTable", LINE["tableExists"]),
 )
 GLUE = {"page": PAGE, "type": ICEBERG}
 
@@ -573,11 +609,35 @@ def test_a_documented_endpoint_takes_each_rows_route_from_the_definition_it_link
         "CreateTable: the page gives GET /iceberg/v1/catalogs/{catalog}/namespaces/{ns}/tables, its definition "
         "POST /v1/{prefix}/namespaces/{namespace}/tables",
     ]
+    # A refused request is answered as the definition answers a 403: its ErrorModel, wrapped in `error`.
+    assert model["documented"]["accessDenied"] == {"status": 403, "response": "ForbiddenResponse",
+                                                   "errorWrapperMember": "error"}
+
+
+def test_a_documented_endpoint_whose_operations_answer_a_403_otherwise_or_not_at_all_is_refused():
+    definition = "\n".join(DEFINITION_LINES)
+    # An operation the page serves that answers no 403 leaves a refusal of it unanswered.
+    unanswered = definition.replace("      operationId: tableExists\n" + "\n".join(FORBIDDEN),
+                                    "      operationId: tableExists")
+    with pytest.raises(SystemExit, match="answers no 403"):
+        r.build_documented(GLUE, fetcher({PAGE: SERVED, RAW: unanswered}))
+    # Two responses for one refusal give it no one shape.
+    other = definition.replace("      operationId: tableExists\n" + "\n".join(FORBIDDEN),
+                               "      operationId: tableExists\n" + "\n".join(FORBIDDEN).replace(
+                                   "ForbiddenResponse", "OtherForbiddenResponse")).replace(
+        "  schemas:", "\n".join(COMPONENTS[2:8]).replace("ForbiddenResponse", "OtherForbiddenResponse")
+        + "\n  schemas:")
+    with pytest.raises(SystemExit, match="more than one response"):
+        r.build_documented(GLUE, fetcher({PAGE: SERVED, RAW: other}))
+    # A wrapper whose error lacks a member a refusal fills is not the specification's ErrorModel.
+    untyped = definition.replace("        - type\n", "")
+    with pytest.raises(SystemExit, match="does not wrap an error requiring message, type, code"):
+        r.build_documented(GLUE, fetcher({PAGE: SERVED, RAW: untyped}))
 
 
 def test_a_row_whose_iam_action_is_not_its_cloudtrail_event_is_refused():
     served = page(operation_table("ListNamespaces", ICEBERG, "GET/iceberg/v1/catalogs/{catalog}/namespaces",
-                                  "glue:GetDatabases", "glue:GetDatabase", 8))
+                                  "glue:GetDatabases", "glue:GetDatabase", LINE["listNamespaces"]))
     with pytest.raises(SystemExit, match="is not its CloudTrail event"):
         r.build_documented(GLUE, fetcher({PAGE: served, RAW: "\n".join(DEFINITION_LINES)}))
 
@@ -588,16 +648,16 @@ def test_a_documented_endpoint_is_authorized_under_the_one_namespace_its_rows_ia
     assert documented["credentialScope"] == "glue"
     # Rows giving actions of two namespaces name no one scope, and are refused.
     served = page(operation_table("GetConfig", ICEBERG, "GET /iceberg/v1/config", "glue:GetCatalog",
-                                  "glue:GetCatalog", 3),
+                                  "glue:GetCatalog", LINE["getConfig"]),
                   operation_table("ListNamespaces", ICEBERG, "GET/iceberg/v1/catalogs/{catalog}/namespaces",
-                                  "lakeformation:GetDatabase", "lakeformation:GetDatabase", 8))
+                                  "lakeformation:GetDatabase", "lakeformation:GetDatabase", LINE["listNamespaces"]))
     with pytest.raises(SystemExit, match="IAM actions of more than one namespace"):
         r.build_documented(GLUE, fetcher({PAGE: served, RAW: "\n".join(DEFINITION_LINES)}))
 
 
 def test_a_link_that_anchors_no_method_or_a_page_with_no_row_of_the_type_is_refused():
     served = page(operation_table("ListNamespaces", ICEBERG, "GET/iceberg/v1/catalogs/{catalog}/namespaces",
-                                  "glue:GetDatabase", "glue:GetDatabase", 9))
+                                  "glue:GetDatabase", "glue:GetDatabase", LINE["listNamespaces"] + 1))
     with pytest.raises(SystemExit, match="does not anchor an operation's method"):
         r.build_documented(GLUE, fetcher({PAGE: served, RAW: "\n".join(DEFINITION_LINES)}))
     with pytest.raises(SystemExit, match="documents no operation"):
@@ -630,7 +690,7 @@ def test_check_carries_the_documented_routes_over_and_verify_compares_them_with_
     assert r.verify_documented(vendored, fetcher({PAGE: moved, RAW: "\n".join(DEFINITION_LINES)})) == 1
     fewer = SERVED.replace(
         operation_table("TableExists", ICEBERG, "HEAD/iceberg/v1/catalogs/{catalog}/namespaces/{ns}/tables/{table}",
-                        "glue:GetTable", "glue:GetTable", 21), "")
+                        "glue:GetTable", "glue:GetTable", LINE["tableExists"]), "")
     assert r.verify_documented(vendored, fetcher({PAGE: fewer, RAW: "\n".join(DEFINITION_LINES)})) == 1
 
 

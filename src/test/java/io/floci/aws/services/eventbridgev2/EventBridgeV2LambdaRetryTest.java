@@ -19,6 +19,9 @@ import io.floci.aws.testing.ManualClock;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.invocation.InvocationOnMock;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
@@ -32,7 +35,6 @@ import java.util.ArrayList;
 import java.util.Iterator;
 import java.util.List;
 import java.util.Map;
-import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.CountDownLatch;
@@ -86,6 +88,7 @@ class EventBridgeV2LambdaRetryTest {
     private final AtomicInteger sendAttempts = new AtomicInteger();
     private final AtomicInteger cancelledWaits = new AtomicInteger();
     private String transformer;
+    private String batchConfiguration;
     private volatile CountDownLatch gate = new CountDownLatch(0);
     private volatile IntFunction<InvokeResult> outcome = attempt -> OK;
     private volatile boolean failFirstSend;
@@ -275,10 +278,10 @@ class EventBridgeV2LambdaRetryTest {
 
         put(entry("a", null), badEntry(), entry("c", null), entry("d", null));
 
-        List<String> expected = List.of("invoke a,bad,c,d", "wait 500", "invoke a,bad,c,d", "wait 2000", "invoke a",
-                "wait 8000", "invoke a", "dead-letter COMPUTE_EXECUTION_ERROR 1 3", "wait 8000",
-                "dead-letter INPUT_TRANSFORMATION_FAILURE 1 3", "invoke c,d", "wait 8000", "invoke c,d",
-                "dead-letter COMPUTE_EXECUTION_ERROR 2 3");
+        List<String> expected = List.of("invoke a,bad,c,d", "wait 500", "invoke a", "wait 2000", "invoke a",
+                "wait 8000", "invoke a", "dead-letter COMPUTE_EXECUTION_ERROR 1 3", "wait 2000", "wait 8000",
+                "dead-letter INPUT_TRANSFORMATION_FAILURE 1 3", "invoke c,d", "wait 2000", "invoke c,d", "wait 8000",
+                "invoke c,d", "dead-letter COMPUTE_EXECUTION_ERROR 2 3");
         await().atMost(10, TimeUnit.SECONDS).untilAsserted(() -> assertEquals(expected, trace));
     }
 
@@ -296,30 +299,133 @@ class EventBridgeV2LambdaRetryTest {
         await().atMost(10, TimeUnit.SECONDS).untilAsserted(() -> assertEquals(expected, trace));
     }
 
-    @Test
-    void fifo_aRetrySendsThePayloadEvaluatedBeforeTheWait() {
-        transformer = jsonata("{% {'t': $millis()} %}");
-        outcome = attempt -> attempt == 1 ? FUNCTION_ERROR : OK;
-        subscribe("FIFO", "{\"MaxRetryAttempts\":2}", true, null);
-
-        put(entry("one", null));
-
-        await().atMost(10, TimeUnit.SECONDS).untilAsserted(() -> assertEquals(2, payloads.size()));
-        assertEquals("[{\"t\":" + START + "}]", payloads.get(0));
-        assertEquals(payloads.get(0), payloads.get(1));
-    }
-
-    @Test
-    void retry_sendsAPayloadThatIsEvaluatedAgainAfterAFunctionError() {
+    @ParameterizedTest
+    @ValueSource(strings = {"FIFO", "UNORDERED"})
+    void retry_sendsAPayloadThatIsEvaluatedAgainAfterAFunctionError(String type) {
         transformer = jsonata("{% {'t': $millis()} %}");
         outcome = attempt -> FUNCTION_ERROR;
-        subscribe(null, "{\"MaxRetryAttempts\":2}", true, null);
+        subscribe(type, "{\"MaxRetryAttempts\":2}", true, null);
 
         put(entry("one", null));
 
         awaitSent(1);
-        assertEquals(3, payloads.size());
-        assertEquals(3, Set.copyOf(payloads).size());
+        assertEquals(List.of("[{\"t\":" + START + "}]", "[{\"t\":" + (START + 500) + "}]",
+                "[{\"t\":" + (START + 2500) + "}]"), payloads);
+    }
+
+    @Test
+    void fifo_aFailedEventThatRecoversOnALaterRetry_joinsItsBatchAgain() {
+        transformer = failingWhen(failing("bad", START + 500, START + 2500));
+        outcome = attempt -> FUNCTION_ERROR;
+        subscribe("FIFO", "{\"MaxRetryAttempts\":3}", true, null);
+
+        put(entry("a", null), badEntry(), entry("c", null));
+
+        List<String> expected = List.of("invoke a,bad,c", "wait 500", "invoke a", "wait 2000", "invoke a,bad,c",
+                "wait 8000", "invoke a,bad,c", "dead-letter COMPUTE_EXECUTION_ERROR 3 3");
+        await().atMost(10, TimeUnit.SECONDS).untilAsserted(() -> assertEquals(expected, trace));
+    }
+
+    @Test
+    void fifo_theEventsLeftOutOnARetry_goOnFromTheRetriesOfTheirFirstEventWhenTheBatchShrinks() {
+        transformer = failingWhen(failing("b2", START + 500, START + 13000),
+                failing("b1", START + 2500, START + 13000));
+        outcome = attempt -> FUNCTION_ERROR;
+        subscribe("FIFO", "{\"MaxRetryAttempts\":3}", true, null);
+
+        put(entry("a", null), entry("b1", null), entry("b2", null), entry("d", null));
+
+        List<String> expected = List.of("invoke a,b1,b2,d", "wait 500", "invoke a,b1", "wait 2000", "invoke a",
+                "wait 8000", "invoke a", "dead-letter COMPUTE_EXECUTION_ERROR 1 3", "wait 8000", "invoke b1,b2,d",
+                "dead-letter COMPUTE_EXECUTION_ERROR 3 3");
+        await().atMost(10, TimeUnit.SECONDS).untilAsserted(() -> assertEquals(expected, trace));
+    }
+
+    @Test
+    void fifo_theEventsLeftOutOnARetry_goOnFromTheRetriesOfTheirFirstEventWhenTheBatchGrows() {
+        transformer = failingWhen(failing("b1", START + 500, START + 2500),
+                failing("b2", START + 500, START + 13000));
+        outcome = attempt -> FUNCTION_ERROR;
+        subscribe("FIFO", "{\"MaxRetryAttempts\":3}", true, null);
+
+        put(entry("a", null), entry("b1", null), entry("b2", null), entry("d", null));
+
+        List<String> expected = List.of("invoke a,b1,b2,d", "wait 500", "invoke a", "wait 2000", "invoke a,b1",
+                "wait 8000", "invoke a,b1", "dead-letter COMPUTE_EXECUTION_ERROR 2 3", "wait 2000", "wait 8000",
+                "invoke b2,d", "dead-letter COMPUTE_EXECUTION_ERROR 2 3");
+        await().atMost(10, TimeUnit.SECONDS).untilAsserted(() -> assertEquals(expected, trace));
+    }
+
+    @Test
+    void fifo_theEventsLeftOutOnARetry_goOnAtOnceWhenTheEventsBeforeThemAreDelivered() {
+        transformer = failingWhen(failing("bad", START + 500, START + 600));
+        outcome = attempt -> {
+            if (attempt == 1) {
+                return FUNCTION_ERROR;
+            }
+            clock.advance(Duration.ofMillis(100));
+            return OK;
+        };
+        subscribe("FIFO", "{\"MaxRetryAttempts\":3}", true, null);
+
+        put(entry("a", null), badEntry(), entry("c", null));
+
+        List<String> expected = List.of("invoke a,bad,c", "wait 500", "invoke a", "invoke bad,c");
+        await().atMost(10, TimeUnit.SECONDS).untilAsserted(() -> assertEquals(expected, trace));
+    }
+
+    @ParameterizedTest
+    @CsvSource({"FIFO,4", "UNORDERED,3"})
+    void eventAge_countsFromTheFirstAttemptOfAFifoBatchAndFromIngestionOtherwise(String type, int retryAttempts) {
+        outcome = attempt -> {
+            if (attempt == 1) {
+                clock.advance(Duration.ofSeconds(40));
+                return OK;
+            }
+            return FUNCTION_ERROR;
+        };
+        batchConfiguration = "{\"MaxBatchSize\":1}";
+        subscribe(type, "{\"MaxRetryAttempts\":185,\"MaxEventAgeInSeconds\":60}", true, null);
+
+        put(entry("a", null), entry("b", null));
+
+        awaitSent(1);
+        JsonNode record = json(sent.get(0).body());
+        assertEquals("MaximumEventAgeInSeconds", record.path("exhaustedRetryCondition").asString());
+        assertEquals(retryAttempts, record.path("retryAttempts").asInt());
+    }
+
+    @Test
+    void fifo_theEventsLeftOutOnARetry_areTriedOnceAfterTheEventAgeRanOut() {
+        transformer = failingWhen(failing("bad", START + 500, START + 60_000));
+        outcome = attempt -> {
+            if (attempt <= 3) {
+                clock.advance(Duration.ofSeconds(25));
+            }
+            return FUNCTION_ERROR;
+        };
+        subscribe("FIFO", "{\"MaxRetryAttempts\":185,\"MaxEventAgeInSeconds\":60}", true, null);
+
+        put(entry("a", null), badEntry(), entry("c", null));
+
+        List<String> expected = List.of("invoke a,bad,c", "wait 500", "invoke a", "wait 2000", "invoke a",
+                "dead-letter COMPUTE_EXECUTION_ERROR 1 2", "invoke bad,c", "dead-letter COMPUTE_EXECUTION_ERROR 2 1");
+        await().atMost(10, TimeUnit.SECONDS).untilAsserted(() -> assertEquals(expected, trace));
+    }
+
+    @Test
+    void fifo_theEventsLeftOutOnARetry_keepTheEventAgeOfTheWholeBatch() {
+        transformer = badFrom(START + 500);
+        outcome = attempt -> FUNCTION_ERROR;
+        subscribe("FIFO", "{\"MaxRetryAttempts\":185,\"MaxEventAgeInSeconds\":60}", true, null);
+
+        put(entry("a", null), badEntry(), entry("c", null));
+
+        awaitSent(3);
+        assertEquals(List.of(4, 3, 2),
+                sent.stream().map(message -> json(message.body()).path("retryAttempts").asInt()).toList());
+        assertEquals(List.of("MaximumEventAgeInSeconds"), sent.stream()
+                .map(message -> json(message.body()).path("exhaustedRetryCondition").asString()).distinct().toList());
     }
 
     @Test
@@ -892,6 +998,9 @@ class EventBridgeV2LambdaRetryTest {
         if (lambdaParameters != null) {
             invoke.set("LambdaParameters", json(lambdaParameters));
         }
+        if (batchConfiguration != null) {
+            request.set("BatchConfiguration", json(batchConfiguration));
+        }
         if (retryPolicy != null) {
             request.set("RetryPolicy", json(retryPolicy));
         }
@@ -937,8 +1046,15 @@ class EventBridgeV2LambdaRetryTest {
     }
 
     private static String badFrom(long millis) {
-        return jsonata("{% $events.Data.detail.bad and $millis() >= " + millis
-                + " ? $error('boom') : $string($events.Data) %}");
+        return failingWhen("$events.Data.detail.bad and $millis() >= " + millis);
+    }
+
+    private static String failing(String marker, long from, long until) {
+        return "($events.Data.detail.n = '" + marker + "' and $millis() >= " + from + " and $millis() < " + until + ")";
+    }
+
+    private static String failingWhen(String... conditions) {
+        return jsonata("{% " + String.join(" or ", conditions) + " ? $error('boom') : $string($events.Data) %}");
     }
 
     private Sent sentWith(String errorCode) {

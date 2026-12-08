@@ -230,17 +230,20 @@ final class IamRestRoutes {
     private final Map<String, Integer> accessDeniedStatuses;
     /** The credential scopes a documented model routes. */
     private final Set<String> documentedScopes;
+    /** How each documented model that gives one refuses a request its routes take, by model. */
+    private final Map<String, DocumentedAccessDenied> documentedRefusals;
     /** Each botocore model's API version, by model. */
     private final Map<String, String> apiVersions;
     /** Each botocore model's credential scope, the signing name AWS signs its requests with, by model. */
     private final Map<String, String> modelScopes;
 
     private IamRestRoutes(Map<String, Map<String, List<Route>>> routes, Map<String, Integer> accessDeniedStatuses,
-                          Set<String> documentedScopes, Map<String, String> apiVersions,
-                          Map<String, String> modelScopes) {
+                          Set<String> documentedScopes, Map<String, DocumentedAccessDenied> documentedRefusals,
+                          Map<String, String> apiVersions, Map<String, String> modelScopes) {
         this.routes = routes;
         this.accessDeniedStatuses = accessDeniedStatuses;
         this.documentedScopes = documentedScopes;
+        this.documentedRefusals = documentedRefusals;
         this.apiVersions = apiVersions;
         this.modelScopes = modelScopes;
     }
@@ -413,6 +416,11 @@ final class IamRestRoutes {
         return documentedScopes.contains(scope);
     }
 
+    /** How the documented model refuses a request its routes take; empty when its block gives no refusal. */
+    Optional<DocumentedAccessDenied> documentedAccessDenied(String model) {
+        return Optional.ofNullable(documentedRefusals.get(model));
+    }
+
     /**
      * Whether a route of the credential scope, of any method, takes the path and query: the path is one of its
      * model's, whatever method a request sends to it.
@@ -436,6 +444,7 @@ final class IamRestRoutes {
         Map<String, Map<String, List<Route>>> routes = new HashMap<>();
         Map<String, Integer> denialStatuses = new HashMap<>();
         Set<String> documentedScopes = new HashSet<>();
+        Map<String, DocumentedAccessDenied> documentedRefusals = new HashMap<>();
         Map<String, String> apiVersions = new HashMap<>();
         Map<String, String> modelScopes = new HashMap<>();
         models.properties().forEach(model -> {
@@ -471,6 +480,10 @@ final class IamRestRoutes {
             boolean documented = documentation.isObject();
             if (documented) {
                 documentedScopes.add(scope);
+                JsonNode refusal = documentation.path("accessDenied");
+                if (!refusal.isMissingNode()) {
+                    documentedRefusals.put(model.getKey(), documentedAccessDenied(model.getKey(), refusal));
+                }
             }
             operations.properties().forEach(operation -> {
                 String method = JsonNodes.asText(operation.getValue().path("method"), "");
@@ -521,7 +534,18 @@ final class IamRestRoutes {
             copied.put(scope, Map.copyOf(methods));
         });
         return new IamRestRoutes(Map.copyOf(copied), Map.copyOf(denialStatuses), Set.copyOf(documentedScopes),
-                Map.copyOf(apiVersions), Map.copyOf(modelScopes));
+                Map.copyOf(documentedRefusals), Map.copyOf(apiVersions), Map.copyOf(modelScopes));
+    }
+
+    private static DocumentedAccessDenied documentedAccessDenied(String model, JsonNode refusal) {
+        JsonNode status = refusal.path("status");
+        JsonNode errorWrapperMember = refusal.path("errorWrapperMember");
+        if (!status.isIntegralNumber() || !JsonNodes.canConvertToInt(status) || JsonNodes.asInt(status, 0) < 400
+                || JsonNodes.asInt(status, 0) > 599 || !errorWrapperMember.isString()
+                || JsonNodes.asText(errorWrapperMember, "").isEmpty()) {
+            throw new IllegalStateException(RESOURCE_NAME + " gives model " + model + " an invalid documented refusal");
+        }
+        return new DocumentedAccessDenied(JsonNodes.asInt(status, 0), JsonNodes.asText(errorWrapperMember));
     }
 
     /** The strings of a JSON array, none when it is missing. */

@@ -64,11 +64,12 @@ def corrections(monkeypatch, tmp_path):
 
 def descriptions(monkeypatch, tmp_path, members: dict[tuple[str, str], bool] | None = None,
                  tagging: dict[str, tuple[str, list[str]]] | None = None, requests: list[dict] | None = None,
-                 keys: dict[tuple[str, str], bool] | None = None):
+                 keys: dict[tuple[str, str], bool] | None = None, scoped: dict[str, tuple[str, str]] | None = None):
     """What the API reference says of tag members, as fetch_tag_member_descriptions writes it: `members` gives an
     operation's parameter whether it holds the tags of what the operation makes, `tagging` an operation the parameter
     and the tagging actions its tags need either of, `keys` an operation's list of strings whether it lists the keys of
-    the tags it removes, and `requests` the members asked about, those three by default."""
+    the tags it removes, and `requests` the members asked about, those three by default. `scoped` gives an operation
+    the tagging action a guide says is checked for one member alone, and that member."""
     members, tagging, keys = members or {}, tagging or {}, keys or {}
     asked = [{"operation": operation, "parameter": parameter, "question": "attaches"}
              for operation, parameter in members]
@@ -84,7 +85,9 @@ def descriptions(monkeypatch, tmp_path, members: dict[tuple[str, str], bool] | N
         "keys": [{"operation": operation, "parameter": parameter, "keys": value}
                  for (operation, parameter), value in keys.items()],
         "tagging": [{"operation": operation, "parameter": parameter, "eitherOf": list(actions)}
-                    for operation, (parameter, actions) in tagging.items()]}), encoding="utf-8")
+                    for operation, (parameter, actions) in tagging.items()],
+        "scopedTagging": [{"operation": operation, "action": action, "member": member}
+                          for operation, (action, member) in (scoped or {}).items()]}), encoding="utf-8")
     monkeypatch.setattr(r, "TAG_MEMBER_DESCRIPTIONS", path)
 
 
@@ -635,6 +638,80 @@ def test_a_client_served_over_query_its_model_no_longer_speaks_takes_the_names_o
     # A model speaking Query names its members itself.
     spoken = {"svc": model({"CreateThing": "In"}, {"In": structure(tags="TagMap"), **TAG_SHAPES}, protocol="query")}
     assert r.entry_for("svc:CreateThing", upstream("svc:TagResource"), spoken)["tags"] == [{"member": "tags{}"}]
+
+
+def scoped_models() -> dict[str, dict]:
+    """A model of svc:CreateThing carrying the thing's own tags and, in its Settings, the tags of what it runs on."""
+    return {"svc": model({"CreateThing": "In", "UpdateThing": "Update"}, {
+        "In": structure(Name="String", Settings="Settings", tags="TagMap"),
+        "Update": structure(Name="String", Settings="Settings"),
+        "Settings": structure(Size="String", hostTags="TagMap", Inner="Settings"), **TAG_SHAPES})}
+
+
+def test_a_tagging_action_checked_for_one_member_alone_reads_it_wherever_it_sits(corrections, tmp_path):
+    # As AWS Batch checks batch:SetCapacityTags for a compute environment's computeResources.capacityTags.
+    with pytest.raises(ValueError, match="needs some of"):
+        r.entry_for("svc:CreateThing", upstream("svc:SetHostTags", "svc:TagResource", request_tags=True),
+                    scoped_models())
+    descriptions(corrections, tmp_path, scoped={"svc:CreateThing": ("svc:SetHostTags", "hostTags"),
+                                                "svc:UpdateThing": ("svc:SetHostTags", "hostTags")})
+    assert r.entry_for("svc:CreateThing", upstream("svc:SetHostTags", "svc:TagResource", request_tags=True),
+                       scoped_models()) == {
+        "tagging": ["svc:TagResource"], "requestTags": True,
+        "tags": [{"member": "Settings.hostTags{}", "tagging": ["svc:SetHostTags"]}, {"member": "tags{}"}]}
+    # An update carrying no other tags needs no tagging action beside it.
+    assert r.entry_for("svc:UpdateThing", upstream("svc:SetHostTags"), scoped_models()) == {
+        "tagging": [], "tags": [{"member": "Settings.hostTags{}", "tagging": ["svc:SetHostTags"]}]}
+    # The action alone is asked about no more as one of several.
+    assert r.requests_for({"svc:CreateThing": ["svc:SetHostTags", "svc:TagResource"]}, {"svc": ["svc"]},
+                          write_scoped(tmp_path)) == []
+
+
+def write_scoped(tmp_path):
+    root = tmp_path / "models"
+    write_models(root, scoped_models())
+    return root
+
+
+def test_a_member_a_tagging_action_is_checked_for_alone_is_found_or_refused(corrections, tmp_path):
+    descriptions(corrections, tmp_path, scoped={"svc:CreateThing": ("svc:SetHostTags", "otherTags")})
+    with pytest.raises(ValueError, match="checks svc:SetHostTags for otherTags, which no model of its request carries"):
+        r.entry_for("svc:CreateThing", upstream("svc:SetHostTags", "svc:TagResource"), scoped_models())
+    # One read as the tags of what the operation makes cannot need another action alone.
+    descriptions(corrections, tmp_path, scoped={"svc:CreateThing": ("svc:SetHostTags", "tags")})
+    with pytest.raises(ValueError, match="checks svc:SetHostTags for tags alone, which this file reads as tags"):
+        r.entry_for("svc:CreateThing", upstream("svc:SetHostTags", "svc:TagResource"), scoped_models())
+    # A page naming an action the reference does not list for the operation outlives it.
+    descriptions(corrections, tmp_path, scoped={"svc:CreateThing": ("svc:SetHostTags", "hostTags")})
+    with pytest.raises(ValueError, match="which the reference does not list for it"):
+        r._check_scoped({"svc:CreateThing": upstream("svc:TagResource")})
+    r._check_scoped({"svc:CreateThing": upstream("svc:SetHostTags", "svc:TagResource")})
+
+
+def test_a_document_gives_a_member_a_tagging_action_of_its_own_only_where_a_page_says_so(corrections, tmp_path):
+    root = write_scoped(tmp_path)
+    descriptions(corrections, tmp_path, scoped={"svc:CreateThing": ("svc:SetHostTags", "hostTags"),
+                                                "svc:UpdateThing": ("svc:SetHostTags", "hostTags")})
+    document = r.build([reference("svc", {"CreateThing": ["svc:SetHostTags", "svc:TagResource"],
+                                          "UpdateThing": ["svc:SetHostTags"]},
+                                  tagging={"TagResource": [], "SetHostTags": []},
+                                  keys={"CreateThing": ["aws:RequestTag/${TagKey}"]})],
+                       "test", root, "botocore test")
+    assert r.validate(document) == [] and r.derive(document, root) == []
+    assert r.all_tagging(document["operations"]["svc:CreateThing"]) == ["svc:SetHostTags", "svc:TagResource"]
+    entry = document["operations"]["svc:CreateThing"]
+    entry["tags"][0]["tagging"] = ["svc:TagResource"]
+    assert any("not the tagging action" in problem for problem in r.validate(document))
+    entry["tags"][1]["tagging"] = ["svc:SetHostTags"]
+    entry["tags"][0]["tagging"] = ["svc:SetHostTags"]
+    assert any("not the tagging action" in problem for problem in r.validate(document))
+
+
+def test_a_list_of_tag_keys_the_model_names_as_tag_keys_is_read_by_the_name_the_request_sends(corrections):
+    # QuickSight's UntagResource sends its TagKeys as keys, in the query string.
+    models = untag(TagKeys={"shape": "KeyList", "location": "querystring", "locationName": "keys"})
+    assert r.entry_for("svc:UntagThing", upstream(request_tags=True), models)["tagKeys"] == [
+        {"member": "keys[]", "location": "querystring"}]
 
 
 KEY_SHAPES = {"KeyList": {"type": "list", "member": {"shape": "String"}}}

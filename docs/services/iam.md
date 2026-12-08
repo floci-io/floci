@@ -1758,13 +1758,17 @@ always a virtual one.
 | Action | Description |
 |--------|-------------|
 | GetAccountSummary | Returns entity counts (users, groups, roles, customer-managed policies, instance profiles, MFA devices) and IAM quota values. `Providers` counts OIDC providers only; SAML providers are not included. Resources Floci does not track (the account password) are reported as zero rather than omitted. |
-| GetAccountAuthorizationDetails | Returns every user, group and role in the account, and the policies relevant to them: every local (customer-managed) policy, and every AWS-managed policy actually attached to or used as a permissions boundary by something in the account. |
+| GetAccountAuthorizationDetails | Returns the account's users, groups and roles, and the policies relevant to them: every local (customer-managed) policy, and every AWS-managed policy actually attached to or used as a permissions boundary by something in the account. `Filter` narrows which of those types come back. |
 | GenerateCredentialReport | Generates (or, within 4 hours of the last one, reuses) the account's credential report. |
 | GetCredentialReport | Returns the most recently generated credential report as Base64-encoded CSV. |
 
-`Filter` is not honored: the response includes every user, group, role and relevant policy, and
-`MaxItems` and `Marker` page the four lists as one. `AttachmentCount` and `PermissionsBoundaryUsageCount` are computed by
-scanning the account's own users, groups and roles rather than read off a stored counter, so they
+`Filter` names the entity types to answer with: a request for `Role` returns roles and no members of
+any other list, while `LocalManagedPolicy` and `AWSManagedPolicy` split the policies list, which holds
+both kinds, by ARN. The lists a filter drops keep their elements in the response and hold nothing, so
+a caller reads an empty list rather than a missing one. `MaxItems` and `Marker` page the types a
+filter leaves in as one sequence, so a filtered call pages what it asked for. `AttachmentCount` and
+`PermissionsBoundaryUsageCount` are computed by scanning the account's own users, groups and roles
+rather than read off a stored counter, so they
 are correctly scoped to the calling account even for an AWS-managed policy (see the note on
 `IamService.getAccountAuthorizationDetails` for why that distinction matters). Policy documents are
 returned as plain JSON, not URL-encoded as AWS documents them; this matches every other IAM action
@@ -2617,6 +2621,8 @@ requests. REST-JSON requests return HTTP 403 `AccessDeniedException`; AWS Query 
 requests retain HTTP 403 XML `AccessDenied` responses, except SNS's, which return HTTP 403
 `AuthorizationError`, the error every SNS operation lists for a caller denied access, whichever
 action is denied. The routed protocol determines the status, not just the request's content type.
+Glue's [Iceberg REST endpoint](glue.md#iceberg-rest-endpoint) answers in Apache Iceberg's error model
+instead, HTTP 403 `{"error":{...,"type":"AccessDeniedException"}}`, as AWS does.
 
 The message names the caller, the action, the resource and the policy type that refused the request,
 in the format the IAM User Guide gives most denials ("Access denied error message examples"):
@@ -3595,9 +3601,10 @@ it needs no `oam:TagResource`, though the reference lists that action beside it.
 tags (SQS's `UntagQueue`, IAM's `UntagRole`, any `UntagResource`) carries their keys alone, and its
 own action is checked with them as `aws:TagKeys`, so "deny `sqs:UntagQueue` when `aws:TagKeys` holds
 `owner`" holds. The keys are a top-level list of strings named `TagKeys` or `TagKeyList` in any case,
-in the body, a Query form (SQS's `TagKey.N`) or the query string (Lambda's `tagKeys`), or one named
-otherwise where its API reference says it lists them: Glue's `TagsToRemove`, "Tags to remove from this
-resource." An operation that adds some tags and removes others, Elastic Beanstalk's
+in the request or in the model (QuickSight's `UntagResource` sends its `TagKeys` as `keys`), in the
+body, a Query form (SQS's `TagKey.N`) or the query string (Lambda's `tagKeys`), or one named otherwise
+where its API reference says it lists them: Glue's `TagsToRemove`, "Tags to remove from this
+resource.", and Service Catalog's `UpdatePortfolio` `RemoveTags`, "The tags to remove." An operation that adds some tags and removes others, Elastic Beanstalk's
 `UpdateTagsForResource`, is checked with the tags its `TagsToAdd` adds and, apart, with the keys its
 `TagsToRemove` lists. A Query form's list is read as the handler serving the operation reads it (SQS's
 `TagKey.N` up to the first missing number, IAM's through its shared list reader), and each other
@@ -3635,7 +3642,16 @@ names every variable of the resource it makes, a field of a structure included: 
 checked on its connection type and the catalog, and its tags on `connection/<ConnectionInput.Name>`. An id its
 service mints, which no request names, stays open there: EFS's `CreateAccessPoint` is checked on its file system
 and its tags on `access-point/*`, Transfer Family's `CreateAgreement` on its server and its tags on
-`agreement/<ServerId>/*`. Where the
+`agreement/<ServerId>/*`. A request carries tags in a member named so or in one holding botocore's tag
+list under a name of its own, and the id a create answers named after the type it makes is that type's
+one id variable, whatever its format names it: Marketplace's `StartChangeSet`, which carries
+`ChangeSetTags` and answers `ChangeSetId`, is checked on the entities it changes and its tags on
+`<Catalog>/ChangeSet/*`, and Bedrock's `CreateGuardrail` and Timestream for InfluxDB's `CreateDbCluster`
+have their tags checked on `guardrail/*` and `db-cluster/*`, not on the profile or parameter group they
+name. A create making a type its tagging action does not take has its tags checked on
+the narrower type of it the action takes, the variables that type adds open: Batch's
+`RegisterJobDefinition` is checked on `job-definition/<name>`, and its tags, which `batch:TagResource`
+takes on the revision it registers, on `job-definition/<name>:*`. Where the
 tagging action takes
 its namespace's `CreateAction` key, as `ec2:CreateTags`, `ecs:TagResource`, CloudFormation's
 `TagResource` and Elastic Load Balancing's `AddTags` do, the key is the operation's name:
@@ -3690,7 +3706,11 @@ As with passed roles, an operation Floci does not serve is in the table too.
   and EC2's `CreateIpamPool` `AllocationResourceTag`, "Tags that are required for resources that use CIDRs from
   this IPAM pool". The sentences are vendored in `tools/aws/sources/tag-member-descriptions.json` by
   `tools/aws/fetch_tag_member_descriptions.py`, from each operation's page as the botocore model's `uid` names
-  it, and a description saying neither fails the fetch rather than being guessed.
+  it, and a description saying neither fails the fetch rather than being guessed. Where the API reference does
+  not say, a guide page the fetcher names for the operation may: AWS Marketplace's `StartChangeSet`
+  `ChangeSetTags` is "A list of objects specifying each key name and value for the ChangeSetTags property", and
+  the Catalog API's access control page says "This request adds a tag to the change set that's created with this
+  request by including the tag in the ChangeSetTags property."
 - CloudWatch Logs `CreateLogGroup`, which the Service Reference lists with `logs:TagLogGroup` and
   `logs:TagResource`, needs either: its API reference's `tags` says "To assign tags when you create a log group,
   you must have either the logs:TagResource or logs:TagLogGroup permission", vendored in the same file. Each is
@@ -3707,10 +3727,25 @@ As with passed roles, an operation Floci does not serve is in the table too.
   that sentence grants them (the table's `anyResource`), not on the DB cluster the create itself is
   checked on; the same section grants adding tags to a data group that exists "on data-group:*".
   Floci does not serve data groups yet, so it is checked from the start once it does.
+- AWS Batch's `CreateComputeEnvironment`, which the Service Reference lists with `batch:SetCapacityTags` and
+  `batch:TagResource`, needs `batch:TagResource` for the compute environment's own `tags` and
+  `batch:SetCapacityTags` for its `computeResources.capacityTags` alone, the tags its capacity provider and
+  instances get, as `UpdateComputeEnvironment` does for its own. The Batch User Guide says "batch:SetCapacityTags
+  is a permission-only action. It is not a standalone API operation. Instead, AWS Batch evaluates it as an
+  additional authorization check whenever a CreateComputeEnvironment or UpdateComputeEnvironment request includes
+  capacityTags. If the request does not include capacityTags, the check is not performed.", vendored in the same
+  file by the same fetcher. The capacity tags are checked with `batch:SetCapacityTags` on the compute environment,
+  each as `aws:RequestTag/<key>` and their keys as `aws:TagKeys`, which the action takes, and with neither
+  `batch:TagResource` nor the operation's own action, which take the compute environment's own tags (the table
+  gives the member its own `tagging`). A request including `capacityTags` empty is checked too, with no tags,
+  and a request leaving them out needs no `batch:SetCapacityTags`.
 - Not read: an operation whose request carries no tags, which the Service Reference lists with a
   tagging action all the same (RDS `DeleteDBInstance` and DynamoDB `UpdateTable`, among others), and one whose
   tags are in a structure nested below its top-level members, as EC2's `RequestSpotFleet` holds them in its
-  `SpotFleetRequestConfig` and Bedrock AgentCore's `CreateRegistry` deep in its authorizer configuration. A session's tags also need
+  `SpotFleetRequestConfig` and Bedrock AgentCore's `CreateRegistry` deep in its authorizer configuration, and
+  Batch's `computeResources.tags`, which go to the instances and take `batch:ComputeResourcesTag/<key>` rather
+  than `aws:RequestTag/<key>`. CloudFront's creation tags, a `Tags` structure holding `Items` in an XML body, are
+  not read yet. A session's tags also need
   `sts:TagSession` in the role's trust policy, which is not checked, and service-specific request tag
   keys such as `rds:req-tag/<key>` are not set. S3 checks `s3:PutObjectTagging` for an object it
   creates with tags itself. A REST service is read once Floci routes its requests by operation, as
@@ -4000,9 +4035,7 @@ owns the key or credential they name, in the caller's account, and `GetServiceLi
 on the role its deletion task deleted. Where nothing says it, an operation is checked on what the table
 gives: `CreateServiceLinkedRole`, whose role AWS names after the service, on `role/*`;
 `CreateDelegationRequest`, whose id IAM mints, on `delegation-request/*`; and `CreateOpenIDConnectProvider`
-on `*`. `UpdateDelegationRequest`, which the Service Reference does not list, is checked on the request its
-`DelegationRequestId` names, as its API reference says "that owner gets a default permission to update the
-delegation request" and the IAM User Guide grants an owner permission to forward "that specific request".
+on `*`.
 `make iam-request-resources-check` re-derives the table and `make iam-request-resources-verify` checks it and
 the vendored pages against AWS.
 
@@ -4176,41 +4209,35 @@ floci populates:
   - `iam:OrganizationsPolicyId` from `OrganizationsPolicyId` on
     `GenerateOrganizationsAccessReport`.
   - `iam:DelegationRequestOwner` from `OwnerId` on `ListDelegationRequests`, which is how the
-    owner grant scopes a holder's listing to its own requests. The seven other delegation
+    owner grant scopes a holder's listing to its own requests. The six other delegation
     actions take the key from the request they name rather than from a parameter, which the
     `fromResource` entries below do.
 
-  The table's `fromResource` entries read a key the Service Reference publishes on a resource
-  type rather than on an action, which makes its value the stored resource's rather than the
-  request's. One key is published that way: `iam:DelegationRequestOwner`, on
-  `delegation-request`, for `AcceptDelegationRequest`, `AssociateDelegationRequest`,
-  `CreateDelegationRequest`, `GetDelegationRequest`, `GetHumanReadableSummary`,
-  `RejectDelegationRequest` and `SendDelegationToken`. Each entry carries the type, the member
-  of its record the value is read from and the type's ARN format, so the enforcement filter
-  asks the service holding the resource an ARN names for what its record keeps there, the same
-  per-resource read that gives a resource its tags. Which member carries the owner is the one
-  thing neither botocore nor the Service Reference says, so the generator states it under the
-  rules it states anything by hand: AWS's own word, quoted and linked. The
+  The table's `fromResource` entries read a key whose action's request names no member after it
+  from the stored resource the action acts on, at the member the vendored pages tie the key to on
+  another operation's request. One key is read that way: `iam:DelegationRequestOwner`, which the
+  pages tie to `ListDelegationRequests`' `OwnerId` ("The owner ID to filter delegation requests
+  by."), on the `delegation-request` the Service Reference gives `AcceptDelegationRequest`,
+  `AssociateDelegationRequest`, `GetDelegationRequest`, `RejectDelegationRequest`,
+  `SendDelegationToken` and `UpdateDelegationRequest`, whose record botocore gives an `OwnerId`
+  string. The reference publishes the key on those actions, and the reading is the same where it
+  publishes a key on the type an action acts on instead. Each entry carries the type, the member
+  of its record the value is read from and the type's ARN format, so the enforcement filter asks
+  the service holding the resource an ARN names for what its record keeps there, the same
+  per-resource read that gives a resource its tags. The
   [IAM guide](https://docs.aws.amazon.com/IAM/latest/UserGuide/reference_policies_iam-condition-keys.html)
   says the key "Filters access based on the AWS identity or principal that owns the delegation
   request" and that "The owner of a delegation request is the AWS identity or principal in the
-  customer account that initiated or received the delegation request", which is the `OwnerId`
-  botocore's record of the type holds, and writes the example as `"ArnEquals":
-  {"iam:DelegationRequestOwner": "${aws:PrincipalArn}"}` so that "you allow users to manage only
-  delegation requests that they own".
+  customer account that initiated or received the delegation request", and writes the example as
+  `"ArnEquals": {"iam:DelegationRequestOwner": "${aws:PrincipalArn}"}` so that "you allow users to
+  manage only delegation requests that they own".
 
-  A request that names no delegation request carries no value for the key, so a conditioned
-  allow does not match and a conditioned deny does not apply. That covers
-  `CreateDelegationRequest`, whose request does not exist yet while it is authorized, and any
-  request still unclaimed, which records no owner until it is. The owner is answered to the
-  account that owns the request and to no other, the line the service itself draws when it
+  The Service Reference gives the key neither to `CreateDelegationRequest`, whose request does not
+  exist yet while it is authorized, nor to `GetHumanReadableSummary`, so a policy conditioning
+  either on it matches nothing. A request still unclaimed records no owner until it is, so a
+  conditioned allow does not match it and a conditioned deny does not apply. The owner is answered
+  to the account that owns the request and to no other, the line the service itself draws when it
   reads one request by id.
-
-  Floci differs from AWS on one action here: the same guide page lists
-  `UpdateDelegationRequest` among the operations the key supports, and the Service Reference
-  does not publish it on that action or on a resource type it acts on. The generated reading is
-  what Floci follows, so a policy conditioning `UpdateDelegationRequest` on the key matches
-  nothing here while AWS evaluates it.
 
   The table's `fromTarget` entries read `iam:PermissionsBoundary` from the role or user the
   request names, by the parameter `iam-request-resources.json` fills its ARN from (`RoleName` or

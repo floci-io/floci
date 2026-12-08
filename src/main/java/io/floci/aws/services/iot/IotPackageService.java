@@ -25,7 +25,6 @@ import java.util.Collections;
 import java.util.Comparator;
 import java.util.LinkedHashMap;
 import java.util.List;
-import java.util.Locale;
 import java.util.Map;
 import java.util.TreeMap;
 import java.util.function.UnaryOperator;
@@ -377,9 +376,7 @@ public class IotPackageService {
 
     /** A key whose ascending order is newest first, then version name, for listing and its page tokens. */
     private static String newestFirstKey(IotPackageVersion version) {
-        Instant created = version.creationDate();
-        return String.format(Locale.ROOT, "%019d.%09d/%s", Long.MAX_VALUE - created.getEpochSecond(),
-                999_999_999 - created.getNano(), version.versionName());
+        return IotSortKeys.byTime(version.creationDate(), version.versionName(), false);
     }
 
     private static String transition(String status, String action) {

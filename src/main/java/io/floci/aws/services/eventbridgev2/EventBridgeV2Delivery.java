@@ -30,6 +30,7 @@ import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Deque;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
@@ -46,8 +47,7 @@ import java.util.UUID;
  * unchanged, {@code WITH_METADATA} its data, metadata and system metadata, and {@code JSONATA} what the expression
  * gives. A transformation that fails takes only its event out of the batch, and a parameter that fails fails the whole
  * batch. A failed batch is retried and then dead-lettered as the subscriber's {@code RetryPolicy} and
- * {@code OnFailureConfiguration} say. A retry evaluates the transformer and the parameters again. An event whose
- * transformation fails then leaves the batch, and each part goes on with the retries already made.
+ * {@code OnFailureConfiguration} say. A retry evaluates the transformer and the parameters again.
  */
 @ApplicationScoped
 public class EventBridgeV2Delivery {
@@ -74,7 +74,9 @@ public class EventBridgeV2Delivery {
         /** The failure of an attempt already made, or of a transformation, which the batch holds from the start. */
         Failure failure();
 
-        Batch withFailure(Failure failed);
+        Instant firstAttempt();
+
+        Batch withFailure(Failure failed, Instant attempted);
 
         /** Whether the events still have to be evaluated and split. */
         boolean waiting();
@@ -85,15 +87,15 @@ public class EventBridgeV2Delivery {
      * batch whose transformation failed.
      */
     record LambdaBatch(SubscriberV2 subscriber, List<PublishedEvent> published, List<String> elements,
-                       boolean singleEvent, Failure failure) implements Batch {
+                       boolean singleEvent, Failure failure, Instant firstAttempt) implements Batch {
 
         String payload() {
             return singleEvent ? elements.get(0) : "[" + String.join(",", elements) + "]";
         }
 
         @Override
-        public LambdaBatch withFailure(Failure failed) {
-            return new LambdaBatch(subscriber, published, elements, singleEvent, failed);
+        public LambdaBatch withFailure(Failure failed, Instant attempted) {
+            return new LambdaBatch(subscriber, published, elements, singleEvent, failed, attempted);
         }
 
         @Override
@@ -103,11 +105,11 @@ public class EventBridgeV2Delivery {
     }
 
     record QueueBatch(SubscriberV2 subscriber, List<PublishedEvent> published, List<Entry> entries,
-                      Failure failure) implements Batch {
+                      Failure failure, Instant firstAttempt) implements Batch {
 
         @Override
-        public QueueBatch withFailure(Failure failed) {
-            return new QueueBatch(subscriber, published, entries, failed);
+        public QueueBatch withFailure(Failure failed, Instant attempted) {
+            return new QueueBatch(subscriber, published, entries, failed, attempted);
         }
 
         @Override
@@ -201,16 +203,10 @@ public class EventBridgeV2Delivery {
     /**
      * Evaluates the events into batches. An event whose transformation failed is a batch of its own that holds the
      * failure. An UNORDERED subscriber's other events stay together and the failed batches come last. A FIFO
-     * subscriber gets its first batch only, and the events after it as a waiting batch.
+     * subscriber gets its first batch only, and the events after it as a waiting batch. AWS does not count the message
+     * attributes in the size here.
      */
     List<Batch> split(SubscriberV2 subscriber, List<PublishedEvent> events) {
-        List<Batch> batches = transform(subscriber, events);
-        batches.replaceAll(this::withParameters);
-        return batches;
-    }
-
-    /** Splits the events by their transformed size. AWS does not count the message attributes here. */
-    private List<Batch> transform(SubscriberV2 subscriber, List<PublishedEvent> events) {
         int maxBatchSize = maxBatchSize(subscriber);
         long maxBytes = isFunction(subscriber) ? Long.MAX_VALUE : SqsService.AWS_MAXIMUM_MESSAGE_SIZE;
         boolean ordered = isOrdered(subscriber);
@@ -248,13 +244,14 @@ public class EventBridgeV2Delivery {
         if (next < events.size()) {
             batches.add(waiting(subscriber, events.subList(next, events.size())));
         }
+        batches.replaceAll(this::withParameters);
         return batches;
     }
 
     private static Batch waiting(SubscriberV2 subscriber, List<PublishedEvent> events) {
         return isFunction(subscriber)
-                ? new LambdaBatch(subscriber, events, null, maxBatchSize(subscriber) == 1, null)
-                : new QueueBatch(subscriber, events, null, null);
+                ? new LambdaBatch(subscriber, events, null, maxBatchSize(subscriber) == 1, null, null)
+                : new QueueBatch(subscriber, events, null, null, null);
     }
 
     /** The batch of the evaluated entries. When several failed, it holds the last failure. */
@@ -267,10 +264,10 @@ public class EventBridgeV2Delivery {
             }
         }
         if (!isFunction(subscriber)) {
-            return new QueueBatch(subscriber, events, entries, failure);
+            return new QueueBatch(subscriber, events, entries, failure, null);
         }
         List<String> elements = failure == null ? entries.stream().map(Entry::body).toList() : List.of();
-        return new LambdaBatch(subscriber, events, elements, maxBatchSize(subscriber) == 1, failure);
+        return new LambdaBatch(subscriber, events, elements, maxBatchSize(subscriber) == 1, failure, null);
     }
 
     private static boolean isFunction(SubscriberV2 subscriber) {
@@ -316,12 +313,13 @@ public class EventBridgeV2Delivery {
                 pending.addAll(split(batch.subscriber(), batch.published()));
                 continue;
             }
+            Instant firstAttempt = batch.firstAttempt() == null ? clock.instant() : batch.firstAttempt();
             Failure failure = attempt(batch);
             if (failure == null) {
                 continue;
             }
             if (isOrdered(batch.subscriber())) {
-                retry(batch, scope, failure, retries);
+                retry(batch, scope, failure, retries, firstAttempt);
             } else {
                 retryInBackground(batch, scope, failure, retries);
             }
@@ -334,7 +332,8 @@ public class EventBridgeV2Delivery {
     }
 
     private void retryInBackground(Batch batch, OrderedQueue<?> scope, Failure failure, int retries) {
-        Thread.ofVirtual().name("eventbridgev2-retry").start(() -> retry(batch, scope, failure, retries));
+        Instant ageStart = ingestionTime(batch, clock.instant());
+        Thread.ofVirtual().name("eventbridgev2-retry").start(() -> retry(batch, scope, failure, retries, ageStart));
     }
 
     /** The failure the batch already holds, or else the result of one attempt to send it on the calling thread. */
@@ -424,56 +423,61 @@ public class EventBridgeV2Delivery {
     }
 
     /**
-     * Retries the batch after the {@code made} retries so far. Each retry evaluates the events again, for an UNORDERED
-     * subscriber after the wait. AWS transforms the events of a FIFO one before the wait and evaluates the parameters
-     * after it. A transformation that fails splits the batch, and each part goes on with the retries made.
+     * Retries the batch after the {@code made} retries so far. Each retry evaluates the transformer and the parameters
+     * again after the wait.
      */
-    private void retry(Batch batch, OrderedQueue<?> scope, Failure lastFailure, int made) {
+    private void retry(Batch batch, OrderedQueue<?> scope, Failure lastFailure, int made, Instant ageStart) {
         SubscriberV2 subscriber = batch.subscriber();
-        boolean ordered = isOrdered(subscriber);
+        List<PublishedEvent> events = batch.published();
+        int[] retries = new int[events.size()];
+        Arrays.fill(retries, made);
+        int first = 0;
+        Batch sent = batch;
         Failure failure = lastFailure;
-        int retries = made;
         while (true) {
-            Duration delay = retryDelay(retries + 1);
-            String condition = exhaustedCondition(batch, retries, delay);
-            if (condition != null) {
-                deadLetter(batch, scope, failure, condition, retries);
-                return;
+            if (failure != null) {
+                Duration delay = retryDelay(retries[first] + 1);
+                String condition = exhaustedCondition(subscriber, retries[first], delay, ageStart);
+                if (condition == null) {
+                    boolean cancelled;
+                    try {
+                        cancelled = sleeper.sleep(delay, scope);
+                    } catch (InterruptedException e) {
+                        Thread.currentThread().interrupt();
+                        LOG.warnv("EventBridge V2 subscriber {0} stopped retrying after {1} retries: interrupted",
+                                subscriber.getArn(), retries[first]);
+                        return;
+                    }
+                    if (cancelled || scope.isClosed()) {
+                        LOG.debugv("EventBridge V2 subscriber {0} dropped a pending retry: the subscriber is gone",
+                                subscriber.getArn());
+                        return;
+                    }
+                    condition = exhaustedCondition(subscriber, retries[first], Duration.ZERO, ageStart);
+                }
+                if (condition != null) {
+                    deadLetter(sent, scope, failure, condition, retries[first]);
+                    failure = null;
+                }
             }
-            List<Batch> parts = ordered ? transform(subscriber, batch.published()) : null;
-            boolean cancelled;
-            try {
-                cancelled = sleeper.sleep(delay, scope);
-            } catch (InterruptedException e) {
-                Thread.currentThread().interrupt();
-                LOG.warnv("EventBridge V2 subscriber {0} stopped retrying after {1} retries: interrupted",
-                        subscriber.getArn(), retries);
-                return;
-            }
-            if (cancelled || scope.isClosed()) {
-                LOG.debugv("EventBridge V2 subscriber {0} dropped a pending retry: the subscriber is gone",
-                        subscriber.getArn());
-                return;
-            }
-            String lateCondition = exhaustedCondition(batch, retries, Duration.ZERO);
-            if (lateCondition != null) {
-                deadLetter(batch, scope, failure, lateCondition, retries);
-                return;
-            }
-            retries++;
-            if (ordered) {
-                parts.replaceAll(this::withParameters);
-            } else {
-                parts = split(subscriber, batch.published());
-            }
-            if (parts.size() > 1) {
-                invoke(parts, retries, scope);
-                return;
-            }
-            failure = attempt(parts.getFirst());
             if (failure == null) {
+                first += sent.published().size();
+                if (first == events.size()) {
+                    return;
+                }
+            }
+            int retry = retries[first] + 1;
+            List<Batch> parts = split(subscriber, events.subList(first, events.size()));
+            if (scope.isClosed()) {
                 return;
             }
+            if (!isOrdered(subscriber) && parts.size() > 1) {
+                invoke(parts, retry, scope);
+                return;
+            }
+            sent = parts.getFirst();
+            Arrays.fill(retries, first, first + sent.published().size(), retry);
+            failure = attempt(sent);
         }
     }
 
@@ -491,8 +495,8 @@ public class EventBridgeV2Delivery {
         return Duration.ofMillis(500L << (2 * Math.min(retry - 1, MAX_BACKOFF_EXPONENT)));
     }
 
-    private String exhaustedCondition(Batch batch, int retries, Duration nextDelay) {
-        JsonNode policy = batch.subscriber().getRetryPolicy();
+    private String exhaustedCondition(SubscriberV2 subscriber, int retries, Duration nextDelay, Instant ageStart) {
+        JsonNode policy = subscriber.getRetryPolicy();
         int maxRetryAttempts = policy == null ? DEFAULT_MAX_RETRY_ATTEMPTS
                 : JsonNodes.asInt(policy.path("MaxRetryAttempts"), DEFAULT_MAX_RETRY_ATTEMPTS);
         if (retries >= maxRetryAttempts) {
@@ -501,7 +505,7 @@ public class EventBridgeV2Delivery {
         long maxEventAgeSeconds = policy == null ? DEFAULT_MAX_EVENT_AGE_SECONDS
                 : JsonNodes.asLong(policy.path("MaxEventAgeInSeconds"), DEFAULT_MAX_EVENT_AGE_SECONDS);
         Instant now = clock.instant();
-        Instant deadline = ingestionTime(batch, now).plusSeconds(maxEventAgeSeconds);
+        Instant deadline = ageStart.plusSeconds(maxEventAgeSeconds);
         return now.plus(nextDelay).isAfter(deadline) ? "MaximumEventAgeInSeconds" : null;
     }
 

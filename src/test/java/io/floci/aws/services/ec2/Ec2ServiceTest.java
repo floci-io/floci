@@ -251,6 +251,70 @@ class Ec2ServiceTest {
         }
     }
 
+    /**
+     * A client is the running instance whose container IMDS knows at the address it calls from, in the account,
+     * Region and VPC asked for; not a stopped one, nor an EKS node's copy.
+     */
+    @Test
+    void anInstanceIsFoundByTheAddressImdsKnowsItsContainerAt() {
+        Ec2ContainerManager containers = mock(Ec2ContainerManager.class);
+        Ec2Service service = new Ec2Service(mockConfig(true), containers,
+                mock(Ec2PortForwardManager.class), mock(AmiImageResolver.class), mock(Ec2ImageCatalog.class),
+                new Ec2InstanceTypeCatalog(), new InMemoryStorageFactory(Map.of()));
+        Instance launched = service.runInstances("us-east-1", "ami-test", "t3.micro",
+                1, 1, null, List.of(), null, null, List.of(), null, null).getInstances().getFirst();
+        String account = launched.getOwnerId();
+        String vpc = launched.getVpcId();
+        String id = launched.getInstanceId();
+        when(containers.instanceRegisteredAt("172.17.0.9")).thenReturn(Optional.of(launched));
+        assertEquals(Optional.empty(), service.instanceAt(account, "us-east-1", vpc, "172.17.0.9"), "still pending");
+        service.findInstanceForAccount(account, "us-east-1", id).orElseThrow().setState(InstanceState.running());
+
+        assertEquals(Optional.of(id), service.instanceAt(account, "us-east-1", vpc, "172.17.0.9")
+                .map(Instance::getInstanceId));
+        // Floci programs no routes in an instance of a mock-mode EC2.
+        assertEquals(Optional.empty(), service.programmedRoutesOf(launched));
+        assertEquals(Optional.empty(), service.instanceAt(account, "us-east-1", vpc, "172.17.0.10"));
+        assertEquals(Optional.empty(), service.instanceAt(account, "us-east-1", "vpc-other", "172.17.0.9"));
+        assertEquals(Optional.empty(), service.instanceAt(account, "us-west-2", vpc, "172.17.0.9"));
+        assertEquals(Optional.empty(), service.instanceAt("999999999999", "us-east-1", vpc, "172.17.0.9"));
+        Instance stored = service.findInstanceForAccount(account, "us-east-1", id).orElseThrow();
+        stored.setClusterNodeCopy(true);
+        assertEquals(Optional.empty(), service.instanceAt(account, "us-east-1", vpc, "172.17.0.9"),
+                "an EKS node's copy");
+        stored.setClusterNodeCopy(false);
+
+        service.stopInstances("us-east-1", List.of(id));
+        assertEquals(Optional.empty(), service.instanceAt(account, "us-east-1", vpc, "172.17.0.9"),
+                "as it is stored now: stopped");
+    }
+
+    @Test
+    void deleteInternetGateway_attached_refusedUntilDetached() {
+        Ec2Service service = mockModeService();
+        String vpcId = service.createVpc("us-east-1", "10.92.0.0/16", false).getVpcId();
+        String igwId = service.createInternetGateway("us-east-1").getInternetGatewayId();
+        service.attachInternetGateway("us-east-1", igwId, vpcId);
+
+        for (boolean dryRun : List.of(false, true)) {
+            AwsException error = assertThrows(AwsException.class,
+                    () -> service.deleteInternetGateway("us-east-1", igwId, dryRun));
+            assertEquals("DependencyViolation", error.getErrorCode());
+            assertEquals(400, error.getHttpStatus());
+            assertEquals("The internetGateway '" + igwId + "' has dependencies and cannot be deleted.",
+                    error.getMessage());
+        }
+        assertEquals(1, service.describeInternetGateways("us-east-1", List.of(igwId), Map.of()).size());
+
+        service.detachInternetGateway("us-east-1", igwId, vpcId);
+        AwsException dryRun = assertThrows(AwsException.class,
+                () -> service.deleteInternetGateway("us-east-1", igwId, true));
+        assertEquals("DryRunOperation", dryRun.getErrorCode());
+        service.deleteInternetGateway("us-east-1", igwId);
+
+        assertEquals(List.of(), service.describeInternetGateways("us-east-1", List.of(igwId), Map.of()));
+    }
+
     @Test
     void deletingAllUserTagsPreservesTheAutoscalingMembershipTag() {
         Ec2Service service = mockModeService();
@@ -6137,12 +6201,14 @@ class Ec2ServiceTest {
     void registerImageNamesAreScopedToRegion() {
         Ec2Service service = mockModeService();
 
-        service.registerImage("us-east-1", "shared-name", null, null, null, List.of());
+        Image holder = service.registerImage("us-east-1", "shared-name", null, null, null, List.of());
         service.registerImage("us-west-2", "shared-name", null, null, null, List.of());
 
         AwsException error = assertThrows(AwsException.class,
                 () -> service.registerImage("us-east-1", "shared-name", null, null, null, List.of()));
         assertEquals("InvalidAMIName.Duplicate", error.getErrorCode());
+        // AWS's wording names the AMI that holds the name.
+        assertEquals("AMI name shared-name is already in use by AMI " + holder.getImageId(), error.getMessage());
     }
 
     @Test

@@ -3606,6 +3606,36 @@ def test_a_create_acting_on_other_types_alone_tags_what_it_makes_when_it_names_i
     assert r.makes_for("svc:CreateWidget", ["kind"], formats, members("KindName"), models=widget_model(True)) == []
 
 
+def change_set_model(tags: bool = True, answered: bool = True) -> dict:
+    """A create acting on a kind alone, carrying its tags in a `TagList` under a name of its own and answering the
+    `WidgetId` of what it makes, as Marketplace's StartChangeSet carries `ChangeSetTags` and answers `ChangeSetId`."""
+    service = widget_model(False)
+    shapes = service["svc"]["shapes"]
+    shapes["TagList"] = {"type": "list", "member": {"shape": "String"}}
+    if tags:
+        shapes["CreateWidgetIn"]["members"]["WidgetTags"] = {"shape": "TagList"}
+    if answered:
+        shapes["CreateWidgetOut"] = {"type": "structure", "members": {"WidgetId": {"shape": "String"}}}
+        service["svc"]["operations"]["CreateWidget"]["output"] = {"shape": "CreateWidgetOut"}
+    return service
+
+
+def test_tags_in_a_tag_list_of_another_name_and_an_id_answered_after_the_type_give_what_a_create_makes():
+    """A member holding botocore's tag list under a name of its own carries tags, and the one id variable of what the
+    create makes is one its service mints when its response answers the id named after that type, whatever the format
+    names the variable: StartChangeSet answers the `ChangeSetId` of the change set whose ARN ends in `${ResourceId}`."""
+    formats = {"widget": "arn:${Partition}:svc:${Region}:${Account}:${KindName}/widget/${ResourceId}",
+               "kind": "arn:${Partition}:svc:${Region}:${Account}:kind/${KindName}"}
+    assert r.makes_for("svc:CreateWidget", ["kind"], formats, members("KindName"), models=change_set_model()) == [
+        {"type": "widget", "fill": {"KindName": "KindName"}}]
+    # Carrying no tags, or answering no id named after the type, it makes nothing the reading can name.
+    for modeled in (change_set_model(tags=False), change_set_model(answered=False)):
+        assert r.makes_for("svc:CreateWidget", ["kind"], formats, members("KindName"), models=modeled) == []
+    # A format of two id variables leaves which one the answered id is open.
+    formats["widget"] = "arn:${Partition}:svc:${Region}:${Account}:${KindName}/widget/${ResourceId}/${PartId}"
+    assert r.makes_for("svc:CreateWidget", ["kind"], formats, members("KindName"), models=change_set_model()) == []
+
+
 def test_an_arn_identifying_a_type_is_not_read_as_its_name():
     modeled = model({"RemoveFromPool": {"ThingIdentifier": "String"}}, protocol="query")
     modeled["shapes"]["RemoveFromPoolIn"]["members"]["ThingIdentifier"]["documentation"] = (

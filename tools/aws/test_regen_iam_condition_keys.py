@@ -206,7 +206,9 @@ def reference_from_document(document):
     for entry in document["fromResource"]:
         name = entry["action"].removeprefix("iam:")
         action = actions.setdefault(name, {"Name": name, "ActionConditionKeys": [], "Resources": []})
-        action["Resources"].append({"Name": entry["type"], "ConditionKeys": [entry["key"]]})
+        # As the reference publishes iam:DelegationRequestOwner now: on the action, which acts on the type.
+        action["ActionConditionKeys"].append(entry["key"])
+        action["Resources"].append({"Name": entry["type"]})
         formats[entry["type"]] = entry["arn"]
     for entry in (document["read"] + document["fromTarget"] + document["fromResourceTags"] + document["fromMapKeys"]
                   + document["notRead"]):
@@ -372,46 +374,64 @@ def test_iam_s_tagging_operations_take_their_request_tags_from_the_tag_on_create
         assert tag_on_create["iam:Untag" + resource]["tagKeys"] == [{"member": "TagKeys[]"}]
 
 
-def test_a_key_published_on_a_resource_type_is_read_from_that_resources_record():
-    """The seven delegation actions the reference gives the key through delegation-request read it from the
-    stored request, at the member MEASURED names, rather than being left unread."""
+def test_a_key_tied_to_a_member_is_read_from_the_record_of_the_type_its_action_acts_on():
+    """The six delegation actions the reference gives iam:DelegationRequestOwner name the delegation request rather
+    than its owner, so they read the key from the stored request at OwnerId, the member the vendored pages tie it to on
+    ListDelegationRequests, whose own request carries it."""
     document = json.loads(OUTPUT.read_text())
     rows = {entry["action"]: entry for entry in document["fromResource"]}
     assert set(rows) == {f"iam:{name}" for name in (
-        "AcceptDelegationRequest", "AssociateDelegationRequest", "CreateDelegationRequest",
-        "GetDelegationRequest", "GetHumanReadableSummary", "RejectDelegationRequest", "SendDelegationToken")}
+        "AcceptDelegationRequest", "AssociateDelegationRequest", "GetDelegationRequest", "RejectDelegationRequest",
+        "SendDelegationToken", "UpdateDelegationRequest")}
     for entry in rows.values():
         assert entry["key"] == "iam:DelegationRequestOwner"
         assert entry["type"] == "delegation-request"
         assert entry["member"] == "OwnerId"
-        assert entry["arn"] == "arn:${Partition}:iam::${Account}:delegation-request/${DelegationRequestId}"
+        assert entry["arn"] == DELEGATION_ARN
     unread = {(e["action"], e["key"]) for e in document["notRead"]}
     assert not [pair for pair in unread if pair[1] == "iam:DelegationRequestOwner"]
     assert ("iam:ListDelegationRequests", "iam:DelegationRequestOwner") in {
         (e["action"], e["key"]) for e in document["read"]}
 
 
-def test_a_measured_entry_is_refused_without_a_link_or_a_member_botocore_holds(monkeypatch):
-    """MEASURED is admitted on AWS's own word: the evidence links to itself and botocore's record of the
-    type holds the member it names, as a string."""
-    reference = reference_from_document(json.loads(OUTPUT.read_text()))
-    measured = regen_iam_condition_keys.measured_resources(reference)
-    assert measured, "the reference publishes the key on a resource type"
+DELEGATION_ARN = "arn:${Partition}:iam::${Account}:delegation-request/${DelegationRequestId}"
+OWNER = "iam:DelegationRequestOwner"
+TIED = {("iam:ListDelegationRequests", OWNER): "OwnerId"}
 
-    monkeypatch.setitem(regen_iam_condition_keys.MEASURED, "iam:DelegationRequestOwner",
-                        ("OwnerId", "a sentence with no link to AWS"))
-    with pytest.raises(ValueError, match="no link to the evidence"):
-        regen_iam_condition_keys.require_measured_admitted(MODEL, measured)
 
-    monkeypatch.setitem(regen_iam_condition_keys.MEASURED, "iam:DelegationRequestOwner",
-                        ("OwnedBy", "https://docs.aws.amazon.com/IAM/latest/UserGuide/"))
-    with pytest.raises(ValueError, match="which botocore's delegation-request record does not hold"):
-        regen_iam_condition_keys.require_measured_admitted(MODEL, measured)
+@pytest.mark.parametrize("on_action", [True, False])
+def test_the_record_is_read_wherever_the_reference_publishes_the_key(on_action):
+    """The reference may publish the key on the action or on the type the action acts on: the value is the stored
+    record's either way."""
+    resource = {"Name": "delegation-request"} if on_action else {"Name": "delegation-request", "ConditionKeys": [OWNER]}
+    reference = {"Resources": [{"Name": "delegation-request", "ARNFormats": [DELEGATION_ARN]}],
+                 "Actions": [{"Name": "AcceptDelegationRequest", "ActionConditionKeys": [OWNER] if on_action else [],
+                              "Resources": [resource]}],
+                 "ConditionKeys": [{"Name": OWNER, "Types": ["ARN"]}]}
+    model = {"operations": {**MODEL["operations"], "AcceptDelegationRequest": {"input": {"shape": "AcceptInput"}}},
+             "shapes": {**MODEL["shapes"], "AcceptInput": {"type": "structure", "members": {
+                 "DelegationRequestId": {"shape": "Name"}}}}}
+    pairs, types = action_keys(reference)
+    _, _, stored, _, not_read = classify(pairs, types, model, records=regen_iam_condition_keys.resource_records(
+        reference), named=TIED)
+    assert stored == [{"action": "iam:AcceptDelegationRequest", "key": OWNER, "type": "delegation-request",
+                       "member": "OwnerId", "arn": DELEGATION_ARN}]
+    assert not_read == []
 
-    monkeypatch.setitem(regen_iam_condition_keys.MEASURED, "iam:DelegationRequestOwner",
-                        ("Permissions", "https://docs.aws.amazon.com/IAM/latest/UserGuide/"))
-    with pytest.raises(ValueError, match="not a string member"):
-        regen_iam_condition_keys.require_measured_admitted(MODEL, measured)
+
+def test_a_record_is_read_only_where_one_type_holds_the_tied_member_as_a_string():
+    """No stored value is read for a key the pages tie to no member or to two, a type with no ARN format or whose
+    record botocore does not hold, a member that is no string, or a member two of the action's types hold."""
+    stored = regen_iam_condition_keys.stored_record
+    records = {"delegation-request": DELEGATION_ARN}
+    assert stored(MODEL, records, OWNER, TIED) == ("delegation-request", "OwnerId", DELEGATION_ARN)
+    assert stored(MODEL, records, OWNER, {}) is None
+    assert stored(MODEL, records, OWNER, {**TIED, ("iam:GetDelegationRequest", OWNER): "OwnedBy"}) is None
+    assert stored(MODEL, {"delegation-request": None}, OWNER, TIED) is None
+    assert stored(MODEL, {"user": "arn:${Partition}:iam::${Account}:user/${UserName}"}, OWNER, TIED) is None
+    assert stored(MODEL, records, OWNER, {("iam:ListDelegationRequests", OWNER): "Permissions"}) is None
+    both = {**MODEL, "shapes": {**MODEL["shapes"], "DelegationTemplate": MODEL["shapes"]["DelegationRequest"]}}
+    assert stored(both, {**records, "delegation-template": "arn:template"}, OWNER, TIED) is None
 
 
 ACCOUNT_PROPERTIES = {"operations": {

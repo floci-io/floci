@@ -13,6 +13,7 @@ import io.floci.aws.core.common.docker.ContainerSpec;
 import io.floci.aws.core.common.docker.DockerHostResolver;
 import io.floci.aws.core.common.docker.PortAllocator;
 import io.floci.aws.testing.ParallelLocks;
+import io.floci.aws.testing.TestTime;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -25,6 +26,7 @@ import org.mockito.junit.jupiter.MockitoExtension;
 
 import java.net.InetSocketAddress;
 import java.net.ServerSocket;
+import java.net.Socket;
 import java.net.URI;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
@@ -34,6 +36,7 @@ import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.FutureTask;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.function.IntSupplier;
 
 import static io.floci.aws.testing.ThreadStates.awaitBlockedOrDone;
 import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
@@ -66,6 +69,7 @@ class KarapaceManagerTest {
     @Mock private DockerHostResolver dockerHostResolver;
     @Mock private EmbeddedDnsServer embeddedDnsServer;
 
+    private final TestTime time = TestTime.create();
     private KarapaceManager manager;
     private HttpServer fakeRestServer;
 
@@ -89,9 +93,13 @@ class KarapaceManagerTest {
 
         lenient().when(embeddedDnsServer.getServerIp()).thenReturn(Optional.empty());
 
+        manager = newManager(portAllocator);
+    }
+
+    private KarapaceManager newManager(PortAllocator allocator) {
         ContainerBuilder containerBuilder = new ContainerBuilder(config, dockerHostResolver, embeddedDnsServer);
-        manager = new KarapaceManager(containerBuilder, lifecycleManager, containerDetector, config, portAllocator,
-                dockerHostResolver, Duration.ofMillis(500));
+        return new KarapaceManager(containerBuilder, lifecycleManager, containerDetector, config, allocator,
+                dockerHostResolver, Duration.ofMillis(500), time::nanoTime, time::sleepAdvancing);
     }
 
     @AfterEach
@@ -104,14 +112,14 @@ class KarapaceManagerTest {
 
     /** Stands in for Karapace's own {@code GET /_health}, which {@code isReady} polls. */
     private int startFakeRestServer() throws Exception {
-        return startFakeRestServer(new AtomicInteger(200));
+        return startFakeRestServer(0, () -> 200);
     }
 
-    private int startFakeRestServer(AtomicInteger healthStatus) throws Exception {
-        fakeRestServer = HttpServer.create(new InetSocketAddress("localhost", 0), 0);
+    private int startFakeRestServer(int port, IntSupplier healthStatus) throws Exception {
+        fakeRestServer = HttpServer.create(new InetSocketAddress("localhost", port), 0);
         fakeRestServer.createContext("/_health", exchange -> {
             byte[] body = "{}".getBytes(StandardCharsets.UTF_8);
-            exchange.sendResponseHeaders(healthStatus.get(), body.length);
+            exchange.sendResponseHeaders(healthStatus.getAsInt(), body.length);
             exchange.getResponseBody().write(body);
             exchange.close();
         });
@@ -175,6 +183,54 @@ class KarapaceManagerTest {
 
         assertSame(first, second, "multiple pipes reading the same broker must share one Karapace instance");
         verify(lifecycleManager, times(1)).createAndStart(any());
+    }
+
+    @Test
+    void ensureStartedRetriesAnUnavailableBridgeUntilItIsHealthy() throws Exception {
+        AtomicInteger probes = new AtomicInteger();
+        int hostPort = startFakeRestServer(0, () -> probes.incrementAndGet() == 1 ? 503 : 200);
+        when(containerDetector.isRunningInContainer()).thenReturn(false);
+        when(portAllocator.allocate(9500, 9599)).thenReturn(hostPort);
+        ContainerInfo info = new ContainerInfo("container-1",
+                Map.of(REST_PORT, new EndpointInfo("localhost", hostPort)));
+        when(lifecycleManager.createAndStart(any())).thenReturn(info);
+
+        long start = time.nanoTime();
+        URI endpoint = manager.ensureStarted("broker:9092");
+
+        assertEquals(URI.create("http://localhost:" + hostPort + "/"), endpoint);
+        assertEquals(2, probes.get());
+        assertTrue(time.nanoTime() > start, "the bridge retried after a pause");
+        verify(lifecycleManager).createAndStart(any());
+        verify(lifecycleManager, never()).stopAndRemoveStrict(any(), any());
+    }
+
+    @Test
+    void ensureStartedRetriesARefusedConnectionUntilTheBridgeListens() throws Exception {
+        AtomicInteger healthyProbes = new AtomicInteger();
+        // A bound client socket reserves the port without listening for connections.
+        try (Socket reservation = new Socket()) {
+            reservation.bind(new InetSocketAddress("localhost", 0));
+            int port = reservation.getLocalPort();
+            URI endpoint = URI.create("http://localhost:" + port + "/");
+            when(containerDetector.isRunningInContainer()).thenReturn(false);
+            when(portAllocator.allocate(9500, 9599)).thenReturn(port);
+            when(lifecycleManager.createAndStart(any())).thenReturn(new ContainerInfo("container-1",
+                    Map.of(REST_PORT, new EndpointInfo("localhost", port))));
+
+            time.scheduler().schedule(() -> {
+                reservation.close();
+                return startFakeRestServer(port, () -> {
+                    healthyProbes.incrementAndGet();
+                    return 200;
+                });
+            }, 1, TimeUnit.MILLISECONDS);
+
+            assertEquals(endpoint, manager.ensureStarted("broker:9092"));
+        }
+        assertEquals(1, healthyProbes.get());
+        verify(lifecycleManager).createAndStart(any());
+        verify(lifecycleManager, never()).stopAndRemoveStrict(any(), any());
     }
 
     @Test
@@ -300,8 +356,7 @@ class KarapaceManagerTest {
         when(config.services().pipes().kafkaRestBridge().hostPortMax()).thenReturn(port);
         when(containerDetector.isRunningInContainer()).thenReturn(false);
         PortAllocator allocator = new PortAllocator();
-        manager = new KarapaceManager(new ContainerBuilder(config, dockerHostResolver, embeddedDnsServer),
-                lifecycleManager, containerDetector, config, allocator, dockerHostResolver, Duration.ofMillis(500));
+        manager = newManager(allocator);
         when(lifecycleManager.createAndStart(any())).thenReturn(
                 new ContainerInfo("container-1", Map.of(REST_PORT, new EndpointInfo("localhost", endpointPort))),
                 new ContainerInfo("container-2", Map.of(REST_PORT, new EndpointInfo("localhost", endpointPort))));
@@ -407,7 +462,7 @@ class KarapaceManagerTest {
     @Test
     void failedReadinessCleanupRetriesBeforeAllocatingAReplacement() throws Exception {
         AtomicInteger healthStatus = new AtomicInteger(503);
-        int hostPort = startFakeRestServer(healthStatus);
+        int hostPort = startFakeRestServer(0, healthStatus::get);
         when(containerDetector.isRunningInContainer()).thenReturn(false);
         when(portAllocator.allocate(9500, 9599)).thenReturn(hostPort);
         when(lifecycleManager.createAndStart(any())).thenReturn(

@@ -32,7 +32,12 @@ class DynamoDbConditionKeysTest {
             "SELECT document.child FROM FgacTable WHERE NOT (hidden[0] = 1 OR PK = 'x') | document,hidden,PK",
             "SELECT PK FROM FgacTable WHERE size(payload) > 1 | PK,payload",
             "SELECT PK FROM FgacTable ORDER BY sortKey | PK,sortKey",
-            "SELECT PK FROM FgacTable WHERE PK = ? | PK"
+            "SELECT PK FROM FgacTable WHERE PK = ? | PK",
+            "SELECT PK FROM FgacTable WHERE PK = hidden | PK,hidden",
+            "SELECT PK FROM FgacTable WHERE PK <> document.child | PK,document",
+            "SELECT PK FROM FgacTable WHERE PK IN ['a', hidden] | PK,hidden",
+            "SELECT PK FROM FgacTable WHERE PK BETWEEN payload AND hidden | PK,payload,hidden",
+            "SELECT PK FROM FgacTable WHERE begins_with(PK, hidden) | PK,hidden"
     })
     void partiqlAttributesIncludeSelectedAndPredicatePaths(String statement, String expected) {
         JsonNode body = mapper.createObjectNode().put("Statement", statement)

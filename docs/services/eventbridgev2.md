@@ -170,9 +170,9 @@ fails with `CUSTOMER_VALIDATION`. A queue refuses an empty body with `EmptyValue
   together. On a `FIFO` subscriber the events before it are delivered first, and the events after it are
   evaluated once it is delivered or dead-lettered. A parameter that fails fails the whole batch with
   `CUSTOMER_VALIDATION`.
-- Each retry evaluates the transformer and the parameters again. A `FIFO` subscriber evaluates the transformer
-  before the wait. A transformation that fails only on a retry splits the batch in the same way, and each part
-  keeps the number of retries already made.
+- Each retry evaluates the transformer and the parameters again. A transformation that fails only on a retry
+  splits the batch in the same way, and each part keeps the number of retries already made. On a `FIFO`
+  subscriber an event that recovers can join its batch again.
 - A function receives a JSON array of events, each in the form `Transformer.Type` gives. The events one
   `PutEvents` call, webhook event or AWS service event makes for the subscriber go in one invocation, in
   sequence order. `BatchConfiguration.MaxBatchSize`, 10 when not set, caps the events in an invocation.
@@ -189,8 +189,9 @@ fails with `CUSTOMER_VALIDATION`. A queue refuses an empty body with `EmptyValue
   evaluated but not applied.
 - A failed batch, for a function or a queue, is retried after about 0.5 s, then four times longer each time.
   The retries stop when `MaxRetryAttempts` (5 when not set) is used up, or when the next retry would start
-  later than `MaxEventAgeInSeconds` (300 when not set) after the event's ingestion. A `FIFO` subscriber's
-  later events wait meanwhile. An `UNORDERED` subscriber's do not. Then the batch goes to the
+  later than `MaxEventAgeInSeconds` (300 when not set) after the event's ingestion, or for a `FIFO` subscriber
+  after the batch's first attempt. A `FIFO` subscriber's later events wait meanwhile. An `UNORDERED`
+  subscriber's do not. Then the batch goes to the
   `OnFailureConfiguration` queue as one message. Its body has `id`, `version`, `busArn`, `subscriberArn`,
   `targetArn`, `errorCode`, `errorMessage`, `exhaustedRetryCondition`, `retryAttempts` and `failedMessages`,
   which lists `eventId`, `eventGroupId`, `deduplicationId` and `timestamp` for each event. A missing function

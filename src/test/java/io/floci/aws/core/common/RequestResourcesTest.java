@@ -463,6 +463,26 @@ class RequestResourcesTest {
                 created("memorydb:CreateCluster", cluster));
     }
 
+    /**
+     * A create tags what its tagging action takes of what it makes. Batch's RegisterJobDefinition makes a
+     * {@code job-definition}, and {@code batch:TagResource} takes the revision it registers, the type whose format
+     * lies within the definition's, its revision open, while the registration itself is checked on the definition;
+     * Marketplace's StartChangeSet tags the change set it makes in the catalog the request names.
+     */
+    @Test
+    void aCreateTagsWhatItsTaggingActionTakesOfWhatItMakes() {
+        ContainerRequestContext definition = json("{\"jobDefinitionName\":\"nightly\",\"type\":\"container\"}");
+        assertEquals(List.of("arn:aws:batch:us-east-1:000000000000:job-definition/nightly:*"),
+                RequestResources.created("batch:RegisterJobDefinition", "batch:TagResource", definition, "aws",
+                        "us-east-1", "000000000000", Map.of()));
+        assertEquals(List.of("arn:aws:batch:us-east-1:000000000000:job-definition/nightly"),
+                created("batch:RegisterJobDefinition", definition));
+        assertEquals(List.of("arn:aws:aws-marketplace:us-east-1:000000000000:AWSMarketplace/ChangeSet/*"),
+                RequestResources.created("aws-marketplace:StartChangeSet", "aws-marketplace:TagResource",
+                        json("{\"Catalog\":\"AWSMarketplace\",\"ChangeSet\":[]}"), "aws", "us-east-1",
+                        "000000000000", Map.of()));
+    }
+
     /** A namespace's stored ARNs that find nothing, and act on the resource {@code arn} names in its own account. */
     private static StoredResourceArns reaching(String namespace, String arn) {
         return new StoredResourceArns() {

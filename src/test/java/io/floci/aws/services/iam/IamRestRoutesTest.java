@@ -126,6 +126,32 @@ class IamRestRoutesTest {
                 "\"svc\": {\"credentialScope\": \"svc\", \"documented\": \"a page\",")));
     }
 
+    /**
+     * A documented model's block says how a request its routes take is refused, as its definition answers a 403:
+     * Glue's Iceberg REST endpoint in Apache Iceberg's error, held in {@code error}. A model whose block says nothing
+     * refuses in its protocol's own error.
+     */
+    @Test
+    void aDocumentedModelsBlockGivesHowItsRequestsAreRefused() {
+        IamRestRoutes refusing = routes(ROUTES.replace("\"svc\": {\"credentialScope\": \"svc\",",
+                "\"svc\": {\"credentialScope\": \"svc\", \"documented\": {\"page\": \"https://docs.example/svc\", "
+                        + "\"accessDenied\": {\"status\": 403, \"errorWrapperMember\": \"error\"}},"));
+        assertEquals(Optional.of(new DocumentedAccessDenied(403, "error")), refusing.documentedAccessDenied("svc"));
+        IamRestRoutes silent = routes(ROUTES.replace("\"svc\": {\"credentialScope\": \"svc\",",
+                "\"svc\": {\"credentialScope\": \"svc\", \"documented\": {\"page\": \"https://docs.example/svc\"},"));
+        assertEquals(Optional.empty(), silent.documentedAccessDenied("svc"));
+
+        assertEquals(Optional.of(new DocumentedAccessDenied(403, "error")),
+                IamRestRoutes.vendored().documentedAccessDenied("glue-iceberg-rest"));
+
+        for (String invalid : List.of("{\"status\": 200, \"errorWrapperMember\": \"error\"}",
+                "{\"status\": 403, \"errorWrapperMember\": \"\"}", "{\"status\": \"403\", \"errorWrapperMember\": \"error\"}")) {
+            assertThrows(IllegalStateException.class, () -> routes(ROUTES.replace(
+                    "\"svc\": {\"credentialScope\": \"svc\",", "\"svc\": {\"credentialScope\": \"svc\", \"documented\": "
+                            + "{\"page\": \"https://docs.example/svc\", \"accessDenied\": " + invalid + "},")));
+        }
+    }
+
     @Test
     void routeDataIsBundledWithTheApplicationRatherThanOnlyWithTests() throws Exception {
         URL application = IamActionRegistry.class.getProtectionDomain().getCodeSource().getLocation();

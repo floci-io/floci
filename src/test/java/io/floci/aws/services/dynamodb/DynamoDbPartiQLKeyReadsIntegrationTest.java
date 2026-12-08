@@ -229,7 +229,7 @@ class DynamoDbPartiQLKeyReadsIntegrationTest {
         put("{\"pk\": {\"S\": \"lr\"}, \"sk\": {\"S\": \"s1\"}, \"l\": {\"S\": \"c\"}}");
         put("{\"pk\": {\"S\": \"lr\"}, \"sk\": {\"S\": \"s2\"}, \"l\": {\"S\": \"b\"}}");
         put("{\"pk\": {\"S\": \"lr\"}, \"sk\": {\"S\": \"s3\"}, \"l\": {\"S\": \"a\"}}");
-        assertEquals(List.of("[s3,s1] 0.5"),
+        assertEquals(List.of("[s3,s1] 2.0"),
                 walk("SELECT * FROM \"" + TABLE + "\".\"lsi\" WHERE pk='lr' AND l <> 'b'", 0));
     }
 

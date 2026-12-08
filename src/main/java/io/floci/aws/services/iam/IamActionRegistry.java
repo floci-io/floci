@@ -220,6 +220,21 @@ public class IamActionRegistry {
     }
 
     /**
+     * How a request of the credential scope a documented model's route takes is refused: in the error its model's
+     * definition answers a 403 with, as AWS refuses a request to Glue's Iceberg REST endpoint. Empty for any other
+     * request, and for one whose model's block gives no refusal.
+     */
+    public static Optional<DocumentedAccessDenied> documentedAccessDenied(String credentialScope,
+                                                                          ContainerRequestContext ctx) {
+        IamRestRoutes routes = IamRestRoutes.vendored();
+        if (credentialScope == null || !routes.documents(credentialScope)) {
+            return Optional.empty();
+        }
+        return matchedRoute(routes, credentialScope, ctx).filter(IamRestRoutes.Match::documented)
+                .flatMap(match -> routes.documentedAccessDenied(match.model()));
+    }
+
+    /**
      * The botocore operation whose vendored route a REST request of the credential scope matches, as
      * {@link #resolveRoute} matches it, whether or not an action maps it: S3's {@code DeleteObjects}, which AWS checks
      * as {@code s3:DeleteObject} on each object it names, maps none. Empty when the request matches no route.

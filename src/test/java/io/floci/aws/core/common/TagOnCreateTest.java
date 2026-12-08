@@ -242,7 +242,7 @@ class TagOnCreateTest {
         Tagging json = TagOnCreate.of("sqs:CreateQueue", json("{\"QueueName\":\"q\",\"tags\":{\"team\":\"blue\"}}"))
                 .orElseThrow();
         assertEquals(new Tagging(List.of("sqs:TagQueue"), List.of(set(Map.of("team", "blue"))), List.of(), false, true,
-                List.of(), false, false, List.of()), json);
+                List.of(), false, false, List.of(), List.of()), json);
         assertEquals(json, TagOnCreate.of("sqs:CreateQueue",
                 form("Action=CreateQueue&QueueName=q&Tag.1.Key=team&Tag.1.Value=blue")).orElseThrow());
     }
@@ -262,7 +262,7 @@ class TagOnCreateTest {
         assertEquals(new Tagging(List.of("ec2:CreateTags"),
                 List.of(new TagSet("instance", Map.of("team", "red", "env", "dev")),
                         new TagSet("volume", Map.of("team", "blue"))), List.of(), true, true, List.of(), false, false,
-                        List.of()),
+                        List.of(), List.of()),
                 tagging);
         Map<String, List<String>> context = TagOnCreate.conditionContext(tagging, "ec2:CreateTags",
                 tagging.sets().getFirst(), "ec2:RunInstances");
@@ -285,7 +285,7 @@ class TagOnCreateTest {
     void aSpecificationsTagsGoToTheResourceOfItsTypeAndOtherTagsToTheOperationsResources() {
         List<String> checked = List.of("arn:aws:sns:us-east-1:000000000000:t");
         Tagging tagging = new Tagging(List.of("ec2:CreateTags"), List.of(), List.of(), true, true, List.of(), false,
-                false, List.of());
+                false, List.of(), List.of());
         assertEquals(List.of("arn:aws:ec2:us-east-1:000000000000:instance/*"), TagOnCreate.resources(tagging,
                 "ec2:RunInstances", new TagSet("instance", Map.of()), "aws", "us-east-1", "000000000000", checked));
         assertEquals(List.of("arn:aws-cn:ec2:cn-north-1::image/*"), TagOnCreate.resources(tagging,
@@ -401,7 +401,7 @@ class TagOnCreateTest {
                 "Tags", List.of(Map.of("Key", "team", "Value", "blue"))));
         Tagging tagging = TagOnCreate.of("cloudwatch:PutMetricAlarm", request("application/cbor", body)).orElseThrow();
         assertEquals(new Tagging(List.of("cloudwatch:TagResource"), List.of(set(Map.of("team", "blue"))), List.of(),
-                false, true, List.of(), false, false, List.of()), tagging);
+                false, true, List.of(), false, false, List.of(), List.of()), tagging);
         assertFalse(TagOnCreate.conditionContext(tagging, "cloudwatch:TagResource", tagging.sets().getFirst(),
                 "cloudwatch:PutMetricAlarm").keySet().stream().anyMatch(key -> key.endsWith(":CreateAction")));
     }
@@ -453,6 +453,25 @@ class TagOnCreateTest {
         assertEquals(Optional.empty(), TagOnCreate.of("dynamodb:CreateTable", json("{\"Tags\":[]}")));
         // A tags member of the other shape is none the handler reads, though the tagging action is checked for it.
         assertEquals(List.of(), sets("dynamodb:CreateTable", json("{\"Tags\":{\"a\":\"b\"}}")));
+    }
+
+    /**
+     * Batch checks {@code batch:SetCapacityTags} "whenever a CreateComputeEnvironment or UpdateComputeEnvironment
+     * request includes capacityTags": capacity tags included empty are checked, with no tags, while the environment's
+     * own tags given empty carry none, and a request leaving the capacity tags out needs nothing here.
+     */
+    @Test
+    void aMemberCheckedForATaggingActionOfItsOwnIsCheckedWhenTheRequestIncludesItEmpty() {
+        Tagging empty = TagOnCreate.of("batch:UpdateComputeEnvironment",
+                json("{\"computeEnvironment\":\"ce\",\"computeResources\":{\"capacityTags\":{}}}")).orElseThrow();
+        assertEquals(List.of(new TagOnCreate.Scoped("batch:SetCapacityTags", List.of(set(Map.of())))), empty.scoped());
+        Tagging tagged = TagOnCreate.of("batch:CreateComputeEnvironment", json("{\"computeEnvironmentName\":\"ce\","
+                + "\"computeResources\":{\"capacityTags\":{\"team\":\"red\"}},\"tags\":{}}")).orElseThrow();
+        assertEquals(List.of(new TagOnCreate.Scoped("batch:SetCapacityTags", List.of(set(Map.of("team", "red"))))),
+                tagged.scoped());
+        assertEquals(List.of(), tagged.sets());
+        assertEquals(Optional.empty(), TagOnCreate.of("batch:UpdateComputeEnvironment",
+                json("{\"computeEnvironment\":\"ce\",\"computeResources\":{\"maxvCpus\":4}}")));
     }
 
     /**
