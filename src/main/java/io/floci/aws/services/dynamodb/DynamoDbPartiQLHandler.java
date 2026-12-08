@@ -19,6 +19,7 @@ import java.util.*;
 import java.util.Base64;
 import java.util.function.UnaryOperator;
 import java.util.stream.Collectors;
+import java.util.stream.Stream;
 
 class DynamoDbPartiQLHandler {
 
@@ -92,17 +93,14 @@ class DynamoDbPartiQLHandler {
         DynamoDbPartiQLKeyPlan keys = new DynamoDbPartiQLKeyPlan(stmt.where(), accessPath, table);
         keys.requireKeyTypesMatchSchema();
         keys.requireNoOverlap();
-        keys.requireFilterWithoutKeys();
         keys.requireReadsWithinLimit();
-        requireFilterAttributesProjected(keys, accessPath, table);
-        requireColumnsProjected(stmt, accessPath, table);
 
         if (!stmt.orderBy().isEmpty()) {
             requireOrderByShape(stmt, accessPath, keys);
         }
         JsonNode cursor = decodeNextToken(ctx.nextToken(), ctx.tokenBinding());
         Page page = keys.readsNamedPartitions()
-                ? readKeyReads(stmt, table, accessPath, keys.keyReads(stmt.orderBy()), cursor, ctx.limit(), region)
+                ? readKeyReads(stmt, table, accessPath, keys, cursor, ctx.limit(), region)
                 : readScan(stmt, table, accessPath, cursor, ctx.limit(), region);
         List<JsonNode> items = page.items();
         JsonNode lastEvaluatedKey = page.lastEvaluatedKey();
@@ -177,6 +175,7 @@ class DynamoDbPartiQLHandler {
     // DynamoDB scans the table or index when it cannot read every branch by key.
     private Page readScan(Stmt.Select stmt, TableDefinition table, DynamoDbAccessPath accessPath,
                           JsonNode exclusiveStartKey, Integer limit, String region) {
+        requireColumnsProjected(stmt, accessPath, table);
         ExprAttrBuilder eav = new ExprAttrBuilder();
         ExprAttrNameBuilder ean = new ExprAttrNameBuilder();
         boolean partialProjection = !"ALL".equals(accessPath.projectionType());
@@ -194,10 +193,24 @@ class DynamoDbPartiQLHandler {
 
     // DynamoDB reads each branch as a Query of its own, in key order, and charges each read on its own.
     // The token names the read to go on with, and the key to resume from when the page stopped inside it.
+    // DynamoDB refuses a read only when it runs it, and runs the refused reads last.
     private Page readKeyReads(Stmt.Select stmt, TableDefinition table, DynamoDbAccessPath accessPath,
-                              List<DynamoDbPartiQLKeyPlan.KeyRead> reads, JsonNode cursor, Integer limit,
-                              String region) {
-        int read = cursor == null ? 0 : readIndex(cursor, reads.size());
+                              DynamoDbPartiQLKeyPlan keys, JsonNode cursor, Integer limit, String region) {
+        List<DynamoDbPartiQLKeyPlan.KeyRead> reads = new ArrayList<>();
+        AwsException refusal = null;
+        boolean readsByKey = keys.readsByKey();
+        for (DynamoDbPartiQLKeyPlan.KeyRead candidate : keys.keyReads(stmt.orderBy())) {
+            try {
+                requireReadAccepted(stmt, candidate, accessPath, table, readsByKey);
+                reads.add(candidate);
+            } catch (AwsException e) {
+                refusal = e;
+            }
+        }
+        int read = cursor == null ? 0 : readIndex(cursor, refusal == null ? reads.size() : reads.size() + 1);
+        if (refusal != null && read == reads.size()) {
+            throw refusal;
+        }
         JsonNode exclusiveStartKey = cursor == null ? null : cursor.get("k");
         List<JsonNode> rows = new ArrayList<>();
         List<Long> readBytes = new ArrayList<>();
@@ -223,11 +236,30 @@ class DynamoDbPartiQLHandler {
                 return new Page(rows, readCursor(read, result.lastEvaluatedKey()), readBytes, scannedItems);
             }
             if ((limit != null && scannedItems.size() >= limit) || bytesLeft <= 0) {
-                JsonNode next = read + 1 < reads.size() ? readCursor(read + 1, null) : null;
-                return new Page(rows, next, readBytes, scannedItems);
+                read++;
+                break;
             }
         }
-        return new Page(rows, null, readBytes, scannedItems);
+        JsonNode next = read < reads.size() || refusal != null ? readCursor(read, null) : null;
+        return new Page(rows, next, readBytes, scannedItems);
+    }
+
+    private static void requireReadAccepted(Stmt.Select stmt, DynamoDbPartiQLKeyPlan.KeyRead read,
+                                            DynamoDbAccessPath accessPath, TableDefinition table,
+                                            boolean readsByKey) {
+        if (readsByKey) {
+            requireFilterWithoutKeys(read, accessPath);
+            requireFilterAttributesProjected(read, accessPath, table);
+        }
+        requireColumnsProjected(stmt, accessPath, table);
+    }
+
+    private static void requireFilterWithoutKeys(DynamoDbPartiQLKeyPlan.KeyRead read, DynamoDbAccessPath accessPath) {
+        Set<String> keys = accessPath.keyAttributeNames();
+        List<String> refused = inHashOrder(read.filterAttributes().filter(keys::contains));
+        if (!refused.isEmpty()) {
+            throw DynamoDbAccessPathValidator.keyAttributeInFilter(refused.getFirst());
+        }
     }
 
     private static int readIndex(JsonNode cursor, int reads) {
@@ -399,12 +431,15 @@ class DynamoDbPartiQLHandler {
                 .collect(Collectors.joining(separator)) + ")";
     }
 
-    private static void requireFilterAttributesProjected(DynamoDbPartiQLKeyPlan keys, DynamoDbAccessPath accessPath,
-                                                         TableDefinition table) {
+    private static void requireFilterAttributesProjected(DynamoDbPartiQLKeyPlan.KeyRead read,
+                                                         DynamoDbAccessPath accessPath, TableDefinition table) {
         if (!accessPath.isIndex() || "ALL".equals(accessPath.projectionType())) {
             return;
         }
-        List<String> unprojected = keys.unprojectedFilterAttributes(accessPath.projectedAttributeNames(table));
+        Set<String> projected = accessPath.projectedAttributeNames(table);
+        List<String> unprojected = List.copyOf(read.filterAttributes()
+                .filter(name -> !projected.contains(name))
+                .collect(Collectors.toCollection(HashSet::new)));
         if (!unprojected.isEmpty()) {
             throw DynamoDbAccessPathValidator.unprojectedFilterAttributes(accessPath.indexName(), unprojected);
         }
@@ -417,21 +452,24 @@ class DynamoDbPartiQLHandler {
             return;
         }
         Set<String> projected = accessPath.projectedAttributeNames(table);
-        List<String> unprojected = stmt.columns().stream()
+        List<String> unprojected = inHashOrder(stmt.columns().stream()
                 .map(Path::root)
                 .filter(c -> !"*".equals(c))
-                .filter(c -> !projected.contains(c))
-                .map(Utf8Name::new)
-                .collect(Collectors.toCollection(HashSet::new))
-                .stream()
-                .map(Utf8Name::name)
-                .toList();
+                .filter(c -> !projected.contains(c)));
         if (!unprojected.isEmpty()) {
             throw DynamoDbAccessPathValidator.unprojectedGsiAttributes(accessPath.indexName(), unprojected);
         }
     }
 
-    // DynamoDB lists the unprojected columns in the order of a HashSet that hashes their UTF-8 bytes.
+    // DynamoDB lists unprojected columns and refused keys in the order of a HashSet that hashes their UTF-8 bytes.
+    private static List<String> inHashOrder(Stream<String> names) {
+        return names.map(Utf8Name::new)
+                .collect(Collectors.toCollection(HashSet::new))
+                .stream()
+                .map(Utf8Name::name)
+                .toList();
+    }
+
     private record Utf8Name(String name) {
         @Override
         public int hashCode() {
