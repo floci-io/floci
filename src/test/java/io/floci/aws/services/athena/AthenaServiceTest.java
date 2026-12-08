@@ -34,6 +34,7 @@ import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 
+import static io.floci.aws.services.athena.AthenaResultSets.values;
 import static org.awaitility.Awaitility.await;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNull;
@@ -353,9 +354,14 @@ class AthenaServiceTest {
                 List.of("2026-03-14 09:30:00.000", "2026-11-12 20:22:54.300", "2026-11-12 20:22:54.385678",
                         "2026-03-14 09:30:00.000 UTC", "2026-03-14 09:30:00"),
                 Arrays.asList(null, "infinity", null, null, null)),
-                results.getRows().stream()
-                        .map(row -> row.getData().stream().map(ResultSet.Datum::getVarCharValue).toList())
-                        .toList());
+                values(results));
+    }
+
+    /** floci-duck quotes a value holding a line break, and Athena returns it whole, in one row. */
+    @Test
+    void getQueryResultsKeepsAValueHoldingALineBreakInOneRow() throws Exception {
+        assertEquals(List.of(List.of("t", "i"), List.of("a\nb", "1")),
+                values(results("SELECT 'a' || chr(10) || 'b' AS t, 1 AS i", "t,i\n\"a\nb\",1\n")));
     }
 
     /**
@@ -366,8 +372,7 @@ class AthenaServiceTest {
     void getQueryResultsReturnsANullAsADatumWithoutAValue() throws Exception {
         ResultSet results = results("SELECT CAST(NULL AS VARCHAR) AS n, '' AS e", "n,e\n,\"\"\n");
 
-        assertEquals(Arrays.asList(null, ""), results.getRows().get(1).getData().stream()
-                .map(ResultSet.Datum::getVarCharValue).toList());
+        assertEquals(Arrays.asList(null, ""), values(results).get(1));
         assertEquals("[{},{\"VarCharValue\":\"\"}]",
                 JacksonConfig.jsonMapperBuilder().build().writeValueAsString(results.getRows().get(1).getData()));
     }
