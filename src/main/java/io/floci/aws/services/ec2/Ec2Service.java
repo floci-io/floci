@@ -3501,10 +3501,7 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
             // Then it looks the subnets up, before the gateway and the VPC, even a malformed gateway id, and a
             // malformed subnet id is one that doesn't exist (measured as above).
             for (String subnetId : subnetIds) {
-                if (subnets.get(key(region, subnetId)).isEmpty()) {
-                    throw new AwsException("InvalidSubnetID.NotFound",
-                            "The subnet ID '" + subnetId + "' does not exist", 400);
-                }
+                requireSubnet(region, subnetId);
             }
             // A consumer may attach its own VPC to a gateway shared through an accepted RAM share.
             // The gateway itself stays owner-only; see getRequiredTransitGateway.
