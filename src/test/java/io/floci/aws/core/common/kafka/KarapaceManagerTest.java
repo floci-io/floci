@@ -34,6 +34,7 @@ import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.FutureTask;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.function.IntSupplier;
 
 import static io.floci.aws.testing.ThreadStates.awaitBlockedOrDone;
 import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
@@ -89,9 +90,13 @@ class KarapaceManagerTest {
 
         lenient().when(embeddedDnsServer.getServerIp()).thenReturn(Optional.empty());
 
+        manager = newManager(Duration.ofMillis(500));
+    }
+
+    private KarapaceManager newManager(Duration readyTimeout) {
         ContainerBuilder containerBuilder = new ContainerBuilder(config, dockerHostResolver, embeddedDnsServer);
-        manager = new KarapaceManager(containerBuilder, lifecycleManager, containerDetector, config, portAllocator,
-                dockerHostResolver, Duration.ofMillis(500));
+        return new KarapaceManager(containerBuilder, lifecycleManager, containerDetector, config, portAllocator,
+                dockerHostResolver, readyTimeout);
     }
 
     @AfterEach
@@ -104,14 +109,14 @@ class KarapaceManagerTest {
 
     /** Stands in for Karapace's own {@code GET /_health}, which {@code isReady} polls. */
     private int startFakeRestServer() throws Exception {
-        return startFakeRestServer(new AtomicInteger(200));
+        return startFakeRestServer(() -> 200);
     }
 
-    private int startFakeRestServer(AtomicInteger healthStatus) throws Exception {
+    private int startFakeRestServer(IntSupplier healthStatus) throws Exception {
         fakeRestServer = HttpServer.create(new InetSocketAddress("localhost", 0), 0);
         fakeRestServer.createContext("/_health", exchange -> {
             byte[] body = "{}".getBytes(StandardCharsets.UTF_8);
-            exchange.sendResponseHeaders(healthStatus.get(), body.length);
+            exchange.sendResponseHeaders(healthStatus.getAsInt(), body.length);
             exchange.getResponseBody().write(body);
             exchange.close();
         });
@@ -175,6 +180,25 @@ class KarapaceManagerTest {
 
         assertSame(first, second, "multiple pipes reading the same broker must share one Karapace instance");
         verify(lifecycleManager, times(1)).createAndStart(any());
+    }
+
+    @Test
+    void ensureStartedRetriesAnUnavailableBridgeUntilItIsHealthy() throws Exception {
+        manager = newManager(Duration.ofSeconds(10));
+        AtomicInteger probes = new AtomicInteger();
+        int hostPort = startFakeRestServer(() -> probes.incrementAndGet() == 1 ? 503 : 200);
+        when(containerDetector.isRunningInContainer()).thenReturn(false);
+        when(portAllocator.allocate(9500, 9599)).thenReturn(hostPort);
+        ContainerInfo info = new ContainerInfo("container-1",
+                Map.of(REST_PORT, new EndpointInfo("localhost", hostPort)));
+        when(lifecycleManager.createAndStart(any())).thenReturn(info);
+
+        URI endpoint = manager.ensureStarted("broker:9092");
+
+        assertEquals(URI.create("http://localhost:" + hostPort + "/"), endpoint);
+        assertEquals(2, probes.get());
+        verify(lifecycleManager).createAndStart(any());
+        verify(lifecycleManager, never()).stopAndRemoveStrict(any(), any());
     }
 
     @Test
@@ -407,7 +431,7 @@ class KarapaceManagerTest {
     @Test
     void failedReadinessCleanupRetriesBeforeAllocatingAReplacement() throws Exception {
         AtomicInteger healthStatus = new AtomicInteger(503);
-        int hostPort = startFakeRestServer(healthStatus);
+        int hostPort = startFakeRestServer(healthStatus::get);
         when(containerDetector.isRunningInContainer()).thenReturn(false);
         when(portAllocator.allocate(9500, 9599)).thenReturn(hostPort);
         when(lifecycleManager.createAndStart(any())).thenReturn(
