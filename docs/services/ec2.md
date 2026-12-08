@@ -103,7 +103,8 @@ interface, following the [AWS R5 specifications](https://docs.aws.amazon.com/ec2
 The catalog includes the memory-optimized Graviton2 types `r6g.large`, `r6g.xlarge` and `r6gd.large`.
 The two `large` sizes have 2 vCPUs and 16 GiB of memory. The `xlarge` has
 4 vCPUs and 32 GiB. Both R6g sizes use EBS only. The R6gd size has 118 GB of
-local NVMe SSD storage. See the [AWS memory optimized specifications](https://docs.aws.amazon.com/ec2/latest/instancetypes/mo.html).
+local storage, reported as one NVMe SSD. Spot price history excludes both Windows
+product descriptions for Graviton types. See the [AWS memory optimized specifications](https://docs.aws.amazon.com/ec2/latest/instancetypes/mo.html).
 
 The catalog also includes `i4i.large`: 2 vCPUs, 16 GiB of memory, Intel x86_64
 processors, 468 GB of local NVMe SSD storage, and one network card supporting

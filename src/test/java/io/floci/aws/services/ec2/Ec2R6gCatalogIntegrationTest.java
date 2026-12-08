@@ -5,11 +5,14 @@ import io.quarkus.test.junit.QuarkusTest;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
+import org.junit.jupiter.params.provider.ValueSource;
 import software.amazon.awssdk.regions.Region;
 import software.amazon.awssdk.services.ec2.Ec2Client;
+import software.amazon.awssdk.services.ec2.model.DiskInfo;
 import software.amazon.awssdk.services.ec2.model.InstanceTypeInfo;
 import software.amazon.awssdk.services.ec2.model.InstanceTypeOffering;
 import software.amazon.awssdk.services.ec2.model.LocationType;
+import software.amazon.awssdk.services.ec2.model.SpotPrice;
 
 import java.util.List;
 
@@ -47,9 +50,25 @@ class Ec2R6gCatalogIntegrationTest {
             assertEquals(storageGB > 0, type.instanceStorageSupported());
             if (storageGB > 0) {
                 assertEquals(storageGB, type.instanceStorageInfo().totalSizeInGB());
+                assertEquals("required", type.instanceStorageInfo().nvmeSupportAsString());
+                assertThat(type.instanceStorageInfo().disks(), contains(DiskInfo.builder()
+                        .count(1).sizeInGB(118L).type("ssd").build()));
             } else {
                 assertNull(type.instanceStorageInfo());
             }
+        }
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"Windows", "Windows (Amazon VPC)", "Linux/UNIX"})
+    void spotHistoryListsOnlyTypesSupportingTheProduct(String product) {
+        List<String> types = List.of("r5.large", "r6g.large", "r6g.xlarge", "r6gd.large");
+        try (Ec2Client ec2 = AwsTestClients.create(Ec2Client.builder(), "test", Region.EU_WEST_1)) {
+            List<String> offered = ec2.describeSpotPriceHistory(r -> r.instanceTypesWithStrings(types)
+                            .availabilityZone("eu-west-1a").productDescriptions(product))
+                    .spotPriceHistory().stream().map(SpotPrice::instanceTypeAsString).toList();
+            List<String> expected = product.equals("Linux/UNIX") ? types : List.of("r5.large");
+            assertEquals(expected, offered);
         }
     }
 

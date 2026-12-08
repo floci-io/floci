@@ -227,6 +227,8 @@ public class Ec2InstanceTypeCatalog {
         public int vcpu;
         public int memoryMib;
         public int localStorageGiB;
+        public String instanceStoreNvmeSupport;
+        public List<CatalogDisk> disks = List.of();
         public List<String> supportedArchitectures = List.of();
         public String processorManufacturer;
         public List<String> supportedUsageClasses = List.of("on-demand", "spot");
@@ -241,8 +243,12 @@ public class Ec2InstanceTypeCatalog {
             type.put("instanceType", instanceType);
             type.put("vcpu", vcpu);
             type.put("memoryMib", memoryMib);
-            type.put("instanceStorageSupported", localStorageGiB > 0);
-            type.put("localStorageGiB", localStorageGiB);
+            int storageGB = disks.isEmpty() ? localStorageGiB
+                    : disks.stream().mapToInt(disk -> disk.count() * disk.sizeInGB()).sum();
+            type.put("instanceStorageSupported", storageGB > 0);
+            type.put("localStorageGiB", storageGB);
+            type.put("instanceStoreNvmeSupport", instanceStoreNvmeSupport);
+            type.put("disks", disks);
             type.put("supportedArchitectures", List.copyOf(supportedArchitectures));
             type.put("processorManufacturer", processorManufacturer);
             type.put("supportedUsageClasses", List.copyOf(supportedUsageClasses));
@@ -258,6 +264,10 @@ public class Ec2InstanceTypeCatalog {
             type.put("networkInfo", networkInfo);
             return type;
         }
+    }
+
+    @RegisterForReflection
+    public record CatalogDisk(int count, int sizeInGB, String type) {
     }
 
     @JsonIgnoreProperties(ignoreUnknown = true)

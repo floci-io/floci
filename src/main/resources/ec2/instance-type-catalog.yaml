@@ -231,7 +231,11 @@ instanceTypes:
     processorManufacturer: AWS
     vcpu: 2
     memoryMib: 16384
-    localStorageGiB: 118
+    instanceStoreNvmeSupport: required
+    disks:
+      - count: 1
+        sizeInGB: 118
+        type: ssd
     supportedArchitectures:
       - arm64
     currentGeneration: true
