@@ -251,6 +251,44 @@ class Ec2ServiceTest {
         }
     }
 
+    /**
+     * A client is the running instance whose container IMDS knows at the address it calls from, in the account,
+     * Region and VPC asked for; not a stopped one, nor an EKS node's copy.
+     */
+    @Test
+    void anInstanceIsFoundByTheAddressImdsKnowsItsContainerAt() {
+        Ec2ContainerManager containers = mock(Ec2ContainerManager.class);
+        Ec2Service service = new Ec2Service(mockConfig(true), containers,
+                mock(Ec2PortForwardManager.class), mock(AmiImageResolver.class), mock(Ec2ImageCatalog.class),
+                new Ec2InstanceTypeCatalog(), new InMemoryStorageFactory(Map.of()));
+        Instance launched = service.runInstances("us-east-1", "ami-test", "t3.micro",
+                1, 1, null, List.of(), null, null, List.of(), null, null).getInstances().getFirst();
+        String account = launched.getOwnerId();
+        String vpc = launched.getVpcId();
+        String id = launched.getInstanceId();
+        when(containers.instanceRegisteredAt("172.17.0.9")).thenReturn(Optional.of(launched));
+        assertEquals(Optional.empty(), service.instanceAt(account, "us-east-1", vpc, "172.17.0.9"), "still pending");
+        service.findInstanceForAccount(account, "us-east-1", id).orElseThrow().setState(InstanceState.running());
+
+        assertEquals(Optional.of(id), service.instanceAt(account, "us-east-1", vpc, "172.17.0.9")
+                .map(Instance::getInstanceId));
+        // Floci programs no routes in an instance of a mock-mode EC2.
+        assertEquals(Optional.empty(), service.programmedRoutesOf(launched));
+        assertEquals(Optional.empty(), service.instanceAt(account, "us-east-1", vpc, "172.17.0.10"));
+        assertEquals(Optional.empty(), service.instanceAt(account, "us-east-1", "vpc-other", "172.17.0.9"));
+        assertEquals(Optional.empty(), service.instanceAt(account, "us-west-2", vpc, "172.17.0.9"));
+        assertEquals(Optional.empty(), service.instanceAt("999999999999", "us-east-1", vpc, "172.17.0.9"));
+        Instance stored = service.findInstanceForAccount(account, "us-east-1", id).orElseThrow();
+        stored.setClusterNodeCopy(true);
+        assertEquals(Optional.empty(), service.instanceAt(account, "us-east-1", vpc, "172.17.0.9"),
+                "an EKS node's copy");
+        stored.setClusterNodeCopy(false);
+
+        service.stopInstances("us-east-1", List.of(id));
+        assertEquals(Optional.empty(), service.instanceAt(account, "us-east-1", vpc, "172.17.0.9"),
+                "as it is stored now: stopped");
+    }
+
     @Test
     void deleteInternetGateway_attached_refusedUntilDetached() {
         Ec2Service service = mockModeService();

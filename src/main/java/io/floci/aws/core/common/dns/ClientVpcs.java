@@ -46,6 +46,11 @@ public class ClientVpcs {
 
     /** The VPC of the client the current API request came from, when one source alone claims its address. */
     public Optional<ClientVpc> ofCurrentRequest() {
+        return origin(sources, currentRequestAddress().orElse(null)).agreed();
+    }
+
+    /** The address the current API request came from ({@link RequestSourceAddress}), empty off a request. */
+    public Optional<String> currentRequestAddress() {
         // Off a request (a background thread), the request-scoped bean has no context to read.
         ArcContainer container = Arc.container();
         if (currentRequest == null || container != null
@@ -53,9 +58,8 @@ public class ClientVpcs {
             return Optional.empty();
         }
         RoutingContext context = currentRequest.getCurrent();
-        String address = context == null || context.request() == null ? null
-                : RequestSourceAddress.of(context.request());
-        return origin(sources, address).agreed();
+        return Optional.ofNullable(context == null || context.request() == null ? null
+                : RequestSourceAddress.of(context.request()));
     }
 
     /** What {@code sources} claim of {@code clientAddress}. */

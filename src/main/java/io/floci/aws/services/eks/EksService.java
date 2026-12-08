@@ -27,10 +27,15 @@ import io.floci.aws.services.ec2.SecurityGroupPolicy;
 import io.floci.aws.services.ec2.model.Instance;
 import io.floci.aws.services.ec2.model.IpPermission;
 import io.floci.aws.services.ec2.model.LaunchTemplateData;
+import io.floci.aws.services.ec2.model.Route;
+import io.floci.aws.services.ec2.model.RouteTable;
 import io.floci.aws.services.ec2.model.SecurityGroup;
+import io.floci.aws.services.ec2.model.Subnet;
 import io.floci.aws.services.ec2.model.Tag;
 import io.floci.aws.services.ec2.model.UserIdGroupPair;
 import io.floci.aws.services.ec2.model.Vpc;
+import io.floci.aws.services.ec2.net.Cidr4;
+import io.floci.aws.services.ec2.net.VpcRoutes;
 import io.floci.aws.services.eks.model.AccessConfig;
 import io.floci.aws.services.eks.model.CertificateAuthority;
 import io.floci.aws.services.eks.model.Cluster;
@@ -95,6 +100,7 @@ import java.util.concurrent.ThreadLocalRandom;
 import java.util.concurrent.TimeUnit;
 import java.util.function.Consumer;
 import java.util.function.Function;
+import java.util.function.Predicate;
 import java.util.function.UnaryOperator;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
@@ -1865,21 +1871,128 @@ public class EksService implements TagHandler, ResourceProvider, Ec2InstanceLaun
      * The endpoint {@code caller} is given: the private endpoint ({@link #privateEndpoint}) when it is in the
      * cluster's VPC, whose clients reach the node's address; else the endpoint Floci publishes on the Docker host,
      * which every other client reaches, public access on or off. A caller no VPC source claims, the Docker host among
-     * them, gets the published one. A caller in a peered VPC does too: whether Floci's data plane carries its traffic
-     * to the node depends on the routes of both VPCs' subnets, and the private endpoint's name resolves for it all
-     * the same.
+     * them, gets the published one, and so does a caller in another VPC.
      */
     public static String reportedEndpoint(Cluster cluster, Optional<ClientVpc> caller) {
+        return reportedEndpoint(cluster, caller.orElse(null), other -> false);
+    }
+
+    /**
+     * As above; a caller in another VPC gets the private endpoint too when {@code reachesNode} holds for it, as for
+     * one whose traffic reaches the node through a VPC peering connection ({@link #reachesNodeThroughPeering}).
+     * {@code caller} is null for one no VPC source claims.
+     */
+    public static String reportedEndpoint(Cluster cluster, ClientVpc caller, Predicate<ClientVpc> reachesNode) {
         Optional<String> privateEndpoint = privateEndpoint(cluster);
-        if (privateEndpoint.isPresent() && caller.isPresent() && cluster.getArn() != null) {
+        if (privateEndpoint.isPresent() && caller != null && cluster.getArn() != null) {
             AwsArnUtils.Arn arn = AwsArnUtils.parse(cluster.getArn());
-            ClientVpc from = caller.orElseThrow();
+            ClientVpc from = caller;
             if (arn.accountId().equals(from.accountId()) && arn.region().equals(from.region())
                     && from.vpcId().equals(cluster.getResourcesVpcConfig().getVpcId())) {
                 return privateEndpoint.get();
             }
+            if (reachesNode.test(from)) {
+                return privateEndpoint.get();
+            }
         }
         return cluster.getEndpoint();
+    }
+
+    /**
+     * Whether the traffic of {@code caller}, a client at {@code callerAddress} in another VPC of the cluster's
+     * Region, reaches the cluster's node through a VPC peering connection, both ways, by the routes Floci programs.
+     * The caller is a running EC2 instance there whose most specific route to the node's address, among those its
+     * namespace holds from Floci's last programming that succeeded ({@link Ec2Service#programmedRoutesOf}), goes to
+     * an active connection's router on its VPC's network. The most specific route back to the instance's private address,
+     * among the routes the node holds from Floci's last programming that succeeded
+     * ({@link EksClusterManager#programmedVpcRoutes}, from the tables of every subnet of the cluster), goes to the
+     * same connection's router on the cluster's VPC's network. A caller that isn't an EC2 instance (an ECS task, in
+     * which Floci programs no routes, or a node of another cluster, whose routes aren't looked up here), a node not
+     * programmed yet, a blackhole, or a route to anything else leaves the caller with the published endpoint.
+     */
+    public boolean reachesNodeThroughPeering(Cluster cluster, ClientVpc caller, String callerAddress) {
+        ResourcesVpcConfig vpc = cluster.getResourcesVpcConfig();
+        String nodeAddress = cluster.getNodePrivateIp();
+        if (ec2Service == null || caller == null || callerAddress == null || vpc == null || vpc.getVpcId() == null
+                || nodeAddress == null || cluster.getArn() == null) {
+            return false;
+        }
+        AwsArnUtils.Arn arn = AwsArnUtils.parse(cluster.getArn());
+        if (!arn.region().equals(caller.region()) || caller.vpcId().equals(vpc.getVpcId())
+                || clusterManager == null) {
+            return false;
+        }
+        // The routes the node holds, as last programmed: without them there is no way back over the tunnel.
+        Optional<List<EksVpcRouteProgramming.VpcRouteEntry>> nodeRoutes = clusterManager.programmedVpcRoutes(cluster);
+        if (nodeRoutes.isEmpty()) {
+            return false;
+        }
+        Optional<Long> to = addressValue(nodeAddress);
+        if (to.isEmpty()) {
+            return false;
+        }
+        try {
+            Optional<Instance> instance = ec2Service.instanceAt(caller.accountId(), caller.region(), caller.vpcId(),
+                    callerAddress.trim());
+            // Over the tunnel the node sees the instance's address in its VPC, whichever address it called Floci from.
+            Optional<Long> from = instance.flatMap(found -> addressValue(found.getPrivateIpAddress()));
+            if (from.isEmpty()) {
+                return false;
+            }
+            Optional<String> out = ec2Service.programmedRoutesOf(instance.get())
+                    .flatMap(routes -> tunnelRouterFor(routes.stream()
+                            .map(entry -> new EksVpcRouteProgramming.VpcRouteEntry(entry.destinationCidrBlock(),
+                                    entry.gatewayIp(), entry.tunnel()))
+                            .toList(), to.get()));
+            if (out.isEmpty()) {
+                return false;
+            }
+            Optional<String> back = tunnelRouterFor(nodeRoutes.get(), from.get());
+            if (back.isEmpty()) {
+                return false;
+            }
+            List<RouteTable> clusterTables = ec2Service.describeRouteTables(arn.accountId(), arn.region(), List.of(),
+                    Map.of("vpc-id", List.of(vpc.getVpcId())));
+            // The active connection whose router has those two addresses: routes of the cluster's VPC go to it. A
+            // deleted one keeps its router until its removal runs, and its tunnel goes with it.
+            return clusterTables.stream()
+                    .flatMap(table -> table.getRoutes() == null ? Stream.<Route>empty() : table.getRoutes().stream())
+                    .map(Route::getVpcPeeringConnectionId)
+                    .filter(id -> id != null && !id.isBlank())
+                    .distinct()
+                    .anyMatch(id -> ec2Service.isVpcPeeringConnectionActive(id)
+                            && out.equals(ec2Service.vpcPeeringRouterAddress(id, caller.accountId(),
+                                    caller.region(), caller.vpcId()))
+                            && back.equals(ec2Service.vpcPeeringRouterAddress(id, arn.accountId(), arn.region(),
+                                    vpc.getVpcId())));
+        } catch (RuntimeException e) {
+            LOG.warnv(e, "Could not tell whether {0} reaches EKS cluster {1} through a peering connection;"
+                    + " it is given the published endpoint", callerAddress, cluster.getName());
+            return false;
+        }
+    }
+
+    private static Optional<Long> addressValue(String address) {
+        return VpcRoutes.isValidIpv4Address(address)
+                ? Cidr4.parse(address.trim() + "/32").map(Cidr4::network) : Optional.empty();
+    }
+
+    /**
+     * The router a peering route of {@code routes} takes {@code address} to: the address of the most specific route
+     * that holds it, when that route goes over a peering connection's tunnel; empty for any other route, or none.
+     */
+    private static Optional<String> tunnelRouterFor(List<EksVpcRouteProgramming.VpcRouteEntry> routes, long address) {
+        EksVpcRouteProgramming.VpcRouteEntry best = null;
+        int bestPrefix = -1;
+        for (EksVpcRouteProgramming.VpcRouteEntry route : routes) {
+            Optional<Cidr4> destination = Cidr4.parse(route.destinationCidrBlock());
+            if (destination.isPresent() && destination.get().containsAddress(address)
+                    && destination.get().prefix() > bestPrefix) {
+                best = route;
+                bestPrefix = destination.get().prefix();
+            }
+        }
+        return best == null || !best.tunnel() ? Optional.empty() : Optional.ofNullable(best.gatewayIp());
     }
 
     /** The cluster {@code name} in the request's Region. */

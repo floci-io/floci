@@ -76,6 +76,80 @@ class Ec2InstanceRoutesTest {
         assertEquals(throughRouter, routes.routesOf(app));
     }
 
+    /**
+     * The routes a running instance's namespace holds from Floci, as a caller asks for them: those its last program
+     * that succeeded reported it set, not those its table gives it. None before the first program, after one that
+     * failed, or for a route the program kept as the guest's own; nothing while Floci programs none or the instance
+     * doesn't run.
+     */
+    @Test
+    void theProgrammedRoutesOfAnInstanceAreTheOnesItsLastProgramReportedItSet() {
+        subnetTable.getRoutes().add(route("10.99.0.0/16", "i-router"));
+
+        assertEquals(Optional.of(List.of()), routes.programmedRoutesOf(app));
+        programReporting(new ContainerExec.Result(0, "set the route to 10.99.0.0/16", "", false));
+        assertEquals(Optional.of(throughRouter), routes.programmedRoutesOf(app));
+        programReporting(new ContainerExec.Result(0, "kept the route to 10.99.0.0/16: it isn't Floci's", "", false));
+        assertEquals(Optional.of(List.of()), routes.programmedRoutesOf(app));
+        programReporting(new ContainerExec.Result(0, "set the route to 10.99.0.0/16", "", false));
+        programReporting(new ContainerExec.Result(1, "set the route to 10.99.0.0/16", "RTNETLINK answers: error",
+                false));
+        assertEquals(Optional.of(List.of()), routes.programmedRoutesOf(app));
+        programReporting(new ContainerExec.Result(0, "set the route to 10.99.0.0/16", "", false));
+        programReporting(new ContainerExec.Result(0, "set the route to 10.99.0.0/16", "", true));
+        assertEquals(Optional.of(List.of()), routes.programmedRoutesOf(app));
+
+        programReporting(new ContainerExec.Result(0, "set the route to 10.99.0.0/16", "", false));
+        enabled.set(false);
+        assertEquals(Optional.empty(), routes.programmedRoutesOf(app));
+        enabled.set(true);
+        app.setState(InstanceState.stopped());
+        assertEquals(Optional.empty(), routes.programmedRoutesOf(app));
+    }
+
+    /** A reboot or a stop takes the namespace that held the routes; the next one holds none until it is programmed. */
+    @Test
+    void aRebootOrAStopForgetsTheRoutesTheNamespaceHeld() {
+        subnetTable.getRoutes().add(route("10.99.0.0/16", "i-router"));
+        programReporting(new ContainerExec.Result(0, "set the route to 10.99.0.0/16", "", false));
+
+        routes.namespaceRestarting(app);
+
+        assertEquals(Optional.of(List.of()), routes.programmedRoutesOf(app));
+
+        programReporting(new ContainerExec.Result(0, "set the route to 10.99.0.0/16", "", false));
+        app.setState(InstanceState.stopped());
+        routes.namespaceGone(app);
+        app.setState(InstanceState.running());
+
+        assertEquals(Optional.of(List.of()), routes.programmedRoutesOf(app));
+    }
+
+    /**
+     * A program whose run the reboot overtakes (its script finished in the namespace that then went, its result back
+     * after the reboot was told) counts for none: the namespace it set routes in is gone.
+     */
+    @Test
+    void aProgramOvertakenByARebootCountsForNone() {
+        subnetTable.getRoutes().add(route("10.99.0.0/16", "i-router"));
+        when(containers.runInNetworkNamespace(eq(app), anyString(), anyInt())).thenAnswer(call -> {
+            routes.namespaceRestarting(app);
+            return Optional.of(new ContainerExec.Result(0, "set the route to 10.99.0.0/16", "", false));
+        });
+
+        routes.namespaceReady(app, false);
+
+        assertEquals(Optional.of(List.of()), routes.programmedRoutesOf(app));
+        programReporting(new ContainerExec.Result(0, "set the route to 10.99.0.0/16", "", false));
+        assertEquals(Optional.of(throughRouter), routes.programmedRoutesOf(app), "programmed in the new namespace");
+    }
+
+    /** Programs {@link #app}'s namespace, its run answering {@code result}. */
+    private void programReporting(ContainerExec.Result result) {
+        when(containers.runInNetworkNamespace(eq(app), anyString(), anyInt())).thenReturn(Optional.of(result));
+        routes.namespaceReady(app, false);
+    }
+
     /** Over IP-in-IP to the router of the connection on the instance's VPC network, while it has one. */
     @Test
     void aRouteToAPeeringConnectionGoesThroughItsRouterAndIsABlackholeWithoutOne() {
@@ -413,23 +487,23 @@ class Ec2InstanceRoutesTest {
                 done
                 case "$keep" in *" 10.99.0.0/16 "*)
                   case "$(ip -4 route show exact 10.99.0.0/16)" in
-                    ''|*'proto 252'*) ip route replace 10.99.0.0/16 via 10.0.1.5 proto 252 || { echo 'could not \
-                route 10.99.0.0/16 via 10.0.1.5' >&2; status=1; } ;;
+                    ''|*'proto 252'*) ip route replace 10.99.0.0/16 via 10.0.1.5 proto 252 && echo 'set the route \
+                to 10.99.0.0/16' || { echo 'could not route 10.99.0.0/16 via 10.0.1.5' >&2; status=1; } ;;
                     *) echo 'kept the route to 10.99.0.0/16 that is not Floci'"'"'s' >&2 ;;
                   esac ;;
                 esac
                 case "$keep" in *" 192.0.2.7/32 "*)
                   case "$(ip -4 route show exact 192.0.2.7/32)" in
-                    ''|*'proto 252'*) ip route replace blackhole 192.0.2.7/32 proto 252 || { echo 'could not route \
-                192.0.2.7/32 blackhole' >&2; status=1; } ;;
+                    ''|*'proto 252'*) ip route replace blackhole 192.0.2.7/32 proto 252 && echo 'set the route to \
+                192.0.2.7/32' || { echo 'could not route 192.0.2.7/32 blackhole' >&2; status=1; } ;;
                     *) echo 'kept the route to 192.0.2.7/32 that is not Floci'"'"'s' >&2 ;;
                   esac ;;
                 esac
                 case "$keep" in *" 10.98.0.0/16 "*)
                   case "$(ip -4 route show exact 10.98.0.0/16)" in
                     ''|*'proto 252'*) tunnel 10.0.0.3 flp0a000003 && ip route replace 10.98.0.0/16 dev flp0a000003 \
-                src "$src" proto 252 || { echo 'could not route 10.98.0.0/16 through the peering router 10.0.0.3' \
-                >&2; status=1; } ;;
+                src "$src" proto 252 && echo 'set the route to 10.98.0.0/16' || { echo 'could not route 10.98.0.0/16 \
+                through the peering router 10.0.0.3' >&2; status=1; } ;;
                     *) echo 'kept the route to 10.98.0.0/16 that is not Floci'"'"'s' >&2 ;;
                   esac ;;
                 esac

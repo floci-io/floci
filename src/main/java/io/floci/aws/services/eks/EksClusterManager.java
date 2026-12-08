@@ -335,6 +335,20 @@ public class EksClusterManager
      * inspected first, for routes an earlier Floci set.
      */
     private final Map<String, Boolean> routedClusters = new ConcurrentHashMap<>();
+    /**
+     * By cluster: the routes its node's namespace holds from Floci's last programming that succeeded, the container
+     * it ran in and that container's last start then ({@link #containerStarts}). Dropped when a programming starts;
+     * one made before its container started again is of a namespace that is gone.
+     */
+    private final Map<String, ProgrammedRoutes> programmedRoutes = new ConcurrentHashMap<>();
+    /**
+     * By container: its last start ({@link #deferGuestSetup}), each with a fresh namespace, numbered from
+     * {@link #containerStartNumbers}, so a start never takes the number of an earlier one, even once forgotten.
+     */
+    private final Map<String, Long> containerStarts = new ConcurrentHashMap<>();
+    private final AtomicLong containerStartNumbers = new AtomicLong();
+
+    private record ProgrammedRoutes(String containerId, long start, List<EksVpcRouteProgramming.VpcRouteEntry> routes) {}
     private static final String ROUTES_FOUND_MARK = "--floci-routes--";
     private static final String DOCKER_HOST_NAME = "host.docker.internal";
     private final ConcurrentHashMap<String, Object> clusterRouteLocks = new ConcurrentHashMap<>();
@@ -1201,6 +1215,7 @@ public class EksClusterManager
             info = lifecycleManager.startCreated(containerId, spec);
         } catch (Exception e) {
             abandonGuestSetup(containerId, "its container could not be started");
+            forgetContainerStart(containerId);
             try {
                 lifecycleManager.removeIfExistsStrict(containerName, true);
             } catch (RuntimeException cleanup) {
@@ -1325,6 +1340,7 @@ public class EksClusterManager
                     containerBuilder.resolveDockerNetwork(config.services().eks().dockerNetwork()));
         } catch (Exception e) {
             abandonGuestSetup(containerId, "its container could not be adopted");
+            forgetContainerStart(containerId);
             LOG.warnv("Could not adopt surviving k3s container {0} for EKS cluster {1} ({2}); recreating it",
                     cluster.getDockerName(), cluster.getName(), e.getMessage());
             return false;
@@ -1333,6 +1349,7 @@ public class EksClusterManager
         var publishedPort = info.publishedHostPort(K3S_API_SERVER_PORT);
         if (publishedPort.isEmpty()) {
             abandonGuestSetup(containerId, "its container publishes no API server port");
+            forgetContainerStart(containerId);
             LOG.warnv("Surviving k3s container {0} publishes no API server port; recreating it",
                     cluster.getDockerName());
             return false;
@@ -1388,6 +1405,8 @@ public class EksClusterManager
             docker.renameContainerCmd(oldId).withName(backupName).exec();
             renamed = true;
             flociStoppedNodeContainers.add(oldId);
+            // What the stopped node's namespace held is gone; a rollback that adopts it numbers its start again.
+            forgetContainerStart(oldId);
             docker.stopContainerCmd(oldId).exec();
             if (lease != null && ec2 != null) {
                 ec2.detachContainerFromVpc(lease.accountId(), lease.region(), lease.vpcId(), oldId);
@@ -1521,10 +1540,27 @@ public class EksClusterManager
 
     /** Holds a container's guest setup until its API server answers, which {@link #isReady} checks. */
     void deferGuestSetup(String containerId, boolean logsFromNow) {
+        // A container started again has a fresh namespace: none of the routes programmed in it before.
+        numberContainerStart(containerId);
         GuestSetup previous = pendingGuestSetups.put(containerId, new GuestSetup(logsFromNow));
         if (previous != null) {
             abandon(previous, "its container was started again");
         }
+    }
+
+    /**
+     * A container that failed to start or to be adopted, exited, or that a delete or a replacement stops (even one
+     * that then fails) is one no programming is recorded for any more: what its namespace holds isn't known. A start
+     * numbers it again ({@link #deferGuestSetup}).
+     */
+    void forgetContainerStart(String containerId) {
+        if (containerId != null) {
+            containerStarts.remove(containerId);
+        }
+    }
+
+    private void numberContainerStart(String containerId) {
+        containerStarts.compute(containerId, (id, earlier) -> containerStartNumbers.incrementAndGet());
     }
 
     void abandonGuestSetup(String containerId, String reason) {
@@ -1701,8 +1737,11 @@ public class EksClusterManager
         // Strict: a container Docker could not remove may still be running and publishing the
         // port, so the delete fails and keeps the cluster record, its metadata endpoint, log
         // handle and port reservation; a retried delete releases them once the container is gone.
-        flociStoppedNodeContainers.add(cluster.getContainerId());
-        lifecycleManager.stopAndRemoveStrict(cluster.getContainerId(), logStream, 5, true);
+        String containerId = cluster.getContainerId();
+        flociStoppedNodeContainers.add(containerId);
+        // From the stop on, none of the routes programmed in it are known to be there, even if the delete fails.
+        forgetContainerStart(containerId);
+        lifecycleManager.stopAndRemoveStrict(containerId, logStream, 5, true);
         releaseClusterVpcLease(cluster, resourceName);
         unregisterMetadataEndpoint(cluster);
         // Removed by value so an overlapping delete cannot drop a handle it does not own.
@@ -3770,6 +3809,8 @@ public class EksClusterManager
         if (!containerId.equals(cluster.getContainerId()) || activeClusters.get(resourceName) != cluster) {
             return;
         }
+        // Exited, it holds none of the routes programmed in it; started again, it is numbered again.
+        forgetContainerStart(containerId);
         ContainerLiveness liveness = lifecycleManager.probeContainer(containerId);
         if (liveness == ContainerLiveness.UNKNOWN) {
             LOG.warnv("The k3s node container {0} of EKS cluster {1} exited (code {2}), and Docker can't say whether "
@@ -4079,6 +4120,28 @@ public class EksClusterManager
         }
     }
 
+    /**
+     * The VPC routes {@code cluster}'s node holds from Floci's last programming that succeeded
+     * ({@link #configureVpcRoutes}), for the running cluster of its ARN and the container it runs in now; empty while
+     * route programming is off or EKS is mocked, before the node is programmed, after a programming that failed or
+     * started again, once its container exits or starts again, and from a delete's stop on, even one that failed,
+     * until the node starts again ({@link #forgetContainerStart}).
+     */
+    Optional<List<EksVpcRouteProgramming.VpcRouteEntry>> programmedVpcRoutes(Cluster cluster) {
+        if (!config.services().eks().vpcRouteProgramming() || config.services().eks().mock() || cluster == null
+                || cluster.getArn() == null) {
+            return Optional.empty();
+        }
+        return activeClusters.entrySet().stream()
+                .filter(active -> cluster.getArn().equals(active.getValue().getArn()))
+                .map(active -> Optional.ofNullable(programmedRoutes.get(active.getKey()))
+                        .filter(programmed -> programmed.containerId().equals(active.getValue().getContainerId())
+                                && Long.valueOf(programmed.start()).equals(containerStarts.get(programmed.containerId())))
+                        .map(ProgrammedRoutes::routes))
+                .flatMap(Optional::stream)
+                .findFirst();
+    }
+
     void configureVpcRoutes(Cluster cluster, String containerId) {
         if (!config.services().eks().vpcRouteProgramming() || config.services().eks().mock()) {
             return;
@@ -4092,9 +4155,20 @@ public class EksClusterManager
         }
         String clusterKey = clusterResourceName(cluster);
         synchronized (routeLockFor(clusterKey)) {
-            if (!activeClusters.containsKey(clusterKey)) {
+            Cluster active = activeClusters.get(clusterKey);
+            if (active == null) {
                 return;
             }
+            // A late run for a container the cluster no longer runs in leaves the current one's record alone.
+            boolean currentContainer = containerId.equals(active.getContainerId());
+            if (currentContainer) {
+                // Until this run succeeds, nothing is known to be in the namespace.
+                programmedRoutes.remove(clusterKey);
+            }
+            // Read before the namespace is: a start after this makes what this run records stale. A container with no
+            // start known (one that failed to start or was replaced) has no namespace this run can be recorded for.
+            Long start = containerStarts.get(containerId);
+            currentContainer = currentContainer && start != null;
             try {
                 ResourcesVpcConfig vpcConfig = cluster.getResourcesVpcConfig();
                 String vpcId = vpcConfig.getVpcId();
@@ -4126,6 +4200,9 @@ public class EksClusterManager
                 }
                 if (entries.isEmpty() && !mayHoldRoutes) {
                     routedClusters.put(clusterKey, false);
+                    if (currentContainer) {
+                        programmedRoutes.put(clusterKey, new ProgrammedRoutes(containerId, start, List.of()));
+                    }
                     return;
                 }
                 SecurityGroupFirewallManager firewall = firewallManager();
@@ -4149,8 +4226,17 @@ public class EksClusterManager
                 }
                 routedClusters.put(clusterKey, !entries.isEmpty());
                 String output = (result.stdout() + "\n" + result.stderr()).trim();
-                if (!output.isEmpty()) {
-                    LOG.infov("Programming VPC routes for EKS cluster {0}: {1}", cluster.getName(), output);
+                if (currentContainer) {
+                    // Only the routes the script set: not those it left out or kept as the namespace's own.
+                    List<VpcRoutes.Entry> set = VpcRoutes.setBy(EksVpcRouteProgramming.scriptEntries(entries), output);
+                    programmedRoutes.put(clusterKey, new ProgrammedRoutes(containerId, start, entries.stream()
+                            .filter(entry -> set.stream().anyMatch(route ->
+                                    route.destinationCidrBlock().equals(entry.destinationCidrBlock())))
+                            .toList()));
+                }
+                String leftAsIs = VpcRoutes.unsetReports(output);
+                if (!leftAsIs.isEmpty()) {
+                    LOG.infov("Programming VPC routes for EKS cluster {0}: {1}", cluster.getName(), leftAsIs);
                 }
                 LOG.infov("Configured VPC routes for EKS cluster {0}: {1} due", cluster.getName(), entries.size());
             } catch (Exception e) {
@@ -4270,13 +4356,18 @@ public class EksClusterManager
             synchronized (lock) {
                 activeClusters.remove(clusterKey);
                 routedClusters.remove(clusterKey);
+                programmedRoutes.remove(clusterKey);
                 clusterRouteLocks.remove(clusterKey, lock);
             }
         } else {
             activeClusters.remove(clusterKey);
             routedClusters.remove(clusterKey);
+            programmedRoutes.remove(clusterKey);
         }
         privateEndpointLocks.remove(clusterKey);
+        if (cluster.getContainerId() != null) {
+            containerStarts.remove(cluster.getContainerId());
+        }
         forgetClusterNodeVpcs(clusterKey);
         joinedClusterInstances.remove(clusterKey);
         ClusterNodeRecord record = clusterNodeInstances.remove(clusterKey);

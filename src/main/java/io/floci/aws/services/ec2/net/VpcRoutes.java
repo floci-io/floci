@@ -11,6 +11,7 @@ import org.jboss.logging.Logger;
 
 import java.util.ArrayList;
 import java.util.Collection;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
@@ -18,6 +19,7 @@ import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
 import java.util.regex.Pattern;
+import java.util.stream.Collectors;
 
 /**
  * The routes of a VPC route table that a container on the VPC's network can be given: which table applies to a
@@ -308,6 +310,33 @@ public final class VpcRoutes {
         return true;
     }
 
+    /** How {@link #script} reports, on a line of its own, each route it set. */
+    private static final String SET_REPORT = "set the route to ";
+
+    /** {@code output} of a run of {@link #script} without its reports of the routes it set: what it left as is. */
+    public static String unsetReports(String output) {
+        return output == null ? "" : output.lines().filter(line -> !line.strip().startsWith(SET_REPORT))
+                .collect(Collectors.joining("\n")).trim();
+    }
+
+    /**
+     * Of {@code routes}, the ones a run of {@link #script} that succeeded reports in {@code output} (its stdout and
+     * stderr) that it set: none it skipped (an invalid destination or gateway), left out (covering an address the
+     * namespace reaches Floci at) or kept as the namespace's own (a route to that destination that isn't Floci's),
+     * and none at all when the output couldn't be read.
+     */
+    public static List<Entry> setBy(List<Entry> routes, String output) {
+        Set<String> set = new HashSet<>();
+        if (output != null) {
+            output.lines().map(String::strip).filter(line -> line.startsWith(SET_REPORT))
+                    .forEach(line -> set.add(line.substring(SET_REPORT.length()).trim()));
+        }
+        return routes.stream()
+                .filter(route -> Cidr4.parse(route.destinationCidrBlock())
+                        .filter(destination -> set.contains(destination.toString())).isPresent())
+                .toList();
+    }
+
     /**
      * The {@code sh} script that brings a namespace to {@code routes}, run in that namespace.
      *
@@ -413,6 +442,7 @@ public final class VpcRoutes {
                     .append(blackhole ? "ip route replace blackhole " + cidr : "ip route replace " + cidr + " " + via)
                     .append(device != null ? " src \"$src\"" : "")
                     .append(" proto ").append(ROUTE_PROTOCOL)
+                    .append(" && echo '").append(SET_REPORT).append(cidr).append("'")
                     .append(" || { echo 'could not route ").append(cidr).append(" ")
                     .append(device != null ? "through the peering router " + route.gatewayIp() : via)
                     .append("' >&2; status=1; } ;;\n")
