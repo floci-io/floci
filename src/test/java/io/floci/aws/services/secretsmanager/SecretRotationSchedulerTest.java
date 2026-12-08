@@ -8,6 +8,7 @@ import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.services.lambda.LambdaService;
 import io.floci.aws.services.lambda.model.InvokeResult;
 import io.floci.aws.services.secretsmanager.model.Secret;
+import io.floci.aws.testing.TestTime;
 import io.floci.core.storage.InMemoryStorage;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -159,25 +160,26 @@ class SecretRotationSchedulerTest {
 
     @Test
     void scheduledWorkerRotatesAnOverdueSecret() {
+        TestTime time = TestTime.create();
+        Duration tick = Duration.ofSeconds(1);
         EmulatorConfig config = mock(EmulatorConfig.class, RETURNS_DEEP_STUBS);
         when(config.services().secretsmanager().enabled()).thenReturn(true);
         when(config.services().secretsmanager().scheduledRotationEnabled()).thenReturn(true);
-        when(config.services().secretsmanager().rotationTickSeconds()).thenReturn(1L);
+        when(config.services().secretsmanager().rotationTickSeconds()).thenReturn(tick.toSeconds());
         when(lambda.invoke(anyString(), anyString(), any(), any())).thenReturn(new InvokeResult());
 
-        SecretRotationScheduler worker = new SecretRotationScheduler(service, config);
+        SecretRotationScheduler worker = new SecretRotationScheduler(service, config, time.scheduler());
         try {
             enableRotation("scheduled", new Secret.RotationRules(null, null, "rate(4 hours)"));
             makeDue("scheduled");
             assertNull(service.describeSecret("scheduled", REGION).getLastRotatedDate());
 
             worker.onStart(null);
+            time.advance(tick);
 
-            await().atMost(Duration.ofSeconds(10)).untilAsserted(() -> {
-                Secret rotated = service.describeSecret("scheduled", REGION);
-                assertNotNull(rotated.getLastRotatedDate());
-                assertTrue(rotated.getNextRotationDate().isAfter(Instant.now()));
-            });
+            assertTrue(service.describeSecret("scheduled", REGION).getNextRotationDate().isAfter(Instant.now()));
+            await().atMost(Duration.ofSeconds(10)).untilAsserted(() ->
+                    assertNotNull(service.describeSecret("scheduled", REGION).getLastRotatedDate()));
         } finally {
             worker.onStop(null);
             service.shutdown();
