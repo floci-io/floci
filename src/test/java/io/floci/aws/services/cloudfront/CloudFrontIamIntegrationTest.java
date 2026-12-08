@@ -22,6 +22,7 @@ import software.amazon.awssdk.core.SdkBytes;
 import software.amazon.awssdk.regions.Region;
 import software.amazon.awssdk.services.cloudfront.CloudFrontClient;
 import software.amazon.awssdk.services.cloudfront.model.CreateFunctionResponse;
+import software.amazon.awssdk.services.cloudfront.model.InvalidTaggingException;
 import software.amazon.awssdk.services.cloudfront.model.Tag;
 import tools.jackson.core.type.TypeReference;
 
@@ -36,9 +37,11 @@ import java.util.UUID;
 import static io.floci.aws.testing.SignedRestRequests.denied;
 import static io.restassured.RestAssured.given;
 import static org.hamcrest.Matchers.containsString;
+import static org.hamcrest.Matchers.equalTo;
 import static org.hamcrest.Matchers.not;
 import static org.junit.jupiter.api.Assertions.assertAll;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 
 /**
  * CloudFront requests are checked against the caller's policies through its generated routes and request
@@ -85,7 +88,8 @@ class CloudFrontIamIntegrationTest {
         try (SignedIamUsers.User user = SignedIamUsers.createUser(endpoint, "cf-invalid-tags-", "access", policy)) {
             Response create = send(user.signer("cloudfront"), "POST", API + "/key-value-store",
                     "<CreateKeyValueStoreRequest><Name>" + name + "</Name>" + tags + "</CreateKeyValueStoreRequest>");
-            create.then().statusCode(400).body(containsString("InvalidTagging"));
+            create.then().statusCode(400).contentType("application/xml")
+                    .body("ErrorResponse.Error.Code", equalTo("InvalidTagging"));
             send(admin, "GET", path, null).then().statusCode(404);
             String arn = send(admin, "POST", API + "/key-value-store",
                     "<CreateKeyValueStoreRequest><Name>" + name + "</Name><Tags><Items>"
@@ -94,8 +98,34 @@ class CloudFrontIamIntegrationTest {
             assertEquals(Map.of("optional", ""), service.listTagsForResource(arn));
             send(user.signer("cloudfront"), "POST", API + "/tagging?Operation=Tag&Resource="
                     + URLEncoder.encode(arn, StandardCharsets.UTF_8), tags)
-                    .then().statusCode(400).body(containsString("InvalidTagging"));
+                    .then().statusCode(400).contentType("application/xml")
+                    .body("ErrorResponse.Error.Code", equalTo("InvalidTagging"));
             assertEquals(Map.of("optional", ""), service.listTagsForResource(arn));
+        } finally {
+            Response stored = send(admin, "GET", path, null);
+            if (stored.statusCode() == 200) {
+                send(admin, "DELETE", path, null, Map.of("if-match", stored.header("ETag")))
+                        .then().statusCode(204);
+            }
+            send(admin, "GET", path, null).then().statusCode(404);
+        }
+    }
+
+    @Test
+    void sdkMalformedTagHasAModeledXmlErrorAndCreatesNoStore() throws Exception {
+        String name = "sdk-invalid-tags-" + UUID.randomUUID();
+        String path = API + "/key-value-store/" + name;
+        String policy = "{\"Version\":\"2012-10-17\",\"Statement\":[{\"Effect\":\"Allow\","
+                + "\"Action\":[\"cloudfront:CreateKeyValueStore\",\"cloudfront:TagResource\"],\"Resource\":\"*\"}]}";
+        try (SignedIamUsers.User user = SignedIamUsers.createUser(endpoint, "cf-sdk-tag-error-", "access", policy);
+             CloudFrontClient client = AwsTestClients.create(CloudFrontClient.builder(), user.accessKeyId(),
+                     user.secretAccessKey(), Region.US_EAST_1, endpoint)) {
+            InvalidTaggingException error = assertThrows(InvalidTaggingException.class,
+                    () -> client.createKeyValueStore(request -> request.name(name)
+                            .tags(tags -> tags.items(Tag.builder().key("").value("invalid").build()))));
+            assertEquals(400, error.statusCode());
+            assertEquals("InvalidTagging", error.awsErrorDetails().errorCode());
+            send(admin, "GET", path, null).then().statusCode(404);
         } finally {
             Response stored = send(admin, "GET", path, null);
             if (stored.statusCode() == 200) {
