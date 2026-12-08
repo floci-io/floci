@@ -1762,10 +1762,11 @@ always a virtual one.
 | GenerateCredentialReport | Generates (or, within 4 hours of the last one, reuses) the account's credential report. |
 | GetCredentialReport | Returns the most recently generated credential report as Base64-encoded CSV. |
 
-`Filter` names the entity types to answer with, and the response carries those lists alone: a request
-for `Role` returns roles and nothing else, while `LocalManagedPolicy` and `AWSManagedPolicy` split
-the policies list, which holds both kinds, by ARN. `MaxItems` and `Marker` page the types a filter
-leaves in as one sequence, so a filtered call pages what it asked for. `AttachmentCount` and
+`Filter` names the entity types to answer with: a request for `Role` returns roles and no members of
+any other list, while `LocalManagedPolicy` and `AWSManagedPolicy` split the policies list, which holds
+both kinds, by ARN. The lists a filter drops keep their elements in the response and hold nothing, so
+a caller reads an empty list rather than a missing one. `MaxItems` and `Marker` page the types a
+filter leaves in as one sequence, so a filtered call pages what it asked for. `AttachmentCount` and
 `PermissionsBoundaryUsageCount` are computed by scanning the account's own users, groups and roles
 rather than read off a stored counter, so they
 are correctly scoped to the calling account even for an AWS-managed policy (see the note on

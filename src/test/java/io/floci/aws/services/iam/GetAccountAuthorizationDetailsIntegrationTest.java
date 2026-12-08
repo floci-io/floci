@@ -1,16 +1,22 @@
 package io.floci.aws.services.iam;
 
 import io.quarkus.test.junit.QuarkusTest;
+import io.restassured.path.xml.XmlPath;
 import io.restassured.specification.RequestSpecification;
 import org.junit.jupiter.api.Test;
 
+import java.util.ArrayList;
+import java.util.HashSet;
 import java.util.List;
 
 import static io.restassured.RestAssured.given;
 import static org.hamcrest.Matchers.containsString;
 import static org.hamcrest.Matchers.equalTo;
 import static org.hamcrest.Matchers.hasItem;
+import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
@@ -276,6 +282,71 @@ class GetAccountAuthorizationDetailsIntegrationTest {
         assertTrue(detailNames(List.of(), "RoleDetailList.member.RoleName").contains(role));
         assertTrue(detailNames(List.of(), "Policies.member.PolicyName").contains(policy));
         assertFalse(detailNames(List.of(), "Policies.member.Arn").isEmpty());
+    }
+
+    /**
+     * One page of a call that names {@code Role} and asks for {@code maxItems} entities: the role
+     * names it carries, the names the three lists it dropped carry, and the continuation it issued.
+     */
+    private record RolePage(List<String> roles, List<String> dropped, boolean truncated, String marker) {}
+
+    private static RolePage rolePage(String maxItems, String marker) {
+        RequestSpecification request = iam("GetAccountAuthorizationDetails")
+                .formParam("Filter.member.1", "Role").formParam("MaxItems", maxItems);
+        if (marker != null) {
+            request = request.formParam("Marker", marker);
+        }
+        XmlPath xml = request.when().post("/").then().statusCode(200).extract().xmlPath();
+        String result = "GetAccountAuthorizationDetailsResponse.GetAccountAuthorizationDetailsResult.";
+        List<String> dropped = new ArrayList<>(members(xml, result + "UserDetailList.member.UserName"));
+        dropped.addAll(members(xml, result + "GroupDetailList.member.GroupName"));
+        dropped.addAll(members(xml, result + "Policies.member.Arn"));
+        String issued = xml.getString(result + "Marker");
+        return new RolePage(members(xml, result + "RoleDetailList.member.RoleName"), dropped,
+                Boolean.parseBoolean(xml.getString(result + "IsTruncated")),
+                issued == null || issued.isEmpty() ? null : issued);
+    }
+
+    /** The members one list of the response holds, which reads as empty when the list carries none. */
+    private static List<String> members(XmlPath xml, String path) {
+        List<String> found = xml.getList(path, String.class);
+        return found == null ? List.of() : found;
+    }
+
+    @Test
+    void maxItemsPagesTheRolesTheFilterNamesAndNothingItDropped() {
+        String s = suffix();
+        String user = "aad-page-user-" + s;
+        String roleA = "aad-page-role-a-" + s;
+        String roleB = "aad-page-role-b-" + s;
+
+        // The user is created first and users are listed before roles, so a limit drawn from the
+        // unfiltered sequence is spent on it and the first role page answers with no role at all.
+        iam("CreateUser").formParam("UserName", user).when().post("/").then().statusCode(200);
+        for (String role : List.of(roleA, roleB)) {
+            iam("CreateRole").formParam("RoleName", role).formParam("Path", "/")
+                .formParam("AssumeRolePolicyDocument", TRUST_POLICY)
+                .when().post("/").then().statusCode(200);
+        }
+
+        List<String> walked = new ArrayList<>();
+        RolePage page = rolePage("1", null);
+        for (int index = 0; index < 5; index++) {
+            assertEquals(List.of(), page.dropped(), "page " + index + " lists an entity the filter dropped");
+            assertEquals(1, page.roles().size(), "page " + index + " spends its MaxItems budget on roles");
+            walked.addAll(page.roles());
+            if (!page.truncated()) {
+                assertNull(page.marker(), "the last page carries no Marker");
+                break;
+            }
+            assertNotNull(page.marker(), "a truncated page carries a Marker");
+            page = rolePage("1", page.marker());
+        }
+        assertEquals(walked.size(), new HashSet<>(walked).size(), "one role is listed on two pages");
+
+        RolePage every = rolePage("1000", null);
+        assertTrue(every.roles().containsAll(List.of(roleA, roleB)), "the role filter lists both roles at once");
+        assertEquals(List.of(), every.dropped(), "the unpaginated role filter lists no other type");
     }
 
     /**
