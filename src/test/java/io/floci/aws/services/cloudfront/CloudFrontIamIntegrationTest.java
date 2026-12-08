@@ -111,6 +111,52 @@ class CloudFrontIamIntegrationTest {
         }
     }
 
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void duplicateTagsAuthorizeTheFinalMapBeforeCreateAndUpdate(boolean allowedFinalValue) throws Exception {
+        String name = "duplicate-tags-" + UUID.randomUUID();
+        String path = API + "/key-value-store/" + name;
+        String policy = """
+                {"Version":"2012-10-17","Statement":[
+                  {"Effect":"Allow","Action":["cloudfront:CreateKeyValueStore","cloudfront:TagResource"],
+                   "Resource":"*","Condition":{"StringEquals":{
+                     "aws:RequestTag/team":"blue","aws:RequestTag/project":"approved"}}}
+                ]}
+                """;
+        String value = allowedFinalValue ? "blue" : "red";
+        String tags = "<Tags><Items><Tag><Key>team</Key><Value>blue</Value></Tag>"
+                + "<Tag><Key>team</Key><Value>red</Value></Tag>"
+                + "<Tag><Key>team</Key><Value>" + value + "</Value></Tag>"
+                + "<Tag><Key>project</Key><Value>approved</Value></Tag></Items></Tags>";
+        try (SignedIamUsers.User user = SignedIamUsers.createUser(endpoint, "cf-duplicate-tags-", "access", policy)) {
+            Response created = send(user.signer("cloudfront"), "POST", API + "/key-value-store",
+                    "<CreateKeyValueStoreRequest><Name>" + name + "</Name>" + tags
+                            + "</CreateKeyValueStoreRequest>");
+            created.then().statusCode(allowedFinalValue ? 201 : 403);
+            if (!allowedFinalValue) {
+                send(admin, "GET", path, null).then().statusCode(404);
+                send(admin, "POST", API + "/key-value-store", "<CreateKeyValueStoreRequest><Name>"
+                        + name + "</Name></CreateKeyValueStoreRequest>").then().statusCode(201);
+            }
+            String arn = send(admin, "GET", path, null).then().statusCode(200)
+                    .extract().xmlPath().getString("KeyValueStore.ARN");
+            Map<String, String> expected = allowedFinalValue
+                    ? Map.of("team", "blue", "project", "approved") : Map.of();
+            assertEquals(expected, service.listTagsForResource(arn));
+            send(user.signer("cloudfront"), "POST", API + "/tagging?Operation=Tag&Resource="
+                    + URLEncoder.encode(arn, StandardCharsets.UTF_8), tags)
+                    .then().statusCode(allowedFinalValue ? 204 : 403);
+            assertEquals(expected, service.listTagsForResource(arn));
+        } finally {
+            Response stored = send(admin, "GET", path, null);
+            if (stored.statusCode() == 200) {
+                send(admin, "DELETE", path, null, Map.of("if-match", stored.header("ETag")))
+                        .then().statusCode(204);
+            }
+            send(admin, "GET", path, null).then().statusCode(404);
+        }
+    }
+
     @Test
     void sdkMalformedTagHasAModeledXmlErrorAndCreatesNoStore() throws Exception {
         String name = "sdk-invalid-tags-" + UUID.randomUUID();

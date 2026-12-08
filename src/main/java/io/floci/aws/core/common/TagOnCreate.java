@@ -124,7 +124,7 @@ final class TagOnCreate {
             return Optional.empty();
         }
         String xml = new String(body, StandardCharsets.UTF_8);
-        Map<String, String> tags = new ReadTags();
+        Map<String, String> tags = new LinkedHashMap<>();
         for (TagOnCreateMembers.Member member : entry.members()) {
             PassedRoleMembers.Step last = member.steps().getLast();
             if (last.into() == PassedRoleMembers.Into.LIST && !last.key().isEmpty()) {
