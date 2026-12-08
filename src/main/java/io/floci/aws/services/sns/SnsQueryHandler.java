@@ -15,8 +15,10 @@ import org.jboss.logging.Logger;
 
 import java.util.ArrayList;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.TreeMap;
 
 /**
@@ -27,6 +29,7 @@ import java.util.TreeMap;
 public class SnsQueryHandler {
 
     private static final Logger LOG = Logger.getLogger(SnsQueryHandler.class);
+    private static final String BATCH_ENTRY_PREFIX = "PublishBatchRequestEntries.member.";
 
     private final SnsService snsService;
 
@@ -498,8 +501,9 @@ public class SnsQueryHandler {
         String topicArn = getParam(params, "TopicArn");
         try {
             List<Map<String, Object>> entries = new ArrayList<>();
-            for (int i = 1; hasParameterWithPrefix(params, "PublishBatchRequestEntries.member." + i + "."); i++) {
-                String entryPrefix = "PublishBatchRequestEntries.member." + i;
+            Set<String> members = memberIndexes(params, BATCH_ENTRY_PREFIX);
+            for (int i = 1; members.contains(String.valueOf(i)); i++) {
+                String entryPrefix = BATCH_ENTRY_PREFIX + i;
                 Map<String, Object> entry = new HashMap<>();
                 entry.put("Id", getParam(params, entryPrefix + ".Id"));
                 entry.put("Message", getParam(params, entryPrefix + ".Message"));
@@ -535,8 +539,15 @@ public class SnsQueryHandler {
         }
     }
 
-    private boolean hasParameterWithPrefix(MultivaluedMap<String, String> params, String prefix) {
-        return params.keySet().stream().anyMatch(name -> name.startsWith(prefix));
+    private static Set<String> memberIndexes(MultivaluedMap<String, String> params, String prefix) {
+        Set<String> indexes = new HashSet<>();
+        for (String name : params.keySet()) {
+            int end = name.startsWith(prefix) ? name.indexOf('.', prefix.length()) : -1;
+            if (end > 0) {
+                indexes.add(name.substring(prefix.length(), end));
+            }
+        }
+        return indexes;
     }
 
     private Response handleGetSubscriptionAttributes(MultivaluedMap<String, String> params, String region) {
