@@ -38,11 +38,11 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.ArgumentMatchers.anyList;
-import static org.mockito.ArgumentMatchers.anyMap;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.argThat;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.ArgumentMatchers.isNull;
+import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.times;
@@ -107,9 +107,10 @@ class EksAutoModeIngressesTest {
 
     @BeforeEach
     void describeClusterSubnets() {
+        when(elb.requiresTwoAlbZones(REGION)).thenReturn(true);
         subnet("subnet-a", "us-east-1a", "kubernetes.io/role/internal-elb", "1");
         subnet("subnet-b", "us-east-1b", "kubernetes.io/role/internal-elb", "1");
-        when(ec2.describeSubnets(eq(REGION), anyList(), anyMap())).thenAnswer(inv -> inv.<List<String>>getArgument(1)
+        when(ec2.subnetMetadata(eq(REGION), anyList())).thenAnswer(inv -> inv.<List<String>>getArgument(1)
                 .stream().map(subnetDetails::get).filter(Objects::nonNull).toList());
     }
 
@@ -195,7 +196,7 @@ class EksAutoModeIngressesTest {
         verify(elb).createLoadBalancer(eq(REGION), eq(EksAutoModeElb.resourceName(cluster,
                 EksAutoModeIngresses.KIND, "shop/plain", "")), eq("internal"), eq("application"), eq("ipv4"),
                 eq(List.of("subnet-priv1", "subnet-priv2")), eq(List.of()), any());
-        verify(ec2).describeSubnets(eq(REGION), eq(cluster.getResourcesVpcConfig().getSubnetIds()), eq(Map.of()));
+        verify(ec2).subnetMetadata(eq(REGION), eq(cluster.getResourcesVpcConfig().getSubnetIds()));
     }
 
     @Test
@@ -236,7 +237,7 @@ class EksAutoModeIngressesTest {
         verify(elb).createLoadBalancer(eq(REGION), eq(EksAutoModeElb.resourceName(cluster,
                 EksAutoModeIngresses.KIND, "shop/front", "")), eq("internet-facing"), eq("application"), eq("ipv4"),
                 eq(List.of("subnet-pub1", "subnet-pub2")), eq(List.of()), any());
-        verify(ec2, never()).describeSubnets(anyString(), anyList(), anyMap());
+        verify(ec2, never()).subnetMetadata(anyString(), anyList());
     }
 
     @Test
@@ -272,6 +273,89 @@ class EksAutoModeIngressesTest {
 
         verify(elb, never()).setSubnets(eq(REGION), eq(plainLb), anyList());
         verify(elb, never()).deleteLoadBalancer(REGION, plainLb);
+    }
+
+    @Test
+    void losingAnEligibleZoneDoesNotBlockRoutingUpdates() {
+        Cluster cluster = cluster();
+        objects(cluster, plainIngress(null, true));
+        holdElb();
+        ingresses.reconcile(cluster, REGION, node());
+        String arn = lbs.getFirst().getLoadBalancerArn();
+
+        subnetDetails.get("subnet-b").setTags(List.of());
+        doThrow(new AwsException("ValidationError", "At least two subnets are required", 400))
+                .when(elb).setSubnets(REGION, arn, List.of("subnet-a"));
+        objects(cluster, plainIngress(null, false));
+        ingresses.reconcile(cluster, REGION, node());
+
+        verify(elb).modifyListener(eq(REGION), eq("arn:listener-" + arn), isNull(), isNull(), isNull(), isNull(),
+                argThat(actions -> "fixed-response".equals(actions.getFirst().getType())), isNull());
+        verify(elb, never()).setSubnets(REGION, arn, List.of("subnet-a"));
+    }
+
+    @Test
+    void singleZoneOverrideAllowsAnEligibleOneZoneMove() {
+        Cluster cluster = cluster();
+        objects(cluster, plainIngress(null, true));
+        holdElb();
+        ingresses.reconcile(cluster, REGION, node());
+        String arn = lbs.getFirst().getLoadBalancerArn();
+
+        subnetDetails.get("subnet-b").setTags(List.of());
+        when(elb.requiresTwoAlbZones(REGION)).thenReturn(false);
+        ingresses.reconcile(cluster, REGION, node());
+
+        verify(elb).setSubnets(REGION, arn, List.of("subnet-a"));
+    }
+
+    @Test
+    void schemeChangeWaitsForEligibleReplacementSubnets() {
+        Cluster cluster = cluster();
+        objects(cluster, plainIngress(null, true));
+        holdElb();
+        ingresses.reconcile(cluster, REGION, node());
+        String oldArn = lbs.getFirst().getLoadBalancerArn();
+        String oldGroupArn = groups.getFirst().getTargetGroupArn();
+
+        objects(cluster, plainIngress("internet-facing", true));
+        ingresses.reconcile(cluster, REGION, node());
+
+        verify(elb, never()).deleteListener(REGION, "arn:listener-" + oldArn);
+        verify(elb, never()).deleteLoadBalancer(REGION, oldArn);
+        verify(elb, never()).deleteTargetGroup(REGION, oldGroupArn);
+        verify(elb, never()).createLoadBalancer(eq(REGION), anyString(), eq("internet-facing"), eq("application"),
+                anyString(), anyList(), anyList(), any());
+
+        subnet("subnet-a", "us-east-1a", "kubernetes.io/role/elb", "1");
+        subnet("subnet-b", "us-east-1b", "kubernetes.io/role/elb", "1");
+        ingresses.reconcile(cluster, REGION, node());
+
+        verify(elb).deleteLoadBalancer(REGION, oldArn);
+        verify(elb).createLoadBalancer(eq(REGION), anyString(), eq("internet-facing"), eq("application"),
+                eq("ipv4"), eq(List.of("subnet-a", "subnet-b")), eq(List.of()), any());
+    }
+
+    @Test
+    void invalidExplicitReplacementDoesNotDeleteTheCurrentAlb() {
+        Cluster cluster = cluster();
+        objects(cluster, INGRESSES);
+        holdElb();
+        ingresses.reconcile(cluster, REGION, node());
+        String frontArn = lbs.getFirst().getLoadBalancerArn();
+        String frontGroupArn = groups.getFirst().getTargetGroupArn();
+
+        when(clusterManager.execInContainerForResult(eq("k3s-prod"),
+                argThat(cmd -> cmd.length > 2 && "ingressclassparams".equals(cmd[2])), anyInt()))
+                .thenReturn(new ContainerExec.Result(0, PARAMS.replace("internet-facing", "internal"), "", false));
+        doThrow(new AwsException("SubnetNotFound", "subnet was removed", 400)).when(elb)
+                .validateAlbSubnets(REGION, List.of("subnet-pub1", "subnet-pub2"));
+
+        ingresses.reconcile(cluster, REGION, node());
+
+        verify(elb, never()).deleteListener(REGION, "arn:listener-" + frontArn);
+        verify(elb, never()).deleteLoadBalancer(REGION, frontArn);
+        verify(elb, never()).deleteTargetGroup(REGION, frontGroupArn);
     }
 
     @Test
@@ -550,6 +634,15 @@ class EksAutoModeIngressesTest {
         subnet.setAvailabilityZone(zone);
         subnet.setTags(List.of(new Tag(role, value)));
         subnetDetails.put(id, subnet);
+    }
+
+    private static String plainIngress(String scheme, boolean backend) {
+        String annotation = scheme == null ? "" : ", \"annotations\": {\"alb.ingress.kubernetes.io/scheme\": \""
+                + scheme + "\"}";
+        String spec = backend ? "\"defaultBackend\": {\"service\": {\"name\": \"web\", \"port\": {\"number\": 80}}}"
+                : "\"rules\": []";
+        return "{\"items\": [{\"metadata\": {\"namespace\": \"shop\", \"name\": \"plain\"" + annotation
+                + "}, \"spec\": {" + spec + "}}]}";
     }
 
     private static Cluster cluster() {

@@ -140,13 +140,28 @@ final class EksAutoModeIngresses {
             }
             // One Ingress ELBv2 refuses, for its subnets say, leaves the others served.
             try {
+                List<String> replacement = null;
                 if (lb != null && !ingress.scheme().equals(lb.getScheme())) {
+                    replacement = subnets(cluster, region, ingress);
+                    if (replacement.size() < minimumAlbSubnets(region)) {
+                        LOG.warnv("Ingress {0} of EKS cluster {1} keeps its load balancer: too few eligible subnets "
+                                + "for scheme {2}", ingress.stack(), cluster.getName(), ingress.scheme());
+                        continue;
+                    }
+                    try {
+                        elb.validateAlbSubnets(region, replacement);
+                    } catch (RuntimeException e) {
+                        LOG.warnv("Ingress {0} of EKS cluster {1} keeps its load balancer: replacement subnets "
+                                + "are invalid for scheme {2}: {3}", ingress.stack(), cluster.getName(),
+                                ingress.scheme(), e.getMessage());
+                        continue;
+                    }
                     // A load balancer's scheme can't change, so another scheme takes another load balancer.
                     delete(cluster, region, ingress.stack(), lb);
                     lb = null;
                 }
                 if (lb == null) {
-                    lb = createLoadBalancer(cluster, region, ingress);
+                    lb = createLoadBalancer(cluster, region, ingress, replacement);
                 } else {
                     keepSubnets(cluster, region, ingress, lb);
                 }
@@ -334,8 +349,9 @@ final class EksAutoModeIngresses {
         return List.of(trimmed, trimmed + "/*");
     }
 
-    private LoadBalancer createLoadBalancer(Cluster cluster, String region, AlbIngress ingress) {
-        List<String> subnets = subnets(cluster, region, ingress);
+    private LoadBalancer createLoadBalancer(Cluster cluster, String region, AlbIngress ingress,
+                                            List<String> replacement) {
+        List<String> subnets = replacement == null ? subnets(cluster, region, ingress) : replacement;
         LoadBalancer lb = elb.createLoadBalancer(region, EksAutoModeElb.resourceName(cluster, KIND, ingress.stack(), ""),
                 ingress.scheme(), "application", "ipv4", subnets, List.of(),
                 tags(cluster, ingress, "LoadBalancer"));
@@ -349,9 +365,18 @@ final class EksAutoModeIngresses {
         List<String> wanted = subnets(cluster, region, ingress);
         List<String> have = lb.getAvailabilityZones() == null ? List.of()
                 : lb.getAvailabilityZones().stream().map(AvailabilityZone::getSubnetId).toList();
+        if (ingress.subnets().isEmpty() && wanted.size() < minimumAlbSubnets(region)) {
+            LOG.warnv("Ingress {0} of EKS cluster {1} keeps its current subnets: too few eligible subnets",
+                    ingress.stack(), cluster.getName());
+            return;
+        }
         if (!wanted.isEmpty() && !Set.copyOf(wanted).equals(Set.copyOf(have))) {
             elb.setSubnets(region, lb.getLoadBalancerArn(), wanted);
         }
+    }
+
+    private int minimumAlbSubnets(String region) {
+        return elb.requiresTwoAlbZones(region) ? 2 : 1;
     }
 
     private List<String> subnets(Cluster cluster, String region, AlbIngress ingress) {
@@ -364,7 +389,7 @@ final class EksAutoModeIngresses {
         List<String> candidates = cluster.getResourcesVpcConfig().getSubnetIds();
         String role = "internet-facing".equals(ingress.scheme()) ? PUBLIC_SUBNET_ROLE : INTERNAL_SUBNET_ROLE;
         Map<String, Subnet> byId = new HashMap<>();
-        for (Subnet subnet : ec2.describeSubnets(region, candidates, Map.of())) {
+        for (Subnet subnet : ec2.subnetMetadata(region, candidates)) {
             byId.put(subnet.getSubnetId(), subnet);
         }
         Set<String> zones = new LinkedHashSet<>();

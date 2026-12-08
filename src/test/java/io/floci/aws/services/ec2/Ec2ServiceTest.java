@@ -922,6 +922,28 @@ class Ec2ServiceTest {
     }
 
     @Test
+    void subnetMetadataUsesCallerAndRegionAndSeesLaterTagChanges() {
+        RequestContext context = new RequestContext();
+        context.setAccountId("111122223333");
+        jakarta.enterprise.inject.Instance<RequestContext> contexts = requestContexts(context);
+        Ec2Service service = new Ec2Service(mockConfig(true), mock(Ec2ContainerManager.class),
+                mock(Ec2PortForwardManager.class), mock(AmiImageResolver.class), mock(Ec2ImageCatalog.class),
+                new Ec2InstanceTypeCatalog(), new InMemoryStorageFactory(contexts), contexts);
+        String region = "us-east-1";
+        String vpcId = service.createVpc(region, "10.97.0.0/16", false).getVpcId();
+        String subnetId = service.createSubnet(region, vpcId, "10.97.1.0/24", "us-east-1a").getSubnetId();
+
+        assertEquals(List.of(subnetId), service.subnetMetadata(region, List.of("subnet-missing", subnetId))
+                .stream().map(Subnet::getSubnetId).toList());
+        assertTrue(service.subnetMetadata("us-west-2", List.of(subnetId)).isEmpty());
+        service.createTags(region, List.of(subnetId), List.of(new Tag("kubernetes.io/role/elb", "1")));
+        assertEquals(List.of("kubernetes.io/role/elb=1"), service.subnetMetadata(region, List.of(subnetId))
+                .getFirst().getTags().stream().map(tag -> tag.getKey() + "=" + tag.getValue()).toList());
+        context.setAccountId("444455556666");
+        assertTrue(service.subnetMetadata(region, List.of(subnetId)).isEmpty());
+    }
+
+    @Test
     void subnetAvailableAddressesTrackAllocationsAndRelease() {
         AccountAwareStorageBackend<NetworkInterface> interfaceStore =
                 AccountAwareStorageBackend.inMemory("000000000000");

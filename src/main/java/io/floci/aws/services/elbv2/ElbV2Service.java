@@ -446,7 +446,8 @@ public class ElbV2Service implements ResourceProvider, ServerCertificateReferenc
         }
     }
 
-    private boolean requiresTwoAlbZones(String region) {
+    /** Whether Application Load Balancers require subnets in two zones in this region. */
+    public boolean requiresTwoAlbZones(String region) {
         EmulatorConfig.AlbZoneRule rule = EmulatorConfig.AlbZoneRule.AWS;
         if (config != null) {
             EmulatorConfig.ElbV2ServiceConfig settings = config.services().elbv2();
@@ -462,6 +463,12 @@ public class ElbV2Service implements ResourceProvider, ServerCertificateReferenc
             case AWS -> true;
             case ALLOW_SINGLE_ZONE -> false;
         };
+    }
+
+    /** Checks a replacement ALB subnet set before its existing load balancer is removed. */
+    public void validateAlbSubnets(String region, List<String> subnetIds) {
+        requireSubnets(region, "application", subnetIds);
+        resolveSubnetVpcId(region, "application", subnetIds);
     }
 
     /**

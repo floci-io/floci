@@ -691,6 +691,8 @@ spec:
   ELBv2, it needs two subnets in two Availability Zones; an Ingress that can't have one is logged and the others are
   served. An Ingress whose class names `IngressClassParams` that aren't there is logged and its load balancer left as
   it is, as the Load Balancer Controller fails it: the annotations don't stand in for the class's settings.
+  Existing clusters that relied on untagged subnets for automatic ALB placement need the appropriate role tags, or
+  explicit `IngressClassParams.subnets.ids`.
 - **Listener and rules.** An HTTP listener on port 80, whose default answers a fixed 404 (`text/plain`), or forwards
   to the Ingress's `defaultBackend`. Each path of each rule becomes a listener rule, in order: a `Prefix` path `/` is
   the path pattern `/*`, as AWS makes it, another `Prefix` path `/p` is `/p` and `/p/*`, and an `Exact` path is itself;
