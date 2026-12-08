@@ -1073,3 +1073,48 @@ def test_the_vendored_file_is_well_formed():
     assert operations["rds:CreateDataGroup"]["tagging"] == ["rds:AddTagsToDataGroup", "rds:AddTagsToResource"]
     assert operations["rds:CreateDataGroup"]["anyResource"] is True
     assert operations["rds:CreateDataGroup"]["tags"] == [{"member": "Tags[Tag]", "key": "Key", "value": "Value"}]
+
+
+def test_cloudfront_xml_reads_wrapped_tags_and_structured_payload():
+    m = model({"CreateKeyValueStore": "In", "CreateDistributionWithTags": "Payload"}, {
+        "In": structure(Tags="Tags"),
+        "Payload": {"type": "structure", "payload": "Config", "members": {"Config": {"shape": "In"}}},
+        "Tags": structure(Items="XmlTags"),
+        "XmlTags": {"type": "list", "member": {"shape": "Tag", "locationName": "Tag"}},
+        **TAG_SHAPES,
+    }, protocol="rest-xml")
+    m["metadata"]["endpointPrefix"] = "cloudfront"
+    expected = ([{"member": "Tags.Items[Tag]", "key": "Key", "value": "Value"}], None)
+    assert r.tag_members(m, "CreateKeyValueStore") == expected
+    assert r.tag_members(m, "CreateDistributionWithTags") == expected
+
+
+def test_cloudfront_xml_emits_wrapped_tags_in_operation_entry(corrections):
+    m = model({"CreateKeyValueStore": "In"}, {
+        "In": structure(Tags="Tags"),
+        "Tags": structure(Items="XmlTags"),
+        "XmlTags": {"type": "list", "member": {"shape": "Tag", "locationName": "Tag"}},
+        **TAG_SHAPES,
+    }, protocol="rest-xml")
+    m["metadata"]["endpointPrefix"] = "cloudfront"
+    emitted = r.entry_for("cloudfront:CreateKeyValueStore", {
+        "tagging": ["cloudfront:TagResource"], "createAction": False, "requestTags": True,
+    }, {"cloudfront": m})
+    assert emitted == {"tagging": ["cloudfront:TagResource"], "requestTags": True,
+                       "tags": [{"member": "Tags.Items[Tag]", "key": "Key", "value": "Value"}]}
+
+
+def test_cloudfront_xml_does_not_enable_other_rest_xml_services():
+    m = model({"CreateThing": "In"}, {"In": structure(Tags="TagList"), **TAG_SHAPES}, protocol="rest-xml")
+    m["metadata"]["endpointPrefix"] = "s3"
+    assert r.tag_members(m, "CreateThing") == ([], r.UNREADABLE_PROTOCOL)
+
+
+@pytest.mark.parametrize("path, expected", [
+    ("Tags.Items[Tag]", False),
+    ("ResourceTags.Items[Tag]", True),
+    ("Config.Tags.Items[Tag]", True),
+    ("Tags.Items[Resource]", True),
+])
+def test_cloudfront_xml_collection_wrapper_preserves_other_purpose_checks(path, expected):
+    assert r.named_otherwise(path) is expected

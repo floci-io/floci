@@ -151,7 +151,7 @@ OUTPUT = REPO_ROOT / "src/main/resources/aws/iam-tag-on-create.json"
 NAMESPACES = (
     "access-analyzer", "acm", "airflow", "apigateway", "app-integrations", "appconfig", "application-autoscaling",
     "appsync", "aps", "athena", "autoscaling", "backup", "bcm-data-exports", "bcm-pricing-calculator", "bedrock",
-    "bedrock-agentcore", "budgets", "ce", "cloudformation", "cloudhsm", "cloudtrail", "cloudwatch", "codeartifact",
+    "bedrock-agentcore", "budgets", "ce", "cloudformation", "cloudfront", "cloudhsm", "cloudtrail", "cloudwatch", "codeartifact",
     "codebuild", "codedeploy", "codeguru-reviewer", "codepipeline", "cognito-identity", "cognito-idp", "comprehend",
     "config", "connect", "controltower", "cur", "datasync", "detective", "dlm", "dms", "dsql", "dynamodb", "ec2", "ecr",
     "ecs", "eks", "elasticache", "elasticbeanstalk", "elasticfilesystem", "elasticloadbalancing", "elasticmapreduce",
@@ -174,7 +174,6 @@ NOT_COVERED = {
                        "yet",
     "batch": "CreateComputeEnvironment is checked as batch:TagResource or batch:SetCapacityTags, and nothing says "
              "which of its tag members each is for",
-    "cloudfront": "its creation tags are a Tags structure holding Items, which this file does not read yet",
     "quicksight": "metadata-only REST subset; creation-tag IAM authorization is not implemented",
     "s3": "authorized by route; S3 checks s3:PutObjectTagging for an object it creates with tags itself",
     "servicecatalog": "its operations that tag are AppRegistry's, whose REST routes no rule maps yet",
@@ -418,8 +417,9 @@ def _protocols(model: dict) -> set[str]:
 
 
 def readable(model: dict) -> bool:
-    """Whether the model's requests come as form parameters or a JSON or CBOR body."""
-    return bool(READ_PROTOCOLS & _protocols(model))
+    """Whether the model uses a supported form, JSON, CBOR, or CloudFront XML body."""
+    return bool(READ_PROTOCOLS & _protocols(model)) or (
+        "rest-xml" in _protocols(model) and model["metadata"].get("endpointPrefix") == "cloudfront")
 
 
 def _pair(model: dict, shape: dict) -> tuple[str, str] | None:
@@ -438,6 +438,12 @@ def _collection(model: dict, shape_name: str) -> dict | None:
     """How a shape holds tags, as the vendored path's last step and a tag structure's key and value
     names: a map of strings, or a list of tag structures. None for any other shape."""
     shape = model["shapes"][shape_name]
+    if (shape["type"] == "structure" and set(shape.get("members", {})) == {"Items"}
+            and "rest-xml" in _protocols(model) and model["metadata"].get("endpointPrefix") == "cloudfront"):
+        member = shape["members"]["Items"]
+        nested = _collection(model, member["shape"])
+        if nested is not None:
+            return {**nested, "step": "." + serialized_name("Items", member, model) + nested["step"]}
     if shape["type"] == "map":
         key = model["shapes"][shape["key"]["shape"]]
         value = model["shapes"][shape["value"]["shape"]]
@@ -462,7 +468,11 @@ def tag_members(model: dict, operation: str) -> tuple[list[dict], str | None]:
         return [], UNREADABLE_PROTOCOL
     root = model["shapes"][spec["input"]["shape"]]
     if root.get("payload") is not None:
-        return [], OPAQUE_PAYLOAD
+        payload = root["members"][root["payload"]]
+        shape = model["shapes"][payload["shape"]]
+        if "rest-xml" not in _protocols(model) or shape["type"] != "structure":
+            return [], OPAQUE_PAYLOAD
+        root = shape
     found = []
     for name, member in root.get("members", {}).items():
         if member.get("location") not in BODY_LOCATIONS or not names_tags(name):
@@ -567,7 +577,11 @@ def _steps(path: str) -> list[str]:
 
 def named_otherwise(path: str) -> bool:
     """Whether a step of the tag member at `path` goes by a name other than a bare tag name (`ResourceTags`)."""
-    return any(not BARE_TAG_STEP_RE.match(step) for step in _steps(path))
+    steps = _steps(path)
+    # CloudFront models a tag list as Tags.Items[Tag]; Items is its collection wrapper, not another tag purpose.
+    if path.endswith(".Items[Tag]") and len(steps) > 1 and BARE_TAG_STEP_RE.match(steps[-2]):
+        steps = steps[:-1]
+    return any(not BARE_TAG_STEP_RE.match(step) for step in steps)
 
 
 def speaks_query(model: dict) -> bool:

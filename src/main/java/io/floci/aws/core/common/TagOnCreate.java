@@ -5,6 +5,7 @@ import jakarta.ws.rs.core.MultivaluedHashMap;
 import jakarta.ws.rs.core.MultivaluedMap;
 import tools.jackson.databind.JsonNode;
 
+import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.Collection;
 import java.util.Collections;
@@ -109,9 +110,35 @@ final class TagOnCreate {
         if (entry == null) {
             return Optional.empty();
         }
+        if (operation.startsWith("cloudfront:")) {
+            return fromXml(entry, IamConditionContextResolver.bufferEntity(ctx));
+        }
         Map<String, String> form = IamConditionContextResolver.formParameters(ctx);
         return of(operation, entry, form, form.isEmpty() ? PassedRoles.jsonBody(ctx) : null,
                 ctx.getUriInfo() == null ? null : ctx.getUriInfo().getQueryParameters());
+    }
+
+    /** CloudFront's handlers attach every modeled Tag element, including outside its wrapper. */
+    private static Optional<Tagging> fromXml(TagOnCreateMembers.Entry entry, byte[] body) {
+        if (body == null) {
+            return Optional.empty();
+        }
+        String xml = new String(body, StandardCharsets.UTF_8);
+        Map<String, String> tags = new ReadTags();
+        for (TagOnCreateMembers.Member member : entry.members()) {
+            PassedRoleMembers.Step last = member.steps().getLast();
+            if (last.into() == PassedRoleMembers.Into.LIST && !last.key().isEmpty()) {
+                for (Map<String, String> tag : XmlParser.extractGroups(xml, last.key())) {
+                    String key = tag.get(member.key());
+                    if (key != null) {
+                        tags.put(key, tag.getOrDefault(member.value(), ""));
+                    }
+                }
+            }
+        }
+        return tags.isEmpty() ? Optional.empty() : Optional.of(new Tagging(entry.tagging(), setsOf(null, tags),
+                List.of(), entry.createAction(), entry.requestTags(), entry.requestTagKeys(), entry.anyResource(),
+                entry.anyTagging(), List.of()));
     }
 
     /**
