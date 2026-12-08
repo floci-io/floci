@@ -152,7 +152,7 @@ class CloudFrontDistributionTenantTest {
 
     @Test
     void associatesAWebAclWithATenantAndInvalidatesItsPathsWithTheAwsSdk() {
-        assumeTrue(List.of("aws", "aws-cn").contains(TestFixtures.partition()),
+        assumeTrue(List.of("aws", "aws-cn", "aws-eusc").contains(TestFixtures.partition()),
                 "the CLOUDFRONT web ACL scope exists only in the partitions that have CloudFront");
         String unique = TestFixtures.uniqueName();
         try (CloudFrontClient cloudFront = TestFixtures.cloudFrontClient();
@@ -243,6 +243,7 @@ class CloudFrontDistributionTenantTest {
                 ManagedCertificateDetails details = cloudFront.getManagedCertificateDetails(request -> request
                         .identifier(id)).managedCertificateDetails();
                 certificateArn = details.certificateArn();
+                assertEquals(TestFixtures.globalRegion(), arnRegion(details.certificateArn()));
                 CertificateDetail certificate;
                 try (AcmClient acm = TestFixtures.acmClient(arnRegion(details.certificateArn()))) {
                     certificate = acm.describeCertificate(request -> request
