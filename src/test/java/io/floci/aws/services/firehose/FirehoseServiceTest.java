@@ -537,13 +537,17 @@ class FirehoseServiceTest {
     }
 
     @Test
-    void timeBasedFlushKeepsBufferWhileDefaultIntervalHasNotElapsed() {
+    void timeBasedFlushMeasuresTheIntervalFromTheBufferedRecord() {
         firehoseService.createDeliveryStream("idle-stream", null);
+        Instant precedingTick = clock.instant();
+        clock.advance(Duration.ofMillis(500));
         putRecords("idle-stream", 2);
 
-        firehoseService.flushDueBuffers(clock.instant().plusSeconds(299));
-
+        firehoseService.flushDueBuffers(precedingTick.plusSeconds(300));
         verifyNothingDelivered();
+
+        firehoseService.flushDueBuffers(precedingTick.plusSeconds(310));
+        assertEquals("{\"n\":0}\n{\"n\":1}\n", delivered("floci-firehose-results").text());
     }
 
     @Test
