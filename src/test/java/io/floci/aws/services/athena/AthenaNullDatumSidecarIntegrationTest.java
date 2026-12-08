@@ -1,20 +1,11 @@
 package io.floci.aws.services.athena;
 
-import io.floci.aws.core.common.IamEnforcementFilter;
-import io.floci.aws.core.common.RegionResolver;
-import io.floci.aws.core.common.RequestScopes;
-import io.floci.aws.core.storage.StorageFactory;
 import io.floci.aws.services.athena.model.QueryExecution;
 import io.floci.aws.services.athena.model.QueryExecutionState;
-import io.floci.aws.services.athena.model.ResultConfiguration;
 import io.floci.aws.services.athena.model.ResultSet;
-import io.floci.aws.services.floci.duck.FlociDuckClient;
-import io.floci.aws.services.glue.GlueService;
-import io.floci.aws.services.s3.S3Service;
 import io.floci.aws.testing.SidecarContainersProfile;
 import io.quarkus.test.junit.QuarkusTest;
 import io.quarkus.test.junit.TestProfile;
-import io.vertx.core.Vertx;
 import jakarta.inject.Inject;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeAll;
@@ -22,13 +13,10 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import tools.jackson.databind.ObjectMapper;
 
-import java.time.Duration;
 import java.util.Arrays;
 import java.util.List;
 
-import static org.awaitility.Awaitility.await;
 import static org.junit.jupiter.api.Assertions.assertEquals;
-import static org.mockito.Mockito.mock;
 
 /**
  * A NULL and an empty string in one row, run through the real floci-duck sidecar and read back with
@@ -39,38 +27,11 @@ import static org.mockito.Mockito.mock;
 @TestProfile(SidecarContainersProfile.class)
 class AthenaNullDatumSidecarIntegrationTest {
 
-    private static final String ACCOUNT = "000000000000";
-    private static final String REGION = "us-east-1";
-
     @Inject
-    StorageFactory storageFactory;
-
-    @Inject
-    FlociDuckClient duck;
-
-    @Inject
-    GlueService glue;
-
-    @Inject
-    S3Service s3;
-
-    @Inject
-    Vertx vertx;
-
-    @Inject
-    GlueViewDdlBuilder ddlBuilder;
-
-    @Inject
-    RegionResolver regionResolver;
-
-    @Inject
-    AthenaIcebergStatements icebergStatements;
+    AthenaSidecarQueryRunner athena;
 
     @Inject
     ObjectMapper mapper;
-
-    private AthenaService athena;
-    private String bucket;
 
     @BeforeAll
     static void requireDocker() {
@@ -79,16 +40,12 @@ class AthenaNullDatumSidecarIntegrationTest {
 
     @BeforeEach
     void createBucket() {
-        athena = new AthenaService(storageFactory, duck, glue, s3, AthenaTestConfigs.realQueries(), vertx, ddlBuilder,
-                regionResolver, icebergStatements, mock(IamEnforcementFilter.class));
-        bucket = "athena-null-" + System.nanoTime();
-        s3.createBucket(bucket, REGION);
+        athena.createBucket("athena-null");
     }
 
     @AfterEach
     void deleteBucket() {
-        TableLocation.of("s3://" + bucket + "/").forEachObject(s3, object -> s3.deleteObject(bucket, object.getKey()));
-        s3.deleteBucket(bucket);
+        athena.deleteBucket();
     }
 
     @Test
@@ -110,15 +67,10 @@ class AthenaNullDatumSidecarIntegrationTest {
     }
 
     private ResultSet results(String sql) {
-        String id = RequestScopes.callAs(ACCOUNT, REGION, () -> athena.startQueryExecution(sql, "primary", null,
-                new ResultConfiguration("s3://" + bucket + "/results/"), List.of()));
-        QueryExecution execution = await().atMost(Duration.ofSeconds(60)).pollInterval(Duration.ofMillis(100))
-                .until(() -> RequestScopes.callAs(ACCOUNT, REGION, () -> athena.getQueryExecution(REGION, id)),
-                        found -> found.getStatus().getState() != QueryExecutionState.RUNNING
-                                && found.getStatus().getState() != QueryExecutionState.QUEUED);
+        QueryExecution execution = athena.execute(sql, null);
         assertEquals(QueryExecutionState.SUCCEEDED, execution.getStatus().getState(),
                 execution.getStatus().getStateChangeReason());
-        return RequestScopes.callAs(ACCOUNT, REGION, () -> athena.getQueryResults(REGION, id));
+        return athena.results(execution);
     }
 
     private static List<List<String>> values(ResultSet results) {
