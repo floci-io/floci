@@ -225,14 +225,6 @@ class TagOnCreateMembersTest {
                 + "\"operations\":{\"a:B\":{\"tagging\":[\"a:T\"],\"tags\":[{\"member\":\"Tags{}\"}]}}}"));
     }
 
-    @Test
-    void wrappedXmlKeyListDoesNotDependOnTheOperationNamespace() throws Exception {
-        TagOnCreateMembers.Table table = parse("{\"operations\":{\"example:UntagResource\":{"
-                + "\"tagging\":[],\"requestTags\":true,\"tagKeys\":[{\"member\":\"TagKeys.Items[Key]\"}]}}}");
-        assertEquals(new Step("Items", Into.LIST, "Key"),
-                table.entries().get("example:UntagResource").tagKeys().getFirst().step());
-    }
-
     @TestFactory
     Stream<DynamicTest> everyMemberOfTheTableIsReadFromItsBody() {
         return TagOnCreateMembers.table().entries().entrySet().stream()
@@ -265,7 +257,7 @@ class TagOnCreateMembersTest {
                                     entry.requestTagKeys(), entry.anyResource(), entry.anyTagging(),
                                     List.of(List.of("team", "env")), List.of()));
                             if (operation.getKey().startsWith("cloudfront:")) {
-                                XmlBuilder xml = new XmlBuilder();
+                                XmlBuilder xml = new XmlBuilder().start("Request");
                                 List<Step> steps = PassedRoleMembers.steps(list.path());
                                 for (Step step : steps) {
                                     xml.start(step.name());
@@ -276,7 +268,7 @@ class TagOnCreateMembersTest {
                                 }
                                 ContainerRequestContext ctx = mock(ContainerRequestContext.class);
                                 when(ctx.getEntityStream()).thenReturn(new ByteArrayInputStream(
-                                        xml.build().getBytes(StandardCharsets.UTF_8)));
+                                        xml.end("Request").build().getBytes(StandardCharsets.UTF_8)));
                                 assertEquals(expected, TagOnCreate.of(operation.getKey(), ctx, true));
                                 return;
                             }

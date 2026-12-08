@@ -243,14 +243,7 @@ final class TagOnCreateMembers {
 
     private static KeyList keyList(String operation, JsonNode list) {
         String path = JsonNodes.asText(list.path("member"), "");
-        List<PassedRoleMembers.Step> steps = PassedRoleMembers.steps(path);
-        PassedRoleMembers.Step step = listStep(steps);
-        // An XML payload can wrap its key list in TagKeys.Items[Key].
-        if (step == null && steps != null && steps.size() == 2
-                && steps.getFirst().name() != null && steps.getFirst().into() == PassedRoleMembers.Into.NONE
-                && "Items".equals(steps.getLast().name())) {
-            step = listStep(List.of(steps.getLast()));
-        }
+        PassedRoleMembers.Step step = listStep(PassedRoleMembers.steps(path));
         PassedRoleMembers.Step queryStep = list.hasNonNull("query")
                 ? listStep(PassedRoleMembers.steps(JsonNodes.asText(list.get("query")))) : step;
         String location = list.hasNonNull("location") ? JsonNodes.asText(list.get("location")) : null;

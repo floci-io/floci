@@ -407,6 +407,7 @@ These operations store what they are given and return it, so code that manages t
 ## Behavior
 
 - All distributions are immediately set to `Deployed` state (no async `InProgress` delay).
+- `UntagResource` removes the keys at `TagKeys/Items/Key`, as the API reference models them.
 - Distribution IDs are 14 uppercase alphanumeric characters starting with `E` (e.g. `E1Z2X3C4V5B6N7`).
 - Distribution domain names follow the pattern `{id}.cloudfront.net`, with the id lower-cased as AWS
   writes it in a host name. A `tenant-only` distribution's is `-` (see [Distribution Tenants](#distribution-tenants)).
