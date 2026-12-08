@@ -1,5 +1,6 @@
 package io.floci.aws.services.ec2;
 
+import io.floci.aws.testing.Ec2Requests;
 import io.floci.aws.testing.QueryRequests;
 import io.quarkus.test.junit.QuarkusTest;
 import io.restassured.specification.RequestSpecification;
@@ -36,8 +37,7 @@ class Ec2TransitGatewayVpcAttachmentCheckOrderIntegrationTest {
                     .body("Response.Errors.Error.Message",
                             equalTo("The subnet ID '" + UNKNOWN_SUBNET + "' does not exist"));
         }
-        String vpc = QueryRequests.request(account, "ec2", "CreateVpc").formParam("CidrBlock", "10.96.0.0/16").post("/")
-                .then().statusCode(200).extract().path("CreateVpcResponse.vpc.vpcId");
+        String vpc = Ec2Requests.createVpc(account, "10.96.0.0/16");
         attach(UNKNOWN_GATEWAY, vpc, UNKNOWN_SUBNET).formParam("DryRun", dryRun).post("/").then()
                 .statusCode(400)
                 .body("Response.Errors.Error.Code", equalTo("InvalidSubnetID.NotFound"))
@@ -48,11 +48,8 @@ class Ec2TransitGatewayVpcAttachmentCheckOrderIntegrationTest {
     @ParameterizedTest
     @ValueSource(strings = {"false", "true"})
     void aRealSubnetLeavesTheUnknownGatewayToBeReported(String dryRun) {
-        String vpc = QueryRequests.request(account, "ec2", "CreateVpc").formParam("CidrBlock", "10.97.0.0/16").post("/")
-                .then().statusCode(200).extract().path("CreateVpcResponse.vpc.vpcId");
-        String subnet = QueryRequests.request(account, "ec2", "CreateSubnet")
-                .formParam("VpcId", vpc).formParam("CidrBlock", "10.97.1.0/24").post("/")
-                .then().statusCode(200).extract().path("CreateSubnetResponse.subnet.subnetId");
+        String vpc = Ec2Requests.createVpc(account, "10.97.0.0/16");
+        String subnet = Ec2Requests.createSubnet(account, vpc, "10.97.1.0/24");
 
         for (String requestVpc : new String[]{vpc, UNKNOWN_VPC}) {
             attach(UNKNOWN_GATEWAY, requestVpc, subnet).formParam("DryRun", dryRun).post("/").then()
@@ -86,11 +83,8 @@ class Ec2TransitGatewayVpcAttachmentCheckOrderIntegrationTest {
         attach("tgw-xyz", UNKNOWN_VPC, "subnet-xyz").formParam("DryRun", dryRun).post("/").then()
                 .statusCode(400)
                 .body("Response.Errors.Error.Code", equalTo("InvalidSubnetID.NotFound"));
-        String vpc = QueryRequests.request(account, "ec2", "CreateVpc").formParam("CidrBlock", "10.98.0.0/16")
-                .post("/").then().statusCode(200).extract().path("CreateVpcResponse.vpc.vpcId");
-        String subnet = QueryRequests.request(account, "ec2", "CreateSubnet")
-                .formParam("VpcId", vpc).formParam("CidrBlock", "10.98.1.0/24").post("/")
-                .then().statusCode(200).extract().path("CreateSubnetResponse.subnet.subnetId");
+        String vpc = Ec2Requests.createVpc(account, "10.98.0.0/16");
+        String subnet = Ec2Requests.createSubnet(account, vpc, "10.98.1.0/24");
         attach("tgw-xyz", UNKNOWN_VPC, subnet).formParam("DryRun", dryRun).post("/").then()
                 .statusCode(400)
                 .body("Response.Errors.Error.Code", equalTo("InvalidTransitGatewayID.Malformed"));
