@@ -48,6 +48,7 @@
       "https://docs.aws.amazon.com/goto/WebAPI/resource-groups-2017-11-27/Untag",
       "https://docs.aws.amazon.com/goto/WebAPI/route53-2013-04-01/ChangeTagsForResource",
       "https://docs.aws.amazon.com/goto/WebAPI/s3-2006-03-01/CreateBucket",
+      "https://docs.aws.amazon.com/goto/WebAPI/s3-2006-03-01/PutObjectTagging",
       "https://docs.aws.amazon.com/goto/WebAPI/s3control-2018-08-20/CreateAccessGrant",
       "https://docs.aws.amazon.com/goto/WebAPI/s3control-2018-08-20/CreateAccessGrantsInstance",
       "https://docs.aws.amazon.com/goto/WebAPI/s3control-2018-08-20/CreateAccessGrantsLocation",
@@ -421,6 +422,12 @@
       "parameter": "Tags",
       "question": "needs",
       "page": "https://docs.aws.amazon.com/goto/WebAPI/s3control-2018-08-20/PutJobTagging"
+    },
+    {
+      "operation": "s3:PutObjectTagging",
+      "parameter": "TagSet",
+      "question": "needs",
+      "page": "https://docs.aws.amazon.com/goto/WebAPI/s3-2006-03-01/PutObjectTagging"
     },
     {
       "operation": "s3:PutStorageLensConfiguration",

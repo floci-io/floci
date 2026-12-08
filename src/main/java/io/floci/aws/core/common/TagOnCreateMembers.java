@@ -50,16 +50,39 @@ final class TagOnCreateMembers {
      * of the resource its tags go to as {@code resourceType}, null for any other member. {@code tagging} is the
      * tagging action AWS checks for this member's tags alone, in place of the entry's, and whose tags the operation's
      * own action does not take ({@code batch:SetCapacityTags} for a compute environment's
-     * {@code computeResources.capacityTags}); empty for a member whose tags need the entry's.
+     * {@code computeResources.capacityTags}); empty for a member whose tags need the entry's. A member in a header
+     * holding a tag set as a query string names that {@code header}, and has no steps, key nor value
+     * ({@code x-amz-tagging}, S3's PutObject {@code Tagging}); {@code when}, where the service applies it only when
+     * another header has a value, as a CopyObject applies its {@code x-amz-tagging} under
+     * {@code x-amz-tagging-directive: REPLACE}, else null.
      */
     record Member(String path, List<PassedRoleMembers.Step> steps, List<PassedRoleMembers.Step> querySteps,
-                  String key, String value, String resourceType, List<String> tagging) {
+                  String key, String value, String resourceType, List<String> tagging, String header,
+                  AppliedWhen when) {
+
+        Member(String path, List<PassedRoleMembers.Step> steps, List<PassedRoleMembers.Step> querySteps,
+               String key, String value, String resourceType, List<String> tagging) {
+            this(path, steps, querySteps, key, value, resourceType, tagging, null, null);
+        }
 
         /** Whether a form can carry the member: a top-level tag list or map, or a list of tag specifications. */
         boolean inForm() {
             return querySteps.size() == 1
                     || querySteps.size() == 2 && querySteps.getFirst().into() == PassedRoleMembers.Into.LIST;
         }
+    }
+
+    /** A header and the value it must have, case aside, for the service to apply a member. */
+    record AppliedWhen(String header, String value) {
+    }
+
+    /**
+     * The condition keys a request's tags are checked under: each tag as {@code tag} and its key, and their keys as
+     * {@code keys}. {@link #AWS} for every operation but one whose actions take them under keys of its namespace,
+     * as S3's s3:PutObject takes {@code s3:RequestObjectTag/<key>} and {@code s3:RequestObjectTagKeys}.
+     */
+    record RequestTagNames(String tag, String keys) {
+        static final RequestTagNames AWS = new RequestTagNames("aws:RequestTag/", "aws:TagKeys");
     }
 
     /**
@@ -75,11 +98,13 @@ final class TagOnCreateMembers {
      * What an operation needs: the tagging actions, every one of them unless {@code anyTagging} says any one will do,
      * whether one takes the CreateAction key, whether the operation's own action takes the request's tags as well,
      * the keys naming a resource type's tags that take them too ({@code requestTagKeys}, as prefixes such as
-     * {@code s3tables:TableBucketTag/}), whether AWS grants the tagging actions on any resource ({@code *}), its
-     * members, and the lists of the keys of the tags it removes, for one whose request carries no tags.
+     * {@code s3tables:TableBucketTag/}), the keys the request's tags are checked under ({@code requestTagNames}),
+     * whether AWS grants the tagging actions on any resource ({@code *}), its members, and the lists of the keys of the
+     * tags it removes, for one whose request carries no tags.
      */
     record Entry(List<String> tagging, boolean createAction, boolean requestTags, List<String> requestTagKeys,
-                 boolean anyResource, boolean anyTagging, List<Member> members, List<KeyList> tagKeys) {
+                 RequestTagNames requestTagNames, boolean anyResource, boolean anyTagging, List<Member> members,
+                 List<KeyList> tagKeys) {
     }
 
     /**
@@ -136,14 +161,16 @@ final class TagOnCreateMembers {
                         .toList(),
                         JsonNodes.asBoolean(entry.path("createAction"), false), requestTags,
                         requestTagKeys(operation.getKey(), entry.path("requestTagKeys"), requestTags),
+                        requestTagNames(operation.getKey(), entry.path("requestTagNames"), requestTags),
                         JsonNodes.asBoolean(entry.path("anyResource"), false),
                         JsonNodes.asBoolean(entry.path("anyTagging"), false), List.copyOf(members),
                         keyLists(operation.getKey(), entry, requestTags)));
             } else if (entry.path("tagKeys").isArray() && !entry.path("tagKeys").isEmpty()
                     && entry.path("tagging").isArray() && JsonNodes.asBoolean(entry.path("requestTags"), false)) {
                 entries.put(operation.getKey(), new Entry(entry.path("tagging").valueStream().map(JsonNodes::asText)
-                        .toList(), false, true, List.of(), false, false, List.of(),
-                        keyLists(operation.getKey(), entry, true)));
+                        .toList(), false, true, List.of(),
+                        requestTagNames(operation.getKey(), entry.path("requestTagNames"), true), false, false,
+                        List.of(), keyLists(operation.getKey(), entry, true)));
             } else {
                 throw new IllegalStateException(RESOURCE_NAME + " says nothing usable for " + operation.getKey());
             }
@@ -192,7 +219,46 @@ final class TagOnCreateMembers {
         return prefixes;
     }
 
+    /**
+     * The keys an operation's request tags are checked under: {@link RequestTagNames#AWS} where the entry names none,
+     * and the pair it names, a prefix ending in {@code /} and a key, only for an operation whose own action takes them.
+     */
+    private static RequestTagNames requestTagNames(String operation, JsonNode names, boolean requestTags) {
+        if (names.isMissingNode()) {
+            return RequestTagNames.AWS;
+        }
+        String tag = JsonNodes.asText(names.path("tag"), "");
+        String keys = JsonNodes.asText(names.path("keys"), "");
+        if (!requestTags || !tag.matches("[a-z0-9-]+:[A-Za-z]+/") || !keys.matches("[a-z0-9-]+:[A-Za-z]+")) {
+            throw new IllegalStateException(RESOURCE_NAME + " checks " + operation + "'s tags under " + names
+                    + ", which are no keys its own action takes the request's tags as");
+        }
+        return new RequestTagNames(tag, keys);
+    }
+
+    /**
+     * A member in a header holding a tag set as a query string, and the header and value it is applied under, if
+     * any.
+     */
+    private static Member headerMember(String operation, JsonNode member) {
+        String path = JsonNodes.asText(member.path("member"), "");
+        String header = JsonNodes.asText(member.path("header"), "");
+        JsonNode when = member.path("when");
+        AppliedWhen applied = when.isMissingNode() ? null
+                : new AppliedWhen(JsonNodes.asText(when.path("header"), ""), JsonNodes.asText(when.path("is"), ""));
+        if (!path.matches("\\w+") || !header.matches("[a-z0-9-]+")
+                || !"query".equals(JsonNodes.asText(member.path("encoding"), ""))
+                || applied != null && (applied.header().isEmpty() || applied.value().isEmpty())) {
+            throw new IllegalStateException(RESOURCE_NAME + " reads " + operation + "'s tags at " + path
+                    + ", which is no header holding them as a query string");
+        }
+        return new Member(path, List.of(), List.of(), null, null, null, List.of(), header, applied);
+    }
+
     private static Member member(String operation, JsonNode member) {
+        if (member.has("header")) {
+            return headerMember(operation, member);
+        }
         String path = JsonNodes.asText(member.path("member"), "");
         List<PassedRoleMembers.Step> steps = named(PassedRoleMembers.steps(path));
         String key = member.hasNonNull("key") ? JsonNodes.asText(member.get("key")) : null;

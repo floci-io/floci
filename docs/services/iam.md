@@ -3113,7 +3113,8 @@ Lambda, EKS, EventBridge Scheduler, EventBridge Pipes and Aurora DSQL are all ma
 so none is checked differently. S3 and S3 Control are routed by their botocore routes too, both under the
 s3 scope: operations sharing a route are told apart by the query parameters and headers their requests
 require (`UploadPart`, on `PUT /{Bucket}/{Key+}` with `PutObject`, carries `partNumber` and `uploadId`),
-and an S3 Control request, which answers a denial in S3 Control's own envelope, by the model of the route
+a required header counting only with a value, as S3 runs a `PUT` whose `x-amz-copy-source` is empty as the
+`PutObject` or `UploadPart` it shares the route with, and an S3 Control request, which answers a denial in S3 Control's own envelope, by the model of the route
 it matches. A key keeps the slashes it was sent with, read as S3 reads it, so `PUT /bucket//email.txt`
 is checked on `arn:aws:s3:::bucket//email.txt`. `DeleteObjects` names its keys in its XML body, which the
 filter does not read, so S3 checks each key itself. S3 runs only what botocore routes, so the operation that runs is
@@ -3141,16 +3142,16 @@ An S3 object operation is checked as the action the S3 documentation gives it:
 - **Creating an object:** a `PutObject`, `CopyObject` or `CreateMultipartUpload` also needs
   the action for each setting it applies to the new object, as the S3 user guide's permissions
   table marks them conditionally required:
-  - `s3:PutObjectTagging` for tags: the `x-amz-tagging` header, which a copy applies only with
-    `x-amz-tagging-directive: REPLACE`, or a tagged source's tags, which a copy keeps under the
-    default `COPY`;
+  - `s3:PutObjectTagging` for tags: the `x-amz-tagging` header, read from the tag-on-create
+    table, which a copy applies only with `x-amz-tagging-directive: REPLACE`, or a tagged source's
+    tags, which a copy keeps under the default `COPY`;
   - `s3:PutObjectAcl` for a canned ACL or a grant header;
   - `s3:PutObjectRetention` for `x-amz-object-lock-mode` or `x-amz-object-lock-retain-until-date`;
   - `s3:PutObjectLegalHold` for `x-amz-object-lock-legal-hold`.
 
   S3's own access check under `floci.services.s3.enforce-auth`, which evaluates bucket policies
   and ACLs, checks the same actions, and offers the bucket policy the tag and Object Lock keys the
-  request sets.
+  request sets; `s3:PutObjectTagging` is offered the tag keys alone, as for identity policies.
 - **Restore and select:** `RestoreObject` is checked as `s3:RestoreObject`, and
   `SelectObjectContent` as `s3:GetObject`, which the S3 user guide's permissions table requires for it
   alone; botocore gives its request no version.
@@ -3786,11 +3787,27 @@ As with passed roles, an operation Floci does not serve is in the table too.
   Batch's `computeResources.tags`, which go to the instances and take `batch:ComputeResourcesTag/<key>` rather
   than `aws:RequestTag/<key>`. A session's tags also need
   `sts:TagSession` in the role's trust policy, which is not checked, and service-specific request tag
-  keys such as `rds:req-tag/<key>` are not set. S3's `CreateBucket` and S3 Control's requests are read as any
-  REST service's are; an object S3 creates with the tags of its `x-amz-tagging` header, which botocore
-  models as a header rather than a member holding tags, S3 checks `s3:PutObjectTagging` for itself. A REST
-  service is read once Floci routes its requests by operation, as Inspector2 is; one it does not route yet is
-  not read.
+  keys not named after a type, such as `rds:req-tag/<key>`, are not set. S3's `CreateBucket` and S3 Control's
+  requests are read as any REST service's are. A REST service is read once Floci routes its requests by
+  operation, as Inspector2 is; one it does not route yet is not read.
+- An S3 object's tags are its `x-amz-tagging` header, which botocore models as a string member in a header
+  documented "The tag-set must be encoded as URL Query parameters." The generator reads such a member as a tag
+  set for the namespaces it grants (`HEADER_TAG_NAMESPACES`, S3 alone), for `PutObject`, `CopyObject` and
+  `CreateMultipartUpload`. Floci reads the header, or where the request has none the query parameter of its name,
+  which an SDK presigner hoists it into, and parses it as the S3 handler does: a pair with no `=`, an empty key, a
+  key given twice or an undecodable escape is refused as `InvalidArgument`, and more than 10 tags as `BadRequest`,
+  before the policy is evaluated. `CopyObject`'s `Tagging` is documented "This value must be used in conjunction
+  with the x-amz-tagging-directive if you choose REPLACE for the x-amz-tagging-directive", so its tags are read
+  only under `x-amz-tagging-directive: REPLACE`, case aside (the table's `when`). The object's content is not
+  read for them.
+- Request tag keys named after a type: where an action takes `<namespace>:Request<Type>Tag/<key>` and
+  `<namespace>:Request<Type>TagKeys`, and no `aws:RequestTag` nor `aws:TagKeys`, the request's tags are checked
+  under those keys, as the reference names `s3:BucketTag/${TagKey}` after the bucket (the table's
+  `requestTagNames`, for the namespaces the generator grants, `TYPED_REQUEST_TAG_NAMESPACES`, S3 alone). The
+  reference lists `s3:RequestObjectTag/<key>` and `s3:RequestObjectTagKeys` for `s3:PutObject` and
+  `s3:PutObjectTagging`, so `PutObject`, `CopyObject` and `CreateMultipartUpload` are checked with their tags
+  under those keys on `s3:PutObject` and on `s3:PutObjectTagging`, and `PutObjectTagging` with the tags of its
+  `TagSet` on its own action. `TagSet` is read as a bare tag name, as `TagList` is.
 
 A request that names its operation, in a Query `Action`, an `X-Amz-Target` header or a Smithy RPC v2
 path (`/service/<service>/operation/<operation>`), is authorized as the action AWS checks for that
@@ -4442,14 +4459,12 @@ floci populates:
   selects the version whose tags are read. **`s3:DeleteObject` and `s3:PutObject` do not receive this key**, as measured on AWS.
   An allow conditioned on it denies the delete of a correctly tagged object, and a create cannot
   be gated on tags an object does not have yet.
-- `s3:RequestObjectTag/<key>`: a tag the request asks to attach. `s3:PutObject` reads these
-  from the `x-amz-tagging` header, or its query parameter when the header is absent,
-  and `s3:PutObjectTagging` from the `<Tagging>` body. A `CopyObject` offers them only with
-  `x-amz-tagging-directive: REPLACE`, from the same header or query source the copy then applies:
-  under the default `COPY` the copy keeps the source's tags and ignores both. Any pair
-  that does not decode is dropped, so a policy conditioned on the key denies such a request. Where
-  enforcement lets it through, the handler still answers a malformed header with
-  `400 InvalidTag`.
+- `s3:RequestObjectTag/<key>`: a tag the request asks to attach, read from the tag-on-create table
+  (above). `s3:PutObject` reads these from the `x-amz-tagging` header, or its query parameter when
+  the header is absent, and `s3:PutObjectTagging` from the `<Tagging>` body. A `CopyObject` offers
+  them only with `x-amz-tagging-directive: REPLACE`, from the same header or query source the copy
+  then applies: under the default `COPY` the copy keeps the source's tags and ignores both. A header
+  the handler refuses is refused before the policy is evaluated, as `400 InvalidArgument`.
 - `s3:RequestObjectTagKeys`: the case-sensitive requested object tag keys from the same
   `PutObject` header/query source or `PutObjectTagging` body. Header and query tag keys
   are URL-decoded before matching; a present header takes precedence over the query.

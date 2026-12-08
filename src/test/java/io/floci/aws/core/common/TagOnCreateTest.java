@@ -25,6 +25,8 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 /** How {@link TagOnCreate} reads the tags a request carries and the condition keys it checks them with. */
@@ -742,6 +744,87 @@ class TagOnCreateTest {
         // The keys are in the query string alone: S3 Control reads none from a body.
         assertEquals(List.of(Map.of("aws:TagKeys", List.of("team", "env"))),
                 TagOnCreate.requestTagContexts(TagOnCreate.of("s3:UntagResource", untag, true).orElseThrow()));
+    }
+
+    /**
+     * An S3 object's tags are its {@code x-amz-tagging} header, a query string, read as the handler parses it, and
+     * checked under {@code s3:RequestObjectTag/<key>} and {@code s3:RequestObjectTagKeys}, the keys s3:PutObject and
+     * s3:PutObjectTagging take in place of {@code aws:RequestTag} and {@code aws:TagKeys}. The object's content is not
+     * read for them.
+     */
+    @Test
+    void anObjectsTagsAreReadFromItsTaggingHeaderUnderS3sKeys() {
+        ContainerRequestContext put = xml("the object's content");
+        when(put.getHeaderString("x-amz-tagging")).thenReturn("%54eam=one&team=three&Cost%20Center=four");
+        Tagging tagging = TagOnCreate.of("s3:PutObject", put, true).orElseThrow();
+        Map<String, String> tags = new LinkedHashMap<>();
+        tags.put("Team", "one");
+        tags.put("team", "three");
+        tags.put("Cost Center", "four");
+        assertEquals(List.of(set(tags)), tagging.sets());
+        assertEquals(List.of("s3:PutObjectTagging"), tagging.actions());
+        Map<String, List<String>> own = TagOnCreate.requestTagContexts(tagging).getFirst();
+        assertEquals(List.of("Team", "team", "Cost Center"), own.get("s3:RequestObjectTagKeys"));
+        assertEquals(List.of("four"), own.get("s3:RequestObjectTag/Cost Center"));
+        assertTrue(own.keySet().stream().noneMatch(key -> key.startsWith("aws:")), own.toString());
+        assertEquals(own, TagOnCreate.conditionContext(tagging, "s3:PutObjectTagging", tagging.sets().getFirst(),
+                "s3:PutObject"));
+        verify(put, never()).getEntityStream();
+    }
+
+    /** A presigned URL may carry the header in its query string; a request with the header, empty too, reads it. */
+    @Test
+    void anObjectsTagsComeFromThePresignedQueryOnlyWhereTheRequestHasNoHeader() {
+        ContainerRequestContext put = xml("");
+        UriInfo uri = mock(UriInfo.class);
+        MultivaluedMap<String, String> query = new MultivaluedHashMap<>();
+        query.putSingle("x-amz-tagging", "%54eam=payments");
+        when(put.getUriInfo()).thenReturn(uri);
+        when(uri.getQueryParameters()).thenReturn(query);
+        assertEquals(List.of(set(Map.of("Team", "payments"))), xmlSets("s3:CreateMultipartUpload", put));
+        when(put.getHeaderString("x-amz-tagging")).thenReturn("Other=value");
+        assertEquals(List.of(set(Map.of("Other", "value"))), xmlSets("s3:PutObject", put));
+        when(put.getHeaderString("x-amz-tagging")).thenReturn("");
+        assertEquals(Optional.empty(), TagOnCreate.of("s3:PutObject", put, true));
+    }
+
+    /**
+     * A CopyObject applies its {@code x-amz-tagging} only under {@code x-amz-tagging-directive: REPLACE}, case aside;
+     * under the default {@code COPY} the copy keeps the source's tags, which the handler checks.
+     */
+    @Test
+    void aCopysTagsAreReadOnlyWhenItReplacesTheSourcesTags() {
+        ContainerRequestContext copy = xml("");
+        when(copy.getHeaderString("x-amz-tagging")).thenReturn("team=blue");
+        assertEquals(Optional.empty(), TagOnCreate.of("s3:CopyObject", copy, true));
+        when(copy.getHeaderString("x-amz-tagging-directive")).thenReturn("COPY");
+        assertEquals(Optional.empty(), TagOnCreate.of("s3:CopyObject", copy, true));
+        when(copy.getHeaderString("x-amz-tagging-directive")).thenReturn("replace");
+        assertEquals(List.of(set(Map.of("team", "blue"))), xmlSets("s3:CopyObject", copy));
+    }
+
+    /** A header the handler refuses is refused by the check as the handler refuses it, not read in part. */
+    @ParameterizedTest
+    @ValueSource(strings = {"team=a&team=b", "team=%zz", "%zz=a", "team", "=a"})
+    void anObjectsTaggingHeaderTheHandlerRefusesIsRefusedAsItIs(String header) {
+        ContainerRequestContext put = xml("");
+        when(put.getHeaderString("x-amz-tagging")).thenReturn(header);
+        AwsException refused = assertThrows(AwsException.class, () -> TagOnCreate.of("s3:PutObject", put, true));
+        assertEquals("InvalidArgument", refused.getErrorCode());
+        assertEquals(400, refused.getHttpStatus());
+    }
+
+    @Test
+    void putObjectTaggingsBodyTagsAreCheckedUnderS3sKeys() {
+        Tagging tagging = TagOnCreate.of("s3:PutObjectTagging", xml("<Tagging><TagSet><Tag><Key>Team</Key>"
+                + "<Value>payments</Value></Tag><Tag><Key>Cost&amp;Center</Key><Value>42</Value></Tag></TagSet>"
+                + "</Tagging>"), true).orElseThrow();
+        Map<String, List<String>> own = TagOnCreate.requestTagContexts(tagging).getFirst();
+        assertEquals(List.of("42"), own.get("s3:RequestObjectTag/Cost&Center"));
+        assertEquals(List.of("Team", "Cost&Center"), own.get("s3:RequestObjectTagKeys"));
+        assertEquals(List.of(), tagging.actions());
+        assertEquals(Optional.empty(), TagOnCreate.of("s3:PutObjectTagging", xml("<Tagging><TagSet/></Tagging>"),
+                true));
     }
 
     /**

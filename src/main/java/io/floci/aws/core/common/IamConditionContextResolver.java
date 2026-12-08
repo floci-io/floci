@@ -969,16 +969,14 @@ public class IamConditionContextResolver {
                  "s3:DeleteObjectVersionAnnotation" -> s3ExistingObjectTagConditionContext(ctx);
             // The Object Lock keys come from what the request sets: an object creation's headers, the
             // retention and legal-hold bodies. A part or a completion creates nothing from its own
-            // headers, and is judged by the encryption its upload recorded.
+            // headers, and is judged by the encryption its upload recorded. The tags a creation or a
+            // PutObjectTagging sets are the tag-on-create table's (TagOnCreate), which the filter adds.
             case "s3:PutObject" -> isPartOrCompletion(ctx)
                     ? s3UploadEncryptionConditionContext(ctx)
-                    : S3ObjectActions.objectCreationConditions(ctx::getHeaderString,
-                            s3RequestTagging(ctx), S3ObjectActions.isCopy(ctx.getMethod(), ctx::getHeaderString),
-                            clock.instant());
+                    : S3ObjectActions.objectCreationConditions(ctx::getHeaderString, clock.instant());
             case "s3:PutObjectRetention" -> S3ObjectActions.retentionBodyConditions(bodyText(ctx), clock.instant());
             case "s3:PutObjectLegalHold" -> S3ObjectActions.legalHoldBodyConditions(bodyText(ctx), clock.instant());
-            case "s3:PutObjectTagging", "s3:PutObjectVersionTagging" -> merge(
-                    s3ExistingObjectTagConditionContext(ctx), S3ObjectActions.taggingBodyConditions(bodyText(ctx)));
+            case "s3:PutObjectTagging", "s3:PutObjectVersionTagging" -> s3ExistingObjectTagConditionContext(ctx);
             default -> null;
         };
     }
@@ -1098,19 +1096,6 @@ public class IamConditionContextResolver {
         Map<String, List<String>> conditions = new LinkedHashMap<>();
         tags.forEach((k, v) -> conditions.put(EXISTING_OBJECT_TAG_PREFIX + k, List.of(v)));
         return conditions;
-    }
-
-    /**
-     * A PutObject's {@code x-amz-tagging}: the header, or the query parameter where a presigner may
-     * place it. The header takes precedence, including an empty header, matching the source the S3
-     * controller applies to the object.
-     */
-    private static String s3RequestTagging(ContainerRequestContext ctx) {
-        String header = ctx.getHeaderString("x-amz-tagging");
-        if (header == null && ctx.getUriInfo() != null) {
-            header = ctx.getUriInfo().getQueryParameters().getFirst("x-amz-tagging");
-        }
-        return header;
     }
 
     private static Map<String, List<String>> merge(Map<String, List<String>> a, Map<String, List<String>> b) {

@@ -18,8 +18,10 @@ import io.floci.aws.core.common.Pagination;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.RequestContext;
 import io.floci.aws.core.common.RequestSourceAddress;
+import io.floci.aws.core.common.RequestTagChecks;
 import io.floci.aws.core.common.ResteasyRequests;
 import io.floci.aws.core.common.StreamingResponses;
+import io.floci.aws.core.common.UrlEncodedTags;
 import io.floci.aws.core.common.UuidShapes;
 import io.floci.aws.core.common.XmlBuilder;
 import io.floci.aws.core.common.XmlParser;
@@ -93,6 +95,7 @@ import java.time.temporal.ChronoUnit;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Base64;
+import java.util.Collections;
 import java.util.EnumMap;
 import java.util.HashMap;
 import java.util.HashSet;
@@ -923,8 +926,13 @@ public class S3Controller {
             if (params.has("tagging")) {
                 checkVersionId(bucket, versionId);
                 byte[] tags = readWholeBody(body);
-                s3Service.authorizeObjectWrite(bucket, key, versionId, "s3:PutObjectTagging", authorization,
-                        S3ObjectActions.taggingBodyConditions(new String(tags, StandardCharsets.UTF_8)));
+                List<Map<String, List<String>>> requested = RequestTagChecks.of("s3:PutObjectTagging",
+                        httpHeaders::getHeaderString, ResteasyRequests.queryParameters(uriInfo),
+                        new String(tags, StandardCharsets.UTF_8)).map(RequestTagChecks::own).orElse(List.of());
+                for (Map<String, List<String>> conditions : withRequestTags(null, requested)) {
+                    s3Service.authorizeObjectWrite(bucket, key, versionId, "s3:PutObjectTagging", authorization,
+                            conditions);
+                }
                 return handlePutObjectTagging(bucket, key, versionId, tags);
             }
             if (params.has("retention")) {
@@ -1001,7 +1009,7 @@ public class S3Controller {
 
             if (copySource != null && !copySource.isEmpty()) {
                 ObjectLockHeaders lock = objectLockHeaders(httpHeaders);
-                authorizeObjectCreation(bucket, key, httpHeaders, uriInfo, true, authorization);
+                authorizeObjectCreation(bucket, key, "s3:CopyObject", httpHeaders, uriInfo, authorization);
                 authorizeConditionalWriteRead(bucket, key, ifMatch, authorization);
                 return handleCopyObject(copySource, bucket, key, contentType, httpHeaders, uriInfo, authorization,
                         lock);
@@ -1009,7 +1017,8 @@ public class S3Controller {
 
             rejectUnimplementedPutConditions(ifMatch, ifNoneMatch);
 
-            Map<String, String> inlineTags = parseInlineTaggingHeader(resolveInlineTaggingSource(tagging, params.decoded()));
+            Map<String, String> inlineTags =
+                    UrlEncodedTags.parse(resolveInlineTaggingSource(tagging, params.decoded()));
 
             ObjectLockHeaders lock = objectLockHeaders(httpHeaders);
 
@@ -1023,7 +1032,7 @@ public class S3Controller {
             String sseCustomerKey = httpHeaders.getHeaderString("x-amz-server-side-encryption-customer-key");
             String sseCustomerKeyMd5 = httpHeaders.getHeaderString("x-amz-server-side-encryption-customer-key-MD5");
             String cannedAcl = httpHeaders.getHeaderString("x-amz-acl");
-            authorizeObjectCreation(bucket, key, httpHeaders, uriInfo, false, authorization);
+            authorizeObjectCreation(bucket, key, "s3:PutObject", httpHeaders, uriInfo, authorization);
             authorizeConditionalWriteRead(bucket, key, ifMatch, authorization);
             long declaredSize = requireDeclaredSizeWithin(httpHeaders, contentEncoding, contentSha256,
                     S3Service.MAX_PUT_OBJECT_SIZE);
@@ -1726,7 +1735,8 @@ public class S3Controller {
 
             if (hasQueryParam(uriInfo, "uploads")) {
                 ObjectLockHeaders lock = objectLockHeaders(httpHeaders);
-                authorizeObjectCreation(bucket, key, httpHeaders, uriInfo, false, authorization);
+                authorizeObjectCreation(bucket, key, "s3:CreateMultipartUpload", httpHeaders, uriInfo,
+                        authorization);
                 MultipartUpload upload = s3Service.initiateMultipartUpload(bucket, key, contentType,
                         extractUserMetadata(httpHeaders, uriInfo),
                         httpHeaders.getHeaderString("x-amz-checksum-type"),
@@ -1755,7 +1765,7 @@ public class S3Controller {
                                 .withObjectLockMode(lock.mode())
                                 .withRetainUntilDate(lock.retainUntilDate())
                                 .withLegalHoldStatus(lock.legalHoldStatus())
-                                .withTagging(parseInlineTaggingHeader(resolveInlineTaggingSource(
+                                .withTagging(UrlEncodedTags.parse(resolveInlineTaggingSource(
                                         httpHeaders.getHeaderString("x-amz-tagging"), uriInfo))));
                 String xml = new XmlBuilder()
                         .raw("<?xml version=\"1.0\" encoding=\"UTF-8\"?>")
@@ -1941,25 +1951,53 @@ public class S3Controller {
     }
 
     /**
-     * Checks a PutObject, CopyObject or CreateMultipartUpload against the bucket policy as the
-     * enforcement filter checks it against identity policies: s3:PutObject, and the action each
-     * setting it applies to the new object needs besides it (see
-     * {@link S3ObjectActions#objectCreationActions}). Each is offered the condition keys the request
-     * sets, its tags and Object Lock settings. An anonymous creation that a public bucket ACL admits
-     * may apply its settings (see {@link S3Service#authorizeObjectCreationSetting}).
+     * Checks a PutObject, CopyObject or CreateMultipartUpload, as {@code operation}, against the bucket
+     * policy as the enforcement filter checks it against identity policies: s3:PutObject, and the action
+     * each setting it applies to the new object needs besides it (see
+     * {@link S3ObjectActions#objectCreationActions}), offered the condition keys the request sets, its
+     * tags and Object Lock settings; and the tagging action its tags need, offered the keys the
+     * tag-on-create table gives that action ({@link RequestTagChecks}). An anonymous creation that a
+     * public bucket ACL admits may apply its settings (see {@link S3Service#authorizeObjectCreationSetting}).
      */
-    private void authorizeObjectCreation(String bucket, String key, HttpHeaders httpHeaders, UriInfo uriInfo,
-                                         boolean copy, S3Service.RequestAuthorization authorization) {
+    private void authorizeObjectCreation(String bucket, String key, String operation, HttpHeaders httpHeaders,
+                                         UriInfo uriInfo, S3Service.RequestAuthorization authorization) {
         if (!s3Service.isAuthEnforced()) {
             return;
         }
-        String tagging = resolveInlineTaggingSource(httpHeaders.getHeaderString("x-amz-tagging"), uriInfo);
-        Map<String, List<String>> conditions =
-                S3ObjectActions.objectCreationConditions(httpHeaders::getHeaderString, tagging, copy, clock.instant());
-        s3Service.authorizeObjectWrite(bucket, key, null, "s3:PutObject", authorization, conditions);
-        for (String action : S3ObjectActions.objectCreationActions(httpHeaders::getHeaderString, tagging, copy)) {
-            s3Service.authorizeObjectCreationSetting(bucket, key, action, authorization, conditions);
+        Optional<RequestTagChecks> tags = RequestTagChecks.of(operation, httpHeaders::getHeaderString,
+                ResteasyRequests.queryParameters(uriInfo), null);
+        List<String> actions = S3ObjectActions.objectCreationActions(httpHeaders::getHeaderString);
+        for (Map<String, List<String>> conditions : withRequestTags(
+                S3ObjectActions.objectCreationConditions(httpHeaders::getHeaderString, clock.instant()),
+                tags.map(RequestTagChecks::own).orElse(List.of()))) {
+            s3Service.authorizeObjectWrite(bucket, key, null, "s3:PutObject", authorization, conditions);
+            for (String action : actions) {
+                s3Service.authorizeObjectCreationSetting(bucket, key, action, authorization, conditions);
+            }
         }
+        for (RequestTagChecks.TaggingCheck check : tags.map(RequestTagChecks::tagging).orElse(List.of())) {
+            for (Map<String, List<String>> context : check.contexts()) {
+                s3Service.authorizeObjectCreationSetting(bucket, key, check.action(), authorization, context);
+            }
+        }
+    }
+
+    /**
+     * {@code conditions} with the keys the tag-on-create table gives the request's own action for its tags
+     * ({@code own}, see {@link RequestTagChecks#own}), once for each reading of them, so each is checked;
+     * {@code conditions} alone where it gives none. A null map stands for no keys.
+     */
+    private static List<Map<String, List<String>>> withRequestTags(Map<String, List<String>> conditions,
+                                                                   List<Map<String, List<String>>> own) {
+        if (own.isEmpty()) {
+            return Collections.singletonList(conditions);
+        }
+        return own.stream().map(keys -> {
+            Map<String, List<String>> merged = conditions == null ? new LinkedHashMap<>()
+                    : new LinkedHashMap<>(conditions);
+            merged.putAll(keys);
+            return merged;
+        }).toList();
     }
 
     /**
@@ -2947,7 +2985,13 @@ public class S3Controller {
 
     private Response handlePutObjectTagging(String bucket, String key, String versionId, byte[] body) {
         String xml = new String(body, StandardCharsets.UTF_8);
-        Map<String, String> tags = XmlParser.extractPairs(xml, "Tag", "Key", "Value");
+        // S3's model requires a tag's Value, so a tag lacking one fails its schema; <Value/> is an empty value.
+        if (XmlParser.extractGroups(xml, "Tag").stream().anyMatch(tag -> !tag.containsKey("Value"))) {
+            throw new AwsException("MalformedXML",
+                    "The XML you provided was not well-formed or did not validate against our published schema", 400);
+        }
+        // Read as IAM reads them for the check (XmlTags#parse), so the tags stored are the tags checked.
+        Map<String, String> tags = XmlTags.parse(xml, "Tag", "Key", "Value");
         return withVersionId(Response.ok(), s3Service.putObjectTagging(bucket, key, versionId, tags)).build();
     }
 
@@ -3412,7 +3456,7 @@ public class S3Controller {
         String taggingDirective = httpHeaders.getHeaderString("x-amz-tagging-directive");
         String taggingHeader = resolveInlineTaggingSource(httpHeaders.getHeaderString("x-amz-tagging"), uriInfo);
         Map<String, String> replacementTagging = "REPLACE".equalsIgnoreCase(taggingDirective)
-                ? (taggingHeader != null ? parseInlineTaggingHeader(taggingHeader) : Map.of())
+                ? (taggingHeader != null ? UrlEncodedTags.parse(taggingHeader) : Map.of())
                 : null;
         // The AWS SDK (and real S3) marshal the copy annotation directive as
         // x-amz-object-annotation-directive; the user guide also names x-amz-annotation-directive,
@@ -4705,10 +4749,6 @@ public class S3Controller {
         return fields.get(fieldName);
     }
 
-
-    private static final int MAX_INLINE_TAGS = 10;
-    private static final int MAX_INLINE_TAGGING_HEADER_BYTES = 8 * 1024;
-
     /** The Object Lock settings a PutObject, CopyObject or CreateMultipartUpload asks for in its headers. */
     private record ObjectLockHeaders(String mode, Instant retainUntilDate, String legalHoldStatus) {
     }
@@ -4749,70 +4789,20 @@ public class S3Controller {
 
     /**
      * Resolves the inline {@code x-amz-tagging} value for PutObject, CreateMultipartUpload and
-     * a CopyObject that replaces its source's tags, and for the bucket-policy check of all three
-     * ({@link #authorizeObjectCreation}), so a policy sees the tags the object gets. The signed
+     * a CopyObject that replaces its source's tags, from the same source the policy checks read it
+     * from ({@link UrlEncodedTags#headerOrQuery}), so a policy sees the tags the object gets. The signed
      * request header wins; otherwise the value comes from the {@code x-amz-tagging}
      * query parameter, where SDK presigners hoist the header while signing only {@code host}.
      * JAX-RS decodes the query value once, which yields the same URL-encoded {@code k=v&k=v}
      * string the header form carries, so both sources feed
-     * {@link #parseInlineTaggingHeader(String)} unchanged. Real S3 honors both forms.
+     * {@link UrlEncodedTags#parse} unchanged. Real S3 honors both forms.
      */
     private static String resolveInlineTaggingSource(String taggingHeader, UriInfo uriInfo) {
         return resolveInlineTaggingSource(taggingHeader, ResteasyRequests.queryParameters(uriInfo));
     }
 
     private static String resolveInlineTaggingSource(String taggingHeader, MultivaluedMap<String, String> query) {
-        if (taggingHeader != null) {
-            return taggingHeader;
-        }
-        return query.getFirst("x-amz-tagging");
-    }
-
-    /**
-     * Parses an {@code x-amz-tagging} value (URL-encoded {@code k=v&k=v}), taken from the
-     * request header or the presigned-URL query parameter, into a tag map. Returns an empty
-     * map for null or blank input.
-     *
-     * <p>Note: the error codes thrown here ({@code InvalidArgument} for malformed input,
-     * {@code BadRequest} for exceeding the 10-tag limit) match real-AWS S3 behavior
-     * observed in practice but are not in the S3 Smithy service model.
-     */
-    private static Map<String, String> parseInlineTaggingHeader(String header) {
-        if (header == null || header.isEmpty()) {
-            return Map.of();
-        }
-        if (header.getBytes(StandardCharsets.UTF_8).length > MAX_INLINE_TAGGING_HEADER_BYTES) {
-            throw new AwsException("InvalidArgument",
-                    "The x-amz-tagging header exceeds the 8 KB limit.", 400);
-        }
-        Map<String, String> tags = new LinkedHashMap<>();
-        for (String pair : header.split("&")) {
-            if (pair.isEmpty()) {
-                continue;
-            }
-            int eq = pair.indexOf('=');
-            if (eq < 0) {
-                throw new AwsException("InvalidArgument",
-                        "The x-amz-tagging header is malformed: missing '=' in pair.", 400);
-            }
-            String rawKey = pair.substring(0, eq);
-            String rawValue = pair.substring(eq + 1);
-            if (rawKey.isEmpty()) {
-                throw new AwsException("InvalidArgument",
-                        "The x-amz-tagging header is malformed: empty tag key.", 400);
-            }
-            String tagKey = URLDecoder.decode(rawKey, StandardCharsets.UTF_8);
-            String tagValue = URLDecoder.decode(rawValue, StandardCharsets.UTF_8);
-            if (tags.put(tagKey, tagValue) != null) {
-                throw new AwsException("InvalidArgument",
-                        "The x-amz-tagging header contains duplicate tag key: " + tagKey, 400);
-            }
-        }
-        if (tags.size() > MAX_INLINE_TAGS) {
-            throw new AwsException("BadRequest",
-                    "Object tags cannot be greater than " + MAX_INLINE_TAGS, 400);
-        }
-        return tags;
+        return UrlEncodedTags.headerOrQuery(taggingHeader, query, "x-amz-tagging");
     }
 
     /**
