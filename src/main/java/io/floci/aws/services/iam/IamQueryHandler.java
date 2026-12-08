@@ -1595,7 +1595,7 @@ public class IamQueryHandler {
     }
 
     private Response handleListPolicies(MultivaluedMap<String, String> params) {
-        boolean onlyAttached = "true".equalsIgnoreCase(getParam(params, "OnlyAttached"));
+        boolean onlyAttached = getBooleanParam(params, "OnlyAttached", false);
         return pagedList("ListPolicies",
                 iamService.listPolicies(getParam(params, "Scope"), getParam(params, "PathPrefix"), onlyAttached),
                 IamQueryHandler::policyKey, params, (xml, p) -> xml.start("member").raw(policyXml(p, false)).end("member"));
@@ -3578,12 +3578,14 @@ public class IamQueryHandler {
 
     /**
      * ListPolicies lists customer-managed policies by name, then the AWS-managed catalog, which
-     * never changes. The key keeps that order, so a deleted customer-managed policy resumes at the
-     * next one, and names the managed policy by ARN, as a customer policy may share its name.
+     * never changes. Both kinds are keyed by name, because a marker is read against the list it pages
+     * and that list is ordered by name; the leading digit keeps the kinds apart, so a customer policy
+     * and a managed one of the same name never collide. Keying the catalog by ARN instead sorts it by
+     * path, which disagrees with the name order at 304 of its 1,594 entries: an {@code OnlyAttached}
+     * marker whose policy was detached between pages would then resume past everything still listed.
      */
     private static String policyKey(IamPolicy policy) {
-        return AwsManagedPolicies.isManagedPolicyArn(policy.getArn())
-                ? "1" + policy.getArn() : "0" + policy.getPolicyName();
+        return (AwsManagedPolicies.isManagedPolicyArn(policy.getArn()) ? "1" : "0") + policy.getPolicyName();
     }
 
     /** A key that sorts as the position does, for a list ordered by position rather than by a name. */

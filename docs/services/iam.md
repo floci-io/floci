@@ -209,7 +209,8 @@ stands.
 `OnlyAttached` of `true` keeps only the policies something in the calling account carries, and an
 AWS managed policy is counted from that account's users, groups and roles rather than from the
 catalog's own counter, which is shared across accounts. `false` or an absent member lists every
-policy. `PolicyUsageFilter` is not yet applied.
+policy, and any other value is refused with `ValidationError` rather than read as `false`, the way
+this handler reads its other booleans. `PolicyUsageFilter` is not yet applied.
 
 The declared constraints are read from the model rather than from a hand-written check, for every
 operation the model constrains: `tools/aws/regen_iam_shapes.py` vendors 162 of IAM's 180, which is
