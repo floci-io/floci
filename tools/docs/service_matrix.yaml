@@ -280,6 +280,7 @@ action_count_sources:
       ListTargetsForPolicyPost: ListTargetsForPolicy
       CreateTopicRulePost: CreateTopicRule
       ListJobExecutionsForThing: [ListJobExecutionsForThing, GetPendingJobExecutions]   # one answer carries both
+      CommandExecutions: [ListCommandExecutions, StartCommandExecution]   # told apart by signing name
   iot#iot-data:
     sources:
       - { path: services/iot/IotDataController.java, mode: rest }

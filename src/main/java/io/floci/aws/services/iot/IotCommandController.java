@@ -120,7 +120,8 @@ public class IotCommandController {
     public Response commandExecutions(@Context HttpHeaders headers, @Context UriInfo uriInfo,
                                       @QueryParam("maxResults") String maxResults,
                                       @QueryParam("nextToken") String nextToken, String body) {
-        String region = regionResolver.resolveRegion(headers);
+        // A presigned start has no Authorization header; the request context holds its Region.
+        String region = regionResolver.getRegion();
         // Read from either place a signature can be, as the route filter reads it.
         boolean start = SigV4CredentialScope.serviceName(headers.getHeaderString(HttpHeaders.AUTHORIZATION))
                 .or(() -> SigV4CredentialScope.serviceNameFromCredential(

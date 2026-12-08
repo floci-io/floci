@@ -248,6 +248,21 @@ class IotCommandIntegrationTest {
         }
     }
 
+    @Test
+    void aQuerySignedStartUsesTheSignedRegion() {
+        String account = "111100000511";
+        try (IotClient iot = AwsTestClients.create(IotClient.builder(), account, Region.EU_WEST_1,
+                Apache5HttpClient.builder())) {
+            String thingArn = iot.createThing(r -> r.thingName("elsewhere")).thingArn();
+            String commandArn = iot.createCommand(r -> r.commandId("elsewhere").payloadTemplate("{}")).commandArn();
+
+            given().urlEncodingEnabled(false).contentType("application/json")
+                    .body("{\"commandArn\": \"" + commandArn + "\", \"targetArn\": \"" + thingArn + "\"}")
+            .when().post("/command-executions?" + presignedQuery(account, "iot-jobs-data", "eu-west-1"))
+            .then().statusCode(200).body("executionId", notNullValue());
+        }
+    }
+
     private static <T extends IotException> String message(Class<T> type, Executable call) {
         return assertThrows(type, call).awsErrorDetails().errorMessage();
     }
