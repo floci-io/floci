@@ -4,6 +4,7 @@ import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.AwsNamespaces;
 import io.floci.aws.core.common.XmlBuilder;
 import io.floci.aws.core.common.XmlParser;
+import io.floci.aws.core.common.XmlTags;
 import io.floci.aws.services.cloudfront.model.*;
 import jakarta.inject.Inject;
 import jakarta.ws.rs.*;
@@ -4806,16 +4807,7 @@ public class CloudFrontController {
     }
 
     private Map<String, String> parseTags(String body) {
-        Map<String, String> tags = new LinkedHashMap<>();
-        List<Map<String, String>> groups = XmlParser.extractGroups(body, "Tag");
-        for (Map<String, String> group : groups) {
-            String key = group.get("Key");
-            if (key == null || key.isEmpty()) {
-                throw new AwsException("InvalidTagging", "Tag Key must not be empty.", 400);
-            }
-            tags.put(key, group.getOrDefault("Value", ""));
-        }
-        return tags;
+        return XmlTags.parse(body, "Tag", "Key", "Value");
     }
 
     private String xmlConnectionGroup(ConnectionGroup group, String root) {

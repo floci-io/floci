@@ -34,7 +34,7 @@ class TagOnCreateTest {
         ContainerRequestContext ctx = mock(ContainerRequestContext.class);
         String xml = "<Tags><Items><Tag><Key>team</Key><Value>blue</Value></Tag></Items></Tags>";
         when(ctx.getEntityStream()).thenReturn(new ByteArrayInputStream(xml.getBytes(StandardCharsets.UTF_8)));
-        Tagging tagging = TagOnCreate.of("cloudfront:TagResource", ctx).orElseThrow();
+        Tagging tagging = TagOnCreate.of("cloudfront:TagResource", ctx, true).orElseThrow();
         assertEquals(List.of(Map.of("aws:RequestTag/team", List.of("blue"), "aws:TagKeys", List.of("team"))),
                 TagOnCreate.requestTagContexts(tagging));
     }
@@ -45,7 +45,7 @@ class TagOnCreateTest {
         String xml = "<TagKeys xmlns:c='urn:test'><Items><c:Key>team</c:Key></Items>"
                 + "<Key>outside&amp;wrapper</Key></TagKeys>";
         when(ctx.getEntityStream()).thenReturn(new ByteArrayInputStream(xml.getBytes(StandardCharsets.UTF_8)));
-        Tagging tagging = TagOnCreate.of("cloudfront:UntagResource", ctx).orElseThrow();
+        Tagging tagging = TagOnCreate.of("cloudfront:UntagResource", ctx, true).orElseThrow();
         assertEquals(List.of(Map.of("aws:TagKeys", List.of("team", "outside&wrapper"))),
                 TagOnCreate.requestTagContexts(tagging));
     }
@@ -58,7 +58,7 @@ class TagOnCreateTest {
         ContainerRequestContext ctx = mock(ContainerRequestContext.class);
         when(ctx.getMediaType()).thenReturn(MediaType.valueOf("application/xml;charset=" + charset));
         when(ctx.getEntityStream()).thenReturn(new ByteArrayInputStream(xml.getBytes(Charset.forName(charset))));
-        Tagging tagging = TagOnCreate.of("cloudfront:CreateKeyValueStore", ctx).orElseThrow();
+        Tagging tagging = TagOnCreate.of("cloudfront:CreateKeyValueStore", ctx, true).orElseThrow();
         String expected = "UTF-8".equals(charset) ? "caf\u00e9" : "caf\ufffd";
         assertEquals(List.of(set(Map.of("team", expected))), tagging.sets());
     }
@@ -70,7 +70,7 @@ class TagOnCreateTest {
         String xml = "<Tags><Items><Tag><Key>team</Key><Value>blue</Value></Tag><Tag>"
                 + key + "<Value>invalid</Value></Tag></Items></Tags>";
         when(ctx.getEntityStream()).thenReturn(new ByteArrayInputStream(xml.getBytes(StandardCharsets.UTF_8)));
-        AwsException error = assertThrows(AwsException.class, () -> TagOnCreate.of("cloudfront:TagResource", ctx));
+        AwsException error = assertThrows(AwsException.class, () -> TagOnCreate.of("cloudfront:TagResource", ctx, true));
         assertEquals("InvalidTagging", error.getErrorCode());
         assertEquals(400, error.getHttpStatus());
     }
@@ -83,7 +83,7 @@ class TagOnCreateTest {
                 + "</CreateKeyValueStoreRequest>";
         ContainerRequestContext ctx = mock(ContainerRequestContext.class);
         when(ctx.getEntityStream()).thenReturn(new ByteArrayInputStream(xml.getBytes(StandardCharsets.UTF_8)));
-        Tagging tagging = TagOnCreate.of("cloudfront:CreateKeyValueStore", ctx).orElseThrow();
+        Tagging tagging = TagOnCreate.of("cloudfront:CreateKeyValueStore", ctx, true).orElseThrow();
         assertEquals(List.of("cloudfront:TagResource"), tagging.actions());
         assertTrue(tagging.requestTags());
         assertEquals(List.of(set(Map.of("team", "blue&green", "empty", ""))), tagging.sets());
@@ -91,6 +91,13 @@ class TagOnCreateTest {
                 "aws:RequestTag/empty", List.of(""), "aws:TagKeys", List.of("team", "empty"))),
                 TagOnCreate.requestTagContexts(tagging));
 
+    }
+
+    @Test
+    void requestProtocolSelectsTheReaderEvenForAnXmlServiceOperation() {
+        Tagging tagging = TagOnCreate.of("cloudfront:TagResource",
+                json("{\"Tags\":{\"Items\":[{\"Key\":\"team\",\"Value\":\"blue\"}]}}"), false).orElseThrow();
+        assertEquals(List.of(set(Map.of("team", "blue"))), tagging.sets());
     }
 
     @Test

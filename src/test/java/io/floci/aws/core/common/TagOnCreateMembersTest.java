@@ -203,12 +203,21 @@ class TagOnCreateMembersTest {
                 + "\"operations\":{\"a:B\":{\"tagging\":[\"a:T\"],\"tags\":[{\"member\":\"Tags{}\"}]}}}"));
     }
 
+    @Test
+    void wrappedXmlKeyListDoesNotDependOnTheOperationNamespace() throws Exception {
+        TagOnCreateMembers.Table table = parse("{\"operations\":{\"example:UntagResource\":{"
+                + "\"tagging\":[],\"requestTags\":true,\"tagKeys\":[{\"member\":\"TagKeys.Items[Key]\"}]}}}");
+        assertEquals(new Step("Items", Into.LIST, "Key"),
+                table.entries().get("example:UntagResource").tagKeys().getFirst().step());
+    }
+
     @TestFactory
     Stream<DynamicTest> everyMemberOfTheTableIsReadFromItsBody() {
         return TagOnCreateMembers.table().entries().entrySet().stream()
                 .flatMap(operation -> operation.getValue().members().stream().map(member -> DynamicTest.dynamicTest(
                         operation.getKey() + " " + member.path(), () -> assertEquals(expected(operation.getValue(), member),
-                                TagOnCreate.of(operation.getKey(), requestBody(operation.getKey(), member))))));
+                                TagOnCreate.of(operation.getKey(), requestBody(operation.getKey(), member),
+                                        operation.getKey().startsWith("cloudfront:"))))));
     }
 
     /** Each member a form can carry, as the SDK sends it. */
@@ -246,7 +255,7 @@ class TagOnCreateMembersTest {
                                 ContainerRequestContext ctx = mock(ContainerRequestContext.class);
                                 when(ctx.getEntityStream()).thenReturn(new ByteArrayInputStream(
                                         xml.build().getBytes(StandardCharsets.UTF_8)));
-                                assertEquals(expected, TagOnCreate.of(operation.getKey(), ctx));
+                                assertEquals(expected, TagOnCreate.of(operation.getKey(), ctx, true));
                                 return;
                             }
                             String name = list.step().name();

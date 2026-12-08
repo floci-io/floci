@@ -439,7 +439,7 @@ def _collection(model: dict, shape_name: str) -> dict | None:
     names: a map of strings, or a list of tag structures. None for any other shape."""
     shape = model["shapes"][shape_name]
     if (shape["type"] == "structure" and set(shape.get("members", {})) == {"Items"}
-            and "rest-xml" in _protocols(model) and model["metadata"].get("endpointPrefix") == "cloudfront"):
+            and "rest-xml" in _protocols(model)):
         member = shape["members"]["Items"]
         nested = _collection(model, member["shape"])
         if nested is not None:
@@ -550,7 +550,6 @@ def tag_key_members(model: dict, operation: str) -> list[dict]:
         payload = root["members"][name]
         shape = model["shapes"][payload["shape"]]
         if ("rest-xml" not in _protocols(model)
-                or model["metadata"].get("endpointPrefix") != "cloudfront"
                 or not TAG_KEY_WORDS & {word.lower() for word in NAME_WORD_RE.findall(name)}
                 or shape["type"] != "structure" or set(shape.get("members", {})) != {"Items"}):
             return []
@@ -1071,9 +1070,7 @@ def _member_problems(operation: str, member: object) -> list[str]:
 
 def _key_member_problems(operation: str, member: object) -> list[str]:
     path = member.get("member") if isinstance(member, dict) else None
-    pattern = r"^\w+\[\w*]$"
-    if operation.startswith("cloudfront:"):
-        pattern = r"^\w+(?:\.Items)?\[\w*]$"
+    pattern = r"^\w+(?:\.Items)?\[\w*]$"
     if not isinstance(path, str) or not re.match(pattern, path):
         return [f"{operation} reads {member!r}, which is no path to a top-level list of tag keys"]
     problems = []

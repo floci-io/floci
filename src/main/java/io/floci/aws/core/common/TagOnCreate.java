@@ -106,11 +106,15 @@ final class TagOnCreate {
      * ({@link ReadTags}).
      */
     static Optional<Tagging> of(String operation, ContainerRequestContext ctx) {
+        return of(operation, ctx, false);
+    }
+
+    static Optional<Tagging> of(String operation, ContainerRequestContext ctx, boolean restXml) {
         TagOnCreateMembers.Entry entry = TagOnCreateMembers.of(operation);
         if (entry == null) {
             return Optional.empty();
         }
-        if (operation.startsWith("cloudfront:")) {
+        if (restXml) {
             return fromXml(entry, IamConditionContextResolver.bufferEntity(ctx));
         }
         Map<String, String> form = IamConditionContextResolver.formParameters(ctx);
@@ -118,7 +122,7 @@ final class TagOnCreate {
                 ctx.getUriInfo() == null ? null : ctx.getUriInfo().getQueryParameters());
     }
 
-    /** CloudFront's handlers attach every modeled Tag element, including outside its wrapper. */
+    /** Read modeled XML tag elements with the same parser as the owning controller. */
     private static Optional<Tagging> fromXml(TagOnCreateMembers.Entry entry, byte[] body) {
         if (body == null) {
             return Optional.empty();
@@ -128,13 +132,7 @@ final class TagOnCreate {
         for (TagOnCreateMembers.Member member : entry.members()) {
             PassedRoleMembers.Step last = member.steps().getLast();
             if (last.into() == PassedRoleMembers.Into.LIST && !last.key().isEmpty()) {
-                for (Map<String, String> tag : XmlParser.extractGroups(xml, last.key())) {
-                    String key = tag.get(member.key());
-                    if (key == null || key.isEmpty()) {
-                        throw new AwsException("InvalidTagging", "Tag Key must not be empty.", 400);
-                    }
-                    tags.put(key, tag.getOrDefault(member.value(), ""));
-                }
+                tags.putAll(XmlTags.parse(xml, last.key(), member.key(), member.value()));
             }
         }
         Set<List<String>> tagKeys = new LinkedHashSet<>();

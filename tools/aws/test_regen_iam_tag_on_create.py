@@ -1140,4 +1140,16 @@ def test_cloudfront_direct_payload_emits_tag_conditions(corrections, operation, 
     }, {"cloudfront": m}) == expected
     if operation == "UntagResource":
         assert r._key_member_problems("cloudfront:" + operation, expected["tagKeys"][0]) == []
-        assert r._key_member_problems("other:" + operation, expected["tagKeys"][0])
+        assert r._key_member_problems("other:" + operation, expected["tagKeys"][0]) == []
+
+
+def test_xml_collection_and_key_validation_do_not_depend_on_namespace():
+    m = model({}, {
+        "Tags": structure(Items="XmlTags"),
+        "XmlTags": {"type": "list", "member": {"shape": "Tag", "locationName": "Tag"}},
+        **TAG_SHAPES,
+    }, protocol="rest-xml")
+    m["metadata"]["endpointPrefix"] = "example"
+    assert r._collection(m, "Tags") == {"step": ".Items[Tag]", "key": "Key", "value": "Value"}
+    assert r._key_member_problems("example:UntagResource", {"member": "TagKeys.Items[Key]"}) == []
+    assert not r.readable(m)

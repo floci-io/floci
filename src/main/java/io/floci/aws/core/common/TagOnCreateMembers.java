@@ -234,8 +234,8 @@ final class TagOnCreateMembers {
         String path = JsonNodes.asText(list.path("member"), "");
         List<PassedRoleMembers.Step> steps = PassedRoleMembers.steps(path);
         PassedRoleMembers.Step step = listStep(steps);
-        // CloudFront's XML payload wraps its key list in TagKeys.Items[Key].
-        if (step == null && operation.startsWith("cloudfront:") && steps != null && steps.size() == 2
+        // An XML payload can wrap its key list in TagKeys.Items[Key].
+        if (step == null && steps != null && steps.size() == 2
                 && steps.getFirst().name() != null && steps.getFirst().into() == PassedRoleMembers.Into.NONE
                 && "Items".equals(steps.getLast().name())) {
             step = listStep(List.of(steps.getLast()));
