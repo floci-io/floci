@@ -65,6 +65,7 @@ class AppConfigIntegrationTest {
                 .then()
                 .statusCode(201)
                 .body("Name", equalTo("test-env"))
+                .body("State", equalTo("ReadyForDeployment"))
                 .extract().path("Id");
     }
 
@@ -381,6 +382,12 @@ class AppConfigIntegrationTest {
                 .body("State", equalTo("BAKING"))
                 .body("PercentageComplete", equalTo(100.0f))
                 .body("DeploymentStrategyId", equalTo("AppConfig.AllAtOnce"));
+
+        given()
+                .when().get("/applications/" + appId + "/environments/" + envId)
+                .then()
+                .statusCode(200)
+                .body("State", equalTo("Deploying"));
     }
 
     @Test @Order(39)

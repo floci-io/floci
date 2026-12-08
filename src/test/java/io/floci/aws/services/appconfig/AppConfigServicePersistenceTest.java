@@ -63,6 +63,7 @@ class AppConfigServicePersistenceTest {
 
         Environment environment = service.getEnvironment("app1", "env1");
         assertEquals("stored-env", environment.getName());
+        assertEquals("ReadyForDeployment", environment.getState(), "the stored READY is answered as AppConfig names it");
         assertNull(environment.getMonitors());
         assertFalse(MAPPER.valueToTree(environment).has("Monitors"));
 

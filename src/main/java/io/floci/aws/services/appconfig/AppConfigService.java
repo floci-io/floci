@@ -42,6 +42,7 @@ import java.util.regex.Pattern;
 @ApplicationScoped
 public class AppConfigService {
     private static final Logger LOG = Logger.getLogger(AppConfigService.class);
+    private static final String READY_FOR_DEPLOYMENT = "ReadyForDeployment";
 
     private final RegionScopedStorage<Application> applicationStore;
     private final RegionScopedStorage<Environment> environmentStore;
@@ -183,16 +184,52 @@ public class AppConfigService {
         env.setApplicationId(appId);
         env.setName((String) request.get("Name"));
         env.setDescription((String) request.get("Description"));
-        env.setState("READY");
+        env.setState(READY_FOR_DEPLOYMENT);
         env.setMonitors(monitors);
         env.getTags().putAll(tags);
         environmentStore.put(env.getId(), env);
         return env;
     }
 
-    public Environment getEnvironment(String applicationIdentifier, String environmentIdentifier) {
+    public synchronized Environment getEnvironment(String applicationIdentifier, String environmentIdentifier) {
+        return withCurrentState(storedEnvironment(applicationIdentifier, environmentIdentifier));
+    }
+
+    private Environment storedEnvironment(String applicationIdentifier, String environmentIdentifier) {
         String appId = resolveApplication(applicationIdentifier).getId();
         return resolveEnvironment(appId, environmentIdentifier);
+    }
+
+    /**
+     * A copy of the environment whose State is the one AppConfig reports for it, which follows its
+     * deployments: {@code Deploying} while one is deploying or baking, otherwise the outcome of the
+     * latest one. AppConfig writes this State in CamelCase ({@code ReadyForDeployment},
+     * {@code RolledBack}...) even though its API model lists the values in upper case, as the
+     * deployment states are.
+     */
+    private Environment withCurrentState(Environment env) {
+        String prefix = env.getApplicationId() + "::" + env.getId() + "::";
+        List<Deployment> deployments = deploymentStore.scan(key -> key.startsWith(prefix)).stream()
+                .map(this::refreshDeployment)
+                .toList();
+        String state = READY_FOR_DEPLOYMENT;
+        if (deployments.stream().anyMatch(d -> "DEPLOYING".equals(d.getState()) || "BAKING".equals(d.getState()))) {
+            state = "Deploying";
+        } else {
+            Optional<Deployment> latest = deployments.stream()
+                    .max(Comparator.comparingInt(Deployment::getDeploymentNumber));
+            if (latest.isPresent()) {
+                state = switch (String.valueOf(latest.get().getState())) {
+                    case "ROLLING_BACK" -> "RollingBack";
+                    case "ROLLED_BACK" -> "RolledBack";
+                    case "REVERTED" -> "Reverted";
+                    default -> READY_FOR_DEPLOYMENT;
+                };
+            }
+        }
+        Environment answer = copy(env);
+        answer.setState(state);
+        return answer;
     }
 
     public synchronized void deleteEnvironment(String applicationIdentifier, String environmentIdentifier) {
@@ -238,11 +275,13 @@ public class AppConfigService {
                 .toList();
     }
 
-    public PaginatedResult<Environment> listEnvironmentsPage(String applicationIdentifier,
-                                                              Integer maxResults, String nextToken) {
+    public synchronized PaginatedResult<Environment> listEnvironmentsPage(String applicationIdentifier,
+                                                                           Integer maxResults, String nextToken) {
         String appId = resolveApplication(applicationIdentifier).getId();
         String scope = "appconfig-environments:" + regions.getAccountId() + ":" + regions.getRegion() + ":" + appId;
-        return pageAppConfigList(listEnvironments(appId), Environment::getId, maxResults, nextToken, scope);
+        PaginatedResult<Environment> page = pageAppConfigList(listEnvironments(appId), Environment::getId,
+                maxResults, nextToken, scope);
+        return new PaginatedResult<>(page.items().stream().map(this::withCurrentState).toList(), page.nextToken());
     }
 
     /** The environment whose ID is exactly {@code environmentId}, in whichever application holds it. */
@@ -990,17 +1029,17 @@ public class AppConfigService {
     }
 
     public Map<String, String> getEnvironmentTags(String appId, String envId) {
-        return getEnvironment(appId, envId).getTags();
+        return storedEnvironment(appId, envId).getTags();
     }
 
     public synchronized void tagEnvironment(String appId, String envId, Map<String, String> tags) {
-        Environment env = copy(getEnvironment(appId, envId));
+        Environment env = copy(storedEnvironment(appId, envId));
         env.getTags().putAll(tags);
         environmentStore.put(env.getId(), env);
     }
 
     public synchronized void untagEnvironment(String appId, String envId, List<String> tagKeys) {
-        Environment env = copy(getEnvironment(appId, envId));
+        Environment env = copy(storedEnvironment(appId, envId));
         tagKeys.forEach(env.getTags()::remove);
         environmentStore.put(env.getId(), env);
     }

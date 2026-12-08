@@ -77,6 +77,37 @@ class AppConfigDeploymentLifecycleTest {
     }
 
     @Test
+    void environmentStateFollowsItsLatestDeployment() {
+        StorageFactory first = factory();
+        AppConfigService service = service(first, START);
+        Scope scope = scope(service);
+        assertEquals("ReadyForDeployment", environmentState(service, scope));
+
+        Deployment baking = deploy(service, scope, "1", scope.bake());
+        assertEquals("Deploying", environmentState(service, scope));
+        assertEquals("Deploying", service.listEnvironmentsPage(scope.app(), null, null).items().getFirst().getState());
+        service.stopDeployment(scope.app(), scope.env(), baking.getDeploymentNumber(), true);
+        assertEquals("RolledBack", environmentState(service, scope));
+
+        Deployment completed = deploy(service, scope, "2", scope.fast());
+        assertEquals("ReadyForDeployment", environmentState(service, scope));
+        assertEquals("ReadyForDeployment", service.listEnvironmentsPage(scope.app(), null, null).items().getFirst().getState());
+        service.stopDeployment(scope.app(), scope.env(), completed.getDeploymentNumber(), true);
+        assertEquals("Reverted", environmentState(service, scope));
+
+        deploy(service, scope, "1", scope.bake());
+        assertEquals("Deploying", environmentState(service, scope));
+        deploy(service, scope, "2", scope.fast());
+        assertEquals("Deploying", environmentState(service, scope), "the earlier deployment is still baking");
+        close(first);
+
+        StorageFactory second = factory();
+        service = service(second, START.plusSeconds(120));
+        assertEquals("ReadyForDeployment", environmentState(service, scope), "the bake time has passed");
+        close(second);
+    }
+
+    @Test
     void completionUsesTheDeadlineAndExpiredRevertDoesNotChangeConfiguration() {
         StorageFactory first = factory();
         AppConfigService service = service(first, START);
@@ -231,6 +262,10 @@ class AppConfigDeploymentLifecycleTest {
         String fast = service.createDeploymentStrategy(Map.of("Name", "fast", "FinalBakeTimeInMinutes", 0)).getId();
         String bake = service.createDeploymentStrategy(Map.of("Name", "bake", "FinalBakeTimeInMinutes", 1)).getId();
         return new Scope(app, env, profile, fast, bake);
+    }
+
+    private static String environmentState(AppConfigService service, Scope scope) {
+        return service.getEnvironment(scope.app(), scope.env()).getState();
     }
 
     private Deployment deploy(AppConfigService service, Scope scope, String version, String strategy) {
