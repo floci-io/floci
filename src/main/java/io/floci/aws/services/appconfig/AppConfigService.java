@@ -38,6 +38,7 @@ import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.function.Function;
 import java.util.regex.Pattern;
+import java.util.stream.Collectors;
 
 @ApplicationScoped
 public class AppConfigService {
@@ -192,7 +193,14 @@ public class AppConfigService {
     }
 
     public synchronized Environment getEnvironment(String applicationIdentifier, String environmentIdentifier) {
-        return withCurrentState(storedEnvironment(applicationIdentifier, environmentIdentifier));
+        Environment env = storedEnvironment(applicationIdentifier, environmentIdentifier);
+        String prefix = env.getApplicationId() + "::" + env.getId() + "::";
+        return withState(env, deploymentStore.scan(key -> key.startsWith(prefix)));
+    }
+
+    /** Fails as {@link #getEnvironment} does when the environment does not exist, without deriving its state. */
+    public void requireEnvironment(String applicationIdentifier, String environmentIdentifier) {
+        storedEnvironment(applicationIdentifier, environmentIdentifier);
     }
 
     private Environment storedEnvironment(String applicationIdentifier, String environmentIdentifier) {
@@ -207,16 +215,13 @@ public class AppConfigService {
      * {@code RolledBack}...) even though its API model lists the values in upper case, as the
      * deployment states are.
      */
-    private Environment withCurrentState(Environment env) {
-        String prefix = env.getApplicationId() + "::" + env.getId() + "::";
-        List<Deployment> deployments = deploymentStore.scan(key -> key.startsWith(prefix)).stream()
-                .map(this::refreshDeployment)
-                .toList();
+    private Environment withState(Environment env, List<Deployment> deployments) {
+        List<Deployment> current = deployments.stream().map(this::refreshDeployment).toList();
         String state = READY_FOR_DEPLOYMENT;
-        if (deployments.stream().anyMatch(d -> "DEPLOYING".equals(d.getState()) || "BAKING".equals(d.getState()))) {
+        if (current.stream().anyMatch(d -> "DEPLOYING".equals(d.getState()) || "BAKING".equals(d.getState()))) {
             state = "Deploying";
         } else {
-            Optional<Deployment> latest = deployments.stream()
+            Optional<Deployment> latest = current.stream()
                     .max(Comparator.comparingInt(Deployment::getDeploymentNumber));
             if (latest.isPresent()) {
                 state = switch (String.valueOf(latest.get().getState())) {
@@ -281,7 +286,13 @@ public class AppConfigService {
         String scope = "appconfig-environments:" + regions.getAccountId() + ":" + regions.getRegion() + ":" + appId;
         PaginatedResult<Environment> page = pageAppConfigList(listEnvironments(appId), Environment::getId,
                 maxResults, nextToken, scope);
-        return new PaginatedResult<>(page.items().stream().map(this::withCurrentState).toList(), page.nextToken());
+        // One scan of the application's deployments serves the whole page.
+        Map<String, List<Deployment>> deployments = deploymentStore.scan(key -> key.startsWith(appId + "::")).stream()
+                .filter(deployment -> deployment.getEnvironmentId() != null)
+                .collect(Collectors.groupingBy(Deployment::getEnvironmentId));
+        return new PaginatedResult<>(page.items().stream()
+                .map(env -> withState(env, deployments.getOrDefault(env.getId(), List.of())))
+                .toList(), page.nextToken());
     }
 
     /** The environment whose ID is exactly {@code environmentId}, in whichever application holds it. */
