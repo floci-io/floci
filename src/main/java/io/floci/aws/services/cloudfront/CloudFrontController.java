@@ -4,10 +4,13 @@ import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.AwsNamespaces;
 import io.floci.aws.core.common.XmlBuilder;
 import io.floci.aws.core.common.XmlParser;
+import io.floci.aws.core.common.XmlTags;
 import io.floci.aws.services.cloudfront.model.*;
 import jakarta.inject.Inject;
 import jakarta.ws.rs.*;
+import jakarta.ws.rs.core.Context;
 import jakarta.ws.rs.core.Response;
+import jakarta.ws.rs.core.UriInfo;
 import org.jboss.logging.Logger;
 
 import javax.xml.stream.XMLStreamConstants;
@@ -68,13 +71,12 @@ public class CloudFrontController {
 
     @POST
     @Path("/distribution")
-    public Response createDistribution(@QueryParam("WithTags") String withTags, String body) {
+    public Response createDistribution(@Context UriInfo uriInfo, String body) {
         try {
+            boolean withTags = uriInfo.getQueryParameters().containsKey("WithTags");
+            validateRequestXml(body, withTags ? "DistributionConfigWithTags" : "DistributionConfig");
             DistributionConfig config = parseDistributionConfig(body);
-            Map<String, String> tags = new LinkedHashMap<>();
-            if (withTags != null || "DistributionConfigWithTags".equals(XmlParser.rootElementName(body))) {
-                tags = parseTags(body);
-            }
+            Map<String, String> tags = withTags ? parseTags(body) : Map.of();
             Distribution dist = new Distribution();
             dist.setConfig(config);
             dist = service.createDistribution(dist, tags);
@@ -1281,7 +1283,7 @@ public class CloudFrontController {
     public Response createFunction(String body) {
         try {
             CloudFrontFunction fn = parseFunction(body);
-            fn = service.createFunction(fn);
+            fn = service.createFunction(fn, parseTags(body));
             String xml = xmlFunctionResponse(fn);
             return Response.created(URI.create("/2020-05-31/function/" + fn.getName()))
                     .type(XML)
@@ -1445,8 +1447,8 @@ public class CloudFrontController {
             String name = XmlParser.extractFirst(body, "Name", null);
             String comment = XmlParser.extractFirst(body, "Comment", null);
             boolean hasImportSource = XmlParser.extractElementTree(body, "ImportSource") != null;
-            KeyValueStore kvs = service.createKeyValueStore(name, comment, hasImportSource);
             Map<String, String> tags = parseTags(body);
+            KeyValueStore kvs = service.createKeyValueStore(name, comment, hasImportSource);
             if (!tags.isEmpty()) {
                 service.tagResource(kvs.getArn(), tags);
             }
@@ -1559,8 +1561,9 @@ public class CloudFrontController {
                 Map<String, String> tags = parseTags(body);
                 service.tagResource(resource, tags);
             } else if ("Untag".equals(operation)) {
-                List<String> keys = XmlParser.extractAll(body, "Key");
-                service.untagResource(resource, keys);
+                // The keys are the TagKeys document element's Items/Key, as the API reference models them.
+                Map<String, List<String>> keys = XmlParser.valuesAt(body, List.of("Items.Key"));
+                service.untagResource(resource, keys == null ? List.of() : keys.getOrDefault("Items.Key", List.of()));
             } else {
                 throw new AwsException("InvalidArgument", "Unknown tagging operation.", 400);
             }
@@ -2012,10 +2015,12 @@ public class CloudFrontController {
 
     @POST
     @Path("/streaming-distribution")
-    public Response createStreamingDistribution(String body) {
+    public Response createStreamingDistribution(@Context UriInfo uriInfo, String body) {
         try {
             StreamingDistribution sd = parseStreamingDistribution(body);
-            sd = service.createStreamingDistribution(sd);
+            Map<String, String> tags = uriInfo.getQueryParameters().containsKey("WithTags")
+                    ? parseTags(body) : Map.of();
+            sd = service.createStreamingDistribution(sd, tags);
             String xml = xmlStreamingDistributionResponse(sd);
             return Response.created(URI.create("/2020-05-31/streaming-distribution/" + sd.getId()))
                     .type(XML)
@@ -4803,15 +4808,7 @@ public class CloudFrontController {
     }
 
     private Map<String, String> parseTags(String body) {
-        Map<String, String> tags = new LinkedHashMap<>();
-        List<Map<String, String>> groups = XmlParser.extractGroups(body, "Tag");
-        for (Map<String, String> group : groups) {
-            String key = group.get("Key");
-            if (key != null) {
-                tags.put(key, group.getOrDefault("Value", ""));
-            }
-        }
-        return tags;
+        return XmlTags.parse(body, "Tag", "Key", "Value");
     }
 
     private String xmlConnectionGroup(ConnectionGroup group, String root) {

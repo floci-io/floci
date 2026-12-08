@@ -3436,7 +3436,11 @@ public class CloudFrontService implements ServerCertificateReferenceProvider {
 
     // ── CloudFront Functions ──────────────────────────────────────────────────
 
-    public synchronized CloudFrontFunction createFunction(CloudFrontFunction fn) {
+    public CloudFrontFunction createFunction(CloudFrontFunction fn) {
+        return createFunction(fn, Map.of());
+    }
+
+    public synchronized CloudFrontFunction createFunction(CloudFrontFunction fn, Map<String, String> tags) {
         validateFunctionRuntime(fn.getRuntime());
         validateKeyValueStoreAssociations(fn);
         // The bare name holds the DEVELOPMENT stage, and the LIVE stage of releases before
@@ -3450,8 +3454,11 @@ public class CloudFrontService implements ServerCertificateReferenceProvider {
         fn.setEtag(UUID.randomUUID().toString());
         fn.setCreatedTime(Instant.now());
         fn.setLastModifiedTime(Instant.now());
-        // A function's ARN is its name: a new one starts with no tags, whatever was left under that ARN before.
+        // A function's ARN is its name: only the new request's tags survive recreation.
         tagStore.delete(functionArn(fn.getName()));
+        if (!tags.isEmpty()) {
+            tagStore.put(functionArn(fn.getName()), new LinkedHashMap<>(tags));
+        }
         functionStore.put(fn.getName(), fn);
         return fn;
     }
@@ -4124,7 +4131,12 @@ public class CloudFrontService implements ServerCertificateReferenceProvider {
 
     // ── Streaming Distributions ───────────────────────────────────────────────
 
-    public synchronized StreamingDistribution createStreamingDistribution(StreamingDistribution sd) {
+    public StreamingDistribution createStreamingDistribution(StreamingDistribution sd) {
+        return createStreamingDistribution(sd, Map.of());
+    }
+
+    public synchronized StreamingDistribution createStreamingDistribution(StreamingDistribution sd,
+                                                                          Map<String, String> tags) {
         String id = generateDistributionId();
         sd.setId(id);
         sd.setArn(arn("streaming-distribution/" + id));
@@ -4132,6 +4144,9 @@ public class CloudFrontService implements ServerCertificateReferenceProvider {
         sd.setStatus("Deployed");
         sd.setLastModifiedTime(Instant.now());
         sd.setEtag(UUID.randomUUID().toString());
+        if (!tags.isEmpty()) {
+            tagStore.put(sd.getArn(), new LinkedHashMap<>(tags));
+        }
         streamingDistStore.put(id, sd);
         return sd;
     }
@@ -4170,6 +4185,7 @@ public class CloudFrontService implements ServerCertificateReferenceProvider {
                     "The streaming distribution you are trying to delete has not been disabled.", 409);
         }
         streamingDistStore.delete(id);
+        tagStore.delete(existing.getArn());
     }
 
     // ── Field-Level Encryption Configs ────────────────────────────────────────

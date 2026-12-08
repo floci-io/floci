@@ -311,10 +311,80 @@ def test_a_member_bound_to_the_uri_a_header_or_the_query_string_is_not_read():
     assert r.tag_members(m, "Op")[0] == [{"member": "tags{}"}]
 
 
-@pytest.mark.parametrize("protocol", ["rest-xml"])
-def test_a_model_whose_requests_are_not_read_has_no_members(protocol):
-    m = model({"Op": "In"}, {"In": structure(Tags="TagList"), **TAG_SHAPES}, protocol=protocol)
+def test_a_model_whose_requests_are_not_read_has_no_members():
+    m = model({"Op": "In"}, {"In": structure(Tags="TagList"), **TAG_SHAPES}, protocol="a-protocol-not-read")
     assert r.tag_members(m, "Op") == ([], r.UNREADABLE_PROTOCOL)
+
+
+XML_TAG_SHAPES = {
+    "Tags": structure(Items="TagList"),
+    "TagList": {"type": "list", "member": {"shape": "Tag", "locationName": "Tag"}},
+    "Tag": structure(Key="String", Value="String"),
+    "TagKeys": structure(Items="TagKeyList"),
+    "TagKeyList": {"type": "list", "member": {"shape": "String", "locationName": "Key"}},
+}
+
+
+def test_an_xml_body_is_read_through_a_structure_holding_nothing_but_its_tags():
+    """CloudFront's creates carry `Tags`, a structure whose one member `Items` lists `Tag` elements: the path steps
+    through it, the member named by `Tags`, a bare tag name."""
+    m = model({"Op": "In"}, {"In": {**structure(Name="String", Tags="Tags"), "locationName": "OpRequest"},
+                             **XML_TAG_SHAPES}, protocol="rest-xml")
+    assert r.tag_members(m, "Op")[0] == [
+        {"member": "Tags.Items[Tag]", "key": "Key", "value": "Value", "named": "Tags"}]
+    assert not r.named_otherwise(r.naming(r.tag_members(m, "Op")[0][0]))
+    # A structure holding anything beside its tags is no wrapper of them.
+    m["shapes"]["Tags"] = structure(Items="TagList", Quantity="String")
+    assert r.tag_members(m, "Op")[0] == []
+
+
+def test_a_structure_payload_is_the_body_and_one_named_as_tags_is_read_below_it():
+    """A structure payload is the whole body, an XML one's document element: CloudFront's CreateDistributionWithTags
+    sends `DistributionConfigWithTags`, its tags at `Tags.Items[Tag]` below it, and its TagResource sends the `Tags`
+    themselves, the tags at `Items[Tag]`; its UntagResource sends `TagKeys`, the keys at `Items[Key]`."""
+    m = model({"Create": "CreateIn", "Tag": "TagIn", "Untag": "UntagIn", "Stream": "StreamIn"}, {
+        "CreateIn": {**structure(Config="ConfigWithTags"), "payload": "Config"},
+        "ConfigWithTags": structure(Config="String", Tags="Tags"),
+        "TagIn": {**structure(Resource={"shape": "String", "location": "querystring"},
+                              Tags={"shape": "Tags", "locationName": "Tags"}), "payload": "Tags"},
+        "UntagIn": {**structure(Resource={"shape": "String", "location": "querystring"},
+                                TagKeys={"shape": "TagKeys", "locationName": "TagKeys"}), "payload": "TagKeys"},
+        "StreamIn": {**structure(Body="Events", Tags="Tags"), "payload": "Body"},
+        "Events": {**structure(Tags="Tags"), "eventstream": True},
+        **XML_TAG_SHAPES}, protocol="rest-xml")
+    assert r.tag_members(m, "Create")[0] == [
+        {"member": "Tags.Items[Tag]", "key": "Key", "value": "Value", "named": "Tags"}]
+    assert r.tag_members(m, "Tag")[0] == [{"member": "Items[Tag]", "key": "Key", "value": "Value", "named": "Tags"}]
+    assert r.tag_key_members(m, "Untag") == [("TagKeys", {"member": "Items[Key]"})]
+    assert r.named_as_tag_keys("Items[Key]", "TagKeys")
+    # An event stream is no body of members.
+    assert r.tag_members(m, "Stream") == ([], r.OPAQUE_PAYLOAD)
+
+
+def test_an_entry_reads_a_wrapped_member_by_the_name_it_is_named_by(corrections):
+    models = {"svc": model({"TagThing": "In"}, {"In": {**structure(Tags={"shape": "Tags", "locationName": "Tags"}),
+                                                       "payload": "Tags"}, **XML_TAG_SHAPES}, protocol="rest-xml")}
+    assert r.entry_for("svc:TagThing", upstream(request_tags=True), models) == {
+        "tagging": [], "requestTags": True, "tags": [{"member": "Items[Tag]", "key": "Key", "value": "Value"}]}
+
+
+def test_tags_an_xml_body_holds_in_a_map_or_a_flattened_list_fail():
+    """Neither nests as a path's steps do, so the generation fails rather than reading them wrong."""
+    m = model({"Op": "In"}, {"In": structure(Tags="TagMap"), **TAG_SHAPES}, protocol="rest-xml")
+    with pytest.raises(ValueError, match="map or a flattened list"):
+        r.tag_members(m, "Op")
+    m["shapes"]["In"] = structure(Tags="Flat")
+    m["shapes"]["Flat"] = {"type": "list", "member": {"shape": "Tag", "locationName": "Tag"}, "flattened": True}
+    with pytest.raises(ValueError, match="map or a flattened list"):
+        r.tag_members(m, "Op")
+    # A flattened list a structure wraps, as a member or as the payload, is refused too.
+    m["shapes"]["In"] = structure(Tags="Wrapper")
+    m["shapes"]["Wrapper"] = structure(Items="Flat")
+    with pytest.raises(ValueError, match="map or a flattened list"):
+        r.tag_members(m, "Op")
+    m["shapes"]["In"] = {**structure(Tags={"shape": "Wrapper", "locationName": "Tags"}), "payload": "Tags"}
+    with pytest.raises(ValueError, match="map or a flattened list"):
+        r.tag_members(m, "Op")
 
 
 # --------------------------------------------------------------------------- #
@@ -348,7 +418,7 @@ def test_an_unreadable_client_does_not_derive_no_tags_from_another_client(correc
     models = {
         "svc": model({"CreateThing": "In"}, {"In": structure(Name="String")}),
         "svc-xml": model({"CreateThing": "In"}, {"In": structure(Tags="TagList"), **TAG_SHAPES},
-                         protocol="rest-xml"),
+                         protocol="a-protocol-not-read"),
     }
     assert r.entry_for("svc:CreateThing", upstream("svc:TagResource"), models) == {
         "tagging": ["svc:TagResource"], "notRead": r.UNREADABLE_PROTOCOL}
@@ -358,7 +428,7 @@ def test_an_unreadable_client_does_not_hide_another_client_s_tag_members(correct
     models = {
         "svc": model({"CreateThing": "In"}, {"In": structure(Tags="TagList"), **TAG_SHAPES}),
         "svc-xml": model({"CreateThing": "In"}, {"In": structure(Tags="TagList"), **TAG_SHAPES},
-                         protocol="rest-xml"),
+                         protocol="a-protocol-not-read"),
     }
     assert r.entry_for("svc:CreateThing", upstream("svc:TagResource"), models) == {
         "tagging": ["svc:TagResource"], "tags": [{"member": "Tags[]", "key": "Key", "value": "Value"}]}
@@ -374,7 +444,7 @@ def test_an_opaque_client_does_not_hide_another_client_s_tag_members(corrections
 
 def test_an_unreadable_client_derives_its_reason_without_a_hand_entry(corrections):
     models = {"svc-xml": model({"CreateThing": "In"}, {"In": structure(Tags="TagList"), **TAG_SHAPES},
-                               protocol="rest-xml")}
+                               protocol="a-protocol-not-read")}
     assert r.entry_for("svc:CreateThing", upstream("svc:TagResource"), models) == {
         "tagging": ["svc:TagResource"], "notRead": r.UNREADABLE_PROTOCOL}
 
@@ -781,7 +851,23 @@ def test_a_flattened_list_of_tag_keys_naming_its_elements_in_a_query_model_is_re
     models["svc"]["metadata"]["protocol"] = "query"
     models["svc"]["shapes"]["Flat"] = {"type": "list", "member": {"shape": "String", "locationName": "TagKey"},
                                        "flattened": True}
-    with pytest.raises(ValueError, match="flattened list naming its elements"):
+    with pytest.raises(ValueError, match="under the name it gives its elements"):
+        r.entry_for("svc:UntagThing", upstream(request_tags=True), models)
+
+
+@pytest.mark.parametrize("named", [True, False])
+def test_a_flattened_list_of_tag_keys_in_an_xml_body_is_refused_whatever_it_names_its_elements(corrections, named):
+    models = untag(TagKeys="Flat")
+    models["svc"]["metadata"]["protocol"] = "rest-xml"
+    models["svc"]["shapes"]["Flat"] = {"type": "list", "member": {"shape": "String", **(
+        {"locationName": "Key"} if named else {})}, "flattened": True}
+    with pytest.raises(ValueError, match="flattened list"):
+        r.entry_for("svc:UntagThing", upstream(request_tags=True), models)
+    # So is one the payload's structure wraps, as CloudFront's `TagKeys` wraps its `Items`.
+    models["svc"]["shapes"]["In"] = {**structure(TagKeys={"shape": "Keys", "locationName": "TagKeys"}),
+                                     "payload": "TagKeys"}
+    models["svc"]["shapes"]["Keys"] = structure(Items="Flat")
+    with pytest.raises(ValueError, match="flattened list"):
         r.entry_for("svc:UntagThing", upstream(request_tags=True), models)
 
 
@@ -1150,3 +1236,18 @@ def test_the_vendored_file_is_well_formed():
     assert operations["rds:CreateDataGroup"]["tagging"] == ["rds:AddTagsToDataGroup", "rds:AddTagsToResource"]
     assert operations["rds:CreateDataGroup"]["anyResource"] is True
     assert operations["rds:CreateDataGroup"]["tags"] == [{"member": "Tags[Tag]", "key": "Key", "value": "Value"}]
+
+
+def test_cloudfront_xml_emits_wrapped_tags_in_operation_entry(corrections):
+    m = model({"CreateKeyValueStore": "In"}, {
+        "In": structure(Tags="Tags"),
+        "Tags": structure(Items="XmlTags"),
+        "XmlTags": {"type": "list", "member": {"shape": "Tag", "locationName": "Tag"}},
+        **TAG_SHAPES,
+    }, protocol="rest-xml")
+    m["metadata"]["endpointPrefix"] = "cloudfront"
+    emitted = r.entry_for("cloudfront:CreateKeyValueStore", {
+        "tagging": ["cloudfront:TagResource"], "createAction": False, "requestTags": True,
+    }, {"cloudfront": m})
+    assert emitted == {"tagging": ["cloudfront:TagResource"], "requestTags": True,
+                       "tags": [{"member": "Tags.Items[Tag]", "key": "Key", "value": "Value"}]}

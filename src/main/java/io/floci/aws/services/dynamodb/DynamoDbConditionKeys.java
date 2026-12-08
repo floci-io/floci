@@ -243,7 +243,8 @@ public final class DynamoDbConditionKeys {
         if (select != null) {
             select.columns().forEach(path -> attributes.add(path.root()));
             select.where().stream().flatMap(DynamoDbPartiQLParser::leaves)
-                    .forEach(condition -> attributes.add(condition.path().root()));
+                    .flatMap(DynamoDbPartiQLParser.Cond.Leaf::attributes)
+                    .forEach(attributes::add);
             select.orderBy().forEach(order -> attributes.add(order.attribute()));
         }
     }

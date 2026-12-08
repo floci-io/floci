@@ -145,6 +145,17 @@ def test_a_create_whose_action_acts_on_no_type_makes_the_one_named_as_it_is():
     assert r.makes_for("svc:CreatePool", [], VIEWS, {}) == []
 
 
+def test_a_create_named_after_no_type_makes_the_one_its_action_is_named_after():
+    # CloudFront's CreateDistributionWithTags is authorized as cloudfront:CreateDistribution and makes a distribution.
+    assert r.makes_for("svc:CreateIndexWithTags", [], VIEWS, members("ClientToken"), action="svc:CreateIndex") == [
+        {"type": "index", "fill": {}}]
+    # Its own name wins where it names one type, and an action named after no type, or not a create, gives none.
+    assert r.makes_for("svc:CreateIndex", [], VIEWS, members("ClientToken"), action="svc:CreateView") == [
+        {"type": "index", "fill": {}}]
+    assert r.makes_for("svc:CreateIndexWithTags", [], VIEWS, {}, action="svc:CreateSearch") == []
+    assert r.makes_for("svc:CreateIndexWithTags", [], VIEWS, {}, action="svc:DescribeIndex") == []
+
+
 def test_a_create_joining_a_related_type_by_a_member_of_its_own_makes_the_type_named_as_it_is(tmp_path):
     # MemoryDB's CreateCluster names the multi-Region cluster it may join and makes a cluster, whose tags it carries.
     write_models(tmp_path, {"svc": model({
@@ -5039,3 +5050,53 @@ def test_owner_account_scope_rejects_ambiguous_or_unbound_metadata(extra):
     formats = {"queue": "arn:${Partition}:sqs:${Region}:${Account}:${QueueName}"}
     assert any("accountOnly" in problem for problem in r._resource_problems(
         "sqs:GetQueueUrl", resource, {"queue"}, formats))
+
+
+def test_a_tagged_create_uses_its_mapped_action_only_to_identify_the_created_type():
+    formats = {"distribution": "arn:${Partition}:cloudfront::${Account}:distribution/${DistributionId}"}
+    upstream = {"action": "cloudfront:CreateDistribution", "types": []}
+    entry = r.entry_for("cloudfront:CreateDistributionWithTags", upstream, formats, {})
+    assert entry == {"action": "cloudfront:CreateDistribution", "types": [], "resources": [],
+                     "makes": [{"type": "distribution", "fill": {}}]}
+    assert r.makes_for("cloudfront:CreateDistributionWithTags", [], formats, {},
+                       action="other:CreateDistribution") == []
+    assert r.makes_for("cloudfront:CreateDistributionWithTags", [], formats, {},
+                       action="cloudfront:TagResource") == []
+    assert r.makes_for("cloudfront:CreateDistributionWithTags", [], formats, {"DistributionId": "Tagged.Id"},
+                       action=upstream["action"]) == [
+                           {"type": "distribution", "fill": {"DistributionId": "Tagged.Id"}}]
+
+
+def test_cloudfront_tagged_create_emits_the_account_distribution_resource_from_pinned_models():
+    from regen_partitions import resolve_botocore_data
+
+    document = json.loads(r.OUTPUT.read_text())
+    data, _ = resolve_botocore_data(None)
+    models = r.load_models(data, set(document["namespaces"]["cloudfront"]))
+    operation = "cloudfront:CreateDistributionWithTags"
+    entry = document["operations"][operation]
+    derived = r.with_read_apis(r.entry_for(operation, {"action": entry["action"], "types": entry["types"]},
+                                           document["arnFormats"]["cloudfront"], models, None,
+                                           document["forwardedActions"]), operation, models)
+    assert derived == entry
+    assert derived["action"] == "cloudfront:CreateDistribution"
+    assert derived["resources"] == []
+    assert derived["makes"] == [{"type": "distribution", "fill": {}}]
+
+
+def test_a_mapped_create_acting_on_other_types_makes_what_the_create_it_is_authorized_as_makes():
+    """QuickSight's CreateTopicV2 is authorized as quicksight:CreateTopic, with the same request: its tags are checked
+    on the topic CreateTopic makes."""
+    from regen_partitions import resolve_botocore_data
+
+    document = json.loads(r.OUTPUT.read_text())
+    data, _ = resolve_botocore_data(None)
+    models = r.load_models(data, set(document["namespaces"]["quicksight"]))
+    operation = "quicksight:CreateTopicV2"
+    entry = document["operations"][operation]
+    derived = r.with_read_apis(r.entry_for(operation, {"action": entry["action"], "types": entry["types"]},
+                                           document["arnFormats"]["quicksight"], models, None,
+                                           document["forwardedActions"]), operation, models)
+    assert derived == entry
+    assert derived["makes"] == document["operations"]["quicksight:CreateTopic"]["makes"] == [
+        {"type": "topic", "fill": {"ResourceId": "TopicId"}}]

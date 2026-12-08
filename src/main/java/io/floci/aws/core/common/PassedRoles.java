@@ -290,7 +290,7 @@ final class PassedRoles {
      * elements of a list's elements, which {@code regen_iam_passed_roles.py} gives no REST-XML operation, as it gives
      * none a flattened list.
      */
-    private static Optional<String> xmlPath(List<PassedRoleMembers.Step> steps) {
+    static Optional<String> xmlPath(List<PassedRoleMembers.Step> steps) {
         List<String> elements = new ArrayList<>();
         for (PassedRoleMembers.Step step : steps) {
             if (step.name() == null || step.into() == PassedRoleMembers.Into.MAP

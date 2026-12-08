@@ -3,6 +3,7 @@ package io.floci.aws.services.athena;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.IamEnforcementFilter;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
@@ -26,6 +27,7 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
 import java.nio.charset.StandardCharsets;
+import java.util.Arrays;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.CountDownLatch;
@@ -350,10 +352,24 @@ class AthenaServiceTest {
                 List.of("ts", "ts_ms", "ts_us", "ts_tz", "s"),
                 List.of("2026-03-14 09:30:00.000", "2026-11-12 20:22:54.300", "2026-11-12 20:22:54.385678",
                         "2026-03-14 09:30:00.000 UTC", "2026-03-14 09:30:00"),
-                List.of("", "infinity", "", "", "")),
+                Arrays.asList(null, "infinity", null, null, null)),
                 results.getRows().stream()
                         .map(row -> row.getData().stream().map(ResultSet.Datum::getVarCharValue).toList())
                         .toList());
+    }
+
+    /**
+     * DuckDB writes a NULL as an empty field and an empty string as {@code ""}. Athena returns a NULL as a datum
+     * without a value, so a client can tell it from an empty string.
+     */
+    @Test
+    void getQueryResultsReturnsANullAsADatumWithoutAValue() throws Exception {
+        ResultSet results = results("SELECT CAST(NULL AS VARCHAR) AS n, '' AS e", "n,e\n,\"\"\n");
+
+        assertEquals(Arrays.asList(null, ""), results.getRows().get(1).getData().stream()
+                .map(ResultSet.Datum::getVarCharValue).toList());
+        assertEquals("[{},{\"VarCharValue\":\"\"}]",
+                JacksonConfig.jsonMapperBuilder().build().writeValueAsString(results.getRows().get(1).getData()));
     }
 
     @Test

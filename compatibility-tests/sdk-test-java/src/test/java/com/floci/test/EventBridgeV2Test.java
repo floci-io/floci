@@ -12,11 +12,13 @@ import software.amazon.awssdk.services.eventbridgev2.model.InvalidInputException
 import software.amazon.awssdk.services.eventbridgev2.model.PutRawEventsResponse;
 import software.amazon.awssdk.services.eventbridgev2.model.ResourceAlreadyExistsException;
 import software.amazon.awssdk.services.eventbridgev2.model.TransformerType;
+import software.amazon.awssdk.services.sns.SnsClient;
 import software.amazon.awssdk.services.sqs.SqsClient;
 import software.amazon.awssdk.services.sqs.model.Message;
 import software.amazon.awssdk.services.sqs.model.QueueAttributeName;
 
 import java.time.Instant;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 
@@ -93,6 +95,45 @@ class EventBridgeV2Test {
                 assertThat(messages.get(0).body()).contains("\"total\":750").contains("\"detail-type\":\"Order Placed\"");            } finally {
                 events.deleteSubscriber(request -> request.subscriberArn(subscriber));
                 events.deleteEventBus(request -> request.eventBusArn(bus));
+                sqs.deleteQueue(request -> request.queueUrl(queueUrl));
+            }
+        }
+    }
+
+    @Test
+    @DisplayName("A subscriber publishes its events to an SNS topic that fans them out to an SQS queue")
+    void subscriberDeliversEventsToSns() {
+        assumeFalse(TestFixtures.isRealAws(), "Needs a delivery role with sns:Publish on real AWS");
+        String suffix = TestFixtures.uniqueName("busv2");
+        try (EventBridgeV2Client events = TestFixtures.eventBridgeV2Client();
+             SqsClient sqs = TestFixtures.sqsClient();
+             SnsClient sns = TestFixtures.snsClient()) {
+            String queueUrl = sqs.createQueue(request -> request.queueName(suffix)).queueUrl();
+            String queueArn = sqs.getQueueAttributes(request -> request.queueUrl(queueUrl)
+                    .attributeNames(QueueAttributeName.QUEUE_ARN)).attributes().get(QueueAttributeName.QUEUE_ARN);
+            String topicArn = sns.createTopic(request -> request.name(suffix)).topicArn();
+            sns.subscribe(request -> request.topicArn(topicArn).protocol("sqs").endpoint(queueArn)
+                    .attributes(Map.of("RawMessageDelivery", "true")));
+            String bus = events.createEventBus(request -> request.name(suffix)).eventBusArn();
+            String subscriber = events.createSubscriber(request -> request.name("to-topic").eventBusArn(bus)
+                    .invokeConfiguration(invoke -> invoke.targetArn(topicArn)
+                            .roleArn("arn:aws:iam::000000000000:role/EventBusDelivery"))).subscriberArn();
+            try {
+                events.putEvents(request -> request.eventBusArn(bus).entries(
+                        entry -> entry.source("com.shop").detailType("Order Placed").detail("{\"total\":750}"),
+                        entry -> entry.source("com.shop").detailType("Order Placed").detail("{\"total\":5}")));
+
+                List<Message> messages = new ArrayList<>();
+                for (int poll = 0; poll < 5 && messages.size() < 2; poll++) {
+                    messages.addAll(sqs.receiveMessage(request -> request.queueUrl(queueUrl)
+                            .maxNumberOfMessages(10).waitTimeSeconds(2)).messages());
+                }
+                assertThat(messages).hasSize(2);
+                assertThat(messages).extracting(Message::body).anyMatch(body -> body.contains("\"total\":750"));
+            } finally {
+                events.deleteSubscriber(request -> request.subscriberArn(subscriber));
+                events.deleteEventBus(request -> request.eventBusArn(bus));
+                sns.deleteTopic(request -> request.topicArn(topicArn));
                 sqs.deleteQueue(request -> request.queueUrl(queueUrl));
             }
         }

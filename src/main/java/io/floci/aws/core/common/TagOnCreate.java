@@ -116,13 +116,27 @@ final class TagOnCreate {
      * ({@link ReadTags}).
      */
     static Optional<Tagging> of(String operation, ContainerRequestContext ctx) {
+        return of(operation, ctx, false);
+    }
+
+    /**
+     * As {@link #of(String, ContainerRequestContext)}, for a request to a service speaking REST-XML when
+     * {@code restXml}, whose body is read as XML: CloudFront's tags are at {@code Tags/Items/Tag} below its document
+     * element, Route 53's at {@code AddTags/Tag}.
+     */
+    static Optional<Tagging> of(String operation, ContainerRequestContext ctx, boolean restXml) {
         TagOnCreateMembers.Entry entry = TagOnCreateMembers.of(operation);
         if (entry == null) {
             return Optional.empty();
         }
+        Map<String, List<String>> query = ctx.getUriInfo() == null ? null : ctx.getUriInfo().getQueryParameters();
+        if (restXml) {
+            String xml = entry.members().isEmpty() && entry.tagKeys().isEmpty() ? null
+                    : IamConditionContextResolver.bodyText(ctx);
+            return of(operation, entry, Map.of(), null, query, xml == null || xml.isBlank() ? null : xml);
+        }
         Map<String, String> form = IamConditionContextResolver.formParameters(ctx);
-        return of(operation, entry, form, form.isEmpty() ? PassedRoles.jsonBody(ctx) : null,
-                ctx.getUriInfo() == null ? null : ctx.getUriInfo().getQueryParameters());
+        return of(operation, entry, form, form.isEmpty() ? PassedRoles.jsonBody(ctx) : null, query, null);
     }
 
     /**
@@ -131,7 +145,7 @@ final class TagOnCreate {
      */
     static Optional<Tagging> ofBody(String operation, JsonNode body) {
         TagOnCreateMembers.Entry entry = TagOnCreateMembers.of(operation);
-        return entry == null ? Optional.empty() : of(operation, entry, Map.of(), body, null);
+        return entry == null ? Optional.empty() : of(operation, entry, Map.of(), body, null, null);
     }
 
     /**
@@ -140,15 +154,16 @@ final class TagOnCreate {
      */
     static Optional<Tagging> ofForm(String operation, Map<String, String> form) {
         TagOnCreateMembers.Entry entry = TagOnCreateMembers.of(operation);
-        return entry == null ? Optional.empty() : of(operation, entry, form, null, null);
+        return entry == null ? Optional.empty() : of(operation, entry, form, null, null, null);
     }
 
     /**
      * As {@link #of(String, ContainerRequestContext)}, from the request's form, its body where the form is empty, and
-     * its query string, null where it has none of its own (a state machine's task, whose body holds every member).
+     * its query string, null where it has none of its own (a state machine's task, whose body holds every member);
+     * {@code xml} the text of a REST-XML request's body, or null for any other.
      */
     private static Optional<Tagging> of(String operation, TagOnCreateMembers.Entry entry, Map<String, String> form,
-                                        JsonNode body, Map<String, List<String>> query) {
+                                        JsonNode body, Map<String, List<String>> query, String xml) {
         Set<TagSet> sets = new LinkedHashSet<>();
         Set<TagSet> otherSpellings = new LinkedHashSet<>();
         Map<String, Set<TagSet>> scoped = new LinkedHashMap<>();
@@ -161,6 +176,8 @@ final class TagOnCreate {
                     read.addAll(fromForm(form, operation, member));
                 }
                 spelled.addAll(anySpellingInForm(form, member));
+            } else if (xml != null) {
+                read.addAll(anyElement(xml, member));
             } else if (body != null && body.isObject()) {
                 Map<String, Map<String, String>> byType = new LinkedHashMap<>();
                 collect(topLevel(body, operation, member.steps().getFirst().name()), member, 0, null, byType);
@@ -198,6 +215,9 @@ final class TagOnCreate {
             if (body != null && body.isObject()) {
                 tagKeys.addAll(keysInBody(body, list.step()));
             }
+            if (xml != null) {
+                tagKeys.addAll(keysAt(xml, list.step()));
+            }
         }
         List<Scoped> scopedSets = new ArrayList<>();
         scoped.forEach((action, read) -> {
@@ -210,6 +230,34 @@ final class TagOnCreate {
                 : Optional.of(new Tagging(entry.tagging(), List.copyOf(sets), List.copyOf(otherSpellings),
                         entry.createAction(), entry.requestTags(), entry.requestTagKeys(), entry.anyResource(),
                         entry.anyTagging(), List.copyOf(tagKeys), List.copyOf(scopedSets)));
+    }
+
+    /**
+     * The tags of every element anywhere in a REST-XML body named as the member's list names its elements, as the
+     * handlers read them ({@link XmlTags#parse}): CloudFront's and Route 53's apply each {@code Tag} they find,
+     * wherever it sits, its {@code Key} and its {@code Value}, empty when it has none, a key given again keeping its
+     * last value, and CloudFront's refuses one with no key as {@code InvalidTagging}, as this does. None for a member
+     * whose list names no elements, which {@code regen_iam_tag_on_create.py} gives no XML body.
+     */
+    private static List<TagSet> anyElement(String xml, TagOnCreateMembers.Member member) {
+        PassedRoleMembers.Step last = member.steps().getLast();
+        if (last.into() != PassedRoleMembers.Into.LIST || last.key().isEmpty() || member.key() == null) {
+            return List.of();
+        }
+        return setsOf(null, XmlTags.parse(xml, last.key(), member.key(), member.value()));
+    }
+
+    /**
+     * The keys a REST-XML body lists at the list's path below its document element, read as the handlers removing them
+     * read them ({@link XmlParser#valuesAt}): CloudFront's at {@code Items/Key}, Route 53's at
+     * {@code RemoveTagKeys/Key}. None where the body lists none or does not parse.
+     */
+    private static List<List<String>> keysAt(String xml, PassedRoleMembers.Step list) {
+        return PassedRoles.xmlPath(List.of(list)).map(path -> {
+            Map<String, List<String>> values = XmlParser.valuesAt(xml, List.of(path));
+            List<String> keys = values == null ? List.of() : values.getOrDefault(path, List.of());
+            return keys.isEmpty() ? List.<List<String>>of() : List.of(distinct(keys));
+        }).orElse(List.of());
     }
 
     /** Drops each of {@code spelled} a set of {@code read} of the same resource type holds: it adds nothing to check. */

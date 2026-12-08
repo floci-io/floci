@@ -1,0 +1,81 @@
+package io.floci.aws.services.athena;
+
+import io.floci.aws.core.common.IamEnforcementFilter;
+import io.floci.aws.core.common.RegionResolver;
+import io.floci.aws.core.common.RequestScopes;
+import io.floci.aws.core.storage.StorageFactory;
+import io.floci.aws.services.athena.model.QueryExecution;
+import io.floci.aws.services.athena.model.QueryExecutionContext;
+import io.floci.aws.services.athena.model.QueryExecutionState;
+import io.floci.aws.services.athena.model.ResultConfiguration;
+import io.floci.aws.services.athena.model.ResultSet;
+import io.floci.aws.services.floci.duck.FlociDuckClient;
+import io.floci.aws.services.glue.GlueService;
+import io.floci.aws.services.s3.S3Service;
+import io.vertx.core.Vertx;
+import jakarta.enterprise.context.Dependent;
+import jakarta.inject.Inject;
+
+import java.time.Duration;
+import java.util.List;
+
+import static org.awaitility.Awaitility.await;
+import static org.mockito.Mockito.mock;
+
+/**
+ * An {@link AthenaService} that runs its queries on the real floci-duck sidecar, for the Athena sidecar tests that
+ * go through {@code StartQueryExecution} end to end. Each test creates the results bucket with
+ * {@link #createBucket(String)} and deletes it with {@link #deleteBucket()}.
+ */
+@Dependent
+class AthenaSidecarQueryRunner {
+
+    static final String ACCOUNT = "000000000000";
+    static final String REGION = "us-east-1";
+
+    private final S3Service s3;
+    private final AthenaService athena;
+    private String bucket;
+
+    @Inject
+    AthenaSidecarQueryRunner(StorageFactory storageFactory, FlociDuckClient duck, GlueService glue, S3Service s3,
+                             Vertx vertx, GlueViewDdlBuilder ddlBuilder, RegionResolver regionResolver,
+                             AthenaIcebergStatements icebergStatements) {
+        this.s3 = s3;
+        this.athena = new AthenaService(storageFactory, duck, glue, s3, AthenaTestConfigs.realQueries(), vertx,
+                ddlBuilder, regionResolver, icebergStatements, mock(IamEnforcementFilter.class));
+    }
+
+    /** Creates a bucket named {@code prefix} and a unique suffix, where queries write their results. */
+    String createBucket(String prefix) {
+        bucket = prefix + "-" + System.nanoTime();
+        s3.createBucket(bucket, REGION);
+        return bucket;
+    }
+
+    /** Deletes every object in the bucket, then the bucket. */
+    void deleteBucket() {
+        TableLocation.of("s3://" + bucket + "/").forEachObject(s3, object -> s3.deleteObject(bucket, object.getKey()));
+        s3.deleteBucket(bucket);
+    }
+
+    /** Starts {@code sql} in {@code context} and waits for it to leave the queue and finish running. */
+    QueryExecution execute(String sql, QueryExecutionContext context) {
+        return execute(sql, context, List.of());
+    }
+
+    QueryExecution execute(String sql, QueryExecutionContext context, List<String> parameters) {
+        String id = RequestScopes.callAs(ACCOUNT, REGION, () -> athena.startQueryExecution(sql, "primary", context,
+                new ResultConfiguration("s3://" + bucket + "/results/"), parameters));
+        return await().atMost(Duration.ofSeconds(60)).pollInterval(Duration.ofMillis(100))
+                .until(() -> RequestScopes.callAs(ACCOUNT, REGION, () -> athena.getQueryExecution(REGION, id)),
+                        found -> found.getStatus().getState() != QueryExecutionState.RUNNING
+                                && found.getStatus().getState() != QueryExecutionState.QUEUED);
+    }
+
+    /** The first page of {@code execution}'s results, as {@code GetQueryResults} returns it. */
+    ResultSet results(QueryExecution execution) {
+        return RequestScopes.callAs(ACCOUNT, REGION,
+                () -> athena.getQueryResults(REGION, execution.getQueryExecutionId()));
+    }
+}

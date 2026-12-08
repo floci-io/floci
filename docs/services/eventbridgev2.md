@@ -20,7 +20,7 @@ The AWS CLI calls it `aws eventsv2` and the SDKs `EventBridgeV2`.
 | `DescribeEventBus` | Return an event bus's name, description, configuration, state and times |
 | `DeleteEventBus` | Delete an event bus that has no subscribers or event sources that are not revoked |
 | `ListEventBuses` | List the Region's event buses in name order, filtered by name prefix, a page at a time |
-| `CreateSubscriber` | Create a subscriber that delivers the events its filters match to an Amazon SQS queue or an AWS Lambda function |
+| `CreateSubscriber` | Create a subscriber that delivers the events its filters match to an Amazon SQS queue, an Amazon SNS topic or an AWS Lambda function |
 | `DescribeSubscriber` | Return a subscriber's target, filters, transformer, delivery settings, state and times |
 | `ListSubscribers` | List the Region's subscribers, or one event bus's, filtered by name prefix, a page at a time |
 | `UpdateSubscriber` | Change a subscriber's settings, keeping those the request leaves out |
@@ -65,10 +65,12 @@ Every other EventBridge V2 operation answers `UnsupportedOperation`.
 
 ## Subscribers and filters
 
-A subscriber delivers each event to one target. Floci delivers to an **Amazon SQS queue** or an
-**AWS Lambda function** in your account and Region. The `TargetArn` of a function may carry a qualifier.
-Any other target type is refused with `InvalidInputException`, as is a parameter block that does not
-belong to the target: `SqsParameters` for a queue and `LambdaParameters` for a function.
+A subscriber delivers each event to one target. Floci delivers to an **Amazon SQS queue**, an
+**Amazon SNS topic** or an **AWS Lambda function** in your account and Region. The `TargetArn` of a function
+may carry a qualifier. Any other target type is refused with `InvalidInputException`, as is a parameter block
+that does not belong to the target: `SqsParameters` for a queue, `SnsParameters` for a topic and
+`LambdaParameters` for a function. `BatchConfiguration.MaxBatchSize` is at most 10 for a queue or a topic and
+100 for a function.
 
 A subscriber name is unique on its bus. Creating one that exists fails with
 `ResourceAlreadyExistsException` and `Resource already exists`.
@@ -132,8 +134,9 @@ which is one of `application/json`, `application/octet-stream`, `application/avr
 A `RAW` delivery passes JSON on as it was sent, and bytes as their Base64 text, which a function gets as a
 JSON string. A `WITH_METADATA` delivery holds the parsed JSON, so `1.50` becomes `1.5`, or the Base64 text, or
 `null` for empty bytes. A `DATA` filter never matches bytes. Events whose bodies would take a queue batch over
-1,048,576 bytes go in the next batch. Message attributes do not count here, so a batch that they take over the limit
-fails with `CUSTOMER_VALIDATION`. A queue refuses an empty body with `EmptyValue`.
+996,147 bytes, or a topic batch over 249,036 bytes, go in the next batch. Message attributes do not count here,
+so a batch that they take over the limit of SQS or SNS fails with `CUSTOMER_VALIDATION`. A queue refuses an empty
+body with `EmptyValue`, and a topic with `InvalidParameter`.
 
 ### Delivery
 
@@ -143,28 +146,31 @@ fails with `CUSTOMER_VALIDATION`. A queue refuses an empty body with `EmptyValue
   is sent as it is. Anything else is sent as JSON. An expression that gives nothing, or `null`, fails the
   event.
 - `$events` is the only variable bound, besides the functions of Step Functions. `$eval` is off. For a queue
-  it is the event, in the `WITH_METADATA` form. For a function's `LambdaParameters` it is an array of the
+  or a topic it is the event, in the `WITH_METADATA` form. For a function's `LambdaParameters` it is an array of the
   batch's events. `$now()` and `$millis()` give one instant for all parameters of an event, and another one
   in the transformer. An expression may run for 1 second and nest 100 levels deep. Past that it fails with
   `U1003` or `U1001`. The expressions of a queue subscriber run before `PutEvents` returns.
-- `SqsParameters` (`MessageGroupId`, `MessageDeduplicationId`, `DelaySeconds`, `MessageAttributes`) and
+- `SqsParameters` (`MessageGroupId`, `MessageDeduplicationId`, `DelaySeconds`, `MessageAttributes`),
+  `SnsParameters` (`MessageGroupId`, `MessageDeduplicationId`, `Subject`, `MessageStructure`,
+  `MessageAttributes`) and
   `LambdaParameters` (`Qualifier`, `DurableExecutionName`, `TenantId`, `InvocationTimeoutSeconds`)
   take a literal or a JSONata expression, such as `{% $events.SystemMetadata.EventGroupId %}`. An
   expression must give a string, or nothing. The names of `MessageAttributes` and their `StringValue` take
   one too. `BinaryValue` and `DataType` are always literals. A value that starts with `{%` and ends with `%}`
   is an expression. It is refused when the subscriber is created if it has whitespace around it, is blank or
   does not parse.
-- A queue gets the events one `PutEvents` call, webhook event or AWS service event makes for the subscriber
-  in batches of up to `BatchConfiguration.MaxBatchSize`, 10 when not set. It gets one message per event, at
-  once and in the bus's sequence order, also across concurrent `PutEvents` requests. A failed batch is
-  retried and dead-lettered as a function's is. A retry sends the whole batch again, so a queue can get an
-  event twice.
-- A queue batch fails with `RESOURCE_NOT_FOUND` when the queue does not exist. It fails with
+- A queue or a topic gets the events one `PutEvents` call, webhook event or AWS service event makes for the
+  subscriber in batches of up to `BatchConfiguration.MaxBatchSize`, 10 when not set. It gets one message per
+  event, in the bus's sequence order, also across concurrent `PutEvents` requests. The messages are in a queue
+  before `PutEvents` returns. A topic never holds up `PutEvents`. A failed batch is
+  retried and dead-lettered as a function's is. A retry sends the whole batch again, so a queue or a topic can
+  get an event twice.
+- Such a batch fails with `RESOURCE_NOT_FOUND` when the queue or topic does not exist. It fails with
   `CUSTOMER_VALIDATION` when a `DelaySeconds` is not an integer, when a parameter does not give a string,
-  when an attribute name gives nothing or two names give the same text, or when the queue refuses the batch
-  as a whole, for example a FIFO queue and an event without a group id. It fails with
-  `PARTIAL_BATCH_FAILURE` when the queue refuses some entries, and it takes the rest. An expression with no
-  value leaves its parameter out. A `StringValue` gets an empty value instead, which the queue refuses.
+  when an attribute name gives nothing or two names give the same text, when a `BinaryValue` is not Base64, or
+  when the target refuses the batch as a whole, for example a FIFO queue and an event without a group id. It
+  fails with `PARTIAL_BATCH_FAILURE` when the target refuses some entries, and it takes the rest. An expression
+  with no value leaves its parameter out. A `StringValue` gets an empty value instead, which a queue refuses.
 - A transformation that fails fails only its event, with `INPUT_TRANSFORMATION_FAILURE`. The event goes in a
   batch of its own, which is retried and dead-lettered alone. On an `UNORDERED` subscriber the others stay
   together. On a `FIFO` subscriber the events before it are delivered first, and the events after it are
@@ -187,7 +193,7 @@ fails with `CUSTOMER_VALIDATION`. A queue refuses an empty body with `EmptyValue
   function asynchronously. `REQUEST_RESPONSE`, the default, invokes it synchronously. A subscriber's
   invocations run in order and never hold up `PutEvents`. `TenantId` and `InvocationTimeoutSeconds` are
   evaluated but not applied.
-- A failed batch, for a function or a queue, is retried after about 0.5 s, then four times longer each time.
+- A failed batch is retried after about 0.5 s, then four times longer each time.
   The retries stop when `MaxRetryAttempts` (5 when not set) is used up, or when the next retry would start
   later than `MaxEventAgeInSeconds` (300 when not set) after the event's ingestion, or for a `FIFO` subscriber
   after the batch's first attempt. A `FIFO` subscriber's later events wait meanwhile. An `UNORDERED`
@@ -196,7 +202,7 @@ fails with `CUSTOMER_VALIDATION`. A queue refuses an empty body with `EmptyValue
   `targetArn`, `errorCode`, `errorMessage`, `exhaustedRetryCondition`, `retryAttempts` and `failedMessages`,
   which lists `eventId`, `eventGroupId`, `deduplicationId` and `timestamp` for each event. A missing function
   is `RESOURCE_NOT_FOUND` with a `targetRequestId`, any other function failure is `COMPUTE_EXECUTION_ERROR`.
-  A queue's codes are in the bullet above. The message attributes are `BUS_ARN`, `SUBSCRIBER_ARN`,
+  The codes of a queue or a topic are above. The message attributes are `BUS_ARN`, `SUBSCRIBER_ARN`,
   `TARGET_ARN`, `ERROR_CODE`, `ERROR_MESSAGE`, `EXHAUSTED_RETRY_CONDITION` and `RETRY_ATTEMPTS`. A standard
   queue gets the first event's group id as its message group id. A FIFO queue also gets the event id as its
   deduplication id. An `EVENT` invocation that Lambda accepts counts as delivered. Pending retries are kept

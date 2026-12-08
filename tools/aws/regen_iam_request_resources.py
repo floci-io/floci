@@ -3359,7 +3359,8 @@ def creates_for(operation: str, types: list[str], formats: dict[str, str], membe
 
 def makes_for(operation: str, types: list[str], formats: dict[str, str], members: dict[str, str],
               arn_members: set[str] | None = None, labels: dict[str, str] | None = None,
-              aliased: set[str] | None = None, models: dict[str, dict] | None = None) -> list[dict]:
+              aliased: set[str] | None = None, models: dict[str, dict] | None = None,
+              action: str | None = None) -> list[dict]:
     """The resource a create whose action acts on no resource type makes: of the one type of its namespace named as
     the operation is past its verb, or else related to that name, named as the rule names a type an action acts on,
     its variables nothing fills open. AWS checks the tagging action a create's tags need on the resource being
@@ -3369,26 +3370,38 @@ def makes_for(operation: str, types: list[str], formats: dict[str, str], members
     for the connection Glue's `CreateConnection` makes, whose action acts on its connection type and catalog), the
     create itself staying checked on those. A variable the create's response answers and its request carries no
     member of that name is one the service mints, so it stays open whatever member a rule would fill it from: Transfer
-    Family's `ImportCertificate` answers the `CertificateId` of the certificate its `Certificate` holds."""
+    Family's `ImportCertificate` answers the `CertificateId` of the certificate its `Certificate` holds. A create whose
+    name names no one type makes the one the name of the action the Service Reference authorizes it as names:
+    CloudFront's `CreateDistributionWithTags`, authorized as `cloudfront:CreateDistribution`, makes a `distribution`."""
     name = operation.split(":", 1)[1]
     if not CREATING_RE.match(name):
         return made_as_answered(operation, types, formats, models)
-    created = stem(CREATING_RE.sub("", name))
-    kinds = [kind for kind in formats if stem(kind) == created] \
-        or [kind for kind in formats if related(created, stem(kind))]
+    create = operation
+    kinds = made_kinds(name, formats)
+    if (len(kinds) != 1 and action is not None and namespace_of(action) == namespace_of(operation)
+            and CREATING_RE.match(action.split(":", 1)[1])):
+        create = action
+        kinds = made_kinds(action.split(":", 1)[1], formats)
     if len(kinds) != 1:
         return []
     if types:
         made = made_by_a_create_of_other_types(operation, types, formats, kinds[0], members, arn_members, labels,
                                                aliased, models)
     else:
-        made = [resource for resource in resources_for(operation, kinds, formats, members, arn_members, labels,
+        made = [resource for resource in resources_for(create, kinds, formats, members, arn_members, labels,
                                                        aliased=aliased)
                 if resource.get("type") == kinds[0]][:1]
     minted = minted_by_the_create(models, name)
     return [{**resource, "fill": {variable: member for variable, member in resource["fill"].items()
                                   if variable not in minted}}
             if minted & set(resource.get("fill", {})) else resource for resource in made]
+
+
+def made_kinds(name: str, formats: dict[str, str]) -> list[str]:
+    """The types of its namespace a create's name names past its verb: the one named so, or else those related."""
+    created = stem(CREATING_RE.sub("", name))
+    return [kind for kind in formats if stem(kind) == created] \
+        or [kind for kind in formats if related(created, stem(kind))]
 
 
 def minted_as_its_own_id(models: dict[str, dict] | None, operation: str, kind: str, variables: list[str]) -> set[str]:
@@ -3945,7 +3958,7 @@ def entry_for(operation: str, upstream: dict, formats: dict[str, str], models: d
         entry["creates"] = creates
     makes = without_passed_roles(with_recorded_mints(makes_for(
         operation, types, formats, members, arn_members, path_labels(models, operation.split(":", 1)[1]),
-        alias_members(models, operation.split(":", 1)[1]), models), operation), operation)
+        alias_members(models, operation.split(":", 1)[1]), models, upstream["action"]), operation), operation)
     if makes:
         entry["makes"] = makes
     named = _named(resources) | _named(creates) | _named(makes)

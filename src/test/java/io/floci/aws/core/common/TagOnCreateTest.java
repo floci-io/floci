@@ -13,19 +13,93 @@ import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
 
 import java.io.ByteArrayInputStream;
+import java.nio.charset.Charset;
 import java.nio.charset.StandardCharsets;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
 
 /** How {@link TagOnCreate} reads the tags a request carries and the condition keys it checks them with. */
 class TagOnCreateTest {
+
+    @Test
+    void cloudFrontDirectTagPayloadSuppliesRequestTagsAndKeys() {
+        ContainerRequestContext ctx = mock(ContainerRequestContext.class);
+        String xml = "<Tags><Items><Tag><Key>team</Key><Value>blue</Value></Tag></Items></Tags>";
+        when(ctx.getEntityStream()).thenReturn(new ByteArrayInputStream(xml.getBytes(StandardCharsets.UTF_8)));
+        Tagging tagging = TagOnCreate.of("cloudfront:TagResource", ctx, true).orElseThrow();
+        assertEquals(List.of(Map.of("aws:RequestTag/team", List.of("blue"), "aws:TagKeys", List.of("team"))),
+                TagOnCreate.requestTagContexts(tagging));
+    }
+
+    @Test
+    void cloudFrontDirectUntagPayloadReadsTheKeysTheControllerRemoves() {
+        ContainerRequestContext ctx = mock(ContainerRequestContext.class);
+        String xml = "<TagKeys xmlns:c='urn:test'><Items><c:Key>team</c:Key></Items>"
+                + "<Key>outside&amp;wrapper</Key></TagKeys>";
+        when(ctx.getEntityStream()).thenReturn(new ByteArrayInputStream(xml.getBytes(StandardCharsets.UTF_8)));
+        Tagging tagging = TagOnCreate.of("cloudfront:UntagResource", ctx, true).orElseThrow();
+        assertEquals(List.of(Map.of("aws:TagKeys", List.of("team"))),
+                TagOnCreate.requestTagContexts(tagging));
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"UTF-8", "ISO-8859-1"})
+    void cloudFrontReadsTagsAsUtf8LikeTheStringEntityReader(String charset) {
+        String xml = "<CreateKeyValueStoreRequest><Tags><Items><Tag><Key>team</Key>"
+                + "<Value>caf\u00e9</Value></Tag></Items></Tags></CreateKeyValueStoreRequest>";
+        ContainerRequestContext ctx = mock(ContainerRequestContext.class);
+        when(ctx.getMediaType()).thenReturn(MediaType.valueOf("application/xml;charset=" + charset));
+        when(ctx.getEntityStream()).thenReturn(new ByteArrayInputStream(xml.getBytes(Charset.forName(charset))));
+        Tagging tagging = TagOnCreate.of("cloudfront:CreateKeyValueStore", ctx, true).orElseThrow();
+        String expected = "UTF-8".equals(charset) ? "caf\u00e9" : "caf\ufffd";
+        assertEquals(List.of(set(Map.of("team", expected))), tagging.sets());
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"", "<Key/>"})
+    void cloudFrontRejectsTagsWithoutANonemptyKey(String key) {
+        ContainerRequestContext ctx = mock(ContainerRequestContext.class);
+        String xml = "<Tags><Items><Tag><Key>team</Key><Value>blue</Value></Tag><Tag>"
+                + key + "<Value>invalid</Value></Tag></Items></Tags>";
+        when(ctx.getEntityStream()).thenReturn(new ByteArrayInputStream(xml.getBytes(StandardCharsets.UTF_8)));
+        AwsException error = assertThrows(AwsException.class, () -> TagOnCreate.of("cloudfront:TagResource", ctx, true));
+        assertEquals("InvalidTagging", error.getErrorCode());
+        assertEquals(400, error.getHttpStatus());
+    }
+
+    @Test
+    void cloudFrontChecksTheFinalTagMapTheXmlControllerAttaches() {
+        String xml = "<CreateKeyValueStoreRequest xmlns:c='urn:test'><Tags><Items>"
+                + "<c:Tag><c:Key>team</c:Key><c:Value>old</c:Value></c:Tag></Items></Tags>"
+                + "<Tag><Key>team</Key><Value>blue&amp;green</Value></Tag><Tag><Key>empty</Key></Tag>"
+                + "</CreateKeyValueStoreRequest>";
+        ContainerRequestContext ctx = mock(ContainerRequestContext.class);
+        when(ctx.getEntityStream()).thenReturn(new ByteArrayInputStream(xml.getBytes(StandardCharsets.UTF_8)));
+        Tagging tagging = TagOnCreate.of("cloudfront:CreateKeyValueStore", ctx, true).orElseThrow();
+        assertEquals(List.of("cloudfront:TagResource"), tagging.actions());
+        assertTrue(tagging.requestTags());
+        assertEquals(List.of(set(Map.of("team", "blue&green", "empty", ""))), tagging.sets());
+        assertEquals(List.of(Map.of("aws:RequestTag/team", List.of("blue&green"),
+                "aws:RequestTag/empty", List.of(""), "aws:TagKeys", List.of("team", "empty"))),
+                TagOnCreate.requestTagContexts(tagging));
+
+    }
+
+    @Test
+    void requestProtocolSelectsTheReaderEvenForAnXmlServiceOperation() {
+        Tagging tagging = TagOnCreate.of("cloudfront:TagResource",
+                json("{\"Items\":[{\"Key\":\"team\",\"Value\":\"blue\"}]}"), false).orElseThrow();
+        assertEquals(List.of(set(Map.of("team", "blue"))), tagging.sets());
+    }
 
     @Test
     void controlTowerUsesModeledTagMapsAndChecksTheCreateActionWithTheirTags() {
@@ -598,6 +672,70 @@ class TagOnCreateTest {
         return TagOnCreate.requestTagContexts(TagOnCreate.of(operation, request).orElseThrow());
     }
 
+    /**
+     * A REST-XML request is read at its members' elements below the document element, a list's elements by the name its
+     * model gives them, each text as its handler reads it: CloudFront's tags at {@code Tags/Items/Tag}, or, for its
+     * TagResource, whose body is the {@code Tags} itself, at {@code Items/Tag}; the keys its UntagResource removes at
+     * {@code Items/Key}; Route 53's at {@code AddTags/Tag} and {@code RemoveTagKeys/Key}.
+     */
+    @Test
+    void anXmlBodyIsReadAtItsMembersElements() {
+        String distribution = "<DistributionConfigWithTags xmlns=\"http://cloudfront.amazonaws.com/doc/2020-05-31/\">"
+                + "<DistributionConfig><CallerReference>r</CallerReference></DistributionConfig><Tags><Items>"
+                + "<Tag><Key>team</Key><Value> blue </Value></Tag><Tag><Key>env</Key></Tag></Items></Tags>"
+                + "</DistributionConfigWithTags>";
+        Map<String, String> tags = new LinkedHashMap<>();
+        tags.put("team", " blue ");
+        tags.put("env", "");
+        assertEquals(List.of(set(tags)), xmlSets("cloudfront:CreateDistributionWithTags", xml(distribution)));
+        assertEquals(List.of(), TagOnCreate.of("cloudfront:CreateDistributionWithTags", xml(distribution), true)
+                .orElseThrow().otherSpellings());
+        assertEquals(List.of(set(Map.of("team", "blue"))), xmlSets("cloudfront:TagResource",
+                xml("<Tags><Items><Tag><Key>team</Key><Value>blue</Value></Tag></Items></Tags>")));
+        assertEquals(List.of(List.of("team", "env")), TagOnCreate.of("cloudfront:UntagResource",
+                xml("<TagKeys><Items><Key>team</Key><Key>env</Key></Items></TagKeys>"), true).orElseThrow().tagKeys());
+
+        Tagging changed = TagOnCreate.of("route53:ChangeTagsForResource", xml("<ChangeTagsForResourceRequest>"
+                + "<AddTags><Tag><Key>team</Key><Value>blue</Value></Tag></AddTags>"
+                + "<RemoveTagKeys><Key>env</Key></RemoveTagKeys></ChangeTagsForResourceRequest>"), true).orElseThrow();
+        assertEquals(List.of(set(Map.of("team", "blue"))), changed.sets());
+        assertEquals(List.of(List.of("env")), changed.tagKeys());
+        // The keys of the tags it adds are not keys it removes: a request adding tags alone removes none.
+        assertEquals(List.of(), TagOnCreate.of("route53:ChangeTagsForResource", xml("<ChangeTagsForResourceRequest>"
+                + "<AddTags><Tag><Key>team</Key><Value>blue</Value></Tag></AddTags>"
+                + "</ChangeTagsForResourceRequest>"), true).orElseThrow().tagKeys());
+    }
+
+    /**
+     * CloudFront's and Route 53's handlers apply each {@code Tag} anywhere in the body, so those are the tags read, the
+     * ones at the modeled path another spelling: a deny on a tag holds wherever the request puts it. A body that does
+     * not parse to its end is read as far as those handlers read it. The keys their untagging removes are read at the
+     * modeled path alone, where those handlers read them.
+     */
+    @Test
+    void anXmlBodysTagsAreReadWhereverItsHandlerFindsThem() {
+        String misplaced = "<DistributionConfigWithTags><DistributionConfig><Tag><Key>owner</Key><Value>x</Value></Tag>"
+                + "</DistributionConfig><Tags><Items><Tag><Key>team</Key><Value>blue</Value></Tag></Items></Tags>"
+                + "</DistributionConfigWithTags>";
+        Tagging tagging = TagOnCreate.of("cloudfront:CreateDistributionWithTags", xml(misplaced), true).orElseThrow();
+        Map<String, String> found = new LinkedHashMap<>();
+        found.put("owner", "x");
+        found.put("team", "blue");
+        assertEquals(List.of(set(found)), tagging.sets());
+        assertEquals(List.of(), tagging.otherSpellings());
+
+        Tagging unclosed = TagOnCreate.of("cloudfront:TagResource",
+                xml("<Tags><Items><Tag><Key>owner</Key><Value>x</Value></Tag><Tag>"), true).orElseThrow();
+        assertEquals(List.of(set(Map.of("owner", "x"))), unclosed.sets());
+        assertEquals(List.of(), unclosed.otherSpellings());
+
+        assertEquals(Optional.empty(), TagOnCreate.of("cloudfront:UntagResource",
+                xml("<TagKeys><Other><Key>team</Key></Other></TagKeys>"), true));
+        assertEquals(List.of(List.of("team", "env")), TagOnCreate.of("cloudfront:UntagResource",
+                xml("<TagKeys><Items><Key>team</Key></Items><Items><Key>env</Key></Items></TagKeys>"), true)
+                .orElseThrow().tagKeys());
+    }
+
     private static TagSet set(Map<String, String> tags) {
         return new TagSet(null, tags);
     }
@@ -607,8 +745,17 @@ class TagOnCreateTest {
         return TagOnCreate.of(operation, request).orElseThrow().sets();
     }
 
+    /** The sets of tags a request to a REST-XML service carries as its handler reads them. */
+    private static List<TagSet> xmlSets(String operation, ContainerRequestContext request) {
+        return TagOnCreate.of(operation, request, true).orElseThrow().sets();
+    }
+
     private static ContainerRequestContext json(String body) {
         return request("application/x-amz-json-1.1", body.getBytes(StandardCharsets.UTF_8));
+    }
+
+    private static ContainerRequestContext xml(String body) {
+        return request("application/xml", body.getBytes(StandardCharsets.UTF_8));
     }
 
     private static ContainerRequestContext form(String body) {

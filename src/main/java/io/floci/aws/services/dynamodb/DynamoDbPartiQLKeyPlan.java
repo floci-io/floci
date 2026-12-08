@@ -62,7 +62,7 @@ final class DynamoDbPartiQLKeyPlan {
     record KeyRead(PVal partition, Cond.Leaf sortCondition, List<Cond> filters, boolean descending) {
 
         Stream<String> filterAttributes() {
-            return filters.stream().flatMap(DynamoDbPartiQLParser::leaves).map(leaf -> leaf.path().root());
+            return filters.stream().flatMap(DynamoDbPartiQLParser::leaves).flatMap(Cond.Leaf::attributes);
         }
     }
 
@@ -96,7 +96,7 @@ final class DynamoDbPartiQLKeyPlan {
                 .collect(Collectors.toSet());
         for (Cond.Leaf condition : keyConditions) {
             String name = condition.path().root();
-            for (PVal value : values(condition)) {
+            for (PVal value : condition.operands().stream().filter(PVal::isLiteral).toList()) {
                 Cond.Leaf held = condition instanceof Cond.In in ? new Cond.Eq(in.path(), value) : condition;
                 if (readsWholeTable && !readByKey.contains(held)) {
                     continue;
@@ -159,11 +159,12 @@ final class DynamoDbPartiQLKeyPlan {
     // DynamoDB drops the overlap check once a branch tests a key in a way no key condition can
     // hold, such as sk <> 'a', attribute_exists(sk) or NOT sk = 'a'. A NOT counts only when it
     // sits right on the test, a NOT over size() never counts, and size() counts only on its own.
+    // A range test against another attribute, such as sk = other, does not count.
     private boolean testsAKeyOutsideARange(Branch branch) {
         return branch.filters().stream().anyMatch(filter -> switch (filter) {
             case Cond.Not not -> not.operand() instanceof Cond.Leaf leaf
                     && !(leaf instanceof Cond.SizeCmp) && namesAKey(leaf);
-            case Cond.Leaf leaf -> namesAKey(leaf);
+            case Cond.Leaf leaf -> namesAKey(leaf) && (leaf instanceof Cond.In || !hasKeyShape(leaf));
             default -> anyLeaf(filter, leaf -> !(leaf instanceof Cond.SizeCmp) && namesAKey(leaf));
         });
     }
@@ -235,6 +236,7 @@ final class DynamoDbPartiQLKeyPlan {
             case Cond.In in when isKeyCondition(in) -> {
                 keyConditions.add(in);
                 yield in.values().stream()
+                        .filter(PVal::isLiteral)
                         .map(value -> new Spread(List.of(new Cond.Eq(in.path(), value)), List.of()))
                         .toList();
             }
@@ -249,7 +251,7 @@ final class DynamoDbPartiQLKeyPlan {
                 }
                 yield spread;
             }
-            case Cond.Or or when anyLeaf(or, this::isKeyCondition) -> {
+            case Cond.Or or when anyLeaf(or, this::hasKeyShape) -> {
                 List<List<Spread>> operands = or.operands().stream().map(this::spread).toList();
                 yield upToTheFirstScan(operands.stream().flatMap(List::stream));
             }
@@ -289,27 +291,31 @@ final class DynamoDbPartiQLKeyPlan {
     }
 
     private boolean pinsPartition(Cond.Leaf leaf) {
+        return pinsPartitionShape(leaf) && hasLiteral(leaf);
+    }
+
+    private boolean pinsPartitionShape(Cond.Leaf leaf) {
         return leaf.bareAttribute().filter(partitionKey::equals).isPresent()
                 && (leaf instanceof Cond.Eq || leaf instanceof Cond.In);
     }
 
-    private boolean isKeyCondition(Cond.Leaf leaf) {
+    // The shape decides whether an OR is split. A key condition also needs a literal to read by.
+    private boolean hasKeyShape(Cond.Leaf leaf) {
         if (leaf.bareAttribute().filter(partitionKey::equals).isPresent()) {
-            return pinsPartition(leaf);
+            return pinsPartitionShape(leaf);
         }
         return isSortKeyRange(leaf, sortKey)
                 || (leaf instanceof Cond.In && leaf.bareAttribute().filter(name -> name.equals(sortKey)).isPresent());
     }
 
-    private static List<PVal> values(Cond.Leaf condition) {
-        return switch (condition) {
-            case Cond.Eq eq -> List.of(eq.val());
-            case Cond.Cmp cmp -> List.of(cmp.val());
-            case Cond.Between between -> List.of(between.lo(), between.hi());
-            case Cond.BeginsWith beginsWith -> List.of(beginsWith.prefix());
-            case Cond.In in -> in.values();
-            default -> List.of();
-        };
+    private boolean isKeyCondition(Cond.Leaf leaf) {
+        return hasKeyShape(leaf) && hasLiteral(leaf);
+    }
+
+    private static boolean hasLiteral(Cond.Leaf leaf) {
+        return leaf instanceof Cond.In
+                ? leaf.operands().stream().anyMatch(PVal::isLiteral)
+                : leaf.operands().stream().allMatch(PVal::isLiteral);
     }
 
     private static Range rangeOf(Cond.Leaf condition) {

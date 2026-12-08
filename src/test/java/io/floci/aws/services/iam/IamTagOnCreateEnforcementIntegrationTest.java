@@ -45,6 +45,8 @@ class IamTagOnCreateEnforcementIntegrationTest {
 
     private static final String ADMIN = "test";
     private static final String ACCOUNT = "000000000000";
+    private static final String CLOUDFRONT_XMLNS = "http://cloudfront.amazonaws.com/doc/2020-05-31/";
+    private static final String ROUTE53_XMLNS = "https://route53.amazonaws.com/doc/2013-04-01/";
     private static final String IMAGE = "ami-0abcdef1234567890";
     private static final String TRUST = "{\"Version\":\"2012-10-17\",\"Statement\":[{\"Effect\":\"Allow\","
             + "\"Principal\":{\"Service\":\"lambda.amazonaws.com\"},\"Action\":\"sts:AssumeRole\"}]}";
@@ -977,6 +979,109 @@ class IamTagOnCreateEnforcementIntegrationTest {
                 .body("ChangeSetId", notNullValue());
     }
 
+    /**
+     * CloudFront and Route 53 send tags in an XML body. A CloudFront create carries them at {@code Tags/Items/Tag},
+     * checked with {@code cloudfront:TagResource}; its TagResource sends the {@code Tags} as the body and its
+     * UntagResource the {@code TagKeys}; Route 53's ChangeTagsForResource adds {@code AddTags} and removes
+     * {@code RemoveTagKeys}, checked with its own action. Their handlers apply a {@code Tag} wherever the body holds
+     * one, a key given again keeping its last value, so a {@code Tag} outside {@code Tags} is checked too.
+     */
+    @Test
+    void cloudFrontAndRoute53RequestsAreCheckedWithTheTagsOfTheirXmlBodies() {
+        User user = user("tag-xml");
+        String ownerKey = ",{\"Effect\":\"Deny\",\"Action\":\"%s\",\"Resource\":\"*\",\"Condition\":"
+                + "{\"ForAnyValue:StringEquals\":{\"aws:TagKeys\":[\"owner\"]}}}";
+        user.policy(allow("cloudfront:*") + "," + allow("route53:*") + "," + denyTeam("cloudfront:TagResource", "red")
+                + "," + denyTeam("route53:ChangeTagsForResource", "red")
+                + ownerKey.formatted("cloudfront:UntagResource") + ownerKey.formatted("route53:ChangeTagsForResource"));
+
+        String store = "tag-kvs-" + suffix();
+        refused(user.xml("cloudfront").body(keyValueStore(store, "<Tags><Items>" + tag("team", "red") + "</Items>"
+                + "</Tags>")).post("/2020-05-31/key-value-store").then(), "cloudfront:TagResource");
+        refused(user.xml("cloudfront").body(keyValueStore(store, "<Tags><Items>" + tag("team", "blue")
+                + "</Items></Tags>" + tag("team", "red"))).post("/2020-05-31/key-value-store").then(),
+                "cloudfront:TagResource");
+        Response created = user.xml("cloudfront").body(keyValueStore(store, "<Tags><Items>" + tag("team", "blue")
+                + tag("owner", "ops") + "</Items></Tags>")).post("/2020-05-31/key-value-store");
+        created.then().statusCode(201);
+        String etag = created.header("ETag");
+        cleanup.register(() -> admin("cloudfront").header("If-Match", etag)
+                .delete("/2020-05-31/key-value-store/" + store).then().statusCode(204));
+        String arn = created.xmlPath().getString("KeyValueStore.ARN");
+
+        refused(user.xml("cloudfront").queryParam("Operation", "Tag").queryParam("Resource", arn)
+                .body("<Tags xmlns=\"" + CLOUDFRONT_XMLNS + "\"><Items>" + tag("team", "red") + "</Items></Tags>")
+                .post("/2020-05-31/tagging").then(), "cloudfront:TagResource");
+        user.xml("cloudfront").queryParam("Operation", "Tag").queryParam("Resource", arn)
+                .body("<Tags xmlns=\"" + CLOUDFRONT_XMLNS + "\"><Items>" + tag("env", "dev") + "</Items></Tags>")
+                .post("/2020-05-31/tagging").then().statusCode(204);
+        refused(user.xml("cloudfront").queryParam("Operation", "Untag").queryParam("Resource", arn)
+                .body("<TagKeys xmlns=\"" + CLOUDFRONT_XMLNS + "\"><Items><Key>owner</Key></Items></TagKeys>")
+                .post("/2020-05-31/tagging").then(), "cloudfront:UntagResource");
+        user.xml("cloudfront").queryParam("Operation", "Untag").queryParam("Resource", arn)
+                .body("<TagKeys xmlns=\"" + CLOUDFRONT_XMLNS + "\"><Items><Key>env</Key></Items></TagKeys>")
+                .post("/2020-05-31/tagging").then().statusCode(204);
+        admin("cloudfront").queryParam("Resource", arn).get("/2020-05-31/tagging").then().statusCode(200)
+                .body(containsString("<Key>team</Key>")).body(containsString("<Key>owner</Key>"))
+                .body(not(containsString("<Key>env</Key>")));
+
+        String tags = hostedZoneTags();
+        refused(user.xml("route53").body(changeTags("<AddTags>" + tag("team", "red") + "</AddTags>")).post(tags)
+                .then(), "route53:ChangeTagsForResource");
+        refused(user.xml("route53").body(changeTags(tag("team", "red"))).post(tags).then(),
+                "route53:ChangeTagsForResource");
+        refused(user.xml("route53").body(changeTags("<RemoveTagKeys><Key>owner</Key></RemoveTagKeys>")).post(tags)
+                .then(), "route53:ChangeTagsForResource");
+        user.xml("route53").body(changeTags("<AddTags>" + tag("team", "blue") + "</AddTags>")).post(tags).then()
+                .statusCode(200);
+        admin("route53").get(tags).then().statusCode(200).body(containsString("<Key>team</Key>"))
+                .body(containsString("<Value>blue</Value>"));
+    }
+
+    /**
+     * Route 53's ChangeTagsForResource removes the keys inside {@code RemoveTagKeys} alone, so a request adding tags
+     * alone removes none, and an allow on the tags it adds lets it through.
+     */
+    @Test
+    void aRoute53RequestAddingTagsAloneIsCheckedWithTheTagsItAdds() {
+        User user = user("tag-xml-add");
+        user.policy("{\"Effect\":\"Allow\",\"Action\":\"route53:ChangeTagsForResource\",\"Resource\":\"*\","
+                + "\"Condition\":{\"StringEquals\":{\"aws:RequestTag/team\":\"blue\"}}}");
+        String tags = hostedZoneTags();
+        user.xml("route53").body(changeTags("<AddTags>" + tag("team", "blue") + "</AddTags>")).post(tags).then()
+                .statusCode(200);
+        refused(user.xml("route53").body(changeTags("<AddTags>" + tag("team", "red") + "</AddTags>")).post(tags)
+                .then(), "route53:ChangeTagsForResource");
+    }
+
+    /** The tagging path of a hosted zone an administrator creates, deleted after the test. */
+    private String hostedZoneTags() {
+        String zone = admin("route53").contentType("application/xml").body("<CreateHostedZoneRequest xmlns=\""
+                        + ROUTE53_XMLNS + "\"><Name>tag-" + suffix() + ".example.com</Name><CallerReference>"
+                        + suffix() + "</CallerReference></CreateHostedZoneRequest>")
+                .post("/2013-04-01/hostedzone").then().statusCode(201).extract().xmlPath()
+                .getString("CreateHostedZoneResponse.HostedZone.Id").replace("/hostedzone/", "");
+        cleanup.register(() -> admin("route53").delete("/2013-04-01/hostedzone/" + zone));
+        return "/2013-04-01/tags/hostedzone/" + zone;
+    }
+
+    /** A {@code CreateKeyValueStoreRequest} naming the store, with the XML given after its name. */
+    private static String keyValueStore(String name, String after) {
+        return "<CreateKeyValueStoreRequest xmlns=\"" + CLOUDFRONT_XMLNS + "\"><Name>" + name + "</Name>" + after
+                + "</CreateKeyValueStoreRequest>";
+    }
+
+    /** A Route 53 {@code ChangeTagsForResourceRequest} holding the XML given. */
+    private static String changeTags(String inside) {
+        return "<ChangeTagsForResourceRequest xmlns=\"" + ROUTE53_XMLNS + "\">" + inside
+                + "</ChangeTagsForResourceRequest>";
+    }
+
+    /** A {@code Tag} element of the key and value given. */
+    private static String tag(String key, String value) {
+        return "<Tag><Key>" + key + "</Key><Value>" + value + "</Value></Tag>";
+    }
+
     /** An {@code EnableSecurityHub} body tagging the hub with the {@code team} given, or with no tags. */
     private static String hub(String team) {
         return team == null ? "{\"EnableDefaultStandards\":false}"
@@ -1176,6 +1281,10 @@ class IamTagOnCreateEnforcementIntegrationTest {
 
         RequestSpecification rest(String service, String region) {
             return given().header("Authorization", auth(accessKeyId, region, service)).contentType("application/json");
+        }
+
+        RequestSpecification xml(String service) {
+            return given().header("Authorization", auth(accessKeyId, service)).contentType("application/xml");
         }
 
         RequestSpecification cbor(String service) {
