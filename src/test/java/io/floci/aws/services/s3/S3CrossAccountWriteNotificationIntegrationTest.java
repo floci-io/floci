@@ -9,7 +9,6 @@ import io.floci.aws.testutil.S3RequestSigner;
 import io.quarkus.test.common.http.TestHTTPResource;
 import io.quarkus.test.junit.QuarkusTest;
 import io.quarkus.test.junit.TestProfile;
-import io.restassured.specification.RequestSpecification;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.RegisterExtension;
@@ -18,6 +17,8 @@ import java.net.URI;
 import java.util.UUID;
 
 import static io.floci.aws.testing.EnforcementFixtures.auth;
+import static io.floci.aws.testing.EnforcementFixtures.createQueue;
+import static io.floci.aws.testing.EnforcementFixtures.receiveMessageBody;
 import static io.restassured.RestAssured.given;
 import static org.hamcrest.MatcherAssert.assertThat;
 import static org.hamcrest.Matchers.containsString;
@@ -55,14 +56,16 @@ class S3CrossAccountWriteNotificationIntegrationTest {
         S3RequestSigner writer = s3Admin(WRITER_ACCOUNT, "xacct-notify-writer-" + suffix);
         String writerArn = "arn:aws:iam::" + WRITER_ACCOUNT + ":user/xacct-notify-writer-" + suffix;
 
+        int port = endpoint.getPort();
+        String sqs = auth(OWNER_ACCOUNT, "sqs");
         String queueName = "xacct-notify-" + suffix;
-        String queueUrl = createQueue(queueName);
+        String queueUrl = createQueue(cleanup, port, sqs, queueName);
         String busQueueName = "xacct-notify-bus-" + suffix;
-        String busQueueUrl = createQueue(busQueueName);
+        String busQueueUrl = createQueue(cleanup, port, sqs, busQueueName);
         String topicQueueName = "xacct-notify-topic-" + suffix;
-        String topicQueueUrl = createQueue(topicQueueName);
-        String topicArn = EnforcementFixtures.createTopic(cleanup, endpoint.getPort(),
-                auth(OWNER_ACCOUNT, "sns"), "xacct-notify-" + suffix);
+        String topicQueueUrl = createQueue(cleanup, port, sqs, topicQueueName);
+        String topicArn = EnforcementFixtures.createTopic(cleanup, port, auth(OWNER_ACCOUNT, "sns"),
+                "xacct-notify-" + suffix);
         subscribe(topicArn, queueArn(topicQueueName));
         String ruleName = "xacct-notify-" + suffix;
         routeS3EventsTo(ruleName, queueArn(busQueueName));
@@ -90,19 +93,19 @@ class S3CrossAccountWriteNotificationIntegrationTest {
                 </NotificationConfiguration>
                 """.formatted(queueArn(queueName), topicArn))
                 .put("/" + bucket + "?notification").then().statusCode(200);
-        assertThat(receive(queueUrl), containsString("s3:TestEvent"));
-        assertThat(receive(topicQueueUrl), containsString("s3:TestEvent"));
+        assertThat(receiveMessageBody(port, sqs, queueUrl, 5), containsString("s3:TestEvent"));
+        assertThat(receiveMessageBody(port, sqs, topicQueueUrl, 5), containsString("s3:TestEvent"));
 
         given().filter(writer).body("from another account").put("/" + bucket + "/foreign.txt")
                 .then().statusCode(200);
 
-        String queued = receive(queueUrl);
+        String queued = receiveMessageBody(port, sqs, queueUrl, 5);
         assertThat(queued, containsString("ObjectCreated:Put"));
         assertThat(queued, containsString("foreign.txt"));
-        String published = receive(topicQueueUrl);
+        String published = receiveMessageBody(port, sqs, topicQueueUrl, 5);
         assertThat(published, containsString("ObjectCreated:Put"));
         assertThat(published, containsString("foreign.txt"));
-        String routed = receive(busQueueUrl);
+        String routed = receiveMessageBody(port, sqs, busQueueUrl, 5);
         assertThat(routed, containsString("Object Created"));
         assertThat(routed, containsString("foreign.txt"));
         assertThat(routed, containsString("\"account\":\"" + OWNER_ACCOUNT + "\""));
@@ -115,22 +118,6 @@ class S3CrossAccountWriteNotificationIntegrationTest {
                 "{\"Version\":\"2012-10-17\",\"Statement\":[{\"Effect\":\"Allow\",\"Action\":\"s3:*\","
                         + "\"Resource\":\"*\"}]}");
         return S3RequestSigner.signedAs(credentials.accessKeyId(), credentials.secretAccessKey());
-    }
-
-    private String createQueue(String queueName) {
-        String queueUrl = sqs().formParam("Action", "CreateQueue").formParam("QueueName", queueName)
-                .when().post("/").then().statusCode(200)
-                .extract().xmlPath().getString("CreateQueueResponse.CreateQueueResult.QueueUrl");
-        cleanup.register(() -> sqs().formParam("Action", "DeleteQueue").formParam("QueueUrl", queueUrl)
-                .when().post("/").then().statusCode(200));
-        return queueUrl;
-    }
-
-    private String receive(String queueUrl) {
-        return sqs().formParam("Action", "ReceiveMessage").formParam("QueueUrl", queueUrl)
-                .formParam("WaitTimeSeconds", "5")
-                .when().post("/").then().statusCode(200)
-                .extract().xmlPath().getString("ReceiveMessageResponse.ReceiveMessageResult.Message.Body");
     }
 
     private static void subscribe(String topicArn, String queueArn) {
@@ -159,11 +146,6 @@ class S3CrossAccountWriteNotificationIntegrationTest {
                 .header("X-Amz-Target", EVENTS_TARGET + operation)
                 .contentType(EVENTS_CONTENT_TYPE).body(body)
                 .when().post("/").then().statusCode(200);
-    }
-
-    private static RequestSpecification sqs() {
-        return given().header("Authorization", auth(OWNER_ACCOUNT, "sqs"))
-                .contentType("application/x-www-form-urlencoded");
     }
 
     private static String queueArn(String queueName) {

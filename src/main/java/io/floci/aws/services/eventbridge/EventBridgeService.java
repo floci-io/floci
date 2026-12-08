@@ -200,29 +200,17 @@ public class EventBridgeService implements ResourceProvider, StoredResourceArns 
     // ──────────────────────────── Event Buses ────────────────────────────
 
     public EventBus getOrCreateDefaultBus(String region) {
-        String key = busKey(region, "default");
-        return busStore.get(key).orElseGet(() -> {
-            EventBus bus = new EventBus(
-                    "default",
-                    regionResolver.buildArn("events", region, "event-bus/default"),
-                    null,
-                    Instant.now()
-            );
-            busStore.put(key, bus);
-            return bus;
-        });
+        return getOrCreateDefaultBus(region, null);
     }
 
-    /** {@link #getOrCreateDefaultBus(String)} in {@code accountId}, or in the caller's account when it is null. */
+    /** The default bus of {@code accountId}, created if missing, or of the caller's account when it is null. */
     private EventBus getOrCreateDefaultBus(String region, String accountId) {
-        if (accountId == null) {
-            return getOrCreateDefaultBus(region);
-        }
         String key = busKey(region, "default");
         return getInAccount(busStore, accountId, key).orElseGet(() -> {
+            String owner = accountId != null ? accountId : regionResolver.getAccountId();
             EventBus bus = new EventBus(
                     "default",
-                    regionResolver.buildArn("events", region, accountId, "event-bus/default"),
+                    regionResolver.buildArn("events", region, owner, "event-bus/default"),
                     null,
                     Instant.now()
             );

@@ -457,6 +457,32 @@ public final class EnforcementFixtures {
                 "AttributeName", "Policy", "AttributeValue", policy).statusCode(200);
     }
 
+    /**
+     * Creates an SQS queue in the account {@code authorization} signs for, registering its deletion
+     * with {@code cleanup} as soon as it exists, and returns its URL.
+     *
+     * @param authorization an SQS-scoped header for the account the queue belongs to
+     */
+    public static String createQueue(PartitionCleanup cleanup, int port, String authorization, String name) {
+        String queueUrl = query(port, authorization, "CreateQueue", "QueueName", name)
+                .statusCode(200).extract().xmlPath().getString("CreateQueueResponse.CreateQueueResult.QueueUrl");
+        cleanup.register(() -> query(port, authorization, "DeleteQueue", "QueueUrl", queueUrl).statusCode(200));
+        return queueUrl;
+    }
+
+    /**
+     * Receives one message from a queue, waiting up to {@code waitSeconds} for it, and returns its
+     * body, or an empty string when none arrives.
+     *
+     * @param authorization an SQS-scoped header for the queue's owner
+     */
+    public static String receiveMessageBody(int port, String authorization, String queueUrl, int waitSeconds) {
+        return query(port, authorization, "ReceiveMessage", "QueueUrl", queueUrl,
+                "WaitTimeSeconds", String.valueOf(waitSeconds))
+                .statusCode(200).extract().xmlPath()
+                .getString("ReceiveMessageResponse.ReceiveMessageResult.Message.Body");
+    }
+
     private static void addVersions(List<ObjectVersion> page, XmlPath listing, String element) {
         List<String> keys = listing.getList("ListVersionsResult." + element + ".Key", String.class);
         List<String> versionIds = listing.getList("ListVersionsResult." + element + ".VersionId", String.class);
