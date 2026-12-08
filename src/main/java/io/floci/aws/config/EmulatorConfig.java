@@ -3627,7 +3627,7 @@ public interface EmulatorConfig {
         /** When set, Floci uses this URL and skips GraphQL sidecar container management. */
         Optional<String> graphqlUrl();
 
-        @WithDefault("floci/floci-sidecar-graphql:0.2.0")
+        @WithDefault("floci/floci-sidecar-graphql:0.2.1")
         String graphqlImage();
 
         JsRuntimeConfig jsRuntime();

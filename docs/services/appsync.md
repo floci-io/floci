@@ -154,7 +154,7 @@ Cedar sidecar pattern already used for Verified Permissions, avoids paying that 
 build regardless of whether AppSync is ever used. The sidecar is `floci/floci-sidecar-graphql`,
 published from [floci-io/floci-sidecars](https://github.com/floci-io/floci-sidecars) and pinned to
 an exact version (a cached `latest` is never re-pulled): pull it ahead of time on an air-gapped
-host with `docker pull floci/floci-sidecar-graphql:0.2.0`. `GraphqlSidecarManager` lazily starts
+host with `docker pull floci/floci-sidecar-graphql:0.2.1`. `GraphqlSidecarManager` lazily starts
 the sidecar container on first use and checks the contract version it reports on `/health`; a
 sidecar speaking another contract major is refused immediately with an `InternalServerException`
 naming the image and the variable to change. `floci.services.appsync.graphql-url` points at an

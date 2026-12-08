@@ -1220,7 +1220,7 @@ floci:
       vtl-timeout-millis: 5000             # Maximum wall-clock time a VTL resolver template may spend evaluating before it fails
       # graphql-url: http://floci-graphql:8181  # set to skip sidecar container management
       # Exact version on purpose: a cached :latest is never re-pulled. Published from floci-io/floci-sidecars.
-      graphql-image: "floci/floci-sidecar-graphql:0.2.0"
+      graphql-image: "floci/floci-sidecar-graphql:0.2.1"
       js-runtime:
         # The Node image that evaluates APPSYNC_JS resolver code. Pinned here rather than only in
         # EmulatorConfig so CI can prefetch it the same way it does the sidecar pins.
