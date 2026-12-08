@@ -103,8 +103,8 @@ final class TrinoSqlCompatibility {
                     + " WHEN json_type(json_extract(j, " + JSON_PATH + ")) = 'OBJECT'"
                     + " THEN len(json_keys(j, " + JSON_PATH + ")) ELSE 0 END AS BIGINT);",
             "CREATE OR REPLACE MACRO is_json_scalar(j) AS json_type(json(j)) NOT IN ('OBJECT', 'ARRAY');",
-            "CREATE OR REPLACE MACRO floci_two_digit_year(t) AS CASE WHEN year(t) = 1969"
-                    + " THEN t + INTERVAL 100 YEAR ELSE t END;",
+            "CREATE OR REPLACE MACRO floci_two_digit_year(t) AS list_transform([t], lambda floci_t:"
+                    + " CASE WHEN year(floci_t) = 1969 THEN floci_t + INTERVAL 100 YEAR ELSE floci_t END)[1];",
             "CREATE OR REPLACE MACRO from_iso8601_timestamp(s) AS date_trunc('millisecond', CAST(regexp_replace(s, "
                     + "'^(\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2})($|[Z+-])', '\\1:00\\2')"
                     + " AS TIMESTAMP WITH TIME ZONE));",
@@ -510,7 +510,8 @@ final class TrinoSqlCompatibility {
      * specifier it does not know is its letter ({@code %z} matches a {@code z}), {@code %w}, {@code %U}, {@code %u},
      * {@code %V}, {@code %X} and {@code %D} fail the call, a two-digit year is one from 1970 to 2069 where DuckDB's
      * is one from 1969 to 2068, and a time without a date is on 1970-01-01 where DuckDB's is on 1900-01-01, which is
-     * as far before as Trino's is after.
+     * as far before as Trino's is after. The string is written once, bound by a lambda where it is read twice, so
+     * nested calls grow the query linearly.
      */
     private static String translateDateParse(String inner, String call) {
         List<String> arguments = splitTopLevel(inner, true);
@@ -527,8 +528,9 @@ final class TrinoSqlCompatibility {
         }
         String parsed = parsedToMillis("strptime", input, duckDbTimeFormat(mysqlFormat, "%f"));
         if (firstSpecifier(mysqlFormat, "f") != null) {
-            parsed = "coalesce(" + parsedToMillis("try_strptime", input, duckDbTimeFormat(mysqlFormat, "%f")) + ", "
-                    + parsedToMillis("strptime", input, duckDbTimeFormat(mysqlFormat, "%n")) + ")";
+            parsed = "list_transform([" + input + "], lambda floci_s: coalesce("
+                    + parsedToMillis("try_strptime", "floci_s", duckDbTimeFormat(mysqlFormat, "%f")) + ", "
+                    + parsedToMillis("strptime", "floci_s", duckDbTimeFormat(mysqlFormat, "%n")) + "))[1]";
         }
         if (firstSpecifier(mysqlFormat, "y") != null) {
             return "floci_two_digit_year(" + parsed + ")";

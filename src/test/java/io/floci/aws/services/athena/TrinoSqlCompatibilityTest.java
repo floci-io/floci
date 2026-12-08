@@ -33,11 +33,22 @@ class TrinoSqlCompatibilityTest {
 
     @Test
     void dateParseReadsUpToNineFractionDigitsAndIsoWeekDates() {
-        assertEquals("SELECT coalesce(date_trunc('millisecond', try_strptime(x, '%Y-%m-%d %H:%M:%S.%f')),"
-                        + " date_trunc('millisecond', strptime(x, '%Y-%m-%d %H:%M:%S.%n')))",
+        assertEquals("SELECT list_transform([x], lambda floci_s: coalesce(date_trunc('millisecond',"
+                        + " try_strptime(floci_s, '%Y-%m-%d %H:%M:%S.%f')), date_trunc('millisecond',"
+                        + " strptime(floci_s, '%Y-%m-%d %H:%M:%S.%n'))))[1]",
                 TrinoSqlCompatibility.translate("SELECT date_parse(x, '%Y-%m-%d %H:%i:%s.%f')"));
         assertEquals("SELECT date_trunc('millisecond', strptime(x, '%G-%V-%a'))",
                 TrinoSqlCompatibility.translate("SELECT date_parse(x, '%x-%v-%a')"));
+    }
+
+    @Test
+    void dateParseWritesItsArgumentOnceSoNestedCallsGrowLinearly() {
+        String sql = "x";
+        for (int depth = 0; depth < 20; depth++) {
+            sql = "CAST(date_parse(" + sql + ", '%y %H:%i:%s.%f') AS VARCHAR)";
+        }
+
+        assertTrue(TrinoSqlCompatibility.translate("SELECT " + sql).length() < 400 * 20);
     }
 
     @Test
