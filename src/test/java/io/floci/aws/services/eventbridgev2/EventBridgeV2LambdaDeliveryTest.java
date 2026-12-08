@@ -13,6 +13,7 @@ import io.floci.aws.services.lambda.LambdaService;
 import io.floci.aws.services.lambda.model.InvocationType;
 import io.floci.aws.services.lambda.model.InvokeResult;
 import io.floci.aws.services.secretsmanager.SecretsManagerService;
+import io.floci.aws.services.sns.SnsService;
 import io.floci.aws.services.sqs.SqsService;
 import io.floci.aws.services.stepfunctions.JsonataEvaluator;
 import org.junit.jupiter.api.BeforeEach;
@@ -77,7 +78,7 @@ class EventBridgeV2LambdaDeliveryTest {
         EmulatorConfig config = mock(EmulatorConfig.class);
         when(config.baseUrl()).thenReturn("http://floci.test:4566");
         Clock clock = Clock.fixed(Instant.parse("2026-11-29T12:00:00Z"), ZoneOffset.UTC);
-        delivery = new EventBridgeV2Delivery(sqsService, lambdaService, config, clock,
+        delivery = new EventBridgeV2Delivery(sqsService, mock(SnsService.class), lambdaService, config, clock,
                 new JsonataEvaluator(MAPPER), (duration, scope) -> false);
         RegionResolver regionResolver = new RegionResolver(REGION, ACCOUNT);
         EventBridgeV2EventSources eventSources = new EventBridgeV2EventSources(
@@ -133,8 +134,15 @@ class EventBridgeV2LambdaDeliveryTest {
                     + "subscriber account (000000000000)",
             "arn:aws:sqs:us-east-1:123456789012:q|Target resource account (123456789012) must match the subscriber "
                     + "account (000000000000)",
-            "arn:aws:sns:us-east-1:000000000000:t|Floci delivers EventBridge V2 events only to Amazon SQS queues and "
-                    + "AWS Lambda functions; arn:aws:sns:us-east-1:000000000000:t is not one.",
+            "arn:aws:kinesis:us-east-1:000000000000:stream/s|Floci delivers EventBridge V2 events only to Amazon SQS "
+                    + "queues, Amazon SNS topics and AWS Lambda functions; "
+                    + "arn:aws:kinesis:us-east-1:000000000000:stream/s is not one.",
+            "arn:aws:sns:us-east-1:000000000000:a:b|InvokeConfiguration.TargetArn: TargetArn resource must be of the "
+                    + "form {topicName}",
+            "arn:aws:sns:us-east-1:000000000000:a/b|InvokeConfiguration.TargetArn: TargetArn resource must be of the "
+                    + "form {topicName}",
+            "arn:aws:sns:eu-west-1:000000000000:t|InvokeConfiguration.TargetArn: TargetArn must be in region "
+                    + "us-east-1",
     })
     void createSubscriber_refusedTarget_awsMessage(String target, String message) {
         AwsException e = assertThrows(AwsException.class,
@@ -150,6 +158,12 @@ class EventBridgeV2LambdaDeliveryTest {
                 "arn:aws:lambda:eu-west-1:123456789012:function", "");
         assertMessage("InvokeConfiguration.TargetArn: TargetArn must be in region us-east-1",
                 "arn:aws:lambda:eu-west-1:123456789012:function:f", "");
+    }
+
+    @Test
+    void createSubscriber_theTopicResourceFormComesBeforeTheRegion() {
+        assertMessage("InvokeConfiguration.TargetArn: TargetArn resource must be of the form {topicName}",
+                "arn:aws:sns:eu-west-1:123456789012:a:b", "");
     }
 
     @Test

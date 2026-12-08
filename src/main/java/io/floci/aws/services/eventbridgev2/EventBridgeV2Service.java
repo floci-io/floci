@@ -996,8 +996,8 @@ public class EventBridgeV2Service implements Resettable {
      * queued them, which is sequence order, holding the bus's sending lock, so a request that took later sequence
      * numbers never sends ahead of an earlier one. Every
      * caller drains after queueing its own deliveries, so none is left queued, and a caller returns only once its own
-     * have been sent, by itself or by the caller that held the lock before it. Sending a queue's batches means its
-     * first attempt. A function's batches are queued to be invoked in the background.
+     * have been sent, by itself or by the caller that held the lock before it. Sending a queue's or a topic's batches
+     * means its first attempt. A function's batches are queued to be invoked in the background.
      */
     private void send(OrderedQueue<Map.Entry<SubscriberV2, List<PublishedEvent>>> ordered) {
         ordered.drain(next -> {
@@ -1014,8 +1014,8 @@ public class EventBridgeV2Service implements Resettable {
         if (batches.isEmpty()) {
             return;
         }
-        if (batches.get(0) instanceof EventBridgeV2Delivery.QueueBatch) {
-            sendToQueue(subscriber, batches);
+        if (batches.get(0) instanceof EventBridgeV2Delivery.MessageBatch) {
+            sendMessages(subscriber, batches);
         } else {
             queueInvocations(subscriber, batches);
         }
@@ -1027,18 +1027,21 @@ public class EventBridgeV2Service implements Resettable {
     }
 
     private void startWorker(SubscriberV2 subscriber, OrderedQueue<EventBridgeV2Delivery.Batch> invocations) {
-        String name = AwsArnUtils.isArnFor(JsonNodes.asText(subscriber.getInvokeConfiguration().path("TargetArn")),
-                "lambda") ? "eventbridgev2-lambda-delivery" : "eventbridgev2-queue-delivery";
+        String name = switch (TargetType.of(subscriber)) {
+            case FUNCTION -> "eventbridgev2-lambda-delivery";
+            case QUEUE -> "eventbridgev2-queue-delivery";
+            case TOPIC -> "eventbridgev2-topic-delivery";
+        };
         invocations.drainInBackground(batch -> delivery.invoke(batch, invocations), name);
     }
 
     /**
-     * Makes the first attempt of a queue's batches on the calling thread, so the messages are in the queue when the
-     * publish returns. A failed batch retries in the background. An UNORDERED subscriber's later batches are still
+     * Makes the first attempt of a queue's or a topic's batches on the calling thread, so the messages are sent when
+     * the publish returns. A failed batch retries in the background. An UNORDERED subscriber's later batches are still
      * attempted at once. A FIFO subscriber's failed batch and the batches after it go to its worker, which also takes
      * the batches of later publishes until it is idle, so no batch is attempted ahead of one that is waiting.
      */
-    private void sendToQueue(SubscriberV2 subscriber, List<EventBridgeV2Delivery.Batch> batches) {
+    private void sendMessages(SubscriberV2 subscriber, List<EventBridgeV2Delivery.Batch> batches) {
         boolean ordered = "FIFO".equals(subscriber.getType());
         OrderedQueue<EventBridgeV2Delivery.Batch> scope;
         boolean joined;
@@ -1216,6 +1219,7 @@ public class EventBridgeV2Service implements Resettable {
         subscriber.setTransformer(transformer(request));
         subscriber.setBatchConfiguration(boundedIntegers(request, "BatchConfiguration",
                 Map.of("MaxBatchSize", new int[] {1, 500}, "MaxBatchWindowInSeconds", new int[] {0, 300})));
+        requireTargetMaxBatchSize(subscriber);
         JsonNode retryPolicy = boundedIntegers(request, "RetryPolicy",
                 Map.of("MaxRetryAttempts", new int[] {0, 185}, "MaxEventAgeInSeconds", new int[] {60, 86400}));
         if (retryPolicy != null) {
@@ -1234,9 +1238,9 @@ public class EventBridgeV2Service implements Resettable {
     }
 
     /**
-     * The target and its parameters. Floci delivers to an Amazon SQS queue or an AWS Lambda function in the
-     * caller's account and Region, so a target of another service is refused, and a parameter block must be the one
-     * of the target's service. A parameter is a literal or a JSONata expression.
+     * The target and its parameters. Floci delivers to an Amazon SQS queue, an Amazon SNS topic or an AWS Lambda
+     * function in the caller's account and Region, so a target of another service is refused, and a parameter block
+     * must be the one of the target's service. A parameter is a literal or a JSONata expression.
      */
     private JsonNode invokeConfiguration(JsonNode request, String region) {
         JsonNode configuration = optionalStructure(request, "InvokeConfiguration");
@@ -1252,14 +1256,15 @@ public class EventBridgeV2Service implements Resettable {
         if (target == null) {
             throw invalidInput("InvokeConfiguration.TargetArn must be an ARN.");
         }
-        boolean lambda = "lambda".equals(target.service());
-        if (!lambda && !"sqs".equals(target.service())) {
-            throw invalidInput("Floci delivers EventBridge V2 events only to Amazon SQS queues and AWS Lambda "
-                    + "functions; " + targetArn + " is not one.");
-        }
-        if (lambda && !LAMBDA_FUNCTION_RESOURCE.matcher(target.resource()).matches()) {
+        TargetType type = TargetType.of(target).orElseThrow(() -> invalidInput("Floci delivers EventBridge V2 "
+                + "events only to Amazon SQS queues, Amazon SNS topics and AWS Lambda functions; " + targetArn
+                + " is not one."));
+        if (type == TargetType.FUNCTION && !LAMBDA_FUNCTION_RESOURCE.matcher(target.resource()).matches()) {
             throw invalidInput("InvokeConfiguration.TargetArn: TargetArn resource must be of the form "
                     + "function:{name}[:{qualifier}]");
+        }
+        if (type == TargetType.TOPIC && (target.resource().indexOf(':') >= 0 || target.resource().indexOf('/') >= 0)) {
+            throw invalidInput("InvokeConfiguration.TargetArn: TargetArn resource must be of the form {topicName}");
         }
         if (!region.equals(target.region())) {
             throw invalidInput("InvokeConfiguration.TargetArn: TargetArn must be in region " + region);
@@ -1268,17 +1273,22 @@ public class EventBridgeV2Service implements Resettable {
             throw invalidInput("Target resource account (" + target.accountId() + ") must match the subscriber "
                     + "account (" + regionResolver.getAccountId() + ")");
         }
-        String expectedBlock = lambda ? "LambdaParameters" : "SqsParameters";
+        String expectedBlock = type.parametersBlock();
         for (String block : PARAMETER_BLOCKS) {
             if (!expectedBlock.equals(block) && configuration.hasNonNull(block)) {
                 throw invalidInput(block + " is not supported for target " + targetArn + ". Expected "
                         + expectedBlock);
             }
         }
-        if (lambda) {
-            requireLambdaParameters(optionalStructure(configuration, "LambdaParameters"));
-        } else {
-            requireSqsParameters(optionalStructure(configuration, "SqsParameters"));
+        JsonNode parameters = optionalStructure(configuration, expectedBlock);
+        switch (type) {
+            case FUNCTION -> requireLambdaParameters(parameters);
+            case QUEUE -> requireMessageParameters(parameters, expectedBlock,
+                    List.of("MessageGroupId", "MessageDeduplicationId", "DelaySeconds"),
+                    List.of("MessageAttributes", "MessageSystemAttributes"));
+            case TOPIC -> requireMessageParameters(parameters, expectedBlock,
+                    List.of("MessageGroupId", "MessageDeduplicationId", "MessageStructure", "Subject"),
+                    List.of("MessageAttributes"));
         }
         return configuration;
     }
@@ -1334,30 +1344,31 @@ public class EventBridgeV2Service implements Resettable {
         }
     }
 
-    private static void requireSqsParameters(JsonNode parameters) {
+    private static void requireMessageParameters(JsonNode parameters, String blockName, List<String> names,
+                                                 List<String> attributeMaps) {
         if (parameters == null) {
             return;
         }
-        for (String name : List.of("MessageGroupId", "MessageDeduplicationId", "DelaySeconds")) {
-            EventExpressions.requireValid(text(parameters, name), "SqsParameters." + name);
+        for (String name : names) {
+            EventExpressions.requireValid(text(parameters, name), blockName + "." + name);
         }
-        for (String block : List.of("MessageAttributes", "MessageSystemAttributes")) {
+        for (String block : attributeMaps) {
             JsonNode attributes = optionalStructure(parameters, block);
             if (attributes == null) {
                 continue;
             }
             for (Map.Entry<String, JsonNode> attribute : attributes.properties()) {
                 String name = attribute.getKey();
-                EventExpressions.requireValid(name, "SqsParameters." + block + " key");
+                EventExpressions.requireValid(name, blockName + "." + block + " key");
                 JsonNode stringValue = attribute.getValue().get("StringValue");
                 if (stringValue != null && stringValue.isString()) {
                     EventExpressions.requireValid(stringValue.stringValue(null),
-                            "SqsParameters." + block + "." + name + ".StringValue");
+                            blockName + "." + block + "." + name + ".StringValue");
                 }
                 JsonNode binaryValue = attribute.getValue().get("BinaryValue");
                 if (binaryValue != null && binaryValue.isString()
                         && EventExpressions.isExpression(binaryValue.stringValue(null).strip())) {
-                    throw invalidInput("SqsParameters." + block + "." + name + ".BinaryValue must be a literal "
+                    throw invalidInput(blockName + "." + block + "." + name + ".BinaryValue must be a literal "
                             + "value, not a JSONata expression: Nexus forwards BinaryValue without evaluating it, "
                             + "so an expression would reach the target as its own text.");
                 }
@@ -1455,6 +1466,18 @@ public class EventBridgeV2Service implements Resettable {
             }
         }
         return normalized;
+    }
+
+    private static void requireTargetMaxBatchSize(SubscriberV2 subscriber) {
+        JsonNode maxBatchSize = subscriber.getBatchConfiguration() == null ? null
+                : subscriber.getBatchConfiguration().get("MaxBatchSize");
+        if (maxBatchSize == null || maxBatchSize.isNull()) {
+            return;
+        }
+        int limit = TargetType.of(subscriber).maxBatchSizeLimit();
+        if (JsonNodes.intValue(maxBatchSize) > limit) {
+            throw invalidInput("BatchConfiguration.MaxBatchSize must be between 1 and " + limit + " for this target");
+        }
     }
 
     /** The structure, each named integer member of it within its bounds. */
