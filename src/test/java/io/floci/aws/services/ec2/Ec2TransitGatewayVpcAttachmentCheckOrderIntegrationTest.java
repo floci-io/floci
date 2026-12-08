@@ -64,11 +64,14 @@ class Ec2TransitGatewayVpcAttachmentCheckOrderIntegrationTest {
     @ParameterizedTest
     @ValueSource(strings = {"false", "true"})
     void aMissingParameterIsReportedFirst(String dryRun) {
-        missing(dryRun, "The request must contain the parameter SubnetIds.",
+        missing(dryRun, "The request must include the SubnetIds parameter."
+                        + " Add the required parameter and retry the request.",
                 "TransitGatewayId", UNKNOWN_GATEWAY, "VpcId", UNKNOWN_VPC);
-        missing(dryRun, "The request must contain the parameter TransitGatewayId.",
+        missing(dryRun, "The request must include the TransitGatewayId parameter."
+                        + " Add the required parameter and retry the request.",
                 "VpcId", UNKNOWN_VPC, "SubnetIds.1", UNKNOWN_SUBNET);
-        missing(dryRun, "The request must contain the parameter VpcId.",
+        missing(dryRun, "The request must include the VpcId parameter."
+                        + " Add the required parameter and retry the request.",
                 "TransitGatewayId", UNKNOWN_GATEWAY, "SubnetIds.1", UNKNOWN_SUBNET);
         missing(dryRun, "The request must include the following parameters: TransitGatewayId, VpcId."
                         + " Add the required parameters and retry the request.",

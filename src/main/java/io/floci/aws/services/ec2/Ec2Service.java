@@ -3490,11 +3490,12 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
                 missing.add("VpcId");
             }
             if (missing.size() == 1) {
-                throw new AwsException("MissingParameter",
-                        "The request must contain the parameter " + missing.get(0) + ".", 400);
+                // AWS's wording for this call (AWS's emulator evaluation suite, tgwc-traj-vpc-attachment-to-absent-tgw).
+                throw new AwsException("MissingParameter", "The request must include the " + missing.get(0)
+                        + " parameter. Add the required parameter and retry the request.", 400);
             }
             if (!missing.isEmpty()) {
-                // AWS's wording, measured; one missing parameter keeps Floci's own, as its other calls do.
+                // AWS's wording, measured.
                 throw new AwsException("MissingParameter", "The request must include the following parameters: "
                         + String.join(", ", missing) + ". Add the required parameters and retry the request.", 400);
             }
