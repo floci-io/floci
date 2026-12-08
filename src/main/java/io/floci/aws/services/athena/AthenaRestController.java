@@ -10,6 +10,7 @@ import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import jakarta.ws.rs.DELETE;
 import jakarta.ws.rs.GET;
+import jakarta.ws.rs.HEAD;
 import jakarta.ws.rs.PATCH;
 import jakarta.ws.rs.POST;
 import jakarta.ws.rs.PUT;
@@ -232,6 +233,13 @@ public class AthenaRestController {
     @GET
     @Path("/{unserved: .+}")
     public Response unservedGet() {
+        throw unserved();
+    }
+
+    // The model gives no operation a HEAD route, so IAM resolves none: a GET route would answer it unchecked.
+    @HEAD
+    @Path("/{unserved: .+}")
+    public Response unservedHead() {
         throw unserved();
     }
 

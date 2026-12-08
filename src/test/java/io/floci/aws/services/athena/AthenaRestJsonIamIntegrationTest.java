@@ -164,6 +164,21 @@ class AthenaRestJsonIamIntegrationTest {
         }
     }
 
+    @Test
+    void aHeadRequestReachesNoReadRouteUnchecked() throws Exception {
+        String workGroup = createWorkGroup();
+        try (SignedIamUsers.User user = SignedIamUsers.createUser(endpoint, "athena-rest-")) {
+            // No operation has a HEAD route for IAM to check, so none answers one: the status of a read would tell
+            // a caller without permissions which workgroups exist.
+            for (String path : List.of("/workgroups", "/workgroups/" + workGroup, "/workgroups/no-such-group",
+                    "/query-executions", "/data-catalogs/AwsDataCatalog")) {
+                send(user.signer("athena"), "HEAD", path, null).then().statusCode(404);
+            }
+        } finally {
+            deleteWorkGroups(workGroup);
+        }
+    }
+
     private static String namedQuery(String workGroup) {
         return "{\"Name\":\"q\",\"Database\":\"default\",\"QueryString\":\"SELECT 1\",\"WorkGroup\":\""
                 + workGroup + "\"}";
