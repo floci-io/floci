@@ -212,10 +212,14 @@ public class EksController {
 
     @GET
     @Path("/clusters/{name}/node-groups")
-    public Response listNodeGroups(@PathParam("name") String name) {
+    public Response listNodeGroups(@PathParam("name") String name,
+                                   @QueryParam("maxResults") String maxResults,
+                                   @QueryParam("nextToken") String nextToken) {
         eksService.requireClusterInRequestRegion(name);
-        List<String> nodeGroupNames = eksService.listNodeGroups(name);
-        return Response.ok(Map.of("nodegroups", nodeGroupNames)).build();
+        PaginatedResult<String> page = eksService.listNodeGroups(name,
+                Pagination.parseMaxResults(maxResults, "InvalidParameterException"), nextToken);
+        return Response.ok(page.nextToken() == null ? Map.of("nodegroups", page.items())
+                : Map.of("nodegroups", page.items(), "nextToken", page.nextToken())).build();
     }
 
     @GET
