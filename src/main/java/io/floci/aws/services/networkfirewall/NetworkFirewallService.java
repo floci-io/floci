@@ -36,7 +36,6 @@ public class NetworkFirewallService {
             "No object with the provided name or resource identifier was found";
     private static final int MAX_TAGS_PER_RESOURCE = 50;
     private static final int TAG_PAGE_SIZE = 100;
-    private static final int TAG_TOKEN_MAX_LENGTH = 4096;
     private static final Pattern TAGGABLE_RESOURCE =
             Pattern.compile("(firewall|firewall-policy|stateless-rulegroup|stateful-rulegroup)/.+");
     private static final int AVAILABILITY_ZONES_PER_REGION = 6;
@@ -597,9 +596,9 @@ public class NetworkFirewallService {
     }
 
     /**
-     * One page of the tags the ARN names, paged on the tag key. AWS caps a page at 100 entries and
-     * answers an unsupported value with {@code InvalidRequestException}, which is what a token this
-     * listing did not mint is, and it holds {@code NextToken} to 1 to 4096 characters. A resource
+     * One page of the tags the ARN names, paged on the tag key. The bounds a request must respect are
+     * the modeled ones, which {@link NetworkFirewallRequestShapes} answers before this runs; what is
+     * left here is {@code InvalidRequestException} for a token this listing did not mint. A resource
      * holds at most {@value #MAX_TAGS_PER_RESOURCE} tags, so only a {@code MaxResults} below that cuts
      * a page.
      */
@@ -628,8 +627,8 @@ public class NetworkFirewallService {
             entries.add(Map.entry(tag, key + "#" + seen.merge(key, 1, Integer::sum)));
         });
         PaginatedResult<Map.Entry<JsonNode, String>> page = Pagination.paginate(entries,
-                Map.Entry::getValue, tagPageSize(maxResults), nextToken, TAG_PAGE_SIZE, TAG_PAGE_SIZE,
-                TAG_TOKEN_MAX_LENGTH, "InvalidRequestException", "ListTagsForResource:" + arn, true);
+                Map.Entry::getValue, tagPageSize(maxResults), nextToken, "ListTagsForResource:" + arn,
+                token -> new AwsException("InvalidRequestException", "Invalid pagination token.", 400));
         ObjectNode result = objectMapper.createObjectNode();
         ArrayNode tags = result.putArray("Tags");
         page.items().forEach(entry -> tags.add(entry.getKey()));
@@ -640,19 +639,13 @@ public class NetworkFirewallService {
     }
 
     /**
-     * {@code MaxResults} as a page size, against the modeled 0 to 100. Both 0 and an absent member ask
-     * for a whole page, which is why neither is refused, and why the size is settled here rather than
-     * left to the pager, whose shared bound starts at 1.
+     * {@code MaxResults} as a page size. The modeled 0 to 100 is what
+     * {@link NetworkFirewallRequestShapes} holds the member to; what is settled here is the reading AWS
+     * gives the two ends the model cannot express, an absent member and a {@code MaxResults} of 0 each
+     * asking for a whole page, which the pager's shared bound of at least 1 would otherwise refuse.
      */
     private static int tagPageSize(Integer maxResults) {
-        if (maxResults == null || maxResults == 0) {
-            return TAG_PAGE_SIZE;
-        }
-        if (maxResults < 0 || maxResults > TAG_PAGE_SIZE) {
-            throw new AwsException("InvalidRequestException",
-                    "MaxResults must be between 0 and " + TAG_PAGE_SIZE + ".", 400);
-        }
-        return maxResults;
+        return maxResults == null || maxResults == 0 ? TAG_PAGE_SIZE : maxResults;
     }
 
     /**

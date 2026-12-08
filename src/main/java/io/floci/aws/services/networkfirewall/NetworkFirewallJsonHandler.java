@@ -59,15 +59,19 @@ public class NetworkFirewallJsonHandler {
                     textOrNull(request, "ResourceArn"), request.get("Tags"), region));
             case "UntagResource" -> ok(service.untagResource(
                     textOrNull(request, "ResourceArn"), request.get("TagKeys"), region));
-            case "ListTagsForResource" -> ok(service.listTagsForResource(
-                    textOrNull(request, "ResourceArn"),
-                    Pagination.parseMaxResults(request, "MaxResults", "InvalidRequestException"),
-                    Pagination.parseNextToken(request, "NextToken", "InvalidRequestException"), region));
+            case "ListTagsForResource" -> ok(listTags(request, region));
             default -> Response.status(400)
                     .entity(new AwsErrorResponse("UnknownOperationException",
                             "Unknown operation: NetworkFirewall_20201112." + action))
                     .build();
         };
+    }
+
+    private JsonNode listTags(JsonNode request, String region) {
+        NetworkFirewallRequestShapes.checkListTagsForResource(request);
+        return service.listTagsForResource(textOrNull(request, "ResourceArn"),
+                Pagination.parseMaxResults(request, "MaxResults", "InvalidRequestException"),
+                Pagination.parseNextToken(request, "NextToken", "InvalidRequestException"), region);
     }
 
     private static Response ok(JsonNode entity) {

@@ -1191,15 +1191,33 @@ class NetworkFirewallIntegrationTest {
     }
 
     @Test
-    void listTagsResources_withMaxResultsOutsideTheModeledRange_isRefused() {
+    void listTagsResources_withMaxResultsOutsideTheModeledRange_isAValidationError() {
         String arn = ruleGroupWithTags("tag-page-size-rg", 5);
-        for (int maxResults : new int[] {-1, 101}) {
-            call("ListTagsForResource",
-                    "{\"ResourceArn\":\"" + arn + "\",\"MaxResults\":" + maxResults + "}")
-                .statusCode(400).body("__type", equalTo("InvalidRequestException"));
-        }
+        call("ListTagsForResource", "{\"ResourceArn\":\"" + arn + "\",\"MaxResults\":101}")
+            .statusCode(400)
+            .body("__type", equalTo("com.amazon.coral.validate#ValidationException"))
+            .body("message", equalTo("1 validation error detected: Value at 'maxResults' failed to "
+                    + "satisfy constraint: Member must have value less than or equal to 100"));
+        call("ListTagsForResource", "{\"ResourceArn\":\"" + arn + "\",\"MaxResults\":-1}")
+            .statusCode(400)
+            .body("__type", equalTo("com.amazon.coral.validate#ValidationException"))
+            .body("message", equalTo("1 validation error detected: Value at 'maxResults' failed to "
+                    + "satisfy constraint: Member must have value greater than or equal to 0"));
         call("ListTagsForResource", "{\"ResourceArn\":\"" + arn + "\",\"MaxResults\":100}")
             .statusCode(200).body("Tags.size()", equalTo(5));
+    }
+
+    @Test
+    void listTagsResources_withMaxResultsOutsideTheModeledRangeOnAnUnknownArn_isStillAValidationError() {
+        // AWS validates the request before the operation runs, so the page size is refused even for an
+        // ARN whose tags the service could never find.
+        call("ListTagsForResource", "{\"ResourceArn\":\"arn:aws:network-firewall:us-east-1:"
+                + "723679240095:stateful-rulegroup/no-such-rg\",\"MaxResults\":101}")
+            .statusCode(400)
+            .body("__type", equalTo("com.amazon.coral.validate#ValidationException"));
+        call("ListTagsForResource", "{\"ResourceArn\":\"arn:aws:network-firewall:us-east-1:"
+                + "723679240095:stateful-rulegroup/no-such-rg\"}")
+            .statusCode(400).body("__type", equalTo("ResourceNotFoundException"));
     }
 
     @Test
@@ -1211,6 +1229,8 @@ class NetworkFirewallIntegrationTest {
         call("ListTagsForResource", "{\"ResourceArn\":\"" + other + "\",\"MaxResults\":2,"
                 + "\"NextToken\":\"" + token + "\"}")
             .statusCode(400).body("__type", equalTo("InvalidRequestException"));
+        // AWS's PaginationToken alphabet excludes the '-' and '_' this listing's base64url cursors use,
+        // so the shape only carries its lengths and a well-sized junk token reaches the pager.
         call("ListTagsForResource", "{\"ResourceArn\":\"" + arn + "\",\"MaxResults\":2,"
                 + "\"NextToken\":\"not-a-token\"}")
             .statusCode(400).body("__type", equalTo("InvalidRequestException"));
@@ -1244,15 +1264,24 @@ class NetworkFirewallIntegrationTest {
     }
 
     @Test
-    void listTagsResources_withAnEmptyOrOverlongToken_isRefused() {
+    void listTagsResources_withAnEmptyOrOverlongToken_isAValidationError() {
         String arn = ruleGroupWithTags("tag-token-length-rg", 5);
         call("ListTagsForResource", "{\"ResourceArn\":\"" + arn + "\",\"NextToken\":\"\"}")
+            .statusCode(400)
+            .body("__type", equalTo("com.amazon.coral.validate#ValidationException"))
+            .body("message", equalTo("1 validation error detected: Value at 'nextToken' failed to "
+                    + "satisfy constraint: Member must have length greater than or equal to 1"));
+        call("ListTagsForResource", "{\"ResourceArn\":\"" + arn + "\",\"NextToken\":\""
+                + "t".repeat(4097) + "\"}")
+            .statusCode(400)
+            .body("__type", equalTo("com.amazon.coral.validate#ValidationException"))
+            .body("message", equalTo("1 validation error detected: Value at 'nextToken' failed to "
+                    + "satisfy constraint: Member must have length less than or equal to 4096"));
+        // A token inside the modeled lengths but not one this listing minted is the operation's own
+        // refusal, which is the code this action documents for an unsupported value.
+        call("ListTagsForResource", "{\"ResourceArn\":\"" + arn + "\",\"NextToken\":\""
+                + "t".repeat(4096) + "\"}")
             .statusCode(400).body("__type", equalTo("InvalidRequestException"));
-        for (int length : new int[] {4096, 4097}) {
-            call("ListTagsForResource", "{\"ResourceArn\":\"" + arn + "\",\"NextToken\":\""
-                    + "t".repeat(length) + "\"}")
-                .statusCode(400).body("__type", equalTo("InvalidRequestException"));
-        }
         call("ListTagsForResource", "{\"ResourceArn\":\"" + arn + "\"}")
             .statusCode(200).body("Tags.size()", equalTo(5));
     }

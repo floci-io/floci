@@ -1,0 +1,28 @@
+{
+  "_source": {
+    "generator": "tools/aws/regen_network_firewall_shapes.py",
+    "botocore": "botocore 1.44.14 (installed package)"
+  },
+  "operations": {
+    "ListTagsForResource": "ListTagsForResourceRequest"
+  },
+  "shapes": {
+    "ListTagsForResourceRequest": {
+      "type": "structure",
+      "members": {
+        "NextToken": "PaginationToken",
+        "MaxResults": "TagsPaginationMaxResults"
+      }
+    },
+    "PaginationToken": {
+      "type": "string",
+      "min": 1,
+      "max": 4096
+    },
+    "TagsPaginationMaxResults": {
+      "type": "integer",
+      "min": 0,
+      "max": 100
+    }
+  }
+}
