@@ -59,6 +59,8 @@ public final class RequestResources {
     /** An ARN without its leading {@code arn:<partition>:<service>:}, its Region optional: {@code 123456789012:function:f}. */
     private static final Pattern PARTIAL_ARN = Pattern.compile("(?:([a-z]{2}(?:-[a-z0-9]+)+-\\d+):)?(\\d{12}):(.+)");
     private static final String WITHOUT_LEADING_SLASH = "WithoutLeadingSlash";
+    /** SSM's service setting, whose id is a path its ARN holds after the type: {@code servicesetting/ssm/...}. */
+    private static final String SERVICE_SETTING = "servicesetting";
     /** A variable whose value the format holds URL-encoded: API Gateway's {@code /tags/${UrlEncodedResourceARN}}. */
     private static final String URL_ENCODED = "UrlEncoded";
     /** The prefix of a variable whose value its service writes into its ARNs encoded ({@link StoredResourceArns#encoded}). */
@@ -1018,6 +1020,7 @@ public final class RequestResources {
             List<String> values = namingNoneWhenNull(form, body, variable.getValue()).stream()
                     .map(value -> variable.getKey().endsWith(WITHOUT_LEADING_SLASH)
                             ? asVariable(variable.getKey(), value)
+                            : SERVICE_SETTING.equals(resource.types().getFirst()) ? withoutLeadingSlash(value)
                             : withoutTypePath(value, resource.types().getFirst()))
                     // A variable named Encoded and the shape its member holds is in the ARN as its service encodes it.
                     .map(value -> !variable.getKey().startsWith(ENCODED) ? value
@@ -1205,8 +1208,11 @@ public final class RequestResources {
         if (!variable.endsWith(WITHOUT_LEADING_SLASH)) {
             return value;
         }
-        String name = value.strip();
-        return name.startsWith("/") ? name.substring(1) : name;
+        return withoutLeadingSlash(value.strip());
+    }
+
+    private static String withoutLeadingSlash(String value) {
+        return value.startsWith("/") ? value.substring(1) : value;
     }
 
     /** The value without a leading {@code /<type>/}, the path a service may return an id of that type under. */
