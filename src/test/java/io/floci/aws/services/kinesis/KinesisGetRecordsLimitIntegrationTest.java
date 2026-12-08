@@ -41,11 +41,18 @@ class KinesisGetRecordsLimitIntegrationTest {
 
     @AfterEach
     void deleteOwnedStreams() {
-        for (String stream : streams) {
-            kinesis.deleteStream(request -> request.streamName(stream));
+        try {
+            for (String stream : streams) {
+                try {
+                    kinesis.deleteStream(request -> request.streamName(stream));
+                } catch (RuntimeException ignored) {
+                    // A stream that will not delete must not strand the streams after it.
+                }
+            }
+        } finally {
+            streams.clear();
+            kinesis.close();
         }
-        streams.clear();
-        kinesis.close();
     }
 
     @Test
