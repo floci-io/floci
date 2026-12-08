@@ -688,11 +688,16 @@ final class RequestResourceMembers {
             List<String> types = operation.getValue().path("types").valueStream().map(JsonNodes::asText).toList();
             actsOn.put(operation.getKey(), types);
             List<Resource> made = new ArrayList<>();
+            // A create checked as an action of another name makes what its own name says, which that action may act
+            // on too: StartAsyncInvoke, checked as bedrock:InvokeModel, makes an async invoke.
+            boolean ownAction = operation.getKey()
+                    .equals(JsonNodes.asText(operation.getValue().path("action"), operation.getKey()));
             for (JsonNode resource : operation.getValue().path("makes")) {
                 if (!resource.isObject() || resource.size() != 2 || !resource.has("type") || !resource.has("fill")
-                        || types.contains(JsonNodes.asText(resource.get("type")))) {
+                        || ownAction && types.contains(JsonNodes.asText(resource.get("type")))) {
                     throw new IllegalStateException(RESOURCE_NAME + " makes " + resource + " for " + operation.getKey()
-                            + ", no type's variables of a create acting on none or on other types alone");
+                            + ", no type's variables of a create acting on none or on other types alone, or checked as"
+                            + " an action of another name");
                 }
                 made.add(resource(operation.getKey(), resource, formats.getOrDefault(namespace, Map.of())));
             }

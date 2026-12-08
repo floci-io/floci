@@ -80,7 +80,10 @@ whose action acts on other types alone, makes the resource of the type it is nam
 every variable of it, a field of a top-level structure included (`makes`): Glue's `CreateConnection` acts on its
 connection type and the catalog, and its tags go on `connection/<ConnectionInput.Name>`. A variable its service
 mints, which no request names, stays open there as in every resource a create makes: EFS's `CreateAccessPoint` acts
-on its file system, and its tags go on `access-point/*`.
+on its file system, and its tags go on `access-point/*`. A create checked as an action of another name makes what
+a create of its own name acting on no type makes, whatever that action acts on, unless it is checked on a resource of
+that type already: Bedrock's `StartAsyncInvoke`, checked as `bedrock:InvokeModel` on the marketplace endpoint, still
+tags `async-invoke/*`, and S3's `CopyObject`, checked as `s3:PutObject` on its object, tags that object.
 
 A type of no variables of its own, the account's one (Glue's `catalog`), is named by every request, so it is no
 alternative to the unnamed type a create makes: `CreateDatabase` is checked on it and on the database its
@@ -3656,9 +3659,17 @@ def entry_for(operation: str, upstream: dict, formats: dict[str, str], models: d
     creates = creates_for(operation, types, formats, members)
     if creates:
         entry["creates"] = creates
+    # What a create checked as an action of another name makes is told by its own name, not by that action, which may
+    # act on that very type: StartAsyncInvoke, checked as bedrock:InvokeModel, still makes the async invoke its tags go
+    # on. One checked on a resource of that type already tags it there (CopyObject, as s3:PutObject on its object).
+    borrowed = upstream["action"] != operation
     makes = without_passed_roles(with_recorded_mints(makes_for(
-        operation, types, formats, members, arn_members, path_labels(models, operation.split(":", 1)[1]),
-        alias_members(models, operation.split(":", 1)[1]), models), operation), operation)
+        operation, [] if borrowed else types, formats, members, arn_members,
+        path_labels(models, operation.split(":", 1)[1]), alias_members(models, operation.split(":", 1)[1]), models),
+        operation), operation)
+    if borrowed:
+        checked = {kind for resource in resources for kind in [resource.get("type"), *resource.get("types", [])]}
+        makes = [made for made in makes if made["type"] not in checked]
     if makes:
         entry["makes"] = makes
     named = _named(resources) | _named(creates) | _named(makes)
@@ -6246,9 +6257,10 @@ def validate(document: dict) -> list[str]:
         for created in entry.get("creates", []) if isinstance(entry.get("creates", []), list) else [None]:
             problems += _created_problems(operation, created, set(types), formats.get(namespace, {}))
         for made in entry.get("makes", []) if isinstance(entry.get("makes", []), list) else [None]:
-            if not isinstance(made, dict) or set(made) != {"type", "fill"} or made.get("type") in types:
+            if not isinstance(made, dict) or set(made) != {"type", "fill"} \
+                    or made.get("type") in types and entry.get("action") == operation:
                 problems.append(f"{operation} makes {made!r}, which is no type's variables of a create acting on "
-                                "none or on other types alone")
+                                "none or on other types alone, or checked as an action of another name")
             else:
                 problems += _resource_problems(operation, made, {made["type"]}, formats.get(namespace, {}))
         targets = entry.get("targets")

@@ -652,6 +652,11 @@ class RequestResourceMembersTest {
         assertEquals(List.of("thing"), parseUnchecked("{\"namespaces\":{\"a\":[]}," + kinds
                 + ",\"operations\":{\"a:Op\":{\"types\":[\"kind\"],\"resources\":[]," + makes + "}}}")
                 .makes().get("a:Op").getFirst().types());
+        // And a create checked as an action of another name acting on that type (Bedrock's StartAsyncInvoke, as
+        // bedrock:InvokeModel, which acts on async invokes): what it makes is told by its own name.
+        assertEquals(List.of("thing"), parseUnchecked("{\"namespaces\":{\"a\":[]}," + formats
+                + ",\"operations\":{\"a:Op\":{\"action\":\"a:Other\",\"types\":[\"thing\"],\"resources\":[]," + makes
+                + "}}}").makes().get("a:Op").getFirst().types());
         for (String bad : List.of("\"types\":[\"thing\"],\"resources\":[]," + makes, "\"types\":[],\"resources\":[],"
                 + "\"makes\":[{\"type\":\"thing\",\"fill\":{},\"made\":true}]", "\"types\":[],\"resources\":[],"
                 + "\"makes\":[{\"types\":[\"thing\"],\"arn\":\"ThingArn\"}]")) {

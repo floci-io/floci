@@ -217,6 +217,34 @@ def test_a_built_document_with_what_a_create_makes_a_default_and_a_maps_ids_vali
     assert len(r.validate(document)) == 2
 
 
+def test_a_create_checked_as_an_action_of_another_name_makes_what_its_own_name_says(isolated):
+    # Bedrock's StartAsyncInvoke is checked as bedrock:InvokeModel, which acts on async invokes among other types: its
+    # tags still go on the async invoke it makes, its minted id open, as for a create whose own action acts on none.
+    formats = {"async-invoke": "arn:${Partition}:svc:${Region}:${Account}:async-invoke/${ResourceId}",
+               "endpoint": "arn:${Partition}:svc:${Region}:${Account}:endpoint/all-access"}
+    models = {"svc": model({"StartAsyncInvoke": {"modelId": "String", "tags": "Strings"}})}
+    upstream = {"action": "svc:InvokeModel", "types": ["async-invoke", "endpoint"]}
+    entry = r.entry_for("svc:StartAsyncInvoke", upstream, formats, models)
+    assert entry["action"] == "svc:InvokeModel" and without_apis(entry["resources"]) == [{"type": "endpoint", "fill": {}}]
+    assert entry["makes"] == [{"type": "async-invoke", "fill": {}}]
+    # Checked as an action of its own name acting on that type, it is checked on it and makes nothing this way.
+    assert "makes" not in r.entry_for("svc:StartAsyncInvoke", {**upstream, "action": "svc:StartAsyncInvoke"},
+                                      formats, models)
+    # One checked on a resource of the type it makes tags it there: S3's CopyObject, as s3:PutObject on its object.
+    copied = r.entry_for("svc:CopyThing", {"action": "svc:PutThing", "types": ["thing"]}, FORMATS,
+                         {"svc": model({"CopyThing": {"ThingName": "String", "Tags": "Strings"}})})
+    assert without_apis(copied["resources"]) == [{"type": "thing", "fill": {"ThingName": "ThingName"}}]
+    assert "makes" not in copied
+    # The file may say so of the one checked as another name's action alone.
+    document = good_document()
+    document["arnFormats"]["svc"].update(formats)
+    document["operations"]["svc:StartAsyncInvoke"] = {**upstream, "resources": [],
+                                                      "makes": [{"type": "async-invoke", "fill": {}}]}
+    assert r.validate(document) == []
+    document["operations"]["svc:StartAsyncInvoke"]["action"] = "svc:StartAsyncInvoke"
+    assert len(r.validate(document)) == 1
+
+
 def test_types_named_only_through_the_same_members_are_alternatives():
     # A classic load balancer's name fills its whole ARN, not an application one's id: the classic one is kept.
     assert r.resources_for("svc:DeleteLoadBalancer", ["lb", "lb/app/"], FORMATS, members("LoadBalancerName")) == [
