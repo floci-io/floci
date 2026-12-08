@@ -46,6 +46,7 @@ class CloudFormationCloudFrontDistributionIntegrationTest {
 
     private static final String CACHING_DISABLED = "4135ea2d-6df8-44a3-9df3-4b5a84be39ad";
     private static final String CACHING_OPTIMIZED = "658327ea-f89d-4fab-a63d-7e88639e58f6";
+    private static final String ALL_VIEWER_EXCEPT_HOST_HEADER = "b689b0a8-53d0-40ab-baf2-68738e2966ac";
     private static final String CFN_AUTH =
             "AWS4-HMAC-SHA256 Credential=test/20260205/us-east-1/cloudformation/aws4_request";
 
@@ -439,30 +440,13 @@ class CloudFormationCloudFrontDistributionIntegrationTest {
                 "AllowedMethods": ["GET", "HEAD", "OPTIONS", "PUT", "PATCH", "POST", "DELETE"],
                 "CachedMethods": ["GET", "HEAD"],
                 "Compress": true,
-                "CachePolicyId": "4135ea2d-6df8-44a3-9df3-4b5a84be39ad",
-                "OriginRequestPolicyId": "b689b0a8-53d0-40ab-baf2-68738e2966ac"
-                """;
-        String template = """
-                {
-                  "Resources": {
-                    "Dist": {
-                      "Type": "AWS::CloudFront::Distribution",
-                      "Properties": {
-                        "DistributionConfig": {
-                          "Enabled": true,
-                          "Origins": [{
-                            "Id": "origin",
-                            "DomainName": "origin.example.com",
-                            "CustomOriginConfig": {"OriginProtocolPolicy": "https-only"}
-                          }],
-                          "DefaultCacheBehavior": {%s},
-                          "CacheBehaviors": [{"PathPattern": "/uploads/*", %s}]
-                        }
-                      }
-                    }
-                  }
-                }
-                """.formatted(behavior, behavior);
+                "CachePolicyId": "%s",
+                "OriginRequestPolicyId": "%s"
+                """.formatted(CACHING_DISABLED, ALL_VIEWER_EXCEPT_HOST_HEADER);
+        String template = distributionStack("""
+                "DefaultCacheBehavior": {%s},
+                "CacheBehaviors": [{"PathPattern": "/uploads/*", %s}]
+                """.formatted(behavior, behavior));
 
         CfnRequests.deploy("CreateStack", stackName, template, CFN_AUTH, "CREATE_COMPLETE");
         String distributionId = CfnRequests.physicalId(stackName, "Dist", CFN_AUTH);
@@ -475,8 +459,8 @@ class CloudFormationCloudFrontDistributionIntegrationTest {
                 .statusCode(200)
                 .extract().xmlPath();
             String prefix = "DistributionConfig." + path + ".";
-            assertEquals("4135ea2d-6df8-44a3-9df3-4b5a84be39ad", config.getString(prefix + "CachePolicyId"));
-            assertEquals("b689b0a8-53d0-40ab-baf2-68738e2966ac", config.getString(prefix + "OriginRequestPolicyId"));
+            assertEquals(CACHING_DISABLED, config.getString(prefix + "CachePolicyId"));
+            assertEquals(ALL_VIEWER_EXCEPT_HOST_HEADER, config.getString(prefix + "OriginRequestPolicyId"));
             assertEquals("true", config.getString(prefix + "Compress"));
             assertEquals(List.of("GET", "HEAD", "OPTIONS", "PUT", "PATCH", "POST", "DELETE"),
                     config.getList(prefix + "AllowedMethods.Items.Method"));
@@ -507,31 +491,10 @@ class CloudFormationCloudFrontDistributionIntegrationTest {
     }
 
     private static String behaviorTemplate(String cachePolicyId, String allowedMethods) {
-        return """
-                {
-                  "Resources": {
-                    "Dist": {
-                      "Type": "AWS::CloudFront::Distribution",
-                      "Properties": {
-                        "DistributionConfig": {
-                          "Enabled": true,
-                          "Origins": [{
-                            "Id": "origin",
-                            "DomainName": "origin.example.com",
-                            "CustomOriginConfig": {"OriginProtocolPolicy": "https-only"}
-                          }],
-                          "DefaultCacheBehavior": {
-                            "TargetOriginId": "origin",
-                            "ViewerProtocolPolicy": "allow-all",
-                            "AllowedMethods": %s,
-                            "CachePolicyId": "%s"
-                          }
-                        }
-                      }
-                    }
-                  }
-                }
-                """.formatted(allowedMethods, cachePolicyId);
+        return distributionStack("""
+                "DefaultCacheBehavior": {"TargetOriginId": "origin", "ViewerProtocolPolicy": "allow-all",
+                  "AllowedMethods": %s, "CachePolicyId": "%s"}
+                """.formatted(allowedMethods, cachePolicyId));
     }
 
     @Test
@@ -554,51 +517,47 @@ class CloudFormationCloudFrontDistributionIntegrationTest {
                 lambdaOnOrdered, "The Lambda function association must include a LambdaFunctionARN.");
         for (Map.Entry<String, String> c : cases.entrySet()) {
             String stackName = "cfn-cloudfront-edge-assoc-" + Long.toString(System.nanoTime(), 36);
-            String template = """
-                    {
-                      "Resources": {
-                        "Dist": {
-                          "Type": "AWS::CloudFront::Distribution",
-                          "Properties": {
-                            "DistributionConfig": {
-                              "Enabled": true,
-                              "Origins": [{
-                                "Id": "origin",
-                                "DomainName": "origin.example.com",
-                                "CustomOriginConfig": {"OriginProtocolPolicy": "https-only"}
-                              }],
-                              %s
-                            }
-                          }
-                        }
-                      }
-                    }
-                    """.formatted(c.getKey());
-
-            CfnRequests.deploy("CreateStack", stackName, template, CFN_AUTH, "ROLLBACK_COMPLETE");
+            CfnRequests.deploy("CreateStack", stackName, distributionStack(c.getKey()), CFN_AUTH,
+                    "ROLLBACK_COMPLETE");
 
             assertThat(CfnStackWaits.failedResourceReason(stackName, CFN_AUTH), containsString(c.getValue()));
         }
     }
 
     private static String aliasedDistribution(String aliases) {
+        return distributionResource("""
+                "Aliases": %s,
+                "DefaultCacheBehavior": {"TargetOriginId": "origin", "ViewerProtocolPolicy": "allow-all"}
+                """.formatted(aliases));
+    }
+
+    /** A template whose only resource, {@code Dist}, is {@link #distributionResource} around {@code members}. */
+    private static String distributionStack(String members) {
+        return "{\"Resources\": {\"Dist\": " + distributionResource(members) + "}}";
+    }
+
+    /**
+     * An enabled distribution resource in front of one custom origin, {@code origin.example.com} with the
+     * id {@code origin}, with {@code members} added to its {@code DistributionConfig}: the cache behaviors
+     * and whatever else the test varies.
+     */
+    private static String distributionResource(String members) {
         return """
                 {
                   "Type": "AWS::CloudFront::Distribution",
                   "Properties": {
                     "DistributionConfig": {
                       "Enabled": true,
-                      "Aliases": %s,
                       "Origins": [{
                         "Id": "origin",
                         "DomainName": "origin.example.com",
                         "CustomOriginConfig": {"OriginProtocolPolicy": "https-only"}
                       }],
-                      "DefaultCacheBehavior": {"TargetOriginId": "origin", "ViewerProtocolPolicy": "allow-all"}
+                      %s
                     }
                   }
                 }
-                """.formatted(aliases);
+                """.formatted(members);
     }
 
     private KeyGroup createKeyGroup(String name, String publicKeyId) {
