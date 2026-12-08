@@ -4,6 +4,7 @@ import io.floci.aws.core.common.AwsException;
 import io.floci.aws.services.acm.AcmService;
 import io.floci.aws.services.acm.CertificateGenerator;
 import io.floci.aws.services.acm.model.KeyAlgorithm;
+import io.floci.aws.services.cloudfront.CloudFrontPresignedS3Fixtures;
 import io.floci.aws.services.cloudfront.CloudFrontService;
 import io.floci.aws.services.cloudfront.model.DefaultCacheBehavior;
 import io.floci.aws.services.cloudfront.model.Distribution;
@@ -17,6 +18,7 @@ import io.quarkus.test.junit.QuarkusTest;
 import io.restassured.path.xml.XmlPath;
 import jakarta.inject.Inject;
 import org.junit.jupiter.api.Test;
+import software.amazon.awssdk.awscore.presigner.PresignedRequest;
 
 import java.nio.charset.StandardCharsets;
 import java.security.KeyPairGenerator;
@@ -47,6 +49,9 @@ class CloudFormationCloudFrontDistributionIntegrationTest {
     private static final String CACHING_DISABLED = "4135ea2d-6df8-44a3-9df3-4b5a84be39ad";
     private static final String CACHING_OPTIMIZED = "658327ea-f89d-4fab-a63d-7e88639e58f6";
     private static final String ALL_VIEWER_EXCEPT_HOST_HEADER = "b689b0a8-53d0-40ab-baf2-68738e2966ac";
+    private static final String EXAMPLE_ORIGIN = """
+            {"Id": "origin", "DomainName": "origin.example.com",
+             "CustomOriginConfig": {"OriginProtocolPolicy": "https-only"}}""";
     private static final String CFN_AUTH =
             "AWS4-HMAC-SHA256 Credential=test/20260205/us-east-1/cloudformation/aws4_request";
 
@@ -498,6 +503,43 @@ class CloudFormationCloudFrontDistributionIntegrationTest {
     }
 
     @Test
+    void presignedUploadThroughAStackDefinedDistributionLandsInTheBucket() {
+        // The behavior's AllowedMethods reach serving: without them the distribution allows GET and HEAD only.
+        String bucket = CloudFrontPresignedS3Fixtures.bucket("stack");
+        String stackName = "cfn-" + bucket;
+        s3Service.createBucket(bucket, CloudFrontPresignedS3Fixtures.REGION);
+        String origin = """
+                {"Id": "uploads", "DomainName": "%s.s3.%s.amazonaws.com",
+                 "S3OriginConfig": {"OriginAccessIdentity": ""}}
+                """.formatted(bucket, CloudFrontPresignedS3Fixtures.REGION);
+        String template = distributionStack(origin, """
+                "DefaultCacheBehavior": {"TargetOriginId": "uploads", "ViewerProtocolPolicy": "allow-all",
+                  "AllowedMethods": ["GET", "HEAD", "OPTIONS", "PUT", "PATCH", "POST", "DELETE"],
+                  "CachedMethods": ["GET", "HEAD"],
+                  "CachePolicyId": "%s", "OriginRequestPolicyId": "%s"}
+                """.formatted(CACHING_DISABLED, ALL_VIEWER_EXCEPT_HOST_HEADER));
+        CfnRequests.deploy("CreateStack", stackName, template, CFN_AUTH, "CREATE_COMPLETE");
+        Distribution distribution = cloudFrontService.getDistribution(
+                CfnRequests.physicalId(stackName, "Dist", CFN_AUTH));
+        byte[] body = ("upload-" + bucket).getBytes(StandardCharsets.UTF_8);
+        PresignedRequest presigned = CloudFrontPresignedS3Fixtures.presignPut(bucket, "uploads/a.png", body.length);
+
+        CloudFrontPresignedS3Fixtures.toDistribution(distribution, presigned)
+            .contentType(CloudFrontPresignedS3Fixtures.CONTENT_TYPE)
+            .body(body)
+        .when()
+            .put(CloudFrontPresignedS3Fixtures.pathAndQuery(presigned))
+        .then()
+            .statusCode(200);
+        given()
+        .when()
+            .get("/" + bucket + "/uploads/a.png")
+        .then()
+            .statusCode(200)
+            .body(equalTo("upload-" + bucket));
+    }
+
+    @Test
     void edgeAssociationsTheApiRefusesAreRefusedOnBothBehaviorKinds() {
         // The API parser refuses these as it reads the XML; a stack's distribution reaches only the
         // service's check, so both behavior kinds are covered here.
@@ -533,7 +575,12 @@ class CloudFormationCloudFrontDistributionIntegrationTest {
 
     /** A template whose only resource, {@code Dist}, is {@link #distributionResource} around {@code members}. */
     private static String distributionStack(String members) {
-        return "{\"Resources\": {\"Dist\": " + distributionResource(members) + "}}";
+        return distributionStack(EXAMPLE_ORIGIN, members);
+    }
+
+    /** A template whose only resource, {@code Dist}, is a distribution in front of {@code origin}. */
+    private static String distributionStack(String origin, String members) {
+        return "{\"Resources\": {\"Dist\": " + distributionResource(origin, members) + "}}";
     }
 
     /**
@@ -542,22 +589,23 @@ class CloudFormationCloudFrontDistributionIntegrationTest {
      * and whatever else the test varies.
      */
     private static String distributionResource(String members) {
+        return distributionResource(EXAMPLE_ORIGIN, members);
+    }
+
+    /** An enabled distribution resource whose only origin is {@code origin}, with {@code members} added. */
+    private static String distributionResource(String origin, String members) {
         return """
                 {
                   "Type": "AWS::CloudFront::Distribution",
                   "Properties": {
                     "DistributionConfig": {
                       "Enabled": true,
-                      "Origins": [{
-                        "Id": "origin",
-                        "DomainName": "origin.example.com",
-                        "CustomOriginConfig": {"OriginProtocolPolicy": "https-only"}
-                      }],
+                      "Origins": [%s],
                       %s
                     }
                   }
                 }
-                """.formatted(members);
+                """.formatted(origin, members);
     }
 
     private KeyGroup createKeyGroup(String name, String publicKeyId) {
