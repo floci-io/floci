@@ -1414,7 +1414,6 @@ public class NativeDynamoDbJsonHandler {
                     "Invalid KeyConditionExpression: The expression can not be empty;", 400);
         }
         requireNonEmptyExpression(filterExpr, "FilterExpression");
-        requireNonEmptyExpression(projectionExpression, "ProjectionExpression");
 
         DynamoDbExpressionSize.checkRead(keyConditionExpr, "KeyConditionExpression");
         DynamoDbExpressionSize.checkRead(filterExpr, "FilterExpression");
@@ -1430,6 +1429,7 @@ public class NativeDynamoDbJsonHandler {
         // through to "Query condition missed key schema element" instead of the real cause.
         ExpressionEvaluator.validateSemantics(keyConditionExpr, "KeyConditionExpression", exprAttrNames, exprAttrValues);
         DynamoDbAccessPathValidator.validateKeyConditionAttributes(keyConditionExpr, exprAttrNames);
+        requireNonEmptyExpression(projectionExpression, "ProjectionExpression");
         ProjectionEvaluator.validateExpression(projectionExpression, exprAttrNames);
 
         if (select != null && !VALID_SELECT.contains(select)) {
@@ -1576,7 +1576,6 @@ public class NativeDynamoDbJsonHandler {
         requireReadableFilterValues(scanFilter);
 
         requireNonEmptyExpression(filterExpr, "FilterExpression");
-        requireNonEmptyExpression(projectionExpressionScan, "ProjectionExpression");
         DynamoDbExpressionSize.checkReadWithSize(filterExpr, "FilterExpression");
         DynamoDbExpressionSize.checkRead(projectionExpressionScan, "ProjectionExpression");
         DynamoDbAttributeValueValidator.requireValueNestingWithinLimit(exprAttrValues, false);
@@ -1584,6 +1583,7 @@ public class NativeDynamoDbJsonHandler {
         ExpressionEvaluator.validateSyntax(filterExpr, "FilterExpression");
         // DynamoDB reports filter errors before projection errors.
         ExpressionEvaluator.validateSemantics(filterExpr, "FilterExpression", exprAttrNames, exprAttrValues);
+        requireNonEmptyExpression(projectionExpressionScan, "ProjectionExpression");
         ProjectionEvaluator.validateExpression(projectionExpressionScan, exprAttrNames);
 
         // Reject ExpressionAttributeNames/Values entries not referenced by any expression (AWS parity, #2893)

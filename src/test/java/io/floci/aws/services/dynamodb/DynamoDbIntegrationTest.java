@@ -6127,18 +6127,19 @@ given()
             """)
     void readsRefuseAnEmptyFilterOrProjectionExpression(String operation, String body, String message) {
         createOnDemandTableForGsiUpdates("EmptyReadExpressionTable");
-
-        given()
-            .header("X-Amz-Target", "DynamoDB_20120810." + operation)
-            .contentType(DYNAMODB_CONTENT_TYPE)
-            .body(body)
-        .when().post("/")
-        .then()
-            .statusCode(400)
-            .body("__type", containsString("ValidationException"))
-            .body("message", equalTo(message));
-
-        deleteTable("EmptyReadExpressionTable");
+        try {
+            given()
+                .header("X-Amz-Target", "DynamoDB_20120810." + operation)
+                .contentType(DYNAMODB_CONTENT_TYPE)
+                .body(body)
+            .when().post("/")
+            .then()
+                .statusCode(400)
+                .body("__type", containsString("ValidationException"))
+                .body("message", equalTo(message));
+        } finally {
+            deleteTable("EmptyReadExpressionTable");
+        }
     }
 
     @ParameterizedTest
