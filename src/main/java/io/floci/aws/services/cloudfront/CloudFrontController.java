@@ -7,7 +7,9 @@ import io.floci.aws.core.common.XmlParser;
 import io.floci.aws.services.cloudfront.model.*;
 import jakarta.inject.Inject;
 import jakarta.ws.rs.*;
+import jakarta.ws.rs.core.Context;
 import jakarta.ws.rs.core.Response;
+import jakarta.ws.rs.core.UriInfo;
 import org.jboss.logging.Logger;
 
 import javax.xml.stream.XMLStreamConstants;
@@ -1281,7 +1283,7 @@ public class CloudFrontController {
     public Response createFunction(String body) {
         try {
             CloudFrontFunction fn = parseFunction(body);
-            fn = service.createFunction(fn);
+            fn = service.createFunction(fn, parseTags(body));
             String xml = xmlFunctionResponse(fn);
             return Response.created(URI.create("/2020-05-31/function/" + fn.getName()))
                     .type(XML)
@@ -2012,10 +2014,12 @@ public class CloudFrontController {
 
     @POST
     @Path("/streaming-distribution")
-    public Response createStreamingDistribution(String body) {
+    public Response createStreamingDistribution(@Context UriInfo uriInfo, String body) {
         try {
             StreamingDistribution sd = parseStreamingDistribution(body);
-            sd = service.createStreamingDistribution(sd);
+            Map<String, String> tags = uriInfo.getQueryParameters().containsKey("WithTags")
+                    ? parseTags(body) : Map.of();
+            sd = service.createStreamingDistribution(sd, tags);
             String xml = xmlStreamingDistributionResponse(sd);
             return Response.created(URI.create("/2020-05-31/streaming-distribution/" + sd.getId()))
                     .type(XML)

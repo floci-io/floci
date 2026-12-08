@@ -1,10 +1,14 @@
 package io.floci.aws.services.cloudfront;
 
+import io.floci.aws.core.storage.StorageFactory;
 import io.floci.aws.services.cloudfront.model.Distribution;
+import io.floci.aws.services.cloudfront.model.StreamingDistribution;
+import io.floci.aws.testing.AwsTestClients;
 import io.floci.aws.testing.SignedIamEnforcementProfile;
 import io.floci.aws.testing.SignedIamUsers;
 import io.floci.aws.testing.SignedRestRequests;
 import io.floci.aws.testutil.AwsRequestSigner;
+import io.floci.core.storage.StorageBackend;
 import io.quarkus.test.common.http.TestHTTPResource;
 import io.quarkus.test.junit.QuarkusTest;
 import io.quarkus.test.junit.TestProfile;
@@ -14,6 +18,12 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
+import software.amazon.awssdk.core.SdkBytes;
+import software.amazon.awssdk.regions.Region;
+import software.amazon.awssdk.services.cloudfront.CloudFrontClient;
+import software.amazon.awssdk.services.cloudfront.model.CreateFunctionResponse;
+import software.amazon.awssdk.services.cloudfront.model.Tag;
+import tools.jackson.core.type.TypeReference;
 
 import java.net.URI;
 import java.net.URLEncoder;
@@ -57,8 +67,104 @@ class CloudFrontIamIntegrationTest {
     @Inject
     CloudFrontService service;
 
+    @Inject
+    StorageFactory storageFactory;
+
     @TestHTTPResource("/")
     URI endpoint;
+
+    @Test
+    void sdkFunctionCreateRetainsTagsRequiredByItsGrant() throws Exception {
+        String name = "tagged-function-" + UUID.randomUUID();
+        String policy = """
+                {"Version":"2012-10-17","Statement":[
+                  {"Effect":"Allow","Action":["cloudfront:CreateFunction","cloudfront:TagResource"],
+                   "Resource":"*","Condition":{"StringEquals":{"aws:RequestTag/team":"blue"}}}
+                ]}
+                """;
+        try (SignedIamUsers.User user = SignedIamUsers.createUser(endpoint, "cf-fn-tags-", "access", policy);
+             CloudFrontClient client = AwsTestClients.create(CloudFrontClient.builder(), user.accessKeyId(),
+                     user.secretAccessKey(), Region.US_EAST_1, endpoint)) {
+            CreateFunctionResponse created = client.createFunction(request -> request.name(name)
+                    .functionCode(SdkBytes.fromUtf8String("function handler(event) { return event.request; }"))
+                    .functionConfig(config -> config.comment("tag admission").runtime("cloudfront-js-2.0"))
+                    .tags(tags -> tags.items(Tag.builder().key("team").value("blue").build(),
+                            Tag.builder().key("optional").build())));
+            String arn = created.functionSummary().functionMetadata().functionARN();
+            assertEquals(Map.of("team", "blue", "optional", ""), service.listTagsForResource(arn));
+            send(admin, "GET", API + "/tagging?Resource=" + URLEncoder.encode(arn, StandardCharsets.UTF_8), null)
+                    .then().statusCode(200).body(containsString("<Key>team</Key>"),
+                            containsString("<Value>blue</Value>"), containsString("<Key>optional</Key>"));
+        } finally {
+            Response stored = send(admin, "GET", API + "/function/" + name + "/describe", null);
+            if (stored.statusCode() == 200) {
+                send(admin, "DELETE", API + "/function/" + name, null,
+                        Map.of("if-match", stored.header("ETag"))).then().statusCode(204);
+            }
+            send(admin, "GET", API + "/function/" + name + "/describe", null).then().statusCode(404);
+            assertEquals(Map.of(), service.listTagsForResource(service.functionArn(name)));
+        }
+    }
+
+    @ParameterizedTest
+    @CsvSource({"true,false", "true,true", "false,false"})
+    void streamingCreateRetainsRequiredTagsOrRejectsBeforeMutation(boolean tagged, boolean deny) throws Exception {
+        String reference = "streaming-tags-" + UUID.randomUUID();
+        StorageBackend<String, StreamingDistribution> store = storageFactory.create("cloudfront",
+                "cloudfront-streaming-distributions.json",
+                new TypeReference<Map<String, StreamingDistribution>>() {});
+        String statement = """
+                {"Effect":"%s","Action":"cloudfront:CreateStreamingDistributionWithTags","Resource":"*",
+                 "Condition":{"StringEquals":{"aws:RequestTag/team":"blue"}}}
+                """;
+        String policy = "{\"Version\":\"2012-10-17\",\"Statement\":[" + statement.formatted("Allow")
+                + (deny ? "," + statement.formatted("Deny") : "") + "]}";
+        if (!tagged) {
+            policy = """
+                    {"Version":"2012-10-17","Statement":[
+                      {"Effect":"Allow","Action":"cloudfront:CreateStreamingDistribution","Resource":"*"}
+                    ]}
+                    """;
+        }
+        String body = "<StreamingDistributionConfigWithTags><StreamingDistributionConfig><CallerReference>"
+                + reference + "</CallerReference><Comment>tag admission</Comment><Enabled>false</Enabled>"
+                + "<S3Origin><DomainName>example.com</DomainName><OriginAccessIdentity/></S3Origin>"
+                + "</StreamingDistributionConfig><Tags><Items><Tag><Key>team</Key><Value>blue</Value></Tag>"
+                + "<Tag><Key>optional</Key></Tag></Items></Tags></StreamingDistributionConfigWithTags>";
+        try (SignedIamUsers.User user = SignedIamUsers.createUser(endpoint, "cf-stream-tags-", "access", policy)) {
+            Response response = send(user.signer("cloudfront"), "POST", API + "/streaming-distribution" + (tagged ? "?WithTags" : ""), body);
+            response.then().statusCode(deny ? 403 : 201);
+            if (deny) {
+                denied(response, "cloudfront:CreateStreamingDistributionWithTags");
+                assertEquals(0, store.scan(key -> true).stream()
+                        .filter(item -> reference.equals(item.getCallerReference())).count());
+            } else {
+                String arn = response.xmlPath().getString("StreamingDistribution.ARN");
+                Map<String, String> expected = tagged ? Map.of("team", "blue", "optional", "") : Map.of();
+                assertEquals(expected, service.listTagsForResource(arn));
+                Response readback = send(admin, "GET", API + "/tagging?Resource="
+                        + URLEncoder.encode(arn, StandardCharsets.UTF_8), null);
+                readback.then().statusCode(200);
+                if (tagged) {
+                    readback.then().body(containsString("<Key>team</Key>"),
+                            containsString("<Value>blue</Value>"), containsString("<Key>optional</Key>"));
+                } else {
+                    readback.then().body(not(containsString("<Tag>")));
+                }
+            }
+        } finally {
+            for (StreamingDistribution stored
+                    : store.scan(key -> true)) {
+                if (reference.equals(stored.getCallerReference())) {
+                    send(admin, "DELETE", API + "/streaming-distribution/" + stored.getId(), null,
+                            Map.of("if-match", stored.getEtag())).then().statusCode(204);
+                    send(admin, "GET", API + "/streaming-distribution/" + stored.getId(), null)
+                            .then().statusCode(404);
+                    assertEquals(Map.of(), service.listTagsForResource(stored.getArn()));
+                }
+            }
+        }
+    }
 
     @ParameterizedTest
     @CsvSource({"Tag,false", "Tag,true", "Untag,false", "Untag,true"})

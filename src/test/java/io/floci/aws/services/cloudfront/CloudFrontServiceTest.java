@@ -389,6 +389,33 @@ class CloudFrontServiceTest {
         assertEquals(Map.of(), lookup.storedTags(arn));
     }
 
+    @Test
+    void functionCreateReplacesStaleTagsAndDuplicateCreatePreservesThem() {
+        CloudFrontService service = serviceWithDomainSuffix(DEFAULT_DOMAIN_SUFFIX);
+        String arn = service.functionArn("create-tags");
+        service.tagResource(arn, Map.of("stale", "old"));
+        Map<String, String> submitted = new LinkedHashMap<>(Map.of("team", "blue"));
+        CloudFrontFunction created = service.createFunction(function("create-tags"), submitted);
+        submitted.put("team", "mutated");
+        assertEquals(Map.of("team", "blue"), service.listTagsForResource(arn));
+        assertThrows(AwsException.class,
+                () -> service.createFunction(function("create-tags"), Map.of("team", "rejected")));
+        assertEquals(Map.of("team", "blue"), keyValueStoresOnTheSameFiles().storedTags(arn));
+        service.deleteFunction(created.getName(), created.getEtag());
+        assertEquals(Map.of(), service.listTagsForResource(arn));
+    }
+
+    @Test
+    void streamingCreateCopiesTagsAndDeletionRemovesThem() {
+        CloudFrontService service = serviceWithDomainSuffix(DEFAULT_DOMAIN_SUFFIX);
+        Map<String, String> submitted = new LinkedHashMap<>(Map.of("team", "blue"));
+        StreamingDistribution created = service.createStreamingDistribution(new StreamingDistribution(), submitted);
+        submitted.put("team", "mutated");
+        assertEquals(Map.of("team", "blue"), keyValueStoresOnTheSameFiles().storedTags(created.getArn()));
+        service.deleteStreamingDistribution(created.getId(), created.getEtag());
+        assertEquals(Map.of(), service.listTagsForResource(created.getArn()));
+    }
+
     /** A key value store service on the same per-file stores as the service {@link #serviceWithDomainSuffix} built. */
     private CloudFrontKeyValueStoreService keyValueStoresOnTheSameFiles() {
         StorageFactory sameFiles = Mockito.mock(StorageFactory.class);
