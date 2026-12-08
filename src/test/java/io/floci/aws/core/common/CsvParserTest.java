@@ -2,6 +2,7 @@ package io.floci.aws.core.common;
 
 import org.junit.jupiter.api.Test;
 
+import java.util.Arrays;
 import java.util.List;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -95,5 +96,20 @@ class CsvParserTest {
     @Test
     void parseLineReturnsOneEmptyFieldForAnEmptyLine() {
         assertEquals(List.of(""), CsvParser.parseLine(""));
+    }
+
+    @Test
+    void parseLineWithNullsReadsAnUnquotedEmptyFieldAsNull() {
+        assertEquals(Arrays.asList(null, "", "a", null), CsvParser.parseLineWithNulls(",\"\",a,"));
+    }
+
+    @Test
+    void parseLineWithNullsReadsAnEmptyLineAsOneNull() {
+        assertEquals(Arrays.asList((String) null), CsvParser.parseLineWithNulls(""));
+    }
+
+    @Test
+    void parseLineWithNullsKeepsQuotedFieldsAndInnerQuotes() {
+        assertEquals(List.of("b,c", "x\"y", ""), CsvParser.parseLineWithNulls("\"b,c\",\"x\"\"y\",\"\""));
     }
 }

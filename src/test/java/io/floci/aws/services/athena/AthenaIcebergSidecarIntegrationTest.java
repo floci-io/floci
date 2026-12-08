@@ -1,15 +1,11 @@
 package io.floci.aws.services.athena;
 
 import io.floci.aws.core.common.AwsException;
-import io.floci.aws.core.common.IamEnforcementFilter;
 import io.floci.aws.core.common.JacksonConfig;
-import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.RequestScopes;
-import io.floci.aws.core.storage.StorageFactory;
 import io.floci.aws.services.athena.model.QueryExecution;
 import io.floci.aws.services.athena.model.QueryExecutionContext;
 import io.floci.aws.services.athena.model.QueryExecutionState;
-import io.floci.aws.services.athena.model.ResultConfiguration;
 import io.floci.aws.services.floci.duck.FlociDuckClient;
 import io.floci.aws.services.glue.GlueCatalogService;
 import io.floci.aws.services.glue.GlueService;
@@ -24,7 +20,6 @@ import io.floci.aws.services.s3tables.model.TableBucket;
 import io.floci.aws.testing.SidecarContainersProfile;
 import io.quarkus.test.junit.QuarkusTest;
 import io.quarkus.test.junit.TestProfile;
-import io.vertx.core.Vertx;
 import jakarta.inject.Inject;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeAll;
@@ -39,13 +34,14 @@ import java.util.List;
 import java.util.Map;
 import java.util.TreeMap;
 
+import static io.floci.aws.services.athena.AthenaSidecarQueryRunner.ACCOUNT;
+import static io.floci.aws.services.athena.AthenaSidecarQueryRunner.REGION;
 import static org.awaitility.Awaitility.await;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.junit.jupiter.api.Assertions.fail;
-import static org.mockito.Mockito.mock;
 
 /**
  * Athena's Iceberg statements run end to end through the real floci-duck sidecar: {@code CREATE TABLE} makes a Glue
@@ -57,11 +53,8 @@ import static org.mockito.Mockito.mock;
 @TestProfile(SidecarContainersProfile.class)
 class AthenaIcebergSidecarIntegrationTest {
 
-    private static final String ACCOUNT = "000000000000";
-    private static final String REGION = "us-east-1";
-
     @Inject
-    StorageFactory storageFactory;
+    AthenaSidecarQueryRunner athena;
 
     @Inject
     FlociDuckClient duck;
@@ -73,13 +66,7 @@ class AthenaIcebergSidecarIntegrationTest {
     S3Service s3;
 
     @Inject
-    Vertx vertx;
-
-    @Inject
     GlueViewDdlBuilder ddlBuilder;
-
-    @Inject
-    RegionResolver regionResolver;
 
     @Inject
     AthenaIcebergStatements icebergStatements;
@@ -93,7 +80,6 @@ class AthenaIcebergSidecarIntegrationTest {
     @Inject
     GlueCatalogService catalogs;
 
-    private AthenaService athena;
     private String bucket;
     private String database;
 
@@ -104,12 +90,8 @@ class AthenaIcebergSidecarIntegrationTest {
 
     @BeforeEach
     void createDatabase() {
-        athena = new AthenaService(storageFactory, duck, glue, s3, AthenaTestConfigs.realQueries(), vertx, ddlBuilder, regionResolver,
-                icebergStatements, mock(IamEnforcementFilter.class));
-        long suffix = System.nanoTime();
-        bucket = "athena-iceberg-" + suffix;
-        database = "lake_" + suffix;
-        s3.createBucket(bucket, REGION);
+        bucket = athena.createBucket("athena-iceberg");
+        database = "lake_" + System.nanoTime();
         Database lake = new Database(database);
         lake.setLocationUri("s3://" + bucket + "/lake");
         RequestScopes.runAs(ACCOUNT, REGION, () -> glue.createDatabase(lake));
@@ -123,8 +105,7 @@ class AthenaIcebergSidecarIntegrationTest {
             }
             glue.deleteDatabase(database);
         });
-        TableLocation.of("s3://" + bucket + "/").forEachObject(s3, object -> s3.deleteObject(bucket, object.getKey()));
-        s3.deleteBucket(bucket);
+        athena.deleteBucket();
     }
 
     @Test
@@ -293,12 +274,7 @@ class AthenaIcebergSidecarIntegrationTest {
         QueryExecutionContext context = new QueryExecutionContext();
         context.setCatalog(catalogName);
         context.setDatabase(contextDatabase);
-        String id = RequestScopes.callAs(ACCOUNT, REGION, () -> athena.startQueryExecution(sql, "primary", context,
-                new ResultConfiguration("s3://" + bucket + "/results/"), parameters));
-        return await().atMost(Duration.ofSeconds(60)).pollInterval(Duration.ofMillis(100))
-                .until(() -> RequestScopes.callAs(ACCOUNT, REGION, () -> athena.getQueryExecution(REGION, id)),
-                        found -> found.getStatus().getState() != QueryExecutionState.RUNNING
-                                && found.getStatus().getState() != QueryExecutionState.QUEUED);
+        return athena.execute(sql, context, parameters);
     }
 
     /** The rows of {@code sql} read in an S3 Tables context catalog, through the attachment Athena gives a query. */
