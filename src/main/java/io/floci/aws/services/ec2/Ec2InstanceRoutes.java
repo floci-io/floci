@@ -16,6 +16,7 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicLong;
 import java.util.function.BooleanSupplier;
 
 /**
@@ -59,10 +60,19 @@ final class Ec2InstanceRoutes implements VpcRouteTableListener, Ec2ContainerMana
     private final Set<String> warnedUnderEnforcement = ConcurrentHashMap.newKeySet();
     /**
      * The routes each running instance's namespace holds from Floci: those its last program that succeeded, since the
-     * namespace came up, reported it set. A program forgets them before it runs; a stop, a termination or a reboot
-     * forgets them too, as the namespace that held them is gone.
+     * namespace came up, reported it set, with the namespace they were set in. A program forgets them before it runs.
      */
-    private final Map<String, List<VpcRoutes.Entry>> programmed = new ConcurrentHashMap<>();
+    private final Map<String, Programmed> programmed = new ConcurrentHashMap<>();
+    /**
+     * The namespace each instance runs in now, numbered from {@link #namespaceNumbers}: a stop, a termination or a
+     * reboot numbers it again, so a program that ran in the namespace before, even one whose result comes back after,
+     * counts for none.
+     */
+    private final Map<String, Long> namespaces = new ConcurrentHashMap<>();
+    private final AtomicLong namespaceNumbers = new AtomicLong();
+
+    /** The routes a program reported it set in the namespace numbered {@code namespace}. */
+    private record Programmed(long namespace, List<VpcRoutes.Entry> routes) {}
     /** Started by the first update, so a service that never has one starts no thread. */
     private ExecutorService updates;
     private boolean closed;
@@ -89,11 +99,11 @@ final class Ec2InstanceRoutes implements VpcRouteTableListener, Ec2ContainerMana
     /** Programs the other instances of {@code instance}'s VPC, which no longer route through it. */
     @Override
     public void namespaceGone(Instance instance) {
-        if (instance.getInstanceId() != null) {
-            programmed.remove(instance.getInstanceId());
-        }
+        newNamespace(instance);
         if (instance.getState() != null && "terminated".equals(instance.getState().getName())) {
             locks.remove(instance.getInstanceId());
+            namespaces.remove(instance.getInstanceId());
+            programmed.remove(instance.getInstanceId());
             warnedUnderEnforcement.removeIf(key -> key.startsWith(instance.getInstanceId() + " "));
         }
         if (!enabled.getAsBoolean() || instance.getInstanceId() == null) {
@@ -105,9 +115,19 @@ final class Ec2InstanceRoutes implements VpcRouteTableListener, Ec2ContainerMana
     /** Forgets the routes {@code instance}'s namespace held, as its container restarts into a new one. */
     @Override
     public void namespaceRestarting(Instance instance) {
+        newNamespace(instance);
+    }
+
+    /** Numbers {@code instance}'s namespace again, as the one it ran in is gone, and forgets its routes. */
+    private void newNamespace(Instance instance) {
         if (instance.getInstanceId() != null) {
+            namespaces.put(instance.getInstanceId(), namespaceNumbers.incrementAndGet());
             programmed.remove(instance.getInstanceId());
         }
+    }
+
+    private long namespaceOf(String instanceId) {
+        return namespaces.computeIfAbsent(instanceId, id -> namespaceNumbers.incrementAndGet());
     }
 
     /**
@@ -135,6 +155,7 @@ final class Ec2InstanceRoutes implements VpcRouteTableListener, Ec2ContainerMana
     void clear() {
         routedVpcs.clear();
         programmed.clear();
+        namespaces.clear();
         warnedUnderEnforcement.clear();
     }
 
@@ -227,6 +248,7 @@ final class Ec2InstanceRoutes implements VpcRouteTableListener, Ec2ContainerMana
             }
             // Until this run reports what it set, the namespace holds none of Floci's routes it can be sure of.
             programmed.remove(instanceId);
+            long namespace = namespaceOf(instanceId);
             List<VpcRoutes.Entry> routes;
             try {
                 routes = RequestScopes.callAs(instance.getOwnerId(), instance.getRegion(), () -> routesOf(instance));
@@ -258,7 +280,7 @@ final class Ec2InstanceRoutes implements VpcRouteTableListener, Ec2ContainerMana
                 return;
             }
             String raw = result.get().stdout() + "\n" + result.get().stderr();
-            programmed.put(instanceId, VpcRoutes.setBy(routes, raw));
+            programmed.put(instanceId, new Programmed(namespace, VpcRoutes.setBy(routes, raw)));
             String output = VpcRoutes.unsetReports(raw);
             if (!output.isEmpty()) {
                 // A destination with a route that isn't Floci's (the guest's, or a connected subnet's) is left as is.
@@ -278,7 +300,10 @@ final class Ec2InstanceRoutes implements VpcRouteTableListener, Ec2ContainerMana
                 || !"running".equals(instance.getState().getName())) {
             return Optional.empty();
         }
-        return Optional.of(programmed.getOrDefault(instance.getInstanceId(), List.of()));
+        Programmed last = programmed.get(instance.getInstanceId());
+        Long namespace = namespaces.get(instance.getInstanceId());
+        return Optional.of(last != null && namespace != null && last.namespace() == namespace
+                ? last.routes() : List.of());
     }
 
     /**

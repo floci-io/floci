@@ -125,6 +125,25 @@ class Ec2InstanceRoutesTest {
         assertEquals(Optional.of(List.of()), routes.programmedRoutesOf(app));
     }
 
+    /**
+     * A program whose run the reboot overtakes (its script finished in the namespace that then went, its result back
+     * after the reboot was told) counts for none: the namespace it set routes in is gone.
+     */
+    @Test
+    void aProgramOvertakenByARebootCountsForNone() {
+        subnetTable.getRoutes().add(route("10.99.0.0/16", "i-router"));
+        when(containers.runInNetworkNamespace(eq(app), anyString(), anyInt())).thenAnswer(call -> {
+            routes.namespaceRestarting(app);
+            return Optional.of(new ContainerExec.Result(0, "set the route to 10.99.0.0/16", "", false));
+        });
+
+        routes.namespaceReady(app, false);
+
+        assertEquals(Optional.of(List.of()), routes.programmedRoutesOf(app));
+        programReporting(new ContainerExec.Result(0, "set the route to 10.99.0.0/16", "", false));
+        assertEquals(Optional.of(throughRouter), routes.programmedRoutesOf(app), "programmed in the new namespace");
+    }
+
     /** Programs {@link #app}'s namespace, its run answering {@code result}. */
     private void programReporting(ContainerExec.Result result) {
         when(containers.runInNetworkNamespace(eq(app), anyString(), anyInt())).thenReturn(Optional.of(result));
