@@ -12,6 +12,7 @@ import java.time.Instant;
 import java.time.temporal.ChronoUnit;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
+import java.util.Collection;
 import java.util.Comparator;
 import java.util.HashMap;
 import java.util.HashSet;
@@ -22,6 +23,7 @@ import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.function.BiFunction;
+import java.util.function.Function;
 import java.util.function.Supplier;
 
 /**
@@ -77,6 +79,35 @@ final class DynamoDbPointInTimeRecovery {
 
     void clear() {
         changesByTable.clear();
+    }
+
+    /**
+     * Gives each change the current key of its item, for a log stored under keys without the hash prefix.
+     * A change that already has a current key is not in the map and stays, so it is safe at each start.
+     */
+    void rekey(String scopedKey, Collection<String> liveItemKeys, Function<JsonNode, String> keyOf) {
+        Changes changes = changesByTable.get(scopedKey);
+        if (changes == null) {
+            return;
+        }
+        synchronized (changes) {
+            Map<String, String> currentKeys = new HashMap<>();
+            for (String itemKey : liveItemKeys) {
+                currentKeys.put(itemKey.substring(DynamoDbKeyHash.HEX_LENGTH), itemKey);
+            }
+            for (PointInTimeChange change : changes.list) {
+                if (change.getOldItem() != null) {
+                    String itemKey = keyOf.apply(change.getOldItem());
+                    currentKeys.put(itemKey.substring(DynamoDbKeyHash.HEX_LENGTH), itemKey);
+                }
+            }
+            for (PointInTimeChange change : changes.list) {
+                String currentKey = currentKeys.get(change.getItemKey());
+                if (currentKey != null) {
+                    change.setItemKey(currentKey);
+                }
+            }
+        }
     }
 
     /** Call after point-in-time recovery of the table is turned off, so no writer records again. */

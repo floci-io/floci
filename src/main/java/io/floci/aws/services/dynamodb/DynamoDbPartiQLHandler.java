@@ -99,7 +99,7 @@ class DynamoDbPartiQLHandler {
             requireOrderByShape(stmt, accessPath, keys);
         }
         JsonNode cursor = decodeNextToken(ctx.nextToken(), ctx.tokenBinding());
-        Page page = keys.readsNamedPartitions()
+        Page page = keys.readsByKey()
                 ? readKeyReads(stmt, table, accessPath, keys, cursor, ctx.limit(), region)
                 : readScan(stmt, table, accessPath, cursor, ctx.limit(), region);
         List<JsonNode> items = page.items();
@@ -198,10 +198,9 @@ class DynamoDbPartiQLHandler {
                               DynamoDbPartiQLKeyPlan keys, JsonNode cursor, Integer limit, String region) {
         List<DynamoDbPartiQLKeyPlan.KeyRead> reads = new ArrayList<>();
         AwsException refusal = null;
-        boolean readsByKey = keys.readsByKey();
         for (DynamoDbPartiQLKeyPlan.KeyRead candidate : keys.keyReads(stmt.orderBy())) {
             try {
-                requireReadAccepted(stmt, candidate, accessPath, table, readsByKey);
+                requireReadAccepted(stmt, candidate, accessPath, table);
                 reads.add(candidate);
             } catch (AwsException e) {
                 refusal = e;
@@ -245,12 +244,9 @@ class DynamoDbPartiQLHandler {
     }
 
     private static void requireReadAccepted(Stmt.Select stmt, DynamoDbPartiQLKeyPlan.KeyRead read,
-                                            DynamoDbAccessPath accessPath, TableDefinition table,
-                                            boolean readsByKey) {
-        if (readsByKey) {
-            requireFilterWithoutKeys(read, accessPath);
-            requireFilterAttributesProjected(read, accessPath, table);
-        }
+                                            DynamoDbAccessPath accessPath, TableDefinition table) {
+        requireFilterWithoutKeys(read, accessPath);
+        requireFilterAttributesProjected(read, accessPath, table);
         requireColumnsProjected(stmt, accessPath, table);
     }
 

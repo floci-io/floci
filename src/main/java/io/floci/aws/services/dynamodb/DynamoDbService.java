@@ -81,7 +81,6 @@ import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
 import java.util.TreeMap;
-import java.util.TreeSet;
 import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionException;
@@ -91,10 +90,9 @@ import java.util.concurrent.Executor;
 import java.util.concurrent.locks.ReentrantLock;
 import java.util.function.Consumer;
 import java.util.function.Function;
-import java.util.function.Predicate;
 import java.util.function.Supplier;
-import java.util.function.ToIntFunction;
 import java.util.stream.Collectors;
+import java.util.stream.IntStream;
 import java.util.zip.GZIPInputStream;
 import java.util.zip.GZIPOutputStream;
 
@@ -356,7 +354,9 @@ public class DynamoDbService {
         this.objectMapper = objectMapper != null ? objectMapper : JacksonConfig.jsonMapper();
         this.vectorIndexAllocationSeconds = vectorIndexAllocationSeconds;
         this.vectorIndexBackfillSeconds = vectorIndexBackfillSeconds;
-        loadPersistedItems();
+        Map<String, TableDefinition> persistedTables = persistedTablesByScopedKey();
+        loadPersistedItems(persistedTables);
+        rekeyPointInTimeChanges(persistedTables);
         recoverInterruptedJobs();
     }
 
@@ -382,9 +382,16 @@ public class DynamoDbService {
         }
     }
 
-    private void loadPersistedItems() {
+    private void rekeyPointInTimeChanges(Map<String, TableDefinition> persistedTables) {
+        persistedTables.forEach((scopedKey, table) -> {
+            ConcurrentSkipListMap<String, JsonNode> items = itemsByTable.get(scopedKey);
+            pointInTimeRecovery.rekey(scopedKey, items == null ? Set.of() : items.keySet(),
+                    oldItem -> buildItemKeyFromNode(oldItem, table.getPartitionKeyName(), table.getSortKeyName()));
+        });
+    }
+
+    private void loadPersistedItems(Map<String, TableDefinition> persistedTables) {
         if (itemStore == null) return;
-        Map<String, TableDefinition> persistedTables = persistedTablesByScopedKey();
         // No request scope at startup, so itemStore.keys() would only see the default account.
         // scanAllAccountsRaw() returns every account's items already in the "accountId/
         // region::tableName" key format itemsByTable expects.
@@ -1713,8 +1720,7 @@ public class DynamoDbService {
         List<JsonNode> partition = new ArrayList<>();
 
         if (keyConditions != null) {
-            String partitionKeyValue = extractComparisonValue(keyConditions.get(pkName));
-            for (JsonNode item : queryCandidates(items, accessPath, partitionKeyValue)) {
+            for (JsonNode item : queryCandidates(items, accessPath, comparisonAttribute(keyConditions.get(pkName)))) {
                 boolean partitionKeyMatches = pkNames.stream().allMatch(name -> item.has(name)
                         && matchesAttributeValue(item.get(name), extractComparisonValue(keyConditions.get(name))));
                 if (!partitionKeyMatches) continue;
@@ -1743,23 +1749,9 @@ public class DynamoDbService {
                     .toList();
         }
 
-        // Order by the full (possibly composite) sort key, comparing each attribute in key-schema
-        // order (floci-io/floci#1675). On an index, items whose index keys tie follow the hash of
-        // their table key, and the table key itself settles a tie of that hash.
-        List<String> orderKeyNames = new ArrayList<>(sortKeyNames);
-        if (accessPath.isIndex()) {
-            orderKeyNames.add(table.getPartitionKeyName());
-            if (table.getSortKeyName() != null) {
-                orderKeyNames.add(table.getSortKeyName());
-            }
-        }
-        Comparator<JsonNode> sortKeyOrder = (a, b) -> compareKeyAttributes(a, b, sortKeyNames);
-        Comparator<JsonNode> keyOrder = accessPath.isIndex()
-                ? sortKeyOrder.thenComparing(DynamoDbKeyHash.indexTieOrder(table, accessPath))
-                        .thenComparing((a, b) -> compareKeyAttributes(a, b, orderKeyNames))
-                : sortKeyOrder;
+        Comparator<JsonNode> keyOrder = itemOrder(table, accessPath);
         int direction = Boolean.FALSE.equals(scanIndexForward) ? -1 : 1;
-        if (!orderKeyNames.isEmpty()) {
+        if (accessPath.isIndex() || !sortKeyNames.isEmpty()) {
             results = new ArrayList<>(results);
             results.sort((a, b) -> direction * keyOrder.compare(a, b));
         }
@@ -1795,7 +1787,7 @@ public class DynamoDbService {
                             () -> keyRangeInclusiveEnd(accessPath, keyConditions, keyConditionExpression,
                                     exprAttrNames, expressionAttrValues, direction > 0));
             if (!rangeEnded) {
-                lastEvaluatedKey = buildKeyNode(table, last, pkName, sortKeyNames, indexName != null);
+                lastEvaluatedKey = buildKeyNode(table, last, accessPath);
             }
             evaluatedItems = new ArrayList<>(evaluatedItems.subList(0, included));
         }
@@ -1814,6 +1806,24 @@ public class DynamoDbService {
         LOG.tracev("Query on {0}: returned={1} scanned={2}",
                 canonicalTableName, evaluatedItems.size(), scannedCount);
         return new QueryResult(evaluatedItems, scannedCount, billedBytes, lastEvaluatedKey, scannedItems, accSize);
+    }
+
+    // Order by the full (possibly composite) sort key, comparing each attribute in key-schema
+    // order (floci-io/floci#1675). On an index, items whose index keys tie follow the hash of
+    // their table key, and the table key itself settles a tie of that hash.
+    private static Comparator<JsonNode> itemOrder(TableDefinition table, DynamoDbAccessPath accessPath) {
+        List<String> sortKeyNames = accessPath.sortKeyNames();
+        Comparator<JsonNode> sortKeyOrder = (a, b) -> compareKeyAttributes(a, b, sortKeyNames);
+        if (!accessPath.isIndex()) {
+            return sortKeyOrder;
+        }
+        List<String> orderKeyNames = new ArrayList<>(sortKeyNames);
+        orderKeyNames.add(table.getPartitionKeyName());
+        if (table.getSortKeyName() != null) {
+            orderKeyNames.add(table.getSortKeyName());
+        }
+        return sortKeyOrder.thenComparing(DynamoDbKeyHash.indexTieOrder(table, accessPath))
+                .thenComparing((a, b) -> compareKeyAttributes(a, b, orderKeyNames));
     }
 
     public ScanResult scan(String tableName, String filterExpression,
@@ -1852,71 +1862,55 @@ public class DynamoDbService {
         DynamoDbAccessPath accessPath = DynamoDbAccessPath.resolve(table, indexName);
         int partitions = DynamoDbKeyHash.partitionCount(table);
         boolean segmented = segment != null && totalSegments != null && totalSegments > 1;
+        int segmentIndex = segmented ? segment : 0;
+        int segmentCount = segmented ? totalSegments : 1;
+        String segmentStart = DynamoDbKeyHash.rangeStart(segmentIndex, segmentCount);
+        String segmentEnd = DynamoDbKeyHash.rangeEnd(segmentIndex, segmentCount);
+        String startHash = exclusiveStartKey == null
+                ? segmentStart : DynamoDbKeyHash.hex(exclusiveStartKey, accessPath.partitionKeyNames());
+        if (startHash.compareTo(segmentStart) < 0 || segmentEnd.compareTo(startHash) < 0) {
+            throw new AwsException("ValidationException",
+                    "The provided starting key is invalid: Invalid ExclusiveStartKey. "
+                    + "Please use ExclusiveStartKey with correct Segment. TotalSegments: "
+                    + segmentCount + " Segment: " + segmentIndex, 400);
+        }
 
         ConcurrentSkipListMap<String, JsonNode> items = itemsByTable.get(scopedItemsKey(storageKey));
         if (items == null) {
-            return new ScanResult(List.of(), 0, segmented ? List.of(0L) : Collections.nCopies(partitions, 0L),
-                    null, List.of());
+            items = new ConcurrentSkipListMap<>();
         }
 
-        // ConcurrentSkipListMap keeps items sorted by base item key — no sort needed.
-        // Use tailMap for O(log n) pagination instead of O(n) linear search.
-        String pkName = table.getPartitionKeyName();
-        String skName = table.getSortKeyName();
-
-        // When scanning a secondary index, the LastEvaluatedKey must carry the index key
-        // attributes in addition to the base table key. Cursor navigation still uses the
-        // (unique) base table key, which is a total order even when index sort keys tie.
-        boolean indexScan = accessPath.isIndex();
-        String lekPkName = pkName;
-        String lekSkName = skName;
-        if (indexScan) {
-            lekPkName = accessPath.partitionKeyName();
-            lekSkName = accessPath.sortKeyName();
-        }
-        String indexPkName = lekPkName;
-        String indexSkName = lekSkName;
-        Predicate<JsonNode> inIndex = item -> !indexScan || (hasNonNullAttribute(item, indexPkName)
-                && (indexSkName == null || hasNonNullAttribute(item, indexSkName)));
-        ToIntFunction<JsonNode> partitionOf = DynamoDbKeyHash.partitionLocator(
-                accessPath.isGlobalSecondaryIndex() ? accessPath.partitionKeyNames() : List.of(pkName), partitions);
-        Map<Integer, Long> bytesByPartition = new TreeMap<>();
-
-        Collection<JsonNode> source = exclusiveStartKey != null
-                ? items.tailMap(buildItemKeyFromNode(exclusiveStartKey, pkName, skName), false).values()
-                : items.values();
+        Comparator<JsonNode> order = itemOrder(table, accessPath);
+        DynamoDbScanRows rows = new DynamoDbScanRows(items, accessPath, order, segmentStart, segmentEnd,
+                exclusiveStartKey);
+        Map<Integer, Long> bytesByPartition = new HashMap<>();
 
         // Parsed when the first item is evaluated, so a scan that evaluates no item doesn't read it.
         ExpressionEvaluator.Expr filter = null;
         int totalScanned = 0;
         int accSize = 0;
-        long billedBytes = 0;
         List<JsonNode> results = new ArrayList<>();
         List<JsonNode> scannedItems = new ArrayList<>();
         JsonNode lastEvaluatedKey = null;
-        for (JsonNode item : source) {
-            // Sparse index behavior: a scan of a secondary index reads the index
-            // itself, and base-table items missing any index key attribute do not
-            // exist in the index — they are never read, never counted, and can
-            // never anchor a cursor.
-            if (!inIndex.test(item)) {
-                continue;
-            }
-            if (segmented) {
-                JsonNode pkAttr = item.get(lekPkName);
-                if (computeSegment(pkAttr, totalSegments) != segment) {
-                    continue;
-                }
-            }
+        String stoppedHash = null;
+        int firstPartition = DynamoDbKeyHash.rangeOf(startHash, partitions);
+        int currentPartition = firstPartition;
+        String currentPartitionEnd = DynamoDbKeyHash.rangeEnd(currentPartition, partitions);
+        // The rows of a secondary index are the items that hold every index key attribute, so
+        // an item without one is never read, never counted, and can never anchor a cursor.
+        while (rows.hasNext()) {
+            DynamoDbScanRows.Row row = rows.next();
+            JsonNode item = row.item();
             // Scan reads and filters only what the index holds, so non-projected attributes never match.
             JsonNode filtered = indexItem(item, accessPath, table);
             int sz = DynamoDbItemSize.calculateItemSize(filtered);
             accSize += sz;
-            long billed = billedReadSize(item, accessPath, table, sz);
-            billedBytes += billed;
-            if (!segmented) {
-                bytesByPartition.merge(partitionOf.applyAsInt(item), billed, Long::sum);
+            while (currentPartitionEnd.compareTo(row.hash()) < 0) {
+                currentPartition++;
+                currentPartitionEnd = DynamoDbKeyHash.rangeEnd(currentPartition, partitions);
             }
+            bytesByPartition.merge(currentPartition,
+                    billedReadSize(item, accessPath, table, sz), Long::sum);
             totalScanned++;
             scannedItems.add(item);
             if (filterExpression != null && filter == null) {
@@ -1929,50 +1923,34 @@ public class DynamoDbService {
                 results.add(item);
             }
             // Limit caps SCANNED items (those read), not matched items. DynamoDB does
-            // not look ahead when it stops at a boundary: it always surfaces a
-            // cursor, even when the boundary happens to be the last item of the result
-            // set. The client only learns it reached the end when a follow-up request
-            // comes back without a LastEvaluatedKey.
+            // not look ahead when it stops at a boundary: it surfaces a cursor even when
+            // the boundary happens to be the last item of the result set. The client only
+            // learns it reached the end when a follow-up request comes back without a
+            // LastEvaluatedKey. The exception is the last item of a segment while the same
+            // physical partition holds an item past the segment: AWS then returns no cursor.
             if ((limit != null && limit > 0 && totalScanned >= limit) || MAX_RESPONSE_BYTES <= accSize) {
-                lastEvaluatedKey = buildKeyNode(table, item, lekPkName, lekSkName, indexScan);
+                stoppedHash = row.hash();
+                boolean segmentEnded = !rows.hasNext() && segmentIndex < segmentCount - 1
+                        && new DynamoDbScanRows(items, accessPath, order,
+                                DynamoDbKeyHash.rangeStart(segmentIndex + 1, segmentCount),
+                                DynamoDbKeyHash.rangeEnd(DynamoDbKeyHash.rangeOf(stoppedHash, partitions), partitions),
+                                null).hasNext();
+                if (!segmentEnded) {
+                    lastEvaluatedKey = buildKeyNode(table, item, accessPath);
+                }
                 break;
             }
         }
 
         LOG.tracev("Scan on {0}: returned={1} scanned={2}",
                 canonicalTableName, results.size(), totalScanned);
-        List<Long> readBytes = segmented ? List.of(billedBytes)
-                : partitionReads(items.values(), inIndex, partitionOf, partitions, bytesByPartition,
-                        lastEvaluatedKey == null, totalScanned == 0 ? exclusiveStartKey : null);
+        // DynamoDB charges a page for every physical partition from the one that holds its start to the
+        // one that holds its last item, or the last hash of the segment when the page ends it. A
+        // partition without items read costs like 0 bytes.
+        int lastPartition = DynamoDbKeyHash.rangeOf(stoppedHash == null ? segmentEnd : stoppedHash, partitions);
+        List<Long> readBytes = IntStream.rangeClosed(firstPartition, lastPartition)
+                .mapToObj(partition -> bytesByPartition.getOrDefault(partition, 0L)).toList();
         return new ScanResult(results, totalScanned, readBytes, lastEvaluatedKey, scannedItems);
-    }
-
-    // DynamoDB charges a scan page for each partition it reads, at least one 4 KB block each. The
-    // page that ends the scan also reads each partition that holds nothing, and when it finds no
-    // item left it still reads the partition it resumed in.
-    private static List<Long> partitionReads(Collection<JsonNode> allItems, Predicate<JsonNode> inIndex,
-                                             ToIntFunction<JsonNode> partitionOf, int partitions,
-                                             Map<Integer, Long> bytesByPartition, boolean endsScan,
-                                             JsonNode resumedFrom) {
-        Set<Integer> read = new TreeSet<>(bytesByPartition.keySet());
-        if (endsScan) {
-            Set<Integer> holding = new HashSet<>();
-            for (Iterator<JsonNode> each = allItems.iterator(); each.hasNext() && holding.size() < partitions; ) {
-                JsonNode item = each.next();
-                if (inIndex.test(item)) {
-                    holding.add(partitionOf.applyAsInt(item));
-                }
-            }
-            for (int partition = 0; partition < partitions; partition++) {
-                if (!holding.contains(partition)) {
-                    read.add(partition);
-                }
-            }
-            if (resumedFrom != null) {
-                read.add(partitionOf.applyAsInt(resumedFrom));
-            }
-        }
-        return read.stream().map(partition -> bytesByPartition.getOrDefault(partition, 0L)).toList();
     }
 
     // A read served by a KEYS_ONLY or INCLUDE index is sized on the projection the
@@ -4762,7 +4740,7 @@ public class DynamoDbService {
      * Returns true if the item has the given attribute with a non-null DynamoDB value.
      * An attribute is considered null if it is the DynamoDB NULL type ({@code {"NULL": true}}).
      */
-    private static boolean hasNonNullAttribute(JsonNode item, String attrName) {
+    static boolean hasNonNullAttribute(JsonNode item, String attrName) {
         JsonNode attr = item.get(attrName);
         if (attr == null) return false;
         return !attr.has("NULL");
@@ -4939,7 +4917,7 @@ public class DynamoDbService {
         validateKeyAttributeValue(table, pkAttr, pkName, surface);
         validateKeySize(pkAttr, true);
 
-        String pk = encodeKeySegment(extractScalarValue(pkAttr));
+        String pk = DynamoDbKeyHash.hex(item, List.of(pkName)) + encodeKeySegment(extractScalarValue(pkAttr));
         String skName = table.getSortKeyName();
         if (skName != null) {
             JsonNode skAttr = item.get(skName);
@@ -5143,7 +5121,8 @@ public class DynamoDbService {
     private String buildItemKeyFromNode(JsonNode item, String pkName, List<String> skNames) {
         JsonNode pkAttr = item.get(pkName);
         if (pkAttr == null) return "";
-        StringBuilder key = new StringBuilder(encodeKeySegment(extractScalarValue(pkAttr)));
+        StringBuilder key = new StringBuilder(DynamoDbKeyHash.hex(item, List.of(pkName)))
+                .append(encodeKeySegment(extractScalarValue(pkAttr)));
         for (String skName : skNames) {
             JsonNode skAttr = item.get(skName);
             if (skAttr != null) {
@@ -5153,61 +5132,25 @@ public class DynamoDbService {
         return key.toString();
     }
 
-    JsonNode buildKeyNode(TableDefinition table, JsonNode item, String pkName, String skName) {
-        return buildKeyNode(table, item, pkName, skName, false);
-    }
-
-    JsonNode buildKeyNode(TableDefinition table, JsonNode item,
-                          String pkName, String skName, boolean isIndexQuery) {
-        return buildKeyNode(table, item, pkName,
-                skName == null ? List.of() : List.of(skName), isIndexQuery);
-    }
-
-    // Emits a LastEvaluatedKey carrying the partition key plus every sort-key component in
-    // key-schema order (a composite index has more than one), and, for index queries, the base
-    // table key so the cursor uniquely identifies a row. Emitting only the first RANGE attribute
-    // loses composite key identity. See floci-io/floci#1675.
-    JsonNode buildKeyNode(TableDefinition table, JsonNode item,
-                          String pkName, List<String> skNames, boolean isIndexQuery) {
-        ObjectNode keyNode =
-                JsonNodeFactory.instance.objectNode();
-        JsonNode pkAttr = item.get(pkName);
-        if (pkAttr != null) {
-            keyNode.set(pkName, pkAttr);
-        }
-        for (String skName : skNames) {
-            JsonNode skAttr = item.get(skName);
-            if (skAttr != null) {
-                keyNode.set(skName, skAttr);
+    // Emits a LastEvaluatedKey carrying every key attribute of the access path, partition keys first,
+    // and the table key of an index read so the cursor uniquely identifies a row. See floci-io/floci#1675.
+    JsonNode buildKeyNode(TableDefinition table, JsonNode item, DynamoDbAccessPath accessPath) {
+        Set<String> names = new LinkedHashSet<>(accessPath.partitionKeyNames());
+        names.addAll(accessPath.sortKeyNames());
+        if (accessPath.isIndex()) {
+            names.add(table.getPartitionKeyName());
+            if (table.getSortKeyName() != null) {
+                names.add(table.getSortKeyName());
             }
         }
-        if (isIndexQuery) {
-            String tablePk = table.getPartitionKeyName();
-            String tableSk = table.getSortKeyName();
-            if (!tablePk.equals(pkName) && item.get(tablePk) != null) {
-                keyNode.set(tablePk, item.get(tablePk));
-            }
-            if (tableSk != null && !skNames.contains(tableSk) && item.get(tableSk) != null) {
-                keyNode.set(tableSk, item.get(tableSk));
+        ObjectNode keyNode = JsonNodeFactory.instance.objectNode();
+        for (String name : names) {
+            JsonNode attr = item.get(name);
+            if (attr != null) {
+                keyNode.set(name, attr);
             }
         }
         return keyNode;
-    }
-
-    int computeSegment(JsonNode pkAttr, int totalSegments) {
-        if (totalSegments <= 1 || pkAttr == null) {
-            return 0;
-        }
-        String scalar = extractScalarValue(pkAttr);
-        if (scalar == null) {
-            return 0;
-        }
-        byte[] digest = Digests.md5(scalar.getBytes(StandardCharsets.UTF_8));
-        long val = ((long) (digest[0] & 0xFF) << 24)
-                | ((long) (digest[1] & 0xFF) << 16)
-                | ((long) (digest[2] & 0xFF) << 8)
-                | ((long) (digest[3] & 0xFF));
-        return (int) (val % totalSegments);
     }
 
     private String extractScalarValue(JsonNode attrValue) {
@@ -5230,10 +5173,14 @@ public class DynamoDbService {
     }
 
     private String extractComparisonValue(JsonNode condition) {
+        return extractScalarValue(comparisonAttribute(condition));
+    }
+
+    private static JsonNode comparisonAttribute(JsonNode condition) {
         if (condition == null) return null;
         JsonNode attrValueList = condition.get("AttributeValueList");
         if (attrValueList != null && attrValueList.isArray() && !attrValueList.isEmpty()) {
-            return extractScalarValue(attrValueList.get(0));
+            return attrValueList.get(0);
         }
         return null;
     }
@@ -5332,11 +5279,13 @@ public class DynamoDbService {
     }
 
     private Collection<JsonNode> queryCandidates(ConcurrentSkipListMap<String, JsonNode> items,
-                                                DynamoDbAccessPath accessPath, String partitionKeyValue) {
+                                                DynamoDbAccessPath accessPath, JsonNode partitionKeyValue) {
         if (accessPath.isIndex() || partitionKeyValue == null) {
             return items.values();
         }
-        String encodedPk = encodeKeySegment(partitionKeyValue);
+        String pkName = accessPath.partitionKeyName();
+        String encodedPk = DynamoDbKeyHash.hex(JsonNodeFactory.instance.objectNode().set(pkName, partitionKeyValue),
+                List.of(pkName)) + encodeKeySegment(extractScalarValue(partitionKeyValue));
         if (accessPath.sortKeyName() == null) {
             return items.subMap(encodedPk, true, encodedPk, true).values();
         }
@@ -5403,12 +5352,13 @@ public class DynamoDbService {
                                                 List<JsonNode> partition) {
         List<JsonNode> results = new ArrayList<>();
         String partitionKeyName = accessPath.partitionKeyName();
-        String partitionKeyValue = expressionAttrValues != null && partitionKeyValuePlaceholder != null
-                ? extractScalarValue(expressionAttrValues.get(partitionKeyValuePlaceholder))
+        JsonNode partitionKeyAttribute = expressionAttrValues != null && partitionKeyValuePlaceholder != null
+                ? expressionAttrValues.get(partitionKeyValuePlaceholder)
                 : null;
+        String partitionKeyValue = extractScalarValue(partitionKeyAttribute);
         // Parsed when the first candidate is evaluated, so no candidate means no parse.
         ExpressionEvaluator.Expr keyCondition = null;
-        for (JsonNode item : queryCandidates(items, accessPath, partitionKeyValue)) {
+        for (JsonNode item : queryCandidates(items, accessPath, partitionKeyAttribute)) {
             if (partitionKeyValue != null
                     && !matchesAttributeValue(item.get(partitionKeyName), partitionKeyValue)) {
                 continue;

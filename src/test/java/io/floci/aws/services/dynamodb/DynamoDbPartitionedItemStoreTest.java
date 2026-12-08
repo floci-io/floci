@@ -121,6 +121,28 @@ class DynamoDbPartitionedItemStoreTest {
     }
 
     @Test
+    void itemsStoredUnderKeysWithoutAHashAreReadUpdatedAndDeletedAfterALoad() {
+        AccountAwareStorageBackend<Map<String, JsonNode>> itemStore = openItemStore();
+        itemStore.put(REGION + "::Nodes", Map.of(
+                "node-7", item("node-7", "old"),
+                "node-8", item("node-8", "old"),
+                "node-9", item("node-9", "old")));
+        DynamoDbService loaded = new DynamoDbService(tableStore, itemStore, resolver);
+
+        assertEquals("old", value(loaded.getItem("Nodes", key("node-7"), REGION)));
+        loaded.updateItem("Nodes", key("node-8"), null, "SET v = :v", null,
+                mapper.createObjectNode().set(":v", attribute("new")), "NONE", REGION);
+        loaded.deleteItem("Nodes", key("node-9"), REGION);
+
+        assertEquals(2, loaded.scan("Nodes", null, null, null, null, null, null, REGION).items().size());
+        DynamoDbService restarted = restart();
+        assertEquals("old", value(restarted.getItem("Nodes", key("node-7"), REGION)));
+        assertEquals("new", value(restarted.getItem("Nodes", key("node-8"), REGION)));
+        assertNull(restarted.getItem("Nodes", key("node-9"), REGION));
+        assertEquals(2, restarted.scan("Nodes", null, null, null, null, null, null, REGION).items().size());
+    }
+
+    @Test
     void deletingATableRemovesItsFile() throws Exception {
         service.putItem("Nodes", item("node-1", "beat-1"), REGION);
         assertTrue(Files.exists(tableFile("Nodes")));
