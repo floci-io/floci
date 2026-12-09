@@ -138,6 +138,46 @@ class S3MissingObjectListBucketIamEnforcementIntegrationTest {
             .body(containsString("<Code>NoSuchKey</Code>"));
     }
 
+    @Test
+    void aListingGrantScopedToTheBucketsTagsTurnsAMissingKeyIntoNoSuchKey() {
+        // The grant holds through aws:ResourceTag once ABAC is on, as an ordinary listing reads it.
+        String bucket = bucket();
+        given().filter(ROOT).contentType("application/xml")
+                .body("<Tagging><TagSet><Tag><Key>team</Key><Value>blue</Value></Tag></TagSet></Tagging>")
+                .when().put("/" + bucket + "?tagging").then().statusCode(204);
+        given().filter(ROOT).contentType("application/xml")
+                .body("<AbacStatus xmlns=\"http://s3.amazonaws.com/doc/2006-03-01/\"><Status>Enabled</Status>"
+                        + "</AbacStatus>")
+                .when().put("/" + bucket + "?abac").then().statusCode(200);
+        S3RequestSigner caller = user("{\"Effect\":\"Allow\",\"Action\":[\"s3:GetObject\",\"s3:ListBucket\"],"
+                + "\"Resource\":\"*\",\"Condition\":{\"StringEquals\":{\"aws:ResourceTag/team\":\"blue\"}}}");
+
+        given().filter(caller).when().get("/" + bucket + "?list-type=2").then().statusCode(200);
+        given().filter(caller).when().get("/" + bucket + "/missing.txt")
+        .then()
+            .statusCode(404)
+            .body("Error.Code", equalTo("NoSuchKey"));
+    }
+
+    @Test
+    void aBucketPolicyDenyingListBucketInTheRequestsRegionTurnsAMissingKeyIntoAccessDenied() {
+        // The bucket policy is read with the request's global condition keys, aws:RequestedRegion among them.
+        String bucket = bucket();
+        String name = "missing-list-" + UUID.randomUUID().toString().substring(0, 8);
+        S3RequestSigner caller = user(name, READS.formatted(bucket) + "," + LIST.formatted(bucket));
+        given().filter(ROOT).contentType("application/json").body("""
+                {"Version":"2012-10-17","Statement":[{"Effect":"Deny",
+                 "Principal":{"AWS":"arn:aws:iam::000000000000:user/%s"},"Action":"s3:ListBucket",
+                 "Resource":"arn:aws:s3:::%s","Condition":{"StringEquals":{"aws:RequestedRegion":"us-east-1"}}}]}
+                """.formatted(name, bucket))
+                .when().put("/" + bucket + "?policy").then().statusCode(200);
+
+        given().filter(caller).when().get("/" + bucket + "/missing.txt")
+        .then()
+            .statusCode(403)
+            .body("Error.Code", equalTo("AccessDenied"));
+    }
+
     /** A versioned bucket holding {@code present.txt}, and {@code deleted.txt} under a delete marker. */
     private String bucket() {
         String bucket = "missing-list-" + UUID.randomUUID().toString().substring(0, 8);
@@ -156,9 +196,16 @@ class S3MissingObjectListBucketIamEnforcementIntegrationTest {
 
     /** A user of the default account allowed the object reads and writes, and listing when {@code list}. */
     private S3RequestSigner user(String bucket, boolean list) {
-        String name = "missing-list-" + UUID.randomUUID().toString().substring(0, 8);
+        return user(READS.formatted(bucket) + (list ? "," + LIST.formatted(bucket) : ""));
+    }
+
+    private S3RequestSigner user(String statements) {
+        return user("missing-list-" + UUID.randomUUID().toString().substring(0, 8), statements);
+    }
+
+    /** A user of the default account named {@code name}, whose one inline policy holds {@code statements}. */
+    private S3RequestSigner user(String name, String statements) {
         UserCredentials keys = EnforcementFixtures.createUser(cleanup, RestAssured.port, auth("test", "iam"), name);
-        String statements = READS.formatted(bucket) + (list ? "," + LIST.formatted(bucket) : "");
         EnforcementFixtures.putUserPolicy(RestAssured.port, auth("test", "iam"), name, "reads",
                 "{\"Version\":\"2012-10-17\",\"Statement\":[" + statements + "]}");
         return S3RequestSigner.signedAs(keys.accessKeyId(), keys.secretAccessKey());

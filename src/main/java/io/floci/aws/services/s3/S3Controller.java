@@ -5005,17 +5005,11 @@ public class S3Controller {
                 || !s3Service.currentObjectMissing(bucket, key)) {
             return;
         }
+        // IAM resolves the bucket policy and its owner itself, with the request's global condition keys and the
+        // bucket's tags, as it does for an ordinary listing.
         String resource = S3ResourceArns.bucket(s3Service.bucketPartition(bucket), bucket);
-        ResourcePolicyDecision decision = null;
-        String owner = null;
-        if (authorization != null && authorization.signed()) {
-            S3Service.SignedPrincipalResourcePolicyEvaluation evaluation =
-                    s3Service.signedPrincipalResourcePolicyDecision(bucket, "s3:ListBucket", resource, authorization);
-            decision = evaluation.decision();
-            owner = evaluation.resourceOwnerAccountId();
-        }
         try {
-            iamEnforcementFilter.authorizeAdditionalResource(credential, "s3:ListBucket", resource, decision, owner);
+            iamEnforcementFilter.authorizeEntryResource(credential, "s3:ListBucket", resource);
         } catch (AwsException e) {
             if ("AccessDenied".equals(e.getErrorCode())) {
                 throw new AwsException("AccessDenied", "Access Denied", 403);
