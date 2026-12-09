@@ -21,9 +21,9 @@ import software.amazon.awssdk.services.ssm.model.SsmException;
 
 import java.util.List;
 import java.util.UUID;
-import java.util.stream.Collectors;
 
 import static io.floci.aws.testing.EnforcementFixtures.auth;
+import static io.floci.aws.testing.IamTestPolicies.allow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
@@ -48,7 +48,7 @@ class SsmPublicParameterIamEnforcementIntegrationTest {
     @Test
     void scopedAccountLessGrantAllowsPublicGetParameterByNameAndArn() {
         EnforcementFixtures.UserCredentials credentials = user("us-east-1",
-                allowPolicy("ssm:GetParameter", AL2023_ARM64_ARN));
+                allow("\"ssm:GetParameter\"", AL2023_ARM64_ARN));
         try (SsmClient user = AwsTestClients.create(SsmClient.builder(), credentials.accessKeyId(),
                 Region.US_EAST_1)) {
             Parameter byName = user.getParameter(request -> request.name(AL2023_ARM64)).parameter();
@@ -66,7 +66,7 @@ class SsmPublicParameterIamEnforcementIntegrationTest {
 
     @Test
     void scopedAccountLessPathGrantAllowsGetParametersByPathUnderAwsService() {
-        EnforcementFixtures.UserCredentials credentials = user("us-east-1", allowPolicy("ssm:GetParametersByPath",
+        EnforcementFixtures.UserCredentials credentials = user("us-east-1", allow("\"ssm:GetParametersByPath\"",
                 "arn:aws:ssm:us-east-1::parameter/aws/service",
                 "arn:aws:ssm:us-east-1::parameter/aws/service/ami-amazon-linux-latest"));
         try (SsmClient user = AwsTestClients.create(SsmClient.builder(), credentials.accessKeyId(),
@@ -121,7 +121,7 @@ class SsmPublicParameterIamEnforcementIntegrationTest {
     void callerAccountGrantDeniesPublicNameAndCallerAccountArnDoesNotAliasPublicParameter() {
         String callerAccountPublicArn = "arn:aws:ssm:us-east-1:" + ACCOUNT + ":parameter" + AL2023_ARM64;
         EnforcementFixtures.UserCredentials credentials = user("us-east-1",
-                allowPolicy("ssm:GetParameter", callerAccountPublicArn));
+                allow("\"ssm:GetParameter\"", callerAccountPublicArn));
         try (SsmClient user = AwsTestClients.create(SsmClient.builder(), credentials.accessKeyId(),
                 Region.US_EAST_1)) {
             SsmException deniedByName = assertThrows(SsmException.class,
@@ -143,7 +143,7 @@ class SsmPublicParameterIamEnforcementIntegrationTest {
                 root.putParameter(request -> request.name(privateName).type(ParameterType.STRING).value("priv-val"));
 
                 EnforcementFixtures.UserCredentials publicOnly = user("us-east-1",
-                        allowPolicy("ssm:GetParameters", AL2023_ARM64_ARN));
+                        allow("\"ssm:GetParameters\"", AL2023_ARM64_ARN));
                 try (SsmClient user = AwsTestClients.create(SsmClient.builder(), publicOnly.accessKeyId(),
                         Region.US_EAST_1)) {
                     SsmException denied = assertThrows(SsmException.class,
@@ -152,7 +152,7 @@ class SsmPublicParameterIamEnforcementIntegrationTest {
                 }
 
                 EnforcementFixtures.UserCredentials privateOnly = user("us-east-1",
-                        allowPolicy("ssm:GetParameters", privateArn));
+                        allow("\"ssm:GetParameters\"", privateArn));
                 try (SsmClient user = AwsTestClients.create(SsmClient.builder(), privateOnly.accessKeyId(),
                         Region.US_EAST_1)) {
                     SsmException denied = assertThrows(SsmException.class,
@@ -161,7 +161,7 @@ class SsmPublicParameterIamEnforcementIntegrationTest {
                 }
 
                 EnforcementFixtures.UserCredentials both = user("us-east-1",
-                        allowPolicy("ssm:GetParameters", AL2023_ARM64_ARN, privateArn));
+                        allow("\"ssm:GetParameters\"", AL2023_ARM64_ARN, privateArn));
                 try (SsmClient user = AwsTestClients.create(SsmClient.builder(), both.accessKeyId(),
                         Region.US_EAST_1)) {
                     GetParametersResponse response = user.getParameters(request -> request
@@ -183,7 +183,7 @@ class SsmPublicParameterIamEnforcementIntegrationTest {
             try {
                 root.putParameter(request -> request.name(privateName).type(ParameterType.STRING).value("secret"));
                 EnforcementFixtures.UserCredentials credentials = user("us-east-1",
-                        allowPolicy("ssm:GetParameter", emptyAccountPrivateArn));
+                        allow("\"ssm:GetParameter\"", emptyAccountPrivateArn));
                 try (SsmClient user = AwsTestClients.create(SsmClient.builder(), credentials.accessKeyId(),
                         Region.US_EAST_1)) {
                     SsmException notFound = assertThrows(SsmException.class,
@@ -204,7 +204,7 @@ class SsmPublicParameterIamEnforcementIntegrationTest {
     void govCloudPublicParameterAuthorizationUsesAwsUsGovPartitionAccountLessArn() {
         String govArn = "arn:aws-us-gov:ssm:us-gov-west-1::parameter" + AL2023_ARM64;
         EnforcementFixtures.UserCredentials credentials = user("us-gov-west-1",
-                allowPolicy("ssm:GetParameter", govArn));
+                allow("\"ssm:GetParameter\"", govArn));
         try (SsmClient user = AwsTestClients.create(SsmClient.builder(), credentials.accessKeyId(),
                 Region.US_GOV_WEST_1)) {
             Parameter byName = user.getParameter(request -> request.name(AL2023_ARM64)).parameter();
@@ -218,13 +218,13 @@ class SsmPublicParameterIamEnforcementIntegrationTest {
     void retainedParameterUnderAwsServiceUsesAccountOwnedAuthorizationAndNeverLeaksToPublicGrants() {
         String retainedName = "/aws/service/retained-" + UUID.randomUUID();
         String accountLessRetainedArn = "arn:aws:ssm:us-east-1::parameter" + retainedName;
-        List<String> actions = List.of("ssm:GetParameter", "ssm:GetParameters", "ssm:GetParametersByPath");
+        String actions = "[\"ssm:GetParameter\",\"ssm:GetParameters\",\"ssm:GetParametersByPath\"]";
 
         try (SsmLegacyParameterFixture retained = new SsmLegacyParameterFixture(
                 storageFactory, ACCOUNT, "us-east-1", retainedName)) {
-            EnforcementFixtures.UserCredentials publicOnly = user("us-east-1", allowPolicy(actions, List.of(
+            EnforcementFixtures.UserCredentials publicOnly = user("us-east-1", allow(actions,
                     "arn:aws:ssm:us-east-1::parameter/aws/service",
-                    "arn:aws:ssm:us-east-1::parameter/aws/service/*")));
+                    "arn:aws:ssm:us-east-1::parameter/aws/service/*"));
             try (SsmClient user = AwsTestClients.create(SsmClient.builder(), publicOnly.accessKeyId(),
                     Region.US_EAST_1)) {
                 SsmException deniedSingle = assertThrows(SsmException.class,
@@ -258,9 +258,9 @@ class SsmPublicParameterIamEnforcementIntegrationTest {
                         .name(AL2023_ARM64)).parameter().value());
             }
 
-            EnforcementFixtures.UserCredentials accountScoped = user("us-east-1", allowPolicy(actions, List.of(
+            EnforcementFixtures.UserCredentials accountScoped = user("us-east-1", allow(actions,
                     "arn:aws:ssm:us-east-1:" + ACCOUNT + ":parameter/aws/service",
-                    "arn:aws:ssm:us-east-1:" + ACCOUNT + ":parameter/aws/service/*")));
+                    "arn:aws:ssm:us-east-1:" + ACCOUNT + ":parameter/aws/service/*"));
             try (SsmClient user = AwsTestClients.create(SsmClient.builder(), accountScoped.accessKeyId(),
                     Region.US_EAST_1)) {
                 assertEquals("v2", user.getParameter(request -> request.name(retainedName)).parameter().value());
@@ -276,19 +276,6 @@ class SsmPublicParameterIamEnforcementIntegrationTest {
                 assertEquals("AccessDeniedException", deniedCatalog.awsErrorDetails().errorCode());
             }
         }
-    }
-
-    private static String allowPolicy(String action, String... resources) {
-        return allowPolicy(List.of(action), List.of(resources));
-    }
-
-    private static String allowPolicy(List<String> actions, List<String> resources) {
-        return "{\"Version\":\"2012-10-17\",\"Statement\":[{\"Effect\":\"Allow\",\"Action\":"
-                + jsonArray(actions) + ",\"Resource\":" + jsonArray(resources) + "}]}";
-    }
-
-    private static String jsonArray(List<String> values) {
-        return values.stream().map(v -> "\"" + v + "\"").collect(Collectors.joining(",", "[", "]"));
     }
 
     private EnforcementFixtures.UserCredentials user(String region, String policy) {

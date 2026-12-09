@@ -8,7 +8,6 @@ import io.floci.aws.core.common.Digests;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.RegionResolver;
-import io.floci.aws.core.common.RequestResources;
 import io.floci.aws.core.common.SmithyValidationErrors;
 import io.floci.aws.core.common.StoredResourceArns;
 import io.floci.aws.core.resource.ExplorerResource;
@@ -63,6 +62,8 @@ public class SsmService implements ResourceProvider, StoredResourceArns {
 
     private static final Logger LOG = Logger.getLogger(SsmService.class);
 
+    private static final String PUBLIC_PARAMETER_PATH = "/aws/service";
+    private static final String PUBLIC_PARAMETER_PREFIX = PUBLIC_PARAMETER_PATH + "/";
     private static final String DOCUMENT_PREFIX = "document/";
     private static final String PARAMETER_PREFIX = "parameter/";
     private static final String ASSOCIATION_PREFIX = "association/";
@@ -671,7 +672,7 @@ public class SsmService implements ResourceProvider, StoredResourceArns {
      * is still ParameterNotFound.
      */
     private Optional<Parameter> publicParameter(String name, String region) {
-        if (imageCatalog == null || !RequestResources.isPublicSsmParameter(name)) {
+        if (imageCatalog == null || name == null || !name.startsWith(PUBLIC_PARAMETER_PREFIX)) {
             return Optional.empty();
         }
         boolean eksReleaseVersion = name.startsWith(EksAmiReleaseVersions.OPTIMIZED_AMI_PARAMETER_PREFIX)
@@ -1612,7 +1613,7 @@ public class SsmService implements ResourceProvider, StoredResourceArns {
                             return nameOrArn;
                         }
                         String candidate = arn.resource().substring("parameter".length());
-                        boolean publicParameter = RequestResources.isPublicSsmParameter(candidate)
+                        boolean publicParameter = candidate.startsWith(PUBLIC_PARAMETER_PREFIX)
                                 && !hasStoredParameterByName(candidate, region);
                         boolean expectedAccount = publicParameter
                                 ? arn.accountId().isEmpty()
@@ -2313,10 +2314,25 @@ public class SsmService implements ResourceProvider, StoredResourceArns {
                         regionKey(parsed.region(), parsed.resource().substring(DOCUMENT_PREFIX.length()))).isPresent();
     }
 
+    private static boolean isPublicParameterPath(String path) {
+        return path != null && (path.equals(PUBLIC_PARAMETER_PATH) || path.startsWith(PUBLIC_PARAMETER_PREFIX));
+    }
+
+    private boolean hasPublicParametersUnderPath(String path, String region) {
+        if (imageCatalog == null || !isPublicParameterPath(path)) {
+            return false;
+        }
+        String normalizedPath = path.endsWith("/") ? path : path + "/";
+        return imageCatalog.publicParameterNames().stream()
+                .anyMatch(candidate -> candidate.startsWith(normalizedPath)
+                        && publicParameter(candidate, region).isPresent());
+    }
+
     /**
      * The {@code parameter/<name>} ARN a legacy {@code parameter<name>} ARN of the caller's partition, Region and
-     * account names, which the tagging operations act on as {@link #parameterTagName} reads it, or the ARN of an
-     * AWS-owned Session document. Other resource identifiers use their regular ARN template.
+     * account names, which the tagging operations act on as {@link #parameterTagName} reads it, the account-less ARN
+     * of a public image-catalog parameter or path under {@code /aws/service} that no stored parameter takes, or the ARN
+     * of an AWS-owned Session document. Other resource identifiers use their regular ARN template.
      */
     @Override
     public Optional<String> find(String type, List<String> names, String region) {
@@ -2336,11 +2352,15 @@ public class SsmService implements ResourceProvider, StoredResourceArns {
             return Optional.of(arn);
         }
         String fullName = "/" + name;
-        if (RequestResources.isPublicSsmParameterOrPath(fullName)
-                && (hasStoredParameterByName(fullName, region) || hasStoredParametersUnderPath(fullName, region))) {
-            int colon = name.lastIndexOf(':');
-            String unqualified = colon >= 0 ? name.substring(0, colon) : name;
-            return Optional.of(regionResolver.buildArn("ssm", region, "parameter/" + unqualified));
+        if (isPublicParameterPath(fullName) && !hasStoredParameterByName(fullName, region)) {
+            Optional<Parameter> catalogParameter = publicParameter(fullName, region);
+            if (catalogParameter.isPresent()) {
+                return Optional.of(catalogParameter.get().getArn());
+            }
+            if (!hasStoredParametersUnderPath(fullName, region)
+                    && hasPublicParametersUnderPath(fullName, region)) {
+                return Optional.of(AwsArnUtils.Arn.of("ssm", region, "", parameterResource(fullName)).toString());
+            }
         }
         return Optional.empty();
     }

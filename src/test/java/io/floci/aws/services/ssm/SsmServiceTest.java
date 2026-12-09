@@ -6,6 +6,7 @@ import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.RequestResources;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
+import io.floci.aws.services.ec2.Ec2ImageCatalog;
 import io.floci.aws.services.eventbridge.EventBridgeService;
 import io.floci.aws.services.secretsmanager.SecretsManagerService;
 import io.floci.aws.services.secretsmanager.model.Secret;
@@ -99,6 +100,75 @@ class SsmServiceTest {
                 RequestResources.ofBody("ssm:UpdateAssociation",
                         MAPPER.readTree("{\"AssociationId\":\"" + id + "\"}"),
                         "aws", "us-east-1", "000000000000", ssmService));
+    }
+
+    @Test
+    void publicParametersAndCatalogPathsResolveWithoutAnAccountUnlessStored() throws Exception {
+        InMemoryStorage<String, Parameter> parameters = new InMemoryStorage<>();
+        SsmService service = new SsmService(parameters, new InMemoryStorage<>(), new InMemoryStorage<>(),
+                new InMemoryStorage<>(), new InMemoryStorage<>(), new InMemoryStorage<>(), 5,
+                new RegionResolver("us-east-1", "000000000000"), new Ec2ImageCatalog(), null);
+        String callerPrefix = "arn:aws:ssm:us-east-1:000000000000:parameter/";
+        String publicPrefix = "arn:aws:ssm:us-east-1::parameter/";
+        String amiName = "/aws/service/ami-amazon-linux-latest/al2023-ami-kernel-default-arm64";
+        String publicArn = publicPrefix + "aws/service/ami-amazon-linux-latest/al2023-ami-kernel-default-arm64";
+
+        assertEquals(List.of(publicArn), RequestResources.ofBody("ssm:GetParameter",
+                MAPPER.readTree("{\"Name\":\"" + amiName + "\"}"), "aws", "us-east-1", "000000000000", service));
+        assertEquals(List.of(publicArn), RequestResources.ofBody("ssm:GetParameter",
+                MAPPER.readTree("{\"Name\":\" " + amiName + " \"}"), "aws", "us-east-1", "000000000000", service));
+        assertEquals(List.of(publicArn), RequestResources.ofBody("ssm:GetParameter",
+                MAPPER.readTree("{\"Name\":\"" + publicArn + "\"}"), "aws", "us-east-1", "000000000000", service));
+        assertEquals(List.of("arn:aws-us-gov:ssm:us-gov-west-1::parameter" + amiName), RequestResources.ofBody(
+                "ssm:GetParameter", MAPPER.readTree("{\"Name\":\"" + amiName + "\"}"),
+                "aws-us-gov", "us-gov-west-1", "000000000000", service));
+        assertEquals(List.of("arn:aws-cn:ssm:cn-north-1::parameter" + amiName), RequestResources.ofBody(
+                "ssm:GetParameter", MAPPER.readTree("{\"Name\":\"" + amiName + "\"}"),
+                "aws-cn", "cn-north-1", "000000000000", service));
+
+        assertEquals(List.of(publicPrefix + "aws/service"), RequestResources.ofBody("ssm:GetParametersByPath",
+                MAPPER.readTree("{\"Path\":\"/aws/service\"}"), "aws", "us-east-1", "000000000000", service));
+        assertEquals(List.of(publicPrefix + "aws/service/"), RequestResources.ofBody("ssm:GetParametersByPath",
+                MAPPER.readTree("{\"Path\":\"/aws/service/\"}"), "aws", "us-east-1", "000000000000", service));
+        assertEquals(List.of(publicPrefix + "aws/service/ami-amazon-linux-latest"), RequestResources.ofBody(
+                "ssm:GetParametersByPath", MAPPER.readTree("{\"Path\":\"/aws/service/ami-amazon-linux-latest\"}"),
+                "aws", "us-east-1", "000000000000", service));
+
+        assertEquals(List.of(callerPrefix + amiName), RequestResources.ofBody("ssm:GetParameter",
+                MAPPER.readTree("{\"Name\":\"/" + amiName + "\"}"), "aws", "us-east-1", "000000000000", service));
+        assertEquals(List.of(callerPrefix + "aws/reference/secretsmanager/secret"), RequestResources.ofBody(
+                "ssm:GetParameter", MAPPER.readTree("{\"Name\":\"/aws/reference/secretsmanager/secret\"}"),
+                "aws", "us-east-1", "000000000000", service));
+        assertEquals(List.of(callerPrefix + "aws/service-other/x"), RequestResources.ofBody("ssm:GetParameter",
+                MAPPER.readTree("{\"Name\":\"/aws/service-other/x\"}"), "aws", "us-east-1", "000000000000", service));
+        assertEquals(List.of(callerPrefix + "aws/service/not-in-catalog"), RequestResources.ofBody("ssm:GetParameter",
+                MAPPER.readTree("{\"Name\":\"/aws/service/not-in-catalog\"}"),
+                "aws", "us-east-1", "000000000000", service));
+        assertEquals(List.of(callerPrefix + "aws"), RequestResources.ofBody("ssm:GetParametersByPath",
+                MAPPER.readTree("{\"Path\":\"/aws\"}"), "aws", "us-east-1", "000000000000", service));
+        assertEquals(List.of(callerPrefix + "aws/service-other"), RequestResources.ofBody("ssm:GetParametersByPath",
+                MAPPER.readTree("{\"Path\":\"/aws/service-other\"}"), "aws", "us-east-1", "000000000000", service));
+        assertEquals(List.of(callerPrefix), RequestResources.ofBody("ssm:GetParametersByPath",
+                MAPPER.readTree("{\"Path\":\"/\"}"), "aws", "us-east-1", "000000000000", service));
+
+        assertEquals(List.of(publicArn, callerPrefix + "app/private"), RequestResources.ofBody("ssm:GetParameters",
+                MAPPER.readTree("{\"Names\":[\"" + amiName + "\",\"/app/private\"]}"),
+                "aws", "us-east-1", "000000000000", service));
+
+        String retainedName = "/aws/service/retained-x";
+        parameters.put("us-east-1::" + retainedName, new Parameter(retainedName, "v2", "String"));
+        assertEquals(List.of(callerPrefix + "aws/service/retained-x"), RequestResources.ofBody("ssm:GetParameter",
+                MAPPER.readTree("{\"Name\":\"" + retainedName + "\"}"), "aws", "us-east-1", "000000000000", service));
+        assertEquals(List.of(callerPrefix + "aws/service/retained-x"), RequestResources.ofBody("ssm:GetParameter",
+                MAPPER.readTree("{\"Name\":\"" + retainedName + ":1\"}"),
+                "aws", "us-east-1", "000000000000", service));
+        assertEquals(List.of(callerPrefix + "aws/service"), RequestResources.ofBody("ssm:GetParametersByPath",
+                MAPPER.readTree("{\"Path\":\"/aws/service\"}"), "aws", "us-east-1", "000000000000", service));
+        assertEquals(List.of(publicPrefix + "aws/service/ami-amazon-linux-latest"), RequestResources.ofBody(
+                "ssm:GetParametersByPath", MAPPER.readTree("{\"Path\":\"/aws/service/ami-amazon-linux-latest\"}"),
+                "aws", "us-east-1", "000000000000", service));
+        assertEquals(List.of(publicArn), RequestResources.ofBody("ssm:GetParameter",
+                MAPPER.readTree("{\"Name\":\"" + amiName + "\"}"), "aws", "us-east-1", "000000000000", service));
     }
 
     @Test
