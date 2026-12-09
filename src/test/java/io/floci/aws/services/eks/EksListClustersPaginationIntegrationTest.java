@@ -165,7 +165,7 @@ class EksListClustersPaginationIntegrationTest {
     }
 
     @Test
-    @Order(8)
+    @Order(9)
     void listClustersRefusesMixedValidAndInvalidIncludeValues() {
         given()
                 .queryParam("include", "all", "external")

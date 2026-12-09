@@ -2084,10 +2084,6 @@ public class EksService implements TagHandler, ResourceProvider, Ec2InstanceLaun
                 token -> new AwsException("InvalidParameterException", "Invalid nextToken", 400));
     }
 
-    public PaginatedResult<String> listClusters(Integer maxResults, String nextToken) {
-        return listClusters(maxResults, nextToken, List.of());
-    }
-
     public PaginatedResult<String> listClusters(Integer maxResults, String nextToken, List<String> include) {
         validateListClustersInclude(include);
         int limit = EksAccessEntryService.pageSize(maxResults);

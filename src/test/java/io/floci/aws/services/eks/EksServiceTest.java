@@ -1483,10 +1483,7 @@ class EksServiceTest {
 
     @Test
     void listClustersAcceptsBlankAndLowercaseAllIncludeAndRefusesOtherValues() {
-        CreateClusterRequest req = new CreateClusterRequest();
-        req.setName("cluster-include");
-        req.setRoleArn("arn:aws:iam::000000000000:role/eks-role");
-        eksService.createCluster(req);
+        eksService.createCluster(clusterRequest("cluster-include"));
 
         assertEquals(List.of("cluster-include"), eksService.listClusters(null, null, null).items());
         assertEquals(List.of("cluster-include"), eksService.listClusters(null, null, List.of()).items());
