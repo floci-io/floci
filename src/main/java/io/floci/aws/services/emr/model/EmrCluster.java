@@ -72,6 +72,8 @@ public class EmrCluster {
     private String bootstrapImage;
     // Whether that image holds what a node needs to run YARN, which an image from an earlier Floci may not; Floci's own.
     private boolean bootstrapImageRunsYarn;
+    // Whether that image holds EMR's Flink, which one made while Floci had it off does not; Floci's own.
+    private boolean bootstrapImageHasFlink;
     // The image each core or task node's own bootstrap left, which it runs from, by node id, and those of the nodes the
     // cluster no longer has, which one being decommissioned may still run from, until the cluster ends; Floci's own.
     private Map<String, String> nodeBootstrapImages = new LinkedHashMap<>();
@@ -260,6 +262,11 @@ public class EmrCluster {
     public boolean isBootstrapImageRunsYarn() { return bootstrapImageRunsYarn; }
     public void setBootstrapImageRunsYarn(boolean bootstrapImageRunsYarn) {
         this.bootstrapImageRunsYarn = bootstrapImageRunsYarn;
+    }
+
+    public boolean isBootstrapImageHasFlink() { return bootstrapImageHasFlink; }
+    public void setBootstrapImageHasFlink(boolean bootstrapImageHasFlink) {
+        this.bootstrapImageHasFlink = bootstrapImageHasFlink;
     }
 
     public boolean isStorageCreated() { return storageCreated; }

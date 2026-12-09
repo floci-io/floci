@@ -1201,6 +1201,32 @@ holding the driver and its executors, or a command or a script. The cluster itse
   Floci's port would otherwise run code on a cluster of any account. The server keeps no cluster busy for its
   `AutoTerminationPolicy`; its sessions' and batches' YARN applications do. `livy-log4j2`, which releases from
   `emr-6.8.0` name, is not applied (see **Known limitations**). No nightly check covers Livy.
+* **Flink**: EMR runs Flink on YARN, a step starting a detached session with `flink-yarn-session -d` or running a job
+  with `flink run -m yarn-cluster [-yid <application id>] <jar>`, both through `command-runner.jar`. AWS ships EMR's
+  own Flink build in its EMR on EKS images, `public.ecr.aws/emr-on-eks/flink/<release>-flink:latest`, so with
+  `flink.enabled` on (`FLOCI_SERVICES_EMR_FLINK_ENABLED=true`), off by default, a `docker` cluster whose
+  `Applications` name Flink, on a release from `emr-6.13.0` that runs YARN, gets that image's `/usr/lib/flink`,
+  `/etc/flink`, EMR's `flink` and `flink-yarn-session` commands and Flink's log folders copied into its image as
+  Floci makes it, the Flink image pulled once per release (about 4.7 GB for `emr-7.5.0`), so a cluster of
+  `emr-7.5.0` runs Flink 1.19.1-amzn-1, as EMR's does. Without it, or on a release with no such image, `emr-5.36.2`
+  and the `emr-spark-*` releases, whose applications do not include Flink, a Flink step fails at once with Floci's
+  message; on a cluster whose `Applications` do not name Flink, the step runs and finds no `flink`, as on EMR. A
+  step's Flink reads a configuration of its own, a copy of the image's `/etc/flink/conf`, whose `flink-conf.yaml` gets
+  Floci's lines, then the cluster's `flink-conf` ("Change flink-conf.yaml settings"), a later key winning, and whose
+  `log4j.properties`, `log4j-session.properties` and `log4j-cli.properties` get the cluster's `flink-log4j`,
+  `flink-log4j-session` and `flink-log4j-cli` properties. Floci's lines put the nodes' Hadoop on the class path of
+  the YARN containers Flink's JobManager and TaskManagers run in, through `flink.yarn.application.classpath`, and point
+  Flink's S3 file system at Floci's S3, so `s3://` inputs and outputs are Floci's buckets. The JobManager and
+  TaskManagers of a step that runs as the `JobFlowRole`'s role, one with no `ExecutionRoleArn`, reach S3 with a
+  session of that role that the cluster's steps share and that lasts until the cluster ends, as EMR's runtime roles
+  are for "Spark and Hive jobs", the other processes on a cluster's nodes having its instance profile's credentials.
+  A step with an `ExecutionRoleArn` gives them its own credentials instead, as a runtime role's jobs "can't access
+  the Instance Metadata Service on the EC2 instances of the cluster or use the EC2 instance profile of the cluster"
+  (Management Guide, "Runtime roles for Amazon EMR steps"), so a session it starts reaches S3 only until it ends. A
+  session keeps running on the cluster's YARN after its step completes, as on EMR, until the cluster ends or
+  `yarn application -kill` stops it. A cluster whose bootstrap actions ran while Floci's Flink was off keeps the image
+  they left, without Flink, so its Flink steps fail as above. Flink's history server does not run (see
+  **Known limitations**). No nightly check covers Flink.
 * **S3DistCp**: the image has no `s3-dist-cp`, so a `command-runner.jar` step whose
   first argument is `s3-dist-cp`, the Release Guide's form, runs Floci's own program instead, through
   `spark-submit` in the step's container, copying through Hadoop's file systems: `--src` and `--dest` take
@@ -1454,6 +1480,12 @@ holding the driver and its executors, or a command or a script. The cluster itse
   applied, as Apache's Livy logs through Log4j 1, where `livy-log4j` is. The server serves plain HTTP: EMR serves it
   over HTTPS from `emr-7.4.0` with a security configuration's in-transit encryption, which Floci does not apply, so a
   client reaches it over HTTPS only through Floci with its TLS on.
+- **Flink runs only from AWS's EMR on EKS image, and only with `flink.enabled`.** The image is the release's own Flink,
+  but a release without one, `emr-5.36.2` and the `emr-spark-*` releases, runs no Flink. Flink's history server, which
+  EMR runs on the primary node at port 8082, does not run, and the four Flink classifications reach the steps'
+  Flink rather than restarting it. Each JobManager takes a 2048 MB YARN container and YARN gives application masters
+  half of what its NodeManagers offer, so on a cluster of one node a session leaves no room for a per-job application
+  beside it; a second core node, or a larger `FLOCI_SERVICES_EMR_YARN_NODE_MEMORY_MB`, makes room.
 - **Tez's intermediate data is not compressed on YARN.** The images name the LZO codec for it, whose native library they
   lack, so Floci turns that compression off, which a `tez-site` classification can turn back on with a codec they have.
 - **No Hive metastore service in a network namespace the steps share.** With `docker-network` set to `host` or
@@ -1682,6 +1714,8 @@ its `STARTING` event, has its events sent after the rest of that call's.
 | `FLOCI_SERVICES_EMR_LIVY_ENABLED` | `false` | Run Apache Livy's server on a `docker` cluster whose `Applications` name Livy, in a container of its own on the cluster's network, its sessions and batches on the cluster's YARN (see [Running steps](#running-steps)) |
 | `FLOCI_SERVICES_EMR_LIVY_URLS` | `https://archive.apache.org/dist/incubator/livy/0.8.0-incubating/apache-livy-0.8.0-incubating_2.12-bin.zip` | Where Floci downloads Livy's binary distribution for Scala 2.12 from, the first that answers; a mirror names its own |
 | `FLOCI_SERVICES_EMR_LIVY_SHA512` | `467c977d4c72c67c2f7fa08134b9d0eeb5123b843cba67b5840620dba521e7f8cd532e7ab00b97b3e73cd737658f8937b0fea6e8179242a5f1a6ce29ba7b1d4f`, `apache-livy-0.8.0-incubating_2.12-bin.zip`'s | The SHA-512 the Livy download must have; set it with another distribution |
+| `FLOCI_SERVICES_EMR_FLINK_ENABLED` | `false` | Add EMR's Flink, from AWS's EMR on EKS image of the cluster's release, to a `docker` cluster whose `Applications` name Flink, so its Flink steps run on its YARN (see [Running steps](#running-steps)) |
+| `FLOCI_SERVICES_EMR_FLINK_IMAGE_TEMPLATE` | `public.ecr.aws/emr-on-eks/flink/%s-flink:latest` | The image Floci copies Flink from, `%s` standing for the cluster's release label; a mirror names its own |
 | `FLOCI_SERVICES_EMR_RECONCILE_CONTAINERS_ON_STARTUP` | `true` | Remove the step drivers and bootstrap containers a previous run of this Floci left on the Docker daemon, and the images bootstrap actions left for clusters that are gone or have ended, when the EMR service starts; turn it off when two Floci instances share a daemon with the same port and no resource namespace |
 
 ## Release catalogue

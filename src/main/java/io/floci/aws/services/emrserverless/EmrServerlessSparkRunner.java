@@ -367,6 +367,42 @@ public class EmrServerlessSparkRunner implements SparkJobRunner, ContainerTeardo
                     + "/hbase-site.xml",
             "  export HBASE_CONF_DIR=" + HBASE_CONF,
             "fi");
+    /** Set in the environment of a step whose image has EMR's Flink, added by Floci, which then gets FLINK_SITE. */
+    public static final String FLINK_VARIABLE = "FLOCI_FLINK";
+    /**
+     * Floci's lines for a Flink configuration on a cluster's YARN, which a step's command gets ({@link #flinkSite}),
+     * set for a command on YARN whose environment has {@link #FLINK_VARIABLE}, so a Flink a bootstrap action installs
+     * on a cluster without Floci's keeps its own configuration.
+     */
+    public static final String FLINK_SITE_VARIABLE = "FLOCI_FLINK_SITE";
+    /** The lines of the cluster's {@code flink-conf}, which follow Floci's in that configuration's flink-conf.yaml. */
+    public static final String FLINK_CONF_VARIABLE = "FLOCI_FLINK_CONF";
+    /** The lines of the cluster's {@code flink-log4j}, which follow those of its {@code log4j.properties}. */
+    public static final String FLINK_LOG4J_VARIABLE = "FLOCI_FLINK_LOG4J";
+    /** The lines of the cluster's {@code flink-log4j-session}, after those of its {@code log4j-session.properties}. */
+    public static final String FLINK_LOG4J_SESSION_VARIABLE = "FLOCI_FLINK_LOG4J_SESSION";
+    /** The lines of the cluster's {@code flink-log4j-cli}, after those of its {@code log4j-cli.properties}. */
+    public static final String FLINK_LOG4J_CLI_VARIABLE = "FLOCI_FLINK_LOG4J_CLI";
+    /** Where a step's command has its Flink configuration. */
+    public static final String FLINK_CONF = "/tmp/floci-flink-conf";
+    // On a cluster with Flink, a command's Flink reads a configuration of its own: a copy of the one FLINK_CONF_DIR
+    // names, or EMR's, links followed, whose flink-conf.yaml gets Floci's lines, then the cluster's flink-conf, a later
+    // key winning, and whose Log4j files get the cluster's lines, so Flink's clients, its JobManager and its
+    // TaskManagers, which the client ships it to, all run with it.
+    private static final List<String> FLINK_CONF_SETUP = List.of(
+            "if [ -n \"${" + FLINK_SITE_VARIABLE + ":-}\" ] && [ -d \"${FLINK_CONF_DIR:-/etc/flink/conf}\" ]; then",
+            "  mkdir -p " + FLINK_CONF,
+            "  cp -rL \"${FLINK_CONF_DIR:-/etc/flink/conf}/.\" " + FLINK_CONF + " 2>/dev/null",
+            "  printf '\\n%s\\n' \"$" + FLINK_SITE_VARIABLE + "\" >> " + FLINK_CONF + "/flink-conf.yaml",
+            "  flink_lines() {",
+            "    if [ -n \"$2\" ]; then printf '\\n%s\\n' \"$2\" >> " + FLINK_CONF + "/\"$1\"; fi",
+            "  }",
+            "  flink_lines flink-conf.yaml \"${" + FLINK_CONF_VARIABLE + ":-}\"",
+            "  flink_lines log4j.properties \"${" + FLINK_LOG4J_VARIABLE + ":-}\"",
+            "  flink_lines log4j-session.properties \"${" + FLINK_LOG4J_SESSION_VARIABLE + ":-}\"",
+            "  flink_lines log4j-cli.properties \"${" + FLINK_LOG4J_CLI_VARIABLE + ":-}\"",
+            "  export FLINK_CONF_DIR=" + FLINK_CONF,
+            "fi");
     // A step on a cluster, or one whose job has log4j2.properties lines, runs spark-submit after this.
     private static final String SPARK_CONF_WRAPPER = wrapper(SPARK_CONF_COPY, HADOOP_CONF_SETUP);
     // A command runs after this sets up a Spark configuration of its own, so a spark-submit it starts runs
@@ -378,7 +414,7 @@ public class EmrServerlessSparkRunner implements SparkJobRunner, ContainerTeardo
             "sed -i -e '/^spark\\.master[[:space:]]/d' -e '/^spark\\.submit\\.deployMode[[:space:]]/d'"
                     + " -e '/^spark\\.submit\\.customResourceManager/d' \"$conf/spark-defaults.conf\"",
             "printf '\\n%s\\n' \"$" + SPARK_DEFAULTS_VARIABLE + "\" >> \"$conf/spark-defaults.conf\""),
-            HADOOP_CONF_SETUP, PIG_CONF_SETUP, HBASE_CONF_SETUP);
+            HADOOP_CONF_SETUP, PIG_CONF_SETUP, HBASE_CONF_SETUP, FLINK_CONF_SETUP);
     // The archives a driver needs in its working directory are put in this folder of its container, each in a
     // numbered folder of its own, which the copy creates.
     private static final String ARCHIVES_FOLDER = "/tmp/floci-archives";
@@ -649,6 +685,12 @@ public class EmrServerlessSparkRunner implements SparkJobRunner, ContainerTeardo
                 }
                 if (job.command() != null) {
                     container.withEnv(TEZ_SITE_VARIABLE, tezSite(job, executorEnvironment));
+                    if (onYarn && job.environment().containsKey(FLINK_VARIABLE)) {
+                        SessionCreds instance = job.storage().instanceSession();
+                        container.withEnv(FLINK_SITE_VARIABLE, flinkSite(job, endpoint, instance == null
+                                ? executorEnvironment : awsEnv.sdkBaselineEnv(job.region(), Optional.empty(), endpoint,
+                                        Optional.of(instance), job.accountId())));
+                    }
                 }
                 if (job.storage() != null && job.storage().replication() > 0) {
                     container.withEnv(HDFS_SITE_VARIABLE, siteProperty("dfs.replication",
@@ -1533,6 +1575,33 @@ public class EmrServerlessSparkRunner implements SparkJobRunner, ContainerTeardo
             settings.add(new SparkSetting("yarn.timeline-service.hostname", timeline));
         }
         return settings;
+    }
+
+    /**
+     * The lines Floci gives a step's Flink configuration on its cluster's YARN, as Flink's {@code flink-conf.yaml}
+     * reads them: YARN's containers find Hadoop in the nodes' layout, which the default of
+     * {@code yarn.application.classpath} does not name, through Flink's {@code flink.yarn.} prefix, which passes a
+     * setting on to YARN; Flink's S3 file system, which takes Hadoop's S3A settings from it, reaches Floci at
+     * {@code endpoint}, as the step's Hadoop does; and its JobManager and TaskManagers get {@code awsEnvironment}:
+     * that of the cluster's {@link Storage#instanceSession} for a step that runs as its instance profile's role, as a
+     * detached session keeps them past the step, whose credentials end with it, and EMR's runtime roles are for "Spark
+     * and Hive jobs", other processes on its nodes having its instance profile's credentials; else the step's own, as
+     * a runtime role's jobs "can't ... use the EC2 instance profile of the cluster".
+     */
+    static String flinkSite(Job job, String endpoint, List<String> awsEnvironment) {
+        List<String> classPath = new ArrayList<>(List.of("$HADOOP_CONF_DIR"));
+        classPath.addAll(hadoopLayout(hadoopRoot(job)));
+        List<String> lines = new ArrayList<>();
+        lines.add("flink.yarn.application.classpath: " + String.join(",", classPath));
+        s3Settings(job.region(), endpoint).forEach((key, value) -> lines.add(key + ": " + value));
+        for (String variable : awsEnvironment) {
+            int equals = variable.indexOf('=');
+            String name = variable.substring(0, equals);
+            String value = variable.substring(equals + 1);
+            lines.add("containerized.master.env." + name + ": " + value);
+            lines.add("containerized.taskmanager.env." + name + ": " + value);
+        }
+        return String.join("\n", lines);
     }
 
     // The folders holding Hadoop on a cluster's nodes, as a class path's entries; the LZO codec's beside them.

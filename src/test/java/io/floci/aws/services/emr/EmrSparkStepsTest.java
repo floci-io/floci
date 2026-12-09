@@ -388,6 +388,37 @@ class EmrSparkStepsTest {
     }
 
     @Test
+    void aClustersFlinkClassificationsReachItsFlinkConfiguration() {
+        String configurations = """
+                [{"Classification": "flink-conf", "Properties": {"taskmanager.numberOfTaskSlots": "2",
+                   "parallelism.default": "4"}},
+                 {"Classification": "flink-log4j", "Properties": {"rootLogger.level": "DEBUG"}},
+                 {"Classification": "flink-log4j-session", "Properties": {"logger.yarn.level": "WARN"}},
+                 {"Classification": "flink-log4j-cli", "Properties": {"rootLogger.level": "ERROR"}},
+                 {"Classification": "pig-properties", "Properties": {"pig.exec.reducers.max": "8"}}]""";
+
+        Map<String, String> variables = EmrSparkSteps.flinkEnvironment(configurations, objectMapper);
+
+        // That the image has Flink, then flink-conf.yaml's "key: value" lines, and each Log4j file's properties.
+        assertEquals("1", variables.get("FLOCI_FLINK"));
+        assertEquals("taskmanager.numberOfTaskSlots: 2\nparallelism.default: 4", variables.get("FLOCI_FLINK_CONF"));
+        assertEquals("rootLogger.level = DEBUG", variables.get("FLOCI_FLINK_LOG4J"));
+        assertEquals("logger.yarn.level = WARN", variables.get("FLOCI_FLINK_LOG4J_SESSION"));
+        assertEquals("rootLogger.level = ERROR", variables.get("FLOCI_FLINK_LOG4J_CLI"));
+        assertEquals(Map.of("FLOCI_FLINK", "1"), EmrSparkSteps.flinkEnvironment(null, objectMapper));
+    }
+
+    @Test
+    void aFlinkStepIsOneRunningEmrsFlinkOrItsYarnSession() {
+        assertTrue(EmrSparkSteps.runsFlink(step("command-runner.jar", null, "flink", "run", "-m", "yarn-cluster")));
+        assertTrue(EmrSparkSteps.runsFlink(step("command-runner.jar", null, "flink-yarn-session", "-d")));
+        assertTrue(EmrSparkSteps.runsFlink(step("command-runner.jar", null, "/usr/bin/flink", "list")));
+        assertFalse(EmrSparkSteps.runsFlink(step("command-runner.jar", null, "spark-submit", "app.py")));
+        assertFalse(EmrSparkSteps.runsFlink(step("script-runner.jar", null, "s3://bucket/flink")));
+        assertFalse(EmrSparkSteps.runsFlink(step("command-runner.jar", null)));
+    }
+
+    @Test
     void aClustersPigPropertiesCanRunPigOnMapReduce() {
         // "You can explicitly set exectype=mapreduce in the pig-properties configuration classification".
         String configurations = """
