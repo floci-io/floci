@@ -49,6 +49,7 @@ class DynamoDbLocalIndexFetchIntegrationTest {
 
     private record Units(double table, double index) {}
 
+    private static final List<String> CREATED = new ArrayList<>();
     private static DynamoDbClient client;
     private static String table;
     private static String pages;
@@ -70,7 +71,13 @@ class DynamoDbLocalIndexFetchIntegrationTest {
 
     @AfterAll
     static void close() {
-        client.close();
+        try {
+            for (String name : CREATED) {
+                client.deleteTable(r -> r.tableName(name));
+            }
+        } finally {
+            client.close();
+        }
     }
 
     @ParameterizedTest
@@ -200,6 +207,7 @@ class DynamoDbLocalIndexFetchIntegrationTest {
                 .keySchema(element("pk", KeyType.HASH), element("sk", KeyType.RANGE))
                 .attributeDefinitions(definition("pk"), definition("sk"), definition("l"))
                 .localSecondaryIndexes(lsi("keys", keys), lsi("incl", include)).build());
+        CREATED.add(name);
         return name;
     }
 
