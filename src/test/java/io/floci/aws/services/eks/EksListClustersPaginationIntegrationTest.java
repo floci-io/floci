@@ -135,4 +135,43 @@ class EksListClustersPaginationIntegrationTest {
                 .body("__type", equalTo("InvalidParameterException"))
                 .body("message", not(nullValue()));
     }
+
+    @Test
+    @Order(7)
+    void listClustersAcceptsLowercaseAllAndBlankInclude() {
+        given()
+                .queryParam("include", "all")
+                .when().get("/clusters")
+                .then().statusCode(200)
+                .body("clusters", hasItems(CLUSTERS.toArray(new String[0])));
+
+        given()
+                .queryParam("include", "")
+                .when().get("/clusters")
+                .then().statusCode(200)
+                .body("clusters", hasItems(CLUSTERS.toArray(new String[0])));
+    }
+
+    @ParameterizedTest
+    @Order(8)
+    @ValueSource(strings = {"ALL", "All", "external", " "})
+    void listClustersRefusesInvalidIncludeValues(String include) {
+        given()
+                .queryParam("include", include)
+                .when().get("/clusters")
+                .then().statusCode(400)
+                .body("__type", equalTo("InvalidParameterException"))
+                .body("message", not(nullValue()));
+    }
+
+    @Test
+    @Order(8)
+    void listClustersRefusesMixedValidAndInvalidIncludeValues() {
+        given()
+                .queryParam("include", "all", "external")
+                .when().get("/clusters")
+                .then().statusCode(400)
+                .body("__type", equalTo("InvalidParameterException"))
+                .body("message", not(nullValue()));
+    }
 }
