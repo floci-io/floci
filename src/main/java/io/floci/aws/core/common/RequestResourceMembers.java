@@ -136,13 +136,15 @@ final class RequestResourceMembers {
      * (EventBridge's {@code connection/<name>/<id>}); {@code mintedSuffix} the characters its service follows the
      * name that variable takes with, as IAM matches them, one {@code ?} each after the separator (a Secrets Manager
      * secret's {@code -??????}), or null; {@code narrower} the types of its namespace whose formats lie within it, an
-     * ARN of which fits it too and is theirs (an accelerator's endpoint groups and listeners).
+     * ARN of which fits it too and is theirs (an accelerator's endpoint groups and listeners); {@code
+     * withoutLeadingSlash} the variables a request's value fills without one leading {@code /} (an SSM service
+     * setting's {@code /ssm/x} is {@code servicesetting/ssm/x}).
      */
     record ArnFormat(String format, Pattern pattern, boolean unqualified, boolean minted, Pattern integers,
-                     String mintedSuffix, Set<String> narrower) {
+                     String mintedSuffix, Set<String> narrower, Set<String> withoutLeadingSlash) {
 
         ArnFormat(String format, Pattern pattern, boolean unqualified, boolean minted) {
-            this(format, pattern, unqualified, minted, null, null, Set.of());
+            this(format, pattern, unqualified, minted, null, null, Set.of(), Set.of());
         }
 
         ArnFormat(String format, Pattern pattern, boolean unqualified) {
@@ -596,7 +598,8 @@ final class RequestResourceMembers {
             throw new IllegalStateException(RESOURCE_NAME + " carries no operations");
         }
         Set<String> namespaces = Set.copyOf(document.path("namespaces").propertyStream().map(Map.Entry::getKey).toList());
-        validateIntegerVariables(document.path("integerVariables"), document.path("arnFormats"));
+        validateVariables("integerVariables", document.path("integerVariables"), document.path("arnFormats"));
+        validateVariables("withoutLeadingSlash", document.path("withoutLeadingSlash"), document.path("arnFormats"));
         Map<String, Map<String, ArnFormat>> formats = new LinkedHashMap<>();
         // A route type the developer guide gives a path of is a resource type as the Service Reference's are.
         for (String section : List.of("arnFormats", "pathFormats")) {
@@ -619,7 +622,8 @@ final class RequestResourceMembers {
                             unqualified.contains(type.getKey()), minted.contains(type.getKey()),
                             integers.isEmpty() ? null : pattern(format, integers),
                             JsonNodes.asText(suffixes.path(type.getKey()), null),
-                            names(document.path("narrowerFormats").path(namespace.getKey()).path(type.getKey()))));
+                            names(document.path("narrowerFormats").path(namespace.getKey()).path(type.getKey())),
+                            names(document.path("withoutLeadingSlash").path(namespace.getKey()).path(type.getKey()))));
                 });
                 formats.put(namespace.getKey(), Map.copyOf(types));
             });
@@ -1516,17 +1520,21 @@ final class RequestResourceMembers {
         return new Member(outer.name(), outer.list(), arnMember(operation, path.substring(dot + 1)), outer.map());
     }
 
-    /** Reject integer metadata that does not identify a resource variable in a known ARN format. */
-    private static void validateIntegerVariables(JsonNode integers, JsonNode formats) {
-        if (integers.isMissingNode()) {
+    /**
+     * Reject a section naming variables of each type ({@code integerVariables}, {@code withoutLeadingSlash}) that does
+     * not identify a resource variable in a known ARN format.
+     */
+    private static void validateVariables(String section, JsonNode values, JsonNode formats) {
+        if (values.isMissingNode()) {
             return;
         }
-        if (!integers.isObject()) {
-            throw new IllegalStateException(RESOURCE_NAME + " integerVariables must be an object");
+        if (!values.isObject()) {
+            throw new IllegalStateException(RESOURCE_NAME + " " + section + " must be an object");
         }
-        integers.properties().forEach(namespace -> {
+        values.properties().forEach(namespace -> {
             if (!namespace.getValue().isObject() || !formats.has(namespace.getKey())) {
-                throw new IllegalStateException(RESOURCE_NAME + " integerVariables has no formats for " + namespace.getKey());
+                throw new IllegalStateException(RESOURCE_NAME + " " + section + " has no formats for "
+                        + namespace.getKey());
             }
             namespace.getValue().properties().forEach(type -> {
                 String format = JsonNodes.asText(formats.path(namespace.getKey()).path(type.getKey()), "");
@@ -1536,7 +1544,7 @@ final class RequestResourceMembers {
                 JsonNode names = type.getValue();
                 if (!names.isArray() || names.isEmpty() || !names.valueStream().allMatch(
                         name -> name.isString() && variables.contains(JsonNodes.asText(name)))) {
-                    throw new IllegalStateException(RESOURCE_NAME + " integerVariables names no variables for "
+                    throw new IllegalStateException(RESOURCE_NAME + " " + section + " names no variables for "
                             + namespace.getKey() + ":" + type.getKey());
                 }
             });

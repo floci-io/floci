@@ -35,6 +35,8 @@ import static org.mockito.Mockito.when;
 class PassedRolesTest {
 
     private static final String ROLES = "arn:aws:iam::111122223333:role/";
+    private static final String DAEMON_TASK_DEFINITION =
+            "arn:aws:ecs:us-east-1:111122223333:daemon-task-definition/web:3";
     private static final String ECS = "ecs.amazonaws.com";
     private static final String ECS_TASKS = "ecs-tasks.amazonaws.com";
     private static final String CLOUDFORMATION = "cloudformation.amazonaws.com";
@@ -94,7 +96,10 @@ class PassedRolesTest {
         }
 
         @Override
-        public List<String> taskDefinitionRoles(String reference) {
+        public List<String> taskDefinitionRoles(String kind, String reference) {
+            if ("daemon-task-definition".equals(kind)) {
+                return DAEMON_TASK_DEFINITION.equals(reference) ? List.of(ROLES + "daemon-execution") : List.of();
+            }
             return "web:3".equals(reference) ? List.of(ROLES + "web-task", "web-execution") : List.of();
         }
 
@@ -106,6 +111,26 @@ class PassedRolesTest {
         @Override
         public Optional<String> heldRoleArn(String roleName) {
             return "app-role".equals(roleName) ? Optional.of(ROLES + "app/app-role") : Optional.empty();
+        }
+
+        @Override
+        public Optional<String> runbook(String name, String version) {
+            return switch (name + " " + version) {
+                // A runbook assuming the role its AutomationAssumeRole parameter gives, YAML, defaulting to one.
+                case "param-runbook null" -> Optional.of("""
+                        schemaVersion: '0.3'
+                        assumeRole: '{{ AutomationAssumeRole }}'
+                        parameters:
+                          AutomationAssumeRole:
+                            type: AWS::IAM::Role::Arn
+                            default: %sdefault-automation
+                        """.formatted(ROLES));
+                case "param-runbook 1" -> Optional.of("{\"assumeRole\":\"" + ROLES + "first-version\"}");
+                case "constant-runbook null" -> Optional.of("{\"schemaVersion\":\"0.3\",\"assumeRole\":\"" + ROLES
+                        + "constant\"}");
+                case "caller-runbook null" -> Optional.of("{\"schemaVersion\":\"0.3\"}");
+                default -> Optional.empty();
+            };
         }
 
         @Override
@@ -139,6 +164,56 @@ class PassedRolesTest {
 
         assertEquals(expected, PassedRoles.of("ecs:RunTask", json(body), LOOKUPS));
         assertEquals(expected, PassedRoles.of("ecs:StartTask", json(body), LOOKUPS));
+    }
+
+    @Test
+    void anAutomationPassesTheRoleItsRunbookAssumesAsItsParametersOrItsDefaultGiveIt() {
+        String ssm = "ssm.amazonaws.com";
+        String parameter = "{\"DocumentName\":\"param-runbook\",\"Parameters\":{\"AutomationAssumeRole\":[\"" + ROLES
+                + "given\"]}}";
+        assertEquals(List.of(passed("given", ssm)), PassedRoles.of("ssm:StartAutomationExecution", json(parameter),
+                LOOKUPS));
+        assertEquals(List.of(passed("default-automation", ssm)), PassedRoles.of("ssm:StartAutomationExecution",
+                json("{\"DocumentName\":\"param-runbook\"}"), LOOKUPS));
+        assertEquals(List.of(passed("first-version", ssm)), PassedRoles.of("ssm:StartAutomationExecution",
+                json("{\"DocumentName\":\"param-runbook\",\"DocumentVersion\":\"1\"}"), LOOKUPS));
+        assertEquals(List.of(passed("constant", ssm)), PassedRoles.of("ssm:StartAutomationExecution",
+                json("{\"DocumentName\":\"constant-runbook\",\"Parameters\":{\"AutomationAssumeRole\":[\"" + ROLES
+                        + "given\"]}}"), LOOKUPS));
+        // A runbook assuming no role runs as its caller, and one Floci does not hold passes nothing.
+        for (String runbook : List.of("caller-runbook", "missing-runbook")) {
+            assertEquals(List.of(), PassedRoles.of("ssm:StartAutomationExecution",
+                    json("{\"DocumentName\":\"" + runbook + "\"}"), LOOKUPS), runbook);
+        }
+    }
+
+    @Test
+    void aChangeRequestAndARemediationPassTheRoleEachRunbookTheyRunAssumes() {
+        String ssm = "ssm.amazonaws.com";
+        assertEquals(List.of(passed("given", ssm), passed("constant", ssm)), PassedRoles.of(
+                "ssm:StartChangeRequestExecution", json("""
+                        {"DocumentName":"template","Runbooks":[
+                          {"DocumentName":"param-runbook","Parameters":{"AutomationAssumeRole":["%1$sgiven"]}},
+                          {"DocumentName":"constant-runbook"}]}""".formatted(ROLES)), LOOKUPS));
+        // A remediation's parameter gives its static values; one taken from the resource leaves the runbook's default.
+        assertEquals(List.of(passed("remediation", ssm), passed("default-automation", ssm)), PassedRoles.of(
+                "config:PutRemediationConfigurations", json("""
+                        {"RemediationConfigurations":[
+                          {"ConfigRuleName":"a","TargetType":"SSM_DOCUMENT","TargetId":"param-runbook",
+                           "Parameters":{"AutomationAssumeRole":{"StaticValue":{"Values":["%1$sremediation"]}}}},
+                          {"ConfigRuleName":"b","TargetType":"SSM_DOCUMENT","TargetId":"param-runbook",
+                           "Parameters":{"AutomationAssumeRole":{"ResourceValue":{"Value":"RESOURCE_ID"}}}}]}"""
+                        .formatted(ROLES)), LOOKUPS));
+    }
+
+    @Test
+    void aDaemonPassesItsDaemonTaskDefinitionsRolesNeverATaskDefinitionsOfTheSameName() {
+        for (String operation : List.of("ecs:CreateDaemon", "ecs:UpdateDaemon")) {
+            assertEquals(List.of(passed("daemon-execution", ECS_TASKS)), PassedRoles.of(operation,
+                    json("{\"daemonTaskDefinitionArn\":\"" + DAEMON_TASK_DEFINITION + "\"}"), LOOKUPS), operation);
+            assertEquals(List.of(), PassedRoles.of(operation, json("{\"daemonTaskDefinitionArn\":\"web:3\"}"), LOOKUPS),
+                    operation);
+        }
     }
 
     @Test
@@ -578,13 +653,24 @@ class PassedRolesTest {
                 json("{\"DocumentName\":\"AWS-RunShellScript\",\"ServiceRoleArn\":\"" + ROLES + "notifications\","
                         + "\"NotificationConfig\":{\"NotificationArn\":\"arn:aws:sns:us-east-1:111122223333:t\"}}"),
                 LOOKUPS));
-        // A document's request names no role, and a role is only ever a setting's value.
+        // A document's request names no role.
         assertEquals(List.of(), PassedRoles.of("ssm:CreateDocument",
                 json("{\"Name\":\"d\",\"Content\":\"{\\\"assumeRole\\\":\\\"" + ROLES + "runbook\\\"}\"}"), LOOKUPS));
+        // The Default Host Management Configuration's setting names its role by name, whether the request gives the
+        // setting by its id or its ARN; another setting's value names none.
+        String role = "service-role/AWSSystemsManagerDefaultEC2InstanceManagementRole";
+        for (String setting : List.of("/ssm/managed-instance/default-ec2-instance-management-role",
+                "arn:aws:ssm:us-east-1:111122223333:servicesetting/ssm/managed-instance/"
+                        + "default-ec2-instance-management-role")) {
+            assertEquals(List.of(passed(role, ssm)), PassedRoles.of("ssm:UpdateServiceSetting",
+                    json("{\"SettingId\":\"" + setting + "\",\"SettingValue\":\"" + role + "\"}"), LOOKUPS), setting);
+        }
         assertEquals(List.of(), PassedRoles.of("ssm:UpdateServiceSetting",
-                json("{\"SettingId\":\"/ssm/managed-instance/default-ec2-instance-management-role\","
-                        + "\"SettingValue\":\"service-role/AWSSystemsManagerDefaultEC2InstanceManagementRole\"}"),
+                json("{\"SettingId\":\"/ssm/managed-instance/activation-tier\",\"SettingValue\":\"advanced\"}"),
                 LOOKUPS));
+        assertEquals(List.of(), PassedRoles.of("ssm:UpdateServiceSetting",
+                json("{\"SettingId\":\"arn:aws:ssm:us-east-1:111122223333:servicesetting/ssm/managed-instance/"
+                        + "activation-tier\",\"SettingValue\":\"advanced\"}"), LOOKUPS));
     }
 
     @Test
@@ -731,6 +817,29 @@ class PassedRolesTest {
         assertEquals(List.of(), PassedRoles.of("logs:PutAccountPolicy",
                 json("{\"policyName\":\"p\",\"policyType\":\"SUBSCRIPTION_FILTER_POLICY\",\"policyDocument\":"
                         + "\"RoleArn=" + ROLES + "delivery\"}"), LOOKUPS));
+    }
+
+    @Test
+    void aMarketplaceChangeAddingDeliveryOptionsPassesEachAmiSourceRoleItsDetailsName() {
+        // A single-AMI product's new version names the role AWS Marketplace reads each AMI with, whether the change
+        // gives its details as a JSON value or as a string, and a template's AMI sources do too.
+        String details = "{\"DeliveryOptions\":[{\"Details\":{\"AmiDeliveryOptionDetails\":{\"AmiSource\":{"
+                + "\"AmiId\":\"ami-1234567890abcdef\",\"AccessRoleArn\":\"" + ROLES + "ingestion\"}}}},"
+                + "{\"Details\":{\"DeploymentTemplateDeliveryOptionDetails\":{\"TemplateSources\":[{"
+                + "\"ParameterName\":\"MyAmiParam\",\"AmiSource\":{\"AccessRoleArn\":\"" + ROLES
+                + "template\"}}]}}}]}";
+        List<PassedRole> passed = List.of(passed("ingestion", "assets.marketplace.amazonaws.com"),
+                passed("template", "assets.marketplace.amazonaws.com"));
+        assertEquals(passed, PassedRoles.of("aws-marketplace:StartChangeSet", json("{\"Catalog\":\"AWSMarketplace\","
+                + "\"ChangeSet\":[{\"ChangeType\":\"AddDeliveryOptions\",\"DetailsDocument\":" + details + "}]}"),
+                LOOKUPS));
+        assertEquals(passed, PassedRoles.of("aws-marketplace:StartChangeSet", json("{\"Catalog\":\"AWSMarketplace\","
+                + "\"ChangeSet\":[{\"ChangeType\":\"AddDeliveryOptions\",\"Details\":"
+                + "\"" + details.replace("\"", "\\\"") + "\"}]}"), LOOKUPS));
+        // Another change type adds no AMI, so its details name no role.
+        assertEquals(List.of(), PassedRoles.of("aws-marketplace:StartChangeSet", json("{\"Catalog\":\"AWSMarketplace\","
+                + "\"ChangeSet\":[{\"ChangeType\":\"UpdateDeliveryOptions\",\"DetailsDocument\":" + details
+                + "}]}"), LOOKUPS));
     }
 
     @Test

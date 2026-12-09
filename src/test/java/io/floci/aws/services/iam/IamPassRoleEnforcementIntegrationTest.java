@@ -1754,6 +1754,41 @@ class IamPassRoleEnforcementIntegrationTest {
     }
 
     @Test
+    void theDefaultHostManagementSettingNeedsPassRoleOnTheRoleItNamesForSsm() {
+        String name = "dhmc-" + suffix();
+        String role = EnforcementFixtures.createRole(cleanup, baseUri.getPort(), ACCOUNT, "/service-role/", name,
+                "{\"Version\":\"2012-10-17\",\"Statement\":[{\"Effect\":\"Allow\",\"Action\":\"s3:*\","
+                        + "\"Resource\":\"*\"}]}");
+        User user = user("passrole-dhmc");
+        String setting = "/ssm/managed-instance/default-ec2-instance-management-role";
+        cleanup.register(() -> ssmAdmin("ResetServiceSetting", "{\"SettingId\":\"" + setting + "\"}"));
+        String update = allow("ssm:UpdateServiceSetting", "*");
+        String[] settingIds = {setting, "arn:aws:ssm:us-east-1:" + ACCOUNT + ":servicesetting" + setting};
+
+        // The setting names its role by name, under the role's path, whether the request gives the setting by its id
+        // or its ARN; a grant to pass the role to Lambda does not cover SSM.
+        user.policy(update + "," + passRole(role, LAMBDA));
+        for (String settingId : settingIds) {
+            deniedJson(ssm(user, "UpdateServiceSetting").body(dhmcUpdate(settingId, name)).post("/").then());
+        }
+        user.policy(update + "," + passRole(role, SSM));
+        for (String settingId : settingIds) {
+            ssm(user, "UpdateServiceSetting").body(dhmcUpdate(settingId, name)).post("/").then().statusCode(200);
+        }
+        ssmAdmin("GetServiceSetting", "{\"SettingId\":\"" + setting + "\"}")
+                .body(containsString("\"service-role/" + name + "\""));
+    }
+
+    private static String dhmcUpdate(String settingId, String roleName) {
+        return "{\"SettingId\":\"" + settingId + "\",\"SettingValue\":\"service-role/" + roleName + "\"}";
+    }
+
+    private static ValidatableResponse ssmAdmin(String operation, String body) {
+        return admin("ssm").header("X-Amz-Target", "AmazonSSM." + operation)
+                .contentType("application/x-amz-json-1.1").body(body).post("/").then().statusCode(200);
+    }
+
+    @Test
     void aServiceCatalogLaunchRoleNeedsPassRoleForServiceCatalog() {
         String role = role("catalog-launch");
         User user = user("passrole-catalog");

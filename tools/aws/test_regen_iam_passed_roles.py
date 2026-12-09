@@ -432,9 +432,50 @@ def test_a_member_naming_a_task_definition_goes_to_the_service_its_roles_trust(c
     corrections.setattr(r, "load_models", lambda data, clients: {"svc": m})
     role_document(corrections, tmp_path, {"members": [
         {"operation": "RunThing", "member": "definition", "trustedBy": ["tasks.amazonaws.com"],
-         "namesTaskDefinition": True}]})
-    assert r.entry_for("svc:RunThing", ["svc", "tasks"], {"svc": m})["roles"] == [
-        {"member": "definition", "passedTo": "tasks", "taskDefinition": True}]
+         "namesTaskDefinition": "definition"}]})
+    entry = r.entry_for("svc:RunThing", ["svc", "tasks"], {"svc": m})
+    assert entry["roles"] == [{"member": "definition", "passedTo": "tasks", "taskDefinition": "definition"}]
+    # The kind of definition is one the namespace's reference lists a resource of.
+    assert r._unlisted_task_definitions({"svc:RunThing": entry},
+                                        [{"Name": "svc", "Resources": [{"Name": "definition"}]}]) == []
+    assert r._unlisted_task_definitions({"svc:RunThing": entry}, [{"Name": "svc", "Resources": []}]) == [
+        "svc:RunThing: definition names a definition, which the reference lists no resource of"]
+
+
+def runbook_model(parameter_value: dict) -> dict:
+    """A model whose StartThing request names a runbook, its version and the parameters it runs with, each of which
+    has `parameter_value` for its value, beside a list of runs naming one each."""
+    return model({"StartThing": "StartIn"}, {
+        "StartIn": structure(DocumentName="String", DocumentVersion="String", Parameters="Params", Runs="RunList"),
+        "RunList": {"type": "list", "member": {"shape": "Run"}},
+        "Run": structure(TargetId="String", TargetVersion="String", Parameters="Params"),
+        "Params": {"type": "map", "key": {"shape": "String"}, "value": {"shape": "Value"}},
+        "Value": parameter_value,
+        "Strings": {"type": "list", "member": {"shape": "String"}},
+        "Static": structure(Values="Strings")})
+
+
+def test_a_member_naming_a_runbook_passes_the_role_its_assume_role_gives(corrections, tmp_path):
+    # An automation's DocumentName, read beside its DocumentVersion and the Parameters it runs with.
+    m = runbook_model({"type": "list", "member": {"shape": "String"}})
+    corrections.setattr(r, "load_models", lambda data, clients: {"svc": m})
+    role_document(corrections, tmp_path, {"members": [
+        {"operation": "StartThing", "member": "DocumentName", "namesRunbook": True,
+         "runbook": {"version": "DocumentVersion", "parameters": "Parameters", "versionSentence": "v"}}]})
+    assert r.entry_for("svc:StartThing", ["svc"], {"svc": m})["roles"] == [
+        {"member": "DocumentName", "passedTo": "svc", "runbook": {"version": "DocumentVersion",
+                                                                 "parameters": "Parameters"}}]
+
+
+def test_a_runbook_s_parameter_values_are_where_its_values_path_walks_to(corrections, tmp_path):
+    # A remediation's parameter value is a structure, whose StaticValue.Values gives the strings.
+    m = runbook_model(structure(StaticValue="Static"))
+    keys = {"version": "TargetVersion", "parameters": "Parameters", "values": "StaticValue.Values"}
+    assert r.runbook_keys("svc:StartThing", "Runs[].TargetId", {"svc": m}, keys) == keys
+    with pytest.raises(ValueError, match="no Parameters map whose values give strings"):
+        r.runbook_keys("svc:StartThing", "Runs[].TargetId", {"svc": m}, {**keys, "values": "StaticValue"})
+    with pytest.raises(ValueError, match="no Version string beside it"):
+        r.runbook_keys("svc:StartThing", "Runs[].TargetId", {"svc": m}, {**keys, "version": "Version"})
 
 
 def test_a_member_read_beside_another_takes_every_value_its_entries_give(corrections, tmp_path):
@@ -542,6 +583,29 @@ def test_a_member_holding_a_document_takes_each_key_its_entries_give(corrections
         {"operation": "PutThing", "member": "Parameters", "document": "Role Arn", "namesRole": True}]})
     with pytest.raises(ValueError, match="read by a member path"):
         r.entry_for("svc:PutThing", ["svc"], {"svc": m})
+
+
+def test_a_type_s_member_holding_a_json_value_takes_each_key_its_entries_give_by_a_nested_path(corrections, tmp_path):
+    # A Marketplace change's details, as a string or as a JSON value, name an AMI's role deep in the document, for the
+    # change type adding delivery options.
+    key = "DeliveryOptions[].Details.AmiSource.AccessRoleArn"
+    m = model({"StartThing": "StartIn"}, {
+        "StartIn": structure(ChangeSet="Changes"), "Changes": {"type": "list", "member": {"shape": "Change"}},
+        "Change": structure(ChangeType="String", Details="String", DetailsDocument="Json"),
+        "Json": {"type": "structure", "members": {}, "document": True}})
+    corrections.setattr(r, "load_models", lambda data, clients: {"svc": m})
+    role_document(corrections, tmp_path, {"members": [
+        {"type": "Change", "member": member, "document": key, "namesRole": True,
+         "when": {"ChangeType": "AddDeliveryOptions"}} for member in ("Details", "DetailsDocument")]})
+    assert r.entry_for("svc:StartThing", ["svc"], {"svc": m})["roles"] == [
+        {"member": f"ChangeSet[].{member}", "passedTo": "svc", "when": {"ChangeType": ["AddDeliveryOptions"]},
+         "document": {key: False}} for member in ("Details", "DetailsDocument")]
+    # A step of the path that is no member's fails.
+    role_document(corrections, tmp_path, {"members": [
+        {"type": "Change", "member": "DetailsDocument", "document": "DeliveryOptions[].Ami Source", "namesRole": True,
+         "when": {"ChangeType": "AddDeliveryOptions"}}]})
+    with pytest.raises(ValueError, match="read by a member path"):
+        r.entry_for("svc:StartThing", ["svc"], {"svc": m})
 
 
 TEMPLATE_KEYS = {"id": "LaunchTemplateId", "name": "LaunchTemplateName", "version": "Version"}
@@ -1180,8 +1244,18 @@ def test_the_vendored_file_is_well_formed():
     assert document["operations"]["eks:CreateAccessEntry"]["roles"] == [
         {"member": "principalArn", "passedTo": "ec2", "when": {"type": ["EC2_LINUX", "EC2_WINDOWS"]}}]
     # A task's definition passes its roles to the service they trust.
-    assert {"member": "taskDefinition", "passedTo": "ecs-tasks", "taskDefinition": True} in document["operations"][
-        "ecs:RunTask"]["roles"]
+    assert {"member": "taskDefinition", "passedTo": "ecs-tasks", "taskDefinition": "task-definition"} in document[
+        "operations"]["ecs:RunTask"]["roles"]
+    # An automation, a change request's runbooks and a remediation pass the role each runbook they run assumes.
+    assert document["operations"]["ssm:StartAutomationExecution"]["roles"] == [
+        {"member": "DocumentName", "passedTo": "ssm", "runbook": {"version": "DocumentVersion",
+                                                                 "parameters": "Parameters"}}]
+    assert document["operations"]["config:PutRemediationConfigurations"]["roles"] == [
+        {"member": "RemediationConfigurations[].TargetId", "passedTo": "ssm",
+         "runbook": {"version": "TargetVersion", "parameters": "Parameters", "values": "StaticValue.Values"}}]
+    # A daemon's daemon task definition passes its roles as a task definition does.
+    assert document["operations"]["ecs:CreateDaemon"]["roles"] == [
+        {"member": "daemonTaskDefinitionArn", "passedTo": "ecs-tasks", "taskDefinition": "daemon-task-definition"}]
     # A dataset integration's role goes to the service its trust policy names; a pipeline's are read from its
     # configuration.
     assert document["operations"]["observabilityadmin:CreateDatasetIntegration"]["roles"] == [

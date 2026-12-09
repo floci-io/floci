@@ -205,7 +205,11 @@ whose name matches an otherwise unfilled ARN variable (optionally ending in `Num
 label of a REST path holding an integer fills a variable as a string member does, whatever its shape is named
 (AppConfig's `DeploymentNumber`, an `Integer` in `.../deployments/{DeploymentNumber}`, fills `${DeploymentNumber}`).
 `integerVariables` records these numeric identifiers so the reader canonicalizes leading zeroes even when the
-request gives the whole ARN; string identifiers retain their spelling.
+request gives the whole ARN; string identifiers retain their spelling. `withoutLeadingSlash` records the variables a
+member fills without one leading `/`, where the member's botocore documentation gives an example ARN of the type
+whose variable holds an id it lists with that `/` (SSM's `SettingId`: the example
+`arn:aws:ssm:us-east-1:111122223333:servicesetting/ssm/parameter-store/high-throughput-enabled` and the id
+`/ssm/parameter-store/high-throughput-enabled`).
 What a request names, this file alone says. A service only looks up what it holds where an entry asks it to
 (`StoredResourceArns`): the resource the members a `find` gives name, the ones a `through` member reaches, the
 resource its handler uses for a member left out (Athena's `primary` workgroup, EventBridge's `default` bus, ECS's
@@ -6302,6 +6306,7 @@ def build(documents: list[dict], provenance: str, data: Path, botocore: str) -> 
         "mintedIds": minted,
         "mintedSuffixes": suffixes,
         "integerVariables": integer_variables(operations, namespaces, data),
+        "withoutLeadingSlash": without_leading_slash(operations, namespaces, data, formats),
         "alternateFormats": alternates,
         "narrowerFormats": narrower_formats(formats, path_formats, alternates),
         "tagParents": tag_parents(formats, path_formats),
@@ -6334,6 +6339,52 @@ def integer_variables(operations: dict[str, dict], namespaces: dict[str, list[st
     for namespace, types in sorted(found.items()):
         result[namespace] = {kind: sorted(variables) for kind, variables in sorted(types.items())}
     return result
+
+
+# An ARN a member's botocore documentation gives as an example.
+EXAMPLE_ARN_RE = re.compile(r"\barn:[^\s\"'<>,;()]+")
+
+
+def without_leading_slash(operations: dict[str, dict], namespaces: dict[str, list[str]], data: Path,
+                          formats: dict[str, dict[str, str]]) -> dict[str, dict[str, list[str]]]:
+    """The ARN variables of each type a member fills without one leading `/`: those whose member's botocore
+    documentation gives an example ARN of the type, its variable holding an id the documentation lists with one
+    leading `/` more. SSM's `UpdateServiceSetting` documents `SettingId` with the example
+    `arn:aws:ssm:us-east-1:111122223333:servicesetting/ssm/parameter-store/high-throughput-enabled` and lists the id
+    `/ssm/parameter-store/high-throughput-enabled`, so `/ssm/x` fills `servicesetting/${ResourceId}` as `ssm/x`."""
+    found: dict[str, dict[str, set[str]]] = {}
+    loaded: dict[str, dict[str, dict]] = {}
+    for operation, entry in operations.items():
+        namespace, name = operation.split(":", 1)
+        for resource in entry["resources"]:
+            arn = formats.get(namespace, {}).get(resource.get("type", ""))
+            for variable, member in resource.get("fill", {}).items():
+                if arn is None or variable in KNOWN_VARIABLES or not re.fullmatch(r"\w+", member):
+                    continue
+                if namespace not in loaded:
+                    loaded[namespace] = load_models(data, set(namespaces[namespace]))
+                if _slashed(_member_documentation(loaded[namespace], name, member) or "", arn, variable):
+                    found.setdefault(namespace, {}).setdefault(resource["type"], set()).add(variable)
+    return {namespace: {kind: sorted(variables) for kind, variables in sorted(types.items())}
+            for namespace, types in sorted(found.items())}
+
+
+def _slashed(documentation: str, arn_format: str, variable: str) -> bool:
+    """Whether the documentation gives an example ARN of the format whose variable holds an id it lists with one
+    leading `/` more."""
+    text = re.sub(r"<[^>]+>", " ", documentation)
+    listed = {word.rstrip(".,;:") for word in text.split()}
+    parts, at = [], 0
+    for found in VARIABLE_RE.finditer(arn_format):
+        parts.append(re.escape(arn_format[at:found.start()]))
+        parts.append("(?P<value>.+)" if found.group(1) == variable else "[^:]*")
+        at = found.end()
+    pattern = re.compile("".join(parts) + re.escape(arn_format[at:]))
+    for example in EXAMPLE_ARN_RE.findall(text):
+        match = pattern.fullmatch(example.rstrip(".,;:"))
+        if match and not match["value"].startswith("/") and "/" + match["value"] in listed:
+            return True
+    return False
 
 
 def unqualified_types(formats: dict[str, dict[str, str]], operations: dict[str, dict],
@@ -6470,6 +6521,7 @@ def render(document: dict) -> str:
     for key in ("_source", "namespaces", "notCovered", "otherNamespaces", "arnFormats", "pathFormats",
                 "resourceTagKeys", "tagKeyFormats", "containerTagKeys",
                 "resourceKeys", "madeResourceKeys", "unqualified", "mintedIds", "mintedSuffixes", "integerVariables",
+                "withoutLeadingSlash",
                 "alternateFormats", "narrowerFormats", "tagParents",
                 "forwardedActions",
                 "statementActions", "statements"):
@@ -6533,19 +6585,20 @@ def validate(document: dict) -> list[str]:
                for namespace in sorted(set(formats) | set(path_formats))}
     if list(operations) != sorted(operations):
         problems.append("operations is not sorted")
-    integers = document.get("integerVariables", {})
-    if not isinstance(integers, dict):
-        return ["integerVariables is not an object"]
-    for namespace, types in integers.items():
-        if namespace not in formats or not isinstance(types, dict):
-            return [f"integerVariables has no resource formats for {namespace}"]
-        for kind, variables in types.items():
-            available = set(VARIABLE_RE.findall(formats[namespace].get(kind, ""))) - KNOWN_VARIABLES
-            if not isinstance(variables, list) or not variables or not all(
-                    isinstance(variable, str) and variable in available for variable in variables):
-                return [f"integerVariables names no ARN variables for {namespace}:{kind}"]
-            if variables != sorted(set(variables)):
-                return [f"integerVariables repeats or misorders variables for {namespace}:{kind}"]
+    for section in ("integerVariables", "withoutLeadingSlash"):
+        named = document.get(section, {})
+        if not isinstance(named, dict):
+            return [f"{section} is not an object"]
+        for namespace, types in named.items():
+            if namespace not in formats or not isinstance(types, dict):
+                return [f"{section} has no resource formats for {namespace}"]
+            for kind, variables in types.items():
+                available = set(VARIABLE_RE.findall(formats[namespace].get(kind, ""))) - KNOWN_VARIABLES
+                if not isinstance(variables, list) or not variables or not all(
+                        isinstance(variable, str) and variable in available for variable in variables):
+                    return [f"{section} names no ARN variables for {namespace}:{kind}"]
+                if variables != sorted(set(variables)):
+                    return [f"{section} repeats or misorders variables for {namespace}:{kind}"]
     tag_formats = document.get("tagKeyFormats", {})
     if not isinstance(tag_formats, dict) or any(
             namespace not in formats or not isinstance(written, dict) or set(written) != {"prefix", "suffix", "request"}
@@ -6941,6 +6994,9 @@ def derive(document: dict, data: Path) -> list[str]:
     integers = integer_variables(document["operations"], document["namespaces"], data)
     if document.get("integerVariables", {}) != integers:
         problems.append(f"integerVariables differ from botocore: expected {json.dumps(integers)}")
+    slashed = without_leading_slash(document["operations"], document["namespaces"], data, document["arnFormats"])
+    if document.get("withoutLeadingSlash", {}) != slashed:
+        problems.append(f"withoutLeadingSlash differs from botocore: expected {json.dumps(slashed)}")
     alternates = alternate_formats(document["arnFormats"])
     if document.get("alternateFormats", {}) != alternates:
         problems.append(f"alternateFormats differ from the ARN format sources: expected {json.dumps(alternates)}")

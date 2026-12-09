@@ -64,7 +64,8 @@ final class PassedRoleMembers {
      * names none) and whether the member takes the role by name as well as by ARN. {@code queryKeys} matches
      * the form parameters the Query protocol sends the member as; null for a member it cannot carry. A member
      * that names an instance profile ({@code instanceProfile}), by its name or its ARN, passes the profile's roles, and
-     * one that names an ECS task definition ({@code taskDefinition}) the task definition's. A member holding an OpenAPI
+     * one that names an ECS task definition the task definition's, {@code taskDefinition} being the kind the reference's
+     * resource names ({@code task-definition}, or a daemon's {@code daemon-task-definition}). A member holding an OpenAPI
      * definition ({@code openApi}) passes the roles its API Gateway extensions name, and is
      * the request's whole body when it is its payload ({@code payload}). A member holding a CloudWatch pipeline
      * configuration ({@code pipeline}) passes the roles its parameters name, each to the services the configuration's
@@ -82,13 +83,14 @@ final class PassedRoleMembers {
      * launch configuration made from an instance takes the instance's profile unless it names one, and passes none of
      * the service-linked roles {@code exceptRoles} names under the service-linked path of the service it goes to, as
      * Auto Scaling's default service-linked role. A member naming no role passes the one the table's {@code default}
-     * gives ({@code fallback}), as a self-managed StackSet passes its default administration role.
+     * gives ({@code fallback}), as a self-managed StackSet passes its default administration role. A member naming an
+     * Automation runbook ({@code runbook}) passes the role the runbook's {@code assumeRole} gives.
      */
     record Member(String path, List<Step> steps, Pattern queryKeys, String passedTo, boolean byName,
-                  boolean instanceProfile, boolean taskDefinition, OpenApi openApi, boolean payload,
+                  boolean instanceProfile, String taskDefinition, OpenApi openApi, boolean payload,
                   Pipeline pipeline, Map<String, Set<String>> when, String heldBy, List<DocumentKey> document,
                   boolean instance, Set<String> unless, Set<String> exceptRoles, LaunchTemplate launchTemplate,
-                  Default fallback) {
+                  Default fallback, Runbook runbook) {
 
         /**
          * Whether the member's condition is read beside it in each structure of the request holding it, rather than in
@@ -115,6 +117,14 @@ final class PassedRoleMembers {
      * current template.
      */
     record LaunchTemplate(String id, String name, String version, String appliedTo) {
+    }
+
+    /**
+     * The members beside one naming an Automation runbook that give the runbook's version ({@code version}) and the
+     * parameters it runs with ({@code parameters}), and the steps in a parameter's value to the values it gives
+     * ({@code values}; none where the value is their list), as a remediation's {@code StaticValue.Values}.
+     */
+    record Runbook(String version, String parameters, List<Step> values) {
     }
 
     /** A key of the JSON document a member holds, by its steps in the document, and whether it names a role by name. */
@@ -202,6 +212,13 @@ final class PassedRoleMembers {
         JsonNode pipeline = role.path("pipeline");
         JsonNode template = role.path("launchTemplate");
         JsonNode fallback = role.path("default");
+        JsonNode runbook = role.path("runbook");
+        List<Step> runbookValues = runbook.hasNonNull("values") ? steps(JsonNodes.asText(runbook.get("values")))
+                : List.of();
+        if (runbookValues == null) {
+            throw new IllegalStateException(RESOURCE_NAME + " reads " + operation + "'s runbook parameters at "
+                    + JsonNodes.asText(runbook.get("values")) + ", which is no member path");
+        }
         // A member of a structure the request holds is read beside that structure's own members, so it is one of its
         // own, and a resource is named by the request itself.
         if (steps.size() > 1 && (role.path("when").isObject() && steps.get(steps.size() - 1).into() != Into.NONE
@@ -209,8 +226,8 @@ final class PassedRoleMembers {
             throw new IllegalStateException(RESOURCE_NAME + " reads " + operation + " at " + path
                     + " beside a structure or resource it cannot be read beside");
         }
-        // A form carries no OpenAPI definition and no pipeline configuration.
-        Pattern queryKeys = openApi.isObject() || pipeline.isObject() ? null : queryKeys(steps);
+        // A form carries no OpenAPI definition, no pipeline configuration and no runbook, whose services take JSON.
+        Pattern queryKeys = openApi.isObject() || pipeline.isObject() || runbook.isObject() ? null : queryKeys(steps);
         if (template.isObject() && queryKeys != null) {
             // A launch template is a structure, which a form sends as each of its keys under the member's name.
             queryKeys = Pattern.compile("(?<holder>" + queryKeys.pattern() + ")\\.[^.]+");
@@ -218,7 +235,7 @@ final class PassedRoleMembers {
         return new Member(path, steps, queryKeys, passedTo,
                 JsonNodes.asBoolean(role.path("byName"), false),
                 JsonNodes.asBoolean(role.path("instanceProfile"), false),
-                JsonNodes.asBoolean(role.path("taskDefinition"), false), openApi.isObject() ? new OpenApi(
+                JsonNodes.asText(role.path("taskDefinition"), null), openApi.isObject() ? new OpenApi(
                         textMap(openApi.path("operation")), textMap(openApi.path("securityScheme")),
                         JsonNodes.asText(openApi.path("anyMethod"), null)) : null,
                 JsonNodes.asBoolean(role.path("payload"), false),
@@ -230,7 +247,9 @@ final class PassedRoleMembers {
                         JsonNodes.asText(template.path("name")), JsonNodes.asText(template.path("version")),
                         JsonNodes.asText(template.path("appliedTo"), null)) : null,
                 fallback.isObject() ? new Default(JsonNodes.asText(fallback.path("role")),
-                        when(fallback.path("unlessHolds"))) : null);
+                        when(fallback.path("unlessHolds"))) : null,
+                runbook.isObject() ? new Runbook(JsonNodes.asText(runbook.path("version")),
+                        JsonNodes.asText(runbook.path("parameters")), runbookValues) : null);
     }
 
     /** The texts a list holds; none for no list. */

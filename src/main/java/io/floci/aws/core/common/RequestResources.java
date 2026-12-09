@@ -1013,7 +1013,9 @@ public final class RequestResources {
      * structure gives, the request's for a name (a {@code PutEvents} entry, on the bus it names). Each value is read
      * without the type's own path when it begins with one, as Route 53 returns its ids ({@code /hostedzone/Z1} names
      * hosted zone {@code Z1}). A value filling a {@code ...WithoutLeadingSlash} variable is a Parameter Store name
-     * instead, read as {@link #asVariable} reads it. A value rendered past a type's format, when its service checks
+     * instead, read as {@link #asVariable} reads it, and one filling a variable its format takes without one leading
+     * {@code /} ({@code withoutLeadingSlash}) is read without it, as an SSM service setting's {@code /ssm/x} is
+     * {@code servicesetting/ssm/x}. A value rendered past a type's format, when its service checks
      * the type without a qualifier, is cut where the format ends, as an ARN given is. A variable no member fills
      * takes the value the resource gives it {@code fixed}. A type
      * whose service mints an id after its name is the caller's resource {@code stored} finds under that name, or
@@ -1040,6 +1042,8 @@ public final class RequestResources {
             List<String> values = namingNoneWhenNull(form, body, variable.getValue()).stream()
                     .map(value -> variable.getKey().endsWith(WITHOUT_LEADING_SLASH)
                             ? asVariable(variable.getKey(), value)
+                            : format != null && format.withoutLeadingSlash().contains(variable.getKey())
+                            ? withoutLeadingSlash(value)
                             : withoutTypePath(value, resource.types().getFirst()))
                     // A variable named Encoded and the shape its member holds is in the ARN as its service encodes it.
                     .map(value -> !variable.getKey().startsWith(ENCODED) ? value
@@ -1228,8 +1232,12 @@ public final class RequestResources {
         if (!variable.endsWith(WITHOUT_LEADING_SLASH)) {
             return value;
         }
-        String name = value.strip();
-        return name.startsWith("/") ? name.substring(1) : name;
+        return withoutLeadingSlash(value.strip());
+    }
+
+    /** The value without one leading {@code /}. */
+    static String withoutLeadingSlash(String value) {
+        return value.startsWith("/") ? value.substring(1) : value;
     }
 
     /** The value without a leading {@code /<type>/}, the path a service may return an id of that type under. */
@@ -1437,6 +1445,39 @@ public final class RequestResources {
                                    String region, String accountId) {
         return render(RequestResourceMembers.table().formats().get(namespace).get(type).format(), filling, partition,
                 region, accountId);
+    }
+
+    /**
+     * Whether {@code arn} is the ARN a request of the operation names by giving {@code id} in its top-level
+     * {@code member}, which the table reads as the one variable of a resource it fills: an SSM
+     * {@code UpdateServiceSetting} giving {@code SettingId} as {@code /ssm/x} names
+     * {@code arn:aws:ssm:<region>:<account>:servicesetting/ssm/x}, in the ARN's own partition, Region and account.
+     */
+    static boolean namesFilled(String operation, String member, String id, String arn) {
+        if (!AwsArnUtils.isArn(arn)) {
+            return false;
+        }
+        AwsArnUtils.Arn given = AwsArnUtils.parse(arn);
+        RequestResourceMembers.Table table = RequestResourceMembers.table();
+        Map<String, RequestResourceMembers.ArnFormat> formats = table.formats()
+                .getOrDefault(operation.substring(0, operation.indexOf(':')), Map.of());
+        for (RequestResourceMembers.Resource resource : table.operations().getOrDefault(operation, List.of())) {
+            if (resource.types().size() != 1 || resource.fill().size() != 1) {
+                continue;
+            }
+            Map.Entry<String, RequestResourceMembers.Member> variable = resource.fill().entrySet().iterator().next();
+            RequestResourceMembers.Member read = variable.getValue();
+            RequestResourceMembers.ArnFormat format = formats.get(resource.types().getFirst());
+            if (format == null || !read.name().equals(member) || read.list() || read.field() != null || read.map()) {
+                continue;
+            }
+            String filled = format.withoutLeadingSlash().contains(variable.getKey()) ? withoutLeadingSlash(id) : id;
+            if (render(format.format(), Map.of(variable.getKey(), filled), given.partition(), given.region(),
+                    given.accountId()).equalsIgnoreCase(arn)) {
+                return true;
+            }
+        }
+        return false;
     }
 
     /** The format with each variable replaced once: the partition, Region and account, a value, or else {@code *}. */

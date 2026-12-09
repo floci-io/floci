@@ -1549,6 +1549,26 @@ class RequestResourcesTest {
     }
 
     /**
+     * An SSM service setting or OpsMetadata object given by its id names the ARN its service gives it, the id without
+     * its leading slash ({@code /ssm/x} is {@code servicesetting/ssm/x}), as botocore documents each; its ARN names
+     * itself.
+     */
+    @Test
+    void anSsmIdGivenWithItsLeadingSlashNamesTheArnItsServiceGivesIt() {
+        String setting = "arn:aws:ssm:us-east-1:000000000000:servicesetting/ssm/managed-instance/"
+                + "default-ec2-instance-management-role";
+        for (String id : List.of("/ssm/managed-instance/default-ec2-instance-management-role", setting)) {
+            assertEquals(List.of(setting), of("ssm:UpdateServiceSetting",
+                    json("{\"SettingId\":\"" + id + "\",\"SettingValue\":\"r\"}")), id);
+        }
+        String metadata = "arn:aws:ssm:us-east-1:000000000000:opsmetadata/aws/ssm/MyGroup/appmanager";
+        for (String id : List.of("/aws/ssm/MyGroup/appmanager", "aws/ssm/MyGroup/appmanager")) {
+            assertEquals(List.of(metadata), of("ssm:AddTagsToResource", json("{\"ResourceType\":\"OpsMetadata\","
+                    + "\"ResourceId\":\"" + id + "\",\"Tags\":[]}")), id);
+        }
+    }
+
+    /**
      * A Parameter Store parameter is {@code parameter/<name>} whether its name starts with a slash or not, without the
      * whitespace around it, a name of two leading slashes keeping the second and one beginning {@code /parameter/}
      * keeping that; a version or a label after its name, or after its ARN, is checked on the parameter; a path is

@@ -17,6 +17,7 @@ import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
 import io.floci.aws.services.ec2.Ec2ImageCatalog;
 import io.floci.aws.services.eks.EksAmiReleaseVersions;
+import io.floci.aws.services.iam.PassedRoleLookup;
 import io.floci.aws.services.kms.KmsService;
 import io.floci.aws.services.secretsmanager.SecretsManagerService;
 import io.floci.aws.services.secretsmanager.model.Secret;
@@ -58,7 +59,7 @@ import java.util.regex.Pattern;
 import java.util.regex.PatternSyntaxException;
 
 @ApplicationScoped
-public class SsmService implements ResourceProvider, StoredResourceArns {
+public class SsmService implements ResourceProvider, StoredResourceArns, PassedRoleLookup {
 
     private static final Logger LOG = Logger.getLogger(SsmService.class);
 
@@ -102,13 +103,16 @@ public class SsmService implements ResourceProvider, StoredResourceArns {
 
     /**
      * Account-default values for the service settings floci models. AWS rejects
-     * unknown setting ids with ServiceSettingNotFound; so do we.
+     * unknown setting ids with ServiceSettingNotFound; so do we. The Default Host Management
+     * Configuration's role is {@code $None} until an administrator names one, as AWS reads it while
+     * the configuration is off.
      */
     private static final Map<String, String> SERVICE_SETTING_DEFAULTS = Map.of(
             "/ssm/documents/console/public-sharing-permission", "Enable",
             "/ssm/parameter-store/default-parameter-tier", "Standard",
             "/ssm/parameter-store/high-throughput-enabled", "false",
-            "/ssm/managed-instance/activation-tier", "standard"
+            "/ssm/managed-instance/activation-tier", "standard",
+            "/ssm/managed-instance/default-ec2-instance-management-role", "$None"
     );
 
     /** The resource part of a service setting ARN ahead of the setting id, which supplies the slash. */
@@ -1699,6 +1703,31 @@ public class SsmService implements ResourceProvider, StoredResourceArns {
 
     public Optional<SsmDocument> findDocument(String name, String region) {
         return BuiltinSessionDocuments.find(name).or(() -> findOwnedDocument(name, region));
+    }
+
+    /**
+     * The content of the Automation runbook an automation runs, by the name or ARN its request gives, at the version it
+     * gives (the document's current one for none, {@code $DEFAULT} or {@code $LATEST}), for the {@code iam:PassRole}
+     * check of the role its {@code assumeRole} gives; empty for a document the caller cannot run, one of another type,
+     * or a version whose content Floci did not keep.
+     */
+    @Override
+    public Optional<String> runbook(String name, String version, String region) {
+        SsmDocument document;
+        try {
+            document = associatedDocument(name, region);
+        } catch (AwsException expected) {
+            // A runbook the caller cannot run passes no role: the operation refuses the request for it on its own.
+            return Optional.empty();
+        }
+        if (!"Automation".equals(document.getDocumentType())) {
+            return Optional.empty();
+        }
+        if (version == null || "$DEFAULT".equals(version) || "$LATEST".equals(version)
+                || version.equals(String.valueOf(document.getDocumentVersion()))) {
+            return Optional.ofNullable(document.getContent());
+        }
+        return Optional.ofNullable(document.getContentForVersion(version));
     }
 
     public static String documentArn(String region, String accountId, String name) {

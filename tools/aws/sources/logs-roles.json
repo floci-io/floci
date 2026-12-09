@@ -2,13 +2,29 @@
   "_source": {
     "namespace": "logs",
     "pages": [
+      "https://docs.aws.amazon.com/AmazonCloudWatchLogs/latest/APIReference/API_CreateImportTask.html",
       "https://docs.aws.amazon.com/AmazonCloudWatchLogs/latest/APIReference/API_PutAccountPolicy.html"
     ],
     "fetcher": "tools/aws/fetch_member_roles.py",
-    "retrieved": "2026-12-06",
-    "note": "Each member's description on its API reference page, copied as it stands, and the sentence of it saying what the member names (sentence), with the sentence of another page or entry it joins (guideSentence): a member naming no role the request passes (passesNone), one naming a role the rule does not read (namesRole), or one whose role goes to the services the trust policies on its role's page name (trustedBy), with that page's title and its sentence joining the description. A member holding a JSON document whose key, which its sentence names, names a role (document). A member naming a role only when another member of the request, or of the structure holding it, holds the value its entry lists or a guide's table describes (when, whenSentence)."
+    "retrieved": "2026-12-09",
+    "note": "Each member's description on its API reference page, copied as it stands, and the sentence of it saying what the member names (sentence), with the sentence of another page or entry it joins (guideSentence): a member naming no role the request passes (passesNone), one naming a role the rule does not read (namesRole), or one whose role goes to the services the trust policies on its role's page name (trustedBy), with that page's title and its sentence joining the description. A member holding a JSON document whose key, which its sentence names, names a role (document). A member naming a role only when another member of the request, or of the structure holding it, holds the value its entry lists (when), or a guide's table gives in a row whose description says what the member names (whenSentence)."
   },
   "members": [
+    {
+      "operation": "CreateImportTask",
+      "member": "importRoleArn",
+      "page": "https://docs.aws.amazon.com/AmazonCloudWatchLogs/latest/APIReference/API_CreateImportTask.html",
+      "description": "The ARN of the IAM role that grants CloudWatch Logs permission to import from the CloudTrail Lake Event Data Store.",
+      "sentence": "The ARN of the IAM role that grants CloudWatch Logs permission to import from the CloudTrail Lake Event Data Store.",
+      "guidePage": "https://docs.aws.amazon.com/AmazonCloudWatchLogs/latest/APIReference/API_CreateImportTask.html",
+      "guideSentence": "The API caller must have permissions to access the data in the provided source and to perform iam:PassRole on the provided import role",
+      "rolePage": "https://docs.aws.amazon.com/AmazonCloudWatchLogs/latest/APIReference/API_CreateImportTask.html",
+      "title": "CreateImportTask - Amazon CloudWatch Logs",
+      "roleSentence": "The provided IAM role must trust the \"cloudtrail.amazonaws.com\" principal",
+      "trustedBy": [
+        "cloudtrail.amazonaws.com"
+      ]
+    },
     {
       "operation": "PutAccountPolicy",
       "member": "policyDocument",

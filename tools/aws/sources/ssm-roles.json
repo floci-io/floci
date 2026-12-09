@@ -2,14 +2,73 @@
   "_source": {
     "namespace": "ssm",
     "pages": [
+      "https://docs.aws.amazon.com/systems-manager/latest/APIReference/API_StartAutomationExecution.html",
+      "https://docs.aws.amazon.com/systems-manager/latest/userguide/automation-troubleshooting.html",
+      "https://docs.aws.amazon.com/systems-manager/latest/userguide/automation-variables.html",
+      "https://docs.aws.amazon.com/systems-manager/latest/APIReference/API_Runbook.html",
+      "https://docs.aws.amazon.com/systems-manager/latest/APIReference/API_UpdateServiceSetting.html",
+      "https://docs.aws.amazon.com/systems-manager/latest/userguide/fleet-manager-default-host-management-configuration.html",
       "https://docs.aws.amazon.com/systems-manager/latest/APIReference/API_TargetLocation.html",
       "https://docs.aws.amazon.com/systems-manager/latest/userguide/running-automations-multiple-accounts-regions.html"
     ],
     "fetcher": "tools/aws/fetch_member_roles.py",
-    "retrieved": "2026-12-06",
-    "note": "Each member's description on its API reference page, copied as it stands, and the sentence of it saying what the member names (sentence), with the sentence of another page or entry it joins (guideSentence): a member naming no role the request passes (passesNone), one naming a role the rule does not read (namesRole), or one whose role goes to the services the trust policies on its role's page name (trustedBy), with that page's title and its sentence joining the description."
+    "retrieved": "2026-12-09",
+    "note": "Each member's description on its API reference page, copied as it stands, and the sentence of it saying what the member names (sentence), with the sentence of another page or entry it joins (guideSentence): a member naming no role the request passes (passesNone), one naming a role the rule does not read (namesRole), or one whose role goes to the services the trust policies on its role's page name (trustedBy), with that page's title and its sentence joining the description. A member naming a role only when another member of the request, or of the structure holding it, holds the value its entry lists (when), or a guide's table gives in a row whose description says what the member names (whenSentence). A member naming an Automation runbook, whose assumeRole is the role starting it passes (checkSentence): a constant ARN, or the runbook parameter it names, as the request's parameters or else the runbook's default give it, by the members beside it giving the runbook's version and parameters and the path in a structured parameter value to its values (namesRunbook, runbook)."
   },
   "members": [
+    {
+      "operation": "StartAutomationExecution",
+      "member": "DocumentName",
+      "page": "https://docs.aws.amazon.com/systems-manager/latest/APIReference/API_StartAutomationExecution.html",
+      "description": "The name of the SSM document to run. This can be a public document or a custom document. To run a shared document belonging to another account, specify the document ARN. For more information about how to use shared documents, see Sharing SSM documents in the AWS Systems Manager User Guide .",
+      "sentence": "The name of the SSM document to run.",
+      "guidePage": "https://docs.aws.amazon.com/systems-manager/latest/userguide/automation-troubleshooting.html",
+      "guideSentence": "The user attempting to start the automation doesn't have PassRole permission for the assume role.",
+      "runbook": {
+        "version": "DocumentVersion",
+        "versionSentence": "The version of the Automation runbook to use for this execution.",
+        "parameters": "Parameters",
+        "parametersSentence": "A key-value map of execution parameters, which match the declared parameters in the Automation runbook.",
+        "page": "https://docs.aws.amazon.com/systems-manager/latest/userguide/automation-variables.html",
+        "constantSentence": "Constant ARN assumeRole at creation.",
+        "parameterSentence": "Runbook parameter supplied for AssumeRole when the automation is started. Must be defined in the parameter list of the runbook.",
+        "checkPage": "https://docs.aws.amazon.com/systems-manager/latest/userguide/automation-troubleshooting.html",
+        "checkSentence": "The user attempting to start the automation doesn't have PassRole permission for the assume role."
+      },
+      "namesRunbook": true
+    },
+    {
+      "type": "Runbook",
+      "member": "DocumentName",
+      "page": "https://docs.aws.amazon.com/systems-manager/latest/APIReference/API_Runbook.html",
+      "description": "The name of the Automation runbook used in a runbook workflow.",
+      "sentence": "The name of the Automation runbook used in a runbook workflow.",
+      "runbook": {
+        "version": "DocumentVersion",
+        "versionSentence": "The version of the Automation runbook used in a runbook workflow.",
+        "parameters": "Parameters",
+        "parametersSentence": "The key-value map of execution parameters, which were supplied when calling StartChangeRequestExecution .",
+        "page": "https://docs.aws.amazon.com/systems-manager/latest/userguide/automation-variables.html",
+        "constantSentence": "Constant ARN assumeRole at creation.",
+        "parameterSentence": "Runbook parameter supplied for AssumeRole when the automation is started. Must be defined in the parameter list of the runbook.",
+        "checkPage": "https://docs.aws.amazon.com/systems-manager/latest/userguide/automation-troubleshooting.html",
+        "checkSentence": "The user attempting to start the automation doesn't have PassRole permission for the assume role."
+      },
+      "namesRunbook": true
+    },
+    {
+      "operation": "UpdateServiceSetting",
+      "member": "SettingValue",
+      "when": {
+        "SettingId": "/ssm/managed-instance/default-ec2-instance-management-role"
+      },
+      "page": "https://docs.aws.amazon.com/systems-manager/latest/APIReference/API_UpdateServiceSetting.html",
+      "description": "The new value to specify for the service setting. The following list specifies the available values for each setting. For /ssm/appmanager/appmanager-enabled , enter True or False . For /ssm/automation/customer-script-log-destination , enter CloudWatch . For /ssm/automation/customer-script-log-group-name , enter the name of an Amazon CloudWatch Logs log group. For /ssm/documents/console/public-sharing-permission , enter Enable or Disable . For /ssm/managed-instance/activation-tier , enter standard or advanced . For /ssm/managed-instance/default-ec2-instance-management-role , enter the name of an IAM role. For /ssm/opsinsights/opscenter , enter Enabled or Disabled . For /ssm/parameter-store/default-parameter-tier , enter Standard , Advanced , or Intelligent-Tiering For /ssm/parameter-store/high-throughput-enabled , enter true or false .",
+      "sentence": "For /ssm/managed-instance/default-ec2-instance-management-role , enter the name of an IAM role.",
+      "guidePage": "https://docs.aws.amazon.com/systems-manager/latest/userguide/fleet-manager-default-host-management-configuration.html",
+      "guideSentence": "Additionally, you must have permissions for the iam:PassRole permission for the AWSSystemsManagerDefaultEC2InstanceManagementRole IAM role.",
+      "namesRole": true
+    },
     {
       "type": "TargetLocation",
       "member": "ExecutionRoleName",

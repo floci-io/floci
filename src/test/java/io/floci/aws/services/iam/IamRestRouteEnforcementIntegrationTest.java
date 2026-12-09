@@ -2622,6 +2622,34 @@ class IamRestRouteEnforcementIntegrationTest {
                 "aws-marketplace:PutDeploymentParameter");
     }
 
+    /**
+     * A Marketplace change adding an AMI product's delivery options passes the role each AMI source's
+     * {@code AccessRoleArn} names to AWS Marketplace, read from the change's details whether they come as a JSON value
+     * or as a string, so it needs {@code iam:PassRole} on that role.
+     */
+    @Test
+    void aMarketplaceChangeAddingDeliveryOptionsNeedsPassRoleOnEachAmiSourceRole() {
+        String user = user("route-marketplace-ami");
+        String role = "arn:aws:iam::" + ACCOUNT + ":role/route-marketplace-ingestion";
+        String details = "{\"Version\":{\"VersionTitle\":\"1.0\",\"ReleaseNotes\":\"First\"},\"DeliveryOptions\":[{"
+                + "\"Details\":{\"AmiDeliveryOptionDetails\":{\"AmiSource\":{\"AmiId\":\"ami-1234567890abcdef0\","
+                + "\"AccessRoleArn\":\"" + role + "\",\"UserName\":\"ec2-user\"}}}}]}";
+        String change = "{\"Catalog\":\"AWSMarketplace\",\"ChangeSet\":[{\"ChangeType\":\"AddDeliveryOptions\","
+                + "\"Entity\":{\"Type\":\"AmiProduct@1.0\",\"Identifier\":\"prod-route-ami\"},";
+        List<String> bodies = List.of(change + "\"DetailsDocument\":" + details + "}]}",
+                change + "\"Details\":\"" + details.replace("\"", "\\\"") + "\"}]}");
+        String start = allow("aws-marketplace:StartChangeSet", "*");
+        policy(user, start);
+        for (String body : bodies) {
+            as(user, "aws-marketplace").body(body).post("/StartChangeSet").then().statusCode(403)
+                    .body(containsString("iam:PassRole"));
+        }
+        policy(user, start + "," + allow("iam:PassRole", role));
+        for (String body : bodies) {
+            as(user, "aws-marketplace").body(body).post("/StartChangeSet").then().statusCode(200);
+        }
+    }
+
     /** Starts a change set creating a product as the account's admin, tagged with {@code team}, and returns its id. */
     private String marketplaceChangeSet(String team) {
         return adminOf("aws-marketplace").body("{\"Catalog\":\"AWSMarketplace\",\"ChangeSet\":[{\"ChangeType\":"

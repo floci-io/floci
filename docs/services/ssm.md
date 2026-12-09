@@ -145,13 +145,19 @@ without a label filter continue to return the latest version of each parameter.
 | `DescribeMaintenanceWindows` | Always returns an empty list; maintenance windows are not modeled |
 
 The service settings Floci knows are `/ssm/documents/console/public-sharing-permission`,
-`/ssm/parameter-store/default-parameter-tier`, `/ssm/parameter-store/high-throughput-enabled` and
-`/ssm/managed-instance/activation-tier`. `SettingId` takes either the bare ID or the setting's ARN
+`/ssm/parameter-store/default-parameter-tier`, `/ssm/parameter-store/high-throughput-enabled`,
+`/ssm/managed-instance/activation-tier` and the Default Host Management Configuration's
+`/ssm/managed-instance/default-ec2-instance-management-role`, which reads `$None` until a role is named. With IAM
+enforcement on, naming that role also needs `iam:PassRole` on it. `SettingId` takes either the bare ID or the setting's ARN
 (`arn:<partition>:ssm:<region>:<account>:servicesetting/ssm/...`), as the Terraform
 `aws_ssm_service_setting` resource sends it. An unknown setting ID is refused with
 `ServiceSettingNotFound`. An ARN is refused with `ValidationException`, as AWS does, when it is
 malformed, its resource does not start with `servicesetting`, or it names a partition, service,
 region or account other than the request's.
+With IAM enforcement on, a setting call is checked against the setting's ARN, `servicesetting/ssm/...`, whether
+`SettingId` gives the bare ID or the ARN, and a tag call naming an OpsMetadata object by its `ResourceId` against
+`opsmetadata/<id>`, with or without the ID's leading `/`: botocore's documented example ARN of each drops the ID's
+leading `/`.
 
 ### ec2messages Agent Protocol
 

@@ -154,6 +154,8 @@ final class PassedRoles {
 
     /** An IAM role ARN, the only resource {@code iam:PassRole} acts on. */
     private static final Pattern ROLE_ARN = Pattern.compile("^arn:[a-z0-9-]+:iam::\\d{12}:role/.+");
+    // A runbook parameter as a runbook's assumeRole names it, "{{ AutomationAssumeRole }}".
+    private static final Pattern RUNBOOK_PARAMETER = Pattern.compile("\\{\\{\\s*([A-Za-z0-9_]+)\\s*}}");
 
     /** A role a request passes, and the service principal it is passed to; null when AWS names none. */
     record PassedRole(String roleArn, String passedToService) {
@@ -165,8 +167,17 @@ final class PassedRoles {
         /** The ARNs of the roles an EC2 instance profile holds, looked up by its name or its ARN. */
         List<String> instanceProfileRoleArns(String profileName, String profileArn);
 
-        /** The task role and task execution role of the ECS task definition {@code reference} names. */
-        List<String> taskDefinitionRoles(String reference);
+        /**
+         * The content, JSON or YAML, of the Automation runbook {@code name} (its name or ARN) at {@code version} (its
+         * default for null), as its service holds it; empty when it holds no such runbook.
+         */
+        Optional<String> runbook(String name, String version);
+
+        /**
+         * The task role and task execution role of the ECS task definition of {@code kind} ({@code task-definition} or
+         * {@code daemon-task-definition}) that {@code reference} names.
+         */
+        List<String> taskDefinitionRoles(String kind, String reference);
 
         /**
          * The instance profile, by its ARN or else its name, of the launch template version an Auto Scaling
@@ -365,6 +376,11 @@ final class PassedRoles {
                         member.passedTo() == null ? null : ServicePrincipals.of(member.passedTo())));
                 continue;
             }
+            if (member.runbook() != null) {
+                passed.addAll(passed(runbookRoles(member, form.isEmpty() ? body : null, lookups),
+                        member.passedTo() == null ? null : ServicePrincipals.of(member.passedTo())));
+                continue;
+            }
             List<String> roles = new ArrayList<>();
             if (!form.isEmpty()) {
                 if (member.queryKeys() != null) {
@@ -383,11 +399,11 @@ final class PassedRoles {
                 List<PassedRoleMembers.Step> steps = member.steps();
                 collect(body, steps.subList(0, steps.size() - 1), 0, (Consumer<JsonNode>) holder -> {
                     if (holds(member.when(), other -> JsonNodes.asText(holder.path(other), null))) {
-                        collect(holder, steps, steps.size() - 1, roles);
+                        collect(holder, steps, steps.size() - 1, texts(member, roles));
                     }
                 });
             } else {
-                collect(body, member.steps(), 0, roles);
+                collect(body, member.steps(), 0, texts(member, roles));
             }
             if (member.fallback() != null && roles.stream().allMatch(role -> blankToNull(role) == null)) {
                 passed.addAll(passed(defaultRoles(operation, member, form, body, lookups),
@@ -420,7 +436,7 @@ final class PassedRoles {
                     roles.addAll(key.byName() ? heldOrNamedRoles(found, named) : found);
                 }
             }
-        } else if (member.instanceProfile() || member.instance() || member.taskDefinition()) {
+        } else if (member.instanceProfile() || member.instance() || member.taskDefinition() != null) {
             roles = new ArrayList<>();
             for (String value : values) {
                 roles.addAll(held.apply(member, value));
@@ -470,7 +486,7 @@ final class PassedRoles {
         if (held.isEmpty()) {
             return false;
         }
-        return holds(member.when(), held.get()::get);
+        return holds(operation, member.when(), held.get()::get);
     }
 
     /**
@@ -478,9 +494,20 @@ final class PassedRoles {
      * matched in any case, as Floci keeps one as given.
      */
     private static boolean holds(Map<String, Set<String>> when, UnaryOperator<String> held) {
+        return holds(null, when, held);
+    }
+
+    /**
+     * Whether each member of the operation's request a condition names holds one of the values it gives, as
+     * {@code held} reads them: matched in any case, or, for a member naming a resource by its id, given as the ARN that
+     * id names ({@link RequestResources#namesFilled}), as SSM takes a service setting's {@code SettingId} either way.
+     */
+    private static boolean holds(String operation, Map<String, Set<String>> when, UnaryOperator<String> held) {
         for (Map.Entry<String, Set<String>> condition : when.entrySet()) {
             String value = held.apply(condition.getKey());
-            if (value == null || condition.getValue().stream().noneMatch(value::equalsIgnoreCase)) {
+            if (value == null || condition.getValue().stream().noneMatch(expected -> value.equalsIgnoreCase(expected)
+                    || operation != null && RequestResources.namesFilled(operation, condition.getKey(), expected,
+                    value))) {
                 return false;
             }
         }
@@ -593,6 +620,60 @@ final class PassedRoles {
             profile.ifPresent(found -> roles.addAll(instanceProfileRoles(lookups, found)));
         }
         return roles;
+    }
+
+    /**
+     * The role each Automation runbook a member names runs with, its {@code assumeRole}, which starting the automation
+     * passes, as the Systems Manager guide's troubleshooting page has it ("The user attempting to start the automation
+     * doesn't have PassRole permission for the assume role"): a constant ARN, or the runbook parameter it names
+     * ({@code {{ AutomationAssumeRole }}}), as the parameters beside the member give it, or else as the runbook's own
+     * default does. A runbook its service does
+     * not hold, or one giving its role any other way, passes none.
+     */
+    private static List<String> runbookRoles(PassedRoleMembers.Member member, JsonNode body, Lookups lookups) {
+        PassedRoleMembers.Runbook keys = member.runbook();
+        List<PassedRoleMembers.Step> steps = member.steps();
+        List<String> roles = new ArrayList<>();
+        collect(body, steps.subList(0, steps.size() - 1), 0, (Consumer<JsonNode>) holder -> {
+            String name = blankToNull(JsonNodes.asText(holder.path(steps.getLast().name()), null));
+            if (name == null) {
+                return;
+            }
+            lookups.runbook(name, blankToNull(JsonNodes.asText(holder.path(keys.version()), null)))
+                    .flatMap(content -> assumeRole(content, parameter -> {
+                        List<String> given = new ArrayList<>();
+                        collect(holder.path(keys.parameters()).path(parameter), keys.values(), 0,
+                                (Consumer<JsonNode>) values -> {
+                                    if (values.isArray()) {
+                                        values.forEach(value -> addScalar(value, given));
+                                    } else {
+                                        addScalar(values, given);
+                                    }
+                                });
+                        return given.isEmpty() ? null : given.getFirst();
+                    }))
+                    .ifPresent(roles::add);
+        });
+        return roles;
+    }
+
+    /**
+     * The role a runbook's {@code assumeRole} gives: a constant ARN, or the runbook parameter it names, as
+     * {@code given} gives it or else the runbook's default; empty for none, or a runbook that does not parse.
+     */
+    private static Optional<String> assumeRole(String content, UnaryOperator<String> given) {
+        JsonNode runbook = document(content, "Automation runbook");
+        String role = runbook == null ? null : blankToNull(JsonNodes.asText(runbook.path("assumeRole"), null));
+        if (role == null) {
+            return Optional.empty();
+        }
+        Matcher parameter = RUNBOOK_PARAMETER.matcher(role.strip());
+        if (!parameter.matches()) {
+            return AwsArnUtils.isArn(role.strip()) ? Optional.of(role.strip()) : Optional.empty();
+        }
+        String value = blankToNull(given.apply(parameter.group(1)));
+        return Optional.ofNullable(value != null ? value : blankToNull(JsonNodes.asText(
+                runbook.path("parameters").path(parameter.group(1)).path("default"), null)));
     }
 
     static void collect(JsonNode node, List<PassedRoleMembers.Step> steps, int index, List<String> found) {
@@ -762,6 +843,21 @@ final class PassedRoles {
         return arns;
     }
 
+    /**
+     * Each value a member holds, as text: a member holding a JSON document as a JSON value rather than as a string, as
+     * a Marketplace change's {@code DetailsDocument} holds what its {@code Details} would as a string, gives the JSON
+     * text that string would carry.
+     */
+    private static Consumer<JsonNode> texts(PassedRoleMembers.Member member, List<String> found) {
+        return node -> {
+            if (!member.document().isEmpty() && node.isObject()) {
+                found.add(node.toString());
+            } else {
+                addScalar(node, found);
+            }
+        };
+    }
+
     /** The JSON document a string member holds; null when the member holds no JSON. */
     private static JsonNode embeddedJson(String member) {
         if (member == null) {
@@ -825,11 +921,11 @@ final class PassedRoles {
             return blankToNull(value) == null ? List.of() : lookups.launchConfigurationInstanceProfile(value)
                     .map(profile -> instanceProfileRoles(lookups, profile)).orElse(List.of());
         }
-        if (!member.taskDefinition()) {
+        if (member.taskDefinition() == null) {
             return instanceProfileRoles(lookups, value);
         }
         return value == null || value.isBlank() ? List.of()
-                : heldOrNamedRoles(lookups.taskDefinitionRoles(value), named);
+                : heldOrNamedRoles(lookups.taskDefinitionRoles(member.taskDefinition(), value), named);
     }
 
     /** The role ARNs of the instance profile {@code profile}, given by its name or its ARN; none for no profile. */

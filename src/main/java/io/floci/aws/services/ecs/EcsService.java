@@ -6757,9 +6757,15 @@ public class EcsService implements ContainerTeardown, ResourceProvider, Resettab
                 ? Optional.of(regionResolver.buildArn("ecs", region, "cluster/" + DEFAULT_CLUSTER)) : Optional.empty();
     }
 
-    /** The roles a task started from the definition runs with, for the {@code iam:PassRole} check of RunTask and the rest. */
+    /**
+     * The roles a task started from the definition runs with, for the {@code iam:PassRole} check of RunTask and the rest.
+     * Floci keeps task definitions only: a daemon's {@code daemon-task-definition} names none of them.
+     */
     @Override
-    public List<String> taskDefinitionRoles(String reference, String region) {
+    public List<String> taskDefinitionRoles(String kind, String reference, String region) {
+        if (!"task-definition".equals(kind)) {
+            return List.of();
+        }
         TaskDefinition td = findTaskDefinition(reference, region);
         if (td == null) {
             return List.of();
