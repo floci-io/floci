@@ -125,14 +125,16 @@ These operations return `UnknownOperationException` rather than a stub success:
   list, so a BYOIP address can be pinned without provisioning a pool.
 - Cross-account attachments (`CreateCrossAccountAttachment` and friends)
 
-`ListAccelerators` supports `MaxResults` (1–100, default 10) and `NextToken`.
+`ListAccelerators`, `ListListeners` and `ListEndpointGroups` support `MaxResults` (1–100, default
+10) and `NextToken`. Each token is opaque and scoped to its operation and parent, so a token minted
+under one accelerator is refused on another, as is a listener's token replayed on a different
+listener; both come back as `InvalidNextTokenException`. The model bounds a token only by length, with
+no minimum, so an omitted or empty `NextToken` reads as the first page rather than as an error.
 
 Other gaps are worth calling out:
 
 - `IdempotencyToken` is accepted but not deduplicated, so repeating a create produces a
   second resource.
-- The other list operations ignore `MaxResults` and return every resource in one page
-  with no `NextToken`.
 - `AddEndpoints` returns the endpoint group's whole endpoint list rather than only the
   endpoints the call added.
 
