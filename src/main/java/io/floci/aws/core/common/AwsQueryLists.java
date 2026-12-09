@@ -8,6 +8,7 @@ import java.util.Comparator;
 import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
@@ -20,6 +21,9 @@ import java.util.regex.Pattern;
  * stop at a gap.
  */
 public final class AwsQueryLists {
+
+    private static final int MAX_SKIPPED = 10;
+    private static final long MAX_INDEX = 214_748_369;
 
     private AwsQueryLists() {
     }
@@ -77,6 +81,35 @@ public final class AwsQueryLists {
                 .distinct()
                 .sorted(Comparator.comparingInt(one -> memberIndex(one.prefix())))
                 .toList();
+    }
+
+    /**
+     * {@code members}, as {@link #members} orders them, at the position their index names, with null for each index
+     * the request skipped. AWS counts the skip from the last member's position, or from the first position of an
+     * empty list.
+     */
+    public static List<IndexedMember> byPosition(List<IndexedMember> members) {
+        List<IndexedMember> positions = new ArrayList<>();
+        for (IndexedMember member : members) {
+            String digits = member.index().replaceFirst("^0+", "");
+            if (digits.length() > 18 || !digits.isEmpty() && Long.parseLong(digits) > MAX_INDEX) {
+                throw new AwsException("MalformedInput", "Index " + member.index() + " is illegal", 400);
+            }
+            if (digits.isEmpty()) {
+                throw new AwsException("MalformedInput", "0 is not a valid index", 400);
+            }
+            int position = Integer.parseInt(digits) - 1;
+            int skipped = position - Math.max(positions.size() - 1, 0);
+            if (skipped > MAX_SKIPPED) {
+                throw new AwsException("MalformedInput", String.format(Locale.US,
+                        "Excessively sparse input would skip %,d list elements", skipped), 400);
+            }
+            while (positions.size() <= position) {
+                positions.add(null);
+            }
+            positions.set(position, member);
+        }
+        return positions;
     }
 
     /**

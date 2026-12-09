@@ -499,9 +499,14 @@ public class SnsQueryHandler {
         String topicArn = getParam(params, "TopicArn");
         try {
             List<Map<String, Object>> entries = new ArrayList<>();
-            for (AwsQueryLists.IndexedMember member : AwsQueryLists.members(params, BATCH_ENTRIES, null)) {
-                String entryPrefix = member.prefix();
+            for (AwsQueryLists.IndexedMember member
+                    : AwsQueryLists.byPosition(AwsQueryLists.members(params, BATCH_ENTRIES, null))) {
                 Map<String, Object> entry = new HashMap<>();
+                entries.add(entry);
+                if (member == null) {
+                    continue;
+                }
+                String entryPrefix = member.prefix();
                 entry.put("Id", getParam(params, entryPrefix + ".Id"));
                 entry.put("Message", getParam(params, entryPrefix + ".Message"));
                 entry.put("Subject", getParam(params, entryPrefix + ".Subject"));
@@ -513,7 +518,6 @@ public class SnsQueryHandler {
                 if (!attributes.isEmpty()) {
                     entry.put("MessageAttributes", attributes);
                 }
-                entries.add(entry);
             }
             if (entries.isEmpty() && !params.containsKey(BATCH_ENTRIES)) {
                 entries = null;
