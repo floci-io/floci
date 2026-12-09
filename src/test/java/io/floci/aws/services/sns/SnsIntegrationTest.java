@@ -268,12 +268,12 @@ class SnsIntegrationTest {
             .formParam("Message", "hello")
             .formParam("MessageAttributes.entry.1.Name", "binarycontent")
             .formParam("MessageAttributes.entry.1.Value.DataType", "Binary")
-            .formParam("MessageAttributes.entry.1.Value.BinaryValue", "not valid base64!!!")
+            .formParam("MessageAttributes.entry.1.Value.BinaryValue", "Y")
         .when()
             .post("/")
         .then()
             .statusCode(400)
-            .body(containsString("InvalidParameterValue"));
+            .body(containsString("MalformedInput"));
     }
 
     @Test
@@ -325,7 +325,7 @@ class SnsIntegrationTest {
 
     @Test
     @Order(21)
-    void publishBatch_jsonProtocol_emptyEntries() {
+    void publishBatch_jsonProtocol_emptyEntriesIsRefused() {
         given()
             .contentType(SNS_CONTENT_TYPE)
             .header("X-Amz-Target", "SNS_20100331.PublishBatch")
@@ -338,9 +338,8 @@ class SnsIntegrationTest {
         .when()
             .post("/")
         .then()
-            .statusCode(200)
-            .body("Successful.size()", equalTo(0))
-            .body("Failed.size()", equalTo(0));
+            .statusCode(400)
+            .body("__type", containsString("EmptyBatchRequest"));
     }
 
     @Test

@@ -2975,7 +2975,7 @@ public class AslExecutor {
         try {
             response = RequestScopes.callAsChecked(account, () -> snsJsonHandler.handle("Publish", request, region));
         } catch (AwsException e) {
-            throw new FailStateException(errorPrefix + snsExceptionName(e.getErrorCode()), e.getMessage());
+            throw new FailStateException(snsErrorName(errorPrefix, e.getErrorCode()), e.getMessage());
         } catch (Exception e) {
             throw new FailStateException(errorPrefix + "InternalErrorException",
                     e.getMessage() != null ? e.getMessage() : "SNS error");
@@ -2984,12 +2984,12 @@ public class AslExecutor {
         Object entity = response.getEntity();
         if (response.getStatus() >= 400) {
             if (entity instanceof AwsErrorResponse err) {
-                throw new FailStateException(errorPrefix + snsExceptionName(err.type()), err.message());
+                throw new FailStateException(snsErrorName(errorPrefix, err.type()), err.message());
             }
             if (entity instanceof JsonNode errorNode) {
-                String errorName = snsExceptionName(JsonNodes.asText(errorNode.path("__type"), "UnknownError"));
+                String errorName = snsErrorName(errorPrefix, JsonNodes.asText(errorNode.path("__type"), "UnknownError"));
                 String errorMessage = JsonNodes.asText(errorNode.path("message"), JsonNodes.asText(errorNode.path("Message"), "SNS operation failed"));
-                throw new FailStateException(errorPrefix + errorName, errorMessage);
+                throw new FailStateException(errorName, errorMessage);
             }
             throw new FailStateException(errorPrefix + "InternalErrorException", "SNS operation failed");
         }
@@ -3000,12 +3000,20 @@ public class AslExecutor {
         return objectMapper.createObjectNode();
     }
 
-    /** The SDK exception class for an SNS wire error code: {@code NotFound} is {@code NotFoundException}. */
-    private static String snsExceptionName(String errorCode) {
+    /**
+     * The SDK exception class for an SNS wire error code: {@code NotFound} is {@code NotFoundException}.
+     * A code the SDK does not model is the client's base exception.
+     */
+    private static String snsErrorName(String errorPrefix, String errorCode) {
         if (errorCode == null || errorCode.isBlank()) {
-            return "InternalErrorException";
+            return errorPrefix + "InternalErrorException";
         }
-        return errorCode.endsWith("Exception") ? errorCode : errorCode + "Exception";
+        return errorPrefix + switch (errorCode) {
+            case "ParameterValueInvalid" -> "InvalidParameterValueException";
+            case "ValidationError", "MalformedInput" ->
+                    "Sns.".equals(errorPrefix) ? "SnsException" : "AmazonSNSException";
+            default -> errorCode.endsWith("Exception") ? errorCode : errorCode + "Exception";
+        };
     }
 
     private String normalizeSqsErrorCode(String errorCode, boolean awsSdkStyleErrors) {
