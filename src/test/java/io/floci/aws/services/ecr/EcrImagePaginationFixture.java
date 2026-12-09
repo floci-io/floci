@@ -8,11 +8,16 @@ import io.floci.aws.services.ecr.model.Repository;
 import io.floci.aws.services.ecr.registry.EcrRegistryManager;
 import io.floci.aws.services.ecr.registry.RegistryHttpClient;
 import io.restassured.RestAssured;
+import io.restassured.response.Response;
 import software.amazon.awssdk.auth.credentials.AwsBasicCredentials;
 import software.amazon.awssdk.auth.credentials.StaticCredentialsProvider;
 import software.amazon.awssdk.http.urlconnection.UrlConnectionHttpClient;
 import software.amazon.awssdk.regions.Region;
 import software.amazon.awssdk.services.ecr.EcrClient;
+import software.amazon.awssdk.services.ecr.model.DescribeImagesResponse;
+import software.amazon.awssdk.services.ecr.model.ImageStatusFilter;
+import software.amazon.awssdk.services.ecr.model.ListImagesResponse;
+import software.amazon.awssdk.services.ecr.model.TagStatus;
 import tools.jackson.core.type.TypeReference;
 import tools.jackson.databind.ObjectMapper;
 
@@ -29,6 +34,7 @@ import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.stream.IntStream;
 
+import static io.restassured.RestAssured.given;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.Mockito.when;
 
@@ -44,6 +50,7 @@ final class EcrImagePaginationFixture implements AutoCloseable {
     private final StorageFactory storageFactory;
     private final ObjectMapper mapper;
     private final String account;
+    private final Region region;
     private final String repositoryPrefix;
     private final Map<String, String> images = new ConcurrentHashMap<>();
     private final List<SeededRepository> repositories = new ArrayList<>();
@@ -59,6 +66,7 @@ final class EcrImagePaginationFixture implements AutoCloseable {
         this.storageFactory = storageFactory;
         this.mapper = mapper;
         this.account = account;
+        this.region = region;
         this.repositoryPrefix = repositoryPrefix;
         this.registry = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
         this.registry.createContext("/v2/", this::registryRequest);
@@ -119,6 +127,43 @@ final class EcrImagePaginationFixture implements AutoCloseable {
     void seedDistinct(int count) {
         IntStream.range(0, count).forEach(index -> images.put("tag-%03d".formatted(index),
                 "sha256:%064x".formatted(index + 1)));
+    }
+
+    /**
+     * The {@code digest/tag} of every image a tag and image status filter pair leaves, sorted, so a test can
+     * compare a listing with an expected set without depending on the registry's tag order. A filter field
+     * left null stays out of the request, which keeps an omitted filter from reading as an empty one.
+     */
+    List<String> listed(TagStatus tagStatus, ImageStatusFilter imageStatus) {
+        return client().listImages(request -> {
+            request.repositoryName(repository());
+            if (tagStatus != null || imageStatus != null) {
+                request.filter(filter -> filter.tagStatus(tagStatus).imageStatus(imageStatus));
+            }
+        }).imageIds().stream().map(image -> image.imageDigest() + "/" + image.imageTag()).sorted().toList();
+    }
+
+    /** The tags in listing order, which is what a page or a token is judged against. */
+    List<String> tags(ListImagesResponse response) {
+        return response.imageIds().stream().map(image -> image.imageTag()).toList();
+    }
+
+    /** The first tag of each described image, the shape these fixtures seed every image with. */
+    List<String> tags(DescribeImagesResponse response) {
+        return response.imageDetails().stream().map(detail -> detail.imageTags().get(0)).toList();
+    }
+
+    /**
+     * One unsigned request, for the page and filter fields the SDK builders refuse to send. The account and
+     * region come from the fixture, so a request carries the same identity as the client under test.
+     */
+    Response raw(String action, String body) {
+        return given().header("X-Amz-Target", "AmazonEC2ContainerRegistry_V20150921." + action)
+                .header("Authorization", "AWS4-HMAC-SHA256 Credential=" + account + "/20261025/"
+                        + region.id() + "/ecr/aws4_request")
+                .contentType("application/x-amz-json-1.1")
+                .body(body)
+                .post("/");
     }
 
     @Override
