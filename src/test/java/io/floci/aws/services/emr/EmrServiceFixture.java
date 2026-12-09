@@ -626,8 +626,14 @@ final class EmrServiceFixture {
 
     /** A new service on the same storage and clock, with Floci's Flink on at its default image. */
     EmrService withFlink() {
+        return withFlink(false);
+    }
+
+    /** A new service on the same storage and clock, with Floci's Flink on, and IAM enforcement as given. */
+    EmrService withFlink(boolean iamEnforced) {
         EmulatorConfig config = config(false);
         when(config.services().emr().flink().enabled()).thenReturn(true);
+        when(config.services().iam().enforcementEnabled()).thenReturn(iamEnforced);
         when(config.services().emr().flink().imageTemplate())
                 .thenReturn("public.ecr.aws/emr-on-eks/flink/%s-flink:latest");
         return new EmrService(storage, config, new RegionResolver(REGION, ACCOUNT), publisher, clock,

@@ -1225,8 +1225,20 @@ holding the driver and its executors, or a command or a script. The cluster itse
   (Management Guide, "Runtime roles for Amazon EMR steps"), so a session it starts reaches S3 only until it ends. A
   session keeps running on the cluster's YARN after its step completes, as on EMR, until the cluster ends or
   `yarn application -kill` stops it. A cluster whose bootstrap actions ran while Floci's Flink was off keeps the image
-  they left, without Flink, so its Flink steps fail as above. Flink's history server does not run (see
-  **Known limitations**). No nightly check covers Flink.
+  they left, without Flink, so its Flink steps fail as above. Its primary node runs Flink's history server, as EMR's
+  does, whose configuration is a copy of Flink's with the lines of the cluster's four Flink classifications, as the
+  Release Guide has each of them restart that server. The steps' JobManagers archive their completed jobs to the
+  cluster's HDFS, `hdfs:///completed-jobs/` (`jobmanager.archive.fs.dir`), the folder Flink's documentation names, where
+  the server reads them (`historyserver.archive.fs.dir`), so a job shows there once it ends. EMR serves the server on
+  the primary node at `http://master-public-dns-name:8082/`, or at the port the cluster's `flink-conf` gives
+  `historyserver.web.port` where that names a port. Through Floci it is at
+  `http://<cluster-id>.emr-flink.<floci-host>:<port>`, where `<port>` is Floci's own, whichever port the server takes on
+  the node, a host Floci's certificate covers with `*.emr-flink.localhost` and `*.emr-flink.localhost.floci.io`, as for
+  HBase: EMR's on-cluster application UIs have no Flink, so no AWS API gives an address for it. Until the primary node
+  is ready, the host answers with a `503`. The server takes no credentials, and on AWS only those who reach the primary
+  node's network reach it, so with `FLOCI_SERVICES_IAM_ENFORCEMENT_ENABLED=true` the host answers with a `403`. It
+  serves plain HTTP: EMR serves it over TLS from `emr-7.3.0` with a security configuration's in-transit encryption,
+  which Floci does not apply. No nightly check covers Flink.
 * **S3DistCp**: the image has no `s3-dist-cp`, so a `command-runner.jar` step whose
   first argument is `s3-dist-cp`, the Release Guide's form, runs Floci's own program instead, through
   `spark-submit` in the step's container, copying through Hadoop's file systems: `--src` and `--dest` take
@@ -1481,11 +1493,10 @@ holding the driver and its executors, or a command or a script. The cluster itse
   over HTTPS from `emr-7.4.0` with a security configuration's in-transit encryption, which Floci does not apply, so a
   client reaches it over HTTPS only through Floci with its TLS on.
 - **Flink runs only from AWS's EMR on EKS image, and only with `flink.enabled`.** The image is the release's own Flink,
-  but a release without one, `emr-5.36.2` and the `emr-spark-*` releases, runs no Flink. Flink's history server, which
-  EMR runs on the primary node at port 8082, does not run, and the four Flink classifications reach the steps'
-  Flink rather than restarting it. Each JobManager takes a 2048 MB YARN container and YARN gives application masters
-  half of what its NodeManagers offer, so on a cluster of one node a session leaves no room for a per-job application
-  beside it; a second core node, or a larger `FLOCI_SERVICES_EMR_YARN_NODE_MEMORY_MB`, makes room.
+  but a release without one, `emr-5.36.2` and the `emr-spark-*` releases, runs no Flink. Each JobManager takes a
+  2048 MB YARN container and YARN gives application masters half of what its NodeManagers offer, so on a cluster of one
+  node a session leaves no room for a per-job application beside it; a second core node, or a larger
+  `FLOCI_SERVICES_EMR_YARN_NODE_MEMORY_MB`, makes room.
 - **Tez's intermediate data is not compressed on YARN.** The images name the LZO codec for it, whose native library they
   lack, so Floci turns that compression off, which a `tez-site` classification can turn back on with a codec they have.
 - **No Hive metastore service in a network namespace the steps share.** With `docker-network` set to `host` or

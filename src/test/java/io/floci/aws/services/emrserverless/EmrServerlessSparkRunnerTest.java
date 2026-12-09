@@ -1293,6 +1293,8 @@ class EmrServerlessSparkRunnerTest {
                         + "/usr/lib/hadoop-mapreduce/lib/*,/usr/lib/hadoop/*,/usr/lib/hadoop/lib/*,"
                         + "/usr/lib/hadoop-hdfs/*,/usr/lib/hadoop-hdfs/lib/*,/usr/lib/hadoop-yarn/*,"
                         + "/usr/lib/hadoop-yarn/lib/*,/usr/lib/hadoop-lzo/lib/*",
+                // Its JobManagers archive their completed jobs where the primary node's history server reads them.
+                "jobmanager.archive.fs.dir: hdfs:///completed-jobs/",
                 "fs.s3a.endpoint: http://floci:4566",
                 "fs.s3a.endpoint.region: eu-west-1",
                 "fs.s3a.path.style.access: true",
@@ -1340,7 +1342,7 @@ class EmrServerlessSparkRunnerTest {
                 "if [ -n \"${FLOCI_FLINK_SITE:-}\" ] && [ -d \"${FLINK_CONF_DIR:-/etc/flink/conf}\" ]; then",
                 "  mkdir -p /tmp/floci-flink-conf",
                 "  cp -rL \"${FLINK_CONF_DIR:-/etc/flink/conf}/.\" /tmp/floci-flink-conf 2>/dev/null",
-                "  printf '\\n%s\\n' \"$FLOCI_FLINK_SITE\" >> /tmp/floci-flink-conf/flink-conf.yaml"))
+                "  printf \"\\n%s\\n\" \"$FLOCI_FLINK_SITE\" >> /tmp/floci-flink-conf/flink-conf.yaml"))
                 && entrypoint.get(2).contains("  flink_lines flink-conf.yaml \"${FLOCI_FLINK_CONF:-}\"\n")
                 && entrypoint.get(2).contains("  export FLINK_CONF_DIR=/tmp/floci-flink-conf\nfi")));
     }

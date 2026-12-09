@@ -1495,6 +1495,9 @@ class EmrServiceContainerStepsTest {
         assertEquals("taskmanager.numberOfTaskSlots: 2", job.environment().get("FLOCI_FLINK_CONF"));
         assertEquals("rootLogger.level = WARN", job.environment().get("FLOCI_FLINK_LOG4J_CLI"));
         assertFalse(job.environment().containsKey("FLOCI_FLINK_LOG4J"));
+        // Its primary node runs Flink's history server, with the cluster's lines too.
+        assertEquals(new ClusterStorage.FlinkHistory(8082, Map.of("FLOCI_FLINK_CONF", "taskmanager.numberOfTaskSlots: 2",
+                "FLOCI_FLINK_LOG4J_CLI", "rootLogger.level = WARN")), fixture.clusterStorage.yarns.get(0).flinkHistory());
     }
 
     @Test
@@ -1547,6 +1550,60 @@ class EmrServiceContainerStepsTest {
         assertEquals(List.of("flink-yarn-session", "-d"), runner.jobs.get(0).command());
         assertEquals(Collections.singletonList(null), fixture.releaseImages.flinkImages);
         assertFalse(runner.jobs.get(0).environment().containsKey("FLOCI_FLINK"));
+        assertNull(fixture.clusterStorage.yarns.get(0).flinkHistory());
+    }
+
+    @Test
+    void aClustersFlinkHistoryServerIsFoundByItsIdAtEmrsPortAndRefusedWithIamEnforcementOn() {
+        fixture.clusterStorage.ownNetwork = true;
+        EmrService withFlink = fixture.withFlink();
+        EmrCluster flink = cluster("flink", true);
+        flink.setApplications(FLINK);
+        String flinkId = withFlink.runJobFlow(flink, REGION).getId();
+        EmrCluster spark = cluster("spark", true);
+        String sparkId = withFlink.runJobFlow(spark, REGION).getId();
+
+        assertEquals(Optional.of(new EmrClusterHostRoutes.HostedCluster(ACCOUNT, REGION, flinkId, "WAITING", 8082,
+                null)), withFlink.flinkCluster(flinkId));
+        assertEquals(Optional.empty(), withFlink.flinkCluster(sparkId));
+        assertEquals(Optional.empty(), withFlink.flinkCluster("j-NOSUCHCLUSTER"));
+        // Off, there is no Flink of Floci's to reach.
+        assertEquals(Optional.empty(), service.flinkCluster(flinkId));
+        // It takes no credentials, so IAM enforcement refuses it.
+        assertEquals(Optional.of(new EmrClusterHostRoutes.HostedCluster(ACCOUNT, REGION, flinkId, "WAITING", 8082,
+                String.format(EmrFlink.UI_REFUSED, flinkId))), fixture.withFlink(true).flinkCluster(flinkId));
+        // At the port its flink-conf names.
+        EmrCluster moved = cluster("moved", true);
+        moved.setApplications(FLINK);
+        moved.setConfigurations("[{\"Classification\": \"flink-conf\", \"Properties\": "
+                + "{\"historyserver.web.port\": \"18082\"}}]");
+        String movedId = withFlink.runJobFlow(moved, REGION).getId();
+        assertEquals(18082, withFlink.flinkCluster(movedId).orElseThrow().port());
+        // A value that names no port leaves it at EMR's, where Floci's line, after the cluster's, keeps it.
+        EmrCluster unmoved = cluster("unmoved", true);
+        unmoved.setApplications(FLINK);
+        unmoved.setConfigurations("[{\"Classification\": \"flink-conf\", \"Properties\": "
+                + "{\"historyserver.web.port\": \"not-a-port\"}}]");
+        String unmovedId = withFlink.runJobFlow(unmoved, REGION).getId();
+        assertEquals(8082, withFlink.flinkCluster(unmovedId).orElseThrow().port());
+    }
+
+    @Test
+    void aFlinkClustersPrimaryNodeRunsItsHistoryServerAtThePortItsFlinkConfNames() {
+        fixture.clusterStorage.ownNetwork = true;
+        EmrService withFlink = fixture.withFlink();
+        EmrStep session = sparkStep("session", "CONTINUE");
+        session.setArgs(List.of("flink-yarn-session", "-d"));
+        EmrCluster requested = cluster("flink", true, session);
+        requested.setApplications(FLINK);
+        requested.setConfigurations("[{\"Classification\": \"flink-conf\", \"Properties\": "
+                + "{\"historyserver.web.port\": \"18082\"}}]");
+        withFlink.runJobFlow(requested, REGION);
+
+        fixture.runStepThread();
+
+        assertEquals(new ClusterStorage.FlinkHistory(18082, Map.of("FLOCI_FLINK_CONF", "historyserver.web.port: 18082")),
+                fixture.clusterStorage.yarns.get(0).flinkHistory());
     }
 
     @Test
