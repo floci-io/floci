@@ -77,8 +77,8 @@ class EventBridgeV2DeliveryRoleIntegrationTest {
 
         JsonNode record = body(receive(scenario.deadUrl()).getFirst());
         assertEquals("ACCESS_DENIED", record.path("errorCode").asString());
-        assertEquals("EventBridge could not access " + scenario.targetArn() + ". Check that it exists and that "
-                + "the subscriber's delivery role is allowed to access it.", record.path("errorMessage").asString());
+        assertEquals(EventBridgeV2DeliveryFixture.accessDeniedMessage(scenario.targetArn()),
+                record.path("errorMessage").asString());
         assertEquals(List.of(), sqs.receiveMessage(r -> r.queueUrl(scenario.targetUrl())).messages());
     }
 

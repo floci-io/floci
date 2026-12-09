@@ -10,7 +10,6 @@ import org.junit.jupiter.api.Test;
 import tools.jackson.databind.node.ObjectNode;
 
 import java.util.List;
-import java.util.Map;
 import java.util.Optional;
 
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -27,7 +26,9 @@ class EventBridgeV2DeliveryRoleTest {
     private static final String SUBSCRIBER_ARN = "arn:aws:events:eu-west-1:111122223333:subscriber/s/abc";
     private static final String ROLE_ARN = "arn:aws:iam::111122223333:role/Delivery";
     private static final String QUEUE_ARN = "arn:aws:sqs:eu-west-1:111122223333:target";
-    private static final String ACTION = "sqs:SendMessage";
+    private static final String OPERATION = "sqs:SendMessageBatch";
+    private static final ObjectNode REQUEST = JacksonConfig.jsonMapper().createObjectNode()
+            .put("QueueUrl", "http://localhost:4566/111122223333/target");
 
     private EmulatorConfig config;
     private ServiceRoleAuthorizer serviceRoles;
@@ -48,14 +49,14 @@ class EventBridgeV2DeliveryRoleTest {
         subscriber.setArn(SUBSCRIBER_ARN);
         subscriber.setInvokeConfiguration(invoke);
         when(serviceRoles.refusal(any(), any(), any(), any(), any())).thenReturn(Optional.empty());
-        when(roleAccess.refusal(any(), any(), any(), any(), any())).thenReturn(Optional.empty());
+        when(roleAccess.requestRefusal(any(), any(), any(), any(), any(), any())).thenReturn(Optional.empty());
     }
 
     @Test
     void mayCall_enforcementOff_answersTrueAndAsksNeither() {
         when(config.services().iam().enforcementEnabled()).thenReturn(false);
 
-        assertTrue(role.mayCall(subscriber, ACTION, QUEUE_ARN));
+        assertTrue(role.mayCall(subscriber, OPERATION, REQUEST));
 
         verifyNoInteractions(serviceRoles, roleAccess);
     }
@@ -65,7 +66,7 @@ class EventBridgeV2DeliveryRoleTest {
         when(config.services().iam().enforcementEnabled()).thenReturn(true);
         when(serviceRoles.refusal(any(), any(), any(), any(), any())).thenReturn(Optional.of("no trust"));
 
-        assertFalse(role.mayCall(subscriber, ACTION, QUEUE_ARN));
+        assertFalse(role.mayCall(subscriber, OPERATION, REQUEST));
 
         verifyNoInteractions(roleAccess);
     }
@@ -73,18 +74,18 @@ class EventBridgeV2DeliveryRoleTest {
     @Test
     void mayCall_accessRefused_answersFalse() {
         when(config.services().iam().enforcementEnabled()).thenReturn(true);
-        when(roleAccess.refusal(any(), any(), any(), any(), any())).thenReturn(Optional.of("no access"));
+        when(roleAccess.requestRefusal(any(), any(), any(), any(), any(), any())).thenReturn(Optional.of("no access"));
 
-        assertFalse(role.mayCall(subscriber, ACTION, QUEUE_ARN));
+        assertFalse(role.mayCall(subscriber, OPERATION, REQUEST));
     }
 
     @Test
-    void mayCall_bothAllowed_answersTrueWithTheExactArguments() {
+    void mayCall_bothAllowed_answersTrueAskingAboutTheRequestInTheSubscribersPartitionRegionAndAccount() {
         when(config.services().iam().enforcementEnabled()).thenReturn(true);
 
-        assertTrue(role.mayCall(subscriber, ACTION, QUEUE_ARN));
+        assertTrue(role.mayCall(subscriber, OPERATION, REQUEST));
 
         verify(serviceRoles).refusal(ROLE_ARN, "111122223333", "events.amazonaws.com", SUBSCRIBER_ARN, List.of());
-        verify(roleAccess).refusal(ROLE_ARN, ACTION, QUEUE_ARN, "eu-west-1", Map.of());
+        verify(roleAccess).requestRefusal(ROLE_ARN, OPERATION, REQUEST, "aws", "eu-west-1", "111122223333");
     }
 }

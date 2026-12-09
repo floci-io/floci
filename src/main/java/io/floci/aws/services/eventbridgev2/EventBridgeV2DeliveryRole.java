@@ -10,9 +10,9 @@ import io.floci.aws.services.iam.ServiceRoleAuthorizer;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
+import tools.jackson.databind.JsonNode;
 
 import java.util.List;
-import java.util.Map;
 import java.util.Optional;
 
 @ApplicationScoped
@@ -32,7 +32,13 @@ public class EventBridgeV2DeliveryRole {
         this.roleAccess = roleAccess;
     }
 
-    boolean mayCall(SubscriberV2 subscriber, String action, String resourceArn) {
+    /**
+     * Whether the subscriber's delivery role may send {@code request}, the JSON request for {@code operation} as
+     * {@code <namespace>:<Operation>}: the role trusts EventBridge for the subscriber, and the same request made
+     * directly as the role in the subscriber's account and Region is allowed
+     * ({@link RoleResourceAccessAuthorizer#requestRefusal}).
+     */
+    boolean mayCall(SubscriberV2 subscriber, String operation, JsonNode request) {
         if (!config.services().iam().enforcementEnabled()) {
             return true;
         }
@@ -41,10 +47,11 @@ public class EventBridgeV2DeliveryRole {
         Optional<String> refusal = serviceRoles.refusal(roleArn, owner.accountId(), ServicePrincipals.of("events"),
                 subscriber.getArn(), List.of());
         if (refusal.isEmpty()) {
-            refusal = roleAccess.refusal(roleArn, action, resourceArn, owner.region(), Map.of());
+            refusal = roleAccess.requestRefusal(roleArn, operation, request, owner.partition(), owner.region(),
+                    owner.accountId());
         }
         refusal.ifPresent(reason -> LOG.infov("EventBridge V2 subscriber {0} may not call {1}: {2}",
-                subscriber.getArn(), resourceArn, reason));
+                subscriber.getArn(), operation, reason));
         return refusal.isEmpty();
     }
 }

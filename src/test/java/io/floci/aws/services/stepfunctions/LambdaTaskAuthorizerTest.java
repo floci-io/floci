@@ -4,6 +4,7 @@ import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.services.iam.AssumeRolePolicyEvaluator;
 import io.floci.aws.services.iam.IamPolicyEvaluator;
 import io.floci.aws.services.iam.IamService;
+import io.floci.aws.services.iam.ResourceArnBuilder;
 import io.floci.aws.services.iam.ResourcePolicyProvider;
 import io.floci.aws.services.iam.ResourcePolicyProvider.ResourcePolicy;
 import io.floci.aws.services.iam.RoleResourceAccessAuthorizer;
@@ -91,7 +92,7 @@ class LambdaTaskAuthorizerTest {
         ObjectMapper mapper = JacksonConfig.jsonMapper();
         IamPolicyEvaluator evaluator = new IamPolicyEvaluator(mapper);
         RoleResourceAccessAuthorizer access = new RoleResourceAccessAuthorizer(
-                iamService, evaluator, providers, scpProvider);
+                iamService, evaluator, providers, scpProvider, new ResourceArnBuilder());
         authorizer = new LambdaTaskAuthorizer(iamService, evaluator, new AssumeRolePolicyEvaluator(mapper, evaluator),
                 providers, access);
     }

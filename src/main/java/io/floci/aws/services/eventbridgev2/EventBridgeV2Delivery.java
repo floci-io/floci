@@ -67,6 +67,8 @@ public class EventBridgeV2Delivery {
             .without(DeserializationFeature.FAIL_ON_TRAILING_TOKENS);
     private static final String COMPUTE_EXECUTION_ERROR_MESSAGE = "The delivery failed. Use this record's error code "
             + "and request id when investigating, and contact AWS Support if the failure persists.";
+    /** The call a dead-letter record goes to its queue with, one message at a time. */
+    private static final String DEAD_LETTER_SEND = "sqs:SendMessage";
 
     sealed interface Batch permits LambdaBatch, MessageBatch {
 
@@ -381,8 +383,11 @@ public class EventBridgeV2Delivery {
         } catch (DeliveryFailureException e) {
             return e.failure();
         }
-        String invokedArn = qualifier == null ? functionArn : qualifiedArn(functionArn, qualifier);
-        if (!role.mayCall(subscriber, TargetType.FUNCTION.action(), invokedArn)) {
+        ObjectNode invoke = JsonNodeFactory.instance.objectNode().put("FunctionName", functionArn);
+        if (qualifier != null) {
+            invoke.put("Qualifier", qualifier);
+        }
+        if (!role.mayCall(subscriber, TargetType.FUNCTION.operation(), invoke)) {
             return accessDenied(functionArn);
         }
         byte[] payload = batch.payload().getBytes(StandardCharsets.UTF_8);
@@ -433,6 +438,11 @@ public class EventBridgeV2Delivery {
     private static Failure accessDenied(String targetArn) {
         return new Failure("ACCESS_DENIED", "EventBridge could not access " + targetArn + ". Check that it exists and "
                 + "that the subscriber's delivery role is allowed to access it.", UUID.randomUUID().toString());
+    }
+
+    /** The request naming the queue at {@code queueUrl} that a send to it is. */
+    private static ObjectNode queueRequest(String queueUrl) {
+        return JsonNodeFactory.instance.objectNode().put("QueueUrl", queueUrl);
     }
 
     private static Failure queueNotFound() {
@@ -579,7 +589,8 @@ public class EventBridgeV2Delivery {
                     + "so nothing was sent", subscriber.getArn(), queueArn);
             return;
         }
-        if (!role.mayCall(subscriber, TargetType.QUEUE.action(), queueArn)) {
+        String queueUrl = AwsArnUtils.arnToQueueUrl(queueArn, baseUrl);
+        if (!role.mayCall(subscriber, DEAD_LETTER_SEND, queueRequest(queueUrl))) {
             LOG.warnv("EventBridge V2 subscriber {0} has a delivery role that may not send to its dead-letter queue "
                     + "{1}, so nothing was sent", subscriber.getArn(), queueArn);
             return;
@@ -600,8 +611,7 @@ public class EventBridgeV2Delivery {
             String groupId = JsonNodes.asText(first.path("EventGroupId"), null);
             String deduplicationId = fifo ? JsonNodes.asText(first.path("aws:EventId"), null) : null;
             RequestScopes.callAs(queue.accountId(), queue.region(), () -> sqsService.sendMessage(
-                    AwsArnUtils.arnToQueueUrl(queueArn, baseUrl), body, 0, groupId, deduplicationId, attributes,
-                    queue.region()));
+                    queueUrl, body, 0, groupId, deduplicationId, attributes, queue.region()));
         } catch (RuntimeException e) {
             LOG.warnv("EventBridge V2 subscriber {0} failed to dead-letter a batch to {1}: {2}", subscriber.getArn(),
                     queueArn, e.getMessage());
@@ -750,7 +760,7 @@ public class EventBridgeV2Delivery {
     private Failure sendToQueue(SubscriberV2 subscriber, List<Entry> entries, AwsArnUtils.Arn queue,
                                 String queueUrl) {
         String queueArn = JsonNodes.asText(subscriber.getInvokeConfiguration().path("TargetArn"));
-        if (!role.mayCall(subscriber, TargetType.QUEUE.action(), queueArn)) {
+        if (!role.mayCall(subscriber, TargetType.QUEUE.operation(), queueRequest(queueUrl))) {
             return sqsService.queueExists(queueUrl, queue.region()) ? accessDenied(queueArn) : queueNotFound();
         }
         try {
@@ -819,7 +829,8 @@ public class EventBridgeV2Delivery {
         }
         SnsService.BatchPublishResult result;
         try {
-            if (!role.mayCall(subscriber, TargetType.TOPIC.action(), topicArn)) {
+            if (!role.mayCall(subscriber, TargetType.TOPIC.operation(),
+                    JsonNodeFactory.instance.objectNode().put("TopicArn", topicArn))) {
                 snsService.checkBatchMembers(publishEntries);
                 return accessDenied(topicArn);
             }

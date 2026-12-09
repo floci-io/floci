@@ -1049,7 +1049,7 @@ class EventBridgeV2QueueRetryTest {
 
     @Test
     void refusedRole_thenAllowedOnARetry_deliversWithoutADeadLetter() {
-        when(role.mayCall(any(), eq("sqs:SendMessage"), eq(QUEUE_ARN_PREFIX + "target"))).thenReturn(false, true);
+        when(role.mayCall(any(), eq("sqs:SendMessageBatch"), eq(queueRequest("target")))).thenReturn(false, true);
         subscribe(null, "{\"MaxRetryAttempts\":2}");
 
         put(entry("one", ""));
@@ -1061,25 +1061,30 @@ class EventBridgeV2QueueRetryTest {
     @Test
     void refusedRole_forTheDeadLetterQueue_sendsNoDeadLetter() {
         refuse("target");
-        refuse("dead");
+        when(role.mayCall(any(), eq("sqs:SendMessage"), eq(queueRequest("dead")))).thenReturn(false);
         subscribe(null, "{\"MaxRetryAttempts\":0}");
 
         put(entry("one", ""));
 
         await().atMost(10, TimeUnit.SECONDS).untilAsserted(() -> verify(role)
-                .mayCall(any(), eq("sqs:SendMessage"), eq(QUEUE_ARN_PREFIX + "dead")));
+                .mayCall(any(), eq("sqs:SendMessage"), eq(queueRequest("dead"))));
         assertEquals(List.of(), deadLetters);
         assertEquals(List.of(), delivered);
     }
 
+    /** Refuses the batch a delivery sends to the queue. */
     private void refuse(String queueName) {
         when(sqsService.queueExists(any(), any())).thenAnswer(call -> targetExists);
-        when(role.mayCall(any(), eq("sqs:SendMessage"), eq(QUEUE_ARN_PREFIX + queueName))).thenReturn(false);
+        when(role.mayCall(any(), eq("sqs:SendMessageBatch"), eq(queueRequest(queueName)))).thenReturn(false);
+    }
+
+    /** The request a send to the queue is, naming it by its URL. */
+    private static ObjectNode queueRequest(String queueName) {
+        return MAPPER.createObjectNode().put("QueueUrl", URL_PREFIX + queueName);
     }
 
     private static String accessDenied(String queueName) {
-        return "EventBridge could not access " + QUEUE_ARN_PREFIX + queueName + ". Check that it exists and that the "
-                + "subscriber's delivery role is allowed to access it.";
+        return EventBridgeV2DeliveryFixture.accessDeniedMessage(QUEUE_ARN_PREFIX + queueName);
     }
 
     private void putRaw(ObjectNode... entries) {

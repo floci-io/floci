@@ -10,26 +10,27 @@ import java.util.Arrays;
 import java.util.Optional;
 
 enum TargetType {
-    QUEUE("sqs", "SqsParameters", 10, SqsService.AWS_MAXIMUM_MESSAGE_SIZE * 95L / 100, "sqs:SendMessage"),
-    TOPIC("sns", "SnsParameters", 10, SnsService.DEFAULT_MAX_MESSAGE_SIZE * 95L / 100, "sns:Publish"),
-    FUNCTION("lambda", "LambdaParameters", 100, Long.MAX_VALUE, "lambda:InvokeFunction");
+    QUEUE("sqs", "SqsParameters", 10, SqsService.AWS_MAXIMUM_MESSAGE_SIZE * 95L / 100, "sqs:SendMessageBatch"),
+    TOPIC("sns", "SnsParameters", 10, SnsService.DEFAULT_MAX_MESSAGE_SIZE * 95L / 100, "sns:PublishBatch"),
+    FUNCTION("lambda", "LambdaParameters", 100, Long.MAX_VALUE, "lambda:Invoke");
 
     private final String service;
     private final String parametersBlock;
     private final int maxBatchSizeLimit;
     private final long maxBatchBytes;
-    private final String action;
+    /** The call a delivery makes to the target, as {@code <namespace>:<Operation>}. */
+    private final String operation;
 
-    TargetType(String service, String parametersBlock, int maxBatchSizeLimit, long maxBatchBytes, String action) {
+    TargetType(String service, String parametersBlock, int maxBatchSizeLimit, long maxBatchBytes, String operation) {
         this.service = service;
         this.parametersBlock = parametersBlock;
         this.maxBatchSizeLimit = maxBatchSizeLimit;
         this.maxBatchBytes = maxBatchBytes;
-        this.action = action;
+        this.operation = operation;
     }
 
-    String action() {
-        return action;
+    String operation() {
+        return operation;
     }
 
     String parametersBlock() {

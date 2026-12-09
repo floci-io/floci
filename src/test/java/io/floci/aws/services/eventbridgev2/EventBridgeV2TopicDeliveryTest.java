@@ -32,7 +32,6 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
-import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.CountDownLatch;
@@ -451,16 +450,12 @@ class EventBridgeV2TopicDeliveryTest {
     }
 
     private void refuse() {
-        when(role.mayCall(any(), eq("sns:Publish"), eq(TOPIC_ARN))).thenReturn(false);
+        when(role.mayCall(any(), eq("sns:PublishBatch"), eq(MAPPER.createObjectNode().put("TopicArn", TOPIC_ARN))))
+                .thenReturn(false);
     }
 
-    private void assertAccessDenied(JsonNode record, SubscriberV2 subscriber) {
-        assertEquals("ACCESS_DENIED", record.path("errorCode").asString());
-        assertEquals("EventBridge could not access " + TOPIC_ARN + ". Check that it exists and that the subscriber's "
-                + "delivery role is allowed to access it.", record.path("errorMessage").asString());
-        assertEquals(subscriber.getArn(), record.path("subscriberArn").asString());
-        String requestId = record.at("/failedMessages/0/targetRequestId").asString();
-        assertEquals(requestId, UUID.fromString(requestId).toString());
+    private static void assertAccessDenied(JsonNode record, SubscriberV2 subscriber) {
+        EventBridgeV2DeliveryFixture.assertAccessDenied(record, subscriber, TOPIC_ARN);
     }
 
     private Object publish(InvocationOnMock call) {

@@ -2,6 +2,7 @@ package io.floci.aws.services.iam;
 
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.IamConditionContextResolver;
+import io.floci.aws.core.common.RequestChecks;
 import io.floci.aws.services.iam.AccessDeniedMessages.PolicyType;
 import io.floci.aws.services.iam.AssumeRolePolicyEvaluator.TrustDecision;
 import io.floci.aws.services.iam.IamPolicyEvaluator.Decision;
@@ -15,6 +16,7 @@ import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.enterprise.inject.Instance;
 import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
+import tools.jackson.databind.JsonNode;
 
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -40,15 +42,35 @@ public class RoleResourceAccessAuthorizer {
     private final IamPolicyEvaluator evaluator;
     private final Instance<ResourcePolicyProvider> resourcePolicies;
     private final Instance<ScpProvider> scpProvider;
+    private final ResourceArnBuilder resourceArns;
 
     @Inject
     public RoleResourceAccessAuthorizer(IamService iamService, IamPolicyEvaluator evaluator,
                                         Instance<ResourcePolicyProvider> resourcePolicies,
-                                        Instance<ScpProvider> scpProvider) {
+                                        Instance<ScpProvider> scpProvider, ResourceArnBuilder resourceArns) {
         this.iamService = iamService;
         this.evaluator = evaluator;
         this.resourcePolicies = resourcePolicies;
         this.scpProvider = scpProvider;
+        this.resourceArns = resourceArns;
+    }
+
+    /**
+     * Returns why {@code roleArn} may not make the JSON request for {@code operation}, as
+     * {@code <namespace>:<Operation>}, that a service sends as the role in the partition, Region and account given, or
+     * nothing when it may: each check the same request made directly needs ({@link ResourceArnBuilder#requestChecks}),
+     * decided as {@link #refusal} decides it. The action and the resources come from the generated tables, so a
+     * regeneration moves the call and the direct request together.
+     */
+    public Optional<String> requestRefusal(String roleArn, String operation, JsonNode request, String partition,
+                                           String region, String accountId) {
+        for (RequestChecks.Check check : resourceArns.requestChecks(operation, request, partition, region, accountId)) {
+            Optional<String> refused = refusal(roleArn, check.action(), check.resource(), region, check.context());
+            if (refused.isPresent()) {
+                return refused;
+            }
+        }
+        return Optional.empty();
     }
 
     /**

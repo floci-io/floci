@@ -482,8 +482,8 @@ class EventBridgeV2LambdaRetryTest {
     }
 
     @Test
-    void refusedRole_withAQualifierParameter_asksAboutTheQualifiedArnAndNamesTheTarget() {
-        refuse(FUNCTION + ":live");
+    void refusedRole_withAQualifierParameter_asksWithTheQualifierApartAndNamesTheTarget() {
+        refuse(FUNCTION, "live");
         SubscriberV2 subscriber = subscribe(null, "{\"MaxRetryAttempts\":0}", true, "{\"Qualifier\":\"live\"}");
 
         put(entry("one", null));
@@ -496,7 +496,7 @@ class EventBridgeV2LambdaRetryTest {
     @ParameterizedTest
     @ValueSource(strings = {":live", ":$LATEST"})
     void refusedRole_withAQualifiedTarget_asksAboutTheTargetAsGiven(String qualifier) {
-        refuse(FUNCTION + qualifier);
+        refuse(FUNCTION + qualifier, null);
         SubscriberV2 subscriber = subscribeTo(FUNCTION + qualifier, null, "{\"MaxRetryAttempts\":0}", true, null);
 
         put(entry("one", null));
@@ -961,19 +961,21 @@ class EventBridgeV2LambdaRetryTest {
         return null;
     }
 
-    private void refuse(String functionArn) {
-        when(role.mayCall(any(), eq("lambda:InvokeFunction"), eq(functionArn))).thenReturn(false);
+    private void refuse(String functionName) {
+        refuse(functionName, null);
+    }
+
+    /** Refuses the Invoke request the delivery sends: the function as named, and the Qualifier when one is set. */
+    private void refuse(String functionName, String qualifier) {
+        ObjectNode request = MAPPER.createObjectNode().put("FunctionName", functionName);
+        if (qualifier != null) {
+            request.put("Qualifier", qualifier);
+        }
+        when(role.mayCall(any(), eq("lambda:Invoke"), eq(request))).thenReturn(false);
     }
 
     private void assertAccessDenied(SubscriberV2 subscriber, String targetArn) {
-        JsonNode actual = json(sent.get(0).body());
-        assertEquals("ACCESS_DENIED", actual.path("errorCode").asString());
-        assertEquals("EventBridge could not access " + targetArn + ". Check that it exists and that the subscriber's "
-                + "delivery role is allowed to access it.", actual.path("errorMessage").asString());
-        assertEquals(targetArn, actual.path("targetArn").asString());
-        assertEquals(subscriber.getArn(), actual.path("subscriberArn").asString());
-        String requestId = actual.at("/failedMessages/0/targetRequestId").asString();
-        assertEquals(requestId, UUID.fromString(requestId).toString());
+        EventBridgeV2DeliveryFixture.assertAccessDenied(json(sent.get(0).body()), subscriber, targetArn);
     }
 
     private void awaitSent(int count) {

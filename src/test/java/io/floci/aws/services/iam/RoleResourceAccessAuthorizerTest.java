@@ -7,6 +7,7 @@ import io.floci.aws.services.iam.model.IamRole;
 import jakarta.enterprise.inject.Instance;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.util.List;
 import java.util.Map;
@@ -51,7 +52,7 @@ class RoleResourceAccessAuthorizerTest {
         when(iamService.resolvePrincipalContext(anyString()))
                 .thenReturn(CallerContext.of(List.of(INVOKE_ANYTHING)));
         authorizer = new RoleResourceAccessAuthorizer(iamService, new IamPolicyEvaluator(JacksonConfig.jsonMapper()),
-                providers, scps);
+                providers, scps, new ResourceArnBuilder());
     }
 
     @Test
@@ -90,5 +91,29 @@ class RoleResourceAccessAuthorizerTest {
         Optional<String> refusal = authorizer.refusal(missing, ACTION, OWN_FUNCTION, "us-east-1", Map.of());
 
         assertThat(refusal.orElseThrow(), containsString("no identity-based policy allows the " + ACTION));
+    }
+
+    /**
+     * A request a service sends as the role is checked as the same request made directly: Invoke as the
+     * lambda:InvokeFunction the generated table gives it, on the function its FunctionName names. A version or alias
+     * written into the name is part of it; a Qualifier given apart names nothing, the Service Reference giving the
+     * action the function alone.
+     */
+    @Test
+    void aRequestSentAsTheRoleIsCheckedAsTheSameRequestMadeDirectly() {
+        when(iamService.resolvePrincipalContext(anyString())).thenReturn(CallerContext.of(List.of("""
+                {"Version":"2012-10-17","Statement":[
+                  {"Effect":"Allow","Action":"lambda:InvokeFunction","Resource":"%s"}]}""".formatted(OWN_FUNCTION))));
+        ObjectNode invoke = JacksonConfig.jsonMapper().createObjectNode().put("FunctionName", OWN_FUNCTION);
+
+        assertThat(requestRefusal(invoke), equalTo(Optional.empty()));
+        assertThat(requestRefusal(invoke.deepCopy().put("Qualifier", "live")), equalTo(Optional.empty()));
+        String refusal = requestRefusal(invoke.deepCopy().put("FunctionName", OWN_FUNCTION + ":live")).orElseThrow();
+        assertThat(refusal, containsString("lambda:InvokeFunction"));
+        assertThat(refusal, containsString(OWN_FUNCTION + ":live"));
+    }
+
+    private Optional<String> requestRefusal(ObjectNode invoke) {
+        return authorizer.requestRefusal(ROLE, "lambda:Invoke", invoke, "aws", "us-east-1", ACCOUNT);
     }
 }

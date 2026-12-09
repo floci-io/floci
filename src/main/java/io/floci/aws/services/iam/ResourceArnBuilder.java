@@ -4,6 +4,7 @@ import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsRegions;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.JsonNodes;
+import io.floci.aws.core.common.RequestChecks;
 import io.floci.aws.core.common.RequestPathLabels;
 import io.floci.aws.core.common.RequestResources;
 import io.floci.aws.core.common.ResteasyRequests;
@@ -171,6 +172,17 @@ public class ResourceArnBuilder {
         }
         return RequestResources.forwarded(operation, resources, accountId,
                 storedResourceArns(operation.substring(0, operation.indexOf(':'))), this::storedResourceArns);
+    }
+
+    /**
+     * The checks the JSON request for {@code operation}, as {@code <namespace>:<Operation>}, needs when made directly
+     * ({@link RequestChecks#of}), what it names found in its namespace's stored state, for a call a service makes to
+     * another as a role, which is no HTTP request of its own.
+     */
+    public List<RequestChecks.Check> requestChecks(String operation, JsonNode request, String partition, String region,
+                                                   String accountId) {
+        return RequestChecks.of(operation, request, partition, region, accountId,
+                storedResourceArns(operation.substring(0, operation.indexOf(':'))));
     }
 
     /**
