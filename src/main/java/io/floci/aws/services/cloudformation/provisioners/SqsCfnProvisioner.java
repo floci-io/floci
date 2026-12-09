@@ -11,6 +11,7 @@ import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
 import tools.jackson.core.JacksonException;
+import tools.jackson.databind.DeserializationFeature;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 import tools.jackson.databind.node.ObjectNode;
@@ -307,6 +308,12 @@ public class SqsCfnProvisioner implements CfnResourceProvisioner {
         if (policy == null || policy.isBlank()) {
             throw new AwsException("ValidationError",
                     "AWS::SQS::QueuePolicy requires a PolicyDocument.", 400);
+        }
+        try {
+            MAPPER.reader().with(DeserializationFeature.FAIL_ON_TRAILING_TOKENS).readTree(policy);
+        } catch (JacksonException e) {
+            throw new AwsException("ValidationError",
+                    "AWS::SQS::QueuePolicy PolicyDocument is not valid JSON.", 400);
         }
         List<String> priorQueues = ctx.isUpdate() ? readQueueUrls(r) : List.of();
         for (String queueUrl : queues) {
