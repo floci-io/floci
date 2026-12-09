@@ -955,6 +955,8 @@ public class LambdaService implements ResourceProvider, VpcDependencyProvider {
     }
 
     public LambdaFunction updateFunctionCode(String region, String functionName, Map<String, Object> request) {
+        // Read before the lookup: AWS refuses a DryRun that isn't a boolean ahead of an unknown function.
+        booleanMember(request, "DryRun");
         LambdaFunction fn = getFunction(region, functionName);
         // publishVersion copies roughly thirty fields off this same live object. Without the
         // updaters holding the lock it copies under, an update landing mid-copy yields a snapshot
@@ -979,6 +981,12 @@ public class LambdaService implements ResourceProvider, VpcDependencyProvider {
         validateS3CodeLocation(s3Bucket, s3Key);
 
         requireMatchingRevisionId(fn, request);
+        if (booleanMember(request, "DryRun")) {
+            // A dry run changes nothing and publishes no version; AWS looks the function up first (measured in
+            // us-east-1). The code it names must still be one the update could take, short of unpacking it.
+            checkCodeSource(zipFileBase64, s3Bucket, s3Key);
+            return fn;
+        }
 
         if (zipFileBase64 != null) {
             extractZipCode(fn, zipFileBase64, region);
@@ -1013,6 +1021,27 @@ public class LambdaService implements ResourceProvider, VpcDependencyProvider {
             return publishVersion(region, functionName, null);
         }
         return fn;
+    }
+
+    /**
+     * A JSON boolean member. AWS reads the strings {@code "true"} and {@code "false"} as booleans and refuses any
+     * other value with {@code SerializationException} (measured in us-east-1 on {@code UpdateFunctionCode}).
+     */
+    static boolean booleanMember(Map<String, Object> request, String member) {
+        Object raw = request.get(member);
+        if (raw == null) {
+            return false;
+        }
+        if (raw instanceof Boolean b) {
+            return b;
+        }
+        if ("true".equals(raw) || "false".equals(raw)) {
+            return Boolean.parseBoolean((String) raw);
+        }
+        String kind = raw instanceof String ? "STRING_VALUE can not be converted to an Boolean"
+                : raw instanceof Number ? "NUMBER_VALUE can not be converted to a Boolean"
+                : member + " can not be converted to a Boolean";
+        throw new AwsException("SerializationException", kind, 400);
     }
 
     /**
@@ -4168,7 +4197,45 @@ public class LambdaService implements ResourceProvider, VpcDependencyProvider {
                 codeStore.getCodePath(ownerAccount(fn), region, fn.getFunctionName()).getParent());
     }
 
+    /**
+     * The checks {@code UpdateFunctionCode} makes on the code it names before unpacking it: an inline ZIP's size,
+     * a hot-reload path, and an S3 object that can be read.
+     */
+    private void checkCodeSource(String zipFileBase64, String s3Bucket, String s3Key) {
+        if (zipFileBase64 != null && decodedLength(zipFileBase64) > ZipExtractor.DIRECT_UPLOAD_MAX_COMPRESSED_BYTES) {
+            throw tooLargeUpload();
+        }
+        if (s3Bucket == null || s3Key == null) {
+            return;
+        }
+        if ("hot-reload".equals(s3Bucket)) {
+            hotReloadHostPath(s3Key);
+            return;
+        }
+        if (s3Service == null) {
+            throw new AwsException("ServiceUnavailableException", "S3 service not available", 503);
+        }
+        try {
+            s3Service.headObject(s3Bucket, s3Key);
+        } catch (Exception e) {
+            throw new AwsException("InvalidParameterValueException",
+                    "Unable to fetch code from s3://" + s3Bucket + "/" + s3Key + ": " + e.getMessage(), 400);
+        }
+    }
+
     private void applyHotReload(LambdaFunction fn, String hostPath) {
+        String resolvedHostPath = hotReloadHostPath(hostPath);
+        fn.setHotReloadHostPath(resolvedHostPath);
+        fn.setCodeLocalPath(null);
+        fn.setS3Bucket(null);
+        fn.setS3Key(null);
+        fn.setCodeSizeBytes(0);
+        fn.setCodeSha256("");
+        LOG.infov("Hot-reload configured for function {0}: bind-mounting {1}", fn.getFunctionName(), resolvedHostPath);
+    }
+
+    /** The Docker host path a hot-reload {@code S3Key} mounts, once hot reload is on and the path may be mounted. */
+    private String hotReloadHostPath(String hostPath) {
         if (config == null || !config.services().lambda().hotReload().enabled()) {
             throw new AwsException("InvalidParameterValueException",
                     "Hot-reload is disabled. Set FLOCI_SERVICES_LAMBDA_HOT_RELOAD_ENABLED=true to enable it.", 400);
@@ -4199,14 +4266,7 @@ public class LambdaService implements ResourceProvider, VpcDependencyProvider {
                     "Path '" + hostPath + "' can expose the Docker socket. Set "
                             + "FLOCI_SERVICES_LAMBDA_HOT_RELOAD_ALLOWED_PATHS to mount it.", 400);
         }
-        String resolvedHostPath = toDockerHostPath(normalized);
-        fn.setHotReloadHostPath(resolvedHostPath);
-        fn.setCodeLocalPath(null);
-        fn.setS3Bucket(null);
-        fn.setS3Key(null);
-        fn.setCodeSizeBytes(0);
-        fn.setCodeSha256("");
-        LOG.infov("Hot-reload configured for function {0}: bind-mounting {1}", fn.getFunctionName(), resolvedHostPath);
+        return toDockerHostPath(normalized);
     }
 
     /**
