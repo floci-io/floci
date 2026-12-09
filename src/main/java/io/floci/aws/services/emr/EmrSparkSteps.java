@@ -476,6 +476,24 @@ final class EmrSparkSteps {
         }
     }
 
+    /** The properties of a cluster's {@code flink-conf}, which change Flink's {@code flink-conf.yaml}. */
+    static Map<String, String> flinkConf(String configurations, ObjectMapper objectMapper) {
+        return properties(configurations, objectMapper, FLINK_CONF);
+    }
+
+    /**
+     * The port a classification's property names, {@code otherwise} where it names none, or a value that is no port,
+     * such as -1, which turns a web interface off.
+     */
+    static int port(String value, int otherwise) {
+        try {
+            int port = value != null ? Integer.parseInt(value.trim()) : otherwise;
+            return port > 0 && port <= 65535 ? port : otherwise;
+        } catch (NumberFormatException e) {
+            return otherwise;
+        }
+    }
+
     /** The properties of a cluster's {@code livy-conf}, which "Change values in Livy's livy.conf file". */
     static Map<String, String> livyConf(String configurations, ObjectMapper objectMapper) {
         return properties(configurations, objectMapper, "livy-conf");

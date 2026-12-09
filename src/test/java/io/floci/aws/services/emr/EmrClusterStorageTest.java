@@ -2254,6 +2254,59 @@ class EmrClusterStorageTest {
     }
 
     @Test
+    void aClusterWithFlocisFlinkHasItsPrimaryNodeRunFlinksHistoryServerOnItsCompletedJobs() {
+        when(lifecycle.probeContainer(hdfsName)).thenReturn(ContainerLiveness.NOT_RUNNING);
+        when(lifecycle.createAndStart(any())).thenReturn(new ContainerLifecycleManager.ContainerInfo("c-7", Map.of()));
+        when(lifecycle.probeContainer("c-7")).thenReturn(ContainerLiveness.RUNNING);
+        when(lifecycle.resolveContainerNetworkIp("c-7", hdfsName)).thenReturn("172.18.0.8");
+        ContainerExecStubs.completeEveryExec(docker, "c-7", 0L, "", "");
+
+        storage.hdfs("j-1", "123456789012", "us-east-1", HOST, IMAGE, "floci-network", null,
+                () -> new ClusterStorage.Yarn(4096, 4).withFlinkHistory(new ClusterStorage.FlinkHistory(18082,
+                        Map.of("FLOCI_FLINK_LOG4J", "rootLogger.level = WARN"))), NOT_STOPPED);
+
+        // With the cluster's lines, on the port it takes, published on the host's loopback interface alone.
+        verify(spec).withEnv("FLOCI_FLINK_HISTORY", "18082");
+        verify(spec).withEnv("FLOCI_FLINK_LOG4J", "rootLogger.level = WARN");
+        verify(spec).withLoopbackPortBinding(18082, 0);
+        // The folder the JobManagers archive to, made in the HDFS with the others; the server started once it is
+        // there, on a copy of Flink's configuration that reads it, with the address and port it is published at after
+        // the cluster's lines, its console logging as its log4j.properties says, and waited for before the node is
+        // ready.
+        verify(spec).withEntrypoint(argThat(entrypoint -> {
+            String script = entrypoint.get(2);
+            int folders = script.indexOf("[ -z \"$FLOCI_FLINK_HISTORY\" ] || dirs=\"$dirs /completed-jobs/\"; ");
+            int made = script.indexOf("hdfs dfs -mkdir -p $dirs || exit 1; ");
+            // No single quote, which would end the one the node's daemons run in.
+            int copied = script.indexOf("if [ -n \"$FLOCI_FLINK_HISTORY\" ]; then"
+                    + " mkdir -p /tmp/floci-flink-history-conf;"
+                    + " cp -rL \"${FLINK_CONF_DIR:-/etc/flink/conf}/.\" /tmp/floci-flink-history-conf 2>/dev/null; "
+                    + "printf \"\\n%s\\n\""
+                    + " \"historyserver.archive.fs.dir: hdfs://$FLOCI_HDFS_HOST:8020/completed-jobs/\""
+                    + " >> /tmp/floci-flink-history-conf/flink-conf.yaml; ");
+            int lines = script.indexOf("flink_lines log4j-cli.properties \"${FLOCI_FLINK_LOG4J_CLI:-}\"; ");
+            int published = script.indexOf("printf \"\\n%s\\n\" \"historyserver.web.address: $FLOCI_HDFS_BIND\""
+                    + " \"historyserver.web.port: $FLOCI_FLINK_HISTORY\""
+                    + " >> /tmp/floci-flink-history-conf/flink-conf.yaml; ");
+            // What it logs, and its output, on the node's, which a node that ends shows.
+            int launched = script.indexOf("cp /tmp/floci-flink-history-conf/log4j.properties"
+                    + " /tmp/floci-flink-history-conf/log4j-console.properties; "
+                    + "printf \"\\n%s\\n\" \"rootLogger.appenderRef.floci.ref = FlociConsoleAppender\""
+                    + " \"appender.floci.name = FlociConsoleAppender\" \"appender.floci.type = Console\""
+                    + " \"appender.floci.layout.type = PatternLayout\""
+                    + " \"appender.floci.layout.pattern = %d{yyyy-MM-dd HH:mm:ss,SSS} %-5p %-60c %x - %m%n\""
+                    + " >> /tmp/floci-flink-history-conf/log4j-console.properties; "
+                    + "FLINK_CONF_DIR=/tmp/floci-flink-history-conf HADOOP_CLASSPATH=\"$(hadoop classpath)\""
+                    + " /usr/lib/flink/bin/historyserver.sh start-foreground & n=$((n + 1)); fi; ");
+            int answered = script.indexOf(
+                    "until curl -sf -m 5 http://$(cat /tmp/floci-hdfs-bind):$FLOCI_FLINK_HISTORY/config");
+            int ready = script.indexOf("touch /tmp/floci-hdfs-ready");
+            return folders >= 0 && folders < made && made < copied && copied < lines && lines < published
+                    && published < launched && launched < answered && answered < ready;
+        }));
+    }
+
+    @Test
     void aNodeWhoseImageKeepsItsHadoopApartRunsEveryDaemonFromIt() {
         when(lifecycle.probeContainer(hdfsName)).thenReturn(ContainerLiveness.NOT_RUNNING);
         when(lifecycle.createAndStart(any())).thenReturn(new ContainerLifecycleManager.ContainerInfo("c-9", Map.of()));

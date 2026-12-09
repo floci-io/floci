@@ -1,6 +1,7 @@
 package io.floci.aws.services.emr;
 
 import java.util.List;
+import java.util.Map;
 
 /**
  * EMR's Flink on a {@code docker} cluster whose {@code Applications} name Flink, with {@code
@@ -39,6 +40,28 @@ final class EmrFlink {
             export YARN_CONF_DIR="${YARN_CONF_DIR:-$HADOOP_CONF_DIR}"
             """;
 
+    /**
+     * The port Flink's history server takes on the primary node: the Management Guide's web interfaces have "Flink
+     * history server (EMR version 5.33 and later)" at "http://master-public-dns-name:8082/".
+     */
+    static final int HISTORY_WEB_PORT = 8082;
+    /** The {@code flink-conf} property that moves the history server's port. */
+    static final String HISTORY_WEB_PORT_PROPERTY = "historyserver.web.port";
+    /** The first label of the host a cluster's Flink history server is reached on ({@link EmrFlinkRoutes}). */
+    static final String HOST_LABEL = "emr-flink";
+    /** Why Floci does not serve a cluster's Flink history server with IAM enforcement on. */
+    static final String UI_REFUSED = "The Flink history server of EMR cluster %s takes no credentials, and on AWS only"
+            + " those who reach the primary node's network reach it, so Floci does not serve it with IAM enforcement"
+            + " on, where any caller reaching Floci would read the cluster's jobs.";
+
     private EmrFlink() {
+    }
+
+    /**
+     * The port the history server takes with the cluster's {@code flink-conf}: its {@link #HISTORY_WEB_PORT_PROPERTY},
+     * {@link #HISTORY_WEB_PORT} where it names none, or a value that names no port.
+     */
+    static int historyWebPort(Map<String, String> flinkConf) {
+        return EmrSparkSteps.port(flinkConf.get(HISTORY_WEB_PORT_PROPERTY), HISTORY_WEB_PORT);
     }
 }

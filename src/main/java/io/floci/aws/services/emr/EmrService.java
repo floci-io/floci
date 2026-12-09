@@ -1308,6 +1308,24 @@ public class EmrService implements Resettable, StoredResourceArns, ContainerTear
     }
 
     /**
+     * The cluster of that id, whichever account and Region holds it, as the host of its Flink history server names it
+     * ({@link EmrFlinkRoutes}), at the port its {@code flink-conf} gives it ({@link EmrFlink#historyWebPort}), refused
+     * with IAM enforcement on ({@link EmrFlink#UI_REFUSED}); empty where there is none, or it runs no Flink of Floci's.
+     */
+    Optional<EmrClusterHostRoutes.HostedCluster> flinkCluster(String clusterId) {
+        return locatedCluster(clusterId)
+                .filter(located -> runsOnClusters() && clusterStorage.ownNetwork(dockerNetwork)
+                        && withFlink(located.cluster()))
+                .map(located -> {
+                    EmrCluster cluster = located.cluster();
+                    return new EmrClusterHostRoutes.HostedCluster(located.accountId(), located.region(),
+                            cluster.getId(), cluster.getState(), EmrFlink.historyWebPort(
+                                    EmrSparkSteps.flinkConf(cluster.getConfigurations(), SNAPSHOT_MAPPER)),
+                            iamEnforced ? String.format(EmrFlink.UI_REFUSED, cluster.getId()) : null);
+                });
+    }
+
+    /**
      * The cluster of that id, whichever account and Region holds it, as the host of its Phoenix Query Server names it
      * ({@link EmrPhoenixRoutes}), at the port its {@code hbase-site} and {@code phoenix-hbase-site} name, refused
      * where HBase does not run with its classifications ({@link EmrHbase#refusal}), and with IAM enforcement on ({@link
@@ -4385,7 +4403,19 @@ public class EmrService implements Resettable, StoredResourceArns, ContainerTear
                 .withSparkHistory(EmrSparkSteps.names(cluster.getApplications(), SNAPSHOT_MAPPER, "Spark"))
                 .withHistories(timeline, timeline && tezImage
                         && EmrSparkSteps.names(cluster.getApplications(), SNAPSHOT_MAPPER, "Tez"))
-                .withHbase(hbaseOf(cluster));
+                .withHbase(hbaseOf(cluster))
+                .withFlinkHistory(withFlink(cluster) ? flinkHistoryOf(cluster) : null);
+    }
+
+    // The primary node's Flink history server, at the port the cluster's flink-conf gives it, with the variables a
+    // step's Flink takes the cluster's flink-conf and Log4j lines from, without what marks a step's image as having
+    // Floci's Flink.
+    private static ClusterStorage.FlinkHistory flinkHistoryOf(EmrCluster cluster) {
+        Map<String, String> variables = new LinkedHashMap<>(EmrSparkSteps.flinkEnvironment(cluster.getConfigurations(),
+                SNAPSHOT_MAPPER));
+        variables.remove(EmrServerlessSparkRunner.FLINK_VARIABLE);
+        return new ClusterStorage.FlinkHistory(EmrFlink.historyWebPort(
+                EmrSparkSteps.flinkConf(cluster.getConfigurations(), SNAPSHOT_MAPPER)), Map.copyOf(variables));
     }
 
     // What a cluster asks of YARN when it is read, which may be later than now; what it asks now, if it has gone by
