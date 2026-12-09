@@ -20133,6 +20133,8 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
 
         List<SpotPrice> allEntries = new ArrayList<>();
         for (CatalogInstanceType type : catalogTypes) {
+            boolean supportsWindows = type.supportedArchitectures.contains("x86_64")
+                    || type.supportedArchitectures.contains("i386");
             for (Map<String, String> zone : zones) {
                 String zoneName = zone.get("zoneName");
                 String zoneId = zone.get("zoneId");
@@ -20146,6 +20148,9 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
                 }
 
                 for (String pd : targetProductDescs) {
+                    if (pd.startsWith("Windows") && !supportsWindows) {
+                        continue;
+                    }
                     allEntries.add(new SpotPrice(zoneName, zoneId, type.instanceType, pd, formattedPrice, effectiveTimestamp));
                 }
             }

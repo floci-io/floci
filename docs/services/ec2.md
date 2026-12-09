@@ -100,6 +100,12 @@ EBS-only storage, and one network card supporting 3 interfaces and 10 IPv4 addre
 interface, following the [AWS R5 specifications](https://docs.aws.amazon.com/ec2/latest/instancetypes/mo.html).
 `DescribeInstanceTypes` and `DescribeInstanceTypeOfferings` use this same entry.
 
+The catalog includes the memory-optimized Graviton2 types `r6g.large`, `r6g.xlarge` and `r6gd.large`.
+The two `large` sizes have 2 vCPUs and 16 GiB of memory. The `xlarge` has
+4 vCPUs and 32 GiB. Both R6g sizes use EBS only. The R6gd size has 118 GB of
+local storage, reported as one NVMe SSD. Spot price history excludes both Windows
+product descriptions for Graviton types. See the [AWS memory optimized specifications](https://docs.aws.amazon.com/ec2/latest/instancetypes/mo.html).
+
 The catalog also includes `i4i.large`: 2 vCPUs, 16 GiB of memory, Intel x86_64
 processors, 468 GB of local NVMe SSD storage, and one network card supporting
 3 interfaces and 10 IPv4 addresses per interface, following the
@@ -113,8 +119,8 @@ instance types. For Graviton, T2, T3, M5, R5 and `t3a.nano`, the values were
 captured from AWS in `us-east-1` on 2026-11-04: `AWS` for Graviton, `Intel` for
 T2, T3, M5 and R5, and `AMD` for `t3a.nano`.
 
-The `i4i.large` value, `Intel`, comes from the AWS storage optimized specifications
-linked above. It was not part of that API capture.
+For the three R6g and R6gd sizes, the catalog reports `AWS`. For `i4i.large`,
+it reports `Intel`. Both values come from the instance specifications linked above.
 
 The catalog stores these values explicitly; architecture alone
 cannot distinguish Intel from AMD. See the AWS

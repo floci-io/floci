@@ -12,6 +12,7 @@ import io.floci.aws.core.common.PaginatedResult;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.SshPublicKeys;
 import io.floci.aws.core.common.XmlBuilder;
+import io.floci.aws.services.ec2.Ec2InstanceTypeCatalog.CatalogDisk;
 import io.floci.aws.services.ec2.model.*;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
@@ -5647,7 +5648,17 @@ public class Ec2QueryHandler {
             if (Boolean.TRUE.equals(t.get("instanceStorageSupported"))) {
                 xml.start("instanceStorageInfo")
                         .elem("totalSizeInGB", String.valueOf(t.get("localStorageGiB")))
-                        .end("instanceStorageInfo");
+                        .elem("nvmeSupport", (String) t.get("instanceStoreNvmeSupport"));
+                List<CatalogDisk> disks = (List<CatalogDisk>) t.get("disks");
+                if (!disks.isEmpty()) {
+                    xml.start("disks");
+                    for (CatalogDisk disk : disks) {
+                        xml.start("item").elem("count", disk.count()).elem("sizeInGB", disk.sizeInGB())
+                                .elem("type", disk.type()).end("item");
+                    }
+                    xml.end("disks");
+                }
+                xml.end("instanceStorageInfo");
             }
             xml.start("processorInfo")
                     .elem("manufacturer", (String) t.get("processorManufacturer"))
