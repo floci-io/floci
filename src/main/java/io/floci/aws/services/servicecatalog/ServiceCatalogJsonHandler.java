@@ -15,6 +15,7 @@ import tools.jackson.databind.node.ArrayNode;
 import tools.jackson.databind.node.ObjectNode;
 
 import java.util.List;
+import java.util.function.Function;
 
 @ApplicationScoped
 public class ServiceCatalogJsonHandler {
@@ -146,22 +147,32 @@ public class ServiceCatalogJsonHandler {
         }
     }
 
-    private Response listPortfolios(JsonNode request, String region, String accountId) {
+    /**
+     * Pages one Service Catalog listing with the bounds the model pins on it: {@code PageSize} of 0 means
+     * "no size given", the page defaults to and caps at 100, the minted cursor is a {@code PageToken} the
+     * model bounds at 2,024 characters, and every refusal is the service's only modeled page error.
+     */
+    private Response pagedListing(JsonNode request, String listKey, List<ObjectNode> rows,
+                                  Function<ObjectNode, String> cursorOf, String namespace) {
         Integer pageSize = Pagination.parseMaxResults(request, "PageSize", "InvalidParametersException");
         if (pageSize != null && pageSize == 0) {
             pageSize = null;
         }
         String pageToken = Pagination.parseNextToken(request, "PageToken", "InvalidParametersException");
-        PaginatedResult<ObjectNode> page = Pagination.paginate(service.listPortfolios(region, accountId),
-                item -> text(item, "Id"), pageSize, pageToken, 100, 100, 2024, "InvalidParametersException",
-                "ListPortfolios:" + accountId + ":" + region);
+        PaginatedResult<ObjectNode> page = Pagination.paginate(rows, cursorOf, pageSize, pageToken,
+                100, 100, 2024, "InvalidParametersException", namespace);
         ObjectNode response = objectMapper.createObjectNode();
-        ArrayNode details = response.putArray("PortfolioDetails");
+        ArrayNode details = response.putArray(listKey);
         page.items().forEach(details::add);
         if (page.nextToken() != null) {
             response.put("NextPageToken", page.nextToken());
         }
         return Response.ok(response).build();
+    }
+
+    private Response listPortfolios(JsonNode request, String region, String accountId) {
+        return pagedListing(request, "PortfolioDetails", service.listPortfolios(region, accountId),
+                item -> text(item, "Id"), "ListPortfolios:" + accountId + ":" + region);
     }
 
     private Response listPortfolios(String region, String accountId) {
@@ -304,14 +315,7 @@ public class ServiceCatalogJsonHandler {
     }
 
     private Response describePortfolioShares(JsonNode request, String region, String accountId) {
-        Integer pageSize = Pagination.parseMaxResults(request, "PageSize", "InvalidParametersException");
-        if (pageSize != null && pageSize == 0) {
-            pageSize = null;
-        }
-        String pageToken = Pagination.parseNextToken(request, "PageToken", "InvalidParametersException");
         String portfolioId = text(request, "PortfolioId");
-        ObjectNode response = objectMapper.createObjectNode();
-        ArrayNode details = response.putArray("PortfolioShareDetails");
         String type = text(request, "Type");
         // Validated only when supplied: botocore marks Type required, but this emulator has
         // always treated it as an optional filter and tests pin that leniency (lesson 3's
@@ -331,16 +335,10 @@ public class ServiceCatalogJsonHandler {
         // empty final page while account shares are still unread. PageSize stays out of it, so a caller
         // may shrink or grow the page between requests.
         String filter = type == null ? "ALL" : type;
-        PaginatedResult<ObjectNode> page = Pagination.paginate(
+        return pagedListing(request, "PortfolioShareDetails",
                 service.describePortfolioShares(portfolioId, type),
-                item -> text(item, "Type") + ":" + text(item, "PrincipalId"), pageSize, pageToken,
-                100, 100, 2024, "InvalidParametersException",
+                item -> text(item, "Type") + ":" + text(item, "PrincipalId"),
                 "DescribePortfolioShares:" + accountId + ":" + region + ":" + portfolioId + ":" + filter);
-        page.items().forEach(details::add);
-        if (page.nextToken() != null) {
-            response.put("NextPageToken", page.nextToken());
-        }
-        return Response.ok(response).build();
     }
 
     private Response listPortfoliosForProduct(String productId) {
