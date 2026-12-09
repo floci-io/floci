@@ -186,9 +186,9 @@ class KarapaceManagerTest {
     }
 
     @Test
-    void ensureStartedRetriesAnUnavailableBridgeUntilItIsHealthy() throws Exception {
+    void ensureStartedAcceptsTheLastProbeBeforeTheReadinessDeadline() throws Exception {
         AtomicInteger probes = new AtomicInteger();
-        int hostPort = startFakeRestServer(0, () -> probes.incrementAndGet() == 1 ? 503 : 200);
+        int hostPort = startFakeRestServer(0, () -> probes.incrementAndGet() < 4 ? 503 : 200);
         when(containerDetector.isRunningInContainer()).thenReturn(false);
         when(portAllocator.allocate(9500, 9599)).thenReturn(hostPort);
         ContainerInfo info = new ContainerInfo("container-1",
@@ -199,8 +199,8 @@ class KarapaceManagerTest {
         URI endpoint = manager.ensureStarted("broker:9092");
 
         assertEquals(URI.create("http://localhost:" + hostPort + "/"), endpoint);
-        assertEquals(2, probes.get());
-        assertTrue(time.nanoTime() > start, "the bridge retried after a pause");
+        assertEquals(4, probes.get());
+        assertEquals(Duration.ofMillis(375).toNanos(), time.nanoTime() - start);
         verify(lifecycleManager).createAndStart(any());
         verify(lifecycleManager, never()).stopAndRemoveStrict(any(), any());
     }
@@ -275,19 +275,24 @@ class KarapaceManagerTest {
     }
 
     @Test
-    void ensureStartedCleansUpWhenReadinessNeverArrives() {
+    void ensureStartedStopsProbingAtTheReadinessDeadline() throws Exception {
+        AtomicInteger probes = new AtomicInteger();
+        int hostPort = startFakeRestServer(0, () -> probes.incrementAndGet() < 5 ? 503 : 200);
         when(containerDetector.isRunningInContainer()).thenReturn(false);
-        when(portAllocator.allocate(9500, 9599)).thenReturn(54321);
-
+        when(portAllocator.allocate(9500, 9599)).thenReturn(hostPort);
         ContainerInfo info = new ContainerInfo("container-1",
-                Map.of(REST_PORT, new EndpointInfo("localhost", 1)));
+                Map.of(REST_PORT, new EndpointInfo("localhost", hostPort)));
         when(lifecycleManager.createAndStart(any())).thenReturn(info);
 
-        assertThrows(IllegalStateException.class,
+        long start = time.nanoTime();
+        IllegalStateException failure = assertThrows(IllegalStateException.class,
                 () -> manager.ensureStarted("broker-1:9092"));
 
+        assertTrue(failure.getMessage().contains("did not become ready within 500ms"));
+        assertEquals(4, probes.get());
+        assertEquals(Duration.ofMillis(500).toNanos(), time.nanoTime() - start);
         verify(lifecycleManager).stopAndRemoveStrict("container-1", null);
-        verify(portAllocator).release(54321);
+        verify(portAllocator).release(hostPort);
     }
 
     @Test
