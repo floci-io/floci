@@ -8,6 +8,7 @@ import org.junit.jupiter.api.Test;
 
 import java.util.UUID;
 
+import static io.floci.aws.testing.DynamoDbRequests.ddb;
 import static io.restassured.RestAssured.given;
 import static org.hamcrest.Matchers.containsString;
 import static org.hamcrest.Matchers.equalTo;
@@ -353,42 +354,76 @@ class DynamoDbTableArnIntegrationTest {
     }
 
     @Test
-    void consumedCapacityReturnsCanonicalTableName() {
+    void consumedCapacityNamesTheTableAsTheRequestDid() {
         String tableName = tableName("consumed-cap");
         String tableArn = createTable(tableName);
 
-        given()
-            .header("X-Amz-Target", "DynamoDB_20120810.PutItem")
-            .contentType(DYNAMODB_CONTENT_TYPE)
-            .body("""
-                {
-                    "TableName": "%s",
-                    "Item": {"pk": {"S": "user-1"}},
-                    "ReturnConsumedCapacity": "TOTAL"
-                }
+        ddb("PutItem", """
+                {"TableName": "%s", "Item": {"pk": {"S": "user-1"}}, "ReturnConsumedCapacity": "TOTAL"}
                 """.formatted(tableArn))
-        .when()
-            .post("/")
-        .then()
+            .statusCode(200)
+            .body("ConsumedCapacity.TableName", equalTo(tableArn));
+        ddb("GetItem", """
+                {"TableName": "%s", "Key": {"pk": {"S": "user-1"}}, "ReturnConsumedCapacity": "INDEXES"}
+                """.formatted(tableName))
             .statusCode(200)
             .body("ConsumedCapacity.TableName", equalTo(tableName));
-
-        given()
-            .header("X-Amz-Target", "DynamoDB_20120810.BatchWriteItem")
-            .contentType(DYNAMODB_CONTENT_TYPE)
-            .body("""
-                {
-                    "RequestItems": {
-                        "%s": [
-                            {"PutRequest": {"Item": {"pk": {"S": "user-2"}}}}
-                        ]
-                    },
-                    "ReturnConsumedCapacity": "TOTAL"
-                }
+        ddb("Query", """
+                {"TableName": "%s", "KeyConditionExpression": "pk = :p",
+                 "ExpressionAttributeValues": {":p": {"S": "user-1"}}, "ReturnConsumedCapacity": "TOTAL"}
                 """.formatted(tableArn))
-        .when()
-            .post("/")
-        .then()
+            .statusCode(200)
+            .body("ConsumedCapacity.TableName", equalTo(tableArn));
+        ddb("BatchWriteItem", """
+                {"RequestItems": {"%s": [{"PutRequest": {"Item": {"pk": {"S": "user-2"}}}}]},
+                 "ReturnConsumedCapacity": "TOTAL"}
+                """.formatted(tableArn))
+            .statusCode(200)
+            .body("ConsumedCapacity[0].TableName", equalTo(tableArn));
+        ddb("BatchGetItem", """
+                {"RequestItems": {"%s": {"Keys": [{"pk": {"S": "user-2"}}]}}, "ReturnConsumedCapacity": "TOTAL"}
+                """.formatted(tableArn))
+            .statusCode(200)
+            .body("ConsumedCapacity[0].TableName", equalTo(tableArn));
+        ddb("TransactWriteItems", """
+                {"TransactItems": [{"Put": {"TableName": "%s", "Item": {"pk": {"S": "user-3"}}}},
+                                   {"Put": {"TableName": "%s", "Item": {"pk": {"S": "user-4"}}}}],
+                 "ReturnConsumedCapacity": "TOTAL"}
+                """.formatted(tableName, tableArn))
+            .statusCode(200)
+            .body("ConsumedCapacity", hasSize(1))
+            .body("ConsumedCapacity[0].TableName", equalTo(tableArn));
+        ddb("TransactGetItems", """
+                {"TransactItems": [{"Get": {"TableName": "%s", "Key": {"pk": {"S": "user-3"}}}}],
+                 "ReturnConsumedCapacity": "TOTAL"}
+                """.formatted(tableName))
+            .statusCode(200)
+            .body("ConsumedCapacity[0].TableName", equalTo(tableName));
+    }
+
+    @Test
+    void consumedCapacityIgnoresTableArnsInUnknownMembers() {
+        String tableName = tableName("ignored-arn");
+        String tableArn = createTable(tableName);
+
+        ddb("TransactWriteItems", """
+                {"TransactItems": [{"Put": {"TableName": "%s", "Item": {"pk": {"S": "user-1"}}},
+                                    "Foo": {"TableName": "%s"}}],
+                 "ReturnConsumedCapacity": "TOTAL"}
+                """.formatted(tableName, tableArn.replace(":table/", ":nottable/")))
+            .statusCode(200)
+            .body("ConsumedCapacity[0].TableName", equalTo(tableName));
+        ddb("TransactGetItems", """
+                {"TransactItems": [{"Get": {"TableName": "%s", "Key": {"pk": {"S": "user-1"}}},
+                                    "Foo": {"TableName": "%s"}}],
+                 "ReturnConsumedCapacity": "TOTAL"}
+                """.formatted(tableName, tableArn))
+            .statusCode(200)
+            .body("ConsumedCapacity[0].TableName", equalTo(tableName));
+        ddb("ExecuteTransaction", """
+                {"TransactStatements": [{"Statement": "INSERT INTO \\"%s\\" VALUE {'pk': 'user-2'}"}],
+                 "TransactItems": [{"Put": {"TableName": "%s"}}], "ReturnConsumedCapacity": "TOTAL"}
+                """.formatted(tableName, tableArn))
             .statusCode(200)
             .body("ConsumedCapacity[0].TableName", equalTo(tableName));
     }

@@ -124,10 +124,20 @@ generated tables like other services' requests: `GetGuardrail` on the guardrail 
 names, and `TagResource`, `UntagResource` and `ListTagsForResource` on the guardrail or
 application inference profile ARN they carry. A `CreateGuardrail` or `CreateInferenceProfile`
 carrying tags also needs `bedrock:TagResource`, with `aws:RequestTag` and `aws:TagKeys` taken
-from those tags. The tables do not read the model an `InvokeModel` or
-`InvokeModelWithResponseStream` request names, so those two are checked on the account's
-`marketplace/model-endpoint/all-access` resource, the one type of their actions that names no
-model.
+from those tags. `Converse` and `StartAsyncInvoke` are checked as `bedrock:InvokeModel` and
+`ConverseStream` as `bedrock:InvokeModelWithResponseStream`, the actions their API reference
+pages say they require: none of them is an IAM action of its own, so a policy naming
+`bedrock:Converse` or `bedrock:StartAsyncInvoke` grants nothing. A `Converse` or
+`ConverseStream` is also checked on the project its `projectIdentifier` names, and one leaving
+it out on the account's default project, `project/default`, as those pages say. All three are
+checked on the foundation model or inference profile their `modelId` names, as those pages'
+notes say, and an inference profile on the foundation model of each Region it routes to as
+well, as the Bedrock guide says. They are not checked on the account's
+`marketplace/model-endpoint/all-access`, which a request naming a model or a profile does not
+use, so a grant of the model and the project covers them. The tables do not read the model an
+`InvokeModel` or `InvokeModelWithResponseStream` request names, so those two actions are
+checked on the account's `marketplace/model-endpoint/all-access` resource, the one type of
+their actions that names no model.
 
 Guardrails are listed by the Resource Groups Tagging API (resource type `bedrock:guardrail`)
 and Resource Explorer with their own tags, and `TagResources` / `UntagResources` there change

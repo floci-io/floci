@@ -90,7 +90,8 @@ class SnsCrossAccountSubscribeIntegrationTest {
             String tenantQueueArn = queueArn(tenantSqs, tenantQueueUrl);
 
             String subscriptionArn = subscriberSns.subscribe(
-                    r -> r.topicArn(topicArn).protocol("sqs").endpoint(tenantQueueArn)).subscriptionArn();
+                    r -> r.topicArn(topicArn).protocol("sqs").endpoint(tenantQueueArn)
+                            .returnSubscriptionArn(true)).subscriptionArn();
 
             assertEquals("true", subscriberSns.getSubscriptionAttributes(r -> r.subscriptionArn(subscriptionArn))
                     .attributes().get("PendingConfirmation"));
@@ -157,7 +158,8 @@ class SnsCrossAccountSubscribeIntegrationTest {
                     + UUID.randomUUID().toString().substring(0, 8))).topicArn();
 
             String subscriptionArn = subscriberSns.subscribe(r -> r.topicArn(topicArn).protocol("http")
-                    .endpoint("http://127.0.0.1:" + webhook.getAddress().getPort() + "/hook")).subscriptionArn();
+                    .endpoint("http://127.0.0.1:" + webhook.getAddress().getPort() + "/hook")
+                    .returnSubscriptionArn(true)).subscriptionArn();
             String token = new ObjectMapper().readTree(confirmation.get(10, TimeUnit.SECONDS)).path("Token")
                     .asString();
 
@@ -209,7 +211,7 @@ class SnsCrossAccountSubscribeIntegrationTest {
             String tenantQueueUrl = createQueue(tenantSqs, "xacct-pending-" + suffix);
 
             String subscriptionArn = subscriberSns.subscribe(r -> r.topicArn(ownTopicArn).protocol("sqs")
-                    .endpoint(queueArn(tenantSqs, tenantQueueUrl))).subscriptionArn();
+                    .endpoint(queueArn(tenantSqs, tenantQueueUrl)).returnSubscriptionArn(true)).subscriptionArn();
 
             assertEquals("true", subscriberSns.getSubscriptionAttributes(r -> r.subscriptionArn(subscriptionArn))
                     .attributes().get("PendingConfirmation"));
@@ -255,7 +257,8 @@ class SnsCrossAccountSubscribeIntegrationTest {
             String prefixedUrl = tenantQueueUrl.replace("/" + OTHER_TENANT + "/", "/sqs/" + OTHER_TENANT + "/");
 
             String subscriptionArn = subscriberSns.subscribe(
-                    r -> r.topicArn(ownTopicArn).protocol("sqs").endpoint(prefixedUrl)).subscriptionArn();
+                    r -> r.topicArn(ownTopicArn).protocol("sqs").endpoint(prefixedUrl)
+                            .returnSubscriptionArn(true)).subscriptionArn();
 
             assertEquals("true", subscriberSns.getSubscriptionAttributes(r -> r.subscriptionArn(subscriptionArn))
                     .attributes().get("PendingConfirmation"));
@@ -272,7 +275,8 @@ class SnsCrossAccountSubscribeIntegrationTest {
 
             for (String endpoint : List.of(craftedArn, schemeless)) {
                 String subscriptionArn = subscriberSns.subscribe(
-                        r -> r.topicArn(ownTopicArn).protocol("sqs").endpoint(endpoint)).subscriptionArn();
+                        r -> r.topicArn(ownTopicArn).protocol("sqs").endpoint(endpoint)
+                                .returnSubscriptionArn(true)).subscriptionArn();
 
                 assertEquals("true", subscriberSns.getSubscriptionAttributes(
                         r -> r.subscriptionArn(subscriptionArn)).attributes().get("PendingConfirmation"));
@@ -288,7 +292,8 @@ class SnsCrossAccountSubscribeIntegrationTest {
             String topicArn = ownerSns.createTopic(r -> r.name("xacct-bare-" + suffix)).topicArn();
 
             String subscriptionArn = subscriberSns.subscribe(
-                    r -> r.topicArn(topicArn).protocol("sqs").endpoint("victim")).subscriptionArn();
+                    r -> r.topicArn(topicArn).protocol("sqs").endpoint("victim")
+                            .returnSubscriptionArn(true)).subscriptionArn();
 
             assertEquals("true", subscriberSns.getSubscriptionAttributes(r -> r.subscriptionArn(subscriptionArn))
                     .attributes().get("PendingConfirmation"));

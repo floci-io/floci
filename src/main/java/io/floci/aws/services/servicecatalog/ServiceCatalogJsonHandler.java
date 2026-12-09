@@ -15,6 +15,7 @@ import tools.jackson.databind.node.ArrayNode;
 import tools.jackson.databind.node.ObjectNode;
 
 import java.util.List;
+import java.util.function.Function;
 
 @ApplicationScoped
 public class ServiceCatalogJsonHandler {
@@ -64,7 +65,7 @@ public class ServiceCatalogJsonHandler {
                 case "DescribePortfolioShareStatus" -> shareStatusResponse(
                         service.describePortfolioShareStatus(text(request, "PortfolioShareToken")));
                 case "DescribeProduct" -> describeProductForUser(request);
-                case "DescribePortfolioShares" -> describePortfolioShares(request);
+                case "DescribePortfolioShares" -> describePortfolioShares(request, region, accountId);
                 case "ListPortfoliosForProduct" -> listPortfoliosForProduct(text(request, "ProductId"));
                 case "CopyProduct" -> copyProductResponse(service.copyProduct(request, region, accountId));
                 case "DescribeProvisioningArtifact" -> describeProvisioningArtifact(request);
@@ -146,22 +147,32 @@ public class ServiceCatalogJsonHandler {
         }
     }
 
-    private Response listPortfolios(JsonNode request, String region, String accountId) {
+    /**
+     * Pages one Service Catalog listing with the bounds the model pins on it: {@code PageSize} of 0 means
+     * "no size given", the page defaults to and caps at 100, the minted cursor is a {@code PageToken} the
+     * model bounds at 2,024 characters, and every refusal is the service's only modeled page error.
+     */
+    private Response pagedListing(JsonNode request, String listKey, List<ObjectNode> rows,
+                                  Function<ObjectNode, String> cursorOf, String namespace) {
         Integer pageSize = Pagination.parseMaxResults(request, "PageSize", "InvalidParametersException");
         if (pageSize != null && pageSize == 0) {
             pageSize = null;
         }
         String pageToken = Pagination.parseNextToken(request, "PageToken", "InvalidParametersException");
-        PaginatedResult<ObjectNode> page = Pagination.paginate(service.listPortfolios(region, accountId),
-                item -> text(item, "Id"), pageSize, pageToken, 100, 100, 2024, "InvalidParametersException",
-                "ListPortfolios:" + accountId + ":" + region);
+        PaginatedResult<ObjectNode> page = Pagination.paginate(rows, cursorOf, pageSize, pageToken,
+                100, 100, 2024, "InvalidParametersException", namespace);
         ObjectNode response = objectMapper.createObjectNode();
-        ArrayNode details = response.putArray("PortfolioDetails");
+        ArrayNode details = response.putArray(listKey);
         page.items().forEach(details::add);
         if (page.nextToken() != null) {
             response.put("NextPageToken", page.nextToken());
         }
         return Response.ok(response).build();
+    }
+
+    private Response listPortfolios(JsonNode request, String region, String accountId) {
+        return pagedListing(request, "PortfolioDetails", service.listPortfolios(region, accountId),
+                item -> text(item, "Id"), "ListPortfolios:" + accountId + ":" + region);
     }
 
     private Response listPortfolios(String region, String accountId) {
@@ -303,9 +314,8 @@ public class ServiceCatalogJsonHandler {
         return Response.ok(response).build();
     }
 
-    private Response describePortfolioShares(JsonNode request) {
-        ObjectNode response = objectMapper.createObjectNode();
-        ArrayNode details = response.putArray("PortfolioShareDetails");
+    private Response describePortfolioShares(JsonNode request, String region, String accountId) {
+        String portfolioId = text(request, "PortfolioId");
         String type = text(request, "Type");
         // Validated only when supplied: botocore marks Type required, but this emulator has
         // always treated it as an optional filter and tests pin that leniency (lesson 3's
@@ -315,8 +325,20 @@ public class ServiceCatalogJsonHandler {
             ServiceCatalogService.requireEnum(type, "Type",
                     ServiceCatalogService.DESCRIBE_PORTFOLIO_SHARE_TYPES);
         }
-        service.describePortfolioShares(text(request, "PortfolioId"), type).forEach(details::add);
-        return Response.ok(response).build();
+        // The type and principal together are what the share store keys a row under, so they are the only
+        // cursor unique per row: this emulator takes any OrganizationNode.Value without a format check, so
+        // one id can sit under two share types, and either half alone would put two shares on one cursor
+        // and drop the second past every page.
+        // The filter the token was minted under belongs in the namespace for the same reason: a cursor
+        // read back against a different filter names a position in a listing the caller is not walking,
+        // and every ACCOUNT cursor sorts before an ORGANIZATIONAL_UNIT one, so the resume would answer an
+        // empty final page while account shares are still unread. PageSize stays out of it, so a caller
+        // may shrink or grow the page between requests.
+        String filter = type == null ? "ALL" : type;
+        return pagedListing(request, "PortfolioShareDetails",
+                service.describePortfolioShares(portfolioId, type),
+                item -> text(item, "Type") + ":" + text(item, "PrincipalId"),
+                "DescribePortfolioShares:" + accountId + ":" + region + ":" + portfolioId + ":" + filter);
     }
 
     private Response listPortfoliosForProduct(String productId) {
