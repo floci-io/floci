@@ -19,6 +19,7 @@ import io.floci.aws.core.common.RequestScopes;
 import io.floci.aws.core.common.Resettable;
 import io.floci.aws.core.common.ServicePrincipals;
 import io.floci.aws.core.common.SmithyValidationErrors;
+import io.floci.aws.core.common.XmlBuilder;
 import io.floci.aws.core.common.docker.ContainerLiveness;
 import io.floci.aws.core.resource.ExplorerResource;
 import io.floci.aws.core.resource.ResourceProvider;
@@ -14543,7 +14544,7 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
         }
         if (!transitGatewayAttached(table.getOwnerId(), region, table.getVpcId(), transitGatewayId)) {
             throw new AwsException("InvalidTransitGatewayID.NotFound",
-                    "The transitGateway ID '" + transitGatewayId + "' does not exist.", 400);
+                    "The transitGateway ID '" + XmlBuilder.cleaned(transitGatewayId) + "' does not exist.", 400);
         }
     }
 
@@ -14688,7 +14689,8 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
         boolean hasTransitGateway = transitGatewayId != null;
         int targets = (hasGateway ? 1 : 0) + (hasNatGateway ? 1 : 0) + (hasPeeringConnection ? 1 : 0)
                 + (hasInstance ? 1 : 0) + (hasNetworkInterface ? 1 : 0) + (hasTransitGateway ? 1 : 0);
-        if (targets != 1) {
+        // A dry run is answered before the targets are counted, as AWS answers it (measured in us-east-1).
+        if (targets != 1 && !dryRun) {
             throw replaceRouteTargetCount(targets);
         }
         final String canonicalDestinationCidrBlock = canonicalizeIpv4Cidr(destinationCidrBlock);

@@ -4909,8 +4909,9 @@ public class Ec2QueryHandler {
         // Resetting a route to the local target is expressible: `local` is the gateway id the
         // route table's built-in route already carries, so it needs no new field on Route.
         if (Boolean.parseBoolean(p.getFirst("LocalTarget"))) {
-            if (gwId != null || natGwId != null || pcxId != null || instanceId != null || networkInterfaceId != null
-                    || transitGatewayId != null) {
+            // A dry run is answered before the targets are counted, as AWS answers it (measured in us-east-1).
+            if ((gwId != null || natGwId != null || pcxId != null || instanceId != null || networkInterfaceId != null
+                    || transitGatewayId != null) && !dryRun(p)) {
                 throw Ec2Service.replaceRouteTargetCount(2);
             }
             gwId = LOCAL_GATEWAY_ID;

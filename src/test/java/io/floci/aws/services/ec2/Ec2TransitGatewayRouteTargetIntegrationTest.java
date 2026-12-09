@@ -188,6 +188,29 @@ class Ec2TransitGatewayRouteTargetIntegrationTest {
     }
 
     @Test
+    void aDryRunOfReplaceRouteIsAnsweredBeforeItsTargetsAreCounted() {
+        client.createRoute(request -> request.routeTableId(table).destinationCidrBlock(DESTINATION)
+                .gatewayId(internetGateway));
+
+        Ec2Exception twoTargets = assertThrows(Ec2Exception.class, () -> client.replaceRoute(request -> request
+                .routeTableId(table).destinationCidrBlock(DESTINATION).transitGatewayId(gateway)
+                .gatewayId(internetGateway).dryRun(true)));
+        Ec2Exception withLocalTarget = assertThrows(Ec2Exception.class, () -> client.replaceRoute(request -> request
+                .routeTableId(table).destinationCidrBlock(DESTINATION).transitGatewayId(gateway).localTarget(true)
+                .dryRun(true)));
+
+        assertEquals("DryRunOperation", twoTargets.awsErrorDetails().errorCode());
+        assertEquals("DryRunOperation", withLocalTarget.awsErrorDetails().errorCode());
+        assertEquals(internetGateway, route(DESTINATION).gatewayId());
+    }
+
+    @Test
+    void anIdWithACharacterXmlCannotCarryIsEchoedCleaned() {
+        assertRefused("InvalidTransitGatewayID.NotFound", "The transitGateway ID 'tgw-1\uFFFD2' does not exist.",
+                request -> request.transitGatewayId("tgw-1\u00012"));
+    }
+
+    @Test
     void theRouteBecomesABlackholeOnceTheAttachmentIsDeletedAndStaysAfterTheGateway() {
         String attachment = attach();
         client.createRoute(request -> request.routeTableId(table).destinationCidrBlock(DESTINATION)
