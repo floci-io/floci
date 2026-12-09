@@ -10,19 +10,27 @@ public class CsvParser {
     /**
      * Parses one comma separated line. A field that opens with a quote may hold commas, and a
      * doubled quote inside it stands for a single quote. Backslashes stay literal, which is what
-     * S3 Select and Athena expect of their input.
+     * S3 Select expects of its input.
      */
     public static List<String> parseLine(String line) {
         return scan(line, ',', false, false).get(0).fields();
     }
 
     /**
-     * Parses one comma separated line as {@link #parseLine} does, except that an empty field
-     * written without quotes is {@code null}. That is how DuckDB writes a NULL to a CSV, with an
-     * empty string written as {@code ""}.
+     * Parses a whole comma separated document, the result file of an Athena query, with the rules
+     * of {@link #parseLine}, except that an empty field written without quotes is {@code null}.
+     * That is how DuckDB writes a NULL to a CSV, with an empty string written as {@code ""}. A
+     * quoted field may also hold line breaks, and an empty line is a record of one NULL, which is
+     * how a one column row holding NULL is written. Only the line break that ends the document
+     * does not start another record.
      */
-    public static List<String> parseLineWithNulls(String line) {
-        return scan(line, ',', false, true).get(0).fields();
+    public static List<List<String>> parseRecordsWithNulls(String content) {
+        List<Record> records = scan(content, ',', false, true);
+        List<String> last = records.getLast().fields();
+        if (last.size() == 1 && last.get(0) == null) {
+            records.removeLast();
+        }
+        return records.stream().map(Record::fields).toList();
     }
 
     public static List<List<String>> parseAll(String content) {
@@ -53,7 +61,7 @@ public class CsvParser {
     }
 
     /**
-     * The single quote tracking loop behind both entry points, so the escaping rules live in one
+     * The single quote tracking loop behind every entry point, so the escaping rules live in one
      * place. Only a quote opening a field starts a quoted run: a quote further in is literal, which
      * is what lets an unquoted field carry a doubled quote. Always returns at least one record.
      */
