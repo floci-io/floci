@@ -55,8 +55,9 @@ class SsmAwsManagedDocumentIntegrationTest {
             ssm.deleteDocument(r -> r.name(AGENT_DOCUMENT));
         } catch (SsmException expected) {
             // Nothing was stored under that name, which is the point.
+        } finally {
+            ssm.close();
         }
-        ssm.close();
     }
 
     @Test
