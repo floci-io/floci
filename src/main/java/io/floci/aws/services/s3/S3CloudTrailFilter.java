@@ -82,11 +82,13 @@ public class S3CloudTrailFilter implements ContainerRequestFilter, ContainerResp
         this.s3Service = s3Service;
     }
 
-    /** Holds a bucket configuration's body, which the resource method consumes, so its record can carry it. */
+    /**
+     * Holds a bucket configuration's body, which the resource method consumes, so its record can carry it. A
+     * management event reaches the event history whether or not the account has a trail.
+     */
     @Override
     public void filter(ContainerRequestContext request) throws IOException {
-        if (!S3SignatureFilterScope.routedToS3(resourceInfo) || !cloudTrail.hasTrails()
-                || !"PUT".equalsIgnoreCase(request.getMethod())) {
+        if (!S3SignatureFilterScope.routedToS3(resourceInfo) || !"PUT".equalsIgnoreCase(request.getMethod())) {
             return;
         }
         S3CloudTrailEvents.Event event = event(request);
@@ -107,13 +109,14 @@ public class S3CloudTrailFilter implements ContainerRequestFilter, ContainerResp
 
     @Override
     public void filter(ContainerRequestContext request, ContainerResponseContext response) {
-        if (!S3SignatureFilterScope.routedToS3(resourceInfo) || !cloudTrail.hasTrails()
-                || request.getProperty(RECORDED_PROPERTY) != null) {
+        if (!S3SignatureFilterScope.routedToS3(resourceInfo) || request.getProperty(RECORDED_PROPERTY) != null) {
             return;
         }
         try {
             S3CloudTrailEvents.Event event = event(request);
-            if (event == null || S3CloudTrailEvents.RECORDED_BY_CONTROLLER.contains(event.name())
+            // The event history holds management events without a trail; a data event only a trail records.
+            if (event == null || event.category() == S3CloudTrailEvents.Category.DATA && !cloudTrail.hasTrails()
+                    || S3CloudTrailEvents.RECORDED_BY_CONTROLLER.contains(event.name())
                     || isServiceRootCompanion(request)) {
                 return;
             }

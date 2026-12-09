@@ -1,5 +1,6 @@
 package io.floci.aws.services.cloudtrail;
 
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.testing.CloudTrailLogFiles;
 import io.floci.aws.testing.CloudTrailRequests;
 import io.floci.aws.testing.EnforcementFixtures;
@@ -17,6 +18,7 @@ import java.io.IOException;
 import java.net.URI;
 import java.util.List;
 import java.util.UUID;
+import java.util.concurrent.ThreadLocalRandom;
 
 import static io.floci.aws.testing.EnforcementFixtures.auth;
 import static io.restassured.RestAssured.given;
@@ -97,6 +99,31 @@ class CloudTrailS3CoverageIntegrationTest {
         assertThat(records.get(1).path("resources").get(0).path("ARN").asString(), equalTo("arn:aws:s3:::" + bucket));
         assertThat(records.get(1).path("additionalEventData").path("bytesTransferredIn").asLong() > 0,
                 equalTo(true));
+    }
+
+    @Test
+    void bucketCallsReachTheEventHistoryWithoutATrail() {
+        String account = String.valueOf(ThreadLocalRandom.current().nextLong(100_000_000_000L, 1_000_000_000_000L));
+        String bucket = "ct-s3-history-" + UUID.randomUUID().toString().substring(0, 8);
+        String s3 = auth(account, "s3");
+        given().header("Authorization", s3).when().put("/" + bucket).then().statusCode(200);
+        cleanup.register(() -> EnforcementFixtures.removeBucket(baseUri.getPort(), s3, bucket));
+        given().header("Authorization", s3)
+                .body("<VersioningConfiguration><Status>Suspended</Status></VersioningConfiguration>")
+                .when().put("/" + bucket + "?versioning").then().statusCode(200);
+        given().header("Authorization", s3).body("x").when().put("/" + bucket + "/a.txt").then().statusCode(200);
+
+        List<JsonNode> events = CloudTrailRequests.invokeCloudTrail(auth(account, "cloudtrail"), "LookupEvents",
+                        "{\"LookupAttributes\":[{\"AttributeKey\":\"EventSource\","
+                                + "\"AttributeValue\":\"s3.amazonaws.com\"}]}")
+                .then().statusCode(200).extract().jsonPath().getList("Events.CloudTrailEvent", String.class).stream()
+                .map(CloudTrailS3CoverageIntegrationTest::json).toList();
+        assertThat(names(events), containsInAnyOrder("CreateBucket", "PutBucketVersioning"));
+        JsonNode versioning = events.stream()
+                .filter(event -> "PutBucketVersioning".equals(event.path("eventName").asString())).findFirst()
+                .orElseThrow().path("requestParameters");
+        assertThat(versioning.path("bucketName").asString(), equalTo(bucket));
+        assertThat(versioning.path("VersioningConfiguration").path("Status").asString(), equalTo("Suspended"));
     }
 
     @Test
@@ -354,6 +381,10 @@ class CloudTrailS3CoverageIntegrationTest {
                 .toList();
         assertThat(records, not(empty()));
         return records;
+    }
+
+    private static JsonNode json(String text) {
+        return JacksonConfig.jsonMapper().readTree(text);
     }
 
     private static List<String> names(List<JsonNode> records) {
