@@ -61,7 +61,10 @@ service each goes to by the pipeline's source type (`pipeline`), which `PassedRo
 configuration. A member holding a document whose own sentence says it may be YAML is read as YAML while
 another member of the request holds the value its entry lists for that format, and as JSON otherwise
 (`documentYamlWhen`), as Systems Manager's API reference has an SSM document's content in the format its
-`DocumentFormat` names.
+`DocumentFormat` names. Where an operation reads a runbook, the Automation runbooks AWS owns, which Floci holds no
+copy of, are given with the parameter naming the role each runs with (`ownedRunbooks`), as the Systems Manager role
+source vendors them from the Automation Runbook Reference, and so are the system variables a runbook names the account
+and the partition it runs in by (`runbookVariables`), as it vendors them from the Automation variables page.
 
 Only the namespaces in `NAMESPACES` are read, and in them every operation the reference lists with
 `iam:PassRole`, whether Floci serves it or not, so an operation Floci adds is checked from the
@@ -173,6 +176,12 @@ MEMBER_PATH_RE = re.compile(r"^[A-Za-z][A-Za-z0-9_]*(\[[A-Za-z0-9_]*\]|\[[A-Za-z
 NAMESPACE_RE = re.compile(r"^[a-z0-9][a-z0-9-]{0,63}$")
 OPERATION_RE = re.compile(r"^[a-z0-9-]+:[A-Za-z][A-Za-z0-9]{0,127}$")
 SERVICE_RE = re.compile(r"^[a-z0-9][a-z0-9.-]*$")
+# An SSM document's name, and a runbook parameter's.
+RUNBOOK_NAME_RE = re.compile(r"^[A-Za-z0-9_.\-]{3,128}$")
+RUNBOOK_PARAMETER_RE = re.compile(r"^[A-Za-z][A-Za-z0-9_]*$")
+# An Automation system variable, and what of the request PassedRoles puts in place of one.
+RUNBOOK_VARIABLE_RE = re.compile(r"^global:[A-Z_]+$")
+RUNBOOK_VARIABLE_VALUES = ("account", "partition")
 
 BODY_LOCATIONS = (None, "")
 
@@ -898,6 +907,41 @@ def vendored_role(operation: str, path: str, models: dict[str, dict]) -> dict | 
     return None
 
 
+def reads_runbook(operations: dict[str, dict]) -> bool:
+    """Whether an operation reads a runbook a member names."""
+    return any("runbook" in role for entry in operations.values() for role in entry.get("roles", ()))
+
+
+def owned_runbooks(operations: dict[str, dict]) -> dict[str, str]:
+    """The Automation runbooks AWS owns, each with the parameter naming the role it runs with, as the vendored role
+    sources give them (`ownedRunbooks`), where an operation reads a runbook; none where no operation does."""
+    if not reads_runbook(operations):
+        return {}
+    found: dict[str, str] = {}
+    for namespace in sorted(ROLE_SOURCES):
+        for runbook in _role_document(namespace).get("ownedRunbooks", {}).get("runbooks", ()):
+            name, parameter = runbook["runbook"], runbook["parameter"]
+            if found.get(name, parameter) != parameter:
+                raise ValueError(f"the role sources name both {found[name]} and {parameter} as {name}'s role")
+            found[name] = parameter
+    return dict(sorted(found.items()))
+
+
+def runbook_variables(operations: dict[str, dict]) -> dict[str, str]:
+    """The Automation system variables a runbook names the account and the partition it runs in by, as the vendored
+    role sources give them (`runbookVariables`), where an operation reads a runbook; none where no operation does."""
+    if not reads_runbook(operations):
+        return {}
+    found: dict[str, str] = {}
+    for namespace in sorted(ROLE_SOURCES):
+        for given in _role_document(namespace).get("runbookVariables", {}).get("variables", ()):
+            value, variable = given["value"], given["variable"]
+            if found.get(value, variable) != variable:
+                raise ValueError(f"the role sources name both {found[value]} and {variable} as the {value}")
+            found[value] = variable
+    return dict(sorted(found.items()))
+
+
 def runbook_keys(operation: str, path: str, models: dict[str, dict], runbook: dict) -> dict:
     """The members beside the one at `path` naming a runbook that the vendored source gives its version and parameters
     in, and the path in a parameter's value to the values it gives (`values`), as the botocore type holding them has
@@ -1454,6 +1498,8 @@ def build(documents: list[dict], provenance: str, data: Path, botocore: str) -> 
     if unread:
         raise ValueError("\n".join(unread))
     elsewhere = sorted({namespace_of(operation) for operation in upstream} - set(NAMESPACES))
+    owned = owned_runbooks(operations)
+    variables = runbook_variables(operations)
     return {
         "_source": {
             "generator": "tools/aws/regen_iam_passed_roles.py",
@@ -1466,6 +1512,8 @@ def build(documents: list[dict], provenance: str, data: Path, botocore: str) -> 
         "namespaces": namespaces,
         "notCovered": dict(sorted(NOT_COVERED.items())),
         "otherNamespaces": [namespace for namespace in elsewhere if namespace not in NOT_COVERED],
+        **({"ownedRunbooks": owned} if owned else {}),
+        **({"runbookVariables": variables} if variables else {}),
         "operations": operations,
     }
 
@@ -1535,6 +1583,14 @@ def render(document: dict) -> str:
     lines = ["{"]
     for key in ("_source", "namespaces", "notCovered", "otherNamespaces"):
         lines.append(f'  "{key}": {json.dumps(document[key])},')
+    if "ownedRunbooks" in document:
+        lines.append('  "ownedRunbooks": {')
+        owned = list(document["ownedRunbooks"].items())
+        for index, (name, parameter) in enumerate(owned):
+            lines.append(f"    {json.dumps(name)}: {json.dumps(parameter)}{',' if index < len(owned) - 1 else ''}")
+        lines.append("  },")
+    if "runbookVariables" in document:
+        lines.append(f'  "runbookVariables": {json.dumps(document["runbookVariables"])},')
     lines.append('  "operations": {')
     operations = list(document["operations"].items())
     for index, (operation, entry) in enumerate(operations):
@@ -1561,6 +1617,8 @@ def validate(document: dict) -> list[str]:
     problems: list[str] = []
     namespaces = document.get("namespaces")
     operations = document.get("operations")
+    owned = document.get("ownedRunbooks")
+    variables = document.get("runbookVariables")
     if not isinstance(namespaces, dict) or not namespaces:
         return ["namespaces is missing or empty"]
     if not isinstance(operations, dict) or not operations:
@@ -1660,6 +1718,22 @@ def validate(document: dict) -> list[str]:
                            or not all(isinstance(value, str) for value in values) for values in yaml_when.values())
                     or not isinstance(role.get("openApi", {}), dict)):
                 problems.append(f"{operation}: the role at {path} carries an unknown field")
+    if owned is not None:
+        if not isinstance(owned, dict) or not owned or list(owned) != sorted(owned):
+            problems.append("ownedRunbooks is empty or not sorted")
+        elif any(not isinstance(parameter, str) or not RUNBOOK_NAME_RE.match(name)
+                 or not RUNBOOK_PARAMETER_RE.match(parameter) for name, parameter in owned.items()):
+            problems.append("ownedRunbooks names something that is no runbook or no runbook parameter")
+        if not reads_runbook(operations):
+            problems.append("ownedRunbooks is given, but no operation reads a runbook")
+    if variables is not None:
+        if (not isinstance(variables, dict) or not variables or list(variables) != sorted(variables)
+                or any(value not in RUNBOOK_VARIABLE_VALUES or not isinstance(variable, str)
+                       or not RUNBOOK_VARIABLE_RE.match(variable) for value, variable in variables.items())):
+            problems.append("runbookVariables is empty, not sorted, or names something that is no account or "
+                            "partition system variable")
+        if not reads_runbook(operations):
+            problems.append("runbookVariables is given, but no operation reads a runbook")
     return problems
 
 
@@ -1684,6 +1758,10 @@ def derive(document: dict, data: Path) -> list[str]:
             continue
         if expected != entry:
             problems.append(f"{operation}: the file has {json.dumps(entry)}, botocore gives {json.dumps(expected)}")
+    if document.get("ownedRunbooks", {}) != owned_runbooks(document["operations"]):
+        problems.append("ownedRunbooks is not what the vendored role sources give; regenerate it")
+    if document.get("runbookVariables", {}) != runbook_variables(document["operations"]):
+        problems.append("runbookVariables is not what the vendored role sources give; regenerate it")
     return problems
 
 

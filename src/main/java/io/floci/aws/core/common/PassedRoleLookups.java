@@ -91,6 +91,16 @@ public class PassedRoleLookups {
             }
 
             @Override
+            public String accountId() {
+                return accountId;
+            }
+
+            @Override
+            public String partition() {
+                return partition;
+            }
+
+            @Override
             public Optional<String> heldRoleArn(String roleName) {
                 if (iamService == null) {
                     return Optional.empty();

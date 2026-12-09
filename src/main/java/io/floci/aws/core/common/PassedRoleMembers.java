@@ -10,6 +10,7 @@ import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.Set;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
@@ -153,9 +154,15 @@ final class PassedRoleMembers {
                     String alsoRouteKey) {
     }
 
-    /** The file: the members of each operation read from it, and the operations it says are not read. */
+    /**
+     * The file: the members of each operation read from it, the operations it says are not read, the Automation
+     * runbooks AWS owns, each with the parameter naming the role it runs with ({@code ownedRunbooks}), and the system
+     * variables a runbook names the account ({@code account}) and the partition ({@code partition}) it runs in by
+     * ({@code runbookVariables}).
+     */
     record Table(Map<String, List<Member>> members, Set<String> notRead,
-                 Set<String> namespaces, Set<String> notCovered, Set<String> otherNamespaces) {
+                 Set<String> namespaces, Set<String> notCovered, Set<String> otherNamespaces,
+                 Map<String, String> ownedRunbooks, Map<String, String> runbookVariables) {
     }
 
     private static final class Holder {
@@ -173,6 +180,22 @@ final class PassedRoleMembers {
 
     static Table table() {
         return Holder.TABLE;
+    }
+
+    /**
+     * The parameter naming the role the Automation runbook AWS owns under {@code name} runs with, as the Automation
+     * Runbook Reference describes it; empty for a name AWS owns no such runbook under.
+     */
+    static Optional<String> ownedRunbookRoleParameter(String name) {
+        return Optional.ofNullable(Holder.TABLE.ownedRunbooks().get(name));
+    }
+
+    /**
+     * The Automation system variable a runbook names the account ({@code account}) or the partition
+     * ({@code partition}) it runs in by, as the Automation variables page describes it.
+     */
+    static Map<String, String> runbookVariables() {
+        return Holder.TABLE.runbookVariables();
     }
 
     static Table parse(InputStream in) throws IOException {
@@ -200,7 +223,8 @@ final class PassedRoleMembers {
         return new Table(Map.copyOf(members), Set.copyOf(notRead),
                 Set.copyOf(document.path("namespaces").propertyStream().map(Map.Entry::getKey).toList()),
                 Set.copyOf(document.path("notCovered").propertyStream().map(Map.Entry::getKey).toList()),
-                Set.copyOf(document.path("otherNamespaces").valueStream().map(JsonNodes::asText).toList()));
+                Set.copyOf(document.path("otherNamespaces").valueStream().map(JsonNodes::asText).toList()),
+                textMap(document.path("ownedRunbooks")), textMap(document.path("runbookVariables")));
     }
 
     private static Member member(String operation, JsonNode role) {

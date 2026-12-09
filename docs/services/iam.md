@@ -3487,8 +3487,19 @@ role each passes:
   ARN assumeRole at creation", "Runbook parameter supplied for AssumeRole when the automation is started"), and its
   troubleshooting page names the check at start ("The user attempting to start the automation doesn't have PassRole
   permission for the assume role"). The runbook is the one its `DocumentName` (a remediation's
-  `TargetId`) names at the version its `DocumentVersion` (`TargetVersion`) names, as Floci's SSM holds it; one it does
-  not hold, or one assuming no role, passes none. Floci serves none of the three yet, so the reading waits on them.
+  `TargetId`) names at the version its `DocumentVersion` (`TargetVersion`) names, as Floci's SSM holds it. A runbook
+  AWS owns, which Floci's SSM holds no copy of, passes the role the request gives the parameter its page in the
+  Automation Runbook Reference describes as "the AWS Identity and Access Management (IAM) role that allows Systems
+  Manager Automation to perform the actions on your behalf", the parameter the Automation variables page's example
+  runbook names in its `assumeRole`. Such a name, or an ARN of it with no account
+  (`arn:aws:ssm:us-east-1::document/AWS-RestartEC2Instance`), names AWS's runbook whatever Floci's SSM holds under it,
+  as AWS reserves its prefixes ("These are reserved by AWS for use as document name prefixes"). The reference
+  describes each runbook's current version, and none of those parameters has a default ("If no role is specified,
+  Systems Manager Automation uses the permissions of the user that starts this runbook"), so a request giving it no
+  role passes none. Any other runbook Floci's SSM does not hold, or one assuming no role, passes none. A role naming
+  its account or partition by an Automation system variable (`{{global:ACCOUNT_ID}}`, `{{global:AWS_PARTITION}}`) is
+  checked in the request's own. Floci serves none of the three operations yet, but IAM enforcement checks the role
+  before the request reaches them.
 
 Launching an instance from a launch template does not check the template's role, as on AWS: the EC2
 user guide warns that a user who can create launch template versions "can potentially update a launch

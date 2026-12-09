@@ -1805,6 +1805,27 @@ class IamPassRoleEnforcementIntegrationTest {
         createRunbook(user, runbook);
     }
 
+    @Test
+    void startingARunbookAwsOwnsNeedsPassRoleOnTheRoleItsRoleParameterIsGivenForSsm() {
+        String role = role("runbook-owned");
+        User user = user("passrole-runbook-owned");
+        String start = "{\"DocumentName\":\"AWS-RestartEC2Instance\",\"Parameters\":{\"AutomationAssumeRole\":[\""
+                + role + "\"],\"InstanceId\":[\"i-0123456789abcdef0\"]}}";
+        String asCaller = "{\"DocumentName\":\"AWS-RestartEC2Instance\",\"Parameters\":{\"InstanceId\":"
+                + "[\"i-0123456789abcdef0\"]}}";
+        String actions = allow("ssm:StartAutomationExecution", "*");
+
+        // A grant to pass the role to Lambda does not cover SSM; with no role given the runbook runs as its caller.
+        user.policy(actions + "," + passRole(role, LAMBDA));
+        deniedJson(ssm(user, "StartAutomationExecution").body(start).post("/").then());
+        ssm(user, "StartAutomationExecution").body(asCaller).post("/").then()
+                .body(not(containsString("iam:PassRole")));
+        // With one for SSM the request reaches SSM.
+        user.policy(actions + "," + passRole(role, SSM));
+        ssm(user, "StartAutomationExecution").body(start).post("/").then()
+                .body(not(containsString("iam:PassRole")));
+    }
+
     /** Creates the YAML Automation runbook as the user, under a fresh name deleted after the test. */
     private void createRunbook(User user, String content) {
         String name = "passrole-" + suffix();
