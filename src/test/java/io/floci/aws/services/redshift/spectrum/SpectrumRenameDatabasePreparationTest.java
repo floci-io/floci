@@ -20,6 +20,7 @@ import static org.mockito.ArgumentMatchers.argThat;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.reset;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
@@ -75,7 +76,7 @@ class SpectrumRenameDatabasePreparationTest {
     }
 
     @Test
-    void movesDataCatalogBindingsAndForgetsMaterializedSchemas() {
+    void movesDataCatalogBindingsAndRenamesMaterializedDatabase() {
         catalogSchemas.bind(new ExternalSchemaBinding(ACCOUNT, CLUSTER, "dev", "ext_glue", "lake", ROLE));
 
         assertThat(preparation.handlesDdl("ALTER DATABASE dev RENAME TO dw", SESSION), equalTo(true));
@@ -83,7 +84,7 @@ class SpectrumRenameDatabasePreparationTest {
         assertThat(preparation.prepare("ALTER DATABASE dev RENAME TO dw", SESSION, backend), equalTo(true));
 
         verify(backend).execute("ALTER DATABASE \"dev\" RENAME TO \"dw\"");
-        verify(materializer).forgetSchema(CLUSTER, "dev", "ext_glue");
+        verify(materializer).renameDatabase(CLUSTER, "dev", "dw");
         assertThat(catalogSchemas.find(ACCOUNT, CLUSTER, "dev", "ext_glue").isPresent(), equalTo(false));
         ExternalSchemaBinding moved = catalogSchemas.find(ACCOUNT, CLUSTER, "dw", "ext_glue").orElseThrow();
         assertThat(moved.databaseName(), equalTo("dw"));
@@ -184,7 +185,7 @@ class SpectrumRenameDatabasePreparationTest {
         assertThat(catalogSchemas.find(ACCOUNT, CLUSTER, "dev", "ext_glue").isPresent(), equalTo(true));
         assertThat(kinesisSchemas.find(ACCOUNT, CLUSTER, "dev", "kds").isPresent(), equalTo(true));
         assertThat(mskSchemas.find(ACCOUNT, CLUSTER, "dev", "msk").isPresent(), equalTo(true));
-        verify(materializer, never()).forgetSchema(CLUSTER, "dev", "ext_glue");
+        verify(materializer, never()).renameDatabase(CLUSTER, "dev", "dw");
     }
 
     @Test
@@ -212,5 +213,69 @@ class SpectrumRenameDatabasePreparationTest {
         kinesisSchemas.renameDatabase(ACCOUNT, CLUSTER, "dev", "dev");
 
         assertThat(kinesisSchemas.find(ACCOUNT, CLUSTER, "dev", "kds").isPresent(), equalTo(true));
+    }
+
+    @Test
+    void truncatesOverlongAndMultibyteDatabaseNamesToSixtyThreeBytes() {
+        // 62 ASCII 'a' + 2-byte 'é' = 64 UTF-8 bytes -> truncates before 'é' to 62 'a'
+        String truncatedSource = "a".repeat(62);
+        String overlongSource = truncatedSource + "é" + "x".repeat(5);
+        String truncatedTarget = "b".repeat(63);
+        String overlongTarget = truncatedTarget + "extra";
+
+        kinesisSchemas.bind(new KinesisSchemaBinding(ACCOUNT, CLUSTER, truncatedSource, "kds", null, ROLE));
+        String sql = "ALTER DATABASE \"" + overlongSource + "\" RENAME TO \"" + overlongTarget + "\"";
+
+        assertThat(preparation.handlesDdl(sql, SESSION), equalTo(true));
+        assertThat(preparation.prepare(sql, SESSION, backend), equalTo(true));
+
+        verify(backend).execute("ALTER DATABASE \"" + truncatedSource + "\" RENAME TO \"" + truncatedTarget + "\"");
+        assertThat(kinesisSchemas.find(ACCOUNT, CLUSTER, truncatedSource, "kds").isPresent(), equalTo(false));
+        assertThat(kinesisSchemas.find(ACCOUNT, CLUSTER, truncatedTarget, "kds").isPresent(), equalTo(true));
+    }
+
+    @Test
+    void preservesMskViewConsumerGroupAcrossMultipleRenames() {
+        MskViewBinding initial = new MskViewBinding(ACCOUNT, CLUSTER, "dev", "public", "orders_mv", "msk", "orders",
+                "SELECT * FROM msk.orders", Map.of("0", 42L));
+        String expectedGroup = MskStreamingViews.groupOf(initial);
+        mskViews.bind(initial);
+
+        assertThat(preparation.prepare("ALTER DATABASE dev RENAME TO dw", SESSION, backend), equalTo(true));
+        MskViewBinding afterFirst = mskViews
+                .find(ACCOUNT, CLUSTER, "dw", MskViewBinding.nameOf("public", "orders_mv"))
+                .orElseThrow();
+        assertThat(MskStreamingViews.groupOf(afterFirst), equalTo(expectedGroup));
+
+        assertThat(preparation.prepare("ALTER DATABASE dw RENAME TO analytics",
+                new SpectrumSession(ACCOUNT, CLUSTER, "dw", List.of(), false), backend), equalTo(true));
+        MskViewBinding afterSecond = mskViews
+                .find(ACCOUNT, CLUSTER, "analytics", MskViewBinding.nameOf("public", "orders_mv"))
+                .orElseThrow();
+        assertThat(MskStreamingViews.groupOf(afterSecond), equalTo(expectedGroup));
+    }
+
+    @Test
+    void clearsStaleDestinationBindingsOnSuccessfulRenameAndPreservesThemOnFailure() {
+        kinesisSchemas.bind(new KinesisSchemaBinding(ACCOUNT, CLUSTER, "dev", "kds", null, ROLE));
+        // Stale bindings left under target "dw" from a previously dropped database, including in a registry
+        // where "dev" has no bindings of its own.
+        catalogSchemas.bind(new ExternalSchemaBinding(ACCOUNT, CLUSTER, "dw", "stale_glue", "old_lake", ROLE));
+        mskSchemas.bind(new MskSchemaBinding(ACCOUNT, CLUSTER, "dw", "stale_msk", ROLE, "NONE", MSK_CLUSTER));
+
+        doThrow(new SpectrumReadException("55006", "database \"dev\" is being accessed by other users"))
+                .when(backend).execute("ALTER DATABASE \"dev\" RENAME TO \"dw\"");
+
+        assertThrows(SpectrumReadException.class,
+                () -> preparation.prepare("ALTER DATABASE dev RENAME TO dw", SESSION, backend));
+        assertThat(catalogSchemas.find(ACCOUNT, CLUSTER, "dw", "stale_glue").isPresent(), equalTo(true));
+        assertThat(mskSchemas.find(ACCOUNT, CLUSTER, "dw", "stale_msk").isPresent(), equalTo(true));
+
+        reset(backend);
+        when(backend.permitsCachePublication()).thenReturn(true);
+        assertThat(preparation.prepare("ALTER DATABASE dev RENAME TO dw", SESSION, backend), equalTo(true));
+        assertThat(catalogSchemas.find(ACCOUNT, CLUSTER, "dw", "stale_glue").isPresent(), equalTo(false));
+        assertThat(mskSchemas.find(ACCOUNT, CLUSTER, "dw", "stale_msk").isPresent(), equalTo(false));
+        assertThat(kinesisSchemas.find(ACCOUNT, CLUSTER, "dw", "kds").isPresent(), equalTo(true));
     }
 }

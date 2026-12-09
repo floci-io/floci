@@ -546,6 +546,55 @@ public class ExternalTableMaterializer {
         forgetMatching(key -> key.startsWith(clusterKey + "|"));
     }
 
+    /** Moves every cached table state of a renamed database to its new name, keeping schema signatures intact. */
+    public void renameDatabase(String clusterKey, String from, String to) {
+        if (from.equals(to)) {
+            return;
+        }
+        String oldPrefix = clusterKey + "|" + from + "|";
+        String newPrefix = clusterKey + "|" + to + "|";
+        Set<String> movedSuffixes = new HashSet<>();
+        List<String> keys = locks.keySet().stream().filter(key -> key.startsWith(oldPrefix)).toList();
+        for (String oldKey : keys) {
+            String suffix = oldKey.substring(oldPrefix.length());
+            movedSuffixes.add(suffix);
+            String newKey = newPrefix + suffix;
+            ReentrantLock oldLock = locks.computeIfAbsent(oldKey, ignored -> new ReentrantLock());
+            ReentrantLock newLock = locks.computeIfAbsent(newKey, ignored -> new ReentrantLock());
+            ReentrantLock first = oldKey.compareTo(newKey) < 0 ? oldLock : newLock;
+            ReentrantLock second = first == oldLock ? newLock : oldLock;
+            first.lock();
+            try {
+                second.lock();
+                try {
+                    moveEntry(fingerprints, oldKey, newKey);
+                    moveEntry(schemaSignatures, oldKey, newKey);
+                    moveEntry(loadedPartitions, oldKey, newKey);
+                    moveEntry(latestLoads, oldKey, newKey);
+                    pendingLoads.values().forEach(loads -> loads.remove(oldKey));
+                    pendingPartitions.values().forEach(staged -> staged.remove(oldKey));
+                    generations.merge(oldKey, 1L, Long::sum);
+                    generations.merge(newKey, 1L, Long::sum);
+                } finally {
+                    second.unlock();
+                }
+            } finally {
+                first.unlock();
+            }
+        }
+        // Clear any stale entries left under the target database name from an earlier dropped database.
+        forgetMatching(key -> key.startsWith(newPrefix) && !movedSuffixes.contains(key.substring(newPrefix.length())));
+    }
+
+    private static <V> void moveEntry(Map<String, V> map, String oldKey, String newKey) {
+        V value = map.remove(oldKey);
+        if (value != null) {
+            map.put(newKey, value);
+        } else {
+            map.remove(newKey);
+        }
+    }
+
     private static String schemaPrefix(String clusterKey, String databaseName, String schemaName) {
         return clusterKey + "|" + databaseName + "|" + schemaName + "|";
     }

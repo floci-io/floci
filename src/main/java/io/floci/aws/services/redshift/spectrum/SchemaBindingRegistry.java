@@ -63,14 +63,18 @@ abstract class SchemaBindingRegistry<B extends SchemaBinding> implements Resetta
             return;
         }
         List<B> existing = list(accountId, clusterKey, from);
-        if (existing.isEmpty()) {
+        List<B> stale = list(accountId, clusterKey, to);
+        if (existing.isEmpty() && stale.isEmpty()) {
             return;
         }
+        for (B entry : stale) {
+            bindings.deleteForAccount(accountId, key(clusterKey, to, entry.bindingName()));
+        }
         for (B binding : existing) {
-            bindings.deleteForAccount(accountId, key(clusterKey, from, binding.bindingName()));
             B moved = withDatabaseName.apply(binding, to);
             bindings.putForAccount(moved.accountId(),
                     key(moved.clusterKey(), moved.databaseName(), moved.bindingName()), moved);
+            bindings.deleteForAccount(accountId, key(clusterKey, from, binding.bindingName()));
         }
         bindings.flush();
     }

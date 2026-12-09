@@ -89,11 +89,11 @@ public class KinesisStreamingViews {
     }
 
     public boolean hasViewsInDatabase(String accountId, String clusterKey, String databaseName) {
-        return !registry.list(accountId, clusterKey, databaseName).isEmpty();
+        return support.hasViewsInDatabase(accountId, clusterKey, databaseName);
     }
 
     public void renameDatabase(String accountId, String clusterKey, String from, String to) {
-        registry.renameDatabase(accountId, clusterKey, from, to);
+        support.renameDatabase(accountId, clusterKey, from, to);
     }
 
     public void unbind(KinesisViewBinding view) {
