@@ -910,6 +910,7 @@ class RequestResourceMembersTest {
                     List<String> named = operation.getValue().stream()
                             .filter(other -> (other == resource || named(other) && !other.signer()
                                     || signedFor(other, given) || sharesAMember(other, given)
+                                    || selectedAlone(other, given)
                                     || fillsFromTheArn(other, resource, type)
                                     || !other.find().isEmpty() && other.find().equals(resource.find())
                                     && other.when().equals(resource.when()) && other.unless().equals(resource.unless()))
@@ -1088,10 +1089,36 @@ class RequestResourceMembersTest {
      * it is named {@code when} is absent from them, as each value list holds absent as {@code ""}.
      */
     private static boolean signedFor(Resource resource, Map<Member, String> given) {
-        Map<String, String> values = given.entrySet().stream()
+        return resource.signer() && selected(resource, given);
+    }
+
+    /**
+     * Whether a request giving these members names a resource no member fills, finds or holds the ARN of, which only
+     * its {@code when} and {@code unless} select: Bedrock's default project, for a {@code Converse} with no
+     * {@code projectIdentifier}. A resource its service gives as its default is named only where the test's service
+     * gives one.
+     */
+    private static boolean selectedAlone(Resource resource, Map<Member, String> given) {
+        return !named(resource) && resource.arn() == null && resource.fill().isEmpty() && resource.find().isEmpty()
+                && resource.through() == null && !resource.signer() && !resource.byDefault()
+                && resource.whenDefault().isEmpty() && resource.unlessDefault().isEmpty() && selected(resource, given);
+    }
+
+    /**
+     * Whether no {@code when} or {@code unless} the request's values fail leaves the resource out: each member given
+     * holds its value, any other is absent, which a value list holds as {@code ""}.
+     */
+    private static boolean selected(Resource resource, Map<Member, String> given) {
+        Map<String, String> values = valuesByName(given);
+        return resource.when().entrySet().stream()
+                .allMatch(when -> when.getValue().contains(values.getOrDefault(when.getKey(), "")))
+                && resource.unless().entrySet().stream()
+                .noneMatch(unless -> unless.getValue().contains(values.getOrDefault(unless.getKey(), "")));
+    }
+
+    private static Map<String, String> valuesByName(Map<Member, String> given) {
+        return given.entrySet().stream()
                 .collect(Collectors.toMap(entry -> entry.getKey().name(), Map.Entry::getValue, (a, b) -> a));
-        return resource.signer() && resource.when().entrySet().stream()
-                .allMatch(member -> member.getValue().contains(values.getOrDefault(member.getKey(), "")));
     }
 
     /** Whether every request of its operation names the resource: no member names it and no member's value selects it. */
@@ -1150,18 +1177,14 @@ class RequestResourceMembersTest {
                         || !AwsArnUtils.isArn(given.get(member))))) {
             return false;
         }
-        Map<String, String> values = given.entrySet().stream()
-                .collect(Collectors.toMap(entry -> entry.getKey().name(), Map.Entry::getValue, (a, b) -> a));
+        Map<String, String> values = valuesByName(given);
         // Of a pair whose formats differ by one variable, the one without it applies when its member is absent (the
         // test's services give no default), the other when the request gives it.
         if (resource.whenDefault().keySet().stream().anyMatch(values::containsKey)
                 || resource.unlessDefault().keySet().stream().anyMatch(member -> !values.containsKey(member))) {
             return false;
         }
-        return resource.when().entrySet().stream()
-                .allMatch(when -> when.getValue().contains(values.getOrDefault(when.getKey(), "")))
-                && resource.unless().entrySet().stream()
-                .noneMatch(unless -> unless.getValue().contains(values.getOrDefault(unless.getKey(), "")));
+        return selected(resource, given);
     }
 
     /**

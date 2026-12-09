@@ -66,6 +66,14 @@ is the namesake client's (`namesake_by_model`: S3's GetBucketLifecycleConfigurat
 `MEASURED_VERSIONED` give what the Service Authorization Reference's actions table does, quoted
 with its link.
 
+Where the reference lists several actions for an operation of the Bedrock Runtime and none of its own name, the
+operation's page in the Amazon Bedrock API reference says which one it is checked as, copied unchanged into
+tools/aws/sources/bedrock-runtime-required-actions.json by tools/aws/fetch_bedrock_runtime_required_actions.py
+(`required_actions`): Converse "requires permission for the bedrock:InvokeModel action on both the inference target
+and the project", ConverseStream for `bedrock:InvokeModelWithResponseStream`, StartAsyncInvoke for
+`bedrock:InvokeModel`. The others the reference lists beside it (`bedrock:ApplyGuardrail`, `bedrock:InvokeTool`,
+`bedrock:CallWithBearerToken`) stay unchecked: neither source says when a request needs them.
+
 Where the reference lists, among an operation's actions, one the operation needs only when its request sets a value,
 the IAM user guide's page on source identity says when, copied unchanged into tools/aws/sources/sts-source-identity.json
 by tools/aws/fetch_sts_source_identity.py (`companions`). AssumeRole lists `sts:SetSourceIdentity`, which "to specify a
@@ -182,6 +190,10 @@ REQUIRED_PERMISSIONS = REPO_ROOT / "tools/aws/sources/secretsmanager-required-pe
 # tools/aws/fetch_lambda_response_permissions.py copies them.
 RESPONSE_PERMISSIONS = REPO_ROOT / "tools/aws/sources/lambda-response-permissions.json"
 ENDPOINT_PERMISSIONS = REPO_ROOT / "tools/aws/sources/cloudwatch-promql-permissions.json"
+# The Amazon Bedrock API reference's action each Bedrock Runtime operation requires, for those the Service Reference
+# lists as authorized by several actions, none of their own name, as tools/aws/fetch_bedrock_runtime_required_actions.py
+# copies them.
+REQUIRED_ACTIONS = REPO_ROOT / "tools/aws/sources/bedrock-runtime-required-actions.json"
 CARRIED_KEY_RE = re.compile(r"^aws:[A-Za-z]+(?:/\$\{TagKey\})?$")
 LEVEL_RE = re.compile(r"^([A-Z][A-Za-z0-9]+)(?: \((Bucket|Account)-level\))?$")
 SPECIFYING_RE = re.compile(r"\bspecifying (\w+) in the request")
@@ -317,14 +329,56 @@ def authorized_actions_from(documents: list[dict]) -> dict[str, dict[str, str]]:
     return {namespace: operations for namespace, operations in found.items() if operations}
 
 
+def required_actions(documents: list[dict], source: dict | None) -> dict[str, dict[str, str]]:
+    """The action an API reference page says its operation requires (`source`, `load_required_actions`), for an
+    operation the reference lists as authorized by several actions, none of its own name: "This operation requires
+    permission for the bedrock:InvokeModel action on both the inference target and the project" (Converse). An
+    operation of a namespace none of `documents` is, or one the reference does not list, is left alone; one the
+    reference lists with an action of its own name, or without the page's action among its authorized actions, fails
+    the generation: the page and the reference no longer say one thing."""
+    if not source:
+        return {}
+    documents_by_name = {document.get("Name"): document for document in documents}
+    found: dict[str, dict[str, str]] = {}
+    for entry in source["required"]:
+        namespace, _, action = entry["action"].partition(":")
+        document = documents_by_name.get(namespace)
+        operation = next((each for each in (document or {}).get("Operations") or []
+                          if each.get("Name") == entry["operation"]), None)
+        if operation is None:
+            continue
+        own = {each.get("Name", "").lower() for each in document.get("Actions") or []}
+        listed = {(each.get("Service"), each.get("Name")) for each in operation.get("AuthorizedActions") or []}
+        if (namespace, action) not in listed or entry["operation"].lower() in own:
+            raise ValueError(f"{namespace}:{entry['operation']}: the API reference requires {entry['action']}, which "
+                             f"the reference does not list as its one action of another name")
+        found.setdefault(namespace, {})[entry["operation"]] = entry["action"]
+    return {namespace: dict(sorted(operations.items())) for namespace, operations in sorted(found.items())}
+
+
+def load_required_actions(source: Path = REQUIRED_ACTIONS) -> dict | None:
+    """The vendored API reference's required action of each operation, none when the file is missing."""
+    return json.loads(source.read_text(encoding="utf-8")) if source.exists() else None
+
+
 def authorized_actions(documents: list[dict], page: dict | None = None, models: dict | None = None,
-                       query: dict[str, list[str]] | None = None) -> dict[str, dict[str, str]]:
+                       query: dict[str, list[str]] | None = None,
+                       required: dict | None = None) -> dict[str, dict[str, str]]:
     """`authorized_actions_from`, an S3 operation the reference gives no one answer taking the one the S3 user guide
-    requires (`s3_required`). Where both answer and disagree, the generation fails: which AWS checks is not known."""
+    requires (`s3_required`), and an operation several actions authorize, none of its own name, the one its API
+    reference page requires (`required_actions`; `required` the vendored copy, `load_required_actions` unless given).
+    Where two answer and disagree, the generation fails: which AWS checks is not known."""
     found = {namespace: dict(operations) for namespace, operations in authorized_actions_from(documents).items()}
+    conflicts = []
+    for namespace, operations in required_actions(
+            documents, load_required_actions() if required is None else required).items():
+        for operation, action in operations.items():
+            listed = found.get(namespace, {}).get(operation)
+            if listed is not None and listed != action:
+                conflicts.append(f"{namespace}:{operation}: the reference gives {listed}, the API reference {action}")
+            found.setdefault(namespace, {})[operation] = action
     actions = {action["Name"].lower(): action["Name"] for document in documents if document.get("Name") == "s3"
                for action in document.get("Actions", [])}
-    conflicts = []
     for operation, action in s3_sections(documents, page, models, query)[0].items():
         listed = found.get("s3", {}).get(operation)
         if listed is not None:
@@ -1294,6 +1348,15 @@ def main(argv: list[str] | None = None) -> int:
                                                            *fetch_lambda_response_permissions.fetch_all()):
                     print(f"error: {RESPONSE_PERMISSIONS.relative_to(REPO_ROOT)} no longer says what the AWS Lambda "
                           f"API reference does (run tools/aws/fetch_lambda_response_permissions.py)", file=sys.stderr)
+                    return 1
+            required = load_required_actions()
+            if args.source_dir is None and required is not None:
+                import fetch_bedrock_runtime_required_actions
+                if fetch_bedrock_runtime_required_actions.stale(required,
+                                                                *fetch_bedrock_runtime_required_actions.fetch_all()):
+                    print(f"error: {REQUIRED_ACTIONS.relative_to(REPO_ROOT)} no longer says what the Amazon Bedrock "
+                          f"API reference does (run tools/aws/fetch_bedrock_runtime_required_actions.py)",
+                          file=sys.stderr)
                     return 1
             if args.source_dir is None and source_identity is not None:
                 import fetch_sts_source_identity

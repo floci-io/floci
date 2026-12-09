@@ -4876,6 +4876,80 @@ def test_an_example_arn_with_a_variable_empty_names_it_empty_for_a_request_leavi
                                   REPOSITORIES) == [package]
 
 
+OMITTED_PROJECT = {"operation": "Converse", "sentence": "If you omit projectIdentifier or specify default, this "
+                                                        "includes permission on the default project for your account.",
+                   "member": "projectIdentifier", "value": "default", "type": "project"}
+
+
+def test_a_member_the_api_reference_says_a_request_may_leave_out_names_the_default_it_stands_for():
+    project = {"type": "project", "fill": {"ResourceId": "projectIdentifier"}, "apis": ["rest-json/2023-09-30"]}
+    endpoint = {"type": "bedrock-marketplace-model-endpoint", "fill": {}, "apis": ["rest-json/2023-09-30"]}
+    assert r.with_omitted_values("bedrock:Converse", [endpoint, project], [OMITTED_PROJECT]) == [endpoint, project, {
+        "type": "project", "apis": ["rest-json/2023-09-30"], "fill": {}, "fixed": {"ResourceId": "default"},
+        "when": {"projectIdentifier": [None]}}]
+    # A sentence naming a member no resource of its type is filled from alone is refused, not dropped.
+    with pytest.raises(ValueError, match="read no project the member alone names"):
+        r.with_omitted_values("bedrock:Converse", [endpoint], [OMITTED_PROJECT])
+    with pytest.raises(ValueError, match="read no project the member alone names"):
+        r.with_omitted_values("bedrock:Converse", [dict(project, fill={"ResourceId": "projectIdentifier",
+                                                                       "Other": "other"})], [OMITTED_PROJECT])
+
+
+SPECIFIED_MODEL = {"operation": "Converse", "sentence": "To deny all inference access to resources that you specify in "
+                                                        "the modelId field, you need to deny access to the "
+                                                        "bedrock:InvokeModel and "
+                                                        "bedrock:InvokeModelWithResponseStream actions.",
+                   "member": "modelId", "actions": ["bedrock:InvokeModel", "bedrock:InvokeModelWithResponseStream"]}
+
+
+def test_the_vendored_sentences_on_a_member_are_read_again_as_their_fetcher_reads_them(tmp_path, monkeypatch):
+    source = tmp_path / "members.json"
+    monkeypatch.setitem(r.MEMBER_SOURCES, "bedrock", source)
+    source.write_text(json.dumps({"omitted": [OMITTED_PROJECT], "specified": [SPECIFIED_MODEL]}))
+    assert r.member_sentences("bedrock:Converse", "omitted") == [OMITTED_PROJECT]
+    assert r.member_sentences("bedrock:Converse", "specified") == [SPECIFIED_MODEL]
+    assert r.member_sentences("bedrock:ConverseStream", "omitted") == []
+    assert r.member_sentences("sqs:SendMessage", "omitted") == []
+    source.write_text(json.dumps({"omitted": [dict(OMITTED_PROJECT, value="proj_1")]}))
+    with pytest.raises(ValueError, match="does not say what the file records of projectIdentifier"):
+        r.member_sentences("bedrock:Converse", "omitted")
+    source.write_text(json.dumps({"specified": [dict(SPECIFIED_MODEL, actions=["bedrock:InvokeModel"])]}))
+    with pytest.raises(ValueError, match="does not say what the file records of modelId"):
+        r.member_sentences("bedrock:Converse", "specified")
+
+
+def test_the_member_the_api_reference_says_names_what_inference_actions_deny_names_the_rest_through_its_service():
+    formats = {"bedrock-marketplace-model-endpoint": "arn:${Partition}:bedrock:${Region}:${Account}:marketplace/"
+                                                     "model-endpoint/all-access",
+               "foundation-model": "arn:${Partition}:bedrock:${Region}::foundation-model/${ResourceId}",
+               "inference-profile": "arn:${Partition}:bedrock:${Region}:${Account}:inference-profile/${ResourceId}",
+               "project": "arn:${Partition}:bedrock:${Region}:${Account}:project/${ResourceId}"}
+    models = {"bedrock-runtime": {"operations": {"Converse": {"input": {"shape": "ConverseRequest"}}},
+                                  "shapes": {"ConverseRequest": {"type": "structure", "members": {
+                                      "modelId": {"shape": "ConversationalModelId", "location": "uri"},
+                                      "projectIdentifier": {"shape": "ProjectIdentifier"}}},
+                                      "ConversationalModelId": {"type": "string"},
+                                      "ProjectIdentifier": {"type": "string"}}}}
+    project = {"type": "project", "fill": {"ResourceId": "projectIdentifier"}}
+    marketplace = {"type": "bedrock-marketplace-model-endpoint", "fill": {}}
+    types = ["bedrock-marketplace-model-endpoint", "foundation-model", "inference-profile", "project"]
+    # The account's marketplace endpoint, of no variables of its own, is named through modelId too, not by every
+    # request: a grant of the model and the project covers a Converse on that model.
+    assert r.with_specified_resources("bedrock:Converse", "bedrock:InvokeModel", [marketplace, project], types,
+                                      formats, [SPECIFIED_MODEL], models) == [
+        project, {"types": ["bedrock-marketplace-model-endpoint", "foundation-model", "inference-profile"],
+                  "through": "modelId"}]
+    assert r.with_specified_resources("bedrock:Converse", "bedrock:InvokeModel", [marketplace, project], types,
+                                      formats, [], models) == [marketplace, project]
+    # A sentence naming a member the request does not have, or other actions than the one it is checked as, is refused.
+    with pytest.raises(ValueError, match="has no such member or is checked as bedrock:InvokeModel"):
+        r.with_specified_resources("bedrock:Converse", "bedrock:InvokeModel", [project], types, formats,
+                                   [dict(SPECIFIED_MODEL, member="targetModelId")], models)
+    with pytest.raises(ValueError, match="checked as bedrock:InvokeAgent"):
+        r.with_specified_resources("bedrock:Converse", "bedrock:InvokeAgent", [project], types, formats,
+                                   [SPECIFIED_MODEL], models)
+
+
 ACCELERATOR = "arn:${Partition}:globalaccelerator::${Account}:accelerator/${ResourceId}"
 LISTENER = "arn:${Partition}:globalaccelerator::${Account}:accelerator/${ResourceId}/listener/${ListenerId}"
 ENDPOINT_GROUP = ("arn:${Partition}:globalaccelerator::${Account}:accelerator/${ResourceId}/listener/${ListenerId}"
