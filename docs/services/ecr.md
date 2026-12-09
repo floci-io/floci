@@ -23,8 +23,8 @@
 | `DescribeRepositories` | Page repositories or fetch by name |
 | `DeleteRepository` | Delete a repository (with `force=true` semantics for non-empty repos) |
 | `GetAuthorizationToken` | Returns a docker-login token + proxy endpoint |
-| `ListImages` | Enumerate paginated tags and digests in a repository, tagged and untagged, filtered by `tagStatus` |
-| `DescribeImages` | Image metadata: digest, size, push timestamp, manifest media type |
+| `ListImages` | Enumerate paginated tags and digests in a repository, tagged and untagged, filtered by `tagStatus` and `imageStatus` |
+| `DescribeImages` | Image metadata: digest, size, push timestamp, manifest media type, `imageStatus` |
 | `BatchGetImage` | Fetch image manifests, honoring `acceptedMediaTypes` |
 | `BatchDeleteImage` | Delete images by tag or digest; a tag delete removes only that tag |
 | `PutImage` | Write an image manifest under a tag, or under its digest, into the backing registry |
@@ -55,18 +55,22 @@ or change the registry's blob upload behavior.
 
 `ListImages` and `DescribeImages` accept `maxResults` from 1 to 1000 (default 100) and
 return `nextToken` when another page remains. Tokens are scoped to the action, region,
-registry, repository, and `tagStatus` filter; local pages use stable tag order.
-`ListImages` and `DescribeImages` also list untagged images by digest, taken from the
-recorded pushes, and honour `filter.tagStatus` (`TAGGED`, `UNTAGGED` or `ANY`). `ANY` and
+registry, repository, `tagStatus` filter and `imageStatus` filter; local pages use stable tag
+order. `ListImages` and `DescribeImages` also list untagged images by digest, taken from the
+recorded pushes, and honour `filter.tagStatus` (`TAGGED`, `UNTAGGED` or `ANY`) and
+`filter.imageStatus` (`ACTIVE`, `ARCHIVED`, `ACTIVATING` or `ANY`). Floci keeps every image in
+standard storage, so `ACTIVE`, `ANY` and an absent status return the same listing, while
+`ARCHIVED` and `ACTIVATING` return no image and no token without reading the registry. `ANY` and
 `UNTAGGED` cost one manifest HEAD per tag while an untagged digest is recorded. With
 explicit `imageIds`, `DescribeImages` refuses `maxResults` or `nextToken` with
-`InvalidParameterException`, returns the requested images, and does not apply `tagStatus`,
+`InvalidParameterException`, returns the requested images, and applies neither filter,
 because telling tagged from untagged for an explicit id would need the same walk of every
 tag. A registry error fails the call instead of returning an empty list.
 
 `ListImages` and `DescribeImages` requests are checked against the vendored model: an
 empty `imageIds` list, an unknown `tagStatus` or `imageStatus`, or a missing `repositoryName`
-is refused with the model's message, as AWS does. `imageStatus` is accepted but not applied.
+is refused with the model's message, as AWS does. `DescribeImages` reports each image it
+returns with `imageStatus` `ACTIVE`, the status AWS gives an image in standard storage.
 
 ### Admin Endpoints
 
