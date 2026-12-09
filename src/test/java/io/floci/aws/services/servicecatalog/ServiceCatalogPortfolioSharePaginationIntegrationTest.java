@@ -216,11 +216,6 @@ class ServiceCatalogPortfolioSharePaginationIntegrationTest extends ServiceCatal
                 .get("PortfolioShareDetails")).isEmpty());
     }
 
-    private String portfolio(String displayName) {
-        return client.createPortfolio(request -> request.displayName(displayName).providerName("test"))
-                .portfolioDetail().id();
-    }
-
     /**
      * Shares a portfolio with {@code count} twelve-digit accounts and returns them in the order the
      * listing must produce, which is the order of the {@code ACCOUNT:<principal>} cursor each one carries.
@@ -233,10 +228,6 @@ class ServiceCatalogPortfolioSharePaginationIntegrationTest extends ServiceCatal
             principals.add(principal);
         }
         return principals.stream().sorted().toList();
-    }
-
-    private List<String> principals(DescribePortfolioSharesResponse response) {
-        return response.portfolioShareDetails().stream().map(PortfolioShareDetail::principalId).toList();
     }
 
     private Map<String, Object> raw(String body, int status) {

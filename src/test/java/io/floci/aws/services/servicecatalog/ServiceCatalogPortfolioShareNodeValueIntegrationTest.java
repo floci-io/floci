@@ -6,7 +6,6 @@ import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.MethodSource;
 import org.junit.jupiter.params.provider.ValueSource;
 import software.amazon.awssdk.services.servicecatalog.model.DescribePortfolioSharesResponse;
-import software.amazon.awssdk.services.servicecatalog.model.PortfolioShareDetail;
 import tools.jackson.databind.node.JsonNodeFactory;
 import tools.jackson.databind.node.ObjectNode;
 
@@ -158,14 +157,5 @@ class ServiceCatalogPortfolioShareNodeValueIntegrationTest extends ServiceCatalo
                 request -> request.portfolioId(portfolioId).pageSize(1).pageToken(first.nextPageToken()));
         assertEquals(List.of("ou-zzzz-12345678"), principals(rest));
         assertNull(rest.nextPageToken());
-    }
-
-    private String portfolio(String displayName) {
-        return client.createPortfolio(request -> request.displayName(displayName).providerName("test"))
-                .portfolioDetail().id();
-    }
-
-    private List<String> principals(DescribePortfolioSharesResponse response) {
-        return response.portfolioShareDetails().stream().map(PortfolioShareDetail::principalId).toList();
     }
 }
