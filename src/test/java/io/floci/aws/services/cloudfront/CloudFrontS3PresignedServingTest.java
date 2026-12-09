@@ -1,10 +1,13 @@
 package io.floci.aws.services.cloudfront;
 
 import io.floci.aws.services.cloudfront.model.Distribution;
+import io.floci.aws.services.s3.S3PresignRelay;
 import io.floci.aws.services.s3.S3Service;
 import io.floci.aws.testing.ValidateSignaturesProfile;
+import io.floci.aws.testutil.S3SigV4aRequestSigner;
 import io.quarkus.test.junit.QuarkusTest;
 import io.quarkus.test.junit.TestProfile;
+import io.restassured.RestAssured;
 import io.restassured.response.Response;
 import jakarta.inject.Inject;
 import org.junit.jupiter.api.Test;
@@ -36,10 +39,12 @@ import static io.floci.aws.services.cloudfront.CloudFrontPresignedS3Fixtures.CAC
 import static io.floci.aws.services.cloudfront.CloudFrontPresignedS3Fixtures.CONTENT_TYPE;
 import static io.floci.aws.services.cloudfront.CloudFrontPresignedS3Fixtures.bucket;
 import static io.floci.aws.services.cloudfront.CloudFrontPresignedS3Fixtures.distribution;
+import static io.floci.aws.services.cloudfront.CloudFrontPresignedS3Fixtures.flociEndpoint;
 import static io.floci.aws.services.cloudfront.CloudFrontPresignedS3Fixtures.pathAndQuery;
 import static io.floci.aws.services.cloudfront.CloudFrontPresignedS3Fixtures.presign;
 import static io.floci.aws.services.cloudfront.CloudFrontPresignedS3Fixtures.presignPut;
 import static io.floci.aws.services.cloudfront.CloudFrontPresignedS3Fixtures.toDistribution;
+import static io.floci.aws.services.cloudfront.CloudFrontPresignedS3Fixtures.toHost;
 import static io.floci.aws.services.cloudfront.CloudFrontPresignedS3Fixtures.uploadDistribution;
 import static io.floci.aws.services.cloudfront.CloudFrontPresignedS3Fixtures.withTamperedSignature;
 import static io.restassured.RestAssured.given;
@@ -280,6 +285,129 @@ class CloudFrontS3PresignedServingTest {
 
         putTo(distribution, presigned, body).then().statusCode(200);
         assertObject(bucket, "uploads/web.png", "uploaded");
+    }
+
+    @Test
+    void presignedRequestsSignedForFlocisOwnHostAreServedThroughTheDistribution() {
+        // What a client of Floci signs, a Lambda included: Floci's own host for the bucket, not AWS's.
+        String bucket = bucket("floci-host");
+        Distribution distribution = uploadDistribution(cloudFrontService, s3Service, bucket);
+        byte[] body = "uploaded".getBytes(StandardCharsets.UTF_8);
+        PresignedRequest put = presignPut(flociEndpoint(), bucket, "uploads/floci.png", body.length);
+        assertEquals(bucket + ".localhost.floci.io", put.url().getHost());
+
+        putTo(distribution, put, body).then().statusCode(200);
+        assertObject(bucket, "uploads/floci.png", "uploaded");
+
+        PresignedRequest get = presign(flociEndpoint(), presigner -> presigner.presignGetObject(request -> request
+                .signatureDuration(Duration.ofMinutes(15))
+                .getObjectRequest(GetObjectRequest.builder().bucket(bucket).key("uploads/floci.png").build())));
+        toDistribution(distribution, get)
+        .when()
+            .get(pathAndQuery(get))
+        .then()
+            .statusCode(200)
+            .body(equalTo("uploaded"));
+        toDistribution(distribution, get)
+        .when()
+            .get(withTamperedSignature(get))
+        .then()
+            .statusCode(403)
+            .body(containsString("<Code>SignatureDoesNotMatch</Code>"));
+    }
+
+    @Test
+    void presignedPutSignedForFlocisHostOnAMappedPortIsServedThroughTheDistribution() {
+        // A container's port mapped to another one on the host, as Testcontainers does: the client signs for the
+        // host's port, the one it also reaches the distribution on, while Floci listens on its own.
+        String bucket = bucket("floci-host-mapped");
+        Distribution distribution = uploadDistribution(cloudFrontService, s3Service, bucket);
+        byte[] body = "uploaded".getBytes(StandardCharsets.UTF_8);
+        int mappedPort = RestAssured.port + 1;
+        PresignedRequest presigned = presignPut(URI.create("http://localhost.floci.io:" + mappedPort),
+                bucket, "uploads/mapped.png", body.length);
+
+        // A viewer that names no port cannot add one through the relay's port header, which the behavior forwards.
+        toDistribution(distribution, presigned).header(S3PresignRelay.VIEWER_PORT_HEADER, Integer.toString(mappedPort))
+                .contentType(CONTENT_TYPE).body(body)
+        .when()
+            .put(pathAndQuery(presigned))
+        .then()
+            .statusCode(403)
+            .body(containsString("<Code>SignatureDoesNotMatch</Code>"));
+        assertNoObject(bucket, "uploads/mapped.png");
+
+        toHost(distribution.getDomainName() + ":" + mappedPort, presigned).contentType(CONTENT_TYPE).body(body)
+        .when()
+            .put(pathAndQuery(presigned))
+        .then()
+            .statusCode(200);
+        assertObject(bucket, "uploads/mapped.png", "uploaded");
+    }
+
+    @Test
+    void sigV4aPresignSignedForFlocisRegionalHostIsServedThroughTheDistribution() throws Exception {
+        // A SigV4A scope has no region; the region set's one region is the one in the host.
+        String bucket = bucket("floci-host-sigv4a");
+        Distribution distribution = uploadDistribution(cloudFrontService, s3Service, bucket);
+        s3Service.putObject(bucket, "uploads/a.png", "readable".getBytes(StandardCharsets.UTF_8), CONTENT_TYPE,
+                Map.of());
+        URI url = URI.create("http://" + bucket + ".s3." + CloudFrontPresignedS3Fixtures.REGION
+                + ".localhost.floci.io:" + RestAssured.port + "/uploads/a.png");
+        String query = S3SigV4aRequestSigner.signedAs("test", "test")
+                .forRegions(CloudFrontPresignedS3Fixtures.REGION).presignedQuery("GET", url, 900);
+
+        given()
+            .urlEncodingEnabled(false)
+            .header("Host", distribution.getDomainName())
+        .when()
+            .get("/uploads/a.png?" + query)
+        .then()
+            .statusCode(200)
+            .body(equalTo("readable"));
+    }
+
+    @Test
+    void presignedPutSignedForFlocisHostOfAnotherBucketIsRefused() {
+        // Passes on main too: it pins that only the origin's own bucket is tried.
+        String bucket = bucket("floci-host-origin");
+        String other = bucket("floci-host-other");
+        s3Service.createBucket(other, CloudFrontPresignedS3Fixtures.REGION);
+        Distribution distribution = uploadDistribution(cloudFrontService, s3Service, bucket);
+        byte[] body = "uploaded".getBytes(StandardCharsets.UTF_8);
+        PresignedRequest presigned = presignPut(flociEndpoint(), other, "uploads/other.png", body.length);
+
+        putTo(distribution, presigned, body)
+        .then()
+            .statusCode(403)
+            .body(containsString("<Code>SignatureDoesNotMatch</Code>"));
+        assertNoObject(bucket, "uploads/other.png");
+        assertNoObject(other, "uploads/other.png");
+    }
+
+    @Test
+    void presignSignedForFlocisHostIsRefusedUnderTheBucketsAwsHostOutsideADistribution() {
+        // Passes on main too: it pins that the other hosts are tried only for a distribution's relay.
+        String bucket = bucket("floci-host-direct");
+        s3Service.createBucket(bucket, CloudFrontPresignedS3Fixtures.REGION);
+        byte[] body = "uploaded".getBytes(StandardCharsets.UTF_8);
+        PresignedRequest presigned = presignPut(flociEndpoint(), bucket, "uploads/direct.png", body.length);
+
+        String awsHost = bucket + ".s3." + CloudFrontPresignedS3Fixtures.REGION + ".amazonaws.com";
+        toHost(awsHost, presigned).contentType(CONTENT_TYPE).body(body)
+        .when()
+            .put(pathAndQuery(presigned))
+        .then()
+            .statusCode(403)
+            .body(containsString("<Code>SignatureDoesNotMatch</Code>"));
+        // Nor does a viewer get them by sending the relay's header itself.
+        toHost(awsHost, presigned).header(S3PresignRelay.HEADER, "forged").contentType(CONTENT_TYPE).body(body)
+        .when()
+            .put(pathAndQuery(presigned))
+        .then()
+            .statusCode(403)
+            .body(containsString("<Code>SignatureDoesNotMatch</Code>"));
+        assertNoObject(bucket, "uploads/direct.png");
     }
 
     @Test
