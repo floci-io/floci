@@ -214,9 +214,10 @@ body with `EmptyValue`, and a topic with `InvalidParameter`.
 - With IAM enforcement on, each delivery and each dead-letter send is made as the `RoleArn` role. The role must
   trust `events.amazonaws.com`, and `aws:SourceArn` is the subscriber's ARN. The role's policies and the target's
   resource policy decide together, so a resource policy that allows only `events.amazonaws.com` does not let the
-  role in. A refused delivery fails with `ACCESS_DENIED` and is retried. A missing queue is still
-  `RESOURCE_NOT_FOUND`, but a missing topic or function is `ACCESS_DENIED`. A refused dead-letter send is
-  dropped at once, where AWS retries it for a few minutes.
+  role in. A refused delivery fails with `ACCESS_DENIED` and is retried. When the role is refused, a missing
+  queue is still `RESOURCE_NOT_FOUND`, but a missing topic or function is `ACCESS_DENIED`. When the role is
+  allowed, a missing target is `RESOURCE_NOT_FOUND` as above. A refused dead-letter send is dropped at once,
+  where AWS retries it for a few minutes.
 
 ### Updating a subscriber
 
