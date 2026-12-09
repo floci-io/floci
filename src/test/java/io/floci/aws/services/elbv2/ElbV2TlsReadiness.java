@@ -7,7 +7,9 @@ import javax.net.ssl.SSLException;
 import javax.net.ssl.SSLHandshakeException;
 import javax.net.ssl.SSLParameters;
 import javax.net.ssl.SSLSocket;
+import java.io.ByteArrayOutputStream;
 import java.io.IOException;
+import java.io.InputStream;
 import java.net.ConnectException;
 import java.net.InetSocketAddress;
 import java.net.Socket;
@@ -60,6 +62,34 @@ final class ElbV2TlsReadiness {
                 throw failure;
             }
         }
+    }
+
+    /*
+     * A plain connection has no handshake to show that a server took it. A listener closing while its port changes
+     * protocol resets the connections it accepted and never served, so a reset before the first response byte is
+     * the port not being ready. One after that byte is a failed exchange.
+     */
+    static byte[] plainExchange(int port, int timeout, byte[] request) throws Exception {
+        try (Socket socket = new Socket()) {
+            InputStream response = connect(() -> {
+                socket.connect(new InetSocketAddress("127.0.0.1", port), timeout);
+                socket.setSoTimeout(timeout);
+                socket.getOutputStream().write(request);
+                socket.getOutputStream().flush();
+                return socket.getInputStream();
+            });
+            return readServed(response);
+        }
+    }
+
+    static byte[] readServed(InputStream response) throws Exception {
+        int first = connect(response::read);
+        ByteArrayOutputStream served = new ByteArrayOutputStream();
+        if (first >= 0) {
+            served.write(first);
+            response.transferTo(served);
+        }
+        return served.toByteArray();
     }
 
     static <T> T connect(Callable<T> connection) throws Exception {

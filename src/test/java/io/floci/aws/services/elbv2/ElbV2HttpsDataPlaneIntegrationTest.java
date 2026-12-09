@@ -743,9 +743,11 @@ class ElbV2HttpsDataPlaneIntegrationTest {
     }
 
     private static void awaitPlainResponse(String host, int port, String body) {
-        await().ignoreException(ConnectException.class)
-                .atMost(Duration.ofSeconds(10)).pollInterval(Duration.ofMillis(100)).untilAsserted(() ->
-                assertPlainResponse(host, port, body));
+        ElbV2TlsReadiness.await(() -> {
+            HttpResult response = parseResponse(ElbV2TlsReadiness.plainExchange(port, 2000, requestTo(host)));
+            assertEquals(200, response.statusCode());
+            assertEquals(body, response.body());
+        });
     }
 
     @Test
@@ -1717,10 +1719,18 @@ class ElbV2HttpsDataPlaneIntegrationTest {
     }
 
     private static HttpResult request(Socket socket, String host) throws IOException {
-        socket.getOutputStream().write(("GET / HTTP/1.1\r\nHost: " + host
-                + "\r\nConnection: close\r\n\r\n").getBytes(StandardCharsets.US_ASCII));
+        socket.getOutputStream().write(requestTo(host));
         socket.getOutputStream().flush();
-        String response = new String(socket.getInputStream().readAllBytes(), StandardCharsets.UTF_8);
+        return parseResponse(socket.getInputStream().readAllBytes());
+    }
+
+    private static byte[] requestTo(String host) {
+        return ("GET / HTTP/1.1\r\nHost: " + host
+                + "\r\nConnection: close\r\n\r\n").getBytes(StandardCharsets.US_ASCII);
+    }
+
+    private static HttpResult parseResponse(byte[] served) {
+        String response = new String(served, StandardCharsets.UTF_8);
         int headersEnd = response.indexOf("\r\n\r\n");
         assertTrue(headersEnd >= 0, "Incomplete HTTP response: " + response);
         String statusLine = response.substring(0, response.indexOf("\r\n"));
