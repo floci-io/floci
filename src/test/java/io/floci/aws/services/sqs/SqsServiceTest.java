@@ -322,6 +322,47 @@ class SqsServiceTest {
                 .get("Policy"));
     }
 
+    @Test
+    void createQueueRejectsANonObjectPolicy() {
+        String region = "eu-west-1";
+
+        AwsException failure = assertThrows(AwsException.class,
+                () -> sqsService.createQueue("policy-array-create", Map.of("Policy", "[]"), region));
+
+        assertEquals("InvalidAttributeValue", failure.getErrorCode());
+        assertEquals("Invalid value for the parameter Policy.", failure.getMessage());
+        assertThrows(AwsException.class, () -> sqsService.getQueueUrl("policy-array-create", region));
+    }
+
+    @Test
+    void setQueueAttributesRejectsANonObjectPolicyAndPreservesThePriorPolicy() {
+        String region = "eu-west-1";
+        String policy = "{ \"Statement\": [] }";
+        Queue queue = sqsService.createQueue("policy-array-set", Map.of("Policy", policy), region);
+        String url = queue.getQueueUrl();
+
+        AwsException failure = assertThrows(AwsException.class,
+                () -> sqsService.setQueueAttributes(url, Map.of("Policy", "[]"), region));
+
+        assertEquals("InvalidAttributeValue", failure.getErrorCode());
+        assertEquals("Invalid value for the parameter Policy.", failure.getMessage());
+        assertEquals(policy, sqsService.getQueueAttributes(url, List.of("Policy"), region).get("Policy"));
+    }
+
+    @Test
+    void policyObjectIsPreservedAndEmptyValueRemovesIt() {
+        String region = "eu-west-1";
+        String policy = "{ \"Statement\": [] }\n";
+        Queue queue = sqsService.createQueue("policy-object-control", Map.of("Policy", ""), region);
+        String url = queue.getQueueUrl();
+
+        sqsService.setQueueAttributes(url, Map.of("Policy", policy), region);
+        assertEquals(policy, sqsService.getQueueAttributes(url, List.of("Policy"), region).get("Policy"));
+
+        sqsService.setQueueAttributes(url, Map.of("Policy", ""), region);
+        assertFalse(sqsService.getQueueAttributes(url, List.of("Policy"), region).containsKey("Policy"));
+    }
+
     @ParameterizedTest
     @ValueSource(ints = {901, -1})
     void sendMessageRejectsDelaySecondsOutsideAwsRange(int delay) {

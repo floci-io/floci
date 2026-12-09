@@ -1352,7 +1352,7 @@ public class SqsService implements Resettable, ResourceProvider {
             return;
         }
         try {
-            if (STRICT_JSON_MAPPER.readTree(value).isMissingNode()) {
+            if (!STRICT_JSON_MAPPER.readTree(value).isObject()) {
                 throw invalidPolicy();
             }
         } catch (JacksonException ignored) {
