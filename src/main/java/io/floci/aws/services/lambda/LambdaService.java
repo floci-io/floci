@@ -82,6 +82,7 @@ import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
+import java.util.concurrent.Callable;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ExecutionException;
@@ -4052,9 +4053,7 @@ public class LambdaService implements ResourceProvider, VpcDependencyProvider {
     // An upload over the limit is refused from its Base64 length, before it is decoded, so it takes no more memory
     // than it came in.
     private void extractZipCode(LambdaFunction fn, String zipFileBase64, String region) {
-        if (decodedLength(zipFileBase64) > ZipExtractor.DIRECT_UPLOAD_MAX_COMPRESSED_BYTES) {
-            throw tooLargeUpload();
-        }
+        requireDirectUploadSize(zipFileBase64);
         byte[] zipBytes = Base64.getDecoder().decode(zipFileBase64);
         if (zipBytes.length > ZipExtractor.DIRECT_UPLOAD_MAX_COMPRESSED_BYTES) {
             throw tooLargeUpload();
@@ -4066,6 +4065,13 @@ public class LambdaService implements ResourceProvider, VpcDependencyProvider {
     static long decodedLength(String base64) {
         int padding = base64.endsWith("==") ? 2 : base64.endsWith("=") ? 1 : 0;
         return (long) (base64.length() - padding) * 3 / 4;
+    }
+
+    /** Refuses inline code whose Base64 text decodes to more than a direct upload may hold, before decoding it. */
+    private static void requireDirectUploadSize(String zipFileBase64) {
+        if (decodedLength(zipFileBase64) > ZipExtractor.DIRECT_UPLOAD_MAX_COMPRESSED_BYTES) {
+            throw tooLargeUpload();
+        }
     }
 
     private static AwsException tooLargeUpload() {
@@ -4172,22 +4178,28 @@ public class LambdaService implements ResourceProvider, VpcDependencyProvider {
     }
 
     private void extractZipCodeFromS3(LambdaFunction fn, String s3Bucket, String s3Key, String region) {
-        if (s3Service == null) {
-            throw new AwsException("ServiceUnavailableException", "S3 service not available", 503);
-        }
-
-        DeploymentPackage zip;
-        try {
-            zip = readS3Package(fn, s3Bucket, s3Key, region);
-        } catch (Exception e) {
-            throw new AwsException("InvalidParameterValueException",
-                    "Unable to fetch code from s3://" + s3Bucket + "/" + s3Key + ": " + e.getMessage(), 400);
-        }
+        DeploymentPackage zip = fetchCode(s3Bucket, s3Key, () -> readS3Package(fn, s3Bucket, s3Key, region));
         try (zip) {
             extractZipCodePackage(fn, zip, region);
         }
         fn.setS3Bucket(s3Bucket);
         fn.setS3Key(s3Key);
+    }
+
+    /**
+     * Reads the code at {@code s3://s3Bucket/s3Key} with {@code read}, refusing it as {@code UpdateFunctionCode} does
+     * when S3 isn't available or the object can't be read.
+     */
+    private <T> T fetchCode(String s3Bucket, String s3Key, Callable<T> read) {
+        if (s3Service == null) {
+            throw new AwsException("ServiceUnavailableException", "S3 service not available", 503);
+        }
+        try {
+            return read.call();
+        } catch (Exception e) {
+            throw new AwsException("InvalidParameterValueException",
+                    "Unable to fetch code from s3://" + s3Bucket + "/" + s3Key + ": " + e.getMessage(), 400);
+        }
     }
 
     /** Staged beside the function's code directory, where the extractor stages too. */
@@ -4202,8 +4214,8 @@ public class LambdaService implements ResourceProvider, VpcDependencyProvider {
      * a hot-reload path, and an S3 object that can be read.
      */
     private void checkCodeSource(String zipFileBase64, String s3Bucket, String s3Key) {
-        if (zipFileBase64 != null && decodedLength(zipFileBase64) > ZipExtractor.DIRECT_UPLOAD_MAX_COMPRESSED_BYTES) {
-            throw tooLargeUpload();
+        if (zipFileBase64 != null) {
+            requireDirectUploadSize(zipFileBase64);
         }
         if (s3Bucket == null || s3Key == null) {
             return;
@@ -4212,15 +4224,7 @@ public class LambdaService implements ResourceProvider, VpcDependencyProvider {
             hotReloadHostPath(s3Key);
             return;
         }
-        if (s3Service == null) {
-            throw new AwsException("ServiceUnavailableException", "S3 service not available", 503);
-        }
-        try {
-            s3Service.headObject(s3Bucket, s3Key);
-        } catch (Exception e) {
-            throw new AwsException("InvalidParameterValueException",
-                    "Unable to fetch code from s3://" + s3Bucket + "/" + s3Key + ": " + e.getMessage(), 400);
-        }
+        fetchCode(s3Bucket, s3Key, () -> s3Service.headObject(s3Bucket, s3Key));
     }
 
     private void applyHotReload(LambdaFunction fn, String hostPath) {
