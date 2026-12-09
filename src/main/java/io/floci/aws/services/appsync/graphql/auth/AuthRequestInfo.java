@@ -1,5 +1,7 @@
 package io.floci.aws.services.appsync.graphql.auth;
 
+import io.floci.aws.services.appsync.graphql.GraphqlValues;
+
 import java.util.List;
 import java.util.Map;
 
@@ -16,7 +18,8 @@ public record AuthRequestInfo(
 ) {
     public AuthRequestInfo {
         sourceIp = sourceIp == null ? List.of() : List.copyOf(sourceIp);
-        variables = variables == null ? Map.of() : Map.copyOf(variables);
+        // A request may send a variable as null, which Map.copyOf would reject.
+        variables = GraphqlValues.copyOf(variables);
         requestHeaders = requestHeaders == null ? Map.of() : Map.copyOf(requestHeaders);
         rawBody = rawBody == null ? "" : rawBody;
     }
