@@ -521,7 +521,7 @@ public class ServiceCatalogService implements PassedRoleLookup {
     public ObjectNode updatePortfolioShare(JsonNode request) {
         String portfolioId = requireText(request, "PortfolioId");
         require(portfolioStore, portfolioId, "portfolio");
-        String target = shareTarget(request);
+        String target = shareTarget(request, portfolioId, false);
         String token = id("share");
         ObjectNode share = copy(request);
         share.put("PortfolioShareToken", token);
@@ -623,8 +623,12 @@ public class ServiceCatalogService implements PassedRoleLookup {
      * {@code OrganizationNodeType} and {@code OrganizationNode.Value} is an
      * {@code OrganizationNodeValue}. An unchecked value becomes the key, and with it the cursor
      * DescribePortfolioShares hands back in a page token.
+     *
+     * <p>With {@code storedValueAllowed}, a value outside the pattern still resolves when the
+     * portfolio holds a share under exactly that key: a share stored before the value was checked
+     * has to stay deletable, or it blocks DeletePortfolio for good.
      */
-    private String shareTarget(JsonNode request) {
+    private String shareTarget(JsonNode request, String portfolioId, boolean storedValueAllowed) {
         if (request.hasNonNull("AccountId")) {
             String accountId = JsonNodes.asText(request.get("AccountId"));
             if (!ACCOUNT_ID_PATTERN.matcher(accountId).matches()) {
@@ -635,18 +639,23 @@ public class ServiceCatalogService implements PassedRoleLookup {
         }
         JsonNode orgNode = request.path("OrganizationNode");
         String type = JsonNodes.asText(orgNode.path("Type"));
-        String value = JsonNodes.asText(orgNode.path("Value"));
+        JsonNode valueNode = orgNode.path("Value");
+        String value = JsonNodes.asText(valueNode);
         if (type.isEmpty() && value.isEmpty()) {
             throw new AwsException("InvalidParametersException",
                     "AccountId or OrganizationNode is required", 400);
         }
         requireEnum(type, "OrganizationNode.Type", ORGANIZATION_NODE_TYPES);
-        if (!ORGANIZATION_NODE_VALUE_PATTERN.matcher(value).matches()) {
+        String target = type + ":" + value;
+        boolean modeled = valueNode.isString() && ORGANIZATION_NODE_VALUE_PATTERN.matcher(value).matches();
+        boolean stored = storedValueAllowed && valueNode.isString()
+                && shareStore.get(portfolioId + "|" + target).isPresent();
+        if (!modeled && !stored) {
             throw new AwsException("InvalidParametersException",
                     "OrganizationNode.Value must be an account id, an organization id, an organizational"
                             + " unit id, or the ARN of an organization or organizational unit", 400);
         }
-        return type + ":" + value;
+        return target;
     }
 
     private AwsException notFound(String type, String id) {
@@ -807,7 +816,7 @@ public class ServiceCatalogService implements PassedRoleLookup {
     public String deletePortfolioShare(JsonNode request) {
         String portfolioId = requireText(request, "PortfolioId");
         require(portfolioStore, portfolioId, "portfolio");
-        String key = portfolioId + "|" + shareTarget(request);
+        String key = portfolioId + "|" + shareTarget(request, portfolioId, true);
         String token = shareStore.get(key).map(share -> text(share, "PortfolioShareToken")).orElse(null);
         shareStore.delete(key);
         return token;

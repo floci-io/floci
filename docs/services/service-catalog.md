@@ -27,7 +27,10 @@ The portfolio-share operations validate `OrganizationNode.Value` against the
 modeled pattern before a share is stored or deleted: a 12-digit account id, an
 organization id (`o-...`), an organizational unit id (`ou-...-...`), or the ARN
 of an organization or organizational unit, in any partition. Anything else
-returns `InvalidParametersException`.
+returns `InvalidParametersException`. The one exception is
+`DeletePortfolioShare` for a share already stored under such a value by an
+earlier version, which is still removed so that it cannot block
+`DeletePortfolio`.
 
 ## Supported Actions
 

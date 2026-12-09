@@ -7,6 +7,8 @@ import org.junit.jupiter.params.provider.MethodSource;
 import org.junit.jupiter.params.provider.ValueSource;
 import software.amazon.awssdk.services.servicecatalog.model.DescribePortfolioSharesResponse;
 import software.amazon.awssdk.services.servicecatalog.model.PortfolioShareDetail;
+import tools.jackson.databind.node.JsonNodeFactory;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.util.List;
 import java.util.stream.Stream;
@@ -78,6 +80,41 @@ class ServiceCatalogPortfolioShareNodeValueIntegrationTest extends ServiceCatalo
                 .organizationNode(node -> node.type("ORGANIZATIONAL_UNIT").value("ou-999999"))));
         invalid(() -> client.deletePortfolioShare(request -> request.portfolioId(portfolioId)
                 .organizationNode(node -> node.type("ORGANIZATIONAL_UNIT").value("ou-999999"))));
+    }
+
+    /** The model types the value as a string, so the digits of an account id sent as a JSON number are not one. */
+    @Test
+    void aValueSentAsAJsonNumberIsRejected() {
+        String portfolioId = portfolio("node-value-number");
+        for (String action : List.of("CreatePortfolioShare", "UpdatePortfolioShare", "DeletePortfolioShare")) {
+            raw(action, "{\"PortfolioId\":\"" + portfolioId
+                    + "\",\"OrganizationNode\":{\"Type\":\"ACCOUNT\",\"Value\":123456789012}}", 400);
+        }
+        assertTrue(client.describePortfolioShares(request -> request.portfolioId(portfolioId))
+                .portfolioShareDetails().isEmpty());
+    }
+
+    /**
+     * A share stored before the value was checked sits under a key the pattern refuses. Its delete has to
+     * find it all the same, or the portfolio it belongs to can never be deleted.
+     */
+    @Test
+    void aShareStoredUnderAnUnmodeledValueCanStillBeDeletedAndFreesItsPortfolio() {
+        String portfolioId = portfolio("node-value-stored");
+        ObjectNode share = JsonNodeFactory.instance.objectNode().put("PortfolioId", portfolioId)
+                .put("PortfolioShareToken", "share-stored").put("Status", "COMPLETED");
+        share.putObject("OrganizationNode").put("Type", "ORGANIZATIONAL_UNIT").put("Value", "ou-999999");
+        stores.getLast().putForAccount(ACCOUNT, portfolioId + "|ORGANIZATIONAL_UNIT:ou-999999", share);
+        assertEquals(List.of("ou-999999"), principals(
+                client.describePortfolioShares(request -> request.portfolioId(portfolioId))));
+
+        invalid(() -> client.deletePortfolioShare(request -> request.portfolioId(portfolioId)
+                .organizationNode(node -> node.type("ORGANIZATIONAL_UNIT").value("ou-888888"))));
+        invalid(() -> client.updatePortfolioShare(request -> request.portfolioId(portfolioId)
+                .organizationNode(node -> node.type("ORGANIZATIONAL_UNIT").value("ou-999999"))));
+        client.deletePortfolioShare(request -> request.portfolioId(portfolioId)
+                .organizationNode(node -> node.type("ORGANIZATIONAL_UNIT").value("ou-999999")));
+        client.deletePortfolio(request -> request.id(portfolioId));
     }
 
     @ParameterizedTest
