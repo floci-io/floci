@@ -60,12 +60,13 @@ order. `ListImages` and `DescribeImages` also list untagged images by digest, ta
 recorded pushes, and honour `filter.tagStatus` (`TAGGED`, `UNTAGGED` or `ANY`) and
 `filter.imageStatus` (`ACTIVE`, `ARCHIVED`, `ACTIVATING` or `ANY`). Floci keeps every image in
 standard storage, so `ACTIVE`, `ANY` and an absent status return the same listing, while
-`ARCHIVED` and `ACTIVATING` return no image and no token without reading the registry. `ANY` and
-`UNTAGGED` cost one manifest HEAD per tag while an untagged digest is recorded. With
-explicit `imageIds`, `DescribeImages` refuses `maxResults` or `nextToken` with
-`InvalidParameterException`, returns the requested images, and applies neither filter,
-because telling tagged from untagged for an explicit id would need the same walk of every
-tag. A registry error fails the call instead of returning an empty list.
+`ARCHIVED` and `ACTIVATING` return no image and no token without contacting the registry, so
+they answer empty even when no Docker daemon is reachable. `ANY` and `UNTAGGED` cost one
+manifest HEAD per tag while an untagged digest is recorded. With explicit `imageIds`,
+`DescribeImages` refuses `maxResults` or `nextToken` with `InvalidParameterException`, returns
+the requested images, and applies neither filter, because telling tagged from untagged for an
+explicit id would need the same walk of every tag. A registry error fails the call instead of
+returning an empty list, except where the status filter already decides that no image matches.
 
 `ListImages` and `DescribeImages` requests are checked against the vendored model: an
 empty `imageIds` list, an unknown `tagStatus` or `imageStatus`, or a missing `repositoryName`
