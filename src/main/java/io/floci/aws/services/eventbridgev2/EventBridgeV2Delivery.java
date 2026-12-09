@@ -5,16 +5,23 @@ import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.RequestScopes;
+import io.floci.aws.core.common.SmithyValidationErrors;
 import io.floci.aws.services.eventbridgev2.model.SubscriberV2;
 import io.floci.aws.services.lambda.LambdaService;
 import io.floci.aws.services.lambda.model.InvocationType;
 import io.floci.aws.services.lambda.model.InvokeResult;
+import io.floci.aws.services.sns.SnsService;
 import io.floci.aws.services.sqs.SqsService;
 import io.floci.aws.services.sqs.model.MessageAttributeValue;
+import io.floci.aws.services.stepfunctions.JsonataEvaluator;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
+import tools.jackson.core.JacksonException;
+import tools.jackson.databind.DeserializationFeature;
 import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectReader;
+import tools.jackson.databind.json.JsonMapper;
 import tools.jackson.databind.node.ArrayNode;
 import tools.jackson.databind.node.JsonNodeFactory;
 import tools.jackson.databind.node.ObjectNode;
@@ -23,24 +30,28 @@ import java.nio.charset.StandardCharsets;
 import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
+import java.util.ArrayDeque;
 import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.Base64;
+import java.util.Deque;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
-import java.util.Objects;
-import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
 
 /**
  * Delivers the events a subscriber's filters matched to its target, in batches of at most {@code MaxBatchSize}. An
- * Amazon SQS queue gets one message per event of a batch, whose body {@code Transformer.Type} decides, {@code RAW}
- * the event's data unchanged and {@code WITH_METADATA} its data, metadata and system metadata, with the queue
- * parameters {@code SqsParameters} gives. An AWS Lambda function gets a JSON array of events in those forms, which
- * {@code LambdaParameters} shapes. With a {@code MaxBatchSize} of 1 the function gets the event alone. A failed
- * batch is retried and then dead-lettered as the subscriber's {@code RetryPolicy} and {@code OnFailureConfiguration}
- * say. A retry sends the whole batch again.
+ * Amazon SQS queue or Amazon SNS topic gets one message per event of a batch, with the parameters
+ * {@code SqsParameters} or {@code SnsParameters} gives. An AWS Lambda function gets a JSON array of events, which
+ * {@code LambdaParameters} shapes. With a {@code MaxBatchSize} of 1 the function gets the event alone.
+ * {@code Transformer.Type} decides the form of an event, {@code RAW} its data unchanged, {@code WITH_METADATA} its
+ * data, metadata and system metadata, and {@code JSONATA} what the expression gives. A transformation that fails takes
+ * only its event out of the batch, and a parameter that fails fails the whole batch. A failed batch is retried and
+ * then dead-lettered as the subscriber's {@code RetryPolicy} and {@code OnFailureConfiguration} say. A retry evaluates
+ * the transformer and the parameters again.
  */
 @ApplicationScoped
 public class EventBridgeV2Delivery {
@@ -52,47 +63,103 @@ public class EventBridgeV2Delivery {
     private static final long DEFAULT_MAX_EVENT_AGE_SECONDS = 300;
     private static final int MAX_BACKOFF_EXPONENT = 10;
     private static final String COMPUTE_EXECUTION_ERROR = "COMPUTE_EXECUTION_ERROR";
+    // Lambda reads the first JSON value of a payload and ignores what follows it.
+    private static final ObjectReader PAYLOAD_READER = JsonMapper.builder().build().reader()
+            .without(DeserializationFeature.FAIL_ON_TRAILING_TOKENS);
     private static final String COMPUTE_EXECUTION_ERROR_MESSAGE = "The delivery failed. Use this record's error code "
             + "and request id when investigating, and contact AWS Support if the failure persists.";
 
-    sealed interface Batch permits LambdaBatch, QueueBatch {
+    sealed interface Batch permits LambdaBatch, MessageBatch {
 
         SubscriberV2 subscriber();
 
         List<PublishedEvent> published();
+
+        /** The failure of an attempt already made, or of a transformation, which the batch holds from the start. */
+        Failure failure();
+
+        Instant firstAttempt();
+
+        Batch withFailure(Failure failed, Instant attempted);
+
+        /** Whether the events still have to be evaluated and split. */
+        boolean waiting();
     }
 
-    record LambdaBatch(SubscriberV2 subscriber, String qualifier, String durableExecutionName,
-                       ArrayNode events, boolean singleEvent, List<PublishedEvent> published) implements Batch {
+    /**
+     * The elements are the text each event adds to the payload. They are null for a waiting batch, and empty for a
+     * batch whose transformation failed.
+     */
+    record LambdaBatch(SubscriberV2 subscriber, List<PublishedEvent> published, List<String> elements,
+                       boolean singleEvent, Failure failure, Instant firstAttempt) implements Batch {
 
-        JsonNode payload() {
-            return singleEvent ? events.get(0) : events;
+        String payload() {
+            return singleEvent ? elements.get(0) : "[" + String.join(",", elements) + "]";
+        }
+
+        @Override
+        public LambdaBatch withFailure(Failure failed, Instant attempted) {
+            return new LambdaBatch(subscriber, published, elements, singleEvent, failed, attempted);
+        }
+
+        @Override
+        public boolean waiting() {
+            return elements == null;
         }
     }
 
-    /** The failure of an attempt already made, when the batch is handed to a worker to retry it. */
-    record QueueBatch(SubscriberV2 subscriber, List<PublishedEvent> published, Failure failure) implements Batch {
+    record MessageBatch(SubscriberV2 subscriber, List<PublishedEvent> published, List<Entry> entries,
+                        Failure failure, Instant firstAttempt) implements Batch {
 
-        QueueBatch withFailure(Failure failed) {
-            return new QueueBatch(subscriber, published, failed);
+        @Override
+        public MessageBatch withFailure(Failure failed, Instant attempted) {
+            return new MessageBatch(subscriber, published, entries, failed, attempted);
+        }
+
+        @Override
+        public boolean waiting() {
+            return entries == null;
         }
     }
 
     record Failure(String errorCode, String errorMessage, String targetRequestId) {
     }
 
-    private static final class InvalidParameterException extends RuntimeException {
+    /** A transformation or a parameter that cannot be evaluated, which fails the batch the event is in. */
+    static final class DeliveryFailureException extends RuntimeException {
 
-        InvalidParameterException(String message, Throwable cause) {
-            super(message, cause);
+        private final transient Failure failure;
+
+        DeliveryFailureException(Failure failure) {
+            super(failure.errorMessage());
+            this.failure = failure;
+        }
+
+        Failure failure() {
+            return failure;
         }
     }
 
-    private record QueueAttribute(String name, String dataType, String stringValue, String binaryValue) {
+    record MessageAttribute(String name, String dataType, String stringValue, String binaryValue) {
     }
 
-    private record QueueEntry(String body, Integer delaySeconds, String groupId, String deduplicationId,
-                              List<QueueAttribute> attributes) {
+    record MessageParameters(List<MessageAttribute> attributes, Integer delaySeconds, String groupId,
+                             String deduplicationId, String subject, String messageStructure) {
+    }
+
+    /** A failed transformation leaves the body null and a failed parameter leaves the parameters null. */
+    record Entry(PublishedEvent event, String body, MessageParameters parameters, Failure failure) {
+
+        int size() {
+            int size = body == null ? 0 : SqsService.computeMessageSize(body, null);
+            if (parameters != null) {
+                for (MessageAttribute attribute : parameters.attributes()) {
+                    size += SqsService.messageAttributeSize(attribute.name(), attribute.dataType(),
+                            attribute.stringValue(), attribute.binaryValue());
+                }
+            }
+            return size;
+        }
     }
 
     @FunctionalInterface
@@ -101,43 +168,123 @@ public class EventBridgeV2Delivery {
     }
 
     private final SqsService sqsService;
+    private final SnsService snsService;
     private final LambdaService lambdaService;
     private final String baseUrl;
     private final Clock clock;
     private final Sleeper sleeper;
+    private final EventExpressions expressions;
 
     @Inject
-    public EventBridgeV2Delivery(SqsService sqsService, LambdaService lambdaService, EmulatorConfig config,
-                                 Clock clock) {
-        this(sqsService, lambdaService, config, clock, (duration, scope) -> scope.awaitClosed(duration));
+    public EventBridgeV2Delivery(SqsService sqsService, SnsService snsService, LambdaService lambdaService,
+                                 EmulatorConfig config, Clock clock, JsonataEvaluator jsonata) {
+        this(sqsService, snsService, lambdaService, config, clock, jsonata,
+                (duration, scope) -> scope.awaitClosed(duration));
     }
 
-    EventBridgeV2Delivery(SqsService sqsService, LambdaService lambdaService, EmulatorConfig config, Clock clock,
-                          Sleeper sleeper) {
+    EventBridgeV2Delivery(SqsService sqsService, SnsService snsService, LambdaService lambdaService,
+                          EmulatorConfig config, Clock clock, JsonataEvaluator jsonata, Sleeper sleeper) {
         this.sqsService = sqsService;
+        this.snsService = snsService;
         this.lambdaService = lambdaService;
         this.baseUrl = config.baseUrl();
         this.clock = clock;
         this.sleeper = sleeper;
+        this.expressions = new EventExpressions(jsonata);
     }
 
     /**
-     * Splits the events one publish matched to the subscriber, in sequence order, into the batches to send. Nothing
-     * is sent here. The caller makes the first attempt of a queue's batches on the publishing thread, and queues a
-     * function's batches to invoke in order, so a slow function holds up neither the publisher nor the bus.
+     * Makes the batches to send for the events one publish matched to the subscriber, in sequence order. Nothing is
+     * sent here. The caller makes the first attempt of a queue's batches on the publishing thread, and queues a topic's
+     * or a function's batches to send in order, so a slow one holds up neither the publisher nor the bus.
+     * A FIFO subscriber gets one waiting batch, because its events are evaluated when their turn comes. So do a topic
+     * and a function with a {@code JSONATA} transformer, because their expressions do not run on the publishing thread.
      */
     List<Batch> deliver(SubscriberV2 subscriber, List<PublishedEvent> events) {
-        if (AwsArnUtils.isArnFor(JsonNodes.asText(subscriber.getInvokeConfiguration().path("TargetArn")), "lambda")) {
-            return lambdaBatches(subscriber, events);
+        TargetType type = TargetType.of(subscriber);
+        if (isOrdered(subscriber) || type == TargetType.TOPIC
+                || type == TargetType.FUNCTION && "JSONATA".equals(transformerType(subscriber))) {
+            return List.of(waiting(subscriber, events));
         }
+        return split(subscriber, events);
+    }
+
+    /**
+     * Evaluates the events into batches. An event whose transformation failed is a batch of its own that holds the
+     * failure. An UNORDERED subscriber's other events stay together and the failed batches come last. A FIFO
+     * subscriber gets its first batch only, and the events after it as a waiting batch. AWS does not count the message
+     * attributes in the size here.
+     */
+    List<Batch> split(SubscriberV2 subscriber, List<PublishedEvent> events) {
         int maxBatchSize = maxBatchSize(subscriber);
-        List<Batch> batches = new ArrayList<>();
-        for (int from = 0; from < events.size(); from += maxBatchSize) {
-            List<PublishedEvent> published = new ArrayList<>(
-                    events.subList(from, Math.min(events.size(), from + maxBatchSize)));
-            batches.add(new QueueBatch(subscriber, published, null));
+        long maxBytes = TargetType.of(subscriber).maxBatchBytes();
+        boolean ordered = isOrdered(subscriber);
+        List<List<Entry>> groups = new ArrayList<>();
+        List<List<Entry>> failed = new ArrayList<>();
+        List<Entry> current = null;
+        long bytes = 0;
+        int next = 0;
+        while (next < events.size()) {
+            boolean full = current == null || current.size() >= maxBatchSize;
+            if (ordered && next > 0 && full) {
+                break;
+            }
+            Entry entry = transform(subscriber, events.get(next));
+            full = full || bytes + entry.size() > maxBytes;
+            if (ordered && next > 0 && (full || entry.body() == null)) {
+                break;
+            }
+            next++;
+            if (entry.body() == null) {
+                failed.add(List.of(entry));
+                continue;
+            }
+            if (full) {
+                current = new ArrayList<>();
+                groups.add(current);
+                bytes = 0;
+            }
+            current.add(entry);
+            bytes += entry.size();
         }
+        groups.addAll(failed);
+        List<Batch> batches = new ArrayList<>();
+        groups.forEach(entries -> batches.add(batch(subscriber, entries)));
+        if (next < events.size()) {
+            batches.add(waiting(subscriber, events.subList(next, events.size())));
+        }
+        batches.replaceAll(this::withParameters);
         return batches;
+    }
+
+    private static Batch waiting(SubscriberV2 subscriber, List<PublishedEvent> events) {
+        return isFunction(subscriber)
+                ? new LambdaBatch(subscriber, events, null, maxBatchSize(subscriber) == 1, null, null)
+                : new MessageBatch(subscriber, events, null, null, null);
+    }
+
+    /** The batch of the evaluated entries. When several failed, it holds the last failure. */
+    private static Batch batch(SubscriberV2 subscriber, List<Entry> entries) {
+        List<PublishedEvent> events = entries.stream().map(Entry::event).toList();
+        Failure failure = null;
+        for (Entry entry : entries) {
+            if (entry.failure() != null) {
+                failure = entry.failure();
+            }
+        }
+        if (!isFunction(subscriber)) {
+            return new MessageBatch(subscriber, events, entries, failure, null);
+        }
+        List<String> elements = failure == null ? entries.stream().map(Entry::body).toList() : List.of();
+        return new LambdaBatch(subscriber, events, elements, maxBatchSize(subscriber) == 1, failure, null);
+    }
+
+    private static boolean isFunction(SubscriberV2 subscriber) {
+        return TargetType.of(subscriber) == TargetType.FUNCTION;
+    }
+
+    private static boolean isOrdered(SubscriberV2 subscriber) {
+        return "FIFO".equals(subscriber.getType());
     }
 
     private static int maxBatchSize(SubscriberV2 subscriber) {
@@ -145,65 +292,68 @@ public class EventBridgeV2Delivery {
                 : JsonNodes.asInt(subscriber.getBatchConfiguration().path("MaxBatchSize"), DEFAULT_MAX_BATCH_SIZE);
     }
 
-    private List<Batch> lambdaBatches(SubscriberV2 subscriber, List<PublishedEvent> events) {
-        JsonNode parameters = subscriber.getInvokeConfiguration().path("LambdaParameters");
-        int maxBatchSize = maxBatchSize(subscriber);
-        boolean withMetadata = withMetadata(subscriber);
-        List<Batch> batches = new ArrayList<>();
-        LambdaBatch current = null;
-        for (PublishedEvent event : events) {
-            String qualifier;
-            String durableExecutionName;
-            try {
-                qualifier = parameter(parameters, "LambdaParameters", "Qualifier", event);
-                durableExecutionName = parameter(parameters, "LambdaParameters", "DurableExecutionName", event);
-            } catch (IllegalArgumentException e) {
-                LOG.warnv("EventBridge V2 subscriber {0} failed to deliver an event to {1}: {2}", subscriber.getArn(),
-                        JsonNodes.asText(subscriber.getInvokeConfiguration().path("TargetArn")), e.getMessage());
-                continue;
-            }
-            if (current == null || current.events().size() >= maxBatchSize
-                    || !Objects.equals(current.qualifier(), qualifier)
-                    || !Objects.equals(current.durableExecutionName(), durableExecutionName)) {
-                current = new LambdaBatch(subscriber, qualifier, durableExecutionName,
-                        JsonNodeFactory.instance.arrayNode(), maxBatchSize == 1, new ArrayList<>());
-                batches.add(current);
-            }
-            current.events().add(withMetadata ? event.withMetadata() : event.data());
-            current.published().add(event);
-        }
-        return batches;
+    /** The text an event adds to a function's payload. A string a {@code JSONATA} expression gives is not quoted. */
+    private String element(SubscriberV2 subscriber, PublishedEvent event) {
+        JsonNode transformer = subscriber.getTransformer();
+        return switch (transformerType(subscriber)) {
+            case "JSONATA" -> expressions.transform(jsonataExpression(transformer), event.withMetadata(),
+                    clock.instant());
+            case "WITH_METADATA" -> event.withMetadata().toString();
+            default -> event.rawElement().toString();
+        };
     }
 
     /**
      * Delivers the batch from a background worker. A failure is retried and then dead-lettered. A FIFO subscriber's
      * retries wait on the calling thread, so its later batches wait too. An UNORDERED subscriber's retries run on
-     * their own thread. A queue batch that already failed its first attempt goes straight to its retries. A retry
-     * ends without sending or dead-lettering once {@code scope}, the subscriber's queue, is closed.
+     * their own thread. A batch that already holds a failure goes straight to its retries. A waiting batch is split
+     * here, and the parts are delivered in order. A retry ends without sending or dead-lettering once {@code scope},
+     * the subscriber's queue, is closed.
      */
     void invoke(Batch batch, OrderedQueue<?> scope) {
-        Failure failure = batch instanceof QueueBatch queued && queued.failure() != null ? queued.failure()
-                : attempt(batch);
-        if (failure == null) {
-            return;
-        }
-        if ("FIFO".equals(batch.subscriber().getType())) {
-            retry(batch, scope, failure);
-        } else {
-            retryInBackground(batch, scope, failure);
+        invoke(List.of(batch), 0, scope);
+    }
+
+    private void invoke(List<Batch> batches, int retries, OrderedQueue<?> scope) {
+        Deque<Batch> pending = new ArrayDeque<>(batches);
+        while (!pending.isEmpty() && !scope.isClosed()) {
+            Batch batch = pending.poll();
+            if (batch.waiting()) {
+                pending.addAll(split(batch.subscriber(), batch.published()));
+                continue;
+            }
+            Instant firstAttempt = batch.firstAttempt() == null ? clock.instant() : batch.firstAttempt();
+            Failure failure = attempt(batch);
+            if (failure == null) {
+                continue;
+            }
+            if (isOrdered(batch.subscriber())) {
+                retry(batch, scope, failure, retries, firstAttempt);
+            } else {
+                retryInBackground(batch, scope, failure, retries);
+            }
         }
     }
 
     /** Retries the batch on its own thread after the attempt that failed with {@code failure}. */
     void retryInBackground(Batch batch, OrderedQueue<?> scope, Failure failure) {
-        Thread.ofVirtual().name("eventbridgev2-retry").start(() -> retry(batch, scope, failure));
+        retryInBackground(batch, scope, failure, 0);
     }
 
-    /** Makes one attempt to deliver the batch on the calling thread and returns its failure, or null. */
+    private void retryInBackground(Batch batch, OrderedQueue<?> scope, Failure failure, int retries) {
+        Instant ageStart = ingestionTime(batch, clock.instant());
+        Thread.ofVirtual().name("eventbridgev2-retry").start(() -> retry(batch, scope, failure, retries, ageStart));
+    }
+
+    /** The failure the batch already holds, or else the result of one attempt to send it on the calling thread. */
     Failure attempt(Batch batch) {
+        return batch.failure() != null ? batch.failure() : send(batch);
+    }
+
+    private Failure send(Batch batch) {
         return switch (batch) {
             case LambdaBatch lambda -> attemptLambda(lambda);
-            case QueueBatch queued -> attemptQueue(queued);
+            case MessageBatch messages -> attemptMessages(messages);
         };
     }
 
@@ -213,76 +363,140 @@ public class EventBridgeV2Delivery {
         String functionArn = JsonNodes.asText(configuration.path("TargetArn"));
         InvocationType type = "EVENT".equals(JsonNodes.asText(configuration.path("LambdaParameters").path("InvocationType")))
                 ? InvocationType.Event : InvocationType.RequestResponse;
+        String qualifier;
+        String durableExecutionName;
+        try {
+            ArrayNode events = JsonNodeFactory.instance.arrayNode();
+            batch.published().forEach(event -> events.add(event.withMetadata()));
+            Instant now = clock.instant();
+            JsonNode parameters = configuration.path("LambdaParameters");
+            durableExecutionName = expressions.parameter(text(parameters, "DurableExecutionName"), events, now);
+            // TenantId and InvocationTimeoutSeconds are not applied, but one that fails fails the batch.
+            expressions.parameter(text(parameters, "TenantId"), events, now);
+            qualifier = expressions.parameter(text(parameters, "Qualifier"), events, now);
+            expressions.parameter(text(parameters, "InvocationTimeoutSeconds"), events, now);
+        } catch (DeliveryFailureException e) {
+            return e.failure();
+        }
+        byte[] payload = batch.payload().getBytes(StandardCharsets.UTF_8);
+        if ("JSONATA".equals(transformerType(subscriber)) && payload.length > 0) {
+            try {
+                if (PAYLOAD_READER.readTree(payload).isMissingNode()) {
+                    return new Failure("CUSTOMER_VALIDATION", "Could not parse request body into json: Could not "
+                            + "parse payload into json: No payload content found", UUID.randomUUID().toString());
+                }
+            } catch (JacksonException e) {
+                return new Failure("CUSTOMER_VALIDATION", "Could not parse request body into json: Could not parse "
+                        + "payload into json: " + e.getOriginalMessage() + "\n at [Source: REDACTED "
+                        + "(`StreamReadFeature.INCLUDE_SOURCE_IN_LOCATION` disabled); line: "
+                        + e.getLocation().getLineNr() + ", column: " + e.getLocation().getColumnNr() + "]",
+                        UUID.randomUUID().toString());
+            }
+        }
         try {
             AwsArnUtils.Arn arn = AwsArnUtils.parse(functionArn);
-            byte[] payload = batch.payload().toString().getBytes(StandardCharsets.UTF_8);
             InvokeResult result = RequestScopes.callAs(arn.accountId(), arn.region(), () -> lambdaService.invoke(
-                    arn.region(), functionArn, batch.qualifier(), payload, type, null, batch.durableExecutionName()));
+                    arn.region(), functionArn, qualifier, payload, type, null, durableExecutionName));
             if (type == InvocationType.RequestResponse && result != null && result.getFunctionError() != null) {
                 LOG.warnv("EventBridge V2 subscriber {0} invoked {1} and the function failed: {2}",
                         subscriber.getArn(), functionArn, result.getFunctionError());
                 return new Failure(COMPUTE_EXECUTION_ERROR, COMPUTE_EXECUTION_ERROR_MESSAGE, null);
             }
             LOG.debugv("EventBridge V2 subscriber {0} invoked {1} with {2} events", subscriber.getArn(),
-                    functionArn, batch.events().size());
+                    functionArn, batch.published().size());
             return null;
         } catch (RuntimeException e) {
             LOG.warnv("EventBridge V2 subscriber {0} failed to invoke {1}: {2}", subscriber.getArn(), functionArn,
                     e.getMessage());
             if (e instanceof AwsException aws && "ResourceNotFoundException".equals(aws.getErrorCode())) {
                 String requestId = UUID.randomUUID().toString();
-                return new Failure("RESOURCE_NOT_FOUND", "Function not found: " + qualifiedArn(batch, functionArn)
-                        + " (Service: Lambda, Status Code: 404, Request ID: " + requestId
-                        + ") (SDK Attempt Count: 1)", requestId);
+                return new Failure("RESOURCE_NOT_FOUND", "Function not found: "
+                        + qualifiedArn(functionArn, qualifier) + " (Service: Lambda, Status Code: 404, Request ID: "
+                        + requestId + ") (SDK Attempt Count: 1)", requestId);
             }
             return new Failure(COMPUTE_EXECUTION_ERROR, COMPUTE_EXECUTION_ERROR_MESSAGE, null);
         }
     }
 
-    private static String qualifiedArn(LambdaBatch batch, String functionArn) {
+    private static String text(JsonNode parameters, String name) {
+        JsonNode value = parameters.get(name);
+        return value == null || value.isNull() ? null : JsonNodes.asText(value);
+    }
+
+    private static String qualifiedArn(String functionArn, String qualifier) {
         String resource = AwsArnUtils.parse(functionArn).resource();
         if (resource.indexOf(':', resource.indexOf(':') + 1) >= 0) {
             return functionArn;
         }
-        return functionArn + ":" + (batch.qualifier() == null ? "$LATEST" : batch.qualifier());
+        return functionArn + ":" + (qualifier == null ? "$LATEST" : qualifier);
     }
 
-    private void retry(Batch batch, OrderedQueue<?> scope, Failure lastFailure) {
+    /**
+     * Retries the batch after the {@code made} retries so far. Each retry evaluates the transformer and the parameters
+     * again after the wait.
+     */
+    private void retry(Batch batch, OrderedQueue<?> scope, Failure lastFailure, int made, Instant ageStart) {
         SubscriberV2 subscriber = batch.subscriber();
+        List<PublishedEvent> events = batch.published();
+        int[] retries = new int[events.size()];
+        Arrays.fill(retries, made);
+        int first = 0;
+        Batch sent = batch;
         Failure failure = lastFailure;
-        int retries = 0;
         while (true) {
-            Duration delay = retryDelay(retries + 1);
-            String condition = exhaustedCondition(batch, retries, delay);
-            if (condition != null) {
-                deadLetter(batch, scope, failure, condition, retries);
-                return;
+            if (failure != null) {
+                Duration delay = retryDelay(retries[first] + 1);
+                String condition = exhaustedCondition(subscriber, retries[first], delay, ageStart);
+                if (condition == null) {
+                    boolean cancelled;
+                    try {
+                        cancelled = sleeper.sleep(delay, scope);
+                    } catch (InterruptedException e) {
+                        Thread.currentThread().interrupt();
+                        LOG.warnv("EventBridge V2 subscriber {0} stopped retrying after {1} retries: interrupted",
+                                subscriber.getArn(), retries[first]);
+                        return;
+                    }
+                    if (cancelled || scope.isClosed()) {
+                        LOG.debugv("EventBridge V2 subscriber {0} dropped a pending retry: the subscriber is gone",
+                                subscriber.getArn());
+                        return;
+                    }
+                    condition = exhaustedCondition(subscriber, retries[first], Duration.ZERO, ageStart);
+                }
+                if (condition != null) {
+                    deadLetter(sent, scope, failure, condition, retries[first]);
+                    failure = null;
+                }
             }
-            boolean cancelled;
-            try {
-                cancelled = sleeper.sleep(delay, scope);
-            } catch (InterruptedException e) {
-                Thread.currentThread().interrupt();
-                LOG.warnv("EventBridge V2 subscriber {0} stopped retrying after {1} retries: interrupted",
-                        subscriber.getArn(), retries);
-                return;
-            }
-            if (cancelled || scope.isClosed()) {
-                LOG.debugv("EventBridge V2 subscriber {0} dropped a pending retry: the subscriber is gone",
-                        subscriber.getArn());
-                return;
-            }
-            String lateCondition = exhaustedCondition(batch, retries, Duration.ZERO);
-            if (lateCondition != null) {
-                deadLetter(batch, scope, failure, lateCondition, retries);
-                return;
-            }
-            retries++;
-            failure = attempt(batch);
             if (failure == null) {
+                first += sent.published().size();
+                if (first == events.size()) {
+                    return;
+                }
+            }
+            int retry = retries[first] + 1;
+            List<Batch> parts = split(subscriber, events.subList(first, events.size()));
+            if (scope.isClosed()) {
                 return;
             }
+            if (!isOrdered(subscriber) && parts.size() > 1) {
+                invoke(parts, retry, scope);
+                return;
+            }
+            sent = parts.getFirst();
+            Arrays.fill(retries, first, first + sent.published().size(), retry);
+            failure = attempt(sent);
         }
+    }
+
+    /** Evaluates the parameters of a message batch that is only transformed. Any other batch stays as it is. */
+    private Batch withParameters(Batch batch) {
+        if (!(batch instanceof MessageBatch messages) || messages.waiting()) {
+            return batch;
+        }
+        return batch(messages.subscriber(), messages.entries().stream()
+                .map(entry -> withParameters(messages.subscriber(), entry)).toList());
     }
 
     // AWS waits about 0.5 s before the first retry and four times longer before each later one.
@@ -290,8 +504,8 @@ public class EventBridgeV2Delivery {
         return Duration.ofMillis(500L << (2 * Math.min(retry - 1, MAX_BACKOFF_EXPONENT)));
     }
 
-    private String exhaustedCondition(Batch batch, int retries, Duration nextDelay) {
-        JsonNode policy = batch.subscriber().getRetryPolicy();
+    private String exhaustedCondition(SubscriberV2 subscriber, int retries, Duration nextDelay, Instant ageStart) {
+        JsonNode policy = subscriber.getRetryPolicy();
         int maxRetryAttempts = policy == null ? DEFAULT_MAX_RETRY_ATTEMPTS
                 : JsonNodes.asInt(policy.path("MaxRetryAttempts"), DEFAULT_MAX_RETRY_ATTEMPTS);
         if (retries >= maxRetryAttempts) {
@@ -300,7 +514,7 @@ public class EventBridgeV2Delivery {
         long maxEventAgeSeconds = policy == null ? DEFAULT_MAX_EVENT_AGE_SECONDS
                 : JsonNodes.asLong(policy.path("MaxEventAgeInSeconds"), DEFAULT_MAX_EVENT_AGE_SECONDS);
         Instant now = clock.instant();
-        Instant deadline = ingestionTime(batch, now).plusSeconds(maxEventAgeSeconds);
+        Instant deadline = ageStart.plusSeconds(maxEventAgeSeconds);
         return now.plus(nextDelay).isAfter(deadline) ? "MaximumEventAgeInSeconds" : null;
     }
 
@@ -406,55 +620,111 @@ public class EventBridgeV2Delivery {
         }
     }
 
-    private Failure attemptQueue(QueueBatch batch) {
+    private Failure attemptMessages(MessageBatch batch) {
         SubscriberV2 subscriber = batch.subscriber();
-        String queueArn = JsonNodes.asText(subscriber.getInvokeConfiguration().path("TargetArn"));
+        String targetArn = JsonNodes.asText(subscriber.getInvokeConfiguration().path("TargetArn"));
+        boolean topic = TargetType.of(subscriber) == TargetType.TOPIC;
         Failure failure;
         try {
-            List<QueueEntry> entries = queueEntries(batch);
-            AwsArnUtils.Arn queue = AwsArnUtils.parse(queueArn);
-            String queueUrl = AwsArnUtils.arnToQueueUrl(queueArn, baseUrl);
-            failure = RequestScopes.callAs(queue.accountId(), queue.region(),
-                    () -> sendEntries(entries, queue, queueUrl));
-        } catch (InvalidParameterException e) {
-            failure = new Failure("CUSTOMER_VALIDATION", e.getMessage(), null);
+            requireBase64BinaryValues(batch.entries());
+            AwsArnUtils.Arn target = AwsArnUtils.parse(targetArn);
+            failure = RequestScopes.callAs(target.accountId(), target.region(), () -> topic
+                    ? sendToTopic(batch.entries(), targetArn, target.region())
+                    : sendToQueue(batch.entries(), target, AwsArnUtils.arnToQueueUrl(targetArn, baseUrl)));
+        } catch (DeliveryFailureException e) {
+            failure = e.failure();
         } catch (RuntimeException e) {
-            LOG.warnv(e, "EventBridge V2 subscriber {0} failed to send a batch to {1}", subscriber.getArn(), queueArn);
+            LOG.warnv(e, "EventBridge V2 subscriber {0} failed to send a batch to {1}", subscriber.getArn(),
+                    targetArn);
             failure = new Failure(COMPUTE_EXECUTION_ERROR, COMPUTE_EXECUTION_ERROR_MESSAGE, null);
         }
         if (failure != null) {
             LOG.warnv("EventBridge V2 subscriber {0} failed to deliver a batch to {1}: error {2}",
-                    subscriber.getArn(), queueArn, failure.errorCode());
+                    subscriber.getArn(), targetArn, failure.errorCode());
         } else {
             LOG.debugv("EventBridge V2 subscriber {0} delivered {1} events to {2}", subscriber.getArn(),
-                    batch.published().size(), queueArn);
+                    batch.published().size(), targetArn);
         }
         return failure;
     }
 
-    private List<QueueEntry> queueEntries(QueueBatch batch) {
-        SubscriberV2 subscriber = batch.subscriber();
-        JsonNode parameters = subscriber.getInvokeConfiguration().path("SqsParameters");
-        List<QueueEntry> entries = new ArrayList<>();
-        for (PublishedEvent event : batch.published()) {
-            String delay = optionalParameter(parameters, "DelaySeconds", event);
-            entries.add(new QueueEntry(body(subscriber, event), delay == null ? null : delaySeconds(delay),
-                    optionalParameter(parameters, "MessageGroupId", event),
-                    optionalParameter(parameters, "MessageDeduplicationId", event),
-                    queueAttributes(parameters.path("MessageAttributes"), event)));
+    private Entry transform(SubscriberV2 subscriber, PublishedEvent event) {
+        try {
+            return new Entry(event, isFunction(subscriber) ? element(subscriber, event)
+                    : transformedBody(subscriber, event), null, null);
+        } catch (DeliveryFailureException e) {
+            return new Entry(event, null, null, e.failure());
         }
-        return entries;
+    }
+
+    private Entry withParameters(SubscriberV2 subscriber, Entry entry) {
+        if (entry.body() == null) {
+            return entry;
+        }
+        try {
+            return new Entry(entry.event(), entry.body(), messageParameters(subscriber, entry.event()), null);
+        } catch (DeliveryFailureException e) {
+            return new Entry(entry.event(), entry.body(), null, e.failure());
+        }
+    }
+
+    private String transformedBody(SubscriberV2 subscriber, PublishedEvent event) {
+        if ("JSONATA".equals(transformerType(subscriber))) {
+            return expressions.transform(jsonataExpression(subscriber.getTransformer()), event.withMetadata(),
+                    clock.instant());
+        }
+        return body(subscriber, event);
+    }
+
+    private MessageParameters messageParameters(SubscriberV2 subscriber, PublishedEvent event) {
+        TargetType type = TargetType.of(subscriber);
+        String block = type.parametersBlock();
+        JsonNode parameters = subscriber.getInvokeConfiguration().path(block);
+        Instant now = clock.instant();
+        JsonNode events = event.withMetadata();
+        if (type == TargetType.TOPIC) {
+            String groupId = expressions.parameter(text(parameters, "MessageGroupId"), events, now);
+            String deduplicationId = expressions.parameter(text(parameters, "MessageDeduplicationId"), events, now);
+            String subject = expressions.parameter(text(parameters, "Subject"), events, now);
+            String messageStructure = expressions.parameter(text(parameters, "MessageStructure"), events, now);
+            List<MessageAttribute> attributes = messageAttributes(block, parameters.path("MessageAttributes"), events,
+                    now);
+            return new MessageParameters(attributes, null, groupId, deduplicationId, subject, messageStructure);
+        }
+        List<MessageAttribute> attributes = messageAttributes(block, parameters.path("MessageAttributes"), events, now);
+        String delay = expressions.parameter(text(parameters, "DelaySeconds"), events, now);
+        String groupId = expressions.parameter(text(parameters, "MessageGroupId"), events, now);
+        String deduplicationId = expressions.parameter(text(parameters, "MessageDeduplicationId"), events, now);
+        return new MessageParameters(attributes, delay == null ? null : delaySeconds(delay), groupId, deduplicationId,
+                null, null);
+    }
+
+    private static void requireBase64BinaryValues(List<Entry> entries) {
+        for (Entry entry : entries) {
+            for (MessageAttribute attribute : entry.parameters().attributes()) {
+                if (attribute.binaryValue() == null) {
+                    continue;
+                }
+                try {
+                    Base64.getDecoder().decode(attribute.binaryValue());
+                } catch (IllegalArgumentException e) {
+                    throw customerValidation("Message attribute '" + attribute.name()
+                            + "' binaryValue is not valid base64");
+                }
+            }
+        }
     }
 
     private static int delaySeconds(String value) {
         try {
             return Integer.parseInt(value);
         } catch (NumberFormatException e) {
-            throw new InvalidParameterException("delaySeconds must be a valid integer, got: " + value, e);
+            throw new DeliveryFailureException(new Failure("CUSTOMER_VALIDATION",
+                    "delaySeconds must be a valid integer, got: " + value, null));
         }
     }
 
-    private Failure sendEntries(List<QueueEntry> entries, AwsArnUtils.Arn queue, String queueUrl) {
+    private Failure sendToQueue(List<Entry> entries, AwsArnUtils.Arn queue, String queueUrl) {
         try {
             checkRequest(entries, queue, queueUrl);
         } catch (AwsException e) {
@@ -466,15 +736,20 @@ public class EventBridgeV2Delivery {
             return new Failure("CUSTOMER_VALIDATION", e.getMessage(), UUID.randomUUID().toString());
         }
         Set<String> refused = new LinkedHashSet<>();
-        for (QueueEntry entry : entries) {
+        for (Entry entry : entries) {
+            if (entry.body().isEmpty()) {
+                refused.add("EmptyValue");
+                continue;
+            }
             try {
                 Map<String, MessageAttributeValue> attributes = new LinkedHashMap<>();
-                for (QueueAttribute attribute : entry.attributes()) {
+                for (MessageAttribute attribute : entry.parameters().attributes()) {
                     attributes.put(attribute.name(), SqsService.messageAttributeValue(attribute.name(),
                             attribute.dataType(), attribute.stringValue(), attribute.binaryValue()));
                 }
-                sqsService.sendMessage(queueUrl, entry.body(), entry.delaySeconds(), entry.groupId(),
-                        entry.deduplicationId(), attributes.isEmpty() ? null : attributes, queue.region());
+                MessageParameters parameters = entry.parameters();
+                sqsService.sendMessage(queueUrl, entry.body(), parameters.delaySeconds(), parameters.groupId(),
+                        parameters.deduplicationId(), attributes.isEmpty() ? null : attributes, queue.region());
             } catch (AwsException e) {
                 refused.add(e.getErrorCode());
             } catch (RuntimeException e) {
@@ -482,28 +757,78 @@ public class EventBridgeV2Delivery {
                 refused.add("InternalFailure");
             }
         }
-        if (refused.isEmpty()) {
+        return partialBatchFailure(refused);
+    }
+
+    private static Failure partialBatchFailure(Set<String> refusedCodes) {
+        if (refusedCodes.isEmpty()) {
             return null;
         }
         return new Failure("PARTIAL_BATCH_FAILURE", "The target rejected one or more batch entries. "
-                + "Target error codes: " + String.join(", ", refused) + ".", null);
+                + "Target error codes: " + String.join(", ", refusedCodes) + ".", null);
     }
 
-    private void checkRequest(List<QueueEntry> entries, AwsArnUtils.Arn queue, String queueUrl) {
+    private Failure sendToTopic(List<Entry> entries, String topicArn, String region) {
+        String requestId = UUID.randomUUID().toString();
+        List<String> missingDataTypes = new ArrayList<>();
+        List<Map<String, Object>> publishEntries = new ArrayList<>();
+        for (int position = 0; position < entries.size(); position++) {
+            Entry entry = entries.get(position);
+            MessageParameters parameters = entry.parameters();
+            Map<String, MessageAttributeValue> attributes = new LinkedHashMap<>();
+            for (MessageAttribute attribute : parameters.attributes()) {
+                if (attribute.dataType() == null) {
+                    missingDataTypes.add(SmithyValidationErrors.notNull("publishBatchRequestEntries."
+                            + (position + 1) + ".member.messageAttributes." + attribute.name()
+                            + ".member.dataType"));
+                    continue;
+                }
+                attributes.put(attribute.name(), attribute.binaryValue() == null
+                        ? new MessageAttributeValue(attribute.stringValue(), attribute.dataType())
+                        : new MessageAttributeValue(Base64.getDecoder().decode(attribute.binaryValue()),
+                                attribute.dataType()));
+            }
+            Map<String, Object> publishEntry = new LinkedHashMap<>();
+            publishEntry.put("Id", String.valueOf(position));
+            publishEntry.put("Message", entry.body());
+            publishEntry.put("Subject", parameters.subject());
+            publishEntry.put("MessageStructure", parameters.messageStructure());
+            publishEntry.put("MessageGroupId", parameters.groupId());
+            publishEntry.put("MessageDeduplicationId", parameters.deduplicationId());
+            publishEntry.put("MessageAttributes", attributes);
+            publishEntries.add(publishEntry);
+        }
+        if (!missingDataTypes.isEmpty()) {
+            return new Failure("CUSTOMER_VALIDATION", SmithyValidationErrors.message(missingDataTypes), requestId);
+        }
+        SnsService.BatchPublishResult result;
+        try {
+            result = snsService.publishBatch(topicArn, publishEntries, region);
+        } catch (AwsException e) {
+            if ("NotFound".equals(e.getErrorCode())) {
+                return new Failure("RESOURCE_NOT_FOUND", "Topic does not exist (Service: Sns, Status Code: 404, "
+                        + "Request ID: " + requestId + ") (SDK Attempt Count: 1)", requestId);
+            }
+            return new Failure("CUSTOMER_VALIDATION", e.getMessage(), requestId);
+        }
+        Set<String> refused = new LinkedHashSet<>();
+        for (String[] failed : result.failed()) {
+            refused.add(failed[1]);
+        }
+        return partialBatchFailure(refused);
+    }
+
+    private void checkRequest(List<Entry> entries, AwsArnUtils.Arn queue, String queueUrl) {
         int totalSize = 0;
         List<Integer> delays = new ArrayList<>();
-        for (QueueEntry entry : entries) {
-            totalSize += SqsService.computeMessageSize(entry.body(), null);
-            for (QueueAttribute attribute : entry.attributes()) {
-                totalSize += SqsService.messageAttributeSize(attribute.name(), attribute.dataType(),
-                        attribute.stringValue(), attribute.binaryValue());
-            }
-            delays.add(entry.delaySeconds());
+        for (Entry entry : entries) {
+            totalSize += entry.size();
+            delays.add(entry.parameters().delaySeconds());
         }
         sqsService.validateBatchPayloadSize(queueUrl, queue.region(), totalSize);
         sqsService.validateBatchDelaySeconds(queueUrl, queue.region(), delays);
         if (queue.resource().endsWith(".fifo") && entries.stream()
-                .anyMatch(entry -> entry.groupId() == null || entry.groupId().isEmpty())) {
+                .anyMatch(entry -> entry.parameters().groupId() == null || entry.parameters().groupId().isEmpty())) {
             throw new AwsException("MissingParameter", "The request must contain the parameter MessageGroupId.", 400);
         }
     }
@@ -520,49 +845,46 @@ public class EventBridgeV2Delivery {
     }
 
     private static boolean withMetadata(SubscriberV2 subscriber) {
+        return "WITH_METADATA".equals(transformerType(subscriber));
+    }
+
+    private static String transformerType(SubscriberV2 subscriber) {
         JsonNode transformer = subscriber.getTransformer();
-        return transformer != null && "WITH_METADATA".equals(JsonNodes.asText(transformer.path("Type"), "RAW"));
+        return transformer == null ? "RAW" : JsonNodes.asText(transformer.path("Type"), "RAW");
     }
 
-    private static String parameter(JsonNode parameters, String block, String name, PublishedEvent event) {
-        JsonNode value = parameters.get(name);
-        if (value == null || value.isNull()) {
-            return null;
-        }
-        return resolve(JsonNodes.asText(value), block + "." + name, event);
+    private static String jsonataExpression(JsonNode transformer) {
+        return JsonNodes.asText(transformer.path("JsonataConfiguration").path("Expression"));
     }
 
-    private static String optionalParameter(JsonNode parameters, String name, PublishedEvent event) {
-        JsonNode value = parameters.get(name);
-        if (value == null || value.isNull()) {
-            return null;
-        }
-        return EventExpressions.resolve(JsonNodes.asText(value), event).orElse(null);
-    }
-
-    private static List<QueueAttribute> queueAttributes(JsonNode attributes, PublishedEvent event) {
-        Map<String, QueueAttribute> resolved = new LinkedHashMap<>();
+    private List<MessageAttribute> messageAttributes(String block, JsonNode attributes, JsonNode events,
+                                                     Instant now) {
+        Map<String, MessageAttribute> resolved = new LinkedHashMap<>();
         for (Map.Entry<String, JsonNode> attribute : attributes.properties()) {
-            String name = EventExpressions.resolve(attribute.getKey(), event).orElse(null);
+            String name = expressions.parameter(attribute.getKey(), events, now);
             if (name == null) {
-                continue;
+                throw customerValidation(block + ".MessageAttributes name resolved to null");
             }
             JsonNode value = attribute.getValue();
-            String dataType = JsonNodes.asText(value.path("DataType"), "String");
+            String dataType = JsonNodes.asText(value.path("DataType"), null);
+            MessageAttribute resolvedAttribute;
             if (value.hasNonNull("BinaryValue")) {
-                resolved.put(name, new QueueAttribute(name, dataType, null, JsonNodes.asText(value.get("BinaryValue"))));
+                resolvedAttribute = new MessageAttribute(name, dataType, null,
+                        JsonNodes.asText(value.get("BinaryValue")));
             } else {
-                String stringValue = EventExpressions.resolve(JsonNodes.asText(value.path("StringValue"), ""), event)
-                        .orElse("");
-                resolved.put(name, new QueueAttribute(name, dataType, stringValue, null));
+                String stringValue = expressions.parameter(JsonNodes.asText(value.path("StringValue"), ""), events,
+                        now);
+                resolvedAttribute = new MessageAttribute(name, dataType, stringValue == null ? "" : stringValue, null);
+            }
+            if (resolved.put(name, resolvedAttribute) != null) {
+                throw customerValidation(block + ".MessageAttributes contains multiple names that resolve to \""
+                        + name + "\"");
             }
         }
         return new ArrayList<>(resolved.values());
     }
 
-    private static String resolve(String value, String parameter, PublishedEvent event) {
-        Optional<String> resolved = EventExpressions.resolve(value, event);
-        return resolved.orElseThrow(() -> new IllegalArgumentException(
-                parameter + " expression " + value + " produced no value"));
+    private static DeliveryFailureException customerValidation(String message) {
+        return new DeliveryFailureException(new Failure("CUSTOMER_VALIDATION", message, null));
     }
 }

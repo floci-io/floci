@@ -2,7 +2,6 @@ package io.floci.aws.services.sns;
 
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.RegionResolver;
-import io.floci.aws.core.storage.InMemoryStorage;
 import io.floci.aws.services.sns.model.PlatformApplication;
 import io.floci.aws.services.sns.model.PlatformEndpoint;
 import io.floci.aws.services.sns.model.PushNotification;
@@ -10,6 +9,7 @@ import io.floci.aws.services.sqs.SqsService;
 import io.floci.aws.services.sqs.SqsServiceFactory;
 import io.floci.aws.services.sqs.model.Message;
 import io.floci.aws.testing.ParallelLocks;
+import io.floci.core.storage.InMemoryStorage;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.parallel.ResourceAccessMode;

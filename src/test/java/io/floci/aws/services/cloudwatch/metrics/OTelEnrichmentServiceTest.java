@@ -209,6 +209,53 @@ class OTelEnrichmentServiceTest {
     }
 
     @Test
+    void aListNamingOneNamespaceTwiceIsRefusedButANamespaceInBothListsIsNot() {
+        AwsException included = assertThrows(AwsException.class, () -> service.start(REGION,
+                List.of(filter("AWS/SQS", "NumberOfMessagesSent"), filter("AWS/SQS", "NumberOfMessagesReceived")),
+                null, null));
+        assertEquals("ValidationError", included.getErrorCode());
+        assertEquals(400, included.getHttpStatus());
+        assertEquals("The service enforces a combined cap of 100 selectors across IncludeFilters and ExcludeFilters, "
+                + "and rejects more than one selector for the same namespace within a direction.",
+                included.getMessage());
+        assertTrue(service.get(REGION).isEmpty(), "a refused start starts nothing");
+
+        service.start(REGION, List.of(filter("AWS/SQS")), List.of(filter("AWS/SQS", "ApproximateAgeOfOldestMessage")),
+                null);
+        AwsException excluded = assertThrows(AwsException.class, () -> service.update(REGION, null,
+                List.of(filter("AWS/EC2"), filter("AWS/EC2", "CPUUtilization")), null));
+        assertEquals(OTelEnrichmentService.ONE_SELECTOR_PER_NAMESPACE, excluded.getMessage());
+        assertEquals(List.of("AWS/SQS"), namespaces(service.get(REGION).orElseThrow().excludeFilters()),
+                "a refused update changes nothing");
+
+        assertEquals(List.of("AWS/SQS", "aws/sqs"), namespaces(service.update(REGION,
+                List.of(filter("AWS/SQS"), filter("aws/sqs")), null, null).includeFilters()),
+                "namespaces are matched exactly and are case-sensitive");
+    }
+
+    /**
+     * Filters accepted before a rule was added are put back as they were, tag setting and all: a restore checks
+     * nothing an update would, so a CloudFormation rollback can restore what an older Floci stored.
+     */
+    @Test
+    void aRestorePutsBackFiltersAnUpdateWouldRefuse() {
+        service.start(REGION, List.of(filter("AWS/EC2")), null, false);
+        List<MetricStreamFilter> stored = List.of(filter("AWS/SQS", "NumberOfMessagesSent"),
+                filter("AWS/SQS", "NumberOfMessagesReceived"));
+        assertThrows(AwsException.class, () -> service.update(REGION, stored, null, null));
+
+        OTelEnrichment restored = service.restore(REGION, stored, List.of(filter("AWS/SQS")));
+
+        assertEquals(List.of("AWS/SQS", "AWS/SQS"), namespaces(restored.includeFilters()));
+        assertEquals(List.of("AWS/SQS"), namespaces(restored.excludeFilters()));
+        assertFalse(restored.enableTagEnrichment(), "the tag setting is kept");
+        assertEquals(restored, service.get(REGION).orElseThrow());
+        service.stop(REGION);
+        assertThrows(AwsException.class, () -> service.restore(REGION, stored, null),
+                "there is no enrichment to put filters back on once it is stopped");
+    }
+
+    @Test
     void eachRegionHasItsOwnEnrichment() {
         service.start(REGION, null, null, null);
 

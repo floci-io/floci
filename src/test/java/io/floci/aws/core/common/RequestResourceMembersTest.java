@@ -1,6 +1,7 @@
 package io.floci.aws.core.common;
 
 import io.floci.aws.core.common.RequestResourceMembers.ArnFormat;
+import io.floci.aws.core.common.RequestResourceMembers.MadeResourceKey;
 import io.floci.aws.core.common.RequestResourceMembers.Member;
 import io.floci.aws.core.common.RequestResourceMembers.Resource;
 import io.floci.aws.testing.MockQueryRequests;
@@ -43,6 +44,109 @@ import static org.mockito.Mockito.when;
 class RequestResourceMembersTest {
 
     private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
+
+    /**
+     * A structure key's fill gives the field of each variable of its ARN type's format but the partition, and a
+     * create's made resource keys are structure keys of the type it makes, each parameter filling one of the key's
+     * variables; anything else is refused.
+     */
+    @Test
+    void structureAndMadeResourceKeysAreReadAndChecked() throws Exception {
+        ObjectNode document = (ObjectNode) MAPPER.readTree("""
+                {
+                  "namespaces": {"ec2": ["ec2"]},
+                  "arnFormats": {"ec2": {
+                    "vpc": "arn:${Partition}:ec2:${Region}:${Account}:vpc/${VpcId}",
+                    "vpc-peering-connection":
+                      "arn:${Partition}:ec2:${Region}:${Account}:vpc-peering-connection/${VpcPeeringConnectionId}"
+                  }},
+                  "resourceKeys": {"ec2": {"vpc-peering-connection": {
+                    "ec2:AccepterVpc": {"member": "AccepterVpcInfo", "arn": "vpc",
+                                        "fill": {"Account": "OwnerId", "Region": "Region", "VpcId": "VpcId"}},
+                    "ec2:VpcPeeringConnectionID": {"member": "VpcPeeringConnectionId"}
+                  }}},
+                  "madeResourceKeys": {"ec2:CreateVpcPeeringConnection": {
+                    "ec2:AccepterVpc": {"type": "vpc-peering-connection", "arn": "vpc",
+                                        "query": {"Account": "PeerOwnerId", "Region": "PeerRegion",
+                                                  "VpcId": "PeerVpcId"}}
+                  }},
+                  "operations": {
+                    "ec2:CreateVpcPeeringConnection": {"resources": [
+                      {"type": "vpc-peering-connection", "fill": {}, "made": true}]},
+                    "ec2:AcceptVpcPeeringConnection": {"resources": [
+                      {"type": "vpc-peering-connection", "fill": {"VpcPeeringConnectionId": "VpcPeeringConnectionId"}}]}
+                  }
+                }
+                """);
+        RequestResourceMembers.Table table = parse(document.toString());
+        Map<String, RequestResourceMembers.ResourceKey> keys =
+                table.resourceKeys().get("ec2").get("vpc-peering-connection");
+        assertEquals(Map.of("Account", "OwnerId", "Region", "Region", "VpcId", "VpcId"),
+                keys.get("ec2:AccepterVpc").fill());
+        assertEquals(Map.of(), keys.get("ec2:VpcPeeringConnectionID").fill());
+        assertEquals(new MadeResourceKey("vpc-peering-connection", "vpc",
+                        Map.of("Account", "PeerOwnerId", "Region", "PeerRegion", "VpcId", "PeerVpcId")),
+                table.madeResourceKeys().get("ec2:CreateVpcPeeringConnection").get("ec2:AccepterVpc"));
+        for (String fill : List.of("{\"Region\":\"Region\",\"VpcId\":\"VpcId\"}",
+                "{\"Account\":\"OwnerId\",\"Partition\":\"P\",\"Region\":\"Region\",\"VpcId\":\"VpcId\"}",
+                "{\"Account\":\"\",\"Region\":\"Region\",\"VpcId\":\"VpcId\"}", "\"OwnerId\"")) {
+            ObjectNode changed = document.deepCopy();
+            ((ObjectNode) changed.path("resourceKeys").path("ec2").path("vpc-peering-connection")
+                    .path("ec2:AccepterVpc")).set("fill", MAPPER.readTree(fill));
+            IllegalStateException failure = assertThrows(IllegalStateException.class, () -> parse(changed.toString()));
+            assertTrue(failure.getMessage().contains("resource keys"), failure.getMessage());
+        }
+        ObjectNode unfilled = document.deepCopy();
+        ((ObjectNode) unfilled.path("resourceKeys").path("ec2").path("vpc-peering-connection")
+                .path("ec2:VpcPeeringConnectionID")).set("fill", MAPPER.readTree("{\"VpcId\":\"VpcId\"}"));
+        assertThrows(IllegalStateException.class, () -> parse(unfilled.toString()));
+        for (String made : List.of(
+                "{\"ec2:CreateVpcPeeringConnection\":{\"ec2:AccepterVpc\":{\"type\":\"vpc\",\"arn\":\"vpc\","
+                        + "\"query\":{\"VpcId\":\"PeerVpcId\"}}}}",
+                "{\"ec2:CreateVpcPeeringConnection\":{\"ec2:AccepterVpc\":{\"type\":\"vpc-peering-connection\","
+                        + "\"arn\":\"vpc-peering-connection\",\"query\":{\"VpcId\":\"PeerVpcId\"}}}}",
+                "{\"ec2:CreateVpcPeeringConnection\":{\"ec2:AccepterVpc\":{\"type\":\"vpc-peering-connection\","
+                        + "\"arn\":\"vpc\",\"query\":{\"Partition\":\"PeerPartition\"}}}}",
+                "{\"ec2:CreateVpcPeeringConnection\":{\"ec2:VpcPeeringConnectionID\":{\"type\":"
+                        + "\"vpc-peering-connection\",\"arn\":\"vpc\",\"query\":{}}}}",
+                "{\"ec2:AcceptVpcPeeringConnection\":{\"ec2:AccepterVpc\":{\"type\":\"vpc-peering-connection\","
+                        + "\"arn\":\"vpc\",\"query\":{\"VpcId\":\"PeerVpcId\"}}}}")) {
+            ObjectNode changed = document.deepCopy();
+            changed.set("madeResourceKeys", MAPPER.readTree(made));
+            IllegalStateException failure = assertThrows(IllegalStateException.class, () -> parse(changed.toString()));
+            assertTrue(failure.getMessage().contains("resource keys"), failure.getMessage());
+        }
+    }
+
+    @Test
+    void anOwnerAccountScopeIsExplicitAndRequiresABoundAccountAndIdentifier() throws Exception {
+        ObjectNode document = (ObjectNode) MAPPER.readTree("""
+                {
+                  "namespaces": {"example": ["example"]},
+                  "arnFormats": {"example": {"thing": "arn:${Partition}:example:${Region}:${Account}:thing/${Name}"}},
+                  "operations": {"example:Read": {"resources": [{
+                    "type": "thing", "fill": {"Name": "Name"}, "account": "OwnerAccountId",
+                    "accountOnly": true, "apis": ["json/2012-11-05"]
+                  }]}}
+                }
+                """);
+        assertTrue(parse(document.toString()).operations().get("example:Read").getFirst().accountOnly());
+        ObjectNode implicit = document.deepCopy();
+        ((ObjectNode) implicit.path("operations").path("example:Read").path("resources").get(0)).remove("accountOnly");
+        assertFalse(parse(implicit.toString()).operations().get("example:Read").getFirst().accountOnly());
+        for (int variant = 0; variant < 4; variant++) {
+            ObjectNode changed = document.deepCopy();
+            ObjectNode resource = (ObjectNode) changed.path("operations").path("example:Read").path("resources").get(0);
+            switch (variant) {
+                case 0 -> resource.put("accountOnly", false);
+                case 1 -> resource.put("accountOnly", "true");
+                case 2 -> resource.remove("account");
+                default -> resource.putObject("fill");
+            }
+            IllegalStateException failure = assertThrows(IllegalStateException.class, () -> parse(changed.toString()));
+            assertTrue(failure.getMessage().contains("accountOnly"), failure.getMessage());
+        }
+    }
 
     /**
      * The types the table gives as lying within a type's format are its narrower ones, which an ARN fitting both is
@@ -283,6 +387,48 @@ class RequestResourceMembersTest {
                 "{\"thing\":[\"example:req-tag/\"]}")) {
             ObjectNode changed = document.deepCopy();
             ((ObjectNode) changed.path("resourceTagKeys")).set("example", MAPPER.readTree(invalid));
+            assertThrows(IllegalStateException.class, () -> parse(changed.toString()), invalid);
+        }
+    }
+
+    /**
+     * A namespace the table gives a format of a key for a resource's own tag ({@code tagKeyFormats}) may name a type in
+     * that format, as DMS names a replication instance's {@code dms:rep-tag/}, and not with the word the format keeps
+     * for a request's tags.
+     */
+    @Test
+    void aTagKeyFormatLetsAResourceTagKeyNameItsTypeThatWay() throws Exception {
+        assertEquals(List.of("aws:ResourceTag/", "dms:rep-tag/"),
+                RequestResourceMembers.table().resourceTagKeys().get("dms").get("ReplicationInstance"));
+        assertEquals(List.of("aws:ResourceTag/", "dms:subgrp-tag/"),
+                RequestResourceMembers.table().resourceTagKeys().get("dms").get("ReplicationSubnetGroup"));
+        ObjectNode document = (ObjectNode) MAPPER.readTree("""
+                {"namespaces":{"example":["example"]},"arnFormats":{"example":{
+                "thing":"arn:${Partition}:example:${Region}:${Account}:thing/${ThingId}"}},
+                "resourceTagKeys":{"example":{"thing":["example:th-tag/"]}},
+                "tagKeyFormats":{"example":{"prefix":"example:","suffix":"-tag/","request":"req"}},
+                "operations":{"example:Read":{"resources":[]}}}
+                """);
+        assertEquals(List.of("example:th-tag/"),
+                parse(document.toString()).resourceTagKeys().get("example").get("thing"));
+        for (String invalid : List.of("[\"example:req-tag/\"]", "[\"vendor:th-tag/\"]", "[\"example:Th-tag/\"]",
+                "[\"example:-tag/\"]", "[\"example:th-label/\"]")) {
+            ObjectNode changed = document.deepCopy();
+            ((ObjectNode) changed.path("resourceTagKeys").path("example")).set("thing", MAPPER.readTree(invalid));
+            assertThrows(IllegalStateException.class, () -> parse(changed.toString()), invalid);
+        }
+        for (String invalid : List.of("{\"vendor\":{\"prefix\":\"vendor:\",\"suffix\":\"-tag/\",\"request\":\"req\"}}",
+                "{\"example\":{\"prefix\":\"vendor:\",\"suffix\":\"-tag/\",\"request\":\"req\"}}",
+                "{\"example\":{\"prefix\":\"example:\",\"suffix\":\"tag/\",\"request\":\"req\"}}",
+                "{\"example\":{\"prefix\":\"example:\",\"suffix\":\"-tag/\",\"request\":\"\"}}",
+                "{\"example\":{\"prefix\":\"example:\",\"suffix\":\"-tag/\"}}",
+                "{\"example\":{\"prefix\":\"example:\",\"suffix\":\"-tag/\",\"request\":\"req\",\"other\":\"x\"}}",
+                "{\"example\":\"example:{resource type}-tag/\"}", "[]")) {
+            // No key of the format, so the format alone is what is refused.
+            ObjectNode changed = document.deepCopy();
+            changed.set("resourceTagKeys", MAPPER.readTree("{\"example\":{\"thing\":[\"aws:ResourceTag/\"]}}"));
+            parse(changed.toString());
+            changed.set("tagKeyFormats", MAPPER.readTree(invalid));
             assertThrows(IllegalStateException.class, () -> parse(changed.toString()), invalid);
         }
     }
@@ -875,10 +1021,12 @@ class RequestResourceMembersTest {
      * The ARNs a resource in another account names, by its account member or by an ARN of a format giving its account
      * as written (Backup's recovery point, {@code *}), each followed by the caller's resource of that name, which the
      * reader names too, as it names an ARN of another account, the test's services acting on none of them in that
-     * account; one AWS owns, in the account {@code aws}, is checked in that account alone.
+     * account; one AWS owns, in the account {@code aws}, is checked in that account alone. A documented owner
+     * account marked {@code accountOnly} names only that account's resource.
      */
     private static List<String> withTheCallersToo(List<String> arns, Resource resource) {
-        if (resource.account() == null && resource.arn() == null || !resource.find().isEmpty()) {
+        if (resource.accountOnly() || resource.account() == null && resource.arn() == null
+                || !resource.find().isEmpty()) {
             return arns;
         }
         List<String> named = new ArrayList<>();

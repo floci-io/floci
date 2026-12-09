@@ -43,6 +43,7 @@ public final class CloudFormationServiceFixture {
         when(regionResolver.getAccountId()).thenReturn(ACCOUNT);
         return new CloudFormationService(dispatcher, s3Service, mock(SsmService.class),
                 mock(GetStackOutputRoleAuthorizer.class), new CfnDynamicReferences(null, null, objectMapper),
-                objectMapper, config, regionResolver, clock, storageFactory, eventPublisher);
+                objectMapper, config, regionResolver, clock, storageFactory, eventPublisher,
+                new WaitConditionSignals());
     }
 }

@@ -238,8 +238,7 @@ public class DocDbQueryHandler {
         if (s.getKmsKeyId() != null && !s.getKmsKeyId().isBlank()) {
             xml.elem("KmsKeyId", s.getKmsKeyId());
         }
-        return xml.start("AvailabilityZones").elem("AvailabilityZone", config.defaultAvailabilityZone())
-                .end("AvailabilityZones").build();
+        return availabilityZonesXml(xml, service.availabilityZonesOf(s)).build();
     }
 
     private Response handleDeleteDbCluster(MultivaluedMap<String, String> params) {
@@ -286,8 +285,8 @@ public class DocDbQueryHandler {
         String engineVersion = params.getFirst("EngineVersion");
         boolean iamEnabled = "true".equalsIgnoreCase(params.getFirst("EnableIAMDatabaseAuthentication"));
 
-        DocDbInstance instance = service.createDbInstance(id, dbClusterIdentifier,
-                dbInstanceClass, engineVersion, iamEnabled, instanceSettings(params), parseTags(params));
+        DocDbInstance instance = service.createDbInstance(id, dbClusterIdentifier, dbInstanceClass, engineVersion,
+                iamEnabled, params.getFirst("AvailabilityZone"), instanceSettings(params), parseTags(params));
         return Response.ok(AwsQueryResponse.envelope("CreateDBInstance", AwsNamespaces.RDS,
                 instanceXml(instance))).build();
     }
@@ -344,9 +343,10 @@ public class DocDbQueryHandler {
     }
 
     /**
-     * The cluster settings a request carries. DBSubnetGroupName, StorageEncrypted and KmsKeyId are
-     * fixed at create and not in the ModifyDBCluster shape, so a modify reads the rest only. Port
-     * is not taken from the request: the port a cluster reports is the one it is reachable on.
+     * The cluster settings a request carries. DBSubnetGroupName, StorageEncrypted, KmsKeyId and
+     * AvailabilityZones are fixed at create and not in the ModifyDBCluster shape, so a modify reads
+     * the rest only. Port is not taken from the request: the port a cluster reports is the one it
+     * is reachable on.
      */
     private static DocDbClusterSettings clusterSettings(MultivaluedMap<String, String> params, boolean create) {
         List<String> securityGroups = memberList(params, "VpcSecurityGroupIds.VpcSecurityGroupId.");
@@ -359,7 +359,16 @@ public class DocDbQueryHandler {
                 optionalInt(params.getFirst("BackupRetentionPeriod")),
                 params.getFirst("PreferredBackupWindow"),
                 params.getFirst("PreferredMaintenanceWindow"),
-                optionalBoolean(params.getFirst("DeletionProtection")));
+                optionalBoolean(params.getFirst("DeletionProtection")),
+                create ? availabilityZones(params) : null);
+    }
+
+    private static List<String> availabilityZones(MultivaluedMap<String, String> params) {
+        List<String> zones = memberList(params, "AvailabilityZones.AvailabilityZone.");
+        if (zones.isEmpty()) {
+            zones = memberList(params, "AvailabilityZones.member.");
+        }
+        return zones.isEmpty() ? null : zones;
     }
 
     private static DocDbInstanceSettings instanceSettings(MultivaluedMap<String, String> params) {
@@ -419,7 +428,6 @@ public class DocDbQueryHandler {
                 .elem("IAMDatabaseAuthenticationEnabled", c.isIamDatabaseAuthenticationEnabled())
                 .elem("MultiAZ", false)
                 .elem("StorageEncrypted", c.isStorageEncrypted())
-                .elem("AvailabilityZone", config.defaultAvailabilityZone())
                 .elem("DBSubnetGroup", c.getDbSubnetGroupName() != null ? c.getDbSubnetGroupName() : "default")
                 .elem("DBClusterParameterGroup", c.getDbClusterParameterGroupName() != null
                         ? c.getDbClusterParameterGroupName()
@@ -453,7 +461,13 @@ public class DocDbQueryHandler {
             }
         }
         xml.end("DBClusterMembers");
-        return xml.build();
+        return availabilityZonesXml(xml, c.getAvailabilityZones()).build();
+    }
+
+    private static XmlBuilder availabilityZonesXml(XmlBuilder xml, List<String> zones) {
+        xml.start("AvailabilityZones");
+        zones.forEach(zone -> xml.elem("AvailabilityZone", zone));
+        return xml.end("AvailabilityZones");
     }
 
     private String instanceXml(DocDbInstance i) {
@@ -475,7 +489,8 @@ public class DocDbQueryHandler {
                 .elem("IAMDatabaseAuthenticationEnabled", i.isIamDatabaseAuthenticationEnabled())
                 .elem("MultiAZ", false)
                 .elem("StorageEncrypted", storageEncryptedOf(i))
-                .elem("AvailabilityZone", config.defaultAvailabilityZone())
+                .elem("AvailabilityZone", i.getAvailabilityZone() != null
+                        ? i.getAvailabilityZone() : config.defaultAvailabilityZone())
                 .elem("AutoMinorVersionUpgrade", i.isAutoMinorVersionUpgrade())
                 .elem("PreferredMaintenanceWindow", i.getPreferredMaintenanceWindow() != null
                         ? i.getPreferredMaintenanceWindow() : BackupWindows.DEFAULT_MAINTENANCE_WINDOW)

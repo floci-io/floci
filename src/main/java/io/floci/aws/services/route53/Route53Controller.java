@@ -509,6 +509,11 @@ public class Route53Controller {
                                             @QueryParam("identifier") String startIdentifier,
                                             @QueryParam("maxitems") @DefaultValue("300") int maxItems) {
         try {
+            // The reference reads a type as a refinement of a name, so a type alone has nothing to refine and is
+            // refused. AWS answers this one with a code and no message, which is what the empty string carries.
+            if (startType != null && !startType.isEmpty() && (startName == null || startName.isEmpty())) {
+                throw new AwsException("InvalidInput", "", 400);
+            }
             List<ResourceRecordSet> fetched =
                     service.listResourceRecordSets(id, startName, startType, startIdentifier, maxItems + 1);
             boolean truncated = fetched.size() > maxItems;
@@ -1338,26 +1343,9 @@ public class Route53Controller {
      * Parses Key elements that appear inside a RemoveTagKeys block only.
      * Uses StAX to avoid matching Key elements from AddTags.
      */
+    /** The keys the request's RemoveTagKeys lists, as the API reference models them. */
     private List<String> parseRemoveTagKeys(String body) {
-        List<String> keys = new ArrayList<>();
-        if (body == null || body.isEmpty()) return keys;
-        try {
-            XMLStreamReader r = XmlParser.newStreamReader(body);
-            boolean inRemove = false;
-            while (r.hasNext()) {
-                int event = r.next();
-                if (event == XMLStreamConstants.START_ELEMENT) {
-                    if ("RemoveTagKeys".equals(r.getLocalName())) {
-                        inRemove = true;
-                    } else if (inRemove && "Key".equals(r.getLocalName())) {
-                        keys.add(r.getElementText());
-                    }
-                } else if (event == XMLStreamConstants.END_ELEMENT) {
-                    if ("RemoveTagKeys".equals(r.getLocalName())) inRemove = false;
-                }
-            }
-            r.close();
-        } catch (Exception ignored) {}
-        return keys;
+        Map<String, List<String>> keys = XmlParser.valuesAt(body, List.of("RemoveTagKeys.Key"));
+        return keys == null ? new ArrayList<>() : new ArrayList<>(keys.getOrDefault("RemoveTagKeys.Key", List.of()));
     }
 }

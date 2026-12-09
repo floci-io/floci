@@ -15,9 +15,11 @@ import tools.jackson.core.type.TypeReference;
 import java.time.Clock;
 import java.time.Instant;
 import java.util.ArrayList;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.Set;
 
 /**
  * CloudWatch's OTel enrichment of vended metrics, one per account and Region: the user guide's "Each operation applies
@@ -44,6 +46,13 @@ public class OTelEnrichmentService implements Resettable {
      */
     static final String TAGS_ON_TELEMETRY_REQUIRED =
             "Before calling this operation, you must enable resource tags on telemetry for your account.";
+    /**
+     * The refusal of two selectors for one namespace in the same list. AWS documents the rule in the
+     * AWS::CloudWatch::OTelEnrichment schema and quotes no message, so this one is that schema's own sentence.
+     */
+    static final String ONE_SELECTOR_PER_NAMESPACE = "The service enforces a combined cap of 100 selectors across "
+            + "IncludeFilters and ExcludeFilters, and rejects more than one selector for the same namespace within "
+            + "a direction.";
     /** The refusal of an update while enrichment is stopped, as AWS answers it. */
     static final String NOT_ENABLED = "OTel enrichment is not enabled for this account";
 
@@ -110,6 +119,22 @@ public class OTelEnrichmentService implements Resettable {
     public synchronized OTelEnrichment update(String region, List<MetricStreamFilter> includeFilters,
                                               List<MetricStreamFilter> excludeFilters, Boolean enableTagEnrichment) {
         validate(includeFilters, excludeFilters);
+        return replaceFilters(region, includeFilters, excludeFilters, enableTagEnrichment);
+    }
+
+    /**
+     * Puts back filters the enrichment running in {@code region} held before, as {@link #update} replaces them, keeping
+     * its tag setting. They were accepted when they were written, so they are not validated again: filters that
+     * predate a rule added since must still be restorable, or a CloudFormation rollback would fail on the very
+     * enrichment it is putting back.
+     */
+    public synchronized OTelEnrichment restore(String region, List<MetricStreamFilter> includeFilters,
+                                               List<MetricStreamFilter> excludeFilters) {
+        return replaceFilters(region, includeFilters, excludeFilters, null);
+    }
+
+    private OTelEnrichment replaceFilters(String region, List<MetricStreamFilter> includeFilters,
+                                          List<MetricStreamFilter> excludeFilters, Boolean enableTagEnrichment) {
         OTelEnrichment running = enrichments.get(region)
                 .orElseThrow(() -> new AwsException("ResourceNotFoundException", NOT_ENABLED, 404));
         boolean tags = enableTagEnrichment == null ? running.enableTagEnrichment() : enableTagEnrichment;
@@ -144,7 +169,8 @@ public class OTelEnrichmentService implements Resettable {
 
     /**
      * Refuses filters breaking the model's constraints with every violation at once, as AWS lists them, then filters
-     * over the combined bound, which the model cannot express.
+     * over the combined bound, and then a list naming one namespace twice, which the model cannot express either. A
+     * namespace in both lists is allowed: "a metric that both parameters match is not enriched".
      */
     private static void validate(List<MetricStreamFilter> includeFilters, List<MetricStreamFilter> excludeFilters) {
         List<String> violations = new ArrayList<>();
@@ -157,6 +183,23 @@ public class OTelEnrichmentService implements Resettable {
             throw new AwsException("ValidationError", "A maximum of " + MAX_FILTERS
                     + " filters is allowed across IncludeFilters and ExcludeFilters combined.", 400);
         }
+        if (namesANamespaceTwice(includeFilters) || namesANamespaceTwice(excludeFilters)) {
+            throw new AwsException("ValidationError", ONE_SELECTOR_PER_NAMESPACE, 400);
+        }
+    }
+
+    /** Whether two of {@code filters} select the same namespace, "matched exactly" and "case-sensitive". */
+    private static boolean namesANamespaceTwice(List<MetricStreamFilter> filters) {
+        if (filters == null) {
+            return false;
+        }
+        Set<String> namespaces = new HashSet<>();
+        for (MetricStreamFilter filter : filters) {
+            if (!namespaces.add(filter.getNamespace())) {
+                return true;
+            }
+        }
+        return false;
     }
 
     /**

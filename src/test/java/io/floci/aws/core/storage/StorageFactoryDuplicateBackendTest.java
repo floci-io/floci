@@ -1,6 +1,8 @@
 package io.floci.aws.core.storage;
 
 import io.floci.aws.testing.PerServicePersistentStorageProfile;
+import io.floci.core.storage.PersistentStorage;
+import io.floci.core.storage.StorageBackend;
 import io.quarkus.test.junit.QuarkusTest;
 import io.quarkus.test.junit.TestProfile;
 import jakarta.inject.Inject;

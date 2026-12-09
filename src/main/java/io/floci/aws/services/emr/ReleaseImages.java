@@ -16,15 +16,17 @@ public interface ReleaseImages {
      */
     default String image(String releaseLabel, String sparkImage, String hiveImage, boolean withHive,
                          boolean withPig) {
-        return image(releaseLabel, sparkImage, hiveImage, withHive, withPig, null, null);
+        return image(releaseLabel, sparkImage, hiveImage, withHive, withPig, false, false, false, null, null);
     }
 
     /**
-     * {@link #image(String, String, String, boolean, boolean)}, with EMR's command for the CLI of {@code engine}, the
+     * {@link #image(String, String, String, boolean, boolean)}, with Apache HBase and ZooKeeper where {@code
+     * withHbase}, Apache Phoenix with its Query Server too where {@code withPhoenix}, and Apache Livy's server where
+     * {@code withLivy}, which downloading them may take long too, and EMR's command for the CLI of {@code engine}, the
      * query engine of {@code engineImage}, unless that is null, which pulling that image may take long too.
      */
     String image(String releaseLabel, String sparkImage, String hiveImage, boolean withHive, boolean withPig,
-                 EmrQueryEngine engine, String engineImage);
+                 boolean withHbase, boolean withPhoenix, boolean withLivy, EmrQueryEngine engine, String engineImage);
 
     /**
      * The step or the bootstrap that {@link #image} gave {@code imageId} to has ended, so a newer image of its kind may

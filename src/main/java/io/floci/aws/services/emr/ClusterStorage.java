@@ -3,7 +3,10 @@ package io.floci.aws.services.emr;
 import io.floci.aws.core.common.docker.ContainerLifecycleManager;
 import io.floci.aws.services.ec2.model.Instance;
 import io.floci.aws.services.emrserverless.SparkJobRunner;
+import tools.jackson.databind.JsonNode;
 
+import java.time.Duration;
+import java.time.Instant;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
@@ -95,17 +98,28 @@ public interface ClusterStorage {
     /**
      * Brings {@code clusterId}'s core and task nodes to what {@code yarn} says at that moment, when a step has started
      * them: a node that is new starts, and one that is no longer wanted is decommissioned and then goes, while the rest
-     * carry on. Clusters no step has started yet get theirs when one does.
+     * carry on. Clusters no step has started yet get theirs when one does. Whether the nodes are as {@code yarn} says:
+     * false where bringing them to it failed, so it is tried again, and true too where no step of this process has
+     * started them, as after a restart, as there are none to bring.
      */
-    void resize(String clusterId, Supplier<Yarn> yarn);
+    boolean resize(String clusterId, Supplier<Yarn> yarn);
+
+    /**
+     * Waits until the core and task nodes of {@code clusterId} being decommissioned at the call have gone, those
+     * {@link #resize} no longer wanted among them, or no longer will: a node a later resize wants again carries on, and
+     * a teardown or the cluster's end stops them.
+     */
+    void awaitNodesGone(String clusterId);
 
     /**
      * Brings the query engine's workers of {@code clusterId}, a cluster whose engine has nodes of its own
      * ({@link QueryEngine#ownNodes}), to its core and task nodes as they are at that moment, when a step has started
      * its engine: a worker on a node that is new starts, and one on a node that is no longer wanted goes, while the
-     * rest carry on. Clusters no step has started yet get theirs when one does.
+     * rest carry on. Clusters no step has started yet get theirs when one does. Whether its workers are as its nodes
+     * are, as {@link #resize} answers.
      */
-    default void resizeQueryEngine(String clusterId) {
+    default boolean resizeQueryEngine(String clusterId) {
+        return true;
     }
 
     /**
@@ -183,20 +197,20 @@ public interface ClusterStorage {
      * {@code vcores} virtual cores, which run its steps' Spark executors; the folder of the nodes' image holding the
      * Hadoop their daemons run from, or null for the image's own; the copies of a block its HDFS keeps; the S3
      * folder its applications' logs go in, or null; whether its primary node runs a Spark History Server, as on a
-     * cluster with Spark; and whether it runs the YARN timeline server, as on a cluster with Hadoop, and the Tez UI, as
-     * on one with Tez. A primary node that works runs a DataNode as well.
+     * cluster with Spark; whether it runs the YARN timeline server, as on a cluster with Hadoop, and the Tez UI, as on
+     * one with Tez; and the HBase its nodes run, null for none. A primary node that works runs a DataNode as well.
      */
     record Yarn(int memoryMb, int vcores, String hadoopFolder, List<Node> nodes, int replication, String logFolder,
-                boolean primaryWorks, boolean sparkHistory, boolean timelineServer, boolean tezUi) {
+                boolean primaryWorks, boolean sparkHistory, boolean timelineServer, boolean tezUi, Hbase hbase) {
 
         Yarn(int memoryMb, int vcores) {
-            this(memoryMb, vcores, null, List.of(), 1, null, true, false, false, false);
+            this(memoryMb, vcores, null, List.of(), 1, null, true, false, false, false, null);
         }
 
         /** This YARN with its daemons run from the Hadoop in {@code folder}. */
         Yarn withHadoopFolder(String folder) {
             return new Yarn(memoryMb, vcores, folder, nodes, replication, logFolder, primaryWorks, sparkHistory,
-                    timelineServer, tezUi);
+                    timelineServer, tezUi, hbase);
         }
 
         /**
@@ -205,26 +219,78 @@ public interface ClusterStorage {
          */
         Yarn onNodes(List<Node> workers, int copies, String folder) {
             return new Yarn(memoryMb, vcores, hadoopFolder, List.copyOf(workers), copies, folder,
-                    workers.stream().noneMatch(Node::core), sparkHistory, timelineServer, tezUi);
+                    workers.stream().noneMatch(Node::core), sparkHistory, timelineServer, tezUi, hbase);
         }
 
         /** This YARN with its primary node running a DataNode and a NodeManager, or not. */
         Yarn withPrimaryWorking(boolean works) {
             return new Yarn(memoryMb, vcores, hadoopFolder, nodes, replication, logFolder, works, sparkHistory,
-                    timelineServer, tezUi);
+                    timelineServer, tezUi, hbase);
         }
 
         /** This YARN with its primary node running the YARN timeline server, and the Tez UI, or not. */
         Yarn withHistories(boolean timeline, boolean tez) {
             return new Yarn(memoryMb, vcores, hadoopFolder, nodes, replication, logFolder, primaryWorks, sparkHistory,
-                    timeline, tez);
+                    timeline, tez, hbase);
         }
 
         /** This YARN with its primary node running a Spark History Server, or not. */
         Yarn withSparkHistory(boolean runs) {
             return new Yarn(memoryMb, vcores, hadoopFolder, nodes, replication, logFolder, primaryWorks, runs,
-                    timelineServer, tezUi);
+                    timelineServer, tezUi, hbase);
         }
+
+        /** This YARN with its nodes running {@code with}, HBase, or none where that is null. */
+        Yarn withHbase(Hbase with) {
+            return new Yarn(memoryMb, vcores, hadoopFolder, nodes, replication, logFolder, primaryWorks, sparkHistory,
+                    timelineServer, tezUi, with);
+        }
+    }
+
+    /**
+     * HBase on a cluster ({@link EmrHbase}): ZooKeeper and HBase's master on its primary node, and a region server on
+     * each core node, on the primary node too where it works; its {@code hbase-site} properties, which its {@code
+     * hbase-site.xml} gets after Floci's ({@link EmrHbase#site}), its {@code hbase-log4j2} properties, which its {@code
+     * log4j2.properties} gets after its image's own, the variables its {@code hbase-env} exports, which HBase's
+     * environment gets, and its {@code zookeeper-config} properties, which ZooKeeper's {@code zoo.cfg} gets after
+     * Floci's ({@link EmrHbase#zookeeperConfig}); its root folder in S3 where {@code s3}, its {@code hbase}
+     * classification saying so ({@link EmrHbase#onS3}), else in the cluster's HDFS; the role of the cluster's
+     * instance profile, a session of which its daemons reach S3 with, as its metastore does, null where IAM holds none;
+     * and Phoenix on it, null where it runs none.
+     */
+    record Hbase(Map<String, String> site, Map<String, String> log4j2, Map<String, String> environment,
+                 Map<String, String> zookeeperConfig, boolean s3, String role, Phoenix phoenix) {
+
+        /** HBase whose root folder is in the cluster's HDFS. */
+        Hbase(Map<String, String> site, Map<String, String> log4j2, Map<String, String> environment,
+              Map<String, String> zookeeperConfig) {
+            this(site, log4j2, environment, zookeeperConfig, false, null);
+        }
+
+        /** HBase without Phoenix. */
+        Hbase(Map<String, String> site, Map<String, String> log4j2, Map<String, String> environment,
+              Map<String, String> zookeeperConfig, boolean s3, String role) {
+            this(site, log4j2, environment, zookeeperConfig, s3, role, null);
+        }
+
+        /** This HBase with {@code with}, Phoenix, on it. */
+        Hbase withPhoenix(Phoenix with) {
+            return new Hbase(site, log4j2, environment, zookeeperConfig, s3, role, with);
+        }
+
+        /** The port its ZooKeeper takes clients on, which its {@code zookeeper-config} may name. */
+        int zookeeperPort() {
+            return EmrHbase.zookeeperPort(zookeeperConfig);
+        }
+    }
+
+    /**
+     * Phoenix on a cluster's HBase ({@link EmrPhoenix}): its {@code phoenix-hbase-site} properties, which the Query
+     * Server's {@code hbase-site.xml} gets after the cluster's, as do its steps' ({@link EmrPhoenix#queryServerSite}),
+     * and its {@code phoenix-log4j2} properties, which the Query Server's {@code log4j2.properties} gets after
+     * Phoenix's own.
+     */
+    record Phoenix(Map<String, String> site, Map<String, String> log4j2) {
     }
 
     /**
@@ -305,6 +371,87 @@ public interface ClusterStorage {
      * restart, the storage of the clusters that are gone or have ended, and on a reset all of it.
      */
     void removeAllBut(Set<String> kept);
+
+    /**
+     * What keeps {@code clusterId} busy on its primary node, for its AutoTerminationPolicy; none where the node is not
+     * running or not ready. Throws where what runs on it cannot be told, which is then not known.
+     */
+    default OnClusterWork onClusterWork(String clusterId) {
+        return OnClusterWork.NONE;
+    }
+
+    /**
+     * What keeps a cluster busy on its primary node: its YARN applications pending or running, the share of its HDFS's
+     * capacity in use, and how long ago, by the node's own clock in whole seconds, its isbusy file was last touched,
+     * null where it never was.
+     */
+    record OnClusterWork(int yarnApplications, double hdfsUsed, Duration isBusyAge) {
+
+        /** Nothing found on the node. */
+        public static final OnClusterWork NONE = new OnClusterWork(0, 0, null);
+    }
+
+    /**
+     * What managed scaling reads of YARN on {@code clusterId}'s primary node, once the node is ready: its
+     * ResourceManager's cluster metrics; {@link YarnDemand#NONE} where the node runs no YARN, and null where it is not
+     * running or not ready. Throws where its ResourceManager does not answer, or Docker cannot tell whether it runs.
+     */
+    default YarnDemand yarnDemand(String clusterId) {
+        return YarnDemand.NONE;
+    }
+
+    /**
+     * What YARN has of a cluster and asks of it, as its ResourceManager's cluster metrics give it: its applications
+     * pending and running, its containers pending and the memory they ask for, in MB, and the memory its NodeManagers
+     * have, in MB, and how many of them are active.
+     */
+    record YarnDemand(int appsPending, int appsRunning, int containersPending, long pendingMB, long totalMB,
+                      int activeNodes) {
+
+        /** No YARN on the node. */
+        public static final YarnDemand NONE = new YarnDemand(0, 0, 0, 0, 0, 0);
+    }
+
+    /**
+     * What EMR's CloudWatch metrics read on {@code clusterId}'s primary node, once the node is ready, for the window
+     * from {@code from}, inclusive, to {@code to}, exclusive, the counters of its MapReduce jobs only where {@code
+     * jobCounters}, and otherwise as missed; {@link OnClusterMetrics#NONE} where no node runs, and null where the node
+     * is not running or not ready, as EMR reports nothing of a cluster it cannot reach. Throws where its daemons do not
+     * answer, or Docker cannot tell whether it runs.
+     */
+    default OnClusterMetrics onClusterMetrics(String clusterId, Instant from, Instant to, boolean jobCounters) {
+        return OnClusterMetrics.NONE;
+    }
+
+    /**
+     * What a cluster's primary node says of itself for EMR's CloudWatch metrics: its ResourceManager's cluster metrics,
+     * the applications submitted to it in the window and those that ended in it, and the counters of the MapReduce jobs
+     * its JobHistory server finished in it, each as its REST API gives it, where the node runs YARN, and otherwise
+     * null; and its NameNode's {@code FSNamesystem} bean where it runs HDFS, and otherwise null. The counters are null
+     * where not all of them could be read.
+     */
+    record OnClusterMetrics(JsonNode yarn, List<JsonNode> submitted, List<JsonNode> ended, List<JsonNode> jobCounters,
+                            JsonNode hdfs) {
+
+        /** Nothing read on a node: where no node runs, only what Floci knows of the cluster counts. */
+        public static final OnClusterMetrics NONE = new OnClusterMetrics(null, List.of(), List.of(), List.of(), null);
+    }
+
+    /**
+     * What the nodes running {@code clusterId}'s NodeManagers use of the machine they share: its core and task nodes,
+     * and its primary node too where it {@code primaryWorks}. Null where no node runs, or Docker did not give a running
+     * one's use within a few seconds.
+     */
+    default NodesInUse nodesInUse(String clusterId, boolean primaryWorks) {
+        return null;
+    }
+
+    /**
+     * The nodes running a cluster's NodeManagers: how many run, and the memory, in MB, and the vCPUs they use between
+     * them, each node's as Docker's stats of its container count it, as {@code docker stats} shows it.
+     */
+    record NodesInUse(int running, double memoryMb, double vcpus) {
+    }
 
     /** A step stopped while it waited for its cluster's HDFS, by a cancel, its cluster's end or a teardown. */
     final class Stopped extends RuntimeException {

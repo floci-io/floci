@@ -285,6 +285,44 @@ class IamPassRoleEnforcementIntegrationTest {
     }
 
     @Test
+    void appConfigNeedsPassRoleOnTheRolesAProfileOrAnEnvironmentNamesForAppConfig() {
+        // The Service Reference passes a configuration profile's RetrievalRoleArn and each environment monitor's
+        // AlarmRoleArn to AppConfig, and the role is no resource of the operation: a grant on the application is enough.
+        // Floci serves no extension, whose actions' roles PassedRolesTest reads.
+        String role = role("appconfig-retrieval");
+        User user = user("passrole-appconfig");
+        String application = admin("appconfig").contentType("application/json")
+                .body("{\"Name\":\"passrole-app-" + suffix() + "\"}")
+                .post("/applications").then().statusCode(201).extract().path("Id");
+        cleanup.register(() -> admin("appconfig").delete("/applications/" + application));
+        String applicationArn = "arn:aws:appconfig:us-east-1:" + ACCOUNT + ":application/" + application;
+        String profiles = "/applications/" + application + "/configurationprofiles";
+        String profile = "{\"Name\":\"passrole-profile\",\"LocationUri\":\"hosted\",\"RetrievalRoleArn\":\"" + role
+                + "\"}";
+        String createProfile = allow("appconfig:CreateConfigurationProfile", applicationArn);
+
+        user.policy(createProfile);
+        denied(user.rest("appconfig").body(profile).post(profiles).then());
+        user.policy(createProfile + "," + passRole(role, "ec2.amazonaws.com"));
+        denied(user.rest("appconfig").body(profile).post(profiles).then());
+        user.policy(createProfile + "," + passRole(role, "appconfig.amazonaws.com"));
+        String profileId = user.rest("appconfig").body(profile).post(profiles).then().statusCode(201)
+                .extract().path("Id");
+        cleanup.register(() -> admin("appconfig").delete(profiles + "/" + profileId));
+
+        String environments = "/applications/" + application + "/environments";
+        String environment = "{\"Name\":\"passrole-environment\",\"Monitors\":[{\"AlarmArn\":"
+                + "\"arn:aws:cloudwatch:us-east-1:" + ACCOUNT + ":alarm:passrole\",\"AlarmRoleArn\":\"" + role + "\"}]}";
+        String createEnvironment = allow("appconfig:CreateEnvironment", applicationArn);
+        user.policy(createEnvironment);
+        denied(user.rest("appconfig").body(environment).post(environments).then());
+        user.policy(createEnvironment + "," + passRole(role, "appconfig.amazonaws.com"));
+        String environmentId = user.rest("appconfig").body(environment).post(environments).then().statusCode(201)
+                .extract().path("Id");
+        cleanup.register(() -> admin("appconfig").delete(environments + "/" + environmentId));
+    }
+
+    @Test
     void apiGatewayNeedsPassRoleOnTheRolesAnIntegrationAnUpdateOrAnImportNames() {
         // API Gateway is authorized by HTTP method, and its roles are checked for the operation its route resolves:
         // PutIntegration's credentials, the role an UpdateIntegration's patch operation sets, and an imported
@@ -788,6 +826,32 @@ class IamPassRoleEnforcementIntegrationTest {
         denied(user.rest("fis").body(update).patch("/experimentTemplates/" + id).then());
         user.policy(allow("fis:UpdateExperimentTemplate", "*") + "," + passRole(other, FIS));
         user.rest("fis").body(update).patch("/experimentTemplates/" + id).then().statusCode(200);
+    }
+
+    @Test
+    void anElasticsearchDomainNeedsPassRoleOnItsCognitoRoleButNotOnItsSamlMasterBackendRole() {
+        // The Service Reference passes CreateElasticsearchDomain's role to OpenSearch Service alone. Its SAML master
+        // backend role is the identity provider's group the master user is mapped to, so no role is passed for it,
+        // even one written as a role's ARN.
+        String role = role("es-cognito");
+        String backend = role("es-saml-backend");
+        User user = user("passrole-es");
+        String name = "passrole-es-" + suffix();
+        String domain = """
+                {"DomainName":"%s","ElasticsearchVersion":"7.10",
+                 "CognitoOptions":{"Enabled":true,"UserPoolId":"us-east-1_passrole","IdentityPoolId":
+                  "us-east-1:00000000-0000-0000-0000-000000000000","RoleArn":"%s"},
+                 "AdvancedSecurityOptions":{"Enabled":true,"InternalUserDatabaseEnabled":false,
+                  "SAMLOptions":{"Enabled":true,"MasterBackendRole":"%s"}}}""".formatted(name, role, backend);
+        String create = allow("es:CreateElasticsearchDomain", "*");
+
+        user.policy(create);
+        denied(user.rest("es").body(domain).post("/2015-01-01/es/domain").then());
+        user.policy(create + "," + passRole(role, "ec2.amazonaws.com"));
+        denied(user.rest("es").body(domain).post("/2015-01-01/es/domain").then());
+        user.policy(create + "," + passRole(role, "es.amazonaws.com"));
+        user.rest("es").body(domain).post("/2015-01-01/es/domain").then().statusCode(200);
+        cleanup.register(() -> admin("es").delete("/2015-01-01/es/domain/" + name));
     }
 
     @Test

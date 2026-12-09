@@ -18,6 +18,7 @@ import io.floci.aws.services.ec2.Ec2InstancePorts;
 import io.floci.aws.services.ec2.Ec2Service;
 import io.floci.aws.services.elbv2.PathPatternRegexValues.Compiled;
 import io.floci.aws.services.elbv2.model.Action;
+import io.floci.aws.services.elbv2.model.AvailabilityZone;
 import io.floci.aws.services.elbv2.model.Listener;
 import io.floci.aws.services.elbv2.model.LoadBalancer;
 import io.floci.aws.services.elbv2.model.Rule;
@@ -35,6 +36,7 @@ import io.vertx.core.Vertx;
 import io.vertx.core.buffer.Buffer;
 import io.vertx.core.http.HttpClient;
 import io.vertx.core.http.HttpClientOptions;
+import io.vertx.core.http.HttpConnection;
 import io.vertx.core.http.HttpServer;
 import io.vertx.core.http.HttpServerOptions;
 import io.vertx.core.http.HttpServerRequest;
@@ -66,6 +68,7 @@ import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.net.SocketTimeoutException;
 import java.nio.charset.StandardCharsets;
+import java.security.cert.Certificate;
 import java.security.cert.CertificateException;
 import java.security.cert.CertificateFactory;
 import java.security.cert.X509Certificate;
@@ -81,10 +84,13 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Optional;
 import java.util.Set;
+import java.util.WeakHashMap;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ConcurrentMap;
 import java.util.concurrent.ExecutionException;
+import java.util.concurrent.ThreadLocalRandom;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicBoolean;
@@ -92,7 +98,9 @@ import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.BooleanSupplier;
+import java.util.function.Consumer;
 import java.util.function.Function;
+import java.util.function.IntConsumer;
 import java.util.function.IntPredicate;
 import java.util.function.Supplier;
 import java.util.regex.Pattern;
@@ -158,6 +166,15 @@ public class ElbV2DataPlane implements Resettable {
 
     @Inject
     ObjectMapper objectMapper;
+
+    @Inject
+    ElbV2AccessLogs accessLogs;
+
+    // Each client connection's conn_trace_id, kept for as long as the connection is.
+    private final Map<HttpConnection, String> connTraceIds = Collections.synchronizedMap(new WeakHashMap<>());
+    // Listener certificates parsed once each for access log entries, kept while a binding holds them.
+    private final Map<CertificateMaterial, Optional<X509Certificate>> parsedCertificates =
+            Collections.synchronizedMap(new WeakHashMap<>());
 
     private final Map<Integer, HttpServer> servers = new ConcurrentHashMap<>();
     private final Map<Integer, NetServer> tcpServers = new ConcurrentHashMap<>();
@@ -1003,7 +1020,7 @@ public class ElbV2DataPlane implements Resettable {
                         return;
                     }
                     long idleTimeoutMillis = tcpIdleTimeoutMillis(listener.arn(), listener.region());
-                    tunnel(socket, upstream, idleTimeoutMillis);
+                    tunnel(socket, upstream, idleTimeoutMillis, ignored -> { }, ignored -> { }, () -> { });
                     socket.resume();
                 })
                 .onFailure(err -> {
@@ -1343,13 +1360,85 @@ public class ElbV2DataPlane implements Resettable {
     }
 
     private void routeRequest(HttpServerRequest req, RoutedListener listener, SocketAddress client) {
+        ElbV2AccessLogEntry accessLog = accessLogEntry(req, listener, client);
         for (CompiledRule compiled : listener.chain()) {
             if (compiled.matches(req)) {
-                executeAction(req, client, compiled.action, listener.region(), listener.arn());
+                accessLog.matched(compiled.rule.isDefault(), compiled.rule.getPriority());
+                executeAction(req, client, compiled.action, listener.region(), listener.arn(), accessLog);
                 return;
             }
         }
         req.response().setStatusCode(502).end("No matching rule");
+    }
+
+    /**
+     * The access log entry of a request a listener received. It is recorded once the response is sent, or for a
+     * WebSocket once the connection closes, when the listener's load balancer has access logs on; otherwise it records
+     * nothing and its methods do no more than keep what they are given.
+     */
+    private ElbV2AccessLogEntry accessLogEntry(HttpServerRequest req, RoutedListener listener, SocketAddress client) {
+        ListenerBinding binding = listenerBindings.get(listener.arn());
+        LoadBalancer loadBalancer = binding == null ? null : asOwner(listener.arn(),
+                () -> elbV2Service.getLoadBalancer(listener.region(), binding.loadBalancerArn()));
+        Consumer<ElbV2AccessLogRecord> sink = null;
+        // Only an Application Load Balancer's access logs hold HTTP requests.
+        if (loadBalancer != null && "application".equals(loadBalancer.getType())
+                && loadBalancer.getAttributes() != null && config.services().elbv2().accessLogsEnabled()) {
+            sink = ElbV2AccessLogs.logOf(AwsArnUtils.parse(listener.arn()).accountId(), listener.region(),
+                            loadBalancer.getLoadBalancerArn(), loadBalancer.getAttributes())
+                    .<Consumer<ElbV2AccessLogRecord>>map(log -> record -> accessLogs.record(log, record))
+                    .orElse(null);
+        }
+        if (sink == null) {
+            return new ElbV2AccessLogEntry(req, client, listener.arn(), null, 0, presented -> null, null, null);
+        }
+        List<CertificateMaterial> certificates = binding.certificates();
+        ElbV2AccessLogEntry accessLog = new ElbV2AccessLogEntry(req, client, loadBalancer.getLoadBalancerArn(),
+                nodeAddress(loadBalancer, req), binding.port(), presented -> certificateArn(certificates, presented),
+                connTraceId(req), sink);
+        req.response().headersEndHandler(ignored -> accessLog.responseStarted());
+        req.response().endHandler(ignored -> {
+            if (!accessLog.webSocket()) {
+                accessLog.finish();
+            }
+        });
+        return accessLog;
+    }
+
+    // The node that handled the request: its address in its subnet when load balancers have their own, else the
+    // address the request arrived on.
+    private static String nodeAddress(LoadBalancer loadBalancer, HttpServerRequest req) {
+        if (loadBalancer.getAvailabilityZones() != null) {
+            for (AvailabilityZone zone : loadBalancer.getAvailabilityZones()) {
+                if (zone.getNodeAddress() != null) {
+                    return zone.getNodeAddress();
+                }
+            }
+        }
+        return req.localAddress().hostAddress();
+    }
+
+    // The listener certificate whose leaf a handshake presented.
+    private String certificateArn(List<CertificateMaterial> certificates, Certificate presented) {
+        for (CertificateMaterial certificate : certificates) {
+            Optional<X509Certificate> leaf = parsedCertificates.computeIfAbsent(certificate, material -> {
+                try {
+                    return Optional.of(Pem.parseCertificate(material.certificateBody()));
+                } catch (RuntimeException e) {
+                    LOG.debugv(e, "Certificate {0} does not parse", material.arn());
+                    return Optional.empty();
+                }
+            });
+            if (leaf.filter(presented::equals).isPresent()) {
+                return certificate.arn();
+            }
+        }
+        return null;
+    }
+
+    private String connTraceId(HttpServerRequest req) {
+        return connTraceIds.computeIfAbsent(req.connection(),
+                ignored -> String.format("TID_%016x", ThreadLocalRandom.current().nextLong()));
     }
 
     /** Floci's shared socket first uses load-balancer DNS, then unique rule or certificate hosts. */
@@ -1397,13 +1486,18 @@ public class ElbV2DataPlane implements Resettable {
     }
 
     private void executeAction(HttpServerRequest req, SocketAddress client, Action action, String region,
-                               String listenerArn) {
+                               String listenerArn, ElbV2AccessLogEntry accessLog) {
         if (action == null) {
             req.response().setStatusCode(502).end("No action");
             return;
         }
+        accessLog.action(action.getType());
+        if (accessLog.recording() && !"forward".equals(action.getType())) {
+            // Answered by the load balancer itself, so only its access log entry carries the trace ID it gets.
+            ElbV2TraceHeader.update(req.headers());
+        }
         switch (action.getType() != null ? action.getType() : "") {
-            case "forward" -> executeForward(req, client, action, region, listenerArn);
+            case "forward" -> executeForward(req, client, action, region, listenerArn, accessLog);
             case "redirect" -> executeRedirect(req, action);
             case "fixed-response" -> executeFixedResponse(req, action);
             default -> req.response().setStatusCode(502).end("Unsupported action type");
@@ -1411,7 +1505,7 @@ public class ElbV2DataPlane implements Resettable {
     }
 
     private void executeForward(HttpServerRequest req, SocketAddress client, Action action, String region,
-                                String listenerArn) {
+                                String listenerArn, ElbV2AccessLogEntry accessLog) {
         ElbV2TraceHeader.update(req.headers());
         String tgArn = resolveTgArn(action);
         if (tgArn == null) {
@@ -1423,6 +1517,7 @@ public class ElbV2DataPlane implements Resettable {
             req.response().setStatusCode(502).end("Target group not found");
             return;
         }
+        accessLog.targetGroup(tgArn, "GRPC".equalsIgnoreCase(tg.getProtocolVersion()));
 
         ListenerBinding binding = listenerBindings.get(listenerArn);
         int listenerPort = binding != null ? binding.port() : req.localAddress().port();
@@ -1448,7 +1543,7 @@ public class ElbV2DataPlane implements Resettable {
                 return;
             }
             String functionArn = targets.get(0).getId();
-            invokeLambdaTarget(req, functionArn, region, forwarded, hostHeader);
+            invokeLambdaTarget(req, functionArn, region, forwarded, hostHeader, accessLog);
             return;
         }
 
@@ -1468,13 +1563,14 @@ public class ElbV2DataPlane implements Resettable {
                 target.getId(), ElbV2HealthChecker.effectivePort(target, tg));
         int targetPort = endpoint.port();
         String host = endpoint.host();
+        accessLog.target(host, targetPort);
         boolean secure = "HTTPS".equals(tg.getProtocol());
         if (isWebSocketUpgrade(req)) {
             proxyUpgrade(req, host, targetPort, secure, hostHeader, forwarded,
-                    idleTimeoutMillis(listenerArn, region), cookies);
+                    idleTimeoutMillis(listenerArn, region), cookies, accessLog);
             return;
         }
-        proxyRequest(req, host, targetPort, secure, hostHeader, forwarded, cookies);
+        proxyRequest(req, host, targetPort, secure, hostHeader, forwarded, cookies, accessLog);
     }
 
     private String loadBalancerAttribute(String listenerArn, String region, String key) {
@@ -1543,9 +1639,9 @@ public class ElbV2DataPlane implements Resettable {
     }
 
     private void invokeLambdaTarget(HttpServerRequest req, String functionArn, String region,
-                                    ElbV2ForwardedHeaders forwarded, String hostHeader) {
+                                    ElbV2ForwardedHeaders forwarded, String hostHeader, ElbV2AccessLogEntry accessLog) {
         if (req.isEnded()) {
-            invokeLambdaWithBody(req, functionArn, region, forwarded, hostHeader, Buffer.buffer());
+            invokeLambdaWithBody(req, functionArn, region, forwarded, hostHeader, Buffer.buffer(), accessLog);
             return;
         }
         ByteArrayOutputStream body = new ByteArrayOutputStream();
@@ -1556,6 +1652,7 @@ public class ElbV2DataPlane implements Resettable {
             }
             if (body.size() > MAX_LAMBDA_BODY_BYTES - chunk.length()) {
                 rejected.set(true);
+                accessLog.targetFailed("LambdaRequestTooLarge");
                 req.response().setStatusCode(413).end();
                 return;
             }
@@ -1570,13 +1667,16 @@ public class ElbV2DataPlane implements Resettable {
             if (rejected.get()) {
                 return;
             }
-            invokeLambdaWithBody(req, functionArn, region, forwarded, hostHeader, Buffer.buffer(body.toByteArray()));
+            invokeLambdaWithBody(req, functionArn, region, forwarded, hostHeader, Buffer.buffer(body.toByteArray()),
+                    accessLog);
         });
     }
 
     private void invokeLambdaWithBody(HttpServerRequest req, String functionArn, String region,
-                                      ElbV2ForwardedHeaders forwarded, String hostHeader, Buffer body) {
+                                      ElbV2ForwardedHeaders forwarded, String hostHeader, Buffer body,
+                                      ElbV2AccessLogEntry accessLog) {
         Map<String, Object> event = buildAlbEvent(req, forwarded, hostHeader, body);
+        accessLog.dispatched(false);
         // Lambda invocation is synchronous and may take seconds while a cold container
         // boots and polls the Runtime API. The Runtime API itself runs on Vert.x event
         // loops, so blocking the listener's event loop here would deadlock the runtime
@@ -1587,24 +1687,40 @@ public class ElbV2DataPlane implements Resettable {
             return lambdaService.invoke(region, functionArn, payload, InvocationType.RequestResponse);
         }, false).onSuccess(result -> {
             try {
-                writeLambdaResponse(req, result);
+                writeLambdaResponse(req, result, accessLog);
             } catch (Exception e) {
                 LOG.errorf(e, "Error writing Lambda response for %s", functionArn);
+                accessLog.targetFailed("LambdaInvalidResponse");
                 req.response().setStatusCode(502).end("Lambda invocation error");
             }
         }).onFailure(e -> {
             LOG.errorf(e, "Error invoking Lambda target %s", functionArn);
+            accessLog.targetFailed(lambdaFailureReason(e));
             req.response().setStatusCode(502).end("Lambda invocation error");
         });
     }
 
-    private void writeLambdaResponse(HttpServerRequest req, InvokeResult result) throws IOException {
+    // The guide's error_reason code for an invocation Lambda refused: a missing function, throttling, or else its own
+    // internal error.
+    private static String lambdaFailureReason(Throwable failure) {
+        String code = failure instanceof AwsException aws ? aws.getErrorCode() : null;
+        return switch (code == null ? "" : code) {
+            case "ResourceNotFoundException" -> "LambdaResourceNotFound";
+            case "TooManyRequestsException" -> "LambdaThrottling";
+            default -> "LambdaServiceException";
+        };
+    }
+
+    private void writeLambdaResponse(HttpServerRequest req, InvokeResult result, ElbV2AccessLogEntry accessLog)
+            throws IOException {
         if (result.getFunctionError() != null) {
+            accessLog.targetFailed("LambdaUnhandled");
             req.response().setStatusCode(502).end("Lambda function error: " + result.getFunctionError());
             return;
         }
 
         if (result.getPayload() == null || result.getPayload().length == 0) {
+            accessLog.targetResponded(200);
             req.response().setStatusCode(200).end();
             return;
         }
@@ -1619,12 +1735,14 @@ public class ElbV2DataPlane implements Resettable {
             if (Boolean.TRUE.equals(isBase64)) {
                 decodedBody = Base64.getDecoder().decode(String.valueOf(responseBody));
                 if (decodedBody.length > MAX_LAMBDA_BODY_BYTES) {
+                    accessLog.targetFailed("LambdaResponseTooLarge");
                     req.response().setStatusCode(502).end();
                     return;
                 }
             } else {
                 textBody = String.valueOf(responseBody);
                 if (textBody.getBytes(StandardCharsets.UTF_8).length > MAX_LAMBDA_BODY_BYTES) {
+                    accessLog.targetFailed("LambdaResponseTooLarge");
                     req.response().setStatusCode(502).end();
                     return;
                 }
@@ -1636,6 +1754,7 @@ public class ElbV2DataPlane implements Resettable {
         if (sc != null) {
             statusCode = ((Number) sc).intValue();
         }
+        accessLog.targetResponded(statusCode);
         req.response().setStatusCode(statusCode);
 
         Object headers = lambdaResp.get("headers");
@@ -1741,19 +1860,20 @@ public class ElbV2DataPlane implements Resettable {
     }
 
     private void proxyRequest(HttpServerRequest req, String host, int port, boolean secure, String hostHeader,
-                              ElbV2ForwardedHeaders forwarded, List<String> cookies) {
+                              ElbV2ForwardedHeaders forwarded, List<String> cookies, ElbV2AccessLogEntry accessLog) {
         req.pause();
         if (ElbV2TargetResolver.isIpLiteral(host)) {
             try {
                 proxyRequestTo(req, ElbV2TargetResolver.resolveCheckedAddress(host), host, port,
-                        secure, hostHeader, forwarded, cookies);
+                        secure, hostHeader, forwarded, cookies, accessLog);
             } catch (IOException e) {
                 rejectTarget(req, host, e);
             }
             return;
         }
         vertx.<String>executeBlocking(() -> ElbV2TargetResolver.resolveCheckedAddress(host))
-                .onSuccess(address -> proxyRequestTo(req, address, host, port, secure, hostHeader, forwarded, cookies))
+                .onSuccess(address -> proxyRequestTo(req, address, host, port, secure, hostHeader, forwarded, cookies,
+                        accessLog))
                 .onFailure(err -> rejectTarget(req, host, err));
     }
 
@@ -1764,7 +1884,8 @@ public class ElbV2DataPlane implements Resettable {
     }
 
     private void proxyRequestTo(HttpServerRequest req, String address, String host, int port, boolean secure,
-                                String hostHeader, ElbV2ForwardedHeaders forwarded, List<String> cookies) {
+                                String hostHeader, ElbV2ForwardedHeaders forwarded, List<String> cookies,
+                                ElbV2AccessLogEntry accessLog) {
         RequestOptions opts = new RequestOptions()
                 .setSsl(secure)
                 .setHost(address)
@@ -1792,6 +1913,7 @@ public class ElbV2DataPlane implements Resettable {
                             return;
                         }
                         responseStarted.set(true);
+                        accessLog.targetResponded(resp.statusCode());
                         req.response().setStatusCode(resp.statusCode());
                         copyTargetResponseHeaders(resp.headers(), req.response());
                         cookies.forEach(cookie -> req.response().headers().add("Set-Cookie", cookie));
@@ -1801,8 +1923,11 @@ public class ElbV2DataPlane implements Resettable {
                         resp.pipeTo(req.response());
                         resp.exceptionHandler(error -> {
                             if (req.response().headWritten()) {
+                                // The response never ends, so its entry is recorded as the connection is cut.
+                                accessLog.finish();
                                 req.connection().close();
                             } else {
+                                accessLog.targetFailed(null);
                                 req.response().setStatusCode(502).end("Body error");
                             }
                         });
@@ -1810,14 +1935,17 @@ public class ElbV2DataPlane implements Resettable {
                         vertx.runOnContext(ignored -> {
                             if (requestFailed.compareAndSet(false, true)) {
                                 if (responseStarted.get() || req.response().headWritten()) {
+                                    accessLog.finish();
                                     req.connection().close();
                                 } else {
+                                    accessLog.targetFailed(null);
                                     req.response().setStatusCode(502).end("Bad gateway");
                                 }
                             }
                         });
                     });
 
+                    accessLog.dispatched(false);
                     clientReq.send(req);
                     req.resume();
                 })
@@ -1850,12 +1978,13 @@ public class ElbV2DataPlane implements Resettable {
     }
 
     private void proxyUpgrade(HttpServerRequest req, String host, int port, boolean secure, String hostHeader,
-                              ElbV2ForwardedHeaders forwarded, long idleTimeoutMillis, List<String> cookies) {
+                              ElbV2ForwardedHeaders forwarded, long idleTimeoutMillis, List<String> cookies,
+                              ElbV2AccessLogEntry accessLog) {
         req.pause();
         if (ElbV2TargetResolver.isIpLiteral(host)) {
             try {
                 proxyUpgradeTo(req, ElbV2TargetResolver.resolveCheckedAddress(host), host, port,
-                        secure, hostHeader, forwarded, idleTimeoutMillis, cookies);
+                        secure, hostHeader, forwarded, idleTimeoutMillis, cookies, accessLog);
             } catch (IOException e) {
                 rejectTarget(req, host, e);
             }
@@ -1863,7 +1992,7 @@ public class ElbV2DataPlane implements Resettable {
         }
         vertx.<String>executeBlocking(() -> ElbV2TargetResolver.resolveCheckedAddress(host))
                 .onSuccess(address -> proxyUpgradeTo(req, address, host, port, secure, hostHeader,
-                        forwarded, idleTimeoutMillis, cookies))
+                        forwarded, idleTimeoutMillis, cookies, accessLog))
                 .onFailure(err -> rejectTarget(req, host, err));
     }
 
@@ -1874,7 +2003,7 @@ public class ElbV2DataPlane implements Resettable {
      */
     private void proxyUpgradeTo(HttpServerRequest req, String address, String host, int port, boolean secure,
                                 String hostHeader, ElbV2ForwardedHeaders forwarded,
-                                long idleTimeoutMillis, List<String> cookies) {
+                                long idleTimeoutMillis, List<String> cookies, ElbV2AccessLogEntry accessLog) {
         RequestOptions opts = new RequestOptions()
                 .setSsl(secure)
                 .setHost(address)
@@ -1894,8 +2023,10 @@ public class ElbV2DataPlane implements Resettable {
                     if (hostHeader != null) {
                         clientReq.putHeader("Host", hostHeader);
                     }
+                    accessLog.dispatched(true);
                     clientReq.connect()
                             .onSuccess(resp -> {
+                                accessLog.targetResponded(resp.statusCode());
                                 req.response().setStatusCode(resp.statusCode());
                                 copyTargetResponseHeaders(resp.headers(), req.response());
                                 cookies.forEach(cookie -> req.response().headers().add("Set-Cookie", cookie));
@@ -1918,13 +2049,16 @@ public class ElbV2DataPlane implements Resettable {
                                 req.response().putHeader("Connection", "Upgrade");
                                 req.response().putHeader("Upgrade", resp.getHeader("Upgrade"));
                                 NetSocket targetSocket = resp.netSocket();
+                                accessLog.responseStarted();
                                 req.toNetSocket()
-                                        .onSuccess(clientSocket ->
-                                                tunnel(clientSocket, targetSocket, idleTimeoutMillis))
+                                        .onSuccess(clientSocket -> tunnel(clientSocket, targetSocket,
+                                                idleTimeoutMillis, bytes -> accessLog.tunnelled(true, bytes),
+                                                bytes -> accessLog.tunnelled(false, bytes), accessLog::finish))
                                         .onFailure(err -> {
                                             LOG.debugv("WebSocket upgrade to {0}:{1} lost the client: {2}",
                                                     host, String.valueOf(port), err.getMessage());
                                             targetSocket.close();
+                                            accessLog.finish();
                                         });
                             })
                             .onFailure(err -> {
@@ -1932,8 +2066,10 @@ public class ElbV2DataPlane implements Resettable {
                                         host, String.valueOf(port), err.getMessage());
                                 req.resume();
                                 if (req.response().headWritten()) {
+                                    accessLog.finish();
                                     req.connection().close();
                                 } else {
+                                    accessLog.targetFailed(null);
                                     req.response().setStatusCode(502).end("Bad gateway");
                                 }
                             });
@@ -1945,22 +2081,31 @@ public class ElbV2DataPlane implements Resettable {
      * Relays bytes both ways until either side closes or no data crosses the tunnel in either
      * direction for the configured idle timeout (an ALB load balancer's
      * {@code idle_timeout.timeout_seconds} or an NLB listener's {@code tcp.idle_timeout.seconds}).
+     * {@code fromClient} and {@code toClient} take the size of each buffer relayed that way, and
+     * {@code closed} runs once the tunnel closes.
      */
-    private void tunnel(NetSocket client, NetSocket target, long idleTimeoutMillis) {
+    private void tunnel(NetSocket client, NetSocket target, long idleTimeoutMillis, IntConsumer fromClient,
+                        IntConsumer toClient, Runnable closed) {
         AtomicLong lastActivity = new AtomicLong(System.nanoTime());
         AtomicLong timerId = new AtomicLong(-1);
-        AtomicBoolean closed = new AtomicBoolean();
+        AtomicBoolean over = new AtomicBoolean();
         Runnable close = () -> {
-            if (closed.compareAndSet(false, true)) {
+            if (over.compareAndSet(false, true)) {
                 vertx.cancelTimer(timerId.get());
                 client.close();
                 target.close();
+                closed.run();
             }
         };
-        Runnable onData = () -> lastActivity.set(System.nanoTime());
-        WebSocketUpgrades.relay(client, target, onData, close);
-        WebSocketUpgrades.relay(target, client, onData, close);
-        scheduleIdleCheck(idleTimeoutMillis, idleTimeoutMillis, lastActivity, timerId, closed, close);
+        WebSocketUpgrades.relay(client, target, bytes -> {
+            lastActivity.set(System.nanoTime());
+            fromClient.accept(bytes);
+        }, close);
+        WebSocketUpgrades.relay(target, client, bytes -> {
+            lastActivity.set(System.nanoTime());
+            toClient.accept(bytes);
+        }, close);
+        scheduleIdleCheck(idleTimeoutMillis, idleTimeoutMillis, lastActivity, timerId, over, close);
     }
 
     private void scheduleIdleCheck(long delayMillis, long idleTimeoutMillis, AtomicLong lastActivity,

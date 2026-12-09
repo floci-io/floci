@@ -6,8 +6,6 @@ import io.floci.aws.core.common.PaginatedResult;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.RequestContext;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
-import io.floci.aws.core.storage.InMemoryStorage;
-import io.floci.aws.core.storage.StorageBackend;
 import io.floci.aws.services.iam.IamService;
 import io.floci.aws.services.sns.SnsService;
 import io.floci.aws.services.sqs.model.Message;
@@ -15,6 +13,8 @@ import io.floci.aws.services.sqs.model.MessageAttributeValue;
 import io.floci.aws.services.sqs.model.Queue;
 import io.floci.aws.testing.MutableClock;
 import io.floci.aws.testing.ParallelLocks;
+import io.floci.core.storage.InMemoryStorage;
+import io.floci.core.storage.StorageBackend;
 import jakarta.enterprise.context.ContextNotActiveException;
 import jakarta.enterprise.inject.Instance;
 import org.junit.jupiter.api.BeforeEach;
@@ -76,6 +76,26 @@ class SqsServiceTest {
         assertEquals("test-queue", queue.getQueueName());
         assertEquals(BASE_URL + "/000000000000/test-queue", queue.getQueueUrl());
         assertNotNull(queue.getCreatedTimestamp());
+    }
+
+    @Test
+    void aMissingLookupNameCannotFindAQueueNamedNull() {
+        Queue queue = sqsService.createQueue("null", null, "us-east-1");
+        AwsException error = assertThrows(AwsException.class,
+                () -> sqsService.getQueueUrl(null, "us-east-1"));
+        assertEquals("AWS.SimpleQueueService.NonExistentQueue", error.getErrorCode());
+        assertEquals(queue.getQueueUrl(), sqsService.getQueueUrl("null", "us-east-1"));
+    }
+
+    @Test
+    void queueLookupKeepsTheStandardAndFifoNameLengthBoundary() {
+        for (String name : List.of("q".repeat(80), "q".repeat(75) + ".fifo")) {
+            Queue queue = sqsService.createQueue(name, null, "us-east-1");
+            assertEquals(queue.getQueueUrl(), sqsService.getQueueUrl(name, "us-east-1"));
+        }
+        String tooLong = "q".repeat(81);
+        sqsService.createQueue(tooLong, null, "us-east-1");
+        assertThrows(AwsException.class, () -> sqsService.getQueueUrl(tooLong, "us-east-1"));
     }
 
     @Test

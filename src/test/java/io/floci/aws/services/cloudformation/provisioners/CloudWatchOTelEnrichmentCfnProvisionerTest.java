@@ -25,7 +25,6 @@ import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.ArgumentMatchers.isNull;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
-import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
@@ -102,11 +101,31 @@ class CloudWatchOTelEnrichmentCfnProvisionerTest {
 
         assertTrue(provisioner.rollbackUpdate(resource));
 
-        ArgumentCaptor<List<MetricStreamFilter>> calls = filters();
-        verify(enrichments, times(2)).update(eq(REGION), calls.capture(), eq(List.of()), isNull());
-        assertEquals(List.of("AWS/Lambda[]"), render(calls.getAllValues().get(1)), "the second write restores");
+        ArgumentCaptor<List<MetricStreamFilter>> restored = filters();
+        verify(enrichments).restore(eq(REGION), restored.capture(), eq(List.of()));
+        assertEquals(List.of("AWS/Lambda[]"), render(restored.getValue()));
+        verify(enrichments).update(eq(REGION), any(), any(), isNull());
         assertFalse(resource.getAttributes().containsKey(SNAPSHOT));
         assertEquals(UpdateCleanupResult.notApplicable(), provisioner.completeUpdate(resource));
+    }
+
+    /**
+     * A rollback puts back the filters the running enrichment held, even ones a rule added since would refuse, so the
+     * stack does not end up failing to roll back.
+     */
+    @Test
+    void aRollbackRestoresFiltersARuleAddedSinceWouldRefuse() {
+        when(enrichments.get(REGION)).thenReturn(Optional.of(enrichment(List.of(
+                new MetricStreamFilter("AWS/Lambda", List.of("Errors")),
+                new MetricStreamFilter("AWS/Lambda", List.of("Throttles"))))));
+        StackResource resource = resource();
+        provisioner.provision(resource, SQS, standalone(ACCOUNT, SQS));
+
+        assertTrue(provisioner.rollbackUpdate(resource));
+
+        ArgumentCaptor<List<MetricStreamFilter>> restored = filters();
+        verify(enrichments).restore(eq(REGION), restored.capture(), eq(List.of()));
+        assertEquals(List.of("AWS/Lambda[Errors]", "AWS/Lambda[Throttles]"), render(restored.getValue()));
     }
 
     @Test
@@ -145,6 +164,26 @@ class CloudWatchOTelEnrichmentCfnProvisionerTest {
 
         assertTrue(refused.getMessage().contains("#/IncludeFilters: array items are not unique)"),
                 refused.getMessage());
+        verify(enrichments, never()).startIfStopped(anyString(), any(), any(), any());
+    }
+
+    @Test
+    void aMetricNameGivenTwiceAndMoreThanAHundredSelectorsFailModelValidation() {
+        JsonNode nameTwice = json("""
+                {"ExcludeFilters": [{"Namespace": "AWS/SQS", "MetricNames": ["NumberOfMessagesSent",
+                 "NumberOfMessagesSent"]}]}""");
+        StringBuilder selectors = new StringBuilder();
+        for (int i = 0; i < 101; i++) {
+            selectors.append(i == 0 ? "" : ",").append("{\"Namespace\": \"Namespace").append(i).append("\"}");
+        }
+        JsonNode tooMany = json("{\"IncludeFilters\": [" + selectors + "]}");
+
+        assertEquals("Model validation failed (#/ExcludeFilters/0/MetricNames: array items are not unique)",
+                assertThrows(AwsException.class,
+                        () -> provisioner.provision(resource(), nameTwice, standalone(null, null))).getMessage());
+        assertEquals("Model validation failed (#/IncludeFilters: expected maximum item count: 100, found: 101)",
+                assertThrows(AwsException.class,
+                        () -> provisioner.provision(resource(), tooMany, standalone(null, null))).getMessage());
         verify(enrichments, never()).startIfStopped(anyString(), any(), any(), any());
     }
 

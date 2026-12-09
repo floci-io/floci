@@ -12,6 +12,7 @@ import io.floci.aws.services.appintegrations.AppIntegrationsController;
 import io.floci.aws.services.appsync.AppSyncController;
 import io.floci.aws.services.appsync.graphql.AppSyncExecutionController;
 import io.floci.aws.services.aps.ApsController;
+import io.floci.aws.services.athena.AthenaRestController;
 import io.floci.aws.services.backup.BackupController;
 import io.floci.aws.services.batch.BatchController;
 import io.floci.aws.services.bedrock.BedrockController;
@@ -54,10 +55,13 @@ import io.floci.aws.services.glue.iceberg.GlueIcebergController;
 import io.floci.aws.services.guardduty.GuardDutyController;
 import io.floci.aws.services.inspector2.Inspector2Controller;
 import io.floci.aws.services.iot.IotAuthorizerController;
+import io.floci.aws.services.iot.IotCommandController;
 import io.floci.aws.services.iot.IotController;
 import io.floci.aws.services.iot.IotDataController;
 import io.floci.aws.services.iot.IotDomainConfigurationController;
+import io.floci.aws.services.iot.IotDynamicThingGroupController;
 import io.floci.aws.services.iot.IotFleetIndexingController;
+import io.floci.aws.services.iot.IotJobTemplateController;
 import io.floci.aws.services.iot.IotLoggingController;
 import io.floci.aws.services.iot.IotPackageController;
 import io.floci.aws.services.kinesisvideo.KinesisVideoController;
@@ -396,8 +400,8 @@ public class ResolvedServiceCatalog implements StorageCatalog {
                         Set.of("CertificateManager."), Set.of("acm"), Set.of(), Set.of()),
                 descriptor("athena", "athena", config.services().athena().enabled(), true,
                         "athena", config.storage().mode(), 5000L, null, ServiceProtocol.JSON,
-                        protocols(ServiceProtocol.JSON),
-                        Set.of("AmazonAthena."), Set.of("athena"), Set.of(), Set.of()),
+                        protocols(ServiceProtocol.JSON, ServiceProtocol.REST_JSON),
+                        Set.of("AmazonAthena."), Set.of("athena"), Set.of(), Set.of(AthenaRestController.class)),
                 descriptor("glue", "glue", config.services().glue().enabled(), true,
                         "glue", config.storage().mode(), 5000L, null, ServiceProtocol.JSON,
                         protocols(ServiceProtocol.JSON),
@@ -778,7 +782,9 @@ public class ResolvedServiceCatalog implements StorageCatalog {
                         Set.of(), Set.of("iot", "execute-api", "iot-jobs-data"), Set.of(),
                         Set.of(IotController.class, IotDomainConfigurationController.class,
                                 IotAuthorizerController.class, IotFleetIndexingController.class,
-                                IotLoggingController.class, IotPackageController.class)),
+                                IotLoggingController.class, IotPackageController.class,
+                                IotDynamicThingGroupController.class, IotJobTemplateController.class,
+                                IotCommandController.class)),
                 descriptor("iotdata", "iotdata", config.services().iotdata().enabled(), true,
                         "iot", config.storage().mode(), 5000L, null, ServiceProtocol.REST_JSON,
                         protocols(ServiceProtocol.REST_JSON),

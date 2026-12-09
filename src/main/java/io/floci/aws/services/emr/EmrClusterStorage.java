@@ -7,10 +7,15 @@ import com.github.dockerjava.api.command.ListVolumesResponse;
 import com.github.dockerjava.api.exception.NotFoundException;
 import com.github.dockerjava.api.model.Container;
 import com.github.dockerjava.api.model.ContainerNetwork;
+import com.github.dockerjava.api.model.CpuStatsConfig;
 import com.github.dockerjava.api.model.HostConfig;
+import com.github.dockerjava.api.model.MemoryStatsConfig;
 import com.github.dockerjava.api.model.Network;
+import com.github.dockerjava.api.model.Statistics;
+import com.github.dockerjava.api.model.StatsConfig;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.ContainerTeardown;
+import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.S3Uri;
 import io.floci.aws.core.common.docker.ContainerBuilder;
 import io.floci.aws.core.common.docker.ContainerExec;
@@ -19,6 +24,7 @@ import io.floci.aws.core.common.docker.ContainerLifecycleManager;
 import io.floci.aws.core.common.docker.ContainerLiveness;
 import io.floci.aws.core.common.docker.ContainerStorageHelper;
 import io.floci.aws.core.common.docker.CurrentContainerNetworkResolver;
+import io.floci.aws.core.common.docker.DockerStatsSamples;
 import io.floci.aws.core.common.docker.ImagePullPolicy;
 import io.floci.aws.services.common.container.LaunchedContainerAwsEnv;
 import io.floci.aws.services.ec2.model.Instance;
@@ -32,6 +38,7 @@ import jakarta.inject.Inject;
 import org.apache.commons.compress.archivers.tar.TarArchiveEntry;
 import org.apache.commons.compress.archivers.tar.TarArchiveInputStream;
 import org.jboss.logging.Logger;
+import tools.jackson.databind.JsonNode;
 
 import java.io.IOException;
 import java.io.InputStream;
@@ -41,6 +48,7 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.security.SecureRandom;
 import java.time.Duration;
+import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Base64;
 import java.util.Collection;
@@ -59,6 +67,7 @@ import java.util.function.BooleanSupplier;
 import java.util.function.Consumer;
 import java.util.function.Function;
 import java.util.function.LongSupplier;
+import java.util.function.Predicate;
 import java.util.function.Supplier;
 import java.util.stream.Collectors;
 import java.util.zip.GZIPOutputStream;
@@ -78,11 +87,11 @@ import java.util.zip.GZIPOutputStream;
  * cluster's network, with its data in a volume of its own. Each node is on the network the cluster's steps run on too,
  * the one Floci's other containers are on, MSK's brokers and RDS's databases among them, from before it starts, with
  * Floci's DNS, so a cluster-mode driver or an executor on it reaches them by the endpoints Floci gives, as a cluster's
- * nodes reach what is in their VPC, and a virtual-hosted bucket name under Floci's host name resolves. Their HDFS and
- * YARN listen on their address on the cluster's network alone (see BIND_SETUP), so that network's other containers
- * reach neither; Hive 3's metastore has no setting for the address it listens on, so the primary node of a cluster with
- * Hive or HCatalog, which runs it, stays off that network, and so does every node where Docker does not say the subnet
- * of the cluster's network.
+ * nodes reach what is in their VPC, and a virtual-hosted bucket name under Floci's host name resolves. Their HDFS,
+ * YARN, HBase and ZooKeeper listen on their address on the cluster's network alone (see BIND_SETUP), so that network's
+ * other containers reach none; Hive 3's metastore has no setting for the address it listens on, nor does Phoenix's
+ * Query Server, so the primary node of a cluster with Hive or HCatalog, or with Phoenix, which runs it, stays off that
+ * network, and so does every node where Docker does not say the subnet of the cluster's network.
  */
 @ApplicationScoped
 public class EmrClusterStorage implements ClusterStorage, ContainerTeardown {
@@ -92,6 +101,8 @@ public class EmrClusterStorage implements ClusterStorage, ContainerTeardown {
     private static final String COMPONENT = "emr-storage";
     private static final String HDFS_COMPONENT = SparkJobRunner.Storage.HDFS_COMPONENT;
     private static final String HDFS_CONF = "/tmp/floci-hdfs-conf";
+    // Where the primary node writes ZooKeeper's zoo.cfg, with the image's logback.xml.
+    private static final String ZOOKEEPER_CONF = "/tmp/floci-zookeeper-conf";
     private static final String HDFS_READY = "/tmp/floci-hdfs-ready";
     private static final String HOST_NETWORK = "host";
     private static final String CONTAINER_NETWORK_PREFIX = "container:";
@@ -151,9 +162,61 @@ public class EmrClusterStorage implements ClusterStorage, ContainerTeardown {
             + "/ws/v1/cluster/metrics";
     private static final String RESOURCE_MANAGER_NODES = "http://" + BIND + ":" + RESOURCE_MANAGER_WEB_PORT
             + "/ws/v1/cluster/nodes?states=";
+    // "Amazon EMR versions 6.4.0 and later support an on-cluster file for detecting activity on the primary node:
+    // /emr/metricscollector/isbusy."
+    private static final String IS_BUSY_FILE = SparkJobRunner.Storage.METRICS_COLLECTOR + "/isbusy";
+    // The start of what is read of the primary node's daemons, once the node is ready, a node not ready exiting with
+    // ON_CLUSTER_NOT_READY: the ResourceManager's cluster metrics, as $yarn, where it runs YARN, a ResourceManager that
+    // does not answer exiting with 4, and what follows them where it does, then the NameNode's FSNamesystem, as $hdfs,
+    // where it runs HDFS, one that does not answer exiting with 5.
+    private static String primaryReads(String withYarn) {
+        return String.join("; ", yarnRead(withYarn),
+                "if [ -z \"$" + NO_HDFS_VARIABLE + "\" ]; then hdfs=$(curl -sf -m 5 \"" + NAMENODE_JMX
+                        + "FSNamesystem\") || exit 5; fi");
+    }
+
+    // The start of primaryReads: a node not ready exits with ON_CLUSTER_NOT_READY, and where it runs YARN, the
+    // ResourceManager's cluster metrics are $yarn, one that does not answer exiting with 4.
+    private static String yarnRead(String withYarn) {
+        return String.join("; ",
+                "test -f " + HDFS_READY + " || exit 3",
+                "if [ -n \"$" + YARN_MEMORY_VARIABLE + "\" ]; then yarn=$(curl -sf -m 5 \"" + RESOURCE_MANAGER_METRICS
+                        + "\") || exit 4" + withYarn + "; fi");
+    }
+
+    // Prints a variable holding JSON as a line of its own, key=value, its line breaks taken out.
+    private static String printLine(String key, String variable) {
+        return "printf '" + key + "=%s\\n' \"$(printf %s \"$" + variable + "\" | tr -d '\\n')\"";
+    }
+
+    // What keeps the cluster busy on its primary node, a line each: the ResourceManager's cluster metrics where the
+    // node runs YARN, the NameNode's FSNamesystem where it runs HDFS, and the node's clock and isbusy's time, in
+    // seconds since the epoch.
+    private static final String ON_CLUSTER_WORK = String.join("; ", primaryReads(""),
+            printLine("yarn", "yarn"), printLine("hdfs", "hdfs"),
+            "printf 'now=%s\\nisbusy=%s\\n' \"$(date +%s)\" \"$(stat -c %Y " + IS_BUSY_FILE + " 2>/dev/null)\"");
+    private static final int ON_CLUSTER_NOT_READY = 3;
+    private static final int ON_CLUSTER_WORK_SECONDS = 30;
+    // What managed scaling reads of YARN, the ResourceManager's cluster metrics on a line of their own, where the node
+    // runs it, and how long the read may take.
+    private static final String YARN_DEMAND = String.join("; ", yarnRead(""), printLine("yarn", "yarn"));
+    private static final int YARN_DEMAND_SECONDS = 15;
+    // How long the read for the metrics may take, and by when, in seconds since it began, it stops reading job
+    // counters: each of the five reads before them may take five seconds.
+    private static final int ON_CLUSTER_METRICS_SECONDS = 60;
+    private static final int JOB_COUNTERS_UNTIL_SECONDS = 40;
+    // How long the stats of a cluster's nodes may take: Docker sends a container's second sample a second after its
+    // first.
+    private static final int NODE_STATS_SECONDS = 5;
     // The MapReduce JobHistory server's information on its web port, which says it has started.
     private static final String JOB_HISTORY_INFO = "http://" + BIND + ":"
             + EmrServerlessSparkRunner.JOB_HISTORY_WEB_PORT + "/ws/v1/history/info";
+    // The MapReduce jobs the JobHistory server has finished, and under each one's id its counters.
+    private static final String JOB_HISTORY_JOBS = "http://" + BIND + ":"
+            + EmrServerlessSparkRunner.JOB_HISTORY_WEB_PORT + "/ws/v1/history/mapreduce/jobs";
+    // The ResourceManager's applications, without what each still asks for, which a query narrows.
+    private static final String RESOURCE_MANAGER_APPS = "http://" + BIND + ":" + RESOURCE_MANAGER_WEB_PORT
+            + "/ws/v1/cluster/apps?deSelects=resourceRequests";
     /** The YARN timeline server's web port, Hadoop's default {@code yarn.timeline-service.webapp.address}'s. */
     static final int TIMELINE_WEB_PORT = 8188;
     /** The port the Tez UI is served on, at {@link #TEZ_UI_PATH}: "Tez | http://master-public-dns-name:8080/tez-ui". */
@@ -382,10 +445,31 @@ public class EmrClusterStorage implements ClusterStorage, ContainerTeardown {
             "  export FLOCI_HDFS_BIND",
             "fi",
             "echo \"$FLOCI_HDFS_BIND\" > " + BIND_FILE + " || exit");
+    // On a primary node with Floci's HBase (EmrHbase.DAEMONS_VARIABLE), once its HDFS is up: ZooKeeper, its zoo.cfg
+    // and data in the node's volume, listening where the node's HDFS does unless the cluster's zookeeper-config, after
+    // it, names an address, then, once it takes connections, as HBase's daemons stop if they cannot reach it,
+    // HBase's master, a region server where the node works, as it runs a DataNode then, and Phoenix's Query Server on
+    // a cluster with Phoenix (EmrPhoenix.QUERY_SERVER_VARIABLE), each as one of the node's daemons, which the node ends
+    // with if it exits.
+    private static final String HBASE_PRIMARY_DAEMONS = "if [ -n \"$" + EmrHbase.DAEMONS_VARIABLE + "\" ]; then "
+            + "mkdir -p " + ZOOKEEPER_CONF + " /tmp/floci-zookeeper-logs /mnt/zookeeper || exit 1; "
+            + "printf \"%s\\n\" \"clientPortAddress=$FLOCI_HDFS_BIND\" \"$" + EmrHbase.ZOOKEEPER_CONFIG_VARIABLE
+            + "\" > " + ZOOKEEPER_CONF + "/zoo.cfg || exit 1; "
+            + "cp " + EmrHbase.ZOOKEEPER_HOME + "/conf/logback.xml " + ZOOKEEPER_CONF + "/ || exit 1; "
+            + "ZOOCFGDIR=" + ZOOKEEPER_CONF + " ZOO_LOG_DIR=/tmp/floci-zookeeper-logs " + EmrHbase.ZOOKEEPER_HOME
+            + "/bin/zkServer.sh start-foreground & n=$((n + 1)); "
+            + untilReady(EmrHbase.zookeeperReady(BIND))
+            + EmrHbase.COMMAND_NAME + " master start & n=$((n + 1)); "
+            + "if [ -z \"$" + NODE_WORKERS_VARIABLE + "\" ]; then " + EmrHbase.COMMAND_NAME
+            + " regionserver start & n=$((n + 1)); fi; "
+            + "if [ -n \"$" + EmrPhoenix.QUERY_SERVER_VARIABLE + "\" ]; then " + EmrPhoenix.COMMAND_FOLDER + "/"
+            + EmrPhoenix.COMMAND_NAME + " & n=$((n + 1)); fi; "
+            + "fi; ";
     private static final String HDFS_SCRIPT = String.join("\n",
             BIND_SETUP,
             "address=$FLOCI_HDFS_BIND; [ \"$address\" != 0.0.0.0 ] || address=$(hostname -i | awk '{print $1}')",
             "echo \"$address $FLOCI_HDFS_HOST\" >> /etc/hosts || exit",
+            "chown hadoop:hadoop " + SparkJobRunner.Storage.METRICS_COLLECTOR + " || exit",
             NODE_SETUP,
             "exec setpriv --reuid=hadoop --regid=hadoop --clear-groups bash -c '"
                     + "n=0; if [ -z \"$" + NO_HDFS_VARIABLE + "\" ]; then "
@@ -437,6 +521,7 @@ public class EmrClusterStorage implements ClusterStorage, ContainerTeardown {
                             + " | grep -q \"\\\"Safemode\\\" : \\\"\\\"\"")
                     + "hdfs dfs -mkdir -p $dirs || exit 1; "
                     + "fi; "
+                    + HBASE_PRIMARY_DAEMONS
                     + "if [ -n \"$" + SPARK_HISTORY_VARIABLE + "\" ]; then "
                     + "SPARK_LOCAL_IP=$FLOCI_HDFS_BIND SPARK_HISTORY_OPTS=\"-Dspark.history.fs.logDirectory="
                     + "hdfs://$FLOCI_HDFS_HOST:8020" + EmrServerlessSparkRunner.SPARK_EVENT_LOGS
@@ -464,6 +549,12 @@ public class EmrClusterStorage implements ClusterStorage, ContainerTeardown {
                     + "if [ -n \"$tez_ui\" ]; then "
                     + untilReady("curl -sf -m 5 " + TEZ_UI_PAGE + " > /dev/null")
                     + "fi; "
+                    + "if [ -n \"$" + EmrHbase.DAEMONS_VARIABLE + "\" ]; then "
+                    + untilReady(EmrHbase.masterReady(BIND))
+                    + "fi; "
+                    + "if [ -n \"$" + EmrPhoenix.QUERY_SERVER_VARIABLE + "\" ]; then "
+                    + untilReady(EmrPhoenix.queryServerReady())
+                    + "fi; "
                     + "touch " + HDFS_READY + "; "
                     // Not wait -n: an emr-6.x image's bash, 4.2, does not have it.
                     + "while [ \"$(jobs -rp | wc -l)\" = $n ]; do sleep 1; done; rm -f " + HDFS_READY
@@ -471,7 +562,9 @@ public class EmrClusterStorage implements ClusterStorage, ContainerTeardown {
 
     // A core or task node, started as root: a NodeManager and, on a core node, a DataNode, which reach the primary node
     // by its name on the cluster's network and register under the node's own. It is ready once the ResourceManager, and
-    // on a core node the NameNode, knows it. A daemon that exits ends the container, as on the primary node.
+    // on a core node the NameNode, knows it; a core node of a cluster with Floci's HBase then starts a region server,
+    // once the primary node's ZooKeeper takes connections, and is ready once the master lists it. A daemon that exits
+    // ends the container, as on the primary node.
     private static final String NODE_SCRIPT = String.join("\n",
             BIND_SETUP,
             NODE_SETUP,
@@ -483,6 +576,11 @@ public class EmrClusterStorage implements ClusterStorage, ContainerTeardown {
                     + "if [ -n \"$" + NODE_CORE_VARIABLE + "\" ]; then "
                     + untilReady("curl -sf -m 5 \"http://$FLOCI_HDFS_HOST:9870/jmx?qry=Hadoop:service=NameNode,"
                             + "name=NameNodeInfo\" | grep -q \"$" + NODE_HOST_VARIABLE + ":9866\"")
+                    + "fi; "
+                    + "if [ -n \"$" + EmrHbase.DAEMONS_VARIABLE + "\" ]; then "
+                    + untilReady(EmrHbase.zookeeperReady("$FLOCI_HDFS_HOST"))
+                    + EmrHbase.COMMAND_NAME + " regionserver start & n=$((n + 1)); "
+                    + untilReady(EmrHbase.regionServerReady("$FLOCI_HDFS_HOST", "$" + NODE_HOST_VARIABLE))
                     + "fi; "
                     + "touch " + HDFS_READY + "; "
                     + "while [ \"$(jobs -rp | wc -l)\" = $n ]; do sleep 1; done; rm -f " + HDFS_READY
@@ -563,8 +661,8 @@ public class EmrClusterStorage implements ClusterStorage, ContainerTeardown {
     private final Object sharedNamespaceStarts = new Object();
     // One start at a time for each cluster's HDFS; a step coming while it starts waits, then finds it running.
     private final Map<String, Object> starting = new ConcurrentHashMap<>();
-    // The metastore services this process started, by container name: the session each reaches S3 with, if any, and
-    // the address of Floci's it was given.
+    // The containers this process started that reach Floci's S3, metastore services, query engines and HBase's daemons
+    // on S3, by container name: the session each reaches S3 with, if any, and the address of Floci's it was given.
     private final Map<String, MetastoreSession> sessions = new ConcurrentHashMap<>();
     // For each node, the size of each container log already in S3, by its path under YARN_LOGS.
     private final Map<String, Map<String, Long>> archivedLogs = new ConcurrentHashMap<>();
@@ -674,6 +772,7 @@ public class EmrClusterStorage implements ClusterStorage, ContainerTeardown {
         SparkJobRunner.Storage storage = volumes(clusterId);
         lifecycleManager.ensureVolume(storage.home(), labels);
         lifecycleManager.ensureVolume(storage.mnt(), labels);
+        lifecycleManager.ensureVolume(storage.metricsCollector(), labels);
     }
 
     @Override
@@ -920,10 +1019,11 @@ public class EmrClusterStorage implements ClusterStorage, ContainerTeardown {
                 }
                 boolean found = liveness == ContainerLiveness.RUNNING && attempt == 0
                         && inStepsNamespace(name, shared ? network : name,
-                                shared || hiveMetastore != null || clusterSubnet(clusterId) == null ? null : network,
+                                shared || primaryAlone(hiveMetastore, yarn) || clusterSubnet(clusterId) == null
+                                        ? null : network,
                                 imageId)
                         && metadataKnown(clusterId, name)
-                        && (shared || hiveMetastore == null || metastoreCurrent(name));
+                        && (shared || hiveMetastore == null && !hbaseOnS3(yarn) || sessionCurrent(name, name));
                 // Known before it starts, so a teardown while it starts removes it.
                 running.add(name);
                 String candidate = found ? name
@@ -961,7 +1061,7 @@ public class EmrClusterStorage implements ClusterStorage, ContainerTeardown {
             // Its executors reach Floci's S3 from the node as the steps do, the node being on their network too, else
             // at Floci's address on the cluster's network.
             boolean everyWorkerJoined = network != null && clusterSubnet(clusterId) != null
-                    && (hiveMetastore == null || !yarn.primaryWorks());
+                    && (!primaryAlone(hiveMetastore, yarn) || !yarn.primaryWorks());
             storage = storage.withYarn(host, everyWorkerJoined ? awsEnv.flociEndpoint() : flociEndpointOn(name));
             if (yarn.sparkHistory()) {
                 storage = storage.withSparkHistoryServer(host);
@@ -974,13 +1074,13 @@ public class EmrClusterStorage implements ClusterStorage, ContainerTeardown {
     }
 
     @Override
-    public void resize(String clusterId, Supplier<Yarn> yarn) {
+    public boolean resize(String clusterId, Supplier<Yarn> yarn) {
         long teardown = teardowns.get();
         try {
             synchronized (starting.computeIfAbsent(clusterId, id -> new Object())) {
                 NodeRequest known = nodeRequests.get(clusterId);
                 if (known == null) {
-                    return;
+                    return true;
                 }
                 // Read here too, so of two resizes the one that takes the lock last applies what the cluster says now.
                 NodeRequest request = known.resizedTo(yarn.get());
@@ -992,14 +1092,38 @@ public class EmrClusterStorage implements ClusterStorage, ContainerTeardown {
                 if (run != null && readyEngines.contains(engineName(clusterId, run.queryEngine().engine()))) {
                     engineWorkers(clusterId, run.queryEngine().workers(request.yarn()), teardown);
                 }
+                return true;
             }
         } catch (RuntimeException e) {
             LOG.warnv(e, "Could not resize the nodes of EMR cluster {0}: {1}", clusterId, e.getMessage());
+            return false;
         }
     }
 
     @Override
-    public void resizeQueryEngine(String clusterId) {
+    public void awaitNodesGone(String clusterId) {
+        Map<String, Draining> leaving = draining.get(clusterId);
+        if (leaving == null) {
+            return;
+        }
+        Set<String> names = Set.copyOf(leaving.keySet());
+        long teardown = teardowns.get();
+        try {
+            // Read at the decommissioning's own pace; with no thread decommissioning the cluster, none of them goes.
+            while (teardowns.get() == teardown && decommissioning.contains(clusterId)) {
+                Map<String, Draining> now = draining.get(clusterId);
+                if (now == null || names.stream().noneMatch(now::containsKey)) {
+                    return;
+                }
+                Thread.sleep(decommissionPoll.toMillis());
+            }
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+        }
+    }
+
+    @Override
+    public boolean resizeQueryEngine(String clusterId) {
         long teardown = teardowns.get();
         try {
             synchronized (starting.computeIfAbsent(clusterId, id -> new Object())) {
@@ -1010,10 +1134,12 @@ public class EmrClusterStorage implements ClusterStorage, ContainerTeardown {
                         && readyEngines.contains(engineName(clusterId, run.queryEngine().engine()))) {
                     engineWorkers(clusterId, run.queryEngine().workers(null), teardown);
                 }
+                return true;
             }
         } catch (RuntimeException e) {
             LOG.warnv(e, "Could not resize the query engine workers of EMR cluster {0}: {1}", clusterId,
                     e.getMessage());
+            return false;
         }
     }
 
@@ -1037,7 +1163,8 @@ public class EmrClusterStorage implements ClusterStorage, ContainerTeardown {
                     || !imageOf(request, node).equals(container.getImageId())
                     || !joins(container.getNetworkSettings() != null ? container.getNetworkSettings().getNetworks()
                             : null, clusterSubnet(clusterId) != null ? request.joinedNetwork() : null)
-                    || !metadataKnown(clusterId, name)) {
+                    || !metadataKnown(clusterId, name)
+                    || node.core() && hbaseOnS3(request.yarn()) && !sessionCurrent(name, hdfsName(clusterId))) {
                 startNode(request, node.host(), node.core(), imageOf(request, node), name, teardown);
             } else {
                 runningNodes.add(name);
@@ -1097,6 +1224,7 @@ public class EmrClusterStorage implements ClusterStorage, ContainerTeardown {
         // Known before it starts, so a teardown while it starts removes it.
         runningNodes.add(name);
         lifecycleManager.removeIfExistsStrict(name);
+        releaseSession(name);
         // Its volume says whose it is too, so a shutdown that removes its container leaves it findable.
         Map<String, String> volumeLabels = labels(clusterId, request.accountId(), request.region(), COMPONENT);
         volumeLabels.put(NODE_HOST_LABEL, host);
@@ -1136,16 +1264,72 @@ public class EmrClusterStorage implements ClusterStorage, ContainerTeardown {
         }
         if (core) {
             spec.withEnv(NODE_CORE_VARIABLE, "1");
+            if (yarn.hbase() != null) {
+                hbaseEnvironment(spec, yarn, EmrHbase.daemonSite(EmrHbase.site(yarn.hbase().site(),
+                        request.host(), yarn.hbase().zookeeperPort(), yarn.replication(),
+                        hbaseS3(yarn.hbase(), request.region(), hdfsName(clusterId)), runsPhoenix(yarn)), host));
+            }
+            if (hbaseOnS3(yarn)) {
+                // Its region server reaches Floci's S3 with a session of its own of the instance profile's role.
+                String endpoint = flociEndpointOn(hdfsName(clusterId));
+                spec.withEnv(awsEnv.sdkBaselineEnv(request.region(), Optional.empty(), endpoint,
+                        newSession(name, yarn.hbase().role(), request.accountId(), endpoint), request.accountId()));
+            }
         }
         if (yarn.hadoopFolder() != null) {
             spec.withEnv(HADOOP_FOLDER_VARIABLE, yarn.hadoopFolder());
         }
-        lifecycleManager.createAndStart(spec.build());
+        try {
+            lifecycleManager.createAndStart(spec.build());
+        } catch (RuntimeException e) {
+            releaseSession(name);
+            throw e;
+        }
         if (teardowns.get() != teardown) {
             removeNode(name, false);
             return;
         }
         LOG.infov("Started the {0} node {1} of EMR cluster {2}", core ? "core" : "task", host, clusterId);
+    }
+
+    // The settings with which a node's HBase daemons reach Floci's S3, where the cluster's hbase classification puts
+    // HBase's root folder: Floci at its address on the cluster's network, named so, as the metastore reaches it; null
+    // where the cluster's HDFS holds the folder. Their credentials are in the node's environment (hbaseOnS3).
+    private Map<String, String> hbaseS3(ClusterStorage.Hbase hbase, String region, String network) {
+        return hbase.s3() ? EmrServerlessSparkRunner.s3Settings(region, flociEndpointOn(network)) : null;
+    }
+
+    // Whether a cluster's HBase keeps its root folder in S3, so the nodes that run its daemons, its primary node and
+    // core nodes, reach Floci's S3 with a session of the cluster's instance profile's role in their environment, as
+    // EMR's daemons run with the instance profile's credentials: S3A finds them there, as no instance metadata may
+    // serve the nodes.
+    private static boolean hbaseOnS3(Yarn yarn) {
+        return yarn != null && yarn.hbase() != null && yarn.hbase().s3();
+    }
+
+    // Whether a cluster's HBase runs Phoenix, whose Query Server runs on the primary node.
+    private static boolean runsPhoenix(Yarn yarn) {
+        return yarn != null && yarn.hbase() != null && yarn.hbase().phoenix() != null;
+    }
+
+    // Whether a cluster's primary node stays on the cluster's network alone, off the steps' network the other nodes
+    // join too: it runs Hive 3's metastore or Phoenix's Query Server, neither of which has a setting for the address it
+    // listens on, so either would serve every network the node is on, another cluster's steps reaching it.
+    private static boolean primaryAlone(HiveMetastore hiveMetastore, Yarn yarn) {
+        return hiveMetastore != null || runsPhoenix(yarn);
+    }
+
+    // What a node's HBase daemons run with: the cluster's hbase-env exports, before Floci's own, site as their
+    // hbase-site.xml and the cluster's hbase-log4j2 after the image's log properties.
+    private static void hbaseEnvironment(ContainerBuilder.Builder spec, Yarn yarn, Map<String, String> site) {
+        spec.withEnv(EmrHbase.environment(yarn.hbase().environment()))
+                .withEnv(EmrHbase.DAEMONS_VARIABLE, "1")
+                .withEnv(EmrHbase.SITE_VARIABLE, EmrHbase.siteLines(site))
+                .withEnv(EmrHbase.ZOOKEEPER_PORT_VARIABLE, String.valueOf(yarn.hbase().zookeeperPort()))
+                .withEnv(EmrHbase.MASTER_UI_PORT_VARIABLE, String.valueOf(EmrHbase.masterUiPort(site)));
+        if (!yarn.hbase().log4j2().isEmpty()) {
+            spec.withEnv(EmrHbase.LOG4J2_VARIABLE, EmrServerlessSparkRunner.propertiesLines(yarn.hbase().log4j2()));
+        }
     }
 
     // Each node ready by the deadline; one that stopped before it was is started again, once.
@@ -1383,6 +1567,7 @@ public class EmrClusterStorage implements ClusterStorage, ContainerTeardown {
         }
         // Its address goes only now, so no other container is given it while this one is there.
         releaseNodeAddress(name);
+        releaseSession(name);
         runningNodes.remove(name);
         archivedLogs.remove(name);
         return !withVolume || lifecycleManager.removeVolume(name);
@@ -1411,14 +1596,15 @@ public class EmrClusterStorage implements ClusterStorage, ContainerTeardown {
         }
     }
 
-    // Whether the metastore service of a primary node found running is one this process started, with a session it
-    // holds, which reaches Floci's S3 at the address it would be given now, Floci's container joining the network again
-    // if it has left. One an earlier process left has a session that process's end took away, and one started while
-    // Floci's container could not join the network has an address there that no join repairs: both start again, on
-    // the data their volume keeps.
-    private boolean metastoreCurrent(String name) {
+    // Whether the container named so, found running, the metastore service or HBase on S3 of a primary node or HBase's
+    // region server on S3 of a node, is one this process started, with a session it holds, which reaches Floci's S3 at
+    // the address it would be given now on network, Floci's container joining the network again if it has left. One an
+    // earlier process left has a session that process's end took away, and one started while Floci's container could
+    // not join the network has an address there that no join repairs: both start again, on the data their volume
+    // keeps.
+    private boolean sessionCurrent(String name, String network) {
         MetastoreSession session = sessions.get(name);
-        return session != null && session.endpoint().equals(flociEndpointOn(name));
+        return session != null && session.endpoint().equals(flociEndpointOn(network));
     }
 
     // Where a step reaches the cluster's HDFS: its container's address on the cluster's own Docker network.
@@ -1507,9 +1693,9 @@ public class EmrClusterStorage implements ClusterStorage, ContainerTeardown {
     // two, with its metastore service when asked; one a restart, a stop or a daemon's exit left goes first. It runs on
     // a Docker network of the cluster's own, where its nodes and steps reach it by its name, and joins the steps'
     // network too, as the other nodes do, its HDFS on its address on the cluster's network alone, unless it runs the
-    // metastore, which listens on every one (see the class's comment). In a namespace the steps share it listens on the
-    // loopback alone, and the metastore does not run,
-    // as Hive 3's has no setting for the address it listens on: it would serve every interface, the host's own for one.
+    // metastore or Phoenix's Query Server, which listen on every one (see primaryAlone). In a namespace the steps share
+    // it listens on the loopback alone, and the metastore does not run, as Hive 3's has no setting for the address it
+    // listens on: it would serve every interface, the host's own for one.
     private String start(String clusterId, String accountId, String region, String host, String imageId,
                          String dockerNetwork, HiveMetastore hiveMetastore, Yarn yarn) {
         String network = network(dockerNetwork);
@@ -1542,6 +1728,9 @@ public class EmrClusterStorage implements ClusterStorage, ContainerTeardown {
         lifecycleManager.removeIfExistsStrict(name);
         releaseSession(name);
         lifecycleManager.ensureVolume(name, labels(clusterId, accountId, region, COMPONENT));
+        // Its steps touch its isbusy file in their own containers.
+        String metricsCollector = volumes(clusterId).metricsCollector();
+        lifecycleManager.ensureVolume(metricsCollector, labels(clusterId, accountId, region, COMPONENT));
         if (!shared) {
             lifecycleManager.ensureNetwork(name, labels(clusterId, accountId, region, HDFS_COMPONENT));
         }
@@ -1555,14 +1744,16 @@ public class EmrClusterStorage implements ClusterStorage, ContainerTeardown {
                 .withEnv("HADOOP_CONF_DIR", HDFS_CONF)
                 .withEnv("HADOOP_LOG_DIR", "/tmp/floci-hdfs-logs")
                 .withNamedVolume(name, "/mnt")
+                .withNamedVolume(metricsCollector, SparkJobRunner.Storage.METRICS_COLLECTOR)
                 .withDockerNetwork(Optional.of(shared ? network : name))
                 .withLogRotation()
                 .withLabels(labels(clusterId, accountId, region, HDFS_COMPONENT));
         if (!shared) {
             // Its core and task nodes reach it by its name on the network, which a new address does not change.
             spec.withDnsName(host);
-            // With its metastore, which Hive 3 lets listen on every address alone, it stays off the steps' network.
-            String subnet = network != null && hiveMetastore == null ? clusterSubnet(clusterId) : null;
+            // With its metastore, which Hive 3 lets listen on every address alone, or Phoenix's Query Server, which
+            // has no setting for its address either, it stays off the steps' network.
+            String subnet = network != null && !primaryAlone(hiveMetastore, yarn) ? clusterSubnet(clusterId) : null;
             if (subnet != null) {
                 spec.withJoinedNetwork(network).withEmbeddedDns().withEnv(SUBNET_VARIABLE, subnet);
             }
@@ -1619,6 +1810,34 @@ public class EmrClusterStorage implements ClusterStorage, ContainerTeardown {
             if (yarn.tezUi()) {
                 spec.withEnv(TEZ_UI_VARIABLE, "1");
             }
+            if (yarn.hbase() != null && !shared) {
+                // ZooKeeper and HBase's master, and a region server where the node works, named after the node, as the
+                // master's reverse DNS would name it after its container.
+                Map<String, String> clusterSite = EmrHbase.site(yarn.hbase().site(), host,
+                        yarn.hbase().zookeeperPort(), yarn.replication(), hbaseS3(yarn.hbase(), region, name),
+                        runsPhoenix(yarn));
+                Map<String, String> site = EmrHbase.daemonSite(clusterSite, host);
+                hbaseEnvironment(spec, yarn, site);
+                spec.withEnv(EmrHbase.ZOOKEEPER_CONFIG_VARIABLE, EmrHbase.zookeeperConfigLines(
+                                EmrHbase.zookeeperConfig(yarn.hbase().zookeeperConfig())))
+                        .withLoopbackPortBinding(EmrHbase.masterUiPort(site), 0);
+                ClusterStorage.Phoenix phoenix = yarn.hbase().phoenix();
+                if (phoenix != null) {
+                    // Phoenix's Query Server, with the cluster's hbase-site.xml as its clients read it, its port
+                    // published on the host's loopback interface alone, as Floci on the host reaches it there, and it
+                    // takes no credentials.
+                    Map<String, String> serverSite = EmrPhoenix.queryServerSite(clusterSite, phoenix.site());
+                    int port = EmrPhoenix.queryServerPort(serverSite);
+                    spec.withEnv(EmrPhoenix.QUERY_SERVER_VARIABLE, "1")
+                            .withEnv(EmrPhoenix.SITE_VARIABLE, EmrHbase.siteLines(serverSite))
+                            .withEnv(EmrPhoenix.PORT_VARIABLE, String.valueOf(port))
+                            .withLoopbackPortBinding(port, 0);
+                    if (!phoenix.log4j2().isEmpty()) {
+                        spec.withEnv(EmrPhoenix.LOG4J2_VARIABLE,
+                                EmrServerlessSparkRunner.propertiesLines(phoenix.log4j2()));
+                    }
+                }
+            }
         }
         if (hiveMetastore != null && !hiveMetastore.hdfs()) {
             spec.withEnv(NO_HDFS_VARIABLE, "1");
@@ -1628,24 +1847,27 @@ public class EmrClusterStorage implements ClusterStorage, ContainerTeardown {
         if (hiveMetastore != null || yarn != null) {
             spec.withHostDockerInternalOnLinux().withJavaTrustStore();
         }
+        // The metastore and HBase's daemons reach Floci's S3 with a session of the cluster's instance profile's role.
+        boolean reachesS3 = hiveMetastore != null || hbaseOnS3(yarn) && !shared;
         String containerId;
         try {
-            if (hiveMetastore != null) {
+            if (reachesS3) {
                 String endpoint = flociEndpointOn(name);
-                Optional<SessionCreds> credentials = roleCredentials.forRole(hiveMetastore.role(), accountId, name);
-                sessions.put(name, new MetastoreSession(accountId,
-                        credentials.map(SessionCreds::accessKeyId).orElse(null), endpoint));
-                spec.withEnv(awsEnv.sdkBaselineEnv(region, Optional.empty(), endpoint, credentials, accountId))
-                        .withEnv(HIVE_METASTORE_VARIABLE, String.join(" ",
-                                EmrServerlessSparkRunner.hiveMetastoreSettings(region, accountId, endpoint)))
-                        .withEnv(HIVE_METASTORE_SITE_VARIABLE, String.join("\n",
-                                EmrServerlessSparkRunner.hiveSettings(hiveMetastore.settings())));
+                Optional<SessionCreds> credentials = newSession(name,
+                        hiveMetastore != null ? hiveMetastore.role() : yarn.hbase().role(), accountId, endpoint);
+                spec.withEnv(awsEnv.sdkBaselineEnv(region, Optional.empty(), endpoint, credentials, accountId));
+                if (hiveMetastore != null) {
+                    spec.withEnv(HIVE_METASTORE_VARIABLE, String.join(" ",
+                                    EmrServerlessSparkRunner.hiveMetastoreSettings(region, accountId, endpoint)))
+                            .withEnv(HIVE_METASTORE_SITE_VARIABLE, String.join("\n",
+                                    EmrServerlessSparkRunner.hiveSettings(hiveMetastore.settings())));
+                }
             }
             containerId = lifecycleManager.createAndStart(spec.build()).containerId();
         } catch (RuntimeException e) {
             // A start that fails leaves no session, nor Floci's container on a network with no service to reach it.
             releaseSession(name);
-            if (hiveMetastore != null) {
+            if (reachesS3) {
                 detachFloci(name);
             }
             throw e;
@@ -1673,9 +1895,7 @@ public class EmrClusterStorage implements ClusterStorage, ContainerTeardown {
             EngineCluster run = new EngineCluster(accountId, region, host, role, queryEngine, imageId, newSecret());
             engineClusters.put(clusterId, run);
             String endpoint = flociEndpointOn(hdfsName(clusterId));
-            Optional<SessionCreds> credentials = roleCredentials.forRole(role, accountId, name);
-            sessions.put(name, new MetastoreSession(accountId,
-                    credentials.map(SessionCreds::accessKeyId).orElse(null), endpoint));
+            Optional<SessionCreds> credentials = newSession(name, role, accountId, endpoint);
             // Known before it starts, so a teardown while it starts removes it.
             runningEngines.add(name);
             try {
@@ -1775,9 +1995,7 @@ public class EmrClusterStorage implements ClusterStorage, ContainerTeardown {
         QueryEngine queryEngine = run.queryEngine();
         EmrQueryEngine engine = queryEngine.engine();
         String endpoint = flociEndpointOn(hdfsName(clusterId));
-        Optional<SessionCreds> credentials = roleCredentials.forRole(run.role(), run.accountId(), name);
-        sessions.put(name, new MetastoreSession(run.accountId(),
-                credentials.map(SessionCreds::accessKeyId).orElse(null), endpoint));
+        Optional<SessionCreds> credentials = newSession(name, run.role(), run.accountId(), endpoint);
         // Known before it starts, so a teardown while it starts removes it.
         runningEngines.add(name);
         workerStarts.put(name, new WorkerStart(run.secret(), workerImage(run, node)));
@@ -2131,7 +2349,17 @@ public class EmrClusterStorage implements ClusterStorage, ContainerTeardown {
                 .orElse(true);
     }
 
-    // The session the metastore service of the container named so reached S3 with goes with the container.
+    // A session of role for the container named so, which reaches Floci's S3 at endpoint with it, held until the
+    // container goes (releaseSession); empty where IAM holds no such role, the container keeping its account's
+    // credentials then.
+    private Optional<SessionCreds> newSession(String name, String role, String accountId, String endpoint) {
+        Optional<SessionCreds> credentials = roleCredentials.forRole(role, accountId, name);
+        sessions.put(name, new MetastoreSession(accountId, credentials.map(SessionCreds::accessKeyId).orElse(null),
+                endpoint));
+        return credentials;
+    }
+
+    // The session the container named so reached S3 with goes with the container.
     private void releaseSession(String name) {
         MetastoreSession session = sessions.remove(name);
         if (session != null && session.accessKeyId() != null) {
@@ -2185,6 +2413,332 @@ public class EmrClusterStorage implements ClusterStorage, ContainerTeardown {
                     e.getMessage());
             return Optional.empty();
         }
+    }
+
+    /**
+     * What keeps the cluster busy on its primary node, once the node is ready: its ResourceManager's applications
+     * pending or running, its HDFS's capacity in use, and how long ago its isbusy file was touched. A node that is not
+     * running, or not ready, has nothing on it; one Docker cannot tell the state of, or whose daemons do not answer,
+     * throws, as what runs on it is not known.
+     */
+    @Override
+    public OnClusterWork onClusterWork(String clusterId) {
+        return askPrimary(clusterId, ON_CLUSTER_WORK, ON_CLUSTER_WORK_SECONDS, EmrClusterStorage::readOnClusterWork,
+                OnClusterWork.NONE, "did not say what keeps it busy");
+    }
+
+    /**
+     * What managed scaling reads of YARN on the cluster's primary node, once the node is ready: its ResourceManager's
+     * cluster metrics, where it runs YARN. A node that is not running, or not ready, gives none; one Docker cannot tell
+     * the state of, or whose ResourceManager does not answer, throws.
+     */
+    @Override
+    public YarnDemand yarnDemand(String clusterId) {
+        return askPrimary(clusterId, YARN_DEMAND, YARN_DEMAND_SECONDS, EmrClusterStorage::readYarnDemand, null,
+                "did not say what YARN asks for");
+    }
+
+    /**
+     * What EMR's CloudWatch metrics read on the cluster's primary node, once the node is ready, for the window from
+     * {@code from} to {@code to}: its ResourceManager's cluster metrics and the applications submitted and ended in the
+     * window, and where {@code jobCounters} the counters of the MapReduce jobs its JobHistory server finished in it,
+     * where it runs YARN; its NameNode's FSNamesystem where it runs HDFS. A node that is not running, or not ready,
+     * gives none; one Docker cannot tell the state of, or whose daemons do not answer, throws.
+     */
+    @Override
+    public OnClusterMetrics onClusterMetrics(String clusterId, Instant from, Instant to, boolean jobCounters) {
+        return askPrimary(clusterId, onClusterMetricsCommand(from, to, jobCounters), ON_CLUSTER_METRICS_SECONDS,
+                EmrClusterStorage::readOnClusterMetrics, null, "gave no metrics");
+    }
+
+    @Override
+    public NodesInUse nodesInUse(String clusterId, boolean primaryWorks) {
+        List<String> names = nodeManagerNames(clusterId, primaryWorks);
+        if (names.isEmpty()) {
+            return null;
+        }
+        // The streams go over the streaming client, so a cluster of many nodes takes no control-plane lease.
+        return nodesInUse(names, DockerStatsSamples.consecutive(lifecycleManager.getStreamingDockerClient(), names,
+                NODE_STATS_SECONDS), name -> lifecycleManager.probeContainer(name) != ContainerLiveness.NOT_RUNNING);
+    }
+
+    /**
+     * The running containers of the nodes running a cluster's NodeManagers: its core and task nodes', and its primary
+     * node's too where it {@code primaryWorks}.
+     */
+    List<String> nodeManagerNames(String clusterId, boolean primaryWorks) {
+        List<String> names = new ArrayList<>(nodeContainers(clusterId).entrySet().stream()
+                .filter(node -> "running".equals(node.getValue().getState())).map(Map.Entry::getKey).toList());
+        String primary = hdfsName(clusterId);
+        if (primaryWorks && running(primary, clusterId)) {
+            names.add(primary);
+        }
+        return names;
+    }
+
+    /**
+     * What the nodes of those names use, from two consecutive samples of each one's stats. A node that gave fewer, or
+     * only samples with no memory, is not counted where it has stopped since it was listed, and otherwise, as when its
+     * second sample did not come in time, leaves what they use unknown: null, as where none runs. {@code stillRunning}
+     * says whether a node may still run.
+     */
+    static NodesInUse nodesInUse(List<String> names, Map<String, List<Statistics>> samples,
+                                 Predicate<String> stillRunning) {
+        int running = 0;
+        double memoryMb = 0;
+        double vcpus = 0;
+        for (String name : names) {
+            List<Statistics> read = samples.getOrDefault(name, List.of()).stream()
+                    .filter(sample -> sample.getMemoryStats() != null && sample.getMemoryStats().getUsage() != null)
+                    .toList();
+            if (read.size() < 2) {
+                if (stillRunning.test(name)) {
+                    return null;
+                }
+                continue;
+            }
+            Double used = vcpusUsed(read.get(0), read.get(1));
+            if (used == null) {
+                return null;
+            }
+            running++;
+            memoryMb += memoryInUse(read.get(1).getMemoryStats()) / (1024.0 * 1024.0);
+            vcpus += used;
+        }
+        return running == 0 ? null : new NodesInUse(running, memoryMb, vcpus);
+    }
+
+    // The vCPUs a container used from one sample to the next, as docker stats counts them: its CPU time over the
+    // machine's, times the machine's CPUs online. Null where the samples do not carry them.
+    private static Double vcpusUsed(Statistics earlier, Statistics latest) {
+        CpuStatsConfig before = earlier.getCpuStats();
+        CpuStatsConfig after = latest.getCpuStats();
+        if (before == null || after == null || before.getCpuUsage() == null || after.getCpuUsage() == null) {
+            return null;
+        }
+        Long used = before.getCpuUsage().getTotalUsage();
+        Long usedAfter = after.getCpuUsage().getTotalUsage();
+        Long machine = before.getSystemCpuUsage();
+        Long machineAfter = after.getSystemCpuUsage();
+        long online = after.getOnlineCpus() != null && after.getOnlineCpus() > 0 ? after.getOnlineCpus()
+                : after.getCpuUsage().getPercpuUsage() == null ? 0 : after.getCpuUsage().getPercpuUsage().size();
+        if (used == null || usedAfter == null || machine == null || machineAfter == null || machineAfter <= machine
+                || online == 0) {
+            return null;
+        }
+        return (double) Math.max(0, usedAfter - used) / (machineAfter - machine) * online;
+    }
+
+    // A container's memory in use, in bytes, as docker stats shows it: its usage less its inactive page cache, which
+    // cgroup v1 counts as total_inactive_file and v2 as inactive_file.
+    private static long memoryInUse(MemoryStatsConfig memory) {
+        long usage = memory.getUsage();
+        StatsConfig stats = memory.getStats();
+        if (stats != null) {
+            Long inactive = stats.getTotalInactiveFile() != null ? stats.getTotalInactiveFile()
+                    : stats.getInactiveFile();
+            if (inactive != null && inactive < usage) {
+                return usage - inactive;
+            }
+        }
+        return usage;
+    }
+
+    /**
+     * Runs a command of {@link #primaryReads} on the cluster's primary node, for at most {@code seconds}, and reads
+     * what it printed with {@code read}: {@code none} where the node is not running, or not ready. Where Docker cannot
+     * tell whether it runs, or its daemons do not answer while it runs, throws, saying the node {@code failed}.
+     */
+    private <T> T askPrimary(String clusterId, String command, int seconds, Function<String, T> read, T none,
+                             String failed) {
+        String name = hdfsName(clusterId);
+        if (running(name, clusterId)) {
+            ContainerExec.Result printed;
+            try {
+                printed = ContainerExec.run(lifecycleManager.getDockerClient(), name,
+                        new String[]{"bash", "-c", command}, seconds);
+            } catch (RuntimeException e) {
+                if (running(name, clusterId)) {
+                    throw e;
+                }
+                return none;
+            }
+            if (printed.exitCode() == 0 && !printed.timedOut()) {
+                return read.apply(printed.stdout());
+            }
+            if (printed.exitCode() != ON_CLUSTER_NOT_READY && running(name, clusterId)) {
+                throw new IllegalStateException("The primary node of EMR cluster " + clusterId + " " + failed + ": "
+                        + printed.summary());
+            }
+        }
+        return none;
+    }
+
+    /**
+     * What {@link #onClusterMetrics} runs on the primary node for the window from {@code from}, inclusive, to {@code
+     * to}, exclusive, a line each: the ResourceManager's cluster metrics, the applications submitted in the window and
+     * those that finished in it, and the JobHistory server's MapReduce jobs finished in it, each line of its counters
+     * following, where the node runs YARN; the NameNode's FSNamesystem where it runs HDFS. The REST APIs' bounds,
+     * {@code startedTimeEnd} and {@code finishedTimeEnd}, are taken as inclusive, so each window ends a millisecond
+     * before the next begins. Job counters it could not read, as one fails or the read has taken
+     * {@value #JOB_COUNTERS_UNTIL_SECONDS} seconds, it says it missed ({@code missed=counters}) and reads no more; and
+     * where not {@code jobCounters} it reads neither the jobs nor their counters, and says it missed those.
+     */
+    static String onClusterMetricsCommand(Instant from, Instant to, boolean jobCounters) {
+        long begin = from.toEpochMilli();
+        long end = to.toEpochMilli() - 1;
+        String started = "startedTimeBegin=" + begin + "&startedTimeEnd=" + end;
+        String finished = "finishedTimeBegin=" + begin + "&finishedTimeEnd=" + end;
+        String applications = "; submitted=$(curl -sf -m 5 \"" + RESOURCE_MANAGER_APPS + "&" + started
+                + "\") || exit 4; ended=$(curl -sf -m 5 \"" + RESOURCE_MANAGER_APPS + "&" + finished + "\") || exit 4";
+        if (!jobCounters) {
+            return String.join("; ", primaryReads(applications), printLine("yarn", "yarn"),
+                    printLine("submitted", "submitted"), printLine("ended", "ended"), printLine("hdfs", "hdfs"),
+                    "printf 'missed=counters\\n'");
+        }
+        return String.join("; ",
+                primaryReads(applications + "; jobs=$(curl -sf -m 5 \"" + JOB_HISTORY_JOBS + "?" + finished
+                        + "\") || exit 4"),
+                printLine("yarn", "yarn"), printLine("submitted", "submitted"), printLine("ended", "ended"),
+                printLine("jobs", "jobs"), printLine("hdfs", "hdfs"),
+                "for job in $(printf %s \"$jobs\" | grep -o '\"id\" *: *\"job_[0-9_]*\"' | grep -o 'job_[0-9_]*'); do "
+                        + "if [ \"$SECONDS\" -ge " + JOB_COUNTERS_UNTIL_SECONDS + " ] || ! counters=$(curl -sf -m 5 \""
+                        + JOB_HISTORY_JOBS + "/$job/counters\"); then printf 'missed=counters\\n'; break; fi; "
+                        + printLine("counters", "counters") + "; done");
+    }
+
+    /**
+     * What {@link #onClusterMetricsCommand} printed, each part as its REST API gives it, where it printed it: the
+     * ResourceManager's {@code clusterMetrics}, the applications submitted and ended, the counters of each MapReduce
+     * job ({@code jobCounters}), null where it missed some, and the NameNode's FSNamesystem bean. One that cannot be
+     * read throws.
+     */
+    static OnClusterMetrics readOnClusterMetrics(String printed) {
+        Map<String, List<String>> parts = printedParts(printed);
+        JsonNode yarn = null;
+        List<JsonNode> submitted = List.of();
+        List<JsonNode> ended = List.of();
+        List<JsonNode> jobCounters = List.of();
+        if (parts.containsKey("yarn")) {
+            yarn = readPart(parts, "yarn").path("clusterMetrics");
+            if (!yarn.isObject()) {
+                throw new IllegalStateException("No cluster metrics from the ResourceManager: "
+                        + parts.get("yarn").get(0));
+            }
+            submitted = applications(parts, "submitted");
+            ended = applications(parts, "ended");
+            List<JsonNode> counters = new ArrayList<>();
+            for (String line : parts.getOrDefault("counters", List.of())) {
+                JsonNode jobCounter = EmrService.SNAPSHOT_MAPPER.readTree(line).path("jobCounters");
+                if (!jobCounter.isObject()) {
+                    throw new IllegalStateException("No job counters from the JobHistory server: " + line);
+                }
+                counters.add(jobCounter);
+            }
+            jobCounters = parts.containsKey("missed") ? null : List.copyOf(counters);
+        }
+        JsonNode hdfs = parts.containsKey("hdfs") ? fsNamesystem(parts.get("hdfs").get(0)) : null;
+        return new OnClusterMetrics(yarn, submitted, ended, jobCounters, hdfs);
+    }
+
+    // The applications a part lists, {"apps":{"app":[...]}}, none where it lists none ({"apps":{}}).
+    private static List<JsonNode> applications(Map<String, List<String>> parts, String key) {
+        if (!parts.containsKey(key)) {
+            return List.of();
+        }
+        JsonNode apps = readPart(parts, key).path("apps");
+        if (!apps.isObject()) {
+            throw new IllegalStateException("No applications from the ResourceManager: " + parts.get(key).get(0));
+        }
+        List<JsonNode> listed = new ArrayList<>();
+        apps.path("app").forEach(listed::add);
+        return List.copyOf(listed);
+    }
+
+    private static JsonNode readPart(Map<String, List<String>> parts, String key) {
+        return EmrService.SNAPSHOT_MAPPER.readTree(parts.get(key).get(0));
+    }
+
+    // The NameNode's FSNamesystem bean, the first of the beans its JMX gives.
+    private static JsonNode fsNamesystem(String printed) {
+        JsonNode bean = EmrService.SNAPSHOT_MAPPER.readTree(printed).path("beans").path(0);
+        if (!bean.isObject()) {
+            throw new IllegalStateException("No FSNamesystem from the NameNode: " + printed);
+        }
+        return bean;
+    }
+
+    // The lines key=value a command on the primary node printed, by key, in order, a line with no value left out.
+    private static Map<String, List<String>> printedParts(String printed) {
+        Map<String, List<String>> parts = new LinkedHashMap<>();
+        for (String line : printed == null ? new String[0] : printed.split("\n")) {
+            int at = line.indexOf('=');
+            if (at > 0 && !line.substring(at + 1).isBlank()) {
+                parts.computeIfAbsent(line.substring(0, at), key -> new ArrayList<>())
+                        .add(line.substring(at + 1).trim());
+            }
+        }
+        return parts;
+    }
+
+    // Whether the container is running: not where Docker says it is not, and not known where Docker cannot tell.
+    private boolean running(String name, String clusterId) {
+        ContainerLiveness liveness = lifecycleManager.probeContainer(name);
+        if (liveness == ContainerLiveness.UNKNOWN) {
+            throw new IllegalStateException("Docker could not tell whether the primary node of EMR cluster "
+                    + clusterId + " runs");
+        }
+        return liveness == ContainerLiveness.RUNNING;
+    }
+
+    /** What YARN has of the cluster and asks of it, from {@link #YARN_DEMAND}'s output; none without YARN. */
+    static YarnDemand readYarnDemand(String printed) {
+        List<String> yarn = printedParts(printed).get("yarn");
+        if (yarn == null) {
+            return YarnDemand.NONE;
+        }
+        JsonNode metrics = clusterMetrics(yarn.get(yarn.size() - 1));
+        return new YarnDemand(JsonNodes.asInt(metrics.path("appsPending"), 0),
+                JsonNodes.asInt(metrics.path("appsRunning"), 0), JsonNodes.asInt(metrics.path("containersPending"), 0),
+                JsonNodes.asLong(metrics.path("pendingMB"), 0L), JsonNodes.asLong(metrics.path("totalMB"), 0L),
+                JsonNodes.asInt(metrics.path("activeNodes"), 0));
+    }
+
+    // The ResourceManager's cluster metrics, from what its REST API printed; it throws where they are not there.
+    private static JsonNode clusterMetrics(String printed) {
+        JsonNode metrics = EmrService.SNAPSHOT_MAPPER.readTree(printed).path("clusterMetrics");
+        if (!metrics.isObject()) {
+            throw new IllegalStateException("No cluster metrics from the ResourceManager: " + printed);
+        }
+        return metrics;
+    }
+
+    /**
+     * What {@link #ON_CLUSTER_WORK} printed: the YARN applications pending or running, the share of HDFS's capacity in
+     * use, and how long ago isbusy was touched by the node's own clock; a part not printed counts as none, and one
+     * that cannot be read throws.
+     */
+    static OnClusterWork readOnClusterWork(String printed) {
+        Map<String, String> parts = new LinkedHashMap<>();
+        printedParts(printed).forEach((key, values) -> parts.put(key, values.get(values.size() - 1)));
+        int applications = 0;
+        double hdfsUsed = 0;
+        Duration isBusyAge = null;
+        if (parts.containsKey("yarn")) {
+            JsonNode metrics = clusterMetrics(parts.get("yarn"));
+            applications = JsonNodes.asInt(metrics.path("appsPending"), 0)
+                    + JsonNodes.asInt(metrics.path("appsRunning"), 0);
+        }
+        if (parts.containsKey("hdfs")) {
+            JsonNode state = fsNamesystem(parts.get("hdfs"));
+            long total = JsonNodes.asLong(state.path("CapacityTotal"), 0L);
+            hdfsUsed = total > 0 ? (double) JsonNodes.asLong(state.path("CapacityUsed"), 0L) / total : 0;
+        }
+        if (parts.containsKey("isbusy")) {
+            long age = Long.parseLong(parts.get("now")) - Long.parseLong(parts.get("isbusy"));
+            isBusyAge = Duration.ofSeconds(Math.max(0, age));
+        }
+        return new OnClusterWork(applications, hdfsUsed, isBusyAge);
     }
 
     /**
@@ -2546,7 +3100,8 @@ public class EmrClusterStorage implements ClusterStorage, ContainerTeardown {
         boolean networkGone = lifecycleManager.removeNetwork(hdfsName(clusterId));
         boolean homeGone = lifecycleManager.removeVolume(storage.home());
         boolean mntGone = lifecycleManager.removeVolume(storage.mnt());
-        return lifecycleManager.removeVolume(hdfsName(clusterId)) && mntGone && homeGone && networkGone
+        boolean metricsGone = lifecycleManager.removeVolume(storage.metricsCollector());
+        return lifecycleManager.removeVolume(hdfsName(clusterId)) && mntGone && homeGone && metricsGone && networkGone
                 && containerGone && engineGone && nodesGone && relayGone;
     }
 

@@ -67,11 +67,31 @@ class RequestChecksTest {
                 .map(RequestChecks.Check::resource).toList());
     }
 
-    /** An operation whose passed roles are read by hand, from a request of its own, is refused rather than misread. */
+    /**
+     * An option group's role is read from a body as from a request of its own: the value of each option's
+     * {@code IAM_ROLE_ARN} setting, and not that of a setting of another name beside it.
+     */
     @Test
-    void anOperationPassingRolesReadByHandIsNotReadFromABody() {
+    void anOptionGroupPassesTheRoleItsIamRoleSettingHoldsFromABody() throws Exception {
+        String role = "arn:aws:iam::000000000000:role/r";
+        assertEquals(List.of(role), checks("rds:ModifyOptionGroup", "{\"OptionGroupName\":\"g\",\"OptionsToInclude\":[{"
+                + "\"OptionName\":\"SQLSERVER_AUDIT\",\"OptionSettings\":[{\"Name\":\"S3_BUCKET_ARN\","
+                + "\"Value\":\"arn:aws:iam::000000000000:role/bucket\"},{\"Name\":\"IAM_ROLE_ARN\",\"Value\":\"" + role
+                + "\"}]}]}").stream().filter(check -> check.action().equals("iam:PassRole"))
+                .map(RequestChecks.Check::resource).toList());
+    }
+
+    /**
+     * A create whose tags need either of two tagging actions is refused rather than misread, since no list of checks
+     * that must all pass says either: CreateLogGroup's API reference has "you must have either the logs:TagResource or
+     * logs:TagLogGroup permission". One carrying no tags needs neither.
+     */
+    @Test
+    void aCreateWhoseTagsNeedEitherOfTwoTaggingActionsIsNotReadFromABody() throws Exception {
         assertThrows(IllegalArgumentException.class,
-                () -> checks("pipes:CreatePipe", "{\"Name\":\"p\",\"RoleArn\":\"arn:aws:iam::000000000000:role/r\"}"));
+                () -> checks("logs:CreateLogGroup", "{\"logGroupName\":\"g\",\"tags\":{\"team\":\"data\"}}"));
+        assertEquals(List.of("logs:CreateLogGroup"), checks("logs:CreateLogGroup", "{\"logGroupName\":\"g\"}").stream()
+                .map(RequestChecks.Check::action).toList());
     }
 
     /** An operation the request-resource table does not read needs nothing here. */

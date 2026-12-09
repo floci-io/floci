@@ -18,13 +18,13 @@ import io.floci.aws.core.resource.ExplorerResource;
 import io.floci.aws.core.resource.ResourceProvider;
 import io.floci.aws.core.resource.SupportedResourceType;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
-import io.floci.aws.core.storage.StorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
 import io.floci.aws.services.iam.IamService;
 import io.floci.aws.services.sns.SnsService;
 import io.floci.aws.services.sqs.model.Message;
 import io.floci.aws.services.sqs.model.MessageAttributeValue;
 import io.floci.aws.services.sqs.model.Queue;
+import io.floci.core.storage.StorageBackend;
 import jakarta.annotation.PreDestroy;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.enterprise.inject.Instance;
@@ -79,7 +79,7 @@ public class SqsService implements Resettable, ResourceProvider {
     /** AWS accepts MaximumMessageSize between 1 KiB and 1 MiB; 1 MiB is also the default.
      * Both the maximum and the default were raised from 256 KiB in August 2025. */
     private static final int MIN_MAXIMUM_MESSAGE_SIZE = 1024;
-    private static final int AWS_MAXIMUM_MESSAGE_SIZE = 1048576;
+    public static final int AWS_MAXIMUM_MESSAGE_SIZE = 1048576;
     private static final int DEFAULT_MESSAGE_RETENTION_PERIOD_SECONDS = 345600;
     private static final int MIN_MESSAGE_RETENTION_PERIOD_SECONDS = 60;
     private static final int MAX_MESSAGE_RETENTION_PERIOD_SECONDS = 1209600;
@@ -898,10 +898,26 @@ public class SqsService implements Resettable, ResourceProvider {
     }
 
     public String getQueueUrl(String queueName, String region) {
-        String accountId = regionResolver.getAccountId();
+        return getQueueUrl(queueName, region, null);
+    }
+
+    /**
+     * The URL of the named queue in the caller's account, or in {@code ownerAccountId}'s when GetQueueUrl names one
+     * (QueueOwnerAWSAccountId). Whether the caller may see another account's queue is authorized before this, against
+     * that queue's ARN; an owner that is not an account id has no such queue.
+     */
+    public String getQueueUrl(String queueName, String region, String ownerAccountId) {
+        boolean named = ownerAccountId != null && !ownerAccountId.isEmpty();
+        if (queueName == null || queueName.length() > 80
+                || !queueName.matches("[a-zA-Z0-9_-]+(?:\\.fifo)?")
+                || named && !ownerAccountId.matches("\\d{12}")) {
+            throw new AwsException("AWS.SimpleQueueService.NonExistentQueue",
+                    "The specified queue does not exist for this wsdl version.", 400);
+        }
+        String accountId = named ? ownerAccountId : regionResolver.getAccountId();
         String queueUrl = buildQueueUrl(region, accountId, queueName);
         String storageKey = regionKey(region, queueUrl);
-        if (queueStore.get(storageKey).isEmpty()) {
+        if (AccountAwareStorageBackend.readInAccount(queueStore, accountId, storageKey).isEmpty()) {
             throw new AwsException("AWS.SimpleQueueService.NonExistentQueue",
                     "The specified queue does not exist for this wsdl version.", 400);
         }
@@ -2572,6 +2588,14 @@ public class SqsService implements Resettable, ResourceProvider {
             }
         }
         return queueStore.get(storageKey);
+    }
+
+    /**
+     * The account a queue URL names, read the way this service keys a queue: the first of the last two
+     * path segments, when it is a twelve-digit account id. Null when the URL names none.
+     */
+    public static String queueAccount(String queueUrl) {
+        return accountFromQueueUrl(queueUrl);
     }
 
     private static String accountFromQueueUrl(String queueUrl) {

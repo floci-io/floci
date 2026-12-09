@@ -48,6 +48,12 @@ import java.util.regex.Pattern;
  */
 public final class RequestResources {
 
+    /**
+     * The namespaces whose Query handler reads every list it serves through {@link AwsQueryLists}, past a gap, where
+     * another's loops from 1 to the first number it is not given: CloudWatchMetricsQueryHandler's.
+     */
+    private static final Set<String> READ_PAST_A_GAP = Set.of("cloudwatch:");
+
     private static final Pattern VARIABLE = Pattern.compile("\\$\\{(\\w+)}");
     private static final Pattern ACCOUNT_ID = Pattern.compile("\\d{12}");
     /** An ARN without its leading {@code arn:<partition>:<service>:}, its Region optional: {@code 123456789012:function:f}. */
@@ -223,7 +229,7 @@ public final class RequestResources {
         }
         Map<String, String> sent = IamConditionContextResolver.formParameters(ctx);
         JsonNode body = sent.isEmpty() ? located(table, operation, PassedRoles.jsonBody(ctx), ctx, labels) : null;
-        Map<String, String> form = ec2Query(table, operation, located(table, operation, sent, ctx, labels));
+        Map<String, String> form = queryForm(table, operation, sent, ctx, labels);
         return resources.isEmpty() ? List.of()
                 : named(operation, resources, formats(table, operation), form, body, partition, region, accountId,
                         stored, signer(resources, ctx, stored));
@@ -276,7 +282,7 @@ public final class RequestResources {
         }
         Map<String, String> sent = IamConditionContextResolver.formParameters(ctx);
         JsonNode body = sent.isEmpty() ? located(table, operation, PassedRoles.jsonBody(ctx), ctx, labels) : null;
-        Map<String, String> form = ec2Query(table, operation, located(table, operation, sent, ctx, labels));
+        Map<String, String> form = queryForm(table, operation, sent, ctx, labels);
         Map<String, List<RequestResourceMembers.Resource>> served = new LinkedHashMap<>();
         actions.forEach((action, resources) -> served.put(action, served(operation, resources, ctx)));
         return targets(operation, served, formats(table, operation), form, body, partition, region, accountId, stored);
@@ -589,17 +595,16 @@ public final class RequestResources {
      * As {@link #created(String, ContainerRequestContext, String, String, String, Map)}, for a request whose tags need
      * the {@code tagging} action: a create whose action acts on no resource type, or on other types alone (Glue's
      * {@code CreateConnection}), tags the resource it makes ({@code makes}) where that action acts on the resource's
-     * type, as AWS checks a tagging action on the resource
-     * being tagged, and its tags go where the operation is checked otherwise (a Cloud Map namespace, whose
-     * {@code TagResource} acts on no type, on {@code *}); a null {@code tagging}, or one the table does not hold, acts
-     * on it.
+     * type, as AWS checks a tagging action on the resource being tagged; a resource it makes of a type the action does
+     * not take is tagged as the narrower type of it the action takes ({@link #taggedAs}), and its tags go where the
+     * operation is checked otherwise (a Cloud Map namespace, whose {@code TagResource} acts on no type, on {@code *});
+     * a null {@code tagging}, or one the table does not hold, acts on it.
      */
     public static List<String> created(String operation, String tagging, ContainerRequestContext ctx, String partition,
                                        String region, String accountId, Map<String, String> labels) {
         RequestResourceMembers.Table table = RequestResourceMembers.table();
         return created(table, operation, tagging, resources -> served(operation, resources, ctx),
-                () -> ec2Query(table, operation,
-                        located(table, operation, IamConditionContextResolver.formParameters(ctx), ctx, labels)),
+                () -> queryForm(table, operation, IamConditionContextResolver.formParameters(ctx), ctx, labels),
                 () -> IamConditionContextResolver.formParameters(ctx).isEmpty()
                         ? located(table, operation, PassedRoles.jsonBody(ctx), ctx, labels) : null,
                 partition, region, accountId);
@@ -623,7 +628,8 @@ public final class RequestResources {
         List<RequestResourceMembers.Created> creates = operation == null ? null : table.creates().get(operation);
         List<RequestResourceMembers.Resource> made = operation == null || creates != null ? List.of()
                 : serving.apply(table.operations().getOrDefault(operation, List.of())).stream()
-                        .filter(RequestResourceMembers.Resource::made).toList();
+                        .filter(RequestResourceMembers.Resource::made)
+                        .map(resource -> taggedAs(table, operation, tagging, resource)).toList();
         if (creates == null && made.isEmpty() && operation != null) {
             made = table.makes().getOrDefault(operation, List.of()).stream()
                     .filter(resource -> tagging == null || table.types().getOrDefault(tagging, resource.types())
@@ -654,6 +660,26 @@ public final class RequestResources {
             }
         }
         return List.copyOf(arns);
+    }
+
+    /**
+     * The resource a create makes as {@code tagging} takes it: itself where the action takes its type, or where no
+     * tagging action is asked about; otherwise as the one type the action takes whose format lies within its own
+     * ({@code narrowerFormats}), each variable that type adds left open. Batch's RegisterJobDefinition makes a
+     * {@code job-definition}, while {@code batch:TagResource} takes the {@code job-definition-revision} it registers,
+     * {@code job-definition/<name>:*}.
+     */
+    private static RequestResourceMembers.Resource taggedAs(RequestResourceMembers.Table table, String operation,
+                                                            String tagging, RequestResourceMembers.Resource resource) {
+        List<String> taken = tagging == null ? null : table.types().get(tagging);
+        String type = resource.types().getFirst();
+        if (taken == null || taken.contains(type)) {
+            return resource;
+        }
+        RequestResourceMembers.ArnFormat format = formats(table, operation).get(type);
+        List<String> narrower = format == null ? List.of()
+                : format.narrower().stream().filter(taken::contains).sorted().toList();
+        return narrower.size() == 1 ? resource.withTypes(narrower) : resource;
     }
 
     /**
@@ -1080,9 +1106,10 @@ public final class RequestResources {
         }
         for (Filling filling : fillings) {
             AwsArnUtils.Arn from = filling.from();
-            if (from == null && account.equals(accountId)) {
+            if (from == null && (account.equals(accountId) || resource.accountOnly())) {
                 arns.add(withId(format.checked(render(format.format(), filling.variables(), partition, region,
-                        account)), format, resource.types().getFirst(), filling.variables(), stored, region));
+                        account)), format, resource.types().getFirst(), filling.variables(),
+                        account.equals(accountId) ? stored : null, region));
             } else if (from == null) {
                 // Another account's resource the account member names is named as an ARN the request gives is: in
                 // that account and as the caller's of that name, whichever its handler acts on.
@@ -1385,7 +1412,6 @@ public final class RequestResources {
         return body != null && body.isObject() && body.path(member.name()).isNull();
     }
 
-    /** The format with each variable replaced once: the partition, Region and account, a value, or else {@code *}. */
     /**
      * The ARN of the namespace's resource of {@code type} named by {@code id}, the one variable of its format past
      * partition, Region and account, as a request naming the resource by its id gives it.
@@ -1402,6 +1428,17 @@ public final class RequestResources {
         return render(format, filling, partition, region, accountId);
     }
 
+    /**
+     * The ARN of the namespace's resource of {@code type} in {@code region} and {@code accountId}, each other variable
+     * of its format past the partition taking its value in {@code filling}, or else {@code *}.
+     */
+    public static String filledArn(String namespace, String type, Map<String, String> filling, String partition,
+                                   String region, String accountId) {
+        return render(RequestResourceMembers.table().formats().get(namespace).get(type).format(), filling, partition,
+                region, accountId);
+    }
+
+    /** The format with each variable replaced once: the partition, Region and account, a value, or else {@code *}. */
     private static String render(String format, Map<String, String> filling, String partition, String region,
                                  String accountId) {
         Matcher variable = VARIABLE.matcher(format);
@@ -1477,6 +1514,31 @@ public final class RequestResources {
         }
     }
 
+    /**
+     * A request's form as the table reads it: its located members overlaid, EC2's wire members normalized, and, for
+     * an operation whose handler reads its lists through {@link AwsQueryLists}, marked so they are read as it does.
+     */
+    private static Map<String, String> queryForm(RequestResourceMembers.Table table, String operation,
+                                                 Map<String, String> sent, ContainerRequestContext ctx,
+                                                 Map<String, String> labels) {
+        Map<String, String> form = ec2Query(table, operation, located(table, operation, sent, ctx, labels));
+        boolean pastAGap = operation != null
+                && READ_PAST_A_GAP.contains(operation.substring(0, operation.indexOf(':') + 1));
+        return form.isEmpty() || !pastAGap ? form : new ReadPastAGap(form);
+    }
+
+    /**
+     * A Query form whose handler reads each list through {@link AwsQueryLists}: every member the request numbers, in
+     * the order the indexes read, past a gap and in either spelling, {@code List.member.N} or {@code List.N}. Its
+     * lists of names are read so; none of its namespaces' tables reads a field of each of a list's structures.
+     */
+    private static final class ReadPastAGap extends HashMap<String, String> {
+
+        ReadPastAGap(Map<String, String> form) {
+            super(form);
+        }
+    }
+
     /** Normalize only generated EC2 wire members; JSON task inputs keep their SDK names. */
     private static Map<String, String> ec2Query(RequestResourceMembers.Table table, String operation,
                                                Map<String, String> sent) {
@@ -1501,9 +1563,10 @@ public final class RequestResources {
 
     /**
      * The non-empty strings a request gives a member, read as its handler reads them: a form's parameter, or its
-     * list numbered under {@code member} from 1 to the first missing, or a body's value, as text whether a string,
-     * a number, a boolean or a null, and a list member's only from a list, a single value giving none. A member
-     * with a field gives that field of its structure, or of each of its list's structures.
+     * list numbered under {@code member} from 1 to the first missing (each member, for a {@link ReadPastAGap}), or a
+     * body's value, as text whether a string, a number, a boolean or a null, and a list member's only from a list, a
+     * single value giving none. A member with a field gives that field of its structure, or of each of its list's
+     * structures.
      */
     private static List<String> values(Map<String, String> form, JsonNode body, RequestResourceMembers.Member member) {
         List<String> values = new ArrayList<>();
@@ -1550,7 +1613,8 @@ public final class RequestResources {
 
     /**
      * A form's values of a member under {@code prefix}: each element of a list from 1 to the first that does not
-     * give the member, or its field, as a handler loops over them.
+     * give the member, or its field, as a handler loops over them; for a {@link ReadPastAGap}, each element it
+     * numbers, one that does not give the field giving nothing.
      */
     private static void addFormValues(List<String> values, Map<String, String> form, String prefix,
                                       RequestResourceMembers.Member member) {
@@ -1563,6 +1627,16 @@ public final class RequestResources {
                 add(values, form.get(key));
             } else {
                 addFormValues(values, form, key + ".", member.field());
+            }
+            return;
+        }
+        if (form instanceof ReadPastAGap) {
+            for (AwsQueryLists.IndexedMember element : AwsQueryLists.members(form.keySet(), key, null)) {
+                if (member.field() == null) {
+                    add(values, form.get(element.prefix()));
+                } else {
+                    addFormValues(values, form, element.prefix() + ".", member.field());
+                }
             }
             return;
         }

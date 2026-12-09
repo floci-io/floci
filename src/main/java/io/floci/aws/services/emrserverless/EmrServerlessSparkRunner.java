@@ -29,6 +29,7 @@ import io.floci.aws.services.ecr.registry.EcrRegistryManager;
 import io.floci.aws.services.iam.model.SessionCreds;
 import io.floci.aws.services.lambda.launcher.LambdaExecutionRoleCredentials;
 import io.floci.aws.services.s3.S3Service;
+import io.floci.core.docker.LabelAliases;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import org.apache.commons.compress.archivers.tar.TarArchiveEntry;
@@ -111,9 +112,11 @@ public class EmrServerlessSparkRunner implements SparkJobRunner, ContainerTeardo
     // The folder of a step's image holding the Hadoop its cluster's nodes run from, which its hadoop command runs from
     // on YARN, as the MapReduce home the local job runner uses has no YARN client to speak of.
     private static final String HADOOP_ROOT_VARIABLE = "FLOCI_HADOOP_ROOT";
-    // S3A's AWS SDK, in the folder a release keeps it in or in the jar the others keep it in, each harmless where it is
-    // not.
-    private static final List<String> AWS_SDK_JARS = List.of("/usr/share/aws/aws-java-sdk-v2/*",
+    /**
+     * S3A's AWS SDK, in the folder a release keeps it in or in the jar the others keep it in, each harmless where it is
+     * not.
+     */
+    public static final List<String> AWS_SDK_JARS = List.of("/usr/share/aws/aws-java-sdk-v2/*",
             "/usr/share/aws/emr/serverless-goodies/lib/emr-serverless-spark-goodies.jar");
     // The java.base packages Hadoop 3.4's JVMs reach into, which Java 17 opens only when told, through
     // JDK_JAVA_OPTIONS, which Java 9 on reads and Java 8, on which a release may run and which refuses the options
@@ -347,6 +350,23 @@ public class EmrServerlessSparkRunner implements SparkJobRunner, ContainerTeardo
             "  fi",
             "  export PIG_CONF_DIR=" + PIG_CONF,
             "fi");
+    /**
+     * The properties of the {@code hbase-site.xml} a step's command reads on a cluster with HBase, as XML lines: the
+     * cluster's, its HBase's ZooKeeper on its primary node. Floci's {@code hbase} reads them (see EmrHbase), and a
+     * command's other HBase clients, Phoenix's {@code sqlline.py} say, find them in {@link #HBASE_CONF}.
+     */
+    public static final String HBASE_SITE_VARIABLE = "FLOCI_HBASE_SITE";
+    /** Where a step's command has the {@code hbase-site.xml} of its cluster's HBase, which HBASE_CONF_DIR names. */
+    public static final String HBASE_CONF = "/tmp/floci-hbase-client-conf";
+    // On a cluster with HBase, a command's HBase clients find its hbase-site.xml in the folder HBASE_CONF_DIR names, as
+    // EMR's find it on the primary node.
+    private static final List<String> HBASE_CONF_SETUP = List.of(
+            "if [ -n \"${" + HBASE_SITE_VARIABLE + ":-}\" ]; then",
+            "  mkdir -p " + HBASE_CONF,
+            "  printf '%s\\n' '<configuration>' \"$" + HBASE_SITE_VARIABLE + "\" '</configuration>' > " + HBASE_CONF
+                    + "/hbase-site.xml",
+            "  export HBASE_CONF_DIR=" + HBASE_CONF,
+            "fi");
     // A step on a cluster, or one whose job has log4j2.properties lines, runs spark-submit after this.
     private static final String SPARK_CONF_WRAPPER = wrapper(SPARK_CONF_COPY, HADOOP_CONF_SETUP);
     // A command runs after this sets up a Spark configuration of its own, so a spark-submit it starts runs
@@ -358,7 +378,7 @@ public class EmrServerlessSparkRunner implements SparkJobRunner, ContainerTeardo
             "sed -i -e '/^spark\\.master[[:space:]]/d' -e '/^spark\\.submit\\.deployMode[[:space:]]/d'"
                     + " -e '/^spark\\.submit\\.customResourceManager/d' \"$conf/spark-defaults.conf\"",
             "printf '\\n%s\\n' \"$" + SPARK_DEFAULTS_VARIABLE + "\" >> \"$conf/spark-defaults.conf\""),
-            HADOOP_CONF_SETUP, PIG_CONF_SETUP);
+            HADOOP_CONF_SETUP, PIG_CONF_SETUP, HBASE_CONF_SETUP);
     // The archives a driver needs in its working directory are put in this folder of its container, each in a
     // numbered folder of its own, which the copy creates.
     private static final String ARCHIVES_FOLDER = "/tmp/floci-archives";
@@ -611,6 +631,7 @@ public class EmrServerlessSparkRunner implements SparkJobRunner, ContainerTeardo
                 // A step runs on its cluster's primary node, whose files say so.
                 container.withNamedVolume(job.storage().home(), "/home/hadoop")
                         .withNamedVolume(job.storage().mnt(), "/mnt")
+                        .withNamedVolume(job.storage().metricsCollector(), Storage.METRICS_COLLECTOR)
                         .withEnv(INSTANCE_ROLE_VARIABLE, "MASTER");
                 // The primary node's name leads to its HDFS, as the cluster's DNS resolves it.
                 if (job.storage().hdfsHost() != null) {
@@ -840,7 +861,7 @@ public class EmrServerlessSparkRunner implements SparkJobRunner, ContainerTeardo
     @Override
     public void removeLeftoverDrivers(String service) {
         String owner = ContainerStorageHelper.ownerIdentity(config);
-        ContainerStorageHelper.LabelAliases aliases = ContainerStorageHelper.CONTAINER_LABEL_ALIASES;
+        LabelAliases aliases = ContainerStorageHelper.CONTAINER_LABEL_ALIASES;
         try {
             List<Container> containers = aliases.listByLabels(
                     Map.of(ContainerStorageHelper.SERVICE_LABEL, service, ContainerStorageHelper.OWNER_LABEL, owner),
@@ -1583,7 +1604,8 @@ public class EmrServerlessSparkRunner implements SparkJobRunner, ContainerTeardo
         return String.join("\n", lines);
     }
 
-    private static String siteProperty(String name, String value) {
+    /** A property of a Hadoop {@code *-site.xml}, its name and value escaped for XML. */
+    public static String siteProperty(String name, String value) {
         return "<property><name>" + XmlBuilder.escape(name) + "</name><value>" + XmlBuilder.escape(value)
                 + "</value></property>";
     }
@@ -1639,16 +1661,27 @@ public class EmrServerlessSparkRunner implements SparkJobRunner, ContainerTeardo
     }
 
     private static List<SparkSetting> hadoopSettings(String region, String accountId, String flociEndpoint) {
-        return List.of(
-                new SparkSetting("fs.s3a.endpoint", flociEndpoint),
-                new SparkSetting("fs.s3a.endpoint.region", region),
-                new SparkSetting("fs.s3a.path.style.access", "true"),
-                new SparkSetting("fs.s3a.committer.magic.track.commits.in.memory.enabled", "true"),
-                new SparkSetting("fs.s3.impl", "org.apache.hadoop.fs.s3a.S3AFileSystem"),
-                new SparkSetting("fs.AbstractFileSystem.s3.impl", "org.apache.hadoop.fs.s3a.S3A"),
-                new SparkSetting("aws.glue.endpoint", flociEndpoint),
-                new SparkSetting("hive.metastore.glue.catalogid", accountId),
-                new SparkSetting("aws.region", region));
+        List<SparkSetting> settings = new ArrayList<>();
+        s3Settings(region, flociEndpoint).forEach((key, value) -> settings.add(new SparkSetting(key, value)));
+        settings.add(new SparkSetting("aws.glue.endpoint", flociEndpoint));
+        settings.add(new SparkSetting("hive.metastore.glue.catalogid", accountId));
+        settings.add(new SparkSetting("aws.region", region));
+        return settings;
+    }
+
+    /**
+     * The Hadoop settings of a client in a cluster that reaches Floci's S3 at {@code flociEndpoint} in {@code region}:
+     * S3A, for {@code s3://} paths too, as the steps reach it.
+     */
+    public static Map<String, String> s3Settings(String region, String flociEndpoint) {
+        Map<String, String> settings = new LinkedHashMap<>();
+        settings.put("fs.s3a.endpoint", flociEndpoint);
+        settings.put("fs.s3a.endpoint.region", region);
+        settings.put("fs.s3a.path.style.access", "true");
+        settings.put("fs.s3a.committer.magic.track.commits.in.memory.enabled", "true");
+        settings.put("fs.s3.impl", "org.apache.hadoop.fs.s3a.S3AFileSystem");
+        settings.put("fs.AbstractFileSystem.s3.impl", "org.apache.hadoop.fs.s3a.S3A");
+        return settings;
     }
 
     // A cluster's HDFS, as Hadoop settings: its NameNode, on the cluster's primary node, which hdfs:// paths without a
@@ -1753,7 +1786,15 @@ public class EmrServerlessSparkRunner implements SparkJobRunner, ContainerTeardo
 
     // The name a step's container has on its cluster's network, which a client-mode driver is reached at.
     static String driverHost(Job job) {
-        return job.runId().toLowerCase(Locale.ROOT);
+        return driverHost(job.runId());
+    }
+
+    /**
+     * The name the container of the run {@code runId} has on its cluster's network, which a client-mode driver in it
+     * is reached at.
+     */
+    public static String driverHost(String runId) {
+        return runId.toLowerCase(Locale.ROOT);
     }
 
     // A step's Spark on its cluster's YARN: the ResourceManager on the primary node; Spark's jars from the node's image,

@@ -217,6 +217,7 @@ floci:
       default-image: "valkey/valkey:8"
       default-memcached-image: "memcached:1.6"
       shell-less-backend: false
+      shell-less-backend-dbfilename: dump.rdb
     memorydb:
       enabled: true
       mock: false
@@ -248,7 +249,7 @@ floci:
       mock: false
       proxy-base-port: 7001
       proxy-max-port: 7099
-      default-sql-server-image: "mcr.microsoft.com/mssql/server:2022-CU28-ubuntu-22.04"
+      default-sql-server-image: "mcr.microsoft.com/mssql/server:2022-CU27-GDR2-ubuntu-22.04"
       proxy-handshake-timeout-millis: 10000
       proxy-backend-connect-timeout-millis: 5000
       proxy-max-connections: 100
@@ -290,6 +291,7 @@ floci:
       enabled: true
     emr:
       enabled: true
+      managed-scaling-enabled: false   # tests scale themselves, so no tick resizes another test's cluster behind its back
     wafv2:
       enabled: true
     scheduler:
@@ -485,6 +487,7 @@ floci:
       enabled: true
     pricing:
       enabled: true
+      aws-price-list: false
     ce:
       enabled: true
     cur:

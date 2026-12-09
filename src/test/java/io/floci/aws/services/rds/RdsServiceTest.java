@@ -10,11 +10,7 @@ import io.floci.aws.core.common.docker.ContainerLiveness;
 import io.floci.aws.core.common.docker.CurrentContainerNetworkResolver;
 import io.floci.aws.core.common.docker.DockerHostResolver;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
-import io.floci.aws.core.storage.InMemoryStorage;
-import io.floci.aws.core.storage.PersistentStorage;
-import io.floci.aws.core.storage.StorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
-import io.floci.aws.core.storage.WalStorage;
 import io.floci.aws.lifecycle.EmulatorInfoController;
 import io.floci.aws.services.dsql.DsqlPrincipals;
 import io.floci.aws.services.dsql.dataplane.DsqlDatabases;
@@ -74,6 +70,11 @@ import io.floci.aws.services.secretsmanager.model.Secret;
 import io.floci.aws.testing.ParallelLocks;
 import io.floci.aws.testutil.FreePorts;
 import io.floci.aws.testutil.LogCapture;
+import io.floci.core.storage.InMemoryStorage;
+import io.floci.core.storage.PersistentStorage;
+import io.floci.core.storage.StorageBackend;
+import io.floci.core.storage.WalDialect;
+import io.floci.core.storage.WalStorage;
 import jakarta.enterprise.inject.Instance;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -228,7 +229,8 @@ class RdsServiceTest {
         when(rdsConfig.defaultPostgresImage()).thenReturn(Optional.empty());
         when(rdsConfig.defaultMysqlImage()).thenReturn(Optional.empty());
         when(rdsConfig.defaultMariadbImage()).thenReturn(Optional.empty());
-        when(rdsConfig.defaultSqlServerImage()).thenReturn("mcr.microsoft.com/mssql/server:2022-CU28-ubuntu-22.04");
+        when(rdsConfig.defaultSqlServerImage())
+                .thenReturn("mcr.microsoft.com/mssql/server:2022-CU27-GDR2-ubuntu-22.04");
 
         rdsService = newService(containerManager, proxyManager,
                 new InMemoryStorage<>(), new InMemoryStorage<>(),
@@ -333,7 +335,7 @@ class RdsServiceTest {
                         any(), any(), any(), any(), any(), any());
             } else {
                 // Qualified here and below: this file also uses the AWS StorageFactory of the same simple name.
-                io.floci.aws.core.storage.base.StorageFactory storage = mock();
+                io.floci.core.storage.StorageFactory storage = mock();
                 ContainerTeardown otherContainers = mock();
                 EmulatorInfoController controller = resetController(storage, otherContainers, List.of(rdsService));
                 AwsException busy = assertTimeoutPreemptively(Duration.ofSeconds(25),
@@ -369,7 +371,7 @@ class RdsServiceTest {
             verifyNoInteractions(containerManager, proxyManager);
             throw refusal;
         }).when(refusing).checkReset();
-        io.floci.aws.core.storage.base.StorageFactory storage = mock();
+        io.floci.core.storage.StorageFactory storage = mock();
         ContainerTeardown otherContainers = mock();
         EmulatorInfoController controller = resetController(storage, otherContainers, List.of(rdsService, refusing));
 
@@ -382,7 +384,7 @@ class RdsServiceTest {
         }
     }
 
-    private EmulatorInfoController resetController(io.floci.aws.core.storage.base.StorageFactory storage, ContainerTeardown otherContainers,
+    private EmulatorInfoController resetController(io.floci.core.storage.StorageFactory storage, ContainerTeardown otherContainers,
                                                   List<Resettable> services) {
         Instance<Resettable> resettables = mock();
         when(resettables.iterator()).thenAnswer(call -> services.iterator());
@@ -1103,7 +1105,8 @@ class RdsServiceTest {
         assertEquals(DatabaseEngine.SQLSERVER, instance.getEngine());
         assertEquals("sqlserver-se", instance.getEngineIdentifier());
         verify(containerManager).tryStart(any(), any(), any(), any(), eq(DatabaseEngine.SQLSERVER),
-                eq("mcr.microsoft.com/mssql/server:2022-CU28-ubuntu-22.04"), eq("sa"), eq("Password123!"), isNull(), any());
+                eq("mcr.microsoft.com/mssql/server:2022-CU27-GDR2-ubuntu-22.04"), eq("sa"), eq("Password123!"),
+                isNull(), any());
     }
 
     @Test
@@ -3199,7 +3202,7 @@ class RdsServiceTest {
         Path log = tempDir.resolve("member-instances.wal");
         Path retainedLog = tempDir.resolve("retained-member-instances.wal");
         TypeReference<Map<String, DbInstance>> type = new TypeReference<>() {};
-        WalStorage<String, DbInstance> wal = new WalStorage<>(snapshot, log, type, Long.MAX_VALUE);
+        WalStorage<String, DbInstance> wal = new WalStorage<>(snapshot, log, type, Long.MAX_VALUE, WalDialect.AWS_CBOR);
         wal.load();
         try {
             AccountAwareStorageBackend<DbInstance> instances =
@@ -3243,7 +3246,7 @@ class RdsServiceTest {
 
             Files.delete(log);
             Files.move(retainedLog, log);
-            WalStorage<String, DbInstance> reloaded = new WalStorage<>(snapshot, log, type, Long.MAX_VALUE);
+            WalStorage<String, DbInstance> reloaded = new WalStorage<>(snapshot, log, type, Long.MAX_VALUE, WalDialect.AWS_CBOR);
             reloaded.load();
             try {
                 DbInstance recovered = reloaded.get("123456789012/us-east-1::failed-member").orElseThrow();

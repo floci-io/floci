@@ -1371,7 +1371,7 @@ public class NativeDynamoDbJsonHandler {
         Boolean scanIndexForward = request.has("ScanIndexForward")
                 ? JsonNodes.asBoolean(request.get("ScanIndexForward"), false) : null;
         String indexName = request.has("IndexName") ? JsonNodes.asText(request.get("IndexName")) : null;
-        JsonNode exclusiveStartKey = request.has("ExclusiveStartKey")
+        JsonNode exclusiveStartKey = request.hasNonNull("ExclusiveStartKey")
                 ? request.get("ExclusiveStartKey") : null;
         String select = request.has("Select") ? JsonNodes.asText(request.get("Select")) : null;
         String projectionExpression = request.has("ProjectionExpression")
@@ -1529,7 +1529,7 @@ public class NativeDynamoDbJsonHandler {
         JsonNode scanFilter = request.has("ScanFilter")
                 ? request.get("ScanFilter") : null;
         Integer limit = request.has("Limit") ? JsonNodes.asInt(request.get("Limit"), 0) : null;
-        JsonNode exclusiveStartKey = request.has("ExclusiveStartKey")
+        JsonNode exclusiveStartKey = request.hasNonNull("ExclusiveStartKey")
                 ? request.get("ExclusiveStartKey") : null;
         String select = request.has("Select") ? JsonNodes.asText(request.get("Select")) : null;
         String indexNameScan = request.has("IndexName") ? JsonNodes.asText(request.get("IndexName")) : null;
@@ -3018,8 +3018,8 @@ public class NativeDynamoDbJsonHandler {
         }
 
         // ClientRequestToken makes TransactWriteItems idempotent within ~10 minutes.
-        // Forward the token and the raw request body so the service can hash the body
-        // and reject replays whose parameters changed.
+        // Forward the token and the raw request so the service can reject replays whose
+        // transaction changed.
         String clientRequestToken = request.has("ClientRequestToken") && !request.get("ClientRequestToken").isNull()
                 ? JsonNodes.asText(request.get("ClientRequestToken"))
                 : null;
@@ -3047,7 +3047,7 @@ public class NativeDynamoDbJsonHandler {
     }
 
     // DynamoDB reads an action with more than one operation as the first one in this order.
-    private static final List<String> TRANSACT_WRITE_OPS = List.of("ConditionCheck", "Put", "Delete", "Update");
+    static final List<String> TRANSACT_WRITE_OPS = List.of("ConditionCheck", "Put", "Delete", "Update");
 
     private static final int MAX_TRANSACT_ITEMS = 100;
 
@@ -4617,8 +4617,13 @@ public class NativeDynamoDbJsonHandler {
                         () -> partiQLHandler.toTransactItem(stmt, returnValuesOnConditionCheckFailure, region)));
             }
             List<JsonNode> transactItems = cancelOnMemberReasons(members);
-            DynamoDbService.TransactWriteResult result = dynamoDbService.transactWriteItems(transactItems, region,
-                    JsonNodes.asText(request.path("ClientRequestToken"), null), request);
+            DynamoDbService.TransactWriteResult result;
+            try {
+                result = dynamoDbService.transactWriteItems(transactItems, region,
+                        JsonNodes.asText(request.path("ClientRequestToken"), null), request);
+            } catch (TransactionCanceledException e) {
+                throw new TransactionCanceledException(duplicateItemReasons(statements, e.getCancellationReasons()));
+            }
             ObjectNode resp = objectMapper.createObjectNode();
             resp.set("Responses", objectMapper.createArrayNode());
             addTransactWriteConsumedCapacity(resp, request, result);
@@ -4641,6 +4646,23 @@ public class NativeDynamoDbJsonHandler {
             }
             return Response.status(400).entity(body).build();
         }
+    }
+
+    private static List<TransactionCanceledException.CancellationReason> duplicateItemReasons(
+            List<DynamoDbPartiQLParser.Stmt> statements,
+            List<TransactionCanceledException.CancellationReason> reasons) {
+        List<TransactionCanceledException.CancellationReason> mapped = new ArrayList<>();
+        for (int i = 0; i < reasons.size(); i++) {
+            TransactionCanceledException.CancellationReason reason = reasons.get(i);
+            boolean duplicate = i < statements.size()
+                    && statements.get(i) instanceof DynamoDbPartiQLParser.Stmt.Insert
+                    && "ConditionalCheckFailed".equals(reason.code());
+            mapped.add(duplicate
+                    ? new TransactionCanceledException.CancellationReason("DuplicateItem", null,
+                            DynamoDbPartiQLHandler.DUPLICATE_ITEM_MESSAGE)
+                    : reason);
+        }
+        return mapped;
     }
 
     private Response executeTransactionReads(List<DynamoDbPartiQLParser.Stmt.Select> selects, JsonNode request,

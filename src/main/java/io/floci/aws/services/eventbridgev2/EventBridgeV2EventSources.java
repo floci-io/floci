@@ -654,6 +654,10 @@ public class EventBridgeV2EventSources implements Resettable {
         deduplication.forget(source.getArn(), hash);
     }
 
+    void forgetExpiredSeen() {
+        deduplication.forgetExpired();
+    }
+
     @Override
     public void clear() {
         sources.clear();

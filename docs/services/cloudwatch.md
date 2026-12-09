@@ -92,7 +92,8 @@ One action is currently simplified:
 metric filters and subscription filters use: terms, quoted phrases, `?` alternatives, `-`
 exclusions, JSON and space-delimited patterns. An invalid pattern is refused with
 `InvalidParameterException`, and so is a request that names no log group by `logGroupName` or
-`logGroupIdentifier`.
+`logGroupIdentifier`. Use `logStreamNamePrefix` to match streams by name prefix. Supplying both
+`logStreamNamePrefix` and `logStreamNames` returns `InvalidParameterException`.
 
 ### Saved query definitions
 
@@ -483,6 +484,11 @@ with no Region; a metric stream by its `Name` or each of its `Names`, as
 `arn:aws:cloudwatch:<region>:<account>:metric-stream/<name>`; and a tag call on its `ResourceARN`.
 `PutMetricData`, `GetMetricData`, `GetMetricStatistics`, `ListMetrics`, `ListDashboards` and
 `ListMetricStreams` name no resource and are checked on `*`, as is a `DescribeAlarms` naming no alarm.
+A Query list is read as the handler reads it, every member it numbers in the order of the numbers,
+past a gap and in the bare `AlarmNames.N` spelling too, so each alarm, dashboard or stream a request
+acts on is checked, and each tag it passes is an `aws:RequestTag/<key>`.
+The resource metrics configuration operations carry the `ResourceArn` they name as
+`cloudwatch:ResourceArn`, over Query, JSON and CBOR (see [IAM](iam.md)).
 
 JSON `PutMetricData` accepts a gzip-compressed body (`Content-Encoding: gzip`), which the AWS
 CLI, boto3 and the other SDKs that call CloudWatch over JSON send by default for any body of
@@ -577,7 +583,8 @@ Metric streams are stored as definitions with their `running` or `stopped` state
 delivers metrics to the Firehose delivery stream a metric stream names.
 
 SQS publishes its queue metrics under `AWS/SQS` once a minute; see
-[SQS CloudWatch Metrics](sqs.md#cloudwatch-metrics).
+[SQS CloudWatch Metrics](sqs.md#cloudwatch-metrics). EMR publishes its cluster metrics under
+`AWS/ElasticMapReduce` every five minutes; see [EMR CloudWatch metrics](emr.md#cloudwatch-metrics).
 
 Composite alarms support boolean rules over alarm states. Request `AlarmTypes` containing
 `CompositeAlarm` when describing them; the default describes metric alarms. Composite
@@ -591,7 +598,8 @@ whole: about 500 bytes of JSON each in `cwmetrics.json`. Services that publish t
 fill it without a `PutMetricData` call: an active SQS queue adds 8 to 11 datapoints a minute.
 
 Floci therefore keeps at most 100,000 datapoints per account in each namespace it publishes
-itself, `AWS/SQS` and `AWS/Redshift` (`FLOCI_SERVICES_CLOUDWATCHMETRICS_MAX_STORED_DATAPOINTS`).
+itself, `AWS/SQS`, `AWS/Redshift` and `AWS/ElasticMapReduce`
+(`FLOCI_SERVICES_CLOUDWATCHMETRICS_MAX_STORED_DATAPOINTS`).
 Once a minute, an account holding more than that in one of those namespaces loses its oldest
 datapoints there, by datapoint timestamp and whichever metrics they belong to, until nine tenths
 of the ceiling are left. A store loaded from disk above the ceiling is cut back the same way a
@@ -950,16 +958,26 @@ when it is deleted. The resource has no tag setting, so enrichment starts with r
 and resource tags for telemetry must run first: an `AWS::ObservabilityAdmin::TelemetryEnrichment` in the
 same template starts it, with a `DependsOn` to order the two. A change to the filters updates them in
 place as `UpdateOTelEnrichment` does, so a list the template drops is cleared, and a stack update that
-fails puts the previous filters back. The resource is one per account and Region: `Ref` and
+fails puts the previous filters back, without the checks a new request gets, since they were accepted
+when written. The resource is one per account and Region: `Ref` and
 `AccountId` return the account ID, `Status` returns `RUNNING`, and a create while enrichment already
 runs fails with `AlreadyExists`, as CloudFormation's resource handler contract requires of a create.
+The resource schema's model validation comes first and fails with `InvalidRequest`: more than 100
+selectors in a list (`Model validation failed (#/IncludeFilters: expected maximum item count: 100,
+found: 101)`), more than 100 `MetricNames`, and a selector or a metric name given twice in one list
+(`array items are not unique`).
 
 A selector's `Namespace` must be 1 to 255 characters and not start with a colon, its `MetricNames`
 1 to 255 characters each, and each list holds at most 100 entries, refused with AWS's
 `1 validation error detected: Value ':Bad' at 'includeFilters.1.member.namespace' failed to satisfy
 constraint: Member must satisfy regular expression pattern: [^:].*` form. More than 100 selectors
 across both lists is refused with `A maximum of 100 filters is allowed across IncludeFilters and
-ExcludeFilters combined.`, the documentation's sentence, as AWS's answer is not recorded. A selector
+ExcludeFilters combined.`, the documentation's sentence, as AWS's answer is not recorded. Two selectors
+for the same namespace in one list are refused with `ValidationError` (400) and `The service enforces a
+combined cap of 100 selectors across IncludeFilters and ExcludeFilters, and rejects more than one
+selector for the same namespace within a direction.`, the `AWS::CloudWatch::OTelEnrichment` schema's
+own sentence, as AWS quotes no message for it. Namespaces match exactly and case-sensitively, and one
+namespace may sit in both lists, where `ExcludeFilters` wins. A selector
 naming metrics without a `Namespace` is refused as a null namespace, over Query as over JSON and CBOR,
 rather than read as no selector. Over JSON, a filter list or `MetricNames` sent as a structure or a
 scalar is refused with `SerializationException` (`Start of structure or map found where not expected.`,
@@ -1017,7 +1035,9 @@ them by the cluster's identifier alone.
 `UpdateResourceMetricsConfiguration` and `DeleteResourceMetricsConfiguration` keep the detailed
 monitoring configuration of one AWS resource, which "can have at most one
 ResourceMetricsConfiguration", keyed by the resource's ARN in the account's Region, over Query, JSON and
-CBOR. Floci stores the configuration only: no detailed metrics are collected from the resource yet.
+CBOR. A replication group emits the metrics its configuration selects every 15 seconds once Floci emits
+ElastiCache's OpenTelemetry metrics, which is off by default: see
+[OpenTelemetry metrics](elasticache.md#opentelemetry-metrics) in the ElastiCache page.
 
 The one resource the guides document is an ElastiCache Valkey replication group, so an ARN of another
 type answers `ValidationError` (400) `Unsupported resource type`, and an ARN whose resource part names
@@ -1049,7 +1069,10 @@ created, and the old one is deleted once the update completes. A stack update th
 previous selections back. A create for an ARN that has a configuration fails with `AlreadyExists`, as
 CloudFormation's resource handler contract requires of a create, and leaves that configuration as it
 is. `CreatedAt` and `UpdatedAt` are read-only, so a template that sets either fails with `InvalidRequest`. A
-configuration already deleted with its replication group is taken as deleted.
+configuration already deleted with its replication group is taken as deleted. The resource schema's
+model validation also fails with `InvalidRequest` before anything is configured: a `MetricSelections`
+the template gives holds exactly one selection (`Model validation failed (#/MetricSelections: expected
+maximum item count: 1, found: 2)`), and its `IncludeMetrics` 1 to 500 names.
 
 ### Composite alarm evaluation
 

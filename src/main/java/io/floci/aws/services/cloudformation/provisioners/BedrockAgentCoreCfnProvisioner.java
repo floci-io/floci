@@ -39,17 +39,19 @@ import java.util.concurrent.ConcurrentHashMap;
  * schema declares is published for {@code Fn::GetAtt}; the runtime's nested
  * {@code WorkloadIdentityDetails} is published in the dotted form GetAtt addresses it by.
  *
- * <p>An update whose create-only properties are unchanged (the runtime's name; the endpoint's
+ * <p>An update whose create-only properties are unchanged (the runtime's name and CPU configurations; the endpoint's
  * runtime id and name; the memory's name and encryption key) is applied in place through the
  * service's update call and a tag diff, so the physical id survives as it does on AWS. The
  * template is the whole declared configuration: a property it no longer carries is cleared on the
  * entity, not left over from the previous update. What the in-place update changes is snapshotted
  * first (see {@link #IN_PLACE_PRIOR_ATTR}) so a stack rollback, or this provision failing after
- * the change, puts the entity back. Any create-only change creates the replacement and leaves the
- * displaced entity to the {@link ReplacementCleanup} record, deleted once the stack update commits.
+ * the change, puts the entity back. Any other create-only change creates the replacement and leaves
+ * the displaced entity to the {@link ReplacementCleanup} record, deleted once the stack update
+ * commits. A runtime's name is always custom, so a replacement that keeps it fails the update, as on
+ * AWS.
  *
- * <p>Template properties the emulated service has no model for are accepted and logged once at
- * warn, by name, rather than failing the stack; the template is still valid CloudFormation.
+ * <p>Template properties the emulated service has no model for are accepted and warned about by
+ * name, rather than failing the stack; the template is still valid CloudFormation.
  */
 @ApplicationScoped
 public class BedrockAgentCoreCfnProvisioner implements CfnResourceProvisioner {
@@ -67,8 +69,9 @@ public class BedrockAgentCoreCfnProvisioner implements CfnResourceProvisioner {
      * have no representation in the emulated control plane.
      */
     private static final Set<String> RUNTIME_NOT_STORED = Set.of("CapacityProviderConfiguration",
-            "FilesystemConfigurations", "HooksConfiguration", "LifecycleConfiguration", "PlatformVersion",
-            "RequestHeaderConfiguration", "ResourceConfigurations");
+            "CpuConfigurations", "FilesystemConfigurations", "HooksConfiguration", "LifecycleConfiguration",
+            "PlatformVersion", "RequestHeaderConfiguration", "ResourceConfigurations",
+            "WorkloadIdentityTemplateArn");
     private static final Set<String> MEMORY_NOT_STORED = Set.of("IndexedKeys", "MemoryStrategies",
             "NamespaceKeys", "StreamDeliveryResources");
     private static final Set<String> WARNED_NOT_STORED = ConcurrentHashMap.newKeySet();
@@ -139,9 +142,13 @@ public class BedrockAgentCoreCfnProvisioner implements CfnResourceProvisioner {
         JsonNode protocolConfiguration = protocol == null ? null
                 : JsonNodeFactory.instance.objectNode().put("serverProtocol", protocol);
         Map<String, String> tags = ctx.resolveTags(props, "Tags");
-        warnNotStored(RUNTIME, props, RUNTIME_NOT_STORED);
 
         AgentRuntime prior = ctx.isUpdate() ? findRuntime(ctx.priorPhysicalId(), region) : null;
+        if (prior != null && name.equals(prior.getAgentRuntimeName())
+                && ctx.changes(RUNTIME, props).requiresReplacement()) {
+            throw CfnExceptions.customNamedReplacement(name);
+        }
+        warnNotStored(RUNTIME, props, RUNTIME_NOT_STORED);
         if (prior != null && name.equals(prior.getAgentRuntimeName())) {
             // Every UpdateAgentRuntime publishes a new version, as on AWS, so an UpdateStack that
             // left this runtime alone must not call it and bump the version for nothing.

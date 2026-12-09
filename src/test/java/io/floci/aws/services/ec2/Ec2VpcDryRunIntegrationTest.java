@@ -26,9 +26,11 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 /**
  * DryRun on the VPC, subnet, internet gateway, route table and security group rule calls is answered with
  * DryRunOperation and HTTP 412 once the request has passed the checks the real call makes, and changes nothing;
- * a dry run the real call would refuse keeps that call's error. The Elastic IP and network interface calls answer
- * it before any resource is looked up, as AWS does for them, so a request the real call refuses for its resources
- * is answered with DryRunOperation too.
+ * a dry run the real call would refuse keeps that call's error. The Elastic IP, network interface and egress-only
+ * internet gateway calls, DeleteNatGateway, DeleteVpcEndpoints, CreateVpcPeeringConnection and
+ * ModifyVpcPeeringConnectionOptions answer it before any resource is looked up, as AWS does for them, so a request the
+ * real call refuses for its resources is answered with DryRunOperation too; CreateNatGateway looks up only its subnet
+ * and Elastic IPs first.
  *
  * <p>No case changes the network, so every case shares one, built once for the class.
  */
@@ -46,6 +48,13 @@ class Ec2VpcDryRunIntegrationTest {
     private static final String MISSING_ALLOCATION = "eipalloc-0123456789abcdef0";
     private static final String MISSING_INTERFACE = "eni-0123456789abcdef0";
     private static final String MISSING_INSTANCE = "i-0123456789abcdef0";
+    private static final String MISSING_SUBNET = "subnet-0123456789abcdef0";
+    private static final String MISSING_ENDPOINT = "vpce-0123456789abcdef0";
+    private static final String MISSING_PEERING = "pcx-0123456789abcdef0";
+    private static final String S3_SERVICE = "com.amazonaws.us-east-1.s3";
+    /** A flow log of the first VPC to an S3 bucket. */
+    private static final String FLOW_LOG = "ResourceType=VPC ResourceId.1={vpc} TrafficType=ALL LogDestinationType=s3"
+            + " LogDestination=arn:aws:s3:::dry-run-flow-logs";
     /** A tag on create in a TagSpecification member for {@code %s}, the resource type. */
     private static final String TAG = "TagSpecification.1.ResourceType=%s TagSpecification.1.Tag.1.Key=team"
             + " TagSpecification.1.Tag.1.Value=dry-run";
@@ -68,7 +77,9 @@ class Ec2VpcDryRunIntegrationTest {
      * neither. Beside them, an empty VPC and a gateway attached to nothing. In the first VPC, a security group
      * allowing port 22 in and port 443 out, from and to 10.0.0.0/8, and in the occupied subnet an instance with
      * a second network interface attached at index 1. An Elastic IP associated with the instance, and one
-     * associated with nothing.
+     * associated with nothing. On the first VPC, an egress-only internet gateway, and in the occupied subnet a
+     * private NAT gateway. A gateway endpoint for S3 on the first VPC's table, and a peering connection from the
+     * first VPC to the empty one, waiting for acceptance.
      */
     @BeforeAll
     void buildTheNetwork() {
@@ -109,10 +120,22 @@ class Ec2VpcDryRunIntegrationTest {
         IDS.put("associatedAddress", create("AllocateAddress", "allocationId", "Domain", "vpc"));
         IDS.put("addressAssociation", create("AssociateAddress", "associationId",
                 "AllocationId", IDS.get("associatedAddress"), "InstanceId", IDS.get("instance")));
+        IDS.put("egressOnlyGateway", create("CreateEgressOnlyInternetGateway",
+                "egressOnlyInternetGateway.egressOnlyInternetGatewayId", "VpcId", IDS.get("vpc")));
+        IDS.put("natGateway", create("CreateNatGateway", "natGateway.natGatewayId", "SubnetId", IDS.get("subnet"),
+                "ConnectivityType", "private"));
+        IDS.put("endpoint", create("CreateVpcEndpoint", "vpcEndpoint.vpcEndpointId", "VpcId", IDS.get("vpc"),
+                "ServiceName", S3_SERVICE, "RouteTableId.1", IDS.get("table")));
+        IDS.put("peering", create("CreateVpcPeeringConnection", "vpcPeeringConnection.vpcPeeringConnectionId",
+                "VpcId", IDS.get("vpc"), "PeerVpcId", IDS.get("emptyVpc")));
     }
 
     @AfterAll
     void deleteTheNetwork() {
+        ec2("DeleteVpcPeeringConnection", "VpcPeeringConnectionId", IDS.get("peering"));
+        ec2("DeleteVpcEndpoints", "VpcEndpointId.1", IDS.get("endpoint"));
+        ec2("DeleteNatGateway", "NatGatewayId", IDS.get("natGateway"));
+        ec2("DeleteEgressOnlyInternetGateway", "EgressOnlyInternetGatewayId", IDS.get("egressOnlyGateway"));
         ec2("DisassociateAddress", "AssociationId", IDS.get("addressAssociation"));
         ec2("ReleaseAddress", "AllocationId", IDS.get("associatedAddress"));
         ec2("ReleaseAddress", "AllocationId", IDS.get("address"));
@@ -173,7 +196,27 @@ class Ec2VpcDryRunIntegrationTest {
                 new String[] {"DeleteNetworkInterface", "NetworkInterfaceId={networkInterface}"},
                 new String[] {"AttachNetworkInterface", "NetworkInterfaceId={networkInterface} InstanceId={instance}"
                         + " DeviceIndex=2"},
-                new String[] {"DetachNetworkInterface", "AttachmentId={attachment}"});
+                new String[] {"DetachNetworkInterface", "AttachmentId={attachment}"},
+                new String[] {"CreateEgressOnlyInternetGateway", "VpcId={vpc}"},
+                new String[] {"CreateEgressOnlyInternetGateway", "VpcId={emptyVpc} "
+                        + TAG.formatted("egress-only-internet-gateway")},
+                new String[] {"DeleteEgressOnlyInternetGateway", "EgressOnlyInternetGatewayId={egressOnlyGateway}"},
+                new String[] {"CreateNatGateway", "SubnetId={freeSubnet} ConnectivityType=private"},
+                new String[] {"CreateNatGateway", "SubnetId={freeSubnet} AllocationId={address} "
+                        + TAG.formatted("natgateway")},
+                new String[] {"DeleteNatGateway", "NatGatewayId={natGateway}"},
+                new String[] {"CreateFlowLogs", FLOW_LOG},
+                new String[] {"CreateFlowLogs", FLOW_LOG + " " + TAG.formatted("vpc-flow-log")},
+                new String[] {"CreateVpcEndpoint", "VpcId={vpc} ServiceName=" + S3_SERVICE + " RouteTableId.1={spareTable}"
+                        + " " + TAG.formatted("vpc-endpoint")},
+                new String[] {"ModifyVpcEndpoint", "VpcEndpointId={endpoint} AddRouteTableId.1={spareTable}"},
+                new String[] {"DeleteVpcEndpoints", "VpcEndpointId.1={endpoint}"},
+                new String[] {"CreateVpcPeeringConnection", "VpcId={vpc} PeerVpcId={emptyVpc} "
+                        + TAG.formatted("vpc-peering-connection")},
+                new String[] {"AcceptVpcPeeringConnection", "VpcPeeringConnectionId={peering}"},
+                new String[] {"ModifyVpcPeeringConnectionOptions", "VpcPeeringConnectionId={peering}"
+                        + " RequesterPeeringConnectionOptions.AllowDnsResolutionFromRemoteVpc=true"},
+                new String[] {"DeleteVpcPeeringConnection", "VpcPeeringConnectionId={peering}"});
     }
 
     @ParameterizedTest
@@ -249,7 +292,33 @@ class Ec2VpcDryRunIntegrationTest {
             "AllocateAddress | TagSpecification.1.ResourceType=elastic-ip TagSpecification.1.Tag.1.Key=aws:dry-run"
                     + " | InvalidParameterValue",
             "CreateNetworkInterface | Description=no-subnet | MissingParameter",
-            "DetachNetworkInterface | Force=true | MissingParameter"
+            "DetachNetworkInterface | Force=true | MissingParameter",
+            "CreateEgressOnlyInternetGateway | VpcId={vpc} TagSpecification.1.ResourceType=egress-only-internet-gateway"
+                    + " TagSpecification.1.Tag.1.Key=aws:dry-run | InvalidParameterValue",
+            // CreateNatGateway's dry run looks up its subnet and Elastic IPs, as AWS's does (measured in us-east-1,
+            // where an unknown subnet is InvalidSubnet and an unknown Elastic IP InvalidElasticIpID.NotFound, on the
+            // dry run; the codes here are those Floci's real call already gives).
+            "CreateNatGateway | SubnetId=" + MISSING_SUBNET + " ConnectivityType=private | InvalidSubnetID.NotFound",
+            "CreateNatGateway | SubnetId={freeSubnet} AllocationId=" + MISSING_ALLOCATION
+                    + " | InvalidAllocationID.NotFound",
+            // Floci creates zonal NAT gateways only, so it refuses a regional one before anything else.
+            "CreateNatGateway | SubnetId={freeSubnet} AvailabilityMode=regional | UnsupportedOperation",
+            // Floci's real call takes no flow log without a resource. (AWS's dry run refuses an unknown VPC too, as
+            // InvalidVpcId.NotFound, but Floci's real call doesn't refuse one yet.)
+            "CreateFlowLogs | ResourceType=VPC TrafficType=ALL | MissingParameter",
+            // Measured on AWS: an unknown VPC, and an unknown route table, on the dry run.
+            "CreateVpcEndpoint | VpcId=" + MISSING_VPC + " ServiceName=" + S3_SERVICE + " | InvalidVpcID.NotFound",
+            "CreateVpcEndpoint | VpcId={vpc} ServiceName=" + S3_SERVICE + " RouteTableId.1=" + MISSING_TABLE
+                    + " | InvalidRouteTableID.NotFound",
+            // Measured on AWS: no endpoint at all, dry run or not.
+            "DeleteVpcEndpoints | | InvalidParameter",
+            // Measured on AWS: an unknown endpoint, and an unknown connection, on the dry run.
+            "ModifyVpcEndpoint | VpcEndpointId=" + MISSING_ENDPOINT + " ResetPolicy=true"
+                    + " | InvalidVpcEndpointId.NotFound",
+            "AcceptVpcPeeringConnection | VpcPeeringConnectionId=" + MISSING_PEERING
+                    + " | InvalidVpcPeeringConnectionID.NotFound",
+            "DeleteVpcPeeringConnection | VpcPeeringConnectionId=" + MISSING_PEERING
+                    + " | InvalidVpcPeeringConnectionID.NotFound"
     })
     void aDryRunTheRealCallWouldRefuseKeepsItsError(String action, String params, String code) {
         String before = snapshot();
@@ -265,8 +334,9 @@ class Ec2VpcDryRunIntegrationTest {
 
     /**
      * The real call refuses each of these, but its dry run is answered with DryRunOperation, as AWS answered the
-     * Elastic IP and network interface calls (measured in us-east-1): their dry run checks the caller's permission,
-     * not the resources the request names. Neither changes anything.
+     * Elastic IP, network interface and peering creation and options calls (measured in
+     * us-east-1): their dry run checks the caller's permission, not the resources the request names. Neither changes
+     * anything.
      */
     @ParameterizedTest
     @CsvSource(delimiter = '|', value = {
@@ -299,7 +369,32 @@ class Ec2VpcDryRunIntegrationTest {
             "AttachNetworkInterface | NetworkInterfaceId={attachedInterface} InstanceId={instance} DeviceIndex=2"
                     + " | InvalidNetworkInterface.InUse",
             // Measured on AWS: an unknown attachment.
-            "DetachNetworkInterface | AttachmentId=eni-attach-0123456789abcdef0 | InvalidAttachmentID.NotFound"
+            "DetachNetworkInterface | AttachmentId=eni-attach-0123456789abcdef0 | InvalidAttachmentID.NotFound",
+            // Measured on AWS: an unknown VPC, and an empty one.
+            "CreateEgressOnlyInternetGateway | VpcId=" + MISSING_VPC + " | InvalidVpcID.NotFound",
+            "CreateEgressOnlyInternetGateway | VpcId= | MissingParameter",
+            // Measured on AWS: an unknown gateway.
+            "DeleteEgressOnlyInternetGateway | EgressOnlyInternetGatewayId=eigw-0123456789abcdef0"
+                    + " | InvalidGatewayID.NotFound",
+            "DeleteNatGateway | NatGatewayId=nat-0123456789abcdef0 | NatGatewayNotFound",
+            // Measured on AWS: a secondary address count out of range, or on a public gateway, and a private address
+            // outside the subnet. Not measured: a known Elastic IP on a private gateway (AWS's dry run answered an
+            // unknown one with InvalidElasticIpID.NotFound, so it looks it up, but didn't refuse the pair).
+            "CreateNatGateway | SubnetId={freeSubnet} ConnectivityType=private SecondaryPrivateIpAddressCount=99"
+                    + " | InvalidParameterValue",
+            "CreateNatGateway | SubnetId={freeSubnet} AllocationId={address} SecondaryPrivateIpAddressCount=3"
+                    + " | InvalidParameterCombination",
+            "CreateNatGateway | SubnetId={freeSubnet} ConnectivityType=private PrivateIpAddress=1.2.3.4"
+                    + " | InvalidParameterValue",
+            "CreateNatGateway | SubnetId={freeSubnet} ConnectivityType=private AllocationId={address}"
+                    + " | InvalidParameterCombination",
+            // Measured on AWS: an unknown requester VPC. (AWS answered an unknown peer VPC or Region so too, which
+            // Floci's real call accepts, as a VPC of another account or Region it doesn't hold.)
+            "CreateVpcPeeringConnection | VpcId=" + MISSING_VPC + " PeerVpcId={vpc} | InvalidVpcID.NotFound",
+            // Measured on AWS: an unknown connection.
+            "ModifyVpcPeeringConnectionOptions | VpcPeeringConnectionId=" + MISSING_PEERING
+                    + " RequesterPeeringConnectionOptions.AllowDnsResolutionFromRemoteVpc=true"
+                    + " | InvalidVpcPeeringConnectionID.NotFound"
     })
     void aDryRunTheRealCallWouldRefuseIsStillAnsweredWithDryRunOperation(String action, String params, String code) {
         String before = snapshot();
@@ -318,7 +413,8 @@ class Ec2VpcDryRunIntegrationTest {
      * Everything these calls can change in the class's account, as the describe calls report it: the VPCs
      * and what DeleteVpc removes with one (its default security group and network ACL), the subnets, the
      * network interfaces, the internet gateways, the route tables with their routes and associations, the
-     * security groups with their rules, the instances, the Elastic IPs and the tags.
+     * security groups with their rules, the instances, the Elastic IPs, the egress-only internet gateways, the NAT
+     * gateways, the VPC endpoints, the peering connections, the flow logs and the tags.
      */
     private static String snapshot() {
         return String.join("\n",
@@ -332,6 +428,11 @@ class Ec2VpcDryRunIntegrationTest {
                 body("DescribeRouteTables"),
                 body("DescribeInstances"),
                 body("DescribeAddresses"),
+                body("DescribeEgressOnlyInternetGateways"),
+                body("DescribeNatGateways"),
+                body("DescribeVpcEndpoints"),
+                body("DescribeVpcPeeringConnections"),
+                body("DescribeFlowLogs"),
                 body("DescribeTags"));
     }
 

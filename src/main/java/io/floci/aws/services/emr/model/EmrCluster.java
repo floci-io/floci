@@ -5,8 +5,10 @@ import io.quarkus.runtime.annotations.RegisterForReflection;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 
 /**
  * An EMR cluster (job flow). State machine:
@@ -83,6 +85,13 @@ public class EmrCluster {
     // The cluster's ManagedScalingPolicy and AutoTerminationPolicy as given, raw JSON; null when none.
     private String managedScalingPolicy;
     private String autoTerminationPolicy;
+    // Floci's own, for the idle time its AutoTerminationPolicy counts: when its policy was last put, null while it has
+    // none; when the last of its notebook executions that no longer run ended; those that run by time, by id, with
+    // when each ends; and the runs on it, by id, that run until they end.
+    private Instant autoTerminationSince;
+    private Instant workEndedAt;
+    private Map<String, Instant> workUntil = new LinkedHashMap<>();
+    private Set<String> workRunning = new LinkedHashSet<>();
     private String region;
     private Instant creationDateTime;
     private Instant readyDateTime;
@@ -264,6 +273,24 @@ public class EmrCluster {
 
     public String getAutoTerminationPolicy() { return autoTerminationPolicy; }
     public void setAutoTerminationPolicy(String autoTerminationPolicy) { this.autoTerminationPolicy = autoTerminationPolicy; }
+
+    public Instant getAutoTerminationSince() { return autoTerminationSince; }
+    public void setAutoTerminationSince(Instant autoTerminationSince) {
+        this.autoTerminationSince = autoTerminationSince;
+    }
+
+    public Instant getWorkEndedAt() { return workEndedAt; }
+    public void setWorkEndedAt(Instant workEndedAt) { this.workEndedAt = workEndedAt; }
+
+    public Map<String, Instant> getWorkUntil() { return workUntil; }
+    public void setWorkUntil(Map<String, Instant> workUntil) {
+        this.workUntil = workUntil != null ? workUntil : new LinkedHashMap<>();
+    }
+
+    public Set<String> getWorkRunning() { return workRunning; }
+    public void setWorkRunning(Set<String> workRunning) {
+        this.workRunning = workRunning != null ? workRunning : new LinkedHashSet<>();
+    }
 
     public String getRegion() { return region; }
     public void setRegion(String region) { this.region = region; }

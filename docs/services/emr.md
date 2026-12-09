@@ -186,7 +186,9 @@ address is `10.<group>.0.<n>`, its group's or fleet's number in the cluster and 
 another resizes. `ModifyInstanceGroups`' `EC2InstanceIdsToTerminate` ends those instances of a group, which leave the
 listing and, in the `docker` runner mode, take their core or task node with them, its HDFS blocks moved first; "After
 you terminate the instances, the instance group will not return to its original requested size", so the group's
-requested and running counts go down by as many. The group's other instances keep their IDs, addresses and nodes, as
+requested and running counts go down by as many. An instance of a group shrinking past the count it asks for, which
+the shrink is removing already, goes at once without lowering that count again. The group's other instances keep
+their IDs, addresses and nodes, as
 do the cluster's other groups', and an instance the group gets later takes a new ID, not an ended one's. An
 `InstanceCount` beside them is the group's size after that. An ID that is not one of the group's instances is refused
 with `ValidationException`, and a `MASTER` group's with `InvalidRequestException`, as its count is; AWS's wording for
@@ -273,6 +275,122 @@ A managed scaling policy, from `PutManagedScalingPolicy` or `RunJobFlow`, takes 
 values other than these, it results in a validation error." One outside the model's 1 to 100 is refused with the
 framework's `ValidationException`, and another with `ValidationException` in Floci's wording, as the guide gives none.
 The policy is kept and given back as written.
+
+A resize, by `ModifyInstanceGroups`, `ModifyInstanceFleet` or managed scaling, makes each instance group or fleet it
+changes `RESIZING`, as "When you make a change to the number of nodes, the Status of the instance group updates. When
+the change you requested is complete, the Status is Running": its running count, or a fleet's provisioned capacity,
+`ListInstances`' instances and the capacity metrics' `Running` ones stay as they were until its nodes have followed in
+the `docker` runner mode, the nodes it adds started and those it removes decommissioned and gone, and then it is
+`RUNNING` with its new size. Where no nodes follow, in the `immediate` mode or before a step has started a cluster's
+nodes, which after a restart its next step starts, the resize ends as it starts. One whose nodes Docker would not bring
+to its sizes stays `RESIZING` and is tried again every 30 seconds, as EMR goes on until "Your clusters will start or
+finish resizing as soon as Amazon EC2 capacity becomes available"; the interval is Floci's own. A resize a restart left
+unfinished, or asked just before it, is taken up again. A group resized again before its nodes have followed resizes on
+until they have followed the last resize, and one resizing stays so as its cluster goes from waiting to running steps
+and back. Floci
+waits for every node of the cluster still being decommissioned when a resize has reached them, so one resized while
+another group's nodes are decommissioned ends its resize once those have gone too. The instances
+`EC2InstanceIdsToTerminate` or a `ShrinkPolicy` ends leave at once, as above, without a resize of their own.
+
+With a managed scaling policy, Floci resizes a `RUNNING` or `WAITING` cluster's core and task nodes once a minute, as
+the Management Guide's "Using managed scaling in Amazon EMR" has it: "If the cluster does not have any load, then Amazon
+EMR cancels the addition of new instances from a previous evaluation and performs scale-down operations. If the cluster
+has a heavy load, Amazon EMR cancels the removal of instances and performs scale-up operations." Scaling up, core nodes
+are added until `MaximumCoreCapacityUnits` and the rest as task nodes, and On-Demand ones until
+`MaximumOnDemandCapacityUnits` and the rest on Spot, both limits defaulting to `MaximumCapacityUnits`. Scaling down,
+"managed scaling removes task nodes and then removes core nodes", never below `MinimumCapacityUnits`, and never below
+the copies HDFS keeps for core nodes. A cluster outside its limits, as under a policy that lowers them, is brought
+within them first, whatever its load; under a maximum below the copies HDFS keeps, the core nodes stay at those copies,
+as EMR documents no error for such a policy. Managed scaling is available "with Amazon EMR versions 5.30.0 and higher
+(except for Amazon EMR 6.0.0)", and from 6.14.0 in the eight Regions where auto-termination comes then; a policy on
+another release is kept and resizes nothing. A cluster with Trino alone, which runs no YARN, is not resized, as "Amazon
+EMR managed scaling only works with YARN applications".
+
+What load is, and how much, is Floci's reading. In the `docker` mode, once a step has started a cluster's nodes, its
+ResourceManager's cluster metrics say: an application pending or running is load, and containers waiting want as many
+nodes as the memory they ask for fills at an active NodeManager's memory, less the nodes asked for that YARN does not
+have yet, those past `yarn-max-worker-nodes` among them, which never start (see **Known limitations**), so the cluster
+grows once by what the containers want rather than each minute up to its maximum. A cluster whose primary node does not
+answer is not resized that minute. Otherwise, and in the `immediate` mode, a step running, or a notebook execution or
+session that has not ended, is load that keeps the nodes, and nothing asks for more. A unit is a node for `Instances`,
+and for `InstanceFleetUnits`, as a fleet's unit is a node in Floci (see **Known limitations**); for `VCPU` each node
+counts its instance type's vCPUs, as for the capacity metrics, a fleet's node those of the fleet's first instance type,
+which Floci gives its instances, and a cluster with a type whose vCPUs are not known is not resized. Nodes are added to
+the first group or fleet the order allows and removed from the last. With a `MaximumOnDemandCapacityUnits` of 0, a
+cluster of instance groups whose core group is of Spot Instances and with no task group of them gets one once nodes are
+to be added that no group it has can take, as "To enable this scenario in a cluster composed of instance groups, the
+core instance group must use the Spot purchasing option. If there is no Spot Instance in the task instance group, Amazon
+EMR managed scaling creates a task group using Spot Instances when needed": the group is added as `AddInstanceGroups`
+adds one, with no name and its core group's instance type, which the guide does not give. The `ScalingStrategy` and
+`UtilizationPerformanceIndex` change nothing, as the guide gives no formula for them. The cluster's capacity and usage
+metrics are published each minute (see [CloudWatch metrics](#cloudwatch-metrics)).
+
+An instance group's automatic scaling policy, given to `RunJobFlow` or `AddInstanceGroups` or put with
+`PutAutoScalingPolicy`, is attached just after the call returns, in the cluster's account, as the EMR service role's
+policy, quoted in the Management Guide, has EMR attach it, through Application Auto Scaling and CloudWatch alarms named
+`*_EMR_Auto_Scaling`. The group
+is a scalable target, `instancegroup/<cluster id>/<group id>` of `elasticmapreduce:instancegroup:InstanceCount`, between
+the policy's `MinCapacity` and `MaxCapacity` and with the cluster's `AutoScalingRole`. Each rule is a `StepScaling`
+policy of the rule's name with one step on the side its `ComparisonOperator` breaches, and an alarm on the rule's metric
+invokes it, named `<cluster id>-<group id>-<rule name>_EMR_Auto_Scaling`, the part before the suffix being Floci's
+reading. A metric that breaches a rule's threshold, such as one of the cluster's
+[CloudWatch metrics](#cloudwatch-metrics), then resizes the group as `ModifyInstanceGroups` does (see the control loop
+in [Application Auto Scaling](applicationautoscaling.md)). What a rule leaves out is the API Reference's default: the
+`AWS/ElasticMapReduce` namespace, `AVERAGE`, one evaluation period, `CHANGE_IN_CAPACITY` and a `CoolDown` of 0. A
+dimension value of `${emr.clusterId}` or `${emr.clusterID}`, as the guide's examples write it, reads back as the
+cluster's id. Removing the policy, putting another in its place, and the cluster's end take down what it attached. A
+rule needs its `ScalingAdjustment`, `ComparisonOperator`, `MetricName`, `Period` and `Threshold`, each enum one of its
+values, periods of a second or more, a `CoolDown` of none or more, and "The Rule name, which must be unique within the
+policy", of at most 205 characters so its alarm's name stays within CloudWatch's 255, or the call fails with
+`InvalidRequestException`. A policy that cannot be attached whole leaves nothing attached.
+A rule's `CoolDown` is "the amount of time that must elapse between a scaling activity started by a rule and the start
+of the next scaling activity, regardless of the rule that triggers it", which the API Reference counts "after a scaling
+activity completes": once a rule has resized a group, none of the group's rules resizes it again while that resize is
+under way, or until the rule's `CoolDown` has passed since it ended. A resize asked with `ModifyInstanceGroups` neither
+waits for it nor starts one; one asked before a rule's resize ends takes it over, so that rule's `CoolDown` never starts
+(Floci's reading).
+
+An `AutoTerminationPolicy`, given to `RunJobFlow` or put with `PutAutoTerminationPolicy`, ends a cluster once it has
+been idle for its `IdleTimeout`, or for an hour where the policy gives none ("Idle timeout defaults to 60 minutes (one
+hour) when you don't specify an amount"), as the Management Guide says: "When a cluster's idle time equals the
+IdleTimeout value in your auto-termination policy, Amazon EMR terminates the cluster". The cluster is `TERMINATING`,
+then `TERMINATED` with `USER_REQUEST` and "The cluster was idle for its auto-termination policy's idle timeout.". No
+source gives AWS's reason, so the code is the model's for a termination that was asked for, as the policy asks for it
+ahead of time, and the wording is Floci's. Termination protection does not keep the cluster up, Floci's reading: the
+guide says of termination after the steps that "Amazon EMR ignores the termination protection", and its console turns
+both on for a high-availability cluster.
+
+A cluster is idle while it is `WAITING` with no notebook execution running on it and no session that has not ended,
+Floci's reading of the guide's "There are no active YARN applications", "There are no active EMR notebook or EMR Studio
+connections" and "There are no pending steps": a session's Spark Connect server is an application on the cluster, so an
+idle session keeps it up until its own idle timeout ends it. Queries to Presto, Trino, HBase or Phoenix do not, as
+"Auto-termination is not supported when you use non-YARN based applications such as Presto, Trino, or HBase". Its idle
+time counts from the latest of when it was ready, when its last step, notebook execution or session ended, and when its
+policy was last put, as the guide's metrics are emitted "when you enable auto-termination": a `PutAutoTerminationPolicy`
+that replaces a policy starts the count again, and after `RemoveAutoTerminationPolicy` the cluster stays up. A cluster
+whose release has no auto-termination keeps its policy, which never ends it: auto-termination is "available with Amazon
+EMR 5.30.0 and 6.1.0 and higher", and in `ap-east-2`, `ap-southeast-4`, `ap-southeast-5`, `ap-southeast-6`,
+`ap-southeast-7`, `ca-west-1`, `eu-south-2` and `mx-central-1` "with Amazon EMR 6.14.0 and higher". AWS's answer to a
+policy on an earlier release is not documented. An `IdleTimeout` outside 60 to 604800 seconds is refused with
+`ValidationException`, "Auto-termination policy IdleTimeout must be within a minimum of 60 seconds, and a maximum of
+604800 seconds.", one that is not a whole number with `SerializationException`, as every member of the wrong JSON type
+is, and an unknown cluster with `ValidationException` "Cluster id 'j-ZZZZZZZZZZZZZ' is not valid.", by all three policy
+operations, as AWS answers them.
+
+In the `docker` runner mode Floci also looks at the cluster's primary node once a minute while the cluster waits with a
+policy, as the guide's auto-termination metrics are emitted "at a one-minute granularity". On every release with
+auto-termination, a YARN application pending or running there keeps the cluster busy, such as one a step left running
+(`spark.yarn.submit.waitAppCompletion=false`). From 5.34.0 and 6.4.0, whose criteria add "HDFS utilization is below
+10%" and "There are no on-cluster application user interfaces in use", so does its HDFS being 10% full or more, by the
+NameNode's used and total capacity, and a request through an on-cluster application UI link since the look before.
+From 6.4.0, so does a touch of `/emr/metricscollector/isbusy` since the look before, by the node's own clock: "When you
+use a cluster to run shell scripts or non-YARN applications, you can periodically touch or update isbusy to tell Amazon
+EMR that the cluster is not idle". That folder is on a volume the cluster's steps mount there too, as a step on EMR runs
+on the primary node. How recent a touch or a request must be is not documented: since the look before is Floci's
+reading, and the first look counts the minute before it. What a look finds keeps the cluster busy until the next one,
+and the end of its idle timeout waits for a look at it then, so the cluster ends only once a look has found it idle,
+whatever reads it in between. A primary node that is not running has nothing on it keeping the cluster busy; one whose
+daemons do not answer, or that Docker cannot tell the state of, keeps it up, and is looked at again a minute on.
 
 A cluster that is `TERMINATING`, `TERMINATED` or `TERMINATED_WITH_ERRORS` also refuses `ModifyCluster`,
 the four `Set*` setters, and `Put` and `Remove` of its managed scaling, auto-termination and automatic
@@ -624,11 +742,12 @@ holding the driver and its executors, or a command or a script. The cluster itse
   one Floci's other containers are on, from before it starts, with Floci's DNS, as a cluster's nodes reach what is in
   their VPC: a cluster-mode driver or an executor reaches an MSK cluster's brokers or an RDS instance by the endpoints
   Floci gives, and a virtual-hosted bucket name under Floci's host name, as Iceberg's `S3FileIO` uses by default,
-  resolves to Floci. The nodes' HDFS and YARN listen on their address on the cluster's network alone, so a container on
-  the steps' network, another cluster's included, reaches neither. Hive 3's metastore has no setting for the address it
-  listens on, so on a cluster with Hive or HCatalog the primary node, which runs it, stays on the cluster's network
-  alone, and the executors YARN runs there, on such a cluster with no core node, reach Floci at its address on the
-  cluster's network. Where Docker does not say the subnet of the cluster's network, its nodes stay on it alone. A node an earlier Floci started on the cluster's network alone starts again, on its data. When Floci runs in a container, that container joins the network of each cluster
+  resolves to Floci. The nodes' HDFS, YARN, HBase and ZooKeeper listen on their address on the cluster's network
+  alone, so a container on the steps' network, another cluster's included, reaches none. Hive 3's metastore has no
+  setting for the address it listens on, so on a cluster with Hive or HCatalog the primary node, which runs it, stays
+  on the cluster's network alone, and the executors YARN runs there, on such a cluster with no core node, reach Floci
+  at its address on the cluster's network.
+  Where Docker does not say the subnet of the cluster's network, its nodes stay on it alone. A node an earlier Floci started on the cluster's network alone starts again, on its data. When Floci runs in a container, that container joins the network of each cluster
   with Hive too, as `floci`, which is how the metastore reaches Floci's S3, and leaves it when the HDFS container
   goes. The cluster's first step starts it, and waits for it: a step whose cluster's HDFS is not ready within two
   minutes fails ("The step could not start: The HDFS of EMR cluster ... did not start within 120 seconds"). If its
@@ -963,6 +1082,125 @@ holding the driver and its executors, or a command or a script. The cluster itse
   reads from `FLOCI_PRESTO_SERVER`. Clients outside the cluster reach it at
   `http://<cluster-id>.emr-presto.<floci-host>:<port>`, which Floci's certificate covers with `*.emr-presto.localhost`
   and `*.emr-presto.localhost.floci.io`, as they reach Trino. No nightly check covers Presto.
+* **HBase**: "HBase runs on top of Hadoop Distributed File System (HDFS)", and EMR installs `hbase-hmaster`,
+  `hbase-region-server` and `zookeeper-server` with it. No AWS image carries HBase or ZooKeeper, so Floci runs them on a
+  cluster whose `Applications` name HBase only with `hbase.enabled` on (`FLOCI_SERVICES_EMR_HBASE_ENABLED=true`), off by
+  default, on a cluster whose nodes run in containers of their own (see **YARN**): its image then takes Apache's HBase
+  and ZooKeeper, downloaded as it is made, each checked by the SHA-512 Apache publishes, from `hbase.urls` and
+  `hbase.zookeeper-urls`, Apache's archive by default, which keeps HBase 2.6.4, in its build for Hadoop 3, and ZooKeeper
+  3.9.3, the versions `emr-7.14.0` ships ("HBase 2.6.4-amzn-2", "ZooKeeper 3.9.3-amzn-7"); HBase is about 365 MB to
+  download. The primary node runs ZooKeeper and HBase's master once its HDFS is up, and each core node a region server,
+  which the primary node runs itself where the cluster has no core nodes, as it runs a DataNode then; a task node runs
+  none, as it holds no HDFS. HBase keeps its root folder in the cluster's HDFS, at `/user/hbase`, its files in as many
+  copies as the cluster's HDFS keeps, where HBase's own default is three. Where the cluster's `hbase` classification's
+  `hbase.emr.storageMode` is `s3`, HBase keeps its root folder in Floci's S3 instead, at the `s3://` location its
+  `hbase-site`'s `hbase.rootdir` names, through S3A, which Floci points at its S3 for `s3://` too, as for steps, and its
+  write-ahead logs in the cluster's HDFS, at `/user/hbase/WAL`, as "WAL is the only Apache HBase component that gets
+  stored in the local disk for clusters" then. Its daemons reach S3 as the cluster's EC2 instance profile's role, each
+  node with a session of its own, as the metastore does, and a step's `hbase` with the step's credentials. Where
+  `hbase.rootdir` names no `s3://` location, a bucket's root with the slash at its end that "you must add", Floci runs
+  no HBase on the cluster. From `emr-6.15.0`, HBase runs on the
+  release's own Hadoop, the image keeping it without the Hadoop jars Apache's build bundles, as HBase's reference guide
+  asks of a cluster ("it is _critical_ that the version of Hadoop that is out on your cluster match what is under
+  HBase") and as its S3A is the release's. HBase 2.6 is tested on Hadoop 3.3.5 and later, and "Known to not be
+  fully-functional" on 3.3.4 and earlier, which `emr-6.8.0` to `emr-6.14.0` ship (3.3.3), so on those HBase runs on
+  its own Hadoop jars, on HDFS alone: HBase on S3 runs no HBase there. Where Floci runs no HBase, it logs why, and the
+  host of its web interface answers with a `403` that says so. A region server goes by its node's host name,
+  as HBase's master would name it after its container, which Docker's reverse DNS gives, and the region server stops
+  when told a name other than its own ("Master passed us a different hostname to use", measured on HBase 2.6.4). The
+  cluster's `hbase-site` properties go into HBase's `hbase-site.xml` after Floci's, its `hbase-log4j2` ones after the
+  image's log properties, the variables its `hbase-env` exports into HBase's environment, and its `zookeeper-config`
+  ones into ZooKeeper's `zoo.cfg`, after Floci's. HBase reaches ZooKeeper at the `clientPort` its `zoo.cfg` has, 2181
+  by default. HBase's daemons, their web interfaces too, and ZooKeeper listen where the node's HDFS does, on its address
+  on the cluster's network alone where it joins the steps' network (see **Storage**), so another cluster's steps reach
+  none, unless `hbase-site` or `zookeeper-config` names an address of their own. The primary node is ready once
+  HBase's master has finished initializing, which it needs a region server for, and a core node once the master lists
+  its region server, at whichever port it takes clients on. Floci reads
+  both at the master's web port, its `hbase.master.info.port`, 16010 by default, so where `hbase-site` turns the
+  interface off with `-1`, Floci's daemons keep it on 16010; Floci
+  starts the primary node in the background as the cluster becomes ready, steps or none, as it does for Trino. A step
+  runs `hbase shell`, as EMR's "Run hbase shell" on the primary node does, through `command-runner.jar`: Floci's `hbase`
+  runs Apache HBase's launcher on the image's Java 17 with the cluster's `hbase-site.xml`, its ZooKeeper on the primary
+  node, its log properties and its `hbase-env`. The rest of its `hbase` classification, such as read replicas
+  (`hbase.emr.readreplica.enabled`) and EMR WAL (`hbase.emr.wal.enabled`), `hbase-policy`, `hbase-metrics`,
+  `zookeeper-logback`, HBase's REST and Thrift servers and a cluster with ZooKeeper alone are not applied or run (see
+  **Known limitations**). Its master's web interface, which EMR serves on the primary node at
+  `http://master-public-dns-name:16010/`, is at `http://<cluster-id>.emr-hbase.<floci-host>:<port>`, which Floci's
+  certificate covers with `*.emr-hbase.localhost` and `*.emr-hbase.localhost.floci.io`, as for Trino: EMR's on-cluster
+  application UIs have no HBase, so no AWS API gives an address for it. Until the primary node is ready, the host
+  answers with a `503`; its links to a region server's own web interface name the node's host, which only the cluster's
+  network resolves. The interface takes no credentials, and on AWS only those who reach the primary node's network
+  reach it, so with `FLOCI_SERVICES_IAM_ENFORCEMENT_ENABLED=true` the host answers with a `403`, as whoever reaches
+  Floci's port would otherwise read the tables of a cluster of any account; steps still reach HBase. No nightly check
+  covers HBase.
+* **Phoenix**: "Apache Phoenix is used for OLTP and operational analytics, allowing you to use standard SQL queries and
+  JDBC APIs to work with an Apache HBase backing store", and EMR installs `phoenix-library` and `phoenix-query-server`
+  with HBase's own components, so a cluster whose `Applications` name Phoenix runs HBase too, with or without HBase in
+  its list. No AWS image carries Phoenix, so Floci runs it only with `phoenix.enabled` on
+  (`FLOCI_SERVICES_EMR_PHOENIX_ENABLED=true`) as well as `hbase.enabled`, both off by default, on a cluster that runs
+  Floci's HBase (see **HBase**): its image then takes Apache's Phoenix and its Query Server, downloaded as it is made,
+  each checked by the SHA-512 Apache publishes, from `phoenix.urls` and `phoenix.query-server-urls`, Apache's archive by
+  default, which keeps Phoenix 5.3.0, in its build for HBase 2.6, and the Query Server 6.0.0, the versions `emr-7.14.0`
+  ships; Phoenix is about 404 MB to download and the Query Server 18 MB. Both go into `/usr/lib/phoenix`, as on EMR.
+  HBase's master and region servers run with Phoenix's server jar on their class path, as Phoenix asks for it "to the
+  classpath of all HBase region servers and masters", and with the WAL codec Phoenix's mutable secondary indexes need
+  (`hbase.regionserver.wal.codec` set to `org.apache.hadoop.hbase.regionserver.wal.IndexedWALEditCodec`), which
+  Phoenix refuses an index without, a cluster's own `hbase-site` value winning. The primary node runs the Query Server
+  with HBase's master, and is ready once the Query Server takes connections, at the "default port 8765" of the Release
+  Guide's thin client, or the `phoenix.queryserver.http.port` its `phoenix-hbase-site` or `hbase-site` names; a value
+  that is not a port from 1 to 65535 gives way to 8765, in the Query Server's own configuration too.
+  EMR configures Phoenix "by setting values in hbase-site.xml using the hbase-site configuration classification", so
+  the Query Server's `hbase-site.xml` is the cluster's, as HBase's clients read it, its `phoenix-hbase-site` properties
+  after it, and Phoenix's `log4j2.properties` takes its `phoenix-log4j2` ones after Phoenix's own. Floci starts the
+  Query Server with a launcher of its own, as Phoenix's `queryserver.py` puts Phoenix's client jar ahead of the Query
+  Server's, whose Jetty then answers no request (measured on Phoenix 5.3.0 with the Query Server 6.0.0), and with its
+  `/jmx` endpoint off, as Hadoop's JMX servlet does not load into it and it would not start. The Query Server has no
+  setting for the address it listens on, so a Phoenix cluster's primary node stays off the steps' network, as one with
+  Hive's metastore does (see **Storage**); steps, which run on the cluster's network, still reach it. A step runs
+  Phoenix's clients through `command-runner.jar` or a script, as EMR's does: `sqlline.py` and `psql.py`, the "fat" JDBC
+  clients, reach HBase on the cluster's nodes with the cluster's `hbase-site.xml` and its `phoenix-hbase-site`, and
+  `sqlline-thin.py` the Query Server. The Release Guide's step runs `/usr/lib/phoenix/bin/sqlline-thin.py
+  http://localhost:8765 <file>`, as an EMR step runs on the primary node; a Floci step runs in a container of its own,
+  so its `sqlline-thin.py`, edited as the image is made, reaches the primary node for a URL naming `localhost` or
+  `127.0.0.1`, its default included. The Query Server's utilities get their Python 2 `print` statements made calls,
+  which every image's `python` runs. Clients outside the cluster reach the Query Server at
+  `http://<cluster-id>.emr-phoenix.<floci-host>:<port>`, a thin JDBC client with
+  `jdbc:phoenix:thin:url=http://<cluster-id>.emr-phoenix.<floci-host>:<port>;serialization=PROTOBUF`, which Floci's
+  certificate covers with `*.emr-phoenix.localhost` and `*.emr-phoenix.localhost.floci.io`, as for HBase; until the
+  primary node is ready, the host answers with a `503`. The Query Server takes no credentials, and on AWS only those
+  who reach the primary node's network reach it, so with `FLOCI_SERVICES_IAM_ENFORCEMENT_ENABLED=true` the host
+  answers with a `403`, as whoever reaches Floci's port would otherwise read and change the tables of a cluster of any
+  account; steps still reach it. `phoenix-metrics`, `phoenix-hbase-metrics` and `phoenix-log4j`, which releases before
+  `emr-6.8.0` name, are not applied, and there is no `phoenix-connectors` (see **Known limitations**). No nightly check
+  covers Phoenix.
+* **Livy**: "Livy enables interaction over a REST interface with an EMR cluster running Spark", and "is included in
+  Amazon EMR release version 5.9.0 and later". No AWS image carries Livy's server, so Floci runs it only with
+  `livy.enabled` on (`FLOCI_SERVICES_EMR_LIVY_ENABLED=true`), off by default, on a cluster whose `Applications` name
+  Livy and that runs YARN (see **YARN**): its image then takes Apache's Livy, downloaded as it is made, checked by the
+  SHA-512 Apache publishes, from `livy.urls`, Apache's archive by default, which keeps Livy 0.8.0-incubating, in its
+  build for Scala 2.12, the version `emr-7.14.0` ships; it is about 60 MB to download, and goes into
+  `/usr/lib/livy-server`, as the image's `/usr/lib/livy` holds other Livy jars of its own. The server runs as a step's
+  command does, in a container of its own from the cluster's image on the cluster's network, with the cluster's Spark
+  settings and its instance profile's credentials, so each of its sessions and batches is a YARN application on the
+  cluster, in Livy's own default deploy mode, `client`, unless the cluster's `livy-conf` sets
+  `livy.spark.deploy-mode`. It runs on Java 8, as from `emr-7.0.0` EMR runs its applications on Corretto 17 "with
+  the exception of Apache Livy". Floci starts it as the cluster becomes ready, and its `livy.conf` is Floci's, YARN as
+  its Spark's master, then the cluster's `livy-conf`, then the address and port it listens on; its `livy-env.sh` takes
+  the variables the cluster's `livy-env` exports, and its `log4j.properties` the cluster's `livy-log4j` properties
+  after Livy's own. It listens on 8998, the Management Guide's `http://master-public-dns-name:8998/`, or the
+  `livy.server.port` the cluster's `livy-conf` names; a value that is not a port from 1 to 65535 gives way to 8998.
+  Livy's own YARN client, which looks its sessions' applications up, gets the cluster's `yarn-site.xml` with the
+  timeline service's client off, as Livy's Hadoop 2.7.3 client cannot make one and its sessions would stay `starting`
+  (measured on Livy 0.8.0). Clients outside the cluster reach the server at
+  `http://<cluster-id>.emr-livy.<floci-host>:<port>`, a REST client's `POST /sessions` or `POST /batches` included,
+  which Floci's certificate covers with `*.emr-livy.localhost` and `*.emr-livy.localhost.floci.io`, as for HBase; until
+  the server answers, the host answers with a `503`. A server that ends while its cluster runs, as a `livy-conf`
+  setting that stops it would make it, does not start again, and the host then answers with a `403` saying how it
+  ended. The server takes no credentials, and on AWS only those who reach the primary node's network reach it, so with
+  `FLOCI_SERVICES_IAM_ENFORCEMENT_ENABLED=true` Floci starts none and the host answers with a `403`, as whoever reaches
+  Floci's port would otherwise run code on a cluster of any account. The server keeps no cluster busy for its
+  `AutoTerminationPolicy`; its sessions' and batches' YARN applications do. `livy-log4j2`, which releases from
+  `emr-6.8.0` name, is not applied (see **Known limitations**). No nightly check covers Livy.
 * **S3DistCp**: the image has no `s3-dist-cp`, so a `command-runner.jar` step whose
   first argument is `s3-dist-cp`, the Release Guide's form, runs Floci's own program instead, through
   `spark-submit` in the step's container, copying through Hadoop's file systems: `--src` and `--dest` take
@@ -1163,10 +1401,11 @@ holding the driver and its executors, or a command or a script. The cluster itse
 - **An instance fleet's unit of capacity is one instance.** Floci does not choose among a fleet's instance types as EMR
   does: `ListInstances` gives each of its instances the first in its `InstanceTypeConfigs`, and its target capacity is
   divided by no `WeightedCapacity`, so it has an instance and a node for each unit.
-- **A resize shows at once.** An instance group is `RUNNING` with its new count, and an instance fleet its new capacity,
-  as soon as the resize is asked for, while the nodes take a few seconds to follow, or longer to decommission. A core
-  group shrunk below the copies HDFS keeps says the count asked for, while its nodes stop at the copies; EMR documents
-  that it does not scale below them, but no error for the request.
+- **A core group shrunk below the copies HDFS keeps says the count asked for.** Its resize ends once its nodes stop at
+  the copies; EMR documents that it does not scale below them, but no error for the request.
+- **A new instance group or fleet runs at once.** One `AddInstanceGroups`, `AddInstanceFleet` or managed scaling adds
+  to a running cluster is `RUNNING` with every instance it asks for at once, while in the `docker` runner mode its
+  nodes take a few seconds to start.
 - **No YARN node labels.** An application master can run on any node, as on EMR's 6.x releases by default. EMR's 7.x
   releases label nodes by market type and 5.x's keep application masters on core nodes.
 - **An `emr-spark-*` cluster's HDFS and YARN are `emr-7.5.0`'s.** The Release Guide lists both at Hadoop 3.4.2 for
@@ -1196,6 +1435,25 @@ holding the driver and its executors, or a command or a script. The cluster itse
   cluster becomes ready (see **Presto**). PrestoDB authenticates a client only over its own HTTPS, which Floci does not
   give it, and lets every request in over HTTP, Floci's TLS included, so a cluster whose `presto-config` sets
   `http-server.authentication.type` runs no PrestoDB at all.
+- **HBase is Apache's build, with only some of its configuration applied.** EMR ships its own `-amzn` builds; Floci
+  downloads Apache's HBase 2.6.4 and ZooKeeper 3.9.3 for every release (see **HBase**), which runs on S3 only from
+  `emr-6.15.0`. Of the `hbase` classification only `hbase.emr.storageMode` is applied, so read replicas and EMR WAL are
+  not; `hbase-policy`, `hbase-metrics` and `zookeeper-logback` are not applied, HBase's REST and Thrift servers do not
+  run, and a cluster whose `Applications` name ZooKeeper without HBase runs no ZooKeeper.
+- **Phoenix is Apache's build, with only some of its configuration applied.** Floci downloads Apache's Phoenix 5.3.0
+  and Query Server 6.0.0 for every release (see **Phoenix**), where EMR ships each release's own. `phoenix-metrics`
+  and `phoenix-hbase-metrics` are not applied, nor is `phoenix-log4j`, which releases before `emr-6.8.0` name, as
+  Floci's Phoenix logs through Log4j 2. There is no `phoenix-connectors`, Phoenix's Spark connector, which Apache
+  publishes no binary of. Floci starts the Query Server with a launcher of its own, not Phoenix's `queryserver.py`.
+  Other clients a step runs reach the Query Server by the primary node's name, as only `sqlline-thin.py` maps
+  `localhost` to it.
+- **Livy is Apache's 0.8.0 build, in a container of its own, and only with `livy.enabled`.** Floci downloads Apache's
+  Livy 0.8.0-incubating for every release (see **Livy**), where EMR ships each release's own, and runs none on a
+  release of the AWS runtime for Apache Spark, whose Spark's Scala this build is not for. Its server runs beside the
+  primary node rather than on it, so a step does not reach it at the primary node's port 8998. `livy-log4j2` is not
+  applied, as Apache's Livy logs through Log4j 1, where `livy-log4j` is. The server serves plain HTTP: EMR serves it
+  over HTTPS from `emr-7.4.0` with a security configuration's in-transit encryption, which Floci does not apply, so a
+  client reaches it over HTTPS only through Floci with its TLS on.
 - **Tez's intermediate data is not compressed on YARN.** The images name the LZO codec for it, whose native library they
   lack, so Floci turns that compression off, which a `tez-site` classification can turn back on with a codec they have.
 - **No Hive metastore service in a network namespace the steps share.** With `docker-network` set to `host` or
@@ -1204,6 +1462,128 @@ holding the driver and its executors, or a command or a script. The cluster itse
   namespace, the host's own for `host`. Hive steps there keep an embedded Derby database in the cluster's `/mnt`, so
   only one Hive step at a time can use it, and Spark steps see a Hive step's tables only through the Glue Data
   Catalog. On a cluster's own network, the default, the service runs (see **Storage** and **Hive steps**).
+- **In the `immediate` mode, only steps, notebook executions and sessions keep a cluster busy.** No node runs there,
+  so for its `AutoTerminationPolicy` nothing on one counts: YARN applications, HDFS use, application UIs in use and
+  `/emr/metricscollector/isbusy` count in the `docker` mode alone.
+
+## CloudWatch metrics {#cloudwatch-metrics}
+
+Floci publishes the `AWS/ElasticMapReduce` metrics of every `RUNNING` or `WAITING` cluster to CloudWatch every five
+minutes, on the single `JobFlowId` dimension, the cluster's id, as the Management Guide's "Metrics reported by Amazon
+EMR in CloudWatch" lists them for Hadoop 2.x: "All Amazon EMR clusters automatically send metrics in five-minute
+intervals." Each datapoint is published as its five minutes end and stamped with their start, so a five-minute
+statistic puts it in the period it stands for. Alarms, `GetMetricData`, `GetMetricStatistics` and `ListMetrics` see
+them with no `PutMetricData`, and OTel enrichment republishes those its page lists for `AWS::EMR::Cluster`.
+Publication stops when `FLOCI_SERVICES_EMR_CLOUDWATCH_METRICS_ENABLED` is `false` or the CloudWatch Metrics service is
+disabled.
+
+`IsIdle` and the node counts come from what Floci knows of the cluster, in either runner mode. The YARN, HDFS and
+MapReduce metrics come from the cluster's primary node in the `docker` mode, while it runs: its ResourceManager, its
+NameNode's `FSNamesystem` and its MapReduce JobHistory server. In the `docker` mode, a cluster whose node is not up, or
+does not answer, has no datapoints for those five minutes, not even `IsIdle`: "If a cluster becomes unreachable, no
+metrics are reported until the cluster becomes available again." Five minutes whose MapReduce jobs' counters cannot all
+be read, as one fails or reading them takes over 40 seconds, have no `S3Bytes*` or `HDFSBytes*` datapoints.
+
+| Metric | Unit | Value |
+|---|---|---|
+| `IsIdle` | `None` | `0` while a step runs, a notebook execution or a session has not ended, or YARN has an application pending or running; `1` otherwise |
+| `CoreNodesRunning`, `CoreNodesPending` | `Count` | The core instance group's running nodes, and its requested ones not yet running; only for a cluster of instance groups |
+| `TaskNodesRunning`, `TaskNodesPending` | `Count` | The same over the task instance groups, where there is one |
+| `MultiMasterInstanceGroupNodesRunning`, `MultiMasterInstanceGroupNodesRequested`, `MultiMasterInstanceGroupNodesRunningPercentage` | `Count`, `Count`, `Percent` | The primary instance group's running and requested nodes, and the first as a percentage of the second; only with more than one primary node |
+| `AppsPending`, `AppsRunning` | `Count` | YARN's applications pending and running |
+| `AppsSubmitted`, `AppsCompleted`, `AppsFailed`, `AppsKilled` | `Count` | The applications submitted in the five minutes, and those that ended in them `FINISHED`, `FAILED` or `KILLED` |
+| `ContainerAllocated`, `ContainerReserved`, `ContainerPending` | `Count` | YARN's containers allocated, reserved and pending |
+| `ContainerPendingRatio` | `Count` | `ContainerPending / ContainerAllocated`, or `ContainerPending` when none is allocated |
+| `MRTotalNodes`, `MRActiveNodes`, `MRLostNodes`, `MRUnhealthyNodes`, `MRDecommissionedNodes`, `MRRebootedNodes` | `Count` | YARN's nodes: total, active, lost, unhealthy, decommissioned and rebooted |
+| `MemoryTotalMB`, `MemoryReservedMB`, `MemoryAvailableMB`, `MemoryAllocatedMB` | `Count` | YARN's memory, in MB |
+| `YARNMemoryAvailablePercentage` | `Percent` | `MemoryAvailableMB / MemoryTotalMB`, `0` when there is none |
+| `S3BytesRead`, `S3BytesWritten`, `HDFSBytesRead`, `HDFSBytesWritten` | `Count` | The bytes the MapReduce jobs that finished in the five minutes read and wrote, by their `s3`, `s3a` and `s3n` counters for S3 |
+| `HDFSUtilization` | `Percent` | HDFS's capacity in use |
+| `LiveDataNodes` | `Percent` | The live DataNodes, of those the NameNode knows, live or dead |
+| `MissingBlocks`, `CorruptBlocks`, `PendingDeletionBlocks`, `UnderReplicatedBlocks`, `DfsPendingReplicationBlocks`, `TotalLoad` | `Count` | The NameNode's `MissingBlocks`, `CorruptBlocks`, `PendingDeletionBlocks`, `UnderReplicatedBlocks`, `PendingReplicationBlocks` and `TotalLoad` |
+| `CapacityRemainingGB` | `Count` | HDFS's remaining capacity, in GB |
+
+The cluster capacity metrics "are only available when managed scaling or auto-termination is enabled", and Floci
+publishes them in the same five minutes for a cluster with a `ManagedScalingPolicy`, or an `AutoTerminationPolicy` its
+release has, and each minute instead where its release has managed scaling, as below. A cluster of instance fleets
+has them in units (`TotalUnitsRequested` and the rest), and one of instance groups in nodes (`TotalNodesRequested`), or
+in vCPUs (`TotalVCPURequested`) where its `ManagedScalingPolicy`'s `UnitType` is `VCPU`.
+
+| Metric | Unit | Value |
+|---|---|---|
+| `TotalUnitsRequested`, `TotalNodesRequested`, `TotalVCPURequested` | `Count` | The capacity the core and task nodes are to have: the fleets' target On-Demand and Spot capacities, or the groups' requested nodes, or their vCPUs |
+| `TotalUnitsRunning`, `TotalNodesRunning`, `TotalVCPURunning` | `Count` | The capacity the core and task nodes have: the fleets' provisioned capacities, or the groups' running nodes, or their vCPUs |
+| `CoreUnitsRequested`, `CoreNodesRequested`, `CoreVCPURequested`, `CoreUnitsRunning`, `CoreVCPURunning` | `Count` | The same for the core nodes, where the cluster has a core fleet or group; in nodes, the running ones are `CoreNodesRunning` |
+| `TaskUnitsRequested`, `TaskNodesRequested`, `TaskVCPURequested`, `TaskUnitsRunning`, `TaskVCPURunning` | `Count` | The same for the task nodes, where the cluster has a task fleet or group; in nodes, the running ones are `TaskNodesRunning` |
+
+A cluster with a `ManagedScalingPolicy` its release has in its Region, other than one with Trino alone (see [Cluster
+lifecycle](#cluster-lifecycle)), has its capacity metrics, and the usage metrics the Management Guide's "Understanding
+managed scaling metrics" lists as "published at a higher resolution with data at a one-minute granularity when managed
+scaling is enabled", each minute: `AppsCompleted`, `AppsPending`, `AppsRunning`, `ContainerAllocated`,
+`ContainerPending`, `ContainerPendingRatio`, `HDFSUtilization`, `IsIdle`, `MemoryAvailableMB`, `MRActiveNodes` and
+`YARNMemoryAvailablePercentage`, and `CoreNodesRunning` and `TaskNodesRunning` where its capacity is in nodes, as they
+are then capacity metrics. Floci reads its primary node for each minute and publishes them at the minute's end, stamped
+with its start, `AppsCompleted` counting the applications that ended in it; its other metrics stay at five minutes, and
+none is published at both. A node that is not up, or does not answer, leaves that minute without them, and so does a
+minute whose read would wait on the last minute's, still not done. This holds with
+`FLOCI_SERVICES_EMR_MANAGED_SCALING_ENABLED` off too, which stops only the resizing.
+
+From emr-7.3.0, such a cluster also has, each minute, the resources of its YARN containers and nodes "for the
+publishing period", which "Understanding managed scaling metrics" lists as "from the YARN resource manager": four
+"Available to release label 7.3.0 and higher" and four from emr-7.5.0. Each is a resource times the minute's 60
+seconds, read and published with the minute's other metrics, in the `docker` mode alone, where a node runs YARN.
+
+| Metric | Releases | Unit | Value |
+|---|---|---|---|
+| `YarnContainersUsedMemoryGBSeconds`, `YarnContainersTotalMemoryGBSeconds` | 7.3.0 and later | `None` | The memory YARN has allocated to its containers, and its total memory, in GB of 1024 MB, times the seconds |
+| `YarnContainersUsedVCPUSeconds`, `YarnContainersTotalVCPUSeconds` | 7.5.0 and later | `None` | YARN's virtual cores allocated, and its total, times the seconds |
+| `YarnNodesUsedMemoryGBSeconds`, `YarnNodesTotalMemoryGBSeconds` | 7.5.0 and later | `None` | The memory the nodes running NodeManagers use, and the memory Floci gives them, in GB, times the seconds |
+| `YarnNodesUsedVCPUSeconds`, `YarnNodesTotalVCPUSeconds` | 7.3.0 and later | `None` | The vCPUs those nodes use, and the virtual cores Floci gives them, times the seconds |
+
+The guide gives each no more than a line ("The consumed container memory * seconds for the publishing period"), so
+the rest is Floci's reading. What is consumed of YARN's containers is what YARN allocated them, which is what YARN's
+own memory-seconds count ("The amount of memory the application has allocated (megabyte-seconds)"). The nodes are
+those running a NodeManager: the core and task nodes, and the primary node where it works too (see [Running
+steps](#running-steps)). A node's total is what Floci gives it, `yarn-node-memory-mb` and `yarn-node-vcores`, as it
+shares the machine rather than having its instance type's. What it uses is what Docker's stats count of its container,
+as `docker stats` shows it: its memory less its inactive page cache, and its CPU time over the machine's, across the
+second between two samples taken at the minute's read. A NodeManager in a container reads the whole machine's memory
+and CPUs, so its own figures would not tell its node's. A node counts from when its container runs, before its
+NodeManager registers with YARN, as the totals include "the time window when yarn is not ready". Neither "GB *
+seconds" nor "VCPU * seconds" is a CloudWatch unit, so they have none. The guide's Advanced Scaling page has them
+"available for any use case", which Floci reads as any scaling strategy, and draws them in a sample dashboard under a
+namespace `AWS_EMR_ManagedResize`, with dimensions no other EMR metric has; Floci keeps them with the managed scaling
+metrics page's others, in `AWS/ElasticMapReduce` by `JobFlowId`. A minute where Docker did not sample a node still
+running within five seconds, or sampling the nodes failed, has its containers' metrics alone; a node that stopped as it
+was sampled is not counted.
+
+A cluster whose `AutoTerminationPolicy` ends it once idle also has auto-termination's two metrics, "emit[ted] ... at a
+one-minute granularity when you enable auto-termination using an auto-termination policy". Floci publishes them at the
+end of each minute, stamped with its start, from what its auto-termination counts, whatever the five-minute metrics'
+node says, as the five-minute read of a node runs apart and does not hold them up. Whether a release has
+auto-termination is as the cluster's Region has it ("In the following AWS Regions, Amazon EMR auto-termination is
+available with Amazon EMR 6.14.0 and higher"). In the `docker` mode, a waiting cluster with nothing Floci holds in hand
+has none until its primary node has answered a look, nor once a look goes unanswered until one is answered again, as
+its idle timeout then waits for one too.
+
+| Metric | Unit | Value |
+|---|---|---|
+| `AutoTerminationIsClusterIdle` | `None` | `0` while a step runs, a notebook execution or a session has not ended, or, in the `docker` mode, the last look auto-termination took at the primary node found it busy; `1` otherwise |
+| `TotalNotebookKernels` | `Count` | The notebook executions running on the cluster; from emr-6.4.0, as "This metric is only available for Amazon EMR versions 6.4.0 and later" |
+
+What the guide leaves open is Floci's reading. The applications and bytes are counted over the five minutes, since the
+CloudWatch user guide's OTel enrichment page types them as sums with delta temporality, and the others as histograms.
+`IsIdle` has the unit `None`, since the guide's "Boolean" is not one of CloudWatch's units, and so does
+`AutoTerminationIsClusterIdle`, which the guide gives no unit. `LiveDataNodes` is taken as a share of the DataNodes the
+NameNode knows. A publication that comes late, as when the machine sleeps, publishes only the last five minutes that
+ended, and the first after Floci starts only five minutes ending in its minute. The capacity totals count the core and
+task nodes, as managed scaling's "limit only applies to the core and task nodes". A cluster of instance groups with no
+`ManagedScalingPolicy` has its capacity in nodes. The vCPUs of an instance type are those EC2's `DescribeInstanceTypes`
+gives as its `DefaultVCpus`, and a cluster with an instance type Floci does not know has no capacity metrics in vCPUs.
+The notebook executions running on a cluster stand for its notebook kernels, as Floci runs no EMR Studio Workspace. With
+managed scaling, `IsIdle` is published each minute, as the managed scaling metrics' list has it, though its own
+description says "This value is checked at five-minute intervals"; each minute has one datapoint per metric, where the
+guide speaks of "Additional statistical information ... associated with each one-minute data".
 
 ## EventBridge events
 
@@ -1215,6 +1595,19 @@ examples. A cluster's detail holds `severity`, `stateChangeReason`, `name`, `clu
 `message`. The severity and message are the ones the guide's "Monitoring Amazon EMR events" tables
 give each state, with times to the minute (`2026-10-24 09:41 UTC`).
 
+A resize's start and end are sent too, as "You can view events on every resize initiation and completion controlled by
+managed scaling": detail type `EMR Instance Group State Change` or `EMR Instance Fleet State Change`, `INFO`, with the
+message of the guide's instance group and instance fleet tables, "A resize for instance group ... started at ... It is
+resizing from an instance count of 1 to 3." and "The resizing operation for instance group ... is complete. It now has
+an instance count of 3. The resize started at ... and took 2 minutes to complete.", and the fleet's with its On-Demand
+and Spot capacities. The guide gives no example of their detail; it holds the fields of their EventBridge schemas: a
+group's `severity`, `clusterId`, `instanceGroupId`, `instanceGroupType`, `instanceType`, `market`, `bidPrice` (where it
+has one), `requestedInstanceCount`, `runningInstanceCount`, `state` and `message`, and a fleet's `severity`,
+`clusterId`, `instanceFleetId`, `instanceFleetType`, its target and provisioned On-Demand and Spot capacities, `state`
+and `message`. The state is `RESIZING`, then `RUNNING`: the fleet table writes the states before and after a resize as
+`WAITING`, which is no instance fleet state in the API, so Floci gives the fleet's own. EventBridge also lists an `EMR
+Managed Scaling Action` event, whose detail AWS does not publish; Floci does not send it.
+
 Each change sends its events:
 
 | Change | Events, in order |
@@ -1224,7 +1617,9 @@ Each change sends its events:
 | The cluster is ready, or a step completes | the step `COMPLETED`; each step it makes room for `RUNNING`; once none is left, the cluster `WAITING`, or `TERMINATED` with `ALL_STEPS_COMPLETED` when it ends after its steps |
 | A step fails (`docker` runner mode) | the step `FAILED`; then as its `ActionOnFailure` goes: as a completed step, or `CANCELLED` for each step it cancels and the cluster `WAITING`, or `CANCELLED` for each step not yet completed and the cluster `TERMINATED_WITH_ERRORS` with `STEP_FAILURE` |
 | `TerminateJobFlows` | `CANCELLED` for each step not yet completed; the cluster `TERMINATED` with `USER_REQUEST` once it has been `TERMINATING` for the delay, also when a protected cluster fails the call |
+| The cluster has been idle for its `AutoTerminationPolicy`'s idle timeout | the cluster `TERMINATED` with `USER_REQUEST` once it has been `TERMINATING` for the delay |
 | `CancelSteps` | `CANCELLED` for each `PENDING` step it cancels; for a `RUNNING` one, `CANCEL_PENDING`, then `CANCELLED` once its driver is gone (at once in the `immediate` runner mode), and `RUNNING` for the step it makes room for |
+| `ModifyInstanceGroups`, `ModifyInstanceFleet`, or managed scaling resizing the cluster | each instance group or fleet it changes `RESIZING`, then `RUNNING` once its nodes have followed (at once where none follow) |
 
 A change that falls due between calls, such as a step completing after `step-duration-seconds`, is
 made at that time and its events sent then, whether or not anything reads the cluster.
@@ -1248,6 +1643,8 @@ its `STARTING` event, has its events sent after the rest of that call's.
 | Variable | Default | Description |
 |---|---|---|
 | `FLOCI_SERVICES_EMR_ENABLED` | `true` | Enable or disable the service |
+| `FLOCI_SERVICES_EMR_CLOUDWATCH_METRICS_ENABLED` | `true` | Publish the `AWS/ElasticMapReduce` metrics of every running or waiting cluster every five minutes; see [CloudWatch metrics](#cloudwatch-metrics) |
+| `FLOCI_SERVICES_EMR_MANAGED_SCALING_ENABLED` | `true` | Resize the core and task nodes of every running or waiting cluster with a `ManagedScalingPolicy` once a minute, within its limits; see [Cluster lifecycle](#cluster-lifecycle) |
 | `FLOCI_SERVICES_EMR_DEFAULT_RELEASE_LABEL` | `emr-7.5.0` | The release label of a cluster created without one; see [Release catalogue](#release-catalogue) |
 | `FLOCI_SERVICES_EMR_CLUSTER_STARTUP_DELAY_SECONDS` | `0` | Seconds a new cluster takes to be ready to run steps, the first half `STARTING` and the second `BOOTSTRAPPING`; `0` makes it ready as soon as it is created |
 | `FLOCI_SERVICES_EMR_STEP_DURATION_SECONDS` | `0` | Seconds a step stays `RUNNING` before it completes; `0` completes it as soon as it starts |
@@ -1272,6 +1669,19 @@ its `STARTING` event, has its events sent after the rest of that call's.
 | `FLOCI_SERVICES_EMR_PRESTO_MEMORY_MB` | `2048` | The memory of PrestoDB's coordinator's container, in MiB, 80% of which is its heap |
 | `FLOCI_SERVICES_EMR_PRESTO_MAX_WORKERS` | `4` | The most PrestoDB workers a cluster runs, one on each core or task node Floci runs, core nodes first; 0 runs none, the coordinator then running the queries itself |
 | `FLOCI_SERVICES_EMR_PRESTO_WORKER_MEMORY_MB` | `2048` | The memory of each PrestoDB worker's container, in MiB, 80% of which is its heap |
+| `FLOCI_SERVICES_EMR_HBASE_ENABLED` | `false` | Run Apache HBase, with ZooKeeper, on a `docker` cluster whose `Applications` name HBase: its master and ZooKeeper on the primary node, a region server on each core node (see [Running steps](#running-steps)) |
+| `FLOCI_SERVICES_EMR_HBASE_URLS` | `https://archive.apache.org/dist/hbase/2.6.4/hbase-2.6.4-hadoop3-bin.tar.gz` | Where Floci downloads HBase's binary distribution for Hadoop 3 from, the first that answers; a mirror names its own |
+| `FLOCI_SERVICES_EMR_HBASE_SHA512` | `eb3af96419b8e10fb5a74c291e7e689b9dfc8b988f92018ba8a7f10939118d8497aa9d966af92806600491394da5c1e3206903f1ebb8f0547ed7d712333570c0`, `hbase-2.6.4-hadoop3-bin.tar.gz`'s | The SHA-512 the HBase download must have; set it with another distribution |
+| `FLOCI_SERVICES_EMR_HBASE_ZOOKEEPER_URLS` | `https://archive.apache.org/dist/zookeeper/zookeeper-3.9.3/apache-zookeeper-3.9.3-bin.tar.gz` | Where Floci downloads ZooKeeper's binary distribution from, the first that answers |
+| `FLOCI_SERVICES_EMR_HBASE_ZOOKEEPER_SHA512` | `d44d870c1691662efbf1a8baf1859c901b820dc5ff163b36e81beb27b6fbf3cd31b5f1f075697edaaf6d3e7a4cb0cc92f924dcff64b294ef13d535589bdaf143`, `apache-zookeeper-3.9.3-bin.tar.gz`'s | The SHA-512 the ZooKeeper download must have |
+| `FLOCI_SERVICES_EMR_PHOENIX_ENABLED` | `false` | Run Apache Phoenix on the HBase of a `docker` cluster whose `Applications` name Phoenix, its Query Server on the primary node, with `FLOCI_SERVICES_EMR_HBASE_ENABLED` on too (see [Running steps](#running-steps)) |
+| `FLOCI_SERVICES_EMR_PHOENIX_URLS` | `https://archive.apache.org/dist/phoenix/phoenix-5.3.0/phoenix-hbase-2.6-5.3.0-bin.tar.gz` | Where Floci downloads Phoenix's binary distribution for HBase 2.6 from, the first that answers; a mirror names its own |
+| `FLOCI_SERVICES_EMR_PHOENIX_SHA512` | `c46b2af0aa688a5ca3517fe386706532b9e5818f0d6b85d0cd9dbbd2c3353e81093815701a16ee927bb612f6321c2c2c7b785a0a62d353f0837c75ac177286ed`, `phoenix-hbase-2.6-5.3.0-bin.tar.gz`'s | The SHA-512 the Phoenix download must have; set it with another distribution |
+| `FLOCI_SERVICES_EMR_PHOENIX_QUERY_SERVER_URLS` | `https://archive.apache.org/dist/phoenix/phoenix-queryserver-6.0.0/phoenix-queryserver-6.0.0-bin.tar.gz` | Where Floci downloads the Phoenix Query Server's binary distribution from, the first that answers |
+| `FLOCI_SERVICES_EMR_PHOENIX_QUERY_SERVER_SHA512` | `6e63be6784cd3613719b41c25d6e767c44bcc1d899081d92d49afce7e5e1a7bed4351521f1b385448770a45605ec73ba8af115f4b875d4140aa792142b840d59`, `phoenix-queryserver-6.0.0-bin.tar.gz`'s | The SHA-512 the Query Server download must have |
+| `FLOCI_SERVICES_EMR_LIVY_ENABLED` | `false` | Run Apache Livy's server on a `docker` cluster whose `Applications` name Livy, in a container of its own on the cluster's network, its sessions and batches on the cluster's YARN (see [Running steps](#running-steps)) |
+| `FLOCI_SERVICES_EMR_LIVY_URLS` | `https://archive.apache.org/dist/incubator/livy/0.8.0-incubating/apache-livy-0.8.0-incubating_2.12-bin.zip` | Where Floci downloads Livy's binary distribution for Scala 2.12 from, the first that answers; a mirror names its own |
+| `FLOCI_SERVICES_EMR_LIVY_SHA512` | `467c977d4c72c67c2f7fa08134b9d0eeb5123b843cba67b5840620dba521e7f8cd532e7ab00b97b3e73cd737658f8937b0fea6e8179242a5f1a6ce29ba7b1d4f`, `apache-livy-0.8.0-incubating_2.12-bin.zip`'s | The SHA-512 the Livy download must have; set it with another distribution |
 | `FLOCI_SERVICES_EMR_RECONCILE_CONTAINERS_ON_STARTUP` | `true` | Remove the step drivers and bootstrap containers a previous run of this Floci left on the Docker daemon, and the images bootstrap actions left for clusters that are gone or have ended, when the EMR service starts; turn it off when two Floci instances share a daemon with the same port and no resource namespace |
 
 ## Release catalogue

@@ -3,6 +3,7 @@ package io.floci.aws.services.cognito;
 import io.floci.aws.core.common.AwsErrorResponse;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JsonNodes;
+import io.floci.aws.core.common.PaginatedResult;
 import io.floci.aws.core.common.Pagination;
 import io.floci.aws.core.common.SmithyValidationErrors;
 import io.floci.aws.services.cognito.CognitoService.UserPoolDomainNames;
@@ -152,6 +153,10 @@ public class CognitoJsonHandler {
             case "CompleteWebAuthnRegistration" -> handleCompleteWebAuthnRegistration(request);
             case "ListWebAuthnCredentials" -> handleListWebAuthnCredentials(request);
             case "AdminListUserAuthEvents" -> handleAdminListUserAuthEvents(request);
+            case "AdminUpdateAuthEventFeedback" -> handleAdminUpdateAuthEventFeedback(request);
+            case "UpdateAuthEventFeedback" -> handleUpdateAuthEventFeedback(request);
+            case "AdminListDevices" -> handleAdminListDevices(request);
+            case "AdminDeleteSoftwareToken" -> handleAdminDeleteSoftwareToken(request);
             case "DeleteWebAuthnCredential" -> handleDeleteWebAuthnCredential(request);
             default -> Response.status(400)
                     .entity(new AwsErrorResponse("UnsupportedOperation", "Operation " + action + " is not supported."))
@@ -903,10 +908,15 @@ public class CognitoJsonHandler {
 
     private Response handleListUsers(JsonNode request) {
         String filter = request.path("Filter").isMissingNode() ? null : JsonNodes.asText(request.path("Filter"), null);
-        List<CognitoUser> users = service.listUsers(JsonNodes.asText(request.path("UserPoolId")), filter);
+        PaginatedResult<CognitoUser> page = service.listUsers(JsonNodes.asText(request.path("UserPoolId")), filter,
+                Pagination.parseMaxResults(request, "Limit", "SerializationException"),
+                Pagination.parseNextToken(request, "PaginationToken", "SerializationException"));
         ObjectNode response = objectMapper.createObjectNode();
         ArrayNode items = response.putArray("Users");
-        users.forEach(u -> items.add(userToNode(u)));
+        page.items().forEach(u -> items.add(userToNode(u)));
+        if (page.nextToken() != null) {
+            response.put("PaginationToken", page.nextToken());
+        }
         return Response.ok(response).build();
     }
 
@@ -1653,6 +1663,40 @@ public class CognitoJsonHandler {
                 JsonNodes.asText(request.path("Username")),
                 Pagination.parseMaxResults(request, "MaxResults", "SerializationException"),
                 request.hasNonNull("NextToken") ? JsonNodes.asText(request.path("NextToken")) : null))).build();
+    }
+
+    private Response handleAdminUpdateAuthEventFeedback(JsonNode request) {
+        service.adminUpdateAuthEventFeedback(
+                JsonNodes.asText(request.path("UserPoolId")),
+                JsonNodes.asText(request.path("Username")),
+                JsonNodes.asText(request.path("EventId"), null),
+                JsonNodes.asText(request.path("FeedbackValue"), null));
+        return Response.ok(objectMapper.createObjectNode()).build();
+    }
+
+    private Response handleUpdateAuthEventFeedback(JsonNode request) {
+        service.updateAuthEventFeedback(
+                JsonNodes.asText(request.path("UserPoolId")),
+                JsonNodes.asText(request.path("Username")),
+                JsonNodes.asText(request.path("EventId"), null),
+                JsonNodes.asText(request.path("FeedbackToken"), null),
+                JsonNodes.asText(request.path("FeedbackValue"), null));
+        return Response.ok(objectMapper.createObjectNode()).build();
+    }
+
+    private Response handleAdminListDevices(JsonNode request) {
+        return Response.ok(objectMapper.valueToTree(service.adminListDevices(
+                JsonNodes.asText(request.path("UserPoolId")),
+                JsonNodes.asText(request.path("Username")),
+                Pagination.parseMaxResults(request, "Limit", "SerializationException"),
+                Pagination.parseNextToken(request, "PaginationToken", "SerializationException")))).build();
+    }
+
+    private Response handleAdminDeleteSoftwareToken(JsonNode request) {
+        service.adminDeleteSoftwareToken(
+                JsonNodes.asText(request.path("UserPoolId")),
+                JsonNodes.asText(request.path("Username")));
+        return Response.ok(objectMapper.createObjectNode()).build();
     }
 
     private Response handleDeleteWebAuthnCredential(JsonNode request) {

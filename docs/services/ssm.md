@@ -45,6 +45,13 @@ the selected versions and labels.
 `DescribeParameters` includes the stored parameter's `ARN` in each metadata entry, matching
 `GetParameter`. This applies to filtered and paginated results as well.
 
+`DescribeParameters` and `GetParameterHistory` report `LastModifiedUser`, the ARN of the caller whose
+`PutParameter` wrote the version, as `GetCallerIdentity` names it: an IAM user, a role session's
+`assumed-role` ARN, or the account root for credentials no IAM identity holds. Each history entry keeps
+its own writer, and a refused overwrite leaves the current one. Versions Floci wrote itself, such as
+CloudFormation's `AWS::SSM::Parameter` and key pair parameters, and versions stored by older Floci
+versions, have no `LastModifiedUser`.
+
 Retained flat-name parameters from older Floci versions expose canonical
 `parameter/<name>` ARNs on reads without a `PutParameter` overwrite. Normalization
 preserves the ARN's partition, region and account, along with the parameter's value,
@@ -139,7 +146,12 @@ without a label filter continue to return the latest version of each parameter.
 
 The service settings Floci knows are `/ssm/documents/console/public-sharing-permission`,
 `/ssm/parameter-store/default-parameter-tier`, `/ssm/parameter-store/high-throughput-enabled` and
-`/ssm/managed-instance/activation-tier`. Any other setting ID is refused with `ServiceSettingNotFound`.
+`/ssm/managed-instance/activation-tier`. `SettingId` takes either the bare ID or the setting's ARN
+(`arn:<partition>:ssm:<region>:<account>:servicesetting/ssm/...`), as the Terraform
+`aws_ssm_service_setting` resource sends it. An unknown setting ID is refused with
+`ServiceSettingNotFound`. An ARN is refused with `ValidationException`, as AWS does, when it is
+malformed, its resource does not start with `servicesetting`, or it names a partition, service,
+region or account other than the request's.
 
 ### ec2messages Agent Protocol
 

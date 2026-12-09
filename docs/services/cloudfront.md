@@ -56,9 +56,8 @@ and answer `InvalidIfMatchVersion` without it, `PreconditionFailed` on a stale v
 ### Distribution Tenants
 
 A distribution tenant is a customer of a multi-tenant distribution: it carries its own domains, a
-connection group, and optional parameters and customizations. The tenants' data plane (serving by
-tenant domain), tenant invalidations, WAF association operations and managed certificate details are
-not implemented.
+connection group, and optional parameters and customizations, and may ask CloudFront for a managed
+certificate. Viewer requests for a tenant's domains are served by its distribution, as set out below.
 
 | Operation | Method | Path |
 |---|---|---|
@@ -69,25 +68,46 @@ not implemented.
 | `DeleteDistributionTenant` | DELETE | `/2020-05-31/distribution-tenant/{Id}` |
 | `ListDistributionTenants` | POST | `/2020-05-31/distribution-tenants` |
 | `ListDistributionTenantsByCustomization` | POST | `/2020-05-31/distribution-tenants-by-customization` |
+| `AssociateDistributionTenantWebACL` | PUT | `/2020-05-31/distribution-tenant/{Id}/associate-web-acl` |
+| `DisassociateDistributionTenantWebACL` | PUT | `/2020-05-31/distribution-tenant/{Id}/disassociate-web-acl` |
+| `CreateInvalidationForDistributionTenant` | POST | `/2020-05-31/distribution-tenant/{Id}/invalidation` |
+| `GetInvalidationForDistributionTenant` | GET | `/2020-05-31/distribution-tenant/{DistributionTenantId}/invalidation/{Id}` |
+| `ListInvalidationsForDistributionTenant` | GET | `/2020-05-31/distribution-tenant/{Id}/invalidation` |
+| `GetManagedCertificateDetails` | GET | `/2020-05-31/managed-certificate/{Identifier}` |
+| `VerifyDnsConfiguration` | POST | `/2020-05-31/verify-dns-configuration` |
+| `ListDomainConflicts` | POST | `/2020-05-31/domain-conflicts` |
 
 The service model does not spell every outcome out, so these are Floci's readings of it:
 
 - `DistributionId` must name an existing distribution (`EntityNotFound` otherwise) whose
   configuration has `ConnectionMode: tenant-only`. The model declares no code for a standard
-  distribution, so it is answered with `InvalidArgument`. A `ConnectionGroupId` that names no group
+  distribution, so it is answered with `InvalidArgument`. A disabled distribution takes no new
+  tenant until it is enabled: AWS answers `InvalidAssociation` 409 ("The specified multi-tenant
+  distribution is disabled."), before it looks at the tenant's parameters. The same holds for an
+  update that moves a tenant to another distribution. A tenant the distribution already has keeps it
+  and can still be updated, also by an update that names its own distribution, as a stack's update
+  does. A `ConnectionGroupId` that names no group
   is `EntityNotFound`; an omitted one is the account's default connection group, and the id comes
   back on the tenant.
 - `Name` is unique per account (`EntityAlreadyExists`), fixed after creation, and held to the
   pattern the request shape declares. A tenant is addressable by its id, name or ARN in
   `GetDistributionTenant`; `UpdateDistributionTenant` and `DeleteDistributionTenant` take the id.
-  Ids are `dt_` followed by 24 characters, like connection group ids. The ARN names the account of
-  the request, as a connection group's does.
+  Ids are `dt_` followed by 27 letters and digits, the shape CloudFront issues. `DeleteDistributionTenant`,
+  the web ACL operations and `CreateInvalidationForDistributionTenant` refuse an id of another shape with
+  `InvalidArgument` ("Id format is invalid") before they check `If-Match` or look the tenant up, and
+  `GetInvalidationForDistributionTenant` answers it with `EntityNotFound` ("DistributionTenantId format is
+  invalid"), as recorded AWS answers show. A tenant an earlier Floci stored under a 24-character id stays
+  reachable. The ARN names the account of the request, as a connection group's does.
 - At least one domain is required, and a tenant has up to 5 (the limit `UpdateDistributionTenant`
   documents), answered with `EntityLimitExceeded` beyond that. A domain is unique, ignoring case,
   across all tenants and all distribution `Aliases` (`CNAMEAlreadyExists`), in both directions: a
   distribution cannot claim an alias a tenant holds, whether in its configuration or through
-  `AssociateAlias`, which also answers `CNAMEAlreadyExists` for a tenant's domain. Floci performs no DNS or certificate checks, so
-  every domain reads back with `Status: active`, and the tenant itself reads `Status: Deployed`.
+  `AssociateAlias`, which also answers `CNAMEAlreadyExists` for a tenant's domain. A tenant whose managed
+  certificate is not issued yet holds an unvalidated claim, so another tenant may claim its domains too;
+  `GetDistributionTenantByDomain` then answers with a tenant whose certificate is not pending, and with the
+  earliest claimant among equals.
+  Every domain reads back with `Status: active`, or `inactive` while the tenant's managed certificate is
+  not issued, and the tenant itself reads `Status: Deployed`.
 - `Enabled` defaults to true. `DeleteDistributionTenant` requires the tenant to be disabled
   (`ResourceNotDisabled`) and, like `UpdateDistributionTenant`, requires `If-Match`: it answers
   `InvalidIfMatchVersion` without it and `PreconditionFailed` on a stale value. Every write rotates
@@ -96,14 +116,83 @@ The service model does not spell every outcome out, so these are Floci's reading
   `tenant-only` distribution or connection group.
 - `Parameters` and `Customizations` are validated for shape only (`Name` and `Value` are required,
   parameter name pattern and value length, `WebAcl.Action` is required with a `WebAcl` and
-  `GeoRestrictions.RestrictionType` is held to its enumeration); each failure is `InvalidArgument`. A distribution's
+  `GeoRestrictions.RestrictionType` is held to its enumeration); each failure is `InvalidArgument`. A
+  `WebAcl.Arn` must name a `CLOUDFRONT`-scope web ACL of the account that exists in WAFv2; any other ARN, a
+  `REGIONAL` web ACL's included, is `InvalidArgument` ("The specified web ACL isn't valid. Specify a web ACL
+  that was previously validated and try again."), on create, update and association alike. An update that
+  keeps the web ACL the tenant already has is not checked again, so it still goes through when that web ACL
+  has since been deleted in WAFv2. A distribution's
   `TenantConfig.ParameterDefinitions` is limited to five entries, matching CloudFront's quota for
-  parameters per multi-tenant distribution. Definitions are stored and returned, but tenant
-  parameters are not checked against the distribution. `ManagedCertificateRequest` is accepted and
-  ignored.
+  parameters per multi-tenant distribution. A tenant gives a value for each parameter its distribution
+  marks `Required`, or the create is `InvalidArgument` ("A parameter referenced in the multi-tenant
+  distribution configuration is missing. Specify the parameter and try again."). An update is checked
+  against the tenant as the update leaves it, including one that moves the tenant to another distribution.
+- A `ManagedCertificateRequest` on `CreateDistributionTenant` or `UpdateDistributionTenant` requests an
+  ACM certificate in the partition's global region (`us-east-1` in `aws`), with `ManagedBy: CLOUDFRONT`
+  and `HTTP` validation, for the tenant's domains as the request leaves them, `PrimaryDomainName`
+  first. HTTP validation covers no wildcard, so wildcard domains are left out, and a tenant with only
+  wildcard domains is refused. `ValidationTokenHost` is required and is `cloudfront` or `self-hosted`,
+  `CertificateTransparencyLoggingPreference` is `enabled` or `disabled`, and `PrimaryDomainName` must be
+  one of the tenant's domains; each failure is `InvalidArgument`. With `cloudfront`, CloudFront serves
+  the validation token itself, so every covered domain must already point at the tenant's connection
+  group in a public Route 53 hosted zone of Floci, by one of the records the CloudFront Developer Guide
+  lists: a CNAME of the domain naming the group's routing endpoint, or a TXT record naming it at
+  `_cf-challenge.<domain>` or at `_<domain>` (`_.<domain>` for a zone apex). Records count only from the
+  zone Floci's DNS server answers the name from, so not when two equally specific public zones hold it or the
+  name lies below a delegation. A domain that does not is
+  refused with `InvalidArgument` ("The provided Domain Name is not valid. Could not verify Domain Name
+  ownership. It may not be pointing to a valid CloudFront resource.") and nothing is created. The
+  certificate issues after ACM's validation wait (`FLOCI_SERVICES_ACM_VALIDATION_WAIT_SECONDS`), and the
+  tenant moves its `ETag` when it records the new status. ACM lists the tenant under the certificate's
+  `InUseBy` and refuses to delete it while the tenant exists; deleting the tenant leaves the certificate in
+  ACM. A request ACM refuses leaves the tenant unchanged.
+- `GetManagedCertificateDetails` takes the tenant's id, name or ARN and answers its certificate's ARN,
+  status (`pending-validation`, `issued` and so on), `ValidationTokenHost` and one
+  `ValidationTokenDetail` per covered domain with the HTTP redirect ACM expects. A tenant that never
+  requested a certificate answers with none of these members, and an unknown one is `EntityNotFound`
+  ("The specified distribution tenant doesn't exist.").
+- A viewer request whose `Host` is one of a tenant's domains is served by the tenant's distribution, its cache
+  behaviors and its origins, with each `{{name}}` in an origin's domain name and origin path replaced by the
+  tenant's parameter of that name, or by the default the distribution's `TenantConfig` defines when the tenant
+  leaves it out (an optional parameter with neither stays as written). The stored distribution keeps its placeholders.
+  A wildcard domain covers one label, and an exact domain wins over any wildcard, a distribution alias's as a
+  tenant's. A disabled tenant, distribution or connection group answers 404. The API Reference has a disabled
+  tenant "won't serve traffic"; it doesn't say what disabling a connection group does, and Floci treats it the
+  same way. A domain stays inactive while the
+  tenant's managed certificate is pending, and Floci, like CloudFront, doesn't respond to it: the request is not
+  routed to the distribution. ACM issues the certificate after its validation wait without fetching the
+  well-known validation path, so Floci doesn't answer that path either.
+- A `tenant-only` distribution reports `-` as its `DomainName`, as AWS does, and is not served by its own
+  `{id}.cloudfront.net` or local delivery host names: it is reached only through its tenants' domains. Nor is a
+  request for a connection group's
+  `RoutingEndpoint` itself served; a tenant's domain points at it.
+- `VerifyDnsConfiguration` takes the tenant's id, name or ARN and reports each of its domains, or only
+  the `Domain` named, by what Floci's public Route 53 hosted zones hold for it, read from the zone Floci's
+  DNS server answers the name from. A CNAME naming the routing endpoint of the tenant's connection group, or
+  an A or AAAA alias record targeting it, is `valid-configuration`. A record pointing elsewhere, or no record
+  in that zone, is `invalid-configuration`. A name no such zone answers for is `unknown-configuration`,
+  which is what AWS reports for a domain no DNS knows. A status other than valid carries a `Reason`, the
+  model's own description of that status. A `Domain` the tenant doesn't hold, malformed or not, is
+  `InvalidArgument` ("The specified domain name isn't associated with the distribution tenant. Specify
+  another domain name and try again.").
+- `ListDomainConflicts` lists the distribution aliases and tenant domains, in every account of the
+  partition the named resource was created in, that overlap `Domain`: the same name, a wildcard that
+  covers it, or a name its wildcard covers, the wildcard standing for one label.
+  `DomainControlValidationResource` names exactly one distribution or tenant (`InvalidArgument`
+  otherwise), and it has to carry a certificate first: a distribution's own `ViewerCertificate` (an ACM or
+  IAM certificate, not the default CloudFront one), a tenant's `Customizations.Certificate` or its
+  distribution's, or an issued managed certificate. Without one the call is `InvalidArgument` ("There must
+  be at least one certificate in the distribution tenant or distribution, or there must be a managed
+  certificate request"), checked before the domain, and a managed certificate still pending doesn't count.
+  Floci doesn't check that the certificate covers `Domain`. Each conflict's `ResourceId` and `AccountId`
+  have their first half hidden (`***************ohWzv1b9It8JABC`, `******112233`), as AWS shows them. An
+  unknown tenant is `EntityNotFound` ("The specified distribution tenant doesn't exist."), and an unknown
+  distribution `EntityNotFound` ("The specified distribution does not exist."). `Marker` and `MaxItems`
+  page the list.
 - `AWS::CloudFront::DistributionTenant` updates are declarative: a template that drops
   `ConnectionGroupId` moves the tenant back to the account's default connection group, which is what
-  a create without it picks.
+  a create without it picks. `ManagedCertificateRequest` requests the managed certificate on create, and on
+  an update only when it differs from the request behind the tenant's current certificate.
 - `ListDistributionTenants` takes `Marker`, `MaxItems` and an optional `AssociationFilter` by
   `DistributionId` or `ConnectionGroupId`. `ListDistributionTenantsByCustomization` takes exactly one
   of `WebACLArn` and `CertificateArn` and answers `InvalidArgument` for none or both. Both list
@@ -111,6 +200,16 @@ The service model does not spell every outcome out, so these are Floci's reading
 - Tags use the CloudFront tag operations on the tenant's ARN, and are removed with the tenant. The
   `Domains` and `Parameters` lists declare no member name, so the SDKs read their items as `member`
   elements, which is how Floci writes them; a request is read by position.
+- `AssociateDistributionTenantWebACL` makes the web ACL the tenant's `Customizations.WebAcl` override
+  (`Action: override`), which `GetDistributionTenant` and `ListDistributionTenantsByCustomization` then
+  read. `DisassociateDistributionTenantWebACL` removes an override; a tenant without one is left as it is
+  and keeps its `ETag`, and a `disable` customization, which names no web ACL, stays. Both require
+  `If-Match`, checked as `DeleteDistributionTenant` checks it, and answer with the tenant's new `ETag`.
+- A tenant's invalidations are kept apart from its distribution's, and complete at once
+  (`Status: Completed`), as a distribution's do. `ListInvalidationsForDistributionTenant` lists them most
+  recent first, as AWS does, and takes `Marker` and `MaxItems`. An invalidation the tenant does not have is
+  `EntityNotFound` ("The specified invalidation does not exist."). Deleting the tenant removes its
+  invalidations.
 - `DeleteConnectionGroup` answers `CannotDeleteEntityWhileInUse` for a group that a tenant still
   references, after the `If-Match` checks and the default-group refusal and before the
   `ResourceNotDisabled` check.
@@ -308,14 +407,24 @@ These operations store what they are given and return it, so code that manages t
 ## Behavior
 
 - All distributions are immediately set to `Deployed` state (no async `InProgress` delay).
+- `UntagResource` removes the keys at `TagKeys/Items/Key`, as the API reference models them.
 - Distribution IDs are 14 uppercase alphanumeric characters starting with `E` (e.g. `E1Z2X3C4V5B6N7`).
 - Distribution domain names follow the pattern `{id}.cloudfront.net`, with the id lower-cased as AWS
-  writes it in a host name.
+  writes it in a host name. A `tenant-only` distribution's is `-` (see [Distribution Tenants](#distribution-tenants)).
 - Public key IDs are `K` followed by 13 uppercase alphanumeric characters (e.g. `K2JCJMDEHXQW5F`),
   the value a signed URL carries as `Key-Pair-Id`. Key group, cache policy, origin request policy and
   response headers policy IDs are UUIDs, as they are on AWS.
 - ARNs are global — no region segment: `arn:aws:cloudfront::{accountId}:distribution/{id}`.
 - Invalidations are immediately marked `Completed`.
+- `CreateInvalidation` and `CreateInvalidationForDistributionTenant` check the batch as AWS does: a missing
+  `InvalidationBatch`, `CallerReference`, `Paths` or `Paths.Quantity` is `MalformedXML` ("1 validation error
+  detected: Value null at 'invalidationBatch.callerReference' failed to satisfy constraint: Member must not be
+  null", naming the missing member), and a `Quantity` that is not the number of paths given is
+  `InconsistentQuantities` ("The specified quantity of Paths (2) does not match the actual quantity supplied
+  (1)."). A batch that repeats a `CallerReference` with the same paths answers with the original invalidation;
+  the same `CallerReference` with other paths is `InvalidArgument` ("Your request contains a caller reference
+  that was used for a previous invalidation batch for the same distribution."). A reference is only compared
+  with the batches of the same distribution or tenant. A tenant's Id format is checked before its batch.
 - `DeleteDistribution` returns `DistributionNotDisabled` (409) if `Enabled` is `true` in the config.
 - All mutating operations (`PUT`, `DELETE`) require an `If-Match` header containing the current
   `ETag`. Response headers policies, public keys, and key groups distinguish a missing header
@@ -344,7 +453,7 @@ These operations store what they are given and return it, so code that manages t
   applies to them like any other method. Request bodies are bounded by the emulator-wide
   `floci.protocols.max-request-size` limit (`FLOCI_PROTOCOLS_MAX_REQUEST_SIZE`, 2048 MB by default);
   CloudFront accepts up to 64 GB, so raise it for larger uploads.
-- Every distribution is also served as `{id}.cloudfront.{host}` for each endpoint host Floci
+- Every distribution but a `tenant-only` one is also served as `{id}.cloudfront.{host}` for each endpoint host Floci
   resolves: `localhost`, `localhost.floci.io`, `localhost.localstack.cloud`, `FLOCI_HOSTNAME` and
   every `FLOCI_DNS_EXTRA_SUFFIXES` entry. `{id}.cloudfront.localhost.floci.io` and
   `{id}.cloudfront.localhost` reach loopback with no host-file edit and are covered by the generated
@@ -414,8 +523,33 @@ These operations store what they are given and return it, so code that manages t
   behavior that references one forwards what its settings select. The four Amplify-only managed
   cache policies (`Amplify-Default`, `Amplify-DefaultNoCookies`, `Amplify-ImageOptimization` and
   `Amplify-StaticContent`) are not modeled: a behavior that references one forwards nothing.
-- In-process S3 origins do not apply forwarding settings: viewer query strings, cookies and headers
-  do not change the S3 read, apart from the viewer's `Range` and `If-Range` on a GET or HEAD.
+- Except for the presigned requests below, in-process S3 origins do not apply forwarding settings:
+  viewer query strings, cookies and headers do not change the S3 read, apart from the viewer's
+  `Range` and `If-Range` on a GET or HEAD.
+- A request to an S3 origin, of any method but `OPTIONS`, whose forwarded query string carries a
+  SigV4 presigned-URL parameter that S3 reads as a presign (`X-Amz-Algorithm`, `X-Amz-Credential` or
+  `X-Amz-Signature`) is sent to Floci's S3 with the origin's domain name as `Host`, carrying the
+  headers the behavior forwards. A write is sent on only when the query carries every parameter a
+  presigned URL needs (`X-Amz-Algorithm`, `X-Amz-Credential`, `X-Amz-Date`, `X-Amz-Expires`,
+  `X-Amz-SignedHeaders` and a nonblank `X-Amz-Signature`); otherwise it is an unsigned write, refused
+  with 403. S3 then answers the request as it answers the same request sent to the bucket: it refuses
+  an expired URL, verifies the signature against that host when `floci.auth.validate-signatures` or
+  `floci.services.s3.enforce-auth` is on (so a tampered URL is refused), and applies conditional
+  headers such as `If-None-Match` and a read's `Range`. So a URL presigned for
+  `<bucket>.s3.<region>.amazonaws.com` can be sent to the distribution, as on AWS. With neither
+  setting on, Floci's S3 verifies no signature, so a presigned write through a distribution is no
+  more checked than one sent to the bucket. The behavior has to forward the query string and the
+  signed headers, for example with the managed `AllViewerExceptHostHeader` origin request policy.
+  Forwarded `X-Forwarded-Host`, `Forwarded`, `X-Forwarded-Port` and `X-Forwarded-Proto` are dropped,
+  since S3 routes on `Host` alone. Under a behavior that forwards no query string, S3 sees no
+  presigned URL, as on AWS: a write is refused with 403 and a read is served as an anonymous one.
+  Floci answers 502 without sending the request on when the behavior forwards the viewer's `Host`,
+  which names the distribution rather than the bucket, or when the origin's domain name is not a
+  virtual-hosted S3 REST endpoint (a bare bucket name or a website endpoint), which names no host S3
+  could verify the signature against. CloudFront verifies no SigV4 signature itself, so
+  `floci.auth.validate-signatures` does not check a viewer request's presigned query, and a browser
+  preflight to a presigned URL is answered from the bucket's CORS rules. A viewer `Authorization`
+  header is still verified, since OAC `no-override` reads take their principal from it.
 - Origin responses are streamed to the viewer, from in-process S3 origins and custom origins alike,
   so a large object is never held in memory. A custom origin's `Content-Length` is passed on, and a
   response it sends chunked stays chunked. Floci does not cache, so it serves objects larger than
@@ -556,12 +690,52 @@ These operations store what they are given and return it, so code that manages t
   `ListDistributions` and the create and update responses, and `AWS::CloudFront::Distribution`
   passes it through. It is held to `direct` and `tenant-only`; anything else is `InvalidArgument`
   400, the code this service answers a member outside its shape with. An omitted mode is reported
-  as omitted: no published sentence says which mode such a distribution reads back as. A
-  `tenant-only` distribution is otherwise treated like a standard one. The restrictions the
-  Developer Guide lists for multi-tenant distributions (only `sni-only`, no `SSLv3`, no IAM
-  certificate, no `Aliases` or `PriceClass`) are not enforced, because no error code is published
-  for them, and an omitted `ViewerCertificate` on a `tenant-only` distribution reads as the default
-  certificate, the same as on a standard one. AWS documents no default for that case.
+  as omitted, since no published sentence says which mode such a distribution reads back as, and
+  is otherwise treated as `direct`: AWS refuses a `TenantConfig` on a distribution with no mode
+  the same way as on a `direct` one. A distribution keeps the mode it was created in. An update
+  that changes it is `IllegalUpdate` 400 ("You can't update the ConnectionMode field for this
+  distribution."), and leaves the distribution and its ETag as they were.
+- A `tenant-only` distribution leaves `PriceClass`, `IsIPV6Enabled` and `Aliases` out of
+  `GetDistribution`, `GetDistributionConfig` and the create and update responses, as AWS does. A
+  cache behavior without a cache policy gets no `ForwardedValues` echoed there either, so the config
+  it reads back is one its update accepts.
+- A distribution's tenant settings are held to these rules, each `InvalidArgument` 400 with the
+  message AWS answers:
+    - On a `tenant-only` distribution, `ForwardedValues` on any cache behavior and
+      `IsIPV6Enabled: true` are refused, the message naming the field ("You can't specify the
+      ForwardedValues field for a multi-tenant distribution."). An explicit
+      `IsIPV6Enabled: false` is accepted, as no AWS answer records what it gets.
+    - An origin's domain name or origin path holds at most two `{{name}}` parameters ("Your
+      request exceeds the maximum number of parameters per field. Specify fewer parameters and try
+      again."), on create and on update.
+    - Each parameter is one the distribution's `TenantConfig` defines ("A parameter in the
+      DistributionConfig doesn't exist in the ParameterDefinitions list. Remove the parameter and
+      try again.").
+    - A parameter definition is not both `Required` and given a `DefaultValue` ("One or more
+      parameter definition schemas aren't valid. Review the parameters for the multi-tenant
+      distribution and try again.").
+    - A `direct` distribution, or one with no mode, refuses a `{{name}}` parameter in an origin
+      path first ("The parameter originPath contains one or more parameters that are not valid.").
+      It then refuses a `TenantConfig` ("The parameter TenantConfig cannot be set for a direct
+      distribution.").
+- `AWS::CloudFront::Distribution` passes `TenantConfig`, `IPV6Enabled` and each cache behavior's
+  `ForwardedValues` through, so a stack is held to the same rules. A conditional `TenantConfig`
+  is chosen before it is read, and one its condition leaves out is no `TenantConfig`. The other
+  restrictions the Developer Guide lists for multi-tenant distributions (only `sni-only`, no
+  `SSLv3`, no IAM certificate, no `Aliases` or `PriceClass` in the request) are not enforced,
+  because no AWS answer records their error. An omitted `ViewerCertificate` on a `tenant-only`
+  distribution reads as the default certificate, the same as on a standard one. AWS documents no
+  default for that case.
+- `AWS::CloudFront::Distribution` carries the cache behavior members Floci's `CreateDistribution`
+  models: `CachePolicyId`, `OriginRequestPolicyId`, `AllowedMethods` and `CachedMethods`,
+  `Compress`, `SmoothStreaming`, the TTLs, `FieldLevelEncryptionId`, `RealtimeLogConfigArn`,
+  `TrustedKeyGroups`, legacy `ForwardedValues`, `FunctionAssociations` and
+  `LambdaFunctionAssociations`. Neither path models legacy `TrustedSigners` or `GrpcConfig`.
+  Function and Lambda@Edge associations get the same checks as in a `CreateDistribution` request:
+  each needs an ARN and an event type its kind allows. They are stored and returned, but neither
+  kind runs when a viewer request is served. List properties such as `Aliases` can be written as an
+  intrinsic that returns a list (`Fn::If` choosing a list, `Fn::Split`), and an `AWS::NoValue` item
+  or branch is left out.
 - Up to 20 custom response headers policies can be created, and one policy can be associated with
   up to 100 distributions.
 - The five AWS managed response headers policy IDs are available and can be selected with
@@ -582,6 +756,9 @@ and described through the CloudFront control plane, and its keys are managed thr
   `cloudfront-keyvaluestore` signing name from its credential scope and does not verify the signature.
   With `floci.auth.validate-signatures` on, these requests are refused: signature validation does not accept
   SigV4A outside S3 yet, so leave it off when using the data plane.
+- With IAM enforcement on, a tagged `CreateKeyValueStore` also requires `cloudfront:TagResource`.
+  The shared generated tag-on-create check evaluates `aws:RequestTag` and `aws:TagKeys` before creating
+  the store. An untagged create does not require the tagging action.
 - With IAM enforcement on, the data plane is authorized as `cloudfront-keyvaluestore:<Operation>` on the store's ARN,
   and the control plane as `cloudfront:<Operation>`.
 - Keys are listed in key order, 10 per page by default and up to 50 (`MaxResults`).
@@ -793,19 +970,19 @@ signatures must still return 403. Verify those cases through the proxy after con
 - `TestFunction` execution (function is stored, not executed)
 - Serving RTMP for a streaming distribution (deprecated by AWS)
 - VPC origins, Anycast IP lists
-- Serving a `tenant-only` distribution by a tenant's domain, tenant invalidations, web ACL
-  association and managed certificate details (`CreateInvalidationForDistributionTenant`,
-  `AssociateDistributionTenantWebACL`, `GetManagedCertificateDetails`, etc.)
 - Importing keys into a key value store from S3: `CreateKeyValueStore` with an `ImportSource` is rejected with
   `InvalidArgument`
 - Running CloudFront Functions, so the key value store can only be read and written through its API, not
   from a function with `cf.kvs()`
+- Running Lambda@Edge functions: a `LambdaFunctionAssociations` entry is validated and stored, and a
+  request is served without invoking it
 - CloudFormation provisioning of `AWS::CloudFront::KeyValueStore`, and `KeyValueStoreAssociations` on
   `AWS::CloudFront::Function`
 - Publishing the additional metrics a monitoring subscription turns on
 - CloudFormation provisioning of custom `AWS::CloudFront::ResponseHeadersPolicy` resources
   (literal custom or managed policy IDs are supported on distributions)
 - Persistent edge caching and global CDN propagation
-- Forwarding POST, PUT, PATCH and DELETE to S3 origins. AWS passes them to S3, which evaluates them
-  against the bucket policy (OAC supports `PUT` and `DELETE`); Floci's in-process S3 origin answers
-  them with 403 `Access Denied`, as S3 does for a request that holds no write grant.
+- Forwarding POST, PUT, PATCH and DELETE without a presigned query to S3 origins. AWS passes them to
+  S3, which evaluates them against the bucket policy (OAC supports `PUT` and `DELETE`); Floci's
+  in-process S3 origin answers them with 403 `Access Denied`, as S3 does for a request that holds no
+  write grant. A presigned request is forwarded: see the S3 origin notes above.

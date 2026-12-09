@@ -40,7 +40,7 @@ def structure(**members) -> dict:
 @pytest.fixture
 def corrections(monkeypatch):
     """No corrections at all, so a test sees the rule alone and sets what it needs."""
-    for name in ("BY_HAND", "NOT_READ", "EXCLUDED_MEMBERS", "EXTRA_MEMBERS", "MEMBER_SERVICES", "ROLE_SOURCES"):
+    for name in ("NOT_READ", "ROLE_SOURCES"):
         monkeypatch.setattr(r, name, {})
     r._role_document.cache_clear()
     monkeypatch.setattr(r, "NAMESPACES", ("svc",))
@@ -113,6 +113,21 @@ def test_a_member_serialized_under_another_name_is_written_under_it():
     assert r.role_members(m, "Op") == {"roleArn": False}
 
 
+def test_an_ec2_request_s_members_go_by_their_capitalized_location_or_query_names():
+    # EC2's Query protocol capitalizes a member's locationName, and a queryName gives way to nothing.
+    m = model({"Op": "In"}, {
+        "In": structure(Config={"shape": "Config", "locationName": "spotConfig"},
+                        Profile={"shape": "Profile", "locationName": "iamInstanceProfile"}),
+        "Config": structure(FleetRoleArn={"shape": "String", "locationName": "fleetRoleArn",
+                                          "queryName": "IamFleetRoleArn"}),
+        "Profile": structure(Arn={"shape": "String", "locationName": "arn"}),
+    }, protocol="ec2")
+    assert r.role_members(m, "Op", vendored={("Profile", "Arn"): ("",)}) == {
+        "SpotConfig.IamFleetRoleArn": False, "IamInstanceProfile.Arn": False}
+    # The vendored role source finds a member by the path it is written under.
+    assert r._walk(m, "Op", "IamInstanceProfile.Arn")[:2] == ("Profile", "Arn")
+
+
 def test_a_member_bound_to_the_uri_a_header_or_the_query_string_is_not_read():
     m = model({"Op": "In"}, {"In": structure(RoleArn={"shape": "String", "location": "uri"},
                                              BodyRoleArn="String")}, protocol="rest-json")
@@ -151,7 +166,8 @@ def test_a_pattern_that_only_admits_an_arn_takes_no_name():
 
 
 def test_a_model_whose_requests_are_not_read_has_no_members():
-    m = model({"Op": "In"}, {"In": structure(RoleArn="String")}, protocol="ec2")
+    # A protocol botocore might add, which PassedRoles has no reading of.
+    m = model({"Op": "In"}, {"In": structure(RoleArn="String")}, protocol="smithy-rpc-v3")
     assert r.role_members(m, "Op") == {}
 
 
@@ -171,20 +187,64 @@ def test_an_xml_body_is_read_below_its_payload_by_the_names_its_members_are_seri
                                      {"type": "map", "key": {"shape": "String"}, "value": {"shape": "Target"}}])
 def test_an_xml_role_member_reached_through_a_map_or_a_flattened_list_fails(nesting):
     shapes = {"In": structure(Targets="Targets"), "Targets": nesting, "Target": structure(RoleArn="String")}
-    with pytest.raises(ValueError, match="map or a flattened list"):
+    with pytest.raises(ValueError, match="which PassedRoles does not read in an XML body"):
         r.role_members(model({"Op": "In"}, shapes, protocol="rest-xml"), "Op")
     # A JSON body nests them as the paths do.
     assert len(r.role_members(model({"Op": "In"}, shapes), "Op")) == 1
 
 
+def test_a_map_of_lists_is_written_one_step_after_another_and_read_back():
+    # AppConfig's CreateExtension: the RoleArn of each action of each action point.
+    shapes = {"In": structure(Actions="ActionsMap"),
+              "ActionsMap": {"type": "map", "key": {"shape": "Point"}, "value": {"shape": "ActionList"}},
+              "Point": {"type": "string", "enum": ["ON_DEPLOYMENT_START"]},
+              "ActionList": {"type": "list", "member": {"shape": "Action"}},
+              "Action": structure(Name="String", RoleArn="String")}
+    m = model({"Op": "In"}, shapes)
+    assert r.role_members(m, "Op") == {"Actions{}[].RoleArn": False}
+    assert r._walk(m, "Op", "Actions{}[].RoleArn") is not None
+    assert r._walk(m, "Op", "Actions{ON_DEPLOYMENT_START}[].RoleArn") is not None
+    assert r._walk(m, "Op", "Actions{OTHER}[].RoleArn") is None
+    assert r._walk(m, "Op", "Actions[]{}.RoleArn") is None
+    assert r._walk(m, "Op", "Actions{}[][].RoleArn") is None
+
+
+def test_an_xml_role_member_reached_through_a_list_of_lists_fails():
+    shapes = {"In": structure(Grid="Grid"), "Grid": {"type": "list", "member": {"shape": "Row"}},
+              "Row": {"type": "list", "member": {"shape": "Target"}}, "Target": structure(RoleArn="String")}
+    with pytest.raises(ValueError, match="a list of lists"):
+        r.role_members(model({"Op": "In"}, shapes, protocol="rest-xml"), "Op")
+    assert r.role_members(model({"Op": "In"}, shapes), "Op") == {"Grid[][].RoleArn": False}
+
+
+DEFINITION = model({"Op": "In"}, {"In": structure(Definition="Definition", Holder="Holder"),
+                                  "Definition": {"type": "map", "key": {"shape": "Key"}, "value": {"shape": "String"}},
+                                  "Key": {"type": "string", "enum": ["Name", "AssumeRole"]},
+                                  "Holder": structure(SnsCallerArn="String", Name="String")})
+
+
 def test_a_member_path_with_a_map_key_exists_only_for_a_key_the_enum_lists():
-    m = model({"Op": "In"}, {"In": structure(Definition="Definition"),
-                             "Definition": {"type": "map", "key": {"shape": "Key"}, "value": {"shape": "String"}},
-                             "Key": {"type": "string", "enum": ["Name", "AssumeRole"]}})
-    assert r.member_exists(m, "Op", "Definition{AssumeRole}")
-    assert not r.member_exists(m, "Op", "Definition{Missing}")
-    assert not r.member_exists(m, "Op", "Definition[]")
-    assert not r.member_exists(m, "Op", "Other")
+    assert r._walk(DEFINITION, "Op", "Definition{AssumeRole}") is not None
+    assert r._walk(DEFINITION, "Op", "Definition{Missing}") is None
+    assert r._walk(DEFINITION, "Op", "Definition[]") is None
+    assert r._walk(DEFINITION, "Op", "Other") is None
+
+
+def test_a_member_a_vendored_source_says_names_a_role_is_read_by_the_structure_holding_it():
+    # Service Catalog's "The LAUNCH_ROLE key accepts role ARNs", one key of a map, and Cognito's SnsCallerArn, "the ARN
+    # of the IAM role ... that Amazon Cognito will use", a member the rule's names do not reach.
+    vendored = {("In", "Definition"): ("AssumeRole",), ("Holder", "SnsCallerArn"): ("",)}
+    assert r.role_members(DEFINITION, "Op", vendored=vendored) == {"Definition{AssumeRole}": False,
+                                                                   "Holder.SnsCallerArn": False}
+    # Held by another structure, the same member is not read.
+    assert r.role_members(DEFINITION, "Op", vendored={("Other", "SnsCallerArn"): ("",)}) == {}
+
+
+@pytest.mark.parametrize("vendored", [{("In", "Definition"): ("Missing",)}, {("In", "Holder"): ("",)},
+                                      {("Holder", "Name"): ("AssumeRole",)}])
+def test_a_vendored_role_member_that_is_no_string_or_misses_its_key_fails(vendored):
+    with pytest.raises(ValueError, match="its vendored role source"):
+        r.role_members(DEFINITION, "Op", vendored=vendored)
 
 
 # --------------------------------------------------------------------------- #
@@ -224,6 +284,23 @@ def test_a_vendored_role_source_gives_each_member_the_service_its_role_is_for(co
         {"member": "computeConfig.nodeRoleArn", "passedTo": "other"}, {"member": "roleArn", "passedTo": "svc"}]
 
 
+def test_a_preview_environment_s_service_takes_no_role_a_request_floci_serves_passes(corrections, tmp_path):
+    # RDS's "To create an instance in the Database Preview Environment using the RDS API or the AWS CLI, use the
+    # following endpoint. rds-preview.us-east-2.amazonaws.com": the reference lists rds-preview beside rds.
+    with pytest.raises(ValueError, match="can go to any of"):
+        r.entry_for("svc:CreateThing", ["svc", "svc-preview"], SIMPLE)
+    path = tmp_path / "svc-roles.json"
+    path.write_text(json.dumps({"members": [], "previews": [
+        {"endpoint": "svc-preview.us-east-2.amazonaws.com", "service": "svc-preview"}]}), encoding="utf-8")
+    corrections.setattr(r, "ROLE_SOURCES", {"svc": path})
+    r._role_document.cache_clear()
+    assert r.preview_services("svc") == {"svc-preview"}
+    # The operation still lists both, as the reference does.
+    assert r.entry_for("svc:CreateThing", ["svc", "svc-preview"], SIMPLE) == {
+        "passedTo": ["svc", "svc-preview"],
+        "roles": [{"member": "RoleArn", "passedTo": "svc"}, {"member": "Roles[]", "passedTo": "svc"}]}
+
+
 def test_a_vendored_role_for_a_service_the_reference_does_not_name_fails(corrections, tmp_path):
     role_source(corrections, tmp_path, [
         {"operation": "CreateCluster", "member": "roleArn", "rolePage": "cluster", "trustedBy": ["lambda.amazonaws.com"]},
@@ -235,6 +312,24 @@ def test_a_vendored_role_for_a_service_the_reference_does_not_name_fails(correct
         {"type": "Compute", "member": "nodeRoleArn", "rolePage": "node", "trustedBy": ["other.amazonaws.com"]}])
     with pytest.raises(ValueError, match="ROLE_SOURCES"):
         r.entry_for("svc:CreateCluster", ["other", "svc"], CLUSTER)
+
+
+def test_a_role_given_by_its_type_for_a_service_the_operation_does_not_pass_to_is_not_passed(corrections, tmp_path):
+    # ECS's load balancer role trusts ecs.amazonaws.com wherever its type sits, and the reference passes
+    # CreateTaskSet's roles to ecs-tasks.amazonaws.com alone.
+    role_source(corrections, tmp_path, [
+        {"type": "Compute", "member": "nodeRoleArn", "rolePage": "node", "trustedBy": ["other.amazonaws.com"]}])
+    assert r.entry_for("svc:CreateCluster", ["svc"], CLUSTER)["roles"] == [{"member": "roleArn", "passedTo": "svc"}]
+    role_source(corrections, tmp_path, [
+        {"operation": "CreateCluster", "member": "roleArn", "rolePage": "cluster", "trustedBy": ["svc.amazonaws.com"]},
+        {"type": "Compute", "member": "nodeRoleArn", "rolePage": "node", "trustedBy": ["other.amazonaws.com"]}])
+    assert r.entry_for("svc:CreateCluster", ["lambda", "svc"], CLUSTER)["roles"] == [
+        {"member": "roleArn", "passedTo": "svc"}]
+    # One the source gives by the operation itself must agree with the reference, one service or several.
+    role_source(corrections, tmp_path, [
+        {"operation": "CreateCluster", "member": "roleArn", "rolePage": "cluster", "trustedBy": ["other.amazonaws.com"]}])
+    with pytest.raises(ValueError, match="not one of"):
+        r.entry_for("svc:CreateCluster", ["svc"], CLUSTER)
 
 
 def test_a_vendored_role_another_operation_takes_goes_where_the_reference_passes_that_ones(corrections, tmp_path):
@@ -307,6 +402,269 @@ def test_an_instance_profile_member_the_source_names_is_read_and_counts_as_read(
         {"member": "permissions.operatorRoleArn", "passedTo": "svc"}]
     covered = {"svc:CreateProvider": {"passedTo": ["other", "svc"], "clients": ["svc"]}}
     assert r._unmatched_corrections(covered, {"svc": ["svc"]}, tmp_path) == []
+
+
+def test_a_member_naming_a_task_definition_goes_to_the_service_its_roles_trust(corrections, tmp_path):
+    # ECS's RunTask: the request names a task definition, whose roles are the ones passed, to the service its roles'
+    # trust policies name among those the reference gives.
+    m = model({"RunThing": "RunIn"}, {"RunIn": structure(definition="String", cluster="String")})
+    corrections.setattr(r, "load_models", lambda data, clients: {"svc": m})
+    role_document(corrections, tmp_path, {"members": [
+        {"operation": "RunThing", "member": "definition", "trustedBy": ["tasks.amazonaws.com"],
+         "namesTaskDefinition": True}]})
+    assert r.entry_for("svc:RunThing", ["svc", "tasks"], {"svc": m})["roles"] == [
+        {"member": "definition", "passedTo": "tasks", "taskDefinition": True}]
+
+
+def test_a_member_read_beside_another_takes_every_value_its_entries_give(corrections, tmp_path):
+    # SNS's SetTopicAttributes: AttributeValue names a role when AttributeName is one of the delivery status roles, and
+    # CreateTopic's attributes map names one under each of those keys.
+    m = model({"SetThing": "SetIn", "CreateThing": "CreateIn"}, {
+        "SetIn": structure(AttributeName="String", AttributeValue="String"),
+        "CreateIn": structure(Attributes="Map"),
+        "Map": {"type": "map", "key": {"shape": "String"}, "value": {"shape": "String"}}}, protocol="query")
+    corrections.setattr(r, "load_models", lambda data, clients: {"svc": m})
+    role_document(corrections, tmp_path, {"members": [
+        *({"operation": "SetThing", "member": "AttributeValue", "when": {"AttributeName": name}, "namesRole": True}
+          for name in ("SuccessRoleArn", "FailureRoleArn")),
+        *({"operation": "CreateThing", "member": "Attributes", "key": name, "namesRole": True}
+          for name in ("SuccessRoleArn", "FailureRoleArn"))]})
+    assert r.entry_for("svc:SetThing", ["svc"], {"svc": m})["roles"] == [
+        {"member": "AttributeValue", "passedTo": "svc", "when": {"AttributeName": ["FailureRoleArn", "SuccessRoleArn"]}}]
+    assert r.entry_for("svc:CreateThing", ["svc"], {"svc": m})["roles"] == [
+        {"member": "Attributes{FailureRoleArn}", "passedTo": "svc"}, {"member": "Attributes{SuccessRoleArn}", "passedTo": "svc"}]
+
+
+def test_a_member_read_beside_another_names_it_as_the_wire_does_and_reads_it_only_one_way(corrections, tmp_path):
+    m = model({"SetThing": "SetIn"}, {"SetIn": structure(AttributeName="String", AttributeValue="String")},
+              protocol="query")
+    m["shapes"]["SetIn"]["members"]["AttributeName"]["locationName"] = "Name"
+    corrections.setattr(r, "load_models", lambda data, clients: {"svc": m})
+    when = {"operation": "SetThing", "member": "AttributeValue", "when": {"AttributeName": "RoleArn"}, "namesRole": True}
+    role_document(corrections, tmp_path, {"members": [when]})
+    assert r.entry_for("svc:SetThing", ["svc"], {"svc": m})["roles"] == [
+        {"member": "AttributeValue", "passedTo": "svc", "when": {"Name": ["RoleArn"]}}]
+    # Read whatever the request holds by one entry and beside another member by the next, or beside two members by
+    # two entries, it is not read as only the narrower of them.
+    for other in ({"operation": "SetThing", "member": "AttributeValue", "namesRole": True},
+                  {**when, "when": {"AttributeValue": "RoleArn"}}):
+        role_document(corrections, tmp_path, {"members": [when, other]})
+        with pytest.raises(ValueError, match="whatever the request holds|any of"):
+            r.entry_for("svc:SetThing", ["svc"], {"svc": m})
+
+
+def test_a_member_of_a_type_is_read_beside_the_type_s_own_members(corrections, tmp_path):
+    # RDS's ModifyOptionGroup: an option setting's Value names a role where the setting's Name is IAM_ROLE_ARN.
+    m = model({"ModifyGroup": "ModifyIn"}, {
+        "ModifyIn": structure(Options="Options", Name="String"),
+        "Options": {"type": "list", "member": {"shape": "Option", "locationName": "Option"}},
+        "Option": structure(Settings="Settings", Nested="Nested"),
+        "Settings": {"type": "list", "member": {"shape": "Setting", "locationName": "Setting"}},
+        "Setting": structure(Name="String", Value="String", Values="Values", Count="Integer"),
+        "Values": {"type": "list", "member": {"shape": "String"}}, "Integer": {"type": "integer"},
+        "Nested": structure(Inner="String")}, protocol="query")
+    m["shapes"]["Setting"]["members"]["Name"]["locationName"] = "SettingName"
+    corrections.setattr(r, "load_models", lambda data, clients: {"svc": m})
+    setting = {"type": "Setting", "member": "Value", "namesRole": True, "when": {"Name": "IAM_ROLE_ARN"}}
+    role_document(corrections, tmp_path, {"members": [setting]})
+    # The other member goes by its name on the wire, the setting's own, not the request's Name.
+    assert r.entry_for("svc:ModifyGroup", ["svc"], {"svc": m})["roles"] == [
+        {"member": "Options[Option].Settings[Setting].Value", "passedTo": "svc", "when": {"SettingName": ["IAM_ROLE_ARN"]}}]
+    # Only a string member of the type is read so, beside a member of its own.
+    for changed in ({"when": {"Count": "1"}}, {"when": {"Missing": "x"}}, {"member": "Values"}):
+        role_document(corrections, tmp_path, {"members": [{**setting, **changed}]})
+        with pytest.raises(ValueError, match="only a string member of the structure holding"):
+            r.entry_for("svc:ModifyGroup", ["svc"], {"svc": m})
+
+
+def test_a_member_read_beside_the_resource_another_names_takes_its_member_by_the_api_s_name(corrections, tmp_path):
+    # Service Catalog's UpdateConstraint names no type, so its parameters go by the constraint's, which its Id names.
+    m = model({"UpdateThing": "UpdateIn"}, {"UpdateIn": structure(Id="String", Parameters="String", Nested="Nested"),
+                                            "Nested": structure(Inner="String")}, protocol="query")
+    m["shapes"]["UpdateIn"]["members"]["Id"]["locationName"] = "ThingId"
+    corrections.setattr(r, "load_models", lambda data, clients: {"svc": m})
+    held = {"operation": "UpdateThing", "member": "Parameters", "document": "RoleArn", "namesRole": True,
+            "when": {"Type": "LAUNCH"}, "heldBy": "Id"}
+    role_document(corrections, tmp_path, {"members": [held, {**held, "document": "LocalRoleName"}]})
+    assert r.entry_for("svc:UpdateThing", ["svc"], {"svc": m})["roles"] == [
+        {"member": "Parameters", "passedTo": "svc", "when": {"Type": ["LAUNCH"]}, "heldBy": "ThingId",
+         "document": {"LocalRoleName": True, "RoleArn": False}}]
+    # The resource is named by a string member of the request itself, for a member read when another holds a value,
+    # and every entry names the same one.
+    for changed, both, refusal in (({"heldBy": "Nested"}, False, "only a string member"),
+                                   ({"heldBy": "Missing"}, False, "only a string member"),
+                                   ({"when": None}, True, "only a string member"),
+                                   ({"heldBy": "Parameters"}, False, "not one")):
+        entry = {key: value for key, value in {**held, **changed}.items() if value is not None}
+        first = entry if both else held
+        role_document(corrections, tmp_path, {"members": [first, {**entry, "document": "LocalRoleName"}]})
+        with pytest.raises(ValueError, match=refusal):
+            r.entry_for("svc:UpdateThing", ["svc"], {"svc": m})
+
+
+def test_a_member_holding_a_document_takes_each_key_its_entries_give(corrections, tmp_path):
+    # Service Catalog's constraint Parameters: RoleArn by ARN, LocalRoleName by name.
+    m = model({"PutThing": "PutIn"}, {"PutIn": structure(Parameters="String", Type="String", Nested="Nested"),
+                                      "Nested": structure(Inner="String")})
+    corrections.setattr(r, "load_models", lambda data, clients: {"svc": m})
+    role_document(corrections, tmp_path, {"members": [
+        {"operation": "PutThing", "member": "Parameters", "document": key, "namesRole": True}
+        for key in ("RoleArn", "LocalRoleName")]})
+    assert r.entry_for("svc:PutThing", ["svc"], {"svc": m})["roles"] == [
+        {"member": "Parameters", "passedTo": "svc", "document": {"LocalRoleName": True, "RoleArn": False}}]
+    # A structure is no string to hold one, and a key is read by a member path.
+    role_document(corrections, tmp_path, {"members": [
+        {"operation": "PutThing", "member": "Nested", "document": "RoleArn", "namesRole": True}]})
+    with pytest.raises(ValueError, match="is not the string"):
+        r.entry_for("svc:PutThing", ["svc"], {"svc": m})
+    role_document(corrections, tmp_path, {"members": [
+        {"operation": "PutThing", "member": "Parameters", "document": "Role Arn", "namesRole": True}]})
+    with pytest.raises(ValueError, match="read by a member path"):
+        r.entry_for("svc:PutThing", ["svc"], {"svc": m})
+
+
+TEMPLATE_KEYS = {"id": "LaunchTemplateId", "name": "LaunchTemplateName", "version": "Version"}
+
+
+def template_model() -> dict:
+    """An Auto Scaling like model: a group naming a launch template itself and in each override of a policy, a refresh
+    naming one beside its group, and a launch configuration made from an instance unless it names a profile."""
+    return model({"CreateGroup": "GroupIn", "StartRefresh": "RefreshIn", "CreateConfiguration": "ConfigurationIn"}, {
+        "GroupIn": structure(LaunchTemplate="Spec", Policy="Policy", ServiceLinkedRoleARN="String"),
+        "Policy": structure(Overrides="Overrides"),
+        "Overrides": {"type": "list", "member": {"shape": "Override"}},
+        "Override": structure(LaunchTemplateSpecification="Spec"),
+        "RefreshIn": structure(GroupName="String", Desired="Desired"),
+        "Desired": structure(LaunchTemplate="Spec"),
+        "ConfigurationIn": structure(IamInstanceProfile="String", InstanceId="String"),
+        "Spec": structure(LaunchTemplateId="String", LaunchTemplateName="String", Version="String")}, "query")
+
+
+def template_source(members, checks=()) -> dict:
+    return {"members": members, "launchTemplate": dict(TEMPLATE_KEYS), "checks": list(checks)}
+
+
+def test_a_member_naming_a_launch_template_is_read_by_the_keys_of_its_structure(corrections, tmp_path):
+    # Each structure the source says names a launch template, at every path the request holds it at, what a refresh
+    # leaves out taken from the group it names.
+    m = template_model()
+    corrections.setattr(r, "load_models", lambda data, clients: {"svc": m})
+    role_document(corrections, tmp_path, template_source([
+        {"operation": "CreateGroup", "member": "LaunchTemplate", "namesLaunchTemplate": True},
+        {"type": "Override", "member": "LaunchTemplateSpecification", "namesLaunchTemplate": True},
+        {"type": "Desired", "member": "LaunchTemplate", "namesLaunchTemplate": True, "appliedTo": "GroupName"}]))
+    assert r.entry_for("svc:CreateGroup", ["svc"], {"svc": m})["roles"] == [
+        {"member": "LaunchTemplate", "passedTo": "svc", "launchTemplate": TEMPLATE_KEYS},
+        {"member": "Policy.Overrides[].LaunchTemplateSpecification", "passedTo": "svc", "launchTemplate": TEMPLATE_KEYS},
+        {"member": "ServiceLinkedRoleARN", "passedTo": "svc"}]
+    assert r.entry_for("svc:StartRefresh", ["svc"], {"svc": m})["roles"] == [
+        {"member": "Desired.LaunchTemplate", "passedTo": "svc",
+         "launchTemplate": {**TEMPLATE_KEYS, "appliedTo": "GroupName"}}]
+
+
+@pytest.mark.parametrize("entry, message", [
+    ({"operation": "CreateGroup", "member": "ServiceLinkedRoleARN", "namesLaunchTemplate": True}, "is not the structure"),
+    ({"type": "Desired", "member": "LaunchTemplate", "namesLaunchTemplate": True, "appliedTo": "Missing"},
+     "no string member of the request"),
+])
+def test_a_launch_template_that_is_no_structure_or_applied_to_no_member_fails(corrections, tmp_path, entry, message):
+    m = template_model()
+    corrections.setattr(r, "load_models", lambda data, clients: {"svc": m})
+    role_document(corrections, tmp_path, template_source([entry]))
+    operation = "svc:StartRefresh" if entry.get("type") == "Desired" else "svc:CreateGroup"
+    with pytest.raises(ValueError, match=message):
+        r.entry_for(operation, ["svc"], {"svc": m})
+
+
+def test_an_instance_member_names_nothing_beside_the_profile_it_yields_to_and_a_default_role_is_excepted(corrections,
+                                                                                                        tmp_path):
+    m = template_model()
+    corrections.setattr(r, "load_models", lambda data, clients: {"svc": m})
+    role_document(corrections, tmp_path, template_source([
+        {"operation": "CreateConfiguration", "member": "IamInstanceProfile", "namesInstanceProfile": True},
+        {"operation": "CreateConfiguration", "member": "InstanceId", "namesInstance": True,
+         "unless": ["IamInstanceProfile"]},
+        {"operation": "CreateGroup", "member": "ServiceLinkedRoleARN", "trustedBy": ["svc.amazonaws.com"],
+         "exceptRoles": ["DefaultRole"]}]))
+    assert r.entry_for("svc:CreateConfiguration", ["svc"], {"svc": m})["roles"] == [
+        {"member": "IamInstanceProfile", "passedTo": "svc", "instanceProfile": True},
+        {"member": "InstanceId", "passedTo": "svc", "instance": True, "unless": ["IamInstanceProfile"]}]
+    assert {"member": "ServiceLinkedRoleARN", "passedTo": "svc", "exceptRoles": ["DefaultRole"]} in r.entry_for(
+        "svc:CreateGroup", ["svc"], {"svc": m})["roles"]
+
+
+def test_the_members_a_role_is_read_beside_go_by_their_names_on_the_wire(corrections, tmp_path):
+    m = template_model()
+    m["shapes"]["ConfigurationIn"]["members"]["IamInstanceProfile"]["locationName"] = "Profile"
+    m["shapes"]["RefreshIn"]["members"]["GroupName"]["locationName"] = "Group"
+    corrections.setattr(r, "load_models", lambda data, clients: {"svc": m})
+    role_document(corrections, tmp_path, template_source([
+        {"operation": "CreateConfiguration", "member": "InstanceId", "namesInstance": True,
+         "unless": ["IamInstanceProfile"]},
+        {"type": "Desired", "member": "LaunchTemplate", "namesLaunchTemplate": True, "appliedTo": "GroupName"}]))
+    assert r.entry_for("svc:CreateConfiguration", ["svc"], {"svc": m})["roles"] == [
+        {"member": "InstanceId", "passedTo": "svc", "instance": True, "unless": ["Profile"]}]
+    assert r.entry_for("svc:StartRefresh", ["svc"], {"svc": m})["roles"] == [
+        {"member": "Desired.LaunchTemplate", "passedTo": "svc", "launchTemplate": {**TEMPLATE_KEYS, "appliedTo": "Group"}}]
+
+
+def test_a_member_s_default_role_is_passed_unless_another_member_holds_a_value_read_from_the_resource_on_an_update(
+        corrections, tmp_path):
+    # CloudFormation's StackSets: "Even when you don't specify the AdministrationRoleARN parameter, ... must have
+    # iam:PassRole permission for the AWSCloudFormationStackSetAdministrationRole role", but not with service-managed
+    # permissions, and an update goes by the StackSet's own.
+    m = model({"CreateSet": "CreateIn", "UpdateSet": "UpdateIn"}, {
+        "CreateIn": structure(AdminRoleArn="String", Model="String", Nested="Nested"),
+        "UpdateIn": structure(AdminRoleArn="String", Model="String", SetName="String"),
+        "Nested": structure(Inner="String")}, protocol="query")
+    m["shapes"]["CreateIn"]["members"]["Model"]["locationName"] = "PermissionModel"
+    corrections.setattr(r, "load_models", lambda data, clients: {"svc": m})
+    default = {"member": "AdminRoleArn", "namesRole": True, "absentRole": "DefaultAdmin",
+               "absentUnless": {"Model": ["SERVICE"]}}
+    role_document(corrections, tmp_path, {"members": [
+        {"operation": "CreateSet", **default}, {"operation": "UpdateSet", **default, "heldBy": "SetName"}]})
+    assert r.entry_for("svc:CreateSet", ["svc"], {"svc": m})["roles"] == [
+        {"member": "AdminRoleArn", "passedTo": "svc",
+         "default": {"role": "DefaultAdmin", "unlessHolds": {"PermissionModel": ["SERVICE"]}}}]
+    # An update reads the value from the resource, by the name its API gives the member.
+    assert r.entry_for("svc:UpdateSet", ["svc"], {"svc": m})["roles"] == [
+        {"member": "AdminRoleArn", "passedTo": "svc", "heldBy": "SetName",
+         "default": {"role": "DefaultAdmin", "unlessHolds": {"Model": ["SERVICE"]}}}]
+    # Only a string member of the request itself is read beside it.
+    for changed in ({"absentUnless": {"Nested": ["SERVICE"]}}, {"absentUnless": {"Missing": ["SERVICE"]}}):
+        role_document(corrections, tmp_path, {"members": [{"operation": "CreateSet", **default, **changed}]})
+        with pytest.raises(ValueError, match="only string members of the request itself"):
+            r.entry_for("svc:CreateSet", ["svc"], {"svc": m})
+
+
+def test_operations_a_source_says_check_pass_role_are_listed_with_its_members_service(corrections, tmp_path):
+    # The guide's sentence lists an operation the reference does not, and a service it does not for another.
+    role_document(corrections, tmp_path, template_source(
+        [{"operation": "CreateGroup", "member": "LaunchTemplate", "namesLaunchTemplate": True,
+          "passedToService": ["ec2.amazonaws.com"]}],
+        [{"operations": ["CreateGroup", "StartRefresh"], "reads": "namesLaunchTemplate"}]))
+    upstream = {"svc:CreateGroup": {"passedTo": ["svc"], "clients": ["svc"]},
+                "svc:PutHook": {"passedTo": ["svc"], "clients": ["svc"]}}
+    assert r.checked_operations(upstream) == {
+        "svc:CreateGroup": {"passedTo": ["ec2", "svc"], "clients": ["svc"]},
+        "svc:PutHook": {"passedTo": ["svc"], "clients": ["svc"]},
+        "svc:StartRefresh": {"passedTo": ["ec2"], "clients": ["svc"]}}
+    assert upstream["svc:CreateGroup"]["passedTo"] == ["svc"]
+    role_document(corrections, tmp_path, template_source(
+        [{"operation": "CreateGroup", "member": "LaunchTemplate", "namesLaunchTemplate": True}],
+        [{"operations": ["StartRefresh"], "reads": "namesLaunchTemplate"}]))
+    with pytest.raises(ValueError, match="gives those members no service"):
+        r.checked_operations(upstream)
+
+
+def test_a_query_map_a_key_step_cannot_match_is_not_read_by_its_key():
+    # A flattened map, or one naming its key otherwise, is sent in pairs PassedRoles does not match by the key.
+    for spec in ({"flattened": True}, {"key": {"shape": "String", "locationName": "Name"}}):
+        m = model({"Op": "In"}, {"In": structure(Attributes="Map"),
+                                 "Map": {"type": "map", "key": {"shape": "String"}, "value": {"shape": "String"},
+                                         **spec}}, protocol="query")
+        with pytest.raises(ValueError, match="its vendored role source"):
+            r.role_members(m, "Op", vendored={("In", "Attributes"): ("RoleArn",)})
 
 
 def role_document(corrections, tmp_path, document):
@@ -461,33 +819,59 @@ def test_a_pipeline_configuration_naming_a_service_the_reference_does_not_or_one
         "svc:CreatePipeline: its pipeline configuration's extensionRoles are not member paths"]
 
 
-def test_several_services_need_a_member_service(corrections):
-    with pytest.raises(ValueError, match="MEMBER_SERVICES"):
+def test_several_services_need_a_vendored_role_source_saying_which(corrections, tmp_path):
+    with pytest.raises(ValueError, match="ROLE_SOURCES"):
         r.entry_for("svc:CreateThing", ["svc", "other"], SIMPLE)
-    corrections.setattr(r, "MEMBER_SERVICES", {"svc:*": {"*": "other"}})
-    assert {role["passedTo"] for role in r.entry_for("svc:CreateThing", ["svc", "other"], SIMPLE)["roles"]} == {"other"}
+    role_source(corrections, tmp_path, [
+        {"operation": "CreateThing", "member": "RoleArn", "rolePage": "role", "trustedBy": ["other.amazonaws.com"]},
+        {"operation": "CreateThing", "member": "Roles", "rolePage": "role", "trustedBy": ["svc.amazonaws.com"]}])
+    assert r.entry_for("svc:CreateThing", ["svc", "other"], SIMPLE)["roles"] == [
+        {"member": "RoleArn", "passedTo": "other"}, {"member": "Roles[]", "passedTo": "svc"}]
 
 
-def test_hand_and_unread_operations_carry_their_reason_and_no_members(corrections):
-    corrections.setattr(r, "BY_HAND", {"svc:CreateThing": "an instance profile's roles"})
-    assert r.entry_for("svc:CreateThing", ["svc"], SIMPLE) == {"passedTo": ["svc"],
-                                                               "byHand": "an instance profile's roles"}
-    corrections.setattr(r, "BY_HAND", {})
+def test_unread_operations_carry_their_reason_and_no_members(corrections):
     corrections.setattr(r, "NOT_READ", {"svc:CreateThing": "no member of the request names a role"})
     assert r.entry_for("svc:CreateThing", ["svc"], SIMPLE)["notRead"] == "no member of the request names a role"
 
 
-def test_an_exclusion_drops_a_member_and_an_extra_one_adds_it(corrections):
-    corrections.setattr(r, "EXCLUDED_MEMBERS", {"svc:*": {"Roles[]": "roles a policy is attached to"}})
-    corrections.setattr(r, "EXTRA_MEMBERS", {"svc:CreateThing": {"RoleArn": (True, "takes a name")}})
-    assert r.entry_for("svc:CreateThing", ["svc"], SIMPLE)["roles"] == [
-        {"member": "RoleArn", "passedTo": "svc", "byName": True}]
+ACTION = {"svc": model({"CreateThing": "In"}, {"In": structure(Action="Action", Caller="Caller"),
+                                               "Action": structure(Roles="RoleList", PolicyArn="String"),
+                                               "Caller": structure(SnsCallerArn="String"),
+                                               "RoleList": {"type": "list", "member": {"shape": "String"}}})}
 
 
-def test_an_extra_member_the_request_does_not_have_fails(corrections):
-    corrections.setattr(r, "EXTRA_MEMBERS", {"svc:CreateThing": {"Missing.RoleArn": (False, "a typo")}})
-    with pytest.raises(ValueError, match="does not have"):
-        r.entry_for("svc:CreateThing", ["svc"], SIMPLE)
+def test_a_vendored_source_drops_a_member_naming_no_passed_role_and_adds_one_the_rule_does_not_read(corrections,
+                                                                                                    tmp_path):
+    # Budgets' "A list of roles to be attached", the roles its policy is attached to, and Cognito's SMS caller.
+    role_source(corrections, tmp_path, [
+        {"type": "Action", "member": "Roles", "passesNone": True},
+        {"type": "Caller", "member": "SnsCallerArn", "namesRole": True}])
+    assert r.entry_for("svc:CreateThing", ["svc"], ACTION)["roles"] == [
+        {"member": "Caller.SnsCallerArn", "passedTo": "svc"}]
+    covered = {"svc:CreateThing": {"passedTo": ["svc"], "clients": ["svc"]}}
+    corrections.setattr(r, "load_models", lambda data, clients: ACTION)
+    assert r._unmatched_corrections(covered, {"svc": ["svc"]}, tmp_path) == []
+
+
+def test_a_vendored_key_of_the_requests_own_map_is_read_for_its_operation_alone(corrections, tmp_path):
+    # Service Catalog's UpdateProvisionedProductProperties: "The LAUNCH_ROLE key accepts role ARNs".
+    models = {"svc": model({"CreateThing": "In", "UpdateThing": "In"}, DEFINITION["shapes"])}
+    role_source(corrections, tmp_path, [
+        {"operation": "CreateThing", "member": "Definition", "key": "AssumeRole", "namesRole": True}])
+    assert r.entry_for("svc:CreateThing", ["svc"], models)["roles"] == [
+        {"member": "Definition{AssumeRole}", "passedTo": "svc"}]
+    with pytest.raises(ValueError, match="no request member names a role"):
+        r.entry_for("svc:UpdateThing", ["svc"], models)
+
+
+def test_a_vendored_role_member_the_request_does_not_have_is_reported(corrections, tmp_path):
+    corrections.setattr(r, "load_models", lambda data, clients: ACTION)
+    covered = {"svc:CreateThing": {"passedTo": ["svc"], "clients": ["svc"]}}
+    role_source(corrections, tmp_path, [{"type": "Caller", "member": "EumsCallerArn", "namesRole": True},
+                                        {"type": "Gone", "member": "Roles", "passesNone": True}])
+    assert r._unmatched_corrections(covered, {"svc": ["svc"]}, tmp_path) == [
+        "ROLE_SOURCES gives svc's Caller.EumsCallerArn, which no operation there reads a role from",
+        "ROLE_SOURCES gives svc's Gone.Roles, which no operation there reads a role from"]
 
 
 def test_an_operation_naming_no_role_must_say_why(corrections):
@@ -541,17 +925,54 @@ def test_a_correction_naming_an_operation_the_reference_does_not_list_fails(corr
         r.build([reference("svc", {"CreateThing": ["svc"]})], "test", tmp_path, "botocore test")
 
 
-def test_an_exclusion_no_operation_has_fails(corrections, tmp_path):
+def test_a_vendored_exclusion_no_operation_has_fails(corrections, tmp_path):
     write_models(tmp_path, SIMPLE)
-    corrections.setattr(r, "EXCLUDED_MEMBERS", {"svc:*": {"Missing": "no longer there"}})
-    with pytest.raises(ValueError, match="no operation there has"):
+    role_source(corrections, tmp_path, [{"operation": "CreateThing", "member": "Missing", "passesNone": True}])
+    with pytest.raises(ValueError, match="no operation there reads a role from"):
         r.build([reference("svc", {"CreateThing": ["svc"]})], "test", tmp_path, "botocore test")
+
+
+def signed(m: dict, name: str) -> dict:
+    return {**m, "metadata": {**m["metadata"], "signingName": name}}
+
+
+SIBLINGS = {"svc": signed(model({"CreateThing": "In"}, {"In": structure(Name="String")}), "svc"),
+            "svcnext": signed(model({"CreateThing": "In", "Other": "In"},
+                                    {"In": structure(Config="Config"), "Config": structure(KeyRoleArn="String")}),
+                              "svc"),
+            "unrelated": signed(model({"CreateThing": "In"}, {"In": structure(RoleArn="String")}), "elsewhere")}
+
+
+def test_a_namespace_is_also_read_from_a_client_signing_as_its_listed_one(corrections, tmp_path):
+    # OpenSearch's AssociatePackage: the reference lists the es client, whose request names no role, while the
+    # opensearch client, which signs as es too, names the role its AssociationConfiguration passes.
+    write_models(tmp_path, SIBLINGS)
+    r._client_operations.cache_clear()
+    document = r.build([reference("svc", {"CreateThing": ["svc"]})], "test", tmp_path, "botocore test")
+    assert document["namespaces"] == {"svc": ["svc", "svcnext"]}
+    assert document["operations"]["svc:CreateThing"]["roles"] == [{"member": "Config.KeyRoleArn", "passedTo": "svc"}]
+    assert r.derive(document, tmp_path) == []
+    # A file read from the listed client alone leaves out the one signing as it.
+    document["namespaces"]["svc"] = ["svc"]
+    assert r.derive(document, tmp_path)[0] == ("svc is read from ['svc'], but ['svcnext'] signs as one of them and "
+                                               "models one of its operations; regenerate it")
+
+
+def test_a_client_signing_by_its_endpoint_prefix_alone_is_a_sibling_too(tmp_path):
+    prefixed = model({"CreateThing": "In"}, {"In": structure(Name="String")})
+    prefixed["metadata"]["endpointPrefix"] = "svc"
+    write_models(tmp_path, {"svc": signed(model({"CreateThing": "In"}, {"In": structure(Name="String")}), "svc"),
+                            "prefixed": prefixed})
+    r._client_operations.cache_clear()
+    assert r.signing_siblings(tmp_path, ["svc"], ["CreateThing"]) == {"prefixed"}
+    # One modelling none of the namespace's operations is not.
+    assert r.signing_siblings(tmp_path, ["svc"], ["Other"]) == set()
 
 
 def good_document() -> dict:
     return {"namespaces": {"svc": ["svc"]}, "operations": {
         "svc:A": {"passedTo": ["svc"], "roles": [{"member": "Rule.Actions[].RoleArn", "passedTo": "svc"}]},
-        "svc:B": {"passedTo": ["svc"], "byHand": "an instance profile's roles"},
+        "svc:B": {"passedTo": ["svc"], "roles": [{"member": "RoleArn", "passedTo": "svc"}]},
         "svc:C": {"passedTo": [], "notRead": "no member of the request names a role"}}}
 
 
@@ -560,11 +981,38 @@ def test_a_well_formed_document_validates():
 
 
 @pytest.mark.parametrize("change, problem", [
-    (lambda d: d["operations"]["svc:A"].update(byHand="x"), "exactly one"),
+    (lambda d: d["operations"]["svc:A"].update(notRead="x"), "exactly one"),
+    (lambda d: d["operations"]["svc:C"].pop("notRead"), "exactly one"),
+    # A member of a structure the request holds is read beside that structure's members as a member of its own, and a
+    # resource is named by the request itself.
+    (lambda d: d["operations"]["svc:A"]["roles"][0].update(member="Rule.Actions[]", when={"Name": ["a"]}),
+     "unknown field"),
+    (lambda d: d["operations"]["svc:A"]["roles"][0].update(when={"Name": ["a"]}, heldBy="Id"), "unknown field"),
     (lambda d: d["operations"]["svc:A"]["roles"][0].update(member="Rule..RoleArn"), "no member path"),
     (lambda d: d["operations"]["svc:A"]["roles"][0].update(passedTo="other"), "does not name"),
     (lambda d: d["operations"]["svc:A"]["roles"][0].pop("passedTo"), "goes to no service"),
     (lambda d: d["operations"]["svc:A"]["roles"][0].update(byName=False), "unknown field"),
+    (lambda d: d["operations"]["svc:A"]["roles"][0].update(instanceProfile=True, taskDefinition=True), "unknown field"),
+    (lambda d: d["operations"]["svc:A"]["roles"][0].update(when={"Name": ["b", "a"]}), "unknown field"),
+    (lambda d: d["operations"]["svc:A"]["roles"][0].update(default={"role": "r"}), "unknown field"),
+    (lambda d: d["operations"]["svc:A"]["roles"][0].update(default={"role": "a role", "unlessHolds": {"M": ["v"]}}),
+     "unknown field"),
+    (lambda d: d["operations"]["svc:A"]["roles"][0].update(
+        default={"role": "r", "unlessHolds": {"M": ["v"]}, "heldBy": "a.b"}), "unknown field"),
+    (lambda d: d["operations"]["svc:A"]["roles"][0].update(
+        default={"role": "r", "unlessHolds": {"M": ["v"]}, "other": True}), "unknown field"),
+    (lambda d: d["operations"]["svc:A"]["roles"][0].update(when={}), "unknown field"),
+    (lambda d: d["operations"]["svc:A"]["roles"][0].update(heldBy="Id"), "unknown field"),
+    (lambda d: d["operations"]["svc:A"]["roles"][0].update(when={"Type": ["LAUNCH"]}, heldBy="a.b"), "unknown field"),
+    (lambda d: d["operations"]["svc:A"]["roles"][0].update(when={"Type": ["LAUNCH"]}, heldBy=1), "unknown field"),
+    (lambda d: d["operations"]["svc:A"]["roles"][0].update(document={"Role Arn": False}), "unknown field"),
+    (lambda d: d["operations"]["svc:A"]["roles"][0].update(document={"RoleArn": "no"}), "unknown field"),
+    (lambda d: d["operations"]["svc:A"]["roles"][0].update(instance=True, instanceProfile=True), "unknown field"),
+    (lambda d: d["operations"]["svc:A"]["roles"][0].update(unless=["b", "a"]), "unknown field"),
+    (lambda d: d["operations"]["svc:A"]["roles"][0].update(exceptRoles=[]), "unknown field"),
+    (lambda d: d["operations"]["svc:A"]["roles"][0].update(launchTemplate={"id": "LaunchTemplateId"}), "unknown field"),
+    (lambda d: d["operations"]["svc:A"]["roles"][0].update(
+        launchTemplate={**TEMPLATE_KEYS, "group": "GroupName"}), "unknown field"),
     (lambda d: d["operations"].update({"other:D": {"passedTo": [], "notRead": "x"}}), "namespace the file reads"),
 ])
 def test_a_malformed_document_is_rejected(change, problem):
@@ -600,7 +1048,43 @@ def test_the_vendored_file_is_well_formed():
         {"member": "Configuration.ExecutionRole", "passedTo": "athena"}]
     assert document["operations"]["budgets:CreateBudgetAction"]["roles"] == [
         {"member": "ExecutionRoleArn", "passedTo": "budgets"}]
-    assert document["operations"]["ec2:RunInstances"].get("byHand")
+    # "Use an instance profile to pass an IAM role to an EC2 instance": the profile's ARN and name, by EC2's names.
+    assert document["operations"]["ec2:RunInstances"]["roles"] == [
+        {"member": "IamInstanceProfile.Arn", "passedTo": "ec2", "instanceProfile": True},
+        {"member": "IamInstanceProfile.Name", "passedTo": "ec2", "instanceProfile": True}]
+    # An option setting's Value names a role where its Name is IAM_ROLE_ARN, by the SQL Server Audit page's table.
+    assert document["operations"]["rds:ModifyOptionGroup"]["roles"] == [
+        {"member": "OptionsToInclude[OptionConfiguration].OptionSettings[OptionSetting].Value", "passedTo": "rds",
+         "when": {"Name": ["IAM_ROLE_ARN"]}}]
+    assert not any("byHand" in entry for entry in document["operations"].values())
+    # Auto Scaling's guide names StartInstanceRefresh among the calls checking iam:PassRole for a launch template's
+    # instance profile, which the reference does not list; a refresh's desired template is applied to its group.
+    assert document["operations"]["autoscaling:StartInstanceRefresh"]["roles"][0] == {
+        "member": "DesiredConfiguration.LaunchTemplate", "passedTo": "ec2",
+        "launchTemplate": {**TEMPLATE_KEYS, "appliedTo": "AutoScalingGroupName"}}
+    assert {"member": "ServiceLinkedRoleARN", "passedTo": "autoscaling", "exceptRoles": ["AWSServiceRoleForAutoScaling"]} \
+        in document["operations"]["autoscaling:UpdateAutoScalingGroup"]["roles"]
+    assert {"member": "InstanceId", "passedTo": "ec2", "instance": True, "unless": ["IamInstanceProfile"]} in document[
+        "operations"]["autoscaling:CreateLaunchConfiguration"]["roles"]
+    # A launch constraint's parameters document names its launch role by ARN or by name, by the type a create names
+    # or, for an update, the constraint's own.
+    assert document["operations"]["servicecatalog:CreateConstraint"]["roles"] == [
+        {"member": "Parameters", "passedTo": "servicecatalog", "when": {"Type": ["LAUNCH"]},
+         "document": {"LocalRoleName": True, "RoleArn": False}}]
+    assert document["operations"]["servicecatalog:UpdateConstraint"]["roles"] == [
+        {"member": "Parameters", "passedTo": "servicecatalog", "when": {"Type": ["LAUNCH"]}, "heldBy": "Id",
+         "document": {"LocalRoleName": True, "RoleArn": False}}]
+    # SNS names a delivery status role as one key of its attributes map, or as the value beside the attribute's name.
+    assert {"member": "Attributes{SQSFailureFeedbackRoleArn}", "passedTo": "sns"} in document["operations"][
+        "sns:CreateTopic"]["roles"]
+    assert document["operations"]["sns:SetSubscriptionAttributes"]["roles"] == [
+        {"member": "AttributeValue", "passedTo": "sns", "when": {"AttributeName": ["SubscriptionRoleArn"]}}]
+    # An EKS access entry's principal is passed for the node types alone.
+    assert document["operations"]["eks:CreateAccessEntry"]["roles"] == [
+        {"member": "principalArn", "passedTo": "ec2", "when": {"type": ["EC2_LINUX", "EC2_WINDOWS"]}}]
+    # A task's definition passes its roles to the service they trust.
+    assert {"member": "taskDefinition", "passedTo": "ecs-tasks", "taskDefinition": True} in document["operations"][
+        "ecs:RunTask"]["roles"]
     # A dataset integration's role goes to the service its trust policy names; a pipeline's are read from its
     # configuration.
     assert document["operations"]["observabilityadmin:CreateDatasetIntegration"]["roles"] == [

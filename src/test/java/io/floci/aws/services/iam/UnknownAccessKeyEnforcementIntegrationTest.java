@@ -138,7 +138,8 @@ class UnknownAccessKeyEnforcementIntegrationTest {
     }
 
     @ParameterizedTest
-    @ValueSource(strings = {"InitiateAuth", "SignUp", "ForgotPassword", "ConfirmSignUp", "GetUser"})
+    @ValueSource(strings = {"InitiateAuth", "SignUp", "ForgotPassword", "ConfirmSignUp", "GetUser", "ListUserSessions",
+            "RevokeUserSession"})
     void anUnsignedCognitoFlowAwsServesWithoutCredentialsIsNotRefused(String operation) {
         // AWS marks these noAuth: the user has no AWS credentials yet, which is the point of them.
         // They must reach the service and fail on their own merits, not on a missing signature.

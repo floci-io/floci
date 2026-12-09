@@ -4,8 +4,6 @@ import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.PaginatedResult;
 import io.floci.aws.core.common.RegionResolver;
-import io.floci.aws.core.storage.HybridStorage;
-import io.floci.aws.core.storage.InMemoryStorage;
 import io.floci.aws.services.lambda.LambdaService;
 import io.floci.aws.services.lambda.model.InvocationType;
 import io.floci.aws.services.lambda.model.LambdaFunction;
@@ -20,6 +18,8 @@ import io.floci.aws.services.s3.model.ObjectAttributeName;
 import io.floci.aws.services.s3.model.PutObjectOptions;
 import io.floci.aws.services.s3.model.S3Object;
 import io.floci.aws.services.s3.model.WebsiteConfiguration;
+import io.floci.core.storage.HybridStorage;
+import io.floci.core.storage.InMemoryStorage;
 import org.junit.jupiter.api.Assumptions;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -599,8 +599,8 @@ class S3ServiceTest {
                 "application/octet-stream", null);
 
         S3Object latest = objectStore.get("versioned-leak-bucket/big.bin").orElseThrow();
-        S3Object versioned = objectStore.get("versioned-leak-bucket/big.bin#v#" + put.getVersionId())
-                .orElseThrow();
+        S3Object versioned = objectStore.get(
+                S3Service.versionedKey("versioned-leak-bucket", "big.bin", put.getVersionId())).orElseThrow();
         assertNull(latest.getData(),
                 "Latest S3Object cached in objectStore must not retain byte[] after disk persistence");
         assertNull(versioned.getData(),

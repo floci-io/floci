@@ -14,8 +14,6 @@ import io.floci.aws.core.resource.ExplorerResource;
 import io.floci.aws.core.resource.ResourceProvider;
 import io.floci.aws.core.resource.SupportedResourceType;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
-import io.floci.aws.core.storage.InMemoryStorage;
-import io.floci.aws.core.storage.StorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
 import io.floci.aws.core.storage.WriteProfile;
 import io.floci.aws.services.cloudwatch.logs.filter.FilterPattern;
@@ -26,6 +24,8 @@ import io.floci.aws.services.cloudwatch.logs.model.LogStream;
 import io.floci.aws.services.cloudwatch.logs.model.MetricFilter;
 import io.floci.aws.services.cloudwatch.logs.model.ResourcePolicy;
 import io.floci.aws.services.cloudwatch.logs.model.SubscriptionFilter;
+import io.floci.core.storage.InMemoryStorage;
+import io.floci.core.storage.StorageBackend;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.enterprise.event.Event;
 import jakarta.inject.Inject;
@@ -403,7 +403,8 @@ public class CloudWatchLogsService implements ResourceProvider, Resettable {
                 token -> invalidNextToken());
     }
 
-    private static void validateLogGroupClass(String logGroupClass) {
+    /** Refuses a log group class outside the model's enum, as {@code CreateLogGroup} does; null is the default. */
+    public static void validateLogGroupClass(String logGroupClass) {
         if (logGroupClass != null && !LOG_GROUP_CLASSES.contains(logGroupClass)) {
             throw SmithyValidationErrors.exception("InvalidParameterException",
                     "Value '" + logGroupClass + "' at 'logGroupClass' failed to satisfy constraint: "
@@ -1006,6 +1007,13 @@ public class CloudWatchLogsService implements ResourceProvider, Resettable {
                                                     Long startTime, Long endTime,
                                                     String filterPattern, int limit,
                                                     String nextToken, String region) {
+        return filterLogEvents(groupName, streamNames, null, startTime, endTime, filterPattern, limit, nextToken, region);
+    }
+
+    public FilteredLogEventsResult filterLogEvents(String groupName, List<String> streamNames,
+                                                    String streamNamePrefix, Long startTime, Long endTime,
+                                                    String filterPattern, int limit,
+                                                    String nextToken, String region) {
         requireNamedLogGroup(region, groupName);
 
         int maxEvents = Math.min(limit > 0 ? limit : Integer.MAX_VALUE,
@@ -1030,6 +1038,9 @@ public class CloudWatchLogsService implements ResourceProvider, Resettable {
             }
             String streamName = streamNameFromEventKey(key, groupPrefix);
             if (!requested.isEmpty() && !requested.contains(streamName)) {
+                continue;
+            }
+            if (streamNamePrefix != null && !streamName.startsWith(streamNamePrefix)) {
                 continue;
             }
             eventStore.get(key).ifPresent(e -> all.add(new FilteredEvent(streamName, e)));

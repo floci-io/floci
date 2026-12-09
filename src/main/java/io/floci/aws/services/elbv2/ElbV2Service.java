@@ -14,7 +14,6 @@ import io.floci.aws.core.resource.ExplorerResource;
 import io.floci.aws.core.resource.ResourceProvider;
 import io.floci.aws.core.resource.SupportedResourceType;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
-import io.floci.aws.core.storage.StorageBackedMap;
 import io.floci.aws.core.storage.StorageFactory;
 import io.floci.aws.services.acm.AcmCertificateReferenceProvider.CertificateReference;
 import io.floci.aws.services.ec2.Ec2Service;
@@ -23,6 +22,7 @@ import io.floci.aws.services.ec2.VpcDependencyProvider;
 import io.floci.aws.services.ec2.model.Subnet;
 import io.floci.aws.services.elbv2.model.*;
 import io.floci.aws.services.iam.ServerCertificateReferenceProvider;
+import io.floci.core.storage.StorageBackedMap;
 import jakarta.annotation.PostConstruct;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
@@ -87,6 +87,9 @@ public class ElbV2Service implements ResourceProvider, ServerCertificateReferenc
      */
     @Inject
     CertificateReferenceResolver certificateResolver;
+
+    @Inject
+    ElbV2AccessLogs accessLogs;
 
     /** Null for the unit tests that wire this service without load balancer addresses in the VPC. */
     private final ElbV2LoadBalancerAddresses addresses;
@@ -547,9 +550,42 @@ public class ElbV2Service implements ResourceProvider, ServerCertificateReferenc
     public void modifyLoadBalancerAttributes(String region, String arn, Map<String, String> newAttrs) {
         LoadBalancer lb = requireLoadBalancer(region, arn);
         requireValidAttributeValue(newAttrs, ElbV2ForwardedHeaders.XFF_MODE_ATTRIBUTE, ElbV2ForwardedHeaders.XFF_MODES);
-        requireValidAttributeValue(newAttrs, ElbV2ForwardedHeaders.XFF_CLIENT_PORT_ATTRIBUTE, Set.of("true", "false"));
+        requireBooleanAttribute(newAttrs, ElbV2ForwardedHeaders.XFF_CLIENT_PORT_ATTRIBUTE);
+        requireBooleanAttribute(newAttrs, ElbV2AccessLogs.ENABLED_ATTRIBUTE);
+        requireDeliverableAccessLogs(region, lb, newAttrs);
         lb.getAttributes().putAll(newAttrs);
         persistRegion(loadBalancers, region);
+    }
+
+    /**
+     * A change to a load balancer's access logs that leaves them on is refused when it names no bucket or a prefix in
+     * the {@code AWSLogs} folder, or, with delivery on, unless Elastic Load Balancing could deliver them, which it
+     * checks by writing its test file to the bucket; the attributes then stay as they were.
+     */
+    private void requireDeliverableAccessLogs(String region, LoadBalancer lb, Map<String, String> newAttrs) {
+        Map<String, String> defaults = ElbV2DefaultAttributes.forLoadBalancer(lb);
+        if (!defaults.containsKey(ElbV2AccessLogs.ENABLED_ATTRIBUTE)
+                || newAttrs.keySet().stream().noneMatch(ElbV2AccessLogs.ATTRIBUTES::contains)) {
+            return;
+        }
+        Map<String, String> after = ElbV2DefaultAttributes.merge(defaults, lb.getAttributes());
+        after.putAll(newAttrs);
+        ElbV2AccessLogs.requireValid(after);
+        if (!config.services().elbv2().accessLogsEnabled()) {
+            return;
+        }
+        String arn = lb.getLoadBalancerArn();
+        ElbV2AccessLogs.logOf(AwsArnUtils.parse(arn).accountId(), region, arn, after)
+                .ifPresent(accessLogs::requireDeliverable);
+    }
+
+    // As Elastic Load Balancing words its refusal of a value other than true or false for a switch attribute.
+    private static void requireBooleanAttribute(Map<String, String> attributes, String key) {
+        String value = attributes.get(key);
+        if (value != null && !"true".equals(value) && !"false".equals(value)) {
+            throw new AwsException("ValidationError",
+                    "The value of '" + key + "' must be 'true' or 'false', but was '" + value + "'", 400);
+        }
     }
 
     private static void requireValidAttributeValue(Map<String, String> attributes, String key, Set<String> allowed) {

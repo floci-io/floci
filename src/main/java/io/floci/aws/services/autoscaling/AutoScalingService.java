@@ -7,7 +7,6 @@ import io.floci.aws.core.common.Pagination;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.SmithyValidationErrors;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
-import io.floci.aws.core.storage.StorageBackedMap;
 import io.floci.aws.core.storage.StorageFactory;
 import io.floci.aws.services.autoscaling.model.*;
 import io.floci.aws.services.ec2.Ec2Service;
@@ -21,6 +20,7 @@ import io.floci.aws.services.elb.ElbClassicService;
 import io.floci.aws.services.elbv2.ElbV2Service;
 import io.floci.aws.services.elbv2.model.TargetDescription;
 import io.floci.aws.services.iam.PassedRoleLookup;
+import io.floci.core.storage.StorageBackedMap;
 import jakarta.annotation.PostConstruct;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
@@ -264,7 +264,7 @@ public class AutoScalingService implements PassedRoleLookup {
         lc.setLaunchConfigurationName(name);
         lc.setLaunchConfigurationArn(
                 AwsArnUtils.Arn.of("autoscaling", region, regionResolver.getAccountId(),
-                        "launchConfiguration:" + name).toString());
+                        "launchConfiguration:" + UUID.randomUUID() + ":launchConfigurationName/" + name).toString());
         lc.setImageId(imageId);
         lc.setInstanceType(instanceType);
         lc.setKeyName(keyName);
@@ -454,7 +454,7 @@ public class AutoScalingService implements PassedRoleLookup {
         AutoScalingGroup asg = new AutoScalingGroup();
         asg.setAutoScalingGroupName(name);
         asg.setAutoScalingGroupArn(AwsArnUtils.Arn.of("autoscaling", region, regionResolver.getAccountId(),
-                "autoScalingGroup:" + name).toString());
+                "autoScalingGroup:" + UUID.randomUUID() + ":autoScalingGroupName/" + name).toString());
         asg.setMinSize(minSize);
         asg.setMaxSize(maxSize);
         asg.setDesiredCapacity(desiredCapacity);

@@ -193,7 +193,7 @@ public class OpenSearchVpcEndpointService {
     /** The address a client reaches the endpoint's domain at, which in Floci is the domain's own. */
     public Optional<String> endpointAddress(OpenSearchVpcEndpoint endpoint) {
         return domains.findDomainByArn(endpoint.getDomainArn())
-                .map(Domain::getEndpoint)
+                .map(domains::clientEndpoint)
                 .filter(address -> !address.isEmpty());
     }
 

@@ -28,8 +28,10 @@ import com.github.dockerjava.api.model.HostConfig;
 import com.github.dockerjava.api.model.Info;
 import com.github.dockerjava.api.model.Network;
 import com.github.dockerjava.api.model.NetworkSettings;
+import com.github.dockerjava.api.model.Statistics;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.ContainerTeardown;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.docker.ContainerBuilder;
 import io.floci.aws.core.common.docker.ContainerExecStubs;
 import io.floci.aws.core.common.docker.ContainerLifecycleManager;
@@ -66,6 +68,7 @@ import java.io.InputStream;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Duration;
+import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.HashMap;
@@ -123,6 +126,8 @@ class EmrClusterStorageTest {
     private static final String IMAGE = "public.ecr.aws/emr-serverless/hive/emr-7.5.0:latest";
     private static final String HOST = "ip-10-0-0-1.ec2.internal";
     private static final String READY = "test -f /tmp/floci-hdfs-ready";
+    // Where a node's daemons listen, as its script reads it once written.
+    private static final String BIND = "$(cat /tmp/floci-hdfs-bind)";
     private static final BooleanSupplier NOT_STOPPED = () -> false;
     private static final String CORE_HOST = "ip-10-1-0-1.ec2.internal";
     private static final String TASK_HOST = "ip-10-2-0-1.ec2.internal";
@@ -847,6 +852,140 @@ class EmrClusterStorageTest {
     }
 
     @Test
+    void aWaitForTheNodesGoneEndsOnceTheNodesAResizeNoLongerWantsHaveGone() throws InterruptedException {
+        List<Runnable> queued = new ArrayList<>();
+        EmrClusterStorage queuing = queuingDecommissions(queued, Duration.ofMillis(10));
+        nodesStart(coreName, taskName);
+        queuing.hdfs("j-1", "123456789012", "us-east-1", HOST, IMAGE, "floci-network", null, () -> TWO_NODES,
+                NOT_STOPPED);
+        runningNodes(node(coreName, "running", IMAGE, CORE_HOST, true),
+                node(taskName, "running", IMAGE, TASK_HOST, false));
+        ContainerExecStubs.completeEveryExec(docker, hdfsName, 0L, "", "");
+        clearInvocations(lifecycle);
+        queuing.resize("j-1", () -> CORE_ONLY);
+        Thread waiting = Thread.ofPlatform().daemon().start(() -> queuing.awaitNodesGone("j-1"));
+        // Still waiting while the task node is decommissioned.
+        assertTimeoutPreemptively(Duration.ofSeconds(20), () -> {
+            while (waiting.getState() != Thread.State.TIMED_WAITING) {
+                Thread.onSpinWait();
+            }
+        });
+
+        queued.get(0).run();
+
+        assertTrue(waiting.join(Duration.ofSeconds(20)));
+        verify(lifecycle).removeIfExistsStrict(taskName);
+    }
+
+    @Test
+    void aWaitForTheNodesGoneEndsAtOnceForANodeWantedAgainOrAClusterThatHasEnded() {
+        List<Runnable> queued = new ArrayList<>();
+        EmrClusterStorage queuing = queuingDecommissions(queued);
+        nodesStart(coreName, taskName);
+        queuing.hdfs("j-1", "123456789012", "us-east-1", HOST, IMAGE, "floci-network", null, () -> TWO_NODES,
+                NOT_STOPPED);
+        runningNodes(node(coreName, "running", IMAGE, CORE_HOST, true),
+                node(taskName, "running", IMAGE, TASK_HOST, false));
+        ContainerExecStubs.completeEveryExec(docker, hdfsName, 0L, "", "");
+        queuing.resize("j-1", () -> CORE_ONLY);
+        queuing.resize("j-1", () -> TWO_NODES);
+
+        assertTimeoutPreemptively(Duration.ofSeconds(20), () -> queuing.awaitNodesGone("j-1"));
+
+        queuing.resize("j-1", () -> CORE_ONLY);
+        queuing.remove("j-1");
+
+        assertTimeoutPreemptively(Duration.ofSeconds(20), () -> queuing.awaitNodesGone("j-1"));
+        assertEquals(1, queued.size());
+    }
+
+    @Test
+    void aResizeSaysWhetherTheNodesFollowedIt() {
+        // No step of this process has started the cluster's nodes, as after a restart: there are none to bring.
+        assertTrue(storage.resize("j-1", () -> TWO_NODES));
+        verify(lifecycle, never()).createAndStart(any());
+
+        nodesStart(coreName, taskName);
+        storage.hdfs("j-1", "123456789012", "us-east-1", HOST, IMAGE, "floci-network", null, () -> CORE_ONLY,
+                NOT_STOPPED);
+        runningNodes(node(coreName, "running", IMAGE, CORE_HOST, true));
+        when(lifecycle.createAndStart(any())).thenThrow(new RuntimeException("refused"));
+
+        assertFalse(storage.resize("j-1", () -> TWO_NODES));
+    }
+
+    /**
+     * What the nodes running the NodeManagers use is what Docker counts of each, as docker stats shows it, added up:
+     * its memory less its inactive page cache, under cgroup v2 and v1, and its CPU time over the machine's, times the
+     * machine's CPUs. A node that stopped since it was listed, refused or with an empty sample, is not counted.
+     */
+    @Test
+    void theNodesInUseAddUpWhatDockerCountsOfEachNodeStillRunning() {
+        Map<String, List<Statistics>> samples = Map.of(
+                // 3 GB in use with 1 GB inactive under cgroup v2, and two of the machine's 16 CPUs busy.
+                "node-1", List.of(stats(1_000_000_000L, 100_000_000_000L, "inactive_file", 3, 1),
+                        stats(3_000_000_000L, 116_000_000_000L, "inactive_file", 3, 1)),
+                // 1.5 GB in use with 0.5 GB inactive under cgroup v1, and half a CPU busy.
+                "node-2", List.of(stats(0, 100_000_000_000L, "total_inactive_file", 1.5, 0.5),
+                        stats(500_000_000L, 116_000_000_000L, "total_inactive_file", 1.5, 0.5)),
+                "node-stopped", List.of(stopped()));
+
+        ClusterStorage.NodesInUse inUse = EmrClusterStorage.nodesInUse(
+                List.of("node-1", "node-2", "node-stopped", "node-removed"), samples,
+                Set.of("node-1", "node-2")::contains);
+
+        assertEquals(new ClusterStorage.NodesInUse(2, 3072, 2.5), inUse);
+    }
+
+    /**
+     * A node still running whose second sample, or any, did not come in time leaves what they use unknown rather than
+     * left out of it, and so does a cluster none of whose nodes runs.
+     */
+    @Test
+    void aNodeStillRunningWithTooFewSamplesOrNoNodeLeavesWhatTheyUseUnknown() {
+        Map<String, List<Statistics>> samples = Map.of(
+                "node-1", List.of(stats(1_000_000_000L, 100_000_000_000L, "inactive_file", 3, 1),
+                        stats(3_000_000_000L, 116_000_000_000L, "inactive_file", 3, 1)),
+                "node-2", List.of(stats(0, 100_000_000_000L, "inactive_file", 1, 0)));
+
+        assertNull(EmrClusterStorage.nodesInUse(List.of("node-1", "node-2"), samples, node -> true));
+        assertNull(EmrClusterStorage.nodesInUse(List.of("node-1", "node-silent"), samples, node -> true));
+        assertNull(EmrClusterStorage.nodesInUse(List.of("node-stopped"), Map.of("node-stopped", List.of(stopped())),
+                node -> false));
+    }
+
+    /** The nodes running NodeManagers are the core and task nodes running, and the primary node too where it works. */
+    @Test
+    void theNodesRunningNodeManagersAreTheRunningNodesAndAWorkingPrimary() {
+        runningNodes(node(coreName, "running", IMAGE, CORE_HOST, true),
+                node(taskName, "exited", IMAGE, TASK_HOST, false));
+        when(lifecycle.probeContainer(hdfsName)).thenReturn(ContainerLiveness.RUNNING);
+
+        assertEquals(List.of(coreName, hdfsName), storage.nodeManagerNames("j-1", true));
+        assertEquals(List.of(coreName), storage.nodeManagerNames("j-1", false));
+    }
+
+    // A running container's stats sample, its memory in GB, with what is inactive under the key cgroup counts it as.
+    private static Statistics stats(long cpu, long machine, String inactiveKey, double memoryGb, double inactiveGb) {
+        return statistics(("{\"cpu_stats\":{\"cpu_usage\":{\"total_usage\":%d},\"system_cpu_usage\":%d,"
+                + "\"online_cpus\":16},\"memory_stats\":{\"usage\":%d,\"stats\":{\"%s\":%d}}}")
+                .formatted(cpu, machine, gigabytes(memoryGb), inactiveKey, gigabytes(inactiveGb)));
+    }
+
+    // A stopped container's stats sample, which Docker sends with no CPU or memory.
+    private static Statistics stopped() {
+        return statistics("{\"cpu_stats\":{\"cpu_usage\":{\"total_usage\":0}},\"memory_stats\":{}}");
+    }
+
+    private static long gigabytes(double gigabytes) {
+        return (long) (gigabytes * 1024 * 1024 * 1024);
+    }
+
+    private static Statistics statistics(String json) {
+        return JacksonConfig.jsonMapperBuilder().build().readValue(json, Statistics.class);
+    }
+
+    @Test
     void oneThreadDecommissionsACluster() {
         List<Runnable> queued = new ArrayList<>();
         EmrClusterStorage queuing = queuingDecommissions(queued);
@@ -895,6 +1034,224 @@ class EmrClusterStorageTest {
         order.verify(lifecycle).removeVolume(taskName);
         order.verify(lifecycle).removeIfExistsStrict(hdfsName);
         order.verify(lifecycle).removeNetwork(hdfsName);
+        verify(lifecycle).removeVolume(storage.volumes("j-1").metricsCollector());
+    }
+
+    @Test
+    void whatKeepsAClusterBusyIsReadOnItsReadyPrimaryNode() {
+        when(lifecycle.probeContainer(hdfsName)).thenReturn(ContainerLiveness.RUNNING);
+        List<List<String>> looks = ContainerExecStubs.completeEveryExec(docker, hdfsName, 0L, String.join("\n",
+                "yarn={\"clusterMetrics\":{\"appsSubmitted\":5,\"appsPending\":1,\"appsRunning\":2}}",
+                "hdfs={\"beans\":[{\"name\":\"Hadoop:service=NameNode,name=FSNamesystem\","
+                        + "\"CapacityTotal\":1000,\"CapacityUsed\":150}]}",
+                "now=1767225630", "isbusy=1767225600", ""), "");
+
+        assertEquals(new ClusterStorage.OnClusterWork(3, 0.15, Duration.ofSeconds(30)), storage.onClusterWork("j-1"));
+        String script = looks.getFirst().get(2);
+        assertTrue(script.startsWith("test -f /tmp/floci-hdfs-ready || exit 3; "), script);
+        // Each daemon the node runs, asked where it runs it; one that does not answer fails the look.
+        assertTrue(script.contains("if [ -n \"$FLOCI_YARN_MEMORY_MB\" ]; then yarn=$(curl -sf -m 5 \"http://"), script);
+        assertTrue(script.contains(":8088/ws/v1/cluster/metrics\") || exit 4; fi"), script);
+        assertTrue(script.contains("if [ -z \"$FLOCI_NO_HDFS\" ]; then hdfs=$(curl -sf -m 5 \"http://"), script);
+        assertTrue(script.contains(":9870/jmx?qry=Hadoop:service=NameNode,name=FSNamesystem\") || exit 5; fi"),
+                script);
+        // The isbusy file's time by the node's own clock.
+        assertTrue(script.contains("\"$(date +%s)\" \"$(stat -c %Y /emr/metricscollector/isbusy 2>/dev/null)\""),
+                script);
+    }
+
+    @Test
+    void aPrimaryNodeNotRunningOrNotReadyHasNothingKeepingItsClusterBusy() {
+        when(lifecycle.probeContainer(hdfsName)).thenReturn(ContainerLiveness.NOT_RUNNING);
+        assertEquals(ClusterStorage.OnClusterWork.NONE, storage.onClusterWork("j-1"));
+        verify(docker, never()).execCreateCmd(anyString());
+
+        when(lifecycle.probeContainer(hdfsName)).thenReturn(ContainerLiveness.RUNNING);
+        ContainerExecStubs.completeEveryExec(docker, hdfsName, 3L, "", "");
+        assertEquals(ClusterStorage.OnClusterWork.NONE, storage.onClusterWork("j-1"));
+    }
+
+    /**
+     * What runs on a primary node whose daemons do not answer, or that Docker cannot tell the state of, is not known,
+     * rather than nothing; unless the node stopped while it was asked.
+     */
+    @Test
+    void whatRunsOnANodeThatCannotSayIsNotKnownUnlessTheNodeStopped() {
+        when(lifecycle.probeContainer(hdfsName)).thenReturn(ContainerLiveness.RUNNING);
+        ContainerExecStubs.completeEveryExec(docker, hdfsName, 4L, "", "curl: (7) Failed to connect");
+        IllegalStateException unanswered = assertThrows(IllegalStateException.class,
+                () -> storage.onClusterWork("j-1"));
+        assertTrue(unanswered.getMessage().contains("Failed to connect"), unanswered.getMessage());
+
+        when(lifecycle.probeContainer(hdfsName)).thenReturn(ContainerLiveness.RUNNING, ContainerLiveness.NOT_RUNNING);
+        assertEquals(ClusterStorage.OnClusterWork.NONE, storage.onClusterWork("j-1"));
+
+        when(lifecycle.probeContainer(hdfsName)).thenReturn(ContainerLiveness.UNKNOWN);
+        assertThrows(IllegalStateException.class, () -> storage.onClusterWork("j-1"));
+    }
+
+    @Test
+    void whatYarnAsksOfAClusterIsReadOnItsReadyPrimaryNode() {
+        when(lifecycle.probeContainer(hdfsName)).thenReturn(ContainerLiveness.RUNNING);
+        List<List<String>> reads = ContainerExecStubs.completeEveryExec(docker, hdfsName, 0L, String.join("\n",
+                "yarn={\"clusterMetrics\":{\"appsPending\":1,\"appsRunning\":2,\"containersPending\":3,"
+                        + "\"pendingMB\":6144,\"totalMB\":8192,\"activeNodes\":2}}", ""), "");
+
+        assertEquals(new ClusterStorage.YarnDemand(1, 2, 3, 6144, 8192, 2), storage.yarnDemand("j-1"));
+        String script = reads.getFirst().get(2);
+        assertTrue(script.startsWith("test -f /tmp/floci-hdfs-ready || exit 3; "), script);
+        assertTrue(script.contains(":8088/ws/v1/cluster/metrics\") || exit 4; fi"), script);
+        // Only YARN is asked.
+        assertFalse(script.contains("hdfs="), script);
+
+        ContainerExecStubs.completeEveryExec(docker, hdfsName, 3L, "", "");
+        assertNull(storage.yarnDemand("j-1"));
+        ContainerExecStubs.completeEveryExec(docker, hdfsName, 4L, "", "curl: (7) Failed to connect");
+        assertThrows(IllegalStateException.class, () -> storage.yarnDemand("j-1"));
+        when(lifecycle.probeContainer(hdfsName)).thenReturn(ContainerLiveness.NOT_RUNNING);
+        assertNull(storage.yarnDemand("j-1"));
+    }
+
+    @Test
+    void aNodeWithoutYarnAsksForNothingAndCannotSayWhenItsResourceManagerDoesNot() {
+        assertEquals(ClusterStorage.YarnDemand.NONE, EmrClusterStorage.readYarnDemand("yarn=\n"));
+        assertEquals(new ClusterStorage.YarnDemand(0, 1, 0, 0, 0, 0),
+                EmrClusterStorage.readYarnDemand("yarn={\"clusterMetrics\":{\"appsRunning\":1}}\n"));
+        assertThrows(IllegalStateException.class,
+                () -> EmrClusterStorage.readYarnDemand("yarn={\"RemoteException\":{}}\n"));
+    }
+
+    @Test
+    void whatThePrimaryNodeLeavesOutCountsAsNoneAndWhatItCannotSayThrows() {
+        assertEquals(ClusterStorage.OnClusterWork.NONE,
+                EmrClusterStorage.readOnClusterWork("yarn=\nhdfs=\nnow=1767225630\nisbusy=\n"));
+        assertEquals(new ClusterStorage.OnClusterWork(1, 0, null),
+                EmrClusterStorage.readOnClusterWork("yarn={\"clusterMetrics\":{\"appsRunning\":1}}\n"));
+        // A touch the node's clock puts ahead of it is a touch just now.
+        assertEquals(new ClusterStorage.OnClusterWork(0, 0, Duration.ZERO),
+                EmrClusterStorage.readOnClusterWork("now=1767225600\nisbusy=1767225605\n"));
+        assertThrows(RuntimeException.class, () -> EmrClusterStorage.readOnClusterWork("yarn=<html>\n"));
+        assertThrows(IllegalStateException.class,
+                () -> EmrClusterStorage.readOnClusterWork("yarn={\"RemoteException\":{}}\n"));
+        assertThrows(IllegalStateException.class,
+                () -> EmrClusterStorage.readOnClusterWork("hdfs={\"beans\":[]}\n"));
+    }
+
+    @Test
+    void thePrimaryNodesMetricsAreReadAsItsRestApisGiveThem() {
+        ClusterStorage.OnClusterMetrics read = EmrClusterStorage.readOnClusterMetrics(String.join("\n",
+                "yarn={\"clusterMetrics\":{\"appsRunning\":1,\"totalMB\":4096}}",
+                "submitted={\"apps\":{\"app\":[{\"id\":\"application_1_0002\",\"state\":\"RUNNING\"}]}}",
+                "ended={\"apps\":{\"app\":[{\"id\":\"application_1_0001\",\"state\":\"FINISHED\"},"
+                        + "{\"id\":\"application_1_0000\",\"state\":\"KILLED\"}]}}",
+                "jobs={\"jobs\":{\"job\":[{\"id\":\"job_1_0001\",\"finishTime\":1796568485541}]}}",
+                "hdfs={  \"beans\" : [ {    \"name\" : \"Hadoop:service=NameNode,name=FSNamesystem\","
+                        + "    \"MissingBlocks\" : 0  } ]}",
+                "counters={\"jobCounters\":{\"id\":\"job_1_0001\",\"counterGroup\":[]}}", ""));
+
+        assertEquals(4096, read.yarn().path("totalMB").asInt());
+        assertEquals(List.of("application_1_0002"), read.submitted().stream().map(app -> app.path("id").asString())
+                .toList());
+        assertEquals(List.of("FINISHED", "KILLED"), read.ended().stream().map(app -> app.path("state").asString())
+                .toList());
+        assertEquals(List.of("job_1_0001"), read.jobCounters().stream().map(job -> job.path("id").asString())
+                .toList());
+        assertEquals(0, read.hdfs().path("MissingBlocks").asInt());
+    }
+
+    @Test
+    void aNodeWithoutYarnOrHdfsSaysNoneOfThemAndWhatCannotBeReadThrows() {
+        ClusterStorage.OnClusterMetrics hdfsOnly = EmrClusterStorage.readOnClusterMetrics(
+                "yarn=\nsubmitted=\nended=\njobs=\nhdfs={\"beans\":[{\"MissingBlocks\":0}]}\n");
+        assertNull(hdfsOnly.yarn());
+        assertEquals(List.of(), hdfsOnly.submitted());
+        assertEquals(List.of(), hdfsOnly.jobCounters());
+        // An empty window lists no applications: {"apps":{}}.
+        ClusterStorage.OnClusterMetrics none = EmrClusterStorage.readOnClusterMetrics(
+                "yarn={\"clusterMetrics\":{}}\nsubmitted={\"apps\":{}}\nended={\"apps\":{}}\njobs={\"jobs\":{}}\n");
+        assertEquals(List.of(), none.ended());
+        assertNull(none.hdfs());
+        assertThrows(IllegalStateException.class, () -> EmrClusterStorage.readOnClusterMetrics(
+                "yarn={\"clusterMetrics\":{}}\nended={\"RemoteException\":{}}\n"));
+        assertThrows(IllegalStateException.class, () -> EmrClusterStorage.readOnClusterMetrics(
+                "yarn={\"clusterMetrics\":{}}\ncounters={\"RemoteException\":{}}\n"));
+        assertThrows(IllegalStateException.class,
+                () -> EmrClusterStorage.readOnClusterMetrics("hdfs={\"beans\":[]}\n"));
+    }
+
+    /** Counters the node could not all read leave the jobs' counters unknown, and the rest read as given. */
+    @Test
+    void jobCountersTheNodeMissedAreNotKnown() {
+        ClusterStorage.OnClusterMetrics read = EmrClusterStorage.readOnClusterMetrics(String.join("\n",
+                "yarn={\"clusterMetrics\":{\"totalMB\":4096}}", "submitted={\"apps\":{}}", "ended={\"apps\":{}}",
+                "jobs={\"jobs\":{\"job\":[{\"id\":\"job_1_0001\"},{\"id\":\"job_1_0002\"}]}}",
+                "hdfs={\"beans\":[{\"MissingBlocks\":0}]}",
+                "counters={\"jobCounters\":{\"id\":\"job_1_0001\",\"counterGroup\":[]}}", "missed=counters", ""));
+
+        assertNull(read.jobCounters());
+        assertEquals(4096, read.yarn().path("totalMB").asInt());
+        assertEquals(0, read.hdfs().path("MissingBlocks").asInt());
+    }
+
+    /**
+     * A node not running, or not ready, gives no metrics, as EMR reports none of a cluster it cannot reach; one whose
+     * daemons do not answer throws.
+     */
+    @Test
+    void aPrimaryNodeNotUpGivesNoMetricsAndOneNotAnsweringThrows() {
+        Instant from = Instant.parse("2026-12-06T15:00:00Z");
+        Instant to = Instant.parse("2026-12-06T15:05:00Z");
+        when(lifecycle.probeContainer(hdfsName)).thenReturn(ContainerLiveness.NOT_RUNNING);
+        assertNull(storage.onClusterMetrics("j-1", from, to, true));
+        verify(docker, never()).execCreateCmd(anyString());
+
+        when(lifecycle.probeContainer(hdfsName)).thenReturn(ContainerLiveness.RUNNING);
+        ContainerExecStubs.completeEveryExec(docker, hdfsName, 3L, "", "");
+        assertNull(storage.onClusterMetrics("j-1", from, to, true));
+
+        ContainerExecStubs.completeEveryExec(docker, hdfsName, 4L, "", "");
+        assertThrows(IllegalStateException.class, () -> storage.onClusterMetrics("j-1", from, to, true));
+    }
+
+    /**
+     * The window's bounds go to the ResourceManager and the JobHistory server as inclusive milliseconds, the last a
+     * millisecond before the next window's first, and the NameNode is asked for its FSNamesystem, as the look at the
+     * cluster's work asks it too.
+     */
+    @Test
+    void theMetricsCommandAsksForTheWindowsApplicationsAndJobs() {
+        String command = EmrClusterStorage.onClusterMetricsCommand(Instant.parse("2026-12-06T15:00:00Z"),
+                Instant.parse("2026-12-06T15:05:00Z"), true);
+
+        assertTrue(command.contains("/ws/v1/cluster/apps?deSelects=resourceRequests"
+                + "&startedTimeBegin=1796569200000&startedTimeEnd=1796569499999\""), command);
+        assertTrue(command.contains("/ws/v1/cluster/apps?deSelects=resourceRequests"
+                + "&finishedTimeBegin=1796569200000&finishedTimeEnd=1796569499999\""), command);
+        assertTrue(command.contains(":19888/ws/v1/history/mapreduce/jobs"
+                + "?finishedTimeBegin=1796569200000&finishedTimeEnd=1796569499999\""), command);
+        assertTrue(command.contains("name=FSNamesystem\")"), command);
+        // Each job's counters until one fails or the read has taken 40 seconds, then a line saying some were missed.
+        assertTrue(command.contains("if [ \"$SECONDS\" -ge 40 ] || ! counters=$(curl -sf -m 5 \"http://"), command);
+        assertTrue(command.contains("/ws/v1/history/mapreduce/jobs/$job/counters\"); then printf 'missed=counters\\n';"
+                + " break; fi; "), command);
+    }
+
+    /**
+     * Without the job counters, the command asks the ResourceManager and the NameNode as before, but not the JobHistory
+     * server, and says the counters were missed, so the metrics leave out what MapReduce jobs read and wrote.
+     */
+    @Test
+    void theMetricsCommandWithoutJobCountersAsksNoJobHistoryServerAndSaysTheyWereMissed() {
+        String command = EmrClusterStorage.onClusterMetricsCommand(Instant.parse("2026-12-06T15:04:00Z"),
+                Instant.parse("2026-12-06T15:05:00Z"), false);
+
+        assertTrue(command.contains("/ws/v1/cluster/apps?deSelects=resourceRequests"
+                + "&finishedTimeBegin=1796569440000&finishedTimeEnd=1796569499999\""), command);
+        assertTrue(command.contains("name=FSNamesystem\")"), command);
+        assertFalse(command.contains(":19888"), command);
+        assertTrue(command.endsWith("printf 'missed=counters\\n'"), command);
+        assertNull(EmrClusterStorage.readOnClusterMetrics(
+                "yarn={\"clusterMetrics\":{\"totalMB\":4096}}\nmissed=counters\n").jobCounters());
     }
 
     @Test
@@ -993,6 +1350,176 @@ class EmrClusterStorageTest {
         assertNull(withRelays(relays).metadataNetwork("j-1", "123456789012", "us-east-1", "sha256:image", "host"));
 
         verify(relays, never()).start(anyString(), anyString(), anyString(), anyString(), anyString(), anyString());
+    }
+
+    @Test
+    void aClusterWithHbaseRunsZookeeperAndItsMasterOnThePrimaryNodeAndARegionServerOnEachCoreNode() {
+        nodesStart(coreName, taskName);
+        ClusterStorage.Hbase hbase = new ClusterStorage.Hbase(Map.of("hbase.regionserver.handler.count", "60"),
+                Map.of("logger.zk.level", "WARN"), Map.of("HBASE_HEAPSIZE", "1g"), Map.of("maxClientCnxns", "100"));
+
+        storage.hdfs("j-1", "123456789012", "us-east-1", HOST, IMAGE, "floci-network", null,
+                () -> TWO_NODES.withHbase(hbase), NOT_STOPPED);
+
+        // The primary node's daemons, its own region server among them only where it works, named after the node.
+        Map<String, String> site = EmrHbase.site(hbase.site(), HOST, EmrHbase.ZOOKEEPER_PORT, TWO_NODES.replication(),
+                null, false);
+        verify(spec).withEnv(EmrHbase.SITE_VARIABLE, EmrHbase.siteLines(EmrHbase.daemonSite(site, HOST)));
+        verify(spec).withEnv(EmrHbase.ZOOKEEPER_CONFIG_VARIABLE, EmrHbase.zookeeperConfigLines(
+                EmrHbase.zookeeperConfig(hbase.zookeeperConfig())));
+        verify(spec).withLoopbackPortBinding(EmrHbase.MASTER_UI_PORT, 0);
+        verify(spec, times(2)).withEnv(EmrHbase.ZOOKEEPER_PORT_VARIABLE, "2181");
+        verify(spec, times(2)).withEnv(EmrHbase.MASTER_UI_PORT_VARIABLE, "16010");
+        // The core node's region server, named after its host; the task node runs none, as it holds no HDFS.
+        verify(spec).withEnv(EmrHbase.SITE_VARIABLE, EmrHbase.siteLines(EmrHbase.daemonSite(site, CORE_HOST)));
+        verify(spec, never()).withEnv(EmrHbase.SITE_VARIABLE, EmrHbase.siteLines(EmrHbase.daemonSite(site,
+                TASK_HOST)));
+        verify(spec, times(2)).withEnv(EmrHbase.DAEMONS_VARIABLE, "1");
+        verify(spec, times(2)).withEnv(EmrHbase.LOG4J2_VARIABLE, "logger.zk.level = WARN");
+        verify(spec, times(2)).withEnv(List.of("HBASE_HEAPSIZE=1g"));
+        // ZooKeeper, the master and the primary node's region server start once its HDFS is up, and the node is
+        // ready once the master has finished initializing; a core node once the master lists its region server.
+        // ZooKeeper listens where the node's HDFS does, unless the cluster's zookeeper-config, after it, says
+        // otherwise.
+        verify(spec).withEntrypoint(argThat(entrypoint -> entrypoint.get(2).contains(
+                "printf \"%s\\n\" \"clientPortAddress=$FLOCI_HDFS_BIND\" \"$FLOCI_ZOOKEEPER_CONFIG\""
+                        + " > /tmp/floci-zookeeper-conf/zoo.cfg || exit 1; ")
+                && entrypoint.get(2).contains("/usr/lib/zookeeper/bin/zkServer.sh start-foreground & n=$((n + 1)); "
+                        + waitUntil(EmrHbase.zookeeperReady(BIND)) + "hbase master start & n=$((n + 1)); "
+                        + "if [ -z \"$FLOCI_NODE_WORKERS\" ]; then hbase regionserver start & n=$((n + 1)); fi; ")
+                && entrypoint.get(2).contains(waitUntil(EmrHbase.masterReady(BIND)))));
+        // Each node runs the one node script, a task node not given FLOCI_HBASE; a core node's region server starts once
+        // its DataNode is known and the primary node's ZooKeeper takes connections.
+        verify(spec, times(2)).withEntrypoint(argThat(entrypoint -> entrypoint.get(2).contains(
+                ":9866\"; do [ \"$(jobs -rp | wc -l)\" = $n ] || exit 1; sleep 0.2; done; fi; "
+                        + "if [ -n \"$FLOCI_HBASE\" ]; then " + waitUntil(EmrHbase.zookeeperReady("$FLOCI_HDFS_HOST"))
+                        + "hbase regionserver start & n=$((n + 1)); "
+                        + waitUntil(EmrHbase.regionServerReady("$FLOCI_HDFS_HOST", "$FLOCI_NODE_HOST")) + "fi; "
+                        + "touch /tmp/floci-hdfs-ready; ")));
+    }
+
+    @Test
+    void aClusterWithPhoenixRunsItsQueryServerOnThePrimaryNodeWhichStaysOffTheStepsNetwork() {
+        nodesStart(coreName, taskName);
+        when(awsEnv.flociEndpoint()).thenReturn("http://floci:4566");
+        ClusterStorage.Hbase hbase = new ClusterStorage.Hbase(Map.of("hbase.regionserver.handler.count", "60"),
+                Map.of(), Map.of(), Map.of()).withPhoenix(new ClusterStorage.Phoenix(
+                Map.of(EmrPhoenix.PORT_PROPERTY, "8770"), Map.of("logger.pqs.level", "DEBUG")));
+
+        SparkJobRunner.Storage started = storage.hdfs("j-1", "123456789012", "us-east-1", HOST, IMAGE,
+                "floci-network", null, () -> TWO_NODES.withHbase(hbase), NOT_STOPPED);
+
+        // HBase's daemons with the WAL codec Phoenix's mutable indexes need, on the primary and the core node alike.
+        Map<String, String> site = EmrHbase.site(hbase.site(), HOST, EmrHbase.ZOOKEEPER_PORT, TWO_NODES.replication(),
+                null, true);
+        assertEquals(EmrPhoenix.WAL_CODEC.get("hbase.regionserver.wal.codec"),
+                site.get("hbase.regionserver.wal.codec"));
+        verify(spec).withEnv(EmrHbase.SITE_VARIABLE, EmrHbase.siteLines(EmrHbase.daemonSite(site, HOST)));
+        verify(spec).withEnv(EmrHbase.SITE_VARIABLE, EmrHbase.siteLines(EmrHbase.daemonSite(site, CORE_HOST)));
+        // The Query Server on the primary node alone, with the cluster's site as a client reads it, its
+        // phoenix-hbase-site after it, at the port that names, published on the loopback.
+        verify(spec).withEnv(EmrPhoenix.QUERY_SERVER_VARIABLE, "1");
+        verify(spec).withEnv(EmrPhoenix.SITE_VARIABLE, EmrHbase.siteLines(EmrPhoenix.queryServerSite(site,
+                Map.of(EmrPhoenix.PORT_PROPERTY, "8770"))));
+        verify(spec).withEnv(EmrPhoenix.PORT_VARIABLE, "8770");
+        verify(spec).withEnv(EmrPhoenix.LOG4J2_VARIABLE, "logger.pqs.level = DEBUG");
+        verify(spec).withLoopbackPortBinding(8770, 0);
+        // It listens on every address, so the primary node does not join the steps' network; its core and task nodes
+        // do, and the executors on them reach Floci as the steps do.
+        verify(spec, times(2)).withJoinedNetwork("floci-network");
+        assertEquals("http://floci:4566", started.flociEndpoint());
+        // Started with HBase's daemons, and the node ready once it takes connections.
+        verify(spec).withEntrypoint(argThat(entrypoint -> entrypoint.get(2).contains(
+                "if [ -n \"$FLOCI_PHOENIX_QUERY_SERVER\" ]; then /usr/lib/phoenix/bin/floci-queryserver &"
+                        + " n=$((n + 1)); fi; ")));
+    }
+
+    @Test
+    void aClustersHbaseIsReachedAndCheckedAtThePortsItsClassificationsName() {
+        nodesStart(coreName, taskName);
+        ClusterStorage.Hbase hbase = new ClusterStorage.Hbase(Map.of("hbase.master.info.port", "16011"), Map.of(),
+                Map.of(), Map.of("clientPort", "2182"));
+
+        storage.hdfs("j-1", "123456789012", "us-east-1", HOST, IMAGE, "floci-network", null,
+                () -> TWO_NODES.withHbase(hbase), NOT_STOPPED);
+
+        // HBase reaches ZooKeeper at its zoo.cfg's port, and each node's checks ask there and at the master's web
+        // port, which Docker publishes.
+        Map<String, String> site = EmrHbase.site(hbase.site(), HOST, 2182, TWO_NODES.replication(), null, false);
+        verify(spec).withEnv(EmrHbase.SITE_VARIABLE, EmrHbase.siteLines(EmrHbase.daemonSite(site, HOST)));
+        verify(spec).withEnv(EmrHbase.SITE_VARIABLE, EmrHbase.siteLines(EmrHbase.daemonSite(site, CORE_HOST)));
+        verify(spec, times(2)).withEnv(EmrHbase.ZOOKEEPER_PORT_VARIABLE, "2182");
+        verify(spec, times(2)).withEnv(EmrHbase.MASTER_UI_PORT_VARIABLE, "16011");
+        verify(spec).withLoopbackPortBinding(16011, 0);
+        verify(spec, never()).withLoopbackPortBinding(EmrHbase.MASTER_UI_PORT, 0);
+    }
+
+    @Test
+    void hbaseOnS3sDaemonsReachFlocisS3AtItsAddressOnTheClustersNetwork() {
+        nodesStart(coreName, taskName);
+        String endpoint = "http://host.docker.internal:4566";
+        when(awsEnv.flociEndpoint(false)).thenReturn(endpoint);
+        String role = "arn:aws:iam::123456789012:role/EMR_EC2_DefaultRole";
+        ClusterStorage.Hbase hbase = new ClusterStorage.Hbase(Map.of("hbase.rootdir", "s3://tables/hbase/"), Map.of(),
+                Map.of(), Map.of(), true, role);
+        // A session of the instance profile's role for each node that runs a daemon of HBase's.
+        Optional<SessionCreds> primary = Optional.of(new SessionCreds("ASIAPRIMARY", "secret", "token"));
+        Optional<SessionCreds> core = Optional.of(new SessionCreds("ASIACORE", "secret", "token"));
+        when(roleCredentials.forRole(role, "123456789012", hdfsName)).thenReturn(primary);
+        when(roleCredentials.forRole(role, "123456789012", coreName)).thenReturn(core);
+        when(awsEnv.sdkBaselineEnv("us-east-1", Optional.empty(), endpoint, primary, "123456789012"))
+                .thenReturn(List.of("AWS_ACCESS_KEY_ID=ASIAPRIMARY"));
+        when(awsEnv.sdkBaselineEnv("us-east-1", Optional.empty(), endpoint, core, "123456789012"))
+                .thenReturn(List.of("AWS_ACCESS_KEY_ID=ASIACORE"));
+
+        storage.hdfs("j-1", "123456789012", "us-east-1", HOST, IMAGE, "floci-network", null,
+                () -> TWO_NODES.withHbase(hbase), NOT_STOPPED);
+
+        // The master and the core node's region server alike, each with its node's session.
+        Map<String, String> site = EmrHbase.site(hbase.site(), HOST, EmrHbase.ZOOKEEPER_PORT, TWO_NODES.replication(),
+                EmrServerlessSparkRunner.s3Settings("us-east-1", endpoint), false);
+        verify(spec).withEnv(EmrHbase.SITE_VARIABLE, EmrHbase.siteLines(EmrHbase.daemonSite(site, HOST)));
+        verify(spec).withEnv(EmrHbase.SITE_VARIABLE, EmrHbase.siteLines(EmrHbase.daemonSite(site, CORE_HOST)));
+        assertEquals("s3://tables/hbase/", site.get("hbase.rootdir"));
+        assertEquals("hdfs://" + HOST + ":8020/user/hbase/WAL", site.get("hbase.wal.dir"));
+        verify(spec).withEnv(List.of("AWS_ACCESS_KEY_ID=ASIAPRIMARY"));
+        verify(spec).withEnv(List.of("AWS_ACCESS_KEY_ID=ASIACORE"));
+        // A task node runs none of HBase's daemons, so it has no session.
+        verify(roleCredentials, never()).forRole(anyString(), anyString(), eq(taskName));
+
+        // The sessions go with the containers.
+        storage.stopManagedContainers();
+        verify(roleCredentials).unregister("123456789012", "ASIAPRIMARY");
+        verify(roleCredentials).unregister("123456789012", "ASIACORE");
+    }
+
+    @Test
+    void aCoreNodeFoundRunningForHbaseOnS3WithoutASessionOfThisProcessStartsAgainAndATaskNodeStays() {
+        nodesStart(coreName, taskName);
+        when(awsEnv.flociEndpoint(false)).thenReturn("http://host.docker.internal:4566");
+        runningNodes(node(coreName, "running", IMAGE, CORE_HOST, true),
+                node(taskName, "running", IMAGE, TASK_HOST, false));
+        ClusterStorage.Hbase hbase = new ClusterStorage.Hbase(Map.of("hbase.rootdir", "s3://tables/hbase/"), Map.of(),
+                Map.of(), Map.of(), true, null);
+
+        storage.hdfs("j-1", "123456789012", "us-east-1", HOST, IMAGE, "floci-network", null,
+                () -> TWO_NODES.withHbase(hbase), NOT_STOPPED);
+
+        // The core node's region server reached S3 with a session an earlier process held; the task node runs none.
+        verify(spec).withName(coreName);
+        verify(spec, never()).withName(taskName);
+    }
+
+    @Test
+    void aClusterWithoutHbaseRunsNone() {
+        nodesStart(coreName, taskName);
+
+        storage.hdfs("j-1", "123456789012", "us-east-1", HOST, IMAGE, "floci-network", null, () -> TWO_NODES,
+                NOT_STOPPED);
+
+        verify(spec, never()).withEnv(eq(EmrHbase.DAEMONS_VARIABLE), anyString());
+        verify(spec, never()).withLoopbackPortBinding(EmrHbase.MASTER_UI_PORT, 0);
+        verify(spec, never()).withEnv(eq(EmrPhoenix.QUERY_SERVER_VARIABLE), anyString());
     }
 
     @Test
@@ -1216,6 +1743,13 @@ class EmrClusterStorageTest {
         verify(lifecycle).ensureVolume(eq(hdfsName), argThat(labels ->
                 "emr-storage".equals(labels.get(ContainerStorageHelper.COMPONENT_LABEL))
                         && "j-1".equals(labels.get(ContainerStorageHelper.RESOURCE_ID_LABEL))));
+        // Its isbusy file's folder is on the volume its steps mount there too, the hadoop user's to write.
+        verify(spec).withNamedVolume(volumes.metricsCollector(), "/emr/metricscollector");
+        verify(lifecycle).ensureVolume(eq(volumes.metricsCollector()), argThat(labels ->
+                "emr-storage".equals(labels.get(ContainerStorageHelper.COMPONENT_LABEL))
+                        && "j-1".equals(labels.get(ContainerStorageHelper.RESOURCE_ID_LABEL))));
+        verify(spec).withEntrypoint(argThat(entrypoint -> entrypoint.get(2).contains(
+                ">> /etc/hosts || exit\nchown hadoop:hadoop /emr/metricscollector || exit\n")));
         // On a network of the cluster's own, which only its steps join, not the one they run on, where other
         // clusters' steps would reach it.
         verify(lifecycle).ensureNetwork(eq(hdfsName), argThat(labels ->
@@ -1400,7 +1934,10 @@ class EmrClusterStorageTest {
                                 + " | grep -q historyInfo")
                         + "fi; if [ -n \"$FLOCI_SPARK_HISTORY\" ]; then ")
                 && entrypoint.get(2).contains("> /dev/null; do [ \"$(jobs -rp | wc -l)\" = $n ] || exit 1; sleep 0.2;"
-                        + " done; fi; touch /tmp/floci-hdfs-ready")));
+                        + " done; fi; if [ -n \"$FLOCI_HBASE\" ]; then ")
+                && entrypoint.get(2).contains(waitUntil(EmrHbase.masterReady(BIND))
+                        + "fi; if [ -n \"$FLOCI_PHOENIX_QUERY_SERVER\" ]; then "
+                        + waitUntil(EmrPhoenix.queryServerReady()) + "fi; touch /tmp/floci-hdfs-ready")));
         // A cluster without Spark runs no Spark History Server, and one without Hadoop no timeline server.
         assertNull(started.sparkHistoryServer());
         assertNull(started.timelineServer());
@@ -3864,8 +4401,13 @@ class EmrClusterStorageTest {
     }
 
     private EmrClusterStorage queuingDecommissions(List<Runnable> queued) {
+        return queuingDecommissions(queued, Duration.ZERO);
+    }
+
+    // Its decommissioning queued on {@code queued}, each round {@code poll} after the one before.
+    private EmrClusterStorage queuingDecommissions(List<Runnable> queued, Duration poll) {
         return new EmrClusterStorage(lifecycle, containerBuilder, awsEnv, roleCredentials, currentContainer, config, s3,
-                Duration.ofSeconds(120), System::nanoTime, queued::add, Duration.ZERO);
+                Duration.ofSeconds(120), System::nanoTime, queued::add, poll);
     }
 
     // The files, by their paths in the archive, as Docker archives a folder.

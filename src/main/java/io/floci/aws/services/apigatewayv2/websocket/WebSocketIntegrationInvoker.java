@@ -171,7 +171,7 @@ public class WebSocketIntegrationInvoker {
         }
 
         return switch (integrationType) {
-            case "AWS_PROXY" -> invokeAwsProxy(region, integration, eventJson, stageVariables);
+            case "AWS_PROXY" -> invokeAwsProxy(region, integration, routeKey, eventJson, stageVariables);
             case "AWS" -> invokeAws(region, integration, routeKey, eventJson, stageVariables, requestTemplates,
                     responseTemplates);
             case "HTTP_PROXY" -> invokeHttpProxy(integration, eventJson, stageVariables);
@@ -187,7 +187,7 @@ public class WebSocketIntegrationInvoker {
     /**
      * Invoke a Lambda function via AWS_PROXY integration.
      */
-    private IntegrationResult invokeAwsProxy(String region, Integration integration,
+    private IntegrationResult invokeAwsProxy(String region, Integration integration, String routeKey,
                                              String eventJson, Map<String, String> stageVariables) {
         String uri = integration.getIntegrationUri();
         uri = substituteStageVariables(uri, stageVariables);
@@ -197,6 +197,8 @@ public class WebSocketIntegrationInvoker {
             LOG.warnv("Could not extract function name from integration URI: {0}", uri);
             return new IntegrationResult(500, null, "Invalid integration URI");
         }
+
+        requireLambdaAccess(integration, region, routeKey, eventJson, stageVariables, functionName);
 
         LOG.debugv("Invoking Lambda function {0} for AWS_PROXY integration", functionName);
 
@@ -270,6 +272,8 @@ public class WebSocketIntegrationInvoker {
             return new IntegrationResult(500, null, "Invalid integration URI");
         }
 
+        requireLambdaAccess(integration, region, routeKey, eventJson, stageVariables, functionName);
+
         // Apply request template transformation
         String transformedPayload = applyRequestTemplate(eventJson, effectiveRequestTemplates,
                 integration.getTemplateSelectionExpression(), stageVariables);
@@ -295,6 +299,52 @@ public class WebSocketIntegrationInvoker {
         }
 
         return new IntegrationResult(statusCode, body, functionError);
+    }
+
+    /**
+     * Whether API Gateway may invoke the function of a Lambda integration. As for the SQS integration, the source
+     * ARN names the API, the stage and the route, and an integration with {@code credentialsArn} calls as that
+     * role, which has to exist in the API's account, trust API Gateway and be allowed the invocation: a role
+     * without the grant is refused whatever the function policy says, and a role in another account is refused.
+     * An integration without it is decided by the function policy alone, whose {@code aws:SourceArn} condition is
+     * that same ARN. The caller-passthrough {@code credentials} value names no role either, because a WebSocket
+     * frame arrives over a connection no AWS principal signed, so such an integration is decided by that policy too.
+     * The Region is the function's when its reference names one, since Lambda authorizes the call
+     * in the Region it is invoked in. A refusal fails the route, which answers {@code Internal server error}.
+     */
+    private void requireLambdaAccess(Integration integration, String apiRegion, String routeKey, String eventJson,
+                                     Map<String, String> stageVariables, String functionName) {
+        if (integrationAuthorizer == null) {
+            return;
+        }
+        String account = regionResolver.getAccountId();
+        String region = LambdaArnUtils.invokeRegion(functionName, apiRegion);
+        String sourceArn = routeSourceArn(eventJson, region, routeKey);
+        String functionArn = LambdaArnUtils.functionArn(functionName, AwsArnUtils.parse(sourceArn).partition(),
+                region, account);
+        String credentials = substituteStageVariables(integration.getCredentialsArn(), stageVariables);
+        if (!integrationAuthorizer.mayCallWithoutCallerIdentity(credentials, "lambda:InvokeFunction", functionArn,
+                region, sourceArn, account)) {
+            throw new AwsException("AccessDeniedException", "API Gateway is not allowed to invoke " + functionArn
+                    + " for integration " + integration.getIntegrationId(), 403);
+        }
+    }
+
+    /**
+     * The route's execute-api ARN, which names the API, the stage and the route. A policy of an integrated
+     * resource matches it as {@code aws:SourceArn}, and it is built in the Region the call is authorized in,
+     * which for a Lambda integration is the function's when its reference names one.
+     */
+    private String routeSourceArn(String eventJson, String region, String routeKey) {
+        JsonNode context;
+        try {
+            context = objectMapper.readTree(eventJson).path("requestContext");
+        } catch (JacksonException e) {
+            throw new IllegalStateException("The route event is not JSON", e);
+        }
+        return AwsArnUtils.Arn.of("execute-api", region, regionResolver.getAccountId(),
+                JsonNodes.asText(context.path("apiId")) + "/" + JsonNodes.asText(context.path("stage"))
+                        + "/" + routeKey).toString();
     }
 
     /**
@@ -337,8 +387,9 @@ public class WebSocketIntegrationInvoker {
      * Whether API Gateway may make this call. The source ARN names the API, the stage and the route. What the
      * call acts on comes from the request-resource table, as for the same request made directly: each action an
      * operation's parts take on what they name, or the operation's action on each resource it names, or on
-     * {@code *} when it names none. An integration with {@code credentialsArn} calls as that role; one without
-     * is decided by the queue policy alone. A request without an {@code Action} is left for the dispatch to
+     * {@code *} when it names none. An integration with {@code credentialsArn} calls as that role; one without, and
+     * one naming the caller-passthrough value, which no signed caller stands behind on a WebSocket route, is
+     * decided by the queue policy alone. A request without an {@code Action} is left for the dispatch to
      * refuse.
      */
     private boolean apiGatewayMayCallSqs(Integration integration, MultivaluedMap<String, String> params,
@@ -348,19 +399,12 @@ public class WebSocketIntegrationInvoker {
         if (integrationAuthorizer == null || action == null || action.isBlank()) {
             return true;
         }
-        JsonNode context;
-        try {
-            context = objectMapper.readTree(eventJson).path("requestContext");
-        } catch (JacksonException e) {
-            throw new IllegalStateException("The route event is not JSON", e);
-        }
         String account = regionResolver.getAccountId();
-        String sourceArn = AwsArnUtils.Arn.of("execute-api", apiRegion, account, JsonNodes.asText(context.path("apiId"))
-                + "/" + JsonNodes.asText(context.path("stage")) + "/" + routeKey).toString();
+        String sourceArn = routeSourceArn(eventJson, apiRegion, routeKey);
         String credentials = substituteStageVariables(integration.getCredentialsArn(), stageVariables);
         for (Map.Entry<String, String> check : sqsChecks(action, params, queueRegion, account)) {
-            if (!integrationAuthorizer.mayCall(credentials, check.getKey(), check.getValue(), queueRegion, sourceArn,
-                    account)) {
+            if (!integrationAuthorizer.mayCallWithoutCallerIdentity(credentials, check.getKey(), check.getValue(),
+                    queueRegion, sourceArn, account)) {
                 return false;
             }
         }

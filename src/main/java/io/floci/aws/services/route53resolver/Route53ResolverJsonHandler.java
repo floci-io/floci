@@ -53,7 +53,9 @@ public class Route53ResolverJsonHandler {
                         service.deleteResolverEndpoint(text(request, "ResolverEndpointId"), region));
                 case "GetResolverEndpoint" -> resolverEndpointResponse(
                         service.getResolverEndpoint(text(request, "ResolverEndpointId"), region));
-                case "ListResolverEndpoints" -> handleListResolverEndpoints(region);
+                case "ListResolverEndpoints" -> Response.ok(service.listResolverEndpoints(
+                        request.get("Filters"), request.get("MaxResults"), text(request, "NextToken"),
+                        region)).build();
                 case "ListResolverEndpointIpAddresses" -> handleListResolverEndpointIpAddresses(
                         text(request, "ResolverEndpointId"), region);
                 case "UpdateResolverEndpoint" -> resolverEndpointResponse(
@@ -75,7 +77,9 @@ public class Route53ResolverJsonHandler {
                         service.disassociateResolverRule(request, region));
                 case "GetResolverRuleAssociation" -> resolverRuleAssociationResponse(
                         service.getResolverRuleAssociation(text(request, "ResolverRuleAssociationId"), region));
-                case "ListResolverRuleAssociations" -> handleListResolverRuleAssociations(region);
+                case "ListResolverRuleAssociations" -> Response.ok(service.listResolverRuleAssociations(
+                        request.get("Filters"), request.get("MaxResults"), text(request, "NextToken"),
+                        region)).build();
 
                 case "UpdateResolverDnssecConfig" -> dnssecConfigResponse(service.updateResolverDnssecConfig(
                         request, region, accountId));
@@ -165,15 +169,6 @@ public class Route53ResolverJsonHandler {
         return Response.ok(objectMapper.createObjectNode().set("ResolverEndpoint", endpoint)).build();
     }
 
-    private Response handleListResolverEndpoints(String region) {
-        ObjectNode result = objectMapper.createObjectNode();
-        ArrayNode endpoints = result.putArray("ResolverEndpoints");
-        for (ObjectNode endpoint : service.listResolverEndpoints(region)) {
-            endpoints.add(endpoint);
-        }
-        return Response.ok(result).build();
-    }
-
     private Response handleListResolverEndpointIpAddresses(String endpointId, String region) {
         ObjectNode result = objectMapper.createObjectNode();
         result.putArray("IpAddresses").addAll(service.listResolverEndpointIpAddresses(endpointId, region));
@@ -200,15 +195,6 @@ public class Route53ResolverJsonHandler {
     private Response resolverRuleAssociationResponse(ObjectNode association) {
         return Response.ok(objectMapper.createObjectNode()
                 .set("ResolverRuleAssociation", association)).build();
-    }
-
-    private Response handleListResolverRuleAssociations(String region) {
-        ObjectNode result = objectMapper.createObjectNode();
-        ArrayNode associations = result.putArray("ResolverRuleAssociations");
-        for (ObjectNode association : service.listResolverRuleAssociations(region)) {
-            associations.add(association);
-        }
-        return Response.ok(result).build();
     }
 
     private Response dnssecConfigResponse(ObjectNode config) {

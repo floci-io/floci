@@ -298,13 +298,17 @@ class CloudControlIntegrationTest {
                 .when().post("/").then().statusCode(200)
                 .extract().path("ProgressEvent.RequestToken");
 
-        String apiId = awaitIdentifier(token, ct, auth);
-        assertNotNull(apiId, "the create succeeds");
+        // The identifier is the API's ARN, the primary identifier its registry schema names.
+        String apiArn = awaitIdentifier(token, ct, auth);
+        assertNotNull(apiArn, "the create succeeds");
+        assertTrue(apiArn.contains(":appsync:" + region + ":" + account + ":apis/"),
+                "the identifier should be the api's ARN: " + apiArn);
+        String apiId = apiArn.substring(apiArn.lastIndexOf('/') + 1);
 
         AppSyncRequests.signed(account, region).get("/v1/apis/" + apiId + "/environmentVariables")
                 .then().statusCode(200).body("environmentVariables.STAGE", equalTo("eu"));
 
-        deleteThroughCloudControl(ct, auth, "AWS::AppSync::GraphQLApi", apiId, "SUCCESS");
+        deleteThroughCloudControl(ct, auth, "AWS::AppSync::GraphQLApi", apiArn, "SUCCESS");
         AppSyncRequests.signed(account, region).get("/v1/apis/" + apiId).then().statusCode(404);
     }
 

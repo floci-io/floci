@@ -755,12 +755,15 @@ class TaskPermissionsTest {
     @ParameterizedTest
     @ValueSource(strings = {"ecs:runTask", "ecs:runTask.sync"})
     void runTaskNeedsPassRoleOnTheTaskDefinitionsRolesAndAnOverride(String tail) throws Exception {
+        // An override takes the role's ARN: "The Amazon Resource Name (ARN) of the role that containers in this task can
+        // assume".
         assertEquals(List.of(new Permission("ecs:RunTask", TASK_DEFINITION),
+                        new Permission("iam:PassRole", "arn:aws:iam::111122223333:role/override", TO_ECS_TASKS),
                         new Permission("iam:PassRole", TASK_ROLE, TO_ECS_TASKS),
-                        new Permission("iam:PassRole", EXECUTION_ROLE, TO_ECS_TASKS),
-                        new Permission("iam:PassRole", "arn:aws:iam::111122223333:role/override", TO_ECS_TASKS)),
+                        new Permission("iam:PassRole", EXECUTION_ROLE, TO_ECS_TASKS)),
                 TaskPermissions.of(integration(tail),
-                        json("{\"TaskDefinition\":\"orders\",\"Overrides\":{\"TaskRoleArn\":\"override\"}}"),
+                        json("{\"TaskDefinition\":\"orders\",\"Overrides\":{\"TaskRoleArn\":"
+                                + "\"arn:aws:iam::111122223333:role/override\"}}"),
                         machine("aws"), null, ecs(), false, new TaskPermissions.ControlServices(null, null, null, null, null),
                         roles()).orElseThrow().permissions());
     }

@@ -7,13 +7,13 @@ import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.RequestScopes;
 import io.floci.aws.core.storage.RegionScopedStorage;
-import io.floci.aws.core.storage.StorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
 import io.floci.aws.core.storage.StorageOperations;
 import io.floci.aws.services.iam.PassedRoleLookup;
 import io.floci.aws.services.organizations.OrganizationsService;
 import io.floci.aws.services.organizations.model.CreateAccountStatus;
 import io.floci.aws.services.organizations.model.OrganizationAccount;
+import io.floci.core.storage.StorageBackend;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import tools.jackson.core.type.TypeReference;
@@ -28,6 +28,7 @@ import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.HashMap;
 import java.util.HashSet;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
@@ -101,7 +102,8 @@ public class ServiceCatalogService implements PassedRoleLookup {
 
     public ObjectNode updatePortfolio(String id, JsonNode request) {
         ObjectNode portfolio = require(portfolioStore, id, "portfolio");
-        copyIfPresent(request, portfolio, "DisplayName", "ProviderName", "Description", "Tags");
+        copyIfPresent(request, portfolio, "DisplayName", "ProviderName", "Description");
+        retag(portfolio, request);
         portfolioStore.put(id, portfolio);
         return portfolio.deepCopy();
     }
@@ -204,7 +206,8 @@ public class ServiceCatalogService implements PassedRoleLookup {
     public ObjectNode updateProduct(String id, JsonNode request) {
         ObjectNode product = requireProduct(id);
         copyIfPresent(request, product, "Name", "Owner", "Description", "Distributor", "SupportDescription",
-                "SupportEmail", "SupportUrl", "Tags", "ProvisioningArtifactParameters");
+                "SupportEmail", "SupportUrl", "ProvisioningArtifactParameters");
+        retag(product, request);
         productStore.put(text(product, "Id"), product);
         return product.deepCopy();
     }
@@ -652,6 +655,26 @@ public class ServiceCatalogService implements PassedRoleLookup {
                 ? ((ObjectNode) node).deepCopy() : objectMapper.createObjectNode();
     }
 
+    /**
+     * Applies an update's {@code RemoveTags}, the keys of the tags to remove, then its {@code AddTags}, the tags to add,
+     * to the record's {@code Tags}, as UpdatePortfolio and UpdateProduct take them: a key added again takes its new
+     * value. An update carrying neither leaves the tags as they are.
+     */
+    private void retag(ObjectNode resource, JsonNode request) {
+        JsonNode add = request.path("AddTags");
+        JsonNode remove = request.path("RemoveTags");
+        if (!add.isArray() && !remove.isArray()) {
+            return;
+        }
+        Map<String, String> tags = new LinkedHashMap<>();
+        resource.path("Tags").forEach(tag -> tags.put(JsonNodes.asText(tag.path("Key"), ""),
+                JsonNodes.asText(tag.path("Value"), "")));
+        remove.forEach(key -> tags.remove(JsonNodes.asText(key, "")));
+        add.forEach(tag -> tags.put(JsonNodes.asText(tag.path("Key"), ""), JsonNodes.asText(tag.path("Value"), "")));
+        ArrayNode list = resource.putArray("Tags");
+        tags.forEach((key, value) -> list.addObject().put("Key", key).put("Value", value));
+    }
+
     private void copyIfPresent(JsonNode source, ObjectNode target, String... fields) {
         for (String field : fields) {
             if (source.has(field)) {
@@ -1075,10 +1098,16 @@ public class ServiceCatalogService implements PassedRoleLookup {
         return require(associationStore, id, "constraint").deepCopy();
     }
 
-    /** The constraint's type, which says whether an update of its parameters sets a launch role. */
+    /**
+     * The type of the constraint a Service Catalog operation names, which says whether its parameters set a launch
+     * role.
+     */
     @Override
-    public Optional<String> serviceCatalogConstraintType(String constraintId) {
-        return associationStore.get(constraintId).map(constraint -> JsonNodes.asText(constraint.path("Type"), ""));
+    public Optional<String> held(String operation, String resource, String member, String region) {
+        if (!operation.startsWith("servicecatalog:") || !"Type".equals(member)) {
+            return Optional.empty();
+        }
+        return associationStore.get(resource).map(constraint -> JsonNodes.asText(constraint.path("Type"), null));
     }
 
     public ObjectNode describeProvisionedProduct(String id, String name) {

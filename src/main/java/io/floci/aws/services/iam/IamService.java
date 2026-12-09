@@ -24,12 +24,12 @@ import io.floci.aws.core.resource.ExplorerResource;
 import io.floci.aws.core.resource.ResourceProvider;
 import io.floci.aws.core.resource.SupportedResourceType;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
-import io.floci.aws.core.storage.InMemoryStorage;
-import io.floci.aws.core.storage.StorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
 import io.floci.aws.services.iam.model.AccessKey;
 import io.floci.aws.services.iam.model.AccountPasswordPolicy;
 import io.floci.aws.services.iam.model.CallerContext;
+import io.floci.aws.services.iam.model.ContextProvider;
+import io.floci.aws.services.iam.model.ContextProviderKeyDefinition;
 import io.floci.aws.services.iam.model.CredentialReport;
 import io.floci.aws.services.iam.model.IamGroup;
 import io.floci.aws.services.iam.model.IamPolicy;
@@ -48,6 +48,8 @@ import io.floci.aws.services.iam.model.SessionCredential;
 import io.floci.aws.services.iam.model.SigningCertificate;
 import io.floci.aws.services.iam.model.SshPublicKey;
 import io.floci.aws.services.iam.model.VirtualMfaDevice;
+import io.floci.core.storage.InMemoryStorage;
+import io.floci.core.storage.StorageBackend;
 import io.quarkus.runtime.Startup;
 import jakarta.annotation.PostConstruct;
 import jakarta.enterprise.context.ApplicationScoped;
@@ -215,6 +217,10 @@ public class IamService implements SessionAccountLookup, ResourceProvider {
     private static final int MAX_OIDC_CLIENT_IDS = 100;
     private static final int MAX_OIDC_THUMBPRINTS = 5;
     private static final int MAX_OIDC_URL_LENGTH = 255;
+    private static final Pattern CONTEXT_PROVIDER_KEY_PATTERN =
+            Pattern.compile("[A-Za-z0-9_.:/=+@#-]+(?: [A-Za-z0-9_.:/=+@#-]+)*");
+    private static final Pattern IDENTITY_CENTER_INSTANCE_ARN_PATTERN =
+            Pattern.compile("arn:" + AwsArnUtils.PARTITION_REGEX + ":sso:::instance/(?:sso)?ins-[a-zA-Z0-9-.]{16}");
     private static final String ACCOUNT_PASSWORD_POLICY_KEY = "account-password-policy";
     private static final String STS_PREFERENCES_KEY = "sts-preferences";
     private static final String OUTBOUND_FEDERATION_KEY = "outbound-web-identity-federation";
@@ -5425,6 +5431,41 @@ public class IamService implements SessionAccountLookup, ResourceProvider {
     }
 
     /**
+     * Records the identity provider the web identity session {@code sessionAccessKeyId} was opened
+     * through ({@link SessionCredential#getWebIdentityProvider}).
+     */
+    public void recordWebIdentityProvider(String sessionAccessKeyId, String provider) {
+        if (sessionAccessKeyId == null || provider == null) {
+            return;
+        }
+        sessions.get(sessionAccessKeyId).ifPresent(session -> {
+            session.setWebIdentityProvider(provider);
+            sessions.put(sessionAccessKeyId, session);
+        });
+    }
+
+    /**
+     * Where the session behind {@code accessKeyId} came from, for a record that describes it: the
+     * identity whose key minted it, for a {@code GetFederationToken} or {@code GetSessionToken}
+     * session, and the identity provider of a web identity session. Empty for a long-term key and
+     * for a session that has expired.
+     */
+    public Optional<SessionOrigin> findSessionOrigin(String accessKeyId) {
+        return currentSession(accessKeyId).map(session -> new SessionOrigin(session.getIssuerArn(),
+                issuedByRoot(session) ? AwsArnUtils.parse(session.getIssuerArn()).accountId()
+                        : issuingUser(session).map(IamUser::getUserId).orElse(null),
+                session.getWebIdentityProvider()));
+    }
+
+    /**
+     * A session's origin ({@link #findSessionOrigin}). {@code issuerArn} and {@code issuerId} are the
+     * root's or the user's ARN and ID, the root's ID being its account's, and null for a session no
+     * key minted; {@code webIdentityProvider} is null for a session no web identity token opened.
+     */
+    public record SessionOrigin(String issuerArn, String issuerId, String webIdentityProvider) {
+    }
+
+    /**
      * The values the credentials {@code accessKeyId} carry under the global keys they are carried as, which a session
      * assumed from them carries on: a source identity "persists when a role is used to assume another role". A
      * long-term key carries none, there being no session behind it.
@@ -5492,6 +5533,24 @@ public class IamService implements SessionAccountLookup, ResourceProvider {
     public OpenIDConnectProvider createOpenIDConnectProvider(String url, List<String> clientIdList,
                                                              List<String> thumbprintList,
                                                              Map<String, String> providerTags) {
+        return createOpenIDConnectProvider(url, clientIdList, thumbprintList, providerTags, null, null);
+    }
+
+    public OpenIDConnectProvider createOpenIDConnectProvider(String url, List<String> clientIdList,
+                                                             List<String> thumbprintList,
+                                                             Map<String, String> providerTags,
+                                                             ContextProvider contextProvider,
+                                                             String identityCenterInstanceArn) {
+        if (identityCenterInstanceArn != null) {
+            validateIdentityCenterInstanceArn(identityCenterInstanceArn);
+            if (contextProvider == null) {
+                throw new AwsException("InvalidInput",
+                        "ContextProvider must be specified when IdentityCenterInstanceArn is provided.", 400);
+            }
+        }
+        if (contextProvider != null) {
+            validateContextProvider(contextProvider);
+        }
         if (url == null || url.isBlank()) {
             throw new AwsException("ValidationError", "The request must contain the parameter Url.", 400);
         }
@@ -5527,6 +5586,10 @@ public class IamService implements SessionAccountLookup, ResourceProvider {
         if (providerTags != null && !providerTags.isEmpty()) {
             provider.setTags(providerTags);
         }
+        if (contextProvider != null) {
+            provider.setContextProvider(contextProvider.copy());
+        }
+        provider.setIdentityCenterInstanceArn(identityCenterInstanceArn);
         // Racing creates collide only on the same URL, but they can carry different client IDs,
         // thumbprints and tags, so an unguarded check-then-write would report success to every
         // caller while storing one arbitrary payload.
@@ -5539,6 +5602,94 @@ public class IamService implements SessionAccountLookup, ResourceProvider {
         }
         LOG.infov("Created OIDC provider: {0}", arn);
         return provider;
+    }
+
+    public void updateOpenIDConnectProvider(String arn, ContextProvider contextProvider,
+                                            String identityCenterInstanceArn,
+                                            boolean removeContextProvider,
+                                            boolean removeIdentityCenterInstance) {
+        requireProviderArn(arn);
+        if (contextProvider != null && removeContextProvider) {
+            throw new AwsException("InvalidInput",
+                    "ContextProvider and RemoveContextProvider cannot both be specified in the same request.", 400);
+        }
+        if (identityCenterInstanceArn != null && removeIdentityCenterInstance) {
+            throw new AwsException("InvalidInput",
+                    "IdentityCenterInstanceArn and RemoveIdentityCenterInstance cannot both be specified in the same request.",
+                    400);
+        }
+        boolean contextProviderChange = contextProvider != null || removeContextProvider;
+        boolean identityCenterChange = identityCenterInstanceArn != null || removeIdentityCenterInstance;
+        if (contextProviderChange && identityCenterChange) {
+            throw new AwsException("InvalidInput",
+                    "Cannot update both ContextProvider and IAM Identity Center association in the same request.", 400);
+        }
+        if (contextProvider != null) {
+            validateContextProvider(contextProvider);
+        }
+        if (identityCenterInstanceArn != null) {
+            validateIdentityCenterInstanceArn(identityCenterInstanceArn);
+        }
+        synchronized (oidcProviderLock) {
+            OpenIDConnectProvider existing = getOpenIDConnectProvider(arn);
+            if (removeContextProvider && existing.getIdentityCenterInstanceArn() != null) {
+                throw new AwsException("InvalidInput",
+                        "Cannot remove ContextProvider while an IAM Identity Center instance is associated.", 400);
+            }
+            if (identityCenterInstanceArn != null && existing.getContextProvider() == null) {
+                throw new AwsException("InvalidInput",
+                        "ContextProvider must be configured before associating an IAM Identity Center instance.", 400);
+            }
+            OpenIDConnectProvider updated = existing.copy();
+            if (contextProvider != null) {
+                updated.setContextProvider(contextProvider.copy());
+            } else if (removeContextProvider) {
+                updated.setContextProvider(null);
+            }
+            if (identityCenterInstanceArn != null) {
+                updated.setIdentityCenterInstanceArn(identityCenterInstanceArn);
+            } else if (removeIdentityCenterInstance) {
+                updated.setIdentityCenterInstanceArn(null);
+            }
+            oidcProviders.put(arn, updated);
+        }
+    }
+
+    private static void validateIdentityCenterInstanceArn(String arn) {
+        if (!IDENTITY_CENTER_INSTANCE_ARN_PATTERN.matcher(arn).matches()) {
+            throw new AwsException("InvalidInput",
+                    "IdentityCenterInstanceArn must be the ARN of an IAM Identity Center instance.", 400);
+        }
+    }
+
+    private static void validateContextProvider(ContextProvider contextProvider) {
+        validateContextProviderKey("ContextProvider.SubjectSourceKey", contextProvider.getSubjectSourceKey());
+        if (contextProvider.getSubjectTypeValue() != null && contextProvider.getSubjectTypeSourceKey() != null) {
+            throw new AwsException("InvalidInput",
+                    "SubjectTypeValue and SubjectTypeSourceKey are mutually exclusive.", 400);
+        }
+        if (contextProvider.getSubjectTypeSourceKey() != null) {
+            validateContextProviderKey("ContextProvider.SubjectTypeSourceKey",
+                    contextProvider.getSubjectTypeSourceKey());
+        }
+        if (contextProvider.getKeyDefinitionList() != null) {
+            for (ContextProviderKeyDefinition definition : contextProvider.getKeyDefinitionList()) {
+                validateContextProviderKey("ContextProvider.KeyDefinitionList.SourceKey", definition.getSourceKey());
+                if (definition.getTargetKey() != null) {
+                    validateContextProviderKey("ContextProvider.KeyDefinitionList.TargetKey",
+                            definition.getTargetKey());
+                }
+            }
+        }
+    }
+
+    private static void validateContextProviderKey(String field, String value) {
+        if (value == null) {
+            throw new AwsException("ValidationError", "The request must contain the parameter " + field + ".", 400);
+        }
+        if (!CONTEXT_PROVIDER_KEY_PATTERN.matcher(value).matches()) {
+            throw new AwsException("InvalidInput", field + " contains invalid characters.", 400);
+        }
     }
 
     public OpenIDConnectProvider getOpenIDConnectProvider(String arn) {
@@ -6569,8 +6720,9 @@ public class IamService implements SessionAccountLookup, ResourceProvider {
 
     /**
      * The identity delegated credentials report, read off the approver ARN the request recorded:
-     * an IAM user answers as itself, with the {@code aws:username} only a user has, and an account
-     * root as the account. It is the same ARN GetDelegatedAccessToken answered as its
+     * an IAM user answers as itself, with the {@code aws:username} only a user has, an account
+     * root as the account, and a role as the role session that approved the request, with that
+     * session's {@code aws:userid}. It is the same ARN GetDelegatedAccessToken answered as its
      * {@code AssumedPrincipal}.
      */
     private Optional<CallerArns> delegatedApproverArns(SessionCredential session) {
@@ -6585,7 +6737,8 @@ public class IamService implements SessionAccountLookup, ResourceProvider {
         }
         return delegatedApproverRole(approverArn)
                 .map(role -> new CallerArns(approverArn, role.getArn(), CallerArns.TYPE_ASSUMED_ROLE,
-                        null, null, role.getPermissionsBoundaryArn() != null, role.getTags()));
+                        delegatedApproverRoleUserId(role, approverArn), null,
+                        role.getPermissionsBoundaryArn() != null, role.getTags()));
     }
 
     /** The {@code aws:userid} of delegated credentials: the approver's, in the approver's shape. */
@@ -6593,7 +6746,26 @@ public class IamService implements SessionAccountLookup, ResourceProvider {
         if (isAccountRootArn(approverArn)) {
             return Optional.of(AwsArnUtils.accountOrDefault(approverArn, regionResolver.getAccountId()));
         }
-        return delegatedApproverUser(approverArn).map(IamUser::getUserId);
+        Optional<IamUser> user = delegatedApproverUser(approverArn);
+        if (user.isPresent()) {
+            return user.map(IamUser::getUserId);
+        }
+        return delegatedApproverRole(approverArn).map(role -> delegatedApproverRoleUserId(role, approverArn));
+    }
+
+    /**
+     * The {@code aws:userid} of a role that approved a delegation request: "role-id:caller-specified-role-name"
+     * for the role session that accepted it, whose name is the last segment of its assumed-role ARN, and
+     * the role's ID alone for an approver ARN that names the role itself, which carries no session name.
+     * The temporary delegation guide's example of a delegated action records it the same way, its
+     * {@code principalId} "AIDACKCEVSQ6C2EXAMPLE:Role-Session-Name" for the session
+     * "assumed-role/Role-Name/Role-Session-Name".
+     */
+    private static String delegatedApproverRoleUserId(IamRole role, String approverArn) {
+        String resource = AwsArnUtils.parse(approverArn).resource();
+        return resource.startsWith(ASSUMED_ROLE_PREFIX)
+                ? role.getRoleId() + ":" + resource.substring(resource.lastIndexOf('/') + 1)
+                : role.getRoleId();
     }
 
     /** The IAM user an approver ARN names, and only where it names one at all. */

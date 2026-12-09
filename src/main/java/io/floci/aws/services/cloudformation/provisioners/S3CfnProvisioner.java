@@ -20,7 +20,6 @@ import org.jboss.logging.Logger;
 import tools.jackson.databind.JsonNode;
 
 import java.util.ArrayList;
-import java.util.HashSet;
 import java.util.Iterator;
 import java.util.List;
 import java.util.Map;
@@ -644,12 +643,9 @@ public class S3CfnProvisioner implements CfnResourceProvisioner {
      * list that is not declared, null here, has no repeat.
      */
     private static void requireDistinct(JsonNode items, String pointer) {
-        Set<JsonNode> seen = new HashSet<>();
-        for (int index = 0; items != null && index < items.size(); index++) {
-            if (!seen.add(items.get(index))) {
-                throw new AwsException("InvalidRequest",
-                        "Model validation failed (" + pointer + ": array items are not unique)", 400);
-            }
+        if (items != null && !CfnPropertyTypes.allDistinct(items)) {
+            throw new AwsException("InvalidRequest",
+                    "Model validation failed (" + pointer + ": array items are not unique)", 400);
         }
     }
 

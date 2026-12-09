@@ -414,11 +414,12 @@ and an explicit `Deny` always wins. Both `Action` and `NotAction` elements are h
 Unless the trust policy grants the call on its own within the role's account (below), the caller's own identity
 policy must allow `sts:AssumeRole` too, evaluated against the role's ARN, so a policy can
 allow assuming one role and not another. Other STS actions are evaluated against `*`, whatever `RoleArn` they carry.
-That evaluation sees the request's `sts:RoleSessionName`, and `sts:ExternalId` when the caller passes `ExternalId`,
-as the trust policy does: the [Service Authorization Reference](https://docs.aws.amazon.com/service-authorization/latest/reference/list_awssecuritytokenservice.html)
-lists both among the condition keys of `AssumeRole`, so an identity policy can require a session name, such as
-`"sts:RoleSessionName": "${aws:username}"`, or an external ID, and a `Deny` conditioned on either applies only when
-it matches.
+That evaluation sees the request's `sts:RoleSessionName`, `sts:ExternalId` when the caller passes `ExternalId`, and
+`sts:TransitiveTagKeys` when it names transitive tag keys, each of `TransitiveTagKeys`' members, as the trust policy
+does: the [Service Authorization Reference](https://docs.aws.amazon.com/service-authorization/latest/reference/list_awssecuritytokenservice.html)
+lists them among the condition keys of `AssumeRole`, so an identity policy can require a session name, such as
+`"sts:RoleSessionName": "${aws:username}"`, or an external ID, and a `Deny` conditioned on any of them applies only
+when it matches.
 
 The trust policy is the role's resource-based policy, and IAM enforcement evaluates it as it does a bucket or a
 queue policy, with the role as its resource, since a trust policy names no `Resource`. Within the role's account, an
@@ -447,7 +448,8 @@ names its session ARN or its role's ARN, path included.
 
 `Condition` blocks are evaluated with the same operators as identity and resource policies. The
 request context holds `sts:RoleSessionName`, `sts:ExternalId` when the caller passes `ExternalId`,
-`aws:PrincipalArn` (for a caller using assumed-role credentials, the role's ARN with its path, as on AWS),
+`sts:TransitiveTagKeys` when it names transitive tag keys (none for a request naming none, which a `Null` condition
+tells apart), `aws:PrincipalArn` (for a caller using assumed-role credentials, the role's ARN with its path, as on AWS),
 `aws:PrincipalAccount`, `aws:ResourceAccount`, `aws:RequestedRegion` and
 `aws:PrincipalIsAWSService`. A trust policy that requires `sts:ExternalId`, the confused-deputy
 guard, refuses a call that omits it or passes another value, and a conditional `Deny` applies only
@@ -511,11 +513,18 @@ A federated trust policy's `Condition` is read by the condition engine every oth
 `ForAnyValue`), `...IfExists` and `Null` among them, with their usual reading of a key the request
 does not carry. Its context holds the assertion's claims under the Service Authorization Reference's
 `saml:` keys (`saml:aud`, `saml:sub`, `saml:iss`, `saml:namequalifier`), or the token's under its
-issuer's prefix (`<issuer>:sub`, `<issuer>:aud`), each read under that prefix alone,
-`sts:RoleSessionName`, the role's tags, the request tags and the source identity. `<issuer>:aud` is
-the one audience the token was accepted for, the one the response returns as `Audience`, wherever
-the token's list names it: the Service Authorization Reference types the key `String`, a single
-value. A key that is multivalued, as `aws:TagKeys` is, takes a set operator, as AWS says
+issuer's prefix, each read under that prefix alone, `sts:RoleSessionName`, the role's tags, the
+request tags and the source identity. The token's keys are those the IAM User Guide's Default mapping
+gives, which it says to "use ... if your IdP is not listed in the tab options": `<issuer>:sub`,
+`<issuer>:aud`, `<issuer>:oaud`, `<issuer>:amr` and `<issuer>:email`, each read from the claim the
+guide names, and absent where the token sets none. `<issuer>:aud` is the one audience the token was
+accepted for, the one the response returns as `Audience`: its `azp` where it sets one, as "AWS STS
+will use the value in the azp claim as the aud claim", or else the one of its `aud` list the
+provider lists, wherever the list names it, as the Service Authorization Reference types the key
+`String`, a single value. `<issuer>:oaud` is the token's `aud`, each audience its list names, whether
+or not the token sets `azp`, and `<issuer>:amr` each value of its `amr`. `webIdentityClaims` in the
+generated `iam-authorized-actions.json` gives the mapping, from the guide's pages vendored by
+`tools/aws/fetch_sts_oidc_claim_keys.py`. A key that is multivalued, as `aws:TagKeys` is, takes a set operator, as AWS says
 "multivalued context keys require a condition set operator", and a negated operator over an empty
 list of values holds, the NOR of no values.
 
@@ -732,6 +741,11 @@ AssumeRoleWithSAML does not require the use of AWS security credentials", and so
   `SourceIdentity` attribute carrying several values or one outside botocore's type, and a token's
   `source_identity` claim that is not one such string, answer `InvalidIdentityToken` with a sentence
   of Floci's own: nothing published says what AWS answers.
+- **A token's claims are read by the Default mapping alone, and for the trust policy alone.** The
+  IAM User Guide gives some identity providers a mapping of their own, GitHub's
+  `token.actions.githubusercontent.com:repository` or Amazon Cognito's `aud` read without `azp`
+  among them, which Floci does not read yet. The keys the guide marks available in session are not
+  carried into the session's later requests.
 
 ## Web Identity Validation (IRSA)
 
@@ -741,9 +755,9 @@ When the token's `iss` names a known Floci issuer, all of the following are enfo
 
 - the RS256 signature, against the issuer's public key
 - `iss` matches that issuer exactly
-- `aud` contains `sts.amazonaws.com`
+- `aud` contains `sts.amazonaws.com`, or `azp` is `sts.amazonaws.com` where the token sets one
 - `exp` / `nbf`, with 60s of clock-skew tolerance
-- the role's trust policy: `Principal.Federated` plus the `Condition` block, comparing `<oidcProvider>:sub`, `<oidcProvider>:aud` and `sts:RoleSessionName` (the request's `RoleSessionName`) with exact, **case-sensitive** equality (`StringEquals`, `StringNotEquals`, `StringLike`, and `StringNotLike` are supported)
+- the role's trust policy: `Principal.Federated` plus the `Condition` block, comparing the token's claims under the keys described above (`<oidcProvider>:sub`, `<oidcProvider>:aud` and the rest of the IAM User Guide's Default mapping) and `sts:RoleSessionName` (the request's `RoleSessionName`) with exact, **case-sensitive** equality (`StringEquals`, `StringNotEquals`, `StringLike`, and `StringNotLike` are supported)
 
 The response carries the token's real claims in `SubjectFromWebIdentityToken`, `Provider`, and `Audience`. A bad token returns `InvalidIdentityToken` (400), an expired one returns `ExpiredTokenException` (400), and a role that does not exist or a trust policy that does not permit the subject returns `AccessDenied` (403).
 
@@ -754,7 +768,7 @@ By default, tokens from an issuer Floci does not host, or tokens that are not pa
 When `FLOCI_SERVICES_IAM_ENFORCEMENT_ENABLED=true`, a token from an issuer Floci does not host is verified when the role's account registered that issuer with `CreateOpenIDConnectProvider`, as IAM verifies it (a self-hosted provider, a SPIFFE/SPIRE OIDC discovery provider, a CI system):
 
 - Floci reads `<issuer>/.well-known/openid-configuration`, fetches the key set at its `jwks_uri`, and verifies the signature with the key named by the token's `kid`. The key set is cached for 10 minutes and fetched again when a token names a key it does not hold.
-- `aud` must hold one of the provider's client IDs, and `Audience` in the response is that client ID. The other checks are the ones listed above.
+- `azp`, or `aud` where the token sets no `azp`, must hold one of the provider's client IDs, as "AWS STS will use the value in the azp claim as the aud claim", and `Audience` in the response is that client ID. The other checks are the ones listed above.
 - When the key set cannot be fetched, or it holds no key with the token's `kid`, the call returns `InvalidIdentityToken` (400) with "Couldn't retrieve verification key from your identity provider, please reference AssumeRoleWithWebIdentity documentation for requirements". A token with no `kid` also returns `InvalidIdentityToken`.
 - Only an `https://` issuer matches a provider, as IAM accepts only `https://` provider URLs.
 - The issuer is fetched as API Gateway fetches a JWT authorizer's issuer: over HTTPS, trusting the JVM's roots and the CAs Floci trusts for its own outbound HTTPS, and refusing a private or local address unless `FLOCI_SECURITY_ALLOW_PRIVATE_JWT_TARGETS=true`. The provider's thumbprints are not compared.

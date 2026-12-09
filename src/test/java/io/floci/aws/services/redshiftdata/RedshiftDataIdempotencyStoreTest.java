@@ -2,9 +2,9 @@ package io.floci.aws.services.redshiftdata;
 
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
-import io.floci.aws.core.storage.PersistentStorage;
-import io.floci.aws.core.storage.StorageBackend;
 import io.floci.aws.testing.StorageTestBackends;
+import io.floci.core.storage.PersistentStorage;
+import io.floci.core.storage.StorageBackend;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.params.ParameterizedTest;
@@ -50,7 +50,7 @@ class RedshiftDataIdempotencyStoreTest {
         assertTrue(backend.scanAllAccountEntries(key -> true).isEmpty());
         verify(delegate, never()).delete(any());
         verify(delegate, never()).flush();
-        verify(delegate, times(1)).deleteAllAtomically(any());
+        verify(delegate, times(1)).apply(any());
     }
 
     @Test

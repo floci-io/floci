@@ -171,7 +171,7 @@ The attributes follow the [CloudFormation resource schema](https://docs.aws.amaz
 | `ModifyScheduledAction` | Change the role, schedule, target, window, description or `Enable` of an action; a new schedule, or enabling a disabled action, restarts the count from now |
 | `DeleteScheduledAction` | Remove an action |
 | `DescribeScheduledActions` | List actions filtered by `ScheduledActionName`, `TargetActionType`, `Active`, `StartTime`, `EndTime` and the `cluster-identifier` and `iam-role` filters, paged with `MaxRecords` (20 to 100) and `Marker`, with `State` and `NextInvocations` |
-| `CreateSnapshotSchedule` | Create a UTC rate or cron schedule that takes automated snapshots on associated clusters, with optional tags |
+| `CreateSnapshotSchedule` | Create a UTC rate or cron schedule that takes automated snapshots on associated clusters, with optional tags; with `DryRun=true`, answers with the schedule it would create after the same checks, and creates nothing |
 | `ModifySnapshotSchedule` | Replace a schedule's definitions |
 | `DescribeSnapshotSchedules` | List schedules filtered by `ScheduleIdentifier`, `ClusterIdentifier`, `TagKeys` and `TagValues`, paged with `MaxRecords` and `Marker`, with their associated clusters |
 | `DeleteSnapshotSchedule` | Remove a schedule; refused with `InvalidClusterSnapshotScheduleState` while a cluster uses it |
@@ -1096,6 +1096,51 @@ CLUSTER_ARN 'arn:aws:kafka:us-east-1:123456789012:cluster/my-cluster/00000000-00
   [Streaming materialized views over Amazon MSK](#streaming-materialized-views-over-amazon-msk).
 - `CREATE EXTERNAL SCHEMA` inside an explicit transaction fails with SQLSTATE `0A000`, and `DROP SCHEMA` with `25001`, because the schema registration is not part of the PostgreSQL transaction.
 - `DROP EXTERNAL DATABASE` and dropping several schemas in one statement are outside this implementation.
+
+### Federated external schemas over PostgreSQL and MySQL
+
+A federated external schema maps a local schema to a database on RDS or Aurora PostgreSQL, or on RDS or Aurora
+MySQL.
+
+```sql
+CREATE EXTERNAL SCHEMA [IF NOT EXISTS] apg
+FROM POSTGRES
+DATABASE 'orders' [SCHEMA 'sales']
+URI 'my-cluster.cluster-abc.us-east-1.rds.amazonaws.com' [PORT 5432]
+IAM_ROLE 'arn:aws:iam::123456789012:role/FederatedRole'
+SECRET_ARN 'arn:aws:secretsmanager:us-east-1:123456789012:secret:pg-AbCdEf';
+
+CREATE EXTERNAL SCHEMA [IF NOT EXISTS] ams
+FROM MYSQL
+DATABASE 'shop'
+URI 'my-cluster.cluster-abc.us-east-1.rds.amazonaws.com' [PORT 3306]
+IAM_ROLE 'arn:aws:iam::123456789012:role/FederatedRole'
+SECRET_ARN 'arn:aws:secretsmanager:us-east-1:123456789012:secret:my-AbCdEf';
+```
+
+`CREATE EXTERNAL SCHEMA` creates a local PostgreSQL schema, remembers the source, and lists the schema in
+`svv_external_schemas` with `eskind` 3 for PostgreSQL or 8 for MySQL, the source database in `databasename`, and
+`SCHEMA`, `URI`, `PORT`, `IAM_ROLE` and `SECRET_ARN` in `esoptions`. `SCHEMA` defaults to `public` and `PORT` to
+5432 on PostgreSQL or 3306 on MySQL. `DROP SCHEMA [IF EXISTS] apg [CASCADE | RESTRICT]` removes the local schema,
+its metadata row and its registration.
+
+- Federated schemas are catalog only for now: a query that reads a table of the schema is refused with SQLSTATE
+  `0A000`.
+- The schema is read only. A write that targets one of its relations (`INSERT`, `UPDATE`, `DELETE`,
+  `TRUNCATE`, `ALTER TABLE ... SET SCHEMA apg`), creating an object of any kind in it (`CREATE TABLE apg.t`,
+  `CREATE SEQUENCE apg.s`, `CREATE EXTERNAL TABLE`, `CREATE EXTERNAL FUNCTION apg.f`, a materialized view)
+  and any `ALTER SCHEMA apg ...` are refused with SQLSTATE `0A000`. With the schema on the `search_path`, an
+  unqualified name is refused too when it would land there: an object created while the schema is the current
+  schema, or a relation that no local schema holds.
+- `ALTER DATABASE dev RENAME TO dw` moves the database's federated schemas to the new name.
+- `DATABASE`, `URI`, `IAM_ROLE` and `SECRET_ARN` are required, and `SECRET_ARN` must be the ARN of a
+  Secrets Manager secret. `SCHEMA` on a MySQL schema, a missing or duplicated clause, and a `PORT` outside 1 to
+  65535 fail with SQLSTATE `42601`. `IAM_ROLE DEFAULT` is refused with `0A000`.
+- A local schema name longer than 63 bytes is refused with SQLSTATE `42622`, for every kind of external schema:
+  PostgreSQL would truncate it.
+- The role, the secret and the endpoint are not checked when the schema is created.
+- `CREATE EXTERNAL SCHEMA` inside an explicit transaction fails with SQLSTATE `0A000`, and `DROP SCHEMA` with
+  `25001`, because the schema registration is not part of the PostgreSQL transaction.
 
 ### Streaming materialized views
 

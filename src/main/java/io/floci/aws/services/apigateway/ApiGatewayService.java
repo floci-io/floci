@@ -22,7 +22,6 @@ import io.floci.aws.core.resource.ExplorerResource;
 import io.floci.aws.core.resource.ResourceProvider;
 import io.floci.aws.core.resource.SupportedResourceType;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
-import io.floci.aws.core.storage.StorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
 import io.floci.aws.core.storage.WriteProfile;
 import io.floci.aws.services.apigateway.model.Account;
@@ -52,6 +51,7 @@ import io.floci.aws.services.apigateway.model.UsagePlanKey;
 import io.floci.aws.services.apigateway.model.VpcLink;
 import io.floci.aws.services.apigatewayv2.ApiGatewayV2Service;
 import io.floci.aws.services.iam.PassedRoleLookup;
+import io.floci.core.storage.StorageBackend;
 import io.swagger.parser.OpenAPIParser;
 import io.swagger.v3.core.util.Json;
 import io.swagger.v3.oas.models.OpenAPI;
@@ -543,6 +543,7 @@ public class ApiGatewayService implements ResourceProvider, Resettable, PassedRo
         documentationPartKeys.removeIf(key -> !key.startsWith(prefix));
         documentationPartStore.deleteAllAtomically(documentationPartKeys);
         requestValidatorStore.keys().stream().filter(k -> k.startsWith(prefix)).forEach(requestValidatorStore::delete);
+        authorizerStore.keys().stream().filter(k -> k.startsWith(prefix)).forEach(authorizerStore::delete);
         gatewayResponseStore.keys().stream().filter(k -> k.startsWith(prefix)).forEach(gatewayResponseStore::delete);
         LOG.infov("Deleted REST API: {0} in {1}", apiId, region);
     }
@@ -3068,6 +3069,10 @@ public class ApiGatewayService implements ResourceProvider, Resettable, PassedRo
     public List<CustomDomain> getDomainNames(String region) {
         String prefix = region + "::";
         return domainStore.scan(k -> k.startsWith(prefix));
+    }
+
+    public PaginatedResult<CustomDomain> getDomainNamePage(String region, Integer limit, String position) {
+        return pageById(getDomainNames(region), CustomDomain::getDomainName, limit, position);
     }
 
     public void deleteDomainName(String region, String domainName) {

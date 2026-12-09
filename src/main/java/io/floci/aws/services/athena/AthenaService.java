@@ -10,7 +10,6 @@ import io.floci.aws.core.common.Pagination;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.RequestScopes;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
-import io.floci.aws.core.storage.StorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
 import io.floci.aws.services.athena.model.CreateWorkGroupConfigurationRequest;
 import io.floci.aws.services.athena.model.CreateWorkGroupRequest;
@@ -37,6 +36,7 @@ import io.floci.aws.services.glue.model.Database;
 import io.floci.aws.services.glue.model.Table;
 import io.floci.aws.services.s3.S3Service;
 import io.floci.aws.services.s3.model.S3Object;
+import io.floci.core.storage.StorageBackend;
 import io.smallrye.common.vertx.VertxContext;
 import io.vertx.core.Vertx;
 import jakarta.enterprise.context.ApplicationScoped;
@@ -1566,7 +1566,7 @@ public class AthenaService {
 
             String line;
             while ((line = reader.readLine()) != null) {
-                rows.add(toRow(CsvParser.parseLine(line).toArray(String[]::new), athenaTypes));
+                rows.add(toRow(CsvParser.parseLineWithNulls(line).toArray(String[]::new), athenaTypes));
             }
         } catch (Exception e) {
             LOG.debugv("CSV parse error: {0}", e.getMessage());

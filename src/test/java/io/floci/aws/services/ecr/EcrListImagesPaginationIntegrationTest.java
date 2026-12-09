@@ -1,16 +1,10 @@
 package io.floci.aws.services.ecr;
 
-import com.sun.net.httpserver.HttpExchange;
-import com.sun.net.httpserver.HttpServer;
-import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
-import io.floci.aws.services.ecr.model.Repository;
 import io.floci.aws.services.ecr.registry.EcrRegistryManager;
-import io.floci.aws.services.ecr.registry.RegistryHttpClient;
 import io.floci.aws.testing.RestAssuredJsonUtils;
 import io.quarkus.test.InjectMock;
 import io.quarkus.test.junit.QuarkusTest;
-import io.restassured.RestAssured;
 import jakarta.inject.Inject;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeAll;
@@ -18,30 +12,17 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
-import software.amazon.awssdk.auth.credentials.AwsBasicCredentials;
-import software.amazon.awssdk.auth.credentials.StaticCredentialsProvider;
-import software.amazon.awssdk.http.urlconnection.UrlConnectionHttpClient;
 import software.amazon.awssdk.regions.Region;
 import software.amazon.awssdk.services.ecr.EcrClient;
 import software.amazon.awssdk.services.ecr.model.ImageDetail;
 import software.amazon.awssdk.services.ecr.model.InvalidParameterException;
 import software.amazon.awssdk.services.ecr.model.ListImagesResponse;
 import software.amazon.awssdk.services.ecr.model.TagStatus;
-import tools.jackson.core.type.TypeReference;
 import tools.jackson.databind.ObjectMapper;
 
 import java.io.IOException;
-import java.net.InetSocketAddress;
-import java.net.URI;
 import java.time.Instant;
-import java.util.ArrayList;
-import java.util.Comparator;
 import java.util.List;
-import java.util.Map;
-import java.util.UUID;
-import java.util.concurrent.ConcurrentHashMap;
-import java.util.concurrent.atomic.AtomicInteger;
-import java.util.stream.IntStream;
 
 import static io.restassured.RestAssured.given;
 import static org.hamcrest.Matchers.equalTo;
@@ -50,8 +31,6 @@ import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
-import static org.mockito.ArgumentMatchers.anyString;
-import static org.mockito.Mockito.when;
 
 @QuarkusTest
 class EcrListImagesPaginationIntegrationTest {
@@ -70,12 +49,7 @@ class EcrListImagesPaginationIntegrationTest {
     @Inject
     EcrService ecrService;
 
-    private final Map<String, String> images = new ConcurrentHashMap<>();
-    private final List<SeededRepository> repositories = new ArrayList<>();
-    private final AtomicInteger manifestHeads = new AtomicInteger();
-    private HttpServer registry;
-    private EcrClient client;
-    private String repository;
+    private EcrImagePaginationFixture fixture;
 
     @BeforeAll
     static void configureRestAssured() {
@@ -84,141 +58,135 @@ class EcrListImagesPaginationIntegrationTest {
 
     @BeforeEach
     void setUp() throws IOException {
-        registry = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
-        registry.createContext("/v2/", this::registryRequest);
-        registry.start();
-        when(registryManager.tryEnsureStarted()).thenReturn(true);
-        when(registryManager.httpClient()).thenReturn(new RegistryHttpClient(
-                "http://127.0.0.1:" + registry.getAddress().getPort()));
-        when(registryManager.internalRepoName(anyString(), anyString(), anyString()))
-                .thenAnswer(call -> call.getArgument(0) + "/" + call.getArgument(1) + "/" + call.getArgument(2));
-        when(registryManager.getRepositoryUri(anyString(), anyString(), anyString()))
-                .thenAnswer(call -> "localhost:4566/" + call.getArgument(2));
-        client = client(REGION);
-        repository = createRepository(client, REGION);
+        fixture = new EcrImagePaginationFixture(registryManager, storageFactory, mapper, ACCOUNT, REGION, "page");
     }
 
     @AfterEach
     void cleanUp() {
-        AccountAwareStorageBackend<Repository> store = storageFactory.create("ecr", "repositories.json",
-                new TypeReference<Map<String, Repository>>() {});
-        repositories.forEach(repo -> store.deleteForAccount(ACCOUNT,
-                repo.region().id() + "::" + ACCOUNT + "::" + repo.name()));
-        if (client != null) {
-            client.close();
-        }
-        if (registry != null) {
-            registry.stop(0);
+        if (fixture != null) {
+            fixture.close();
         }
     }
 
     @Test
     void sdkPagesDistinctTagsEvenWhenTheyShareTheSameDigest() {
-        seed(3);
-        ListImagesResponse first = client.listImages(request -> request.repositoryName(repository).maxResults(1));
+        fixture.seed(3, DIGEST);
+        ListImagesResponse first = fixture.client().listImages(request -> request
+                .repositoryName(fixture.repository()).maxResults(1));
         assertEquals(List.of("tag-000"), tags(first));
         assertNotNull(first.nextToken());
-        ListImagesResponse second = client.listImages(request -> request.repositoryName(repository).registryId(ACCOUNT)
+        ListImagesResponse second = fixture.client().listImages(request -> request
+                .repositoryName(fixture.repository()).registryId(ACCOUNT)
                 .maxResults(1).nextToken(first.nextToken()));
         assertEquals(List.of("tag-001"), tags(second));
         assertNotNull(second.nextToken());
-        ListImagesResponse last = client.listImages(request -> request.repositoryName(repository)
-                .maxResults(1).nextToken(second.nextToken()));
+        ListImagesResponse last = fixture.client().listImages(request -> request
+                .repositoryName(fixture.repository()).maxResults(1).nextToken(second.nextToken()));
         assertEquals(List.of("tag-002"), tags(last));
         assertNull(last.nextToken());
-        assertEquals(List.of("tag-000", "tag-001", "tag-002"), client.listImagesPaginator(request -> request
-                .repositoryName(repository).maxResults(2)).imageIds().stream().map(image -> image.imageTag()).toList());
+        assertEquals(List.of("tag-000", "tag-001", "tag-002"), fixture.client().listImagesPaginator(request -> request
+                .repositoryName(fixture.repository()).maxResults(2)).imageIds().stream()
+                .map(image -> image.imageTag()).toList());
         assertTrue(first.imageIds().stream().allMatch(image -> DIGEST.equals(image.imageDigest())));
     }
 
     @Test
     void sdkUsesTheHundredItemDefaultAndAcceptsTheThousandItemMaximum() {
-        seed(101);
-        ListImagesResponse first = client.listImages(request -> request.repositoryName(repository));
+        fixture.seed(101, DIGEST);
+        ListImagesResponse first = fixture.client().listImages(request -> request.repositoryName(fixture.repository()));
         assertEquals(100, first.imageIds().size());
         assertNotNull(first.nextToken());
-        ListImagesResponse last = client.listImages(request -> request.repositoryName(repository)
-                .nextToken(first.nextToken()));
+        ListImagesResponse last = fixture.client().listImages(request -> request
+                .repositoryName(fixture.repository()).nextToken(first.nextToken()));
         assertEquals(1, last.imageIds().size());
         assertNull(last.nextToken());
-        assertEquals(101, client.listImages(request -> request.repositoryName(repository)
-                .maxResults(1000)).imageIds().size());
+        assertEquals(101, fixture.client().listImages(request -> request
+                .repositoryName(fixture.repository()).maxResults(1000)).imageIds().size());
     }
 
     @Test
     void sdkFetchesOnlyTheDigestsOnEachReturnedPage() {
-        seed(3);
-        ListImagesResponse first = client.listImages(request -> request.repositoryName(repository).maxResults(1));
-        assertEquals(1, manifestHeads.get());
+        fixture.seed(3, DIGEST);
+        ListImagesResponse first = fixture.client().listImages(request -> request
+                .repositoryName(fixture.repository()).maxResults(1));
+        assertEquals(1, fixture.manifestHeads());
         assertNotNull(first.nextToken());
-        ListImagesResponse second = client.listImages(request -> request.repositoryName(repository)
-                .maxResults(1).nextToken(first.nextToken()));
+        ListImagesResponse second = fixture.client().listImages(request -> request
+                .repositoryName(fixture.repository()).maxResults(1).nextToken(first.nextToken()));
         assertEquals(List.of("tag-001"), tags(second));
-        assertEquals(2, manifestHeads.get());
+        assertEquals(2, fixture.manifestHeads());
     }
 
     @Test
     void sdkRejectsInvalidTokensWithoutFetchingDigests() {
-        seed(3);
+        fixture.seed(3, DIGEST);
         assertThrows(InvalidParameterException.class,
-                () -> client.listImages(request -> request.repositoryName(repository).nextToken("%%%%")));
-        assertEquals(0, manifestHeads.get());
+                () -> fixture.client().listImages(request -> request
+                        .repositoryName(fixture.repository()).nextToken("%%%%")));
+        assertEquals(0, fixture.manifestHeads());
     }
 
     @ParameterizedTest
     @ValueSource(ints = {-1, 0, 1001})
     void sdkRejectsInvalidPageSizes(int maxResults) {
         assertEquals(400, assertThrows(InvalidParameterException.class,
-                () -> client.listImages(request -> request.repositoryName(repository).maxResults(maxResults))).statusCode());
+                () -> fixture.client().listImages(request -> request
+                        .repositoryName(fixture.repository()).maxResults(maxResults))).statusCode());
     }
 
     @ParameterizedTest
     @ValueSource(strings = {"not-a-token", "%%%%"})
     void sdkRejectsMalformedTokens(String token) {
         assertEquals(400, assertThrows(InvalidParameterException.class,
-                () -> client.listImages(request -> request.repositoryName(repository).nextToken(token))).statusCode());
+                () -> fixture.client().listImages(request -> request
+                        .repositoryName(fixture.repository()).nextToken(token))).statusCode());
     }
 
     @Test
     void sdkRejectsTokensFromAnotherRepositoryOrRegion() {
-        seed(2);
-        String token = client.listImages(request -> request.repositoryName(repository).maxResults(1)).nextToken();
+        fixture.seed(2, DIGEST);
+        String token = fixture.client().listImages(request -> request
+                .repositoryName(fixture.repository()).maxResults(1)).nextToken();
         assertNotNull(token);
-        String otherRepository = createRepository(client, REGION);
+        String otherRepository = fixture.createRepository(fixture.client(), REGION);
         assertEquals(400, assertThrows(InvalidParameterException.class,
-                () -> client.listImages(request -> request.repositoryName(otherRepository).nextToken(token))).statusCode());
-        try (EcrClient otherRegion = client(Region.EU_WEST_1)) {
-            otherRegion.createRepository(request -> request.repositoryName(repository));
-            repositories.add(new SeededRepository(Region.EU_WEST_1, repository));
+                () -> fixture.client().listImages(request -> request
+                        .repositoryName(otherRepository).nextToken(token))).statusCode());
+        try (EcrClient otherRegion = fixture.client(Region.EU_WEST_1)) {
+            otherRegion.createRepository(request -> request.repositoryName(fixture.repository()));
+            fixture.trackRepository(Region.EU_WEST_1, fixture.repository());
             assertEquals(400, assertThrows(InvalidParameterException.class,
-                    () -> otherRegion.listImages(request -> request.repositoryName(repository).nextToken(token))).statusCode());
+                    () -> otherRegion.listImages(request -> request
+                            .repositoryName(fixture.repository()).nextToken(token))).statusCode());
         }
     }
 
     @Test
     void sdkResumesAfterADeletedTagWithoutSkippingTheNextTag() {
-        seed(3);
-        ListImagesResponse first = client.listImages(request -> request.repositoryName(repository).maxResults(1));
+        fixture.seed(3, DIGEST);
+        ListImagesResponse first = fixture.client().listImages(request -> request
+                .repositoryName(fixture.repository()).maxResults(1));
         assertEquals(List.of("tag-000"), tags(first));
         assertNotNull(first.nextToken());
-        images.remove("tag-000");
-        ListImagesResponse last = client.listImages(request -> request.repositoryName(repository)
-                .maxResults(2).nextToken(first.nextToken()));
+        fixture.images().remove("tag-000");
+        ListImagesResponse last = fixture.client().listImages(request -> request
+                .repositoryName(fixture.repository()).maxResults(2).nextToken(first.nextToken()));
         assertEquals(List.of("tag-001", "tag-002"), tags(last));
         assertNull(last.nextToken());
     }
 
     @Test
     void sdkListsAnUntaggedImageByDigestAndFiltersByTagStatus() {
-        seed(1);
-        images.put(UNTAGGED_DIGEST, UNTAGGED_DIGEST);
-        ecrService.recordImagePush(ACCOUNT, REGION.id(), repository, DIGEST, Instant.now());
-        ecrService.recordImagePush(ACCOUNT, REGION.id(), repository, UNTAGGED_DIGEST, Instant.now());
+        fixture.seed(1, DIGEST);
+        fixture.images().put(UNTAGGED_DIGEST, UNTAGGED_DIGEST);
+        ecrService.recordImagePush(ACCOUNT, REGION.id(), fixture.repository(), DIGEST, Instant.now());
+        ecrService.recordImagePush(ACCOUNT, REGION.id(), fixture.repository(), UNTAGGED_DIGEST, Instant.now());
         assertEquals(List.of(DIGEST + "/tag-000", UNTAGGED_DIGEST + "/null"), listed(null));
         assertEquals(List.of(DIGEST + "/tag-000", UNTAGGED_DIGEST + "/null"), listed(TagStatus.ANY));
         assertEquals(List.of(DIGEST + "/tag-000"), listed(TagStatus.TAGGED));
         assertEquals(List.of(UNTAGGED_DIGEST + "/null"), listed(TagStatus.UNTAGGED));
-        List<ImageDetail> details = client.describeImages(request -> request.repositoryName(repository)
+        List<ImageDetail> details = fixture.client().describeImages(request -> request
+                .repositoryName(fixture.repository())
                 .filter(filter -> filter.tagStatus(TagStatus.UNTAGGED))).imageDetails();
         assertEquals(1, details.size());
         assertEquals(UNTAGGED_DIGEST, details.get(0).imageDigest());
@@ -227,7 +195,8 @@ class EcrListImagesPaginationIntegrationTest {
 
     @Test
     void sdkReturnsAnEmptyPageWithoutAToken() {
-        ListImagesResponse response = client.listImages(request -> request.repositoryName(repository));
+        ListImagesResponse response = fixture.client().listImages(request -> request
+                .repositoryName(fixture.repository()));
         assertTrue(response.imageIds().isEmpty());
         assertNull(response.nextToken());
     }
@@ -240,55 +209,14 @@ class EcrListImagesPaginationIntegrationTest {
                 .header("Authorization", "AWS4-HMAC-SHA256 Credential=" + ACCOUNT
                         + "/20261025/" + REGION.id() + "/ecr/aws4_request")
                 .contentType("application/x-amz-json-1.1")
-                .body("{\"repositoryName\":\"" + repository + "\",\"registryId\":\"" + ACCOUNT + "\"," + field + "}")
+                .body("{\"repositoryName\":\"" + fixture.repository() + "\",\"registryId\":\""
+                        + ACCOUNT + "\"," + field + "}")
                 .post("/").then().statusCode(400).body("__type", equalTo("InvalidParameterException"));
     }
 
-    private String createRepository(EcrClient api, Region region) {
-        String name = "page-" + UUID.randomUUID();
-        api.createRepository(request -> request.repositoryName(name));
-        repositories.add(new SeededRepository(region, name));
-        return name;
-    }
-
-    private void seed(int count) {
-        IntStream.range(0, count).forEach(index -> images.put("tag-%03d".formatted(index), DIGEST));
-    }
-
-    private void registryRequest(HttpExchange exchange) throws IOException {
-        try (exchange) {
-            String path = exchange.getRequestURI().getPath();
-            if ("GET".equals(exchange.getRequestMethod())) {
-                String reference = path.substring(path.lastIndexOf('/') + 1);
-                if (path.contains("/manifests/") && !images.containsKey(reference)) {
-                    exchange.sendResponseHeaders(404, -1);
-                    return;
-                }
-                if (path.contains("/manifests/")) {
-                    exchange.getResponseHeaders().set("Docker-Content-Digest", images.get(reference));
-                }
-                Map<String, Object> body = path.endsWith("/tags/list")
-                        ? Map.of("tags", images.keySet().stream().filter(key -> !key.startsWith("sha256:"))
-                                .sorted(Comparator.reverseOrder()).toList())
-                        : Map.of("repositories", List.of());
-                byte[] bytes = mapper.writeValueAsBytes(body);
-                exchange.getResponseHeaders().set("Content-Type", "application/json");
-                exchange.sendResponseHeaders(200, bytes.length);
-                exchange.getResponseBody().write(bytes);
-            } else {
-                manifestHeads.incrementAndGet();
-                String digest = images.get(path.substring(path.lastIndexOf('/') + 1));
-                if (digest != null) {
-                    exchange.getResponseHeaders().set("Docker-Content-Digest", digest);
-                }
-                exchange.sendResponseHeaders(digest != null ? 200 : 404, -1);
-            }
-        }
-    }
-
     private List<String> listed(TagStatus status) {
-        return client.listImages(request -> {
-            request.repositoryName(repository);
+        return fixture.client().listImages(request -> {
+            request.repositoryName(fixture.repository());
             if (status != null) {
                 request.filter(filter -> filter.tagStatus(status));
             }
@@ -299,13 +227,4 @@ class EcrListImagesPaginationIntegrationTest {
     private static List<String> tags(ListImagesResponse response) {
         return response.imageIds().stream().map(image -> image.imageTag()).toList();
     }
-
-    private static EcrClient client(Region region) {
-        return EcrClient.builder().endpointOverride(URI.create("http://localhost:" + RestAssured.port))
-                .httpClientBuilder(UrlConnectionHttpClient.builder()).region(region)
-                .credentialsProvider(StaticCredentialsProvider.create(AwsBasicCredentials.create(ACCOUNT, "test")))
-                .build();
-    }
-
-    private record SeededRepository(Region region, String name) {}
 }

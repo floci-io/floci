@@ -10,6 +10,7 @@ import io.floci.aws.core.common.RequestContext;
 import io.floci.aws.services.bedrock.model.ApplicationInferenceProfile;
 import io.floci.aws.services.bedrock.model.EnforcedGuardrailConfiguration;
 import io.floci.aws.services.bedrock.model.Guardrail;
+import io.floci.aws.services.iam.CallerIdentityArn;
 import io.floci.aws.services.iam.IamService;
 import jakarta.inject.Inject;
 import jakarta.ws.rs.Consumes;
@@ -458,8 +459,8 @@ public class BedrockController {
 
     /** The calling identity's ARN, or the account root when the access key belongs to no IAM identity. */
     private String callerArn() {
-        return iamService.resolveCallerArn(requestContext.getAccessKeyId())
-                .orElseGet(() -> regionResolver.buildGlobalArn("iam", "root"));
+        return CallerIdentityArn.of(iamService, regionResolver, requestContext.getAccessKeyId(),
+                regionResolver.getAccountId());
     }
 
     private void setIfPresent(ObjectNode node, String field, JsonNode value) {

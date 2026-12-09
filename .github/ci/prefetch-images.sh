@@ -151,6 +151,13 @@ if starts EcsPrivateDnsGuestDockerNightlyIntegrationTest EcsSharedPrivateDnsGues
     [ -n "$PYTHON_ALPINE_IMAGE" ] && pull "$PYTHON_ALPINE_IMAGE"
     pull alpine:3.21
 fi
+# VPC route scripts run from the network helper, built from alpine:3.21 locally, in a busybox container's namespace;
+# a VPC peering router runs the network helper too.
+if starts Ec2InstanceRoutesDockerNightlyIntegrationTest EksVpcRouteProgrammingDockerNightlyIntegrationTest \
+        VpcPeeringDockerNightlyIntegrationTest; then
+    [ -n "$BUSYBOX_IMAGE" ] && pull "$BUSYBOX_IMAGE"
+    pull alpine:3.21
+fi
 CORRETTO_8_IMAGE="$(test_image CORRETTO_8)"
 starts ContainerCaBundleDockerIntegrationTest && [ -n "$CORRETTO_8_IMAGE" ] && pull "$CORRETTO_8_IMAGE"
 # The Firelens test names the log router image itself rather than taking it from config.
@@ -237,6 +244,8 @@ if starts DocDbClusterRestartDockerNightlyIntegrationTest DocDbClusterSnapshotDo
     || grep -q '/docdb/' "$SHARD_FILE"; then
     configured_image docdb default-image
 fi
+# ElastiCacheOTelMetricsDockerNightlyIntegrationTest reads the metrics of a Valkey group on the default image.
+starts ElastiCacheOTelMetricsDockerNightlyIntegrationTest && pull valkey/valkey:8
 grep -q '/elasticache/' "$SHARD_FILE" && { pull valkey/valkey:8; pull memcached:1.6; }
 grep -q '/memorydb/'    "$SHARD_FILE" && pull valkey/valkey:8
 grep -q '/ecr/'         "$SHARD_FILE" && pull registry:2

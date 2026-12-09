@@ -134,6 +134,7 @@ import io.floci.aws.services.cloudformation.provisioners.StepFunctionsCfnProvisi
 import io.floci.aws.services.cloudformation.provisioners.TransferCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.VerifiedPermissionsCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.WafV2CfnProvisioner;
+import io.floci.aws.services.cloudformation.provisioners.WaitConditionCfnProvisioner;
 import io.floci.aws.services.cloudfront.CloudFrontService;
 import io.floci.aws.services.cloudmap.CloudMapService;
 import io.floci.aws.services.cloudtrail.CloudTrailService;
@@ -277,6 +278,7 @@ final class CfnProvisionerFixture {
         private ObjectMapper objectMapper;
         private CustomResourceResponseStore customResourceResponseStore;
         private ContainerReachableEndpoint reachableEndpoint;
+        private WaitConditionSignals waitConditionSignals;
         private EcsService ecsService;
         private EfsService efsService;
         private ElbV2Service elbV2Service;
@@ -386,6 +388,9 @@ final class CfnProvisionerFixture {
             if (customResourceResponseStore != null) {
                 discovered.add(new CustomResourceCfnProvisioner(lambdaService, objectMapper,
                         customResourceResponseStore, reachableEndpoint));
+            }
+            if (waitConditionSignals != null) {
+                discovered.add(new WaitConditionCfnProvisioner(waitConditionSignals, reachableEndpoint, objectMapper));
             }
             if (s3VectorsService != null) {
                 discovered.add(new S3VectorsCfnProvisioner(s3VectorsService));
@@ -794,6 +799,11 @@ final class CfnProvisionerFixture {
 
         public Builder reachableEndpoint(ContainerReachableEndpoint v) {
             this.reachableEndpoint = v;
+            return this;
+        }
+
+        public Builder waitConditionSignals(WaitConditionSignals v) {
+            this.waitConditionSignals = v;
             return this;
         }
 

@@ -68,6 +68,12 @@ those `TagResource` and `UntagResource` change, are returned by `ListTagsForReso
 `aws:ResourceTag` conditions, not by the resource's own reads. `Tags` that are not a map of strings return
 `BadRequestException`. `TagResource` on a configuration profile, deployment strategy, extension or extension
 association ARN is accepted and not stored, and `ListTagsForResource` returns no tags for it.
+
+With [IAM enforcement](iam.md#iam-enforcement-mode) on, `GetDeployment` and `StopDeployment` are checked on the
+deployment's ARN, `application/<application id>/environment/<environment id>/deployment/<number>`, beside its
+application and environment, as the Service Reference gives it; a number written with leading zeroes names the same
+deployment.
+
 `StartDeployment` and `GetDeployment` return the deployed profile's name and location URI as
 `ConfigurationName` and `ConfigurationLocationUri`. Deployments stored by earlier Floci versions did not
 record them, so on those neither is set.

@@ -59,7 +59,8 @@ class Ec2InstanceTypeCatalogTest {
                 "m8gd.medium",
                 "m8gd.large",
                 "m8gd.2xlarge"));
-        for (String resource : List.of("/ec2/graviton-instance-types.csv", "/ec2/x86-instance-types.csv")) {
+        for (String resource : List.of("/ec2/graviton-instance-types.csv", "/ec2/x86-instance-types.csv",
+                "/ec2/c8gn-instance-types.csv")) {
             try (BufferedReader rows = new BufferedReader(new InputStreamReader(
                     getClass().getResourceAsStream(resource), StandardCharsets.UTF_8))) {
                 rows.lines().skip(1)

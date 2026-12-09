@@ -602,7 +602,7 @@ public class ApiGatewayExecuteController {
                     matched, stage, integration, headers, uriInfo, body, authorizerResult, resolvedApiKey,
                     iamIdentity);
             case "AWS" -> invokeAwsIntegration(scope, region, httpMethod, path, stageName,
-                    matched, integration, headers, uriInfo, body, authorizerResult);
+                    matched, integration, headers, uriInfo, body, authorizerResult, iamIdentity);
             case "HTTP_PROXY" -> invokeHttpProxy(scope, apiId, httpMethod, path, stageName,
                     matched, integration, headers, uriInfo, body, authorizerResult, iamIdentity);
             case "HTTP" -> invokeHttpIntegration(scope, region, apiId, httpMethod, path, proxy, stageName,
@@ -641,7 +641,8 @@ public class ApiGatewayExecuteController {
             return gatewayResponse(scope, GatewayResponseType.API_CONFIGURATION_ERROR, 500,
                     "Cannot resolve function from URI: " + integration.getUri());
         }
-        if (!apiGatewayMayInvoke(integration, stage, functionName, region, apiId, stageName, httpMethod, path)) {
+        if (!apiGatewayMayInvoke(integration, stage, functionName, region, apiId, stageName, httpMethod, path,
+                iamIdentity)) {
             return gatewayResponse(scope, GatewayResponseType.API_CONFIGURATION_ERROR, 500, "Internal server error");
         }
 
@@ -1525,20 +1526,27 @@ public class ApiGatewayExecuteController {
      * from the stage; one without is decided by the function policy alone.
      */
     private boolean apiGatewayMayInvoke(Integration integration, Stage stage, String functionName, String apiRegion,
-                                        String apiId, String stageName, String httpMethod, String requestPath) {
+                                        String apiId, String stageName, String httpMethod, String requestPath,
+                                        ExecuteApiSigV4Authorizer.CallerIdentity iamIdentity) {
         if (integrationAuthorizer == null) {
             return true;
         }
-        String functionRegion = LambdaArnUtils.resolve(functionName).region();
-        String sourceArn = buildMethodArn(functionRegion != null ? functionRegion : apiRegion, apiId, stageName,
+        String sourceArn = buildMethodArn(LambdaArnUtils.invokeRegion(functionName, apiRegion), apiId, stageName,
                 httpMethod, requestPath);
         AwsArnUtils.Arn source = AwsArnUtils.parse(sourceArn);
         String functionArn = LambdaArnUtils.functionArn(functionName, source.partition(), source.region(),
                 source.accountId());
         String credentials = StageVariables.substitute(integration.getCredentials(),
                 stage == null ? null : stage.getVariables());
-        return integrationAuthorizer.mayCall(credentials, "lambda:InvokeFunction", functionArn, source.region(),
-                sourceArn, source.accountId());
+        // The caller-passthrough value means the caller's own identity, and a request carries an identity only
+        // once one was authenticated: an AWS_IAM method with a verified signature. On any other method nothing
+        // stands behind the value, so the call is decided by the function's own policy, as one with no credentials
+        // is. The WebSocket plane, which has no caller at all, decides the same way.
+        return iamIdentity != null
+                ? integrationAuthorizer.mayCall(credentials, "lambda:InvokeFunction", functionArn, source.region(),
+                        sourceArn, source.accountId())
+                : integrationAuthorizer.mayCallWithoutCallerIdentity(credentials, "lambda:InvokeFunction",
+                        functionArn, source.region(), sourceArn, source.accountId());
     }
 
     /**
@@ -1949,7 +1957,8 @@ public class ApiGatewayExecuteController {
                                           String stageName, ApiGatewayResource resource,
                                           Integration integration, HttpHeaders headers,
                                           UriInfo uriInfo, byte[] body,
-                                          AuthorizerResult authorizerResult) {
+                                          AuthorizerResult authorizerResult,
+                                          ExecuteApiSigV4Authorizer.CallerIdentity iamIdentity) {
         AwsServiceRouter.IntegrationTarget target = serviceRouter.parseIntegrationUri(integration.getUri());
         if (target == null) {
             return gatewayResponse(scope, GatewayResponseType.API_CONFIGURATION_ERROR, 500,
@@ -2039,7 +2048,7 @@ public class ApiGatewayExecuteController {
                             "Cannot resolve Lambda function name from URI: " + integration.getUri(), 400);
                 }
                 if (!apiGatewayMayInvoke(integration, scope.stage(), functionName, region, scope.apiId(), stageName,
-                        httpMethod, path)) {
+                        httpMethod, path, iamIdentity)) {
                     return gatewayResponse(scope, GatewayResponseType.API_CONFIGURATION_ERROR, 500,
                             "Internal server error");
                 }

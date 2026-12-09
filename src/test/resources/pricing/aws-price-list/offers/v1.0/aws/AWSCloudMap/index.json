@@ -1,0 +1,84 @@
+{
+  "formatVersion" : "v1.0",
+  "disclaimer" : "This pricing list is for informational purposes only. All prices are subject to the additional terms included in the pricing pages on http://aws.amazon.com. All Free Tier prices are also subject to the terms included at https://aws.amazon.com/free/",
+  "publicationDate" : "2026-11-25T15:01:16Z",
+  "offerCode" : "AWSCloudMap",
+  "currentVersion" : "20261125150116",
+  "versions" : {
+    "20181212011553" : {
+      "versionEffectiveBeginDate" : "2018-11-01T00:00:00Z",
+      "versionEffectiveEndDate" : "2021-01-01T00:00:00Z",
+      "offerVersionUrl" : "/offers/v1.0/aws/AWSCloudMap/20181212011553/index.json"
+    },
+    "20210113030642" : {
+      "versionEffectiveBeginDate" : "2021-01-01T00:00:00Z",
+      "versionEffectiveEndDate" : "2021-09-01T00:00:00Z",
+      "offerVersionUrl" : "/offers/v1.0/aws/AWSCloudMap/20210113030642/index.json"
+    },
+    "20220728164321" : {
+      "versionEffectiveBeginDate" : "2022-07-01T00:00:00Z",
+      "versionEffectiveEndDate" : "2022-10-01T00:00:00Z",
+      "offerVersionUrl" : "/offers/v1.0/aws/AWSCloudMap/20220728164321/index.json"
+    },
+    "20220228192442" : {
+      "versionEffectiveBeginDate" : "2021-09-01T00:00:00Z",
+      "versionEffectiveEndDate" : "2022-07-01T00:00:00Z",
+      "offerVersionUrl" : "/offers/v1.0/aws/AWSCloudMap/20220228192442/index.json"
+    },
+    "20221012230639" : {
+      "versionEffectiveBeginDate" : "2022-10-01T00:00:00Z",
+      "versionEffectiveEndDate" : "2022-12-01T00:00:00Z",
+      "offerVersionUrl" : "/offers/v1.0/aws/AWSCloudMap/20221012230639/index.json"
+    },
+    "20221220010333" : {
+      "versionEffectiveBeginDate" : "2022-12-01T00:00:00Z",
+      "versionEffectiveEndDate" : "2023-03-01T00:00:00Z",
+      "offerVersionUrl" : "/offers/v1.0/aws/AWSCloudMap/20221220010333/index.json"
+    },
+    "20230316230219" : {
+      "versionEffectiveBeginDate" : "2023-03-01T00:00:00Z",
+      "versionEffectiveEndDate" : "2023-06-01T00:00:00Z",
+      "offerVersionUrl" : "/offers/v1.0/aws/AWSCloudMap/20230316230219/index.json"
+    },
+    "20230621011901" : {
+      "versionEffectiveBeginDate" : "2023-06-01T00:00:00Z",
+      "versionEffectiveEndDate" : "2023-09-01T00:00:00Z",
+      "offerVersionUrl" : "/offers/v1.0/aws/AWSCloudMap/20230621011901/index.json"
+    },
+    "20230920182617" : {
+      "versionEffectiveBeginDate" : "2023-09-01T00:00:00Z",
+      "versionEffectiveEndDate" : "2023-11-01T00:00:00Z",
+      "offerVersionUrl" : "/offers/v1.0/aws/AWSCloudMap/20230920182617/index.json"
+    },
+    "20231220053252" : {
+      "versionEffectiveBeginDate" : "2023-11-01T00:00:00Z",
+      "versionEffectiveEndDate" : "2024-06-01T00:00:00Z",
+      "offerVersionUrl" : "/offers/v1.0/aws/AWSCloudMap/20231220053252/index.json"
+    },
+    "20240821174756" : {
+      "versionEffectiveBeginDate" : "2024-06-01T00:00:00Z",
+      "versionEffectiveEndDate" : "2024-10-01T00:00:00Z",
+      "offerVersionUrl" : "/offers/v1.0/aws/AWSCloudMap/20240821174756/index.json"
+    },
+    "20250113172911" : {
+      "versionEffectiveBeginDate" : "2024-10-01T00:00:00Z",
+      "versionEffectiveEndDate" : "2025-03-01T00:00:00Z",
+      "offerVersionUrl" : "/offers/v1.0/aws/AWSCloudMap/20250113172911/index.json"
+    },
+    "20250828153727" : {
+      "versionEffectiveBeginDate" : "2025-03-01T00:00:00Z",
+      "versionEffectiveEndDate" : "2025-08-01T00:00:00Z",
+      "offerVersionUrl" : "/offers/v1.0/aws/AWSCloudMap/20250828153727/index.json"
+    },
+    "20260911124531" : {
+      "versionEffectiveBeginDate" : "2025-08-01T00:00:00Z",
+      "versionEffectiveEndDate" : "2026-11-01T00:00:00Z",
+      "offerVersionUrl" : "/offers/v1.0/aws/AWSCloudMap/20260911124531/index.json"
+    },
+    "20261125150116" : {
+      "versionEffectiveBeginDate" : "2026-11-01T00:00:00Z",
+      "versionEffectiveEndDate" : "",
+      "offerVersionUrl" : "/offers/v1.0/aws/AWSCloudMap/20261125150116/index.json"
+    }
+  }
+}

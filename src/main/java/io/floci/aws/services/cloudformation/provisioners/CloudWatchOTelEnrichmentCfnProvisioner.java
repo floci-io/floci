@@ -15,7 +15,6 @@ import tools.jackson.databind.ObjectMapper;
 
 import java.util.ArrayList;
 import java.util.Arrays;
-import java.util.HashSet;
 import java.util.List;
 import java.util.Set;
 
@@ -30,8 +29,8 @@ import java.util.Set;
  * <p>{@code Ref} and {@code AccountId} are the account, and {@code Status} is {@code RUNNING}, the resource schema
  * spelling the API's {@code Running} in upper case. A create while enrichment already runs fails as CloudFormation's
  * handlers fail a create of a resource that exists. An in-place update keeps the filters it replaced, and a stack
- * rollback puts them back through {@code UpdateOTelEnrichment}, as CloudFormation rolls back by updating to the
- * previous properties.
+ * rollback puts them back as {@code UpdateOTelEnrichment} replaces them, as CloudFormation rolls back by updating to
+ * the previous properties, without refusing filters a rule added since they were written would refuse.
  */
 @ApplicationScoped
 public class CloudWatchOTelEnrichmentCfnProvisioner implements CfnResourceProvisioner {
@@ -84,26 +83,15 @@ public class CloudWatchOTelEnrichmentCfnProvisioner implements CfnResourceProvis
     }
 
     /**
-     * The selectors of the list {@code property}, the model having checked each against the schema; a list the
-     * template leaves out is empty. The schema's {@code uniqueItems} refuses a selector given twice.
+     * The selectors of the list {@code property}, the model having checked each against the schema, its
+     * {@code uniqueItems} included; a list the template leaves out is empty.
      */
     private static List<MetricStreamFilter> selectors(JsonNode resolved, String property) {
-        JsonNode list = resolved.path(property);
         List<MetricStreamFilter> selectors = new ArrayList<>();
-        Set<JsonNode> seen = new HashSet<>();
-        for (int i = 0; i < list.size(); i++) {
-            JsonNode selector = list.get(i);
-            if (!seen.add(selector)) {
-                throw CfnPropertyTypes.modelValidation("#/" + property + ": array items are not unique)");
-            }
+        for (JsonNode selector : resolved.path(property)) {
             List<String> names = new ArrayList<>();
-            JsonNode metricNames = selector.path("MetricNames");
-            for (JsonNode name : metricNames) {
+            for (JsonNode name : selector.path("MetricNames")) {
                 names.add(JsonNodes.asText(name));
-            }
-            if (Set.copyOf(names).size() != names.size()) {
-                throw CfnPropertyTypes.modelValidation("#/" + property + "/" + i + "/MetricNames: array items are"
-                        + " not unique)");
             }
             selectors.add(new MetricStreamFilter(JsonNodes.asText(selector.path("Namespace")), names));
         }
@@ -140,7 +128,10 @@ public class CloudWatchOTelEnrichmentCfnProvisioner implements CfnResourceProvis
         return resource.getAttributes().containsKey(SNAPSHOT);
     }
 
-    /** Puts back the filters the failed update replaced; an update that changed nothing has nothing to undo. */
+    /**
+     * Puts back the filters the failed update replaced, without the checks a new request gets, as they were accepted
+     * when written; an update that changed nothing has nothing to undo.
+     */
     @Override
     public boolean rollbackUpdate(StackResource resource) {
         String raw = resource.getAttributes().get(SNAPSHOT);
@@ -152,8 +143,8 @@ public class CloudWatchOTelEnrichmentCfnProvisioner implements CfnResourceProvis
             JsonNode prior = snapshot.path("enrichment");
             if (prior.isObject()) {
                 OTelEnrichment previous = MAPPER.treeToValue(prior, OTelEnrichment.class);
-                enrichments.update(JsonNodes.asText(snapshot.path("region")), previous.includeFilters(),
-                        previous.excludeFilters(), null);
+                enrichments.restore(JsonNodes.asText(snapshot.path("region")), previous.includeFilters(),
+                        previous.excludeFilters());
             }
         } catch (JacksonException error) {
             throw new IllegalStateException("Cannot read OTel enrichment rollback state", error);

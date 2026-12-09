@@ -1,8 +1,8 @@
 package io.floci.aws.services.route53;
 
-import io.floci.aws.core.storage.PersistentStorage;
 import io.floci.aws.services.route53.model.ResourceRecord;
 import io.floci.aws.services.route53.model.ResourceRecordSet;
+import io.floci.core.storage.PersistentStorage;
 import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.NullSource;

@@ -16,17 +16,19 @@ import io.floci.aws.core.common.Resettable;
 import io.floci.aws.core.common.ServiceCallAuthorizer;
 import io.floci.aws.core.common.ServicePrincipals;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
-import io.floci.aws.core.storage.StorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
 import io.floci.aws.services.iam.AccessDeniedMessages;
 import io.floci.aws.services.iam.AccessDeniedMessages.PolicyType;
 import io.floci.aws.services.iam.IamPolicyEvaluator.Decision;
 import io.floci.aws.services.iam.PublicAccessConditions;
+import io.floci.aws.services.iam.PublicAccessTrustedKeys;
+import io.floci.aws.services.iam.PublicAccessTrustedKeys.TrustedKey;
 import io.floci.aws.services.lambdamicrovms.LambdaMicrovmsService;
 import io.floci.aws.services.lambdaweb.model.WebFunction;
 import io.floci.aws.services.lambdaweb.model.WebFunctionEndpoint;
 import io.floci.aws.services.lambdaweb.model.WebFunctionRevision;
 import io.floci.aws.services.s3.S3Service;
+import io.floci.core.storage.StorageBackend;
 import jakarta.annotation.PostConstruct;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.enterprise.context.ContextNotActiveException;
@@ -93,14 +95,14 @@ public class LambdaWebService implements Resettable {
             "AWS_SECURITY_TOKEN", "AWS_SESSION_TOKEN", "AWS_DEFAULT_REGION", "AWS_REGION",
             "AWS_LAMBDA_HTTP_ENDPOINT", "AWS_LAMBDA_RUNTIME_API", "AWS_LAMBDA_INITIALIZATION_TYPE",
             "AWS_LAMBDA_FUNCTION_MEMORY_SIZE", "AWS_LAMBDA_METADATA_API", "AWS_LAMBDA_METADATA_TOKEN");
-    /** A wildcard principal pinned by one of these condition keys does not make a policy public. */
-    static final Set<String> TRUSTED_CONDITION_KEYS =
-            PublicAccessConditions.with(PublicAccessConditions.TRUSTED_KEYS, "lambda:SourceFunctionArn");
+    /**
+     * The condition keys Lambda's web function page trusts, as it spells them: a wildcard principal pinned by one
+     * does not make a policy public.
+     */
+    static final Map<String, TrustedKey> TRUSTED_CONDITION_KEYS = PublicAccessTrustedKeys.of("lambda");
     /** The operators whose match pins the caller. Negated and IfExists forms do not. */
     private static final Set<String> PINNING_OPERATORS = Set.of(
             "StringEquals", "StringEqualsIgnoreCase", "StringLike", "ArnEquals", "ArnLike", "Bool");
-    private static final Set<String> ARN_CONDITION_KEYS =
-            PublicAccessConditions.with(PublicAccessConditions.ARN_KEYS, "lambda:SourceFunctionArn");
     private static final Set<String> STATEMENT_KEYS = Set.of(
             "Sid", "Effect", "Principal", "NotPrincipal", "Action", "NotAction", "Resource", "NotResource", "Condition");
     private static final Set<String> PRINCIPAL_KEYS = Set.of("AWS", "Service", "Federated", "CanonicalUser");
@@ -1723,10 +1725,13 @@ public class LambdaWebService implements Resettable {
                 continue;
             }
             boolean pattern = operator.getKey().endsWith("Like") || "ArnEquals".equals(operator.getKey());
+            boolean bool = "Bool".equals(operator.getKey());
             Iterator<Map.Entry<String, JsonNode>> keys = operator.getValue().properties().iterator();
             while (keys.hasNext()) {
                 Map.Entry<String, JsonNode> key = keys.next();
-                if (TRUSTED_CONDITION_KEYS.contains(key.getKey()) && (!pattern || pinned(key.getKey(), key.getValue()))) {
+                TrustedKey trusted = TRUSTED_CONDITION_KEYS.get(key.getKey());
+                if (trusted != null && (trusted.holdsBoolean() ? allTrue(key.getValue())
+                        : !bool && (!pattern || pinned(trusted, key.getValue())))) {
                     return true;
                 }
             }
@@ -1734,22 +1739,33 @@ public class LambdaWebService implements Resettable {
         return false;
     }
 
+    /** A boolean trusted key pins the caller only when every value is {@code true}, as the page requires. */
+    private static boolean allTrue(JsonNode values) {
+        List<String> each = conditionValues(values);
+        return !each.isEmpty() && each.stream().allMatch("true"::equalsIgnoreCase);
+    }
+
     /** Under a pattern operator a value pins the caller only without a wildcard, or none in an ARN's account. */
-    private static boolean pinned(String key, JsonNode values) {
-        List<String> each = new ArrayList<>();
-        if (values.isArray()) {
-            values.forEach(value -> each.add(JsonNodes.asText(value)));
-        } else {
-            each.add(JsonNodes.asText(values));
-        }
+    private static boolean pinned(TrustedKey key, JsonNode values) {
+        List<String> each = conditionValues(values);
         for (String value : each) {
-            boolean pins = ARN_CONDITION_KEYS.contains(key)
+            boolean pins = key.holdsArn()
                     ? PublicAccessConditions.pinsAccount(value) : !PublicAccessConditions.hasWildcard(value);
             if (!pins) {
                 return false;
             }
         }
         return !each.isEmpty();
+    }
+
+    private static List<String> conditionValues(JsonNode values) {
+        List<String> each = new ArrayList<>();
+        if (values.isArray()) {
+            values.forEach(value -> each.add(JsonNodes.asText(value)));
+        } else {
+            each.add(JsonNodes.asText(values));
+        }
+        return each;
     }
 
     private static AwsException policySyntax() {

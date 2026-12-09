@@ -7,8 +7,6 @@ import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.docker.ContainerSpec;
 import io.floci.aws.core.common.docker.ContainerStorageHelper;
 import io.floci.aws.core.common.docker.DockerHostResolver;
-import io.floci.aws.core.storage.InMemoryStorage;
-import io.floci.aws.core.storage.StorageBackend;
 import io.floci.aws.services.ec2.Ec2Service;
 import io.floci.aws.services.ec2.VpcRelayFixture;
 import io.floci.aws.services.ec2.model.Subnet;
@@ -29,6 +27,8 @@ import io.floci.aws.services.rds.model.ReadReplicaRequest;
 import io.floci.aws.services.rds.proxy.RdsProxyBinding;
 import io.floci.aws.services.rds.proxy.RdsProxyManager;
 import io.floci.aws.testing.ParallelLocks;
+import io.floci.core.storage.InMemoryStorage;
+import io.floci.core.storage.StorageBackend;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.parallel.ResourceLock;
@@ -107,7 +107,7 @@ class RdsEndpointsInVpcTest {
         when(rds.iamTokenEndpointBinding()).thenReturn(true);
         when(rds.mock()).thenReturn(false);
         when(rds.endpointsInVpc()).thenReturn(true);
-        when(rds.defaultSqlServerImage()).thenReturn("mcr.microsoft.com/mssql/server:2022-CU28-ubuntu-22.04");
+        when(rds.defaultSqlServerImage()).thenReturn("mcr.microsoft.com/mssql/server:2022-CU27-GDR2-ubuntu-22.04");
         when(config.services().ec2().vpcNetworks().enabled()).thenReturn(true);
         when(config.services().ec2().mock()).thenReturn(false);
 

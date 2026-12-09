@@ -1,7 +1,7 @@
 {
-  "_source": {"generator": "tools/aws/regen_iam_passed_roles.py", "reference": "https://servicereference.us-east-1.amazonaws.com/", "botocore": "botocore 1.44.18 (local/aws/botocore)", "retrieved": "2026-12-04", "note": "make iam-passed-roles-check re-derives every member from botocore; make iam-passed-roles-verify checks every operation against AWS."},
-  "namespaces": {"access-analyzer": ["accessanalyzer"], "airflow": ["mwaa"], "apigateway": ["apigateway", "apigatewayv2"], "application-autoscaling": ["application-autoscaling"], "appsync": ["appsync"], "aps": ["amp"], "athena": ["athena"], "autoscaling": ["autoscaling"], "backup": ["backup"], "batch": ["batch"], "bedrock": ["bedrock", "bedrock-agent"], "bedrock-agentcore": ["bedrock-agentcore", "bedrock-agentcore-control"], "budgets": ["budgets"], "cloudformation": ["cloudcontrol", "cloudformation"], "cloudfront": ["cloudfront"], "cloudtrail": ["cloudtrail"], "cloudwatch": ["cloudwatch", "cloudwatchomni"], "codebuild": ["codebuild"], "codedeploy": ["codedeploy"], "codepipeline": ["codepipeline"], "cognito-identity": ["cognito-identity"], "cognito-idp": ["cognito-idp"], "comprehend": ["comprehend"], "config": ["config"], "datasync": ["datasync"], "dms": ["dms"], "dsql": ["dsql"], "ec2": ["ec2"], "ecr": ["ecr"], "ecs": ["ecs"], "eks": ["eks"], "elasticfilesystem": ["efs"], "elasticloadbalancing": ["elb-proxy"], "elasticmapreduce": ["emr"], "emr-containers": ["emr-containers"], "emr-serverless": ["emr-serverless"], "events": ["eventbridgev2", "events"], "firehose": ["firehose"], "fis": ["fis"], "glue": ["glue"], "guardduty": ["guardduty"], "iam": ["iam"], "kafka": ["kafka"], "kinesis": ["kinesis"], "kinesisanalytics": ["kinesisanalytics", "kinesisanalyticsv2"], "lambda": ["lambda", "lambda-core", "lambda-microvms", "lambda-web"], "logs": ["logs"], "macie2": ["macie2"], "observabilityadmin": ["observabilityadmin"], "pipes": ["pipes"], "rds": ["docdb", "neptune", "rds"], "redshift": ["redshift"], "redshift-serverless": ["redshift-serverless"], "rekognition": ["rekognition"], "resource-groups": ["resource-groups"], "rum": ["rum"], "s3": ["s3", "s3control"], "s3tables": ["s3tables"], "sagemaker": ["sagemaker"], "scheduler": ["scheduler"], "secretsmanager": ["secretsmanager"], "servicecatalog": ["servicecatalog"], "ses": ["mailmanager", "pinpoint-email", "ses", "sesv2"], "sns": ["sns"], "ssm": ["ssm"], "states": ["stepfunctions"], "swf": ["swf"], "textract": ["textract"], "transcribe": ["transcribe"], "transfer": ["transfer"], "translate": ["translate"], "wafv2": ["wafv2"]},
-  "notCovered": {"appconfig": "CreateExtension and UpdateExtension pass a role in Actions{}[].RoleArn, a map of lists, which this file does not read yet", "aws-marketplace": "REST routes no rule maps yet", "dlm": "REST routes no rule maps yet", "es": "AssociatePackage passes a role in the opensearch client's AssociationConfiguration.KeyStoreAccessOption.KeyAccessRoleArn, while the Service Reference lists only the es client for it, and this file reads an operation's members from the clients the reference lists for the namespace's role-passing operations", "iot": "REST routes no rule maps yet", "mq": "REST routes no rule maps yet", "quicksight": "metadata-only REST subset; role passing and iam:PassRole checks are not implemented"},
+  "_source": {"generator": "tools/aws/regen_iam_passed_roles.py", "reference": "https://servicereference.us-east-1.amazonaws.com/", "botocore": "botocore 1.44.18 (local/aws/botocore)", "retrieved": "2026-12-07", "note": "make iam-passed-roles-check re-derives every member from botocore; make iam-passed-roles-verify checks every operation against AWS."},
+  "namespaces": {"access-analyzer": ["accessanalyzer"], "airflow": ["mwaa"], "apigateway": ["apigateway", "apigatewayv2"], "appconfig": ["appconfig"], "application-autoscaling": ["application-autoscaling"], "appsync": ["appsync"], "aps": ["amp"], "athena": ["athena"], "autoscaling": ["autoscaling"], "aws-marketplace": ["marketplace-catalog"], "backup": ["backup"], "batch": ["batch"], "bedrock": ["bedrock", "bedrock-agent"], "bedrock-agentcore": ["bedrock-agentcore", "bedrock-agentcore-control"], "budgets": ["budgets"], "cloudformation": ["cloudcontrol", "cloudformation"], "cloudfront": ["cloudfront"], "cloudtrail": ["cloudtrail"], "cloudwatch": ["cloudwatch", "cloudwatchomni"], "codebuild": ["codebuild"], "codedeploy": ["codedeploy"], "codepipeline": ["codepipeline"], "cognito-identity": ["cognito-identity"], "cognito-idp": ["cognito-idp"], "comprehend": ["comprehend"], "config": ["config"], "datasync": ["datasync"], "dlm": ["dlm"], "dms": ["dms"], "dsql": ["dsql"], "ec2": ["ec2"], "ecr": ["ecr"], "ecs": ["ecs"], "eks": ["eks"], "elasticfilesystem": ["efs"], "elasticloadbalancing": ["elb-proxy"], "elasticmapreduce": ["emr"], "emr-containers": ["emr-containers"], "emr-serverless": ["emr-serverless"], "es": ["es", "opensearch"], "events": ["eventbridgev2", "events"], "firehose": ["firehose"], "fis": ["fis"], "glue": ["glue"], "guardduty": ["guardduty"], "iam": ["iam"], "iot": ["iot"], "kafka": ["kafka"], "kinesis": ["kinesis"], "kinesisanalytics": ["kinesisanalytics", "kinesisanalyticsv2"], "lambda": ["lambda", "lambda-core", "lambda-microvms", "lambda-web"], "logs": ["logs"], "macie2": ["macie2"], "mq": ["mq"], "observabilityadmin": ["observabilityadmin"], "pipes": ["pipes"], "rds": ["docdb", "neptune", "rds"], "redshift": ["redshift"], "redshift-serverless": ["redshift-serverless"], "rekognition": ["rekognition"], "resource-groups": ["resource-groups"], "rum": ["rum"], "s3": ["s3", "s3control"], "s3tables": ["s3tables"], "sagemaker": ["sagemaker"], "scheduler": ["scheduler"], "secretsmanager": ["secretsmanager"], "servicecatalog": ["servicecatalog"], "ses": ["mailmanager", "pinpoint-email", "ses", "sesv2"], "sns": ["sns"], "ssm": ["ssm"], "states": ["stepfunctions"], "swf": ["swf"], "textract": ["textract"], "transcribe": ["transcribe"], "transfer": ["transfer"], "translate": ["translate"], "wafv2": ["wafv2"]},
+  "notCovered": {"quicksight": "metadata-only REST subset; role passing and iam:PassRole checks are not implemented"},
   "otherNamespaces": ["agent-registry", "aidevops", "aiops", "airflow-serverless", "amplify", "amplifygen3", "aoss", "appflow", "appmesh", "apprunner", "appstream", "arc-region-switch", "assurance", "backup-external", "backup-gateway", "backup-search", "bcm-dashboards", "braket", "chatbot", "chime", "cleanrooms", "cleanrooms-ml", "codeconnections", "codestar-connections", "cognito-sync", "comprehendmedical", "continuum", "databrew", "dataexchange", "datapipeline", "datazone", "dax", "deadline", "devicefarm", "elemental-inference", "entityresolution", "fms", "forecast", "frauddetector", "gamelift", "gameliftstreams", "geo", "grafana", "greengrass", "groundstation", "health-agent", "healthlake", "imagebuilder", "iotdeviceadvisor", "iotfleetwise", "iotmanagedintegrations", "iotsitewise", "iottwinmaker", "iotwireless", "kafkaconnect", "kendra", "lex", "lookoutequipment", "m2", "machinelearning", "mediaconnect", "mediaconvert", "medialive", "mediapackage", "mediapackage-vod", "mediapackagev2", "mediastore", "medical-imaging", "mobiletargeting", "neptune-graph", "odb", "omics", "opensearch", "osis", "partnercentral", "pcs", "personalize", "profile", "proton", "qbusiness", "repostspace", "resiliencehub", "rolesanywhere", "s3files", "sagemaker-geospatial", "securityagent", "securitylake", "shield", "sms-voice", "snowball", "social-messaging", "ssm-incidents", "ssm-quicksetup", "storagegateway", "supportapp", "synthetics", "timestream", "voiceid", "wellarchitected", "wisdom", "workmail", "workspaces"],
   "operations": {
     "access-analyzer:StartPolicyGeneration": {"passedTo": ["access-analyzer"], "roles": [
@@ -60,6 +60,24 @@
       {"member": "credentialsArn", "passedTo": "apigateway"},
       {"member": "patchOperations[path=/credentials].value", "passedTo": "apigateway"}
     ]},
+    "appconfig:CreateConfigurationProfile": {"passedTo": ["appconfig"], "roles": [
+      {"member": "RetrievalRoleArn", "passedTo": "appconfig"}
+    ]},
+    "appconfig:CreateEnvironment": {"passedTo": ["appconfig"], "roles": [
+      {"member": "Monitors[].AlarmRoleArn", "passedTo": "appconfig"}
+    ]},
+    "appconfig:CreateExtension": {"passedTo": ["appconfig"], "roles": [
+      {"member": "Actions{}[].RoleArn", "passedTo": "appconfig"}
+    ]},
+    "appconfig:UpdateConfigurationProfile": {"passedTo": ["appconfig"], "roles": [
+      {"member": "RetrievalRoleArn", "passedTo": "appconfig"}
+    ]},
+    "appconfig:UpdateEnvironment": {"passedTo": ["appconfig"], "roles": [
+      {"member": "Monitors[].AlarmRoleArn", "passedTo": "appconfig"}
+    ]},
+    "appconfig:UpdateExtension": {"passedTo": ["appconfig"], "roles": [
+      {"member": "Actions{}[].RoleArn", "passedTo": "appconfig"}
+    ]},
     "application-autoscaling:RegisterScalableTarget": {"passedTo": ["application-autoscaling"], "roles": [
       {"member": "RoleARN", "passedTo": "application-autoscaling"}
     ]},
@@ -100,12 +118,32 @@
     "athena:UpdateWorkGroup": {"passedTo": ["athena"], "roles": [
       {"member": "ConfigurationUpdates.ExecutionRole", "passedTo": "athena"}
     ]},
-    "autoscaling:CreateAutoScalingGroup": {"passedTo": ["autoscaling", "ec2"], "byHand": "the roles of each launch template's instance profile, and the service-linked and lifecycle hook roles"},
-    "autoscaling:CreateLaunchConfiguration": {"passedTo": ["ec2"], "byHand": "the roles of the instance profile it names or takes from an instance"},
+    "autoscaling:CreateAutoScalingGroup": {"passedTo": ["autoscaling", "ec2"], "roles": [
+      {"member": "LaunchTemplate", "passedTo": "ec2", "launchTemplate": {"id": "LaunchTemplateId", "name": "LaunchTemplateName", "version": "Version"}},
+      {"member": "LifecycleHookSpecificationList[].RoleARN", "passedTo": "autoscaling"},
+      {"member": "MixedInstancesPolicy.LaunchTemplate.LaunchTemplateSpecification", "passedTo": "ec2", "launchTemplate": {"id": "LaunchTemplateId", "name": "LaunchTemplateName", "version": "Version"}},
+      {"member": "MixedInstancesPolicy.LaunchTemplate.Overrides[].LaunchTemplateSpecification", "passedTo": "ec2", "launchTemplate": {"id": "LaunchTemplateId", "name": "LaunchTemplateName", "version": "Version"}},
+      {"member": "ServiceLinkedRoleARN", "passedTo": "autoscaling", "exceptRoles": ["AWSServiceRoleForAutoScaling"]}
+    ]},
+    "autoscaling:CreateLaunchConfiguration": {"passedTo": ["ec2"], "roles": [
+      {"member": "IamInstanceProfile", "passedTo": "ec2", "byName": true, "instanceProfile": true},
+      {"member": "InstanceId", "passedTo": "ec2", "instance": true, "unless": ["IamInstanceProfile"]}
+    ]},
     "autoscaling:PutLifecycleHook": {"passedTo": ["autoscaling"], "roles": [
       {"member": "RoleARN", "passedTo": "autoscaling"}
     ]},
-    "autoscaling:UpdateAutoScalingGroup": {"passedTo": ["autoscaling"], "byHand": "the roles of each launch template's instance profile, and the service-linked and lifecycle hook roles"},
+    "autoscaling:StartInstanceRefresh": {"passedTo": ["ec2"], "roles": [
+      {"member": "DesiredConfiguration.LaunchTemplate", "passedTo": "ec2", "launchTemplate": {"id": "LaunchTemplateId", "name": "LaunchTemplateName", "version": "Version", "appliedTo": "AutoScalingGroupName"}},
+      {"member": "DesiredConfiguration.MixedInstancesPolicy.LaunchTemplate.LaunchTemplateSpecification", "passedTo": "ec2", "launchTemplate": {"id": "LaunchTemplateId", "name": "LaunchTemplateName", "version": "Version"}},
+      {"member": "DesiredConfiguration.MixedInstancesPolicy.LaunchTemplate.Overrides[].LaunchTemplateSpecification", "passedTo": "ec2", "launchTemplate": {"id": "LaunchTemplateId", "name": "LaunchTemplateName", "version": "Version"}}
+    ]},
+    "autoscaling:UpdateAutoScalingGroup": {"passedTo": ["autoscaling", "ec2"], "roles": [
+      {"member": "LaunchTemplate", "passedTo": "ec2", "launchTemplate": {"id": "LaunchTemplateId", "name": "LaunchTemplateName", "version": "Version"}},
+      {"member": "MixedInstancesPolicy.LaunchTemplate.LaunchTemplateSpecification", "passedTo": "ec2", "launchTemplate": {"id": "LaunchTemplateId", "name": "LaunchTemplateName", "version": "Version"}},
+      {"member": "MixedInstancesPolicy.LaunchTemplate.Overrides[].LaunchTemplateSpecification", "passedTo": "ec2", "launchTemplate": {"id": "LaunchTemplateId", "name": "LaunchTemplateName", "version": "Version"}},
+      {"member": "ServiceLinkedRoleARN", "passedTo": "autoscaling", "exceptRoles": ["AWSServiceRoleForAutoScaling"]}
+    ]},
+    "aws-marketplace:StartChangeSet": {"passedTo": ["assets.marketplace"], "notRead": "the role is a member of a change's details document, whose shape its change type gives"},
     "backup:CreateBackupPlan": {"passedTo": ["malware-protection.guardduty"], "roles": [
       {"member": "BackupPlan.ScanSettings[].ScannerRoleArn", "passedTo": "malware-protection.guardduty"}
     ]},
@@ -272,17 +310,27 @@
       {"member": "ExecutionRoleArn", "passedTo": "resources.cloudformation"},
       {"member": "LoggingConfig.LogRoleArn", "passedTo": "resources.cloudformation"}
     ]},
-    "cloudformation:ContinueUpdateRollback": {"passedTo": ["cloudformation"], "byHand": "the stack's service role"},
-    "cloudformation:CreateChangeSet": {"passedTo": ["cloudformation"], "byHand": "the stack's service role"},
+    "cloudformation:ContinueUpdateRollback": {"passedTo": ["cloudformation"], "roles": [
+      {"member": "RoleARN", "passedTo": "cloudformation"}
+    ]},
+    "cloudformation:CreateChangeSet": {"passedTo": ["cloudformation"], "roles": [
+      {"member": "RoleARN", "passedTo": "cloudformation"}
+    ]},
     "cloudformation:CreateResource": {"passedTo": ["cloudformation"], "roles": [
       {"member": "RoleArn", "passedTo": "cloudformation"}
     ]},
-    "cloudformation:CreateStack": {"passedTo": ["cloudformation"], "byHand": "the stack's service role"},
-    "cloudformation:CreateStackSet": {"passedTo": ["cloudformation"], "byHand": "the administration role, named or the default one"},
+    "cloudformation:CreateStack": {"passedTo": ["cloudformation"], "roles": [
+      {"member": "RoleARN", "passedTo": "cloudformation"}
+    ]},
+    "cloudformation:CreateStackSet": {"passedTo": ["cloudformation"], "roles": [
+      {"member": "AdministrationRoleARN", "passedTo": "cloudformation", "default": {"role": "AWSCloudFormationStackSetAdministrationRole", "unlessHolds": {"PermissionModel": ["SERVICE_MANAGED"]}}}
+    ]},
     "cloudformation:DeleteResource": {"passedTo": ["cloudformation"], "roles": [
       {"member": "RoleArn", "passedTo": "cloudformation"}
     ]},
-    "cloudformation:DeleteStack": {"passedTo": ["cloudformation"], "byHand": "the stack's service role"},
+    "cloudformation:DeleteStack": {"passedTo": ["cloudformation"], "roles": [
+      {"member": "RoleARN", "passedTo": "cloudformation"}
+    ]},
     "cloudformation:GetResource": {"passedTo": ["cloudformation"], "roles": [
       {"member": "RoleArn", "passedTo": "cloudformation"}
     ]},
@@ -299,8 +347,12 @@
     "cloudformation:UpdateResource": {"passedTo": ["cloudformation"], "roles": [
       {"member": "RoleArn", "passedTo": "cloudformation"}
     ]},
-    "cloudformation:UpdateStack": {"passedTo": ["cloudformation"], "byHand": "the stack's service role"},
-    "cloudformation:UpdateStackSet": {"passedTo": ["cloudformation"], "byHand": "the administration role, by the StackSet's permission model"},
+    "cloudformation:UpdateStack": {"passedTo": ["cloudformation"], "roles": [
+      {"member": "RoleARN", "passedTo": "cloudformation"}
+    ]},
+    "cloudformation:UpdateStackSet": {"passedTo": ["cloudformation"], "roles": [
+      {"member": "AdministrationRoleARN", "passedTo": "cloudformation", "heldBy": "StackSetName", "default": {"role": "AWSCloudFormationStackSetAdministrationRole", "unlessHolds": {"PermissionModel": ["SERVICE_MANAGED"]}}}
+    ]},
     "cloudfront:CreateRealtimeLogConfig": {"passedTo": ["cloudfront"], "roles": [
       {"member": "EndPoints[].KinesisStreamConfig.RoleARN", "passedTo": "cloudfront"}
     ]},
@@ -542,6 +594,12 @@
       {"member": "ManifestConfig.Source.S3.BucketAccessRoleArn", "passedTo": "datasync"},
       {"member": "TaskReportConfig.Destination.S3.BucketAccessRoleArn", "passedTo": "datasync"}
     ]},
+    "dlm:CreateLifecyclePolicy": {"passedTo": ["dlm"], "roles": [
+      {"member": "ExecutionRoleArn", "passedTo": "dlm"}
+    ]},
+    "dlm:UpdateLifecyclePolicy": {"passedTo": ["dlm"], "roles": [
+      {"member": "ExecutionRoleArn", "passedTo": "dlm"}
+    ]},
     "dms:CreateDataMigration": {"passedTo": ["dms"], "roles": [
       {"member": "ServiceAccessRoleArn", "passedTo": "dms"}
     ]},
@@ -557,7 +615,29 @@
       {"member": "Settings.PostgreSqlSettings.S3AccessRoleArn", "passedTo": "dms"},
       {"member": "Settings.RedshiftSettings.S3AccessRoleArn", "passedTo": "dms"}
     ]},
-    "dms:CreateEndpoint": {"passedTo": ["dms"], "byHand": "the endpoint's role and the roles of the settings structures DMS stores"},
+    "dms:CreateEndpoint": {"passedTo": ["dms"], "roles": [
+      {"member": "DmsTransferSettings.ServiceAccessRoleArn", "passedTo": "dms"},
+      {"member": "DocDbSettings.SecretsManagerAccessRoleArn", "passedTo": "dms"},
+      {"member": "DynamoDbSettings.ServiceAccessRoleArn", "passedTo": "dms"},
+      {"member": "ElasticsearchSettings.ServiceAccessRoleArn", "passedTo": "dms"},
+      {"member": "GcpMySQLSettings.SecretsManagerAccessRoleArn", "passedTo": "dms"},
+      {"member": "IBMDb2Settings.SecretsManagerAccessRoleArn", "passedTo": "dms"},
+      {"member": "KinesisSettings.ServiceAccessRoleArn", "passedTo": "dms"},
+      {"member": "MicrosoftSQLServerSettings.SecretsManagerAccessRoleArn", "passedTo": "dms"},
+      {"member": "MongoDbSettings.SecretsManagerAccessRoleArn", "passedTo": "dms"},
+      {"member": "MySQLSettings.SecretsManagerAccessRoleArn", "passedTo": "dms"},
+      {"member": "MySQLSettings.ServiceAccessRoleArn", "passedTo": "dms"},
+      {"member": "NeptuneSettings.ServiceAccessRoleArn", "passedTo": "dms"},
+      {"member": "OracleSettings.SecretsManagerAccessRoleArn", "passedTo": "dms"},
+      {"member": "OracleSettings.SecretsManagerOracleAsmAccessRoleArn", "passedTo": "dms"},
+      {"member": "PostgreSQLSettings.SecretsManagerAccessRoleArn", "passedTo": "dms"},
+      {"member": "PostgreSQLSettings.ServiceAccessRoleArn", "passedTo": "dms"},
+      {"member": "RedshiftSettings.SecretsManagerAccessRoleArn", "passedTo": "dms"},
+      {"member": "RedshiftSettings.ServiceAccessRoleArn", "passedTo": "dms"},
+      {"member": "S3Settings.ServiceAccessRoleArn", "passedTo": "dms"},
+      {"member": "ServiceAccessRoleArn", "passedTo": "dms"},
+      {"member": "SybaseSettings.SecretsManagerAccessRoleArn", "passedTo": "dms"}
+    ]},
     "dms:CreateFleetAdvisorCollector": {"passedTo": ["dms"], "roles": [
       {"member": "ServiceAccessRoleArn", "passedTo": "dms"}
     ]},
@@ -567,7 +647,9 @@
       {"member": "SourceDataProviderDescriptors[].SecretsManagerAccessRoleArn", "passedTo": "dms"},
       {"member": "TargetDataProviderDescriptors[].SecretsManagerAccessRoleArn", "passedTo": "dms"}
     ]},
-    "dms:CreateReplicationInstance": {"passedTo": ["dms"], "byHand": "the role of the Kerberos settings"},
+    "dms:CreateReplicationInstance": {"passedTo": ["dms"], "roles": [
+      {"member": "KerberosAuthenticationSettings.KeyCacheSecretIamArn", "passedTo": "dms"}
+    ]},
     "dms:CreateReplicationTask": {"passedTo": ["dms"], "notRead": "no member of the request names a role"},
     "dms:ModifyDataMigration": {"passedTo": ["dms"], "roles": [
       {"member": "ServiceAccessRoleArn", "passedTo": "dms"}
@@ -584,14 +666,38 @@
       {"member": "Settings.PostgreSqlSettings.S3AccessRoleArn", "passedTo": "dms"},
       {"member": "Settings.RedshiftSettings.S3AccessRoleArn", "passedTo": "dms"}
     ]},
-    "dms:ModifyEndpoint": {"passedTo": ["dms"], "byHand": "the endpoint's role and the roles of the settings structures DMS stores"},
+    "dms:ModifyEndpoint": {"passedTo": ["dms"], "roles": [
+      {"member": "DmsTransferSettings.ServiceAccessRoleArn", "passedTo": "dms"},
+      {"member": "DocDbSettings.SecretsManagerAccessRoleArn", "passedTo": "dms"},
+      {"member": "DynamoDbSettings.ServiceAccessRoleArn", "passedTo": "dms"},
+      {"member": "ElasticsearchSettings.ServiceAccessRoleArn", "passedTo": "dms"},
+      {"member": "GcpMySQLSettings.SecretsManagerAccessRoleArn", "passedTo": "dms"},
+      {"member": "IBMDb2Settings.SecretsManagerAccessRoleArn", "passedTo": "dms"},
+      {"member": "KinesisSettings.ServiceAccessRoleArn", "passedTo": "dms"},
+      {"member": "MicrosoftSQLServerSettings.SecretsManagerAccessRoleArn", "passedTo": "dms"},
+      {"member": "MongoDbSettings.SecretsManagerAccessRoleArn", "passedTo": "dms"},
+      {"member": "MySQLSettings.SecretsManagerAccessRoleArn", "passedTo": "dms"},
+      {"member": "MySQLSettings.ServiceAccessRoleArn", "passedTo": "dms"},
+      {"member": "NeptuneSettings.ServiceAccessRoleArn", "passedTo": "dms"},
+      {"member": "OracleSettings.SecretsManagerAccessRoleArn", "passedTo": "dms"},
+      {"member": "OracleSettings.SecretsManagerOracleAsmAccessRoleArn", "passedTo": "dms"},
+      {"member": "PostgreSQLSettings.SecretsManagerAccessRoleArn", "passedTo": "dms"},
+      {"member": "PostgreSQLSettings.ServiceAccessRoleArn", "passedTo": "dms"},
+      {"member": "RedshiftSettings.SecretsManagerAccessRoleArn", "passedTo": "dms"},
+      {"member": "RedshiftSettings.ServiceAccessRoleArn", "passedTo": "dms"},
+      {"member": "S3Settings.ServiceAccessRoleArn", "passedTo": "dms"},
+      {"member": "ServiceAccessRoleArn", "passedTo": "dms"},
+      {"member": "SybaseSettings.SecretsManagerAccessRoleArn", "passedTo": "dms"}
+    ]},
     "dms:ModifyInstanceProfile": {"passedTo": ["dms"], "notRead": "no member of the request names a role"},
     "dms:ModifyMigrationProject": {"passedTo": ["dms"], "roles": [
       {"member": "SchemaConversionApplicationAttributes.S3BucketRoleArn", "passedTo": "dms"},
       {"member": "SourceDataProviderDescriptors[].SecretsManagerAccessRoleArn", "passedTo": "dms"},
       {"member": "TargetDataProviderDescriptors[].SecretsManagerAccessRoleArn", "passedTo": "dms"}
     ]},
-    "dms:ModifyReplicationInstance": {"passedTo": ["dms"], "byHand": "the role of the Kerberos settings"},
+    "dms:ModifyReplicationInstance": {"passedTo": ["dms"], "roles": [
+      {"member": "KerberosAuthenticationSettings.KeyCacheSecretIamArn", "passedTo": "dms"}
+    ]},
     "dms:ModifyReplicationTask": {"passedTo": ["dms"], "notRead": "no member of the request names a role"},
     "dms:StartReplicationTaskAssessmentRun": {"passedTo": ["dms"], "roles": [
       {"member": "ServiceAccessRoleArn", "passedTo": "dms"}
@@ -599,14 +705,38 @@
     "dsql:CreateStream": {"passedTo": ["dsql"], "roles": [
       {"member": "targetDefinition.kinesis.roleArn", "passedTo": "dsql"}
     ]},
-    "ec2:AssociateIamInstanceProfile": {"passedTo": ["ec2"], "byHand": "the roles of the instance profile it names"},
-    "ec2:CreateFlowLogs": {"passedTo": ["vpc-flow-logs"], "byHand": "the delivery role"},
-    "ec2:CreateLaunchTemplate": {"passedTo": ["ec2"], "byHand": "the roles of the instance profile the template names"},
-    "ec2:CreateLaunchTemplateVersion": {"passedTo": ["ec2"], "byHand": "the roles of the instance profile the template names"},
-    "ec2:ReplaceIamInstanceProfileAssociation": {"passedTo": ["ec2"], "byHand": "the roles of the instance profile it names"},
-    "ec2:RequestSpotFleet": {"passedTo": ["ec2"], "notRead": "the request names its roles in EC2's own protocol, one of them as an instance profile"},
-    "ec2:RequestSpotInstances": {"passedTo": ["ec2"], "byHand": "the roles of the instance profile it names"},
-    "ec2:RunInstances": {"passedTo": ["ec2"], "byHand": "the roles of the instance profile it names"},
+    "ec2:AssociateIamInstanceProfile": {"passedTo": ["ec2"], "roles": [
+      {"member": "IamInstanceProfile.Arn", "passedTo": "ec2", "instanceProfile": true},
+      {"member": "IamInstanceProfile.Name", "passedTo": "ec2", "instanceProfile": true}
+    ]},
+    "ec2:CreateFlowLogs": {"passedTo": ["vpc-flow-logs"], "roles": [
+      {"member": "DeliverLogsPermissionArn", "passedTo": "vpc-flow-logs"}
+    ]},
+    "ec2:CreateLaunchTemplate": {"passedTo": ["ec2"], "roles": [
+      {"member": "LaunchTemplateData.IamInstanceProfile.Arn", "passedTo": "ec2", "instanceProfile": true},
+      {"member": "LaunchTemplateData.IamInstanceProfile.Name", "passedTo": "ec2", "instanceProfile": true}
+    ]},
+    "ec2:CreateLaunchTemplateVersion": {"passedTo": ["ec2"], "roles": [
+      {"member": "LaunchTemplateData.IamInstanceProfile.Arn", "passedTo": "ec2", "instanceProfile": true},
+      {"member": "LaunchTemplateData.IamInstanceProfile.Name", "passedTo": "ec2", "instanceProfile": true}
+    ]},
+    "ec2:ReplaceIamInstanceProfileAssociation": {"passedTo": ["ec2"], "roles": [
+      {"member": "IamInstanceProfile.Arn", "passedTo": "ec2", "instanceProfile": true},
+      {"member": "IamInstanceProfile.Name", "passedTo": "ec2", "instanceProfile": true}
+    ]},
+    "ec2:RequestSpotFleet": {"passedTo": ["ec2"], "roles": [
+      {"member": "SpotFleetRequestConfig.IamFleetRole", "passedTo": "ec2"},
+      {"member": "SpotFleetRequestConfig.LaunchSpecifications[item].IamInstanceProfile.Arn", "passedTo": "ec2", "instanceProfile": true},
+      {"member": "SpotFleetRequestConfig.LaunchSpecifications[item].IamInstanceProfile.Name", "passedTo": "ec2", "instanceProfile": true}
+    ]},
+    "ec2:RequestSpotInstances": {"passedTo": ["ec2"], "roles": [
+      {"member": "LaunchSpecification.IamInstanceProfile.Arn", "passedTo": "ec2", "instanceProfile": true},
+      {"member": "LaunchSpecification.IamInstanceProfile.Name", "passedTo": "ec2", "instanceProfile": true}
+    ]},
+    "ec2:RunInstances": {"passedTo": ["ec2"], "roles": [
+      {"member": "IamInstanceProfile.Arn", "passedTo": "ec2", "instanceProfile": true},
+      {"member": "IamInstanceProfile.Name", "passedTo": "ec2", "instanceProfile": true}
+    ]},
     "ecr:CreatePullThroughCacheRule": {"passedTo": ["ecr"], "roles": [
       {"member": "customRoleArn", "passedTo": "ecr"},
       {"member": "upstreamRoleArn", "passedTo": "ecr"}
@@ -621,7 +751,9 @@
     "ecr:UpdateRepositoryCreationTemplate": {"passedTo": ["ecr"], "roles": [
       {"member": "customRoleArn", "passedTo": "ecr"}
     ]},
-    "ecs:CreateCapacityProvider": {"passedTo": ["ecs"], "byHand": "the infrastructure role, by name or ARN"},
+    "ecs:CreateCapacityProvider": {"passedTo": ["ecs"], "roles": [
+      {"member": "managedInstancesProvider.infrastructureRoleArn", "passedTo": "ecs"}
+    ]},
     "ecs:CreateDaemon": {"passedTo": ["ecs-tasks"], "notRead": "the roles are the daemon task definition's, which only a lookup finds"},
     "ecs:CreateExpressGatewayService": {"passedTo": ["ecs", "ecs-tasks"], "roles": [
       {"member": "executionRoleArn", "passedTo": "ecs-tasks"},
@@ -631,16 +763,41 @@
     "ecs:CreateGateway": {"passedTo": ["ecs"], "roles": [
       {"member": "infrastructureRoleArn", "passedTo": "ecs"}
     ]},
-    "ecs:CreateService": {"passedTo": ["ecs", "ecs-tasks"], "byHand": "the task definition's roles and the service's infrastructure roles"},
-    "ecs:CreateTaskSet": {"passedTo": ["ecs-tasks"], "byHand": "the task definition's roles"},
+    "ecs:CreateService": {"passedTo": ["ecs", "ecs-tasks"], "roles": [
+      {"member": "deploymentConfiguration.lifecycleHooks[].roleArn", "passedTo": "ecs"},
+      {"member": "loadBalancers[].advancedConfiguration.roleArn", "passedTo": "ecs"},
+      {"member": "role", "passedTo": "ecs", "byName": true},
+      {"member": "serviceConnectConfiguration.services[].tls.roleArn", "passedTo": "ecs"},
+      {"member": "taskDefinition", "passedTo": "ecs-tasks", "taskDefinition": true},
+      {"member": "volumeConfigurations[].managedEBSVolume.roleArn", "passedTo": "ecs"},
+      {"member": "vpcLatticeConfigurations[].roleArn", "passedTo": "ecs"}
+    ]},
+    "ecs:CreateTaskSet": {"passedTo": ["ecs-tasks"], "roles": [
+      {"member": "taskDefinition", "passedTo": "ecs-tasks", "taskDefinition": true}
+    ]},
     "ecs:RegisterDaemonTaskDefinition": {"passedTo": ["ecs-tasks"], "roles": [
       {"member": "executionRoleArn", "passedTo": "ecs-tasks"},
       {"member": "taskRoleArn", "passedTo": "ecs-tasks", "byName": true}
     ]},
-    "ecs:RegisterTaskDefinition": {"passedTo": ["ecs-tasks"], "byHand": "the task and task execution roles, by name or ARN"},
-    "ecs:RunTask": {"passedTo": ["ecs", "ecs-tasks"], "byHand": "the task definition's roles, their overrides and the volumes' infrastructure role"},
-    "ecs:StartTask": {"passedTo": ["ecs", "ecs-tasks"], "byHand": "the task definition's roles, their overrides and the volumes' infrastructure role"},
-    "ecs:UpdateCapacityProvider": {"passedTo": ["ecs"], "byHand": "the infrastructure role, by name or ARN"},
+    "ecs:RegisterTaskDefinition": {"passedTo": ["ecs-tasks"], "roles": [
+      {"member": "executionRoleArn", "passedTo": "ecs-tasks"},
+      {"member": "taskRoleArn", "passedTo": "ecs-tasks", "byName": true}
+    ]},
+    "ecs:RunTask": {"passedTo": ["ecs", "ecs-tasks"], "roles": [
+      {"member": "overrides.executionRoleArn", "passedTo": "ecs-tasks"},
+      {"member": "overrides.taskRoleArn", "passedTo": "ecs-tasks"},
+      {"member": "taskDefinition", "passedTo": "ecs-tasks", "taskDefinition": true},
+      {"member": "volumeConfigurations[].managedEBSVolume.roleArn", "passedTo": "ecs"}
+    ]},
+    "ecs:StartTask": {"passedTo": ["ecs", "ecs-tasks"], "roles": [
+      {"member": "overrides.executionRoleArn", "passedTo": "ecs-tasks"},
+      {"member": "overrides.taskRoleArn", "passedTo": "ecs-tasks"},
+      {"member": "taskDefinition", "passedTo": "ecs-tasks", "taskDefinition": true},
+      {"member": "volumeConfigurations[].managedEBSVolume.roleArn", "passedTo": "ecs"}
+    ]},
+    "ecs:UpdateCapacityProvider": {"passedTo": ["ecs"], "roles": [
+      {"member": "managedInstancesProvider.infrastructureRoleArn", "passedTo": "ecs"}
+    ]},
     "ecs:UpdateDaemon": {"passedTo": ["ecs-tasks"], "notRead": "the roles are the daemon task definition's, which only a lookup finds"},
     "ecs:UpdateExpressGatewayService": {"passedTo": ["ecs", "ecs-tasks"], "roles": [
       {"member": "executionRoleArn", "passedTo": "ecs-tasks"},
@@ -649,8 +806,17 @@
     "ecs:UpdateGateway": {"passedTo": ["ecs"], "roles": [
       {"member": "infrastructureRoleArn", "passedTo": "ecs"}
     ]},
-    "ecs:UpdateService": {"passedTo": ["ecs", "ecs-tasks"], "byHand": "the task definition's roles and the service's infrastructure roles"},
-    "eks:CreateAccessEntry": {"passedTo": ["ec2"], "byHand": "the principal, for the node types alone"},
+    "ecs:UpdateService": {"passedTo": ["ecs", "ecs-tasks"], "roles": [
+      {"member": "deploymentConfiguration.lifecycleHooks[].roleArn", "passedTo": "ecs"},
+      {"member": "loadBalancers[].advancedConfiguration.roleArn", "passedTo": "ecs"},
+      {"member": "serviceConnectConfiguration.services[].tls.roleArn", "passedTo": "ecs"},
+      {"member": "taskDefinition", "passedTo": "ecs-tasks", "taskDefinition": true},
+      {"member": "volumeConfigurations[].managedEBSVolume.roleArn", "passedTo": "ecs"},
+      {"member": "vpcLatticeConfigurations[].roleArn", "passedTo": "ecs"}
+    ]},
+    "eks:CreateAccessEntry": {"passedTo": ["ec2"], "roles": [
+      {"member": "principalArn", "passedTo": "ec2", "when": {"type": ["EC2_LINUX", "EC2_WINDOWS"]}}
+    ]},
     "eks:CreateAddon": {"passedTo": ["eks"], "roles": [
       {"member": "podIdentityAssociations[].roleArn", "passedTo": "eks"},
       {"member": "serviceAccountRoleArn", "passedTo": "eks"}
@@ -668,7 +834,9 @@
     "eks:CreateNodegroup": {"passedTo": ["eks"], "roles": [
       {"member": "nodeRole", "passedTo": "eks"}
     ]},
-    "eks:CreatePodIdentityAssociation": {"passedTo": ["pods.eks"], "byHand": "the association's role, not its target role"},
+    "eks:CreatePodIdentityAssociation": {"passedTo": ["pods.eks"], "roles": [
+      {"member": "roleArn", "passedTo": "pods.eks"}
+    ]},
     "eks:RegisterCluster": {"passedTo": ["eks"], "roles": [
       {"member": "connectorConfig.roleArn", "passedTo": "eks"}
     ]},
@@ -682,7 +850,9 @@
     "eks:UpdateClusterConfig": {"passedTo": ["ec2", "eks"], "roles": [
       {"member": "computeConfig.nodeRoleArn", "passedTo": "ec2"}
     ]},
-    "eks:UpdatePodIdentityAssociation": {"passedTo": ["pods.eks"], "byHand": "the association's role, not its target role"},
+    "eks:UpdatePodIdentityAssociation": {"passedTo": ["pods.eks"], "roles": [
+      {"member": "roleArn", "passedTo": "pods.eks"}
+    ]},
     "elasticfilesystem:CreateReplicationConfiguration": {"passedTo": ["elasticfilesystem"], "roles": [
       {"member": "Destinations[].RoleArn", "passedTo": "elasticfilesystem"}
     ]},
@@ -718,6 +888,15 @@
     "emr-serverless:StartSession": {"passedTo": ["emr-serverless"], "roles": [
       {"member": "executionRoleArn", "passedTo": "emr-serverless"}
     ]},
+    "es:AssociatePackage": {"passedTo": ["es"], "roles": [
+      {"member": "AssociationConfiguration.KeyStoreAccessOption.KeyAccessRoleArn", "passedTo": "es"}
+    ]},
+    "es:CreateElasticsearchDomain": {"passedTo": ["es"], "roles": [
+      {"member": "CognitoOptions.RoleArn", "passedTo": "es"}
+    ]},
+    "es:UpdateElasticsearchDomainConfig": {"passedTo": ["es"], "roles": [
+      {"member": "CognitoOptions.RoleArn", "passedTo": "es"}
+    ]},
     "events:CreateEndpoint": {"passedTo": ["events"], "roles": [
       {"member": "RoleArn", "passedTo": "events"}
     ]},
@@ -730,7 +909,9 @@
     "events:PutRule": {"passedTo": ["events"], "roles": [
       {"member": "RoleArn", "passedTo": "events"}
     ]},
-    "events:PutTargets": {"passedTo": ["events"], "byHand": "each target's role"},
+    "events:PutTargets": {"passedTo": ["events"], "roles": [
+      {"member": "Targets[].RoleArn", "passedTo": "events"}
+    ]},
     "events:UpdateEndpoint": {"passedTo": ["events"], "roles": [
       {"member": "RoleArn", "passedTo": "events"}
     ]},
@@ -910,7 +1091,172 @@
       {"member": "Role", "passedTo": "malware-protection-plan.guardduty"},
       {"member": "role", "passedTo": "malware-protection-plan.guardduty"}
     ]},
-    "iam:AddRoleToInstanceProfile": {"passedTo": ["ec2"], "byHand": "the role it adds, on the ARN IAM holds it under"},
+    "iam:AddRoleToInstanceProfile": {"passedTo": ["ec2"], "roles": [
+      {"member": "RoleName", "passedTo": "ec2", "byName": true}
+    ]},
+    "iot:CreateCommand": {"passedTo": ["iot"], "roles": [
+      {"member": "roleArn", "passedTo": "iot"}
+    ]},
+    "iot:CreateJob": {"passedTo": ["iot"], "roles": [
+      {"member": "presignedUrlConfig.roleArn", "passedTo": "iot"}
+    ]},
+    "iot:CreateJobTemplate": {"passedTo": ["iot"], "roles": [
+      {"member": "presignedUrlConfig.roleArn", "passedTo": "iot"}
+    ]},
+    "iot:CreateMitigationAction": {"passedTo": ["iot"], "roles": [
+      {"member": "roleArn", "passedTo": "iot"}
+    ]},
+    "iot:CreateOTAUpdate": {"passedTo": ["iot"], "roles": [
+      {"member": "roleArn", "passedTo": "iot"}
+    ]},
+    "iot:CreateProvisioningTemplate": {"passedTo": ["iot"], "roles": [
+      {"member": "provisioningRoleArn", "passedTo": "iot"}
+    ]},
+    "iot:CreateRoleAlias": {"passedTo": ["iot"], "roles": [
+      {"member": "roleArn", "passedTo": "iot"}
+    ]},
+    "iot:CreateSecurityProfile": {"passedTo": ["iot"], "roles": [
+      {"member": "alertTargets{}.roleArn", "passedTo": "iot"},
+      {"member": "metricsExportConfig.roleArn", "passedTo": "iot"}
+    ]},
+    "iot:CreateStream": {"passedTo": ["iot"], "roles": [
+      {"member": "roleArn", "passedTo": "iot"}
+    ]},
+    "iot:CreateTopicRule": {"passedTo": ["iot"], "roles": [
+      {"member": "actions[].cloudwatchAlarm.roleArn", "passedTo": "iot"},
+      {"member": "actions[].cloudwatchLogs.roleArn", "passedTo": "iot"},
+      {"member": "actions[].cloudwatchMetric.roleArn", "passedTo": "iot"},
+      {"member": "actions[].dynamoDB.roleArn", "passedTo": "iot"},
+      {"member": "actions[].dynamoDBv2.roleArn", "passedTo": "iot"},
+      {"member": "actions[].elasticsearch.roleArn", "passedTo": "iot"},
+      {"member": "actions[].firehose.roleArn", "passedTo": "iot"},
+      {"member": "actions[].http.auth.sigv4.roleArn", "passedTo": "iot"},
+      {"member": "actions[].influxDB.roleArn", "passedTo": "iot"},
+      {"member": "actions[].iotAnalytics.roleArn", "passedTo": "iot"},
+      {"member": "actions[].iotEvents.roleArn", "passedTo": "iot"},
+      {"member": "actions[].iotSiteWise.roleArn", "passedTo": "iot"},
+      {"member": "actions[].kinesis.roleArn", "passedTo": "iot"},
+      {"member": "actions[].location.roleArn", "passedTo": "iot"},
+      {"member": "actions[].openSearch.roleArn", "passedTo": "iot"},
+      {"member": "actions[].republish.roleArn", "passedTo": "iot"},
+      {"member": "actions[].s3.roleArn", "passedTo": "iot"},
+      {"member": "actions[].sns.roleArn", "passedTo": "iot"},
+      {"member": "actions[].sqs.roleArn", "passedTo": "iot"},
+      {"member": "actions[].stepFunctions.roleArn", "passedTo": "iot"},
+      {"member": "actions[].timestream.roleArn", "passedTo": "iot"},
+      {"member": "errorAction.cloudwatchAlarm.roleArn", "passedTo": "iot"},
+      {"member": "errorAction.cloudwatchLogs.roleArn", "passedTo": "iot"},
+      {"member": "errorAction.cloudwatchMetric.roleArn", "passedTo": "iot"},
+      {"member": "errorAction.dynamoDB.roleArn", "passedTo": "iot"},
+      {"member": "errorAction.dynamoDBv2.roleArn", "passedTo": "iot"},
+      {"member": "errorAction.elasticsearch.roleArn", "passedTo": "iot"},
+      {"member": "errorAction.firehose.roleArn", "passedTo": "iot"},
+      {"member": "errorAction.http.auth.sigv4.roleArn", "passedTo": "iot"},
+      {"member": "errorAction.influxDB.roleArn", "passedTo": "iot"},
+      {"member": "errorAction.iotAnalytics.roleArn", "passedTo": "iot"},
+      {"member": "errorAction.iotEvents.roleArn", "passedTo": "iot"},
+      {"member": "errorAction.iotSiteWise.roleArn", "passedTo": "iot"},
+      {"member": "errorAction.kinesis.roleArn", "passedTo": "iot"},
+      {"member": "errorAction.location.roleArn", "passedTo": "iot"},
+      {"member": "errorAction.openSearch.roleArn", "passedTo": "iot"},
+      {"member": "errorAction.republish.roleArn", "passedTo": "iot"},
+      {"member": "errorAction.s3.roleArn", "passedTo": "iot"},
+      {"member": "errorAction.sns.roleArn", "passedTo": "iot"},
+      {"member": "errorAction.sqs.roleArn", "passedTo": "iot"},
+      {"member": "errorAction.stepFunctions.roleArn", "passedTo": "iot"},
+      {"member": "errorAction.timestream.roleArn", "passedTo": "iot"}
+    ]},
+    "iot:CreateTopicRuleDestination": {"passedTo": ["iot"], "roles": [
+      {"member": "destinationConfiguration.vpcConfiguration.roleArn", "passedTo": "iot"}
+    ]},
+    "iot:RegisterCACertificate": {"passedTo": ["iot"], "roles": [
+      {"member": "registrationConfig.roleArn", "passedTo": "iot"}
+    ]},
+    "iot:ReplaceTopicRule": {"passedTo": ["iot"], "roles": [
+      {"member": "actions[].cloudwatchAlarm.roleArn", "passedTo": "iot"},
+      {"member": "actions[].cloudwatchLogs.roleArn", "passedTo": "iot"},
+      {"member": "actions[].cloudwatchMetric.roleArn", "passedTo": "iot"},
+      {"member": "actions[].dynamoDB.roleArn", "passedTo": "iot"},
+      {"member": "actions[].dynamoDBv2.roleArn", "passedTo": "iot"},
+      {"member": "actions[].elasticsearch.roleArn", "passedTo": "iot"},
+      {"member": "actions[].firehose.roleArn", "passedTo": "iot"},
+      {"member": "actions[].http.auth.sigv4.roleArn", "passedTo": "iot"},
+      {"member": "actions[].influxDB.roleArn", "passedTo": "iot"},
+      {"member": "actions[].iotAnalytics.roleArn", "passedTo": "iot"},
+      {"member": "actions[].iotEvents.roleArn", "passedTo": "iot"},
+      {"member": "actions[].iotSiteWise.roleArn", "passedTo": "iot"},
+      {"member": "actions[].kinesis.roleArn", "passedTo": "iot"},
+      {"member": "actions[].location.roleArn", "passedTo": "iot"},
+      {"member": "actions[].openSearch.roleArn", "passedTo": "iot"},
+      {"member": "actions[].republish.roleArn", "passedTo": "iot"},
+      {"member": "actions[].s3.roleArn", "passedTo": "iot"},
+      {"member": "actions[].sns.roleArn", "passedTo": "iot"},
+      {"member": "actions[].sqs.roleArn", "passedTo": "iot"},
+      {"member": "actions[].stepFunctions.roleArn", "passedTo": "iot"},
+      {"member": "actions[].timestream.roleArn", "passedTo": "iot"},
+      {"member": "errorAction.cloudwatchAlarm.roleArn", "passedTo": "iot"},
+      {"member": "errorAction.cloudwatchLogs.roleArn", "passedTo": "iot"},
+      {"member": "errorAction.cloudwatchMetric.roleArn", "passedTo": "iot"},
+      {"member": "errorAction.dynamoDB.roleArn", "passedTo": "iot"},
+      {"member": "errorAction.dynamoDBv2.roleArn", "passedTo": "iot"},
+      {"member": "errorAction.elasticsearch.roleArn", "passedTo": "iot"},
+      {"member": "errorAction.firehose.roleArn", "passedTo": "iot"},
+      {"member": "errorAction.http.auth.sigv4.roleArn", "passedTo": "iot"},
+      {"member": "errorAction.influxDB.roleArn", "passedTo": "iot"},
+      {"member": "errorAction.iotAnalytics.roleArn", "passedTo": "iot"},
+      {"member": "errorAction.iotEvents.roleArn", "passedTo": "iot"},
+      {"member": "errorAction.iotSiteWise.roleArn", "passedTo": "iot"},
+      {"member": "errorAction.kinesis.roleArn", "passedTo": "iot"},
+      {"member": "errorAction.location.roleArn", "passedTo": "iot"},
+      {"member": "errorAction.openSearch.roleArn", "passedTo": "iot"},
+      {"member": "errorAction.republish.roleArn", "passedTo": "iot"},
+      {"member": "errorAction.s3.roleArn", "passedTo": "iot"},
+      {"member": "errorAction.sns.roleArn", "passedTo": "iot"},
+      {"member": "errorAction.sqs.roleArn", "passedTo": "iot"},
+      {"member": "errorAction.stepFunctions.roleArn", "passedTo": "iot"},
+      {"member": "errorAction.timestream.roleArn", "passedTo": "iot"}
+    ]},
+    "iot:SetLoggingOptions": {"passedTo": ["iot"], "roles": [
+      {"member": "roleArn", "passedTo": "iot"}
+    ]},
+    "iot:SetV2LoggingOptions": {"passedTo": ["iot"], "roles": [
+      {"member": "roleArn", "passedTo": "iot"}
+    ]},
+    "iot:StartThingRegistrationTask": {"passedTo": ["iot"], "roles": [
+      {"member": "roleArn", "passedTo": "iot"}
+    ]},
+    "iot:UpdateAccountAuditConfiguration": {"passedTo": ["iot"], "roles": [
+      {"member": "auditNotificationTargetConfigurations{}.roleArn", "passedTo": "iot"},
+      {"member": "roleArn", "passedTo": "iot"}
+    ]},
+    "iot:UpdateCACertificate": {"passedTo": ["iot"], "roles": [
+      {"member": "registrationConfig.roleArn", "passedTo": "iot"}
+    ]},
+    "iot:UpdateEncryptionConfiguration": {"passedTo": ["iot"], "roles": [
+      {"member": "kmsAccessRoleArn", "passedTo": "iot"}
+    ]},
+    "iot:UpdateJob": {"passedTo": ["iot"], "roles": [
+      {"member": "presignedUrlConfig.roleArn", "passedTo": "iot"}
+    ]},
+    "iot:UpdateMitigationAction": {"passedTo": ["iot"], "roles": [
+      {"member": "roleArn", "passedTo": "iot"}
+    ]},
+    "iot:UpdatePackageConfiguration": {"passedTo": ["iot"], "roles": [
+      {"member": "versionUpdateByJobsConfig.roleArn", "passedTo": "iot"}
+    ]},
+    "iot:UpdateProvisioningTemplate": {"passedTo": ["iot"], "roles": [
+      {"member": "provisioningRoleArn", "passedTo": "iot"}
+    ]},
+    "iot:UpdateRoleAlias": {"passedTo": ["iot"], "roles": [
+      {"member": "roleArn", "passedTo": "iot"}
+    ]},
+    "iot:UpdateSecurityProfile": {"passedTo": ["iot"], "roles": [
+      {"member": "alertTargets{}.roleArn", "passedTo": "iot"},
+      {"member": "metricsExportConfig.roleArn", "passedTo": "iot"}
+    ]},
+    "iot:UpdateStream": {"passedTo": ["iot"], "roles": [
+      {"member": "roleArn", "passedTo": "iot"}
+    ]},
     "kafka:CreateChannel": {"passedTo": ["kafka"], "roles": [
       {"member": "IcebergDestinationConfiguration.ServiceExecutionRoleArn", "passedTo": "kafka"},
       {"member": "IcebergDestinationConfiguration.serviceExecutionRoleArn", "passedTo": "kafka"},
@@ -987,8 +1333,12 @@
     "lambda:CreateNetworkConnector": {"passedTo": ["lambda"], "roles": [
       {"member": "OperatorRole", "passedTo": "lambda"}
     ]},
-    "lambda:CreateWebFunction": {"passedTo": ["lambda"], "byHand": "the execution role"},
-    "lambda:CreateWebFunctionRevision": {"passedTo": ["lambda"], "byHand": "the execution role"},
+    "lambda:CreateWebFunction": {"passedTo": ["lambda"], "roles": [
+      {"member": "revisionConfig.serviceConfig.executionRoleArn", "passedTo": "lambda"}
+    ]},
+    "lambda:CreateWebFunctionRevision": {"passedTo": ["lambda"], "roles": [
+      {"member": "serviceConfig.executionRoleArn", "passedTo": "lambda"}
+    ]},
     "lambda:RunMicrovm": {"passedTo": ["lambda"], "roles": [
       {"member": "executionRoleArn", "passedTo": "lambda"}
     ]},
@@ -1007,7 +1357,9 @@
       {"member": "destinationConfiguration.s3Configuration.roleArn", "passedTo": "logs"},
       {"member": "executionRoleArn", "passedTo": "logs"}
     ]},
-    "logs:PutAccountPolicy": {"passedTo": ["logs"], "byHand": "the role a subscription filter policy's document names"},
+    "logs:PutAccountPolicy": {"passedTo": ["logs"], "roles": [
+      {"member": "policyDocument", "passedTo": "logs", "when": {"policyType": ["SUBSCRIPTION_FILTER_POLICY"]}, "document": {"RoleArn": false}}
+    ]},
     "logs:PutDestination": {"passedTo": ["logs"], "roles": [
       {"member": "roleArn", "passedTo": "logs"}
     ]},
@@ -1026,6 +1378,26 @@
     "macie2:UpdateRevealConfiguration": {"passedTo": ["reveal-samples.macie"], "roles": [
       {"member": "retrievalConfiguration.roleName", "passedTo": "reveal-samples.macie", "byName": true}
     ]},
+    "mq:CreateBroker": {"passedTo": ["mq"], "roles": [
+      {"member": "LdapServerMetadata.RoleName", "passedTo": "mq", "byName": true},
+      {"member": "LdapServerMetadata.UserRoleName", "passedTo": "mq", "byName": true},
+      {"member": "LdapServerMetadata.roleName", "passedTo": "mq", "byName": true},
+      {"member": "LdapServerMetadata.userRoleName", "passedTo": "mq", "byName": true},
+      {"member": "ldapServerMetadata.RoleName", "passedTo": "mq", "byName": true},
+      {"member": "ldapServerMetadata.UserRoleName", "passedTo": "mq", "byName": true},
+      {"member": "ldapServerMetadata.roleName", "passedTo": "mq", "byName": true},
+      {"member": "ldapServerMetadata.userRoleName", "passedTo": "mq", "byName": true}
+    ]},
+    "mq:UpdateBroker": {"passedTo": ["mq"], "roles": [
+      {"member": "LdapServerMetadata.RoleName", "passedTo": "mq", "byName": true},
+      {"member": "LdapServerMetadata.UserRoleName", "passedTo": "mq", "byName": true},
+      {"member": "LdapServerMetadata.roleName", "passedTo": "mq", "byName": true},
+      {"member": "LdapServerMetadata.userRoleName", "passedTo": "mq", "byName": true},
+      {"member": "ldapServerMetadata.RoleName", "passedTo": "mq", "byName": true},
+      {"member": "ldapServerMetadata.UserRoleName", "passedTo": "mq", "byName": true},
+      {"member": "ldapServerMetadata.roleName", "passedTo": "mq", "byName": true},
+      {"member": "ldapServerMetadata.userRoleName", "passedTo": "mq", "byName": true}
+    ]},
     "observabilityadmin:CreateConnector": {"passedTo": ["observabilityadmin"], "roles": [
       {"member": "RoleArn", "passedTo": "observabilityadmin"}
     ]},
@@ -1038,56 +1410,120 @@
     "observabilityadmin:CreateTelemetryPipeline": {"passedTo": ["logs", "telemetry-pipelines.observabilityadmin"], "roles": [
       {"member": "Configuration.Body", "pipeline": {"sourceRoles": ["aws.sts_role_arn"], "extensionRoles": ["aws.secrets{}.sts_role_arn"], "sources": {"cloudwatch_logs": "logs", "microsoft_office365": "telemetry-pipelines.observabilityadmin", "okta_sso": "telemetry-pipelines.observabilityadmin", "palo_alto_ngfw": "telemetry-pipelines.observabilityadmin", "s3": "telemetry-pipelines.observabilityadmin"}, "otherSources": "telemetry-pipelines.observabilityadmin", "withoutRole": ["cloudwatch_metrics"], "also": {"passedTo": "logs", "processor": "lookup", "routeKey": "when"}}}
     ]},
-    "observabilityadmin:UpdateDatasetIntegration": {"passedTo": ["logs", "test.logs"], "roles": [
+    "observabilityadmin:UpdateDatasetIntegration": {"passedTo": ["logs"], "roles": [
       {"member": "RoleArn", "passedTo": "logs"}
     ]},
     "observabilityadmin:UpdateTelemetryPipeline": {"passedTo": ["logs", "telemetry-pipelines.observabilityadmin"], "roles": [
       {"member": "Configuration.Body", "pipeline": {"sourceRoles": ["aws.sts_role_arn"], "extensionRoles": ["aws.secrets{}.sts_role_arn"], "sources": {"cloudwatch_logs": "logs", "microsoft_office365": "telemetry-pipelines.observabilityadmin", "okta_sso": "telemetry-pipelines.observabilityadmin", "palo_alto_ngfw": "telemetry-pipelines.observabilityadmin", "s3": "telemetry-pipelines.observabilityadmin"}, "otherSources": "telemetry-pipelines.observabilityadmin", "withoutRole": ["cloudwatch_metrics"], "also": {"passedTo": "logs", "processor": "lookup", "routeKey": "when"}}}
     ]},
-    "pipes:CreatePipe": {"passedTo": ["pipes"], "byHand": "the pipe's role"},
-    "pipes:UpdatePipe": {"passedTo": ["pipes"], "byHand": "the pipe's role"},
-    "rds:AddRoleToDBCluster": {"passedTo": ["rds"], "byHand": "the role it adds"},
-    "rds:AddRoleToDBInstance": {"passedTo": ["rds", "rds-preview"], "byHand": "the role it adds"},
+    "pipes:CreatePipe": {"passedTo": ["pipes"], "roles": [
+      {"member": "RoleArn", "passedTo": "pipes"}
+    ]},
+    "pipes:UpdatePipe": {"passedTo": ["pipes"], "roles": [
+      {"member": "RoleArn", "passedTo": "pipes"}
+    ]},
+    "rds:AddRoleToDBCluster": {"passedTo": ["rds"], "roles": [
+      {"member": "RoleArn", "passedTo": "rds"}
+    ]},
+    "rds:AddRoleToDBInstance": {"passedTo": ["rds", "rds-preview"], "roles": [
+      {"member": "RoleArn", "passedTo": "rds"}
+    ]},
     "rds:CreateBlueGreenDeployment": {"passedTo": ["rds"], "notRead": "no member of the request names a role"},
-    "rds:CreateDBCluster": {"passedTo": ["rds", "rds-preview"], "byHand": "the directory, monitoring and associated roles"},
-    "rds:CreateDBInstance": {"passedTo": ["rds", "rds-preview"], "byHand": "the directory and monitoring roles"},
-    "rds:CreateDBInstanceReadReplica": {"passedTo": ["rds", "rds-preview"], "byHand": "the directory and monitoring roles"},
-    "rds:CreateDBProxy": {"passedTo": ["rds"], "byHand": "the proxy's role"},
-    "rds:ModifyDBCluster": {"passedTo": ["rds", "rds-preview"], "byHand": "the directory and monitoring roles"},
-    "rds:ModifyDBInstance": {"passedTo": ["rds", "rds-preview"], "byHand": "the directory and monitoring roles"},
-    "rds:ModifyDBProxy": {"passedTo": ["rds"], "byHand": "the proxy's role"},
-    "rds:ModifyOptionGroup": {"passedTo": ["rds"], "byHand": "the role each option takes in its IAM_ROLE_ARN setting"},
-    "rds:RemoveRoleFromDBCluster": {"passedTo": ["rds"], "byHand": "the role it removes"},
-    "rds:RemoveRoleFromDBInstance": {"passedTo": ["rds"], "byHand": "the role it removes"},
+    "rds:CreateDBCluster": {"passedTo": ["rds", "rds-preview"], "roles": [
+      {"member": "AssociatedRoles[DBClusterAssociatedRole].RoleArn", "passedTo": "rds"},
+      {"member": "DomainIAMRoleName", "passedTo": "rds", "byName": true},
+      {"member": "MonitoringRoleArn", "passedTo": "rds"}
+    ]},
+    "rds:CreateDBInstance": {"passedTo": ["rds", "rds-preview"], "roles": [
+      {"member": "DomainIAMRoleName", "passedTo": "rds", "byName": true},
+      {"member": "MonitoringRoleArn", "passedTo": "rds"}
+    ]},
+    "rds:CreateDBInstanceReadReplica": {"passedTo": ["rds", "rds-preview"], "roles": [
+      {"member": "DomainIAMRoleName", "passedTo": "rds", "byName": true},
+      {"member": "MonitoringRoleArn", "passedTo": "rds"}
+    ]},
+    "rds:CreateDBProxy": {"passedTo": ["rds"], "roles": [
+      {"member": "RoleArn", "passedTo": "rds"}
+    ]},
+    "rds:ModifyDBCluster": {"passedTo": ["rds", "rds-preview"], "roles": [
+      {"member": "DomainIAMRoleName", "passedTo": "rds", "byName": true},
+      {"member": "MonitoringRoleArn", "passedTo": "rds"}
+    ]},
+    "rds:ModifyDBInstance": {"passedTo": ["rds", "rds-preview"], "roles": [
+      {"member": "DomainIAMRoleName", "passedTo": "rds", "byName": true},
+      {"member": "MonitoringRoleArn", "passedTo": "rds"}
+    ]},
+    "rds:ModifyDBProxy": {"passedTo": ["rds"], "roles": [
+      {"member": "RoleArn", "passedTo": "rds"}
+    ]},
+    "rds:ModifyOptionGroup": {"passedTo": ["rds"], "roles": [
+      {"member": "OptionsToInclude[OptionConfiguration].OptionSettings[OptionSetting].Value", "passedTo": "rds", "when": {"Name": ["IAM_ROLE_ARN"]}}
+    ]},
+    "rds:RemoveRoleFromDBCluster": {"passedTo": ["rds"], "roles": [
+      {"member": "RoleArn", "passedTo": "rds"}
+    ]},
+    "rds:RemoveRoleFromDBInstance": {"passedTo": ["rds"], "roles": [
+      {"member": "RoleArn", "passedTo": "rds"}
+    ]},
     "rds:RestoreDBClusterFromS3": {"passedTo": ["rds"], "roles": [
       {"member": "AssociatedRoles[DBClusterAssociatedRole].RoleArn", "passedTo": "rds"},
       {"member": "DomainIAMRoleName", "passedTo": "rds", "byName": true},
       {"member": "S3IngestionRoleArn", "passedTo": "rds"}
     ]},
-    "rds:RestoreDBClusterFromSnapshot": {"passedTo": ["rds"], "byHand": "the directory, monitoring and associated roles"},
-    "rds:RestoreDBClusterToPointInTime": {"passedTo": ["rds"], "byHand": "the directory, monitoring and associated roles"},
-    "rds:RestoreDBInstanceFromDBSnapshot": {"passedTo": ["rds", "rds-preview"], "byHand": "the directory role"},
+    "rds:RestoreDBClusterFromSnapshot": {"passedTo": ["rds"], "roles": [
+      {"member": "AssociatedRoles[DBClusterAssociatedRole].RoleArn", "passedTo": "rds"},
+      {"member": "DomainIAMRoleName", "passedTo": "rds", "byName": true},
+      {"member": "MonitoringRoleArn", "passedTo": "rds"}
+    ]},
+    "rds:RestoreDBClusterToPointInTime": {"passedTo": ["rds"], "roles": [
+      {"member": "AssociatedRoles[DBClusterAssociatedRole].RoleArn", "passedTo": "rds"},
+      {"member": "DomainIAMRoleName", "passedTo": "rds", "byName": true},
+      {"member": "MonitoringRoleArn", "passedTo": "rds"}
+    ]},
+    "rds:RestoreDBInstanceFromDBSnapshot": {"passedTo": ["rds", "rds-preview"], "roles": [
+      {"member": "DomainIAMRoleName", "passedTo": "rds", "byName": true}
+    ]},
     "rds:RestoreDBInstanceFromS3": {"passedTo": ["rds"], "roles": [
       {"member": "MonitoringRoleArn", "passedTo": "rds"},
       {"member": "S3IngestionRoleArn", "passedTo": "rds"}
     ]},
-    "rds:RestoreDBInstanceToPointInTime": {"passedTo": ["rds", "rds-preview"], "byHand": "the directory role"},
-    "rds:StartExportTask": {"passedTo": ["rds"], "byHand": "the export role"},
-    "redshift-serverless:CreateNamespace": {"passedTo": ["redshift-serverless"], "byHand": "the namespace's roles and its default"},
-    "redshift-serverless:CreateScheduledAction": {"passedTo": ["redshift-serverless"], "byHand": "the scheduled action's role"},
+    "rds:RestoreDBInstanceToPointInTime": {"passedTo": ["rds", "rds-preview"], "roles": [
+      {"member": "DomainIAMRoleName", "passedTo": "rds", "byName": true}
+    ]},
+    "rds:StartExportTask": {"passedTo": ["rds"], "roles": [
+      {"member": "IamRoleArn", "passedTo": "rds", "byName": true}
+    ]},
+    "redshift-serverless:CreateNamespace": {"passedTo": ["redshift-serverless"], "roles": [
+      {"member": "defaultIamRoleArn", "passedTo": "redshift-serverless"},
+      {"member": "iamRoles[]", "passedTo": "redshift-serverless"}
+    ]},
+    "redshift-serverless:CreateScheduledAction": {"passedTo": ["redshift-serverless"], "roles": [
+      {"member": "roleArn", "passedTo": "redshift-serverless"}
+    ]},
     "redshift-serverless:UpdateLakehouseConfiguration": {"passedTo": ["redshift-serverless"], "notRead": "no member of the request names a role"},
-    "redshift-serverless:UpdateNamespace": {"passedTo": ["redshift-serverless"], "byHand": "the namespace's roles and its default"},
-    "redshift-serverless:UpdateScheduledAction": {"passedTo": ["redshift-serverless"], "byHand": "the scheduled action's role"},
-    "redshift:CreateCluster": {"passedTo": ["redshift"], "byHand": "the roles it associates"},
+    "redshift-serverless:UpdateNamespace": {"passedTo": ["redshift-serverless"], "roles": [
+      {"member": "defaultIamRoleArn", "passedTo": "redshift-serverless"},
+      {"member": "iamRoles[]", "passedTo": "redshift-serverless"}
+    ]},
+    "redshift-serverless:UpdateScheduledAction": {"passedTo": ["redshift-serverless"], "roles": [
+      {"member": "roleArn", "passedTo": "redshift-serverless"}
+    ]},
+    "redshift:CreateCluster": {"passedTo": ["redshift"], "roles": [
+      {"member": "IamRoles[IamRoleArn]", "passedTo": "redshift"}
+    ]},
     "redshift:CreateScheduledAction": {"passedTo": ["redshift"], "roles": [
       {"member": "IamRole", "passedTo": "redshift"}
     ]},
-    "redshift:ModifyClusterIamRoles": {"passedTo": ["redshift"], "byHand": "the roles it associates"},
+    "redshift:ModifyClusterIamRoles": {"passedTo": ["redshift"], "roles": [
+      {"member": "AddIamRoles[IamRoleArn]", "passedTo": "redshift"}
+    ]},
     "redshift:ModifyLakehouseConfiguration": {"passedTo": ["redshift"], "notRead": "no member of the request names a role"},
     "redshift:ModifyScheduledAction": {"passedTo": ["redshift"], "roles": [
       {"member": "IamRole", "passedTo": "redshift"}
     ]},
-    "redshift:RestoreFromClusterSnapshot": {"passedTo": ["redshift"], "byHand": "the roles it associates"},
+    "redshift:RestoreFromClusterSnapshot": {"passedTo": ["redshift"], "roles": [
+      {"member": "IamRoles[IamRoleArn]", "passedTo": "redshift"}
+    ]},
     "rekognition:CreateStreamProcessor": {"passedTo": ["rekognition"], "roles": [
       {"member": "RoleArn", "passedTo": "rekognition"}
     ]},
@@ -1298,19 +1734,27 @@
       {"member": "UserSettings.CanvasAppSettings.TimeSeriesForecastingSettings.AmazonForecastRoleArn", "passedTo": "sagemaker"},
       {"member": "UserSettings.ExecutionRole", "passedTo": "sagemaker"}
     ]},
-    "scheduler:CreateSchedule": {"passedTo": ["scheduler"], "byHand": "the target's role"},
-    "scheduler:UpdateSchedule": {"passedTo": ["scheduler"], "byHand": "the target's role"},
+    "scheduler:CreateSchedule": {"passedTo": ["scheduler"], "roles": [
+      {"member": "Target.RoleArn", "passedTo": "scheduler"}
+    ]},
+    "scheduler:UpdateSchedule": {"passedTo": ["scheduler"], "roles": [
+      {"member": "Target.RoleArn", "passedTo": "scheduler"}
+    ]},
     "secretsmanager:AssociateCrossAccountReplica": {"passedTo": ["secretsmanager"], "roles": [
       {"member": "ReplicationRoleARN", "passedTo": "secretsmanager"}
     ]},
     "secretsmanager:RotateSecret": {"passedTo": ["secretsmanager"], "roles": [
       {"member": "ExternalSecretRotationRoleArn", "passedTo": "secretsmanager"}
     ]},
-    "servicecatalog:CreateConstraint": {"passedTo": ["servicecatalog"], "byHand": "a launch constraint's role, from its parameters document"},
+    "servicecatalog:CreateConstraint": {"passedTo": ["servicecatalog"], "roles": [
+      {"member": "Parameters", "passedTo": "servicecatalog", "when": {"Type": ["LAUNCH"]}, "document": {"LocalRoleName": true, "RoleArn": false}}
+    ]},
     "servicecatalog:CreateServiceAction": {"passedTo": ["servicecatalog"], "roles": [
       {"member": "Definition{AssumeRole}", "passedTo": "servicecatalog"}
     ]},
-    "servicecatalog:UpdateConstraint": {"passedTo": ["servicecatalog"], "byHand": "a launch constraint's role, by the type the constraint holds"},
+    "servicecatalog:UpdateConstraint": {"passedTo": ["servicecatalog"], "roles": [
+      {"member": "Parameters", "passedTo": "servicecatalog", "when": {"Type": ["LAUNCH"]}, "heldBy": "Id", "document": {"LocalRoleName": true, "RoleArn": false}}
+    ]},
     "servicecatalog:UpdateProvisionedProductProperties": {"passedTo": ["servicecatalog"], "roles": [
       {"member": "ProvisionedProductProperties{LAUNCH_ROLE}", "passedTo": "servicecatalog"}
     ]},
@@ -1351,13 +1795,38 @@
       {"member": "Rules[].Actions[].Send.RoleArn", "passedTo": "ses"},
       {"member": "Rules[].Actions[].WriteToS3.RoleArn", "passedTo": "ses"}
     ]},
-    "sns:CreatePlatformApplication": {"passedTo": ["sns"], "byHand": "the delivery status roles among its attributes"},
-    "sns:CreateTopic": {"passedTo": ["sns"], "byHand": "the delivery status roles among its attributes"},
-    "sns:SetPlatformApplicationAttributes": {"passedTo": ["sns"], "byHand": "the delivery status roles among its attributes"},
-    "sns:SetSMSAttributes": {"passedTo": ["sns"], "byHand": "the delivery status role among its attributes"},
-    "sns:SetSubscriptionAttributes": {"passedTo": ["sns"], "byHand": "the subscription role, when it is the attribute set"},
-    "sns:SetTopicAttributes": {"passedTo": ["sns"], "byHand": "a delivery status role, when it is the attribute set"},
-    "sns:Subscribe": {"passedTo": ["sns"], "byHand": "the subscription role among its attributes"},
+    "sns:CreatePlatformApplication": {"passedTo": ["sns"], "roles": [
+      {"member": "Attributes{FailureFeedbackRoleArn}", "passedTo": "sns"},
+      {"member": "Attributes{SuccessFeedbackRoleArn}", "passedTo": "sns"}
+    ]},
+    "sns:CreateTopic": {"passedTo": ["sns"], "roles": [
+      {"member": "Attributes{ApplicationFailureFeedbackRoleArn}", "passedTo": "sns"},
+      {"member": "Attributes{ApplicationSuccessFeedbackRoleArn}", "passedTo": "sns"},
+      {"member": "Attributes{FirehoseFailureFeedbackRoleArn}", "passedTo": "sns"},
+      {"member": "Attributes{FirehoseSuccessFeedbackRoleArn}", "passedTo": "sns"},
+      {"member": "Attributes{HTTPFailureFeedbackRoleArn}", "passedTo": "sns"},
+      {"member": "Attributes{HTTPSuccessFeedbackRoleArn}", "passedTo": "sns"},
+      {"member": "Attributes{LambdaFailureFeedbackRoleArn}", "passedTo": "sns"},
+      {"member": "Attributes{LambdaSuccessFeedbackRoleArn}", "passedTo": "sns"},
+      {"member": "Attributes{SQSFailureFeedbackRoleArn}", "passedTo": "sns"},
+      {"member": "Attributes{SQSSuccessFeedbackRoleArn}", "passedTo": "sns"}
+    ]},
+    "sns:SetPlatformApplicationAttributes": {"passedTo": ["sns"], "roles": [
+      {"member": "Attributes{FailureFeedbackRoleArn}", "passedTo": "sns"},
+      {"member": "Attributes{SuccessFeedbackRoleArn}", "passedTo": "sns"}
+    ]},
+    "sns:SetSMSAttributes": {"passedTo": ["sns"], "roles": [
+      {"member": "attributes{DeliveryStatusIAMRole}", "passedTo": "sns"}
+    ]},
+    "sns:SetSubscriptionAttributes": {"passedTo": ["sns"], "roles": [
+      {"member": "AttributeValue", "passedTo": "sns", "when": {"AttributeName": ["SubscriptionRoleArn"]}}
+    ]},
+    "sns:SetTopicAttributes": {"passedTo": ["sns"], "roles": [
+      {"member": "AttributeValue", "passedTo": "sns", "when": {"AttributeName": ["ApplicationFailureFeedbackRoleArn", "ApplicationSuccessFeedbackRoleArn", "FirehoseFailureFeedbackRoleArn", "FirehoseSuccessFeedbackRoleArn", "HTTPFailureFeedbackRoleArn", "HTTPSuccessFeedbackRoleArn", "LambdaFailureFeedbackRoleArn", "LambdaSuccessFeedbackRoleArn", "SQSFailureFeedbackRoleArn", "SQSSuccessFeedbackRoleArn"]}}
+    ]},
+    "sns:Subscribe": {"passedTo": ["sns"], "roles": [
+      {"member": "Attributes{SubscriptionRoleArn}", "passedTo": "sns"}
+    ]},
     "ssm:CreateActivation": {"passedTo": ["ssm"], "roles": [
       {"member": "IamRole", "passedTo": "ssm", "byName": true}
     ]},
@@ -1409,7 +1878,10 @@
     "swf:RegisterWorkflowType": {"passedTo": ["swf"], "roles": [
       {"member": "defaultLambdaRole", "passedTo": "swf"}
     ]},
-    "swf:RespondDecisionTaskCompleted": {"passedTo": ["swf"], "byHand": "the Lambda role of each decision that starts an execution, read from the attributes its decisionType names"},
+    "swf:RespondDecisionTaskCompleted": {"passedTo": ["swf"], "roles": [
+      {"member": "decisions[].continueAsNewWorkflowExecutionDecisionAttributes.lambdaRole", "passedTo": "swf"},
+      {"member": "decisions[].startChildWorkflowExecutionDecisionAttributes.lambdaRole", "passedTo": "swf"}
+    ]},
     "swf:StartWorkflowExecution": {"passedTo": ["swf"], "roles": [
       {"member": "lambdaRole", "passedTo": "swf"}
     ]},

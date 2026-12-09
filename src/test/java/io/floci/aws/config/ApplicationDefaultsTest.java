@@ -66,6 +66,21 @@ class ApplicationDefaultsTest {
     }
 
     @Test
+    void productionConfigStoresInMemoryByDefault() throws IOException, NoSuchMethodException {
+        JsonNode config = productionConfig();
+
+        assertEquals("memory", config.path("floci").path("storage").path("mode").asString(),
+                "production application.yml should store in memory by default");
+
+        WithDefault fallback = EmulatorConfig.StorageConfig.class
+                .getMethod("mode")
+                .getAnnotation(WithDefault.class);
+        assertNotNull(fallback, "storage mode should declare a fallback default");
+        assertEquals("memory", fallback.value(),
+                "the EmulatorConfig fallback should match the shipped storage mode");
+    }
+
+    @Test
     void productionConfigListensOnLoopbackWithoutNetworkExposureConsent() throws IOException, NoSuchMethodException {
         JsonNode config = productionConfig();
 

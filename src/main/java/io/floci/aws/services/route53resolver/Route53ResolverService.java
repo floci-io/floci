@@ -8,12 +8,12 @@ import io.floci.aws.core.common.PaginatedResult;
 import io.floci.aws.core.common.Pagination;
 import io.floci.aws.core.common.dns.DnsLookupHelper;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
-import io.floci.aws.core.storage.StorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
 import io.floci.aws.services.ec2.Ec2Service;
 import io.floci.aws.services.ec2.model.NetworkInterface;
 import io.floci.aws.services.ec2.model.Subnet;
 import io.floci.aws.services.ec2.model.Vpc;
+import io.floci.core.storage.StorageBackend;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
@@ -89,6 +89,23 @@ public class Route53ResolverService {
             "ownerid", "OwnerId",
             "resourceid", "ResourceId",
             "validationstatus", "ValidationStatus");
+
+    /** The endpoint fields the endpoint listing filters on, keyed as the normalized filter name. */
+    private static final Map<String, String> ENDPOINT_FILTER_FIELDS = Map.of(
+            "creatorrequestid", "CreatorRequestId",
+            "direction", "Direction",
+            "hostvpcid", "HostVPCId",
+            "ipaddresscount", "IpAddressCount",
+            "name", "Name",
+            "securitygroupids", "SecurityGroupIds",
+            "status", "Status");
+
+    /** The association fields the association listing filters on, keyed as the normalized filter name. */
+    private static final Map<String, String> ASSOCIATION_FILTER_FIELDS = Map.of(
+            "name", "Name",
+            "resolverruleid", "ResolverRuleId",
+            "status", "Status",
+            "vpcid", "VPCId");
 
     /** The AWS-managed domain lists available in commercial regions. */
     static final List<String> AWS_MANAGED_DOMAIN_LIST_NAMES = List.of(
@@ -474,8 +491,17 @@ public class Route53ResolverService {
         return require(endpointStore, id, "resolver endpoint", region).deepCopy();
     }
 
-    public List<ObjectNode> listResolverEndpoints(String region) {
-        return recordsIn(endpointStore, region);
+    /**
+     * A page of {@code region}'s resolver endpoints matching every filter of {@code filters}, resuming
+     * after the endpoint {@code nextToken} names. A filter name may also be given in the legacy
+     * upper-case form ({@code HOST_VPC_ID}), and a name the operation does not list filters nothing.
+     */
+    public ObjectNode listResolverEndpoints(JsonNode filters, JsonNode maxResults, String nextToken,
+                                            String region) {
+        List<ObjectNode> matching = filtered(recordsIn(endpointStore, region), filters, ENDPOINT_FILTER_FIELDS,
+                field -> false);
+        return page(matching, endpoint -> text(endpoint, "Id"), pageSize(maxResults), nextToken,
+                "resolver-endpoints", "ResolverEndpoints", ArrayNode::add);
     }
 
     /**
@@ -653,8 +679,18 @@ public class Route53ResolverService {
         return require(ruleAssociationStore, id, "resolver rule association", region).deepCopy();
     }
 
-    public List<ObjectNode> listResolverRuleAssociations(String region) {
-        return recordsIn(ruleAssociationStore, region);
+    /**
+     * A page of {@code region}'s rule associations matching every filter of {@code filters}, resuming
+     * after the association {@code nextToken} names. As in {@link #listResolverEndpoints}, a filter
+     * name may be given in the legacy upper-case form ({@code VPC_ID}) and a name the operation does
+     * not list filters nothing.
+     */
+    public ObjectNode listResolverRuleAssociations(JsonNode filters, JsonNode maxResults, String nextToken,
+                                                   String region) {
+        List<ObjectNode> matching = filtered(recordsIn(ruleAssociationStore, region), filters,
+                ASSOCIATION_FILTER_FIELDS, field -> false);
+        return page(matching, association -> text(association, "Id"), pageSize(maxResults), nextToken,
+                "resolver-rule-associations", "ResolverRuleAssociations", ArrayNode::add);
     }
 
     // ---------- VPC DNSSEC validation ----------
@@ -1176,9 +1212,10 @@ public class Route53ResolverService {
 
     /**
      * The records matching every filter of {@code filters}, a record matching a filter when its field equals any of
-     * the filter's values. A filter name is read case-insensitively and without underscores, so the legacy
-     * upper-case form ({@code CREATOR_REQUEST_ID}) works too, and a name {@code fields} does not list filters
-     * nothing. A field {@code domainField} accepts compares as a domain name.
+     * the filter's values, or, for a field holding a list, when one of its members does. A filter name is read
+     * case-insensitively and without underscores, so the legacy upper-case form ({@code CREATOR_REQUEST_ID}) works
+     * too, and a name {@code fields} does not list filters nothing. A field {@code domainField} accepts compares as a
+     * domain name.
      */
     private List<ObjectNode> filtered(List<ObjectNode> records, JsonNode filters, Map<String, String> fields,
                                       Predicate<String> domainField) {
@@ -1216,14 +1253,28 @@ public class Route53ResolverService {
                 continue;
             }
             boolean domain = domainField.test(field);
-            matching = matching.stream()
-                    .filter(record -> values.stream().anyMatch(value -> domain
-                            ? DnsLookupHelper.normalizeTarget(value)
-                                    .equalsIgnoreCase(DnsLookupHelper.normalizeTarget(text(record, field)))
-                            : value.equals(text(record, field))))
-                    .toList();
+            matching = matching.stream().filter(record -> matches(record, field, values, domain)).toList();
         }
         return matching;
+    }
+
+    /**
+     * Whether {@code record}'s {@code field} answers {@code values}. A list field, such as an endpoint's
+     * {@code SecurityGroupIds}, answers when one of its members equals a value, which is how AWS reads that filter:
+     * the value names an endpoint having the group. Any other field answers when its text equals a value, and a
+     * domain field is compared after both sides are normalized.
+     */
+    private boolean matches(ObjectNode record, String field, List<String> values, boolean domain) {
+        JsonNode stored = record.path(field);
+        if (stored.isArray()) {
+            List<String> members = new ArrayList<>();
+            stored.forEach(member -> members.add(JsonNodes.asText(member)));
+            return values.stream().anyMatch(members::contains);
+        }
+        String held = text(record, field);
+        return values.stream().anyMatch(value -> domain
+                ? DnsLookupHelper.normalizeTarget(value).equalsIgnoreCase(DnsLookupHelper.normalizeTarget(held))
+                : value.equals(held));
     }
 
     /**
@@ -1244,13 +1295,14 @@ public class Route53ResolverService {
 
     /**
      * One page of {@code items} under {@code member}, cursored by {@code cursor} through {@link Pagination#paginate},
-     * with a {@code NextToken} only when another page remains. An invalid token is the modeled
-     * {@code InvalidNextTokenException}.
+     * with a {@code NextToken} only when another page remains. A token the listing did not mint is the modeled
+     * {@code InvalidNextTokenException}, and AWS says which token it could not read and why: an invalid version.
      */
     private <T> ObjectNode page(List<T> items, Function<T, String> cursor, int pageSize, String nextToken,
                                 String namespace, String member, BiConsumer<ArrayNode, T> write) {
         PaginatedResult<T> paged = Pagination.paginate(items, cursor, pageSize, nextToken, namespace,
-                token -> new AwsException("InvalidNextTokenException", "Invalid NextToken: " + token, 400));
+                token -> new AwsException("InvalidNextTokenException", "[RSLVR-00302] Invalid next token: \""
+                        + token + "\", invalid version.", 400));
         ObjectNode result = objectMapper.createObjectNode();
         ArrayNode page = result.putArray(member);
         for (T item : paged.items()) {

@@ -5,7 +5,6 @@ import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.ServicePrincipals;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
-import io.floci.aws.core.storage.InMemoryStorage;
 import io.floci.aws.services.firehose.FirehoseService;
 import io.floci.aws.services.firehose.model.Record;
 import io.floci.aws.services.lambda.LambdaService;
@@ -16,6 +15,7 @@ import io.floci.aws.services.sqs.SqsService;
 import io.floci.aws.services.sqs.model.Message;
 import io.floci.aws.services.sqs.model.MessageAttributeValue;
 import io.floci.aws.testing.ParallelLocks;
+import io.floci.core.storage.InMemoryStorage;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.parallel.ResourceLock;
@@ -567,12 +567,19 @@ class SnsServiceTest {
         assertEquals("Invalid parameter: PhoneNumber Reason: " + phoneNumber + " is not valid to publish to",
                 e.getMessage());
         assertEquals(400, e.getHttpStatus());
+        assertFalse(SnsService.isPublishablePhoneNumber(phoneNumber));
     }
 
     @ParameterizedTest
     @ValueSource(strings = {"+447700900123", "+123456789012345"})
     void publish_toE164PhoneNumber_returnsMessageId(String phoneNumber) {
         assertNotNull(snsService.publish(null, null, phoneNumber, "Hello phone!", null, null, REGION));
+        assertTrue(SnsService.isPublishablePhoneNumber(phoneNumber));
+    }
+
+    @Test
+    void isPublishablePhoneNumber_refusesNoNumber() {
+        assertFalse(SnsService.isPublishablePhoneNumber(null));
     }
 
     @Test

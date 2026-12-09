@@ -113,7 +113,7 @@ class RdsContainerManagerTest {
         assertTrue(RdsContainerManager.buildContainerCmd(
                 DatabaseEngine.MARIADB, "mariadb:11").isEmpty());
         assertTrue(RdsContainerManager.buildContainerCmd(
-                DatabaseEngine.SQLSERVER, "mcr.microsoft.com/mssql/server:2022-CU28-ubuntu-22.04").isEmpty());
+                DatabaseEngine.SQLSERVER, "mcr.microsoft.com/mssql/server:2022-CU27-GDR2-ubuntu-22.04").isEmpty());
     }
 
     @Test
@@ -192,7 +192,7 @@ class RdsContainerManagerTest {
         assertTrue(RdsContainerManager.buildContainerCmd(
                 DatabaseEngine.POSTGRES, "postgres:18", Map.of("max_connections", "500")).isEmpty());
         assertTrue(RdsContainerManager.buildContainerCmd(
-                DatabaseEngine.SQLSERVER, "mcr.microsoft.com/mssql/server:2022-CU28-ubuntu-22.04",
+                DatabaseEngine.SQLSERVER, "mcr.microsoft.com/mssql/server:2022-CU27-GDR2-ubuntu-22.04",
                 Map.of("max_connections", "500")).isEmpty());
     }
 
@@ -267,7 +267,7 @@ class RdsContainerManagerTest {
     void sqlServerUsesPersistentDataDirectory() {
         assertEquals("/var/opt/mssql",
                 RdsContainerManager.engineDefaultDataPath(DatabaseEngine.SQLSERVER,
-                        "mcr.microsoft.com/mssql/server:2022-CU28-ubuntu-22.04"));
+                        "mcr.microsoft.com/mssql/server:2022-CU27-GDR2-ubuntu-22.04"));
     }
 
     @Test
@@ -288,11 +288,11 @@ class RdsContainerManagerTest {
                 new RegionResolver("us-east-1", "000000000000"), mock(ServiceConfigAccess.class));
 
         manager.start("db1", "vol1", DatabaseEngine.SQLSERVER,
-                "mcr.microsoft.com/mssql/server:2022-CU28-ubuntu-22.04", "sa", "Password123!", null);
+                "mcr.microsoft.com/mssql/server:2022-CU27-GDR2-ubuntu-22.04", "sa", "Password123!", null);
 
         ArgumentCaptor<ContainerSpec> spec = ArgumentCaptor.forClass(ContainerSpec.class);
         verify(lifecycleManager).create(spec.capture());
-        assertEquals("mcr.microsoft.com/mssql/server:2022-CU28-ubuntu-22.04", spec.getValue().image());
+        assertEquals("mcr.microsoft.com/mssql/server:2022-CU27-GDR2-ubuntu-22.04", spec.getValue().image());
         assertTrue(spec.getValue().env().contains("ACCEPT_EULA=Y"));
         assertTrue(spec.getValue().env().contains("MSSQL_SA_PASSWORD=Password123!"));
         assertEquals(1433, spec.getValue().portBindings().keySet().iterator().next());
@@ -400,7 +400,7 @@ class RdsContainerManagerTest {
     }
 
     @Test
-    void restoreScriptInstallsTheSlotFunctionsInEachDatabaseTheDumpConnectsToBeforeItsSchema() throws Exception {
+    void restoreScriptInstallsTheDatabaseFunctionsInEachDatabaseTheDumpConnectsToBeforeItsSchema() throws Exception {
         Files.writeString(tempDir.resolve("dump.sql"), """
                 CREATE ROLE other;
                 \\connect template1
@@ -412,7 +412,7 @@ class RdsContainerManagerTest {
                 while [ $# -gt 0 ]; do
                   if [ "$1" = -f ]; then
                     cp "$2" "$CAPTURE/replayed.sql"
-                    cp "$CAPTURE/slot-functions.sql" "$CAPTURE/installed.sql"
+                    cp "$CAPTURE/database-functions.sql" "$CAPTURE/installed.sql"
                   fi
                   shift
                 done
@@ -420,17 +420,17 @@ class RdsContainerManagerTest {
 
         runStubbedScript(RdsContainerManager.postgresRestoreScript());
 
-        String install = "\\i " + tempDir + "/slot-functions.sql\n";
+        String install = "\\i " + tempDir + "/database-functions.sql\n";
         assertEquals("CREATE ROLE other;\n\\connect template1\n" + install + "SELECT 1;\n"
                         + "\\connect -reuse-previous=on \"dbname='app db'\"\n" + install
                         + "CREATE VIEW changes AS SELECT 1;\n",
                 Files.readString(tempDir.resolve("replayed.sql")));
-        assertEquals(RdsContainerManager.postgresSlotFunctionsSql(),
+        assertEquals(RdsContainerManager.postgresDatabaseFunctionsSql(),
                 Files.readString(tempDir.resolve("installed.sql")));
     }
 
     @Test
-    void slotFunctionsScriptRunsTheSqlAsTheSuperuserInEveryDatabaseItListsWhateverItsName() throws Exception {
+    void databaseFunctionsScriptRunsTheSqlAsTheSuperuserInEveryDatabaseItListsWhateverItsName() throws Exception {
         writeStubPsql("""
                 while [ $# -gt 0 ]; do
                   case "$1" in
@@ -448,11 +448,11 @@ class RdsContainerManagerTest {
                 printf '%s' "$sql" > "$CAPTURE/sql"
                 """);
 
-        runStubbedScript(RdsContainerManager.postgresSlotFunctionsScript());
+        runStubbedScript(RdsContainerManager.postgresDatabaseFunctionsScript());
 
         assertEquals("admin:postgres\0admin:odd\nname \0admin:template1\0",
                 Files.readString(tempDir.resolve("runs")));
-        assertEquals(RdsContainerManager.postgresSlotFunctionsSql().stripTrailing(),
+        assertEquals(RdsContainerManager.postgresDatabaseFunctionsSql().stripTrailing(),
                 Files.readString(tempDir.resolve("sql")));
     }
 

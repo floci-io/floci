@@ -641,8 +641,8 @@ public class OpenSearchController {
         // The Terraform AWS provider's create waiter polls this, not Processing.
         node.put("DomainProcessingStatus",
                 domain.isDeleted() ? "Deleting" : domain.isProcessing() ? "Creating" : "Active");
-        String endpoint = domain.getEndpoint() != null
-                ? domain.getEndpoint().replaceFirst("(?i)^https?://", "") : "";
+        String clientEndpoint = service.clientEndpoint(domain);
+        String endpoint = clientEndpoint != null ? clientEndpoint.replaceFirst("(?i)^https?://", "") : "";
         if (domain.getVpcOptions() == null) {
             node.put("Endpoint", endpoint);
         } else if (!endpoint.isEmpty()) {
@@ -994,8 +994,10 @@ public class OpenSearchController {
             if (mu.has("MasterUserARN")) {
                 m.setMasterUserArn(JsonNodes.asText(mu.get("MasterUserARN")));
             }
-            // Master password intentionally not stored — AWS never echoes it
-            // back and we have no use for it without a real security plugin.
+            if (mu.has("MasterUserPassword")) {
+                // Held only until the service hashes it; it is never stored or answered.
+                m.setMasterUserPassword(JsonNodes.asText(mu.get("MasterUserPassword")));
+            }
             opts.setMasterUserOptions(m);
         }
         return opts;

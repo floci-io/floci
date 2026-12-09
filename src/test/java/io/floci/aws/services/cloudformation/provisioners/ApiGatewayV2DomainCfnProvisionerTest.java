@@ -76,13 +76,18 @@ class ApiGatewayV2DomainCfnProvisionerTest {
     }
 
     private ProvisionContext ctx(String priorPhysicalId) {
+        return ctx(priorPhysicalId, null);
+    }
+
+    private ProvisionContext ctx(String priorPhysicalId, JsonNode previousProperties) {
         CloudFormationTemplateEngine engine = mock(CloudFormationTemplateEngine.class);
         when(engine.resolve(any())).thenAnswer(inv -> {
             JsonNode node = inv.getArgument(0);
             return node == null || node.isMissingNode() || node.isNull() ? null : JsonNodes.asText(node);
         });
         when(engine.resolveNode(any())).thenAnswer(inv -> inv.getArgument(0));
-        return new ProvisionContext(engine, REGION, "000000000000", "my-stack", priorPhysicalId);
+        return new ProvisionContext(engine, REGION, "000000000000", "my-stack", priorPhysicalId,
+                event -> {}, previousProperties);
     }
 
     private static StackResource resource(String type) {
@@ -226,13 +231,14 @@ class ApiGatewayV2DomainCfnProvisionerTest {
         when(apiGateway.replaceV2DomainConfiguration(eq(REGION), eq(DOMAIN), anyMap())).thenReturn(updated);
         StackResource r = provisionedDomain(DOMAIN);
 
-        provisioner.provision(r, domainProps(RENEWED_CERTIFICATE_ARN, "TLS_1_2"), ctx(DOMAIN));
+        provisioner.provision(r, domainProps(RENEWED_CERTIFICATE_ARN, "TLS_1_2"),
+                ctx(DOMAIN, domainProps(CERTIFICATE_ARN, "TLS_1_2")));
 
         verify(apiGateway).replaceV2DomainConfiguration(REGION, DOMAIN, domainRequest(RENEWED_CERTIFICATE_ARN, "TLS_1_2"));
         verify(apiGateway, never()).createV2DomainName(any(), anyMap());
         verify(apiGateway, never()).deleteDomainName(any(), any());
         assertEquals(DOMAIN, r.getPhysicalId());
-        assertFalse(provisioner.hasReplacementUpdate(r));
+        assertFalse(ReplacementCleanup.hasReplacement(r));
         assertTrue(r.getAttributes().containsKey(DOMAIN_SNAPSHOT_ATTR), "the prior configuration is kept for a rollback");
     }
 
@@ -270,14 +276,15 @@ class ApiGatewayV2DomainCfnProvisionerTest {
         when(apiGateway.createV2DomainName(eq(REGION), anyMap())).thenReturn(regionalDomain(DOMAIN));
         StackResource r = provisionedDomain(OLD_DOMAIN);
 
-        provisioner.provision(r, domainProps(CERTIFICATE_ARN, "TLS_1_2"), ctx(OLD_DOMAIN));
+        ObjectNode previousProperties = domainProps(CERTIFICATE_ARN, "TLS_1_2").put("DomainName", OLD_DOMAIN);
+        provisioner.provision(r, domainProps(CERTIFICATE_ARN, "TLS_1_2"), ctx(OLD_DOMAIN, previousProperties));
 
-        verify(apiGateway).createV2DomainName(eq(REGION), anyMap());
+        verify(apiGateway).createV2DomainName(REGION, domainRequest(CERTIFICATE_ARN, "TLS_1_2"));
         verify(apiGateway, never()).deleteDomainName(any(), any());
         assertEquals(DOMAIN, r.getPhysicalId());
         assertEquals("api.example.com.regional.local", r.getAttributes().get("RegionalDomainName"));
-        assertTrue(provisioner.hasReplacementUpdate(r));
-        assertEquals(OLD_DOMAIN, provisioner.updateCleanupPhysicalId(r));
+        assertTrue(ReplacementCleanup.hasReplacement(r));
+        assertEquals(OLD_DOMAIN, ReplacementCleanup.cleanupPhysicalId(r));
 
         UpdateCleanupResult cleanup = provisioner.completeUpdate(r);
 

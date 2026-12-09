@@ -65,7 +65,7 @@ class CfnSchemaCoverageTest {
     private static final Path GAPS =
             Path.of("src/test/resources/cloudformation/getatt-attribute-gaps.tsv");
     private static final Path PROPERTY_GAPS =
-            Path.of("src/test/resources/cloudformation/writable-property-gaps.tsv");
+            Path.of("src/main/resources/cloudformation/writable-property-gaps.tsv");
     private static final Path CHANGE_EXEMPT =
             Path.of("src/test/resources/cloudformation/change-exempt.tsv");
     private static final Path SCHEMA_SURFACE =

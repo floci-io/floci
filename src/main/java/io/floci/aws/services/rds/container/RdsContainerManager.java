@@ -1208,22 +1208,123 @@ public class RdsContainerManager implements RdsBackendGate, RdsBackendEndpointRe
     }
 
     /**
-     * A shell script that runs {@link #postgresSlotFunctionsSql} as the superuser named by its first argument in
-     * every database that accepts connections, {@code template1} included, so a database created from it has the
-     * functions too. The names are read NUL-delimited, so any name PostgreSQL accepts is kept as it is.
+     * Lets a member of {@code rds_superuser} create or update an extension PostgreSQL marks trusted in a database
+     * it has no {@code CREATE} privilege on, one another role owns for one, as on RDS, where {@code rds_superuser}
+     * installs the extensions an instance supports and only other users need {@code CREATE} on the current
+     * database for a trusted one (RDS User Guide, "PostgreSQL trusted extensions"). Stock PostgreSQL asks every
+     * role that is not a superuser for that privilege.
+     *
+     * <p>An event trigger at the start of {@code CREATE EXTENSION} or {@code ALTER EXTENSION} grants {@code CREATE}
+     * on the current database to the role running the command, the one {@code SET ROLE} names or else the
+     * {@code session_user}, which is the role PostgreSQL checks the privilege of and makes the extension's owner,
+     * when it is a member of {@code rds_superuser} that inherits its privileges and does not hold the privilege
+     * already. One at the end of that command revokes it from the same role, so the role holds it for that one
+     * command. A failed command takes the grant back with its transaction. Grants in one database wait for each
+     * other through a transaction-level advisory lock, at most 30 seconds, since PostgreSQL refuses a second
+     * concurrent update of the database's row with "tuple concurrently updated"; a session that holds the lock
+     * longer fails the command rather than stalling it. A transaction-local setting counts the commands an
+     * extension script runs inside the one that granted, such as the {@code ALTER EXTENSION ... DROP} in an update
+     * script of {@code cube}, so the grant outlives them. Setting it by hand changes nothing but whether the
+     * running role's own privilege is granted.
+     *
+     * <p>The functions and triggers are made members of {@code plpgsql}, which initdb installs, so {@code pg_dump}
+     * leaves them out and a dump restores where they already are, or on RDS. Run as a superuser in one database;
+     * it replaces the functions and adds the triggers where they are missing, and two runs in one database at once
+     * are serialized by a transaction-level advisory lock, waited for at most five seconds.
      */
-    static String postgresSlotFunctionsScript() {
+    static String postgresExtensionPrivilegeSql() {
+        return """
+                BEGIN ISOLATION LEVEL READ COMMITTED READ WRITE;
+                SET LOCAL search_path = pg_catalog, pg_temp;
+                SET LOCAL lock_timeout = '5s';
+                SELECT pg_advisory_xact_lock(7380442993616420);
+                CREATE OR REPLACE FUNCTION floci_extension_privilege_grant() RETURNS event_trigger
+                LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp SET lock_timeout = '30s'
+                AS $grant$
+                DECLARE
+                    depth text := current_setting('floci.extension_privilege', true);
+                    actor name := COALESCE(NULLIF(current_setting('role'), 'none'), session_user);
+                BEGIN
+                    IF depth ~ '^[1-9][0-9]{0,8}$' THEN
+                        PERFORM set_config('floci.extension_privilege', (depth::integer + 1)::text, true);
+                    ELSIF NOT has_database_privilege(actor, current_database(), 'CREATE')
+                            AND EXISTS (SELECT FROM pg_roles WHERE rolname = 'rds_superuser'
+                                AND pg_has_role(actor, oid, 'USAGE')) THEN
+                        PERFORM pg_advisory_xact_lock(7380442993616421);
+                        IF NOT has_database_privilege(actor, current_database(), 'CREATE') THEN
+                            EXECUTE format('GRANT CREATE ON DATABASE %I TO %I', current_database(), actor);
+                            PERFORM set_config('floci.extension_privilege', '1', true);
+                        END IF;
+                    END IF;
+                END
+                $grant$;
+                CREATE OR REPLACE FUNCTION floci_extension_privilege_revoke() RETURNS event_trigger
+                LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $revoke$
+                DECLARE
+                    depth text := current_setting('floci.extension_privilege', true);
+                    actor name := COALESCE(NULLIF(current_setting('role'), 'none'), session_user);
+                BEGIN
+                    IF depth = '1' THEN
+                        PERFORM set_config('floci.extension_privilege', '', true);
+                        EXECUTE format('REVOKE CREATE ON DATABASE %I FROM %I', current_database(), actor);
+                    ELSIF depth ~ '^[1-9][0-9]{0,8}$' THEN
+                        PERFORM set_config('floci.extension_privilege', (depth::integer - 1)::text, true);
+                    END IF;
+                END
+                $revoke$;
+                DO $floci$
+                BEGIN
+                    IF NOT EXISTS (SELECT FROM pg_event_trigger WHERE evtname = 'floci_extension_privilege_grant') THEN
+                        CREATE EVENT TRIGGER floci_extension_privilege_grant ON ddl_command_start
+                            WHEN TAG IN ('CREATE EXTENSION', 'ALTER EXTENSION')
+                            EXECUTE PROCEDURE floci_extension_privilege_grant();
+                        ALTER EXTENSION plpgsql ADD EVENT TRIGGER floci_extension_privilege_grant;
+                    END IF;
+                    IF NOT EXISTS (SELECT FROM pg_event_trigger WHERE evtname = 'floci_extension_privilege_revoke') THEN
+                        CREATE EVENT TRIGGER floci_extension_privilege_revoke ON ddl_command_end
+                            WHEN TAG IN ('CREATE EXTENSION', 'ALTER EXTENSION')
+                            EXECUTE PROCEDURE floci_extension_privilege_revoke();
+                        ALTER EXTENSION plpgsql ADD EVENT TRIGGER floci_extension_privilege_revoke;
+                    END IF;
+                    IF NOT EXISTS (SELECT FROM pg_depend WHERE classid = 'pg_proc'::regclass
+                            AND objid = 'floci_extension_privilege_grant()'::regprocedure AND deptype = 'e') THEN
+                        ALTER EXTENSION plpgsql ADD FUNCTION floci_extension_privilege_grant();
+                    END IF;
+                    IF NOT EXISTS (SELECT FROM pg_depend WHERE classid = 'pg_proc'::regclass
+                            AND objid = 'floci_extension_privilege_revoke()'::regprocedure AND deptype = 'e') THEN
+                        ALTER EXTENSION plpgsql ADD FUNCTION floci_extension_privilege_revoke();
+                    END IF;
+                END
+                $floci$;
+                COMMIT;
+                """;
+    }
+
+    /**
+     * What Floci installs in every database of a PostgreSQL backend: the replication slot functions of
+     * {@link #postgresSlotFunctionsSql} and the extension privilege of {@link #postgresExtensionPrivilegeSql}.
+     */
+    public static String postgresDatabaseFunctionsSql() {
+        return postgresSlotFunctionsSql() + postgresExtensionPrivilegeSql();
+    }
+
+    /**
+     * A shell script that runs {@link #postgresDatabaseFunctionsSql} as the superuser named by its first argument
+     * in every database that accepts connections, {@code template1} included, so a database created from it has
+     * the functions too. The names are read NUL-delimited, so any name PostgreSQL accepts is kept as it is.
+     */
+    static String postgresDatabaseFunctionsScript() {
         return """
                 set -e
-                SLOT_FUNCTIONS_SQL=$(cat <<'SQL'
-                """ + postgresSlotFunctionsSql() + """
+                DATABASE_FUNCTIONS_SQL=$(cat <<'SQL'
+                """ + postgresDatabaseFunctionsSql() + """
                 SQL
                 )
-                export SLOT_FUNCTIONS_SQL
-                psql -h 127.0.0.1 -X -A -t -0 -v ON_ERROR_STOP=1 -U "$1" -d postgres -o /tmp/slot-databases \
+                export DATABASE_FUNCTIONS_SQL
+                psql -h 127.0.0.1 -X -A -t -0 -v ON_ERROR_STOP=1 -U "$1" -d postgres -o /tmp/function-databases \
                   -c "SELECT datname FROM pg_catalog.pg_database WHERE datallowconn"
                 xargs -0 -n 1 sh -c 'PGDATABASE="$1" psql -h 127.0.0.1 -X -q -v ON_ERROR_STOP=1 -U "$0" \
-                  -c "$SLOT_FUNCTIONS_SQL"' "$1" < /tmp/slot-databases
+                  -c "$DATABASE_FUNCTIONS_SQL"' "$1" < /tmp/function-databases
                 """;
     }
 
@@ -1250,8 +1351,8 @@ public class RdsContainerManager implements RdsBackendGate, RdsBackendEndpointRe
      * temporary server that listens only on the Unix socket, so a socket connection can succeed
      * before the final server is up. Loopback is trusted by the generated pg_hba.conf.
      *
-     * <p>Runs on every start, so a data volume an earlier Floci initialized also gets the replication slot
-     * functions of {@link #postgresSlotFunctionsSql} in each of its databases.
+     * <p>Runs on every start, so a data volume an earlier Floci initialized also gets the functions of
+     * {@link #postgresDatabaseFunctionsSql} in each of its databases.
      */
     private RdsContainerHandle.PostgresSuperuser initializePostgres(String containerName, String containerId,
                                                                     String masterUsername) {
@@ -1293,8 +1394,8 @@ public class RdsContainerManager implements RdsBackendGate, RdsBackendEndpointRe
         };
         execUntilSuccess(containerName, containerId, cmd, "PostgreSQL IAM role");
         execUntilSuccess(containerName, containerId,
-                new String[]{"sh", "-c", postgresSlotFunctionsScript(), "sh", superuser},
-                "PostgreSQL replication slot functions");
+                new String[]{"sh", "-c", postgresDatabaseFunctionsScript(), "sh", superuser},
+                "PostgreSQL database functions");
         return new RdsContainerHandle.PostgresSuperuser(superuser, password);
     }
 
@@ -1640,9 +1741,9 @@ public class RdsContainerManager implements RdsBackendGate, RdsBackendEndpointRe
      * {@link #POSTGRES_ADMIN_ROLE}, the roles and ownership RDS gives an instance are applied again afterwards,
      * so a dump of an older backend, whose master user was the bootstrap superuser, restores with the master
      * as RDS has it, and that role gets back the password of this start, which the dump replaced. The dump
-     * recreates its databases from {@code template0}, so the replication slot functions of
-     * {@link #postgresSlotFunctionsSql} are installed in each database as the dump connects to it, before its
-     * schema, where a view may name a renamed built-in.
+     * recreates its databases from {@code template0}, so the functions of {@link #postgresDatabaseFunctionsSql}
+     * are installed in each database as the dump connects to it, before its schema, where a view may name a
+     * renamed built-in.
      */
     public void restorePostgresSnapshot(String containerId, String masterUsername, String sqlDump) {
         String master = effectivePostgresMaster(masterUsername);
@@ -1919,7 +2020,7 @@ public class RdsContainerManager implements RdsBackendGate, RdsBackendEndpointRe
                 USER="$1"
                 # The dump holds every database; leave none behind. Exit 2 means the server is not up:
                 # the caller retries, and needs it.
-                trap 'rc=$?; [ "$rc" = 2 ] || rm -f /tmp/dump.sql /tmp/dump_filtered.sql /tmp/slot-functions.sql' EXIT
+                trap 'rc=$?; [ "$rc" = 2 ] || rm -f /tmp/dump.sql /tmp/dump_filtered.sql /tmp/database-functions.sql' EXIT
 
                 # Drop every database but postgres, template0 and template1, including template
                 # databases an image creates at startup (PostGIS's template_postgis), which the dump
@@ -1932,14 +2033,14 @@ public class RdsContainerManager implements RdsBackendGate, RdsBackendEndpointRe
                       psql -v ON_ERROR_STOP=1 -U "$USER" -d postgres -c "DROP DATABASE IF EXISTS \\"$db\\" WITH (FORCE)"
                     done
 
-                cat > /tmp/slot-functions.sql <<'SQL'
-                """ + postgresSlotFunctionsSql() + """
+                cat > /tmp/database-functions.sql <<'SQL'
+                """ + postgresDatabaseFunctionsSql() + """
                 SQL
 
                 # Exclude the master user CREATE ROLE statement to avoid conflicts during restore, and install
-                # the replication slot functions in each database the dump connects to
+                # Floci's database functions in each database the dump connects to
                 sed -e "s/^CREATE ROLE \\\"\\?$USER\\\"\\?.*;/-- &/" /tmp/dump.sql \\
-                  | awk '{ print } /^\\\\connect / { print "\\\\i /tmp/slot-functions.sql" }' > /tmp/dump_filtered.sql
+                  | awk '{ print } /^\\\\connect / { print "\\\\i /tmp/database-functions.sql" }' > /tmp/dump_filtered.sql
                 mv /tmp/dump_filtered.sql /tmp/dump.sql
                 chmod 600 /tmp/dump.sql
 

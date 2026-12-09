@@ -11,8 +11,6 @@ import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.RequestContext;
 import io.floci.aws.core.common.docker.ContainerLiveness;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
-import io.floci.aws.core.storage.InMemoryStorage;
-import io.floci.aws.core.storage.StorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
 import io.floci.aws.services.ec2.model.Address;
 import io.floci.aws.services.ec2.model.BlockDeviceMapping;
@@ -69,6 +67,8 @@ import io.floci.aws.services.ec2.net.Cidr4;
 import io.floci.aws.services.ec2.net.VpcNetworkManager;
 import io.floci.aws.services.ec2.portforward.Ec2PortForwardManager;
 import io.floci.aws.testing.ParkingStore;
+import io.floci.core.storage.InMemoryStorage;
+import io.floci.core.storage.StorageBackend;
 import jakarta.ws.rs.core.MultivaluedHashMap;
 import jakarta.ws.rs.core.Response;
 import org.awaitility.Awaitility;
@@ -249,6 +249,70 @@ class Ec2ServiceTest {
                 assertEquals(original, instance.getTags());
             }
         }
+    }
+
+    /**
+     * A client is the running instance whose container IMDS knows at the address it calls from, in the account,
+     * Region and VPC asked for; not a stopped one, nor an EKS node's copy.
+     */
+    @Test
+    void anInstanceIsFoundByTheAddressImdsKnowsItsContainerAt() {
+        Ec2ContainerManager containers = mock(Ec2ContainerManager.class);
+        Ec2Service service = new Ec2Service(mockConfig(true), containers,
+                mock(Ec2PortForwardManager.class), mock(AmiImageResolver.class), mock(Ec2ImageCatalog.class),
+                new Ec2InstanceTypeCatalog(), new InMemoryStorageFactory(Map.of()));
+        Instance launched = service.runInstances("us-east-1", "ami-test", "t3.micro",
+                1, 1, null, List.of(), null, null, List.of(), null, null).getInstances().getFirst();
+        String account = launched.getOwnerId();
+        String vpc = launched.getVpcId();
+        String id = launched.getInstanceId();
+        when(containers.instanceRegisteredAt("172.17.0.9")).thenReturn(Optional.of(launched));
+        assertEquals(Optional.empty(), service.instanceAt(account, "us-east-1", vpc, "172.17.0.9"), "still pending");
+        service.findInstanceForAccount(account, "us-east-1", id).orElseThrow().setState(InstanceState.running());
+
+        assertEquals(Optional.of(id), service.instanceAt(account, "us-east-1", vpc, "172.17.0.9")
+                .map(Instance::getInstanceId));
+        // Floci programs no routes in an instance of a mock-mode EC2.
+        assertEquals(Optional.empty(), service.programmedRoutesOf(launched));
+        assertEquals(Optional.empty(), service.instanceAt(account, "us-east-1", vpc, "172.17.0.10"));
+        assertEquals(Optional.empty(), service.instanceAt(account, "us-east-1", "vpc-other", "172.17.0.9"));
+        assertEquals(Optional.empty(), service.instanceAt(account, "us-west-2", vpc, "172.17.0.9"));
+        assertEquals(Optional.empty(), service.instanceAt("999999999999", "us-east-1", vpc, "172.17.0.9"));
+        Instance stored = service.findInstanceForAccount(account, "us-east-1", id).orElseThrow();
+        stored.setClusterNodeCopy(true);
+        assertEquals(Optional.empty(), service.instanceAt(account, "us-east-1", vpc, "172.17.0.9"),
+                "an EKS node's copy");
+        stored.setClusterNodeCopy(false);
+
+        service.stopInstances("us-east-1", List.of(id));
+        assertEquals(Optional.empty(), service.instanceAt(account, "us-east-1", vpc, "172.17.0.9"),
+                "as it is stored now: stopped");
+    }
+
+    @Test
+    void deleteInternetGateway_attached_refusedUntilDetached() {
+        Ec2Service service = mockModeService();
+        String vpcId = service.createVpc("us-east-1", "10.92.0.0/16", false).getVpcId();
+        String igwId = service.createInternetGateway("us-east-1").getInternetGatewayId();
+        service.attachInternetGateway("us-east-1", igwId, vpcId);
+
+        for (boolean dryRun : List.of(false, true)) {
+            AwsException error = assertThrows(AwsException.class,
+                    () -> service.deleteInternetGateway("us-east-1", igwId, dryRun));
+            assertEquals("DependencyViolation", error.getErrorCode());
+            assertEquals(400, error.getHttpStatus());
+            assertEquals("The internetGateway '" + igwId + "' has dependencies and cannot be deleted.",
+                    error.getMessage());
+        }
+        assertEquals(1, service.describeInternetGateways("us-east-1", List.of(igwId), Map.of()).size());
+
+        service.detachInternetGateway("us-east-1", igwId, vpcId);
+        AwsException dryRun = assertThrows(AwsException.class,
+                () -> service.deleteInternetGateway("us-east-1", igwId, true));
+        assertEquals("DryRunOperation", dryRun.getErrorCode());
+        service.deleteInternetGateway("us-east-1", igwId);
+
+        assertEquals(List.of(), service.describeInternetGateways("us-east-1", List.of(igwId), Map.of()));
     }
 
     @Test
@@ -454,6 +518,28 @@ class Ec2ServiceTest {
         assertTrue(service.describeVolumes("us-east-1", List.of(), Map.of()).isEmpty());
     }
 
+    /**
+     * The account holding a VPC, as IAM reads it for a peering request's accepter: in place, a pre-multi-account VPC
+     * the default account's, its entry left where it is.
+     */
+    @Test
+    void heldAccountReadsAVpcsHolderWithoutMovingItsEntry() {
+        InMemoryStorage<String, Vpc> raw = new InMemoryStorage<>();
+        Ec2Service service = new Ec2Service(mockConfig(true), mock(Ec2ContainerManager.class),
+                mock(Ec2PortForwardManager.class), mock(AmiImageResolver.class), mock(Ec2ImageCatalog.class),
+                new Ec2InstanceTypeCatalog(), new InMemoryStorageFactory(Map.of("ec2-vpcs.json",
+                        new AccountAwareStorageBackend<>(raw, null, "000000000000"))));
+        raw.put("us-east-1::vpc-legacy", new Vpc());
+        raw.put("111111111111/us-east-1::vpc-other", new Vpc());
+        Set<String> stored = Set.copyOf(raw.keys());
+
+        assertEquals(Optional.of("000000000000"), service.heldAccount("us-east-1", "vpc", "vpc-legacy"));
+        assertEquals(Optional.of("111111111111"), service.heldAccount("us-east-1", "vpc", "vpc-other"));
+        assertEquals(Optional.empty(), service.heldAccount("eu-west-1", "vpc", "vpc-other"));
+        assertEquals(Optional.empty(), service.heldAccount("us-east-1", "subnet", "vpc-other"));
+        assertEquals(stored, Set.copyOf(raw.keys()));
+    }
+
     @Test
     void describeInstancesScansTheVolumeStoreOnceWhateverTheInstanceCount() {
         InMemoryStorage<String, Volume> volumeStore = spy(new InMemoryStorage<String, Volume>());
@@ -652,17 +738,7 @@ class Ec2ServiceTest {
     @Test
     void launchAttachesTheVolumesItCreatesOnceTheInstanceRuns() {
         Ec2VolumeBlockDeviceManager devices = mock(Ec2VolumeBlockDeviceManager.class);
-        Ec2ContainerManager containerManager = mock(Ec2ContainerManager.class);
-        doAnswer(invocation -> {
-            invocation.<Runnable>getArgument(7).run();
-            return null;
-        }).when(containerManager).launch(any(Instance.class), any(ResolvedAmiImage.class), any(), anyString(),
-                any(), anyList(), anyMap(), any(Runnable.class));
-        AmiImageResolver resolver = mock(AmiImageResolver.class);
-        when(resolver.resolveImage("ami-test")).thenReturn(ResolvedAmiImage.minimal("guest:latest"));
-        Ec2Service service = new Ec2Service(mockConfig(false), containerManager,
-                mock(Ec2PortForwardManager.class), resolver, mock(Ec2ImageCatalog.class),
-                new Ec2InstanceTypeCatalog(), new InMemoryStorageFactory(), null, null, devices);
+        Ec2Service service = serviceLaunchingAmiTest(mock(Ec2ContainerManager.class), devices);
 
         Reservation launch = launchKeepingADataVolume(service);
 
@@ -671,6 +747,71 @@ class Ec2ServiceTest {
                 .filter(id -> !id.equals(instance.getRootVolumeId())).findFirst().orElseThrow();
         verify(devices).attachVolume(argThat(volume -> dataId.equals(volume.getVolumeId())), eq(instance),
                 eq("/dev/sdf"));
+    }
+
+    /**
+     * A CreateImage its name refuses (missing, or held by another image) is refused before the instance is rebooted,
+     * so the instance keeps running; one with a free name reboots it.
+     */
+    @ParameterizedTest
+    @ValueSource(strings = {"missing", "blank", "in use", "free"})
+    void createImageChecksTheNameBeforeRebootingTheInstance(String name) {
+        Ec2ContainerManager containerManager = mock(Ec2ContainerManager.class);
+        Ec2Service service = serviceLaunchingAmiTest(containerManager, mock(Ec2VolumeBlockDeviceManager.class));
+        Instance instance = launchKeepingADataVolume(service).getInstances().getFirst();
+        service.registerImage("us-east-1", "taken", null, null, null, List.of());
+        String requested = switch (name) {
+            case "missing" -> null;
+            case "blank" -> " ";
+            case "in use" -> "taken";
+            default -> "free";
+        };
+
+        AwsException refused = assertThrows(AwsException.class, () -> service.createImage("us-east-1",
+                instance.getInstanceId(), requested, null, false));
+
+        if ("free".equals(name)) {
+            // The mocked container manager has no container to capture, so the capture fails after the reboot.
+            assertEquals("IncorrectInstanceState", refused.getErrorCode());
+            verify(containerManager).reboot(argThat(rebooted -> instance.getInstanceId()
+                    .equals(rebooted.getInstanceId())));
+        } else {
+            assertEquals("in use".equals(name) ? "InvalidAMIName.Duplicate" : "MissingParameter",
+                    refused.getErrorCode());
+            verify(containerManager, never()).reboot(any(Instance.class));
+        }
+    }
+
+    /** As AWS answers it (measured in us-east-1): a missing name is refused before the instance is looked up. */
+    @Test
+    void createImageRefusesAMissingNameBeforeLookingTheInstanceUp() {
+        Ec2Service service = new Ec2Service(mockConfig(true), mock(Ec2ContainerManager.class),
+                mock(Ec2PortForwardManager.class), mock(AmiImageResolver.class), mock(Ec2ImageCatalog.class),
+                new Ec2InstanceTypeCatalog(), new InMemoryStorageFactory());
+
+        AwsException refused = assertThrows(AwsException.class, () -> service.createImage("us-east-1",
+                "i-0000000000000dead", null, null, false));
+
+        assertEquals("MissingParameter", refused.getErrorCode());
+        assertEquals("The request must contain the parameter Name", refused.getMessage());
+    }
+
+    /**
+     * A service whose launches of {@code ami-test} run: the container manager's {@code launch} runs its callback, as
+     * a started container would.
+     */
+    private static Ec2Service serviceLaunchingAmiTest(Ec2ContainerManager containerManager,
+                                                      Ec2VolumeBlockDeviceManager devices) {
+        doAnswer(invocation -> {
+            invocation.<Runnable>getArgument(7).run();
+            return null;
+        }).when(containerManager).launch(any(Instance.class), any(ResolvedAmiImage.class), any(), anyString(),
+                any(), anyList(), anyMap(), any(Runnable.class));
+        AmiImageResolver resolver = mock(AmiImageResolver.class);
+        when(resolver.resolveImage("ami-test")).thenReturn(ResolvedAmiImage.minimal("guest:latest"));
+        return new Ec2Service(mockConfig(false), containerManager, mock(Ec2PortForwardManager.class), resolver,
+                mock(Ec2ImageCatalog.class), new Ec2InstanceTypeCatalog(), new InMemoryStorageFactory(), null, null,
+                devices);
     }
 
     private static Reservation launchKeepingADataVolume(Ec2Service service) {
@@ -1002,6 +1143,25 @@ class Ec2ServiceTest {
 
         service.deleteVpcEndpoints(region, List.of(endpointId));
         service.deleteVpc(region, vpcId);
+    }
+
+    @Test
+    void strictVpcEndpointDeletionRefusesAMissingIdAndLeavesTheOthersWithTheirTags() {
+        Ec2Service service = mockModeService();
+        String region = "us-east-1";
+        String vpcId = service.createVpc(region, "10.82.0.0/16", false).getVpcId();
+        String endpointId = service.createVpcEndpoint(region, vpcId, "com.amazonaws.us-east-1.s3", "Gateway",
+                List.of(), List.of(), List.of(), null, null, List.of(new Tag("team", "net"))).getVpcEndpointId();
+        String missing = "vpce-0123456789abcdef0";
+
+        assertEquals("InvalidVpcEndpointId.NotFound", assertThrows(AwsException.class,
+                () -> service.deleteVpcEndpoints(region, List.of(endpointId, missing))).getErrorCode());
+
+        assertEquals(List.of(endpointId), service.describeVpcEndpoints(region, List.of(), Map.of()).stream()
+                .map(VpcEndpoint::getVpcEndpointId).toList());
+        assertEquals(List.of(Map.of("resourceId", endpointId, "resourceType", "vpc-endpoint", "key", "team",
+                        "value", "net")),
+                service.describeTags(region, Map.of("resource-id", List.of(endpointId))));
     }
 
     @Test
@@ -4288,6 +4448,44 @@ class Ec2ServiceTest {
     }
 
     @Test
+    void describeImagesFindsCanonicalUbuntuImagesByAccountAndByTheAmazonAlias() {
+        Ec2Service service = realCatalogService();
+
+        List<Image> canonical = service.describeImages(
+                "us-east-1", List.of(), List.of("099720109477"), Map.of());
+        assertFalse(canonical.isEmpty());
+        assertTrue(canonical.stream().allMatch(image -> "amazon".equals(image.getImageOwnerAlias())));
+
+        Set<String> amazonOwners = service.describeImages("us-east-1", List.of(), List.of("amazon"), Map.of())
+                .stream().map(Image::getOwnerId).collect(Collectors.toSet());
+        assertTrue(amazonOwners.containsAll(Set.of("137112412989", "099720109477")));
+
+        Set<String> aliasOwners = service.describeImages("us-east-1", List.of(), List.of(),
+                        Map.of("owner-alias", List.of("amazon"))).stream()
+                .map(Image::getOwnerId).collect(Collectors.toSet());
+        assertTrue(aliasOwners.contains("099720109477"));
+        assertTrue(service.describeImages("us-east-1", List.of(), List.of(),
+                Map.of("owner-alias", List.of("canonical"))).isEmpty());
+    }
+
+    // Catches: a catalog entry that names its owner but no alias inheriting Image's amazon default, so the alias
+    // selector returned Rocky Linux, which publishes from its own account without one.
+    @Test
+    void theAmazonOwnerSelectorLeavesOutAPublisherWithoutAnAlias() {
+        Ec2Service service = realCatalogService();
+
+        Set<String> amazonImages = service.describeImages("us-east-1", List.of(), List.of("amazon"), Map.of())
+                .stream().map(Image::getImageId).collect(Collectors.toSet());
+        assertTrue(amazonImages.containsAll(Set.of("ami-rhel8", "ami-rhel9")), amazonImages.toString());
+        assertFalse(amazonImages.contains("ami-rocky9"), amazonImages.toString());
+        assertFalse(amazonImages.contains("ami-rocky10"), amazonImages.toString());
+
+        Image rocky = service.describeImages("us-east-1", List.of("ami-rocky9"), List.of(), Map.of()).getFirst();
+        assertEquals("792107900819", rocky.getOwnerId());
+        assertNull(rocky.getImageOwnerAlias());
+    }
+
+    @Test
     void describeImagesFiltersCatalogImagesByBlockDeviceMappingVolumeType() {
         Ec2Service service = realCatalogService();
 
@@ -6003,12 +6201,14 @@ class Ec2ServiceTest {
     void registerImageNamesAreScopedToRegion() {
         Ec2Service service = mockModeService();
 
-        service.registerImage("us-east-1", "shared-name", null, null, null, List.of());
+        Image holder = service.registerImage("us-east-1", "shared-name", null, null, null, List.of());
         service.registerImage("us-west-2", "shared-name", null, null, null, List.of());
 
         AwsException error = assertThrows(AwsException.class,
                 () -> service.registerImage("us-east-1", "shared-name", null, null, null, List.of()));
         assertEquals("InvalidAMIName.Duplicate", error.getErrorCode());
+        // AWS's wording names the AMI that holds the name.
+        assertEquals("AMI name shared-name is already in use by AMI " + holder.getImageId(), error.getMessage());
     }
 
     @Test

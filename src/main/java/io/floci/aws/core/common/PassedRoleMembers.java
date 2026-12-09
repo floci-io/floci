@@ -36,10 +36,15 @@ final class PassedRoleMembers {
 
     /**
      * One step of a member path: a member, then each element of a list, each element of a list whose field holds a
-     * value ({@code [path=/credentials]}), each value of a map, or one key's value.
+     * value ({@code [path=/credentials]}), each value of a map, or one key's value, one after another where a list or
+     * map holds lists or maps ({@code Actions{}[]}, each element of each value).
      */
     private static final Pattern STEP = Pattern.compile(
-            "([A-Za-z][A-Za-z0-9_]*)(?:\\[([A-Za-z0-9_]*)]|\\[([A-Za-z0-9_]+=/[A-Za-z0-9_]+)]|\\{([A-Za-z0-9_]*)})?");
+            "([A-Za-z][A-Za-z0-9_]*)((?:\\[[A-Za-z0-9_]*]|\\[[A-Za-z0-9_]+=/[A-Za-z0-9_]+]|\\{[A-Za-z0-9_]*})*)");
+
+    /** One step into a list's elements or a map's values, of those {@link #STEP} gives after a member's name. */
+    private static final Pattern INTO = Pattern.compile(
+            "\\[([A-Za-z0-9_]*)]|\\[([A-Za-z0-9_]+=/[A-Za-z0-9_]+)]|\\{([A-Za-z0-9_]*)}");
 
     /** How a member path goes on from a member. */
     enum Into { NONE, LIST, MATCH, MAP, KEY }
@@ -48,7 +53,8 @@ final class PassedRoleMembers {
      * A step of a member path: the member {@code name}, then for {@link Into#LIST} each element, named
      * {@code key} in the Query protocol when its shape names it, for {@link Into#MATCH} each element whose field
      * holds the value {@code key} gives as {@code field=value}, for {@link Into#MAP} each value, and for
-     * {@link Into#KEY} the value under {@code key}.
+     * {@link Into#KEY} the value under {@code key}. A null {@code name} names no member: the step goes on into the
+     * value the step before reached, each element or value of a list or map that holds lists or maps.
      */
     record Step(String name, Into into, String key) {
     }
@@ -57,14 +63,62 @@ final class PassedRoleMembers {
      * A member of a request that names a role, the service it is passed to (null when the Service Reference
      * names none) and whether the member takes the role by name as well as by ARN. {@code queryKeys} matches
      * the form parameters the Query protocol sends the member as; null for a member it cannot carry. A member
-     * that names an instance profile ({@code instanceProfile}), by its name or its ARN, passes the profile's roles. A
-     * member holding an OpenAPI definition ({@code openApi}) passes the roles its API Gateway extensions name, and is
+     * that names an instance profile ({@code instanceProfile}), by its name or its ARN, passes the profile's roles, and
+     * one that names an ECS task definition ({@code taskDefinition}) the task definition's. A member holding an OpenAPI
+     * definition ({@code openApi}) passes the roles its API Gateway extensions name, and is
      * the request's whole body when it is its payload ({@code payload}). A member holding a CloudWatch pipeline
      * configuration ({@code pipeline}) passes the roles its parameters name, each to the services the configuration's
-     * source gives it.
+     * source gives it. A member with {@code when} names a role only while each other member of the request it gives
+     * holds one of its values, as SNS's {@code AttributeValue} does when its {@code AttributeName} is a delivery status
+     * role, or, with {@code heldBy}, while the resource the request names in that member holds one, as a launch
+     * constraint's update goes by the constraint's type; a member of a structure the request holds names one only where
+     * that structure's other members hold them, as an option setting's {@code Value} where its {@code Name} is
+     * {@code IAM_ROLE_ARN}. A member with {@code document} holds a JSON document whose
+     * keys name the roles, as a launch constraint's {@code Parameters} does by {@code RoleArn} or
+     * {@code LocalRoleName}. A member naming an EC2 instance ({@code instance}) passes the roles of the instance's
+     * profile, and one naming a launch template ({@code launchTemplate}) those of the template's, its
+     * {@code queryKeys} matching each form parameter of the structure and capturing the structure's own as
+     * {@code holder}. A member names nothing while the request names any of the members {@code unless} gives, as a
+     * launch configuration made from an instance takes the instance's profile unless it names one, and passes none of
+     * the service-linked roles {@code exceptRoles} names under the service-linked path of the service it goes to, as
+     * Auto Scaling's default service-linked role. A member naming no role passes the one the table's {@code default}
+     * gives ({@code fallback}), as a self-managed StackSet passes its default administration role.
      */
     record Member(String path, List<Step> steps, Pattern queryKeys, String passedTo, boolean byName,
-                  boolean instanceProfile, OpenApi openApi, boolean payload, Pipeline pipeline) {
+                  boolean instanceProfile, boolean taskDefinition, OpenApi openApi, boolean payload,
+                  Pipeline pipeline, Map<String, Set<String>> when, String heldBy, List<DocumentKey> document,
+                  boolean instance, Set<String> unless, Set<String> exceptRoles, LaunchTemplate launchTemplate,
+                  Default fallback) {
+
+        /**
+         * Whether the member's condition is read beside it in each structure of the request holding it, rather than in
+         * the request itself: a member of such a structure, as an option setting's {@code Value} names a role only where
+         * the setting's {@code Name} is {@code IAM_ROLE_ARN}. The member is then one of its own, the path's last step.
+         */
+        boolean inHolder() {
+            return !when.isEmpty() && steps.size() > 1;
+        }
+    }
+
+    /**
+     * The role, by its name in the request's account, a request passes where a member names none, but not while a
+     * member of the request {@code unlessHolds} gives holds one of its values, or, for a member with {@code heldBy},
+     * while the resource the request names there holds one, and none when there is no such resource.
+     */
+    record Default(String role, Map<String, Set<String>> unlessHolds) {
+    }
+
+    /**
+     * The structure a member names a launch template by: the keys of the template's id, name and version, and the
+     * member of the request naming the resource whose template fills in what the structure leaves out
+     * ({@code appliedTo}, null for none), as a refresh's desired configuration names a new version of its group's
+     * current template.
+     */
+    record LaunchTemplate(String id, String name, String version, String appliedTo) {
+    }
+
+    /** A key of the JSON document a member holds, by its steps in the document, and whether it names a role by name. */
+    record DocumentKey(List<Step> steps, boolean byName) {
     }
 
     /**
@@ -86,8 +140,8 @@ final class PassedRoleMembers {
                     String alsoRouteKey) {
     }
 
-    /** The file: the members of each operation read from it, and the operations read by hand. */
-    record Table(Map<String, List<Member>> members, Set<String> byHand, Set<String> notRead,
+    /** The file: the members of each operation read from it, and the operations it says are not read. */
+    record Table(Map<String, List<Member>> members, Set<String> notRead,
                  Set<String> namespaces, Set<String> notCovered, Set<String> otherNamespaces) {
     }
 
@@ -115,13 +169,10 @@ final class PassedRoleMembers {
             throw new IllegalStateException(RESOURCE_NAME + " carries no operations");
         }
         Map<String, List<Member>> members = new LinkedHashMap<>();
-        Set<String> byHand = new LinkedHashSet<>();
         Set<String> notRead = new LinkedHashSet<>();
         operations.properties().forEach(operation -> {
             JsonNode entry = operation.getValue();
-            if (entry.has("byHand")) {
-                byHand.add(operation.getKey());
-            } else if (entry.has("notRead")) {
+            if (entry.has("notRead")) {
                 notRead.add(operation.getKey());
             } else if (entry.path("roles").isArray() && !entry.path("roles").isEmpty()) {
                 List<Member> roles = new ArrayList<>();
@@ -133,7 +184,7 @@ final class PassedRoleMembers {
                 throw new IllegalStateException(RESOURCE_NAME + " says nothing usable for " + operation.getKey());
             }
         });
-        return new Table(Map.copyOf(members), Set.copyOf(byHand), Set.copyOf(notRead),
+        return new Table(Map.copyOf(members), Set.copyOf(notRead),
                 Set.copyOf(document.path("namespaces").propertyStream().map(Map.Entry::getKey).toList()),
                 Set.copyOf(document.path("notCovered").propertyStream().map(Map.Entry::getKey).toList()),
                 Set.copyOf(document.path("otherNamespaces").valueStream().map(JsonNodes::asText).toList()));
@@ -149,14 +200,44 @@ final class PassedRoleMembers {
         String passedTo = role.hasNonNull("passedTo") ? JsonNodes.asText(role.get("passedTo")) : null;
         JsonNode openApi = role.path("openApi");
         JsonNode pipeline = role.path("pipeline");
+        JsonNode template = role.path("launchTemplate");
+        JsonNode fallback = role.path("default");
+        // A member of a structure the request holds is read beside that structure's own members, so it is one of its
+        // own, and a resource is named by the request itself.
+        if (steps.size() > 1 && (role.path("when").isObject() && steps.get(steps.size() - 1).into() != Into.NONE
+                || role.hasNonNull("heldBy"))) {
+            throw new IllegalStateException(RESOURCE_NAME + " reads " + operation + " at " + path
+                    + " beside a structure or resource it cannot be read beside");
+        }
         // A form carries no OpenAPI definition and no pipeline configuration.
-        return new Member(path, steps, openApi.isObject() || pipeline.isObject() ? null : queryKeys(steps), passedTo,
+        Pattern queryKeys = openApi.isObject() || pipeline.isObject() ? null : queryKeys(steps);
+        if (template.isObject() && queryKeys != null) {
+            // A launch template is a structure, which a form sends as each of its keys under the member's name.
+            queryKeys = Pattern.compile("(?<holder>" + queryKeys.pattern() + ")\\.[^.]+");
+        }
+        return new Member(path, steps, queryKeys, passedTo,
                 JsonNodes.asBoolean(role.path("byName"), false),
-                JsonNodes.asBoolean(role.path("instanceProfile"), false), openApi.isObject() ? new OpenApi(
+                JsonNodes.asBoolean(role.path("instanceProfile"), false),
+                JsonNodes.asBoolean(role.path("taskDefinition"), false), openApi.isObject() ? new OpenApi(
                         textMap(openApi.path("operation")), textMap(openApi.path("securityScheme")),
                         JsonNodes.asText(openApi.path("anyMethod"), null)) : null,
                 JsonNodes.asBoolean(role.path("payload"), false),
-                pipeline.isObject() ? pipeline(operation, pipeline) : null);
+                pipeline.isObject() ? pipeline(operation, pipeline) : null, when(role.path("when")),
+                JsonNodes.asText(role.path("heldBy"), null), document(operation, role.path("document")),
+                JsonNodes.asBoolean(role.path("instance"), false),
+                texts(role.path("unless")), texts(role.path("exceptRoles")),
+                template.isObject() ? new LaunchTemplate(JsonNodes.asText(template.path("id")),
+                        JsonNodes.asText(template.path("name")), JsonNodes.asText(template.path("version")),
+                        JsonNodes.asText(template.path("appliedTo"), null)) : null,
+                fallback.isObject() ? new Default(JsonNodes.asText(fallback.path("role")),
+                        when(fallback.path("unlessHolds"))) : null);
+    }
+
+    /** The texts a list holds; none for no list. */
+    private static Set<String> texts(JsonNode node) {
+        Set<String> texts = new LinkedHashSet<>();
+        node.forEach(value -> texts.add(JsonNodes.asText(value)));
+        return Set.copyOf(texts);
     }
 
     private static Pipeline pipeline(String operation, JsonNode pipeline) {
@@ -182,6 +263,31 @@ final class PassedRoleMembers {
         return List.copyOf(found);
     }
 
+    /** The keys of the JSON document a member holds that name a role; none for a member naming one itself. */
+    private static List<DocumentKey> document(String operation, JsonNode node) {
+        List<DocumentKey> keys = new ArrayList<>();
+        node.properties().forEach(entry -> {
+            List<Step> steps = steps(entry.getKey());
+            if (steps == null) {
+                throw new IllegalStateException(RESOURCE_NAME + " reads " + operation + "'s document by "
+                        + entry.getKey() + ", which is no member path");
+            }
+            keys.add(new DocumentKey(steps, JsonNodes.asBoolean(entry.getValue(), false)));
+        });
+        return List.copyOf(keys);
+    }
+
+    /** The values each other member of the request must hold for a member to name a role; none for no condition. */
+    private static Map<String, Set<String>> when(JsonNode node) {
+        Map<String, Set<String>> when = new LinkedHashMap<>();
+        node.properties().forEach(entry -> {
+            Set<String> values = new LinkedHashSet<>();
+            entry.getValue().forEach(value -> values.add(JsonNodes.asText(value)));
+            when.put(entry.getKey(), Set.copyOf(values));
+        });
+        return Map.copyOf(when);
+    }
+
     private static Map<String, String> textMap(JsonNode node) {
         Map<String, String> map = new LinkedHashMap<>();
         node.properties().forEach(entry -> map.put(entry.getKey(), JsonNodes.asText(entry.getValue())));
@@ -196,15 +302,19 @@ final class PassedRoleMembers {
             if (!matcher.matches()) {
                 return null;
             }
-            Into into = matcher.group(2) != null ? Into.LIST : matcher.group(3) != null ? Into.MATCH
-                    : matcher.group(4) == null ? Into.NONE : matcher.group(4).isEmpty() ? Into.MAP : Into.KEY;
-            String key = switch (into) {
-                case LIST -> matcher.group(2);
-                case MATCH -> matcher.group(3);
-                case KEY -> matcher.group(4);
-                case NONE, MAP -> null;
-            };
-            steps.add(new Step(matcher.group(1), into, key));
+            String name = matcher.group(1);
+            Matcher into = INTO.matcher(matcher.group(2));
+            if (!into.find()) {
+                steps.add(new Step(name, Into.NONE, null));
+                continue;
+            }
+            do {
+                steps.add(into.group(1) != null ? new Step(name, Into.LIST, into.group(1))
+                        : into.group(2) != null ? new Step(name, Into.MATCH, into.group(2))
+                        : new Step(name, into.group(3).isEmpty() ? Into.MAP : Into.KEY,
+                                into.group(3).isEmpty() ? null : into.group(3)));
+                name = null;
+            } while (into.find());
         }
         return List.copyOf(steps);
     }
@@ -212,24 +322,31 @@ final class PassedRoleMembers {
     /**
      * The form parameters the Query protocol sends a member as: a list's elements numbered under its name,
      * generically as {@code member.N}, under the name its shape gives them or bare, as {@link AwsQueryLists}
-     * reads them, and a map's values as {@code entry.N.value}. A step into one key of a map is not read from a
-     * form, whose keys and values are separate parameters.
+     * reads them, and a map's values as {@code entry.N.value}. A step into one key of a map is one of those values,
+     * the part of the parameter's name up to its entry captured as {@code key0}, {@code key1} and on, one for each such
+     * step in order, so that the entry's {@code key} parameter can be matched against the step's key. A step matching
+     * a list's elements by a field is not read from a form.
      */
     private static Pattern queryKeys(List<Step> steps) {
         StringBuilder regex = new StringBuilder();
+        int keys = 0;
         for (Step step : steps) {
-            if (step.into() == Into.KEY || step.into() == Into.MATCH) {
+            if (step.into() == Into.MATCH) {
                 return null;
             }
-            if (!regex.isEmpty()) {
-                regex.append("\\.");
+            if (step.name() != null) {
+                if (!regex.isEmpty()) {
+                    regex.append("\\.");
+                }
+                regex.append(Pattern.quote(step.name()));
             }
-            regex.append(Pattern.quote(step.name()));
             if (step.into() == Into.LIST) {
                 regex.append(step.key().isEmpty() ? "(\\.member)?" : "(\\.member|\\." + Pattern.quote(step.key()) + ")?")
                         .append("\\.\\d+");
             } else if (step.into() == Into.MAP) {
                 regex.append("\\.entry\\.\\d+\\.value");
+            } else if (step.into() == Into.KEY) {
+                regex.insert(0, "(?<key" + keys++ + ">").append("\\.entry\\.\\d+)\\.value");
             }
         }
         return Pattern.compile(regex.toString());

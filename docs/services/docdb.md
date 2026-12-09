@@ -46,6 +46,14 @@ parameter group are the RDS records, security groups are EC2's, the key must exi
 and so are the windows (30-minute minimum, no overlap). Omitted values take the AWS defaults —
 `default`, `default.docdb<family>`, the VPC's default security group, one day of backups — with
 deterministic windows `04:00-06:00` / `mon:00:00-mon:03:00` where AWS picks random ones.
+`AvailabilityZones` is reported as a live account reports it: the region's three zones (`<region>a`,
+`b`, `c`, as EC2 `DescribeAvailabilityZones` lists them) for every cluster, snapshot and restore,
+whichever zones the request names and whatever its subnet group holds. The zones a create or restore
+names are only checked: one outside the region or the subnet group is refused with
+`InvalidVPCNetworkStateFault`, naming the zones that are not available.
+`CreateDBInstance` keeps the `AvailabilityZone` it names, which has to be one of the cluster's zones
+(else `InvalidParameterCombination`) and have a subnet in the cluster's subnet group (else
+`InvalidVPCNetworkStateFault`); an instance that names none is placed in the subnet group's first zone.
 `CreateDBInstance` keeps `AutoMinorVersionUpgrade`, `PreferredMaintenanceWindow`,
 `CopyTagsToSnapshot`, `PromotionTier` and `Tags`. `EngineVersion` must be one a live account lists
 (`3.6.0`, `4.0.0`, `5.0.0`, `5.0.1`, `8.0.0`, `8.0.1`, or the `major.minor` form of one); any other

@@ -42,6 +42,11 @@ public class ConfigCfnProvisioner implements CfnResourceProvisioner {
     }
 
     @Override
+    public boolean rollsBackByPreviousProperties(String resourceType) {
+        return CONFIG_RULE.equals(resourceType);
+    }
+
+    @Override
     public void provision(StackResource resource, JsonNode props, ProvisionContext ctx) {
         JsonNode resolved = ctx.engine().resolveNode(props);
         if (!resolved.path("Source").isObject()) {

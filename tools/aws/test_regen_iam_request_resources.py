@@ -5,7 +5,9 @@ Run with: pytest tools/aws -q  (or: make iam-request-resources-test)
 from __future__ import annotations
 
 import json
+import re
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -141,6 +143,17 @@ def test_a_create_whose_action_acts_on_no_type_makes_the_one_named_as_it_is():
     # Nor does a create named after no type, or one named after none exactly and related to two.
     assert r.makes_for("svc:CreateSearch", [], VIEWS, {}) == []
     assert r.makes_for("svc:CreatePool", [], VIEWS, {}) == []
+
+
+def test_a_create_named_after_no_type_makes_the_one_its_action_is_named_after():
+    # CloudFront's CreateDistributionWithTags is authorized as cloudfront:CreateDistribution and makes a distribution.
+    assert r.makes_for("svc:CreateIndexWithTags", [], VIEWS, members("ClientToken"), action="svc:CreateIndex") == [
+        {"type": "index", "fill": {}}]
+    # Its own name wins where it names one type, and an action named after no type, or not a create, gives none.
+    assert r.makes_for("svc:CreateIndex", [], VIEWS, members("ClientToken"), action="svc:CreateView") == [
+        {"type": "index", "fill": {}}]
+    assert r.makes_for("svc:CreateIndexWithTags", [], VIEWS, {}, action="svc:CreateSearch") == []
+    assert r.makes_for("svc:CreateIndexWithTags", [], VIEWS, {}, action="svc:DescribeIndex") == []
 
 
 def test_a_create_joining_a_related_type_by_a_member_of_its_own_makes_the_type_named_as_it_is(tmp_path):
@@ -337,6 +350,14 @@ def test_a_create_makes_no_resource_its_request_names_by_arn():
     root = {"type": "rootcatalog", "fill": {}}
     assert r.with_made([target, catalog, root], "glue:CreateCatalog", formats) == [
         target, dict(catalog, made=True), dict(root, made=True)]
+    # Nor one it names through another member, whose resource the service finds among those the caller has: a firewall
+    # Network Firewall's CreateFirewall names through its VpcId, beside the firewall its FirewallName fills, which it
+    # makes.
+    firewalls = {"Firewall": "arn:${Partition}:network-firewall:${Region}:${Account}:firewall/${Name}"}
+    through = {"types": ["Firewall"], "through": "VpcId"}
+    firewall = {"type": "Firewall", "fill": {"Name": "FirewallName"}}
+    assert r.with_made([firewall, through], "network-firewall:CreateFirewall", firewalls) == [
+        dict(firewall, made=True), through]
 
 
 def test_a_create_named_with_a_version_makes_what_its_subject_names():
@@ -534,7 +555,14 @@ def isolated(monkeypatch):
     monkeypatch.setattr(r, "STATEMENT_SOURCES", {})
     monkeypatch.setattr(r, "PATH_SOURCES", {})
     monkeypatch.setattr(r, "PERMISSION_SOURCES", {})
+    rest_models(monkeypatch, {})
     return monkeypatch
+
+
+def rest_models(monkeypatch, scopes: dict[str, str]):
+    """The REST models Floci routes, each under the namespace its model signs for, as a test's botocore holds them."""
+    monkeypatch.setattr(r, "REST_CLIENTS", tuple(scopes))
+    monkeypatch.setattr(r, "rest_scopes", lambda data: dict(scopes))
 
 
 def write_models(root, models: dict[str, dict]):
@@ -659,6 +687,45 @@ def test_rest_arn_alternatives_and_integer_shapes_fill_versioned_resources(isola
     assert any("integerVariables differ from botocore" in problem for problem in r.derive(document, tmp_path))
     document["integerVariables"] = {"svc": {"productVersion": ["Account"]}}
     assert r.validate(document) == ["integerVariables names no ARN variables for svc:productVersion"]
+
+
+def test_an_integer_path_label_fills_the_variable_it_is_named_as_whatever_its_shape(isolated, tmp_path):
+    formats = {
+        "environment": "arn:${Partition}:svc:${Region}:${Account}:application/${ApplicationId}/environment/"
+                       "${EnvironmentId}",
+        "deployment": "arn:${Partition}:svc:${Region}:${Account}:application/${ApplicationId}/environment/"
+                      "${EnvironmentId}/deployment/${DeploymentNumber}",
+    }
+    # AppConfig's GetDeployment: the deployment's number is a label of the path, in botocore's generic `Integer`.
+    api = model({"GetDeployment": {"ApplicationId": "Id", "EnvironmentId": "Id", "DeploymentNumber": "Integer"},
+                 "PutDeployment": {"ApplicationId": "Id", "EnvironmentId": "Id", "DeploymentNumber": "Integer"}},
+                "rest-json")
+    api["shapes"]["Integer"] = {"type": "integer"}
+    api["shapes"]["Id"] = {"type": "string"}
+    api["operations"]["GetDeployment"]["http"] = {
+        "method": "GET", "requestUri": "/applications/{ApplicationId}/environments/{EnvironmentId}/deployments/"
+                                       "{DeploymentNumber}"}
+    for name, member in api["shapes"]["GetDeploymentIn"]["members"].items():
+        member.update(location="uri", locationName=name)
+    # The same number in a body names nothing: only a label of the path names what the path names.
+    api["operations"]["PutDeployment"]["http"] = {
+        "method": "PUT", "requestUri": "/applications/{ApplicationId}/environments/{EnvironmentId}"}
+    for name in ("ApplicationId", "EnvironmentId"):
+        api["shapes"]["PutDeploymentIn"]["members"][name].update(location="uri", locationName=name)
+    write_models(tmp_path, {"svc": api})
+    documents = [reference("svc", {"GetDeployment": ["deployment", "environment"],
+                                   "PutDeployment": ["deployment", "environment"]}, formats)]
+    document = r.build(documents, "test", tmp_path, "botocore test")
+    deployment = {"ApplicationId": "ApplicationId", "DeploymentNumber": "DeploymentNumber",
+                  "EnvironmentId": "EnvironmentId"}
+    assert [resource["fill"] for resource in document["operations"]["svc:GetDeployment"]["resources"]
+            if resource.get("type") == "deployment"] == [deployment]
+    assert document["operations"]["svc:GetDeployment"]["located"]["DeploymentNumber"] == "{DeploymentNumber}"
+    assert [resource for resource in document["operations"]["svc:PutDeployment"]["resources"]
+            if resource.get("type") == "deployment"] == []
+    # The reader canonicalizes the number's leading zeroes, as it does for an integer shape named as the variable.
+    assert document["integerVariables"] == {"svc": {"deployment": ["DeploymentNumber"]}}
+    assert r.derive(document, tmp_path) == []
 
 
 def test_numeric_shapes_do_not_guess_between_members_or_accept_floats():
@@ -1596,7 +1663,8 @@ def test_the_vendored_file_is_well_formed():
                    and "endpoint" in json.dumps(entry) for resource in entry["resources"])
     # A state machine's version or alias is checked on the state machine; a Lambda function's is checked qualified.
     assert document["unqualified"] == {"ssm": ["parameter"], "states": ["statemachine"]}
-    assert document["integerVariables"] == {"connect": {"customer-managed-view-version": ["ViewVersion"]},
+    assert document["integerVariables"] == {"appconfig": {"deployment": ["DeploymentNumber"]},
+                                             "connect": {"customer-managed-view-version": ["ViewVersion"]},
                                              "lambda": {"layerVersion": ["LayerVersion"]}}
     # Lambda is read whole: a partial ARN names a function, a provisioned concurrency config acts on the version or
     # alias its Qualifier names, the action the reference gives it, and AddPermission's SourceAccount is its source's.
@@ -1986,7 +2054,7 @@ def test_a_member_two_clients_locate_apart_is_read_under_each_client(monkeypatch
                      {"GetThing": {"ThingName": "uri:ThingName", "Marker": "querystring:marker"}})
     two = rest_model({"GetThing": {"ThingName": "String", "Marker": "String"}},
                      {"GetThing": {"ThingName": "uri:name", "Marker": "querystring:marker"}})
-    monkeypatch.setattr(r, "REST_MODELS", {"one": "svc", "two": "svc"})
+    rest_models(monkeypatch, {"one": "svc", "two": "svc"})
     assert r.located_members({"one": one, "two": two}, "GetThing") == (
         {"Marker": "?marker"}, {"one": {"ThingName": "{ThingName}"}, "two": {"ThingName": "{name}"}})
 
@@ -2035,12 +2103,12 @@ def test_a_member_one_client_locates_and_another_carries_in_a_body_it_reads_is_l
     # A request of the client carrying it in its body is read from its body, not from a path it has no label in.
     one = rest_model({"GetThing": {"ThingName": "String"}}, {"GetThing": {"ThingName": "uri:ThingName"}})
     two = model({"GetThing": {"ThingName": "String"}})
-    monkeypatch.setattr(r, "REST_MODELS", {"one": "svc"})
+    rest_models(monkeypatch, {"one": "svc"})
     assert r.located_members({"one": one, "two": two}, "GetThing") == ({}, {"one": {"ThingName": "{ThingName}"}})
     # A REST-XML body is not read, so a client carrying the member there leaves it shared.
     xml = {**two, "metadata": {**two.get("metadata", {}), "protocol": "rest-xml"}}
     assert r.located_members({"one": one, "two": xml}, "GetThing") == ({"ThingName": "{ThingName}"}, {})
-    monkeypatch.setattr(r, "REST_MODELS", {})
+    rest_models(monkeypatch, {})
     with pytest.raises(ValueError, match="one has no vendored routes"):
         r.located_members({"one": one, "two": two}, "GetThing")
 
@@ -2048,7 +2116,7 @@ def test_a_member_one_client_locates_and_another_carries_in_a_body_it_reads_is_l
 def test_a_member_located_apart_by_a_client_whose_routes_are_not_vendored_is_an_error(monkeypatch):
     one = rest_model({"GetThing": {"ThingName": "String"}}, {"GetThing": {"ThingName": "uri:ThingName"}})
     two = rest_model({"GetThing": {"ThingName": "String"}}, {"GetThing": {"ThingName": "querystring:thing"}})
-    monkeypatch.setattr(r, "REST_MODELS", {"one": "svc"})
+    rest_models(monkeypatch, {"one": "svc"})
     with pytest.raises(ValueError, match="GetThing's ThingName is located apart by one, two, and two has no vendored"):
         r.located_members({"one": one, "two": two}, "GetThing")
 
@@ -2115,7 +2183,7 @@ def test_a_member_located_apart_names_a_client_whose_routes_are_vendored_and_an_
     write_models(tmp_path, {"svc": rest_model({"GetThing": {"ThingName": "String"}, "ListThings": {}},
                                               {"GetThing": {"ThingName": "uri:ThingName"}})})
     document = r.build(DOCUMENTS, "test", tmp_path, "botocore test")
-    monkeypatch.setattr(r, "REST_MODELS", {"one": "svc"})
+    rest_models(monkeypatch, {"one": "svc"})
     entry = document["operations"]["svc:GetThing"]
     entry.update(locatedApart={"one": {"ThingName": "{name}"}}, unread=["Delete.Objects[].Key"])
     assert r.validate(with_apis_named(document)) == []
@@ -2136,8 +2204,9 @@ SPLIT[0]["Actions"].append({"Name": "DescribeThing", "Resources": [{"Name": "thi
 
 
 def test_a_rest_models_operations_the_reference_lists_for_no_client_take_their_own_actions(isolated):
-    isolated.setattr(r, "REST_MODELS", {"svc-v2": "svc"})
-    found = r.with_rest_operations(r.checked_actions(SPLIT), SPLIT, {"svc-v2": {"GetThing", "DescribeThing", "Gone"}})
+    rest_models(isolated, {"svc-v2": "svc"})
+    found = r.with_rest_operations(r.checked_actions(SPLIT), SPLIT, {"svc-v2": {"GetThing", "DescribeThing", "Gone"}},
+                                   {"svc-v2": "svc"})
     assert found["svc:GetThing"]["clients"] == ["svc", "svc-v2"]
     assert found["svc:DescribeThing"] == {"action": "svc:DescribeThing", "types": ["thing"], "clients": ["svc-v2"]}
     # An operation whose action the reference does not have is left out, not given no types.
@@ -2145,7 +2214,7 @@ def test_a_rest_models_operations_the_reference_lists_for_no_client_take_their_o
 
 
 def test_a_namespace_reads_the_operations_of_the_rest_models_floci_routes_under_it(isolated, tmp_path):
-    isolated.setattr(r, "REST_MODELS", {"svc-v2": "svc"})
+    rest_models(isolated, {"svc-v2": "svc"})
     write_models(tmp_path, {"svc": model({"GetThing": {"ThingName": "String"}, "ListThings": {}}),
                             "svc-v2": rest_model({"DescribeThing": {"ThingName": "String"}},
                                                  {"DescribeThing": {"ThingName": "uri:ThingName"}})})
@@ -2165,7 +2234,7 @@ def test_a_namespace_reads_the_operations_of_the_rest_models_floci_routes_under_
 
 
 def test_verify_reports_a_rest_models_operation_whose_action_aws_no_longer_has(isolated, tmp_path):
-    isolated.setattr(r, "REST_MODELS", {"svc-v2": "svc"})
+    rest_models(isolated, {"svc-v2": "svc"})
     write_models(tmp_path, {"svc": model({"GetThing": {"ThingName": "String"}, "ListThings": {}}),
                             "svc-v2": rest_model({"DescribeThing": {"ThingName": "String"}},
                                                  {"DescribeThing": {"ThingName": "uri:ThingName"}})})
@@ -2326,6 +2395,139 @@ def test_resource_keys_are_the_reference_keys_a_member_of_the_types_shape_names(
     assert r.resource_keys([document], Path("."), {"ec2": ["ec2"]}) == {"ec2": {"network-interface": {
         "ec2:NetworkInterfaceID": {"member": "NetworkInterfaceId"}, "ec2:Vpc": {"member": "VpcId", "arn": "vpc"}}}}
     assert r.resource_keys([document], Path("."), {}) == {}
+
+
+PEERING_SHAPES = {
+    "VpcPeeringConnection": {"type": "structure", "members": {
+        "AccepterVpcInfo": {"shape": "VpcInfo", "locationName": "accepterVpcInfo"},
+        "RequesterVpcInfo": {"shape": "VpcInfo", "locationName": "requesterVpcInfo"},
+        "VpcPeeringConnectionId": {"shape": "String", "locationName": "vpcPeeringConnectionId"}}},
+    "VpcInfo": {"type": "structure", "members": {
+        "CidrBlock": {"shape": "String", "locationName": "cidrBlock"},
+        "OwnerId": {"shape": "String", "locationName": "ownerId",
+                    "documentation": "<p>The ID of the Amazon Web Services account that owns the VPC.</p>"},
+        "Region": {"shape": "String", "locationName": "region",
+                   "documentation": "<p>The Region in which the VPC is located.</p>"},
+        "VpcId": {"shape": "String", "locationName": "vpcId"}}},
+    "String": {"type": "string"}}
+PEERING_DOCUMENT = {"Name": "ec2", "ConditionKeys": [
+    {"Name": "ec2:AccepterVpc", "Types": ["ARN"]}, {"Name": "ec2:RequesterVpc", "Types": ["ARN"]},
+    {"Name": "ec2:VpcPeeringConnectionID", "Types": ["String"]}],
+    "Resources": [
+        {"Name": "vpc-peering-connection",
+         "ARNFormats": ["arn:${Partition}:ec2:${Region}:${Account}:vpc-peering-connection/${VpcPeeringConnectionId}"],
+         "ConditionKeys": ["aws:ResourceTag/${TagKey}", "ec2:AccepterVpc", "ec2:RequesterVpc",
+                           "ec2:VpcPeeringConnectionID"]},
+        {"Name": "vpc", "ARNFormats": ["arn:${Partition}:ec2:${Region}:${Account}:vpc/${VpcId}"],
+         "ConditionKeys": []}],
+    "Actions": [{"Name": "CreateVpcPeeringConnection", "Resources": [
+        {"Name": "vpc", "ConditionKeys": []},
+        {"Name": "vpc-peering-connection", "ConditionKeys": ["ec2:AccepterVpc", "ec2:RequesterVpc"]}]}]}
+PEERING_FILL = {"Account": "OwnerId", "Region": "Region", "VpcId": "VpcId"}
+
+
+def test_structure_keys_fill_another_types_arn_from_the_structure_the_key_begins(monkeypatch):
+    import copy
+
+    monkeypatch.setattr(r, "load_models", lambda data, clients: {"ec2": {"shapes": PEERING_SHAPES}})
+    # An ARN key named as another type with a word before it reads the structure member beginning with its name,
+    # whose members fill that type's ARN: by name, the Region, and the member documented as an account's id.
+    assert r.resource_keys([PEERING_DOCUMENT], Path("."), {"ec2": ["ec2"]}) == {"ec2": {"vpc-peering-connection": {
+        "ec2:AccepterVpc": {"member": "AccepterVpcInfo", "arn": "vpc", "fill": PEERING_FILL},
+        "ec2:RequesterVpc": {"member": "RequesterVpcInfo", "arn": "vpc", "fill": PEERING_FILL},
+        "ec2:VpcPeeringConnectionID": {"member": "VpcPeeringConnectionId"}}}}
+    # A namespace not opted in reads no structure.
+    monkeypatch.setattr(r, "STRUCTURE_KEYS", ())
+    assert r.resource_keys([PEERING_DOCUMENT], Path("."), {"ec2": ["ec2"]}) == {"ec2": {"vpc-peering-connection": {
+        "ec2:VpcPeeringConnectionID": {"member": "VpcPeeringConnectionId"}}}}
+    monkeypatch.setattr(r, "STRUCTURE_KEYS", ("ec2",))
+    # A structure no member of which is documented as an account's id fills no ARN, and the key is left out.
+    undocumented = copy.deepcopy(PEERING_SHAPES)
+    del undocumented["VpcInfo"]["members"]["OwnerId"]["documentation"]
+    monkeypatch.setattr(r, "load_models", lambda data, clients: {"ec2": {"shapes": undocumented}})
+    assert r.resource_keys([PEERING_DOCUMENT], Path("."), {"ec2": ["ec2"]}) == {"ec2": {"vpc-peering-connection": {
+        "ec2:VpcPeeringConnectionID": {"member": "VpcPeeringConnectionId"}}}}
+
+
+def peering_create_model(request_members):
+    shapes = dict(PEERING_SHAPES)
+    shapes["CreateRequest"] = {"type": "structure", "members": request_members}
+    shapes["CreateResult"] = {"type": "structure", "members": {
+        "VpcPeeringConnection": {"shape": "VpcPeeringConnection", "locationName": "vpcPeeringConnection"}}}
+    return {"metadata": {"protocol": "ec2"}, "shapes": shapes, "operations": {"CreateVpcPeeringConnection": {
+        "input": {"shape": "CreateRequest"}, "output": {"shape": "CreateResult"}}}}
+
+
+PEERING_REQUEST = {"PeerOwnerId": {"shape": "String", "locationName": "peerOwnerId"},
+                   "PeerVpcId": {"shape": "String", "locationName": "peerVpcId"},
+                   "VpcId": {"shape": "String", "locationName": "vpcId"},
+                   "PeerRegion": {"shape": "String"}}
+PEERING_SAMPLE = {"request": {"VpcId": "vpc-1a2b3c4d", "PeerVpcId": "vpc-a1b2c3d4", "PeerOwnerId": "123456789012"},
+                  "response": [
+                      {"path": ["vpcPeeringConnection", "requesterVpcInfo", "ownerId"], "value": "777788889999"},
+                      {"path": ["vpcPeeringConnection", "requesterVpcInfo", "vpcId"], "value": "vpc-1a2b3c4d"},
+                      {"path": ["vpcPeeringConnection", "accepterVpcInfo", "ownerId"], "value": "123456789012"},
+                      {"path": ["vpcPeeringConnection", "accepterVpcInfo", "vpcId"], "value": "vpc-a1b2c3d4"}]}
+
+
+def made_keys(monkeypatch, tmp_path, sample, request=PEERING_REQUEST, document=PEERING_DOCUMENT):
+    source = tmp_path / "samples.json"
+    source.write_text(json.dumps({"namespace": "ec2", "operations": {
+        "CreateVpcPeeringConnection": {"page": "https://example.test", "samples": [sample]}}}))
+    monkeypatch.setattr(r, "SAMPLE_SOURCES", {"ec2": source})
+    monkeypatch.setattr(r, "load_models", lambda data, clients: {"ec2": peering_create_model(request)})
+    keys = {"ec2": {"vpc-peering-connection": {
+        "ec2:AccepterVpc": {"member": "AccepterVpcInfo", "arn": "vpc", "fill": PEERING_FILL},
+        "ec2:RequesterVpc": {"member": "RequesterVpcInfo", "arn": "vpc", "fill": PEERING_FILL}}}}
+    operations = {"ec2:CreateVpcPeeringConnection": {"resources": [
+        {"type": "vpc", "fill": {"VpcId": "VpcId"}}, {"type": "vpc-peering-connection", "fill": {}, "made": True}]}}
+    return r.made_resource_keys([document], Path("."), {"ec2": ["ec2"]}, keys, operations)
+
+
+def test_made_resource_keys_join_request_parameters_to_the_structure_by_awss_sample(monkeypatch, tmp_path):
+    import copy
+
+    # The parameter AWS's sample answers with in the structure's member fills its variable, and behind the same
+    # word the parameter named as another of its members (PeerRegion); a variable none fills is the request's own.
+    assert made_keys(monkeypatch, tmp_path, PEERING_SAMPLE) == {"ec2:CreateVpcPeeringConnection": {
+        "ec2:AccepterVpc": {"type": "vpc-peering-connection", "arn": "vpc",
+                            "query": {"Account": "PeerOwnerId", "Region": "PeerRegion", "VpcId": "PeerVpcId"}},
+        "ec2:RequesterVpc": {"type": "vpc-peering-connection", "arn": "vpc", "query": {"VpcId": "VpcId"}}}}
+    # A sample whose values join no parameter to the accepter's members fills nothing of its own: the key is left out.
+    unjoined = copy.deepcopy(PEERING_SAMPLE)
+    unjoined["request"].update({"PeerVpcId": "vpc-ffffffff", "PeerOwnerId": "999999999999"})
+    assert made_keys(monkeypatch, tmp_path, unjoined) == {"ec2:CreateVpcPeeringConnection": {
+        "ec2:RequesterVpc": {"type": "vpc-peering-connection", "arn": "vpc", "query": {"VpcId": "VpcId"}}}}
+    # Parameters joined behind different words name no one side.
+    renamed = {**{key: value for key, value in PEERING_REQUEST.items() if key != "PeerOwnerId"},
+               "AccepterOwnerId": {"shape": "String", "locationName": "accepterOwnerId"}}
+    other_word = copy.deepcopy(PEERING_SAMPLE)
+    other_word["request"]["AccepterOwnerId"] = other_word["request"].pop("PeerOwnerId")
+    assert "ec2:AccepterVpc" not in made_keys(monkeypatch, tmp_path, other_word, renamed).get(
+        "ec2:CreateVpcPeeringConnection", {})
+    # A key the reference does not list on the made resource for the create's action is not read from its request.
+    unlisted = copy.deepcopy(PEERING_DOCUMENT)
+    unlisted["Actions"][0]["Resources"][1]["ConditionKeys"] = ["ec2:RequesterVpc"]
+    assert made_keys(monkeypatch, tmp_path, PEERING_SAMPLE, document=unlisted) == {
+        "ec2:CreateVpcPeeringConnection": {
+            "ec2:RequesterVpc": {"type": "vpc-peering-connection", "arn": "vpc", "query": {"VpcId": "VpcId"}}}}
+
+
+@pytest.mark.parametrize("mutate", [
+    lambda d: d["madeResourceKeys"]["ec2:CreateVpcPeeringConnection"]["ec2:AccepterVpc"]["query"].update(
+        {"Partition": "PeerPartition"}),
+    lambda d: d["madeResourceKeys"]["ec2:CreateVpcPeeringConnection"]["ec2:AccepterVpc"].update({"arn": "subnet"}),
+    lambda d: d["madeResourceKeys"]["ec2:CreateVpcPeeringConnection"]["ec2:AccepterVpc"].update({"type": "vpc"}),
+    lambda d: d["madeResourceKeys"].update({"ec2:CreateVpc": d["madeResourceKeys"]["ec2:CreateVpcPeeringConnection"]}),
+    lambda d: d["resourceKeys"]["ec2"]["vpc-peering-connection"]["ec2:AccepterVpc"]["fill"].pop("Region"),
+])
+def test_structure_and_made_resource_keys_are_validated(mutate):
+    import copy
+
+    document = copy.deepcopy(json.loads(r.OUTPUT.read_text()))
+    assert not [problem for problem in r.validate(document) if "esourceKeys" in problem]
+    mutate(document)
+    assert [problem for problem in r.validate(document) if "esourceKeys" in problem]
 
 
 def test_id_prefixes_read_botocores_examples_by_the_shape_of_each_member():
@@ -3112,6 +3314,65 @@ def test_resource_type_tag_prefixes_require_the_documented_namespace_and_type():
     assert r.resource_tag_keys(documents, formats) == {"rds": {"pg": ["aws:ResourceTag/", "rds:pg-tag/"]}}
 
 
+def test_a_key_in_the_format_a_vendored_page_gives_is_the_tag_of_the_one_type_listing_it(tmp_path, monkeypatch):
+    """The DMS User Guide gives the format `dms:{resource type}-tag/{tag key}`, a key that "matches a resource with the
+    given tag": each key of the format is the stored-tag prefix of the one type the reference lists it on. The word
+    the format keeps for a request's tags (`dms:req-tag/`), a key of another namespace or spelling and a key naming
+    one tag key are not read, nor a key of the format in a namespace with no source; a key of the format listed on two
+    types, or a source giving another namespace's format, is refused."""
+    source = tmp_path / "dms-tag-keys.json"
+    vendored = {"_source": {"fetcher": "tools/aws/fetch_dms_tag_keys.py"}, "namespace": "dms", "prefix": "dms:",
+                "suffix": "-tag/", "request": {"type": "req"}}
+    source.write_text(json.dumps(vendored), encoding="utf-8")
+    monkeypatch.setattr(r, "TAG_KEY_FORMAT_SOURCES", {"dms": source})
+    formats = {"dms": {"ReplicationInstance": "arn:${Partition}:dms:${Region}:${Account}:rep:${resourcename}",
+                       "Endpoint": "arn:${Partition}:dms:${Region}:${Account}:endpoint:${resourcename}"},
+               "rds": {"pg": "arn:${Partition}:rds:${Region}:${Account}:pg:${PgName}"}}
+    documents = [{"Name": "dms", "Resources": [
+        {"Name": "ReplicationInstance", "ConditionKeys": [
+            "aws:ResourceTag/${TagKey}", "dms:rep-tag/${TagKey}", "dms:req-tag/${TagKey}", "dms:rep-tag/stage",
+            "other:rep-tag/${TagKey}", "dms:Rep-tag/${TagKey}", "dms:rep-label/${TagKey}"]},
+        {"Name": "Endpoint", "ConditionKeys": ["dms:endpoint-tag/tag-key"]}]},
+        {"Name": "rds", "Resources": [{"Name": "pg", "ConditionKeys": ["rds:pg-tag/${TagKey}", "rds:par-tag/${TagKey}"]}]}]
+    assert r.resource_tag_keys(documents, formats) == {
+        "dms": {"Endpoint": ["dms:endpoint-tag/"], "ReplicationInstance": ["aws:ResourceTag/", "dms:rep-tag/"]},
+        "rds": {"pg": ["rds:pg-tag/"]}}
+    assert r.tag_key_formats(formats) == {"dms": {"prefix": "dms:", "suffix": "-tag/", "request": "req"}}
+    assert r.tag_key_formats({"rds": formats["rds"]}) == {}
+    documents[0]["Resources"][1]["ConditionKeys"].append("dms:rep-tag/${TagKey}")
+    with pytest.raises(ValueError, match="on several types"):
+        r.resource_tag_keys(documents, formats)
+    source.write_text(json.dumps(dict(vendored, namespace="rds", prefix="rds:")), encoding="utf-8")
+    with pytest.raises(ValueError, match="fetch_dms_tag_keys"):
+        r.resource_tag_keys(documents, formats)
+
+
+def test_a_key_in_a_tag_key_format_needs_the_format_and_the_format_its_namespace():
+    table = json.loads(r.OUTPUT.read_text(encoding="utf-8"))
+    keys = "resourceTagKeys is not stored-tag prefixes for supported resource types"
+    written = ("tagKeyFormats is not the part of a key for a resource's tag before and after its resource type, and "
+               "the word naming a request's tags there, of supported namespaces")
+    assert table["resourceTagKeys"]["dms"]["ReplicationInstance"] == ["aws:ResourceTag/", "dms:rep-tag/"]
+    assert table["tagKeyFormats"] == {"dms": {"prefix": "dms:", "suffix": "-tag/", "request": "req"}}
+    assert keys not in r.validate(table) and written not in r.validate(table)
+    for wrong in (["aws:ResourceTag/", "dms:req-tag/"], ["aws:ResourceTag/", "dms:Rep-tag/"],
+                  ["aws:ResourceTag/", "rds:rep-tag/"], ["aws:ResourceTag/", "dms:rep-label/"]):
+        changed = json.loads(json.dumps(table))
+        changed["resourceTagKeys"]["dms"]["ReplicationInstance"] = wrong
+        assert keys in r.validate(changed), wrong
+    without = json.loads(json.dumps(table))
+    del without["tagKeyFormats"]
+    assert keys in r.validate(without)
+    for wrong in ({"dms": {"prefix": "rds:", "suffix": "-tag/", "request": "req"}},
+                  {"nowhere": {"prefix": "nowhere:", "suffix": "-tag/", "request": "req"}},
+                  {"dms": {"prefix": "dms:", "suffix": "tag/", "request": "req"}},
+                  {"dms": {"prefix": "dms:", "suffix": "-tag/"}},
+                  {"dms": {"prefix": "dms:", "suffix": "-tag/", "request": "Req"}}, []):
+        changed = json.loads(json.dumps(table))
+        changed["tagKeyFormats"] = wrong
+        assert written in r.validate(changed), wrong
+
+
 def test_a_tag_key_named_after_a_type_is_that_types_or_the_ones_its_resource_lies_in():
     # S3 writes the type before `Tag`: `s3:BucketTag/${TagKey}`, "the tags associated with the bucket", on the bucket
     # and on its objects, whose paths continue the bucket's. An access point's object lies in its access point's path,
@@ -3384,6 +3645,36 @@ def test_a_create_acting_on_other_types_alone_tags_what_it_makes_when_it_names_i
     assert r.makes_for("svc:CreateWidget", ["kind"], formats, members("KindName"), models=minting) == [
         {"type": "widget", "fill": {}}]
     assert r.makes_for("svc:CreateWidget", ["kind"], formats, members("KindName"), models=widget_model(True)) == []
+
+
+def change_set_model(tags: bool = True, answered: bool = True) -> dict:
+    """A create acting on a kind alone, carrying its tags in a `TagList` under a name of its own and answering the
+    `WidgetId` of what it makes, as Marketplace's StartChangeSet carries `ChangeSetTags` and answers `ChangeSetId`."""
+    service = widget_model(False)
+    shapes = service["svc"]["shapes"]
+    shapes["TagList"] = {"type": "list", "member": {"shape": "String"}}
+    if tags:
+        shapes["CreateWidgetIn"]["members"]["WidgetTags"] = {"shape": "TagList"}
+    if answered:
+        shapes["CreateWidgetOut"] = {"type": "structure", "members": {"WidgetId": {"shape": "String"}}}
+        service["svc"]["operations"]["CreateWidget"]["output"] = {"shape": "CreateWidgetOut"}
+    return service
+
+
+def test_tags_in_a_tag_list_of_another_name_and_an_id_answered_after_the_type_give_what_a_create_makes():
+    """A member holding botocore's tag list under a name of its own carries tags, and the one id variable of what the
+    create makes is one its service mints when its response answers the id named after that type, whatever the format
+    names the variable: StartChangeSet answers the `ChangeSetId` of the change set whose ARN ends in `${ResourceId}`."""
+    formats = {"widget": "arn:${Partition}:svc:${Region}:${Account}:${KindName}/widget/${ResourceId}",
+               "kind": "arn:${Partition}:svc:${Region}:${Account}:kind/${KindName}"}
+    assert r.makes_for("svc:CreateWidget", ["kind"], formats, members("KindName"), models=change_set_model()) == [
+        {"type": "widget", "fill": {"KindName": "KindName"}}]
+    # Carrying no tags, or answering no id named after the type, it makes nothing the reading can name.
+    for modeled in (change_set_model(tags=False), change_set_model(answered=False)):
+        assert r.makes_for("svc:CreateWidget", ["kind"], formats, members("KindName"), models=modeled) == []
+    # A format of two id variables leaves which one the answered id is open.
+    formats["widget"] = "arn:${Partition}:svc:${Region}:${Account}:${KindName}/widget/${ResourceId}/${PartId}"
+    assert r.makes_for("svc:CreateWidget", ["kind"], formats, members("KindName"), models=change_set_model()) == []
 
 
 def test_an_arn_identifying_a_type_is_not_read_as_its_name():
@@ -4048,6 +4339,48 @@ def test_a_resource_named_after_its_path_or_signed_for_is_checked():
 
 
 
+def test_botocore_prose_does_not_grant_resource_owner_scope(tmp_path):
+    service = model({"GetThing": {"ThingOwnerAWSAccountId": "String"}})
+    shape = service["operations"]["GetThing"]["input"]["shape"]
+    service["shapes"][shape]["members"]["ThingOwnerAWSAccountId"]["documentation"] = (
+        "<p>The AWS account ID of the account that created the thing.</p>")
+    write_models(tmp_path, {"svc": service})
+    models = r.load_models(tmp_path, {"svc"})
+    assert r.account_members(models, "GetThing") == []
+    assert r.owner_account_members(models, "svc:GetThing") == set()
+
+
+def test_vendored_sqs_owner_scope_is_emitted_by_resource_generation(tmp_path):
+    service = model({"GetQueueUrl": {"QueueName": "String", "QueueOwnerAWSAccountId": "String"},
+                     "CreateQueue": {"QueueName": "String", "QueueOwnerAWSAccountId": "String"}})
+    write_models(tmp_path, {"sqs": service})
+    models = r.load_models(tmp_path, {"sqs"})
+    formats = {"queue": "arn:${Partition}:sqs:${Region}:${Account}:${QueueName}"}
+    assert r.read_resources("sqs:GetQueueUrl", ["queue"], formats, models) == [
+        {"type": "queue", "fill": {"QueueName": "QueueName"},
+         "account": "QueueOwnerAWSAccountId", "accountOnly": True}]
+    assert r.read_resources("sqs:CreateQueue", ["queue"], formats, models) == [
+        {"type": "queue", "fill": {"QueueName": "QueueName"}}]
+
+
+def test_vendored_owner_uses_its_namespaces_fetcher(tmp_path, monkeypatch):
+    service = model({"GetThing": {"Owner": "String"}})
+    write_models(tmp_path, {"svc": service})
+    source = tmp_path / "owners.json"
+    source.write_text(json.dumps({"owners": [{"operation": "GetThing", "parameter": "Owner",
+                                            "sentence": "The thing owner."}]}))
+    monkeypatch.setitem(r.OWNER_ACCOUNT_SOURCES, "svc", source)
+    monkeypatch.setitem(r.OWNER_ACCOUNT_FETCHERS, "svc", SimpleNamespace(OWNER_RE=re.compile(r"The thing owner\.")))
+    assert r.owner_account_members(r.load_models(tmp_path, {"svc"}), "svc:GetThing") == {"Owner"}
+
+
+def test_vendored_owner_requires_a_modeled_string(tmp_path):
+    service = model({"GetQueueUrl": {"QueueName": "String"}})
+    write_models(tmp_path, {"sqs": service})
+    with pytest.raises(ValueError, match="not a modeled string"):
+        r.owner_account_members(r.load_models(tmp_path, {"sqs"}), "sqs:GetQueueUrl")
+
+
 def reference_endpoint_model():
     return {"ec2": {"operations": {"CreateVpcEndpoint": {"output": {"shape": "Result"}}}, "shapes": {
         "Result": {"type": "structure", "members": {"VpcEndpoint": {
@@ -4592,6 +4925,12 @@ def test_a_built_document_gives_the_nested_formats_and_the_check_derives_them_ag
     document["tagParents"] = {"svc": {"listener": {"type": "accelerator", "arn": formats["accelerator"]}}}
     assert any("tagParents differ from the tag inheritance sources" in problem
                for problem in r.derive(document, tmp_path))
+    document["tagParents"] = {}
+    document["narrowerFormats"] = {"svc": {"accelerator": ["endpointgroup", "listener"], "listener": ["endpointgroup"]}}
+    assert document["tagKeyFormats"] == {} and r.derive(document, tmp_path) == []
+    document["tagKeyFormats"] = {"svc": {"prefix": "svc:", "suffix": "-tag/", "request": "req"}}
+    assert any("tagKeyFormats differ from the tag key format sources" in problem
+               for problem in r.derive(document, tmp_path))
 
 
 def test_a_vendored_arn_format_replaces_the_reference_wildcard_alone(tmp_path, monkeypatch):
@@ -4726,3 +5065,66 @@ def test_redshift_serverless_get_credentials_is_checked_on_the_workgroup_it_name
     table = json.loads(r.OUTPUT.read_text(encoding="utf-8"))
     assert table["operations"]["redshift-serverless:GetCredentials"]["resources"] == [
         {"type": "workgroup", "fill": {}, "find": ["workgroupName"], "apis": ["json/2021-04-21"]}]
+
+
+@pytest.mark.parametrize("extra", [
+    {"account": "OwnerAccountId", "accountOnly": False},
+    {"account": "OwnerAccountId", "accountOnly": "true"},
+    {"accountOnly": True},
+    {"account": "OwnerAccountId", "accountOnly": True, "find": ["QueueUrl"]},
+])
+def test_owner_account_scope_rejects_ambiguous_or_unbound_metadata(extra):
+    resource = {"type": "queue", "fill": {"QueueName": "QueueName"}, **extra}
+    formats = {"queue": "arn:${Partition}:sqs:${Region}:${Account}:${QueueName}"}
+    assert any("accountOnly" in problem for problem in r._resource_problems(
+        "sqs:GetQueueUrl", resource, {"queue"}, formats))
+
+
+def test_a_tagged_create_uses_its_mapped_action_only_to_identify_the_created_type():
+    formats = {"distribution": "arn:${Partition}:cloudfront::${Account}:distribution/${DistributionId}"}
+    upstream = {"action": "cloudfront:CreateDistribution", "types": []}
+    entry = r.entry_for("cloudfront:CreateDistributionWithTags", upstream, formats, {})
+    assert entry == {"action": "cloudfront:CreateDistribution", "types": [], "resources": [],
+                     "makes": [{"type": "distribution", "fill": {}}]}
+    assert r.makes_for("cloudfront:CreateDistributionWithTags", [], formats, {},
+                       action="other:CreateDistribution") == []
+    assert r.makes_for("cloudfront:CreateDistributionWithTags", [], formats, {},
+                       action="cloudfront:TagResource") == []
+    assert r.makes_for("cloudfront:CreateDistributionWithTags", [], formats, {"DistributionId": "Tagged.Id"},
+                       action=upstream["action"]) == [
+                           {"type": "distribution", "fill": {"DistributionId": "Tagged.Id"}}]
+
+
+def test_cloudfront_tagged_create_emits_the_account_distribution_resource_from_pinned_models():
+    from regen_partitions import resolve_botocore_data
+
+    document = json.loads(r.OUTPUT.read_text())
+    data, _ = resolve_botocore_data(None)
+    models = r.load_models(data, set(document["namespaces"]["cloudfront"]))
+    operation = "cloudfront:CreateDistributionWithTags"
+    entry = document["operations"][operation]
+    derived = r.with_read_apis(r.entry_for(operation, {"action": entry["action"], "types": entry["types"]},
+                                           document["arnFormats"]["cloudfront"], models, None,
+                                           document["forwardedActions"]), operation, models)
+    assert derived == entry
+    assert derived["action"] == "cloudfront:CreateDistribution"
+    assert derived["resources"] == []
+    assert derived["makes"] == [{"type": "distribution", "fill": {}}]
+
+
+def test_a_mapped_create_acting_on_other_types_makes_what_the_create_it_is_authorized_as_makes():
+    """QuickSight's CreateTopicV2 is authorized as quicksight:CreateTopic, with the same request: its tags are checked
+    on the topic CreateTopic makes."""
+    from regen_partitions import resolve_botocore_data
+
+    document = json.loads(r.OUTPUT.read_text())
+    data, _ = resolve_botocore_data(None)
+    models = r.load_models(data, set(document["namespaces"]["quicksight"]))
+    operation = "quicksight:CreateTopicV2"
+    entry = document["operations"][operation]
+    derived = r.with_read_apis(r.entry_for(operation, {"action": entry["action"], "types": entry["types"]},
+                                           document["arnFormats"]["quicksight"], models, None,
+                                           document["forwardedActions"]), operation, models)
+    assert derived == entry
+    assert derived["makes"] == document["operations"]["quicksight:CreateTopic"]["makes"] == [
+        {"type": "topic", "fill": {"ResourceId": "TopicId"}}]

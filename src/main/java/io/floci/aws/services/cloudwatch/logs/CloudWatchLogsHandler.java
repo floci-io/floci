@@ -5,7 +5,6 @@ import io.floci.aws.core.common.AwsErrorResponse;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.PaginatedResult;
-import io.floci.aws.core.storage.InMemoryStorage;
 import io.floci.aws.services.cloudwatch.logs.model.AccountPolicy;
 import io.floci.aws.services.cloudwatch.logs.model.LogDestination;
 import io.floci.aws.services.cloudwatch.logs.model.LogEvent;
@@ -13,6 +12,7 @@ import io.floci.aws.services.cloudwatch.logs.model.LogGroup;
 import io.floci.aws.services.cloudwatch.logs.model.LogStream;
 import io.floci.aws.services.cloudwatch.logs.model.ResourcePolicy;
 import io.floci.aws.services.cloudwatch.logs.model.SubscriptionFilter;
+import io.floci.core.storage.InMemoryStorage;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import jakarta.ws.rs.core.Response;
@@ -489,8 +489,13 @@ public class CloudWatchLogsHandler {
         int limit = JsonNodes.asInt(request.path("limit"), 0);
         String nextToken = request.has("nextToken") ? JsonNodes.asText(request.path("nextToken"), null) : null;
 
+        String streamNamePrefix = JsonNodes.asText(request.path("logStreamNamePrefix"), null);
         List<String> streamNames = new ArrayList<>();
         if (request.hasNonNull("logStreamNames")) {
+            if (streamNamePrefix != null) {
+                throw new AwsException("InvalidParameterException",
+                        "Cannot call FilterLogEvents with both logStreamNames and logStreamNamePrefix", 400);
+            }
             requireListSize(request.path("logStreamNames"), "logStreamNames", 1, 100);
         }
         request.path("logStreamNames").forEach(n -> streamNames.add(resolveLogStreamName(JsonNodes.asText(n, null))));
@@ -501,8 +506,8 @@ public class CloudWatchLogsHandler {
         }
 
         CloudWatchLogsService.FilteredLogEventsResult result =
-                logsService.filterLogEvents(groupName, streamNames, startTime, endTime, filterPattern, limit,
-                        nextToken, region);
+                logsService.filterLogEvents(groupName, streamNames, streamNamePrefix, startTime, endTime,
+                        filterPattern, limit, nextToken, region);
 
         ObjectNode response = objectMapper.createObjectNode();
         response.set("events", buildFilteredEventsArray(result.events()));

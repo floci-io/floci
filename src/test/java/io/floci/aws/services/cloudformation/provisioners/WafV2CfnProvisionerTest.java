@@ -201,11 +201,13 @@ class WafV2CfnProvisionerTest {
     @Test
     void unchangedUpdateKeepsIdAndDoesNotCallAssociateWebAcl() {
         StackResource resource = associationResource();
-        resource.setPhysicalId(POOL + "|" + ACL_A);
+        String physicalId = POOL + "|" + ACL_A;
+        resource.setPhysicalId(physicalId);
+        ObjectNode props = associationProps(ACL_A);
 
-        provisioner.provision(resource, associationProps(ACL_A), updateContext(POOL + "|" + ACL_A));
+        provisioner.provision(resource, props, updateContext(physicalId, props.deepCopy()));
 
-        assertEquals(POOL + "|" + ACL_A, resource.getPhysicalId());
+        assertEquals(physicalId, resource.getPhysicalId());
         assertFalse(provisioner.hasReplacementUpdate(resource));
         verifyNoInteractions(wafV2);
     }
@@ -254,8 +256,10 @@ class WafV2CfnProvisionerTest {
         StackResource resource = associationResource();
         resource.setPhysicalId(POOL + "|" + ACL_A);
 
-        provisioner.provision(resource, associationProps(ACL_B), updateContext(POOL + "|" + ACL_A));
+        provisioner.provision(resource, associationProps(ACL_B),
+                updateContext(POOL + "|" + ACL_A, associationProps(ACL_A)));
 
+        verify(wafV2).associateWebAcl(ACL_B, POOL);
         assertEquals(POOL + "|" + ACL_B, resource.getPhysicalId());
         assertTrue(provisioner.hasReplacementUpdate(resource));
         assertEquals(POOL + "|" + ACL_A, provisioner.updateCleanupPhysicalId(resource));
@@ -290,7 +294,8 @@ class WafV2CfnProvisionerTest {
         StackResource resource = associationResource();
         resource.setPhysicalId(POOL + "|" + ACL_A);
 
-        provisioner.provision(resource, associationProps(POOL_2, ACL_A), updateContext(POOL + "|" + ACL_A));
+        provisioner.provision(resource, associationProps(POOL_2, ACL_A),
+                updateContext(POOL + "|" + ACL_A, associationProps(ACL_A)));
 
         assertEquals(POOL_2 + "|" + ACL_A, resource.getPhysicalId());
         verify(wafV2).associateWebAcl(ACL_A, POOL_2);
@@ -624,13 +629,14 @@ class WafV2CfnProvisionerTest {
 
     @Test
     void loggingConfigurationSameArnUpdateRestoresPreviousSettingsOnRollback() {
-        String previous = loggingProps(ACL_A, "arn:logs:old").toString();
+        ObjectNode previousProps = loggingProps(ACL_A, "arn:logs:old");
+        String previous = previousProps.toString();
         when(wafV2.getLoggingConfiguration(ACL_A)).thenReturn(previous);
         StackResource resource = loggingResource();
         resource.setPhysicalId(ACL_A);
         ObjectNode updated = loggingProps(ACL_A, "arn:logs:new");
 
-        provisioner.provision(resource, updated, updateContext(ACL_A));
+        provisioner.provision(resource, updated, updateContext(ACL_A, previousProps));
 
         assertEquals(ACL_A, resource.getPhysicalId());
         assertFalse(provisioner.hasReplacementUpdate(resource));
@@ -711,9 +717,11 @@ class WafV2CfnProvisionerTest {
     void loggingConfigurationReplacementDeletesOldArnOnlyAfterCommit() {
         StackResource resource = loggingResource();
         resource.setPhysicalId(ACL_A);
+        ObjectNode props = loggingProps(ACL_B, "arn:logs:b");
 
-        provisioner.provision(resource, loggingProps(ACL_B, "arn:logs:b"), updateContext(ACL_A));
+        provisioner.provision(resource, props, updateContext(ACL_A, loggingProps(ACL_A, "arn:logs:b")));
 
+        verify(wafV2).putLoggingConfiguration(ACL_B, props.toString());
         assertEquals(ACL_B, resource.getPhysicalId());
         assertTrue(provisioner.hasReplacementUpdate(resource));
         assertEquals(ACL_A, provisioner.updateCleanupPhysicalId(resource));
@@ -808,9 +816,12 @@ class WafV2CfnProvisionerTest {
     }
 
     private ProvisionContext updateContext(String priorPhysicalId) {
-        CloudFormationTemplateEngine engine = mock(CloudFormationTemplateEngine.class);
-        when(engine.resolveNode(any(JsonNode.class))).thenAnswer(inv -> inv.getArgument(0));
-        return new ProvisionContext(engine, "us-east-1", "111122223333", "stack", priorPhysicalId);
+        return updateContext(priorPhysicalId, null);
+    }
+
+    private ProvisionContext updateContext(String priorPhysicalId, JsonNode previousProps) {
+        return new ProvisionContext(ProvisionContexts.passthroughEngine(), "us-east-1", "111122223333", "stack",
+                priorPhysicalId, event -> {}, previousProps);
     }
 
     private StackResource associationResource() {

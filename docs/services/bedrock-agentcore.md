@@ -250,7 +250,7 @@ API's camelCase shape, so `GetAgentRuntime` returns what the template declared; 
 string `ProtocolConfiguration` becomes the API's `{"serverProtocol": …}`, and an omitted
 `NetworkConfiguration` defaults to `PUBLIC`.
 
-An update that keeps the create-only properties (the runtime's `AgentRuntimeName`, the endpoint's
+An update that keeps the create-only properties (the runtime's `AgentRuntimeName` and `CpuConfigurations`, the endpoint's
 `AgentRuntimeId` and `Name`, the memory's `Name` and `EncryptionKeyArn`) is applied in place with a
 tag diff; a runtime whose declared configuration did not change keeps its version. The template is
 the whole declared configuration: an optional property it no longer carries (a `Description`, the
@@ -260,12 +260,14 @@ memory's `MemoryExecutionRoleArn`) is cleared on the resource. A member whose `F
 stack update, an in-place change is rolled back onto the resource (a runtime as a further
 version, as on AWS), and a provision that fails after its own change undoes it before the failure
 propagates. Changing a create-only property creates a replacement and deletes the displaced
-resource once the stack update commits, as on AWS. Deleting the stack deletes the resources.
+resource once the stack update commits, as on AWS. A runtime always has a custom name, so changing
+its `CpuConfigurations` without a new `AgentRuntimeName` fails the update and rolls it back, as AWS
+does for any custom-named resource that would need replacing. Deleting the stack deletes the resources.
 
-Properties the emulated control plane has no model for are accepted and logged once at `WARN`
-rather than failing the stack: the runtime's `CapacityProviderConfiguration`,
-`FilesystemConfigurations`, `LifecycleConfiguration`, `PlatformVersion` and
-`RequestHeaderConfiguration`; and the memory's `MemoryStrategies`,
+Properties the emulated control plane has no model for are accepted rather than failing the stack,
+logged at `WARN` and named in the resource's stack event: the runtime's `CapacityProviderConfiguration`, `CpuConfigurations`,
+`FilesystemConfigurations`, `HooksConfiguration`, `LifecycleConfiguration`, `PlatformVersion`,
+`RequestHeaderConfiguration`, `ResourceConfigurations` and `WorkloadIdentityTemplateArn`; and the memory's `MemoryStrategies`,
 `IndexedKeys`, `NamespaceKeys` and `StreamDeliveryResources`.
 
 ## Examples

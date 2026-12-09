@@ -10,7 +10,9 @@
     "GetContactInformation": "GetContactInformationRequest",
     "PutAccountName": "PutAccountNameRequest",
     "PutAlternateContact": "PutAlternateContactRequest",
-    "PutContactInformation": "PutContactInformationRequest"
+    "PutContactInformation": "PutContactInformationRequest",
+    "SendPhoneNumberVerification": "SendPhoneNumberVerificationRequest",
+    "VerifyPhoneNumber": "VerifyPhoneNumberRequest"
   },
   "shapes": {
     "AccountId": {
@@ -135,6 +137,10 @@
       "min": 1,
       "max": 64
     },
+    "Otp": {
+      "type": "string",
+      "pattern": "[a-zA-Z0-9]{6}"
+    },
     "PhoneNumber": {
       "type": "string",
       "min": 1,
@@ -184,6 +190,12 @@
         "AccountId": "AccountId"
       }
     },
+    "SendPhoneNumberVerificationRequest": {
+      "type": "structure",
+      "members": {
+        "AccountId": "AccountId"
+      }
+    },
     "StateOrRegion": {
       "type": "string",
       "min": 1,
@@ -193,6 +205,16 @@
       "type": "string",
       "min": 1,
       "max": 50
+    },
+    "VerifyPhoneNumberRequest": {
+      "type": "structure",
+      "required": [
+        "Otp"
+      ],
+      "members": {
+        "AccountId": "AccountId",
+        "Otp": "Otp"
+      }
     },
     "WebsiteUrl": {
       "type": "string",

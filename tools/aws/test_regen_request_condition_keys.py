@@ -4,7 +4,8 @@ import subprocess
 
 import pytest
 
-from regen_request_condition_keys import OUTPUT, action_keys, member_shapes, request_members, validate
+from regen_request_condition_keys import (OUTPUT, action_keys, member_shapes, named_candidates, named_carried,
+                                          named_member, request_members, validate)
 
 
 def test_resource_and_action_keys_are_combined():
@@ -18,14 +19,21 @@ def test_resource_and_action_keys_are_combined():
         "lambda:Request/WebFunctionAuthType", "lambda:Resource/WebFunctionAuthType"]}
 
 
-def test_only_the_keys_a_namespace_reads_are_kept():
+def test_only_the_keys_a_request_names_are_kept():
     reference = {"Name": "redshift", "Resources": [{"Name": "dbuser"}],
                  "Actions": [{"Name": "GetClusterCredentials",
                               "ActionConditionKeys": ["redshift:DbName", "redshift:DbUser",
                                                       "redshift:DurationSeconds"],
                               "Resources": [{"Name": "dbuser"}]},
                              {"Name": "JoinGroup", "Resources": [{"Name": "dbgroup"}]}]}
-    assert action_keys("redshift", reference) == {"redshift:GetClusterCredentials": ["redshift:DbUser"]}
+    model = {"metadata": {"protocol": "query"}, "operations": {
+        "GetClusterCredentials": {"input": {"shape": "Input"}}}, "shapes": {
+        "Input": {"members": {"DbUser": {"shape": "String"}, "ClusterIdentifier": {"shape": "String"}}},
+        "String": {"type": "string"}}}
+    assert action_keys("redshift", reference, {"redshift": model}) == {
+        "redshift:GetClusterCredentials": ["redshift:DbUser"]}
+    # Without the namespace's models, nothing is read by name.
+    assert action_keys("redshift", reference) == {}
 
 
 def test_a_nested_member_is_found_and_a_resource_key_has_none():
@@ -42,32 +50,164 @@ def test_a_nested_member_is_found_and_a_resource_key_has_none():
 
 
 def test_another_namespaces_actions_are_left_to_it():
-    model = {"metadata": {"protocol": "query"}, "operations": {}, "shapes": {}}
-    assert request_members("redshift", model, {
+    model = {"metadata": {"protocol": "rest-xml"}, "operations": {}, "shapes": {}}
+    assert request_members("route53", model, {
         "lambda:CreateWebFunction": ["lambda:Request/WebFunctionAuthType"]}) == {}
 
 
-def test_an_action_whose_request_does_not_carry_the_key_is_left_out():
-    assert request_members("redshift", {"metadata": {"protocol": "query"}, "operations": {}, "shapes": {}},
-                           {"redshift:CreateClusterUser": ["redshift:DbUser"]}) == {}
-
-
-def test_a_request_key_without_a_member_fails():
+def test_a_request_without_the_member_a_vendored_page_names_carries_no_value():
     model = {"metadata": {"protocol": "rest-json"},
              "operations": {"CreateWebFunctionEndpoint": {"input": {"shape": "Input"}}},
              "shapes": {"Input": {"members": {"endpointName": {"shape": "String"}}}, "String": {}}}
-    with pytest.raises(ValueError, match="no authType member"):
-        request_members("lambda", model,
-                        {"lambda:CreateWebFunctionEndpoint": ["lambda:Request/WebFunctionAuthType"]})
+    assert request_members("lambda", model,
+                           {"lambda:CreateWebFunctionEndpoint": ["lambda:Request/WebFunctionAuthType"]}) == {}
 
 
-def test_a_nested_member_of_a_query_request_fails():
-    model = {"metadata": {"protocol": "query"},
-             "operations": {"GetClusterCredentials": {"input": {"shape": "Input"}}}, "shapes": {
-        "Input": {"members": {"User": {"shape": "User"}}},
-        "User": {"members": {"DbUser": {"shape": "String"}}}, "String": {"type": "string"}}}
-    with pytest.raises(ValueError, match="User.DbUser, which a flat form does not carry"):
-        request_members("redshift", model, {"redshift:GetClusterCredentials": ["redshift:DbUser"]})
+def test_a_vendored_member_is_found_by_its_name_letter_case_aside():
+    model = {"metadata": {"protocol": "rest-json"},
+             "operations": {"CreateWebFunctionEndpoint": {"input": {"shape": "Input"}}},
+             "shapes": {"Input": {"members": {"AuthType": {"shape": "AuthType"}}}, "AuthType": {"type": "string"}}}
+    assert request_members("lambda", model, {"lambda:CreateWebFunctionEndpoint": [
+        "lambda:Request/WebFunctionAuthType"]}) == {"lambda:CreateWebFunctionEndpoint": {
+        "lambda:Request/WebFunctionAuthType": ["AuthType"]}}
+
+
+UNSIGNED = {"authtype": "none", "auth": ["smithy.api#noAuth"]}
+STS = {"metadata": {"protocol": "query"}, "operations": {
+    "AssumeRole": {"input": {"shape": "AssumeRoleRequest"}},
+    # It carries a member of the key's name, and the other carries none: neither is read, nor refused.
+    "AssumeRoleWithWebIdentity": {"input": {"shape": "AssumeRoleWithWebIdentityRequest"}, **UNSIGNED},
+    "AssumeRoleWithSAML": {"input": {"shape": "AssumeRoleWithSAMLRequest"}, **UNSIGNED}}, "shapes": {
+    "AssumeRoleRequest": {"members": {"RoleSessionName": {"shape": "String"}}},
+    "AssumeRoleWithWebIdentityRequest": {"members": {"RoleSessionName": {"shape": "String"}}},
+    "AssumeRoleWithSAMLRequest": {"members": {"SAMLAssertion": {"shape": "String"}}},
+    "String": {"type": "string"}}}
+
+
+def test_an_operation_botocore_serves_without_credentials_is_read_for_no_key():
+    assert named_member("sts:AssumeRole", "sts:RoleSessionName", {"sts": STS}) == ("sts", "RoleSessionName")
+    assert named_member("sts:AssumeRoleWithWebIdentity", "sts:RoleSessionName", {"sts": STS}) is None
+    assert named_member("sts:AssumeRoleWithSAML", "sts:RoleSessionName", {"sts": STS}) is None
+
+
+def json_model(members: dict, protocol: str = "json", payload: str | None = None) -> dict:
+    """A request of one operation, CreateThing, with `members`, its nested structure Settings holding Mode."""
+    return {"metadata": {"protocol": protocol}, "operations": {"CreateThing": {"input": {"shape": "Input"}}},
+            "shapes": {"Input": {"members": members, **({"payload": payload} if payload else {})},
+                       "Settings": {"type": "structure", "members": {"Mode": {"shape": "String"}}},
+                       "Names": {"type": "list", "member": {"shape": "String"}},
+                       "String": {"type": "string"}}}
+
+
+def test_a_key_is_read_from_the_one_member_of_its_name_at_any_depth_letter_case_aside():
+    model = json_model({"Settings": {"shape": "Settings"}, "Name": {"shape": "String"}})
+    assert named_member("svc:CreateThing", "svc:mode", {"svc": model}) == ("svc", "Settings.Mode")
+    assert named_member("svc:CreateThing", "svc:Name", {"svc": model}) == ("svc", "Name")
+    assert named_member("svc:CreateThing", "svc:Other", {"svc": model}) is None
+    assert named_member("svc:DeleteThing", "svc:Name", {"svc": model}) is None
+
+
+def test_a_key_several_members_are_named_as_is_not_read():
+    model = json_model({"Settings": {"shape": "Settings"}, "Mode": {"shape": "String"}})
+    assert named_member("svc:CreateThing", "svc:Mode", {"svc": model}) is None
+
+
+def test_a_shape_two_members_share_names_the_key_under_each_so_it_is_not_read():
+    # Current and Next both hold a Settings, so Mode is named twice: Current.Mode and Next.Mode.
+    model = json_model({"Current": {"shape": "Settings"}, "Next": {"shape": "Settings"}})
+    assert named_member("svc:CreateThing", "svc:Mode", {"svc": model}) is None
+    assert named_member("svc:CreateThing", "svc:Mode", {"svc": json_model({"Current": {"shape": "Settings"}})}) == (
+        "svc", "Current.Mode")
+
+
+@pytest.mark.parametrize("member, protocol, payload", [
+    ({"shape": "String", "location": "uri", "locationName": "Mode"}, "rest-json", None),
+    ({"shape": "String", "location": "header", "locationName": "x-mode"}, "rest-json", None),
+    # The member that is the whole body, which is no value of it.
+    ({"shape": "String"}, "rest-json", "Mode"),
+    # A JSON body sends a member under its locationName.
+    ({"shape": "String", "locationName": "mode"}, "json", None),
+    # EC2's form sends a member under its queryName.
+    ({"shape": "String", "queryName": "ModeName"}, "ec2", None),
+])
+def test_a_member_the_reader_does_not_read_as_named_is_not_read(member, protocol, payload):
+    model = json_model({"Mode": member}, protocol, payload)
+    assert named_member("svc:CreateThing", "svc:Mode", {"svc": model}) is None
+
+
+def test_a_member_of_the_query_string_and_a_list_in_a_json_body_are_read():
+    query = json_model({"Mode": {"shape": "String", "location": "querystring", "locationName": "mode"}}, "rest-json")
+    assert named_member("svc:CreateThing", "svc:Mode", {"svc": query}) == ("svc", "Mode")
+    listed = json_model({"Names": {"shape": "Names"}})
+    assert named_member("svc:CreateThing", "svc:Names", {"svc": listed}) == ("svc", "Names")
+
+
+@pytest.mark.parametrize("protocol, carried", [("rest-json", "Mode"), ("rest-xml", "Mode")])
+def test_a_member_of_the_member_that_is_the_whole_body_is_read_as_the_bodys_own(protocol, carried):
+    model = json_model({"Settings": {"shape": "Settings"}}, protocol, payload="Settings")
+    assert named_member("svc:CreateThing", "svc:Mode", {"svc": model}) == ("svc", "Settings.Mode")
+    assert named_carried(model, "Input", "Settings.Mode") == (carried, "String")
+
+
+def test_a_list_is_read_value_by_value_as_each_protocol_carries_it():
+    xml = json_model({"Names": {"shape": "Names"}}, "rest-xml")
+    assert named_carried(xml, "Input", "Names") == ("Names.member", "String")
+    query = json_model({"Names": {"shape": "Names", "location": "querystring", "locationName": "name"}}, "rest-json")
+    assert named_carried(query, "Input", "Names") == ("?name", "Names")
+    assert named_carried(json_model({"Names": {"shape": "Names"}}), "Input", "Names") == ("Names.*", "String")
+
+
+@pytest.mark.parametrize("protocol, names, carried", [
+    # A Query form numbers a list's values under its member's name, `member` unless botocore names one.
+    ("query", {"type": "list", "member": {"shape": "String"}}, "Names.member.*"),
+    ("query", {"type": "list", "member": {"shape": "String", "locationName": "Name"}}, "Names.Name.*"),
+    # A flattened list numbers them under its member's name alone, or the list's.
+    ("query", {"type": "list", "member": {"shape": "String", "locationName": "Name"}, "flattened": True}, "Name.*"),
+    ("query", {"type": "list", "member": {"shape": "String"}, "flattened": True}, "Names.*"),
+    # EC2's form numbers them under the list's own name.
+    ("ec2", {"type": "list", "member": {"shape": "String", "locationName": "Name"}}, "Names.*"),
+])
+def test_a_top_level_list_of_a_flat_form_is_read_as_its_numbered_values(protocol, names, carried):
+    model = json_model({"Names": {"shape": "Names"}}, protocol)
+    model["shapes"]["Names"] = names
+    assert named_member("svc:CreateThing", "svc:Names", {"svc": model}) == ("svc", "Names")
+    assert named_carried(model, "Input", "Names") == (carried, "String")
+
+
+def test_a_list_of_structures_in_a_flat_form_is_not_read():
+    model = json_model({"Names": {"shape": "Names"}}, "query")
+    model["shapes"]["Names"] = {"type": "list", "member": {"shape": "Settings"}}
+    assert named_member("svc:CreateThing", "svc:Names", {"svc": model}) is None
+
+
+def test_a_nested_member_of_a_flat_form_is_not_read():
+    model = json_model({"Settings": {"shape": "Settings"}}, "query")
+    assert named_member("svc:CreateThing", "svc:Mode", {"svc": model}) is None
+
+
+def test_a_member_two_clients_send_in_two_protocols_is_not_read():
+    first, second = json_model({"Mode": {"shape": "String"}}), json_model({"Mode": {"shape": "String"}}, "query")
+    assert named_member("svc:CreateThing", "svc:Mode", {"a": first, "b": second}) is None
+    assert named_member("svc:CreateThing", "svc:Mode", {"a": first, "b": json_model({"Mode": {"shape": "String"}})}) \
+        == ("a", "Mode")
+
+
+def test_the_keys_a_request_may_name_by_their_own_names():
+    action = {"Name": "UpdateWebFunctionEndpoint", "ActionConditionKeys": [
+        "lambda:Request/WebFunctionAuthType", "lambda:FunctionArn", "lambda:RequestTag/${TagKey}", "aws:TagKeys",
+        "iam:PassedToService"]}
+    assert named_candidates("lambda", action) == ["lambda:FunctionArn"]
+    # A tag key is one by its own name: a key that only holds tag keys in its name is read by name.
+    assert named_candidates("sts", {"Name": "AssumeRole", "ActionConditionKeys": [
+        "sts:TransitiveTagKeys", "sts:TagKeys", "sts:RequestTag/${TagKey}", "sts:ResourceTag/${TagKey}"]}) == [
+        "sts:TransitiveTagKeys"]
+    # A key another condition key table gives for the action is left to it.
+    assert named_candidates("iam", {"Name": "AttachRolePolicy", "ActionConditionKeys": ["iam:PolicyARN"]}) == []
+    assert named_candidates("dynamodb", {"Name": "Query", "ActionConditionKeys": ["dynamodb:Select"]}) == []
+    # A key `SERVICES` reads is not read by name.
+    assert named_candidates("route53", {"Name": "ChangeResourceRecordSets", "ActionConditionKeys": [
+        "route53:ChangeResourceRecordSetsActions",
+                                                                "route53:Other"]}) == ["route53:Other"]
 
 
 def xml_model(location=None, flattened=False):
@@ -109,13 +249,13 @@ def test_a_json_member_keeps_its_member_names_and_has_a_shape():
         "lambda:Request/WebFunctionAuthType"]}) == {"lambda:CreateWebFunctionEndpoint": {"authType": "AuthType"}}
 
 
-@pytest.mark.parametrize("model, problem", [
-    (xml_model(location="uri"), "carried in the uri"),
-    (xml_model(flattened=True), "a map or a flattened list"),
-])
-def test_an_xml_member_the_body_does_not_nest_fails(model, problem):
-    with pytest.raises(ValueError, match=problem):
-        request_members("route53", model, ROUTE53_ACTIONS)
+def test_an_xml_member_the_body_does_not_nest_fails():
+    with pytest.raises(ValueError, match="a map or a flattened list"):
+        request_members("route53", xml_model(flattened=True), ROUTE53_ACTIONS)
+
+
+def test_an_xml_member_outside_the_body_carries_no_value():
+    assert request_members("route53", xml_model(location="uri"), ROUTE53_ACTIONS) == {}
 
 
 def test_the_vendored_table_covers_its_namespaces():
@@ -125,15 +265,30 @@ def test_the_vendored_table_covers_its_namespaces():
         "lambda:Request/WebFunctionAuthType", "lambda:Resource/WebFunctionAuthType"]
     assert document["members"]["lambda:CreateWebFunction"] == {
         "lambda:Request/WebFunctionAuthType": ["endpointConfig.authType"]}
-    assert document["actions"]["redshift:CreateClusterUser"] == ["redshift:DbUser"]
-    assert "redshift:CreateClusterUser" not in document["members"]
-    assert document["members"]["redshift:GetClusterCredentials"] == {"redshift:DbUser": ["DbUser"]}
+    # CreateClusterUser has no operation of its own, so no request names its DbUser.
+    assert "redshift:CreateClusterUser" not in document["actions"]
+    assert document["members"]["redshift:GetClusterCredentials"]["redshift:DbUser"] == ["DbUser"]
     assert document["actions"]["route53:ChangeResourceRecordSets"] == ROUTE53_ACTIONS[
         "route53:ChangeResourceRecordSets"]
     assert document["memberShapes"]["route53:ChangeResourceRecordSets"][
         "ChangeBatch.Changes.Change.ResourceRecordSet.Name"] == "DNSName"
-    assert document["protocols"] == {"eks": "rest-json", "events": "json", "lambda": "rest-json",
-                                     "redshift": "query", "route53": "rest-xml", "sts": "query"}
+    assert document["members"]["cloudwatch:UpdateResourceMetricsConfiguration"] == {
+        "cloudwatch:ResourceArn": ["ResourceArn"]}
+    # A boolean member is typed as one, so it is read as a handler reads one; each key has the reference's types,
+    # looked up letter case aside.
+    assert document["memberTypes"]["ecs:RegisterTaskDefinition"] == {"containerDefinitions.*.privileged": "boolean"}
+    assert document["keyTypes"]["ecs:cluster"] == ["ARN"]
+    assert document["keyTypes"]["ec2-instance-connect:MaxTunnelDuration"] == ["Numeric"]
+    assert set(document["memberTypes"]) == set(document["memberShapes"])
+    # Each action is read in the protocol of the client whose model gives its members; OpenTunnel's WebSocket upgrade
+    # has no model, and its handler reads its parameters itself.
+    assert set(document["protocols"]) == set(document["members"]) - {"ec2-instance-connect:OpenTunnel"}
+    assert {document["protocols"][action] for action in ("cloudwatch:UpdateResourceMetricsConfiguration",
+                                                         "eks:CreateCluster", "events:PutRule",
+                                                         "lambda:CreateWebFunction", "redshift:GetClusterCredentials",
+                                                         "route53:ChangeResourceRecordSets", "sts:AssumeRole")} == {
+        "smithy-rpc-v2-cbor", "rest-json", "json", "query", "rest-xml"}
+    assert document["protocols"]["cloudformation:CreateStack"] == "query"
 
 
 @pytest.mark.parametrize("changed", [
@@ -154,6 +309,16 @@ def test_the_vendored_table_covers_its_namespaces():
     "tools/aws/sources/sts-source-identity.json",
     "tools/aws/fetch_sts_source_identity.py",
     "tools/aws/test_fetch_sts_source_identity.py",
+    "tools/aws/sources/lambda-condition-keys.json",
+    "tools/aws/fetch_lambda_conditions.py",
+    "tools/aws/test_fetch_lambda_conditions.py",
+    "tools/aws/sources/ec2-instance-connect-tunnel-parameters.json",
+    "tools/aws/fetch_eic_tunnel_parameters.py",
+    "tools/aws/test_fetch_eic_tunnel_parameters.py",
+    # The tables whose namespaces are read by name, and whose keys are left to them.
+    "src/main/resources/aws/iam-request-resources.json",
+    "src/main/resources/aws/iam-condition-keys.json",
+    "src/main/resources/aws/dynamodb-condition-keys.json",
     "tools/aws/regen_iam_passed_roles.py",
     "tools/aws/regen_partitions.py",
     "tools/aws/regen_query_services.py",
@@ -169,7 +334,7 @@ def test_aggregate_gate_checks_the_table_and_its_imports(tmp_path, changed):
 @pytest.mark.parametrize("changed", [
     "docs/services/lambda-web-functions.md",
     "docs/services/redshift.md",
-    "src/main/resources/aws/dynamodb-condition-keys.json",
+    "src/main/resources/aws/s3control-tag-condition-keys.json",
     "src/main/resources/aws/request-condition-keys.json.bak",
 ])
 def test_aggregate_gate_does_not_check_unrelated_data(tmp_path, changed):
@@ -199,28 +364,40 @@ def run_aggregate_gate(tmp_path, changed, fail):
 def test_eks_cluster_request_members_and_create_only_bootstrap_key():
     document = json.loads(OUTPUT.read_text())
     create = document["members"]["eks:CreateCluster"]
+    # Each key named as its one request member, at any depth.
     assert create == {
         "eks:authenticationMode": ["accessConfig.authenticationMode"],
         "eks:bootstrapClusterCreatorAdminPermissions": ["accessConfig.bootstrapClusterCreatorAdminPermissions"],
+        "eks:bootstrapSelfManagedAddons": ["bootstrapSelfManagedAddons"],
+        "eks:controlPlaneEgressMode": ["resourcesVpcConfig.controlPlaneEgressMode"],
+        "eks:deletionProtection": ["deletionProtection"],
         "eks:endpointPrivateAccess": ["resourcesVpcConfig.endpointPrivateAccess"],
         "eks:endpointPublicAccess": ["resourcesVpcConfig.endpointPublicAccess"],
+        "eks:supportType": ["upgradePolicy.supportType"],
     }
     assert document["members"]["eks:UpdateClusterConfig"] == {
-        key: paths for key, paths in create.items() if key != "eks:bootstrapClusterCreatorAdminPermissions"
+        key: paths for key, paths in create.items()
+        if key not in ("eks:bootstrapClusterCreatorAdminPermissions", "eks:bootstrapSelfManagedAddons")
     }
     assert "eks:DescribeCluster" not in document["actions"]
 
 
-def test_assume_role_reads_its_session_name_external_id_and_source_identity():
+def test_assume_role_reads_its_session_name_external_id_source_identity_and_transitive_tag_keys():
     document = json.loads(OUTPUT.read_text())
     assert document["members"]["sts:AssumeRole"] == {
         "sts:ExternalId": ["ExternalId"], "sts:RoleSessionName": ["RoleSessionName"],
-        "sts:SourceIdentity": ["SourceIdentity"]}
-    # The IAM user guide names the member a source identity is passed in for AssumeRole alone: the federated
-    # operations take it from the assertion or the token.
-    assert document["members"]["sts:AssumeRoleWithWebIdentity"] == {"sts:RoleSessionName": ["RoleSessionName"]}
-    assert document["actions"]["sts:AssumeRoleWithSAML"] == ["sts:RoleSessionName", "sts:SourceIdentity"]
+        "sts:SourceIdentity": ["SourceIdentity"], "sts:TransitiveTagKeys": ["TransitiveTagKeys.member.*"]}
+    assert document["memberTypes"]["sts:AssumeRole"]["TransitiveTagKeys.member.*"] == "string"
+    # CloudFormation's ResourceTypes, a list in a Query form as well.
+    for action in ("cloudformation:CreateStack", "cloudformation:UpdateStack", "cloudformation:CreateChangeSet"):
+        assert document["members"][action]["cloudformation:ResourceTypes"] == ["ResourceTypes.member.*"], action
+    # The federated operations take the reference's keys, but botocore marks both served without credentials, so no
+    # identity-based policy is checked with their requests' members, and neither is read by name: only the source
+    # identity page's key stays listed for them.
+    assert document["actions"]["sts:AssumeRoleWithSAML"] == ["sts:SourceIdentity"]
+    assert document["actions"]["sts:AssumeRoleWithWebIdentity"] == ["sts:SourceIdentity"]
     assert "sts:AssumeRoleWithSAML" not in document["members"]
+    assert "sts:AssumeRoleWithWebIdentity" not in document["members"]
     assert "sts:GetCallerIdentity" not in document["actions"]
 
 
@@ -352,3 +529,9 @@ def test_the_vendored_table_reads_route53_vpcs():
         "route53:VPCs": ["VPCId={VPC.VPCId},VPCRegion={VPC.VPCRegion}"]}
     assert document["members"]["route53:ListHostedZonesByVPC"] == {
         "route53:VPCs": ["VPCId={?vpcid},VPCRegion={?vpcregion}"]}
+
+
+def test_a_table_giving_a_key_no_types_is_refused():
+    document = json.loads(OUTPUT.read_text())
+    del document["keyTypes"]["ecs:cluster"]
+    assert validate(document) == ["keyTypes gives no types for ecs:cluster"]

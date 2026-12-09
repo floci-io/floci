@@ -19,15 +19,15 @@ import java.io.ByteArrayInputStream;
 import java.net.URLEncoder;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.regex.Matcher;
 import java.util.stream.Stream;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
-import static org.junit.jupiter.api.Assertions.assertNotNull;
-import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.Mockito.mock;
@@ -44,10 +44,20 @@ class PassedRoleMembersTest {
     private static final String NAMED = "named-role";
     private static final String HELD = "arn:aws:iam::111122223333:role/held/named-role";
     private static final String PROFILE = "passed-profile";
+    private static final String TASK_DEFINITION = "passed-task:1";
+    private static final String INSTANCE = "i-passed";
+    private static final String LAUNCH_TEMPLATE = "lt-passed";
+    private static final String GROUP = "passed-group";
+
+    /** The prefix of a resource that holds, at whatever member, the value the rest of its name gives. */
+    private static final String HOLDS = "holds-";
 
     /**
-     * IAM holds {@code named-role} under the path {@code /held/}, and the instance profile {@code passed-profile}
-     * holding the role {@code passed}; nothing else is there to look up.
+     * IAM holds {@code named-role} under the path {@code /held/}, the instance profile {@code passed-profile}
+     * holding the role {@code passed}, and the task definition {@code passed-task:1} holding it as well; the instance
+     * {@code i-passed} and the launch template {@code lt-passed} take that profile, and so does the group
+     * {@code passed-group} once a refresh applies that template; a resource named with {@link #HOLDS} holds the value
+     * the rest of its name gives; nothing else is there to look up.
      */
     private static final PassedRoles.Lookups LOOKUPS = new PassedRoles.Lookups() {
         @Override
@@ -57,28 +67,29 @@ class PassedRoleMembersTest {
 
         @Override
         public List<String> taskDefinitionRoles(String reference) {
-            return List.of();
+            return TASK_DEFINITION.equals(reference) ? List.of(ROLE) : List.of();
         }
 
         @Override
-        public Optional<String> stackSetPermissionModel(String stackSetName) {
-            return Optional.empty();
+        public Optional<String> held(String operation, String resource, String member) {
+            return resource.startsWith(HOLDS) ? Optional.of(resource.substring(HOLDS.length())) : Optional.empty();
         }
 
         @Override
         public Optional<String> launchTemplateInstanceProfile(String templateId, String templateName, String version) {
-            return Optional.empty();
+            return LAUNCH_TEMPLATE.equals(templateId) ? Optional.of(PROFILE) : Optional.empty();
         }
 
         @Override
         public Optional<String> launchConfigurationInstanceProfile(String instanceId) {
-            return Optional.empty();
+            return INSTANCE.equals(instanceId) ? Optional.of(PROFILE) : Optional.empty();
         }
 
         @Override
         public Optional<String> instanceRefreshInstanceProfile(String groupName, String templateId,
                                                                String templateName, String version) {
-            return Optional.empty();
+            return GROUP.equals(groupName) && LAUNCH_TEMPLATE.equals(templateId) ? Optional.of(PROFILE)
+                    : Optional.empty();
         }
 
         @Override
@@ -90,11 +101,6 @@ class PassedRoleMembersTest {
         public Optional<String> heldRoleArn(String roleName) {
             return NAMED.equals(roleName) ? Optional.of(HELD) : Optional.empty();
         }
-
-        @Override
-        public Optional<String> serviceCatalogConstraintType(String constraintId) {
-            return Optional.empty();
-        }
     };
 
     @Test
@@ -102,10 +108,9 @@ class PassedRoleMembersTest {
         PassedRoleMembers.Table table = PassedRoleMembers.table();
         assertFalse(table.members().isEmpty());
         for (String operation : table.members().keySet()) {
-            assertFalse(table.byHand().contains(operation) || table.notRead().contains(operation), operation);
+            assertFalse(table.notRead().contains(operation), operation);
             assertTrue(table.namespaces().contains(operation.substring(0, operation.indexOf(':'))), operation);
         }
-        assertFalse(table.byHand().stream().anyMatch(table.notRead()::contains));
         assertTrue(table.otherNamespaces().stream().noneMatch(table.namespaces()::contains));
         assertTrue(table.notCovered().stream().noneMatch(table.namespaces()::contains));
     }
@@ -125,10 +130,28 @@ class PassedRoleMembersTest {
         assertFalse(named.queryKeys().matcher("AssociatedRoles.Other.1.RoleArn").matches());
 
         assertTrue(member("Roles{}", null).queryKeys().matcher("Roles.entry.3.value").matches());
-        // One key of a map cannot be told apart in a form, whose keys and values are separate parameters.
+        // One key of a map is the value of an entry, whose key parameter is matched apart.
         Member key = member("Definition{AssumeRole}", "servicecatalog");
         assertEquals(new Step("Definition", Into.KEY, "AssumeRole"), key.steps().get(0));
-        assertNull(key.queryKeys());
+        Matcher entry = key.queryKeys().matcher("Definition.entry.3.value");
+        assertTrue(entry.matches());
+        assertEquals("Definition.entry.3", entry.group("key0"));
+        assertFalse(key.queryKeys().matcher("Definition.entry.3.key").matches());
+    }
+
+    /**
+     * A map of lists is read value by value, then element by element: the step after the member's own steps into the
+     * value it reached, so it names no member.
+     */
+    @Test
+    void aMapOfListsIsReadEachElementOfEachValue() {
+        Member actions = member("Actions{}[].RoleArn", "appconfig");
+        assertEquals(List.of(new Step("Actions", Into.MAP, null), new Step(null, Into.LIST, ""),
+                new Step("RoleArn", Into.NONE, null)), actions.steps());
+        assertTrue(actions.queryKeys().matcher("Actions.entry.1.value.member.2.RoleArn").matches());
+        assertFalse(actions.queryKeys().matcher("Actions.entry.1.value.RoleArn").matches());
+        assertEquals(List.of(new Step("Grid", Into.LIST, ""), new Step(null, Into.LIST, "")),
+                PassedRoleMembers.steps("Grid[][]"));
     }
 
     @Test
@@ -137,21 +160,6 @@ class PassedRoleMembersTest {
         assertThrows(IllegalStateException.class, () -> parse("{\"operations\":{\"a:B\":{\"passedTo\":[]}}}"));
         assertThrows(IllegalStateException.class, () -> parse(
                 "{\"operations\":{\"a:B\":{\"passedTo\":[],\"roles\":[{\"member\":\"A..B\"}]}}}"));
-    }
-
-    /**
-     * Every operation the table says is read by hand has a case in {@link PassedRoles#byHand}, and no
-     * other operation of the table does, so neither shadows the other.
-     */
-    @Test
-    void exactlyTheOperationsReadByHandHaveACaseOfTheirOwn() {
-        PassedRoleMembers.Table table = PassedRoleMembers.table();
-        for (String operation : table.byHand()) {
-            assertNotNull(PassedRoles.byHand(operation, json("{}"), LOOKUPS), operation + " has no case of its own");
-        }
-        Stream.concat(table.members().keySet().stream(), table.notRead().stream()).forEach(operation ->
-                assertNull(PassedRoles.byHand(operation, json("{}"), LOOKUPS),
-                        operation + " is read by hand; say so in the generator's BY_HAND"));
     }
 
     @TestFactory
@@ -169,8 +177,8 @@ class PassedRoleMembersTest {
                         .filter(member -> member.queryKeys() != null)
                         .map(member -> DynamicTest.dynamicTest(operation.getKey() + " " + member.path(),
                                 () -> assertEquals(List.of(expected(member)),
-                                        PassedRoles.of(operation.getKey(), form(formKey(member) + "="
-                                                + URLEncoder.encode(value(member), StandardCharsets.UTF_8)), LOOKUPS)))));
+                                        PassedRoles.of(operation.getKey(), form(formOf(member, value(member))),
+                                                LOOKUPS)))));
     }
 
     @TestFactory
@@ -183,12 +191,27 @@ class PassedRoleMembersTest {
     }
 
     /**
-     * The role a request names at the member: the instance profile holding it where the member names one, by name
-     * where the member takes one, else by ARN.
+     * The role a request names at the member: a JSON document naming it where the member holds one, the instance
+     * profile, instance, launch template or task definition holding it where the member names one, by name where the
+     * member takes one, else by ARN.
      */
     private static String value(Member member) {
+        if (!member.document().isEmpty()) {
+            // A JSON document naming the role at its first key.
+            PassedRoleMembers.DocumentKey key = member.document().getFirst();
+            return nest(key.steps(), StringNode.valueOf(key.byName() ? NAMED : ROLE)).toString();
+        }
         if (member.instanceProfile()) {
             return PROFILE;
+        }
+        if (member.taskDefinition()) {
+            return TASK_DEFINITION;
+        }
+        if (member.instance()) {
+            return INSTANCE;
+        }
+        if (member.launchTemplate() != null) {
+            return LAUNCH_TEMPLATE;
         }
         return member.byName() ? NAMED : ROLE;
     }
@@ -197,7 +220,10 @@ class PassedRoleMembersTest {
         if (member.pipeline() != null) {
             return new PassedRole(ROLE, ServicePrincipals.of(member.pipeline().sources().get(pipelineSource(member))));
         }
-        return new PassedRole(member.byName() && !member.instanceProfile() ? HELD : ROLE,
+        boolean byName = member.document().isEmpty() ? member.byName() : member.document().getFirst().byName();
+        boolean held = member.instanceProfile() || member.taskDefinition() || member.instance()
+                || member.launchTemplate() != null;
+        return new PassedRole(byName && !held ? HELD : ROLE,
                 member.passedTo() == null ? null : ServicePrincipals.of(member.passedTo()));
     }
 
@@ -233,8 +259,27 @@ class PassedRoleMembersTest {
             }
             value = definition.toString();
         }
-        JsonNode node = StringNode.valueOf(value);
-        List<Step> steps = member.steps();
+        if (member.inHolder()) {
+            // A member of a structure the request holds is read beside that structure's own members.
+            List<Step> steps = member.steps();
+            ObjectNode holder = MAPPER.createObjectNode().put(steps.get(steps.size() - 1).name(), value);
+            conditions(member).forEach(holder::put);
+            return nest(steps.subList(0, steps.size() - 1), holder);
+        }
+        // A launch template is named by its id, what it leaves out taken from the group the request names.
+        PassedRoleMembers.LaunchTemplate template = member.launchTemplate();
+        ObjectNode request = (ObjectNode) nest(member.steps(), template == null ? StringNode.valueOf(value)
+                : MAPPER.createObjectNode().put(template.id(), value));
+        if (template != null && template.appliedTo() != null) {
+            request.put(template.appliedTo(), GROUP);
+        }
+        // Each other member the member's condition names holds one of its values, or the resource it is read from does.
+        conditions(member).forEach(request::put);
+        return request;
+    }
+
+    /** {@code node} at the end of {@code steps}: a list's first element, a map's value or one key's. */
+    private static JsonNode nest(List<Step> steps, JsonNode node) {
         for (int i = steps.size() - 1; i >= 0; i--) {
             Step step = steps.get(i);
             JsonNode inner = switch (step.into()) {
@@ -247,6 +292,10 @@ class PassedRoleMembersTest {
                 case MAP -> MAPPER.createObjectNode().set("any", node);
                 case KEY -> MAPPER.createObjectNode().set(step.key(), node);
             };
+            if (step.name() == null) {
+                node = inner;
+                continue;
+            }
             ObjectNode outer = MAPPER.createObjectNode();
             outer.set(step.name(), inner);
             node = outer;
@@ -254,18 +303,56 @@ class PassedRoleMembersTest {
         return node;
     }
 
-    /** The member's form key, a list's first element in the generic form and a map's first value. */
-    private static String formKey(Member member) {
+    /**
+     * The form a Query request names {@code value} at the member in: its parameter, a list's first element in the
+     * generic form and a map's first value, with the key parameter of each map entry it takes one key of, and each
+     * other member the member's condition names holding one of its values, beside it in the structure holding it for a
+     * member of one.
+     */
+    private static String formOf(Member member, String value) {
         List<String> parts = new ArrayList<>();
+        List<String> parameters = new ArrayList<>();
         for (Step step : member.steps()) {
-            parts.add(step.name());
+            if (step.name() != null) {
+                parts.add(step.name());
+            }
             if (step.into() == Into.LIST) {
                 parts.add("member.1");
             } else if (step.into() == Into.MAP) {
                 parts.add("entry.1.value");
+            } else if (step.into() == Into.KEY) {
+                parts.add("entry.1");
+                parameters.add(String.join(".", parts) + ".key="
+                        + URLEncoder.encode(step.key(), StandardCharsets.UTF_8));
+                parts.add("value");
             }
         }
-        return String.join(".", parts);
+        PassedRoleMembers.LaunchTemplate template = member.launchTemplate();
+        if (template != null) {
+            parts.add(template.id());
+            if (template.appliedTo() != null) {
+                parameters.add(template.appliedTo() + "=" + GROUP);
+            }
+        }
+        parameters.addFirst(String.join(".", parts) + "=" + URLEncoder.encode(value, StandardCharsets.UTF_8));
+        String holder = member.inHolder() ? String.join(".", parts.subList(0, parts.size() - 1)) + "." : "";
+        conditions(member).forEach((name, held) -> parameters.add(
+                holder + name + "=" + URLEncoder.encode(held, StandardCharsets.UTF_8)));
+        return String.join("&", parameters);
+    }
+
+    /**
+     * The members of the request the member's condition reads, each holding one of its values, or, for a member read
+     * beside a resource ({@code heldBy}), the member naming the resource {@link #HOLDS} that value. A member whose
+     * resource only its default reads ({@code fallback}) needs none to read the role it names.
+     */
+    private static Map<String, String> conditions(Member member) {
+        Map<String, String> conditions = new LinkedHashMap<>();
+        member.when().forEach((name, values) -> conditions.put(name, values.iterator().next()));
+        if (member.heldBy() != null && !conditions.isEmpty()) {
+            return Map.of(member.heldBy(), HOLDS + conditions.values().iterator().next());
+        }
+        return conditions;
     }
 
     private static Member member(String path, String passedTo) {

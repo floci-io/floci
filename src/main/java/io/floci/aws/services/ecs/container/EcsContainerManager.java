@@ -1,12 +1,10 @@
 package io.floci.aws.services.ecs.container;
 
 import com.github.dockerjava.api.DockerClient;
-import com.github.dockerjava.api.async.ResultCallback;
 import com.github.dockerjava.api.command.InspectContainerResponse;
 import com.github.dockerjava.api.command.InspectVolumeResponse;
 import com.github.dockerjava.api.command.ListVolumesResponse;
 import com.github.dockerjava.api.command.RemoveContainerCmd;
-import com.github.dockerjava.api.command.StatsCmd;
 import com.github.dockerjava.api.exception.NotFoundException;
 import com.github.dockerjava.api.exception.NotModifiedException;
 import com.github.dockerjava.api.model.ContainerNetwork;
@@ -29,6 +27,8 @@ import io.floci.aws.core.common.docker.ContainerLogStreamer;
 import io.floci.aws.core.common.docker.ContainerReconciler;
 import io.floci.aws.core.common.docker.ContainerSpec;
 import io.floci.aws.core.common.docker.ContainerStorageHelper;
+import io.floci.aws.core.common.docker.DockerStatsNetworks;
+import io.floci.aws.core.common.docker.DockerStatsSamples;
 import io.floci.aws.core.common.docker.LaunchImage;
 import io.floci.aws.core.common.docker.RetryingTarCopier;
 import io.floci.aws.services.common.container.LaunchedContainerAwsEnv;
@@ -69,6 +69,7 @@ import io.floci.aws.services.secretsmanager.SecretsManagerService;
 import io.floci.aws.services.secretsmanager.model.SecretVersion;
 import io.floci.aws.services.ssm.SsmService;
 import io.floci.aws.services.ssm.model.Parameter;
+import io.floci.core.docker.LabelAliases;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import org.apache.commons.compress.archivers.tar.TarArchiveEntry;
@@ -79,7 +80,6 @@ import java.io.ByteArrayOutputStream;
 import java.io.Closeable;
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
-import java.time.Duration;
 import java.time.Instant;
 import java.time.format.DateTimeParseException;
 import java.util.ArrayList;
@@ -92,10 +92,7 @@ import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
-import java.util.concurrent.CopyOnWriteArrayList;
-import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
-import java.util.function.Function;
 import java.util.stream.Stream;
 
 /**
@@ -906,13 +903,9 @@ public class EcsContainerManager implements DnsClientVpcSource {
     }
 
     /**
-     * Reads several containers' stats in one pass, keyed by Docker id. A container the daemon has
-     * nothing to say about is absent from the map rather than present with an empty sample.
-     *
-     * <p>Every stream is opened before any of them is waited on, and the waits share one deadline.
-     * Docker's stats stream is asynchronous, so the containers tick alongside each other and the
-     * call costs about the single collection tick one container costs, however many containers the
-     * task has. That matters on {@code /task/stats}, which is the path a sidecar polls: sampling
+     * Reads several containers' stats in one pass, keyed by Docker id, the containers ticking alongside each other
+     * ({@link DockerStatsSamples}). A container the daemon has nothing to say about is absent from the map rather than
+     * present with an empty sample. That matters on {@code /task/stats}, which is the path a sidecar polls: sampling
      * the containers one after another would cost a tick each.
      */
     public Map<String, ContainerStats> sampleContainerStats(List<String> dockerIds) {
@@ -920,70 +913,10 @@ public class EcsContainerManager implements DnsClientVpcSource {
         if (dockerIds == null || dockerIds.isEmpty()) {
             return sampled;
         }
-        Map<String, OpenStatsStream> streams = openStatsStreams(dockerIds);
-        try {
-            long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(STATS_SAMPLE_SECONDS);
-            for (Map.Entry<String, OpenStatsStream> stream : streams.entrySet()) {
-                awaitPair(stream.getKey(), stream.getValue().samples(), deadline);
-                containerStats(stream.getValue().samples().collected())
-                        .ifPresent(stats -> sampled.put(stream.getKey(), stats));
-            }
-        } finally {
-            for (OpenStatsStream stream : streams.values()) {
-                closeQuietly(stream.samples());
-                closeQuietly(stream.command());
-            }
-        }
+        DockerStatsSamples.consecutive(lifecycleManager.getDockerClient(), dockerIds, STATS_SAMPLE_SECONDS)
+                .forEach((dockerId, samples) -> containerStats(samples)
+                        .ifPresent(stats -> sampled.put(dockerId, stats)));
         return sampled;
-    }
-
-    /** A stats stream the daemon is already filling, and the command that has to be closed with it. */
-    private record OpenStatsStream(StatsCmd command, ConsecutiveStatsSamples samples) {}
-
-    /** Starts every container's stats stream, skipping the ones the daemon will not open. */
-    private Map<String, OpenStatsStream> openStatsStreams(List<String> dockerIds) {
-        Map<String, OpenStatsStream> streams = new LinkedHashMap<>();
-        for (String dockerId : dockerIds) {
-            if (dockerId == null || dockerId.isBlank() || streams.containsKey(dockerId)) {
-                continue;
-            }
-            StatsCmd command = null;
-            try {
-                command = lifecycleManager.getDockerClient().statsCmd(dockerId);
-                ConsecutiveStatsSamples samples = new ConsecutiveStatsSamples();
-                command.exec(samples);
-                streams.put(dockerId, new OpenStatsStream(command, samples));
-            } catch (RuntimeException e) {
-                closeQuietly(command);
-                LOG.debugv("Could not sample stats for container {0}: {1}", dockerId, e.getMessage());
-            }
-        }
-        return streams;
-    }
-
-    /** Waits for one stream's pair of samples, never past the deadline the whole pass shares. */
-    private static void awaitPair(String dockerId, ConsecutiveStatsSamples samples, long deadlineNanos) {
-        long remaining = deadlineNanos - System.nanoTime();
-        try {
-            if (remaining <= 0 || !samples.awaitPair(remaining, TimeUnit.NANOSECONDS)) {
-                LOG.debugv("Docker sent fewer than two stats samples for container {0} within {1}s",
-                        dockerId, STATS_SAMPLE_SECONDS);
-            }
-        } catch (InterruptedException e) {
-            Thread.currentThread().interrupt();
-            LOG.debugv("Interrupted while sampling stats for container {0}", dockerId);
-        }
-    }
-
-    private static void closeQuietly(Closeable closeable) {
-        if (closeable == null) {
-            return;
-        }
-        try {
-            closeable.close();
-        } catch (IOException | RuntimeException e) {
-            LOG.debugv("Could not close a Docker stats stream: {0}", e.getMessage());
-        }
     }
 
     /** The latest sample, with rates when two samples a measurable interval apart arrived. */
@@ -996,95 +929,13 @@ public class EcsContainerManager implements DnsClientVpcSource {
             return Optional.of(new ContainerStats(latest, null, null));
         }
         Statistics earlier = samples.getFirst();
-        double seconds = secondsBetween(earlier.getRead(), latest.getRead());
-        Long rxDelta = byteDelta(earlier, latest, StatisticNetworksConfig::getRxBytes);
-        Long txDelta = byteDelta(earlier, latest, StatisticNetworksConfig::getTxBytes);
+        double seconds = DockerStatsNetworks.secondsBetween(earlier.getRead(), latest.getRead());
+        Long rxDelta = DockerStatsNetworks.delta(earlier, latest, StatisticNetworksConfig::getRxBytes);
+        Long txDelta = DockerStatsNetworks.delta(earlier, latest, StatisticNetworksConfig::getTxBytes);
         if (seconds <= 0 || rxDelta == null || txDelta == null) {
             return Optional.of(new ContainerStats(latest, null, null));
         }
         return Optional.of(new ContainerStats(latest, rxDelta / seconds, txDelta / seconds));
-    }
-
-    /** The counter's movement across the two samples, or null when neither reports an interface. */
-    private static Long byteDelta(Statistics earlier, Statistics latest,
-                                  Function<StatisticNetworksConfig, Long> counter) {
-        Long earlierBytes = totalBytes(earlier, counter);
-        Long latestBytes = totalBytes(latest, counter);
-        if (earlierBytes == null || latestBytes == null) {
-            return null;
-        }
-        return Math.max(0, latestBytes - earlierBytes);
-    }
-
-    private static Long totalBytes(Statistics statistics,
-                                   Function<StatisticNetworksConfig, Long> counter) {
-        Map<String, StatisticNetworksConfig> networks = statistics.getNetworks();
-        if (networks == null || networks.isEmpty()) {
-            return null;
-        }
-        long total = 0;
-        for (StatisticNetworksConfig network : networks.values()) {
-            Long bytes = counter.apply(network);
-            total += bytes != null ? bytes : 0;
-        }
-        return total;
-    }
-
-    /** The interval between two Docker read timestamps, or 0 when either cannot be read. */
-    private static double secondsBetween(String earlier, String latest) {
-        if (earlier == null || latest == null) {
-            return 0;
-        }
-        try {
-            return Duration.between(Instant.parse(earlier), Instant.parse(latest)).toNanos() / 1_000_000_000.0;
-        } catch (DateTimeParseException e) {
-            LOG.debugv("Docker stats carried an unreadable read timestamp: {0}", e.getMessage());
-            return 0;
-        }
-    }
-
-    /** Docker's stats stream never ends on its own; this takes the first two samples and stops. */
-    private static final class ConsecutiveStatsSamples extends ResultCallback.Adapter<Statistics> {
-
-        private static final int WANTED = 2;
-
-        private final CountDownLatch enough = new CountDownLatch(WANTED);
-        private final List<Statistics> collected = new CopyOnWriteArrayList<>();
-
-        @Override
-        public void onNext(Statistics statistics) {
-            if (collected.size() < WANTED) {
-                collected.add(statistics);
-                enough.countDown();
-            }
-        }
-
-        @Override
-        public void onError(Throwable throwable) {
-            releaseWaiter();
-            super.onError(throwable);
-        }
-
-        @Override
-        public void onComplete() {
-            releaseWaiter();
-            super.onComplete();
-        }
-
-        /** A stream that ends or fails early must not hold the caller until the timeout. */
-        private void releaseWaiter() {
-            while (enough.getCount() > 0) {
-                enough.countDown();
-            }
-        }
-
-        boolean awaitPair(long timeout, TimeUnit unit) throws InterruptedException {
-            return enough.await(timeout, unit);
-        }
-
-        List<Statistics> collected() {
-            return List.copyOf(collected);
-        }
     }
 
     private List<ContainerDefinition> orderForDependencies(List<ContainerDefinition> definitions,
@@ -1411,7 +1262,7 @@ public class EcsContainerManager implements DnsClientVpcSource {
     /** {@link #removeLeftoverTaskVolumes()} keeping volumes of {@code currentRunId}. */
     public boolean removeLeftoverTaskVolumes(String currentRunId) {
         String owner = ContainerStorageHelper.ownerIdentity(config);
-        ContainerStorageHelper.LabelAliases aliases = ContainerStorageHelper.CONTAINER_LABEL_ALIASES;
+        LabelAliases aliases = ContainerStorageHelper.CONTAINER_LABEL_ALIASES;
         try {
             List<InspectVolumeResponse> volumes = aliases.listByLabels(
                     Map.of(ContainerStorageHelper.SERVICE_LABEL, "ecs", ContainerStorageHelper.OWNER_LABEL, owner),

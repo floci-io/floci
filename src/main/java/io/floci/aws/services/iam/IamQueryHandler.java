@@ -9,6 +9,8 @@ import io.floci.aws.services.iam.IamPolicyEvaluator.SimulatedResourcePolicy;
 import io.floci.aws.services.iam.model.AccessKey;
 import io.floci.aws.services.iam.model.AccountPasswordPolicy;
 import io.floci.aws.services.iam.model.CallerContext;
+import io.floci.aws.services.iam.model.ContextProvider;
+import io.floci.aws.services.iam.model.ContextProviderKeyDefinition;
 import io.floci.aws.services.iam.model.DelegationPermission;
 import io.floci.aws.services.iam.model.DelegationRequest;
 import io.floci.aws.services.iam.model.IamGroup;
@@ -31,6 +33,7 @@ import io.floci.aws.services.iam.model.ServiceSpecificCredential;
 import io.floci.aws.services.iam.model.SigningCertificate;
 import io.floci.aws.services.iam.model.SshPublicKey;
 import io.floci.aws.services.iam.model.VirtualMfaDevice;
+import io.floci.aws.services.ssoadmin.SsoAdminService;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.enterprise.inject.Instance;
 import jakarta.inject.Inject;
@@ -109,6 +112,7 @@ public class IamQueryHandler {
     private final RequestContext requestContext;
     private final Instance<ServerCertificateReferenceProvider> serverCertificateReferenceProviders;
     private final IamCloudTrailEvents cloudTrailEvents;
+    private final SsoAdminService ssoAdminService;
     /** Signs each page's Marker, so only a marker this handler issued names an item. */
     private final SignedMarkers markers = new SignedMarkers(MARKER_MAX_LENGTH);
 
@@ -122,7 +126,8 @@ public class IamQueryHandler {
                            RegionResolver regionResolver,
                            RequestContext requestContext,
                            Instance<ServerCertificateReferenceProvider> serverCertificateReferenceProviders,
-                           IamCloudTrailEvents cloudTrailEvents) {
+                           IamCloudTrailEvents cloudTrailEvents,
+                           SsoAdminService ssoAdminService) {
         this.iamService = iamService;
         this.policyEvaluator = policyEvaluator;
         this.accountResolver = accountResolver;
@@ -135,6 +140,7 @@ public class IamQueryHandler {
         this.regionResolver = regionResolver;
         this.serverCertificateReferenceProviders = serverCertificateReferenceProviders;
         this.cloudTrailEvents = cloudTrailEvents;
+        this.ssoAdminService = ssoAdminService;
     }
 
     public Response handle(String action, MultivaluedMap<String, String> params, String authorization) {
@@ -210,6 +216,7 @@ public class IamQueryHandler {
             case "AddClientIDToOpenIDConnectProvider" -> handleAddClientIDToOpenIDConnectProvider(params);
             case "RemoveClientIDFromOpenIDConnectProvider" ->
                     handleRemoveClientIDFromOpenIDConnectProvider(params);
+            case "UpdateOpenIDConnectProvider" -> handleUpdateOpenIDConnectProvider(params);
             case "UpdateOpenIDConnectProviderThumbprint" -> handleUpdateOpenIDConnectProviderThumbprint(params);
             case "TagOpenIDConnectProvider" -> handleTagOpenIDConnectProvider(params);
             case "UntagOpenIDConnectProvider" -> handleUntagOpenIDConnectProvider(params);
@@ -801,34 +808,18 @@ public class IamQueryHandler {
     }
 
     private Response handleCreateOpenIDConnectProvider(MultivaluedMap<String, String> params) {
-        // The reference gives IdentityCenterInstanceArn as "The Amazon Resource Name (ARN) of the IAM Identity Center
-        // instance to associate with the OpenID Connect (OIDC) provider": any other ARN is a value IAM does not take,
-        // so no provider is made on it, as none is under the name of a provider it might otherwise name.
-        String identityCenterInstance = getParam(params, "IdentityCenterInstanceArn");
-        if (identityCenterInstance != null && !isIdentityCenterInstance(identityCenterInstance)) {
-            throw new AwsException("InvalidInput",
-                    "IdentityCenterInstanceArn must be the ARN of an IAM Identity Center instance.", 400);
-        }
         OpenIDConnectProvider provider = iamService.createOpenIDConnectProvider(
                 getParam(params, "Url"),
                 getMemberList(params, "ClientIDList"),
                 getMemberList(params, "ThumbprintList"),
-                extractTags(params, false));
+                extractTags(params, false),
+                extractContextProvider(params),
+                getParam(params, "IdentityCenterInstanceArn"));
         XmlBuilder xml = new XmlBuilder().elem("OpenIDConnectProviderArn", provider.getArn());
         if (!provider.getTags().isEmpty()) {
             xml.start("Tags").raw(tagsXml(provider.getTags())).end("Tags");
         }
         return Response.ok(AwsQueryResponse.envelope("CreateOpenIDConnectProvider", AwsNamespaces.IAM, xml.build())).build();
-    }
-
-    /** Whether {@code arn} is an IAM Identity Center instance's ARN, {@code arn:<partition>:sso:::instance/<id>}. */
-    private static boolean isIdentityCenterInstance(String arn) {
-        if (!AwsArnUtils.isArn(arn)) {
-            return false;
-        }
-        AwsArnUtils.Arn parsed = AwsArnUtils.parse(arn);
-        return "sso".equals(parsed.service()) && parsed.resource().startsWith("instance/")
-                && parsed.resource().length() > "instance/".length();
     }
 
     // The response carries no ARN: AWS echoes back the scheme-less Url, and the caller already
@@ -850,7 +841,61 @@ public class IamQueryHandler {
         if (!provider.getTags().isEmpty()) {
             xml.start("Tags").raw(tagsXml(provider.getTags())).end("Tags");
         }
+        ContextProvider contextProvider = provider.getContextProvider();
+        if (contextProvider != null) {
+            xml.start("ContextProvider");
+            List<ContextProviderKeyDefinition> keyDefinitions = contextProvider.getKeyDefinitionList();
+            if (keyDefinitions != null && !keyDefinitions.isEmpty()) {
+                xml.start("KeyDefinitionList");
+                for (ContextProviderKeyDefinition definition : keyDefinitions) {
+                    xml.start("member")
+                            .elem("SourceKey", definition.getSourceKey())
+                            .elem("TargetKey", definition.getTargetKey())
+                            .end("member");
+                }
+                xml.end("KeyDefinitionList");
+            }
+            xml.elem("SubjectSourceKey", contextProvider.getSubjectSourceKey())
+                    .elem("SubjectTypeValue", contextProvider.getSubjectTypeValue())
+                    .elem("SubjectTypeSourceKey", contextProvider.getSubjectTypeSourceKey())
+                    .end("ContextProvider");
+        }
+        String identityCenterInstanceArn = provider.getIdentityCenterInstanceArn();
+        if (identityCenterInstanceArn != null) {
+            xml.elem("IdentityCenterInstanceArn", identityCenterInstanceArn);
+            ssoAdminService.resolveIdentityStoreArn(regionResolver.getAccountId(), identityCenterInstanceArn)
+                    .ifPresent(identityStoreArn -> xml.elem("IdentityStoreArn", identityStoreArn));
+        }
         return Response.ok(AwsQueryResponse.envelope("GetOpenIDConnectProvider", AwsNamespaces.IAM, xml.build())).build();
+    }
+
+    private Response handleUpdateOpenIDConnectProvider(MultivaluedMap<String, String> params) {
+        iamService.updateOpenIDConnectProvider(
+                getParam(params, "OpenIDConnectProviderArn"),
+                extractContextProvider(params),
+                getParam(params, "IdentityCenterInstanceArn"),
+                getBooleanParam(params, "RemoveContextProvider", false),
+                getBooleanParam(params, "RemoveIdentityCenterInstance", false));
+        return Response.ok(AwsQueryResponse.envelopeNoResult(
+                "UpdateOpenIDConnectProvider", AwsNamespaces.IAM)).build();
+    }
+
+    private ContextProvider extractContextProvider(MultivaluedMap<String, String> params) {
+        boolean present = params.keySet().stream().anyMatch(key -> key.startsWith("ContextProvider."));
+        if (!present) {
+            return null;
+        }
+        String subjectSourceKey = getParam(params, "ContextProvider.SubjectSourceKey");
+        String subjectTypeValue = getParam(params, "ContextProvider.SubjectTypeValue");
+        String subjectTypeSourceKey = getParam(params, "ContextProvider.SubjectTypeSourceKey");
+        List<ContextProviderKeyDefinition> keyDefinitions = new ArrayList<>();
+        for (AwsQueryLists.IndexedMember member
+                : AwsQueryLists.members(params, "ContextProvider.KeyDefinitionList", null)) {
+            String sourceKey = getParam(params, member.prefix() + ".SourceKey");
+            String targetKey = getParam(params, member.prefix() + ".TargetKey");
+            keyDefinitions.add(new ContextProviderKeyDefinition(sourceKey, targetKey));
+        }
+        return new ContextProvider(subjectSourceKey, subjectTypeValue, subjectTypeSourceKey, keyDefinitions);
     }
 
     private Response handleDeleteOpenIDConnectProvider(MultivaluedMap<String, String> params) {
@@ -1601,10 +1646,20 @@ public class IamQueryHandler {
 
     private Response handleListEntitiesForPolicy(MultivaluedMap<String, String> params) {
         IamService.PolicyEntities entities = iamService.listEntitiesForPolicy(getParam(params, "PolicyArn"));
-        // The three lists page as one, in the paginator's order: groups, users, roles.
-        List<Listed> items = new ArrayList<>(Listed.of(0, entities.groups(), IamGroup::getGroupName));
-        items.addAll(Listed.of(1, entities.users(), IamUser::getUserName));
-        items.addAll(Listed.of(2, entities.roles(), IamRole::getRoleName));
+        String entityFilter = getParam(params, "EntityFilter");
+        // The three lists page as one, in the paginator's order: groups, users, roles. An
+        // EntityFilter keeps the one list it names, so the other two are not read into the page;
+        // the two policy kinds the enum also holds name no list, and answer with no entity.
+        List<Listed> items = new ArrayList<>();
+        if (entityFilter == null || "Group".equals(entityFilter)) {
+            items.addAll(Listed.of(0, entities.groups(), IamGroup::getGroupName));
+        }
+        if (entityFilter == null || "User".equals(entityFilter)) {
+            items.addAll(Listed.of(1, entities.users(), IamUser::getUserName));
+        }
+        if (entityFilter == null || "Role".equals(entityFilter)) {
+            items.addAll(Listed.of(2, entities.roles(), IamRole::getRoleName));
+        }
         return pagedLists("ListEntitiesForPolicy", items, params, (xml, listed) -> {
             XmlBuilder member = switch (listed.item()) {
                 case IamGroup group -> new XmlBuilder().elem("GroupName", group.getGroupName())
@@ -1721,14 +1776,35 @@ public class IamQueryHandler {
         return Response.ok(AwsQueryResponse.envelope("GetCredentialReport", AwsNamespaces.IAM, result)).build();
     }
 
-    // Filter is not honored: every user, group, role and relevant policy is listed. MaxItems and
-    // Marker page the four lists as one, in the paginator's order.
+    /**
+     * {@code Filter} names the entity types to answer with, and only those lists come back, so a
+     * request for {@code Role} carries roles alone. Policies are one list of both kinds, so
+     * {@code LocalManagedPolicy} and {@code AWSManagedPolicy} split it by ARN instead of each
+     * naming a list of its own. An absent {@code Filter} is every type, and a type the filter
+     * leaves out contributes nothing to the page, which is what MaxItems and Marker then count
+     * over: a filtered call pages the entities it asked for, in the paginator's order.
+     */
     private Response handleGetAccountAuthorizationDetails(MultivaluedMap<String, String> params) {
         IamService.AccountAuthorizationDetails details = iamService.getAccountAuthorizationDetails();
-        List<Listed> items = new ArrayList<>(Listed.of(0, details.users(), IamUser::getUserName));
-        items.addAll(Listed.of(1, details.groups(), IamGroup::getGroupName));
-        items.addAll(Listed.of(2, details.roles(), IamRole::getRoleName));
-        items.addAll(Listed.of(3, details.policies(), IamPolicy::getArn));
+        Set<String> filter = new HashSet<>(getMemberList(params, "Filter"));
+        boolean every = filter.isEmpty();
+        List<Listed> items = new ArrayList<>();
+        if (every || filter.contains("User")) {
+            items.addAll(Listed.of(0, details.users(), IamUser::getUserName));
+        }
+        if (every || filter.contains("Group")) {
+            items.addAll(Listed.of(1, details.groups(), IamGroup::getGroupName));
+        }
+        if (every || filter.contains("Role")) {
+            items.addAll(Listed.of(2, details.roles(), IamRole::getRoleName));
+        }
+        if (every || filter.contains("LocalManagedPolicy") || filter.contains("AWSManagedPolicy")) {
+            List<IamPolicy> policies = details.policies().stream()
+                    .filter(policy -> every || filter.contains(AwsManagedPolicies
+                            .isManagedPolicyArn(policy.getArn()) ? "AWSManagedPolicy" : "LocalManagedPolicy"))
+                    .toList();
+            items.addAll(Listed.of(3, policies, IamPolicy::getArn));
+        }
         return pagedLists("GetAccountAuthorizationDetails", items, params, (xml, listed) -> {
             String member = switch (listed.item()) {
                 case IamUser user -> userDetailXml(user);

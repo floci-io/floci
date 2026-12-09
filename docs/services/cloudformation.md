@@ -86,6 +86,15 @@ request naming its stack by no `StackName` (a change set by its ARN alone, `Desc
 `stackset-target` and `type` resources the reference also lists for the stack instance and stack set update calls are
 not checked: no member of those requests gives them.
 
+A request is also checked with the condition keys it names by their own names, from the generated request condition
+keys: `cloudformation:ResourceTypes` holds each resource type `CreateStack`, `UpdateStack` and `CreateChangeSet` list
+in `ResourceTypes`, so a policy can allow only some types (`ForAllValues:StringLike`) or deny any of them
+(`ForAnyValue:StringLike`); a request listing none carries no value for it. The stack is held to the same list: a
+template resource of a type `ResourceTypes` leaves out fails the stack when its change set executes, before anything
+is provisioned (`ROLLBACK_COMPLETE` for a create, `UPDATE_ROLLBACK_COMPLETE` for an update), as AWS fails a stack
+whose list does not include a resource it creates or updates. A name ending in `::*` covers every type under it
+(`AWS::*`, `AWS::EC2::*`, `Custom::*`); a resource whose condition is false needs no naming.
+
 ## StackSets compatibility
 
 StackSets support both `SELF_MANAGED` and the Cloud Launchpad `SERVICE_MANAGED` workflow. `ActivateOrganizationsAccess` requires an Organizations management account with all features enabled and enables trusted access for `stacksets.cloudformation.amazonaws.com`. Service-managed organizational-unit deployment targets are resolved from the caller's actual Organizations state rather than converted into synthetic account IDs. Targeting an OU includes eligible accounts directly in that OU and in all descendant OUs, while excluding the organization management account, matching AWS StackSets targeting semantics. `DescribeStackSet` returns the stack set's ARN as `StackSetARN`, its `Tags` and, for a service-managed stack set, the root and OU ids its instances were created for as `OrganizationalUnitIds`.
@@ -97,6 +106,14 @@ A template can declare `AWS::CloudFormation::StackSet` with required `StackSetNa
 `CreateStackInstances` and `UpdateStackSet` execute the backing CloudFormation stacks in each target account. A failed resource can therefore drive the backing stack through rollback and leave the stack instance `INOPERABLE` with detailed status `FAILED`; the StackSet operation is reported as `FAILED` instead of being forced to success.
 
 Operation IDs are recorded and validated. Duplicate IDs return `OperationIdAlreadyExistsException`, missing stack sets return `StackSetNotFoundException`, and missing operation IDs return `OperationNotFoundException`. Invalid targets and request shapes use the CloudFormation query-protocol validation errors. Operations complete locally, so `OperationInProgressException` is only reachable when local operation state actually overlaps; Floci does not inject concurrency failures solely to exercise an error code.
+
+## CloudWatch Logs log groups
+
+`AWS::Logs::LogGroup` creates the group with its `LogGroupClass` (`STANDARD`, `INFREQUENT_ACCESS` or
+`DELIVERY`); an omitted or `AWS::NoValue` class is `STANDARD`, and any other value, a blank included,
+fails resource creation. The class cannot be updated: an update that keeps the group's name but asks
+for another class fails before the retention or tags change, and the stack rolls back. A rename
+creates the new group with the class the template declares.
 
 ## CloudWatch Logs log streams
 
@@ -246,7 +263,7 @@ cross-resource references.
 | Cloud Map | `HttpNamespace`, `PrivateDnsNamespace`, `PublicDnsNamespace`, `Service` |
 | API Gateway (v1) | `RestApi`, `Resource`, `Authorizer` (created with `Name`, `Type`, `AuthorizerUri`, `IdentitySource`, `AuthorizerResultTtlInSeconds` and `ProviderARNs`; updated in place for those, keeping the id; a template that drops `AuthorizerResultTtlInSeconds`, `IdentitySource` or `ProviderARNs` restores the TTL of 300 and clears the identity source and the pools, a dropped `AuthorizerUri` keeps the current one, and dropping `IdentitySource` from a `TOKEN` or `COGNITO_USER_POOLS` authorizer fails the resource, as AWS requires it there; a change to `RestApiId` replaces the authorizer, as the registry marks it create-only, and deletes the old one once the update commits; `AuthorizerCredentials`, `AuthType` and `IdentityValidationExpression` are not stored), `Method`, `Model`, `RequestValidator`, `Deployment`, `Stage` (created with `RestApiId`, `StageName`, `DeploymentId`, `Description`, `AccessLogSetting` and `MethodSettings`; updated in place for those settings, keeping stage variables and other methods; method fields removed from a retained entry return to their defaults, and rollback restores the method fields changed by the stack; a template that drops `Description` clears it, and a dropped `DeploymentId` keeps the current one; dropping a previously declared access log member clears it, even if an older deployment ignored it, while members never declared in either template are kept; rollback restores changed log members by API and stage name, including a stage recreated at the same address; stack log writes and undo treat an empty access log object as absent, without changing direct patches or scalar-only updates; settings are stored but do not deliver logs; a change to `RestApiId` or `StageName` replaces the stage, as the registry marks them create-only, and deletes the old one once the update commits unless `UpdateReplacePolicy: Retain` keeps it, a name already taken on the API fails the update; `CacheClusterEnabled`, `CacheClusterSize`, `CanarySetting`, `ClientCertificateId`, `DocumentationVersion`, `Tags`, `TracingEnabled` and `Variables` are accepted and not stored), `Account`, `DomainName`, `BasePathMapping`, `GatewayResponse`, `ApiKey`, `UsagePlan`, `UsagePlanKey` |
 | API Gateway v2 | `Api`, `Authorizer`, `Route`, `Integration`, `Stage`, `Deployment`, `DomainName`, `ApiMapping`, `VpcLink` |
-| AppSync | `GraphQLApi`, `GraphQLSchema`, `DataSource`, `FunctionConfiguration`, `Resolver`, `ApiKey`. `Ref` on `GraphQLApi` and `ApiKey` returns the id where AWS returns the ARN. See [AppSync](appsync.md#cloudformation) for `Ref` and `Fn::GetAtt` compared with AWS. |
+| AppSync | `GraphQLApi`, `GraphQLSchema`, `DataSource`, `FunctionConfiguration`, `Resolver`, `ApiKey`. `Ref` on `GraphQLApi` and `ApiKey` returns the ARN, as on AWS. See [AppSync](appsync.md#cloudformation) for `Ref` and `Fn::GetAtt` compared with AWS. |
 | AppConfig | `Application`, `Environment` (`Tags` and `DeletionProtectionCheck` are accepted and not stored), `ConfigurationProfile` (`Tags`, `KmsKeyIdentifier`, `RetrievalRoleArn`, `Validators` and `DeletionProtectionCheck` are accepted and not stored), `DeploymentStrategy` (`Tags` are accepted and not stored; `ReplicateTo: SSM_DOCUMENT` writes no SSM document). `Ref` returns the AppConfig ID of each. See [AppConfig](appconfig.md#cloudformation) for updates and replacement. |
 | Step Functions | `StateMachine` |
 | CodePipeline | `Pipeline`, `CustomActionType`, `Webhook` |
@@ -257,7 +274,7 @@ cross-resource references.
 | Verified Permissions | `PolicyStore`, `PolicyTemplate`, `Policy` |
 | ACM | `Certificate` |
 | EventBridge | `Rule`, `EventBus`, `EventBusPolicy`, `ApiDestination`, `Archive` (`KmsKeyIdentifier` is ignored), `Connection` (Ref returns the connection name; an update changes the supplied properties in place and a dropped `KmsKeyIdentifier` or `InvocationConnectivityParameters` is cleared, a dropped `Description` stays as it is and an empty one clears it, while renaming it or dropping `AuthorizationType` or `AuthParameters` is refused; `KmsKeyIdentifier` and `InvocationConnectivityParameters` are stored and not applied) |
-| EventBridge V2 | `EventBus`, `Subscriber` (delivers only to Amazon SQS queues; `Transformer` RAW or WITH_METADATA; a target parameter takes a literal or a `$events` path) |
+| EventBridge V2 | `EventBus`, `Subscriber` (delivers only to Amazon SQS queues, Amazon SNS topics and AWS Lambda functions) |
 | EventBridge Scheduler | `Schedule`, `ScheduleGroup` |
 | Transfer Family | `Server` (management plane only; Ref returns the server ARN; Arn, ServerId and State attributes supported; AS2 managed egress IPs are not modeled; Domain replacement and IdentityProviderType changes are not supported), `User` (management plane only; Ref returns the user ARN; Arn attribute supported; Policy and PosixProfile are not supported; a ServerId or UserName change replaces the user) |
 | Backup | `BackupVault` |
@@ -274,7 +291,7 @@ cross-resource references.
 | Config | `ConfigRule` |
 | Amazon Bedrock | `ApplicationInferenceProfile` (Ref returns the profile id; InferenceProfileArn and InferenceProfileId are available through GetAtt) |
 | Bedrock AgentCore | `Runtime` (Ref returns the AgentRuntimeId; CapacityProviderConfiguration, FilesystemConfigurations, LifecycleConfiguration, PlatformVersion and RequestHeaderConfiguration are accepted and not stored), `RuntimeEndpoint` (Ref returns the endpoint ARN), `Memory` (Ref returns the memory ARN; MemoryStrategies, IndexedKeys, NamespaceKeys and StreamDeliveryResources are accepted and not stored) |
-| CloudFormation | `CustomResource`, `Custom::DynamoDBReplica` (applied natively against DynamoDB, not via a provider Lambda), `StackSet`, `Stack` (nested stacks), `Custom::*` (Lambda-backed) |
+| CloudFormation | `CustomResource`, `Custom::DynamoDBReplica` (applied natively against DynamoDB, not via a provider Lambda), `StackSet`, `WaitCondition` (waits for its `Handle`'s signals, `Count` and `Timeout`; `Data` is available through GetAtt; without a `Handle` it completes at once, as Floci has no `SignalResource`), `WaitConditionHandle` (Ref returns the URL Floci serves for signals, which a container Floci launches can reach), `Stack` (nested stacks), `Custom::*` (Lambda-backed) |
 | CloudTrail | `Trail` |
 | CDK | `CDK::Metadata` (accepted; no-op) |
 <!-- floci:cfn-types:end -->
@@ -293,6 +310,30 @@ Set `floci.services.cloudformation.allow-stub-unsupported-resource-types` to `fa
 (`FLOCI_SERVICES_CLOUDFORMATION_ALLOW_STUB_UNSUPPORTED_RESOURCE_TYPES=false`) to fail such a
 resource instead: it reaches `CREATE_FAILED` and the stack rolls back. Use it in a pipeline that
 must not pass over a resource it never got.
+
+## Properties Floci does not apply
+
+A supported resource type can accept a property and not apply it, where AWS would: an
+`AWS::S3::Bucket`'s `AccelerateConfiguration`, an `AWS::Lambda::Function`'s `KmsKeyArn`. The stack
+still reaches `CREATE_COMPLETE`, so each resource that sets one is logged at `WARN` and carries a
+resource status reason naming them, which `DescribeStackEvents` returns on its `CREATE_COMPLETE` or
+`UPDATE_COMPLETE` event:
+
+```
+Floci does not apply these properties of AWS::S3::Bucket: AccelerateConfiguration, LoggingConfiguration. They were accepted and have no effect.
+```
+
+The properties are the ones listed in `src/main/resources/cloudformation/writable-property-gaps.tsv`
+(see [Properties and `AWS::NoValue`](#properties-and-awsnovalue)), except those it records as rejected
+with a ValidationError, which already fail the resource with an error of their own. A property given
+as `AWS::NoValue` is not set, so it is not named.
+
+Set `floci.services.cloudformation.allow-ignored-properties` to `false`
+(`FLOCI_SERVICES_CLOUDFORMATION_ALLOW_IGNORED_PROPERTIES=false`) to fail such a resource instead,
+before anything is created for it: it reaches `CREATE_FAILED` with the first sentence above as its
+reason, and the stack rolls back. Use it in a pipeline that must not pass over a setting that had no
+effect. Both apply to stacks; Cloud Control's `CreateResource` provisions the resource without naming
+or refusing them.
 
 ## SES Email Identities
 
@@ -809,6 +850,21 @@ host source paths use the same allowlist check as `RegisterTaskDefinition`. Dock
 File Server and S3 Files volume settings survive the describe round trip but have no local mount
 backend. EFS uses a local named volume rather than a real NFS data plane.
 
+## Resource model validation
+
+For `AWS::CloudWatch::OTelEnrichment`, `AWS::CloudWatch::ResourceMetricsConfiguration`,
+`AWS::ObservabilityAdmin::TelemetryEnrichment`, `AWS::Events::Connection`,
+`AWS::SES::ConfigurationSetEventDestination` and the EMR, EMR on EKS and EMR Serverless types, the
+resource schema's model validation runs before anything is created or changed, as the resource
+handler's does on AWS, and fails with `InvalidRequest`. It checks the members the schema requires,
+a string's length and pattern, and a list's size and, where the schema asks for it, that no two of
+its items are the same, in the schema validator's words:
+`Model validation failed (#/MetricSelections: expected maximum item count: 1, found: 2)`,
+`expected minimum item count: 1, found: 0` and `array items are not unique`. Items are compared once
+intrinsic functions are resolved. Several violations are counted where their paths meet, a list's
+own ahead of its items'. `AWS::ECS::TaskDefinition` checks no list constraint, as described
+[above](#ecs-task-definitions).
+
 ## Account-Aware Provisioning
 
 Resources provisioned by `CreateStack` / `UpdateStack` land in the **caller's account** namespace
@@ -909,7 +965,9 @@ A property, object member or list item given as `!Ref AWS::NoValue`, directly or
 nested stacks and custom resources included, so it behaves as if the template left it out.
 
 A resource type can accept a writable property from the registry schema and never read it. Those
-properties are listed with the reason in `src/test/resources/cloudformation/writable-property-gaps.tsv`.
+properties are listed with the reason in `src/main/resources/cloudformation/writable-property-gaps.tsv`,
+which Floci also reads to name them in a stack's events (see
+[Properties Floci does not apply](#properties-floci-does-not-apply)).
 `CfnSchemaCoverageTest` runs in CI against `src/test/resources/cloudformation/schema-surface.tsv`, the
 read-only attributes and writable properties of each supported type's registry schema. It fails when a
 writable property is neither read nor listed, and when a listed property has started to be read, so
@@ -1199,6 +1257,53 @@ module for inline `ZipFile` code follows that URL's scheme and port and does not
 this callback. The HTTPS/443 requirement applies to handlers with the hard-coded behavior above,
 not to every custom-resource handler.
 
+## Wait Conditions
+
+The physical id of an `AWS::CloudFormation::WaitConditionHandle`, and so its `Ref`, is the URL a
+signal is sent to. AWS presigns an Amazon S3 URL; Floci serves
+`http://<container-reachable-host>:<port>/_floci/cfn-waitcondition/<token>` itself, on the same base URL as a
+custom resource's `ResponseURL`, over https when TLS is on and the certificate names the host. With
+the embedded DNS server the host is `FLOCI_HOSTNAME` or `localhost.floci.io`, which also resolves to
+`127.0.0.1` on the host, so the user data of an EC2 instance and a script on the host can both reach
+it. A signal is the JSON the User Guide documents, sent with `PUT` and an empty or no `Content-Type`:
+
+```bash
+curl -X PUT -H 'Content-Type:' \
+  --data-binary '{"Status":"SUCCESS","UniqueId":"setup","Data":"done","Reason":"configured"}' \
+  "$HANDLE_URL"
+```
+
+An `AWS::CloudFormation::WaitCondition` whose `Handle` names that URL stays `CREATE_IN_PROGRESS`
+until the handle has `Count` success signals (1 by default), a failure signal, or `Timeout` seconds
+pass (at most 43200). A signal that repeats a `UniqueId` is a retransmission and counts once, and one
+without a `UniqueId`, or whose `Status` is neither `SUCCESS` nor `FAILURE`, counts for nothing. A
+handle keeps every signal from the moment it is created, so one sent before the wait condition starts
+counts. Floci stores the handles and their signals with the stacks, so under persistent storage a
+handle's URL goes on receiving signals after a restart. The resource fails with the reason AWS
+reports, and the stack rolls back:
+
+- `WaitCondition received failed message: '<Reason>' for uniqueId: <UniqueId>`
+- `WaitCondition timed out. Received 0 conditions when expecting 1`
+
+`Fn::GetAtt Data` returns the counted signals as a JSON object of `UniqueId` to `Data`, for example
+`{"setup":"done"}`, and works in an output. `Ref` returns the stack's ARN followed by the handle's
+logical id, `arn:aws:cloudformation:<region>:<account>:stack/<name>/<id>/<Handle>`, as on AWS.
+
+Floci creates a stack's resources one at a time. A wait condition starts only once no other resource
+is ready to create, so a resource that sends the signal is created first even without a `DependsOn`
+between them, as when AWS creates them side by side. Of two wait conditions ready at once, one whose
+handle is named by a resource still to be created, a signaller waiting on the other wait condition,
+waits second. A waiting stack does not hold back other stacks' operations. `DeleteStack` during the
+wait, of the stack or of a stack it is nested in, ends it with `Resource creation cancelled` and then
+deletes the stack.
+
+A stack update waits again only when the wait condition's `Handle` names a new handle, which is
+what AWS asks for each time; it waits on that handle and replaces `Data`. If a later resource then
+fails, the rollback puts the old handle and its `Data` back. Any other change keeps the wait
+condition and its `Data`, as AWS supports no update to it. A wait condition without a
+`Handle` is the form a `CreationPolicy` governs, released by `SignalResource`. Floci has no
+`SignalResource`, so it completes at once and its status reason says so.
+
 ## Nested stack tags
 
 Stack-level tags passed to `CreateStack` or `UpdateStack` are applied to nested stacks as well as
@@ -1440,6 +1545,7 @@ provisioning outcomes rather than always returning `SUCCEEDED`.
 |---|---|---|
 | `FLOCI_SERVICES_CLOUDFORMATION_ENABLED` | `true` | Enable or disable the service |
 | `FLOCI_SERVICES_CLOUDFORMATION_DELETED_STACK_RETENTION_SECONDS` | `30` | How long a deleted stack stays describable by its stack id and listed as `DELETE_COMPLETE` (see [Deleted Stacks](#deleted-stacks)) |
+| `FLOCI_SERVICES_CLOUDFORMATION_ALLOW_IGNORED_PROPERTIES` | `true` | Create a resource that sets a property Floci does not apply, naming it in the resource's status reason; `false` fails the resource instead (see [Properties Floci does not apply](#properties-floci-does-not-apply)) |
 
 ## Examples
 

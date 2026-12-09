@@ -39,6 +39,7 @@ import io.floci.aws.services.ec2.model.InstanceState;
 import io.floci.aws.services.ec2.model.SecurityGroup;
 import io.floci.aws.services.ec2.net.VpcNetworkManager;
 import io.floci.aws.services.ec2.portforward.Ec2PortForwardManager;
+import io.floci.core.docker.LabelAliases;
 import jakarta.annotation.PreDestroy;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
@@ -147,7 +148,7 @@ public class Ec2ContainerManager {
      * Containers created before this label existed carry no owner and are therefore never swept.
      */
     static final String LABEL_OWNER = ContainerStorageHelper.OWNER_LABEL;
-    private static final ContainerStorageHelper.LabelAliases ALIASES = ContainerStorageHelper.CONTAINER_LABEL_ALIASES;
+    private static final LabelAliases ALIASES = ContainerStorageHelper.CONTAINER_LABEL_ALIASES;
 
     /**
      * Identity of the Floci deployment that owns a container, for scoping the startup sweep.
@@ -325,6 +326,12 @@ public class Ec2ContainerManager {
                 instance.getVpcId(), eni.getNetworkInterfaceId(), logical, eni.getIpv6Addresses(), address,
                 namespace.transportIpv6Address(), instance.getSecurityGroups().stream()
                         .map(GroupIdentifier::getGroupId).collect(Collectors.toSet()), groups), helperId, prefixLists);
+    }
+
+    /** The instance whose container IMDS knows at {@code address}, any of its Docker attachments' addresses. */
+    Optional<Instance> instanceRegisteredAt(String address) {
+        return metadataServer == null || address == null ? Optional.empty()
+                : metadataServer.registeredContainer(address);
     }
 
     @Inject
@@ -1018,6 +1025,10 @@ public class Ec2ContainerManager {
 
         /** The instance stopped (its state stored), so it no longer runs in its namespace. */
         void namespaceGone(Instance instance);
+
+        /** The instance's container is about to restart (a reboot): its namespace goes, and a new one comes up. */
+        default void namespaceRestarting(Instance instance) {
+        }
     }
 
     void setNamespaceListener(NamespaceListener namespaceListener) {
@@ -1033,6 +1044,18 @@ public class Ec2ContainerManager {
             listener.namespaceReady(instance, mayHoldRoutes);
         } catch (Exception e) {
             LOG.warnv("Error preparing the network of EC2 instance {0}: {1}", instance.getInstanceId(), e.getMessage());
+        }
+    }
+
+    private void networkRestarting(Instance instance) {
+        NamespaceListener listener = namespaceListener;
+        if (listener == null) {
+            return;
+        }
+        try {
+            listener.namespaceRestarting(instance);
+        } catch (Exception e) {
+            LOG.warnv("Error releasing the network of EC2 instance {0}: {1}", instance.getInstanceId(), e.getMessage());
         }
     }
 
@@ -2176,6 +2199,7 @@ public class Ec2ContainerManager {
         // never sees the next reboot's restart.
         submitLifecycleOperation(containerId, () -> {
             flociStoppedContainers.add(containerId);
+            networkRestarting(instance);
             try {
                 dockerClient.restartContainerCmd(containerId).exec();
                 LOG.infov("Rebooted EC2 container {0}", containerId);

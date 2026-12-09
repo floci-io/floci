@@ -44,6 +44,8 @@ public class DbCluster {
     // Null on a cluster stored before it was kept; the response then leaves it out.
     private String databaseInsightsMode;
     private String availabilityZone;
+    // Empty on a cluster stored before the list was kept; the response then derives the default.
+    private List<String> availabilityZones = new ArrayList<>();
     private boolean multiAz;
     private Map<String, String> subnetAvailabilityZones = new LinkedHashMap<>();
     private String dbClusterResourceId;
@@ -170,6 +172,11 @@ public class DbCluster {
 
     public String getAvailabilityZone() { return availabilityZone; }
     public void setAvailabilityZone(String availabilityZone) { this.availabilityZone = availabilityZone; }
+
+    public List<String> getAvailabilityZones() { return availabilityZones; }
+    public void setAvailabilityZones(List<String> availabilityZones) {
+        this.availabilityZones = availabilityZones != null ? new ArrayList<>(availabilityZones) : new ArrayList<>();
+    }
 
     public boolean isMultiAz() { return multiAz; }
     public void setMultiAz(boolean multiAz) { this.multiAz = multiAz; }

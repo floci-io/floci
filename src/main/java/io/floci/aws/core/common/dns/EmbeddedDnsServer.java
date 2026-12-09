@@ -438,7 +438,7 @@ public class EmbeddedDnsServer {
      * than one question, a class other than IN, or a non-standard opcode or flag.
      */
     QueryPlan planQuery(String name, String clientAddress, String myIp, int type, boolean standardQuery) {
-        ClientOrigin clientOrigin = originForClient(clientAddress);
+        ClientVpcs.Origin clientOrigin = originForClient(clientAddress);
         if (clientOrigin.conflicting()) {
             return QueryPlan.answering(DnsAnswer.refused());
         }
@@ -505,40 +505,8 @@ public class EmbeddedDnsServer {
         return Optional.ofNullable(best);
     }
 
-    private record ClientOrigin(DnsClientVpcSource.ClientVpc vpc, boolean conflicting) {
-    }
-
-    private ClientOrigin originForClient(String clientAddress) {
-        if (clientVpcSources == null || clientAddress == null || clientAddress.isBlank()) {
-            return new ClientOrigin(null, false);
-        }
-        DnsClientVpcSource.ClientVpc result = null;
-        for (DnsClientVpcSource source : clientVpcSources) {
-            try {
-                Optional<DnsClientVpcSource.ClientVpc> clientVpc =
-                        source.vpcForClient(clientAddress.trim());
-                if (clientVpc != null && clientVpc.isPresent() && isUsableOrigin(clientVpc.orElseThrow())) {
-                    DnsClientVpcSource.ClientVpc found = clientVpc.orElseThrow();
-                    if (result != null && !result.equals(found)) {
-                        return new ClientOrigin(null, true);
-                    }
-                    result = found;
-                }
-            } catch (Exception e) {
-                LOG.debugv("DNS client VPC source {0} failed for {1}: {2}",
-                        source.getClass().getSimpleName(), clientAddress, e.getMessage());
-            }
-        }
-        return new ClientOrigin(result, false);
-    }
-
-    private static boolean isUsableOrigin(DnsClientVpcSource.ClientVpc clientVpc) {
-        return isPresent(clientVpc.accountId()) && isPresent(clientVpc.region())
-                && isPresent(clientVpc.vpcId());
-    }
-
-    private static boolean isPresent(String value) {
-        return value != null && !value.isBlank();
+    private ClientVpcs.Origin originForClient(String clientAddress) {
+        return ClientVpcs.origin(clientVpcSources, clientAddress);
     }
 
     /**

@@ -2,6 +2,7 @@ package io.floci.aws.config;
 
 import io.floci.aws.config.TlsProxyServer.ServerNameTarget;
 import io.floci.aws.testing.ParallelLocks;
+import io.floci.aws.testing.TcpListenerProbe;
 import io.floci.aws.testutil.FreePorts;
 import io.vertx.core.Context;
 import io.vertx.core.Vertx;
@@ -12,7 +13,6 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
 import org.junit.jupiter.api.parallel.ResourceLock;
 
-import java.io.IOException;
 import java.net.Inet4Address;
 import java.net.InetAddress;
 import java.net.InetSocketAddress;
@@ -30,6 +30,7 @@ import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 
+import static org.awaitility.Awaitility.await;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
@@ -121,7 +122,7 @@ class TlsProxyServerTest {
         proxy = new TlsProxyServer(vertx, configWith(true, publicPort, 0), "127.0.0.1", 4510, 4511);
 
         awaitListening(publicPort);
-        assertFalse(accepts(external, publicPort),
+        assertFalse(TcpListenerProbe.accepts(new InetSocketAddress(external, publicPort)),
                 "a proxy configured for 127.0.0.1 must not be reachable on " + external.getHostAddress());
     }
 
@@ -454,25 +455,12 @@ class TlsProxyServerTest {
         }
     }
 
-    private void awaitListening(int port) throws Exception {
-        long deadline = System.currentTimeMillis() + 10_000;
-        while (System.currentTimeMillis() < deadline) {
-            try (Socket s = new Socket("127.0.0.1", port)) {
-                return;
-            } catch (IOException e) {
-                Thread.sleep(50);
-            }
-        }
-        fail("port " + port + " not listening within timeout");
-    }
-
-    private static boolean accepts(InetAddress address, int port) {
-        try (Socket s = new Socket()) {
-            s.connect(new InetSocketAddress(address, port), 1000);
-            return true;
-        } catch (IOException e) {
-            return false;
-        }
+    private void awaitListening(int port) {
+        InetSocketAddress listener = new InetSocketAddress("127.0.0.1", port);
+        await("TLS proxy on 127.0.0.1:" + port)
+                .pollInterval(50, TimeUnit.MILLISECONDS)
+                .atMost(10, TimeUnit.SECONDS)
+                .until(() -> TcpListenerProbe.accepts(listener));
     }
 
     private static InetAddress nonLoopbackIpv4() throws SocketException {

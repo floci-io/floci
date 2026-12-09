@@ -8,6 +8,7 @@ import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
 
 import java.io.IOException;
+import java.util.List;
 import java.util.concurrent.ConcurrentHashMap;
 
 /**
@@ -64,6 +65,15 @@ public class ElastiCacheProxyManager implements ShutdownHook {
         if (proxy != null) {
             proxy.dropUnencryptedConnections();
         }
+    }
+
+    /**
+     * The credentials that sign a connection to the backend of {@code proxyKey}'s proxy in as its administrator, once
+     * the proxy has turned the backend's default user off; empty before that, and without a proxy.
+     */
+    public List<String> backendAdministrator(String proxyKey) {
+        ElastiCacheAuthProxy proxy = proxies.get(proxyKey);
+        return proxy == null ? List.of() : proxy.backendAdministrator();
     }
 
     /** Applies a changed access string of {@code username} to the open sessions of the group's proxy. */

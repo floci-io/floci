@@ -27,8 +27,12 @@ public interface PassedRoleLookup {
         return List.of();
     }
 
-    /** The permission model of the StackSet named {@code stackSetName}; empty when there is none. */
-    default Optional<String> stackSetPermissionModel(String stackSetName) {
+    /**
+     * What the member {@code member} of the resource a request for {@code operation} names {@code resource} holds in
+     * {@code region}, as a Service Catalog constraint holds its type and a StackSet its permission model; empty when
+     * there is no such resource of the service's, or it holds nothing there.
+     */
+    default Optional<String> held(String operation, String resource, String member, String region) {
         return Optional.empty();
     }
 
@@ -60,11 +64,6 @@ public interface PassedRoleLookup {
      */
     default Optional<String> instanceRefreshInstanceProfile(String groupName, String templateId, String templateName,
                                                             String version, String region) {
-        return Optional.empty();
-    }
-
-    /** The type of the Service Catalog constraint {@code constraintId}; empty when there is none. */
-    default Optional<String> serviceCatalogConstraintType(String constraintId) {
         return Optional.empty();
     }
 

@@ -63,6 +63,7 @@ import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.function.Supplier;
 import java.util.stream.Stream;
 import java.util.zip.ZipEntry;
 import java.util.zip.ZipInputStream;
@@ -243,6 +244,9 @@ public class CodeBuildRunner implements ContainerTeardown, VpcDependencyProvider
 
             String logGroup = "/aws/codebuild/" + project.getName();
             String logStream = logStreamer.generateLogStreamName(buildId.replace(":", "/"));
+            // The build runs on a thread of its own after StartBuild returned, where no request names an account, so
+            // its log group and stream are put in the project's account explicitly rather than the default one.
+            String accountId = accountOf(project);
 
             String image = build.getEnvironment() != null && build.getEnvironment().getImage() != null
                     ? build.getEnvironment().getImage()
@@ -256,7 +260,7 @@ public class CodeBuildRunner implements ContainerTeardown, VpcDependencyProvider
             Map<String, Object> logsMap = new HashMap<>();
             logsMap.put("groupName", logGroup);
             logsMap.put("streamName", logStream);
-            logsMap.put("cloudWatchLogsArn", AwsArnUtils.Arn.of("logs", region, regionResolver.getAccountId(), "log-group:" + logGroup + ":log-stream:" + logStream).toString());
+            logsMap.put("cloudWatchLogsArn", AwsArnUtils.Arn.of("logs", region, accountId, "log-group:" + logGroup + ":log-stream:" + logStream).toString());
             build.setLogs(logsMap);
 
             List<String> envList = buildEnvList(region, build, project, buildspec, logStream, credentials.env());
@@ -286,7 +290,13 @@ public class CodeBuildRunner implements ContainerTeardown, VpcDependencyProvider
             runningContainers.put(executionId, containerId);
             joinVpcNetwork(region, build, containerId);
 
-            logHandle = logStreamer.attach(containerId, logGroup, logStream, region, "codebuild:" + buildId);
+            logHandle = logStreamer.attachForAccount(accountId, containerId, logGroup, logStream, region,
+                    "codebuild:" + buildId);
+            // The container's own log is its idle main process; the buildspec commands run as execs, whose output
+            // reaches the build's stream only through a callback of their own, one per phase.
+            Supplier<ResultCallback.Adapter<Frame>> phaseLog =
+                    () -> logStreamer.execLineCallbackForAccount(accountId, logGroup, logStream, region,
+                            "codebuild:" + buildId);
 
             String containerSrcDir = "/codebuild/output/src/src";
             int timeoutMinutes = build.getTimeoutInMinutes() != null ? build.getTimeoutInMinutes() : 60;
@@ -298,7 +308,7 @@ public class CodeBuildRunner implements ContainerTeardown, VpcDependencyProvider
             // exists) so the source copy, the phase execs that chdir into it, and the final
             // artifact copy can never race against container startup.
             PhaseResult workDirResult = runPhase(containerId, "/", envList,
-                    List.of("mkdir -p " + containerSrcDir), timeoutMinutes, stopFlag);
+                    List.of("mkdir -p " + containerSrcDir), timeoutMinutes, stopFlag, null);
             if (workDirResult.stopped()) { finishStopped(build); return; }
             if (workDirResult.failed()) {
                 throw new IllegalStateException("Could not create build working directory "
@@ -319,7 +329,7 @@ public class CodeBuildRunner implements ContainerTeardown, VpcDependencyProvider
             beginPhase(build, "INSTALL");
             build.setCurrentPhase("INSTALL");
             PhaseResult installResult = runPhase(containerId, containerSrcDir, envList,
-                    buildspec.installCommands(), timeoutMinutes, stopFlag);
+                    buildspec.installCommands(), timeoutMinutes, stopFlag, phaseLog.get());
             if (installResult.stopped()) { finishStopped(build); return; }
             if (installResult.failed()) {
                 completePhaseWithError(build, "INSTALL", "FAILED", installResult.errorMessage());
@@ -334,7 +344,7 @@ public class CodeBuildRunner implements ContainerTeardown, VpcDependencyProvider
                 beginPhase(build, "PRE_BUILD");
                 build.setCurrentPhase("PRE_BUILD");
                 PhaseResult preBuildResult = runPhase(containerId, containerSrcDir, envList,
-                        buildspec.preBuildCommands(), timeoutMinutes, stopFlag);
+                        buildspec.preBuildCommands(), timeoutMinutes, stopFlag, phaseLog.get());
                 if (preBuildResult.stopped()) { finishStopped(build); return; }
                 if (preBuildResult.failed()) {
                     completePhaseWithError(build, "PRE_BUILD", "FAILED", preBuildResult.errorMessage());
@@ -352,7 +362,7 @@ public class CodeBuildRunner implements ContainerTeardown, VpcDependencyProvider
                 beginPhase(build, "BUILD");
                 build.setCurrentPhase("BUILD");
                 PhaseResult buildResult = runPhase(containerId, containerSrcDir, envList,
-                        buildspec.buildCommands(), timeoutMinutes, stopFlag);
+                        buildspec.buildCommands(), timeoutMinutes, stopFlag, phaseLog.get());
                 if (buildResult.stopped()) { finishStopped(build); return; }
                 if (buildResult.failed()) {
                     completePhaseWithError(build, "BUILD", "FAILED", buildResult.errorMessage());
@@ -369,7 +379,7 @@ public class CodeBuildRunner implements ContainerTeardown, VpcDependencyProvider
             beginPhase(build, "POST_BUILD");
             build.setCurrentPhase("POST_BUILD");
             PhaseResult postBuildResult = runPhase(containerId, containerSrcDir, envList,
-                    buildspec.postBuildCommands(), timeoutMinutes, stopFlag);
+                    buildspec.postBuildCommands(), timeoutMinutes, stopFlag, phaseLog.get());
             if (postBuildResult.stopped()) { finishStopped(build); return; }
             if (postBuildResult.failed()) {
                 completePhaseWithError(build, "POST_BUILD", "FAILED", postBuildResult.errorMessage());
@@ -716,8 +726,25 @@ public class CodeBuildRunner implements ContainerTeardown, VpcDependencyProvider
         return tar;
     }
 
-    PhaseResult runPhase(String containerId, String workDir, List<String> env,
-                                 List<String> commands, int timeoutMinutes, AtomicBoolean stopFlag) {
+    /**
+     * Runs a phase's commands as one exec. Its output goes to {@code phaseLog}, which is completed once whatever way
+     * the phase ends so it sends on a last line without a newline, and its tail to the failure message. A null
+     * {@code phaseLog} is for Floci's own commands, whose output is no part of the build log.
+     */
+    PhaseResult runPhase(String containerId, String workDir, List<String> env, List<String> commands,
+                         int timeoutMinutes, AtomicBoolean stopFlag, ResultCallback.Adapter<Frame> phaseLog) {
+        try {
+            return runPhaseCommands(containerId, workDir, env, commands, timeoutMinutes, stopFlag, phaseLog);
+        } finally {
+            if (phaseLog != null) {
+                phaseLog.onComplete();
+            }
+        }
+    }
+
+    private PhaseResult runPhaseCommands(String containerId, String workDir, List<String> env, List<String> commands,
+                                         int timeoutMinutes, AtomicBoolean stopFlag,
+                                         ResultCallback.Adapter<Frame> phaseLog) {
         if (commands.isEmpty()) {
             return PhaseResult.ofSuccess();
         }
@@ -747,6 +774,9 @@ public class CodeBuildRunner implements ContainerTeardown, VpcDependencyProvider
                 public void onNext(Frame frame) {
                     if (frame.getPayload() != null) {
                         outputCapture.write(frame.getPayload());
+                        if (phaseLog != null) {
+                            phaseLog.onNext(frame);
+                        }
                     }
                 }
                 @Override

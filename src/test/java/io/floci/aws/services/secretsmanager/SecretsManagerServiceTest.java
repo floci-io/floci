@@ -4,7 +4,6 @@ import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
-import io.floci.aws.core.storage.InMemoryStorage;
 import io.floci.aws.services.kms.KmsService;
 import io.floci.aws.services.kms.model.KmsKey;
 import io.floci.aws.services.lambda.LambdaService;
@@ -12,6 +11,7 @@ import io.floci.aws.services.lambda.model.InvocationType;
 import io.floci.aws.services.lambda.model.InvokeResult;
 import io.floci.aws.services.secretsmanager.model.Secret;
 import io.floci.aws.services.secretsmanager.model.SecretVersion;
+import io.floci.core.storage.InMemoryStorage;
 import org.apache.commons.lang3.RandomStringUtils;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -21,14 +21,17 @@ import org.mockito.ArgumentMatchers;
 import org.mockito.Mockito;
 import tools.jackson.databind.JsonNode;
 
+import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
 import java.util.stream.IntStream;
 
+import static org.awaitility.Awaitility.await;
 import static org.junit.jupiter.api.Assertions.*;
 
 class SecretsManagerServiceTest {
@@ -1163,7 +1166,7 @@ class SecretsManagerServiceTest {
     }
 
     @Test
-    void rotateSecret_actuallyChangesTheStoredSecretValue() throws Exception {
+    void rotateSecret_actuallyChangesTheStoredSecretValue() {
         LambdaService mockLambda = Mockito.mock(LambdaService.class);
         String lambdaArn = "arn:aws:lambda:us-east-1:000000000000:function:rotate";
 
@@ -1195,22 +1198,14 @@ class SecretsManagerServiceTest {
                     return ok;
                 });
 
-        svc.rotateSecret("my-secret", "a1b2c3d4-e5f6-7890-abcd-ef1234567890",
-                lambdaArn, null, true, REGION);
-
-        long end = System.currentTimeMillis() + 2000;
-        boolean passed = false;
-        while (System.currentTimeMillis() < end) {
-            try {
-                SecretVersion current = svc.getSecretValue("my-secret", null, "AWSCURRENT", REGION);
-                assertEquals("new-rotated-value", current.getSecretString());
-                passed = true;
-                break;
-            } catch (Throwable t) {
-                Thread.sleep(100);
-            }
+        try {
+            svc.rotateSecret("my-secret", ROTATION_TOKEN, lambdaArn, null, true, REGION);
+            await("AWSCURRENT to contain the rotated value").atMost(Duration.ofSeconds(2))
+                    .untilAsserted(() -> assertEquals("new-rotated-value",
+                            svc.getSecretValue("my-secret", null, "AWSCURRENT", REGION).getSecretString()));
+        } finally {
+            svc.shutdown();
         }
-        assertTrue(passed, "Failed to wait for rotation completion");
     }
 
     @Test
@@ -1236,22 +1231,22 @@ class SecretsManagerServiceTest {
     }
 
     @Test
-    void rotateSecret_concurrentCallsLockingWorks() throws Exception {
+    void rotateSecret_concurrentCallsLockingWorks() throws InterruptedException {
         LambdaService mockLambda = Mockito.mock(LambdaService.class);
         String lambdaArn = "arn:aws:lambda:us-east-1:000000000000:function:rotate";
 
         SecretsManagerService svc = new SecretsManagerService(
-                new InMemoryStorage<String, Secret>(), 30,
+                new InMemoryStorage<>(), 30,
                 new RegionResolver("us-east-1", "000000000000"),
                 mockLambda, JacksonConfig.jsonMapper());
 
         svc.createSecret("my-secret", "old-value", null, null, null, null, REGION);
-        
-        CountDownLatch latch = new CountDownLatch(1);
-        
+
+        CountDownLatch pendingStored = new CountDownLatch(1);
+        CountDownLatch finishRotation = new CountDownLatch(1);
+
         Mockito.when(mockLambda.invoke(Mockito.anyString(), Mockito.anyString(), Mockito.any(byte[].class), Mockito.any()))
                 .thenAnswer(invocation -> {
-                    // Create secret and hold the lock on executor to simulate delay
                     byte[] payloadBytes = invocation.getArgument(2);
                     JsonNode payload = JacksonConfig.jsonMapper().readTree(payloadBytes);
                     String step = payload.get("Step").asString();
@@ -1259,7 +1254,8 @@ class SecretsManagerServiceTest {
 
                     if ("createSecret".equals(step)) {
                         svc.putSecretValue("my-secret", "new-rotated-value", null, token, REGION, List.of("AWSPENDING"));
-                        latch.await();
+                        pendingStored.countDown();
+                        finishRotation.await();
                     }
 
                     InvokeResult ok = new InvokeResult();
@@ -1267,31 +1263,18 @@ class SecretsManagerServiceTest {
                     return ok;
                 });
 
-        // Trigger first rotation
-        svc.rotateSecret("my-secret", "a1b2c3d4-e5f6-7890-abcd-ef1234567890",
-                lambdaArn, null, true, REGION);
-                
-        // Wait until AWSPENDING is set by the background thread
-        long end = System.currentTimeMillis() + 2000;
-        boolean pendingFound = false;
-        while (System.currentTimeMillis() < end) {
-            try {
-                svc.getSecretValue("my-secret", null, "AWSPENDING", REGION);
-                pendingFound = true;
-                break;
-            } catch (Exception e) {
-                Thread.sleep(100);
-            }
-        }
-        assertTrue(pendingFound, "AWSPENDING version was not created in time");
+        try {
+            svc.rotateSecret("my-secret", ROTATION_TOKEN, lambdaArn, null, true, REGION);
+            assertTrue(pendingStored.await(2, TimeUnit.SECONDS), "rotation did not store the pending version");
+            assertEquals(ROTATION_TOKEN, svc.getSecretValue("my-secret", null, "AWSPENDING", REGION).getVersionId());
 
-        // Trigger second rotation while the first one is running and holds AWSPENDING
-        AwsException ex = assertThrows(AwsException.class, () ->
-            svc.rotateSecret("my-secret", "b1b2c3d4-e5f6-7890-abcd-ef1234567890",
-                    lambdaArn, null, true, REGION)
-        );
-        assertEquals("InvalidRequestException", ex.getErrorCode());
-        latch.countDown();
+            AwsException ex = assertThrows(AwsException.class, () -> svc.rotateSecret("my-secret",
+                    "b1b2c3d4-e5f6-7890-abcd-ef1234567890", lambdaArn, null, true, REGION));
+            assertEquals("InvalidRequestException", ex.getErrorCode());
+        } finally {
+            finishRotation.countDown();
+            svc.shutdown();
+        }
     }
 
     // ─── CancelRotateSecret ────────────────────────────────────────────────────

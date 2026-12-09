@@ -4,7 +4,6 @@ import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.ContainerTeardown;
 import io.floci.aws.core.common.ServiceRegistry;
 import io.floci.aws.core.storage.PersistentPathValidator;
-import io.floci.aws.core.storage.base.StorageFactory;
 import io.floci.aws.lifecycle.inithook.InitializationHook;
 import io.floci.aws.lifecycle.inithook.InitializationHooksRunner;
 import io.floci.aws.services.amazonmq.AmazonMqService;
@@ -81,13 +80,17 @@ import io.floci.aws.services.rds.integration.RdsIntegrationReplicatorStartupHook
 import io.floci.aws.services.rds.proxy.RdsProxyManager;
 import io.floci.aws.services.redshift.RedshiftDynamoDbZeroEtlConsumer;
 import io.floci.aws.services.redshift.RedshiftZeroEtlLifecycleHook;
+import io.floci.aws.services.s3.S3Service;
+import io.floci.aws.services.s3.S3VersionHistoryStartupHook;
 import io.floci.aws.services.sagemaker.SageMakerService;
 import io.floci.aws.services.sagemaker.SageMakerStartupHook;
 import io.floci.aws.services.stepfunctions.StepFunctionsService;
 import io.floci.aws.services.stepfunctions.StepFunctionsStartupHook;
 import io.floci.aws.services.timestreaminfluxdb.TimestreamInfluxDbService;
 import io.floci.aws.services.timestreaminfluxdb.TimestreamInfluxDbStartupHook;
+import io.floci.aws.testing.ThreadStates;
 import io.floci.aws.testutil.LogCapture;
+import io.floci.core.storage.StorageFactory;
 import io.quarkus.runtime.Quarkus;
 import io.quarkus.runtime.ShutdownDelayInitiatedEvent;
 import io.quarkus.runtime.ShutdownEvent;
@@ -122,13 +125,14 @@ import java.util.List;
 import java.util.Random;
 import java.util.Set;
 import java.util.concurrent.CompletableFuture;
-import java.util.logging.Handler;
+import java.util.concurrent.atomic.AtomicReference;
 import java.util.logging.Level;
 import java.util.logging.LogRecord;
-import java.util.logging.Logger;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNotEquals;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTimeoutPreemptively;
@@ -227,6 +231,7 @@ class EmulatorLifecycleTest {
     @Mock private SchemaCreationWorker schemaCreationWorker;
     @Mock private StepFunctionsService stepFunctionsService;
     @Mock private DurableExecutionService durableExecutionService;
+    @Mock private S3Service s3Service;
     @Mock private Instance<ContainerTeardown> containerTeardowns;
     @Mock private Instance<StartupHook> startupHooks;
     @Mock private Instance<ShutdownHook> shutdownHooks;
@@ -267,6 +272,7 @@ class EmulatorLifecycleTest {
     private AppSyncSchemaStartupHook appSyncSchemaHook;
     private StepFunctionsStartupHook stepFunctionsHook;
     private DurableExecutionStartupHook durableExecutionHook;
+    private S3VersionHistoryStartupHook s3VersionHistoryHook;
     private Ec2MetadataServerLifecycleHook ec2MetadataServerHook;
     private EcsTaskRoleCredentialsServerLifecycleHook ecsTaskRoleCredentialsServerHook;
     private EksRestoreHook eksRestoreHook;
@@ -346,6 +352,7 @@ class EmulatorLifecycleTest {
         appSyncSchemaHook = new AppSyncSchemaStartupHook(schemaCreationWorker);
         stepFunctionsHook = new StepFunctionsStartupHook(stepFunctionsService);
         durableExecutionHook = new DurableExecutionStartupHook(config, durableExecutionService);
+        s3VersionHistoryHook = new S3VersionHistoryStartupHook(s3Service);
         ec2MetadataServerHook = new Ec2MetadataServerLifecycleHook(config, ec2MetadataServer);
         ecsTaskRoleCredentialsServerHook = new EcsTaskRoleCredentialsServerLifecycleHook(config,
                 ecsTaskRoleCredentialsServer);
@@ -547,6 +554,7 @@ class EmulatorLifecycleTest {
             "AppSync schemas",
             "Step Functions abandoned executions",
             "Lambda durable executions",
+            "S3 version history",
             "DynamoDB backend",
             "SQS pollers",
             "Kinesis pollers",
@@ -588,7 +596,7 @@ class EmulatorLifecycleTest {
     /** The hooks that repair the loaded state, right after the storage load. */
     private List<StartupHook> stateRecoveryStartupHooks() {
         return List.of(cloudWatchMetricKeyIndexHook, iamOrphanedSessionsHook, appSyncSchemaHook, stepFunctionsHook,
-                durableExecutionHook);
+                durableExecutionHook, s3VersionHistoryHook);
     }
 
     /** The hooks that start the side servers containers call into, after every restore. */
@@ -684,6 +692,7 @@ class EmulatorLifecycleTest {
                 .abortAbandonedExecutions();
         Mockito.lenient().doAnswer(record(calls, "Lambda durable executions")).when(durableExecutionService)
                 .recoverAfterRestart();
+        Mockito.lenient().doAnswer(record(calls, "S3 version history")).when(s3Service).migrateLegacyVersionHistory();
         Mockito.lenient().doAnswer(record(calls, "DynamoDB backend")).when(dynamoDbRuntime).start();
         Mockito.lenient().doAnswer(record(calls, "SQS pollers")).when(sqsPoller).startPersistedPollers();
         Mockito.lenient().doAnswer(record(calls, "Kinesis pollers")).when(kinesisPoller).startPersistedPollers();
@@ -960,6 +969,7 @@ class EmulatorLifecycleTest {
             case "Step Functions abandoned executions" -> doThrow(failure).when(stepFunctionsService)
                     .abortAbandonedExecutions();
             case "Lambda durable executions" -> doThrow(failure).when(durableExecutionService).recoverAfterRestart();
+            case "S3 version history" -> doThrow(failure).when(s3Service).migrateLegacyVersionHistory();
             case "EC2 metadata server" -> doThrow(failure).when(ec2MetadataServer).start();
             case "ECS task-role credentials server" -> doThrow(failure).when(ecsTaskRoleCredentialsServer).start();
             default -> throw new IllegalArgumentException(step);
@@ -2062,34 +2072,11 @@ class EmulatorLifecycleTest {
      * logs from this thread, as {@code "log <LEVEL> <message>"}, between the steps the mocks record.
      */
     private static void recordLifecycleLog(List<String> calls, Runnable action) {
-        Logger logger = Logger.getLogger(EmulatorLifecycle.class.getName());
-        Thread caller = Thread.currentThread();
-        Level originalLevel = logger.getLevel();
-        Handler handler = new Handler() {
-            @Override
-            public void publish(LogRecord record) {
-                if (Thread.currentThread() == caller && record.getLevel().intValue() >= Level.INFO.intValue()) {
-                    calls.add("log " + record.getLevel().getName() + " " + LogCapture.formatted(record));
-                }
+        LogCapture.listenFromThisThread(EmulatorLifecycle.class, record -> {
+            if (record.getLevel().intValue() >= Level.INFO.intValue()) {
+                calls.add("log " + record.getLevel().getName() + " " + LogCapture.formatted(record));
             }
-
-            @Override
-            public void flush() {
-            }
-
-            @Override
-            public void close() {
-            }
-        };
-        handler.setLevel(Level.ALL);
-        logger.addHandler(handler);
-        try {
-            logger.setLevel(Level.ALL);
-            action.run();
-        } finally {
-            logger.removeHandler(handler);
-            logger.setLevel(originalLevel);
-        }
+        }, action);
     }
 
     private static HttpStartedHook recordingHttpStartedHook(String name, int order, List<String> calls) {
@@ -2248,18 +2235,24 @@ class EmulatorLifecycleTest {
         doAnswer(record(calls, "EKS restore")).when(eksService).restorePersistedRuntime();
         emulatorLifecycle.onStart(Mockito.mock(StartupEvent.class));
 
-        Thread imds = Thread.ofVirtual().start(() -> {
+        AtomicReference<Throwable> httpStartFailure = new AtomicReference<>();
+        Thread httpStart = Thread.ofVirtual().start(() -> {
             try {
-                Thread.sleep(300);
-            } catch (InterruptedException e) {
-                Thread.currentThread().interrupt();
+                emulatorLifecycle.onHttpStart(new HttpServerStart(new HttpServerConfig().setPort(4566)));
+            } catch (Throwable t) {
+                httpStartFailure.set(t);
             }
-            calls.add("IMDS listening");
-            imdsStarted.complete(null);
         });
-        emulatorLifecycle.onHttpStart(new HttpServerStart(new HttpServerConfig().setPort(4566)));
-        imds.join(5000);
+        Thread.State state = ThreadStates.awaitState(httpStart, ThreadStates.PARKED_OR_DONE, Duration.ofSeconds(5),
+                "the post-HTTP hooks to wait on the IMDS start");
+        assertNotEquals(Thread.State.TERMINATED, state, "the post-HTTP hooks finished without waiting for IMDS");
+        assertEquals(List.of(), calls, "the EKS restore ran before the IMDS server listened");
 
+        calls.add("IMDS listening");
+        imdsStarted.complete(null);
+        assertTrue(httpStart.join(Duration.ofSeconds(5)), "the post-HTTP hooks did not finish once IMDS listened");
+
+        assertNull(httpStartFailure.get());
         assertEquals(List.of("IMDS listening", "EKS restore"), calls);
     }
 
@@ -2398,8 +2391,8 @@ class EmulatorLifecycleTest {
     @ParameterizedTest
     @ValueSource(strings = {"CloudWatch metric key index", "IAM Lambda execution-role sessions",
         "IAM EC2 instance sessions", "IAM ECS task-role sessions", "AppSync orphans", "AppSync schemas",
-        "Step Functions abandoned executions", "Lambda durable executions", "EC2 metadata server",
-        "ECS task-role credentials server"})
+        "Step Functions abandoned executions", "Lambda durable executions", "S3 version history",
+        "EC2 metadata server", "ECS task-role credentials server"})
     void aFailingStateRecoveryOrSideServerStartupHookFailsTheStartupBeforeTheLaterSteps(String step)
             throws Exception {
         enableEveryStartupStep();
@@ -2501,6 +2494,6 @@ class EmulatorLifecycleTest {
         iamBannerContributor.bannerLines();
 
         Mockito.verifyNoInteractions(cloudWatchMetricsService, iamService, schemaCreationWorker, stepFunctionsService,
-                durableExecutionService, ec2MetadataServer, ecsTaskRoleCredentialsServer, eksService);
+                durableExecutionService, s3Service, ec2MetadataServer, ecsTaskRoleCredentialsServer, eksService);
     }
 }

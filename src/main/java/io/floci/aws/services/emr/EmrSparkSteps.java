@@ -375,6 +375,102 @@ final class EmrSparkSteps {
         return exports(configurations, objectMapper, engine.prefix() + "-env");
     }
 
+    /**
+     * Whether a cluster installs HBase: its {@code Applications} name it, or Phoenix, which EMR installs HBase's
+     * components with ({@code hbase-hmaster}, {@code hbase-region-server}, {@code zookeeper-server}), unless its
+     * release is of the AWS runtime for Apache Spark, whose applications do not include it.
+     */
+    static boolean installsHbase(String releaseLabel, String applications, ObjectMapper objectMapper) {
+        return installs(releaseLabel, applications, objectMapper, EmrHbase.APPLICATION, EmrPhoenix.APPLICATION);
+    }
+
+    /**
+     * Whether a cluster installs Phoenix: its {@code Applications} name it, unless its release is of the AWS runtime
+     * for Apache Spark, whose applications do not include it.
+     */
+    static boolean installsPhoenix(String releaseLabel, String applications, ObjectMapper objectMapper) {
+        return installs(releaseLabel, applications, objectMapper, EmrPhoenix.APPLICATION);
+    }
+
+    /**
+     * The properties of a cluster's {@code phoenix-hbase-site}, which "Change values in Phoenix's hbase-site.xml
+     * file".
+     */
+    static Map<String, String> phoenixSite(String configurations, ObjectMapper objectMapper) {
+        return properties(configurations, objectMapper, "phoenix-hbase-site");
+    }
+
+    /**
+     * The properties of a cluster's {@code phoenix-log4j2}, which "Change values in Phoenix's log4j2.properties file"
+     * and restart the Query Server.
+     */
+    static Map<String, String> phoenixLog4j2(String configurations, ObjectMapper objectMapper) {
+        return properties(configurations, objectMapper, "phoenix-log4j2");
+    }
+
+    /**
+     * Whether a cluster installs Livy: its {@code Applications} name it, unless its release is of the AWS runtime for
+     * Apache Spark, whose Spark's Scala Floci's Livy does not run on ({@link LivyDistribution}).
+     */
+    static boolean installsLivy(String releaseLabel, String applications, ObjectMapper objectMapper) {
+        return installs(releaseLabel, applications, objectMapper, EmrLivy.APPLICATION);
+    }
+
+    /** The properties of a cluster's {@code livy-conf}, which "Change values in Livy's livy.conf file". */
+    static Map<String, String> livyConf(String configurations, ObjectMapper objectMapper) {
+        return properties(configurations, objectMapper, "livy-conf");
+    }
+
+    /**
+     * The variables a cluster's {@code livy-env} exports, its nested {@code export} classification's properties, as
+     * "If any classification ends in env, use the export sub-classification", which Livy's {@code livy-env.sh} gets.
+     */
+    static Map<String, String> livyEnvironment(String configurations, ObjectMapper objectMapper) {
+        return exports(configurations, objectMapper, "livy-env");
+    }
+
+    /**
+     * The properties of a cluster's {@code livy-log4j}, which "Change Livy log4j.properties settings" on releases
+     * before 6.8.0, and which Floci's Livy, logging through Log4j 1, reads on any.
+     */
+    static Map<String, String> livyLog4j(String configurations, ObjectMapper objectMapper) {
+        return properties(configurations, objectMapper, "livy-log4j");
+    }
+
+    /**
+     * The properties of a cluster's {@code hbase} classification, "Amazon EMR-curated settings for Apache HBase", which
+     * say whether HBase's root folder is in S3 ({@link EmrHbase#STORAGE_MODE}).
+     */
+    static Map<String, String> hbaseProperties(String configurations, ObjectMapper objectMapper) {
+        return properties(configurations, objectMapper, "hbase");
+    }
+
+    /** The properties of a cluster's {@code hbase-site}, which "Change values in HBase's hbase-site.xml file". */
+    static Map<String, String> hbaseSite(String configurations, ObjectMapper objectMapper) {
+        return properties(configurations, objectMapper, "hbase-site");
+    }
+
+    /**
+     * The properties of a cluster's {@code hbase-log4j2}, which "Change values in HBase's hbase-log4j2.properties
+     * file".
+     */
+    static Map<String, String> hbaseLog4j2(String configurations, ObjectMapper objectMapper) {
+        return properties(configurations, objectMapper, "hbase-log4j2");
+    }
+
+    /**
+     * The variables a cluster's {@code hbase-env} exports, its nested {@code export} classification's properties, as
+     * "If any classification ends in env, use the export sub-classification", which HBase's environment gets.
+     */
+    static Map<String, String> hbaseEnvironment(String configurations, ObjectMapper objectMapper) {
+        return exports(configurations, objectMapper, "hbase-env");
+    }
+
+    /** The properties of a cluster's {@code zookeeper-config}, which "Change values in ZooKeeper's zoo.cfg file". */
+    static Map<String, String> zookeeperConfig(String configurations, ObjectMapper objectMapper) {
+        return properties(configurations, objectMapper, "zookeeper-config");
+    }
+
     // Whether a cluster's Applications name any of names, in any case, unless its release is of the AWS runtime for
     // Apache Spark, which installs none of Hive, HCatalog, Pig and Trino.
     private static boolean installs(String releaseLabel, String applications, ObjectMapper objectMapper,

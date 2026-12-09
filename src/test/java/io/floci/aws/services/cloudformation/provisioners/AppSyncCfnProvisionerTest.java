@@ -57,6 +57,7 @@ import static org.mockito.Mockito.when;
 class AppSyncCfnProvisionerTest {
 
     private static final String API_ID = "abcd1234";
+    private static final String API_ARN = "arn:aws:appsync:eu-west-1:000000000000:apis/" + API_ID;
 
     private final AppSyncService appSync = mock(AppSyncService.class);
     private final AppSyncCfnProvisioner provisioner = new AppSyncCfnProvisioner(appSync);
@@ -190,7 +191,7 @@ class AppSyncCfnProvisionerTest {
 
         provisioner.provision(r, props, ctx());
 
-        assertEquals(API_ID, r.getPhysicalId());
+        assertEquals(API_ARN, r.getPhysicalId());
         assertEquals(API_ID, r.getAttributes().get("ApiId"));
         assertEquals("arn:aws:appsync:eu-west-1:000000000000:apis/" + API_ID, r.getAttributes().get("Arn"));
         assertEquals("arn:aws:appsync:eu-west-1:000000000000:endpoints/graphql-api/" + API_ID,
@@ -258,11 +259,25 @@ class AppSyncCfnProvisionerTest {
                 .put("Name", "account-api")
                 .put("AuthenticationType", "AWS_IAM");
 
-        provisioner.provision(r, props, updateCtx(API_ID));
+        provisioner.provision(r, props, updateCtx(API_ARN));
 
         verify(appSync).updateGraphqlApi(eq(API_ID), any(), eq("eu-west-1"));
         verify(appSync, never()).createGraphqlApi(any(), anyString());
-        assertEquals(API_ID, r.getPhysicalId());
+        assertEquals(API_ARN, r.getPhysicalId());
+    }
+
+    @Test
+    void graphqlApiUpdateOfAStackThatStoredTheBareIdMovesItToTheArn() {
+        when(appSync.updateGraphqlApi(eq(API_ID), any(), eq("eu-west-1"))).thenReturn(api());
+        StackResource r = resource("AWS::AppSync::GraphQLApi", "GraphQlApi");
+        ObjectNode props = mapper.createObjectNode()
+                .put("Name", "account-api")
+                .put("AuthenticationType", "AWS_IAM");
+
+        provisioner.provision(r, props, updateCtx(API_ID));
+
+        verify(appSync).updateGraphqlApi(eq(API_ID), any(), eq("eu-west-1"));
+        assertEquals(API_ARN, r.getPhysicalId());
     }
 
     // ── GraphQLSchema ────────────────────────────────────────────────────────
@@ -623,7 +638,7 @@ class AppSyncCfnProvisionerTest {
         assertEquals(1820570400L, captor.getValue().get("expires"));
         assertEquals("qvalia", captor.getValue().get("description"));
 
-        assertEquals("da2-abcdefghijklmnopqrstuvwxyz", r.getPhysicalId());
+        assertEquals(API_ARN + "/apikeys/da2-abcdefghijklmnopqrstuvwxyz", r.getPhysicalId());
         assertEquals("da2-abcdefghijklmnopqrstuvwxyz", r.getAttributes().get("ApiKey"));
         assertEquals("da2-abcdefghijklmnopqrstuvwxyz", r.getAttributes().get("ApiKeyId"));
         assertEquals("arn:aws:appsync:eu-west-1:000000000000:apis/" + API_ID
@@ -970,6 +985,21 @@ class AppSyncCfnProvisionerTest {
         assertNull(req.get("description"));
         // The service parses a given expiry as a date and refuses null, so a dropped one keeps its value.
         assertFalse(req.containsKey("expires"));
+    }
+
+    @Test
+    void apiKeyUpdateFindsTheKeyItsArnNames() throws Exception {
+        ApiKey key = new ApiKey();
+        key.setId("da2-key");
+        when(appSync.updateApiKey(eq(API_ID), eq("da2-key"), any())).thenReturn(key);
+        StackResource r = resource("AWS::AppSync::ApiKey", "GraphQlApiKey");
+        r.getAttributes().put("ApiId", API_ID);
+        String declared = "{\"ApiId\":\"" + API_ID + "\"}";
+
+        provisioner.provision(r, mapper.readTree(declared), updateCtx(API_ARN + "/apikeys/da2-key", declared));
+
+        verify(appSync).updateApiKey(eq(API_ID), eq("da2-key"), any());
+        assertEquals(API_ARN + "/apikeys/da2-key", r.getPhysicalId());
     }
 
     @Test
@@ -1424,7 +1454,28 @@ class AppSyncCfnProvisionerTest {
     // ── Deletes ──────────────────────────────────────────────────────────────
 
     @Test
-    void deleteApiDeletesByPhysicalId() {
+    void deleteApiDeletesTheApiItsArnNames() {
+        StackResource r = resource("AWS::AppSync::GraphQLApi", "GraphQlApi");
+        r.setPhysicalId(API_ARN);
+
+        provisioner.delete(r, "eu-west-1");
+
+        verify(appSync).deleteGraphqlApi(API_ID);
+    }
+
+    @Test
+    void deleteApiKeyDeletesTheKeyItsArnNames() {
+        StackResource r = resource("AWS::AppSync::ApiKey", "GraphQlApiKey");
+        r.setPhysicalId(API_ARN + "/apikeys/da2-key");
+        r.getAttributes().put("ApiId", API_ID);
+
+        provisioner.delete(r, "eu-west-1");
+
+        verify(appSync).deleteApiKey(API_ID, "da2-key");
+    }
+
+    @Test
+    void deleteApiOfAStackThatStoredTheBareIdDeletesByThatId() {
         StackResource r = resource("AWS::AppSync::GraphQLApi", "GraphQlApi");
         r.setPhysicalId(API_ID);
 

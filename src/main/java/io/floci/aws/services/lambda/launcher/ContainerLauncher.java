@@ -289,9 +289,10 @@ public class ContainerLauncher implements LambdaRuntimeLauncher {
         if (awsConfigPath.isEmpty()) {
             roleCredentials = executionRoleCredentials.forFunction(fn);
         }
+        boolean useEmbeddedDns = dockerFlags.dnsServers().isEmpty();
         env.addAll(awsEnv.sdkBaselineEnv(lambdaRegion,
                 awsConfigPath.isPresent() ? Optional.of("/opt/aws-config") : Optional.empty(),
-                awsEnv.flociEndpoint(dockerFlags.dnsServers().isEmpty()), roleCredentials, lambdaAccountId));
+                awsEnv.flociEndpoint(useEmbeddedDns), roleCredentials, lambdaAccountId));
         LambdaRuntimeEnv.addFunctionEnvironment(env, fn, roleCredentials.isPresent());
         if (provisioned) {
             env.removeIf(value -> value.startsWith("AWS_LAMBDA_INITIALIZATION_TYPE="));
@@ -318,6 +319,12 @@ public class ContainerLauncher implements LambdaRuntimeLauncher {
         // A container image's runtime is its own, Java as likely as any.
         if (isJavaRuntime(fn.getRuntime()) || "Image".equals(fn.getPackageType())) {
             specBuilder.withJavaTrustStore();
+        }
+        // A managed runtime reads the CA bundle's variables, or the Java trust store above, so its SDK can name
+        // Floci over https as it names AWS, and the URLs it presigns are https too. A custom runtime or a
+        // container image may run a binary that reads neither, a native image say, so it keeps http.
+        if (!"Image".equals(fn.getPackageType()) && fn.getRuntime() != null && !isProvidedRuntime(fn.getRuntime())) {
+            awsEnv.httpsFlociEndpoint(useEmbeddedDns).ifPresent(specBuilder::withHttpsFlociEndpoint);
         }
 
         // Inject extra hosts entries into the container if present. Split on the FIRST

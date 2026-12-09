@@ -13,9 +13,7 @@ import io.floci.aws.core.resource.ResourceProvider;
 import io.floci.aws.core.resource.SupportedResourceType;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.AccountAwareStorageBackend.AccountEntry;
-import io.floci.aws.core.storage.StorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
-import io.floci.aws.core.storage.StorageJson;
 import io.floci.aws.services.cloudwatch.logs.CloudWatchLogsService;
 import io.floci.aws.services.ec2.Ec2Service;
 import io.floci.aws.services.ec2.model.SecurityGroup;
@@ -45,6 +43,8 @@ import io.floci.aws.services.kms.KmsService;
 import io.floci.aws.services.kms.model.KmsKey;
 import io.floci.aws.services.kms.model.KmsKeySpec;
 import io.floci.aws.services.kms.model.KmsKeyUsage;
+import io.floci.core.storage.StorageBackend;
+import io.floci.core.storage.StorageJson;
 import jakarta.annotation.PostConstruct;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.enterprise.event.Event;
@@ -2172,6 +2172,49 @@ public class ElastiCacheService implements ResourceProvider {
                     group.getProxyPort(), number == primary));
         }
         return members;
+    }
+
+    /**
+     * A node whose engine runs: its ids, where its server listens, the key of the proxy in front of it, and the
+     * container its server runs in.
+     */
+    public record EngineNode(String nodeId, String shardId, String host, int port, String proxyKey,
+                             String containerId) {}
+
+    /** An available replication group of {@code accountId}, with the nodes whose engine runs. */
+    public record RunningGroup(String accountId, ReplicationGroup group, List<EngineNode> nodes) {}
+
+    /**
+     * Every available replication group, in every account and Region, that has a node whose engine runs: each node of
+     * a cluster-mode group, and the primary of a group without cluster mode, whose replicas share its engine.
+     */
+    public List<RunningGroup> runningGroups() {
+        List<RunningGroup> running = new ArrayList<>();
+        for (AccountEntry<ReplicationGroup> entry : groups.scanAllAccountEntries(k -> true)) {
+            ReplicationGroup group = entry.value();
+            if (group.getStatus() != ReplicationGroupStatus.AVAILABLE) {
+                continue;
+            }
+            List<EngineNode> nodes = new ArrayList<>();
+            String groupId = group.getReplicationGroupId();
+            if (group.isClusterEnabled() && !group.getClusterNodes().isEmpty()) {
+                for (ClusterNode node : group.getClusterNodes()) {
+                    if (node.getContainerHost() != null && node.getContainerPort() > 0) {
+                        nodes.add(new EngineNode(node.getMemberClusterId(), groupId + "-" + node.getNodeGroupId(),
+                                node.getContainerHost(), node.getContainerPort(), node.getMemberClusterId(),
+                                node.getContainerId()));
+                    }
+                }
+            } else if (group.getContainerHost() != null && group.getContainerPort() > 0) {
+                memberCacheClusters(group).stream().filter(MemberCacheCluster::primary).findFirst().ifPresent(primary ->
+                        nodes.add(new EngineNode(primary.cacheClusterId(), groupId + "-0001",
+                                group.getContainerHost(), group.getContainerPort(), groupId, group.getContainerId())));
+            }
+            if (!nodes.isEmpty()) {
+                running.add(new RunningGroup(entry.accountId(), group, List.copyOf(nodes)));
+            }
+        }
+        return running;
     }
 
     /** A cluster-mode-disabled group's member numbers, in order: 1 to NumCacheClusters until a count change. */

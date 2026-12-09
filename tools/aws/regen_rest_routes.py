@@ -4,7 +4,9 @@
 A REST request is authorized by its route: `IamActionRegistry` maps the HTTP method and path to the
 IAM action by these routes, and a route they do not map is left unchecked.
 This vendors, for each operation of the models below, its HTTP method and request URI exactly as the
-SDKs send them, plus the explicit access-denied HTTP status of each model when it declares one.
+SDKs send them, plus the access-denied HTTP status of each model that declares the error: the status it models, or,
+for an error botocore gives none, the one Smithy's error trait gives an error without an httpError trait, 400 for a
+client error (Sign-In's, whose API reference answers AccessDeniedException with 400).
 A request is the operation whose route it matches, checked as the action
 `iam-authorized-actions.json` names for it, or as its own; `IamRestRouteCoverageTest` builds a
 request on each route and compares the action the registry gives with that one.
@@ -29,8 +31,8 @@ same action. Reading them needs the network, so a regeneration carries them over
 
 The models are botocore's `<model>/<apiVersion>/service-2.json` (Apache-2.0,
 https://github.com/boto/botocore), the latest API version of each, located as
-`regen_query_services.py` locates them. Which models are read, and which credential scope Floci
-authorizes each under, is Floci's choice and stays in this file.
+`regen_query_services.py` locates them. Which models are read is Floci's choice and stays in this file;
+each is authorized under the credential scope its own model signs requests for, read from its metadata.
 
 An endpoint no botocore model describes is read from the AWS page that documents it (`DOCUMENTED`):
 the table the page gives each operation, its REST path, IAM action and CloudTrail event, and the
@@ -49,6 +51,7 @@ Run from anywhere in the repo:
 from __future__ import annotations
 
 import argparse
+import functools
 import gzip
 import json
 import re
@@ -64,74 +67,35 @@ from regen_query_services import latest_model_dir, load_model
 REPO_ROOT = Path(__file__).resolve().parents[2]
 OUTPUT = REPO_ROOT / "src/main/resources/aws/rest-routes.json"
 
-# botocore model -> the credential scope Floci authorizes its requests under.
-MODELS: dict[str, str] = {
-    "accessanalyzer": "access-analyzer",
-    "account": "account",
-    "amp": "aps",
-    "apigateway": "apigateway",
-    "apigatewayv2": "apigateway",
-    "appconfig": "appconfig",
-    "appconfigdata": "appconfig",
-    "appintegrations": "app-integrations",
-    "appsync": "appsync",
-    "backup": "backup",
-    "batch": "batch",
-    "bedrock": "bedrock",
-    "bedrock-agent": "bedrock",
-    "bedrock-agentcore": "bedrock-agentcore",
-    "bedrock-agentcore-control": "bedrock-agentcore",
-    "bedrock-runtime": "bedrock",
-    "cloudfront": "cloudfront",
-    "cloudfront-keyvaluestore": "cloudfront-keyvaluestore",
-    "codeartifact": "codeartifact",
-    "codeguru-reviewer": "codeguru-reviewer",
-    "connect": "connect",
-    "controlcatalog": "controlcatalog",
-    "controltower": "controltower",
-    "detective": "detective",
-    "dsql": "dsql",
-    "efs": "elasticfilesystem",
-    "eks": "eks",
-    "emr-containers": "emr-containers",
-    "emr-serverless": "emr-serverless",
-    "guardduty": "guardduty",
-    "es": "es",
-    "fis": "fis",
-    "inspector2": "inspector2",
-    "kinesisvideo": "kinesisvideo",
-    "lakeformation": "lakeformation",
-    "lambda": "lambda",
-    "lambda-core": "lambda",
-    "lambda-microvms": "lambda",
-    "lambda-web": "lambda",
-    "macie2": "macie2",
-    "mwaa": "airflow",
-    "oam": "oam",
-    "observabilityadmin": "observabilityadmin",
-    "opensearch": "es",
-    # The data plane is signed for the service, which is one scope for both of its planes.
-    "payment-cryptography-data": "payment-cryptography",
-    "pinpoint-email": "ses",
-    "pipes": "pipes",
-    "quicksight": "quicksight",
-    "kafka": "kafka",
-    "ram": "ram",
-    "rds-data": "rds-data",
-    "resource-explorer-2": "resource-explorer-2",
-    "resource-groups": "resource-groups",
-    "route53": "route53",
-    "rum": "rum",
-    "s3": "s3",
-    "s3control": "s3",
-    "s3tables": "s3tables",
-    "s3vectors": "s3vectors",
-    "scheduler": "scheduler",
-    "securityhub": "securityhub",
-    "sesv2": "ses",
-    "signer": "signer",
-    "xray": "xray",
-}
+# The botocore models Floci reads REST routes for, which is Floci's choice. Each is authorized under the credential
+# scope its own model signs requests for (`credential_scope`): Payment Cryptography's data plane signs for
+# `payment-cryptography`, one scope for both of its planes, and OpenSearch Service's `opensearch` model for `es`.
+MODELS: tuple[str, ...] = (
+    "accessanalyzer", "account", "amp", "apigateway", "apigatewayv2", "appconfig", "appconfigdata", "appintegrations",
+    "appsync", "athena", "backup", "batch", "bedrock", "bedrock-agent", "bedrock-agentcore",
+    "bedrock-agentcore-control", "bedrock-runtime", "cloudfront", "cloudfront-keyvaluestore", "codeartifact",
+    "codeguru-reviewer", "connect", "controlcatalog", "controltower", "detective", "dlm", "dsql", "efs", "eks",
+    "emr-containers", "emr-serverless", "es", "fis", "guardduty", "inspector2", "iot", "kafka", "kinesisvideo",
+    "lakeformation", "lambda", "lambda-core", "lambda-microvms", "lambda-web", "macie2", "marketplace-catalog",
+    "marketplace-deployment", "marketplace-discovery", "marketplace-reporting", "mq", "mwaa", "oam",
+    "observabilityadmin", "opensearch", "payment-cryptography-data", "pinpoint-email", "pipes", "quicksight", "ram",
+    "rds-data", "resource-explorer-2", "resource-groups", "route53", "rum", "s3", "s3control", "s3tables", "s3vectors",
+    "scheduler", "securityhub", "sesv2", "signer", "signin", "sso-oidc", "xray",
+)
+
+
+def credential_scope(model: dict) -> str:
+    """The credential scope a model's requests are signed for: its `signingName`, or its `endpointPrefix` where it
+    gives none, as botocore signs them."""
+    metadata = model["metadata"]
+    return metadata.get("signingName") or metadata["endpointPrefix"]
+
+
+@functools.cache
+def scopes(data: Path) -> dict[str, str]:
+    """Each model Floci reads REST routes for, with the credential scope it is authorized under."""
+    return {name: credential_scope(load_model(latest_model_dir(data, name))) for name in MODELS}
+
 
 # Operations a model does not serve itself. The shared tags controller serves /tags/{resourceArn} for every
 # service that is a TagHandler, the ARN taking the rest of the path, and the bare /tags too. API Gateway's v1
@@ -150,10 +114,10 @@ SHARED_ROUTES: dict[str, frozenset[str]] = {
 # operation: its name, its type, its REST path, its IAM action, its CloudTrail event and the link to its definition in
 # an OpenAPI specification. The rows of `type` are read, the operations Floci serves. AWS Glue's Iceberg REST endpoint
 # serves the Apache Iceberg REST catalog's operations; the page's "AWS Glue extensions API" rows are routes Floci
-# does not serve. A row is the Glue operation its CloudTrail event names, which has to be its IAM action too.
+# does not serve. A row is the Glue operation its CloudTrail event names, which has to be its IAM action too, and the
+# endpoint is authorized under the one namespace its rows' IAM actions share.
 DOCUMENTED: dict[str, dict[str, str]] = {
     "glue-iceberg-rest": {
-        "credentialScope": "glue",
         "page": "https://docs.aws.amazon.com/glue/latest/dg/iceberg-rest-apis.html",
         "type": "Iceberg REST Catalog API",
     },
@@ -173,17 +137,26 @@ DEFINITION_LINK = re.compile(r"https://github\.com/([^/\s]+)/([^/\s]+)/blob/([^/
 DEFINITION_METHOD = re.compile(r"^    (get|post|put|delete|head|patch|options):\s*$")
 DEFINITION_PATH = re.compile(r"^  (/\S*):\s*$")
 PAGE_ROUTE = re.compile(r"^([A-Z]+)\s*(/\S*)$")
+DEFINITION_KEY = re.compile(r"^(\s*)(?:'([^']*)'|\"([^\"]*)\"|([^\s:'\"-][^:]*)):\s*(\S.*)?$")
+DEFINITION_REF = re.compile(r"^\s*\$ref:\s*'#/components/(responses|schemas)/([A-Za-z0-9_.-]+)'\s*$")
+DEFINITION_ITEM = re.compile(r"^\s*-\s*(\S+)\s*$")
+# An Apache Iceberg REST catalog error, the specification's ErrorModel, names these members, the ones a refusal fills.
+ERROR_MODEL_MEMBERS = ("message", "type", "code")
 
 
 def access_denied_status(model: dict) -> int | None:
-    """The HTTP status explicitly modelled for a declared AccessDenied or AccessDeniedException error."""
+    """The HTTP status of a declared AccessDenied or AccessDeniedException error: the one it models, or, for an
+    exception botocore models none for, Smithy's default for an error without an httpError trait, 500 for a server
+    error (`fault`) and 400 for a client one."""
     statuses = set()
     for operation in model["operations"].values():
         for reference in operation.get("errors", []):
             name = reference["shape"]
-            error = model.get("shapes", {}).get(name, {}).get("error", {})
-            if error.get("code", name) in ("AccessDenied", "AccessDeniedException") and "httpStatusCode" in error:
-                status = error["httpStatusCode"]
+            shape = model.get("shapes", {}).get(name, {})
+            error = shape.get("error", {})
+            if error.get("code", name) in ("AccessDenied", "AccessDeniedException") and (
+                    "httpStatusCode" in error or shape.get("exception")):
+                status = error.get("httpStatusCode", 500 if shape.get("fault") else 400)
                 if type(status) is not int or not 400 <= status <= 599:
                     raise SystemExit(f"error: invalid access-denied HTTP status {status!r}")
                 statuses.add(status)
@@ -256,6 +229,95 @@ def defined_route(definition: str, line: int, link: str) -> tuple[str, str]:
     raise SystemExit(f"error: {link} anchors a method under no path")
 
 
+def indent_of(line: str) -> int:
+    return len(line) - len(line.lstrip())
+
+
+def content(line: str) -> bool:
+    return bool(line.strip()) and not line.lstrip().startswith("#")
+
+
+def block_end(lines: list[str], index: int) -> int:
+    """The line past the block of the key on line `index` of an OpenAPI definition: the next line no deeper."""
+    end = index + 1
+    while end < len(lines) and (not content(lines[end]) or indent_of(lines[end]) > indent_of(lines[index])):
+        end += 1
+    return end
+
+
+def definition_child(lines: list[str], start: int, end: int, key: str) -> int | None:
+    """The line of `key` among the keys of the shallowest indent in lines `start` to `end` of a definition."""
+    keyed = [index for index in range(start, end) if content(lines[index])]
+    if not keyed:
+        return None
+    depth = min(indent_of(lines[index]) for index in keyed)
+    for index in keyed:
+        match = DEFINITION_KEY.match(lines[index])
+        if indent_of(lines[index]) == depth and match is not None \
+                and next(group for group in match.groups()[1:4] if group is not None) == key:
+            return index
+    return None
+
+
+def definition_path(lines: list[str], index: int, *keys: str) -> int | None:
+    """The line the keys lead to from the block of the key on line `index` (the document itself when -1)."""
+    for key in keys:
+        end = len(lines) if index < 0 else block_end(lines, index)
+        index = definition_child(lines, index + 1, end, key)
+        if index is None:
+            return None
+    return index
+
+
+def definition_ref(lines: list[str], index: int | None, kind: str) -> str | None:
+    """The component of `kind` the block of the key on line `index` names by its `$ref`."""
+    if index is None:
+        return None
+    for line in lines[index + 1:block_end(lines, index)]:
+        match = DEFINITION_REF.match(line)
+        if match is not None and match.group(1) == kind:
+            return match.group(2)
+    return None
+
+
+def forbidden_response(definition: str, line: int, link: str) -> str:
+    """The response component the operation whose method key is on the line answers a 403 with."""
+    lines = definition.split("\n")
+    name = definition_ref(lines, definition_path(lines, line - 1, "responses", "403"), "responses")
+    if name is None:
+        raise SystemExit(f"error: {link} answers no 403 with a response component")
+    return name
+
+
+def access_denied(definition: str, response: str, link: str) -> dict:
+    """How the definition's 403 response component answers a refused request: its status, and its error wrapper member,
+    the member of its body holding the specification's ErrorModel, whose members a refusal fills."""
+    lines = definition.split("\n")
+    wrapper = definition_ref(lines, definition_path(lines, -1, "components", "responses", response, "content",
+                                                    "application/json", "schema"), "schemas")
+    if wrapper is None:
+        raise SystemExit(f"error: {link}: the response {response} names no JSON schema")
+    wrapper_line = definition_path(lines, -1, "components", "schemas", wrapper)
+    required = definition_items(lines, definition_path(lines, -1, "components", "schemas", wrapper, "required"))
+    if wrapper_line is None or len(required) != 1:
+        raise SystemExit(f"error: {link}: the schema {wrapper} does not wrap one member")
+    member = required[0]
+    model = definition_ref(lines, definition_path(lines, wrapper_line, "properties", member), "schemas")
+    members = definition_items(lines, definition_path(lines, -1, "components", "schemas", model or "", "required"))
+    if model is None or not set(ERROR_MODEL_MEMBERS) <= set(members):
+        raise SystemExit(f"error: {link}: the schema {wrapper} does not wrap an error requiring "
+                         f"{', '.join(ERROR_MODEL_MEMBERS)} in {member}")
+    return {"status": 403, "response": response, "errorWrapperMember": member}
+
+
+def definition_items(lines: list[str], index: int | None) -> list[str]:
+    """The items of the list under the key on line `index`."""
+    if index is None:
+        return []
+    return [match.group(1) for match in (DEFINITION_ITEM.match(line) for line in lines[index + 1:block_end(lines, index)])
+            if match is not None]
+
+
 def documented_route(page_route: str, defined_path: str) -> tuple[str, str, list[str] | None, bool]:
     """The route of a documented operation: its definition's path under the root and the prefix the page's REST path
     gives it, the definition's `{prefix}` taking the segments the page puts in its place. Returns the page's method,
@@ -298,16 +360,22 @@ def build_documented(spec: dict[str, str], fetch=fetch_url) -> dict:
     """The routes of a documented endpoint, read from its page and the definitions its rows link: one per Glue
     operation, its first row in the page's order the route and the others its alternatives, with their method where
     it is not the route's. Where the page's REST path differs from the definition its row links, the definition's
-    method and path are taken and the difference recorded."""
-    scope = spec["credentialScope"]
+    method and path are taken and the difference recorded. The endpoint is authorized under the namespace its rows' IAM
+    actions share."""
     rows = [row for row in documented_rows(fetch(spec["page"])) if row.get("Type") == spec["type"]]
     if not rows:
         raise SystemExit(f"error: {spec['page']} documents no operation of type {spec['type']!r}")
+    namespaces = {row.get("IAM action", "").split(":", 1)[0] for row in rows}
+    if len(namespaces) != 1:
+        raise SystemExit(f"error: {spec['page']} gives its operations IAM actions of more than one namespace "
+                         f"{sorted(namespaces)}")
+    scope = namespaces.pop()
     definitions: dict[str, str] = {}
     refs = set()
     prefixes = set()
     differences = []
     operations: dict[str, dict] = {}
+    refusals: dict[str, dict] = {}
     for row in rows:
         name = row["Operation name"]
         action, event = row.get("IAM action", ""), row.get("CloudTrail event", "")
@@ -319,6 +387,9 @@ def build_documented(spec: dict[str, str], fetch=fetch_url) -> dict:
             definitions[raw] = fetch(raw)
         refs.add(ref)
         method, defined = defined_route(definitions[raw], line, row["Open API definition"])
+        response = forbidden_response(definitions[raw], line, row["Open API definition"])
+        if response not in refusals:
+            refusals[response] = access_denied(definitions[raw], response, row["Open API definition"])
         page_method, route, prefix, differs = documented_route(row.get("REST path", ""), defined)
         if prefix is not None:
             prefixes.add("/".join(prefix))
@@ -335,28 +406,30 @@ def build_documented(spec: dict[str, str], fetch=fetch_url) -> dict:
     if len(prefixes) > 1 or len(refs) > 1:
         raise SystemExit(f"error: {spec['page']} gives its routes more than one prefix {sorted(prefixes)} or "
                          f"definition {sorted(refs)}")
+    if len(refusals) != 1:
+        raise SystemExit(f"error: {spec['page']} links operations answering a 403 with more than one response "
+                         f"{sorted(refusals)}")
     return {
         "credentialScope": scope,
         "apiVersion": next(iter(refs)),
         "documented": {"page": spec["page"], "definitions": sorted(definitions), "pageDiffers": differences,
-                       "retrieved": date.today().isoformat()},
+                       "accessDenied": next(iter(refusals.values())), "retrieved": date.today().isoformat()},
         "operations": dict(sorted(operations.items())),
     }
 
 
 def carried_documented(current: str) -> dict[str, dict]:
     """The documented endpoints' routes the vendored file holds, each the endpoint `DOCUMENTED` reads from the same
-    page under the same scope, with the routes a request can match."""
+    page, with the routes a request can match."""
     models = json.loads(current).get("models", {}) if current.strip() else {}
     carried = {}
     for name, spec in DOCUMENTED.items():
         model = models.get(name)
         if model is None:
             raise SystemExit(f"error: the vendored file has no routes of {name}: run with --fetch-documented")
-        if model.get("credentialScope") != spec["credentialScope"] \
-                or model.get("documented", {}).get("page") != spec["page"]:
-            raise SystemExit(f"error: the vendored routes of {name} are not read from {spec['page']} under "
-                             f"{spec['credentialScope']}: run with --fetch-documented")
+        if not model.get("credentialScope") or model.get("documented", {}).get("page") != spec["page"]:
+            raise SystemExit(f"error: the vendored routes of {name} are not read from {spec['page']}: run with "
+                             f"--fetch-documented")
         operations = model.get("operations")
         if not operations or not all(isinstance(route, dict) and route.get("method") in METHODS
                                      and str(route.get("requestUri", "")).startswith("/")
@@ -375,7 +448,7 @@ def model_at(name: str, release: str, api_version: str, fetch=fetch_bytes) -> di
     try:
         body = fetch(url)
     except OSError as error:
-        raise SystemExit(f"error: botocore {release} holds no {name} model to read the legacy routes from: {error}")
+        raise SystemExit(f"error: botocore {release} holds no {name} model: {error}")
     if body[:2] == b"\x1f\x8b":
         body = gzip.decompress(body)
     try:
@@ -462,7 +535,7 @@ def build(models: dict[str, dict], provenance: str, documented: dict[str, dict] 
                 route.setdefault("alternatives", []).append(bare_tags_route(http["method"]))
             operations[operation] = route
         routes[name] = {
-            "credentialScope": MODELS[name],
+            "credentialScope": credential_scope(model),
             "apiVersion": model["metadata"]["apiVersion"],
             "operations": operations,
         }
@@ -473,7 +546,7 @@ def build(models: dict[str, dict], provenance: str, documented: dict[str, dict] 
             routes[name]["signedElsewhere"] = dict(sorted(signed.items()))
         status = access_denied_status(model)
         if status is not None:
-            scope = MODELS[name]
+            scope = credential_scope(model)
             if scope in denial_statuses and denial_statuses[scope] != status:
                 raise SystemExit(f"error: REST models of {scope} have conflicting access-denied HTTP statuses")
             denial_statuses[scope] = status

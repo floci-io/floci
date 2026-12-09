@@ -5,9 +5,6 @@ import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.AwsRegionFacts;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
-import io.floci.aws.core.storage.InMemoryStorage;
-import io.floci.aws.core.storage.PersistentStorage;
-import io.floci.aws.core.storage.StorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
 import io.floci.aws.services.cloudformation.model.StackResource;
 import io.floci.aws.services.cloudformation.provisioners.CfnRollback;
@@ -24,6 +21,9 @@ import io.floci.aws.services.elbv2.model.TargetDescription;
 import io.floci.aws.services.elbv2.model.TargetGroup;
 import io.floci.aws.services.elbv2.model.TargetHealth;
 import io.floci.aws.testing.ThreadStates;
+import io.floci.core.storage.InMemoryStorage;
+import io.floci.core.storage.PersistentStorage;
+import io.floci.core.storage.StorageBackend;
 import jakarta.ws.rs.core.MultivaluedHashMap;
 import jakarta.ws.rs.core.Response;
 import org.junit.jupiter.api.BeforeEach;
@@ -243,6 +243,23 @@ class ElbV2ServiceTest {
                 () -> service.setSubnetsFromRequest(region, single.getLoadBalancerArn(), ALB_SUBNETS));
         assertEquals(List.of("subnet-a"), single.getAvailabilityZones().stream()
                 .map(AvailabilityZone::getSubnetId).toList());
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void enablingAccessLogsChecksTheBucketOnlyWhileTheyAreDelivered(boolean delivered) {
+        ElbV2AccessLogs accessLogs = mock(ElbV2AccessLogs.class);
+        service.accessLogs = accessLogs;
+        service.config = albZoneConfig(EmulatorConfig.AlbZoneRule.ALLOW_SINGLE_ZONE, Map.of());
+        when(service.config.services().elbv2().accessLogsEnabled()).thenReturn(delivered);
+        LoadBalancer lb = service.createLoadBalancer(REGION, "access-logs-delivery", "internal", "application",
+                "ipv4", ALB_SUBNETS, List.of(), Map.of());
+
+        service.modifyLoadBalancerAttributes(REGION, lb.getLoadBalancerArn(),
+                Map.of("access_logs.s3.enabled", "true", "access_logs.s3.bucket", "no-such-bucket"));
+
+        verify(accessLogs, times(delivered ? 1 : 0)).requireDeliverable(any());
+        assertEquals("true", lb.getAttributes().get("access_logs.s3.enabled"));
     }
 
     private static EmulatorConfig albZoneConfig(EmulatorConfig.AlbZoneRule global,

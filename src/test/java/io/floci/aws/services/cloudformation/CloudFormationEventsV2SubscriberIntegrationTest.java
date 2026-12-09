@@ -54,7 +54,7 @@ class CloudFormationEventsV2SubscriberIntegrationTest {
     private static final String LARGE = "{\"detail\":{\"total\":[{\"numeric\":[\">\",500]}]}}";
     private static final String SMALL = "{\"detail\":{\"total\":[{\"numeric\":[\"<\",100]}]}}";
     /** A target Floci does not deliver to, so creating a subscriber for it fails. */
-    private static final String NOT_A_QUEUE = "arn:aws:sns:us-east-1:000000000000:orders";
+    private static final String NOT_A_QUEUE = "arn:aws:dynamodb:us-east-1:000000000000:table/orders";
     private final List<String> stacks = new ArrayList<>();
 
     @InjectSpy

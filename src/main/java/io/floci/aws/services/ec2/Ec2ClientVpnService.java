@@ -3,7 +3,6 @@ package io.floci.aws.services.ec2;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.AwsRegions;
 import io.floci.aws.core.common.CidrCanonicalizer;
-import io.floci.aws.core.storage.StorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
 import io.floci.aws.services.acm.AcmService;
 import io.floci.aws.services.acm.model.Certificate;
@@ -14,6 +13,7 @@ import io.floci.aws.services.ec2.model.ClientVpnEndpoint.TargetNetwork;
 import io.floci.aws.services.ec2.model.SecurityGroup;
 import io.floci.aws.services.ec2.model.Subnet;
 import io.floci.aws.services.ec2.model.Tag;
+import io.floci.core.storage.StorageBackend;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import tools.jackson.core.type.TypeReference;
@@ -95,12 +95,7 @@ public class Ec2ClientVpnService implements VpcDependencyProvider {
         if (blank(request.serverCertificateArn())) {
             throw missing("ServerCertificateArn");
         }
-        if (request.authentication() == null || request.authentication().isEmpty()) {
-            throw missing("Authentication");
-        }
-        if (request.connectionLogEnabled() == null) {
-            throw missing("ConnectionLogOptions.Enabled");
-        }
+        requireAuthenticationAndConnectionLog(request);
         String transport = Objects.requireNonNullElse(request.transportProtocol(), "udp");
         if (!transport.equals("udp") && !transport.equals("tcp")) {
             throw invalid("TransportProtocol must be udp or tcp.");
@@ -602,6 +597,19 @@ public class Ec2ClientVpnService implements VpcDependencyProvider {
 
     private static AwsException invalid(String message) {
         return new AwsException("InvalidParameterValue", message, 400);
+    }
+
+    /**
+     * The options CreateClientVpnEndpoint refuses a request without, dry run or not: AWS checks them before it
+     * answers a dry run (measured in us-east-1), while it answers one without a client CIDR block.
+     */
+    static void requireAuthenticationAndConnectionLog(EndpointRequest request) {
+        if (request.authentication() == null || request.authentication().isEmpty()) {
+            throw missing("Authentication");
+        }
+        if (request.connectionLogEnabled() == null) {
+            throw missing("ConnectionLogOptions.Enabled");
+        }
     }
 
     private static AwsException missing(String member) {

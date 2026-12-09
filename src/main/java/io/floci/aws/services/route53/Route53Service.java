@@ -9,7 +9,6 @@ import io.floci.aws.core.common.Resettable;
 import io.floci.aws.core.common.dns.DnsClientVpcSource.ClientVpc;
 import io.floci.aws.core.common.dns.DnsLookupHelper;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
-import io.floci.aws.core.storage.StorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
 import io.floci.aws.services.ec2.Ec2Service;
 import io.floci.aws.services.route53.model.AliasTarget;
@@ -21,6 +20,7 @@ import io.floci.aws.services.route53.model.HostedZone;
 import io.floci.aws.services.route53.model.ResourceRecord;
 import io.floci.aws.services.route53.model.ResourceRecordSet;
 import io.floci.aws.services.route53.model.VpcAssociation;
+import io.floci.core.storage.StorageBackend;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import tools.jackson.core.type.TypeReference;
@@ -970,6 +970,53 @@ public class Route53Service implements Resettable, RequestConditionSpelling {
                             findRecordsForName(normalized, List.of(records)), records);
                 })
                 .toList();
+    }
+
+    /**
+     * The record sets of {@code type} that answer for {@code name} in the public hosted zone authoritative for
+     * it, whichever account holds that zone: what Floci's DNS server answers a public lookup of the name from.
+     * Empty when no zone is: none contains the name, two equally specific ones do, or the name lies at or below
+     * a delegation in the zone, which the DNS server refuses to answer for as well.
+     */
+    public List<ResourceRecordSet> publicRecordSets(String name, String type) {
+        return authoritativePublicZone(name)
+                .map(zone -> zone.matchingRecords().stream()
+                        .filter(record -> type.equalsIgnoreCase(record.getType()))
+                        .toList())
+                .orElse(List.of());
+    }
+
+    /** Whether {@code name} is the apex of the public hosted zone authoritative for it. */
+    public boolean isPublicZoneApex(String name) {
+        String normalized = normalizeName(name).toLowerCase(Locale.ROOT);
+        return authoritativePublicZone(name)
+                .filter(zone -> normalizeName(zone.name()).toLowerCase(Locale.ROOT).equals(normalized))
+                .isPresent();
+    }
+
+    /** Whether a public hosted zone is authoritative for {@code name}: the zone {@link #publicRecordSets} reads. */
+    public boolean hasAuthoritativePublicZone(String name) {
+        return authoritativePublicZone(name).isPresent();
+    }
+
+    private Optional<PublicDnsZone> authoritativePublicZone(String name) {
+        List<PublicDnsZone> zones = publicDnsZones(name);
+        if (zones.size() != 1 || isDelegated(zones.getFirst(), name)) {
+            return Optional.empty();
+        }
+        return Optional.of(zones.getFirst());
+    }
+
+    /**
+     * Whether {@code name} lies at or below an NS record set of {@code zone} other than the apex one: a delegation
+     * that ends the zone's authority for the name.
+     */
+    static boolean isDelegated(PublicDnsZone zone, String name) {
+        String normalized = normalizeName(name).toLowerCase(Locale.ROOT);
+        String apex = normalizeName(zone.name());
+        return zone.records().stream().anyMatch(record -> "NS".equals(record.getType())
+                && !normalizeName(record.getName()).equalsIgnoreCase(apex)
+                && DomainNames.isWithin(normalized, normalizeName(record.getName())));
     }
 
     private Map<String, Integer> zoneNameCounts(boolean privateZone) {

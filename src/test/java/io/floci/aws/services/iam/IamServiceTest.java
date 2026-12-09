@@ -6,11 +6,11 @@ import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.RequestContext;
 import io.floci.aws.core.common.Totp;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
-import io.floci.aws.core.storage.InMemoryStorage;
-import io.floci.aws.core.storage.StorageBackend;
 import io.floci.aws.services.iam.model.AccessKey;
 import io.floci.aws.services.iam.model.AccountPasswordPolicy;
 import io.floci.aws.services.iam.model.CallerContext;
+import io.floci.aws.services.iam.model.ContextProvider;
+import io.floci.aws.services.iam.model.ContextProviderKeyDefinition;
 import io.floci.aws.services.iam.model.CredentialReport;
 import io.floci.aws.services.iam.model.IamGroup;
 import io.floci.aws.services.iam.model.IamPolicy;
@@ -25,6 +25,8 @@ import io.floci.aws.services.iam.model.SessionCredential;
 import io.floci.aws.services.iam.model.VirtualMfaDevice;
 import io.floci.aws.testing.ManualClock;
 import io.floci.aws.testing.MutableClock;
+import io.floci.core.storage.InMemoryStorage;
+import io.floci.core.storage.StorageBackend;
 import jakarta.enterprise.inject.Instance;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -3768,6 +3770,95 @@ class IamServiceTest {
         Map<String, String> remaining = iamService.listOpenIDConnectProviderTags(provider.getArn());
         assertEquals(1, remaining.size());
         assertEquals("platform", remaining.get("team"));
+    }
+
+    @Test
+    void openIDConnectProviderTrustedIdentityPropagationLifecycleAndValidation() {
+        String instanceArn = "arn:aws:sso:::instance/ssoins-1234567890abcdef";
+        ContextProvider initial = new ContextProvider("sub", "user", null,
+                List.of(new ContextProviderKeyDefinition("dept", "department")));
+
+        // IdentityCenterInstanceArn without ContextProvider is refused.
+        assertEquals("InvalidInput", assertThrows(AwsException.class, () ->
+                iamService.createOpenIDConnectProvider(OIDC_URL, List.of(), List.of(THUMBPRINT),
+                        Map.of(), null, instanceArn)).getErrorCode());
+
+        // SubjectTypeValue and SubjectTypeSourceKey are mutually exclusive.
+        ContextProvider bothSubjectTypes = new ContextProvider("sub", "user", "kind", List.of());
+        assertEquals("InvalidInput", assertThrows(AwsException.class, () ->
+                iamService.createOpenIDConnectProvider(OIDC_URL, List.of(), List.of(THUMBPRINT),
+                        Map.of(), bothSubjectTypes, null)).getErrorCode());
+
+        // Invalid key characters (leading space, double space, disallowed char) are refused.
+        for (String badKey : List.of(" sub", "sub ", "a  b", "sub<bad>")) {
+            ContextProvider invalid = new ContextProvider(badKey, null, null, List.of());
+            assertEquals("InvalidInput", assertThrows(AwsException.class, () ->
+                    iamService.createOpenIDConnectProvider(OIDC_URL, List.of(), List.of(THUMBPRINT),
+                            Map.of(), invalid, null)).getErrorCode());
+        }
+
+        OpenIDConnectProvider created = iamService.createOpenIDConnectProvider(
+                OIDC_URL, List.of("sts.amazonaws.com"), List.of(THUMBPRINT), Map.of(), initial, instanceArn);
+        assertEquals("sub", created.getContextProvider().getSubjectSourceKey());
+        assertEquals("user", created.getContextProvider().getSubjectTypeValue());
+        assertEquals(1, created.getContextProvider().getKeyDefinitionList().size());
+        assertEquals(instanceArn, created.getIdentityCenterInstanceArn());
+
+        // Conflicting update requests are refused with InvalidInput.
+        ContextProvider replacement = new ContextProvider("email", null, "account_type",
+                List.of(new ContextProviderKeyDefinition("role", null)));
+        assertEquals("InvalidInput", assertThrows(AwsException.class, () ->
+                iamService.updateOpenIDConnectProvider(created.getArn(), replacement, null, true, false))
+                .getErrorCode());
+        assertEquals("InvalidInput", assertThrows(AwsException.class, () ->
+                iamService.updateOpenIDConnectProvider(created.getArn(), null, instanceArn, false, true))
+                .getErrorCode());
+        assertEquals("InvalidInput", assertThrows(AwsException.class, () ->
+                iamService.updateOpenIDConnectProvider(created.getArn(), replacement, instanceArn, false, false))
+                .getErrorCode());
+        assertEquals("InvalidInput", assertThrows(AwsException.class, () ->
+                iamService.updateOpenIDConnectProvider(created.getArn(), replacement, null, false, true))
+                .getErrorCode());
+        // Cannot remove ContextProvider while an instance is associated.
+        assertEquals("InvalidInput", assertThrows(AwsException.class, () ->
+                iamService.updateOpenIDConnectProvider(created.getArn(), null, null, true, false))
+                .getErrorCode());
+
+        // Snapshot before update stays intact when an update replaces the provider atomically.
+        OpenIDConnectProvider beforeUpdate = iamService.getOpenIDConnectProvider(created.getArn());
+        iamService.updateOpenIDConnectProvider(created.getArn(), replacement, null, false, false);
+        assertEquals("sub", beforeUpdate.getContextProvider().getSubjectSourceKey());
+
+        OpenIDConnectProvider afterContextUpdate = iamService.getOpenIDConnectProvider(created.getArn());
+        assertEquals("email", afterContextUpdate.getContextProvider().getSubjectSourceKey());
+        assertNull(afterContextUpdate.getContextProvider().getSubjectTypeValue());
+        assertEquals("account_type", afterContextUpdate.getContextProvider().getSubjectTypeSourceKey());
+        assertEquals(instanceArn, afterContextUpdate.getIdentityCenterInstanceArn());
+
+        // Remove instance first, then remove ContextProvider.
+        iamService.updateOpenIDConnectProvider(created.getArn(), null, null, false, true);
+        assertNull(iamService.getOpenIDConnectProvider(created.getArn()).getIdentityCenterInstanceArn());
+        iamService.updateOpenIDConnectProvider(created.getArn(), null, null, true, false);
+        assertNull(iamService.getOpenIDConnectProvider(created.getArn()).getContextProvider());
+
+        // Cannot associate an instance once ContextProvider has been removed.
+        assertEquals("InvalidInput", assertThrows(AwsException.class, () ->
+                iamService.updateOpenIDConnectProvider(created.getArn(), null, instanceArn, false, false))
+                .getErrorCode());
+
+        // Missing SubjectSourceKey fails with ValidationError and missing-parameter wording.
+        AwsException missingSubject = assertThrows(AwsException.class, () ->
+                iamService.updateOpenIDConnectProvider(created.getArn(),
+                        new ContextProvider(null, "user", null, List.of()), null, false, false));
+        assertEquals("ValidationError", missingSubject.getErrorCode());
+        assertEquals("The request must contain the parameter ContextProvider.SubjectSourceKey.",
+                missingSubject.getMessage());
+
+        // Parseable but malformed SSO instance ARNs (non-empty region/account or bad instance id) are rejected.
+        assertEquals("InvalidInput", assertThrows(AwsException.class, () ->
+                iamService.updateOpenIDConnectProvider(created.getArn(), null,
+                        "arn:aws:sso:us-east-1:123456789012:instance/not-an-instance", false, false))
+                .getErrorCode());
     }
     // =========================================================================
     // Account Aliases

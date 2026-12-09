@@ -23,6 +23,7 @@ import io.vertx.ext.web.RoutingContext;
 import io.vertx.ext.web.handler.BodyHandler;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
+import jakarta.inject.Provider;
 import org.jboss.logging.Logger;
 
 import java.net.URLDecoder;
@@ -33,7 +34,6 @@ import java.time.ZoneOffset;
 import java.time.format.DateTimeFormatter;
 import java.util.Base64;
 import java.util.Collections;
-import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
@@ -43,7 +43,6 @@ import java.util.WeakHashMap;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.function.BiFunction;
-import java.util.function.Function;
 
 /**
  * IMDS-compatible HTTP server bound to port 9169 on the Floci host.
@@ -68,6 +67,7 @@ public class Ec2MetadataServer implements DnsClientVpcSource {
     private final EmulatorConfig config;
     private final Ec2InstanceCredentials credentials;
     private final Clock clock;
+    private final Provider<Ec2Service> ec2Service;
 
     /** IMDSv2: token value → Instance */
     private final Map<String, SessionToken> tokens = new ConcurrentHashMap<>();
@@ -89,8 +89,13 @@ public class Ec2MetadataServer implements DnsClientVpcSource {
 
     @Inject
     public Ec2MetadataServer(Vertx vertx, EmulatorConfig config, IamService iamService,
-                             InstanceConnectKeys instanceConnect) {
-        this(vertx, config, iamService, Clock.systemUTC(), instanceConnect);
+                             InstanceConnectKeys instanceConnect, Provider<Ec2Service> ec2Service) {
+        this(vertx, config, iamService, Clock.systemUTC(), instanceConnect, ec2Service);
+    }
+
+    Ec2MetadataServer(Vertx vertx, EmulatorConfig config, IamService iamService,
+                      InstanceConnectKeys instanceConnect) {
+        this(vertx, config, iamService, Clock.systemUTC(), instanceConnect, null);
     }
 
     Ec2MetadataServer(Vertx vertx, EmulatorConfig config, IamService iamService, Clock clock) {
@@ -99,11 +104,17 @@ public class Ec2MetadataServer implements DnsClientVpcSource {
 
     Ec2MetadataServer(Vertx vertx, EmulatorConfig config, IamService iamService, Clock clock,
                       InstanceConnectKeys instanceConnect) {
+        this(vertx, config, iamService, clock, instanceConnect, null);
+    }
+
+    Ec2MetadataServer(Vertx vertx, EmulatorConfig config, IamService iamService, Clock clock,
+                      InstanceConnectKeys instanceConnect, Provider<Ec2Service> ec2Service) {
         this.vertx = vertx;
         this.config = config;
         this.credentials = new Ec2InstanceCredentials(iamService);
         this.clock = clock;
         this.instanceConnect = instanceConnect;
+        this.ec2Service = ec2Service;
     }
 
     /** EC2 Instance Connect's signing material, for installing its trust anchor in guests; empty in tests. */
@@ -276,18 +287,12 @@ public class Ec2MetadataServer implements DnsClientVpcSource {
         router.get("/latest/meta-data/hostname").handler(ctx -> handleText(ctx, inst -> inst.getPrivateDnsName()));
         router.get("/latest/meta-data/mac").handler(ctx -> handleMac(ctx));
         router.get("/latest/meta-data/security-groups").handler(ctx -> handleSecurityGroups(ctx));
-        // IPv6: the primary interface's address, and per interface (keyed by MAC) its addresses and the IPv6
-        // blocks of its subnet and VPC. Each answers 404 for an interface without IPv6.
+        // The primary interface's IPv6 address; per-interface fields share the live network metadata view below.
         router.get("/latest/meta-data/ipv6")
                 .handler(ctx -> handleText(ctx, Ec2MetadataServer::primaryIpv6));
-        router.get("/latest/meta-data/network/interfaces/macs").handler(this::handleMacListing);
-        router.get("/latest/meta-data/network/interfaces/macs/").handler(this::handleMacListing);
-        router.get("/latest/meta-data/network/interfaces/macs/:mac/ipv6s")
-                .handler(ctx -> handleInterfaceIpv6(ctx, InstanceNetworkInterface::getIpv6Addresses));
-        router.get("/latest/meta-data/network/interfaces/macs/:mac/subnet-ipv6-cidr-blocks")
-                .handler(ctx -> handleInterfaceIpv6(ctx, InstanceNetworkInterface::getSubnetIpv6CidrBlocks));
-        router.get("/latest/meta-data/network/interfaces/macs/:mac/vpc-ipv6-cidr-blocks")
-                .handler(ctx -> handleInterfaceIpv6(ctx, InstanceNetworkInterface::getVpcIpv6CidrBlocks));
+        router.get("/latest/meta-data/network/interfaces/macs").blockingHandler(this::handleNetworkMetadata);
+        router.get("/latest/meta-data/network/interfaces/macs/").blockingHandler(this::handleNetworkMetadata);
+        router.get("/latest/meta-data/network/interfaces/macs/*").blockingHandler(this::handleNetworkMetadata);
 
         router.get("/latest/meta-data/placement/availability-zone").handler(ctx -> handleText(ctx,
                 this::availabilityZone));
@@ -463,28 +468,6 @@ public class Ec2MetadataServer implements DnsClientVpcSource {
                 .end(mac != null ? mac : "02:42:ac:11:00:02");
     }
 
-    private void handleMacListing(RoutingContext ctx) {
-        Instance inst = resolveInstance(ctx);
-        if (inst == null) {
-            return;
-        }
-        ctx.response().setStatusCode(200).putHeader("content-type", "text/plain").end(macListing(inst));
-    }
-
-    private void handleInterfaceIpv6(RoutingContext ctx,
-                                     Function<InstanceNetworkInterface, List<String>> values) {
-        Instance inst = resolveInstance(ctx);
-        if (inst == null) {
-            return;
-        }
-        Optional<String> answer = interfaceValues(inst, ctx.pathParam("mac"), values);
-        if (answer.isEmpty()) {
-            ctx.response().setStatusCode(404).end("not-available");
-            return;
-        }
-        ctx.response().setStatusCode(200).putHeader("content-type", "text/plain").end(answer.get());
-    }
-
     /** The primary interface's first IPv6 address, the {@code meta-data/ipv6} answer; null without one. */
     static String primaryIpv6(Instance inst) {
         for (InstanceNetworkInterface eni : inst.getNetworkInterfaces()) {
@@ -495,27 +478,35 @@ public class Ec2MetadataServer implements DnsClientVpcSource {
         return null;
     }
 
-    /** {@code network/interfaces/macs/}: one {@code <mac>/} line per interface. */
-    static String macListing(Instance inst) {
-        StringBuilder sb = new StringBuilder();
-        for (InstanceNetworkInterface eni : inst.getNetworkInterfaces()) {
-            if (eni.getMacAddress() != null) {
-                sb.append(sb.isEmpty() ? "" : "\n").append(eni.getMacAddress()).append('/');
+    private void handleNetworkMetadata(RoutingContext ctx) {
+        Instance instance = resolveInstance(ctx);
+        if (instance == null) {
+            return;
+        }
+        Map<String, Map<String, String>> interfaces = ec2Service == null ? Map.of()
+                : ec2Service.get().networkMetadata(instance);
+        String path = ctx.normalizedPath().substring("/latest/meta-data/network/interfaces/macs".length());
+        String value = null;
+        if (path.isEmpty() || "/".equals(path)) {
+            value = String.join("\n", interfaces.keySet().stream().sorted().map(mac -> mac + "/").toList());
+        } else {
+            String[] parts = path.substring(1).split("/", -1);
+            Map<String, String> fields = interfaces.entrySet().stream()
+                    .filter(entry -> entry.getKey().equalsIgnoreCase(parts[0]))
+                    .map(Map.Entry::getValue).findFirst().orElse(null);
+            if (fields != null) {
+                if (parts.length == 1 || (parts.length == 2 && parts[1].isEmpty())) {
+                    value = String.join("\n", fields.keySet().stream().sorted().toList());
+                } else if (parts.length == 2) {
+                    value = fields.get(parts[1]);
+                }
             }
         }
-        return sb.toString();
-    }
-
-    /** One line per value of the interface with this MAC, or empty (404) when it has none, as IMDS answers. */
-    static Optional<String> interfaceValues(Instance inst, String mac,
-                                            Function<InstanceNetworkInterface, List<String>> values) {
-        for (InstanceNetworkInterface eni : inst.getNetworkInterfaces()) {
-            if (mac != null && mac.equalsIgnoreCase(eni.getMacAddress())) {
-                List<String> found = values.apply(eni);
-                return found.isEmpty() ? Optional.empty() : Optional.of(String.join("\n", found));
-            }
+        if (value == null || value.isBlank()) {
+            ctx.response().setStatusCode(404).end("not-available");
+        } else {
+            ctx.response().putHeader("content-type", "text/plain").end(value);
         }
-        return Optional.empty();
     }
 
     private void handleSecurityGroups(RoutingContext ctx) {

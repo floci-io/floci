@@ -9,12 +9,12 @@ import io.floci.aws.core.resource.ExplorerResource;
 import io.floci.aws.core.resource.ResourceProvider;
 import io.floci.aws.core.resource.SupportedResourceType;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
-import io.floci.aws.core.storage.StorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
-import io.floci.aws.core.storage.StorageJson;
 import io.floci.aws.services.pipes.model.DesiredState;
 import io.floci.aws.services.pipes.model.Pipe;
 import io.floci.aws.services.pipes.model.PipeState;
+import io.floci.core.storage.StorageBackend;
+import io.floci.core.storage.StorageJson;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
@@ -25,6 +25,7 @@ import tools.jackson.databind.node.JsonNodeFactory;
 import tools.jackson.databind.node.MissingNode;
 import tools.jackson.databind.node.ObjectNode;
 
+import java.math.BigInteger;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.HashMap;
@@ -44,6 +45,9 @@ public class PipesService implements TagHandler, ResourceProvider {
 
     private static final int MIN_PARALLELIZATION_FACTOR = 1;
     private static final int MAX_PARALLELIZATION_FACTOR = 10;
+    private static final int MAX_RETRY_ATTEMPTS = 10_000;
+    private static final int MIN_RECORD_AGE_SECONDS = 60;
+    private static final int MAX_RECORD_AGE_SECONDS = 604_800;
     private static final int MIN_REDSHIFT_SQLS = 1;
     private static final int MAX_REDSHIFT_SQLS = 40;
     private static final int MAX_REDSHIFT_SQL_LENGTH = 100_000;
@@ -516,6 +520,9 @@ public class PipesService implements TagHandler, ResourceProvider {
         if (node.isBoolean()) {
             return "boolean";
         }
+        if (node.isString()) {
+            return "string";
+        }
         return node.isObject() ? "object" : "array";
     }
 
@@ -554,6 +561,51 @@ public class PipesService implements TagHandler, ResourceProvider {
             requireKafkaParameters(sourceParameters, "ManagedStreamingKafkaParameters");
         }
         validateParallelizationFactor(source, sourceParameters);
+        validateStreamRetryPolicy(sourceParameters, "KinesisStreamParameters");
+        validateStreamRetryPolicy(sourceParameters, "DynamoDBStreamParameters");
+    }
+
+    /**
+     * Applies the AWS bounds on a stream source's retry policy, with the messages AWS returns: -1 to 10000
+     * for {@code MaximumRetryAttempts}, and -1 or 60 to 604800 for {@code MaximumRecordAgeInSeconds}.
+     */
+    private static void validateStreamRetryPolicy(JsonNode sourceParameters, String parameterBlock) {
+        if (sourceParameters == null) {
+            return;
+        }
+        JsonNode block = sourceParameters.path(parameterBlock);
+        requireWithin(block.path("MaximumRetryAttempts"), -1, MAX_RETRY_ATTEMPTS);
+        JsonNode age = block.path("MaximumRecordAgeInSeconds");
+        requireWithin(age, -1, MAX_RECORD_AGE_SECONDS);
+        if (age.isIntegralNumber() && age.bigIntegerValue().compareTo(BigInteger.valueOf(-1)) > 0
+                && age.bigIntegerValue().compareTo(BigInteger.valueOf(MIN_RECORD_AGE_SECONDS)) < 0) {
+            throw validationFields(List.of(new ValidationField("MaximumRecordAgeInSeconds",
+                    "MaximumRecordAgeInSeconds must be either -1 (forever) or between " + MIN_RECORD_AGE_SECONDS
+                            + " and " + MAX_RECORD_AGE_SECONDS + " (inclusive)")));
+        }
+    }
+
+    /**
+     * Refuses a value that is not a JSON integer, or one outside {@code minimum..maximum}, in the words of AWS's
+     * schema check; an integer too large for an int is compared whole, not truncated.
+     */
+    private static void requireWithin(JsonNode value, int minimum, int maximum) {
+        if (value.isMissingNode() || value.isNull()) {
+            return;
+        }
+        if (!value.isIntegralNumber()) {
+            throw new AwsException("ValidationException", "[instance type (" + jsonTypeName(value)
+                    + ") does not match any allowed primitive type (allowed: [\"integer\"])]", 400);
+        }
+        BigInteger found = value.bigIntegerValue();
+        if (found.compareTo(BigInteger.valueOf(maximum)) > 0) {
+            throw new AwsException("ValidationException", "[numeric instance is greater than the required maximum "
+                    + "(maximum: " + maximum + ", found: " + found + ")]", 400);
+        }
+        if (found.compareTo(BigInteger.valueOf(minimum)) < 0) {
+            throw new AwsException("ValidationException", "[numeric instance is lower than the required minimum "
+                    + "(minimum: " + minimum + ", found: " + found + ")]", 400);
+        }
     }
 
     private void requireKafkaParameters(JsonNode sourceParameters, String parameterBlock) {

@@ -107,6 +107,7 @@ quarkus:
         - proto/**/*.proto
         - iam/service-linked-roles.tsv
         - cloudformation/*.json
+        - cloudformation/*.tsv
         - redshift/*.sql
         - dsql/*.sql
         - i18n/*.properties
@@ -525,6 +526,8 @@ floci:
       restore-completion-delay-seconds: 0   # FLOCI_SERVICES_S3_RESTORE_COMPLETION_DELAY_SECONDS
       lifecycle-sweep-enabled: true          # FLOCI_SERVICES_S3_LIFECYCLE_SWEEP_ENABLED - apply lifecycle expiration rules in the background
       lifecycle-sweep-interval-seconds: 60   # FLOCI_SERVICES_S3_LIFECYCLE_SWEEP_INTERVAL_SECONDS
+      server-access-logs-enabled: true       # FLOCI_SERVICES_S3_SERVER_ACCESS_LOGS_ENABLED - deliver server access logs for buckets with logging configured
+      server-access-logs-flush-interval-seconds: 60  # FLOCI_SERVICES_S3_SERVER_ACCESS_LOGS_FLUSH_INTERVAL_SECONDS
     dynamodb:
       enabled: true
       vector-index-allocation-seconds: 4   # FLOCI_SERVICES_DYNAMODB_VECTOR_INDEX_ALLOCATION_SECONDS. Resource allocation phase of a vector index added by UpdateTable.
@@ -664,6 +667,8 @@ floci:
       default-image: "valkey/valkey:8"
       default-memcached-image: "memcached:1.6"
       shell-less-backend: false
+      shell-less-backend-dbfilename: dump.rdb
+      otel-metrics-enabled: false   # FLOCI_SERVICES_ELASTICACHE_OTEL_METRICS_ENABLED - emit Valkey replication groups' OpenTelemetry metrics to CloudWatch
     memorydb:
       enabled: true
       mock: false
@@ -706,7 +711,7 @@ floci:
       # default-mysql-image: "registry.example.com/mysql:8.0"
       # default-mariadb-image: "registry.example.com/mariadb:11"
       export-staging-bucket: floci-rds-export-staging  # Where snapshot exports stage rows and Parquet before writing to the export bucket
-      default-sql-server-image: "mcr.microsoft.com/mssql/server:2022-CU28-ubuntu-22.04"
+      default-sql-server-image: "mcr.microsoft.com/mssql/server:2022-CU27-GDR2-ubuntu-22.04"
       proxy-handshake-timeout-millis: 10000       # Max time a client has to complete the startup/auth handshake
       proxy-backend-connect-timeout-millis: 5000  # Max time to wait for the backend TCP connect
       proxy-max-connections: 100                  # Max concurrent proxy connections before new ones are refused
@@ -758,6 +763,8 @@ floci:
       enabled: true
     emr:
       enabled: true
+      cloudwatch-metrics-enabled: true      # FLOCI_SERVICES_EMR_CLOUDWATCH_METRICS_ENABLED - publish AWS/ElasticMapReduce cluster metrics to CloudWatch every five minutes
+      managed-scaling-enabled: true         # FLOCI_SERVICES_EMR_MANAGED_SCALING_ENABLED - resize clusters with a ManagedScalingPolicy once a minute
       cluster-startup-delay-seconds: 0      # 0 = a cluster is ready as soon as it is created
       step-duration-seconds: 0              # 0 = a step completes as soon as it starts
       cluster-termination-delay-seconds: 0  # 0 = a cluster is TERMINATED as soon as it is TERMINATING
@@ -778,6 +785,22 @@ floci:
         # memory-mb: 2048                   # its coordinator's container's memory, 80% of which is Trino's heap
         # max-workers: 4                    # the most workers a cluster runs, one per core or task node; 0 = none
         # worker-memory-mb: 2048            # each worker's container's memory, 80% of which is Trino's heap
+      hbase:
+        enabled: false                      # true = run HBase, with ZooKeeper, on a docker cluster that installs HBase
+        # urls: https://archive.apache.org/dist/hbase/2.6.4/hbase-2.6.4-hadoop3-bin.tar.gz
+        # sha512: eb3af96419b8e10fb5a74c291e7e689b9dfc8b988f92018ba8a7f10939118d8497aa9d966af92806600491394da5c1e3206903f1ebb8f0547ed7d712333570c0
+        # zookeeper-urls: https://archive.apache.org/dist/zookeeper/zookeeper-3.9.3/apache-zookeeper-3.9.3-bin.tar.gz
+        # zookeeper-sha512: d44d870c1691662efbf1a8baf1859c901b820dc5ff163b36e81beb27b6fbf3cd31b5f1f075697edaaf6d3e7a4cb0cc92f924dcff64b294ef13d535589bdaf143
+      phoenix:
+        enabled: false                      # true = run Phoenix on the HBase of a docker cluster that installs Phoenix
+        # urls: https://archive.apache.org/dist/phoenix/phoenix-5.3.0/phoenix-hbase-2.6-5.3.0-bin.tar.gz
+        # sha512: c46b2af0aa688a5ca3517fe386706532b9e5818f0d6b85d0cd9dbbd2c3353e81093815701a16ee927bb612f6321c2c2c7b785a0a62d353f0837c75ac177286ed
+        # query-server-urls: https://archive.apache.org/dist/phoenix/phoenix-queryserver-6.0.0/phoenix-queryserver-6.0.0-bin.tar.gz
+        # query-server-sha512: 6e63be6784cd3613719b41c25d6e767c44bcc1d899081d92d49afce7e5e1a7bed4351521f1b385448770a45605ec73ba8af115f4b875d4140aa792142b840d59
+      livy:
+        enabled: false                      # true = run Apache Livy's server on a docker cluster that installs Livy
+        # urls: https://archive.apache.org/dist/incubator/livy/0.8.0-incubating/apache-livy-0.8.0-incubating_2.12-bin.zip
+        # sha512: 467c977d4c72c67c2f7fa08134b9d0eeb5123b843cba67b5840620dba521e7f8cd532e7ab00b97b3e73cd737658f8937b0fea6e8179242a5f1a6ce29ba7b1d4f
       presto:
         enabled: false                      # true = run PrestoDB on a docker cluster that installs Presto
         # image: prestodb/presto:%s         # %s = the release's Presto version
@@ -844,6 +867,10 @@ floci:
       # ARN attribute, CREATE_COMPLETE, reported at warn with a resource status reason. Set
       # false to fail such a resource instead, which rolls the stack back.
       allow-stub-unsupported-resource-types: true
+      # Create a resource whose template sets a property Floci accepts and does not apply
+      # (cloudformation/writable-property-gaps.tsv), reported at warn with a resource status reason
+      # naming it. Set false to fail such a resource instead, which rolls the stack back.
+      allow-ignored-properties: true
     acm:
       enabled: true
       validation-wait-seconds: 0
@@ -890,6 +917,14 @@ floci:
       proxy-base-port: 9400
       proxy-max-port: 9499
       keep-running-on-shutdown: false
+      # Opt-in: run the OpenSearch Security plugin in domains created with fine-grained
+      # access control, with an internal master user or an IAM master ARN.
+      # FLOCI_SERVICES_OPENSEARCH_FINE_GRAINED_ACCESS_CONTROL_ENABLED
+      fine-grained-access-control:
+        enabled: false
+        # The SigV4 fronts of those domains listen here, in Floci; their Endpoint names one.
+        proxy-base-port: 9500
+        proxy-max-port: 9599
     ec2:
       # Opt-in Standard On-Demand vCPU admission. FLOCI_SERVICES_EC2_ENFORCE_VCPU_QUOTAS
       enforce-vcpu-quotas: false
@@ -1072,6 +1107,8 @@ floci:
       mock: false
       backend-keep-alive: true
       backend-keep-alive-timeout-seconds: 60
+      access-logs-enabled: true                    # FLOCI_SERVICES_ELBV2_ACCESS_LOGS_ENABLED; false = access_logs.s3.* is stored but nothing is delivered
+      access-logs-flush-interval-seconds: 60       # FLOCI_SERVICES_ELBV2_ACCESS_LOGS_FLUSH_INTERVAL_SECONDS
       # addresses-in-vpc: false                 # FLOCI_SERVICES_ELBV2_ADDRESSES_IN_VPC; true = an ALB or NLB gets its own address in each subnet, serving every listener, and its DNS name resolves to them
 
       alb-zone-rule: ${FLOCI_SERVICES_ELBV2_ALB_ZONE_RULE:aws}
@@ -1135,6 +1172,8 @@ floci:
       enabled: true
     pricing:
       enabled: true
+      aws-price-list: false
+      aws-price-list-url: https://pricing.us-east-1.amazonaws.com/offers/v1.0/aws/index.json
     transcribe:
       enabled: true
     ce:
@@ -1181,7 +1220,7 @@ floci:
       vtl-timeout-millis: 5000             # Maximum wall-clock time a VTL resolver template may spend evaluating before it fails
       # graphql-url: http://floci-graphql:8181  # set to skip sidecar container management
       # Exact version on purpose: a cached :latest is never re-pulled. Published from floci-io/floci-sidecars.
-      graphql-image: "floci/floci-sidecar-graphql:0.2.0"
+      graphql-image: "floci/floci-sidecar-graphql:0.2.1"
       js-runtime:
         # The Node image that evaluates APPSYNC_JS resolver code. Pinned here rather than only in
         # EmulatorConfig so CI can prefetch it the same way it does the sidecar pins.

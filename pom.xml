@@ -16,6 +16,7 @@
         <maven.compiler.release>25</maven.compiler.release>
         <project.build.sourceEncoding>UTF-8</project.build.sourceEncoding>
         <quarkus.platform.version>4.0.1</quarkus.platform.version>
+        <floci-core.version>0.1.0</floci-core.version>
         <jackson.version>3.1.9</jackson.version>
         <!-- Jackson 2 stays on the classpath for libraries built on it (docker-java, swagger-parser,
              apicurio, the Kubernetes client); this keeps it at the version those were tested with. -->
@@ -48,6 +49,14 @@
                 <groupId>com.fasterxml.jackson</groupId>
                 <artifactId>jackson-bom</artifactId>
                 <version>${jackson2.version}</version>
+                <type>pom</type>
+                <scope>import</scope>
+            </dependency>
+            <!-- After the Jackson BOMs above, so their pins win over the versions floci-bom manages. -->
+            <dependency>
+                <groupId>io.floci</groupId>
+                <artifactId>floci-bom</artifactId>
+                <version>${floci-core.version}</version>
                 <type>pom</type>
                 <scope>import</scope>
             </dependency>
@@ -202,6 +211,11 @@
             <artifactId>apache-mime4j-dom</artifactId>
         </dependency>
 
+        <!-- Storage backends and Docker labels shared by the Floci emulators -->
+        <dependency>
+            <groupId>io.floci</groupId>
+            <artifactId>floci-core</artifactId>
+        </dependency>
         <!-- Jackson for JSON storage serialization -->
         <dependency>
             <groupId>tools.jackson.core</groupId>
@@ -757,6 +771,12 @@
         <dependency>
             <groupId>io.rest-assured</groupId>
             <artifactId>rest-assured</artifactId>
+            <scope>test</scope>
+        </dependency>
+        <dependency>
+            <groupId>software.amazon.awssdk</groupId>
+            <artifactId>docdb</artifactId>
+            <version>${aws.sdk.version}</version>
             <scope>test</scope>
         </dependency>
         <dependency>

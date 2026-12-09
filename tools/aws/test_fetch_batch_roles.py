@@ -118,3 +118,11 @@ def test_the_file_is_stale_when_a_page_says_something_else():
     assert not f.stale(vendored, PAGES)
     assert f.stale(vendored, dict(PAGES, **{GUIDE + "batch-check-ecsinstancerole.html": guide(
         "Check your account's Amazon ECS instance role", trust("ecs-tasks.amazonaws.com"))}))
+
+
+def test_a_policy_s_statements_are_read_as_a_list_or_one_statement_and_through_a_nesting_output():
+    statement = {"Effect": "Allow", "Principal": {"Service": "svc.amazonaws.com"}, "Action": "sts:AssumeRole"}
+    assert f.statements({"Version": "2012-10-17", "Statement": [statement]}) == [statement]
+    # IAM's policy grammar lets Statement be a single statement.
+    assert f.statements({"Version": "2012-10-17", "Statement": statement}) == [statement]
+    assert f.statements({"Role": {"AssumeRolePolicyDocument": {"Statement": statement}}}) == [statement]

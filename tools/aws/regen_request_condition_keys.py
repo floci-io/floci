@@ -2,46 +2,39 @@
 """Regenerate src/main/resources/aws/request-condition-keys.json from AWS's Service Reference and botocore.
 
 Some service condition keys take their value from the request, or from the resource the request acts on before
-it. `SERVICES` names, for each namespace, the keys read and where:
+it. Two readings say which, and where:
 
-- `eks`: a CreateCluster or UpdateClusterConfig request is checked with the access configuration and endpoint
-  flags it names in its JSON body, as `eks:authenticationMode`, `eks:bootstrapClusterCreatorAdminPermissions`,
-  `eks:endpointPrivateAccess` and `eks:endpointPublicAccess`; a member it leaves out names nothing. A
-  CreateAccessEntry request is checked with its principal, type, Kubernetes groups and username, and an
-  AssociateAccessPolicy request with its policy and each namespace of its scope, as the Service Authorization
-  Reference gives them (`CONDITION_SOURCES`); `eks:accessScope`, a structure the page does not say which value of
-  holds the key, and a member the request carries in its path are not read.
-- `lambda`: a Lambda Web Functions request is checked with the endpoint's authType as
-  `lambda:Request/WebFunctionAuthType`, the one the request names, and `lambda:Resource/WebFunctionAuthType`,
-  the one the endpoint has before the request, read from the stored endpoint.
-- `redshift`: a Redshift request is checked with the database user it names as `redshift:DbUser`, so a policy
-  can scope GetClusterCredentials and CreateClusterUser to `dbuser:<cluster>/${redshift:DbUser}`.
-  `redshift:DbName` and `redshift:DurationSeconds` are not read yet.
-- `ec2-instance-connect`: an OpenTunnel request is checked with the `remotePort`, `privateIpAddress` and
-  `maxTunnelDuration` query parameters of its presigned WebSocket URL as the keys of the same names (the
-  Service Reference spells the action's third key `MaxTunnelDuration`; IAM keys are case-insensitive).
-  botocore does not model OpenTunnel (it is a WebSocket upgrade, not an API operation), so `SERVICES` gives
-  its members itself (`"model": None`) and `--check` has no botocore model to compare them to.
-- `route53`: a ChangeResourceRecordSets request is checked with every change's action, record type and record
-  name as `route53:ChangeResourceRecordSetsActions`, `...RecordTypes` and `...NormalizedRecordNames`. The names
-  are read as `DNSName` members, which Route 53 spells as AWS normalizes them for the key, through the spelling
-  the service registers for that shape. The six VPC association operations are checked with the VPC they name as
-  `route53:VPCs`, `VPCId=<vpc-id>,VPCRegion=<region>`, as the developer guide gives it (`CONDITION_SOURCES`), read
-  from the body or, for ListHostedZonesByVPC, the query string.
-- `events`: a PutRule request is checked with the literal strings its event pattern gives the event's `source`,
-  `detail-type`, `detail.service`, `detail.eventTypeCode` and `detail.userIdentity.principalId` fields as
-  `events:source`, `events:detail-type` and the `events:detail.*` keys, and a PutTargets request with the ARN of
-  each target it adds as `events:TargetArn`, as the EventBridge user guide gives them (`CONDITION_SOURCES`); a
-  pattern leaving a field out names nothing. PutEvents, CreateEventSource and UpdateEventSource take `events:source`
-  too, and PutEvents `events:detail-type`, from what they put or name, which the guide's table does not describe, so
-  they are not read there.
-- `sts`: an AssumeRole request is checked with the session name and external ID it passes as
-  `sts:RoleSessionName` and `sts:ExternalId`, so the caller's identity-based policy can require them as a
-  trust policy can; an AssumeRole without `ExternalId` names none. AssumeRoleWithWebIdentity carries
-  `RoleSessionName` too, but is not signed, so no identity-based policy is evaluated for it. An AssumeRole
-  request is checked with the source identity it passes as `sts:SourceIdentity`, as the IAM user guide gives it
-  (`CONDITION_SOURCES`). `sts:TransitiveTagKeys` and the session tags are not read here; the tags are the
-  tag-on-create table's.
+- By name, for every namespace the request resources table reads the requests of (its `namespaces`, each with the
+  SDK clients it is read from): a key an action takes of its own namespace, not a tag's, is read from the one member
+  of the action's request named as the key is after its namespace, letter case aside, at any depth
+  (`eks:endpointPublicAccess`, CreateCluster's `resourcesVpcConfig.endpointPublicAccess`; `cloudformation:RoleArn`,
+  CreateStack's `RoleARN`). The member must carry a value or a list of values where the request reader reads it: in
+  the body, or at the top level of the query string; in a flat form only at the top level, a list there as its
+  numbered values (`sts:TransitiveTagKeys`, AssumeRole's `TransitiveTagKeys.member.1` and on). A key
+  several members are named as, none is, or one is in the URI or a header, is not read this way, nor one IAM's or
+  DynamoDB's own condition key table gives for the action (`regen_iam_condition_keys.py`,
+  `regen_dynamodb_condition_keys.py`). An operation botocore does not model is read from the parameters a vendored
+  source gives its request (`PARAMETER_SOURCES`): EC2 Instance Connect's OpenTunnel, a WebSocket upgrade to a URL
+  whose query string the AWS CLI builds from `remotePort`, `privateIpAddress` and `maxTunnelDuration`.
+- From a vendored page (`CONDITION_SOURCES`), where AWS's documentation says what a key holds and the key's name is
+  not its member's:
+  - `eks`: a CreateAccessEntry request is checked with its principal, type, Kubernetes groups and username, and an
+    AssociateAccessPolicy request with its policy and each namespace of its scope; `eks:accessScope`, a structure the
+    page does not say which value of holds the key, and a member the request carries in its path are not read.
+  - `lambda`: a Lambda Web Functions request is checked with the endpoint's authType as
+    `lambda:Request/WebFunctionAuthType`, the one the request names, and `lambda:Resource/WebFunctionAuthType`, the
+    one the endpoint has before the request, read from the stored endpoint.
+  - `route53`: a ChangeResourceRecordSets request is checked with every change's action, record type and record name
+    as `route53:ChangeResourceRecordSetsActions`, `...RecordTypes` and `...NormalizedRecordNames`. The names are read
+    as `DNSName` members, which Route 53 spells as AWS normalizes them for the key, through the spelling the service
+    registers for that shape. The six VPC association operations are checked with the VPC they name as
+    `route53:VPCs`, `VPCId=<vpc-id>,VPCRegion=<region>`, read from the body or, for ListHostedZonesByVPC, the query
+    string.
+  - `events`: a PutRule request is checked with the literal strings its event pattern gives the event's `source`,
+    `detail-type`, `detail.service`, `detail.eventTypeCode` and `detail.userIdentity.principalId` fields, and a
+    PutTargets request with the ARN of each target it adds as `events:TargetArn`; a pattern leaving a field out names
+    nothing.
+  - `sts`: an AssumeRole request is checked with the source identity it passes as `sts:SourceIdentity`.
 
 The table comes from two sources:
 
@@ -50,25 +43,38 @@ The table comes from two sources:
 
       https://servicereference.us-east-1.amazonaws.com/v1/<namespace>/<namespace>.json
 
-- botocore's model of each namespace (Apache-2.0, https://github.com/boto/botocore, the pinned release), which
-  gives where each request carries the value.
+- botocore's model of each SDK client a namespace is read from (Apache-2.0, https://github.com/boto/botocore, the
+  pinned release), which gives where each request carries the value, and the vendored sources above.
 
 `actions` holds every action that takes a key a namespace reads, with the ones it takes. `members` holds, for
-every action and key read from the request, the paths of the request members named as `SERVICES` gives, as the
-request carries them: dotted for a nested one, `*` for each element of a list or map in a JSON body, and in an XML
+every action and key read from the request, the paths of the request members that carry it, as the request carries
+them: dotted for a nested one, `*` for each element of a list or map in a JSON body, and in an XML
 body the elements botocore names, a list's own by the name of its member (`ChangeBatch.Changes.Change.Action`). A
+member of the query string is `?` and the parameter's name (`?remotePort`). A body a request names a member as the
+whole of (`payload`) is that member, so its members are the body's (S3 CreateBucket's `LocationConstraint`). A
 string member holding a JSON document is followed by `#` and the path inside the document
 (`EventPattern#source.*`, each literal string of the pattern's `source`).
-A Query request is read as a flat form, so its member must be top-level; an XML request is read from its body, so
-its member must not be in the URI or a header, nor reached through a map or a flattened list. A key read from the
-stored resource has no member, and an action whose request does not carry the key is in `not_in_request`, with
-the reason. `memberShapes` gives each member's botocore shape, which a service may spell its own way (Route 53's
-`DNSName`), and `protocols` each modelled namespace's protocol, which says how its requests are read.
+A Query request is read as a flat form, so its member must be top-level, and a list is each of the parameters
+botocore numbers its values as, the `*` standing for the number (`TransitiveTagKeys.member.*`); an XML request is
+read from its body, so its member must not be in the URI or a header, nor reached through a map or a flattened list.
+A key read from the stored resource has no member. An operation botocore marks as served without credentials
+(`authtype: none`, Smithy's `noAuth`), as STS's AssumeRoleWithSAML and AssumeRoleWithWebIdentity are, is read for no
+key: the table gives what the caller's identity-based policy is checked with, and no identity-based policy is
+evaluated for a call nobody signs.
+`memberShapes` gives each member's botocore shape, which a service may spell its own way (Route 53's `DNSName`),
+`memberTypes` its botocore type, so a boolean is read as the handler reads one, and `protocols` the protocol each
+action's request is read in, that of the SDK client whose model gives its members. `keyTypes` gives each key the types
+the reference gives it, so a key holding an ARN is given no value of another form: a member that takes a name as well
+as an ARN (ECS's `cluster`, Secrets Manager's `SecretId`) gives `ecs:cluster` its value only when the request names an
+ARN.
 
 The two gates split along the sources:
 
-- `--check` is offline and needs the pinned botocore: `members` must be exactly what botocore gives.
-- `--verify` is online and stdlib-only: `actions` must be exactly what the reference gives.
+- `--check` is offline and needs the pinned botocore: `members`, `memberShapes`, `memberTypes` and `protocols` must be
+  exactly what botocore and the vendored sources give for `actions`, and `keyTypes` must give each key of `actions`.
+- `--verify` is online and needs the pinned botocore too, since the name reading decides which keys an action's
+  request carries: `actions` and `keyTypes` must be exactly what the reference gives, and each vendored source must
+  still say what its page does.
 
 Run from anywhere in the repo:
     python3 tools/aws/regen_request_condition_keys.py           # rewrite the vendored file in place
@@ -79,17 +85,21 @@ Run from anywhere in the repo:
 from __future__ import annotations
 
 import argparse
+import functools
 import json
 import re
 import sys
 import urllib.request
 from pathlib import Path
 
+import fetch_eic_tunnel_parameters
 import fetch_eks_conditions
 import fetch_eventbridge_conditions
+import fetch_lambda_conditions
 import fetch_route53_conditions
 import fetch_sts_source_identity
 from regen_dynamodb_condition_keys import member_paths
+from regen_iam_no_auth_operations import served_unsigned
 from regen_iam_tag_on_create import _condition_keys, _resource_keys
 from regen_partitions import resolve_botocore_data
 from regen_query_services import latest_model_dir, load_model
@@ -101,65 +111,6 @@ FLAT_PROTOCOLS = ("query", "ec2")
 # A `<Member>=<value>` part of a key's format, and a member's place in the format the table writes.
 FORMAT_VALUE_RE = re.compile(r"(?P<member>[A-Za-z]+)=<[a-z-]+>")
 FORMAT_PLACE_RE = re.compile(r"\{(?P<member>[A-Za-z]+)}")
-
-# For each namespace: its botocore model, each key read from the request with the name of the member that
-# carries it, each key read from the stored resource, and the actions that take a key their request does not
-# carry, with the reason.
-SERVICES = {
-    "eks": {
-        "model": "eks",
-        "request": {
-            "eks:authenticationMode": "authenticationMode",
-            "eks:bootstrapClusterCreatorAdminPermissions": "bootstrapClusterCreatorAdminPermissions",
-            "eks:endpointPrivateAccess": "endpointPrivateAccess",
-            "eks:endpointPublicAccess": "endpointPublicAccess",
-        },
-        "stored": (),
-        "not_in_request": {},
-    },
-    "lambda": {
-        "model": "lambda-web",
-        "request": {"lambda:Request/WebFunctionAuthType": "authType"},
-        "stored": ("lambda:Resource/WebFunctionAuthType",),
-        "not_in_request": {},
-    },
-    "ec2-instance-connect": {
-        "model": None,
-        "request": {"ec2-instance-connect:remotePort": "remotePort",
-                    "ec2-instance-connect:privateIpAddress": "privateIpAddress",
-                    "ec2-instance-connect:MaxTunnelDuration": "maxTunnelDuration"},
-        "stored": (),
-        "not_in_request": {},
-    },
-    "redshift": {
-        "model": "redshift",
-        "request": {"redshift:DbUser": "DbUser"},
-        "stored": (),
-        "not_in_request": {
-            ("redshift:CreateClusterUser", "redshift:DbUser"): "no operation of its own: GetClusterCredentials "
-                                                               "checks it when AutoCreate is true, with the DbUser "
-                                                               "of its own request",
-        },
-    },
-    "route53": {
-        "model": "route53",
-        "request": {"route53:ChangeResourceRecordSetsActions": "Action",
-                    "route53:ChangeResourceRecordSetsNormalizedRecordNames": "Name",
-                    "route53:ChangeResourceRecordSetsRecordTypes": "Type"},
-        "stored": (),
-        "not_in_request": {},
-    },
-    "sts": {
-        "model": "sts",
-        "request": {"sts:ExternalId": "ExternalId", "sts:RoleSessionName": "RoleSessionName"},
-        "stored": (),
-        "not_in_request": {
-            ("sts:AssumeRoleWithSAML", "sts:RoleSessionName"): "the session name is the assertion's RoleSessionName "
-                                                               "attribute, not a request member",
-        },
-    },
-}
-
 
 # CONDITION_SOURCES: the namespaces whose documentation says which request member carries a key, where neither
 # botocore nor the Service Reference says it, with their botocore model and the vendored page that says so. Granted
@@ -174,7 +125,13 @@ SERVICES = {
 # page and `vendored_service` reads it. And granted for Route 53: its developer guide's table of condition keys gives
 # `route53:VPCs` as "a list of VPCs in the request of" the six VPC association operations, "in the format of
 # VPCId=<vpc-id>,VPCRegion=<region>"; tools/aws/fetch_route53_conditions.py vendors that page and `vendored_service`
-# reads it. And granted for STS: the IAM user guide's page on source identity says "to pass source identity while
+# reads it, and as "a list of DNS record names", "DNS record types" and "actions" "in the request of
+# ChangeResourceRecordSets", which that script reads as the request's `name`, `type` and `action`. And granted for
+# Lambda: the Service Authorization Reference's table of the keys Lambda defines gives
+# `lambda:Request/WebFunctionAuthType` as "the auth type specified in the request" of three operations, and
+# `lambda:Resource/WebFunctionAuthType` as "the auth type configured on the web function endpoint resource";
+# tools/aws/fetch_lambda_conditions.py vendors that page and `vendored_service` reads it, the first from the request's
+# `authType`, the second from the stored endpoint. And granted for STS: the IAM user guide's page on source identity says "to pass source identity while
 # assuming a role, use the -–source-identity AWS CLI option or the SourceIdentity AWS API parameter", and "when an
 # identity sets a source identity, the sts:SourceIdentity key is present in the request";
 # tools/aws/fetch_sts_source_identity.py vendors that page and `vendored_service` reads it. Each file is written by its
@@ -184,25 +141,43 @@ CONDITION_SOURCES: dict[str, dict] = {
             "fetcher": fetch_eks_conditions},
     "events": {"model": "events", "source": REPO_ROOT / "tools/aws/sources/eventbridge-condition-keys.json",
                "fetcher": fetch_eventbridge_conditions},
+    "lambda": {"model": "lambda-web", "source": REPO_ROOT / "tools/aws/sources/lambda-condition-keys.json",
+               "fetcher": fetch_lambda_conditions},
     "route53": {"model": "route53", "source": REPO_ROOT / "tools/aws/sources/route53-condition-keys.json",
                 "fetcher": fetch_route53_conditions},
     "sts": {"model": "sts", "source": REPO_ROOT / "tools/aws/sources/sts-source-identity.json",
             "fetcher": fetch_sts_source_identity},
 }
 
+# PARAMETER_SOURCES: the namespaces with an operation botocore does not model, with the vendored source of the
+# parameters its request carries, read by name as botocore's members are (`parameter_model`), and of the keys that are
+# of what the request asks for (`parameter_candidates`). Granted for EC2 Instance Connect: OpenTunnel is a WebSocket
+# upgrade to a URL the AWS CLI presigns, and its EC2 Instance Connect customization builds the URL's query string from
+# `instanceConnectEndpointId`, `remotePort`, `privateIpAddress` and `maxTunnelDuration`; the EC2 user guide's page on
+# the endpoint's permissions gives `ec2-instance-connect:remotePort`, `...privateIpAddress` and `...maxTunnelDuration`
+# as "the port on the instance that can be used to establish a TCP connection", its destination private IP address
+# and its maximum duration, of the connection the OpenTunnel action "grants permission to establish";
+# tools/aws/fetch_eic_tunnel_parameters.py vendors both.
+PARAMETER_SOURCES: dict[str, dict] = {
+    "ec2-instance-connect": {"source": REPO_ROOT / "tools/aws/sources/ec2-instance-connect-tunnel-parameters.json",
+                             "fetcher": fetch_eic_tunnel_parameters},
+}
+
 
 def vendored_service(namespace: str) -> dict:
-    """The `SERVICES` entry of a namespace a vendored page gives (`CONDITION_SOURCES`), beside any it has: each key
-    read from the member the page says carries it, a field of a JSON document after `#`, or the members its format
-    composes, each in braces in the format's place of its value (`VPCId={VPCId},VPCRegion={VPCRegion}`), in the
-    operations the page names for it where it names them (`operations`). The page gives what a request carries, so a
-    key is read from an action's request only where the reference lists it on that action, not only on a resource
-    type, whose key is the stored resource's value (`vendored`)."""
+    """What a vendored page (`CONDITION_SOURCES`) says a namespace's keys are read from: each key read from the member
+    the page says carries it, a field of a JSON document after `#`, or the members its format composes, each in braces
+    in the format's place of its value (`VPCId={VPCId},VPCRegion={VPCRegion}`), in the operations the page names for it
+    where it names them (`operations`); and each key read from the stored resource the page names (`stored`). The page
+    gives what a request carries, so a key is read from an action's request only where the reference lists it on that
+    action, not only on a resource type, whose key is the stored resource's value (`vendored`)."""
     granted = CONDITION_SOURCES[namespace]
     document = json.loads(granted["source"].read_text(encoding="utf-8"))
-    base = SERVICES.get(namespace, {"request": {}, "stored": (), "not_in_request": {}})
-    request, operations = dict(base["request"]), {}
+    request, operations, stored = {}, {}, []
     for entry in document["keys"]:
+        if "stored" in entry:
+            stored.append(entry["key"])
+            continue
         if "format" in entry:
             request[entry["key"]] = FORMAT_VALUE_RE.sub(
                 lambda part: f"{part.group('member')}={{{part.group('member')}}}", entry["format"])
@@ -210,11 +185,27 @@ def vendored_service(namespace: str) -> dict:
             request[entry["key"]] = entry["member"] + (f"#{entry['field']}.*" if "field" in entry else "")
         if "operation" in entry or "operations" in entry:
             operations[entry["key"]] = frozenset(entry.get("operations") or [entry["operation"]])
-    return {**base, "model": granted["model"], "request": request, "operations": operations,
+    return {"model": granted["model"], "request": request, "stored": tuple(stored), "operations": operations,
             "vendored": frozenset(entry["key"] for entry in document["keys"])}
 
 
-SERVICES.update({namespace: vendored_service(namespace) for namespace in CONDITION_SOURCES})
+# For each namespace a vendored page gives keys of: its botocore model, each key read from the request with the member
+# that carries it, each key read from the stored resource, and the operations each is read from.
+SERVICES = {namespace: vendored_service(namespace) for namespace in CONDITION_SOURCES}
+NO_SERVICE = {"request": {}, "stored": ()}
+
+# The namespaces whose requests are also read by name, with the SDK clients each is read from: every namespace the
+# request resources table reads the requests of (`regen_iam_request_resources.py`).
+REQUEST_RESOURCES = REPO_ROOT / "src/main/resources/aws/iam-request-resources.json"
+# A key the tag-on-create table reads: the tags a request names, and the keys of the tags it names, by the key's own
+# name after its namespace, so a key that only holds tag keys in its name is read by name as any other
+# (`sts:TransitiveTagKeys`, AssumeRole's `TransitiveTagKeys`).
+TAG_KEY_RE = re.compile(r":(?:RequestTag/|ResourceTag/|TagKeys$)")
+# The condition key tables of their own namespaces, whose every key an action takes, read or not, is left to them:
+# IAM's (`regen_iam_condition_keys.py`), by action and key in each of its lists, and DynamoDB's
+# (`regen_dynamodb_condition_keys.py`), by the keys of each action.
+IAM_CONDITION_KEYS = REPO_ROOT / "src/main/resources/aws/iam-condition-keys.json"
+DYNAMODB_CONDITION_KEYS = REPO_ROOT / "src/main/resources/aws/dynamodb-condition-keys.json"
 
 # The locations a request carries a member outside its body and query string in, which the request condition reader
 # does not read.
@@ -225,20 +216,182 @@ def url(namespace: str) -> str:
     return f"{REFERENCE}v1/{namespace}/{namespace}.json"
 
 
-def action_keys(namespace: str, reference: dict) -> dict[str, list[str]]:
-    """Every action of the namespace that takes a key it reads, with the ones it takes."""
-    service = SERVICES[namespace]
+def action_keys(namespace: str, reference: dict, models: dict[str, dict] | None = None) -> dict[str, list[str]]:
+    """Every action of the namespace that takes a key it reads, with the ones it takes: those a vendored page gives
+    (`SERVICES`), and
+    those its request names by their own names in the namespace's SDK clients' `models` (`named_member`)."""
+    service = SERVICES.get(namespace, NO_SERVICE)
     read = set(service["request"]) | set(service["stored"])
     vendored = service.get("vendored", frozenset())
     resource_keys = _resource_keys([reference])
     found = {}
     for action in sorted(reference["Actions"], key=lambda entry: entry["Name"]):
         own = set(action.get("ActionConditionKeys") or ())
+        name = f"{namespace}:{action['Name']}"
         keys = {key for key in read & _condition_keys(namespace, action, resource_keys)
-                if key not in vendored or key in own}
+                if key not in vendored or key in own or key in service["stored"]}
+        candidates = set(named_candidates(namespace, action)) | parameter_candidates(namespace, action, resource_keys)
+        keys |= {key for key in candidates if named_member(name, key, models or {})}
         if keys:
-            found[f"{namespace}:{action['Name']}"] = sorted(keys)
+            found[name] = sorted(keys)
     return found
+
+
+def parameter_candidates(namespace: str, action: dict, resource_keys: dict) -> set[str]:
+    """The keys an operation a vendored source gives the parameters of takes, on itself or its resource, that the
+    source says are of what its request asks for (`PARAMETER_SOURCES`), letter case aside: OpenTunnel's endpoint
+    takes `ec2-instance-connect:remotePort`, which the EC2 user guide says is the port of the connection the action
+    establishes."""
+    if namespace not in PARAMETER_SOURCES:
+        return set()
+    document = json.loads(PARAMETER_SOURCES[namespace]["source"].read_text(encoding="utf-8"))
+    if action["Name"].lower() != document["operation"].lower():
+        return set()
+    said = {entry["key"].lower() for entry in document["keys"]}
+    return {key for key in _condition_keys(namespace, action, resource_keys) if key.lower() in said}
+
+
+def named_namespaces() -> dict[str, list[str]]:
+    """The namespaces read by name, with the SDK clients each is read from."""
+    return json.loads(REQUEST_RESOURCES.read_text(encoding="utf-8"))["namespaces"]
+
+
+@functools.cache
+def read_elsewhere() -> frozenset[tuple[str, str]]:
+    """Each action and key another condition key table gives, which is left to it."""
+    iam = json.loads(IAM_CONDITION_KEYS.read_text(encoding="utf-8"))
+    dynamodb = json.loads(DYNAMODB_CONDITION_KEYS.read_text(encoding="utf-8"))
+    return frozenset({(row["action"], row["key"]) for rows in iam.values() if isinstance(rows, list)
+                      for row in rows}
+                     | {(action, key) for action, keys in dynamodb["actions"].items() for key in keys})
+
+
+def named_candidates(namespace: str, action: dict) -> list[str]:
+    """The keys an action takes that its request may name by their own names: its own keys of its namespace, not a
+    tag's, not one a vendored page gives (`SERVICES`), and not one whose name holds a slash
+    (`Request/WebFunctionAuthType`), as no member's does."""
+    service = SERVICES.get(namespace, NO_SERVICE)
+    read = set(service["request"]) | set(service["stored"])
+    name = f"{namespace}:{action['Name']}"
+    return sorted(key for key in action.get("ActionConditionKeys") or ()
+                  if key.startswith(f"{namespace}:") and "/" not in key and not TAG_KEY_RE.search(key)
+                  and key not in read and (name, key) not in read_elsewhere())
+
+
+def named_member(action: str, key: str, models: dict[str, dict]) -> tuple[str, str] | None:
+    """Where the action's request names a key by the key's own name: the SDK client and the path of the one member, at
+    any depth, named as the key is after its namespace, letter case aside, that the request carries as a value or a
+    list of values where the reader reads it (`_named_readable`), in one protocol. None when no member is, or several
+    are, as in the requests of an operation served without credentials, which no identity-based policy is checked on."""
+    local = key.split(":", 1)[1].lower()
+    found: dict[str, set[str]] = {}
+    clients: dict[str, str] = {}
+    for client, model in sorted(models.items()):
+        operation = model["operations"].get(action.split(":", 1)[1])
+        if operation is None or "input" not in operation or unsigned(model, action):
+            continue
+        shape = operation["input"]["shape"]
+        names = {name for name in _member_names(model, shape) if name.lower() == local}
+        for path in member_paths(model, shape, names) if names else []:
+            if _named_readable(model, shape, path):
+                found.setdefault(path, set()).add(model["metadata"]["protocol"])
+                clients.setdefault(path, client)
+    if len(found) != 1 or len(next(iter(found.values()))) != 1:
+        return None
+    path = next(iter(found))
+    return clients[path], path
+
+
+def _member_names(model: dict, shape: str, seen: frozenset[str] = frozenset()) -> set[str]:
+    """The name of every member of the shape, at any depth."""
+    if shape in seen:
+        return set()
+    seen = seen | {shape}
+    spec = model["shapes"][shape]
+    names: set[str] = set()
+    for name, member in spec.get("members", {}).items():
+        names |= {name} | _member_names(model, member["shape"], seen)
+    for field in ("member", "value"):
+        if field in spec:
+            names |= _member_names(model, spec[field]["shape"], seen)
+    return names
+
+
+def _named_readable(model: dict, shape: str, path: str) -> bool:
+    """Whether the request reader reads the member at `path`: a value or a list of values the request carries in its
+    body, or at the top level of its query string; in a flat form only at the top level, a list as its numbered values
+    (`flat_list_carried`). A member the request names as its whole body (`payload`) is no value of it: its own members
+    are the body's."""
+    spec = model["shapes"][shape]
+    first, _, rest = path.partition(".")
+    protocol = model["metadata"]["protocol"]
+    if spec.get("payload") == first:
+        return bool(rest) and _named_readable(model, spec["members"][first]["shape"], rest)
+    if spec["members"][first].get("location") in OUTSIDE_THE_BODY or (protocol in FLAT_PROTOCOLS and "." in path):
+        return False
+    if not _scalar_or_list(model, shape, path) or (protocol != "rest-xml" and not _sent_as_named(model, shape, path,
+                                                                                                  protocol)):
+        return False
+    try:
+        named_carried(model, shape, path)
+    except ValueError:
+        return False
+    return True
+
+
+def named_carried(model: dict, shape: str, path: str) -> tuple[str, str]:
+    """The member at `path` as the request carries it (`carried_member`), with its botocore shape; for a list of values
+    in a body, each value of it, as an ArrayOfString key holds them, and in a flat form each numbered parameter
+    (`flat_list_carried`). A list in the query string is its one parameter, repeated. A body the request names a
+    member as the whole of (`payload`, S3's CreateBucketConfiguration) is that member: a JSON object of its members,
+    or its XML element, which the reader steps over as it does every body's outermost one."""
+    protocol = model["metadata"]["protocol"]
+    first, _, rest = path.partition(".")
+    if rest and model["shapes"][shape].get("payload") == first:
+        return named_carried(model, model["shapes"][shape]["members"][first]["shape"], rest)
+    carried, member = carried_member(model, shape, path, protocol == "rest-xml")
+    if model["shapes"][member].get("type") != "list" or carried.startswith("?"):
+        return carried, member
+    if protocol in FLAT_PROTOCOLS:
+        return flat_list_carried(model, shape, path, protocol)
+    return carried_member(model, shape, path + ".*", protocol == "rest-xml")
+
+
+def flat_list_carried(model: dict, shape: str, path: str, protocol: str) -> tuple[str, str]:
+    """A top-level list of a flat form, as botocore numbers its values from 1: under the list's name and the name of
+    its member (`member` unless botocore names one) in a Query form (`TransitiveTagKeys.member.*`), under the name of
+    its member alone for a flattened list, and under the list's own name in EC2's (`GroupId.*`), with the shape of each
+    value."""
+    spec = model["shapes"][model["shapes"][shape]["members"][path]["shape"]]
+    element = spec["member"]
+    if protocol == "ec2":
+        prefix = path
+    elif spec.get("flattened"):
+        prefix = element.get("locationName", path)
+    else:
+        prefix = path + "." + element.get("locationName", "member")
+    return prefix + ".*", element["shape"]
+
+
+def _sent_as_named(model: dict, shape: str, path: str, protocol: str) -> bool:
+    """Whether every member on the path is sent under its own name, as the reader looks it up outside an XML body: a
+    member of the query string aside, botocore sends one under its `locationName` where it gives one, and EC2's form
+    under its `queryName`, else that name with its first letter upper-cased."""
+    for index, step in enumerate(path.split(".")):
+        spec = model["shapes"][shape]
+        if step == "*":
+            shape = (spec.get("member") or spec["value"])["shape"]
+            continue
+        member = spec["members"][step]
+        if index == 0 and member.get("location") == "querystring":
+            return True
+        sent = member.get("locationName", step)
+        if protocol == "ec2":
+            sent = member.get("queryName") or sent[:1].upper() + sent[1:]
+        if sent != step:
+            return False
+        shape = member["shape"]
+    return True
 
 
 def request_members(namespace: str, model: dict | None,
@@ -260,16 +413,22 @@ def member_shapes(namespace: str, model: dict | None,
     return found
 
 
+def unsigned(model: dict | None, action: str) -> bool:
+    """Whether botocore marks the operation of `action` as served without credentials: `authtype: none`, Smithy's
+    `noAuth` alone. A namespace botocore does not model marks none."""
+    return served_unsigned((model or {}).get("operations", {}).get(action.split(":", 1)[1], {}))
+
+
 def _located(namespace: str, model: dict | None, actions: dict[str, list[str]]):
     """Each (action, key, path, shape) of a key the namespace reads from its requests, the path as `members` gives
-    it and the shape botocore gives the member (None for a namespace botocore does not model)."""
+    it and the shape botocore gives the member."""
     service = SERVICES[namespace]
-    protocol = model.get("metadata", {}).get("protocol") if model is not None else None
+    protocol = model["metadata"]["protocol"]
     for action, keys in sorted(actions.items()):
-        if not action.startswith(f"{namespace}:"):
+        if not action.startswith(f"{namespace}:") or unsigned(model, action):
             continue
         for key in keys:
-            if key not in service["request"] or (action, key) in service["not_in_request"]:
+            if key not in service["request"]:
                 continue
             # A vendored page names the operations it reads a key from; another taking the key is not read.
             if action.split(":", 1)[1] not in service.get("operations", {}).get(key, {action.split(":", 1)[1]}):
@@ -278,14 +437,13 @@ def _located(namespace: str, model: dict | None, actions: dict[str, list[str]]):
                 yield from _formatted(action, key, service["request"][key], model, protocol)
                 continue
             name, _, document = service["request"][key].partition("#")
-            if model is None:  # not modelled by botocore: the member is the name SERVICES gives
-                yield action, key, name, None
-                continue
             operation = model["operations"].get(action.split(":", 1)[1])
             if operation is None or "input" not in operation:
                 raise ValueError(f"{action} takes {key} but botocore has no request for it")
-            # A vendored page gives a member by its path; `SERVICES` by its name, wherever it is.
-            paths = [name] if "." in name else member_paths(model, operation["input"]["shape"], {name})
+            # A vendored page gives a member by its path, or by its name, letter case aside, wherever it is.
+            shape = operation["input"]["shape"]
+            paths = [name] if "." in name else member_paths(
+                model, shape, {member for member in _member_names(model, shape) if member.lower() == name.lower()})
             vendored = key in service.get("vendored", ())
             if vendored and "." not in name and not document:
                 # A request carrying the member a vendored page names outside its body, or as a structure, which
@@ -392,16 +550,30 @@ def validate(document: dict) -> list[str]:
         problems.append("lambda:GetWebFunctionEndpoint takes no lambda:Resource/WebFunctionAuthType")
     if members.get("redshift:GetClusterCredentials", {}).get("redshift:DbUser") != ["DbUser"]:
         problems.append("redshift:GetClusterCredentials does not read redshift:DbUser from DbUser")
-    if members.get("ec2-instance-connect:OpenTunnel", {}).get("ec2-instance-connect:remotePort") != ["remotePort"]:
-        problems.append("ec2-instance-connect:OpenTunnel does not read ec2-instance-connect:remotePort from remotePort")
+    if members.get("ec2-instance-connect:OpenTunnel", {}).get("ec2-instance-connect:remotePort") != ["?remotePort"]:
+        problems.append("ec2-instance-connect:OpenTunnel does not read ec2-instance-connect:remotePort from its "
+                        "remotePort query parameter")
     record_name = "ChangeBatch.Changes.Change.ResourceRecordSet.Name"
     if members.get("route53:ChangeResourceRecordSets", {}).get(
             "route53:ChangeResourceRecordSetsNormalizedRecordNames") != [record_name]:
         problems.append("route53:ChangeResourceRecordSets does not read its record names from " + record_name)
     if document.get("memberShapes", {}).get("route53:ChangeResourceRecordSets", {}).get(record_name) != "DNSName":
         problems.append(f"route53:ChangeResourceRecordSets does not give {record_name} the shape DNSName")
-    if document.get("protocols", {}).get("route53") != "rest-xml":
-        problems.append("route53 is not read as rest-xml")
+    if document.get("protocols", {}).get("route53:ChangeResourceRecordSets") != "rest-xml":
+        problems.append("route53:ChangeResourceRecordSets is not read as rest-xml")
+    key_types = document.get("keyTypes")
+    if not isinstance(key_types, dict) or not all(
+            isinstance(types, list) and types and all(isinstance(kind, str) and kind for kind in types)
+            for types in key_types.values()):
+        problems.append("keyTypes is no list of types for each key")
+    else:
+        untyped = sorted({key for keys in actions.values() for key in keys} - set(key_types))
+        if untyped:
+            problems.append(f"keyTypes gives no types for {', '.join(untyped[:5])}")
+    if members.get("cloudwatch:CreateResourceMetricsConfiguration", {}).get("cloudwatch:ResourceArn") != [
+            "ResourceArn"]:
+        problems.append("cloudwatch:CreateResourceMetricsConfiguration does not read cloudwatch:ResourceArn from "
+                        "ResourceArn")
     return problems
 
 
@@ -413,39 +585,106 @@ def _reference(namespace: str, source_dir: Path | None) -> dict:
         return json.load(response)
 
 
-def _actions(source_dir: Path | None) -> dict[str, list[str]]:
-    actions = {}
-    for namespace in SERVICES:
-        actions.update(action_keys(namespace, _reference(namespace, source_dir)))
-    return dict(sorted(actions.items()))
+@functools.cache
+def _model(data: Path, client: str) -> dict:
+    return load_model(latest_model_dir(data, client))
+
+
+def _models(data: Path, namespace: str) -> dict[str, dict]:
+    """The models of the SDK clients a namespace is read by name from, by client, and of the operations botocore does
+    not model that a vendored source gives the parameters of (`PARAMETER_SOURCES`), by source."""
+    models = {client: _model(data, client) for client in named_namespaces().get(namespace, [])}
+    if namespace in PARAMETER_SOURCES:
+        source = PARAMETER_SOURCES[namespace]["source"]
+        models[source.name] = parameter_model(json.loads(source.read_text(encoding="utf-8")))
+    return models
+
+
+def parameter_model(document: dict) -> dict:
+    """A vendored source's operation (`PARAMETER_SOURCES`) in botocore's shape: the operation, named as botocore names
+    one, with its first letter upper-cased (`openTunnel`, OpenTunnel), whose request carries each parameter in its
+    query string, in no protocol botocore names."""
+    operation = document["operation"][:1].upper() + document["operation"][1:]
+    return {"metadata": {"protocol": None}, "operations": {operation: {"input": {"shape": "Request"}}}, "shapes": {
+        "Request": {"type": "structure", "members": {
+            parameter: {"shape": "String", "location": "querystring", "locationName": parameter}
+            for parameter in document["parameters"]}},
+        "String": {"type": "string"}}}
+
+
+def _actions(source_dir: Path | None, botocore_data: Path | None) -> tuple[dict[str, list[str]], dict[str, list[str]]]:
+    """The `actions` and `keyTypes` sections the reference gives: each key of an action, with the types the reference
+    of the key's namespace gives it, letter case aside, as IAM matches keys (an action of EC2 Instance Connect takes
+    `MaxTunnelDuration`, its list of keys gives `maxTunnelDuration`)."""
+    data, _ = resolve_botocore_data(botocore_data)
+    actions, types = {}, {}
+    for namespace in sorted(set(SERVICES) | set(named_namespaces()) | set(PARAMETER_SOURCES)):
+        reference = _reference(namespace, source_dir)
+        actions.update(action_keys(namespace, reference, _models(data, namespace)))
+        types.update({entry["Name"].lower(): list(entry.get("Types") or [])
+                      for entry in reference.get("ConditionKeys", [])
+                      if isinstance(entry, dict) and isinstance(entry.get("Name"), str)})
+    keys = {key for taken in actions.values() for key in taken}
+    return dict(sorted(actions.items())), {key: types[key.lower()] for key in sorted(keys) if types.get(key.lower())}
 
 
 def _members(actions: dict[str, list[str]], botocore_data: Path | None) -> tuple[dict, str]:
-    """The `members`, `memberShapes` and `protocols` sections botocore gives, and its provenance."""
+    """The `members`, `memberShapes`, `memberTypes` and `protocols` sections botocore gives, and its provenance.
+    `protocols` gives the protocol each action's request is read in: the one of the client whose model gives its
+    members."""
     data, provenance = resolve_botocore_data(botocore_data)
-    members, shapes, protocols = {}, {}, {}
+    members, shapes, types, protocols = {}, {}, {}, {}
     for namespace, service in SERVICES.items():
-        model = service["model"] and load_model(latest_model_dir(data, service["model"]))
-        members.update(request_members(namespace, model, actions))
-        shapes.update(member_shapes(namespace, model, actions))
-        if model:
-            protocols[namespace] = model["metadata"]["protocol"]
-    return {"members": dict(sorted(members.items())), "memberShapes": dict(sorted(shapes.items())),
-            "protocols": dict(sorted(protocols.items()))}, provenance
+        model = _model(data, service["model"])
+        read = request_members(namespace, model, actions)
+        members.update(read)
+        for action, paths in member_shapes(namespace, model, actions).items():
+            shapes[action] = paths
+            types[action] = {path: model["shapes"][shape]["type"] for path, shape in paths.items()}
+        protocols.update({action: model["metadata"]["protocol"] for action in read})
+    for action, keys in actions.items():
+        namespace = action.split(":", 1)[0]
+        service = SERVICES.get(namespace, NO_SERVICE)
+        for key in keys:
+            if key in service["request"] or key in service["stored"]:
+                continue
+            models = _models(data, namespace)
+            found = named_member(action, key, models)
+            if found is None:
+                raise ValueError(f"{action} takes {key}, but its request names no one member "
+                                 f"{key.split(':', 1)[1]}")
+            model = models[found[0]]
+            protocol = model["metadata"]["protocol"]
+            carried, shape = named_carried(model, model["operations"][action.split(":", 1)[1]]["input"]["shape"],
+                                           found[1])
+            members.setdefault(action, {})[key] = [carried]
+            if protocol:
+                # An operation a vendored source gives the parameters of has no botocore shape.
+                shapes.setdefault(action, {})[carried] = shape
+                types.setdefault(action, {})[carried] = model["shapes"][shape]["type"]
+            if protocols.setdefault(action, protocol) != protocol:
+                raise ValueError(f"{action} is read in {protocols[action]} and in {protocol}")
+    # An operation a vendored source gives the parameters of is read in no protocol botocore names.
+    return {"members": {action: dict(sorted(read.items())) for action, read in sorted(members.items())},
+            "memberShapes": {action: dict(sorted(read.items())) for action, read in sorted(shapes.items())},
+            "memberTypes": {action: dict(sorted(read.items())) for action, read in sorted(types.items())},
+            "protocols": {action: protocol for action, protocol in sorted(protocols.items()) if protocol}}, provenance
 
 
 def verify_condition_sources() -> list[str]:
-    """Where a vendored page (`CONDITION_SOURCES`) no longer says what its file does: online."""
+    """Where a vendored page (`CONDITION_SOURCES`, `PARAMETER_SOURCES`) no longer says what its file does: online."""
     problems = []
-    for granted in CONDITION_SOURCES.values():
+    for granted in [*CONDITION_SOURCES.values(), *PARAMETER_SOURCES.values()]:
         fetcher = granted["fetcher"]
+        # A fetcher reading several pages names them all, in the order its `stale` takes them.
+        urls = getattr(fetcher, "PAGES", (fetcher.PAGE,))
         try:
-            page = fetcher.fetch_url(fetcher.PAGE)
+            pages = [fetcher.fetch_url(page_url) for page_url in urls]
         except OSError as e:
-            problems.append(f"could not read {fetcher.PAGE} ({e})")
+            problems.append(f"could not read {', '.join(urls)} ({e})")
             continue
-        if fetcher.stale(json.loads(granted["source"].read_text(encoding="utf-8")), page):
-            problems.append(f"{granted['source'].relative_to(REPO_ROOT)} no longer says what {fetcher.PAGE} does: "
+        if fetcher.stale(json.loads(granted["source"].read_text(encoding="utf-8")), *pages):
+            problems.append(f"{granted['source'].relative_to(REPO_ROOT)} no longer says what {', '.join(urls)} does: "
                             f"run {granted['source'].relative_to(REPO_ROOT).parent.parent}/"
                             f"{fetcher.__name__}.py and then make request-condition-keys-sync")
     return problems
@@ -463,26 +702,34 @@ def main(argv: list[str] | None = None) -> int:
         document = json.loads(OUTPUT.read_text(encoding="utf-8"))
         problems = validate(document)
         if args.check and not problems:
-            sections, provenance = _members(document["actions"], args.botocore_data)
+            try:
+                sections, provenance = _members(document["actions"], args.botocore_data)
+            except ValueError as e:
+                sections, provenance = {}, ""
+                problems.append(str(e))
             for section, expected in sections.items():
                 if document.get(section) != expected:
                     problems.append(f"{section} differ from {provenance}")
-        if args.verify and document.get("actions") != _actions(args.source_dir):
-            problems.append("actions differ from the AWS Service Reference")
+        if args.verify:
+            actions, key_types = _actions(args.source_dir, args.botocore_data)
+            if document.get("actions") != actions:
+                problems.append("actions differ from the AWS Service Reference")
+            if document.get("keyTypes") != key_types:
+                problems.append("keyTypes differ from the AWS Service Reference")
         if args.verify:
             problems += verify_condition_sources()
         for problem in problems:
             print(f"{OUTPUT.name}: {problem}", file=sys.stderr)
         return 1 if problems else 0
 
-    actions = _actions(args.source_dir)
+    actions, key_types = _actions(args.source_dir, args.botocore_data)
     sections, provenance = _members(actions, args.botocore_data)
     document = {"_source": {"generator": "tools/aws/regen_request_condition_keys.py", "reference": REFERENCE,
                             "botocore": provenance,
                             "note": "make request-condition-keys-check re-derives members, their shapes and the "
                                     "protocols from botocore; make request-condition-keys-verify checks actions "
                                     "against AWS."},
-                "actions": actions, **sections}
+                "actions": actions, "keyTypes": key_types, **sections}
     problems = validate(document)
     if problems:
         for problem in problems:

@@ -53,6 +53,43 @@ class RequestResourcesTest {
     };
 
     @Test
+    void sqsGetQueueUrlNamesTheOwnerAndIgnoresAnUnrelatedQueueUrl() {
+        String request = """
+                {"QueueName":"orders","QueueUrl":"http://localhost/111122223333/decoy",
+                 "QueueOwnerAWSAccountId":"111122223333"}
+                """;
+        assertEquals(List.of("arn:aws:sqs:us-east-1:111122223333:orders"),
+                of("sqs:GetQueueUrl", json(request)));
+        assertEquals(List.of("arn:aws:sqs:us-east-1:000000000000:orders"),
+                of("sqs:CreateQueue", json(request)));
+        assertEquals(List.of("arn:aws:sqs:us-east-1:111122223333:orders"),
+                of("sqs:GetQueueUrl", form("QueueName=orders&QueueOwnerAWSAccountId=111122223333")));
+    }
+
+    @Test
+    void sqsQueueOwnerDefaultsToTheCallerAndKeepsTheRequestPartition() {
+        for (String request : List.of("{\"QueueName\":\"orders\"}",
+                "{\"QueueName\":\"orders\",\"QueueOwnerAWSAccountId\":\"\"}",
+                "{\"QueueName\":\"orders\",\"QueueOwnerAWSAccountId\":null}")) {
+            assertEquals(List.of("arn:aws:sqs:us-east-1:000000000000:orders"),
+                    of("sqs:GetQueueUrl", json(request)));
+        }
+        assertEquals(List.of("arn:aws-us-gov:sqs:us-gov-west-1:111122223333:orders"),
+                RequestResources.of("sqs:GetQueueUrl",
+                        form("QueueName=orders&QueueOwnerAWSAccountId=111122223333"),
+                        "aws-us-gov", "us-gov-west-1", "000000000000"));
+    }
+
+    @Test
+    void sqsMalformedOwnerNamesNoResourceForTheHandlerToUse() {
+        assertEquals(List.of(), of("sqs:GetQueueUrl",
+                form("QueueName=orders&QueueOwnerAWSAccountId=not-an-account")));
+        assertEquals(List.of(), of("sqs:GetQueueUrl",
+                json("{\"QueueName\":\"orders\",\"QueueOwnerAWSAccountId\":\"not-an-account\"}")));
+    }
+
+
+    @Test
     void detachFindsBothAttachmentEndpointsAndKeepsTypedMissingFallbacks() {
         String prefix = "arn:aws:ec2:us-east-1:000000000000:";
         StoredResourceArns stored = mock(StoredResourceArns.class);
@@ -479,6 +516,26 @@ class RequestResourcesTest {
                 created("memorydb:CreateCluster", cluster));
     }
 
+    /**
+     * A create tags what its tagging action takes of what it makes. Batch's RegisterJobDefinition makes a
+     * {@code job-definition}, and {@code batch:TagResource} takes the revision it registers, the type whose format
+     * lies within the definition's, its revision open, while the registration itself is checked on the definition;
+     * Marketplace's StartChangeSet tags the change set it makes in the catalog the request names.
+     */
+    @Test
+    void aCreateTagsWhatItsTaggingActionTakesOfWhatItMakes() {
+        ContainerRequestContext definition = json("{\"jobDefinitionName\":\"nightly\",\"type\":\"container\"}");
+        assertEquals(List.of("arn:aws:batch:us-east-1:000000000000:job-definition/nightly:*"),
+                RequestResources.created("batch:RegisterJobDefinition", "batch:TagResource", definition, "aws",
+                        "us-east-1", "000000000000", Map.of()));
+        assertEquals(List.of("arn:aws:batch:us-east-1:000000000000:job-definition/nightly"),
+                created("batch:RegisterJobDefinition", definition));
+        assertEquals(List.of("arn:aws:aws-marketplace:us-east-1:000000000000:AWSMarketplace/ChangeSet/*"),
+                RequestResources.created("aws-marketplace:StartChangeSet", "aws-marketplace:TagResource",
+                        json("{\"Catalog\":\"AWSMarketplace\",\"ChangeSet\":[]}"), "aws", "us-east-1",
+                        "000000000000", Map.of()));
+    }
+
     /** A namespace's stored ARNs that find nothing, and act on the resource {@code arn} names in its own account. */
     private static StoredResourceArns reaching(String namespace, String arn) {
         return new StoredResourceArns() {
@@ -595,6 +652,20 @@ class RequestResourcesTest {
         assertEquals(List.of("arn:aws:elasticloadbalancing:us-east-1:000000000000:loadbalancer/classic"),
                 of("elasticloadbalancing:DeleteLoadBalancer",
                         form("Action=DeleteLoadBalancer&LoadBalancerName=classic")));
+    }
+
+    /**
+     * CloudWatch's Query handler reads each list through AwsQueryLists, every member in index order past a gap and in
+     * either spelling, so the alarms and dashboards a delete acts on are each checked, the one after a gap too.
+     */
+    @Test
+    void aCloudWatchFormsListIsReadPastAGapAsItsHandlerReadsIt() {
+        String alarm = "arn:aws:cloudwatch:us-east-1:000000000000:alarm:";
+        assertEquals(List.of(alarm + "a", alarm + "c", alarm + "b"), of("cloudwatch:DeleteAlarms",
+                form("Action=DeleteAlarms&AlarmNames.member.3=b&AlarmNames.member.1=a&AlarmNames.2=c")));
+        assertEquals(List.of("arn:aws:cloudwatch::000000000000:dashboard/a",
+                "arn:aws:cloudwatch::000000000000:dashboard/b"), of("cloudwatch:DeleteDashboards",
+                form("Action=DeleteDashboards&DashboardNames.member.1=a&DashboardNames.member.4=b")));
     }
 
     /**

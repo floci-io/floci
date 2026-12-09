@@ -98,6 +98,74 @@ class EmrSessionServerTest {
         assertTrue(service.route("not-a-token").isEmpty());
     }
 
+    /**
+     * A busy session keeps its cluster from being idle for its AutoTerminationPolicy, however long the cluster's own
+     * wakeups find it so; once idle again, it keeps it up until its own idle timeout ends it, and a wakeup ends the
+     * cluster its idle timeout later, with nothing reading it meanwhile.
+     */
+    @Test
+    void aBusySessionKeepsItsClusterUpAndOnceIdleUntilItsOwnIdleTimeoutEndsIt() {
+        EmrCluster spec = cluster("sessions", true);
+        spec.setReleaseLabel(RELEASE);
+        spec.setApplications("[{\"Name\":\"Spark\"}]");
+        spec.setSessionEnabled(true);
+        spec.setAutoTerminationPolicy("{\"IdleTimeout\":60}");
+        String clusterId = service.runJobFlow(spec, REGION).getId();
+        String sessionId = service.startSession(clusterId, new EmrSessions.Request("notebook", null, null, null, 1L,
+                null, Map.of())).getId();
+        awaitState(clusterId, sessionId, "IDLE");
+        SparkConnectTargets.Route route = service.route(service.sessionEndpoint(clusterId, sessionId).authToken())
+                .orElseThrow();
+
+        fixture.pass(Duration.ofMinutes(5));
+        assertFalse(fixture.states().contains("TERMINATED"), fixture.states().toString());
+        route.ended().run();
+        fixture.pass(Duration.ofSeconds(119));
+        assertFalse(fixture.states().contains("TERMINATED"), fixture.states().toString());
+        fixture.pass(Duration.ofSeconds(1));
+
+        assertEquals("TERMINATED", fixture.states().getLast());
+        EmrCluster terminated = service.describeCluster(clusterId);
+        assertEquals("TERMINATED", terminated.getState());
+        assertEquals("USER_REQUEST", terminated.getStateChangeReasonCode());
+    }
+
+    /**
+     * A restart ends the sessions whose servers the earlier process ran, so their cluster is idle from then: a busy
+     * one keeps it up no longer, and an idle one no longer waits out its own idle timeout.
+     */
+    @Test
+    void aRestartEndsTheSessionsItsServersRanAndTheirClusterIsIdleFromThen() {
+        EmrCluster spec = cluster("sessions", true);
+        spec.setReleaseLabel(RELEASE);
+        spec.setApplications("[{\"Name\":\"Spark\"}]");
+        spec.setSessionEnabled(true);
+        spec.setAutoTerminationPolicy("{\"IdleTimeout\":60}");
+        String clusterId = service.runJobFlow(spec, REGION).getId();
+        String busyId = service.startSession(clusterId, request()).getId();
+        awaitState(clusterId, busyId, "IDLE");
+        service.route(service.sessionEndpoint(clusterId, busyId).authToken()).orElseThrow();
+        String idleId = service.startSession(clusterId, new EmrSessions.Request("notebook", null, null, null, 30L,
+                null, Map.of())).getId();
+        awaitState(clusterId, idleId, "IDLE");
+        fixture.pass(Duration.ofMinutes(5));
+        assertFalse(fixture.states().contains("TERMINATED"), fixture.states().toString());
+
+        EmrServiceFixture restarted = fixture.restart();
+        // The wakeups the restarted service sets at once, run as its timer runs them.
+        restarted.pass(Duration.ZERO);
+        restarted.pass(Duration.ofSeconds(59));
+        assertFalse(restarted.states().contains("TERMINATED"), restarted.states().toString());
+        restarted.pass(Duration.ofSeconds(1));
+
+        assertEquals("TERMINATED", restarted.states().getLast());
+        for (String sessionId : List.of(busyId, idleId)) {
+            EmrSession ended = restarted.service.getSession(clusterId, sessionId);
+            assertEquals("FAILED", ended.getState(), sessionId);
+            assertEquals(EmrSessions.INTERRUPTED, ended.getStateChangeReason());
+        }
+    }
+
     @Test
     void aSessionIsStartingUntilItsServerAnswersAndRefusesCallsMeanwhile() {
         answering.set(false);

@@ -35,6 +35,16 @@ public class EventBridgeV2Handler {
     public static final Set<String> TIMESTAMP_MEMBERS = Set.of("CreationTime", "LastModifiedTime",
             "RetentionWindowStartTime", "StartingPoint", "EndPoint");
 
+    public static final String ERROR_NAMESPACE = "com.amazon.nexus.v20250515.exceptions#";
+
+    /** The model's exception shapes, each with the one member {@code Message}. */
+    public static final Set<String> MODELED_ERRORS = Set.of("AccessDeniedException",
+            "ConcurrentModificationException", "ConflictException", "IdempotentParameterMismatchException",
+            "InternalException", "InvalidInputException", "InvalidStateException", "LimitExceededException",
+            "PolicyLengthExceededException", "PublicPolicyException", "ResourceAlreadyExistsException",
+            "ResourceInUseException", "ResourceNotFoundException", "SchemaRegistryUnavailableException",
+            "ThrottlingException");
+
     private final EventBridgeV2Service service;
     private final ObjectMapper objectMapper;
 
@@ -65,7 +75,8 @@ public class EventBridgeV2Handler {
             case "TagResource" -> handleTagResource(request, region);
             case "UntagResource" -> handleUntagResource(request, region);
             case "ListTagsForResource" -> handleListTagsForResource(request, region);
-            case "PutEvents" -> handlePutEvents(request, region);
+            case "PutEvents" -> putEventsResponse(service.putEvents(request, region));
+            case "PutRawEvents" -> putEventsResponse(service.putRawEvents(request, region));
             default -> throw new AwsException("UnsupportedOperation",
                     "Operation " + operation + " is not supported.", 400);
         };
@@ -338,8 +349,7 @@ public class EventBridgeV2Handler {
         return Response.ok(response).build();
     }
 
-    private Response handlePutEvents(JsonNode request, String region) {
-        List<EventBridgeV2Service.PutEventsResult> results = service.putEvents(request, region);
+    private Response putEventsResponse(List<EventBridgeV2Service.PutEventsResult> results) {
         ObjectNode response = objectMapper.createObjectNode();
         ArrayNode entries = response.putArray("Entries");
         int failed = 0;
@@ -352,7 +362,7 @@ public class EventBridgeV2Handler {
             } else {
                 entry.put("EventId", result.eventId());
                 entry.put("SequenceNumber", result.sequenceNumber());
-                entry.put("SuccessCode", "PUBLISHED");
+                entry.put("SuccessCode", result.successCode());
             }
         }
         response.put("FailedEntryCount", failed);

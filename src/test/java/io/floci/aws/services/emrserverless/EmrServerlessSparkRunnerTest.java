@@ -283,6 +283,8 @@ class EmrServerlessSparkRunnerTest {
         verify(spec).withCmd(EmrServerlessSparkRunner.hiveArguments(step, ENDPOINT, List.of()));
         verify(spec).withNamedVolume("j-1-home", "/home/hadoop");
         verify(spec).withNamedVolume("j-1-mnt", "/mnt");
+        // Its isbusy file is its primary node's.
+        verify(spec).withNamedVolume("j-1-mnt-metricscollector", "/emr/metricscollector");
         // It runs on its cluster's primary node, which its node's files name.
         verify(spec).withEnv("FLOCI_INSTANCE_ROLE", "MASTER");
         verify(spec).withEntrypoint(argThat((List<String> entrypoint) -> entrypoint.get(2).contains(
@@ -1636,6 +1638,43 @@ class EmrServerlessSparkRunnerTest {
         try (Stream<Path> made = Files.list(unnamed)) {
             assertEquals(0, made.count());
         }
+    }
+
+    @Test
+    void aStepsCommandOnAClusterWithHbaseHasItsHbaseSiteWhereHbaseConfDirNames(@TempDir Path folder) throws Exception {
+        ContainerBuilder builder = mock(ContainerBuilder.class);
+        ContainerBuilder.Builder spec = mock(ContainerBuilder.Builder.class, RETURNS_SELF);
+        when(builder.newContainer(anyString())).thenReturn(spec);
+
+        runner(builder).run(commandJob(List.of("bash", "-c", "/usr/lib/phoenix/bin/psql.py q.sql"), Map.of(), STORAGE),
+                progress);
+
+        ArgumentCaptor<List<String>> entrypoint = ArgumentCaptor.captor();
+        verify(spec).withEntrypoint(entrypoint.capture());
+        String script = entrypoint.getValue().get(2);
+        // The wrapper's block that writes it, in a folder of the test's, then what it leaves HBASE_CONF_DIR naming.
+        int start = script.indexOf("if [ -n \"${" + EmrServerlessSparkRunner.HBASE_SITE_VARIABLE + ":-}\" ]; then");
+        assertTrue(start >= 0, script);
+        int end = script.indexOf("\nfi", start) + 3;
+        Path conf = folder.resolve("hbase-conf");
+        String block = script.substring(start, end).replace(EmrServerlessSparkRunner.HBASE_CONF, conf.toString())
+                + "\necho \"conf=${HBASE_CONF_DIR:-}\"";
+        String site = "<property><name>hbase.zookeeper.quorum</name><value>primary</value></property>";
+        ProcessBuilder withSite = new ProcessBuilder("bash", "-c", block);
+        withSite.environment().put(EmrServerlessSparkRunner.HBASE_SITE_VARIABLE, site);
+        withSite.environment().remove("HBASE_CONF_DIR");
+
+        assertEquals(new BootstrapProcess.Result(0, "conf=" + conf + "\n"), BootstrapProcess.run(withSite));
+        assertEquals("<configuration>\n" + site + "\n</configuration>\n",
+                Files.readString(conf.resolve("hbase-site.xml")));
+
+        // On a cluster without HBase, nothing.
+        Path none = folder.resolve("none");
+        ProcessBuilder withoutSite = new ProcessBuilder("bash", "-c", block.replace(conf.toString(), none.toString()));
+        withoutSite.environment().remove(EmrServerlessSparkRunner.HBASE_SITE_VARIABLE);
+        withoutSite.environment().remove("HBASE_CONF_DIR");
+        assertEquals(new BootstrapProcess.Result(0, "conf=\n"), BootstrapProcess.run(withoutSite));
+        assertFalse(Files.exists(none));
     }
 
     @Test

@@ -211,7 +211,7 @@ class EventBridgeV2WebhooksTest {
         assertTrue(system.get("EventGroupId").asString().matches("[0-9a-f-]{36}"));
         assertEquals("application/json", system.get("ContentType").asString());
         assertEquals("2026-11-25T06:00:00.123Z", system.get("aws:IngestionTime").asString());
-        assertEquals("1", system.get("aws:SequenceNumber").asString());
+        assertEquals("10000000000000003000", system.get("aws:SequenceNumber").asString());
         assertEquals("LIVE", system.get("aws:DeliveryType").asString());
         assertEquals(body, bodyOf("raw"));
     }
@@ -220,14 +220,15 @@ class EventBridgeV2WebhooksTest {
     void eachEventTakesTheBusNextSequenceNumberInOrderWithPutEvents() {
         Target target = source("hook", TOKEN_AUTH, "");
         service.putEvents(json("{\"EventBusArn\":\"" + bus + "\",\"Entries\":[{\"Source\":\"a\","
-                + "\"DetailType\":\"t\"}]}"), REGION);
+                + "\"DetailType\":\"t\",\"Detail\":\"{}\"}]}"), REGION);
         deliveredBodies.clear();
         delivered.clear();
 
         answer("POST", target, target.path(), Map.of("x-tok", "s3cret"), "{\"n\":1}");
         answer("POST", target, target.path(), Map.of("x-tok", "s3cret"), "{\"n\":2}");
 
-        assertEquals(List.of("2", "2", "3", "3"), delivered.stream()
+        assertEquals(List.of("10000000000000004000", "10000000000000004000", "10000000000000005000",
+                "10000000000000005000"), delivered.stream()
                 .map(event -> event.systemMetadata().get("aws:SequenceNumber").asString()).toList());
     }
 
@@ -452,7 +453,8 @@ class EventBridgeV2WebhooksTest {
         answer("POST", target, target.path(), headers, "{\"dd\":1}");
         answer("POST", target, target.path(), headers, "{\"dd\":2}");
 
-        assertEquals(List.of("1", "1", "2", "2"), delivered.stream()
+        assertEquals(List.of("10000000000000003000", "10000000000000003000", "10000000000000004000",
+                "10000000000000004000"), delivered.stream()
                 .map(event -> event.systemMetadata().get("aws:SequenceNumber").asString()).toList());
     }
 
