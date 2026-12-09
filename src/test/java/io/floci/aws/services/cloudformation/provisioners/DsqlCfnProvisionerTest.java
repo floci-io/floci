@@ -28,6 +28,7 @@ import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.ArgumentMatchers.isNull;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
@@ -67,6 +68,35 @@ class DsqlCfnProvisionerTest {
         assertEquals("PENDING_SETUP", resource.getAttributes().get("Status"));
         assertEquals("1792496211976", resource.getAttributes().get("PolicyVersion"));
         assertEquals(ARN, resource.getAttributes().get("ResourceArn"));
+    }
+
+    @Test
+    void aCreateWaitsForTheClusterToBecomeActive() {
+        DsqlCluster creating = cluster("CREATING", Map.of());
+        DsqlCluster active = cluster("ACTIVE", Map.of());
+        when(dsql.createCluster(any(), any(), any(), any(), any(), any(), any(), any(), anyBoolean())).thenReturn(creating);
+        when(dsql.getCluster(REGION, ID)).thenReturn(creating, active);
+        StackResource resource = resource();
+
+        provisioner.provision(resource, props("{}"), context(null));
+
+        assertEquals(ID, resource.getPhysicalId());
+        assertEquals("ACTIVE", resource.getAttributes().get("Status"));
+        verify(dsql, times(2)).getCluster(REGION, ID);
+    }
+
+    @Test
+    void aFailedClusterFailsTheCreate() {
+        DsqlCluster creating = cluster("CREATING", Map.of());
+        DsqlCluster failed = cluster("FAILED", Map.of());
+        when(dsql.createCluster(any(), any(), any(), any(), any(), any(), any(), any(), anyBoolean())).thenReturn(creating);
+        when(dsql.getCluster(REGION, ID)).thenReturn(failed).thenThrow(new AssertionError("Polled after FAILED"));
+
+        AwsException error = assertThrows(AwsException.class,
+                () -> provisioner.provision(resource(), props("{}"), context(null)));
+
+        assertEquals("InternalFailure", error.getErrorCode());
+        assertEquals("Cluster " + ID + " did not become ACTIVE (status FAILED)", error.getMessage());
     }
 
     @Test
