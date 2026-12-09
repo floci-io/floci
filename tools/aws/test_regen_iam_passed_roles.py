@@ -724,6 +724,16 @@ def test_a_vendored_role_member_name_is_read_where_the_rule_does_not_reach(corre
     assert r.entry_for("svc:PutThing", ["svc"], api_model())["roles"] == [{"member": "credentials", "passedTo": "svc"}]
 
 
+def test_an_older_api_version_reads_its_clients_vendored_members_patch_paths_and_documents(corrections, tmp_path):
+    # The vendored source names the client; an older version (`<client>@<apiVersion>`) is that client's.
+    role_document(corrections, tmp_path, API_SOURCE)
+    older = {"svc@2014-01-01": api_model()["svc"]}
+    assert r.entry_for("svc:PutThing", ["svc"], older)["roles"] == [{"member": "credentials", "passedTo": "svc"}]
+    assert [role["member"] for role in r.entry_for("svc:UpdateThing", ["svc"], older)["roles"]] == [
+        "patchOperations[path=/cloudwatchRoleArn].value", "patchOperations[path=/credentials].value"]
+    assert r.entry_for("svc:ImportThing", ["svc"], older)["roles"][0]["openApi"]["anyMethod"] == "x-any-method"
+
+
 def test_an_update_by_patch_operations_reads_the_value_of_each_role_members_path(corrections, tmp_path):
     # The updated resource's role members, by the rule's names and the vendored ones, by the path naming each.
     role_document(corrections, tmp_path, API_SOURCE)

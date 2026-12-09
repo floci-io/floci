@@ -441,8 +441,27 @@ public class AwsQueryController {
         return dispatch(IamEnforcementFilter.requestAuthorization(authorization, queryParams), queryParams);
     }
 
-    /** A Query service, the API versions its clients declare, and the action names it serves. */
-    private record QueryService(String name, Set<String> apiVersions, Set<String> actions) {
+    /**
+     * A Query service, the API versions its clients declare, the action names its clients' latest versions define and
+     * Floci serves, and those each older version has ({@link QueryServiceModels.ServiceModel#olderVersions}).
+     */
+    private record QueryService(String name, Set<String> apiVersions, Set<String> actions,
+                                Map<String, Set<String>> olderVersions) {
+
+        /** Whether some version of the service has the action. */
+        boolean serves(String action) {
+            return actions.contains(action) || olderVersions.values().stream().anyMatch(older -> older.contains(action));
+        }
+
+        /**
+         * Whether a request declaring {@code version} is this service's, calling {@code action}: an older version's
+         * request names one that version has (RDS's 2014-09-01 has no {@code DescribeAccountAttributes}, EC2's has),
+         * a current version's one its latest versions have.
+         */
+        boolean declares(String version, String action) {
+            Set<String> older = olderVersions.get(version);
+            return older != null ? older.contains(action) : apiVersions.contains(version) && actions.contains(action);
+        }
 
         /**
          * A service as its botocore models define it (see {@link QueryServiceModels}), plus any
@@ -452,7 +471,7 @@ public class AwsQueryController {
             QueryServiceModels.ServiceModel model = QueryServiceModels.of(name);
             return new QueryService(name, model.apiVersions(),
                     Stream.concat(model.operations().stream(), Stream.of(floci))
-                            .collect(Collectors.toUnmodifiableSet()));
+                            .collect(Collectors.toUnmodifiableSet()), model.olderVersions());
         }
     }
 
@@ -481,7 +500,7 @@ public class AwsQueryController {
             QueryService.modeled("monitoring"),
             QueryService.modeled("cloudformation"),
             QueryService.modeled("email"),
-            new QueryService("cognito-idp", Set.of(), COGNITO_ACTIONS),
+            new QueryService("cognito-idp", Set.of(), COGNITO_ACTIONS, Map.of()),
             QueryService.modeled("ec2"),
             QueryService.modeled("elasticloadbalancing"),
             QueryService.modeled("autoscaling"),
@@ -529,10 +548,10 @@ public class AwsQueryController {
     static String inferServiceFromAction(String action, String version) {
         String byName = null;
         for (QueryService service : QUERY_SERVICES) {
-            if (!service.actions().contains(action)) {
+            if (!service.serves(action)) {
                 continue;
             }
-            if (version != null && service.apiVersions().contains(version)) {
+            if (version != null && service.declares(version, action)) {
                 return service.name();
             }
             if (byName == null) {

@@ -299,11 +299,13 @@ public class IamActionRegistry {
     /**
      * The vendored route a request of an operation matched: the member locations of a generated alternative route
      * ({@code located}; absent entries keep the operation's model locations) and the botocore model whose route it is
-     * ({@code model}), which tells apart the clients of an operation several serve, with that model's API version
-     * ({@code apiVersion}), which the rows of the generated table read for its API alone name.
+     * ({@code model}), which tells apart the clients of an operation several serve, with the API version of that model
+     * the route is of ({@code apiVersion}): its latest, or an older one an SDK built on it still sends, which the rows
+     * of the generated table read for its API alone name, and the key the generated tables give that API version under
+     * ({@code modelKey}): the model's name for its latest, {@code <model>@<apiVersion>} for an older one.
      */
-    public record RouteMembers(Map<String, String> located, String model, String apiVersion) {
-        static final RouteMembers NONE = new RouteMembers(Map.of(), null, null);
+    public record RouteMembers(Map<String, String> located, String model, String apiVersion, String modelKey) {
+        static final RouteMembers NONE = new RouteMembers(Map.of(), null, null, null);
     }
 
     /**
@@ -333,8 +335,7 @@ public class IamActionRegistry {
                         withoutInternalPrefix(ctx, routedPath(ctx)), ctx.getUriInfo().getQueryParameters(),
                         movedUnderPrefix(ctx), ctx.getHeaders(), routedLabels(ctx))
                 .filter(match -> match.operation().equals(operation.substring(separator + 1)))
-                .map(match -> new RouteMembers(match.located(), match.model(),
-                        IamRestRoutes.vendored().apiVersion(match.model())))
+                .map(match -> new RouteMembers(match.located(), match.model(), match.apiVersion(), match.modelKey()))
                 .orElse(RouteMembers.NONE);
     }
 

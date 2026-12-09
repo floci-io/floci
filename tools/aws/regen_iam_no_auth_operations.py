@@ -26,7 +26,8 @@ A model serving an unsigned operation over another protocol (`ec2`, `smithy-rpc-
 generation, since the filter would refuse every unsigned request for it.
 
 The models are botocore's `<model>/<apiVersion>/service-2.json` (Apache-2.0,
-https://github.com/boto/botocore), the latest API version of each, located, in order, at
+https://github.com/boto/botocore), every API version botocore ships of each, an older one's operations being
+what an SDK built on it still sends, located, in order, at
 `--botocore-data`, the `local/aws/botocore` checkout, then the installed `botocore` package, which
 `requirements.txt` pins so CI regenerates the same bytes.
 
@@ -41,7 +42,8 @@ import json
 import sys
 from pathlib import Path
 
-from regen_partitions import latest_version, load_model, resolve_botocore_data, service_model, strip_source
+from regen_partitions import latest_version, resolve_botocore_data, strip_source
+from regen_query_services import client_of, versioned_models
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 OUTPUT = REPO_ROOT / "src/main/resources/aws/iam-no-auth-operations.json"
@@ -65,10 +67,20 @@ def protocols(model: dict) -> list[str]:
 
 
 def build(models: dict[str, dict], provenance: str) -> dict:
-    """The vendored document from every model, by its botocore client name."""
+    """The vendored document from every model, by its botocore client name, or `<client>@<apiVersion>` for an older API
+    version of the client's (`versioned_models`)."""
     targets: dict[str, list[str]] = {}
     query: dict[str, str] = {}
     rest: dict[str, list[str]] = {}
+    # Each table names an operation by its client and name alone, whatever API version a request declares, so every
+    # version of a client must serve the operation alike.
+    for client in sorted(models):
+        for name, operation in sorted(models[client]["operations"].items()):
+            unsigned_elsewhere = sorted(other for other in models if client_of(other) == client_of(client)
+                                        and served_unsigned(models[other]["operations"].get(name, {})))
+            if unsigned_elsewhere and not served_unsigned(operation):
+                raise ValueError(f"{', '.join(unsigned_elsewhere)} serves {name} unsigned and {client} signs it, which "
+                                 f"a request naming the operation alone cannot be told apart by")
     for client in sorted(models):
         model = models[client]
         unsigned = sorted(name for name, operation in model["operations"].items() if served_unsigned(operation))
@@ -85,15 +97,15 @@ def build(models: dict[str, dict], provenance: str) -> dict:
                 raise ValueError(f"{client} names no target prefix for its JSON requests")
             targets[prefix] = sorted(set(targets.get(prefix, [])) | set(unsigned))
         if QUERY_PROTOCOLS & set(spoken):
-            query.update({name: client for name in unsigned})
+            query.update({name: client_of(client) for name in unsigned})
         if REST_PROTOCOLS & set(spoken):
-            rest[client] = unsigned
+            rest[client_of(client)] = sorted(set(rest.get(client_of(client), [])) | set(unsigned))
     for client in sorted(models):
         model = models[client]
         if not ACTION_PROTOCOLS & set(protocols(model)):
             continue
         for name in sorted(set(query) & set(model["operations"])):
-            if query[name] != client and not served_unsigned(model["operations"][name]):
+            if query[name] != client_of(client) and not served_unsigned(model["operations"][name]):
                 raise ValueError(f"{query[name]} serves {name} unsigned, and {client} signs an operation of the same "
                                  f"name, which an unsigned Query request cannot be told from")
     return {
@@ -108,13 +120,11 @@ def build(models: dict[str, dict], provenance: str) -> dict:
 
 
 def load_models(data: Path) -> dict[str, dict]:
-    """The latest API version of every model botocore holds, by its client name."""
-    models = {}
-    for directory in sorted(path for path in data.iterdir() if path.is_dir()):
-        version = latest_version(directory)
-        if version is not None:
-            models[directory.name] = load_model(service_model(version))
-    return models
+    """Every API version of every model botocore holds (`versioned_models`): its latest by its client name, each older
+    one under `<client>@<apiVersion>`."""
+    return {key: model for directory in sorted(path for path in data.iterdir() if path.is_dir())
+            if latest_version(directory) is not None
+            for key, model in versioned_models(data, directory.name).items()}
 
 
 def render(doc: dict) -> str:

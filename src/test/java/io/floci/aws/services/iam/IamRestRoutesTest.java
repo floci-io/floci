@@ -190,6 +190,67 @@ class IamRestRoutesTest {
     }
 
     @Test
+    void aRouteOfAnOlderApiVersionIsMatchedWithThatVersion() {
+        IamRestRoutes versioned = routes("""
+                {"models": {
+                   "svc": {"credentialScope": "svc", "apiVersion": "2015-03-31",
+                           "olderVersions": {"2014-11-11": {"operations": {
+                               "AddSource": {"method": "POST", "requestUri": "/2014-11-13/sources/"},
+                               "GetThing": {"method": "GET", "requestUri": "/2014-11-13/things/{Name}"}}}},
+                           "operations": {"GetThing": {"method": "GET", "requestUri": "/2015-03-31/things/{Name}"}}}
+                 }}""");
+        IamRestRoutes.Match older = versioned.match("svc", "GET", "/2014-11-13/things/web", null).orElseThrow();
+        assertEquals("GetThing", older.operation());
+        assertEquals("svc", older.model());
+        assertEquals("2014-11-11", older.apiVersion());
+        assertEquals("svc@2014-11-11", older.modelKey());
+        assertEquals(Map.of("Name", "web"), older.labels());
+        IamRestRoutes.Match latest = versioned.match("svc", "GET", "/2015-03-31/things/web", null).orElseThrow();
+        assertEquals("GetThing", latest.operation());
+        assertEquals("2015-03-31", latest.apiVersion());
+        assertEquals("svc", latest.modelKey());
+        assertEquals(Optional.of("AddSource"), versioned.operation("svc", "POST", "/2014-11-13/sources", null));
+    }
+
+    /**
+     * The vendored routes of an older API version an SDK built on it still sends: Lambda's 2014-11-11 function routes
+     * under {@code /2014-11-13/} and CloudFront's 2014-05-31 ones, each matched with its version. Lambda's latest
+     * still serves InvokeAsync on the 2014-11-11 route, so a request on it is the latest's.
+     */
+    @Test
+    void theVendoredRoutesOfOlderApiVersionsAreMatchedWithTheirVersion() {
+        IamRestRoutes vendored = IamRestRoutes.vendored();
+        IamRestRoutes.Match function = vendored.match("lambda", "GET", "/2014-11-13/functions/web", null).orElseThrow();
+        assertEquals("GetFunction", function.operation());
+        assertEquals("2014-11-11", function.apiVersion());
+        assertEquals("lambda@2014-11-11", function.modelKey());
+        assertEquals(Map.of("FunctionName", "web"), function.labels());
+        assertEquals("2015-03-31", vendored.match("lambda", "GET", "/2015-03-31/functions/web", null).orElseThrow()
+                .apiVersion());
+        IamRestRoutes.Match source = vendored.match("lambda", "POST", "/2014-11-13/event-source-mappings/", null)
+                .orElseThrow();
+        assertEquals("AddEventSource", source.operation());
+        assertEquals("lambda@2014-11-11", source.modelKey());
+        IamRestRoutes.Match invoke = vendored.match("lambda", "POST", "/2014-11-13/functions/web/invoke-async/", null)
+                .orElseThrow();
+        assertEquals("InvokeAsync", invoke.operation());
+        assertEquals("lambda", invoke.modelKey());
+        IamRestRoutes.Match distribution = vendored.match("cloudfront", "GET", "/2014-05-31/distribution/E1", null)
+                .orElseThrow();
+        assertEquals("GetDistribution", distribution.operation());
+        assertEquals("2014-05-31", distribution.apiVersion());
+        assertEquals(Map.of("Id", "E1"), distribution.labels());
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"[]", "{\"2014-11-11\": {}}", "{\"2014-11-11\": {\"operations\": {}}}"})
+    void malformedOlderApiVersionsAreRejected(String older) {
+        String document = ROUTES.replace("\"credentialScope\": \"svc\"",
+                "\"credentialScope\": \"svc\", \"olderVersions\": " + older);
+        assertThrows(IllegalStateException.class, () -> routes(document));
+    }
+
+    @Test
     void aLiteralSegmentOutranksALabel() {
         assertEquals(Optional.of("GetThingPolicy"), get("/things/policy"));
         assertEquals(Optional.of("GetThing"), get("/things/web"));

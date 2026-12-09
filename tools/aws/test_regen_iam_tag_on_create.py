@@ -850,6 +850,10 @@ def test_a_client_served_over_query_names_its_list_of_tag_keys_as_its_last_query
     query_names(corrections, tmp_path, {"svc": {"UntagThing": {"TagKeys": "TagKey"}}})
     assert r.entry_for("svc:UntagThing", upstream(request_tags=True), untag(TagKeys="KeyList"))["tagKeys"] == [
         {"member": "TagKeys[]", "query": "TagKey[]"}]
+    # An older API version is its client's, served over Query by the same names.
+    older = {"svc@2014-01-01": untag(TagKeys="KeyList")["svc"]}
+    assert r.entry_for("svc:UntagThing", upstream(request_tags=True), older)["tagKeys"] == [
+        {"member": "TagKeys[]", "query": "TagKey[]"}]
 
 
 def test_a_flattened_list_of_tag_keys_naming_its_elements_in_a_query_model_is_refused(corrections):

@@ -506,6 +506,55 @@ def test_a_row_only_some_clients_read_applies_to_the_requests_of_their_apis():
     assert r.apis_of(models, ["svcv2"]) == ["rest-json/2019-09-27", "rest-xml/2019-09-27"]
 
 
+def test_an_older_api_version_is_read_only_for_an_operation_no_newer_version_has():
+    # Floci serves every version by its latest's handler, which reads what the latest reads: EventBridge's 2014-02-03
+    # reading (no event bus, the default one's rule) would apply to a request naming a custom bus too, and an EC2
+    # DeleteKeyPair declaring 2014-09-01 still deletes the key its KeyPairId names.
+    latest = model({"DeleteRule": {"Name": "String", "EventBusName": "String"}})
+    older = model({"DeleteRule": {"Name": "String"}, "Gone": {"Name": "String"}})
+    oldest = model({"Gone": {"Name": "String"}})
+    models = {"svc": latest, "svc@2014-02-03": older, "svc@2013-01-01": oldest}
+    assert list(r.told_apart(models, "DeleteRule")) == ["svc", "svc@2013-01-01"]
+    # An operation only older versions have is read as the newest of them reads it.
+    assert list(r.told_apart(models, "Gone")) == ["svc", "svc@2014-02-03"]
+    # Whatever the protocol: a Query request names its version, but the handler reads it as the latest's.
+    for protocol in ("query", "ec2", "rest-json"):
+        named = model({"DeleteRule": {"Name": "String"}}, protocol=protocol)
+        assert list(r.told_apart({"svc": latest, "svc@2014-02-03": named}, "DeleteRule")) == ["svc"], protocol
+    # Another client of the namespace is never left out.
+    assert list(r.told_apart({"svc": latest, "svcv2": older}, "DeleteRule")) == ["svc", "svcv2"]
+
+
+def test_a_row_is_read_for_the_clients_whose_input_has_its_member_paths():
+    # API Gateway v1's request names its API by restApiId, v2's by ApiId: each row is its own client's.
+    v1 = model({"Create": {"restApiId": "String", "Layers": "Strings"}}, protocol="rest-json")
+    v2 = model({"Create": {"ApiId": "String"}}, protocol="rest-json")
+    v2["metadata"]["apiVersion"] = "2018-11-29"
+    models = {"svc": v1, "svcv2": v2}
+    entry = {"resources": [{"type": "api", "fill": {"ApiId": "restApiId"}},
+                           {"type": "api", "fill": {"ApiId": "ApiId"}},
+                           {"types": ["layer"], "arn": "Layers[]"},
+                           {"type": "api", "fill": {}, "made": True}]}
+    read = r.with_read_apis(entry, "svc:Create", models)["resources"]
+    assert [row["apis"] for row in read] == [r.apis_of(models, ["svc"]), r.apis_of(models, ["svcv2"]),
+                                             r.apis_of(models, ["svc"]), r.apis_of(models, ["svc", "svcv2"])]
+    # A row no client's input has the member paths of is read for every client having the operation.
+    alone = {"resources": [{"types": ["thing"], "arn": "Gone"}]}
+    assert r.with_read_apis(alone, "svc:Create", {"svc": v1})["resources"][0]["apis"] == r.apis_of({"svc": v1}, ["svc"])
+
+
+def test_a_member_path_is_had_step_by_step_through_lists_and_maps_and_by_what_finds_the_resource():
+    built = model({"Run": {"Placement": "Placement", "Items": "Strings"}})
+    built["shapes"]["Placement"] = {"type": "structure", "members": {"GroupName": {"shape": "String"}}}
+    assert r.has_members(built, "Run", {"type": "group", "fill": {"GroupName": "Placement.GroupName"}})
+    assert not r.has_members(built, "Run", {"type": "group", "fill": {"GroupName": "Placement.Other"}})
+    assert r.has_members(built, "Run", {"types": ["item"], "arn": "Items[]"})
+    assert not r.has_members(built, "Run", {"types": ["item"], "arn": "Items{}"})
+    assert not r.has_members(built, "Run", {"type": "group", "fill": {}, "find": ["Missing"]})
+    assert r.has_members(built, "Run", {"type": "group", "fill": {}, "made": True})
+    assert not r.has_members(built, "Gone", {"types": ["item"], "arn": "Items[]"})
+
+
 def test_every_row_names_the_apis_it_is_read_for():
     document = good_document()
     assert r.validate(document) == []
@@ -2031,6 +2080,21 @@ def test_a_member_two_clients_locate_apart_is_read_under_each_client(monkeypatch
         {"Marker": "?marker"}, {"one": {"ThingName": "{ThingName}"}, "two": {"ThingName": "{name}"}})
 
 
+def test_a_member_an_older_api_version_locates_apart_is_read_under_that_version(monkeypatch):
+    # Lambda's 2014-11-11 UpdateFunctionConfiguration carries its Description as ?Description, the latest in its body:
+    # the route a request matched names its API version.
+    older = rest_model({"UpdateThing": {"ThingName": "String", "Description": "String"}},
+                       {"UpdateThing": {"ThingName": "uri:ThingName", "Description": "querystring:Description"}})
+    latest = rest_model({"UpdateThing": {"ThingName": "String", "Description": "String"}},
+                        {"UpdateThing": {"ThingName": "uri:ThingName"}})
+    rest_models(monkeypatch, {"svc": "svc"})
+    assert r.located_members({"svc": latest, "svc@2014-11-11": older}, "UpdateThing") == (
+        {"ThingName": "{ThingName}"}, {"svc@2014-11-11": {"Description": "?Description"}})
+    rest_models(monkeypatch, {})
+    with pytest.raises(ValueError, match="svc@2014-11-11 has no vendored routes"):
+        r.located_members({"svc": latest, "svc@2014-11-11": older}, "UpdateThing")
+
+
 def _wire_model(protocol: str = "rest-json", name_on_wire: str = "name") -> dict:
     return {"metadata": {"protocol": protocol},
             "operations": {"CreateThing": {"input": {"shape": "CreateThingRequest"}}},
@@ -2367,6 +2431,12 @@ def test_resource_keys_are_the_reference_keys_a_member_of_the_types_shape_names(
     assert r.resource_keys([document], Path("."), {"ec2": ["ec2"]}) == {"ec2": {"network-interface": {
         "ec2:NetworkInterfaceID": {"member": "NetworkInterfaceId"}, "ec2:Vpc": {"member": "VpcId", "arn": "vpc"}}}}
     assert r.resource_keys([document], Path("."), {}) == {}
+    # A resource's keys are what its service holds for it now: an older API version's shape of it gives none.
+    older = {**model, "shapes": {**model["shapes"], "NetworkInterface": {"type": "structure", "members": {
+        "NetworkInterfaceId": {"shape": "String"}}}}}
+    monkeypatch.setattr(r, "load_models", lambda data, clients: {"ec2": model, "ec2@2014-09-01": older})
+    assert r.resource_keys([document], Path("."), {"ec2": ["ec2"]}) == {"ec2": {"network-interface": {
+        "ec2:NetworkInterfaceID": {"member": "NetworkInterfaceId"}, "ec2:Vpc": {"member": "VpcId", "arn": "vpc"}}}}
 
 
 PEERING_SHAPES = {
@@ -3497,12 +3567,14 @@ def test_a_record_field_named_after_the_end_of_a_types_name_reaches_that_type_an
 def test_an_operation_documented_as_acting_on_a_thing_in_a_resource_reaches_that_resource_through_the_things_id():
     formats = {"durable execution": "arn:${Partition}:svc:${Region}:${Account}:function:${FunctionName}:${Version}"
                                     "/durable-execution/${ExecutionName}/${ExecutionId}"}
-    callbacks = model({"SendCallbackSuccess": {"CallbackId": "String"}, "Other": {"CallbackId": "String"}})
-    callbacks["operations"]["SendCallbackSuccess"]["documentation"] = (
-        "<p>Sends a successful completion response for a callback operation in a durable execution.</p>")
-    assert r.documented_through({"svc": callbacks}, formats) == {"CallbackId": {"durable execution"}}
-    callbacks["operations"]["SendCallbackSuccess"]["documentation"] = "<p>Sends a response for a callback.</p>"
-    assert r.documented_through({"svc": callbacks}, formats) == {}
+    def callbacks(documentation):
+        built = model({"SendCallbackSuccess": {"CallbackId": "String"}, "Other": {"CallbackId": "String"}})
+        built["operations"]["SendCallbackSuccess"]["documentation"] = documentation
+        return built
+    assert r.documented_through({"svc": callbacks(
+        "<p>Sends a successful completion response for a callback operation in a durable execution.</p>")},
+        formats) == {"CallbackId": {"durable execution"}}
+    assert r.documented_through({"svc": callbacks("<p>Sends a response for a callback.</p>")}, formats) == {}
 
 
 def test_a_path_member_documented_as_either_a_name_or_an_arn_takes_the_arn_of_the_thing_it_leads_with():

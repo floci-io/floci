@@ -242,6 +242,32 @@ class RequestResourcesTest {
         assertEquals(List.of(), of("controltower:ListTagsForResource", absentQuery));
     }
 
+    /**
+     * A REST request on an older API version's route of an operation the latest has is read as the latest reads it,
+     * as the latest's handler serves it: Lambda's GetFunction on {@code /2014-11-13/} takes a partial ARN in its
+     * FunctionName as on {@code /2015-03-31/}.
+     */
+    @Test
+    void aRequestOnAnOlderRouteOfAnOperationTheLatestHasIsReadAsTheLatestReadsIt() {
+        String name = "111122223333:function:web";
+        for (String version : List.of("2015-03-31", "2014-11-13")) {
+            assertEquals(List.of("arn:aws:lambda:us-east-1:111122223333:function:web",
+                    "arn:aws:lambda:us-east-1:000000000000:function:web"), getFunction(version, name), version);
+            assertEquals(List.of("arn:aws:lambda:us-east-1:000000000000:function:web"), getFunction(version, "web"),
+                    version);
+        }
+    }
+
+    private static List<String> getFunction(String pathVersion, String name) {
+        ContainerRequestContext request = RequestResourceMembersTest.servedBy(rest("GET", null, Map.of()), "lambda",
+                WireProtocol.REST);
+        when(request.getUriInfo().getRequestUri())
+                .thenReturn(URI.create("http://localhost/" + pathVersion + "/functions/" + name));
+        when(request.getUriInfo().getBaseUri()).thenReturn(URI.create("http://localhost/"));
+        return RequestResources.of("lambda:GetFunction", request, "aws", "us-east-1", "000000000000", null,
+                Map.of("FunctionName", name));
+    }
+
     @Test
     void sharedSignerBareTagsUseTheSameLocatedMemberContract() {
         String arn = "arn:aws:signer:us-east-1:000000000000:/signing-profiles/profile";

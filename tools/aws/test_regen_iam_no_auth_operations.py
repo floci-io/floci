@@ -75,19 +75,38 @@ def test_a_query_name_a_json_model_signs_is_kept():
     assert r.build(models, "botocore test")["query"] == ["AssumeWithToken"]
 
 
-def test_the_latest_version_of_every_model_is_read(tmp_path):
+def test_every_api_version_of_every_model_is_read(tmp_path):
+    protocols = {"pool": ["json"], "users": ["query"], "portal": ["rest-json"]}
     for client, version, operations in (("pool", "2015-01-01", {"Old": UNSIGNED}),
                                         ("pool", "2016-01-01", {"SignIn": UNSIGNED}),
-                                        ("users", "2010-01-01", {"GetUser": SIGNED})):
+                                        ("users", "2010-01-01", {"GetUser": SIGNED, "OldToken": UNSIGNED}),
+                                        ("users", "2011-06-15", {"GetUser": SIGNED}),
+                                        ("portal", "2018-01-01", {"GetOldRole": UNSIGNED}),
+                                        ("portal", "2019-06-10", {"GetRole": UNSIGNED})):
         directory = tmp_path / client / version
         directory.mkdir(parents=True)
-        protocols = ["json"] if client == "pool" else ["query"]
-        (directory / "service-2.json").write_text(json.dumps(model(protocols, operations, "PoolService")))
+        (directory / "service-2.json").write_text(json.dumps(model(protocols[client], operations, "PoolService")))
     (tmp_path / "endpoints.json").write_text("{}")
     (tmp_path / "_retry").mkdir()
     models = r.load_models(tmp_path)
-    assert sorted(models) == ["pool", "users"]
-    assert r.build(models, "botocore test")["targets"] == {"PoolService": ["SignIn"]}
+    assert sorted(models) == ["pool", "pool@2015-01-01", "portal", "portal@2018-01-01", "users", "users@2010-01-01"]
+    # An SDK built on an older API version still sends its operations, under the client's own name.
+    doc = r.build(models, "botocore test")
+    assert doc["targets"] == {"PoolService": ["Old", "SignIn"]}
+    assert doc["query"] == ["OldToken"]
+    assert doc["rest"] == {"portal": ["GetOldRole", "GetRole"]}
+
+
+@pytest.mark.parametrize("protocols", [["json"], ["query"], ["rest-json"]])
+def test_api_versions_of_one_client_disagreeing_on_signing_an_operation_fail(protocols):
+    # Each table names an operation by its client and name alone, so a request's API version cannot tell them apart.
+    models = {"svc": model(protocols, {"GetToken": SIGNED}, "Svc"),
+              "svc@2010-01-01": model(protocols, {"GetToken": UNSIGNED}, "Svc")}
+    with pytest.raises(ValueError, match="svc@2010-01-01 serves GetToken unsigned and svc signs it"):
+        r.build(models, "botocore test")
+    # Another client signing the same name over JSON or REST is told apart by its target prefix or its routes.
+    assert r.build({"svc@2010-01-01": models["svc@2010-01-01"], "other": model(["json"], {"GetToken": SIGNED}, "O")},
+                   "botocore test")
 
 
 def test_check_fails_on_a_stale_file_and_passes_on_a_fresh_one(tmp_path, monkeypatch):

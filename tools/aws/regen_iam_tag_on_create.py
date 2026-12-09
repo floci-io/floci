@@ -140,9 +140,11 @@ import fetch_s3tables_tag_keys
 import fetch_tag_member_descriptions
 from regen_iam_authorized_actions import fetch_references
 from regen_iam_passed_roles import (BODY_LOCATIONS, MEMBER_PATH_RE, NAMESPACE_RE, OPERATION_RE, _shown, load_models,
-                                    namespace_of, namespace_problems, serialized_name, verify_vendored_sources)
+                                    namespace_of, namespace_problems, rest_operations, serialized_name,
+                                    verify_vendored_sources)
 from regen_partitions import resolve_botocore_data
 from regen_query_services import SERVICES as QUERY_SERVICES
+from regen_query_services import client_of
 from regen_rest_routes import MODELS as REST_CLIENTS
 from regen_rest_routes import scopes as rest_scopes
 
@@ -427,13 +429,6 @@ def tag_on_create_operations(documents: list[dict]) -> dict[str, dict]:
                   "requestTags": value["requestTags"], "clients": sorted(value["clients"]),
                   **({"requestTagNames": value["names"]} if value["names"] else {})}
             for key, value in sorted(found.items())}
-
-
-def rest_operations(data: Path) -> dict[str, set[str]]:
-    """The operation names of each botocore model whose REST routes Floci reads under a namespace the file reads."""
-    return {client: set(model["operations"])
-            for client, model in load_models(data, {client for client, namespace in rest_scopes(data).items()
-                                                    if namespace in NAMESPACES}).items()}
 
 
 def with_rest_operations(upstream: dict[str, dict], documents: list[dict], given: dict[str, set[str]],
@@ -1011,7 +1006,9 @@ def query_clients() -> set[str]:
 
 def with_query_name(member: dict, operation: str, client: str, model: dict) -> dict:
     """The member, with the name its first step goes by in a Query request where `client` is served over Query, its
-    pinned model no longer speaks it, and the last release that does gives the step another name (`QUERY_NAMES`)."""
+    pinned model no longer speaks it, and the last release that does gives the step another name (`QUERY_NAMES`). An
+    older API version (`<client>@<apiVersion>`) is its client's."""
+    client = client_of(client)
     if client not in query_clients() or speaks_query(model):
         return member
     clients = json.loads(QUERY_NAMES.read_text(encoding="utf-8")).get("clients", {})
@@ -1082,7 +1079,9 @@ def covered_operations(documents: list[dict], data: Path) -> tuple[dict[str, dic
     """Every operation the reference lists with a tagging action, the ones of the namespaces this file reads, and the
     SDK clients of each of those namespaces."""
     upstream = with_stated_tagging(with_rest_operations(tag_on_create_operations(documents), documents,
-                                                        rest_operations(data), rest_scopes(data)), documents)
+                                                        rest_operations(data, rest_scopes(data), NAMESPACES),
+                                                        rest_scopes(data)),
+                                   documents)
     covered = {operation: value for operation, value in upstream.items() if namespace_of(operation) in NAMESPACES}
     namespaces: dict[str, list[str]] = {}
     for namespace in sorted(NAMESPACES):
@@ -1153,7 +1152,8 @@ def query_name_problems(namespaces: dict[str, list[str]], data: Path) -> list[st
     """Where the clients `QUERY_NAMES` gives are not the ones Floci serves over Query, among those the file reads,
     whose pinned model does not speak it."""
     read = {client for clients in namespaces.values() for client in clients}
-    needed = {client for client, model in load_models(data, read & query_clients()).items() if not speaks_query(model)}
+    needed = {client_of(key) for key, model in load_models(data, read & query_clients()).items()
+              if not speaks_query(model)}
     given = set(json.loads(QUERY_NAMES.read_text(encoding="utf-8")).get("clients", {}))
     return [f"{QUERY_NAMES.name} {'lacks' if client in needed else 'still gives'} the Query names of {client}: "
             f"{'add it to' if client in needed else 'take it out of'} fetch_query_member_names.RELEASES and run the "

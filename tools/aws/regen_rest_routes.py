@@ -30,8 +30,10 @@ same action. Reading them needs the network, so a regeneration carries them over
 `--fetch-legacy` reads them again, and `--verify` checks the vendored ones against the release.
 
 The models are botocore's `<model>/<apiVersion>/service-2.json` (Apache-2.0,
-https://github.com/boto/botocore), the latest API version of each, located as
-`regen_query_services.py` locates them. Which models are read is Floci's choice and stays in this file;
+https://github.com/boto/botocore), located as `regen_query_services.py` locates them: the latest API version
+of each, and every older one botocore ships (`olderVersions`), whose routes an SDK built on it still sends
+(Lambda's 2014-11-11 `POST /2014-11-13/event-source-mappings/`, CloudFront's `/2014-05-31/distribution`), each
+route checked under its own API version. Which models are read is Floci's choice and stays in this file;
 each is authorized under the credential scope its own model signs requests for, read from its metadata.
 
 An endpoint no botocore model describes is read from the AWS page that documents it (`DOCUMENTED`):
@@ -62,7 +64,7 @@ from html.parser import HTMLParser
 from pathlib import Path
 
 from regen_partitions import resolve_botocore_data, strip_source
-from regen_query_services import latest_model_dir, load_model
+from regen_query_services import VERSION_MARK, client_of, latest_model_dir, load_model, versioned_models
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 OUTPUT = REPO_ROOT / "src/main/resources/aws/rest-routes.json"
@@ -511,46 +513,36 @@ def build(models: dict[str, dict], provenance: str, documented: dict[str, dict] 
     (`signed_elsewhere`)."""
     routes = {}
     denial_statuses = {}
-    for name in sorted(models):
+    for name in sorted(models, key=lambda key: (client_of(key), key != client_of(key), key)):
         model = models[name]
         if model["metadata"].get("protocol") not in ("rest-json", "rest-xml"):
             raise SystemExit(f"error: {name} is not a REST model")
-        shared = SHARED_ROUTES.get(name, frozenset())
+        if name != client_of(name):
+            older = routes[client_of(name)]
+            if credential_scope(model) != older["credentialScope"]:
+                raise SystemExit(f"error: {name} is signed for {credential_scope(model)}, not for "
+                                 f"{older['credentialScope']} as its latest API version is")
+            # An operation the latest version's endpoint rules sign for another service is that service's in every
+            # version: botocore ships endpoint rules for the latest alone.
+            older.setdefault("olderVersions", {})[model["metadata"]["apiVersion"]] = {
+                "operations": model_routes(client_of(name), model, (elsewhere or {}).get(client_of(name), {}), None)}
+            denial_status(name, model, denial_statuses, older)
+            continue
         signed = (elsewhere or {}).get(name, {})
         held = (legacy or {}).get(name)
-        operations = {}
-        for operation in sorted(model["operations"]):
-            if operation in signed:
-                continue
-            http = model["operations"][operation]["http"]
-            request_uri = http["requestUri"]
-            if operation in shared:
-                # A tags route names its resource as an ARN, which holds slashes: the label has to
-                # span them or the route matches no tag request at all.
-                request_uri = re.sub(r"\{([^}]*[Aa]rn[^}]*)}", r"{\1+}", request_uri)
-            route = {"method": http["method"], "requestUri": request_uri}
-            if held and operation in held["routes"]:
-                route["alternatives"] = [legacy_alternative(each, http["method"]) for each in held["routes"][operation]]
-            if operation in shared:
-                route.setdefault("alternatives", []).append(bare_tags_route(http["method"]))
-            operations[operation] = route
         routes[name] = {
             "credentialScope": credential_scope(model),
             "apiVersion": model["metadata"]["apiVersion"],
-            "operations": operations,
+            "operations": model_routes(name, model, signed, held),
         }
         if held:
             routes[name]["legacyRoutes"] = {"release": held["release"], "routes": held["routes"],
                                             "retrieved": held.get("retrieved", "")}
         if signed:
             routes[name]["signedElsewhere"] = dict(sorted(signed.items()))
-        status = access_denied_status(model)
-        if status is not None:
-            scope = credential_scope(model)
-            if scope in denial_statuses and denial_statuses[scope] != status:
-                raise SystemExit(f"error: REST models of {scope} have conflicting access-denied HTTP statuses")
-            denial_statuses[scope] = status
-            routes[name]["accessDeniedStatus"] = status
+        denial_status(name, model, denial_statuses, routes[name])
+    for name, entry in routes.items():
+        told_apart(name, entry, models)
     for name, model in (documented or {}).items():
         if name in routes:
             raise SystemExit(f"error: {name} is both a botocore model and a documented endpoint")
@@ -570,6 +562,77 @@ def build(models: dict[str, dict], provenance: str, documented: dict[str, dict] 
     }
 
 
+def model_routes(name: str, model: dict, signed: dict[str, str], held: dict | None) -> dict[str, dict]:
+    """The route of each operation of the model, an API version of `name`, but those signed for another service: with
+    its legacy alternatives (`held`), and the bare `/tags` route for a shared tags route of `name`."""
+    shared = SHARED_ROUTES.get(name, frozenset())
+    operations = {}
+    for operation in sorted(model["operations"]):
+        if operation in signed:
+            continue
+        http = model["operations"][operation]["http"]
+        request_uri = http["requestUri"]
+        if operation in shared:
+            # A tags route names its resource as an ARN, which holds slashes: the label has to
+            # span them or the route matches no tag request at all.
+            request_uri = re.sub(r"\{([^}]*[Aa]rn[^}]*)}", r"{\1+}", request_uri)
+        route = {"method": http["method"], "requestUri": request_uri}
+        if held and operation in held["routes"]:
+            route["alternatives"] = [legacy_alternative(each, http["method"]) for each in held["routes"][operation]]
+        if operation in shared:
+            route.setdefault("alternatives", []).append(bare_tags_route(http["method"]))
+        operations[operation] = route
+    return operations
+
+
+def denial_status(name: str, model: dict, statuses: dict[str, int], entry: dict) -> None:
+    """Record the access-denied HTTP status the model declares, one per credential scope, on its entry."""
+    status = access_denied_status(model)
+    if status is None:
+        return
+    scope = credential_scope(model)
+    if scope in statuses and statuses[scope] != status:
+        raise SystemExit(f"error: REST models of {scope} have conflicting access-denied HTTP statuses")
+    statuses[scope] = status
+    if name == client_of(name):
+        entry["accessDeniedStatus"] = status
+    elif entry.get("accessDeniedStatus", status) != status:
+        raise SystemExit(f"error: {name} has another access-denied HTTP status than its latest API version")
+
+
+def told_apart(name: str, entry: dict, models: dict[str, dict]) -> None:
+    """Leaves out of a model's older API versions each route a newer version gives the same operation alike, requiring
+    the same query parameters and headers (`required_members`), which no request could tell apart from the newer one's,
+    and a version left with none."""
+    taken = {matched(models[name], operation, route) for operation, route in entry["operations"].items()}
+    for version in sorted(entry.get("olderVersions", {}), reverse=True):
+        operations = entry["olderVersions"][version]["operations"]
+        for operation, route in list(operations.items()):
+            key = matched(models[f"{name}{VERSION_MARK}{version}"], operation, route)
+            if key in taken:
+                del operations[operation]
+            taken.add(key)
+        if not operations:
+            del entry["olderVersions"][version]
+    if "olderVersions" in entry and not entry["olderVersions"]:
+        del entry["olderVersions"]
+
+
+def matched(model: dict, operation: str, route: dict) -> tuple:
+    """What a request of the operation on its route matches by: the operation, the route as `route_key` gives it, and
+    the query parameters and headers the model's input requires (`required_members`)."""
+    required = required_members(model, operation)
+    return (operation, route_key(route["method"], route["requestUri"]),
+            tuple(required.get("query", [])), tuple(required.get("headers", [])))
+
+
+def versions_of(entry: dict) -> list[tuple[str | None, dict[str, dict]]]:
+    """The operations of a model's entry, by the key of the API version they are of: None for its latest, each older
+    one by its API version."""
+    return [(None, entry["operations"])] + [(version, older["operations"])
+                                            for version, older in entry.get("olderVersions", {}).items()]
+
+
 def required_members(model: dict, operation: str) -> dict[str, list[str]]:
     """The query parameters and headers of the members the operation's input requires, as botocore models it."""
     spec = model["operations"][operation]
@@ -586,18 +649,19 @@ def with_conditions(routes: dict[str, dict], models: dict[str, dict]) -> None:
     """Each operation of a route that names several within its scope given what botocore models its request as
     carrying: the query parameters and headers of the members its input requires (`requires`), and whether botocore
     marks it `deprecated`. One operation in several models of a scope, on one route, is one operation."""
-    named: dict[tuple, list[tuple[str, str]]] = {}
+    named: dict[tuple, list[tuple[str, str, dict]]] = {}
     for name, model in routes.items():
-        for operation, route in model["operations"].items():
-            key = (model["credentialScope"],) + route_key(route["method"], route["requestUri"])
-            named.setdefault(key, []).append((name, operation))
+        for version, operations in versions_of(model):
+            key_of = name if version is None else f"{name}{VERSION_MARK}{version}"
+            for operation, route in operations.items():
+                key = (model["credentialScope"],) + route_key(route["method"], route["requestUri"])
+                named.setdefault(key, []).append((key_of, operation, route))
     for operations in named.values():
-        if len({operation for _, operation in operations}) < 2:
+        if len({operation for _, operation, _ in operations}) < 2:
             continue
-        for name, operation in operations:
+        for name, operation, route in operations:
             if name not in models:
                 continue
-            route = routes[name]["operations"][operation]
             requires = required_members(models[name], operation)
             if requires:
                 route["requires"] = requires
@@ -683,7 +747,7 @@ def shared_routes(routes: dict[str, dict]) -> list[str]:
     do not."""
     grouped: dict[tuple, dict[frozenset, list[tuple[str, bool]]]] = {}
     for name, model in routes.items():
-        for operation, route in model["operations"].items():
+        for operation, route in [each for _, operations in versions_of(model) for each in operations.items()]:
             for variant in [route, *route.get("alternatives", [])]:
                 requires = route.get("requires", {}) if variant is route else {}
                 key = (model["credentialScope"],) + route_key(variant.get("method", route["method"]),
@@ -709,7 +773,8 @@ def shared_routes(routes: dict[str, dict]) -> list[str]:
 
 
 def load_models(data: Path) -> dict[str, dict]:
-    return {name: load_model(latest_model_dir(data, name)) for name in MODELS}
+    """Every API version of each model Floci reads REST routes for (`versioned_models`)."""
+    return {key: model for name in MODELS for key, model in versioned_models(data, name).items()}
 
 
 def render(doc: dict) -> str:
@@ -728,15 +793,29 @@ def render(doc: dict) -> str:
             lines.append(f'      "legacyRoutes": {json.dumps(model["legacyRoutes"])},')
         if "signedElsewhere" in model:
             lines.append(f'      "signedElsewhere": {json.dumps(model["signedElsewhere"])},')
+        if "olderVersions" in model:
+            lines.append('      "olderVersions": {')
+            older = list(model["olderVersions"].items())
+            for position, (version, entry) in enumerate(older):
+                lines.append(f"        {json.dumps(version)}: {{")
+                lines.append('          "operations": {')
+                lines += operation_lines(entry["operations"], " " * 12)
+                lines.append("          }")
+                lines.append("        }" + ("," if position < len(older) - 1 else ""))
+            lines.append("      },")
         lines.append('      "operations": {')
-        operations = list(model["operations"].items())
-        for position, (operation, route) in enumerate(operations):
-            comma = "," if position < len(operations) - 1 else ""
-            lines.append(f"        {json.dumps(operation)}: {json.dumps(route)}{comma}")
+        lines += operation_lines(model["operations"], " " * 8)
         lines.append("      }")
         lines.append("    }" + ("," if index < len(models) - 1 else ""))
     lines += ["  }", "}"]
     return "\n".join(lines) + "\n"
+
+
+def operation_lines(operations: dict[str, dict], indent: str) -> list[str]:
+    """One line to an operation's route, the last without a comma."""
+    items = list(operations.items())
+    return [f"{indent}{json.dumps(operation)}: {json.dumps(route)}{',' if position < len(items) - 1 else ''}"
+            for position, (operation, route) in enumerate(items)]
 
 
 def verify_documented(vendored: dict[str, dict], fetch=fetch_url) -> int:
