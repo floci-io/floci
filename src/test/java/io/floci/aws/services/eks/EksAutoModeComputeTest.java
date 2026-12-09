@@ -265,6 +265,26 @@ class EksAutoModeComputeTest {
     }
 
     @Test
+    void aPendingPodUsesAnotherWorkerCapableArchitecture() {
+        EksAmiReleaseVersions.recommendedImage(imageCatalog, EksService.DEFAULT_K8S_VERSION,
+                "AL2023_x86_64_STANDARD").orElseThrow().kubeletRegistersNode = false;
+        CatalogInstanceType x86 = instanceTypes.instanceTypes().getFirst();
+        CatalogInstanceType arm = new CatalogInstanceType();
+        arm.instanceType = "c7g.large";
+        arm.vcpu = 2;
+        arm.memoryMib = 4096;
+        arm.supportedArchitectures = List.of("arm64");
+        when(instanceTypes.instanceTypes()).thenReturn(List.of(x86, arm));
+        lists.put("nodepools", POOLS.replace("[\"amd64\"]", "[\"amd64\", \"arm64\"]"));
+
+        compute.reconcile(cluster("prod"), REGION);
+
+        String userData = verifyInstanceLaunched();
+        assertTrue(userData.contains("kubernetes.io/arch=arm64"), userData);
+        assertTrue(userData.contains("node.kubernetes.io/instance-type=c7g.large"), userData);
+    }
+
+    @Test
     void anUnschedulablePodGetsAnInstanceOfItsPoolInTheNodeClassesSubnetWithItsProfileTagsAndBootstrap() {
         Cluster cluster = cluster("prod");
 

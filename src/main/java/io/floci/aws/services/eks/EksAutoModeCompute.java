@@ -10,6 +10,7 @@ import io.floci.aws.core.common.docker.ContainerExec;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.services.ec2.Ec2ImageCatalog.CatalogImage;
 import io.floci.aws.services.ec2.Ec2InstanceTypeCatalog;
+import io.floci.aws.services.ec2.Ec2InstanceTypeCatalog.CatalogInstanceType;
 import io.floci.aws.services.ec2.Ec2Service;
 import io.floci.aws.services.ec2.model.Instance;
 import io.floci.aws.services.ec2.model.InstanceOperator;
@@ -354,7 +355,7 @@ public class EksAutoModeCompute implements EksAutoModeCleanup {
         }
         Placing placing = placing(cluster, region);
         for (Launch launch : EksAutoModeNodes.plan(List.copyOf(pools.values()), withoutRoom,
-                instanceTypes.instanceTypes(), placing.zonesByNodeClass(), daemons, region, poolUsed, zones)) {
+                workerCapableTypes(cluster), placing.zonesByNodeClass(), daemons, region, poolUsed, zones)) {
             try {
                 launch(cluster, region, launch, claims, placing.nodeClasses().get(launch.pool().nodeClass()),
                         placing.subnetZones(), poolItems.getOrDefault(launch.pool().name(), MAPPER.createObjectNode()));
@@ -563,7 +564,7 @@ public class EksAutoModeCompute implements EksAutoModeCleanup {
                 }
                 // Sized for its pods and the DaemonSet pods that would run there too, as a launch is.
                 List<Launch> launches = EksAutoModeNodes.plan(List.of(pool), candidate.pods(),
-                        instanceTypes.instanceTypes(), placing.zonesByNodeClass(), daemons, region, poolUsed);
+                        workerCapableTypes(cluster), placing.zonesByNodeClass(), daemons, region, poolUsed);
                 // The plan sizes a node for the largest pod it can't place elsewhere, and may group others with it
                 // that need another type: the replacement must have room for every one of them.
                 if (launches.size() != 1
@@ -715,6 +716,15 @@ public class EksAutoModeCompute implements EksAutoModeCleanup {
         nodeClasses.forEach((name, spec) -> zonesByNodeClass.put(name, ids(spec.path("subnetSelectorTerms")).stream()
                 .map(subnetZones::get).filter(Objects::nonNull).distinct().toList()));
         return new Placing(nodeClasses, subnetZones, zonesByNodeClass);
+    }
+
+    /** Only images whose own kubelet can register a worker can satisfy a pending pod or replace a node. */
+    private List<CatalogInstanceType> workerCapableTypes(Cluster cluster) {
+        return instanceTypes.instanceTypes().stream().filter(type -> EksAmiReleaseVersions.recommendedImage(
+                clusterManager.imageCatalog(), cluster.getVersion(),
+                "arm64".equals(EksAutoModeNodes.architecture(type))
+                        ? "AL2023_ARM_64_STANDARD" : "AL2023_x86_64_STANDARD")
+                .map(image -> Boolean.TRUE.equals(image.kubeletRegistersNode)).orElse(false)).toList();
     }
 
     /** Launches a node; the instance ID launched, or {@code null} when the cluster was deleted meanwhile. */

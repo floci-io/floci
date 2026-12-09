@@ -5112,14 +5112,16 @@ public class EksClusterManager
         if (containerId != null && !containerId.isBlank() && guestReachable(containerId)) {
             try {
                 registerNodeInCluster(cluster, containerId, instance);
-            } catch (Exception e) {
-                String region = instance.getRegion() != null ? instance.getRegion() : clusterRegion(cluster);
-                String nodeName = deriveInstanceNodeName(instance, region);
-                try {
-                    execInContainerForResult(containerId,
-                            new String[]{"kubectl", "delete", "node", nodeName, "--ignore-not-found=true"}, 15);
-                } catch (Exception ignored) {
-                    // Node cleanup best effort on join failure
+            } catch (NodeRegistrationFailure e) {
+                if (e.createdNode) {
+                    String region = instance.getRegion() != null ? instance.getRegion() : clusterRegion(cluster);
+                    String nodeName = deriveInstanceNodeName(instance, region);
+                    try {
+                        execInContainerForResult(containerId,
+                                new String[]{"kubectl", "delete", "node", nodeName, "--ignore-not-found=true"}, 15);
+                    } catch (Exception ignored) {
+                        // A failed registration only cleans up the node this join created.
+                    }
                 }
                 throw e;
             }
@@ -5309,6 +5311,11 @@ public class EksClusterManager
         return new String[]{"sh", "-c", "echo '" + json.replace("'", "'\\''") + "' | kubectl apply -f -"};
     }
 
+    /** Creates a node only if absent, so replay cannot replace taints added to an existing node. */
+    private static String[] kubectlCreate(String json) {
+        return new String[]{"sh", "-c", "echo '" + json.replace("'", "'\\''") + "' | kubectl create -f -"};
+    }
+
     /** The Ready condition a kubelet posts, heartbeat at {@code now}. */
     private static String readyCondition(Instant now) {
         String time = DateTimeFormatter.ISO_INSTANT.format(now.truncatedTo(ChronoUnit.SECONDS));
@@ -5338,6 +5345,15 @@ public class EksClusterManager
                 .map(image -> Boolean.TRUE.equals(image.kubeletRegistersNode)).orElse(false);
     }
 
+    private static final class NodeRegistrationFailure extends IllegalStateException {
+        private final boolean createdNode;
+
+        private NodeRegistrationFailure(boolean createdNode, Exception cause) {
+            super(cause.getMessage(), cause);
+            this.createdNode = createdNode;
+        }
+    }
+
     private void registerNodeInCluster(Cluster cluster, String containerId, Instance instance) {
         if (kubeletRegistersNode(instance)) {
             // Do not race the guest kubelet with a status-less Node or synthetic Ready status.
@@ -5345,6 +5361,7 @@ public class EksClusterManager
         }
         String region = instance.getRegion() != null ? instance.getRegion() : clusterRegion(cluster);
         String nodeName = deriveInstanceNodeName(instance, region);
+        boolean createdNode = false;
         try {
             String az = instance.getPlacement() != null && instance.getPlacement().getAvailabilityZone() != null
                     ? instance.getPlacement().getAvailabilityZone() : region + "a";
@@ -5383,10 +5400,35 @@ public class EksClusterManager
             String nodeJson = NODE_MAPPER.writeValueAsString(Map.of("apiVersion", "v1", "kind", "Node",
                     "metadata", Map.of("name", nodeName, "labels", labels), "spec", spec));
 
-            ContainerExec.Result applyRes = execInContainerForResult(containerId, kubectlApply(nodeJson), 15);
-            if (applyRes.exitCode() != 0) {
-                throw new IllegalStateException("Failed to apply node " + nodeName + " to cluster "
-                        + cluster.getName() + ": " + applyRes.stderr());
+            ContainerExec.Result createRes = execInContainerForResult(containerId, kubectlCreate(nodeJson), 15);
+            createdNode = createRes.exitCode() == 0;
+            if (createRes.exitCode() != 0) {
+                String error = createRes.stderr() == null ? "" : createRes.stderr();
+                if (!error.contains("(AlreadyExists)") || !error.contains("nodes \"" + nodeName + "\"")) {
+                    throw new IllegalStateException("Failed to create node " + nodeName + " on cluster "
+                            + cluster.getName() + ": " + error);
+                }
+                // JSON merge patch changes only Floci's fields; a taint is added separately to the live list.
+                Map<String, Object> replaySpec = new LinkedHashMap<>(spec);
+                replaySpec.remove("taints");
+                String update = NODE_MAPPER.writeValueAsString(Map.of("metadata", Map.of("labels", labels),
+                        "spec", replaySpec));
+                ContainerExec.Result updateRes = execInContainerForResult(containerId,
+                        new String[]{"kubectl", "patch", "node", nodeName, "--type=merge", "-p", update}, 15);
+                if (updateRes.exitCode() != 0) {
+                    throw new IllegalStateException("Failed to update node " + nodeName + " on cluster "
+                            + cluster.getName() + ": " + updateRes.stderr());
+                }
+                for (Map<String, String> taint : taints) {
+                    String value = taint.getOrDefault("value", "");
+                    String named = taint.get("key") + (value.isEmpty() ? "" : "=" + value) + ":" + taint.get("effect");
+                    ContainerExec.Result tainted = execInContainerForResult(containerId,
+                            new String[]{"kubectl", "taint", "node", nodeName, named, "--overwrite"}, 15);
+                    if (tainted.exitCode() != 0) {
+                        throw new IllegalStateException("Failed to restore taint " + named + " on node " + nodeName
+                                + " of cluster " + cluster.getName() + ": " + tainted.stderr());
+                    }
+                }
             }
 
             // An Auto Mode node, named by its instance ID, keeps its private DNS name among its addresses, as on AWS.
@@ -5397,8 +5439,9 @@ public class EksClusterManager
                     "{\"status\":{\"conditions\":[%s],"
                     + "\"addresses\":[{\"type\":\"InternalIP\",\"address\":\"%s\"},%s{\"type\":\"Hostname\",\"address\":\"%s\"}],"
                     + "\"capacity\":{\"cpu\":\"%s\",\"memory\":\"%s\",\"pods\":\"110\"},"
-                    + "\"allocatable\":{\"cpu\":\"%s\",\"memory\":\"%s\",\"pods\":\"110\"}}}",
-                    readyCondition(Instant.now()), privateIp, internalDns, dnsName, cpu, memory, cpu, memory);
+                    + "\"allocatable\":{\"cpu\":\"%s\",\"memory\":\"%s\",\"pods\":\"%s\"}}}",
+                    readyCondition(Instant.now()), privateIp, internalDns, dnsName, cpu, memory, cpu, memory,
+                    autoModeInstance(instance) ? "0" : "110");
 
             ContainerExec.Result patchRes = execInContainerForResult(containerId,
                     new String[]{"kubectl", "patch", "node", nodeName, "--subresource=status", "--type=merge",
@@ -5413,10 +5456,7 @@ public class EksClusterManager
         } catch (Exception e) {
             LOG.warnv("Failed to register node for instance {0} in cluster {1}: {2}",
                     instance.getInstanceId(), cluster.getName(), e.getMessage());
-            if (e instanceof RuntimeException re) {
-                throw re;
-            }
-            throw new RuntimeException(e);
+            throw new NodeRegistrationFailure(createdNode, e);
         }
     }
 

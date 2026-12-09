@@ -6126,12 +6126,94 @@ class EksClusterManagerTest {
             assertEquals(2, manager.getJoinedInstances(cluster).size());
             assertEquals(4, commands.getAllValues().size());
             for (int offset : List.of(0, 2)) {
-                assertTrue(commands.getAllValues().get(offset)[2].contains("kubectl apply -f -"));
+                assertTrue(commands.getAllValues().get(offset)[2].contains("kubectl create -f -"));
                 String[] patch = commands.getAllValues().get(offset + 1);
                 assertEquals("--subresource=status", patch[4]);
                 assertTrue(patch[7].contains("KubeletReady"));
                 assertTrue(patch[7].contains("\"memory\":\"4096Mi\""));
+                assertTrue(patch[7].contains("\"allocatable\":{\"cpu\":\"2\",\"memory\":\"4096Mi\",\"pods\":\"110\"}"));
             }
+        }
+
+        @Test
+        void aFailedUpdateOfAnExistingNodeLeavesItForTheNextJoinAttempt() {
+            Cluster cluster = clusterNamed("retry-cluster", "retry-container");
+            Instance inst = createInstance("i-retry", "us-east-1a", "t3.medium", "x86_64", "10.0.1.85");
+            List<String[]> commands = new ArrayList<>();
+            AtomicInteger statusPatches = new AtomicInteger();
+            doAnswer(inv -> {
+                String[] command = inv.getArgument(1);
+                commands.add(command);
+                if (command.length > 2 && command[2].contains("kubectl create -f -")) {
+                    return new ContainerExec.Result(1L, "", "Error from server (AlreadyExists): nodes \""
+                            + manager.deriveInstanceNodeName(inst, "us-east-1") + "\" already exists", false);
+                }
+                if (command.length > 4 && "--subresource=status".equals(command[4])
+                        && statusPatches.getAndIncrement() == 0) {
+                    return new ContainerExec.Result(1L, "", "status write failed", false);
+                }
+                return new ContainerExec.Result(0L, "", "", false);
+            }).when(manager).execInContainerForResult(eq("retry-container"), any(), anyInt());
+
+            assertThrows(IllegalStateException.class, () -> manager.joinInstance(cluster, inst));
+            assertFalse(manager.isInstanceJoined(cluster, inst.getInstanceId()));
+            assertTrue(commands.stream().noneMatch(command -> command.length > 1 && "delete".equals(command[1])));
+
+            manager.joinInstance(cluster, inst);
+            assertTrue(manager.isInstanceJoined(cluster, inst.getInstanceId()));
+        }
+
+        @Test
+        void aFailedStatusWriteRemovesOnlyTheNodeCreatedByThatJoin() {
+            Cluster cluster = clusterNamed("new-cluster", "new-container");
+            Instance inst = createInstance("i-new", "us-east-1a", "t3.medium", "x86_64", "10.0.1.86");
+            List<String[]> commands = new ArrayList<>();
+            doAnswer(inv -> {
+                String[] command = inv.getArgument(1);
+                commands.add(command);
+                if (command.length > 4 && "--subresource=status".equals(command[4])) {
+                    return new ContainerExec.Result(1L, "", "status write failed", false);
+                }
+                return new ContainerExec.Result(0L, "", "", false);
+            }).when(manager).execInContainerForResult(eq("new-container"), any(), anyInt());
+
+            assertThrows(IllegalStateException.class, () -> manager.joinInstance(cluster, inst));
+
+            assertFalse(manager.isInstanceJoined(cluster, inst.getInstanceId()));
+            assertTrue(commands.stream().anyMatch(command -> command.length > 1 && "delete".equals(command[1])
+                    && manager.deriveInstanceNodeName(inst, "us-east-1").equals(command[3])));
+        }
+
+        @Test
+        void replayPreservesOperatorTaintsOnAnExistingAutoModeNode() {
+            Cluster cluster = clusterNamed("auto-cluster", "live-container");
+            Instance inst = createInstance("i-0auto1234567890ad", "us-east-1a", "t3.medium", "x86_64", "10.0.1.83");
+            inst.setTags(List.of(new Tag(EksAutoModeCompute.MANAGED_LAUNCH_TAG, EksAutoModeCompute.MANAGED_LAUNCH)));
+            inst.setUserData("apiVersion: node.eks.aws/v1alpha1\nkind: NodeConfig\nspec:\n  kubelet:\n    flags:\n"
+                    + "    - --register-with-taints=CriticalAddonsOnly:NoSchedule\n");
+            doReturn(new ContainerExec.Result(0L, "", "", false)).when(manager)
+                    .execInContainerForResult(eq("live-container"), any(), anyInt());
+            manager.joinInstance(cluster, inst);
+
+            List<String[]> commands = new ArrayList<>();
+            doAnswer(inv -> {
+                String[] command = inv.getArgument(1);
+                commands.add(command);
+                if (command.length > 2 && command[2].contains("kubectl create -f -")) {
+                    return new ContainerExec.Result(1L, "", "Error from server (AlreadyExists): nodes \""
+                            + inst.getInstanceId() + "\" already exists", false);
+                }
+                return new ContainerExec.Result(0L, "", "", false);
+            }).when(manager).execInContainerForResult(eq("recreated-container"), any(), anyInt());
+
+            manager.registerAllJoinedNodes(cluster, "recreated-container");
+
+            assertTrue(manager.isInstanceJoined(cluster, inst.getInstanceId()));
+            assertTrue(commands.stream().noneMatch(command -> String.join(" ", command).contains("kubectl apply -f -")));
+            assertTrue(commands.stream().anyMatch(command -> command.length > 6 && "patch".equals(command[1])
+                    && "--type=merge".equals(command[4]) && !command[6].contains("\"taints\"")));
+            assertTrue(commands.stream().anyMatch(command -> command.length > 3 && "taint".equals(command[1])
+                    && String.join(" ", command).contains("io.floci.eks/no-kubelet:NoSchedule")));
         }
 
         @Test
@@ -6188,6 +6270,7 @@ class EksClusterManagerTest {
             assertTrue(applyScript.contains("\"effect\":\"NoSchedule\""), applyScript);
             String[] patch = commands.getAllValues().get(1);
             assertEquals("i-0auto1234567890ab", patch[3]);
+            assertTrue(patch[7].contains("\"allocatable\":{\"cpu\":\"2\",\"memory\":\"4096Mi\",\"pods\":\"0\"}"), patch[7]);
             assertTrue(patch[7].contains("{\"type\":\"InternalIP\",\"address\":\"10.0.1.80\"},"
                     + "{\"type\":\"InternalDNS\",\"address\":\"ip-10-0-1-80.ec2.internal\"},"
                     + "{\"type\":\"Hostname\",\"address\":\"ip-10-0-1-80.ec2.internal\"}"), patch[7]);
