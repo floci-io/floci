@@ -4,6 +4,7 @@ import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.MediaTypes;
 import io.floci.aws.core.common.RegionResolver;
+import io.floci.aws.core.common.SmithyValidationErrors;
 import io.floci.aws.services.opensearch.model.AdvancedSecurityOptions;
 import io.floci.aws.services.opensearch.model.ClusterConfig;
 import io.floci.aws.services.opensearch.model.Domain;
@@ -182,6 +183,7 @@ public class OpenSearchController {
                                         String body) {
         try {
             JsonNode req = objectMapper.readTree(body);
+            boolean dryRun = dryRun(req);
             String engineVersion = JsonNodes.asText(req.path("EngineVersion"), null);
             String accessPolicies = JsonNodes.asText(req.path("AccessPolicies"), null);
             ClusterConfig clusterConfig = parseClusterConfig(req.path("ClusterConfig"));
@@ -199,7 +201,7 @@ public class OpenSearchController {
                     parseSoftwareUpdateOptions(req.path("SoftwareUpdateOptions")));
 
             Domain domain = service.updateDomainConfig(domainName, engineVersion, clusterConfig,
-                    ebsOptions, accessPolicies, options, regionResolver.resolveRegion(headers));
+                    ebsOptions, accessPolicies, options, regionResolver.resolveRegion(headers), dryRun);
 
             long epochSeconds = domain.getCreatedAt() != null ? domain.getCreatedAt().getEpochSecond() : 0;
             ObjectNode response = objectMapper.createObjectNode();
@@ -218,6 +220,11 @@ public class OpenSearchController {
             versionSection.set("Status", configStatusNode(epochSeconds));
 
             attachDomainOptionConfigs(domainConfig, domain, epochSeconds);
+            if (dryRun) {
+                // The domain's configuration as it is. Floci applies a change at once, with no blue/green
+                // deployment to predict, so the deployment type is the one AWS answers when it can't tell.
+                response.putObject("DryRunResults").put("DeploymentType", "Undetermined");
+            }
 
             return Response.ok(response).build();
         } catch (AwsException e) {
@@ -225,6 +232,35 @@ public class OpenSearchController {
         } catch (JacksonException e) {
             throw new AwsException("ValidationException", e.getMessage(), 400);
         }
+    }
+
+    /**
+     * {@code DryRun} and {@code DryRunMode}, read before the domain is looked up: AWS refuses a {@code DryRun} that
+     * isn't a boolean (it reads the strings "true" and "false" as booleans) or an unknown {@code DryRunMode} ahead
+     * of an unknown domain (measured in us-east-1).
+     */
+    private static boolean dryRun(JsonNode req) {
+        JsonNode mode = req.path("DryRunMode");
+        if (!mode.isMissingNode() && !mode.isNull()) {
+            String value = JsonNodes.asText(mode, null);
+            if (!"Basic".equals(value) && !"Verbose".equals(value)) {
+                throw SmithyValidationErrors.validationException("Value '" + value + "' at 'dryRunMode' failed to "
+                        + "satisfy constraint: Member must satisfy enum value set: [Verbose, Basic]");
+            }
+        }
+        JsonNode dryRun = req.path("DryRun");
+        if (dryRun.isMissingNode() || dryRun.isNull()) {
+            return false;
+        }
+        if (dryRun.isBoolean()) {
+            return dryRun.booleanValue();
+        }
+        String text = dryRun.isString() ? JsonNodes.asText(dryRun, null) : null;
+        if ("true".equals(text) || "false".equals(text)) {
+            return Boolean.parseBoolean(text);
+        }
+        throw new AwsException("SerializationException", dryRun.isNumber()
+                ? "NUMBER_VALUE cannot be converted to Boolean" : "Unexpected token received from parser", 400);
     }
 
     @DELETE
