@@ -1721,6 +1721,41 @@ class EventBridgeServiceTest {
     }
 
     @Test
+    void matchesPatternByPrefixEqualsIgnoreCase_matchesTheAffixInAnyCase() {
+        String pattern = "{\"source\":[{\"prefix\":{\"equals-ignore-case\":\"EventB\"}}]}";
+        assertTrue(service.matchesPattern(Map.of("Source", "EventBridge", "DetailType", "Order"), pattern));
+        assertTrue(service.matchesPattern(Map.of("Source", "eventbridge", "DetailType", "Order"), pattern));
+    }
+
+    @Test
+    void matchesPatternByPrefixEqualsIgnoreCase_noMatch() {
+        String pattern = "{\"source\":[{\"prefix\":{\"equals-ignore-case\":\"EventB\"}}]}";
+        assertFalse(service.matchesPattern(Map.of("Source", "lambda", "DetailType", "Order"), pattern));
+        assertFalse(service.matchesPattern(Map.of("Source", "event", "DetailType", "Order"), pattern));
+    }
+
+    @Test
+    void matchesPatternBySuffixEqualsIgnoreCase_matchesTheAffixInAnyCase() {
+        String pattern = "{\"detail-type\":[{\"suffix\":{\"equals-ignore-case\":\".png\"}}]}";
+        assertTrue(service.matchesPattern(Map.of("Source", "my.app", "DetailType", "photo.PNG"), pattern));
+        assertTrue(service.matchesPattern(Map.of("Source", "my.app", "DetailType", "photo.png"), pattern));
+    }
+
+    @Test
+    void matchesPatternBySuffixEqualsIgnoreCase_noMatch() {
+        String pattern = "{\"detail-type\":[{\"suffix\":{\"equals-ignore-case\":\".png\"}}]}";
+        assertFalse(service.matchesPattern(Map.of("Source", "my.app", "DetailType", "a.jpg"), pattern));
+        assertFalse(service.matchesPattern(Map.of("Source", "my.app", "DetailType", "PNG"), pattern));
+    }
+
+    @Test
+    void matchesPatternByAffixObjectWithoutEqualsIgnoreCase_matchesNothing() {
+        Map<String, Object> event = Map.of("Source", "my.app", "DetailType", "order.json");
+        assertFalse(service.matchesPattern(event, "{\"source\":[{\"prefix\":{\"anything\":\"my\"}}]}"));
+        assertFalse(service.matchesPattern(event, "{\"detail-type\":[{\"suffix\":{}}]}"));
+    }
+
+    @Test
     void matchesPatternByWildcard_matchesOnlyTheKeysItsStarsCover() {
         String pattern = "{\"detail\":{\"object\":{\"key\":[{\"wildcard\":\"templates/*/v*/.switchboard.yaml\"}]}}}";
         assertTrue(service.matchesPattern(objectCreated("templates/switchboard/v1.2.3/.switchboard.yaml"), pattern));
