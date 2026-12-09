@@ -1650,10 +1650,10 @@ public class EventBridgeService implements ResourceProvider, StoredResourceArns 
         if (element.isObject()) {
             String value = actual != null && actual.isString() ? JsonNodes.asText(actual) : null;
             if (element.has("prefix")) {
-                return value != null && matchesAffix(element.get("prefix"), value, true);
+                return actual != null && PipesFilterMatcher.matchesAffix(element.get("prefix"), actual, true);
             }
             if (element.has("suffix")) {
-                return value != null && matchesAffix(element.get("suffix"), value, false);
+                return actual != null && PipesFilterMatcher.matchesAffix(element.get("suffix"), actual, false);
             }
             // Amazon EventBridge User Guide, Comparison operators for use in event patterns,
             // Matching using wildcards: each * matches any run of characters in a string value,
@@ -1697,25 +1697,6 @@ public class EventBridgeService implements ResourceProvider, StoredResourceArns 
         }
         // Exact literal match (string, null, boolean, number)
         return matchesExactValue(element, actual);
-    }
-
-    /**
-     * A prefix or suffix, given as a string or as {@code {"equals-ignore-case": "..."}}. Amazon EventBridge User
-     * Guide, Comparison operators for use in event patterns: prefix and suffix matching while ignoring case. Any
-     * other object matches nothing.
-     */
-    private static boolean matchesAffix(JsonNode affix, String value, boolean prefix) {
-        if (affix.isObject()) {
-            JsonNode ignoreCase = affix.get("equals-ignore-case");
-            if (ignoreCase == null || !ignoreCase.isString()) {
-                return false;
-            }
-            String wanted = JsonNodes.asText(ignoreCase);
-            int offset = prefix ? 0 : value.length() - wanted.length();
-            return offset >= 0 && value.regionMatches(true, offset, wanted, 0, wanted.length());
-        }
-        String wanted = JsonNodes.asText(affix);
-        return prefix ? value.startsWith(wanted) : value.endsWith(wanted);
     }
 
     /**

@@ -1756,6 +1756,15 @@ class EventBridgeServiceTest {
     }
 
     @Test
+    void matchesPatternByAffixEqualsIgnoreCaseWithAnotherKey_matchesNothing() {
+        Map<String, Object> event = Map.of("Source", "my.app", "DetailType", "order.json");
+        assertFalse(service.matchesPattern(event,
+                "{\"source\":[{\"prefix\":{\"equals-ignore-case\":\"MY\",\"extra\":1}}]}"));
+        assertFalse(service.matchesPattern(event,
+                "{\"detail-type\":[{\"suffix\":{\"equals-ignore-case\":\".JSON\",\"extra\":1}}]}"));
+    }
+
+    @Test
     void matchesPatternByWildcard_matchesOnlyTheKeysItsStarsCover() {
         String pattern = "{\"detail\":{\"object\":{\"key\":[{\"wildcard\":\"templates/*/v*/.switchboard.yaml\"}]}}}";
         assertTrue(service.matchesPattern(objectCreated("templates/switchboard/v1.2.3/.switchboard.yaml"), pattern));
