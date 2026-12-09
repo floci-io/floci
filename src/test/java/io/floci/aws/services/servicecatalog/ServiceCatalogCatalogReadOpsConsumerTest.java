@@ -252,7 +252,11 @@ class ServiceCatalogCatalogReadOpsConsumerTest {
             .body("message", startsWith("OrganizationNode.Value must be an account id"));
     }
 
-    /** Every shape botocore's pattern does name stays storable, so the new check cannot over-reject. */
+    /**
+     * Every shape botocore's pattern does name stays storable, so the new check cannot over-reject.
+     * The model spells its two ARN shapes with a literal {@code arn:aws:}, yet an organization ARN
+     * from another partition names the same kind of node, so it is storable too.
+     */
     @Test
     void createPortfolioShare_acceptsEveryModeledOrganizationNodeValue() {
         String portfolioId = createPortfolio("ab-share-nodevalue-shapes");
@@ -263,6 +267,8 @@ class ServiceCatalogCatalogReadOpsConsumerTest {
             {"ORGANIZATION", "arn:aws:organizations::123456789012:organization/o-a1b2c3d4e5"},
             {"ORGANIZATIONAL_UNIT",
                     "arn:aws:organizations::123456789012:ou/o-a1b2c3d4e5/ou-abcd-abcdefgh"},
+            {"ORGANIZATIONAL_UNIT",
+                    "arn:aws-us-gov:organizations::123456789012:ou/o-a1b2c3d4e5/ou-abcd-abcdefgh"},
         };
         for (String[] shape : shapes) {
             call("CreatePortfolioShare", "{\"PortfolioId\":\"" + portfolioId

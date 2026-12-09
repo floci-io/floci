@@ -589,12 +589,17 @@ public class ServiceCatalogService implements PassedRoleLookup {
     private static final Pattern ACCOUNT_ID_PATTERN =
             Pattern.compile("[0-9]{12}");
 
-    /** botocore {@code OrganizationNodeValue}: an account id, an organization or unit id, or one of the two ARNs. */
+    /**
+     * botocore {@code OrganizationNodeValue}: an account id, an organization or unit id, or one of
+     * the two ARNs. The model writes those ARNs with a literal {@code arn:aws:}, which would reject
+     * an organization ARN from any other partition, so the partition comes from the shared regex.
+     */
     private static final Pattern ORGANIZATION_NODE_VALUE_PATTERN = Pattern.compile(
             "[0-9]{12}"
-            + "|arn:aws:organizations::[0-9]{12}:organization/o-[a-z0-9]{10,32}"
+            + "|arn:" + AwsArnUtils.PARTITION_REGEX + ":organizations::[0-9]{12}:organization/o-[a-z0-9]{10,32}"
             + "|o-[a-z0-9]{10,32}"
-            + "|arn:aws:organizations::[0-9]{12}:ou/o-[a-z0-9]{10,32}/ou-[0-9a-z]{4,32}-[0-9a-z]{8,32}"
+            + "|arn:" + AwsArnUtils.PARTITION_REGEX + ":organizations::[0-9]{12}:ou/o-[a-z0-9]{10,32}"
+            + "/ou-[0-9a-z]{4,32}-[0-9a-z]{8,32}"
             + "|ou-[0-9a-z]{4,32}-[a-z0-9]{8,32}");
 
     /**
