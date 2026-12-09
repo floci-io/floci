@@ -17618,13 +17618,7 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
         if (filters == null || filters.isEmpty()) {
             return;
         }
-        for (Map.Entry<String, List<String>> filter : filters) {
-            String name = filter.getKey();
-            if (name == null || name.startsWith("tag:") || DESCRIBE_VOLUMES_FILTER_NAMES.contains(name)) {
-                continue;
-            }
-            throw new AwsException("InvalidParameterValue", "The filter '" + name + "' is invalid", 400);
-        }
+        requireSupportedFilters(filterNames(filters), DESCRIBE_VOLUMES_FILTER_NAMES);
     }
 
     public List<Volume> describeVolumes(String region, List<String> volumeIds,
