@@ -305,48 +305,23 @@ class SqsServiceTest {
     }
 
     @ParameterizedTest
-    @ValueSource(strings = {"{\"Statement\":[", "{\"Statement\":[]} {}", " "})
-    void policyAttributeThatIsNotOneJsonValueIsRejected(String invalid) {
+    @ValueSource(strings = {"{\"Statement\":[", "{\"Statement\":[]} {}", " ", "[]", "5", "true"})
+    void policyAttributeThatIsNotOneJsonObjectIsRejected(String invalid) {
         String region = "eu-west-1";
         AwsException onCreate = assertThrows(AwsException.class,
                 () -> sqsService.createQueue("policy-json", Map.of("Policy", invalid), region));
         assertEquals("InvalidAttributeValue", onCreate.getErrorCode());
         assertEquals("Invalid value for the parameter Policy.", onCreate.getMessage());
+        assertThrows(AwsException.class, () -> sqsService.getQueueUrl("policy-json", region));
 
         String policy = "{ \"Statement\": [] }\n";
         Queue queue = sqsService.createQueue("policy-json", Map.of("Policy", policy), region);
         AwsException onSet = assertThrows(AwsException.class,
                 () -> sqsService.setQueueAttributes(queue.getQueueUrl(), Map.of("Policy", invalid), region));
         assertEquals("InvalidAttributeValue", onSet.getErrorCode());
+        assertEquals("Invalid value for the parameter Policy.", onSet.getMessage());
         assertEquals(policy, sqsService.getQueueAttributes(queue.getQueueUrl(), List.of("Policy"), region)
                 .get("Policy"));
-    }
-
-    @Test
-    void createQueueRejectsANonObjectPolicy() {
-        String region = "eu-west-1";
-
-        AwsException failure = assertThrows(AwsException.class,
-                () -> sqsService.createQueue("policy-array-create", Map.of("Policy", "[]"), region));
-
-        assertEquals("InvalidAttributeValue", failure.getErrorCode());
-        assertEquals("Invalid value for the parameter Policy.", failure.getMessage());
-        assertThrows(AwsException.class, () -> sqsService.getQueueUrl("policy-array-create", region));
-    }
-
-    @Test
-    void setQueueAttributesRejectsANonObjectPolicyAndPreservesThePriorPolicy() {
-        String region = "eu-west-1";
-        String policy = "{ \"Statement\": [] }";
-        Queue queue = sqsService.createQueue("policy-array-set", Map.of("Policy", policy), region);
-        String url = queue.getQueueUrl();
-
-        AwsException failure = assertThrows(AwsException.class,
-                () -> sqsService.setQueueAttributes(url, Map.of("Policy", "[]"), region));
-
-        assertEquals("InvalidAttributeValue", failure.getErrorCode());
-        assertEquals("Invalid value for the parameter Policy.", failure.getMessage());
-        assertEquals(policy, sqsService.getQueueAttributes(url, List.of("Policy"), region).get("Policy"));
     }
 
     @Test
