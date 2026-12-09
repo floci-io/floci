@@ -5715,9 +5715,12 @@ public class AslExecutor {
                 if (parts.size() != 2) {
                     throw new FailStateException("States.Runtime", "States.MathAdd requires exactly 2 arguments");
                 }
-                JsonNode a = resolveIntrinsicArg(parts.get(0).trim(), root, context);
-                JsonNode b = resolveIntrinsicArg(parts.get(1).trim(), root, context);
-                yield objectMapper.getNodeFactory().numberNode(JsonNodes.asLong(a, 0L) + JsonNodes.asLong(b, 0L));
+                // AWS rounds a non-integer argument to the nearest integer rather than truncating it.
+                long a = intrinsicInteger(
+                        resolveIntrinsicArg(parts.get(0).trim(), root, context), "States.MathAdd", "first argument");
+                long b = intrinsicInteger(
+                        resolveIntrinsicArg(parts.get(1).trim(), root, context), "States.MathAdd", "second argument");
+                yield objectMapper.getNodeFactory().numberNode(a + b);
             }
             case "States.ArrayContains" -> {
                 List<String> parts = splitIntrinsicArgs(argsStr);

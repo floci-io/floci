@@ -340,6 +340,21 @@ class AslExecutorArrayAndMathIntrinsicsTest {
         assertIntrinsicFailure(obj(), "States.MathRandom(1, 9,)");
     }
 
+    @Test
+    void mathAddRoundsNonIntegerArguments() throws Exception {
+        // AWS rounds a non-integer argument to the nearest integer before adding, as it does for
+        // States.MathRandom: 1.6 -> 2 and -2.7 -> -3, where truncation would give 1 and -2.
+        assertEquals(3, executor.resolvePath("States.MathAdd($.a, 1)", json("{\"a\":1.6}")).asLong());
+        assertEquals(-4, executor.resolvePath("States.MathAdd($.a, -1)", json("{\"a\":-2.7}")).asLong());
+        assertEquals(5, executor.resolvePath("States.MathAdd(2.6, 2.4)", obj()).asLong());
+    }
+
+    @Test
+    void mathAddNonNumericArgumentIsIntrinsicFailure() throws Exception {
+        assertIntrinsicFailure(obj(), "States.MathAdd('1', 2)");
+        assertIntrinsicFailure(json("{\"b\":true}"), "States.MathAdd(1, $.b)");
+    }
+
     // ---------- E. Missing-path arguments still fail with States.Runtime ----------
 
     @Test
