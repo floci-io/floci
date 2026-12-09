@@ -11,8 +11,8 @@ import java.util.Base64;
 import java.util.List;
 import java.util.UUID;
 
-import static io.floci.aws.services.ec2.Ec2QueryCalls.ec2;
 import static io.floci.aws.services.ec2.Ec2KeyPairFixtures.ED25519_KEY;
+import static io.floci.aws.services.ec2.Ec2QueryCalls.ec2;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;

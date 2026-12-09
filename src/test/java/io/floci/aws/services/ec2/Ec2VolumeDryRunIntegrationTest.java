@@ -1,10 +1,10 @@
 package io.floci.aws.services.ec2;
 
+import io.floci.aws.testing.ClassFixturePort;
 import io.floci.aws.testing.QueryRequests;
 import io.quarkus.test.InjectMock;
 import io.quarkus.test.common.http.TestHTTPResource;
 import io.quarkus.test.junit.QuarkusTest;
-import io.restassured.RestAssured;
 import io.restassured.path.xml.XmlPath;
 import io.restassured.specification.RequestSpecification;
 import org.junit.jupiter.api.AfterAll;
@@ -58,7 +58,7 @@ class Ec2VolumeDryRunIntegrationTest {
     /** Not attached, tagged team=storage. */
     private static String availableVolumeId;
 
-    /** RestAssured's port before this class set the test port, put back once the class is done. */
+    /** RestAssured's port before {@link ClassFixturePort#pin}, put back once the class is done. */
     private static int previousPort;
 
     @TestHTTPResource("/")
@@ -66,9 +66,7 @@ class Ec2VolumeDryRunIntegrationTest {
 
     @BeforeAll
     void launchAnInstanceWithAnAttachedAndAnAvailableVolume() {
-        // RestAssured learns the test port only per test, and the fixture is built before the first one.
-        previousPort = RestAssured.port;
-        RestAssured.port = baseUri.getPort();
+        previousPort = ClassFixturePort.pin(baseUri);
         XmlPath launched = ec2(ACCOUNT, "RunInstances", "ImageId", "ami-1234567890abcdef0", "InstanceType", "t3.micro",
                 "MinCount", "1", "MaxCount", "1");
         instanceId = launched.getString("RunInstancesResponse.instancesSet.item.instanceId");
@@ -91,7 +89,7 @@ class Ec2VolumeDryRunIntegrationTest {
             ec2(ACCOUNT, "DeleteVolume", "VolumeId", availableVolumeId);
             ec2(ACCOUNT, "TerminateInstances", "InstanceId.1", instanceId);
         } finally {
-            RestAssured.port = previousPort;
+            ClassFixturePort.restore(previousPort);
         }
     }
 
