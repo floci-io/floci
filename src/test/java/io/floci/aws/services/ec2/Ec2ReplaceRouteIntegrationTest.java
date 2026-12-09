@@ -128,7 +128,7 @@ class Ec2ReplaceRouteIntegrationTest {
     }
 
     /**
-     * A target floci cannot model (transit gateway, network interface, peering connection, ...)
+     * A target floci cannot model (VPC endpoint, carrier gateway, core network, ...)
      * arrives as neither GatewayId nor NatGatewayId. Reporting success while quietly clearing the
      * route would be worse than the UnsupportedOperation callers got before this action existed.
      */
@@ -139,7 +139,7 @@ class Ec2ReplaceRouteIntegrationTest {
             .formParam("Action", "ReplaceRoute")
             .formParam("RouteTableId", routeTableId)
             .formParam("DestinationCidrBlock", DEFAULT_ROUTE)
-            .formParam("TransitGatewayId", "tgw-0replace0route0test")
+            .formParam("VpcEndpointId", "vpce-0replace0route0test")
             .header("Authorization", AUTH_HEADER)
         .when()
             .post("/")
