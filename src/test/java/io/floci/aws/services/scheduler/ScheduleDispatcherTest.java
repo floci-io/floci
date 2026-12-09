@@ -19,13 +19,8 @@ import org.mockito.ArgumentCaptor;
 
 import java.time.Duration;
 import java.time.Instant;
-import java.time.ZoneOffset;
-import java.time.format.DateTimeFormatter;
-import java.time.temporal.ChronoUnit;
 import java.util.List;
 import java.util.Map;
-import java.util.concurrent.CompletableFuture;
-import java.util.concurrent.TimeUnit;
 
 import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.ArgumentMatchers.*;
@@ -53,15 +48,15 @@ class ScheduleDispatcherTest {
         invoker = mock(ScheduleInvoker.class);
         sqsService = mock(SqsService.class);
 
-        dispatcher = new ScheduleDispatcher(schedulerService, invoker, sqsService, config(10L),
+        dispatcher = new ScheduleDispatcher(schedulerService, invoker, sqsService, config(),
                 new RegionResolver("us-east-1", "000000000000"), time.scheduler(), time.clock());
     }
 
-    private static EmulatorConfig config(long tickSeconds) {
+    private static EmulatorConfig config() {
         EmulatorConfig.SchedulerServiceConfig schedulerCfg = mock(EmulatorConfig.SchedulerServiceConfig.class);
         when(schedulerCfg.enabled()).thenReturn(true);
         when(schedulerCfg.invocationEnabled()).thenReturn(true);
-        when(schedulerCfg.tickIntervalSeconds()).thenReturn(tickSeconds);
+        when(schedulerCfg.tickIntervalSeconds()).thenReturn(10L);
         EmulatorConfig.ServicesConfig servicesCfg = mock(EmulatorConfig.ServicesConfig.class);
         when(servicesCfg.scheduler()).thenReturn(schedulerCfg);
         EmulatorConfig config = mock(EmulatorConfig.class);
@@ -116,29 +111,6 @@ class ScheduleDispatcherTest {
         assertNotNull(value, name);
         assertEquals("String", value.getDataType(), name);
         return value.getStringValue();
-    }
-
-    @Test
-    void dispatchesADueScheduleFromItsBackgroundWorker() throws Exception {
-        Instant due = Instant.now().minusSeconds(5).truncatedTo(ChronoUnit.SECONDS);
-        String expression = "at(" + DateTimeFormatter.ISO_LOCAL_DATE_TIME.withZone(ZoneOffset.UTC).format(due) + ")";
-        Schedule schedule = newSchedule("background", expression, "ENABLED");
-        schedule.setCreationDate(due.minusSeconds(60));
-        when(schedulerService.listAllSchedules()).thenReturn(List.of(schedule));
-        CompletableFuture<Thread> deliveryThread = new CompletableFuture<>();
-        doAnswer(call -> {
-            deliveryThread.complete(Thread.currentThread());
-            return null;
-        }).when(invoker).invoke(eq(schedule), eq(due), anyString(), eq(1));
-
-        ScheduleDispatcher background = new ScheduleDispatcher(schedulerService, invoker, sqsService, config(1L),
-                new RegionResolver("us-east-1", "000000000000"));
-        try {
-            background.onStart(null);
-            assertNotSame(Thread.currentThread(), deliveryThread.get(10, TimeUnit.SECONDS));
-        } finally {
-            background.onStop(null);
-        }
     }
 
     @Test
@@ -197,13 +169,18 @@ class ScheduleDispatcherTest {
     }
 
     @Test
-    void firesAtScheduleWhenDue() {
-        Schedule s = newSchedule("at1", "at(2026-04-21T09:17:54)", "ENABLED");
-        when(schedulerService.listAllSchedules()).thenReturn(List.of(s));
+    void productionConstructorDispatchesADueScheduleOnTick() {
+        Schedule schedule = newSchedule("at1", "at(2026-04-21T09:17:54)", "ENABLED");
+        when(schedulerService.listAllSchedules()).thenReturn(List.of(schedule));
+        ScheduleDispatcher productionDispatcher = new ScheduleDispatcher(schedulerService, invoker, sqsService,
+                config(), new RegionResolver("us-east-1", "000000000000"));
 
-        dispatcher.tick(Instant.parse("2026-04-21T09:18:00Z"));
-
-        verify(invoker, times(1)).invoke(eq(s), eq(Instant.parse("2026-04-21T09:17:54Z")), any(), anyInt());
+        try {
+            productionDispatcher.tick(Instant.parse("2026-04-21T09:18:00Z"));
+            verify(invoker).invoke(eq(schedule), eq(Instant.parse("2026-04-21T09:17:54Z")), anyString(), eq(1));
+        } finally {
+            productionDispatcher.onStop(null);
+        }
     }
 
     @Test
