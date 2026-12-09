@@ -5,6 +5,7 @@ import io.floci.aws.testing.EnforcementFixtures;
 import io.floci.aws.testing.IamEnforcementProfile;
 import io.floci.aws.testing.PartitionCleanup;
 import io.floci.aws.testing.RestAssuredJsonUtils;
+import io.floci.aws.testutil.UrlEncodedTagSets;
 import io.quarkus.test.common.http.TestHTTPResource;
 import io.quarkus.test.junit.QuarkusTest;
 import io.quarkus.test.junit.TestProfile;
@@ -610,6 +611,36 @@ class IamTagOnCreateEnforcementIntegrationTest {
         user.policy(allow("access-analyzer:CreateAnalyzer"));
         user.rest("access-analyzer").body(analyzer(name + "-untagged", null)).put("/analyzer").then().statusCode(200);
         cleanup.register(() -> admin("access-analyzer").delete("/analyzer/{name}", name + "-untagged"));
+    }
+
+    /**
+     * IoT's CreateTopicRule sends a rule's tags in the {@code x-amz-tagging} header, "For URI Request parameters use
+     * format: ...key1=value1&key2=value2...": a rule created with them needs {@code iot:TagResource} too, and
+     * {@code CreateTopicRule} is checked with them, past S3's 10 as well, since IoT takes up to 50 on a resource.
+     */
+    @Test
+    void aTopicRuleCreatedWithTagsInItsHeaderNeedsTagResourceAndIsCheckedWithThem() {
+        User user = user("tag-topic-rule");
+        String name = "tagRule_" + suffix();
+        String rule = "{\"topicRulePayload\":{\"sql\":\"SELECT * FROM 'iam/tagged'\",\"actions\":[]}}";
+        String eleven = UrlEncodedTagSets.header(UrlEncodedTagSets.numbered(Map.of("team", "blue"), 10));
+        user.policy(allow("iot:CreateTopicRule"));
+        refusedRest(user.rest("iot").header("x-amz-tagging", "team=blue").body(rule).post("/rules/" + name).then(),
+                "iot:TagResource");
+
+        user.policy(allow("iot:CreateTopicRule") + "," + allow("iot:TagResource") + ","
+                + denyTeam("iot:CreateTopicRule", "red"));
+        refusedRest(user.rest("iot").header("x-amz-tagging", "k=v&team=red").body(rule).post("/rules/" + name).then(),
+                "iot:CreateTopicRule");
+        user.rest("iot").header("x-amz-tagging", eleven).body(rule).post("/rules/" + name).then()
+                .statusCode(200);
+        cleanup.register(() -> admin("iot").delete("/rules/" + name));
+        admin("iot").queryParam("resourceArn", "arn:aws:iot:us-east-1:" + ACCOUNT + ":rule/" + name).get("/tags")
+                .then().statusCode(200).body("tags.size()", equalTo(11));
+
+        user.policy(allow("iot:CreateTopicRule"));
+        user.rest("iot").body(rule).post("/rules/" + name + "_untagged").then().statusCode(200);
+        cleanup.register(() -> admin("iot").delete("/rules/" + name + "_untagged"));
     }
 
     /**

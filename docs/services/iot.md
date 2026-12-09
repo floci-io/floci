@@ -528,6 +528,9 @@ Phase 8 adds stored IoT topic rules and dispatches matching IoT publishes to rul
 Supported rule behavior:
 
 - `CreateTopicRule`, `GetTopicRule`, `ListTopicRules`, `EnableTopicRule`, `DisableTopicRule`, and `DeleteTopicRule` through AWS SDK-compatible IoT control-plane paths.
+- `CreateTopicRule` applies the tags its request sends in the `x-amz-tagging` header (`key1=value1&key2=value2`), so
+  `ListTagsForResource` on the rule's ARN returns them, and refuses more than the 50 tags IoT keeps on a resource as
+  `InvalidRequestException`; `ReplaceTopicRule` keeps the rule's tags.
 - Rule SQL parsing and evaluation for the subset described under [Rule SQL](#rule-sql): the `SELECT` projection,
   the `FROM` topic filter, and the `WHERE` predicate.
 - MQTT-style topic filter matching for exact topics, `+`, and terminal `#`.

@@ -5,6 +5,7 @@ import io.floci.aws.core.common.EpochSeconds;
 import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.MediaTypes;
 import io.floci.aws.core.common.RegionResolver;
+import io.floci.aws.core.common.UrlEncodedTags;
 import io.floci.aws.services.iot.model.IotCertificate;
 import io.floci.aws.services.iot.model.IotJob;
 import io.floci.aws.services.iot.model.IotJobExecution;
@@ -29,6 +30,7 @@ import jakarta.ws.rs.core.Context;
 import jakarta.ws.rs.core.HttpHeaders;
 import jakarta.ws.rs.core.MediaType;
 import jakarta.ws.rs.core.Response;
+import jakarta.ws.rs.core.UriInfo;
 import org.jboss.logging.Logger;
 import tools.jackson.core.JacksonException;
 import tools.jackson.databind.JsonNode;
@@ -48,6 +50,8 @@ import java.util.Map;
 public class IotController {
 
     private static final Logger LOG = Logger.getLogger(IotController.class);
+    /** The header CreateTopicRule's {@code tags} member is sent in. */
+    private static final String TAGGING_HEADER = "x-amz-tagging";
 
     private final IotService iotService;
     private final IotTagHandler iotTagHandler;
@@ -787,20 +791,25 @@ public class IotController {
         }
     }
 
+    /**
+     * A rule created by a PUT, which is not AWS's route for CreateTopicRule, so IAM checks no tags for it: it applies
+     * none, whatever its {@code x-amz-tagging} header holds.
+     */
     @PUT
     @Path("/rules/{ruleName}")
     public Response createTopicRule(@Context HttpHeaders headers,
                                     @PathParam("ruleName") String ruleName,
                                     String body) {
-        return createTopicRuleResponse(headers, ruleName, body);
+        return createTopicRuleResponse(headers, ruleName, body, Map.of());
     }
 
     @POST
     @Path("/rules/{ruleName}")
-    public Response createTopicRulePost(@Context HttpHeaders headers,
+    public Response createTopicRulePost(@Context HttpHeaders headers, @Context UriInfo uriInfo,
                                         @PathParam("ruleName") String ruleName,
                                         String body) {
-        return createTopicRuleResponse(headers, ruleName, body);
+        return createTopicRuleResponse(headers, ruleName, body, UrlEncodedTags.pairs(UrlEncodedTags.headerOrQuery(
+                headers.getHeaderString(TAGGING_HEADER), uriInfo.getQueryParameters(), TAGGING_HEADER)));
     }
 
     @PATCH
@@ -820,10 +829,18 @@ public class IotController {
         }
     }
 
-    private Response createTopicRuleResponse(HttpHeaders headers, String ruleName, String body) {
+    /**
+     * A rule created with {@code tags}: for AWS's POST, the tags its {@code tags} member sends in the
+     * {@code x-amz-tagging} header, "For URI Request parameters use format: ...key1=value1&key2=value2...", read where
+     * IAM reads them ({@link UrlEncodedTags}): the header, else the query parameter of its name, so the tags a policy
+     * is checked against are the tags stored.
+     */
+    private Response createTopicRuleResponse(HttpHeaders headers, String ruleName, String body,
+                                             Map<String, String> tags) {
         try {
             JsonNode request = objectMapper.readTree(body == null || body.isBlank() ? "{}" : body);
-            IotTopicRule rule = iotService.createTopicRule(ruleName, request, regionResolver.resolveRegion(headers));
+            IotTopicRule rule = iotService.createTopicRule(ruleName, request, tags,
+                    regionResolver.resolveRegion(headers));
             ObjectNode response = objectMapper.createObjectNode();
             response.put("ruleArn", rule.getRuleArn());
             response.put("ruleName", rule.getRuleName());

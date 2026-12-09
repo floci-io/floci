@@ -933,7 +933,7 @@
     "iot:CreateStream": {"tagging": ["iot:TagResource"], "requestTags": true, "tags": [{"member": "tags[]", "key": "Key", "value": "Value"}]},
     "iot:CreateThingGroup": {"tagging": ["iot:TagResource"], "requestTags": true, "tags": [{"member": "tags[]", "key": "Key", "value": "Value"}]},
     "iot:CreateThingType": {"tagging": ["iot:TagResource"], "requestTags": true, "tags": [{"member": "tags[]", "key": "Key", "value": "Value"}]},
-    "iot:CreateTopicRule": {"tagging": ["iot:TagResource"], "requestTags": true, "notRead": "its tags are in a member nested deeper than the ones this file reads"},
+    "iot:CreateTopicRule": {"tagging": ["iot:TagResource"], "requestTags": true, "tags": [{"member": "tags", "header": "x-amz-tagging", "encoding": "query"}]},
     "iot:OpenTunnel": {"tagging": ["iot:TagResource"], "requestTags": true, "tags": [{"member": "tags[]", "key": "key", "value": "value"}]},
     "iot:RegisterCACertificate": {"tagging": ["iot:TagResource"], "requestTags": true, "tags": [{"member": "tags[]", "key": "Key", "value": "Value"}]},
     "iot:TagResource": {"tagging": [], "requestTags": true, "tags": [{"member": "tags[]", "key": "Key", "value": "Value"}]},
