@@ -2056,7 +2056,14 @@ class IamRequestResourceEnforcementIntegrationTest {
         trail(other, null);
 
         User user = user("res-trail");
-        user.policy(allowOn("cloudtrail:GetTrailStatus", arn) + "," + allowOn("cloudtrail:AddTags", arn));
+        user.policy(allowOn("cloudtrail:GetTrailStatus", arn) + "," + allowOn("cloudtrail:AddTags", arn)
+                + "," + allowOn("cloudtrail:GetTrail", arn));
+        send(user, "cloudtrail", "CloudTrail_20131101.GetTrail", "1.1", "{\"Name\":\"" + name + "\"}")
+                .statusCode(200);
+        send(user, "cloudtrail", "CloudTrail_20131101.GetTrail", "1.1", "{\"Name\":\"" + arn + "\"}")
+                .statusCode(200);
+        refusedJson(send(user, "cloudtrail", "CloudTrail_20131101.GetTrail", "1.1",
+                "{\"Name\":\"" + other + "\"}"), "cloudtrail:GetTrail");
         send(user, "cloudtrail", "CloudTrail_20131101.GetTrailStatus", "1.1", "{\"Name\":\"" + name + "\"}")
                 .statusCode(200);
         send(user, "cloudtrail", "CloudTrail_20131101.GetTrailStatus", "1.1", "{\"Name\":\"" + arn + "\"}")

@@ -18,6 +18,7 @@ ${prefix}AWSLogs/${accountId}/CloudTrail/${region}/yyyy/MM/dd/${accountId}_Cloud
 | --- | --- |
 | `CreateTrail` | Creates a trail, optionally tagged via `TagsList`, and returns its ARN |
 | `DescribeTrails` | Returns the settings for one or more trails |
+| `GetTrail` | Returns the settings of one trail, named by name or by ARN |
 | `DeleteTrail` | Deletes a trail |
 | `UpdateTrail` | Updates the settings of an existing trail |
 | `PutEventSelectors` | Configures the event selectors for a trail |

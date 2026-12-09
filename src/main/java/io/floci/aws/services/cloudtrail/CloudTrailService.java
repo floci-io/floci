@@ -283,6 +283,18 @@ public class CloudTrailService implements StoredResourceArns, Resettable {
         return results;
     }
 
+    /**
+     * The settings of the one trail {@code GetTrail} names: by name in the caller's Region, or by ARN
+     * in any Region of the account. A request naming none is refused before the lookup, where a null
+     * name would read the key of a trail called {@code null}.
+     */
+    public Trail describeTrail(String region, String trailNameOrArn) {
+        if (trailNameOrArn == null || trailNameOrArn.isEmpty()) {
+            throw new AwsException("InvalidTrailNameException", "Trail name is required.", 400);
+        }
+        return findTrailOrThrow(region, trailNameOrArn);
+    }
+
     public List<EventSelector> putEventSelectors(String region, String trailNameOrArn, List<EventSelector> selectors) {
         Trail trail = findTrailOrThrow(region, trailNameOrArn);
         List<EventSelector> normalized = selectors == null ? List.of() : List.copyOf(selectors);
