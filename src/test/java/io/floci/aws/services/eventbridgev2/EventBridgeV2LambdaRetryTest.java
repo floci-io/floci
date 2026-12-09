@@ -482,8 +482,8 @@ class EventBridgeV2LambdaRetryTest {
     }
 
     @Test
-    void refusedRole_withAQualifierParameter_asksWithTheQualifierApartAndNamesTheTarget() {
-        refuse(FUNCTION, "live");
+    void refusedRole_withAQualifierParameter_asksAboutTheQualifiedArnAndNamesTheTarget() {
+        refuse(FUNCTION + ":live");
         SubscriberV2 subscriber = subscribe(null, "{\"MaxRetryAttempts\":0}", true, "{\"Qualifier\":\"live\"}");
 
         put(entry("one", null));
@@ -496,7 +496,7 @@ class EventBridgeV2LambdaRetryTest {
     @ParameterizedTest
     @ValueSource(strings = {":live", ":$LATEST"})
     void refusedRole_withAQualifiedTarget_asksAboutTheTargetAsGiven(String qualifier) {
-        refuse(FUNCTION + qualifier, null);
+        refuse(FUNCTION + qualifier);
         SubscriberV2 subscriber = subscribeTo(FUNCTION + qualifier, null, "{\"MaxRetryAttempts\":0}", true, null);
 
         put(entry("one", null));
@@ -962,16 +962,8 @@ class EventBridgeV2LambdaRetryTest {
     }
 
     private void refuse(String functionName) {
-        refuse(functionName, null);
-    }
-
-    /** Refuses the Invoke request the delivery sends: the function as named, and the Qualifier when one is set. */
-    private void refuse(String functionName, String qualifier) {
-        ObjectNode request = MAPPER.createObjectNode().put("FunctionName", functionName);
-        if (qualifier != null) {
-            request.put("Qualifier", qualifier);
-        }
-        when(role.mayCall(any(), eq("lambda:Invoke"), eq(request))).thenReturn(false);
+        when(role.mayCall(any(), eq("lambda:Invoke"), eq(MAPPER.createObjectNode().put("FunctionName", functionName))))
+                .thenReturn(false);
     }
 
     private void assertAccessDenied(SubscriberV2 subscriber, String targetArn) {

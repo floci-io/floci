@@ -383,10 +383,8 @@ public class EventBridgeV2Delivery {
         } catch (DeliveryFailureException e) {
             return e.failure();
         }
-        ObjectNode invoke = JsonNodeFactory.instance.objectNode().put("FunctionName", functionArn);
-        if (qualifier != null) {
-            invoke.put("Qualifier", qualifier);
-        }
+        ObjectNode invoke = JsonNodeFactory.instance.objectNode()
+                .put("FunctionName", qualifier == null ? functionArn : qualifiedArn(functionArn, qualifier));
         if (!role.mayCall(subscriber, TargetType.FUNCTION.operation(), invoke)) {
             return accessDenied(functionArn);
         }

@@ -1529,6 +1529,15 @@ class ResourceArnBuilderTest {
                         "us-east-1", ACCOUNT));
     }
 
+    @Test
+    void anInvokeSentAsARoleNamingAVersionOrAliasIsCheckedOnIt() {
+        String live = "arn:aws:lambda:us-east-1:" + ACCOUNT + ":function:handler:live";
+        ObjectNode request = JacksonConfig.jsonMapper().createObjectNode().put("FunctionName", live);
+
+        assertEquals(List.of(new RequestChecks.Check("lambda:InvokeFunction", live, Map.of())),
+                builder.requestChecks("lambda:Invoke", request, "aws", "us-east-1", ACCOUNT));
+    }
+
     /** A builder reading the stored ARNs of a namespace, for every request of that namespace. */
     private static ResourceArnBuilder reading(StoredResourceArns stored) {
         @SuppressWarnings("unchecked")
