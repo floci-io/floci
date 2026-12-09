@@ -346,7 +346,8 @@ final class EmrServiceFixture {
         final List<List<String>> asked = new ArrayList<>();
         // The Trino image each one asked for has the CLI of, null for none, in the same order.
         final List<String> trinoImages = new ArrayList<>();
-        // Whether each one asked for HBase, in the same order, for Phoenix, and for Livy.
+        // Whether each one asked for Sqoop, in the same order, for HBase, for Phoenix, and for Livy.
+        final List<Boolean> sqoop = new ArrayList<>();
         final List<Boolean> hbase = new ArrayList<>();
         final List<Boolean> phoenix = new ArrayList<>();
         final List<Boolean> livy = new ArrayList<>();
@@ -361,6 +362,7 @@ final class EmrServiceFixture {
             asked.add(List.of(releaseLabel, sparkImage, hiveImage, String.valueOf(contents.hive()),
                     String.valueOf(contents.pig())));
             trinoImages.add(contents.engineImage());
+            sqoop.add(contents.sqoop());
             hbase.add(contents.hbase());
             phoenix.add(contents.phoenix());
             livy.add(contents.livy());
@@ -561,6 +563,18 @@ final class EmrServiceFixture {
     EmrService withPig() {
         EmulatorConfig config = config(false);
         when(config.services().emr().pig().enabled()).thenReturn(true);
+        return new EmrService(storage, config, new RegionResolver(REGION, ACCOUNT), publisher, clock,
+                mock(EmrService.Wakeups.class), runner, bootstrap, clusterStorage, releaseImages, this::handToThread,
+                iam, scaling);
+    }
+
+    /**
+     * A new service on the same storage and clock, as {@link #restart} builds, with Floci's Sqoop on, its steps'
+     * threads this fixture's, and its events not delivered.
+     */
+    EmrService withSqoop() {
+        EmulatorConfig config = config(false);
+        when(config.services().emr().sqoop().enabled()).thenReturn(true);
         return new EmrService(storage, config, new RegionResolver(REGION, ACCOUNT), publisher, clock,
                 mock(EmrService.Wakeups.class), runner, bootstrap, clusterStorage, releaseImages, this::handToThread,
                 iam, scaling);

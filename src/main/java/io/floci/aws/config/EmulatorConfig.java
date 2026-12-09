@@ -2566,6 +2566,9 @@ public interface EmulatorConfig {
         /** Apache Pig for a {@code docker} cluster's Pig steps, which no AWS image carries; off unless enabled. */
         EmrPigConfig pig();
 
+        /** Apache Sqoop for a {@code docker} cluster's Sqoop steps, which no AWS image carries; off unless enabled. */
+        EmrSqoopConfig sqoop();
+
         /** Trino on a {@code docker} cluster's primary node, which no AWS image carries; off unless enabled. */
         EmrTrinoConfig trino();
 
@@ -2628,6 +2631,38 @@ public interface EmulatorConfig {
          */
         @WithDefault("6845adb936a3c3bcc71451765953cae4103e410ba2f6c5a47cc9becade0a434a")
         String sha256();
+    }
+
+    interface EmrSqoopConfig {
+        /**
+         * When true, a {@code docker} cluster that runs YARN, whose {@code Applications} name Sqoop, of a release that
+         * has it ({@code emr-7.4.0} or earlier), has Apache Sqoop in the image its steps run in, downloaded from
+         * {@link #urls()} when Floci makes that image, and its Sqoop steps run it. Off by default, as the download is
+         * Apache's, not AWS's.
+         *
+         * Env var: FLOCI_SERVICES_EMR_SQOOP_ENABLED
+         */
+        @WithDefault("false")
+        boolean enabled();
+
+        /**
+         * Where Floci downloads Apache Sqoop's binary distribution from, the first that answers: Apache's archive,
+         * which keeps the releases of a retired project such as Sqoop.
+         *
+         * Env var: FLOCI_SERVICES_EMR_SQOOP_URLS
+         */
+        @WithDefault("https://archive.apache.org/dist/sqoop/1.4.7/sqoop-1.4.7.bin__hadoop-2.6.0.tar.gz")
+        List<String> urls();
+
+        /**
+         * The SHA-512 of the distribution {@link #urls()} name, which Apache signs but publishes only an MD5 of; one
+         * downloaded with another fails the step, and no image is made of it.
+         *
+         * Env var: FLOCI_SERVICES_EMR_SQOOP_SHA512
+         */
+        @WithDefault("b8330e5a1f8c84b406b9acc9834a53aeea6f8af30b7d4cc973788147796826640f4fbbf6c6da42f3cbd67f66f125c99"
+                + "71a131c4e6aa37e3011225bbf04638426")
+        String sha512();
     }
 
     interface EmrTrinoConfig {

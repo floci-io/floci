@@ -74,6 +74,7 @@ class EmrServiceContainerStepsTest {
     private static final String INSTALL = "s3://bucket/bootstrap/install.sh";
     private static final String PIG = "[{\"Name\": \"Hadoop\"}, {\"Name\": \"Pig\"}]";
     private static final String FLINK = "[{\"Name\": \"Hadoop\"}, {\"Name\": \"Flink\"}]";
+    private static final String SQOOP = "[{\"Name\": \"Hadoop\"}, {\"Name\": \"Sqoop\"}]";
     private static final String TRINO = "[{\"Name\": \"Trino\"}]";
     // A cluster's classifications that put its HBase's root folder in S3 (Release Guide, "HBase on Amazon S3").
     private static final String HBASE_ON_S3 = """
@@ -1469,6 +1470,110 @@ class EmrServiceContainerStepsTest {
         assertEquals(EmrServiceFixture.RecordingReleaseImages.IMAGE, job.imageTemplate());
         assertEquals("exectype = tez\nmapreduce.job.working.dir = /user/${user.name}\npig.exec.reducers.max = 8",
                 job.environment().get("FLOCI_PIG_PROPERTIES"));
+    }
+
+    @Test
+    void aSqoopStepWithFlocisSqoopRunsInTheReleasesImageWithSqoop() {
+        fixture.clusterStorage.ownNetwork = true;
+        EmrService withSqoop = fixture.withSqoop();
+        EmrStep sqoop = sparkStep("import", "CONTINUE");
+        List<String> args = List.of("sqoop", "import", "--connect", "jdbc:mariadb://db:3306/shop", "--table",
+                "orders", "--target-dir", "s3://bucket/orders");
+        sqoop.setArgs(args);
+        EmrCluster requested = cluster("sqoop", true, sqoop);
+        requested.setApplications(SQOOP);
+        requested.setReleaseLabel("emr-7.4.0");
+        withSqoop.runJobFlow(requested, REGION);
+
+        fixture.runStepThread();
+
+        assertEquals(List.of(true), fixture.releaseImages.sqoop);
+        SparkJobRunner.Job job = runner.jobs.get(0);
+        assertEquals(args, job.command());
+        assertEquals(EmrServiceFixture.RecordingReleaseImages.IMAGE, job.imageTemplate());
+    }
+
+    @Test
+    void aSqoopStepOnAClusterWithSqoopWithoutFlocisSqoopFailsWithoutRunning() {
+        fixture.clusterStorage.ownNetwork = true;
+        EmrStep sqoop = sparkStep("import", "CONTINUE");
+        sqoop.setArgs(List.of("sqoop", "import", "--connect", "jdbc:mariadb://db:3306/shop", "--table", "orders"));
+        EmrCluster requested = cluster("sqoop", true, sqoop);
+        requested.setApplications(SQOOP);
+        requested.setReleaseLabel("emr-6.15.0");
+        EmrCluster cluster = service.runJobFlow(requested, REGION);
+
+        fixture.runStepThread();
+
+        EmrStep failed = service.describeStep(cluster.getId(), cluster.getSteps().get(0).getId());
+        assertEquals("FAILED", failed.getState());
+        assertEquals(EmrSparkSteps.SQOOP_NOT_RUN, failed.getFailureMessage());
+        assertEquals(List.of(), runner.jobs);
+    }
+
+    @Test
+    void aReleaseWithoutSqoopGetsNoSqoopAndItsSqoopStepRunsAsEmrsWouldFindingNoSqoop() {
+        // "The last release to include Apache Sqoop was Amazon EMR Release 7.4."
+        fixture.clusterStorage.ownNetwork = true;
+        EmrService withSqoop = fixture.withSqoop();
+        EmrStep sqoop = sparkStep("import", "CONTINUE");
+        List<String> args = List.of("sqoop", "import", "--connect", "jdbc:mariadb://db:3306/shop", "--table",
+                "orders");
+        sqoop.setArgs(args);
+        EmrCluster requested = cluster("sqoop", true, sqoop);
+        requested.setApplications(SQOOP);
+        withSqoop.runJobFlow(requested, REGION);
+
+        fixture.runStepThread();
+
+        assertEquals(List.of(false), fixture.releaseImages.sqoop);
+        assertEquals(args, runner.jobs.get(0).command());
+    }
+
+    @Test
+    void aSqoopStepOnAClusterBootstrappedWhileFlocisSqoopWasOffFailsWithoutRunning() {
+        // Its bootstrap actions left an image made without Sqoop, which its steps keep running in.
+        EmrServiceFixture bootstrapping = EmrServiceFixture.docker(runner, bootstrap, null);
+        bootstrapping.clusterStorage.ownNetwork = true;
+        EmrCluster requested = bootstrapped(cluster("sqoop-off", true));
+        requested.setApplications(SQOOP);
+        requested.setReleaseLabel("emr-6.15.0");
+        EmrCluster cluster = bootstrapping.service.runJobFlow(requested, REGION);
+        bootstrapping.runStepThread();
+        EmrService withSqoop = bootstrapping.withSqoop();
+        EmrStep sqoop = sparkStep("import", "CONTINUE");
+        sqoop.setArgs(List.of("sqoop", "import", "--connect", "jdbc:mariadb://db:3306/shop", "--table", "orders"));
+
+        String stepId = withSqoop.addJobFlowSteps(cluster.getId(), List.of(sqoop)).get(0);
+        bootstrapping.runStepThread();
+
+        assertFalse(withSqoop.describeCluster(cluster.getId()).isBootstrapImageHasSqoop());
+        EmrStep failed = withSqoop.describeStep(cluster.getId(), stepId);
+        assertEquals("FAILED", failed.getState());
+        assertEquals(EmrSparkSteps.SQOOP_NOT_RUN, failed.getFailureMessage());
+        assertEquals(List.of(), runner.jobs);
+    }
+
+    @Test
+    void aSqoopStepOnAClusterBootstrappedWithFlocisSqoopRunsInTheImageItsBootstrapActionsLeft() {
+        EmrServiceFixture bootstrapping = EmrServiceFixture.docker(runner, bootstrap, null);
+        bootstrapping.clusterStorage.ownNetwork = true;
+        EmrService withSqoop = bootstrapping.withSqoop();
+        EmrStep sqoop = sparkStep("import", "CONTINUE");
+        List<String> args = List.of("sqoop", "import", "--connect", "jdbc:mariadb://db:3306/shop", "--table",
+                "orders");
+        sqoop.setArgs(args);
+        EmrCluster requested = bootstrapped(cluster("sqoop-on", true, sqoop));
+        requested.setApplications(SQOOP);
+        requested.setReleaseLabel("emr-6.15.0");
+        EmrCluster cluster = withSqoop.runJobFlow(requested, REGION);
+
+        bootstrapping.runStepThread();
+        bootstrapping.runStepThread();
+
+        assertTrue(withSqoop.describeCluster(cluster.getId()).isBootstrapImageHasSqoop());
+        assertEquals(List.of(true), bootstrapping.releaseImages.sqoop);
+        assertEquals(args, runner.jobs.get(0).command());
     }
 
     @Test

@@ -952,6 +952,30 @@ holding the driver and its executors, or a command or a script. The cluster itse
   such a cluster, `command-runner.jar pig ...` or a script's, gets the same. With `pig.enabled` off, a Pig step on a
   cluster whose `Applications` name Pig is `FAILED` without running ("Floci does not run this step: Pig is not in the
   image steps run in. floci.services.emr.pig.enabled adds Apache Pig to it.").
+* **Sqoop steps**: no AWS image carries Sqoop, so Floci adds Apache Sqoop to a cluster whose `Applications` name it only
+  with `sqoop.enabled` on (`FLOCI_SERVICES_EMR_SQOOP_ENABLED=true`), off by default, where the cluster runs YARN, which
+  Sqoop's MapReduce jobs run on, and its release has Sqoop: "The last release to include Apache Sqoop was Amazon EMR
+  Release 7.4", so a cluster of `emr-7.5.0` or later gets none, a release Floci does not list included. `emr-7.4.0` gets
+  it, as "Amazon EMR Release 7.4 includes but does not support Apache Sqoop", since "Apache Sqoop is not compatible with
+  Apache Hadoop 3.4 because of a known issue SQOOP-3485". Floci downloads Apache's binary distribution of Sqoop 1.4.7,
+  the version EMR ships, about 18 MB, to a temporary file, from the first of `sqoop.urls` that gives it whole with the
+  checksum `sqoop.sha512` names, Apache's archive by default, as Sqoop is a retired Apache project, and writes the 19 MB
+  Sqoop runs from into the cluster's image in `/usr/lib/sqoop`, where EMR keeps it, with a `/usr/bin/sqoop` that runs
+  it, leaving out the docs, the sources and the test data; a download fails as Pig's does (see **Pig steps**). Apache
+  publishes only an MD5 of that distribution, so the default SHA-512 is Floci's, of the file whose signature Apache's
+  keys for Sqoop check. Sqoop's `conf/sqoop-env.sh` is Floci's: it names the image's Hadoop, and puts on Sqoop's class
+  path the image's commons-lang 2.6, which Sqoop 1.4.7 needs and Hadoop 3 no longer carries, and its MariaDB
+  Connector/J, as "By default, Sqoop has a MariaDB and PostgreSQL driver installed"; the images have no PostgreSQL
+  driver. A `command-runner.jar` step running `sqoop`, by that name or as `/usr/bin/sqoop` or
+  `/usr/lib/sqoop/bin/sqoop`, then runs it, its MapReduce jobs on the cluster's YARN, so `sqoop import --connect
+  jdbc:mariadb://... --driver org.mariadb.jdbc.Driver --target-dir s3://...` reads a MariaDB or MySQL table into Floci's
+  S3. Another driver goes in `/usr/lib/sqoop/lib`, where EMR says to "install an alternate set of JDBC connectors for
+  Sqoop", its own PostgreSQL driver being one that "only works for PostgreSQL 8.4": a bootstrap action that copies one
+  there from Floci's S3 with `aws s3 cp` puts it in the image the steps run in, so `sqoop import --connect
+  jdbc:postgresql://...` reads a PostgreSQL table. With `sqoop.enabled` off, such a step on a cluster that installs
+  Sqoop is `FAILED` without running ("Floci does not run this step: Sqoop is not in the image steps run in.
+  floci.services.emr.sqoop.enabled adds Apache Sqoop to a cluster that runs YARN."). A cluster whose bootstrap actions
+  ran while Floci's Sqoop was off keeps the image they left, without Sqoop, so its Sqoop steps fail as above.
 * **Trino**: no AWS image carries Trino, so Floci runs it on a cluster whose `Applications` name it only with
   `trino.enabled` on (`FLOCI_SERVICES_EMR_TRINO_ENABLED=true`), off by default, as its image is the Trino project's,
   about 1 GB to pull. The cluster's primary node then runs Trino's coordinator, in a container of its own that shares
@@ -1707,6 +1731,9 @@ its `STARTING` event, has its events sent after the rest of that call's.
 | `FLOCI_SERVICES_EMR_PIG_ENABLED` | `false` | Add Apache Pig, downloaded once per release's image, to a `docker` cluster whose `Applications` name Pig, so its Pig steps run (see [Running steps](#running-steps)) |
 | `FLOCI_SERVICES_EMR_PIG_URLS` | `https://dlcdn.apache.org/pig/pig-0.18.0/pig-0.18.0.tar.gz,https://archive.apache.org/dist/pig/pig-0.18.0/pig-0.18.0.tar.gz` | Where Floci downloads Pig's binary distribution from, the first that answers; a mirror names its own |
 | `FLOCI_SERVICES_EMR_PIG_SHA256` | `6845adb936a3c3bcc71451765953cae4103e410ba2f6c5a47cc9becade0a434a`, `pig-0.18.0.tar.gz`'s | The SHA-256 the download must have; set it with another distribution |
+| `FLOCI_SERVICES_EMR_SQOOP_ENABLED` | `false` | Add Apache Sqoop, downloaded once per release's image, to a `docker` cluster that runs YARN, whose `Applications` name Sqoop, of a release up to `emr-7.4.0`, so its Sqoop steps run (see [Running steps](#running-steps)) |
+| `FLOCI_SERVICES_EMR_SQOOP_URLS` | `https://archive.apache.org/dist/sqoop/1.4.7/sqoop-1.4.7.bin__hadoop-2.6.0.tar.gz` | Where Floci downloads Sqoop's binary distribution from, the first that answers; a mirror names its own |
+| `FLOCI_SERVICES_EMR_SQOOP_SHA512` | `b8330e5a1f8c84b406b9acc9834a53aeea6f8af30b7d4cc973788147796826640f4fbbf6c6da42f3cbd67f66f125c9971a131c4e6aa37e3011225bbf04638426`, `sqoop-1.4.7.bin__hadoop-2.6.0.tar.gz`'s | The SHA-512 the download must have; set it with another distribution |
 | `FLOCI_SERVICES_EMR_TRINO_ENABLED` | `false` | Run Trino's coordinator on the primary node of a `docker` cluster whose `Applications` name Trino, and its workers on the core and task nodes, with `trino-cli` for its steps (see [Running steps](#running-steps)) |
 | `FLOCI_SERVICES_EMR_TRINO_IMAGE` | `trinodb/trino:%s` | The image Trino runs from, `%s` the Trino version of the cluster's release; one with no `%s` serves every release |
 | `FLOCI_SERVICES_EMR_TRINO_MEMORY_MB` | `2048` | The memory of Trino's coordinator's container, in MiB, 80% of which is its heap |
