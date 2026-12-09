@@ -478,6 +478,41 @@ class ElbV2ServiceTest {
         assertEquals("DuplicateLoadBalancerName", refusal.getErrorCode());
     }
 
+    @Test
+    void aRequestRepeatingTheSameSettingsGetsTheExistingLoadBalancer() {
+        LoadBalancer first = service.createLoadBalancerRequest(REGION, "replayed", "internal", "application",
+                "ipv4", ALB_SUBNETS, List.of("sg-1"), Map.of());
+        LoadBalancer again = service.createLoadBalancerRequest(REGION, "replayed", "internal", null, null,
+                ALB_SUBNETS.reversed(), List.of("sg-1"), Map.of());
+        assertEquals(first.getLoadBalancerArn(), again.getLoadBalancerArn());
+        assertEquals(1, service.describeLoadBalancers(REGION, null, List.of("replayed"), null, null).size());
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"scheme", "type", "ipAddressType", "subnets", "securityGroups"})
+    void aRequestChangingASettingOfAnExistingNameIsRefused(String changed) {
+        service.createLoadBalancerRequest(REGION, "replayed", "internal", "application", "ipv4", ALB_SUBNETS,
+                List.of("sg-1"), Map.of());
+        AwsException refusal = assertThrows(AwsException.class, () -> service.createLoadBalancerRequest(REGION,
+                "replayed",
+                "scheme".equals(changed) ? "internet-facing" : "internal",
+                "type".equals(changed) ? "network" : "application",
+                "ipAddressType".equals(changed) ? "dualstack" : "ipv4",
+                "subnets".equals(changed) ? List.of("subnet-a") : ALB_SUBNETS,
+                "securityGroups".equals(changed) ? List.of("sg-2") : List.of("sg-1"),
+                Map.of()));
+        assertEquals("DuplicateLoadBalancerName", refusal.getErrorCode());
+    }
+
+    @Test
+    void anInternalCreateStillReportsATakenName() {
+        service.createLoadBalancer(REGION, "taken", "internal", "application", "ipv4", ALB_SUBNETS, List.of(),
+                Map.of());
+        AwsException refusal = assertThrows(AwsException.class, () -> service.createLoadBalancer(REGION,
+                "taken", "internal", "application", "ipv4", ALB_SUBNETS, List.of(), Map.of()));
+        assertEquals("DuplicateLoadBalancerName", refusal.getErrorCode());
+    }
+
     @ParameterizedTest
     @ValueSource(strings = {"HTTP", "HTTPS", "TCP"})
     void createTargetGroupRejectsMissingPortBeforePublishing(String protocol) {
