@@ -1028,27 +1028,38 @@ def header_model(documentation: str, directive: list[str] | None = None) -> dict
 
 
 ENCODED = "<p>The tag-set for the thing. The tag-set must be encoded as URL Query parameters.</p>"
+SAID = "The tag-set must be encoded as URL Query parameters."
 APPLIED = ("<p>This value must be used in conjunction with the <code>x-amz-directive</code> if you choose "
            "<code>REPLACE</code> for the <code>x-amz-directive</code>.</p>")
 
 
 def test_a_header_member_documented_as_a_query_string_tag_set_is_read_from_its_header(corrections):
     header = {"member": "Tagging", "header": "x-amz-tagging", "encoding": "query"}
-    assert r.header_tag_members(header_model(ENCODED), "PutThing") == [header]
-    assert r.header_tag_members(header_model(ENCODED + APPLIED, ["COPY", "REPLACE"]), "PutThing") == [
+    assert r.header_tag_members(header_model(ENCODED), "PutThing", SAID) == [header]
+    assert r.header_tag_members(header_model(ENCODED + APPLIED, ["COPY", "REPLACE"]), "PutThing", SAID) == [
         {**header, "when": {"header": "x-amz-directive", "is": "REPLACE"}}]
     with pytest.raises(ValueError, match="applies Tagging only when x-amz-directive is REPLACE, which no header "
                                          "member of the request takes"):
-        r.header_tag_members(header_model(ENCODED + APPLIED, ["COPY"]), "PutThing")
+        r.header_tag_members(header_model(ENCODED + APPLIED, ["COPY"]), "PutThing", SAID)
     upstream = {"tagging": ["svc:TagThing"], "createAction": False, "requestTags": True,
                 "requestTagNames": TYPED_NAMES}
-    corrections.setattr(r, "HEADER_TAG_NAMESPACES", ("svc",))
+    corrections.setattr(r, "HEADER_TAG_NAMESPACES", {"svc": SAID})
     assert r.entry_for("svc:PutThing", upstream, {"svc": header_model(ENCODED)}) == {
         "tagging": ["svc:TagThing"], "requestTags": True, "requestTagNames": TYPED_NAMES, "tags": [header]}
-    corrections.setattr(r, "HEADER_TAG_NAMESPACES", ())
+    corrections.setattr(r, "HEADER_TAG_NAMESPACES", {})
     assert r.entry_for("svc:PutThing", upstream, {"svc": header_model(ENCODED)}) == {
         "tagging": ["svc:TagThing"], "requestTags": True, "requestTagNames": TYPED_NAMES, "notRead": r.NO_TAGS}
 
+
+
+def test_a_header_tag_set_is_read_in_the_words_its_namespace_documents_it_with():
+    # IoT's CreateTopicRule documents its `tags` header as a query string in other words than S3's, its `&` escaped.
+    iot = ("<p>Metadata which can be used to manage the topic rule.</p> <note> <p>For URI Request parameters use "
+           "format: ...key1=value1&amp;key2=value2...</p> </note>")
+    header = {"member": "Tagging", "header": "x-amz-tagging", "encoding": "query"}
+    assert r.header_tag_members(header_model(iot), "PutThing", r.HEADER_TAG_NAMESPACES["iot"]) == [header]
+    assert r.header_tag_members(header_model(iot), "PutThing", r.HEADER_TAG_NAMESPACES["s3"]) == []
+    assert r.header_tag_members(header_model(ENCODED), "PutThing", r.HEADER_TAG_NAMESPACES["iot"]) == []
 
 def test_s3_s_tag_set_is_a_bare_tag_name():
     assert not r.named_otherwise("TagSet[Tag]")
@@ -1056,7 +1067,7 @@ def test_s3_s_tag_set_is_a_bare_tag_name():
 
 
 def test_a_document_reads_a_header_and_typed_keys_only_where_their_namespace_is_granted(corrections):
-    corrections.setattr(r, "HEADER_TAG_NAMESPACES", ("svc",))
+    corrections.setattr(r, "HEADER_TAG_NAMESPACES", {"svc": SAID})
     corrections.setattr(r, "TYPED_REQUEST_TAG_NAMESPACES", ("svc",))
     document = good_document()
     document["operations"]["svc:F"] = {"tagging": ["svc:TagThing"], "requestTags": True,
@@ -1078,7 +1089,7 @@ def test_a_document_reads_a_header_and_typed_keys_only_where_their_namespace_is_
     document["operations"]["svc:F"]["tags"][0]["encoding"] = "json"
     assert any("no header holding a tag set" in p for p in r.validate(document))
     document["operations"]["svc:F"]["tags"][0]["encoding"] = "query"
-    corrections.setattr(r, "HEADER_TAG_NAMESPACES", ())
+    corrections.setattr(r, "HEADER_TAG_NAMESPACES", {})
     corrections.setattr(r, "TYPED_REQUEST_TAG_NAMESPACES", ())
     problems = r.validate(document)
     assert any("HEADER_TAG_NAMESPACES does not grant svc" in p for p in problems), problems

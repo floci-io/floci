@@ -3872,12 +3872,15 @@ As with passed roles, an operation Floci does not serve is in the table too.
   requests are read as any REST service's are. A REST service is read once Floci routes its requests by
   operation, as Inspector2 is; one it does not route yet is not read.
 - An S3 object's tags are its `x-amz-tagging` header, which botocore models as a string member in a header
-  documented "The tag-set must be encoded as URL Query parameters." The generator reads such a member as a tag
-  set for the namespaces it grants (`HEADER_TAG_NAMESPACES`, S3 alone), for `PutObject`, `CopyObject` and
-  `CreateMultipartUpload`. Floci reads the header, or where the request has none the query parameter of its name,
-  which an SDK presigner hoists it into, and parses it as the S3 handler does: a pair with no `=`, an empty key, a
-  key given twice or an undecodable escape is refused as `InvalidArgument`, and more than 10 tags as `BadRequest`,
-  before the policy is evaluated. `CopyObject`'s `Tagging` is documented "This value must be used in conjunction
+  documented "The tag-set must be encoded as URL Query parameters." IoT's `CreateTopicRule` sends a rule's `tags`
+  in the same header, documented "For URI Request parameters use format: ...key1=value1&key2=value2...". The
+  generator reads such a member as a tag set for the namespaces it grants, each in the words its own model uses
+  (`HEADER_TAG_NAMESPACES`: S3 for `PutObject`, `CopyObject` and `CreateMultipartUpload`, IoT for
+  `CreateTopicRule`). Floci reads the header, or where the request has none the query parameter of its name, which
+  an SDK presigner hoists it into, and parses it as the S3 and IoT handlers do: a pair with no `=`, an empty key, a
+  key given twice or an undecodable escape is refused as `InvalidArgument` before the policy is evaluated. How many
+  tags a request may send is each handler's own limit, checked once the request is authorized: S3 refuses more than
+  10 on an object as `BadRequest`, and IoT more than 50 on a resource as `InvalidRequestException`. `CopyObject`'s `Tagging` is documented "This value must be used in conjunction
   with the x-amz-tagging-directive if you choose REPLACE for the x-amz-tagging-directive", so its tags are read
   only under `x-amz-tagging-directive: REPLACE`, case aside (the table's `when`). The object's content is not
   read for them.

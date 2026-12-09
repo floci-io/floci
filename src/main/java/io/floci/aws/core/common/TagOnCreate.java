@@ -267,10 +267,13 @@ final class TagOnCreate {
 
     /**
      * The tags of a member in a header holding them as a query string, as S3's handler reads an object's
-     * {@code x-amz-tagging}: the header, or where the request has none, the query parameter of its name, which an
-     * SDK presigner hoists the header into, parsed as the handler parses it ({@link UrlEncodedTags#parse}). None for a
-     * member the service applies only when another header has a value it does not have, case aside: a CopyObject's
-     * {@code x-amz-tagging} under any {@code x-amz-tagging-directive} but {@code REPLACE}.
+     * {@code x-amz-tagging} and IoT's a topic rule's: the header, or where the request has none, the query parameter
+     * of its name, which an SDK presigner hoists the header into, parsed as the handlers parse it
+     * ({@link UrlEncodedTags#pairs}), each service's own limit on how many tags it takes left to its handler, which
+     * checks it once IAM has authorized the request, as a principal "can perform actions or operations on resources"
+     * only "once authorized" (IAM User Guide, "Understanding how IAM works"). None for a member the service applies
+     * only when another header has a value it does not have, case aside: a CopyObject's {@code x-amz-tagging} under
+     * any {@code x-amz-tagging-directive} but {@code REPLACE}.
      */
     private static List<TagSet> inHeader(TagOnCreateMembers.Member member, Function<String, String> header,
                                          Map<String, List<String>> query) {
@@ -278,7 +281,7 @@ final class TagOnCreate {
                 && !member.when().value().equalsIgnoreCase(header.apply(member.when().header()))) {
             return List.of();
         }
-        Map<String, String> tags = UrlEncodedTags.parse(
+        Map<String, String> tags = UrlEncodedTags.pairs(
                 UrlEncodedTags.headerOrQuery(header.apply(member.header()), query, member.header()));
         return tags.isEmpty() ? List.of() : List.of(new TagSet(null, tags));
     }
