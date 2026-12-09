@@ -1281,7 +1281,7 @@ public final class RequestResources {
             }
             for (String value : values(form, body, resource.find().getFirst())) {
                 foundOne(arns, resource.types().getFirst(), List.of(resource.find().getFirst().path()),
-                        List.of(value), formats, partition, region, account, accountId, stored);
+                        List.of(value), Map.of(), formats, partition, region, account, accountId, stored);
             }
             return;
         }
@@ -1300,21 +1300,25 @@ public final class RequestResources {
         if (account == null) {
             return;
         }
+        Map<String, String> filled = new HashMap<>();
+        resource.fill().forEach((variable, member) -> filled.put(variable,
+                names.get(resource.find().indexOf(member))));
         foundOne(arns, resource.types().getFirst(), resource.find().stream().map(RequestResourceMembers.Member::path)
-                .toList(), names, formats, partition, region, account, accountId, stored);
+                .toList(), names, filled, formats, partition, region, account, accountId, stored);
     }
 
     /**
      * The resource of the type {@code stored} finds by the values of the members in the account, or else its ARN with
-     * its id open.
+     * the variables {@code filled} gives filled (an access entry's cluster) and the others open.
      */
     private static void foundOne(Set<String> arns, String type, List<String> members, List<String> names,
-                                 Map<String, RequestResourceMembers.ArnFormat> formats, String partition,
-                                 String region, String account, String accountId, StoredResourceArns stored) {
+                                 Map<String, String> filled, Map<String, RequestResourceMembers.ArnFormat> formats,
+                                 String partition, String region, String account, String accountId,
+                                 StoredResourceArns stored) {
         Optional<String> found = stored == null ? Optional.empty()
                 : account.equals(accountId) ? stored.findByMembers(type, members, names, region)
                 : stored.findInAccount(type, names, account, region);
-        arns.add(found.orElseGet(() -> render(formats.get(type).format(), Map.of(), partition, region, account)));
+        arns.add(found.orElseGet(() -> render(formats.get(type).format(), filled, partition, region, account)));
     }
 
     /**

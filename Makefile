@@ -787,6 +787,10 @@ IAM_REQUEST_RESOURCES_PATHS := src/main/resources/aws/iam-request-resources.json
 	tools/aws/test_fetch_sqs_redrive_permissions.py \
 	tools/aws/sources/sqs-owner-accounts.json tools/aws/fetch_sqs_owner_accounts.py \
 	tools/aws/test_fetch_sqs_owner_accounts.py \
+	tools/aws/sources/eks-access-entry-principals.json tools/aws/fetch_eks_access_entry_principals.py \
+	tools/aws/test_fetch_eks_access_entry_principals.py \
+	tools/aws/sources/eks-condition-keys.json tools/aws/fetch_eks_conditions.py \
+	tools/aws/test_fetch_eks_conditions.py \
 	tools/aws/sources/secretsmanager-required-permissions.json tools/aws/fetch_secretsmanager_required_permissions.py \
 	tools/aws/test_fetch_secretsmanager_required_permissions.py \
 	tools/aws/sources/lambda-layer-permissions.json tools/aws/fetch_lambda_layer_permissions.py \

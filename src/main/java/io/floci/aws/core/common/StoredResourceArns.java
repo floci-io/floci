@@ -1,6 +1,7 @@
 package io.floci.aws.core.common;
 
 import java.nio.charset.StandardCharsets;
+import java.util.Collection;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -133,6 +134,20 @@ public interface StoredResourceArns {
      */
     default Optional<String> recorded(String arn, String member) {
         return Optional.empty();
+    }
+
+    /**
+     * As {@link #recorded}, for several members of one resource, each of which may hold a list of values (an EKS
+     * access entry's {@code kubernetesGroups}): each value the resource records in each member, in its order, by
+     * member, a member it records nothing in left out. A service reads the resource once for all of them, so the
+     * values are of one version of it; by default what {@link #recorded} gives each member.
+     */
+    default Map<String, List<String>> recordedValues(String arn, Collection<String> members) {
+        Map<String, List<String>> found = new LinkedHashMap<>();
+        for (String member : members) {
+            recorded(arn, member).ifPresent(value -> found.put(member, List.of(value)));
+        }
+        return found;
     }
 
     /**

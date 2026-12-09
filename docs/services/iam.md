@@ -2914,9 +2914,12 @@ and `CreateCluster` against the cluster its body names, from a measured entry qu
 guide's example policy for creating a cluster, as the Service Reference lists no resource type for it.
 A node group, add-on or Fargate profile, whose ARN ends in an id EKS minted, is checked against the ARN
 EKS holds it under, found by the names its path gives in the request's Region, or with its names open
-when EKS holds none; an access entry, Pod Identity association, identity provider config or capability
-is checked with the parts of its ARN the request does not give open, so a policy names it with a
-wildcard, such as `access-entry/<cluster>/*`. Listing or creating them, and the other routes under a
+when EKS holds none. An access entry is checked against the ARN EKS holds it under, found by its
+cluster and its principal's ARN, or as one of its cluster's entries, `access-entry/<cluster>/*`, when
+the cluster holds none for that principal, so a policy on the cluster's entries lets the request reach
+EKS, which answers that the entry is not found. A Pod Identity association, identity provider config
+or capability is checked with the parts of its ARN the request does not give open, so a policy names
+it with a wildcard, such as `podidentityassociation/<cluster>/*`. Listing or creating them, and the other routes under a
 cluster, are checked against the cluster. An EKS tagging request is checked against the ARN its
 `/tags/{resourceArn}` carries, and EKS tags the resource whose ARN is that whole ARN.
 
@@ -4825,11 +4828,21 @@ floci populates:
   [Service Authorization Reference](https://docs.aws.amazon.com/service-authorization/latest/reference/list_amazonelastickubernetesservice.html),
   gives each: "the principalArn present in the access entry requests", "the access entry type", "the Kubernetes
   username". It is read where the Service Reference lists the key on the action itself. `eks:accessScope` is not
-  read: the page names the `accessScope` structure, not which of its values the key holds. Nor is
-  `DisassociateAccessPolicy`'s `eks:policyArn`, which its request carries in its path. The keys the Service
-  Reference gives the access entry itself, its stored principal, type, groups and username on the operations
-  acting on one, are not read yet: those requests are checked on an access entry ARN whose identity and id are
-  left open, which names no one entry to read them from.
+  read: the page names the `accessScope` structure, not which of its values the key holds.
+  `DisassociateAccessPolicy` carries its `policyArn` in its path, and `eks:policyArn` is read from that label: the
+  generator reads a member of a request's path for the namespaces it grants (`PATH_MEMBER_NAMESPACES`, EKS alone).
+- `eks:accessEntryType`, `eks:clusterName`, `eks:kubernetesGroups`, `eks:principalArn` and `eks:username` on the
+  access entry itself: what the entry EKS holds records in the member the vendored rows above name for each key,
+  on every operation acting on one (`DescribeAccessEntry`, `UpdateAccessEntry`, `DeleteAccessEntry`,
+  `AssociateAccessPolicy`, `DisassociateAccessPolicy`, `ListAssociatedAccessPolicies`). Those requests name the
+  entry by its cluster and its principal's ARN, which the
+  [EKS User Guide](https://docs.aws.amazon.com/eks/latest/userguide/creating-access-entries.html) says names one
+  entry ("An IAM principal can't be included in more than one access entry."), so the entry is found as its
+  handler finds it and checked on its own ARN, or as one of its cluster's entries where the cluster holds none
+  for that principal. The guide's sentence and the API reference's description of
+  `principalArn` ("The ARN of the IAM principal for the access entry.") are vendored in
+  `tools/aws/sources/eks-access-entry-principals.json` by `tools/aws/fetch_eks_access_entry_principals.py`; the
+  request-resource table gives the access entry these keys as its `resourceKeys`.
 - `sts:RoleSessionName` and `sts:ExternalId`: the `RoleSessionName` and `ExternalId` an `AssumeRole` request
   passes, as given, for the caller's identity-based policies, permissions boundary, session policy and SCPs, as
   the role's trust policy reads them (see [STS](sts.md)); `sts:ExternalId` is absent when the request passes none.

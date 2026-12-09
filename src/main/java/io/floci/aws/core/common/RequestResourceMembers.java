@@ -263,9 +263,10 @@ final class RequestResourceMembers {
      * custom action type's owner, {@code Custom}). A create naming other
      * resources beside the one it makes marks that one {@code made}, where its tags go (a webhook, not the pipeline
      * it connects to). A type whose ARN is all an id its service mints is named instead by the members its service
-     * finds it by, {@code find}, each one value, in the order its service reads them, filling none of its variables
-     * and read no other way, in the caller's account (a scalable target by its service namespace, resource id and
-     * scalable dimension). A resource with an {@code endpoint} applies only to a request the service of that endpoint
+     * finds it by, {@code find}, each one value, in the order its service reads them, and read no other way, in the
+     * caller's account (a scalable target by its service namespace, resource id and scalable dimension); those
+     * members fill none of its variables but the ones its {@code fill} gives, each from one of them, which name the
+     * resource only where its service finds none (an EKS access entry's cluster, by its {@code clusterName}). A resource with an {@code endpoint} applies only to a request the service of that endpoint
      * prefix serves, where two APIs share the operation's name and nothing in a request tells them apart
      * (EventBridge's {@code events} and EventBridge V2's {@code eventsv2}); null for every request. A resource of one
      * of {@code types} may be named {@code through} a member naming, by each of its values, a resource of its
@@ -1300,7 +1301,8 @@ final class RequestResourceMembers {
         for (JsonNode member : resource.path("find")) {
             find.add(foundMember(operation, JsonNodes.asText(member, "")));
         }
-        if (resource.has("find") && (!resource.path("find").isArray() || find.isEmpty() || !fill.isEmpty()
+        if (resource.has("find") && (!resource.path("find").isArray() || find.isEmpty()
+                || !find.containsAll(fill.values())
                 || (find.size() > 1 && find.stream().anyMatch(Member::list))
                 || FOUND_ONLY.stream().anyMatch(resource::has))) {
             throw new IllegalStateException(RESOURCE_NAME + " finds a " + type + " for " + operation + " by "
