@@ -2,13 +2,13 @@ package io.floci.aws.services.dynamodb;
 
 import io.floci.aws.testing.RestAssuredJsonUtils;
 import io.quarkus.test.junit.QuarkusTest;
-import io.restassured.response.ValidatableResponse;
 import io.restassured.specification.RequestSpecification;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 
 import java.util.UUID;
 
+import static io.floci.aws.testing.DynamoDbRequests.ddb;
 import static io.restassured.RestAssured.given;
 import static org.hamcrest.Matchers.containsString;
 import static org.hamcrest.Matchers.equalTo;
@@ -358,39 +358,73 @@ class DynamoDbTableArnIntegrationTest {
         String tableName = tableName("consumed-cap");
         String tableArn = createTable(tableName);
 
-        send("PutItem", """
+        ddb("PutItem", """
                 {"TableName": "%s", "Item": {"pk": {"S": "user-1"}}, "ReturnConsumedCapacity": "TOTAL"}
                 """.formatted(tableArn))
+            .statusCode(200)
             .body("ConsumedCapacity.TableName", equalTo(tableArn));
-        send("GetItem", """
+        ddb("GetItem", """
                 {"TableName": "%s", "Key": {"pk": {"S": "user-1"}}, "ReturnConsumedCapacity": "INDEXES"}
                 """.formatted(tableName))
+            .statusCode(200)
             .body("ConsumedCapacity.TableName", equalTo(tableName));
-        send("Query", """
+        ddb("Query", """
                 {"TableName": "%s", "KeyConditionExpression": "pk = :p",
                  "ExpressionAttributeValues": {":p": {"S": "user-1"}}, "ReturnConsumedCapacity": "TOTAL"}
                 """.formatted(tableArn))
+            .statusCode(200)
             .body("ConsumedCapacity.TableName", equalTo(tableArn));
-        send("BatchWriteItem", """
+        ddb("BatchWriteItem", """
                 {"RequestItems": {"%s": [{"PutRequest": {"Item": {"pk": {"S": "user-2"}}}}]},
                  "ReturnConsumedCapacity": "TOTAL"}
                 """.formatted(tableArn))
+            .statusCode(200)
             .body("ConsumedCapacity[0].TableName", equalTo(tableArn));
-        send("BatchGetItem", """
+        ddb("BatchGetItem", """
                 {"RequestItems": {"%s": {"Keys": [{"pk": {"S": "user-2"}}]}}, "ReturnConsumedCapacity": "TOTAL"}
                 """.formatted(tableArn))
+            .statusCode(200)
             .body("ConsumedCapacity[0].TableName", equalTo(tableArn));
-        send("TransactWriteItems", """
+        ddb("TransactWriteItems", """
                 {"TransactItems": [{"Put": {"TableName": "%s", "Item": {"pk": {"S": "user-3"}}}},
                                    {"Put": {"TableName": "%s", "Item": {"pk": {"S": "user-4"}}}}],
                  "ReturnConsumedCapacity": "TOTAL"}
                 """.formatted(tableName, tableArn))
+            .statusCode(200)
             .body("ConsumedCapacity", hasSize(1))
             .body("ConsumedCapacity[0].TableName", equalTo(tableArn));
-        send("TransactGetItems", """
+        ddb("TransactGetItems", """
                 {"TransactItems": [{"Get": {"TableName": "%s", "Key": {"pk": {"S": "user-3"}}}}],
                  "ReturnConsumedCapacity": "TOTAL"}
                 """.formatted(tableName))
+            .statusCode(200)
+            .body("ConsumedCapacity[0].TableName", equalTo(tableName));
+    }
+
+    @Test
+    void consumedCapacityIgnoresTableArnsInUnknownMembers() {
+        String tableName = tableName("ignored-arn");
+        String tableArn = createTable(tableName);
+
+        ddb("TransactWriteItems", """
+                {"TransactItems": [{"Put": {"TableName": "%s", "Item": {"pk": {"S": "user-1"}}},
+                                    "Foo": {"TableName": "%s"}}],
+                 "ReturnConsumedCapacity": "TOTAL"}
+                """.formatted(tableName, tableArn.replace(":table/", ":nottable/")))
+            .statusCode(200)
+            .body("ConsumedCapacity[0].TableName", equalTo(tableName));
+        ddb("TransactGetItems", """
+                {"TransactItems": [{"Get": {"TableName": "%s", "Key": {"pk": {"S": "user-1"}}},
+                                    "Foo": {"TableName": "%s"}}],
+                 "ReturnConsumedCapacity": "TOTAL"}
+                """.formatted(tableName, tableArn))
+            .statusCode(200)
+            .body("ConsumedCapacity[0].TableName", equalTo(tableName));
+        ddb("ExecuteTransaction", """
+                {"TransactStatements": [{"Statement": "INSERT INTO \\"%s\\" VALUE {'pk': 'user-2'}"}],
+                 "TransactItems": [{"Put": {"TableName": "%s"}}], "ReturnConsumedCapacity": "TOTAL"}
+                """.formatted(tableName, tableArn))
+            .statusCode(200)
             .body("ConsumedCapacity[0].TableName", equalTo(tableName));
     }
 
@@ -512,17 +546,6 @@ class DynamoDbTableArnIntegrationTest {
             .extract()
             .jsonPath()
             .getString("StreamDescriptionSummary.StreamARN");
-    }
-
-    private static ValidatableResponse send(String operation, String body) {
-        return given()
-            .header("X-Amz-Target", "DynamoDB_20120810." + operation)
-            .contentType(DYNAMODB_CONTENT_TYPE)
-            .body(body)
-        .when()
-            .post("/")
-        .then()
-            .statusCode(200);
     }
 
     private static String tableName(String prefix) {
