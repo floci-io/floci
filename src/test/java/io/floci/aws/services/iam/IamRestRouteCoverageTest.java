@@ -138,9 +138,7 @@ class IamRestRouteCoverageTest {
         List<DynamicTest> tests = new ArrayList<>();
         for (String model : routedModels(document)) {
             String scope = models.path(model).path("credentialScope").asString();
-            Iterator<Map.Entry<String, JsonNode>> operations = models.path(model).path("operations").properties().iterator();
-            while (operations.hasNext()) {
-                Map.Entry<String, JsonNode> operation = operations.next();
+            for (Map.Entry<String, JsonNode> operation : operationsOf(models.path(model))) {
                 String method = operation.getValue().path("method").asString();
                 List<Route> routes = new ArrayList<>(List.of(new Route(scope, model, operation.getKey(), method,
                         operation.getValue().path("requestUri").asString(), operation.getValue().path("requires"))));
@@ -176,12 +174,10 @@ class IamRestRouteCoverageTest {
         List<DynamicTest> tests = new ArrayList<>();
         for (String model : routedModels(document)) {
             String scope = models.path(model).path("credentialScope").asString();
-            Iterator<Map.Entry<String, JsonNode>> operations = models.path(model).path("operations").properties().iterator();
-            while (operations.hasNext()) {
-                Map.Entry<String, JsonNode> operation = operations.next();
+            for (Map.Entry<String, JsonNode> operation : operationsOf(models.path(model))) {
                 Route route = new Route(scope, model, operation.getKey(), operation.getValue().path("method").asString(),
                         operation.getValue().path("requestUri").asString(), operation.getValue().path("requires"));
-                tests.add(DynamicTest.dynamicTest(model + " " + operation.getKey(), () -> {
+                tests.add(DynamicTest.dynamicTest(route.toString(), () -> {
                     ContainerRequestContext request = route.request();
                     MultivaluedMap<String, String> query = request.getUriInfo().getQueryParameters();
                     String matched = IamRestRoutes.vendored().match(scope, route.method(),
@@ -200,6 +196,17 @@ class IamRestRouteCoverageTest {
         return tests.stream();
     }
 
+    /**
+     * The routes of a model's operations: its latest API version's, then each older one's an SDK built on it still
+     * sends ({@code olderVersions}), Lambda's 2014-11-11 AddEventSource on
+     * {@code POST /2014-11-13/event-source-mappings/}.
+     */
+    private static List<Map.Entry<String, JsonNode>> operationsOf(JsonNode model) {
+        List<Map.Entry<String, JsonNode>> operations = new ArrayList<>(model.path("operations").properties());
+        model.path("olderVersions").forEach(older -> operations.addAll(older.path("operations").properties()));
+        return operations;
+    }
+
     /** The models of every credential scope the vendored routes read. */
     private static List<String> routedModels(JsonNode document) {
         return document.path("models").propertyStream().map(Map.Entry::getKey).toList();
@@ -211,10 +218,14 @@ class IamRestRouteCoverageTest {
         Iterator<Map.Entry<String, JsonNode>> all = models.properties().iterator();
         while (all.hasNext()) {
             Map.Entry<String, JsonNode> model = all.next();
-            JsonNode route = model.getValue().path("operations").path(operation);
-            if (scope.equals(model.getValue().path("credentialScope").asString()) && !route.isMissingNode()) {
-                routes.add(new Route(scope, model.getKey(), operation, route.path("method").asString(),
-                        route.path("requestUri").asString(), route.path("requires")));
+            if (!scope.equals(model.getValue().path("credentialScope").asString())) {
+                continue;
+            }
+            for (Map.Entry<String, JsonNode> route : operationsOf(model.getValue())) {
+                if (route.getKey().equals(operation)) {
+                    routes.add(new Route(scope, model.getKey(), operation, route.getValue().path("method").asString(),
+                            route.getValue().path("requestUri").asString(), route.getValue().path("requires")));
+                }
             }
         }
         return routes;

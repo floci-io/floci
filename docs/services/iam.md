@@ -2791,11 +2791,17 @@ EventBridge V2's requests are read beside EventBridge's, each checked on the res
 it names (an EventBridge V2 `PutEvents` on the bus its `EventBusArn` names). Every row of the table names
 the APIs it is read for (`apis`), each a protocol botocore gives a client of the operation with its API
 version, and a request is read for the rows of its own API: a Query request's by the `Version` it names,
-a REST request's by the version of the model whose route it matched. So clients that share an operation
-and an endpoint are told apart by the request itself, never by a member a caller adds: an SES v2
-`SendEmail` is not read for SES v1's `SourceArn`, nor an Elastic Load Balancing v2 request for a classic
-one's members. A request whose API neither gives, a JSON or CBOR request among them, is read for every
-row, as one no row names is. A
+a REST request's by the API version whose route it matched, its model's latest or an older one
+botocore still ships (CloudFront's routes under `/2014-05-31/`, Lambda's under `/2014-11-13/`). So
+clients that share an operation and an endpoint are told apart by the request itself, never by a
+member a caller adds: an SES v2 `SendEmail` is not read for SES v1's `SourceArn`, nor an Elastic Load
+Balancing v2 request for a classic one's members. A request whose API neither gives, a JSON or CBOR
+request among them, is read for every row, as one no row names is. Floci serves a request of every
+API version of a client by the handler of its latest, which reads what the latest reads whatever
+version the request names, so an older version's own rows are read only for an operation no newer
+version has: an EC2 `DeleteKeyPair` declaring `2014-09-01` is read as the latest reads it, the
+handler deleting the key its `KeyPairId` names whatever the version, and an EventBridge 2014-02-03
+`DeleteRule` as the latest reads one naming no event bus. A
 state machine's version or alias
 (`stateMachine:<name>:<qualifier>`) is checked on the state machine's ARN, as Step Functions
 authorizes it, so a grant or a deny on `stateMachine:<name>` covers its versions and aliases, and
@@ -2967,7 +2973,8 @@ and the database its `DatabaseInput.Name` names, and its tags on that database; 
 its `Name` names, "the workflow being run".
 
 A route no rule maps is the operation whose route it matches in botocore's model of its service,
-vendored in `src/main/resources/aws/rest-routes.json` (`make aws-data-sync` regenerates it): of the
+vendored in `src/main/resources/aws/rest-routes.json` (`make aws-data-sync` regenerates it), in every API
+version botocore ships of it, since an SDK built on an older one still sends its routes: of the
 routes it matches, the most specific, segment by segment from the left a literal before a label and a
 label before a greedy one, then the route naming more of the query. It is checked as that operation's
 action, the way a request naming its operation is, when Floci checks it on the resources AWS does:
@@ -3478,11 +3485,13 @@ adding one is, since the Service Reference lists `iam:PassRole` for both.
 Every other operation the Service Reference lists with `iam:PassRole`, in the services Floci serves
 over the JSON and Query protocols and Smithy RPC v2 CBOR and in the REST services whose routes are
 authorized as operations, is checked from a table generated from the Service Reference and
-botocore's models, `src/main/resources/aws/iam-passed-roles.json`. A request member names a role
-when its name ends in `Role`, `RoleArn` or `RoleName` (or a plural, or one of those followed by
-`Update` or `Override`) and it holds a string, or a list or map of them; it is read from a JSON or
-CBOR body, from Query form parameters, in either list form, or from a REST-XML body by the elements
-botocore names, and its role is passed to the service the Service Reference names. In a JSON body a
+botocore's models, every API version botocore ships of each (Lambda's 2014-11-11 `AddEventSource`
+passes the invocation role its `Role` names), `src/main/resources/aws/iam-passed-roles.json`. A
+request member names a role when its name ends in `Role`, `RoleArn` or `RoleName` (or a plural, or
+one of those followed by `Update` or `Override`) and it holds a string, or a list or map of them; it
+is read from a JSON or CBOR body, from Query form parameters, in either list form, or from a REST-XML
+body by the elements botocore names, and its role is passed to the service the Service Reference
+names. In a JSON body a
 member is also read through a list or map whose values are lists or maps, as an AppConfig extension's
 `Actions` maps each action point to a list of actions, each passing the role its `RoleArn` names. A JSON number or
 Boolean in such a member is read as the text a handler reads it as, so `"JobFlowRole":123456` names

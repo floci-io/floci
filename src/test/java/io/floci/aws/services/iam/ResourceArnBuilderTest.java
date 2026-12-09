@@ -2392,6 +2392,10 @@ class ResourceArnBuilderTest {
     private List<String> lambda(ResourceArnBuilder from, String method, String sent, String operation) {
         when(ctx.getMethod()).thenReturn(method);
         request(sent);
+        // Claimed as a REST request, as every one reaching the filter is: its route gives the API version it is read
+        // for, never an older one's reading of the same member.
+        contextProperties.put(AwsProtocolClaimFilter.CLAIM_PROPERTY, new ProtocolClaim(WireProtocol.REST, null, null,
+                null));
         return from.buildResources("lambda", "lambda:" + operation, ctx, "us-east-1", ACCOUNT, "aws");
     }
 

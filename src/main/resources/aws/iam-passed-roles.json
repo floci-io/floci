@@ -1345,7 +1345,9 @@
       {"member": "ApplicationUpdate.ReferenceDataSourceUpdates[].S3ReferenceDataSourceUpdate.ReferenceRoleARNUpdate", "passedTo": "kinesisanalytics"},
       {"member": "ServiceExecutionRoleUpdate", "passedTo": "kinesisanalytics"}
     ]},
-    "lambda:AddEventSource": {"passedTo": ["lambda"], "notRead": "botocore's model has no such operation"},
+    "lambda:AddEventSource": {"passedTo": ["lambda"], "roles": [
+      {"member": "Role", "passedTo": "lambda"}
+    ]},
     "lambda:CreateCapacityProvider": {"passedTo": ["lambda"], "roles": [
       {"member": "PermissionsConfig.CapacityProviderOperatorRoleArn", "passedTo": "lambda"}
     ]},

@@ -16,7 +16,9 @@ cannot:
 
 - botocore's model of each SDK client the reference lists the operation for (Apache-2.0,
   https://github.com/boto/botocore, the pinned release), which gives the request's members but
-  not which of them AWS checks. A namespace is also read from every other client that signs its
+  not which of them AWS checks: every API version botocore ships of the client, an older one's
+  operations being what an SDK built on it still sends (Lambda's 2014-11-11 AddEventSource names the
+  invocation role its `Role` passes). A namespace is also read from every other client that signs its
   requests as one of those does, by botocore's `signingName` or, where a model gives none, its
   `endpointPrefix`, and models an operation of the same name as one of the namespace's role-passing
   operations: the same service's API under another SDK client, whose request is checked as the same
@@ -112,7 +114,7 @@ import fetch_member_roles
 import fetch_observabilityadmin_roles
 from regen_iam_authorized_actions import fetch_references
 from regen_partitions import resolve_botocore_data
-from regen_query_services import latest_model_dir, load_model
+from regen_query_services import client_of, load_model, versioned_models
 from regen_rest_routes import scopes as rest_scopes
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
@@ -175,8 +177,6 @@ NO_ROLE_MEMBER = "no member of the request names a role"
 # passes none of, one whose access a condition key controls, or one for a service the reference does not pass its roles
 # to.
 PASSES_NONE = "no role its request names is one it passes"
-# For an operation no botocore release models, as a legacy one the SDKs dropped.
-NO_SUCH_OPERATION = "botocore's model has no such operation"
 # For an operation the reference lists that no model of the pinned botocore has, one AWS has shipped since the
 # pin. It lasts until a bump brings the operation in, when entry_for reads the role its request names.
 NOT_IN_BOTOCORE = "the pinned botocore does not have the operation yet, so its request cannot be read"
@@ -197,7 +197,6 @@ NOT_READ = {
     "config:PutRemediationConfigurations": RUNBOOK_PARAMETER,
     "ecs:CreateDaemon": "the roles are the daemon task definition's, which only a lookup finds",
     "ecs:UpdateDaemon": "the roles are the daemon task definition's, which only a lookup finds",
-    "lambda:AddEventSource": NO_SUCH_OPERATION,
     "logs:CreateImportTask": "the reference passes the role to cloudtrail or logs and nothing says which",
     "ssm:StartAutomationExecution": RUNBOOK_PARAMETER,
     "ssm:StartChangeRequestExecution": RUNBOOK_PARAMETER,
@@ -580,9 +579,9 @@ def preview_services(namespace: str) -> frozenset[str]:
 def vendored_role_names(namespace: str, client: str) -> frozenset[str]:
     """The member names the namespace's vendored role source says take a role in the SDK client's requests, where the
     rule's names do not reach: API Gateway's `credentials`, "To specify an IAM Role for API Gateway to assume, use
-    the role's Amazon Resource Name (ARN)"."""
+    the role's Amazon Resource Name (ARN)". An older API version (`<client>@<apiVersion>`) is its client's."""
     return frozenset(entry["member"] for entry in _role_document(namespace).get("roleMembers", ())
-                     if entry["model"] == client)
+                     if entry["model"] == client_of(client))
 
 
 def vendored_named_roles(namespace: str, model: dict, operation: str) -> dict[tuple[str, str], tuple[str, ...]]:
@@ -718,10 +717,10 @@ def patch_role_members(namespace: str, client: str, model: dict, operation: str,
     vendored role source says a patch operation names the property it changes by its path ("the path for this
     property is /name"): `patchOperations[path=/credentials].value` for UpdateIntegration, whose Integration's
     credentials name a role. A top-level member of the operation's output shape names a role by the rule's names or
-    the vendored ones."""
+    the vendored ones. An older API version (`<client>@<apiVersion>`) is its client's."""
     patch = _role_document(namespace).get("patchPath")
     spec = model["operations"].get(operation)
-    if patch is None or patch["model"] != client or spec is None or "output" not in spec:
+    if patch is None or patch["model"] != client_of(client) or spec is None or "output" not in spec:
         return {}
     request = model["shapes"][spec["input"]["shape"]]["members"]
     operations = request.get("patchOperations")
@@ -743,7 +742,8 @@ def document_members(namespace: str, client: str, model: dict, operation: str) -
     """The members of the operation's request the namespace's vendored role source says hold an OpenAPI definition,
     each with where the definition names a role: the extensions an Operation object or a security scheme carries,
     each with its property naming one, and the extension standing for the ANY method's Operation object. A member
-    that is the request's payload is the request's whole body (`payload`)."""
+    that is the request's payload is the request's whole body (`payload`). An older API version
+    (`<client>@<apiVersion>`) is its client's."""
     document = _role_document(namespace)
     spec = model["operations"].get(operation)
     if spec is None or "input" not in spec:
@@ -751,7 +751,7 @@ def document_members(namespace: str, client: str, model: dict, operation: str) -
     request = model["shapes"][spec["input"]["shape"]]
     found = {}
     for entry in document.get("documents", ()):
-        if entry["model"] != client or entry["operation"] != operation:
+        if entry["model"] != client_of(client) or entry["operation"] != operation:
             continue
         members = [(name, member) for name, member in request.get("members", {}).items()
                    if member.get("locationName", name) == entry["member"] or name == entry["member"]]
@@ -1173,8 +1173,20 @@ def passed_elsewhere(operation: str, path: str, passed_to: list[str], models: di
 
 
 def load_models(data: Path, clients: set[str]) -> dict[str, dict]:
-    return {client: load_model(latest_model_dir(data, client))
-            for client in sorted(clients) if (data / client).is_dir()}
+    """Every API version botocore ships of each client (`versioned_models`): its latest under the client's name, each
+    older one under `<client>@<apiVersion>`, whose operations an SDK built on it still sends."""
+    return {key: model for client in sorted(clients) if (data / client).is_dir()
+            for key, model in versioned_models(data, client).items()}
+
+
+def rest_operations(data: Path, scopes: dict[str, str], namespaces) -> dict[str, set[str]]:
+    """The operation names of each botocore model whose REST routes Floci reads, by the namespace `scopes` gives it
+    (`regen_rest_routes.scopes`), of those it gives one of the namespaces: every API version's of it (`load_models`)."""
+    found: dict[str, set[str]] = {}
+    for key, model in load_models(data, {client for client, namespace in scopes.items()
+                                         if namespace in namespaces}).items():
+        found.setdefault(client_of(key), set()).update(model["operations"])
+    return found
 
 
 def signing_name(model: dict) -> str | None:

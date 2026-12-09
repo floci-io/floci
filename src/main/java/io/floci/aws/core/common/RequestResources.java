@@ -732,11 +732,12 @@ public final class RequestResources {
             return Map.of();
         }
         IamActionRegistry.RouteMembers route = IamActionRegistry.routeMembers(operation, ctx);
-        return locatedMembers(table, operation, route.model(), route.located());
+        return locatedMembers(table, operation, route.modelKey(), route.located());
     }
 
     /**
-     * The members the table locates for a request of the operation whose route is the {@code model}'s: those every
+     * The members the table locates for a request of the operation whose route is the {@code model}'s, the key the
+     * table gives the API version of the route under ({@code <model>@<apiVersion>} for an older one): those every
      * client locates alike, those it locates apart for that model ({@code locatedApart}: S3 Control's CreateBucket
      * carries its {@code Bucket} as {@code {name}}, S3's as {@code {Bucket}}), and those a generated alternative route
      * locates ({@code alternatives}), {@code body} for one its body carries there.

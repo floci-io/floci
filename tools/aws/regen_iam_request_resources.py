@@ -393,10 +393,11 @@ from regen_iam_passed_roles import (
     load_models,
     namespace_of,
     namespace_problems,
+    rest_operations,
 )
 from regen_partitions import load_model as load_json_file
 from regen_partitions import resolve_botocore_data
-from regen_query_services import latest_model_dir
+from regen_query_services import VERSION_MARK, client_of, latest_model_dir
 from regen_rest_routes import MODELS as REST_CLIENTS
 from regen_rest_routes import scopes as rest_scopes
 
@@ -884,6 +885,7 @@ BODY_LOCATIONS = (None, "")
 LOCATED_RE = re.compile(r"^(\{[A-Za-z0-9_-]+\}|\?[A-Za-z0-9_.-]+)$")
 
 
+@functools.lru_cache(maxsize=1 << 18)
 def stem(name: str) -> str:
     """The name lowercased, without what is not a letter or digit, and without a trailing `Arn`,
     `Name`, `Id`, `Identifier`, `Config`, `Input`, `List` or plural, twice over (`TargetGroupArns` is `targetgroup`,
@@ -1102,8 +1104,10 @@ def resource_keys(documents: list[dict], data: Path, namespaces: dict[str, list[
             continue
         key_types = {key["Name"]: key.get("Types", []) for key in document.get("ConditionKeys", [])}
         shapes = {}
-        for model in load_models(data, set(namespaces[namespace])).values():
-            shapes.update(model["shapes"])
+        for key, model in load_models(data, set(namespaces[namespace])).items():
+            # A resource's keys are what its service holds for it now, which its client's latest API version gives.
+            if key == client_of(key):
+                shapes.update(model["shapes"])
         formats = {resource["Name"]: resource["ARNFormats"][0] for resource in document.get("Resources", [])
                    if resource.get("ARNFormats")}
         by_shape_name = {_shape_name(kind).lower(): kind for kind in formats}
@@ -1517,6 +1521,27 @@ def narrower_formats(formats: dict[str, dict[str, str]], path_formats: dict[str,
 def _protocols(model: dict) -> set[str]:
     metadata = model["metadata"]
     return set(metadata.get("protocols") or [metadata.get("protocol")])
+
+
+def told_apart(models: dict[str, dict], operation: str) -> dict[str, dict]:
+    """The models, by `load_models`' key, a request of the operation is read by: an older API version of a client only
+    where no newer version of the client has the operation. Floci serves a request of every version by the handler
+    of the client's latest, which reads what the newest version having the operation reads, whatever version the
+    request names: an EC2 `DeleteKeyPair` declaring 2014-09-01 still deletes the key its `KeyPairId` names, and an
+    EventBridge 2014-02-03 `DeleteRule` is read as the latest reads one naming no event bus. An operation only older
+    versions have (Lambda's 2014-11-11 `AddEventSource`) is read as the newest of them reads it."""
+    kept = set()
+    taken: set[str] = set()
+    for key in sorted(models, key=lambda key: (client_of(key), key != client_of(key),
+                                              [-int(part) for part in key.partition(VERSION_MARK)[2].split("-")
+                                               if part])):
+        has = operation in models[key].get("operations", {})
+        if has and client_of(key) in taken:
+            continue
+        if has:
+            taken.add(client_of(key))
+        kept.add(key)
+    return {key: model for key, model in models.items() if key in kept}
 
 
 def with_absent_arn(resources: list[dict], formats: dict[str, str], optional: set[str]) -> list[dict]:
@@ -2352,8 +2377,9 @@ def located_members(models: dict[str, dict], operation: str) -> tuple[dict[str, 
     A member every client of the operation locates alike is in the first map; one its clients locate apart, or some
     locate and another's read body carries, is in the second, under each client locating it, whose vendored route tells
     a request's client (`locatedApart`: S3's CreateBucket carries its `Bucket` as `{Bucket}`, S3 Control's as
-    `{name}`); a request of another client is read from its body. One located apart by a client whose routes are not
-    vendored is refused, as no request would say where it is."""
+    `{name}`), an older API version of a client under `<client>@<apiVersion>`; a request of another client is read
+    from its body. One located apart by a client whose routes are not vendored is refused, as no
+    request would say where it is."""
     per_client: dict[str, dict[str, str]] = {}
     in_body: dict[str, set[str]] = {}
     for client, model in sorted(models.items()):
@@ -2379,7 +2405,7 @@ def located_members(models: dict[str, dict], operation: str) -> tuple[dict[str, 
         if len(set(places.values())) == 1 and not in_body.get(name):
             shared[name] = next(iter(places.values()))
             continue
-        unrouted = sorted(client for client in places if client not in REST_CLIENTS)
+        unrouted = sorted(client for client in places if client_of(client) not in REST_CLIENTS)
         if unrouted:
             raise ValueError(f"{operation}'s {name} is located apart by {', '.join(sorted(places))}, and "
                              f"{', '.join(unrouted)} has no vendored routes to tell its requests apart")
@@ -3053,6 +3079,7 @@ def _kinds(resource: dict) -> list[str]:
     return [kind for kind in named if isinstance(kind, str)]
 
 
+@functools.lru_cache(maxsize=1 << 18)
 def kind_of(name: str) -> str:
     """Whether a name ends as a name, an id, or an identifier (which is either), a URL, or none of them."""
     lower = name.lower()
@@ -4385,7 +4412,7 @@ def routed_resources(namespace: str, operations: dict[str, dict], formats: dict[
             if spec is None or "http" not in spec:
                 continue
             method = spec["http"]["method"].upper()
-            action = actions["byModel"].get(namespace, {}).get(client, {}).get(name) or (
+            action = actions["byModel"].get(namespace, {}).get(client_of(client), {}).get(name) or (
                 f"{namespace}:{method}" if name in actions["byMethod"].get(namespace, set()) else upstream["action"])
             routed = method in verbs and action == f"{namespace}:{method}"
             by_method.add(routed)
@@ -5635,11 +5662,46 @@ def with_apis(resources: list[dict], apis: list[str]) -> list[dict]:
 
 def with_read_apis(entry: dict, operation: str, models: dict[str, dict]) -> dict:
     """The entry, each of its rows naming the APIs it is read for: one only some clients read was given theirs
-    (`by_client`), and every other row is read for every API of the clients whose model has the operation, or of the
+    (`by_client`), and every other row is read for every API of the clients whose model has the operation and each
+    member path the row reads (API Gateway v1's `restApiId` rows are its own, v2's `ApiId` rows v2's), or of the
     namespace's clients where none does."""
     name = operation.split(":", 1)[1]
     clients = sorted(client for client, model in models.items() if name in model["operations"]) or sorted(models)
-    return {**entry, "resources": with_apis(entry["resources"], apis_of(models, clients))}
+    return {**entry, "resources": [
+        with_apis([resource], apis_of(models, [client for client in clients
+                                               if has_members(models[client], name, resource)] or clients))[0]
+        for resource in entry["resources"]]}
+
+
+def _row_paths(resource: dict) -> set[str]:
+    """The member paths a row reads its resource from: its ARN's, each variable's, and those it finds it by."""
+    return ({resource["arn"]} if "arn" in resource else set()) | set(resource.get("fill", {}).values()) \
+        | set(resource.get("find", []))
+
+
+def has_members(model: dict, operation: str, resource: dict) -> bool:
+    """Whether the model's input of the operation has each member path the row reads its resource from: its ARN's, a
+    variable's, or one it finds the resource by (`find`), step by step through lists (`[]`) and maps (`{}`)."""
+    paths = _row_paths(resource)
+    spec = model["operations"].get(operation, {})
+    if not paths:
+        return True
+    return "input" in spec and all(_has_path(model, spec["input"]["shape"], path) for path in paths)
+
+
+def _has_path(model: dict, shape_name: str, path: str) -> bool:
+    shape = model["shapes"][shape_name]
+    for step in path.split("."):
+        match = re.fullmatch(r"(?P<name>[A-Za-z0-9_]+)(?P<into>(?:\[]|\{})*)", step)
+        if match is None or shape.get("type") != "structure" or match["name"] not in shape.get("members", {}):
+            return False
+        shape = model["shapes"][shape["members"][match["name"]]["shape"]]
+        for into in re.findall(r"\[]|\{}", match["into"]):
+            kind, inner = ("list", "member") if into == "[]" else ("map", "value")
+            if shape.get("type") != kind:
+                return False
+            shape = model["shapes"][shape[inner]["shape"]]
+    return True
 
 
 def narrowed(resources: list[dict], words: set[str], model: dict, operation: str,
@@ -6012,18 +6074,42 @@ def found_keys(models: dict[str, dict], formats: dict[str, str]) -> dict[str, li
     members of the documenting request each part names, in the request's order."""
     found: dict[str, list[str]] = {}
     for model in models.values():
-        for operation, spec in model["operations"].items():
-            text = re.sub(r"\s+", " ", re.sub(r"<[^>]+>", "", spec.get("documentation") or ""))
-            match = UNIQUE_KEY_RE.search(text)
-            if not match or "input" not in spec:
-                continue
-            kinds = [kind for kind in formats if stem(kind) == stem(match.group("things"))]
-            request = list(model["shapes"][spec["input"]["shape"]].get("members", {}))
-            parts = [re.sub(r"[^a-z0-9]", "", part.lower())
-                     for part in re.split(r",\s*(?:and\s+)?|\s+and\s+", match.group("parts")) if part.strip()]
-            key = [member for member in request if any(member.lower().endswith(part) for part in parts)]
-            if len(kinds) == 1 and len(key) == len(parts):
-                found[kinds[0]] = key
+        found.update({kind: list(key) for kind, key in _found_keys(model, formats).items()})
+    return found
+
+
+def per_model(read):
+    """`read(model, formats)`, a reading of one model alone, kept for the models read last: a namespace's operations
+    read the same models in turn (EC2's eight API versions for each of its operations). A model is held while its
+    reading is, so its `id` names no other."""
+    held: dict[tuple, tuple[dict, object]] = {}
+
+    @functools.wraps(read)
+    def cached(model: dict, formats: dict[str, str]):
+        key = (id(model), tuple(sorted(formats.items())))
+        if key not in held:
+            held[key] = (model, read(model, formats))
+            while len(held) > 64:
+                del held[next(iter(held))]
+        return held[key][1]
+    return cached
+
+
+@per_model
+def _found_keys(model: dict, formats: dict[str, str]) -> dict[str, list[str]]:
+    found: dict[str, list[str]] = {}
+    for operation, spec in model["operations"].items():
+        text = re.sub(r"\s+", " ", re.sub(r"<[^>]+>", "", spec.get("documentation") or ""))
+        match = UNIQUE_KEY_RE.search(text)
+        if not match or "input" not in spec:
+            continue
+        kinds = [kind for kind in formats if stem(kind) == stem(match.group("things"))]
+        request = list(model["shapes"][spec["input"]["shape"]].get("members", {}))
+        parts = [re.sub(r"[^a-z0-9]", "", part.lower())
+                 for part in re.split(r",\s*(?:and\s+)?|\s+and\s+", match.group("parts")) if part.strip()]
+        key = [member for member in request if any(member.lower().endswith(part) for part in parts)]
+        if len(kinds) == 1 and len(key) == len(parts):
+            found[kinds[0]] = key
     return found
 
 
@@ -6051,34 +6137,42 @@ def through_members(models: dict[str, dict], formats: dict[str, str]) -> dict[st
     named after those types. A Data API session's `SessionData` holds its `SessionId` beside the `ClusterIdentifier`
     or `WorkgroupName` of the cluster or the serverless workgroup it runs on, so a request naming a session alone
     reaches that one."""
-    stems = {stem(kind): kind for kind in formats}
     found: dict[str, set[str]] = {}
     for model in models.values():
-        for shape_name, shape in model["shapes"].items():
-            fields = shape.get("members", {}) if shape.get("type") == "structure" else {}
-            for member in fields:
-                thing = stem(member)
-                if not member.endswith("Id") or not thing or not shape_name.lower().startswith(thing) \
-                        or any(related(thing, known) for known in stems):
-                    continue
-                # A field named after a type, or after the end of one's name: a MicroVM's `imageArn` beside its
-                # `microvmId` names the `microvmImage` it runs.
-                kinds = {kind for field in fields if field != member and stem(field)
-                         for known, kind in stems.items() if related(stem(field), known)}
-                if kinds:
-                    found.setdefault(member, set()).update(kinds)
-            source = fields.get("SourceArn")
-            if source is not None:
-                head, of = doc_head(_lead(source.get("documentation")))
-                if of and re.search(r"(?:arn|amazon resource name \(arn\))$", head):
-                    kinds = {kind for kind in formats for phrase in re.split(r",| or ", of)
-                             if doc_names("the name of the " + phrase.strip(), kind, formats)}
-                    for member in fields:
-                        if kinds and kind_of(member) == "identifier" and stem(member) == stem(shape_name):
-                            found.setdefault(member, set()).update(kinds)
+        for member, kinds in _through_members(model, formats).items():
+            found.setdefault(member, set()).update(kinds)
     for member, kinds in documented_through(models, formats).items():
         found.setdefault(member, set()).update(kinds)
     return {member: sorted(kinds) for member, kinds in sorted(found.items())}
+
+
+@per_model
+def _through_members(model: dict, formats: dict[str, str]) -> dict[str, set[str]]:
+    stems = {stem(kind): kind for kind in formats}
+    found: dict[str, set[str]] = {}
+    for shape_name, shape in model["shapes"].items():
+        fields = shape.get("members", {}) if shape.get("type") == "structure" else {}
+        for member in fields:
+            thing = stem(member)
+            if not member.endswith("Id") or not thing or not shape_name.lower().startswith(thing) \
+                    or any(related(thing, known) for known in stems):
+                continue
+            # A field named after a type, or after the end of one's name: a MicroVM's `imageArn` beside its
+            # `microvmId` names the `microvmImage` it runs.
+            kinds = {kind for field in fields if field != member and stem(field)
+                     for known, kind in stems.items() if related(stem(field), known)}
+            if kinds:
+                found.setdefault(member, set()).update(kinds)
+        source = fields.get("SourceArn")
+        if source is not None:
+            head, of = doc_head(_lead(source.get("documentation")))
+            if of and re.search(r"(?:arn|amazon resource name \(arn\))$", head):
+                kinds = {kind for kind in formats for phrase in re.split(r",| or ", of)
+                         if doc_names("the name of the " + phrase.strip(), kind, formats)}
+                for member in fields:
+                    if kinds and kind_of(member) == "identifier" and stem(member) == stem(shape_name):
+                        found.setdefault(member, set()).update(kinds)
+    return found
 
 
 def documented_through(models: dict[str, dict], formats: dict[str, str]) -> dict[str, set[str]]:
@@ -6088,26 +6182,27 @@ def documented_through(models: dict[str, dict], formats: dict[str, str]) -> dict
     `CallbackId`."""
     found: dict[str, set[str]] = {}
     for model in models.values():
-        for spec in model["operations"].values():
-            if "input" not in spec:
-                continue
-            documented = DOC_THING_IN_RE.search(_lead(spec.get("documentation")))
-            kinds = [kind for kind in formats if documented and kind.lower() == documented.group("phrase")]
-            if len(kinds) != 1:
-                continue
-            thing = re.sub(r"[^a-z0-9]", "", documented.group("thing"))
-            for member in model["shapes"][spec["input"]["shape"]].get("members", {}):
-                if kind_of(member) in ("id", "identifier") and stem(member) and thing.startswith(stem(member)) \
-                        and not any(related(stem(member), stem(kind)) for kind in formats):
-                    found.setdefault(member, set()).add(kinds[0])
+        for member, kinds in _documented_through(model, formats).items():
+            found.setdefault(member, set()).update(kinds)
     return found
 
 
-def rest_operations(data: Path) -> dict[str, set[str]]:
-    """The operation names of each botocore model whose REST routes Floci reads under a namespace the file reads."""
-    return {client: set(model["operations"])
-            for client, model in load_models(data, {client for client, namespace in rest_scopes(data).items()
-                                                    if namespace in NAMESPACES}).items()}
+@per_model
+def _documented_through(model: dict, formats: dict[str, str]) -> dict[str, set[str]]:
+    found: dict[str, set[str]] = {}
+    for spec in model["operations"].values():
+        if "input" not in spec:
+            continue
+        documented = DOC_THING_IN_RE.search(_lead(spec.get("documentation")))
+        kinds = [kind for kind in formats if documented and kind.lower() == documented.group("phrase")]
+        if len(kinds) != 1:
+            continue
+        thing = re.sub(r"[^a-z0-9]", "", documented.group("thing"))
+        for member in model["shapes"][spec["input"]["shape"]].get("members", {}):
+            if kind_of(member) in ("id", "identifier") and stem(member) and thing.startswith(stem(member)) \
+                    and not any(related(stem(member), stem(kind)) for kind in formats):
+                found.setdefault(member, set()).add(kinds[0])
+    return found
 
 
 def with_rest_operations(upstream: dict[str, dict], documents: list[dict], given: dict[str, set[str]],
@@ -6144,7 +6239,9 @@ def with_rest_operations(upstream: dict[str, dict], documents: list[dict], given
 
 
 def build(documents: list[dict], provenance: str, data: Path, botocore: str) -> dict:
-    upstream = with_rest_operations(checked_actions(documents), documents, rest_operations(data), rest_scopes(data))
+    scopes = rest_scopes(data)
+    upstream = with_rest_operations(checked_actions(documents), documents, rest_operations(data, scopes, NAMESPACES),
+                                    scopes)
     covered = {operation: value for operation, value in upstream.items() if reads(operation)}
     _check_overrides(covered)
     read_namespaces = set(NAMESPACES)
@@ -6171,7 +6268,7 @@ def build(documents: list[dict], provenance: str, data: Path, botocore: str) -> 
                                                   load_examples(data, set(namespaces[namespace])))
                 for namespace in ID_TARGETS if namespace in namespaces}
     for operation, value in sorted(covered.items()):
-        models = load_models(data, set(namespaces[namespace_of(operation)]))
+        models = told_apart(load_models(data, set(namespaces[namespace_of(operation)])), operation.split(":", 1)[1])
         if namespace_of(operation) in permission_actions:
             value = {**value, "actions": permission_actions[namespace_of(operation)],
                      "authorized": sorted(authorized.get(operation, set()))}
@@ -6625,7 +6722,8 @@ def validate(document: dict) -> list[str]:
                             f"its query")
         apart = entry.get("locatedApart", {})
         if not isinstance(apart, dict) or not apart and "locatedApart" in entry or not all(
-                client in REST_CLIENTS and isinstance(found, dict) and found and all(
+                client_of(client) in REST_CLIENTS and re.fullmatch(r"[a-z0-9][a-z0-9-]*(@\d{4}-\d{2}-\d{2})?", client)
+                and isinstance(found, dict) and found and all(
                     isinstance(member, str) and PATH_RE.match(member) and isinstance(where, str)
                     and LOCATED_RE.match(where) for member, where in found.items())
                 for client, found in apart.items()):
@@ -6899,7 +6997,7 @@ def derive(document: dict, data: Path) -> list[str]:
                 for namespace in ID_TARGETS if namespace in document["namespaces"]}
     for operation, entry in document["operations"].items():
         namespace = namespace_of(operation)
-        models = load_models(data, set(document["namespaces"][namespace]))
+        models = told_apart(load_models(data, set(document["namespaces"][namespace])), operation.split(":", 1)[1])
         expected = with_read_apis(entry_for(
             operation, {"action": entry["action"], "types": entry["types"],
                         **({"actions": entry["actions"]} if "actions" in entry else {})},

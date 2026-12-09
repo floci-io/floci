@@ -100,6 +100,86 @@ def test_each_operation_is_rendered_on_a_line_of_its_own():
     assert '        "GetObject": {"method": "GET", "requestUri": "/{Bucket}/{Key+}"},' in text.splitlines()
 
 
+def test_an_older_api_version_keeps_its_own_routes_beside_the_latest():
+    doc = r.build({
+        "lambda": model("rest-json", "2015-03-31", GetFunction=("GET", "/2015-03-31/functions/{FunctionName}")),
+        "lambda@2014-11-11": model("rest-json", "2014-11-11",
+                                   AddEventSource=("POST", "/2014-11-13/event-source-mappings/"),
+                                   GetFunction=("GET", "/2014-11-13/functions/{FunctionName}")),
+    }, "botocore test")
+
+    assert list(doc["models"]) == ["lambda"]
+    assert doc["models"]["lambda"] == {
+        "credentialScope": "svc",
+        "apiVersion": "2015-03-31",
+        "operations": {"GetFunction": {"method": "GET", "requestUri": "/2015-03-31/functions/{FunctionName}"}},
+        "olderVersions": {"2014-11-11": {"operations": {
+            "AddEventSource": {"method": "POST", "requestUri": "/2014-11-13/event-source-mappings/"},
+            "GetFunction": {"method": "GET", "requestUri": "/2014-11-13/functions/{FunctionName}"},
+        }}},
+    }
+    text = r.render(doc)
+    assert json.loads(text) == doc
+    assert ('            "AddEventSource": {"method": "POST", "requestUri": "/2014-11-13/event-source-mappings/"},'
+            in text.splitlines())
+
+
+def test_an_older_route_a_newer_version_gives_the_same_operation_alike_is_left_to_the_newer():
+    # A request on a route two versions give one operation alike is told apart by nothing, so it is the newer one's.
+    doc = r.build({
+        "svc": model("rest-json", "2019-01-25", ListThings=("GET", "/things"), GetThing=("GET", "/things/{Name}")),
+        "svc@2018-10-01": model("rest-json", "2018-10-01", ListThings=("GET", "/things"),
+                                GetThing=("GET", "/v1/things/{Id}")),
+        "svc@2017-01-01": model("rest-json", "2017-01-01", GetThing=("GET", "/v1/things/{ThingId}")),
+    }, "botocore test")
+    assert doc["models"]["svc"]["olderVersions"] == {
+        "2018-10-01": {"operations": {"GetThing": {"method": "GET", "requestUri": "/v1/things/{Id}"}}}}
+
+
+def test_an_older_route_requiring_other_members_than_the_newer_ones_is_kept():
+    # A request carrying the query parameter only the older version requires is told apart by it.
+    latest = model("rest-json", "2019-01-25", ListThings=("GET", "/things"))
+    older = shaped(model("rest-json", "2018-10-01", ListThings=("GET", "/things")), "ListThings",
+                   {"Kind": ("querystring", "kind")})
+    doc = r.build({"svc": latest, "svc@2018-10-01": older}, "botocore test")
+    assert doc["models"]["svc"]["olderVersions"]["2018-10-01"]["operations"] == {
+        "ListThings": {"method": "GET", "requestUri": "/things"}}
+
+
+def test_an_operation_the_latest_signs_for_another_service_is_left_out_of_its_older_versions():
+    # botocore ships endpoint rules for the latest version alone, so its signing holds for every version.
+    latest = model("rest-json", "2019-01-25", ListThings=("GET", "/things"), WriteThing=("POST", "/write"))
+    older = model("rest-json", "2018-10-01", ListThings=("GET", "/v1/things"), WriteThing=("POST", "/v1/write"))
+    doc = r.build({"svc": latest, "svc@2018-10-01": older}, "botocore test",
+                  elsewhere={"svc": {"WriteThing": "other"}})
+    assert list(doc["models"]["svc"]["operations"]) == ["ListThings"]
+    assert list(doc["models"]["svc"]["olderVersions"]["2018-10-01"]["operations"]) == ["ListThings"]
+
+
+def test_an_older_api_version_signed_for_another_scope_or_taking_anothers_route_is_refused():
+    with pytest.raises(SystemExit):
+        r.build({"lambda": model("rest-json", "2015-03-31", GetFunction=("GET", "/functions/{FunctionName}")),
+                 "lambda@2014-11-11": signed(model("rest-json", "2014-11-11", GetFunction=(
+                     "GET", "/functions/{FunctionName}")), "lambda-old")}, "botocore test")
+    # A request an SDK of either API version sends on the route is one two operations' routes take alike.
+    with pytest.raises(SystemExit):
+        r.build({"lambda": model("rest-json", "2015-03-31", GetFunction=("GET", "/functions/{FunctionName}")),
+                 "lambda@2014-11-11": model("rest-json", "2014-11-11", GetEventSource=(
+                     "GET", "/functions/{UUID}"))}, "botocore test")
+
+
+def test_every_api_version_of_a_model_is_loaded(tmp_path, monkeypatch):
+    monkeypatch.setattr(r, "MODELS", ("lambda",))
+    for version in ("2014-11-11", "2015-03-31"):
+        directory = tmp_path / "lambda" / version
+        directory.mkdir(parents=True)
+        with gzip.open(directory / "service-2.json.gz", "wt", encoding="utf-8") as f:
+            json.dump(model("rest-json", version, Ping=("GET", f"/{version}/ping")), f)
+
+    assert {key: found["metadata"]["apiVersion"] for key, found in r.load_models(tmp_path).items()} == {
+        "lambda": "2015-03-31", "lambda@2014-11-11": "2014-11-11"}
+
+
 def test_a_model_that_is_not_rest_is_refused():
     with pytest.raises(SystemExit):
         r.build({"s3": model("json", "2006-03-01", GetObject=("POST", "/"))}, "botocore test")

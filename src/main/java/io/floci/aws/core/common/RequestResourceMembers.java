@@ -69,8 +69,8 @@ final class RequestResourceMembers {
     private static final Pattern LOCATED_MEMBER = Pattern.compile("[A-Za-z][A-Za-z0-9_]*");
     /** A path label may hold a hyphen, as API Gateway v2's {@code /v2/tags/{resource-arn}} does. */
     private static final Pattern LOCATION = Pattern.compile("\\{[A-Za-z0-9_-]+}|\\?[A-Za-z0-9_.-]+");
-    // A botocore client, as the vendored routes name its model.
-    private static final Pattern CLIENT = Pattern.compile("[a-z0-9][a-z0-9-]*");
+    // A botocore client, as the vendored routes name its model, an older API version of it as <client>@<apiVersion>.
+    private static final Pattern CLIENT = Pattern.compile("[a-z0-9][a-z0-9-]*(?:@[0-9]{4}-[0-9]{2}-[0-9]{2})?");
     // A member of a request's body at any depth: Delete.Objects[].Key.
     private static final Pattern BODY_PATH = Pattern.compile(
             "[A-Za-z][A-Za-z0-9_]*(\\[])?(\\.[A-Za-z][A-Za-z0-9_]*(\\[])?)*");

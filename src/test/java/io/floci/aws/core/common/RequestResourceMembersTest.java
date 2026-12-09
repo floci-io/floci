@@ -1234,12 +1234,13 @@ class RequestResourceMembersTest {
         String formats = "\"arnFormats\":{\"a\":{\"thing\":\"arn:${Partition}:a:::${ThingName}\"}}";
         String operation = "{\"resources\":[{\"type\":\"thing\",\"fill\":{\"ThingName\":\"Bucket\"}}],"
                 + "\"located\":{\"Marker\":\"?marker\"},"
-                + "\"locatedApart\":{\"one\":{\"Bucket\":\"{Bucket}\"},\"two\":{\"Bucket\":\"{name}\"}},"
+                + "\"locatedApart\":{\"one\":{\"Bucket\":\"{Bucket}\"},\"two\":{\"Bucket\":\"{name}\"},"
+                + "\"two@2014-11-11\":{\"Bucket\":\"?bucket\"}},"
                 + "\"unread\":[\"Delete.Objects[].Key\"]}";
         RequestResourceMembers.Table table = parse("{\"namespaces\":{\"a\":[]}," + formats
                 + ",\"operations\":{\"a:Op\":" + operation + "}}");
-        assertEquals(Map.of("one", Map.of("Bucket", "{Bucket}"), "two", Map.of("Bucket", "{name}")),
-                table.locatedApart().get("a:Op"));
+        assertEquals(Map.of("one", Map.of("Bucket", "{Bucket}"), "two", Map.of("Bucket", "{name}"),
+                "two@2014-11-11", Map.of("Bucket", "?bucket")), table.locatedApart().get("a:Op"));
         assertEquals(Set.of("a:Op"), table.unread());
         // An unread operation is one the table does not read: RequestResources.of names nothing from it.
         assertFalse(RequestResources.readable(table, "a:Op"));
@@ -1251,6 +1252,9 @@ class RequestResourceMembersTest {
                 RequestResources.locatedMembers(table, "a:Op", "one", Map.of()));
         assertEquals(Map.of("Marker", "?marker", "Bucket", "{name}"),
                 RequestResources.locatedMembers(table, "a:Op", "two", Map.of()));
+        // A request on a route of an older API version of a client reads what that version locates apart.
+        assertEquals(Map.of("Marker", "?marker", "Bucket", "?bucket"),
+                RequestResources.locatedMembers(table, "a:Op", "two@2014-11-11", Map.of()));
         // A request no route of the operation matched, or one of a client locating nothing apart, reads only what every
         // client locates alike.
         assertEquals(Map.of("Marker", "?marker"), RequestResources.locatedMembers(table, "a:Op", null, Map.of()));
@@ -1259,6 +1263,7 @@ class RequestResourceMembersTest {
         assertEquals(Map.of("Bucket", "{name}"),
                 RequestResources.locatedMembers(table, "a:Op", "two", Map.of("Marker", "body")));
         for (String bad : List.of("\"locatedApart\":{\"One\":{\"Bucket\":\"{Bucket}\"}}",
+                "\"locatedApart\":{\"one@latest\":{\"Bucket\":\"{Bucket}\"}}",
                 "\"locatedApart\":{\"one\":{\"Bucket\":\"Bucket\"}}", "\"locatedApart\":{\"one\":{}}",
                 "\"locatedApart\":{}", "\"locatedApart\":[]", "\"locatedApart\":\"one\"",
                 "\"locatedApart\":{\"one\":\"{Bucket}\"}", "\"locatedApart\":{\"one\":[\"{Bucket}\"]}",
@@ -1331,6 +1336,41 @@ class RequestResourceMembersTest {
                 .thenReturn(new ProtocolClaim(WireProtocol.AWS_QUERY, ses, "SendEmail", null));
         assertEquals(Set.of(a, b), Set.copyOf(RequestResources.of("ses:SendEmail", other, "aws", "us-east-1",
                 "000000000000")));
+    }
+
+    /**
+     * Floci's EC2 handler deletes the key a {@code DeleteKeyPair}'s {@code KeyPairId} names whatever {@code Version} it
+     * declares, so a request declaring 2014-09-01, whose model has only {@code KeyName}, is read as the latest's.
+     */
+    @Test
+    void anOlderEc2VersionIsReadAsTheLatestReadsTheKeyItsHandlerDeletes() {
+        List<List<String>> read = new ArrayList<>();
+        for (String version : List.of("2016-11-15", "2014-09-01")) {
+            ContainerRequestContext request = form("Action=DeleteKeyPair&Version=" + version
+                    + "&KeyName=allowed&KeyPairId=key-0123456789abcdef0");
+            when(request.getProperty(AwsProtocolClaimFilter.CLAIM_PROPERTY))
+                    .thenReturn(new ProtocolClaim(WireProtocol.AWS_QUERY, null, "DeleteKeyPair", null));
+            read.add(RequestResources.of("ec2:DeleteKeyPair", request, "aws", "us-east-1", "000000000000"));
+        }
+        assertEquals(read.get(0), read.get(1));
+        assertFalse(read.get(1).contains("arn:aws:ec2:us-east-1:000000000000:key-pair/allowed"));
+    }
+
+    /**
+     * Floci's EC2 handler launches from the template a {@code RunInstances} names whatever {@code Version} it declares,
+     * so a request declaring 2014-09-01, whose model has no {@code LaunchTemplate}, is still checked on it.
+     */
+    @Test
+    void anOlderEc2VersionIsCheckedOnTheLaunchTemplateTheHandlerLaunchesFrom() {
+        String template = "arn:aws:ec2:us-east-1:000000000000:launch-template/lt-0123456789abcdef0";
+        for (String version : List.of("2016-11-15", "2014-09-01")) {
+            ContainerRequestContext request = form("Action=RunInstances&Version=" + version
+                    + "&MinCount=1&MaxCount=1&LaunchTemplate.LaunchTemplateId=lt-0123456789abcdef0");
+            when(request.getProperty(AwsProtocolClaimFilter.CLAIM_PROPERTY))
+                    .thenReturn(new ProtocolClaim(WireProtocol.AWS_QUERY, null, "RunInstances", null));
+            assertTrue(RequestResources.of("ec2:RunInstances", request, "aws", "us-east-1", "000000000000")
+                    .contains(template), version);
+        }
     }
 
     static ContainerRequestContext servedBy(ContainerRequestContext request, String endpoint) {
