@@ -950,7 +950,7 @@ Logo in the emulator READMEs and on floci.io, plus a mention in release notes.
 
 Name in the emulator READMEs, a sponsor badge on GitHub, and our sincere thanks.
 
-[AutoScout24](https://www.autoscout24.com) · [Nexxion AI](https://nexxion.ai/)
+[AutoScout24](https://www.autoscout24.com) · [Nexxion AI](https://nexxion.ai/) · [Rod Jenkins](https://github.com/scriptmonkey) · [RangeWX](https://rangewx.com) · [Kris Monsen](https://github.com/N35N0M)
 
 Every sponsor, including the Friends of the Flock who support Floci outside these
 tiers, is listed in [THANKS.md](https://github.com/floci-io/.github/blob/main/THANKS.md).
