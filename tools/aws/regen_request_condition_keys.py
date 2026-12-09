@@ -209,7 +209,12 @@ DYNAMODB_CONDITION_KEYS = REPO_ROOT / "src/main/resources/aws/dynamodb-condition
 
 # The locations a request carries a member outside its body and query string in, which the request condition reader
 # does not read.
-OUTSIDE_THE_BODY = {"uri", "header", "headers"}
+OUTSIDE_THE_BODY = {"header", "headers"}
+# The namespaces whose requests' members in the URI's path, at its top level, are read where a key names them, from the
+# label of the route the request matches (`carried_member` spells one `/` and its label): EKS's DisassociateAccessPolicy
+# carries its `policyArn`, which the Service Authorization Reference gives `eks:policyArn` as, in its path. Granted for
+# each namespace whose path members a key is read from; another's are not read.
+PATH_MEMBER_NAMESPACES = ("eks",)
 
 
 def url(namespace: str) -> str:
@@ -282,8 +287,10 @@ def named_member(action: str, key: str, models: dict[str, dict]) -> tuple[str, s
     """Where the action's request names a key by the key's own name: the SDK client and the path of the one member, at
     any depth, named as the key is after its namespace, letter case aside, that the request carries as a value or a
     list of values where the reader reads it (`_named_readable`), in one protocol. None when no member is, or several
-    are, as in the requests of an operation served without credentials, which no identity-based policy is checked on."""
+    are, as in the requests of an operation served without credentials, which no identity-based policy is checked on.
+    A member in the URI's path is read only for a namespace `PATH_MEMBER_NAMESPACES` grants."""
     local = key.split(":", 1)[1].lower()
+    path_labels = key.split(":", 1)[0] in PATH_MEMBER_NAMESPACES
     found: dict[str, set[str]] = {}
     clients: dict[str, str] = {}
     for client, model in sorted(models.items()):
@@ -293,7 +300,7 @@ def named_member(action: str, key: str, models: dict[str, dict]) -> tuple[str, s
         shape = operation["input"]["shape"]
         names = {name for name in _member_names(model, shape) if name.lower() == local}
         for path in member_paths(model, shape, names) if names else []:
-            if _named_readable(model, shape, path):
+            if _named_readable(model, shape, path, path_labels):
                 found.setdefault(path, set()).add(model["metadata"]["protocol"])
                 clients.setdefault(path, client)
     if len(found) != 1 or len(next(iter(found.values()))) != 1:
@@ -317,7 +324,7 @@ def _member_names(model: dict, shape: str, seen: frozenset[str] = frozenset()) -
     return names
 
 
-def _named_readable(model: dict, shape: str, path: str) -> bool:
+def _named_readable(model: dict, shape: str, path: str, path_labels: bool = False) -> bool:
     """Whether the request reader reads the member at `path`: a value or a list of values the request carries in its
     body, or at the top level of its query string; in a flat form only at the top level, a list as its numbered values
     (`flat_list_carried`). A member the request names as its whole body (`payload`) is no value of it: its own members
@@ -326,9 +333,13 @@ def _named_readable(model: dict, shape: str, path: str) -> bool:
     first, _, rest = path.partition(".")
     protocol = model["metadata"]["protocol"]
     if spec.get("payload") == first:
-        return bool(rest) and _named_readable(model, spec["members"][first]["shape"], rest)
-    if spec["members"][first].get("location") in OUTSIDE_THE_BODY or (protocol in FLAT_PROTOCOLS and "." in path):
+        return bool(rest) and _named_readable(model, spec["members"][first]["shape"], rest, path_labels)
+    if spec["members"][first].get("location") in OUTSIDE_THE_BODY or (protocol in FLAT_PROTOCOLS and "." in path) \
+            or spec["members"][first].get("location") == "uri" and (not path_labels or "." in path):
         return False
+    if spec["members"][first].get("location") == "uri":
+        # Read from the route's label by its own name, which no body spelling bears on.
+        return _scalar_or_list(model, shape, path)
     if not _scalar_or_list(model, shape, path) or (protocol != "rest-xml" and not _sent_as_named(model, shape, path,
                                                                                                   protocol)):
         return False
@@ -350,7 +361,7 @@ def named_carried(model: dict, shape: str, path: str) -> tuple[str, str]:
     if rest and model["shapes"][shape].get("payload") == first:
         return named_carried(model, model["shapes"][shape]["members"][first]["shape"], rest)
     carried, member = carried_member(model, shape, path, protocol == "rest-xml")
-    if model["shapes"][member].get("type") != "list" or carried.startswith("?"):
+    if model["shapes"][member].get("type") != "list" or carried.startswith(("?", "/")):
         return carried, member
     if protocol in FLAT_PROTOCOLS:
         return flat_list_carried(model, shape, path, protocol)
@@ -448,7 +459,8 @@ def _located(namespace: str, model: dict | None, actions: dict[str, list[str]]):
             if vendored and "." not in name and not document:
                 # A request carrying the member a vendored page names outside its body, or as a structure, which
                 # the page does not say which value of holds the key, carries no value read here.
-                paths = [path for path in paths if _in_the_body(model, operation["input"]["shape"], path)
+                paths = [path for path in paths if _in_the_body(model, operation["input"]["shape"], path,
+                                                                 namespace in PATH_MEMBER_NAMESPACES)
                          and _scalar_or_list(model, operation["input"]["shape"], path)]
                 if not paths:
                     continue
@@ -487,9 +499,11 @@ def _formatted(action: str, key: str, template: str, model: dict, protocol: str)
     yield action, key, FORMAT_PLACE_RE.sub(carried, template), None
 
 
-def _in_the_body(model: dict, shape: str, path: str) -> bool:
-    """Whether the request carries the member at `path` in its body, not in its URI, query string or headers."""
-    return model["shapes"][shape]["members"][path.split(".", 1)[0]].get("location") not in OUTSIDE_THE_BODY
+def _in_the_body(model: dict, shape: str, path: str, path_labels: bool) -> bool:
+    """Whether the request carries the member at `path` where the reader reads it: in its body, its query string, or,
+    where `path_labels` (`PATH_MEMBER_NAMESPACES`), at the top level of its URI's path; not in its headers."""
+    location = model["shapes"][shape]["members"][path.split(".", 1)[0]].get("location")
+    return location not in OUTSIDE_THE_BODY and (location != "uri" or path_labels and "." not in path)
 
 
 def _scalar_or_list(model: dict, shape: str, path: str) -> bool:
@@ -507,11 +521,14 @@ def carried_member(model: dict, shape: str, path: str, xml: bool) -> tuple[str, 
     """The member at `path`, as `member_paths` spells it, as the request carries it, with its botocore shape: the
     same path in a form or a JSON body; in an XML body the elements botocore names, a list's own by the name of its
     member. A member of the query string is `?` and the parameter's name (`?vpcid`), read from the query of a request
-    of any protocol. An XML body is read from its elements alone, so a member in the URI or a header, or one reached
-    through a map or a flattened list, which do not nest as these paths do, fails rather than being read wrong."""
+    of any protocol, and one of the URI's path `/` and its label (`/policyArn`), read from the route the request
+    matches. An XML body is read from its elements alone, so a member in a header, or one reached through a map or a
+    flattened list, which do not nest as these paths do, fails rather than being read wrong."""
     first = model["shapes"][shape]["members"].get(path.split(".", 1)[0], {})
     if first.get("location") == "querystring" and "." not in path:
         return "?" + first.get("locationName", path), first["shape"]
+    if first.get("location") == "uri" and "." not in path:
+        return "/" + first.get("locationName", path), first["shape"]
     steps = []
     for index, step in enumerate(path.split(".")):
         spec = model["shapes"][shape]

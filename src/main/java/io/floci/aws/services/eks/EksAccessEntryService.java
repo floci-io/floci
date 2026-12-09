@@ -450,16 +450,21 @@ public class EksAccessEntryService {
      * place.
      */
     Optional<Map<String, String>> tagsInAccount(String account, Cluster cluster, String accessEntryArn) {
+        return entryInAccount(account, cluster, accessEntryArn).map(AccessEntry::tags);
+    }
+
+    /** The access entry of {@code cluster} in {@code account} whose ARN is {@code accessEntryArn}, read in place. */
+    Optional<AccessEntry> entryInAccount(String account, Cluster cluster, String accessEntryArn) {
         String prefix = prefix(cluster);
         for (String key : entries.keys()) {
             if (!key.startsWith(prefix)) {
                 continue;
             }
-            Optional<Map<String, String>> tags = AccountAwareStorageBackend.readInAccount(entries, account, key)
-                    .filter(stored -> accessEntryArn.equals(stored.entry().accessEntryArn()))
-                    .map(stored -> stored.entry().tags());
-            if (tags.isPresent()) {
-                return tags;
+            Optional<AccessEntry> entry = AccountAwareStorageBackend.readInAccount(entries, account, key)
+                    .map(StoredEntry::entry)
+                    .filter(stored -> accessEntryArn.equals(stored.accessEntryArn()));
+            if (entry.isPresent()) {
+                return entry;
             }
         }
         return Optional.empty();

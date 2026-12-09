@@ -2953,6 +2953,11 @@
         "upgradePolicy.supportType"
       ]
     },
+    "eks:DisassociateAccessPolicy": {
+      "eks:policyArn": [
+        "/policyArn"
+      ]
+    },
     "eks:UpdateClusterConfig": {
       "eks:authenticationMode": [
         "accessConfig.authenticationMode"
@@ -4826,6 +4831,9 @@
       "resourcesVpcConfig.endpointPublicAccess": "BoxedBoolean",
       "upgradePolicy.supportType": "SupportType"
     },
+    "eks:DisassociateAccessPolicy": {
+      "/policyArn": "String"
+    },
     "eks:UpdateClusterConfig": {
       "accessConfig.authenticationMode": "AuthenticationMode",
       "deletionProtection": "BoxedBoolean",
@@ -6049,6 +6057,9 @@
       "resourcesVpcConfig.endpointPublicAccess": "boolean",
       "upgradePolicy.supportType": "string"
     },
+    "eks:DisassociateAccessPolicy": {
+      "/policyArn": "string"
+    },
     "eks:UpdateClusterConfig": {
       "accessConfig.authenticationMode": "string",
       "deletionProtection": "boolean",
@@ -6908,6 +6919,7 @@
     "eks:AssociateIdentityProviderConfig": "rest-json",
     "eks:CreateAccessEntry": "rest-json",
     "eks:CreateCluster": "rest-json",
+    "eks:DisassociateAccessPolicy": "rest-json",
     "eks:UpdateClusterConfig": "rest-json",
     "elasticache:CopySnapshot": "query",
     "elasticache:CreateCacheParameterGroup": "query",

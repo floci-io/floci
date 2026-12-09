@@ -142,7 +142,9 @@ id-list namespaces, `resourceKeys` the type's other condition keys that name a m
 interface's `VpcId`), which its service answers from the resource it holds, as an ARN where the reference types the
 key as one. In a namespace `STRUCTURE_KEYS` opts in, an ARN key named as another type with a word before it names the
 structure of the type's shape that begins with the key's name, whose members fill that type's ARN (`ec2:AccepterVpc`
-a peering connection's `AccepterVpcInfo`, its `VpcId`, `Region` and owning account). `madeResourceKeys` gives a create
+a peering connection's `AccepterVpcInfo`, its `VpcId`, `Region` and owning account). A namespace `RECORD_KEY_SOURCES`
+grants gives its types' keys at the member its vendored key source names (an EKS access entry's `eks:username`, its
+`username`), the record's value as it stands, each of a list. `madeResourceKeys` gives a create
 the keys the reference lists on the resource it makes, read from its request: the request parameter that AWS's own
 sample of the operation (`SAMPLE_SOURCES`) answers with in that structure's member, and the parameter named as another
 member of it with the same word before it (`PeerRegion` beside `PeerVpcId` and `PeerOwnerId`).
@@ -394,6 +396,8 @@ import fetch_codeartifact_permissions
 import fetch_dms_arn_formats
 import fetch_dms_tag_keys
 import fetch_dynamodb_permissions
+import fetch_eks_access_entry_principals
+import fetch_eks_conditions
 import fetch_ec2_id_examples
 import fetch_ec2_request_samples
 import fetch_iam_identifiers
@@ -745,6 +749,16 @@ ID_EXAMPLE_FETCHERS = {"ec2": fetch_ec2_id_examples}
 # connection keeps each VPC it joins that way; every other namespace's rows are unchanged.
 # ---------------------------------------------------------------------------------------------------------------------
 STRUCTURE_KEYS = ("ec2",)
+# ---------------------------------------------------------------------------------------------------------------------
+# RECORD_KEY_SOURCES: namespaces outside `ID_TARGETS` whose resource types' condition keys are read from the record
+# their service holds for the resource (`resource_keys`), each at the member the namespace's vendored key source names
+# for it, which must be a member of the type's botocore shape holding a scalar or a list of scalars, the record's value
+# taken as it stands. Granted for EKS alone, whose access entry the Service Reference gives `eks:accessEntryType`,
+# `eks:clusterName`, `eks:kubernetesGroups`, `eks:principalArn` and `eks:username`, and whose Service Authorization
+# Reference rows name their members (tools/aws/fetch_eks_conditions.py: "the access entry type" is its `type`). Every
+# other namespace's rows are unchanged.
+# ---------------------------------------------------------------------------------------------------------------------
+RECORD_KEY_SOURCES = {"eks": fetch_eks_conditions.OUTPUT}
 # A member documented as an account's id: "The ID of the Amazon Web Services account that owns the VPC."
 ACCOUNT_ID_DOC_RE = re.compile(r"^the id of the (?:amazon web services |aws )?account\b")
 
@@ -1123,7 +1137,7 @@ def resource_keys(documents: list[dict], data: Path, namespaces: dict[str, list[
     result = {}
     for document in documents:
         namespace = document["Name"]
-        if namespace not in ID_TARGETS or namespace not in namespaces:
+        if namespace not in namespaces or namespace not in ID_TARGETS and namespace not in RECORD_KEY_SOURCES:
             continue
         key_types = {key["Name"]: key.get("Types", []) for key in document.get("ConditionKeys", [])}
         shapes = {}
@@ -1138,6 +1152,11 @@ def resource_keys(documents: list[dict], data: Path, namespaces: dict[str, list[
         for resource in document.get("Resources", []):
             shape = shapes.get(_shape_name(resource["Name"]))
             if not shape or shape.get("type") != "structure":
+                continue
+            if namespace in RECORD_KEY_SOURCES:
+                keys = recorded_keys(namespace, resource.get("ConditionKeys", []), shape, shapes)
+                if keys:
+                    found[resource["Name"]] = keys
                 continue
             members = {name.lower(): (name, spec["shape"]) for name, spec in shape.get("members", {}).items()}
             keys = {}
@@ -1164,6 +1183,25 @@ def resource_keys(documents: list[dict], data: Path, namespaces: dict[str, list[
         if found:
             result[namespace] = dict(sorted(found.items()))
     return dict(sorted(result.items()))
+
+
+def recorded_keys(namespace: str, condition_keys: list[str], shape: dict, shapes: dict) -> dict[str, dict]:
+    """The keys of a resource type of a `RECORD_KEY_SOURCES` namespace its vendored key source names a member for,
+    where the type's botocore shape has that member holding a scalar or a list of scalars, each `{"member": <member>}`
+    by key; the record's value of that member is the key's, as it stands."""
+    named = {entry["key"]: entry["member"]
+             for entry in json.loads(RECORD_KEY_SOURCES[namespace].read_text(encoding="utf-8"))["keys"]}
+    keys = {}
+    for key in condition_keys:
+        member = shape.get("members", {}).get(named.get(key, ""))
+        if member is None:
+            continue
+        held = shapes.get(member["shape"], {})
+        if held.get("type") == "list":
+            held = shapes.get(held["member"]["shape"], {})
+        if held.get("type") in SCALAR_SHAPES:
+            keys[key] = {"member": named[key]}
+    return dict(sorted(keys.items()))
 
 
 def _valid_made_keys(made_keys: object, operations: dict, resource_keys_document: dict) -> bool:
@@ -2093,6 +2131,21 @@ def with_documented(operation: str, types: list[str], formats: dict[str, str], m
         if own:
             found["when"] = {member: [None] for member in own}
         resources.append(found)
+    # A type a `PRINCIPAL_SOURCES` page names by the principal whose ARN it includes is found by its service by the
+    # path labels up to the member holding that ARN (an EKS access entry by its cluster's name and its
+    # `principalArn`); the member holds the principal's ARN, not one of the type's. The variables the rules filled
+    # from those labels stay filled for a request naming an entry its service holds none of (the cluster's name), so
+    # a policy on one cluster's entries reaches the handler, which answers that the entry is not found.
+    for entry in principal_entries(models, operation):
+        kind, member = entry["type"], entry["member"]
+        if creating or kind not in kinds or member not in labels:
+            continue
+        find = labels[:labels.index(member) + 1]
+        fill = {variable: path for resource in resources if resource.get("type") == kind
+                for variable, path in (resource.get("fill") or {}).items() if path in find}
+        resources = [resource for resource in resources if resource.get("type") != kind
+                     and resource.get("arn") != member]
+        resources.append({"type": kind, "fill": fill, "find": find})
     # A `ResourceId` a non-create's request gives names whatever the action acts on, which its service finds it as
     # (an EMR cluster or Studio its tag calls name), and another member then scopes the call rather than names one.
     one = [kind for kind in kinds if len([v for v in VARIABLE_RE.findall(formats[kind]) if v not in KNOWN_VARIABLES]) == 1]
@@ -2542,6 +2595,40 @@ def _nested_arns(model: dict, name: str, shape: dict) -> list[str]:
                           if re.search(r"arns?$", sub, re.IGNORECASE)
                           and _strings(model, model["shapes"][nested["shape"]]) == ""]
     return found
+
+
+# ---------------------------------------------------------------------------------------------------------------------
+# PRINCIPAL_SOURCES: a namespace's pages saying a resource type is named within its parent by the one principal whose
+# ARN it includes, and which member of the type's data type holds that ARN: EKS's access entry, "An access entry
+# includes the Amazon Resource Name (ARN) of one, and only one, existing IAM principal. An IAM principal can't be
+# included in more than one access entry.", its `principalArn` "The ARN of the IAM principal for the access entry."
+# (tools/aws/fetch_eks_access_entry_principals.py). Its file is written by its own script from those pages,
+# unchanged, and the generator only reads it (`principal_entries`).
+# ---------------------------------------------------------------------------------------------------------------------
+PRINCIPAL_SOURCES = {"eks": fetch_eks_access_entry_principals.OUTPUT}
+PRINCIPAL_FETCHERS = {"eks": fetch_eks_access_entry_principals}
+
+
+def principal_entries(models: dict[str, dict], operation: str) -> list[dict]:
+    """The entries of the operation's namespace's `PRINCIPAL_SOURCES` whose member the request gives at its top level
+    holding the shape botocore gives that member of the entry's data type."""
+    namespace, name = operation.split(":", 1)
+    source = PRINCIPAL_SOURCES.get(namespace)
+    if source is None:
+        return []
+    request = _request_shapes(models, name)
+    entries = []
+    for entry in json.loads(source.read_text(encoding="utf-8"))["entries"]:
+        if not PRINCIPAL_FETCHERS[namespace].ONE_PRINCIPAL_RE.search(entry["sentence"]):
+            raise ValueError(f"{operation}: the vendored sentence no longer gives a resource one principal's ARN")
+        held = {member["shape"] for model in models.values()
+                for field, member in model["shapes"].get(entry["shape"], {}).get("members", {}).items()
+                if field == entry["member"]}
+        if not held:
+            raise ValueError(f"{operation}: botocore's {entry['shape']} holds no {entry['member']}")
+        if request.get(entry["member"]) in held:
+            entries.append(entry)
+    return entries
 
 
 # The API reference explicitly identifies the owner of the queue named by GetQueueUrl.
@@ -7131,11 +7218,14 @@ def _resource_problems(operation: str, resource: object, types: set[str], format
         return _conditions_problems(operation, kinds, resource)
     fill = resource["fill"]
     find = resource.get("find", [])
-    if not isinstance(find, list) or ("find" in resource and (not find or fill or set(resource) & FOUND_ONLY)) \
+    # A found type's fill names it only where its service finds none, each variable from a member it is found by.
+    if not isinstance(find, list) or ("find" in resource and (
+            not find or (fill and not (isinstance(fill, dict) and set(map(str, fill.values())) <= set(find)))
+            or set(resource) & FOUND_ONLY)) \
             or not all(isinstance(path, str) and FIND_PATH_RE.match(path)
                        and (not path.endswith("[]") or len(find) == 1) for path in find):
         return [f"{operation} finds {kinds[0]} by {find!r}, which are no members of one value each or one list, or "
-                f"beside a fill or members reading it otherwise"]
+                f"beside a fill of other members or members reading it otherwise"]
     variables = set(VARIABLE_RE.findall(formats[kinds[0]])) - KNOWN_VARIABLES
     if not isinstance(fill, dict) or set(fill) - variables or not all(
             isinstance(path, str) and FILL_PATH_RE.match(path) for path in fill.values()):
@@ -7516,6 +7606,7 @@ def main(argv: list[str] | None = None) -> int:
             # A call of its own: DMS has an ARN format source too, which one dict of both would lose.
             untrue += verify_sources(TAG_KEY_FORMAT_SOURCES, TAG_KEY_FORMAT_FETCHERS)
             untrue += verify_sources(OWNER_ACCOUNT_SOURCES, OWNER_ACCOUNT_FETCHERS)
+            untrue += verify_sources(PRINCIPAL_SOURCES, PRINCIPAL_FETCHERS)
             untrue += verify_sources(MEMBER_SOURCES, MEMBER_FETCHERS)
             untrue += verify_required_type_source()
         except OSError as e:

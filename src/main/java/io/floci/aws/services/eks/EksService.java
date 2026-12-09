@@ -37,6 +37,7 @@ import io.floci.aws.services.ec2.model.Vpc;
 import io.floci.aws.services.ec2.net.Cidr4;
 import io.floci.aws.services.ec2.net.VpcRoutes;
 import io.floci.aws.services.eks.model.AccessConfig;
+import io.floci.aws.services.eks.model.AccessEntry;
 import io.floci.aws.services.eks.model.CertificateAuthority;
 import io.floci.aws.services.eks.model.Cluster;
 import io.floci.aws.services.eks.model.ClusterIdentity;
@@ -2819,6 +2820,20 @@ public class EksService implements TagHandler, ResourceProvider, Ec2InstanceLaun
             default -> Optional.empty();
         };
         return tags.orElse(Map.of());
+    }
+
+    /**
+     * The access entry whose ARN is {@code arn} in {@code account}, read in place in the cluster the ARN names and
+     * matched on the whole ARN it records, as {@link #tagsInAccount} reads its tags; none when there is no such entry.
+     */
+    Optional<AccessEntry> accessEntryInAccount(String account, String arn) {
+        AwsArnUtils.Arn parsed = AwsArnUtils.parse(arn);
+        String[] parts = parsed.resource().split("/", -1);
+        if (accessEntries == null || parts.length < 2 || !"access-entry".equals(parts[0]) || parts[1].isEmpty()) {
+            return Optional.empty();
+        }
+        return AccountAwareStorageBackend.readInAccount(storage, account, clusterKey(parsed.region(), parts[1]))
+                .flatMap(cluster -> accessEntries.entryInAccount(account, cluster, arn));
     }
 
     /** How a cluster, node group or Fargate profile is read by its key: in the request's account, or in a given one. */
