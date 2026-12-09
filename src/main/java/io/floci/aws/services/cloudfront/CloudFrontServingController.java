@@ -16,6 +16,7 @@ import io.floci.aws.services.cloudfront.model.OriginAccessControl;
 import io.floci.aws.services.lambdaweb.LambdaWebIamAuth;
 import io.floci.aws.services.lambdaweb.LambdaWebService;
 import io.floci.aws.services.s3.ByteRange;
+import io.floci.aws.services.s3.S3PresignRelay;
 import io.floci.aws.services.s3.S3Service;
 import io.floci.aws.services.s3.model.S3Object;
 import io.quarkus.vertx.http.HttpServer;
@@ -138,6 +139,7 @@ public class CloudFrontServingController {
     private final CurrentVertxRequest currentVertxRequest;
     private final HttpServer httpServer;
     private final TlsProxyServer tlsProxyServer;
+    private final S3PresignRelay presignRelay;
     private final CloudFrontOriginHttpClient httpClient;
     private final CloudFrontOriginHttpClient flociClient = CloudFrontOriginHttpClient.toFloci();
 
@@ -147,8 +149,10 @@ public class CloudFrontServingController {
                                        ApiGatewayService apiGatewayService, ApiGatewayV2Service apiGatewayV2Service,
                                        ApiGatewayExecuteApiHostFilter executeApiHostFilter,
                                        EmulatorConfig emulatorConfig, CurrentVertxRequest currentVertxRequest,
-                                       HttpServer httpServer, TlsProxyServer tlsProxyServer) {
+                                       HttpServer httpServer, TlsProxyServer tlsProxyServer,
+                                       S3PresignRelay presignRelay) {
         this.service = service;
+        this.presignRelay = presignRelay;
         this.s3Service = s3Service;
         this.lambdaWebService = lambdaWebService;
         this.apiGatewayService = apiGatewayService;
@@ -992,8 +996,34 @@ public class CloudFrontServingController {
         }
         Map<String, String> originHeaders = originCustomHeaders(origin);
         originHeaders.put("Host", host);
+        originHeaders.put(S3PresignRelay.HEADER, presignRelay.token());
+        Integer viewerPort = viewerPort();
+        if (viewerPort != null) {
+            originHeaders.put(S3PresignRelay.VIEWER_PORT_HEADER, viewerPort.toString());
+        }
         return new CustomOriginTarget(flociListenerUri(localAddress, forwardPath, originRequest.rawQuery()),
                 flociClient, originHeaders, null);
+    }
+
+    /**
+     * The port the viewer sent the request to, from its {@code Host}, or null when it names none. A client reaching
+     * Floci through a mapped port signs a presigned URL for Floci's host with that port, not the listener's.
+     */
+    private Integer viewerPort() {
+        if (currentVertxRequest == null || currentVertxRequest.getCurrent() == null) {
+            return null;
+        }
+        String host = RequestHost.of(currentVertxRequest.getCurrent().request());
+        int colon = host == null ? -1 : host.lastIndexOf(':');
+        if (colon < 0 || host.endsWith("]")) {
+            return null;
+        }
+        try {
+            int port = Integer.parseInt(host.substring(colon + 1));
+            return port > 0 && port <= 65535 ? port : null;
+        } catch (NumberFormatException e) {
+            return null;
+        }
     }
 
     /**

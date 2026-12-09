@@ -27,6 +27,7 @@ import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.util.ArrayList;
 import java.util.Comparator;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
@@ -58,6 +59,13 @@ public class PreSignedUrlFilter implements ContainerRequestFilter {
     private final IamService iamService;
     private final CurrentVertxRequest currentVertxRequest;
     private final ResourceInfo resourceInfo;
+
+    // Field-injected so the unit tests' constructors stay as they are; null there, where nothing is relayed.
+    @Inject
+    S3PresignRelay presignRelay;
+
+    @Inject
+    S3VirtualHostFilter virtualHostFilter;
 
     @Inject
     public PreSignedUrlFilter(PreSignedUrlGenerator presignGenerator,
@@ -265,6 +273,8 @@ public class PreSignedUrlFilter implements ContainerRequestFilter {
             // A SigV4A scope is <akid>/<date>/<service>/aws4_request, with no region segment.
             String date = credParts[1];
             String region = asymmetric ? null : credParts[2];
+            // A SigV4A presign names its region in the region set; one region there is the one in its host.
+            String hostRegion = asymmetric ? singleRegion(queryParams.getFirst("X-Amz-Region-Set")) : region;
             String service = asymmetric ? credParts[2] : credParts[3];
             String credentialScope = asymmetric
                     ? date + "/" + service + "/aws4_request"
@@ -288,32 +298,84 @@ public class PreSignedUrlFilter implements ContainerRequestFilter {
             if (payloadHash == null) {
                 payloadHash = "UNSIGNED-PAYLOAD";
             }
-            String canonicalRequest = S3PresignedCanonicalRequest.build(
-                    requestContext.getMethod(), path, canonicalQueryString, signedHeaders,
-                    header -> "host".equals(header) ? authority : requestContext.getHeaderString(header),
-                    payloadHash);
-            if (asymmetric) {
-                return SigV4aSignature.verify(secretKey, credParts[0],
-                        S3PresignedCanonicalRequest.stringToSign(
-                                SigV4aSignature.ALGORITHM, amzDate, credentialScope, canonicalRequest),
-                        signature);
+            String finalPayloadHash = payloadHash;
+            byte[] signingKey = asymmetric ? null
+                    : SigV4RequestValidator.deriveSigningKey(secretKey, date, region, service);
+            SignedHostCheck signedFor = host -> {
+                String canonicalRequest = S3PresignedCanonicalRequest.build(
+                        requestContext.getMethod(), path, canonicalQueryString, signedHeaders,
+                        header -> "host".equals(header) ? host : requestContext.getHeaderString(header),
+                        finalPayloadHash);
+                if (asymmetric) {
+                    return SigV4aSignature.verify(secretKey, credParts[0],
+                            S3PresignedCanonicalRequest.stringToSign(
+                                    SigV4aSignature.ALGORITHM, amzDate, credentialScope, canonicalRequest),
+                            signature);
+                }
+                String stringToSign = S3PresignedCanonicalRequest.stringToSign(
+                        amzDate, credentialScope, canonicalRequest);
+                String expectedSignature = SigV4RequestValidator.hexEncode(
+                        SigV4RequestValidator.hmacSha256(signingKey, stringToSign));
+                return MessageDigest.isEqual(
+                        expectedSignature.getBytes(StandardCharsets.UTF_8),
+                        signature.getBytes(StandardCharsets.UTF_8));
+            };
+            if (signedFor.test(authority)) {
+                return true;
             }
-            String stringToSign = S3PresignedCanonicalRequest.stringToSign(
-                    amzDate, credentialScope, canonicalRequest);
-
-            // Derive signing key and compute expected signature
-            byte[] signingKey = SigV4RequestValidator.deriveSigningKey(secretKey, date, region, service);
-            String expectedSignature = SigV4RequestValidator.hexEncode(
-                    SigV4RequestValidator.hmacSha256(signingKey, stringToSign));
-
-            return MessageDigest.isEqual(
-                    expectedSignature.getBytes(StandardCharsets.UTF_8),
-                    signature.getBytes(StandardCharsets.UTF_8));
+            for (String flociAuthority : relayedFlociAuthorities(requestContext, authority, hostRegion)) {
+                if (signedFor.test(flociAuthority)) {
+                    return true;
+                }
+            }
+            return false;
 
         } catch (Exception e) {
             LOG.debugv("Presigned SigV4 signature verification failed: {0}", e.getMessage());
             return false;
         }
+    }
+
+    /** The region a SigV4A region set names when it names exactly one, or null. */
+    private static String singleRegion(String regionSet) {
+        if (regionSet == null) {
+            return null;
+        }
+        String decoded = URLDecoder.decode(regionSet, StandardCharsets.UTF_8).trim();
+        return decoded.isEmpty() || decoded.contains(",") || decoded.contains("*") ? null : decoded;
+    }
+
+    /** Whether the presigned signature was made for a request with this {@code Host}. */
+    @FunctionalInterface
+    private interface SignedHostCheck {
+        boolean test(String host) throws Exception;
+    }
+
+    /**
+     * For a presigned request a CloudFront distribution relays to its S3 origin, the hosts under Floci's own endpoint
+     * for the origin's bucket, which a client configured with Floci's endpoint signs for in place of the AWS host
+     * the relay sends. Empty for any other request, and for a relayed one whose host names no bucket.
+     */
+    private Set<String> relayedFlociAuthorities(ContainerRequestContext requestContext, String authority,
+                                                String region) {
+        if (presignRelay == null || virtualHostFilter == null
+                || !presignRelay.marks(requestContext.getHeaderString(S3PresignRelay.HEADER))) {
+            return Set.of();
+        }
+        String bucket = virtualHostFilter.bucketOf(authority);
+        if (bucket == null) {
+            return Set.of();
+        }
+        Set<Integer> ports = new LinkedHashSet<>();
+        String viewerPort = requestContext.getHeaderString(S3PresignRelay.VIEWER_PORT_HEADER);
+        if (viewerPort != null && viewerPort.matches("[0-9]{1,5}")) {
+            ports.add(Integer.parseInt(viewerPort));
+        }
+        if (currentVertxRequest != null && currentVertxRequest.getCurrent() != null
+                && currentVertxRequest.getCurrent().request().localAddress() != null) {
+            ports.add(currentVertxRequest.getCurrent().request().localAddress().port());
+        }
+        return virtualHostFilter.flociBucketAuthorities(bucket, region, ports);
     }
 
     private String resolveSecretKey(String accessKeyId) {

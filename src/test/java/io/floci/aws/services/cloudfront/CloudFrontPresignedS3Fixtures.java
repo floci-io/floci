@@ -5,6 +5,7 @@ import io.floci.aws.services.cloudfront.model.Distribution;
 import io.floci.aws.services.cloudfront.model.DistributionConfig;
 import io.floci.aws.services.cloudfront.model.Origin;
 import io.floci.aws.services.s3.S3Service;
+import io.restassured.RestAssured;
 import io.restassured.config.EncoderConfig;
 import io.restassured.config.RestAssuredConfig;
 import io.restassured.specification.RequestSpecification;
@@ -108,6 +109,11 @@ public final class CloudFrontPresignedS3Fixtures {
         }
     }
 
+    /** Floci's own endpoint, as a client of Floci is configured with it: its requests are signed for Floci's host. */
+    public static URI flociEndpoint() {
+        return URI.create("http://localhost.floci.io:" + RestAssured.port);
+    }
+
     /** A PUT presigned with a Content-Type, a Content-Length and {@code If-None-Match: *}, as kbdb signs it. */
     public static PresignedRequest presignPut(String bucket, String key, long contentLength) {
         return presignPut(null, bucket, key, contentLength);
@@ -133,11 +139,16 @@ public final class CloudFrontPresignedS3Fixtures {
      */
     public static RequestSpecification toDistribution(Distribution distribution, PresignedRequest presigned,
                                                String... omittedHeaders) {
+        return toHost(distribution.getDomainName(), presigned, omittedHeaders);
+    }
+
+    /** As above, sent to Floci under {@code host} rather than a distribution's. */
+    public static RequestSpecification toHost(String host, PresignedRequest presigned, String... omittedHeaders) {
         RequestSpecification request = given()
                 .config(RestAssuredConfig.config().encoderConfig(
                         EncoderConfig.encoderConfig().appendDefaultContentCharsetToContentTypeIfUndefined(false)))
                 .urlEncodingEnabled(false)
-                .header("Host", distribution.getDomainName());
+                .header("Host", host);
         presigned.signedHeaders().forEach((name, values) -> {
             boolean omitted = Arrays.stream(omittedHeaders).anyMatch(name::equalsIgnoreCase);
             if (!omitted && !name.equalsIgnoreCase("host") && !name.equalsIgnoreCase("content-type")

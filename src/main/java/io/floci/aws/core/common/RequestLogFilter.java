@@ -96,12 +96,14 @@ public class RequestLogFilter implements ContainerRequestFilter, ContainerRespon
     private static final String HTTP_VERSION = "HTTP/1.1";
 
     /**
-     * Header names whose values are replayable secrets: the SigV4 signature, any session token, and session cookies.
+     * Header names whose values are replayable secrets: the SigV4 signature, any session token, session cookies, and
+     * the marker CloudFront's presign relay sends S3.
      * Redacted before anything is written, so a reader of the log cannot replay a still-valid request. Matched
      * case-insensitively.
      */
     private static final Set<String> SECRET_HEADERS = Set.of(
-            "authorization", "x-amz-security-token", "x-amz-content-sha256", "cookie", "set-cookie");
+            "authorization", "x-amz-security-token", "x-amz-content-sha256", "cookie", "set-cookie",
+            "x-floci-s3-presign-relay");
 
     /**
      * Query parameter names carrying replayable secrets, lower-cased and matched against the decoded name: those of
