@@ -310,6 +310,13 @@ public class SqsCfnProvisioner implements CfnResourceProvisioner {
         }
         List<String> priorQueues = ctx.isUpdate() ? readQueueUrls(r) : List.of();
         List<String> applied = new ArrayList<>();
+        if (!ctx.isUpdate()) {
+            // A policy has no backing entity, so give it an id before the first write. If a later
+            // write fails, the engine's create rollback needs both an id and the ownership marker
+            // to call delete(), which clears the queues recorded below.
+            r.setPhysicalId("queue-policy-" + UUID.randomUUID().toString().substring(0, 8));
+            r.getAttributes().put(CfnRollback.ROLLBACK_OWNED_ATTR, "true");
+        }
         for (String queueUrl : queues) {
             sqsService.setQueueAttributes(queueUrl, Map.of("Policy", policy), ctx.region());
             // Record each completed create write before the next one can fail, so a stack rollback
@@ -326,10 +333,12 @@ public class SqsCfnProvisioner implements CfnResourceProvisioner {
                 clearQueuePolicy(priorQueue, ctx.region());
             }
         }
-        // A policy has no backing entity, so its id only has to stay put across updates.
-        r.setPhysicalId(ctx.isUpdate()
-                ? ctx.priorPhysicalId()
-                : "queue-policy-" + UUID.randomUUID().toString().substring(0, 8));
+        if (!ctx.isUpdate()) {
+            r.getAttributes().remove(CfnRollback.ROLLBACK_OWNED_ATTR);
+        } else {
+            // A policy's id only has to stay put across updates.
+            r.setPhysicalId(ctx.priorPhysicalId());
+        }
         r.getAttributes().put(POLICY_QUEUES_ATTR, writeQueueUrls(queues));
     }
 

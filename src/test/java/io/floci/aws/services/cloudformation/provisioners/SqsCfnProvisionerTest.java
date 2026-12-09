@@ -467,7 +467,10 @@ class SqsCfnProvisionerTest {
         assertThrows(AwsException.class,
                 () -> provisioner.provision(r, queuePolicyProps(List.of(queueA, queueB), "2012-10-17"), ctx()));
 
-        // The stack rollback calls delete on the partially created resource.
+        // The engine's create rollback only calls delete when the failed resource has an id and
+        // carries the ownership marker. Both must be set before the first policy write.
+        assertNotNull(r.getPhysicalId());
+        assertEquals("true", r.getAttributes().get(CfnRollback.ROLLBACK_OWNED_ATTR));
         provisioner.delete(r, "us-east-1");
 
         verify(sqs).setQueueAttributes(queueA, Map.of("Policy", ""), "us-east-1");
