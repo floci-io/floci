@@ -444,12 +444,34 @@ public class Ec2QueryHandler {
     private int parseIntParam(MultivaluedMap<String, String> p, String name, int defaultValue) {
         String val = p.getFirst(name);
         if (val == null || val.isEmpty()) return defaultValue;
+        return integerValue(val);
+    }
+
+    /**
+     * An integer member's value. AWS refuses one that isn't an integer, or is past the integer range, with
+     * {@code InvalidParameterValue} "Invalid integer value ..." before anything else, a dry run included (measured in
+     * us-east-1 on {@code MaxResults}, {@code RuleNumber}, {@code MinCount}, {@code DeviceIndex}, {@code FromPort}
+     * and {@code InstanceCount}).
+     */
+    private static int integerValue(String value) {
         try {
-            return Integer.parseInt(val);
+            return Integer.parseInt(value);
         } catch (NumberFormatException e) {
-            throw new AwsException("InvalidMaxResults",
-                    "The specified value for MaxResults is not valid.", 400);
+            throw invalidInteger(value);
         }
+    }
+
+    /** As {@link #integerValue}, for a long member: AWS answers the same ({@code TargetVersion}, {@code CurrentVersion}). */
+    private static long longValue(String value) {
+        try {
+            return Long.parseLong(value);
+        } catch (NumberFormatException e) {
+            throw invalidInteger(value);
+        }
+    }
+
+    private static AwsException invalidInteger(String value) {
+        return new AwsException("InvalidParameterValue", "Invalid integer value " + value, 400);
     }
 
     /**
@@ -485,7 +507,7 @@ public class Ec2QueryHandler {
             mapping.setDeviceName(deviceName);
             EbsBlockDevice ebs = new EbsBlockDevice();
             ebs.setSnapshotId(snapshotId);
-            ebs.setVolumeSize(parseOptionalInt(volumeSize, prefix + ".Ebs.VolumeSize"));
+            ebs.setVolumeSize(parseOptionalInt(volumeSize));
             ebs.setVolumeType(volumeType);
             ebs.setDeleteOnTermination(parseOptionalBoolean(deleteOnTermination,
                     prefix + ".Ebs.DeleteOnTermination"));
@@ -496,15 +518,11 @@ public class Ec2QueryHandler {
         return mappings;
     }
 
-    private Integer parseOptionalInt(String value, String name) {
+    private Integer parseOptionalInt(String value) {
         if (value == null || value.isBlank()) {
             return null;
         }
-        try {
-            return Integer.parseInt(value);
-        } catch (NumberFormatException e) {
-            throw new AwsException("InvalidParameterValue", name + " is not a valid integer.", 400);
-        }
+        return integerValue(value);
     }
 
     private static Boolean parseOptionalBoolean(String value, String name) {
@@ -541,10 +559,10 @@ public class Ec2QueryHandler {
             String fromPort = p.getFirst(prefix + "." + i + ".FromPort");
             String toPort = p.getFirst(prefix + "." + i + ".ToPort");
             if (fromPort != null) {
-                perm.setFromPort(Integer.parseInt(fromPort));
+                perm.setFromPort(integerValue(fromPort));
             }
             if (toPort != null) {
-                perm.setToPort(Integer.parseInt(toPort));
+                perm.setToPort(integerValue(toPort));
             }
             for (int j = 1; ; j++) {
                 String cidr = p.getFirst(prefix + "." + i + ".IpRanges." + j + ".CidrIp");
@@ -1088,13 +1106,9 @@ public class Ec2QueryHandler {
         if (value == null) {
             return 1;
         }
-        try {
-            int count = Integer.parseInt(value);
-            if (count > 0) {
-                return count;
-            }
-        } catch (NumberFormatException ignored) {
-            // Malformed and non-positive counts share the same EC2 validation error.
+        int count = integerValue(value);
+        if (count > 0) {
+            return count;
         }
         throw new AwsException("InvalidParameterValue", name + " must be a positive integer", 400);
     }
@@ -2729,9 +2743,9 @@ public class Ec2QueryHandler {
                 p.getFirst("IpamPoolId"),
                 p.getFirst("Description"),
                 p.getFirst("AutoImport") == null ? null : Boolean.parseBoolean(p.getFirst("AutoImport")),
-                parseOptionalInt(p.getFirst("AllocationMinNetmaskLength"), "AllocationMinNetmaskLength"),
-                parseOptionalInt(p.getFirst("AllocationMaxNetmaskLength"), "AllocationMaxNetmaskLength"),
-                parseOptionalInt(p.getFirst("AllocationDefaultNetmaskLength"), "AllocationDefaultNetmaskLength"),
+                parseOptionalInt(p.getFirst("AllocationMinNetmaskLength")),
+                parseOptionalInt(p.getFirst("AllocationMaxNetmaskLength")),
+                parseOptionalInt(p.getFirst("AllocationDefaultNetmaskLength")),
                 Boolean.parseBoolean(p.getFirst("ClearAllocationDefaultNetmaskLength")));
         XmlBuilder xml = new XmlBuilder()
                 .start("ModifyIpamPoolResponse", AwsNamespaces.EC2)
@@ -2773,7 +2787,7 @@ public class Ec2QueryHandler {
     }
 
     private Response handleAllocateIpamPoolCidr(MultivaluedMap<String, String> p, String region) {
-        Integer netmaskLength = parseOptionalInt(p.getFirst("NetmaskLength"), "NetmaskLength");
+        Integer netmaskLength = parseOptionalInt(p.getFirst("NetmaskLength"));
         List<Tag> allocationTags = parseTagsForResource(p, "ipam-pool-allocation");
         checkDryRun(p, "IpamPoolId");
         IpamPoolAllocation allocation = ipamService.allocateIpamPoolCidr(region,
@@ -3743,12 +3757,7 @@ public class Ec2QueryHandler {
         if (value == null) {
             return null;
         }
-        try {
-            return Integer.valueOf(value);
-        } catch (NumberFormatException e) {
-            throw new AwsException("InvalidParameterValue",
-                    "Invalid value '" + value + "' for " + name + ".", 400);
-        }
+        return integerValue(value);
     }
 
     private Long longOrNull(MultivaluedMap<String, String> p, String name) {
@@ -3756,12 +3765,7 @@ public class Ec2QueryHandler {
         if (value == null) {
             return null;
         }
-        try {
-            return Long.valueOf(value);
-        } catch (NumberFormatException e) {
-            throw new AwsException("InvalidParameterValue",
-                    "Invalid value '" + value + "' for " + name + ".", 400);
-        }
+        return longValue(value);
     }
 
     private Response handleCreateEgressOnlyInternetGateway(MultivaluedMap<String, String> p, String region) {
@@ -6062,7 +6066,7 @@ public class Ec2QueryHandler {
         for (int i = 1; p.getFirst("Ipv6Addresses." + i + ".Ipv6Address") != null; i++) {
             ipv6Addresses.add(p.getFirst("Ipv6Addresses." + i + ".Ipv6Address"));
         }
-        Integer ipv6AddressCount = parseOptionalInt(p.getFirst("Ipv6AddressCount"), "Ipv6AddressCount");
+        Integer ipv6AddressCount = parseOptionalInt(p.getFirst("Ipv6AddressCount"));
         String ipv6Source = !ipv6Addresses.isEmpty() ? "Ipv6Addresses"
                 : p.getFirst("Ipv6Prefix.1.Ipv6Prefix") != null ? "Ipv6Prefix"
                 : p.getFirst("Ipv6PrefixCount") != null ? "Ipv6PrefixCount" : null;
@@ -6116,7 +6120,7 @@ public class Ec2QueryHandler {
         // botocore's Ipv6Addresses member carries the locationName ipv6Addresses, which the EC2 protocol
         // capitalizes into the query name the SDKs and the CLI send: Ipv6Addresses.N.
         List<String> assigned = service.assignIpv6Addresses(region, networkInterfaceId,
-                getList(p, "Ipv6Addresses"), parseOptionalInt(p.getFirst("Ipv6AddressCount"), "Ipv6AddressCount"));
+                getList(p, "Ipv6Addresses"), parseOptionalInt(p.getFirst("Ipv6AddressCount")));
         return ipv6AddressesResponse("AssignIpv6Addresses", "assignedIpv6Addresses", networkInterfaceId, assigned);
     }
 
@@ -6194,7 +6198,7 @@ public class Ec2QueryHandler {
     private Response handleDescribeNetworkInterfacePermissions(MultivaluedMap<String, String> p, String region) {
         Ec2Service.NetworkInterfacePermissionPage page = service.describeNetworkInterfacePermissions(region,
                 getList(p, "NetworkInterfacePermissionId"), getFiltersList(p),
-                parseOptionalInt(p.getFirst("MaxResults"), "MaxResults"), p.getFirst("NextToken"));
+                parseOptionalInt(p.getFirst("MaxResults")), p.getFirst("NextToken"));
         XmlBuilder xml = startResponse("DescribeNetworkInterfacePermissions").start("networkInterfacePermissions");
         for (NetworkInterfacePermission permission : page.permissions()) {
             xml.start("item").raw(networkInterfacePermissionXml(permission)).end("item");
@@ -7574,10 +7578,10 @@ public class Ec2QueryHandler {
         if (volumeId == null || volumeId.isBlank()) {
             throw new AwsException("MissingParameter", "The parameter VolumeId is missing", 400);
         }
-        Integer size = parseOptionalInt(p.getFirst("Size"), "Size");
+        Integer size = parseOptionalInt(p.getFirst("Size"));
         String volumeType = p.getFirst("VolumeType");
-        Integer iops = parseOptionalInt(p.getFirst("Iops"), "Iops");
-        Integer throughput = parseOptionalInt(p.getFirst("Throughput"), "Throughput");
+        Integer iops = parseOptionalInt(p.getFirst("Iops"));
+        Integer throughput = parseOptionalInt(p.getFirst("Throughput"));
         Boolean multiAttachEnabled = p.getFirst("MultiAttachEnabled") != null
                 ? Boolean.parseBoolean(p.getFirst("MultiAttachEnabled"))
                 : null;
@@ -7877,15 +7881,10 @@ public class Ec2QueryHandler {
         int maxResults = 0;
         String maxResultsStr = p.getFirst("MaxResults");
         if (maxResultsStr != null && !maxResultsStr.isEmpty()) {
-            try {
-                maxResults = Integer.parseInt(maxResultsStr);
-                if (maxResults < 1) {
-                    throw new AwsException("InvalidParameterValue",
-                            "The parameter MaxResults must be greater than or equal to 1", 400);
-                }
-            } catch (NumberFormatException e) {
+            maxResults = integerValue(maxResultsStr);
+            if (maxResults < 1) {
                 throw new AwsException("InvalidParameterValue",
-                        "The specified value for MaxResults is not valid.", 400);
+                        "The parameter MaxResults must be greater than or equal to 1", 400);
             }
         }
 
