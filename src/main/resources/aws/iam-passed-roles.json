@@ -1908,7 +1908,9 @@
     "ssm:CreateCloudConnector": {"passedTo": ["ssm"], "roles": [
       {"member": "RoleArn", "passedTo": "ssm"}
     ]},
-    "ssm:CreateDocument": {"passedTo": ["justintimeaccess.ssm", "ssm"], "notRead": "no member of the request names a role"},
+    "ssm:CreateDocument": {"passedTo": ["justintimeaccess.ssm", "ssm"], "roles": [
+      {"member": "Content", "passedTo": "ssm", "when": {"DocumentType": ["Automation"]}, "document": {"assumeRole": false}, "documentYamlWhen": {"DocumentFormat": ["YAML"]}}
+    ]},
     "ssm:DescribeAutomationStepExecutions": {"passedTo": ["ssm"], "notRead": "no member of the request names a role"},
     "ssm:GetAutomationExecution": {"passedTo": ["ssm"], "notRead": "no member of the request names a role"},
     "ssm:RegisterDefaultHostManagementConfiguration": {"passedTo": ["ssm"], "roles": [

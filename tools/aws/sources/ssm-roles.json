@@ -6,6 +6,8 @@
       "https://docs.aws.amazon.com/systems-manager/latest/userguide/automation-troubleshooting.html",
       "https://docs.aws.amazon.com/systems-manager/latest/userguide/automation-variables.html",
       "https://docs.aws.amazon.com/systems-manager/latest/APIReference/API_Runbook.html",
+      "https://docs.aws.amazon.com/systems-manager/latest/APIReference/API_CreateDocument.html",
+      "https://docs.aws.amazon.com/systems-manager/latest/userguide/automation-setup-iam.html",
       "https://docs.aws.amazon.com/systems-manager/latest/APIReference/API_UpdateServiceSetting.html",
       "https://docs.aws.amazon.com/systems-manager/latest/userguide/fleet-manager-default-host-management-configuration.html",
       "https://docs.aws.amazon.com/systems-manager/latest/APIReference/API_TargetLocation.html",
@@ -13,7 +15,7 @@
     ],
     "fetcher": "tools/aws/fetch_member_roles.py",
     "retrieved": "2026-12-09",
-    "note": "Each member's description on its API reference page, copied as it stands, and the sentence of it saying what the member names (sentence), with the sentence of another page or entry it joins (guideSentence): a member naming no role the request passes (passesNone), one naming a role the rule does not read (namesRole), or one whose role goes to the services the trust policies on its role's page name (trustedBy), with that page's title and its sentence joining the description. A member naming a role only when another member of the request, or of the structure holding it, holds the value its entry lists (when), or a guide's table gives in a row whose description says what the member names (whenSentence). A member naming an Automation runbook, whose assumeRole is the role starting it passes (checkSentence): a constant ARN, or the runbook parameter it names, as the request's parameters or else the runbook's default give it, by the members beside it giving the runbook's version and parameters and the path in a structured parameter value to its values (namesRunbook, runbook)."
+    "note": "Each member's description on its API reference page, copied as it stands, and the sentence of it saying what the member names (sentence), with the sentence of another page or entry it joins (guideSentence): a member naming no role the request passes (passesNone), one naming a role the rule does not read (namesRole), or one whose role goes to the services the trust policies on its role's page name (trustedBy), with that page's title and its sentence joining the description. A member holding a JSON document whose key, which its sentence names, names a role (document). A key deep in the document is named by the last step of its path, in the sentence of a page describing the document (documentPage, documentSentence). A member naming a role the rule does not read may give the services its role goes to the same way (namesRole, trustedBy). A document the member's own sentence says may be YAML is read as YAML while another member of the request holds the value that member's entry lists for it, and as JSON otherwise, by that entry's sentence (documentYamlWhen, documentYamlWhenSentence). A member naming a role only when another member of the request, or of the structure holding it, holds the value its entry lists (when), or a guide's table gives in a row whose description says what the member names (whenSentence). A member naming an Automation runbook, whose assumeRole is the role starting it passes (checkSentence): a constant ARN, or the runbook parameter it names, as the request's parameters or else the runbook's default give it, by the members beside it giving the runbook's version and parameters and the path in a structured parameter value to its values (namesRunbook, runbook)."
   },
   "members": [
     {
@@ -55,6 +57,30 @@
         "checkSentence": "The user attempting to start the automation doesn't have PassRole permission for the assume role."
       },
       "namesRunbook": true
+    },
+    {
+      "operation": "CreateDocument",
+      "member": "Content",
+      "when": {
+        "DocumentType": "Automation"
+      },
+      "documentPage": "https://docs.aws.amazon.com/systems-manager/latest/userguide/automation-variables.html",
+      "documentSentence": "Constant ARN assumeRole at creation. An authorization check is performed to verify that the calling user is permitted to pass the given assumeRole .",
+      "document": "assumeRole",
+      "documentYamlWhen": {
+        "DocumentFormat": "YAML"
+      },
+      "documentYamlWhenSentence": "The document format can be JSON, YAML, or TEXT. JSON is the default format.",
+      "page": "https://docs.aws.amazon.com/systems-manager/latest/APIReference/API_CreateDocument.html",
+      "description": "The content for the new SSM document in JSON or YAML format. The content of the document must not exceed 64KB. This quota also includes the content specified for input parameters at runtime. We recommend storing the contents for your new document in an external JSON or YAML file and referencing the file in a command. For examples, see the following topics in the AWS Systems Manager User Guide . Create an SSM document (console) Create an SSM document (command line) Create an SSM document (API)",
+      "sentence": "The content for the new SSM document in JSON or YAML format.",
+      "rolePage": "https://docs.aws.amazon.com/systems-manager/latest/userguide/automation-setup-iam.html",
+      "title": "Create the service roles for Automation using the console - AWS Systems Manager",
+      "roleSentence": "Use the following procedure to create a service role (or assume role ) for Systems Manager Automation.",
+      "trustedBy": [
+        "ssm.amazonaws.com"
+      ],
+      "namesRole": true
     },
     {
       "operation": "UpdateServiceSetting",
