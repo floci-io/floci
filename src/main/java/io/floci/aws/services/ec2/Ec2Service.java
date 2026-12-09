@@ -2312,8 +2312,20 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
     }
 
     public void deleteNetworkAclEntry(String region, String networkAclId, int ruleNumber, boolean egress) {
+        deleteNetworkAclEntry(region, networkAclId, ruleNumber, egress, false);
+    }
+
+    /**
+     * As above; with {@code dryRun}, answers {@code DryRunOperation} once the network ACL is found and deletes
+     * nothing, as AWS looks the ACL up before it answers a dry run (measured in us-east-1).
+     */
+    public void deleteNetworkAclEntry(String region, String networkAclId, int ruleNumber, boolean egress,
+                                      boolean dryRun) {
         synchronized (lockFor(key(region, networkAclId))) {
             NetworkAcl acl = getRequiredNetworkAcl(region, networkAclId);
+            if (dryRun) {
+                throw dryRunOperation();
+            }
             List<NetworkAclEntry> next = new ArrayList<>(acl.getEntries());
             next.removeIf(e -> e.getRuleNumber() == ruleNumber && e.isEgress() == egress);
             acl.setEntries(next);
@@ -2368,7 +2380,19 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
     }
 
     public void deleteNetworkAcl(String region, String networkAclId) {
+        deleteNetworkAcl(region, networkAclId, false);
+    }
+
+    /**
+     * As above; with {@code dryRun}, answers {@code DryRunOperation} once the network ACL is found and deletes
+     * nothing. AWS looks the ACL up before it answers a dry run, but answers one for the default ACL (measured in
+     * us-east-1).
+     */
+    public void deleteNetworkAcl(String region, String networkAclId, boolean dryRun) {
         NetworkAcl acl = getRequiredNetworkAcl(region, networkAclId);
+        if (dryRun) {
+            throw dryRunOperation();
+        }
         if (acl.isDefault()) {
             throw new AwsException("InvalidParameterValue",
                     "The network ACL '" + networkAclId + "' is the default network ACL and cannot be deleted", 400);

@@ -765,24 +765,24 @@ With VPC networks (`floci.services.ec2.vpc-networks.enabled`) and `floci.service
 
 | Action | Description |
 |--------|-------------|
-| CreateNetworkAcl | Creates a network ACL in a VPC, with `network-acl` tags from `TagSpecification`. |
+| CreateNetworkAcl | Creates a network ACL in a VPC, with `network-acl` tags from `TagSpecification`. `DryRun=true` is answered with `DryRunOperation` and changes nothing, once `VpcId` is given; as on AWS, the VPC isn't looked up first. |
 | DescribeNetworkAcls | Lists or returns stored network ACLs. `DryRun=true` is answered with `DryRunOperation` before any id is looked up, so a well-formed id that names nothing still gets it. |
-| DeleteNetworkAcl | Deletes a network ACL from the local EC2 store. |
-| CreateNetworkAclEntry | Adds an entry to a network ACL. The entry keeps whichever of `CidrBlock` or `Ipv6CidrBlock` was supplied, and `DescribeNetworkAcls` returns it under the same name. `IcmpTypeCode` is kept for ICMP (`1`) and ICMPv6 (`58`) entries only. |
-| ReplaceNetworkAclEntry | Replaces an entry in a network ACL, including its `CidrBlock` or `Ipv6CidrBlock` and, for ICMP and ICMPv6 entries, its `IcmpTypeCode`. |
-| DeleteNetworkAclEntry | Removes an entry from a network ACL. |
-| ReplaceNetworkAclAssociation | Replaces the network ACL associated with a subnet. |
+| DeleteNetworkAcl | Deletes a network ACL from the local EC2 store. `DryRun=true` is answered with `DryRunOperation` and changes nothing, once the network ACL is found, as AWS looks it up first (the default ACL included); AWS refuses an unknown or malformed one as `InvalidNetworkAclId.Malformed`, where Floci keeps `InvalidNetworkAclID.NotFound`. |
+| CreateNetworkAclEntry | Adds an entry to a network ACL. The entry keeps whichever of `CidrBlock` or `Ipv6CidrBlock` was supplied, and `DescribeNetworkAcls` returns it under the same name. `IcmpTypeCode` is kept for ICMP (`1`) and ICMPv6 (`58`) entries only. `DryRun=true` is answered with `DryRunOperation` and changes nothing, once the members its model requires are given and its numbers parse; as on AWS, the network ACL isn't looked up and the rule number's range and the CIDR block aren't checked first. |
+| ReplaceNetworkAclEntry | Replaces an entry in a network ACL, including its `CidrBlock` or `Ipv6CidrBlock` and, for ICMP and ICMPv6 entries, its `IcmpTypeCode`. `DryRun=true` is answered with `DryRunOperation` and changes nothing, as `CreateNetworkAclEntry`'s. |
+| DeleteNetworkAclEntry | Removes an entry from a network ACL. `DryRun=true` is answered with `DryRunOperation` and changes nothing, once the network ACL is found, as AWS looks it up first; AWS refuses an unknown or malformed one as `InvalidNetworkAclId.Malformed`, where Floci keeps `InvalidNetworkAclID.NotFound`. |
+| ReplaceNetworkAclAssociation | Replaces the network ACL associated with a subnet. `DryRun=true` is answered with `DryRunOperation` and changes nothing, once both IDs are given; as on AWS, neither is looked up first. |
 
 ### Prefix Lists
 
 | Action | Description |
 |--------|-------------|
 | DescribePrefixLists | Returns prefix lists known to the local EC2 service. `DryRun=true` is answered with `DryRunOperation` before any id is looked up, so a well-formed id that names nothing still gets it. |
-| CreateManagedPrefixList | Creates a customer-managed prefix list with its initial entries. |
+| CreateManagedPrefixList | Creates a customer-managed prefix list with its initial entries. `DryRun=true` is answered with `DryRunOperation` and changes nothing, once its required members are given and its numbers parse; as on AWS, the address family and entries aren't checked first. |
 | DescribeManagedPrefixLists | Lists customer-managed and AWS-managed prefix lists. `DryRun=true` is answered with `DryRunOperation` before any id is looked up, so a well-formed id that names nothing still gets it. |
 | GetManagedPrefixListEntries | Returns the entries of a prefix list, optionally at an earlier version. |
-| ModifyManagedPrefixList | Adds or removes entries, renames the list, or raises its entry limit. |
-| DeleteManagedPrefixList | Deletes a customer-managed prefix list. |
+| ModifyManagedPrefixList | Adds or removes entries, renames the list, or raises its entry limit. `DryRun=true` is answered with `DryRunOperation` and changes nothing, once `PrefixListId` is given and its numbers parse; as on AWS, the prefix list isn't looked up first. |
+| DeleteManagedPrefixList | Deletes a customer-managed prefix list. `DryRun=true` is answered with `DryRunOperation` and changes nothing, once `PrefixListId` is given; as on AWS, the prefix list isn't looked up first. |
 
 Two AWS-managed prefix lists exist in every region without being created —
 `com.amazonaws.<region>.s3` (`pl-63a5400a`) and `com.amazonaws.<region>.dynamodb`
@@ -1072,15 +1072,17 @@ A repeated `ClientToken` returns the endpoint the first call created (`Idempoten
 
 | Action | Description |
 |--------|-------------|
-| CreateCapacityReservation | Reserves EC2 instance capacity in a specific Availability Zone. |
+| CreateCapacityReservation | Reserves EC2 instance capacity in a specific Availability Zone. `DryRun=true` is answered with `DryRunOperation` and changes nothing, once its required members are given and its numbers and dates parse; as on AWS, the instance type, count and Availability Zone aren't checked first. |
 | DescribeCapacityReservations | Lists or returns stored Capacity Reservations. `DryRun=true` is answered with `DryRunOperation` before any id is looked up, so a well-formed id that names nothing still gets it. |
 | ModifyCapacityReservation | Updates `InstanceCount`, `EndDate`, `EndDateType` or `InstanceMatchCriteria` in place. `DryRun=true` is answered with `DryRunOperation` and changes nothing. |
-| CancelCapacityReservation | Marks a Capacity Reservation `cancelled` and its available count `0`, matching real AWS's retain-but-cancel behaviour rather than deleting the record. |
+| CancelCapacityReservation | Marks a Capacity Reservation `cancelled` and its available count `0`, matching real AWS's retain-but-cancel behaviour rather than deleting the record. `DryRun=true` is answered with `DryRunOperation` and changes nothing, once `CapacityReservationId` is given; as on AWS, the reservation isn't looked up first. |
 
 `InstanceType`, `InstancePlatform` and `InstanceCount` are required, matching the AWS API, and
 one of `AvailabilityZone` or `AvailabilityZoneId` must be given; a request missing any of
 these is rejected with `MissingParameter`. `InstanceCount` must be greater than `0` on create
-and on modify, otherwise `InvalidParameterValue`. `InstanceMatchCriteria` defaults to `open`,
+and on modify, otherwise `InvalidParameterValue`. A dry run of `CreateCapacityReservation`
+checks only that the three are given and that its numbers and dates parse: as on AWS, a missing
+Availability Zone or a count of `0` is answered with `DryRunOperation`. `InstanceMatchCriteria` defaults to `open`,
 `Tenancy` defaults to `default` and `EndDateType` defaults to `unlimited`. Creation is
 synchronous: the reservation comes back `active` on the create response rather than passing
 through `payment-pending`/`assessing`. `DescribeCapacityReservations` supports the
@@ -1695,8 +1697,8 @@ All three actions honor `DryRun`. A request that would otherwise succeed returns
 
 | Action | Description |
 |--------|-------------|
-| EnableIpamOrganizationAdminAccount | Delegates IPAM administration to a member account. |
-| DisableIpamOrganizationAdminAccount | Removes the IPAM delegated administrator. |
+| EnableIpamOrganizationAdminAccount | Delegates IPAM administration to a member account. `DryRun=true` is answered with `DryRunOperation` and changes nothing, once `DelegatedAdminAccountId` is given, as AWS answers it. |
+| DisableIpamOrganizationAdminAccount | Removes the IPAM delegated administrator. `DryRun=true` is answered with `DryRunOperation` and changes nothing, once `DelegatedAdminAccountId` is given, as AWS answers it. |
 | CreateIpam | Creates an IPAM with its default private and public scopes. |
 | DescribeIpams | Lists or returns stored IPAMs. |
 | ModifyIpam | Updates an IPAM's description, tier, metered account and operating regions. |
@@ -1705,10 +1707,10 @@ All three actions honor `DryRun`. A request that would otherwise succeed returns
 | DescribeIpamPools | Lists or returns stored pools. |
 | ModifyIpamPool | Updates a pool's description, auto-import flag and netmask-length bounds. |
 | DeleteIpamPool | Deletes a pool. |
-| ProvisionIpamPoolCidr | Provisions a CIDR onto a pool, validated against its source pool. |
+| ProvisionIpamPoolCidr | Provisions a CIDR onto a pool, validated against its source pool. `DryRun=true` is answered with `DryRunOperation` and changes nothing, once `IpamPoolId` is given; as on AWS, the pool isn't looked up first. |
 | GetIpamPoolCidrs | Returns a pool's provisioned CIDRs. |
-| AllocateIpamPoolCidr | Allocates a CIDR from a pool, by explicit CIDR or by netmask length. An `ipam-pool-allocation` `TagSpecification` tags the allocation. |
-| ReleaseIpamPoolAllocation | Releases an allocation, returning its space to the pool. |
+| AllocateIpamPoolCidr | Allocates a CIDR from a pool, by explicit CIDR or by netmask length. An `ipam-pool-allocation` `TagSpecification` tags the allocation. `DryRun=true` is answered with `DryRunOperation` and changes nothing, once `IpamPoolId` is given and `NetmaskLength` parses; as on AWS, the pool isn't looked up first. |
+| ReleaseIpamPoolAllocation | Releases an allocation, returning its space to the pool. `DryRun=true` is answered with `DryRunOperation` and changes nothing, once `IpamPoolId`, `Cidr` and `IpamPoolAllocationId` are given; as on AWS, the allocation isn't looked up first. |
 | GetIpamPoolAllocations | Returns a pool's live allocations. |
 | AssociateIpamByoasn | Associates a BYOASN with a CIDR. |
 | DisassociateIpamByoasn | Removes a BYOASN association. |
