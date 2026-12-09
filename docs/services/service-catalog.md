@@ -194,8 +194,8 @@ When the resolved product is the Account Factory product, `ProvisionProduct` cre
 - **`DescribePortfolioShares` orders a portfolio's shares by their `Type` + `PrincipalId` cursor.**
   AWS leaves the order of a share listing unspecified; sorting is what lets a token name a position,
   so a resumed page reads the shares stored at resume time and a share deleted between pages simply
-  does not appear. A `Type` given on the first request is part of the token, so resuming without it —
-  or with a different one — is a foreign token rather than a wider page. `PageSize` is not part of it,
+  does not appear. A `Type` given on the first request is part of the token, so resuming without it,
+  or with a different one, is a foreign token rather than a wider page. `PageSize` is not part of it,
   so a caller may change the page size between requests. An omitted or zero `PageSize` means the model
   maximum of 100, which AWS does not document for this operation.
 - **`DescribeProduct` omits `Budgets` and `LaunchPaths`.** Neither budgets nor launch paths are
