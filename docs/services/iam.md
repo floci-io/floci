@@ -3491,7 +3491,7 @@ by operation, as the Service Reference lists it, so S3's `PutBucketReplication`,
 `ReplicationConfiguration` names, and S3 Access Grants' `CreateAccessGrantsLocation` on its
 `IAMRoleArn`, with no `iam:PassedToService`. That covers Athena, CloudTrail, CloudWatch metric streams (to
 `streams.metrics.cloudwatch.amazonaws.com`), CodeBuild, CodeDeploy, CodePipeline, Cognito, Config,
-DataSync, ECR, Firehose, Glue, Kinesis Analytics, CloudWatch Logs, OpenSearch, SageMaker, Secrets Manager,
+DataSync, ECR, Firehose, Glue, Kinesis Analytics, CloudWatch Logs, OpenSearch, QuickSight, SageMaker, Secrets Manager,
 Budgets actions, SES, SSM, Service Catalog, SWF, Textract, Transcribe and Transfer Family, among
 others. The table lists an operation whether or not Floci serves it, so one Floci serves later is
 checked from the start; one it does not serve answers `AccessDenied` rather than its usual error
@@ -3513,7 +3513,13 @@ when the caller may not pass the role.
   role attached to the Redshift cluster a SageMaker dataset is generated from, the EMR roles a
   SageMaker domain's execution role assumes or passes itself ("The SageMaker AI execution role also
   has the special permission called iam:PassRole which allows SageMaker AI to pass temporary runtime
-  execution roles"), a SageMaker Partner AI App's in-app roles, Firehose's Snowflake role, and an
+  execution roles"), a SageMaker Partner AI App's in-app roles, Firehose's Snowflake role, a QuickSight
+  Snowflake or Starburst data source's `DatabaseAccessControlRole`, a role of the database (when the
+  request names none, "the default Snowflake role is used"), a QuickSight Athena data source's
+  `ConsumerAccountRoleArn` ("Amazon Quick Sight first assumes the RoleArn and then assumes the
+  ConsumerAccountRoleArn"), every role in its credentials' `AlternateDataSourceParameters`, an allow list
+  ("The API operation compares the DataSourceParameters structure that's in the request with the
+  structures in the AlternateDataSourceParameters allow list"), and an
   OpenSearch domain's SAML master backend role, an identity provider's group ("If you add admins to
   the SAML master backend role field, any user that belongs to the admins group receives full
   permissions"). So is a SageMaker Canvas `CrossAccountModelRegisterRoleArn`, "The Amazon Resource
@@ -3523,9 +3529,12 @@ when the caller may not pass the role.
 - Members the rule does not see are added from the same sources: a Cognito user pool's SMS caller
   roles, a Glue connection's `ROLE_ARN` property ("The role to be used for running queries"), the
   role that defines a Glue view, `TableInput.ViewDefinition.Definer` (Lake Formation's view
-  prerequisites ask for "The iam:PassRole permission for AWS Glue and Lake Formation"), and the
+  prerequisites ask for "The iam:PassRole permission for AWS Glue and Lake Formation"), the
   Service Catalog `AssumeRole` and `LAUNCH_ROLE` keys of a service action's definition and a
-  provisioned product's properties.
+  provisioned product's properties, and an OpenSearch UI application's
+  `iamIdentityCenterOptions.iamRoleForIdentityCenterApplicationArn`, "The ARN of the IAM role associated
+  with the IAM Identity Center application", which the OpenSearch UI policy reference has `iam:PassRole`
+  "Pass the IAM role to the AWS IAM Identity Center application".
 - Where the Service Reference passes an operation's roles to several services, the same sources say
   which goes where: a CodePipeline pipeline's `roleArn` and its rules' go to
   `codepipeline.amazonaws.com`, the service the trust policy of "a CodePipeline service role for your
@@ -3535,7 +3544,12 @@ when the caller may not pass the role.
 - OpenSearch's `AssociatePackage` is read from the `opensearch` client, which signs its requests as
   `es`, as the `es` client the Service Reference lists does: only its request names the role
   `AssociationConfiguration.KeyStoreAccessOption.KeyAccessRoleArn` passes. A namespace is read from
-  every client signing as the ones the reference lists that models one of its operations.
+  every client signing as the ones the reference lists that models one of its operations. The
+  Service Reference lists the `opensearch` client's own operations in an `opensearch` document,
+  named after `es` actions, while the client signs as `es`, so they are read as the `es` operations
+  Floci authorizes them as: `CreateDomain` and `UpdateDomainConfig` pass the role a domain's
+  `CognitoOptions` names to `es.amazonaws.com`, and a direct query data source's role goes to
+  `directquery.opensearchservice.amazonaws.com`.
 - SNS names its roles in attributes: a topic's `<ENDPOINT>SuccessFeedbackRoleArn` and
   `<ENDPOINT>FailureFeedbackRoleArn`, which "are used to give Amazon SNS write access to use
   CloudWatch Logs on your behalf", a platform application's `SuccessFeedbackRoleArn` and

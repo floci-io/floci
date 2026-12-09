@@ -44,6 +44,8 @@ def corrections(monkeypatch):
         monkeypatch.setattr(r, name, {})
     r._role_document.cache_clear()
     monkeypatch.setattr(r, "NAMESPACES", ("svc",))
+    # No REST models, so each operation is read under the namespace the reference lists it in.
+    monkeypatch.setattr(r, "rest_scopes", lambda data: {})
     return monkeypatch
 
 
@@ -71,6 +73,25 @@ def test_a_passed_to_service_that_is_no_principal_is_a_malformed_response():
 def test_an_unusable_namespace_is_rejected():
     with pytest.raises(ValueError, match="not usable"):
         r.passed_role_operations([{"Name": "Not A Namespace", "Operations": []}])
+
+
+def test_an_operation_of_a_rest_client_is_read_under_the_namespace_its_requests_are_authorized_under():
+    # OpenSearch Service's CreateDomain: the reference lists the opensearch client's operations in an opensearch
+    # document, while the client signs as es, as Floci's route authorizes it.
+    found = r.under_route_scopes(r.passed_role_operations([
+        reference("opensearch", {"CreateDomain": ["es"], "CreateBoth": ["x"]},
+                  {"CreateDomain": ["opensearch"], "CreateBoth": ["opensearch", "other"]}),
+        reference("es", {"CreateDomain": ["y"], "CreateOwn": []}, {"CreateDomain": ["es"], "CreateOwn": []})]),
+        {"opensearch": "es", "es": "es"})
+    assert found == {
+        # Joined with the es document's operation of the same name, its services and clients both.
+        "es:CreateBoth": {"passedTo": ["x"], "clients": ["opensearch"]},
+        "es:CreateDomain": {"passedTo": ["es", "y"], "clients": ["es", "opensearch"]},
+        # An operation the reference lists for no client stays where it is listed.
+        "es:CreateOwn": {"passedTo": [], "clients": []},
+        # A client Floci reads no REST routes for keeps the operation under the namespace it is listed in.
+        "opensearch:CreateBoth": {"passedTo": ["x"], "clients": ["other"]},
+    }
 
 
 # --------------------------------------------------------------------------- #
@@ -709,9 +730,10 @@ def test_an_update_by_patch_operations_reads_the_value_of_each_role_members_path
     assert r.entry_for("svc:UpdateThing", ["svc"], api_model())["roles"] == [
         {"member": "patchOperations[path=/cloudwatchRoleArn].value", "passedTo": "svc"},
         {"member": "patchOperations[path=/credentials].value", "passedTo": "svc"}]
-    # Without the vendored patch path, an update's patch operations name nothing.
+    # Without the vendored patch path, an update's patch operations may still name a role, so it is not given a reason
+    # it is not read.
     role_document(corrections, tmp_path, {key: value for key, value in API_SOURCE.items() if key != "patchPath"})
-    with pytest.raises(ValueError, match="no request member names a role"):
+    with pytest.raises(ValueError, match=r"svc:UpdateThing: .* has patchOperations\[\]; say what each names"):
         r.entry_for("svc:UpdateThing", ["svc"], api_model())
 
 
@@ -768,8 +790,8 @@ def test_a_request_carrying_a_pipeline_configuration_reads_its_roles_by_its_sour
                      "roles": [{"member": "Configuration.Body", "pipeline": PIPELINE}]}
     assert r.validate(pipeline_file(entry)) == []
     # An operation the source names no configuration for is read as any other, and here names no role.
-    with pytest.raises(ValueError, match="no request member names a role"):
-        r.entry_for("svc:UpdatePipeline", ["logs", "pipes.svc"], pipeline_model())
+    assert r.entry_for("svc:UpdatePipeline", ["logs", "pipes.svc"], pipeline_model()) == {
+        "passedTo": ["logs", "pipes.svc"], "notRead": r.NO_ROLE_MEMBER}
 
 
 @pytest.mark.parametrize("change, message", [
@@ -860,8 +882,7 @@ def test_a_vendored_key_of_the_requests_own_map_is_read_for_its_operation_alone(
         {"operation": "CreateThing", "member": "Definition", "key": "AssumeRole", "namesRole": True}])
     assert r.entry_for("svc:CreateThing", ["svc"], models)["roles"] == [
         {"member": "Definition{AssumeRole}", "passedTo": "svc"}]
-    with pytest.raises(ValueError, match="no request member names a role"):
-        r.entry_for("svc:UpdateThing", ["svc"], models)
+    assert r.entry_for("svc:UpdateThing", ["svc"], models) == {"passedTo": ["svc"], "notRead": r.NO_ROLE_MEMBER}
 
 
 def test_a_vendored_role_member_the_request_does_not_have_is_reported(corrections, tmp_path):
@@ -874,10 +895,64 @@ def test_a_vendored_role_member_the_request_does_not_have_is_reported(correction
         "ROLE_SOURCES gives svc's Gone.Roles, which no operation there reads a role from"]
 
 
-def test_an_operation_naming_no_role_must_say_why(corrections):
+def test_an_operation_naming_no_role_is_not_read_for_that_reason(corrections):
     empty = {"svc": model({"CreateThing": "In"}, {"In": structure(Name="String")})}
-    with pytest.raises(ValueError, match="NOT_READ"):
-        r.entry_for("svc:CreateThing", ["svc"], empty)
+    assert r.entry_for("svc:CreateThing", ["svc"], empty) == {"passedTo": ["svc"], "notRead": r.NO_ROLE_MEMBER}
+
+
+IDENTITY = {"svc": model({"CreateThing": "In"}, {"In": structure(Options="Options"),
+                                                  "Options": structure(iamRoleForThingArn="String")})}
+
+
+def test_an_operation_reading_no_role_fails_while_a_member_named_for_one_says_nothing(corrections, tmp_path):
+    # OpenSearch's CreateApplication: iamRoleForIdentityCenterApplicationArn is named for a role the rule does not read.
+    with pytest.raises(ValueError, match=r"svc:CreateThing: .* has Options\.iamRoleForThingArn; say what each names"):
+        r.entry_for("svc:CreateThing", ["svc"], IDENTITY)
+    # Its vendored source says it names one, or that it passes none.
+    role_source(corrections, tmp_path, [{"type": "Options", "member": "iamRoleForThingArn", "namesRole": True}])
+    assert r.entry_for("svc:CreateThing", ["svc"], IDENTITY)["roles"] == [
+        {"member": "Options.iamRoleForThingArn", "passedTo": "svc"}]
+    role_source(corrections, tmp_path, [{"type": "Options", "member": "iamRoleForThingArn", "passesNone": True}])
+    assert r.entry_for("svc:CreateThing", ["svc"], IDENTITY) == {"passedTo": ["svc"], "notRead": r.PASSES_NONE}
+    covered = {"svc:CreateThing": {"passedTo": ["svc"], "clients": ["svc"]}}
+    corrections.setattr(r, "load_models", lambda data, clients: IDENTITY)
+    assert r._unmatched_corrections(covered, {"svc": ["svc"]}, tmp_path) == []
+
+
+def test_an_operation_reading_no_role_fails_while_a_member_documented_as_a_roles_arn_says_nothing(corrections):
+    # CloudWatch Logs' CreateImportTask: "The ARN of the IAM role that grants CloudWatch Logs permission to import".
+    documented = {"svc": model({"CreateThing": "In"}, {"In": structure(
+        importer={"shape": "String", "documentation": "<p>The ARN of the IAM role that grants the service access.</p>"},
+        kmsKey={"shape": "String", "documentation": "<p>The key policy must grant the IAM role access.</p>"})})}
+    with pytest.raises(ValueError, match=r"svc:CreateThing: .* has importer; say what each names"):
+        r.entry_for("svc:CreateThing", ["svc"], documented)
+
+
+ALTERNATES = {"svc": model({"CreateSource": "In"}, {
+    "In": structure(Parameters="Parameters", Credentials="Credentials"),
+    "Credentials": structure(Alternates="ParametersList"),
+    "ParametersList": {"type": "list", "member": {"shape": "Parameters"}},
+    "Parameters": structure(RoleArn="String")})}
+
+
+def test_a_vendored_member_holding_no_passed_role_leaves_out_every_role_it_holds(corrections, tmp_path):
+    # QuickSight's AlternateDataSourceParameters: "The API operation compares the DataSourceParameters structure that's
+    # in the request with the structures in the AlternateDataSourceParameters allow list."
+    assert [role["member"] for role in r.entry_for("svc:CreateSource", ["svc"], ALTERNATES)["roles"]] == [
+        "Credentials.Alternates[].RoleArn", "Parameters.RoleArn"]
+    role_source(corrections, tmp_path, [{"type": "Credentials", "member": "Alternates", "passesNone": True}])
+    assert r.entry_for("svc:CreateSource", ["svc"], ALTERNATES)["roles"] == [
+        {"member": "Parameters.RoleArn", "passedTo": "svc"}]
+    covered = {"svc:CreateSource": {"passedTo": ["svc"], "clients": ["svc"]}}
+    corrections.setattr(r, "load_models", lambda data, clients: ALTERNATES)
+    assert r._unmatched_corrections(covered, {"svc": ["svc"]}, tmp_path) == []
+
+
+def test_an_operation_passing_none_of_the_roles_it_names_is_not_read_for_that_reason(corrections, tmp_path):
+    # Budgets' "A list of roles to be attached" is the request's only role, and the vendored source says it passes
+    # none.
+    role_source(corrections, tmp_path, [{"type": "Action", "member": "Roles", "passesNone": True}])
+    assert r.entry_for("svc:CreateThing", ["svc"], ACTION) == {"passedTo": ["svc"], "notRead": r.PASSES_NONE}
 
 
 def test_an_operation_botocore_does_not_have_yet_is_not_read_until_a_bump_brings_it(corrections):
@@ -908,6 +983,18 @@ def test_a_built_document_validates_and_matches_botocore(corrections, tmp_path):
     assert document["namespaces"] == {"svc": ["svc"]}
     assert document["otherNamespaces"] == ["elsewhere"]
     assert json.loads(r.render(document)) == document
+
+
+def test_a_built_document_reads_a_rest_clients_operation_under_the_namespace_its_route_is_authorized_under(
+        corrections, tmp_path):
+    # OpenSearch Service's CreateDomain, listed in an opensearch document for the opensearch client, signing as es.
+    write_models(tmp_path, SIMPLE)
+    corrections.setattr(r, "rest_scopes", lambda data: {"svc": "svc"})
+    document = r.build([reference("svcdoc", {"CreateThing": ["svc"]}, {"CreateThing": ["svc"]})],
+                       "test", tmp_path, "botocore test")
+    assert list(document["operations"]) == ["svc:CreateThing"]
+    assert document["otherNamespaces"] == []
+    assert r.derive(document, tmp_path) == []
 
 
 def test_a_hand_edited_member_does_not_match_botocore(corrections, tmp_path):
@@ -1136,6 +1223,16 @@ def test_another_namespace_the_generator_reads_or_names_as_not_read_is_a_problem
     document = namespaced(["svc"], [], {"x": "not read yet"}, ("svc", "x", "y"))
     assert r.namespace_problems(document, reads_svc, ["svc"], {"x": "not read yet"}) == [
         "the file's other namespaces include ['svc', 'x'], which its generator reads or names as not read"]
+
+
+def test_verify_without_botocore_says_so_rather_than_reporting_drift(corrections, tmp_path, capsys):
+    def missing(data):
+        raise SystemExit("no botocore data directory found")
+    corrections.setattr(r, "resolve_botocore_data", missing)
+    output = tmp_path / "iam-passed-roles.json"
+    output.write_text(json.dumps({**good_document(), "notCovered": {}, "otherNamespaces": []}), encoding="utf-8")
+    assert r.main(["--verify", "--output", str(output)]) == 3
+    assert "no botocore data directory found" in capsys.readouterr().err
 
 
 def test_check_fails_a_file_its_generators_namespaces_no_longer_match(corrections, tmp_path, capsys):

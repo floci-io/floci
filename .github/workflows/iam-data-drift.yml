@@ -87,6 +87,7 @@ on:
       - 'tools/aws/sources/glue-roles.json'
       - 'tools/aws/sources/logs-roles.json'
       - 'tools/aws/sources/pipes-roles.json'
+      - 'tools/aws/sources/quicksight-roles.json'
       - 'tools/aws/sources/rds-roles.json'
       - 'tools/aws/sources/redshift-roles.json'
       - 'tools/aws/sources/redshift-serverless-roles.json'

@@ -22,7 +22,11 @@ cannot:
   operations: the same service's API under another SDK client, whose request is checked as the same
   action. OpenSearch Service's `opensearch` client signs as `es`, as the `es` client the reference
   lists does, and its `AssociatePackage` names the role its `AssociationConfiguration` passes, which
-  the `es` client's does not.
+  the `es` client's does not. An operation the reference lists for a client Floci reads REST routes
+  for (`regen_rest_routes.MODELS`) is read under the namespace that client's requests are authorized
+  under, its credential scope, where the reference lists it under another: it lists the `opensearch`
+  client's operations in an `opensearch` document of their own, named after `es` actions, while the
+  client signs as `es`, so Floci authorizes its `CreateDomain` as `es:CreateDomain`.
 
 A member of the operation's request is read as a role it passes when its name ends in `Role`,
 `RoleArn`, `RoleName`, the plural of one, or one of those followed by `Update` or `Override`
@@ -36,10 +40,11 @@ body by the elements botocore serializes them as (S3's `PutBucketReplication`, t
 map one container after another (AppConfig's `Actions{}[].RoleArn`, the role of each action under each
 action point). What the rule gets wrong for an operation comes from a vendored source of its namespace
 (`ROLE_SOURCES`), each written by a script from AWS's pages and nothing about an operation stated here:
-a member it reads that names no role the request passes (`passesNone`), a member naming one that it
+a member it reads that names no role the request passes, or a member holding others that holds none
+(`passesNone`, QuickSight's `AlternateDataSourceParameters`, an allow list), a member naming one that it
 does not read (`namesRole`), by itself or as one key of a map (`ConnectionProperties{ROLE_ARN}`), and
 which service a member's role goes to when the reference names several. Budgets', CodePipeline's,
-Cognito user pools', ECS's, OpenSearch's, Firehose's, Glue's, SageMaker's, Service Catalog's and
+Cognito user pools', ECS's, OpenSearch's, Firehose's, Glue's, QuickSight's, SageMaker's, Service Catalog's and
 Systems Manager's API references and guides say each of those for the members they describe
 (tools/aws/fetch_member_roles.py), and ECS's which member names a task definition, whose roles are the
 ones passed (`taskDefinition`). EKS's API reference names the role each member takes, and its user
@@ -54,11 +59,16 @@ configuration.
 
 Only the namespaces in `NAMESPACES` are read, and in them every operation the reference lists with
 `iam:PassRole`, whether Floci serves it or not, so an operation Floci adds is checked from the
-start. Each of those operations ends up in exactly one of two places, and generation fails on an
-operation that would end up in neither:
+start. Each of those operations ends up in exactly one of two places:
 
 - `roles`: the members it reads, each with the service its role is passed to.
-- `notRead`: operations whose request names no role this table can read, each with its reason.
+- `notRead`: operations whose request names no role this table can read, each with its reason: botocore's
+  (no member of its request names a role, every role it names is one it passes none of, or the pinned
+  botocore does not have the operation or the member naming its role yet), or the one `NOT_READ` gives
+  where the role is out of the request's reach. An operation reading no role whose request still has a
+  member named for a role anywhere in its name or documented as taking an IAM role's ARN, or a list of
+  patch operations, fails generation until its vendored source says what each names, so a role the rule
+  misses is not taken for none.
 
 The Service Reference is live rather than a pinned dependency, so a fresh generation is not
 byte-identical. The two gates split along the sources:
@@ -69,7 +79,8 @@ byte-identical. The two gates split along the sources:
   out one signing as them.
   Its namespaces, the reasons it gives for those it does not read, and its other namespaces must be
   the generator's, so a namespace taken out of `NAMESPACES` without the file regenerated fails.
-- `--verify` is online and stdlib-only. Every operation the file carries must still list
+- `--verify` is online, and reads the pinned botocore only for the credential scope of each model
+  Floci reads REST routes for, exiting 3 without it. Every operation the file carries must still list
   `iam:PassRole`, to the same services, for the same SDK clients. An operation AWS has added is
   reported without failing: until the next sync it passes roles unchecked, which is where it was
   before this file existed.
@@ -102,6 +113,7 @@ import fetch_observabilityadmin_roles
 from regen_iam_authorized_actions import fetch_references
 from regen_partitions import resolve_botocore_data
 from regen_query_services import latest_model_dir, load_model
+from regen_rest_routes import scopes as rest_scopes
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 OUTPUT = REPO_ROOT / "src/main/resources/aws/iam-passed-roles.json"
@@ -121,7 +133,7 @@ NAMESPACES = (
     "elasticfilesystem", "elasticloadbalancing", "elasticmapreduce", "es",
     "emr-containers", "emr-serverless", "events", "firehose", "fis", "glue", "guardduty", "iam", "iot", "kafka", "kinesis",
     "kinesisanalytics", "lambda", "macie2",
-    "logs", "mq", "observabilityadmin", "pipes",
+    "logs", "mq", "observabilityadmin", "pipes", "quicksight",
     "rds", "redshift", "redshift-serverless", "rekognition", "resource-groups", "rum", "s3", "s3tables", "sagemaker",
     "scheduler", "secretsmanager", "servicecatalog", "ses", "sns", "ssm", "states", "swf", "textract",
     "transcribe", "transfer", "translate", "wafv2",
@@ -129,9 +141,7 @@ NAMESPACES = (
 
 # Namespaces Floci serves whose operations list iam:PassRole but are not read here yet, each with
 # why. `PassedRolesCoverageTest` fails for a namespace Floci serves that is in neither list.
-NOT_COVERED = {
-    "quicksight": "metadata-only REST subset; role passing and iam:PassRole checks are not implemented",
-}
+NOT_COVERED: dict[str, str] = {}
 
 # A member that names a role: Role, RoleArn, RoleName, their plurals, and an Update or Override of one.
 ROLE_MEMBER_RE = re.compile(r"role(arn|name)?s?(update|override)?$", re.IGNORECASE)
@@ -161,6 +171,10 @@ SERVICE_RE = re.compile(r"^[a-z0-9][a-z0-9.-]*$")
 BODY_LOCATIONS = (None, "")
 
 NO_ROLE_MEMBER = "no member of the request names a role"
+# For an operation whose request names roles, none of them one it passes: each is one the vendored role source says it
+# passes none of, one whose access a condition key controls, or one for a service the reference does not pass its roles
+# to.
+PASSES_NONE = "no role its request names is one it passes"
 # For an operation no botocore release models, as a legacy one the SDKs dropped.
 NO_SUCH_OPERATION = "botocore's model has no such operation"
 # For an operation the reference lists that no model of the pinned botocore has, one AWS has shipped since the
@@ -180,32 +194,13 @@ CHANGE_DETAILS = "the role is a member of a change's details document, whose sha
 NOT_READ = {
     "aws-marketplace:StartChangeSet": CHANGE_DETAILS,
     "batch:SubmitServiceJob": QUEUED_REQUEST,
-    "config:PutConformancePack": NO_ROLE_MEMBER,
-    "config:PutOrganizationConformancePack": NO_ROLE_MEMBER,
     "config:PutRemediationConfigurations": RUNBOOK_PARAMETER,
-    "dms:CreateInstanceProfile": NO_ROLE_MEMBER,
-    "dms:CreateReplicationTask": NO_ROLE_MEMBER,
-    "dms:ModifyInstanceProfile": NO_ROLE_MEMBER,
-    "dms:ModifyReplicationTask": NO_ROLE_MEMBER,
     "ecs:CreateDaemon": "the roles are the daemon task definition's, which only a lookup finds",
     "ecs:UpdateDaemon": "the roles are the daemon task definition's, which only a lookup finds",
-    "elasticmapreduce:UpdateStudio": NO_ROLE_MEMBER,
-    "glue:GetJob": NO_ROLE_MEMBER,
-    "glue:GetJobs": NO_ROLE_MEMBER,
     "lambda:AddEventSource": NO_SUCH_OPERATION,
     "logs:CreateImportTask": "the reference passes the role to cloudtrail or logs and nothing says which",
-    "logs:StartQuery": NO_ROLE_MEMBER,
-    "rds:CreateBlueGreenDeployment": NO_ROLE_MEMBER,
-    "redshift:ModifyLakehouseConfiguration": NO_ROLE_MEMBER,
-    "redshift-serverless:UpdateLakehouseConfiguration": NO_ROLE_MEMBER,
-    "sagemaker:CreateTransformJob": NO_ROLE_MEMBER,
-    "sagemaker:ImportHubContent": NO_ROLE_MEMBER,
-    "ssm:CreateDocument": NO_ROLE_MEMBER,
-    "ssm:DescribeAutomationStepExecutions": NO_ROLE_MEMBER,
-    "ssm:GetAutomationExecution": NO_ROLE_MEMBER,
     "ssm:StartAutomationExecution": RUNBOOK_PARAMETER,
     "ssm:StartChangeRequestExecution": RUNBOOK_PARAMETER,
-    "ssm:UpdateDocument": NO_ROLE_MEMBER,
     "ssm:UpdateServiceSetting": "a role is only ever a setting's value, which the request names by SettingId",
 }
 
@@ -348,6 +343,26 @@ def passed_role_operations(documents: list[dict]) -> dict[str, dict]:
             entry = found.setdefault(key, {"passedTo": set(), "clients": set()})
             entry["passedTo"] |= services
             entry["clients"] |= set(clients)
+    return {key: {"passedTo": sorted(value["passedTo"]), "clients": sorted(value["clients"])}
+            for key, value in sorted(found.items())}
+
+
+def under_route_scopes(upstream: dict[str, dict], scopes: dict[str, str]) -> dict[str, dict]:
+    """`upstream` with each operation read under the namespace each of its clients' requests are authorized under: the
+    credential scope `scopes` gives a model Floci reads REST routes for, and the namespace the reference lists the
+    operation in for any other client. The reference lists OpenSearch Service's `opensearch` client's operations in an
+    `opensearch` document, named after `es` actions, while the client signs as `es`, so its `CreateDomain` passes its
+    roles as `es:CreateDomain`. An operation all of whose clients are read under other namespaces leaves its own."""
+    found: dict[str, dict] = {}
+    for operation, entry in upstream.items():
+        namespace, name = operation.split(":", 1)
+        by_namespace: dict[str, set[str]] = {}
+        for client in entry["clients"]:
+            by_namespace.setdefault(scopes.get(client, namespace), set()).add(client)
+        for read, clients in (by_namespace or {namespace: set()}).items():
+            held = found.setdefault(f"{read}:{name}", {"passedTo": set(), "clients": set()})
+            held["passedTo"] |= set(entry["passedTo"])
+            held["clients"] |= clients
     return {key: {"passedTo": sorted(value["passedTo"]), "clients": sorted(value["clients"])}
             for key, value in sorted(found.items())}
 
@@ -888,6 +903,79 @@ def vendored_role(operation: str, path: str, models: dict[str, dict]) -> dict | 
     return None
 
 
+def _held_steps(model: dict, operation: str, path: str) -> list[tuple[str, str]]:
+    """The botocore type and member of each member `path` steps through before its last: those holding it."""
+    steps = path.split(".")
+    held = []
+    for index in range(len(steps) - 1):
+        match = PATH_STEP_RE.match(steps[index])
+        walked = None if match is None else _walk(model, operation, ".".join(steps[:index] + [match["name"]]))
+        if walked is None:
+            break
+        held.append(walked[:2])
+    return held
+
+
+def vendored_holder(operation: str, path: str, models: dict[str, dict]) -> dict | None:
+    """The vendored role source's entry (`ROLE_SOURCES`) saying a member holding the one at `path`, by the botocore
+    type holding it, holds no role the request passes (`passesNone`), as QuickSight's API reference says the
+    `AlternateDataSourceParameters` of a data source's credentials are an allow list the request's own parameters
+    are compared with; None where no holder has one."""
+    name = operation.split(":", 1)[1]
+    for model in models.values():
+        for owner, member in _held_steps(model, name, path):
+            for entry in _role_source(namespace_of(operation)):
+                if entry.get("passesNone") and entry.get("type") == owner and entry["member"] == member:
+                    return entry
+    return None
+
+
+# A member named for a role anywhere in its name, as OpenSearch's `iamRoleForIdentityCenterApplicationArn` is.
+ROLE_NAMED_RE = re.compile(r"role", re.IGNORECASE)
+# Documentation saying a member takes an IAM role's ARN, whatever it is named: "The ARN of the IAM role that grants
+# CloudWatch Logs permission to import".
+ROLE_ARN_DOC_RE = re.compile(r"\b(?:ARN|Amazon Resource Name(?: \(ARN\))?) of (?:the|an|a) (?:[\w-]+ ){0,3}?"
+                             r"(?:IAM|AWS Identity and Access Management(?: \(IAM\))?) (?:[\w-]+ )?role\b"
+                             r"|\b(?:IAM )?role ARN\b", re.IGNORECASE)
+
+
+def role_named_members(model: dict, operation: str) -> list[str]:
+    """The paths of the request's members that may name a role the rule does not read: each holding a string without
+    an enum, or strings, named for a role anywhere in its name or documented as taking an IAM role's ARN, and each list
+    of patch operations (structures with a `path` and a `value`), whose values are what their paths name."""
+    spec = model["operations"].get(operation)
+    if spec is None or "input" not in spec or not readable(model):
+        return []
+    found: list[str] = []
+
+    def walk(shape_name: str, prefix: str, seen: frozenset) -> None:
+        shape = model["shapes"][shape_name]
+        if shape_name in seen or shape["type"] != "structure":
+            return
+        for name, member in shape.get("members", {}).items():
+            serialized = serialized_name(name, member, model)
+            path = f"{prefix}.{serialized}" if prefix else serialized
+            target_name = member["shape"]
+            target = model["shapes"][target_name]
+            while target["type"] in ("list", "map"):
+                held = model["shapes"][target["member" if target["type"] == "list" else "value"]["shape"]]
+                if target["type"] == "list" and held["type"] == "structure" \
+                        and {"path", "value"} <= {key.lower() for key in held.get("members", {})}:
+                    found.append(path + "[]")
+                path += "[]" if target["type"] == "list" else "{}"
+                target_name = target["member" if target["type"] == "list" else "value"]["shape"]
+                target = model["shapes"][target_name]
+            if target["type"] == "structure":
+                walk(target_name, path, seen | {shape_name})
+            elif target["type"] == "string" and "enum" not in target and (
+                    ROLE_NAMED_RE.search(name)
+                    or ROLE_ARN_DOC_RE.search(_documentation(member, model["shapes"][member["shape"]]))):
+                found.append(path)
+
+    walk(spec["input"]["shape"], "", frozenset())
+    return found
+
+
 def vendored_document(operation: str, path: str, models: dict[str, dict]) -> dict[str, bool]:
     """The keys of the JSON document the member at `path` holds that name a role, by the namespace's vendored role
     source (`document`), each with whether it takes the role by name, as a key named for a role's name does: a
@@ -1197,16 +1285,28 @@ def entry_for(operation: str, passed_to: list[str], models: dict[str, dict],
         for path, field in launch_template_members(namespace, model, name).items():
             members[path] = False
             fields[path] = field
-    # A member the vendored role source says names no role the request passes, a role whose access a condition key
-    # controls rather than passing it, or a role for a service the reference does not pass this operation's roles to,
-    # passes none.
+    read = set(members)
+    # A member the vendored role source says names no role the request passes, or is held in one it says holds none,
+    # a role whose access a condition key controls rather than passing it, or a role for a service the reference does
+    # not pass this operation's roles to, passes none.
     for path in [path for path in members
                  if {"passesNone", "accessControlledBy"} & set(vendored_role(operation, path, models) or {})
+                 or vendored_holder(operation, path, models) is not None
                  or path not in pipelines and passed_elsewhere(operation, path, served, models, passed)]:
         members.pop(path)
     if not members:
-        raise ValueError(f"{operation}: no request member names a role; name the member in a vendored role source "
-                         f"(ROLE_SOURCES) or say why it is not read (NOT_READ)")
+        # A request that still has a member named for a role or documented as taking one's ARN, or patch operations,
+        # may name one the rule does not read: a vendored source says what each names before the operation is given a
+        # reason it is not read.
+        unread = sorted({path for model in models.values() for path in role_named_members(model, name)} - read)
+        passing_none = [path for path in unread
+                        if "passesNone" in (vendored_role(operation, path, models) or {})
+                        or vendored_holder(operation, path, models) is not None]
+        unsaid = [path for path in unread if path not in passing_none]
+        if unsaid:
+            raise ValueError(f"{operation}: no member it reads names a role it passes, but its request has "
+                             f"{', '.join(unsaid)}; say what each names in a vendored role source (ROLE_SOURCES)")
+        return {"passedTo": passed_to, "notRead": PASSES_NONE if read or passing_none else NO_ROLE_MEMBER}
     roles = []
     for path in sorted(members):
         role: dict = {"member": path}
@@ -1253,7 +1353,7 @@ def entry_for(operation: str, passed_to: list[str], models: dict[str, dict],
 
 
 def build(documents: list[dict], provenance: str, data: Path, botocore: str) -> dict:
-    upstream = checked_operations(passed_role_operations(documents))
+    upstream = checked_operations(under_route_scopes(passed_role_operations(documents), rest_scopes(data)))
     covered = {operation: value for operation, value in upstream.items()
                if namespace_of(operation) in NAMESPACES}
     _check_overrides(covered)
@@ -1305,6 +1405,7 @@ def _unmatched_corrections(covered: dict[str, dict], namespaces: dict[str, list[
                 role_members(model, name, vendored_role_names(namespace, client),
                              vendored_named_roles(namespace, model, name)))
             found[operation].update(launch_template_members(namespace, model, name))
+            found[operation].update(role_named_members(model, name))
     problems = []
     for namespace in ROLE_SOURCES:
         held = set()
@@ -1318,6 +1419,7 @@ def _unmatched_corrections(covered: dict[str, dict], namespaces: dict[str, list[
                     if walked is not None:
                         held.add(("operation", name, walked[1]) if PATH_STEP_RE.match(path) else
                                  ("type", walked[0], walked[1]))
+                    held.update(("type", owner, member) for owner, member in _held_steps(model, name, path))
         for entry in _role_source(namespace):
             kind = "operation" if "operation" in entry else "type"
             if (kind, entry[kind], entry["member"]) not in held:
@@ -1562,8 +1664,13 @@ def main(argv: list[str] | None = None) -> int:
                   f"{len(document['namespaces'])} namespaces)")
             return 0
         try:
+            data, _ = resolve_botocore_data(args.botocore_data)
+        except SystemExit as e:
+            print(f"error: {e}", file=sys.stderr)
+            return 3
+        try:
             documents, provenance = fetch_references(args.source_dir)
-            upstream = checked_operations(passed_role_operations(documents))
+            upstream = checked_operations(under_route_scopes(passed_role_operations(documents), rest_scopes(data)))
         except (OSError, ValueError) as e:
             print(f"error: could not read the Service Reference ({e})", file=sys.stderr)
             return 2
