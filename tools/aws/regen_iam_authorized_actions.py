@@ -72,7 +72,13 @@ tools/aws/sources/bedrock-runtime-required-actions.json by tools/aws/fetch_bedro
 (`required_actions`): Converse "requires permission for the bedrock:InvokeModel action on both the inference target
 and the project", ConverseStream for `bedrock:InvokeModelWithResponseStream`, StartAsyncInvoke for
 `bedrock:InvokeModel`. The others the reference lists beside it (`bedrock:ApplyGuardrail`, `bedrock:InvokeTool`,
-`bedrock:CallWithBearerToken`) stay unchecked: neither source says when a request needs them.
+`bedrock:CallWithBearerToken`) stay unchecked: neither source says when a request needs them. Where the reference
+lists a Verified Permissions operation with no authorized action and no action of its own name, the operation's page
+in the Verified Permissions API reference says which one authorizes it, copied unchanged into
+tools/aws/sources/verifiedpermissions-required-actions.json by
+tools/aws/fetch_verifiedpermissions_required_actions.py (`required_actions` too): "The BatchIsAuthorized operation
+doesn't have its own IAM permission. To authorize this operation for AWS principals, include the permission
+verifiedpermissions:IsAuthorized in their IAM policies."
 
 Where the reference lists, among an operation's actions, one the operation needs only when its request sets a value,
 the IAM user guide's page on source identity says when, copied unchanged into tools/aws/sources/sts-source-identity.json
@@ -194,6 +200,15 @@ ENDPOINT_PERMISSIONS = REPO_ROOT / "tools/aws/sources/cloudwatch-promql-permissi
 # lists as authorized by several actions, none of their own name, as tools/aws/fetch_bedrock_runtime_required_actions.py
 # copies them.
 REQUIRED_ACTIONS = REPO_ROOT / "tools/aws/sources/bedrock-runtime-required-actions.json"
+# The Verified Permissions API reference's action authorizing each operation the Service Reference lists with no
+# authorized action and no action of its own name, as tools/aws/fetch_verifiedpermissions_required_actions.py copies
+# them.
+VERIFIEDPERMISSIONS_REQUIRED_ACTIONS = REPO_ROOT / "tools/aws/sources/verifiedpermissions-required-actions.json"
+# Each vendored API reference's required actions, and the script that vendors it.
+REQUIRED_ACTION_SOURCES: dict[Path, str] = {
+    REQUIRED_ACTIONS: "fetch_bedrock_runtime_required_actions",
+    VERIFIEDPERMISSIONS_REQUIRED_ACTIONS: "fetch_verifiedpermissions_required_actions",
+}
 CARRIED_KEY_RE = re.compile(r"^aws:[A-Za-z]+(?:/\$\{TagKey\})?$")
 LEVEL_RE = re.compile(r"^([A-Z][A-Za-z0-9]+)(?: \((Bucket|Account)-level\))?$")
 SPECIFYING_RE = re.compile(r"\bspecifying (\w+) in the request")
@@ -332,10 +347,13 @@ def authorized_actions_from(documents: list[dict]) -> dict[str, dict[str, str]]:
 def required_actions(documents: list[dict], source: dict | None) -> dict[str, dict[str, str]]:
     """The action an API reference page says its operation requires (`source`, `load_required_actions`), for an
     operation the reference lists as authorized by several actions, none of its own name: "This operation requires
-    permission for the bedrock:InvokeModel action on both the inference target and the project" (Converse). An
-    operation of a namespace none of `documents` is, or one the reference does not list, is left alone; one the
-    reference lists with an action of its own name, or without the page's action among its authorized actions, fails
-    the generation: the page and the reference no longer say one thing."""
+    permission for the bedrock:InvokeModel action on both the inference target and the project" (Converse); or by
+    none, none of its own name either: "The BatchIsAuthorized operation doesn't have its own IAM permission. To
+    authorize this operation for AWS principals, include the permission verifiedpermissions:IsAuthorized in their IAM
+    policies." An operation of a namespace none of `documents` is, or one the reference does not list, is left alone;
+    one the reference lists with an action of its own name, without the page's action among the authorized actions it
+    lists, or with none listed and the page's action not one the namespace publishes, fails the generation: the page
+    and the reference no longer say one thing."""
     if not source:
         return {}
     documents_by_name = {document.get("Name"): document for document in documents}
@@ -349,16 +367,18 @@ def required_actions(documents: list[dict], source: dict | None) -> dict[str, di
             continue
         own = {each.get("Name", "").lower() for each in document.get("Actions") or []}
         listed = {(each.get("Service"), each.get("Name")) for each in operation.get("AuthorizedActions") or []}
-        if (namespace, action) not in listed or entry["operation"].lower() in own:
+        if (listed and (namespace, action) not in listed or not listed and action.lower() not in own
+                or entry["operation"].lower() in own):
             raise ValueError(f"{namespace}:{entry['operation']}: the API reference requires {entry['action']}, which "
                              f"the reference does not list as its one action of another name")
         found.setdefault(namespace, {})[entry["operation"]] = entry["action"]
     return {namespace: dict(sorted(operations.items())) for namespace, operations in sorted(found.items())}
 
 
-def load_required_actions(source: Path = REQUIRED_ACTIONS) -> dict | None:
-    """The vendored API reference's required action of each operation, none when the file is missing."""
-    return json.loads(source.read_text(encoding="utf-8")) if source.exists() else None
+def load_required_actions(sources: tuple[Path, ...] = tuple(REQUIRED_ACTION_SOURCES)) -> dict | None:
+    """The vendored API references' required action of each operation, none when every file is missing."""
+    found = [json.loads(source.read_text(encoding="utf-8")) for source in sources if source.exists()]
+    return {"required": [entry for each in found for entry in each["required"]]} if found else None
 
 
 def authorized_actions(documents: list[dict], page: dict | None = None, models: dict | None = None,
@@ -1349,15 +1369,19 @@ def main(argv: list[str] | None = None) -> int:
                     print(f"error: {RESPONSE_PERMISSIONS.relative_to(REPO_ROOT)} no longer says what the AWS Lambda "
                           f"API reference does (run tools/aws/fetch_lambda_response_permissions.py)", file=sys.stderr)
                     return 1
-            required = load_required_actions()
-            if args.source_dir is None and required is not None:
+            if args.source_dir is None:
                 import fetch_bedrock_runtime_required_actions
-                if fetch_bedrock_runtime_required_actions.stale(required,
-                                                                *fetch_bedrock_runtime_required_actions.fetch_all()):
-                    print(f"error: {REQUIRED_ACTIONS.relative_to(REPO_ROOT)} no longer says what the Amazon Bedrock "
-                          f"API reference does (run tools/aws/fetch_bedrock_runtime_required_actions.py)",
-                          file=sys.stderr)
-                    return 1
+                import fetch_verifiedpermissions_required_actions
+                fetchers = {"fetch_bedrock_runtime_required_actions": fetch_bedrock_runtime_required_actions,
+                            "fetch_verifiedpermissions_required_actions": fetch_verifiedpermissions_required_actions}
+                for source, name in REQUIRED_ACTION_SOURCES.items():
+                    if not source.exists():
+                        continue
+                    fetcher = fetchers[name]
+                    if fetcher.stale(json.loads(source.read_text(encoding="utf-8")), *fetcher.fetch_all()):
+                        print(f"error: {source.relative_to(REPO_ROOT)} no longer says what its API reference does "
+                              f"(run tools/aws/{name}.py)", file=sys.stderr)
+                        return 1
             if args.source_dir is None and source_identity is not None:
                 import fetch_sts_source_identity
                 if fetch_sts_source_identity.stale(source_identity, fetch_sts_source_identity.fetch_url(
