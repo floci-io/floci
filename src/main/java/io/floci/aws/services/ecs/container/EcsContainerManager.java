@@ -270,6 +270,17 @@ public class EcsContainerManager implements DnsClientVpcSource {
                     "Privileged containers require floci.services.ecs.allow-privileged-containers"
                             + " (FLOCI_SERVICES_ECS_ALLOW_PRIVILEGED_CONTAINERS) to be enabled.", 400);
         }
+        if (!config.services().ecs().allowPrivilegedContainers()) {
+            for (ContainerDefinition def : taskDef.getContainerDefinitions()) {
+                List<String> capabilities = EcsLinuxParameters.privilegedCapabilities(def);
+                if (!capabilities.isEmpty()) {
+                    throw new AwsException("ClientException",
+                            "Adding the Linux capabilities " + capabilities + " to container " + def.getName()
+                                    + " requires floci.services.ecs.allow-privileged-containers"
+                                    + " (FLOCI_SERVICES_ECS_ALLOW_PRIVILEGED_CONTAINERS) to be enabled.", 400);
+                }
+            }
+        }
         String taskId = extractTaskId(task.getTaskArn());
 
         Map<String, String> containerIds = new LinkedHashMap<>();

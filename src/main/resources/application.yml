@@ -1126,6 +1126,9 @@ floci:
     codebuild:
       enabled: true
       # docker-network: floci-network
+      # A build with privilegedMode runs its container with host-level privilege, which can take
+      # over the Docker host; such builds are refused unless this is on.
+      allow-privileged-containers: false       # FLOCI_SERVICES_CODEBUILD_ALLOW_PRIVILEGED_CONTAINERS
     sagemaker:
       enabled: true
       # docker-network: floci-network

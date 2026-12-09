@@ -610,6 +610,8 @@ public class CodeBuildService {
         if (project == null) {
             throw new AwsException("ResourceNotFoundException", "Project not found: " + projectName, 400);
         }
+        ProjectEnvironment env = environmentOverride != null ? environmentOverride : project.getEnvironment();
+        refusePrivilegedUnlessAllowed(project, env);
 
         String counterKey = account + ":" + region + ":" + projectName;
         AtomicLong counter = buildCounters.computeIfAbsent(counterKey,
@@ -640,7 +642,6 @@ public class CodeBuildService {
         build.setEncryptionKey(project.getEncryptionKey());
         build.setVpcConfig(project.getVpcConfig());
 
-        ProjectEnvironment env = environmentOverride != null ? environmentOverride : project.getEnvironment();
         if (imageOverride != null || computeTypeOverride != null) {
             ProjectEnvironment merged = new ProjectEnvironment();
             merged.setType(env != null ? env.getType() : null);
@@ -664,6 +665,25 @@ public class CodeBuildService {
         runner.startBuild(region, build, project, buildspecOverride);
 
         return responseBuild;
+    }
+
+    /**
+     * The runner starts the container privileged when the project or the build's environment asks
+     * for it, so either one is refused here, before a build is recorded, unless the operator has
+     * set {@code floci.services.codebuild.allow-privileged-containers}.
+     */
+    private void refusePrivilegedUnlessAllowed(Project project, ProjectEnvironment buildEnvironment) {
+        if (config.services().codebuild().allowPrivilegedContainers()) {
+            return;
+        }
+        boolean privileged = (project.getEnvironment() != null
+                && Boolean.TRUE.equals(project.getEnvironment().getPrivilegedMode()))
+                || (buildEnvironment != null && Boolean.TRUE.equals(buildEnvironment.getPrivilegedMode()));
+        if (privileged) {
+            throw new AwsException("InvalidInputException",
+                    "Privileged mode requires floci.services.codebuild.allow-privileged-containers"
+                            + " (FLOCI_SERVICES_CODEBUILD_ALLOW_PRIVILEGED_CONTAINERS) to be enabled.", 400);
+        }
     }
 
     public Build getBuild(String region, String account, String buildId) {

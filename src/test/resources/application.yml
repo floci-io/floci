@@ -437,6 +437,7 @@ floci:
     codebuild:
       enabled: true
       # docker-network: floci-network
+      allow-privileged-containers: false
     sagemaker:
       enabled: true
       # docker-network: floci-network
