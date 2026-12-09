@@ -325,7 +325,7 @@ public class SpectrumQueryPreparation {
             case ExternalStatement.CreateFunction ignored -> true;
             case ExternalStatement.CreateIntegrationDatabase ignored -> true;
             case ExternalStatement.RenameDatabase rename ->
-                    !federatedSchemas.list(session.accountId(), session.clusterKey(), rename.from()).isEmpty();
+                    hasDatabaseBindings(session.accountId(), session.clusterKey(), rename.from());
             case ExternalStatement.DropFunction function -> findFunctionToDrop(function, session, backend).isPresent();
             case ExternalStatement.CreateTable table -> session.inTransaction()
                     || bindingsOf(registry, session).containsKey(table.schemaName())
@@ -379,11 +379,11 @@ public class SpectrumQueryPreparation {
             return true;
         }
         if (statement.orElse(null) instanceof ExternalStatement.RenameDatabase rename
-                && !federatedSchemas.list(session.accountId(), session.clusterKey(), rename.from()).isEmpty()) {
+                && hasDatabaseBindings(session.accountId(), session.clusterKey(), rename.from())) {
             rejectTransaction(session);
             backend.execute("ALTER DATABASE " + ExternalTableMaterializer.quote(rename.from()) + " RENAME TO "
                     + ExternalTableMaterializer.quote(rename.to()));
-            federatedSchemas.renameDatabase(session.accountId(), session.clusterKey(), rename.from(), rename.to());
+            renameDatabaseBindings(session.accountId(), session.clusterKey(), rename.from(), rename.to());
             return true;
         }
         if (statement.orElse(null) instanceof ExternalStatement.CreateSchema schema) {
@@ -1190,6 +1190,30 @@ public class SpectrumQueryPreparation {
             bindings.put(binding.schemaName(), binding);
         }
         return bindings;
+    }
+
+    private boolean hasDatabaseBindings(String accountId, String clusterKey, String databaseName) {
+        return !registry.list(accountId, clusterKey, databaseName).isEmpty()
+                || !kinesisSchemas.list(accountId, clusterKey, databaseName).isEmpty()
+                || !mskSchemas.list(accountId, clusterKey, databaseName).isEmpty()
+                || !federatedSchemas.list(accountId, clusterKey, databaseName).isEmpty()
+                || !functions.list(accountId, clusterKey, databaseName).isEmpty()
+                || views.hasViewsInDatabase(accountId, clusterKey, databaseName)
+                || mskViews.hasViewsInDatabase(accountId, clusterKey, databaseName);
+    }
+
+    private void renameDatabaseBindings(String accountId, String clusterKey, String from, String to) {
+        List<ExternalSchemaBinding> catalogBindings = registry.list(accountId, clusterKey, from);
+        registry.renameDatabase(accountId, clusterKey, from, to);
+        for (ExternalSchemaBinding binding : catalogBindings) {
+            materializer.forgetSchema(clusterKey, from, binding.schemaName());
+        }
+        kinesisSchemas.renameDatabase(accountId, clusterKey, from, to);
+        mskSchemas.renameDatabase(accountId, clusterKey, from, to);
+        federatedSchemas.renameDatabase(accountId, clusterKey, from, to);
+        functions.renameDatabase(accountId, clusterKey, from, to);
+        views.renameDatabase(accountId, clusterKey, from, to);
+        mskViews.renameDatabase(accountId, clusterKey, from, to);
     }
 
     public void forgetRuntime(String accountId, String clusterKey) {

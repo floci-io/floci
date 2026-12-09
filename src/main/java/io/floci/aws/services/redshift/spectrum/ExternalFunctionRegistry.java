@@ -14,11 +14,11 @@ public class ExternalFunctionRegistry extends SchemaBindingRegistry<ExternalFunc
     @Inject
     public ExternalFunctionRegistry(StorageFactory storageFactory) {
         super(storageFactory.<ExternalFunctionBinding>create("redshift", "redshift-external-functions.json",
-                new TypeReference<>() { }));
+                new TypeReference<>() { }), ExternalFunctionBinding::withDatabaseName);
     }
 
     ExternalFunctionRegistry(AccountAwareStorageBackend<ExternalFunctionBinding> bindings) {
-        super(bindings);
+        super(bindings, ExternalFunctionBinding::withDatabaseName);
     }
 
     public Optional<ExternalFunctionBinding> findFunction(SpectrumSession session, String schemaName,

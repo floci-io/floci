@@ -51,4 +51,9 @@ public record MskViewBinding(String accountId, String clusterKey, String databas
         return new MskViewBinding(accountId, clusterKey, databaseName, viewSchema, viewName, topicSchema,
                 topicName, select, updated);
     }
+
+    public MskViewBinding withDatabaseName(String newDatabaseName) {
+        return new MskViewBinding(accountId, clusterKey, newDatabaseName, viewSchema, viewName, topicSchema,
+                topicName, select, checkpoints);
+    }
 }
