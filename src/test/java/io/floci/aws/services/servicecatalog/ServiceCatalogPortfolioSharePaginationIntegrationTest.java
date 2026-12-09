@@ -83,11 +83,11 @@ class ServiceCatalogPortfolioSharePaginationIntegrationTest extends ServiceCatal
         client.createPortfolioShare(request -> request.portfolioId(portfolioId).accountId("222222222201"));
         client.createPortfolioShare(request -> request.portfolioId(portfolioId).accountId("222222222202"));
         client.createPortfolioShare(request -> request.portfolioId(portfolioId)
-                .organizationNode(node -> node.type("ORGANIZATIONAL_UNIT").value("ou-root")));
+                .organizationNode(node -> node.type("ORGANIZATIONAL_UNIT").value("ou-root-12345678")));
 
         DescribePortfolioSharesResponse units = client.describePortfolioShares(request -> request
                 .portfolioId(portfolioId).type("ORGANIZATIONAL_UNIT").pageSize(1));
-        assertEquals(List.of("ou-root"), principals(units));
+        assertEquals(List.of("ou-root-12345678"), principals(units));
         assertNull(units.nextPageToken());
 
         DescribePortfolioSharesResponse accounts = client.describePortfolioShares(
@@ -153,7 +153,7 @@ class ServiceCatalogPortfolioSharePaginationIntegrationTest extends ServiceCatal
         client.createPortfolioShare(request -> request.portfolioId(portfolioId).accountId("222222222201"));
         client.createPortfolioShare(request -> request.portfolioId(portfolioId).accountId("222222222202"));
         client.createPortfolioShare(request -> request.portfolioId(portfolioId)
-                .organizationNode(node -> node.type("ORGANIZATIONAL_UNIT").value("ou-root")));
+                .organizationNode(node -> node.type("ORGANIZATIONAL_UNIT").value("ou-root-12345678")));
 
         String token = client.describePortfolioShares(request -> request
                 .portfolioId(portfolioId).type("ACCOUNT").pageSize(1)).nextPageToken();
