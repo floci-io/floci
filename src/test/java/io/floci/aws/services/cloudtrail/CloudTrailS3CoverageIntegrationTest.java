@@ -16,6 +16,9 @@ import tools.jackson.databind.JsonNode;
 
 import java.io.IOException;
 import java.net.URI;
+import java.net.http.HttpClient;
+import java.net.http.HttpRequest;
+import java.net.http.HttpResponse;
 import java.util.List;
 import java.util.UUID;
 import java.util.concurrent.ThreadLocalRandom;
@@ -252,6 +255,32 @@ class CloudTrailS3CoverageIntegrationTest {
         given().when().get("/" + bucket + "?versioning").then().statusCode(200);
 
         assertThat(names(records(logs, bucket)), contains("GetBucketVersioning"));
+    }
+
+    @Test
+    void aKeyThatStartsWithASlashIsRecordedAsTheKeyS3Served() throws IOException, InterruptedException {
+        String suffix = UUID.randomUUID().toString().substring(0, 8);
+        String bucket = "ct-s3-slash-" + suffix;
+        given().when().put("/" + bucket).then().statusCode(200);
+        removeBucketAfterTest(bucket);
+        String logs = startTrail(suffix, bucket);
+        // RestAssured collapses the double slash that names the key "/lead.txt"; the JDK client sends it as is.
+        String object = baseUri.toString().replaceAll("/$", "") + "/" + bucket + "//lead.txt";
+        HttpClient client = HttpClient.newHttpClient();
+        HttpResponse<String> put = client.send(HttpRequest.newBuilder(URI.create(object))
+                .PUT(HttpRequest.BodyPublishers.ofString("x")).build(), HttpResponse.BodyHandlers.ofString());
+        assertThat(put.statusCode(), equalTo(200));
+        HttpResponse<String> tag = client.send(HttpRequest.newBuilder(URI.create(object + "?tagging"))
+                .PUT(HttpRequest.BodyPublishers.ofString(
+                        "<Tagging><TagSet><Tag><Key>k</Key><Value>v</Value></Tag></TagSet></Tagging>")).build(),
+                HttpResponse.BodyHandlers.ofString());
+        assertThat(tag.statusCode(), equalTo(200));
+
+        List<JsonNode> records = records(logs, bucket);
+        assertThat(names(records), contains("PutObject", "PutObjectTagging"));
+        for (JsonNode record : records) {
+            assertThat(record.path("requestParameters").path("key").asString(), equalTo("/lead.txt"));
+        }
     }
 
     @Test

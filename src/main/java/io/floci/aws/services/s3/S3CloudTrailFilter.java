@@ -34,6 +34,7 @@ import java.io.ByteArrayInputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.SequenceInputStream;
+import java.net.URI;
 import java.nio.charset.StandardCharsets;
 import java.time.Instant;
 import java.util.Map;
@@ -157,14 +158,14 @@ public class S3CloudTrailFilter implements ContainerRequestFilter, ContainerResp
     private void record(ContainerRequestContext request, ContainerResponseContext response,
                         S3CloudTrailEvents.Event event) {
         String bucket = request.getUriInfo().getPathParameters().getFirst("bucket");
-        String key = request.getUriInfo().getPathParameters().getFirst("key");
+        RoutingContext routingContext = currentRequest.getCurrent();
+        HttpServerRequest http = routingContext == null ? null : routingContext.request();
+        String key = objectKey(request, http, bucket);
         String authorization = IamEnforcementFilter.requestAuthorization(request.getHeaderString("Authorization"),
                 request.getUriInfo().getQueryParameters());
         String accessKeyId = accounts.extractS3AccessKeyId(authorization);
         String region = requestContext.getRegion() != null ? requestContext.getRegion()
                 : regionResolver.getDefaultRegion();
-        RoutingContext routingContext = currentRequest.getCurrent();
-        HttpServerRequest http = routingContext == null ? null : routingContext.request();
         String sourceIp = http == null ? null : RequestSourceAddress.of(http);
         String userAgent = request.getHeaderString("User-Agent");
         String entity = entityText(response.getEntity());
@@ -232,6 +233,20 @@ public class S3CloudTrailFilter implements ContainerRequestFilter, ContainerResp
                         sourceIp, userAgent, null, null).build());
             }
         }
+    }
+
+    /**
+     * The key the request named, read from its path as sent, as {@code S3Controller} reads it: the path
+     * parameter has its consecutive slashes collapsed, so {@code /bucket//lead.txt} names {@code /lead.txt}.
+     */
+    private static String objectKey(ContainerRequestContext request, HttpServerRequest http, String bucket) {
+        if (bucket == null || request.getUriInfo().getPathParameters().getFirst("key") == null) {
+            return null;
+        }
+        URI requestUri = request.getUriInfo().getRequestUri();
+        String sentPath = http != null ? http.path() : requestUri == null ? null : requestUri.getRawPath();
+        return S3ObjectKeys.objectKey(sentPath, requestUri == null ? null : requestUri.getPath(),
+                request.getUriInfo().getPath(), bucket);
     }
 
     /**
