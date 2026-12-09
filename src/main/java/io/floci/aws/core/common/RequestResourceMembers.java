@@ -48,11 +48,16 @@ final class RequestResourceMembers {
                     + "|[A-Za-z][A-Za-z0-9_]*\\{\\}(\\.[A-Za-z][A-Za-z0-9_]*){1,2}");
     /**
      * A member filling a variable may also be a field of a structure or of a structure inside one, or of each of a
-     * list's structures, or of a field of each of them, or of a map's structure values, one value for each, or a map's
-     * keys ({@code Name{}}).
+     * list's structures, or of a field of each of them, or each of a list each of them holds, or of a map's structure
+     * values, one value for each, or a map's keys ({@code Name{}}).
      */
     private static final Pattern FILL_MEMBER = Pattern.compile("[A-Za-z][A-Za-z0-9_]*(\\[]|\\[]\\.[A-Za-z][A-Za-z0-9_]*"
-            + "(\\.[A-Za-z][A-Za-z0-9_]*)?|\\{}|\\{}\\.[A-Za-z][A-Za-z0-9_]*|(\\.[A-Za-z][A-Za-z0-9_]*){1,2})?");
+            + "(\\.[A-Za-z][A-Za-z0-9_]*|\\[])?|\\{}|\\{}\\.[A-Za-z][A-Za-z0-9_]*|(\\.[A-Za-z][A-Za-z0-9_]*){1,2})?");
+    /** A path an EC2 Query request sends under other names: its steps, each a structure or a list of them. */
+    private static final Pattern EC2_QUERY_MEMBER =
+            Pattern.compile("[A-Za-z][A-Za-z0-9_]*(\\[])?(\\.[A-Za-z][A-Za-z0-9_]*(\\[])?)*");
+    /** The names an EC2 Query request sends a path's steps under, joined by {@code .}. */
+    private static final Pattern EC2_QUERY_WIRE = Pattern.compile("[A-Za-z][A-Za-z0-9_]*(\\.[A-Za-z][A-Za-z0-9_]*)*");
     /**
      * A member a service finds a resource by: one list, or a value at any depth of structures, as a lookup's request
      * gives it ({@code AlternateIdentifier.ExternalId.Id}).
@@ -839,12 +844,12 @@ final class RequestResourceMembers {
             operation.getValue().path("ec2Query").properties().forEach(member -> {
                 String path = member.getKey();
                 String wire = JsonNodes.asText(member.getValue(), "");
-                if (!namespace.equals("ec2") || !path.matches("[A-Za-z][A-Za-z0-9_]*(\\[\\])?")
-                        || !LOCATED_MEMBER.matcher(wire).matches()) {
+                if (!namespace.equals("ec2") || !EC2_QUERY_MEMBER.matcher(path).matches()
+                        || !EC2_QUERY_WIRE.matcher(wire).matches()
+                        || path.split("\\.").length != wire.split("\\.").length) {
                     throw new IllegalStateException(RESOURCE_NAME + " has invalid EC2 Query member: " + path);
                 }
-                boolean list = path.endsWith("[]");
-                queryMembers.put(new Member(list ? path.substring(0, path.length() - 2) : path, list), wire);
+                queryMembers.put(queryMember(operation.getKey(), path), wire);
             });
             if (!queryMembers.isEmpty()) {
                 ec2Query.put(operation.getKey(), Map.copyOf(queryMembers));
@@ -1514,10 +1519,18 @@ final class RequestResourceMembers {
                 : new Member(path.substring(0, dot), false, foundMember(operation, path.substring(dot + 1)));
     }
 
+    /** A path an EC2 Query request sends under other names, its steps each a structure or a list of them. */
+    private static Member queryMember(String operation, String path) {
+        int dot = path.indexOf('.');
+        Member step = member(operation, dot < 0 ? path : path.substring(0, dot));
+        return dot < 0 ? step : new Member(step.name(), step.list(), queryMember(operation, path.substring(dot + 1)));
+    }
+
     /**
      * A member filling a variable: {@code Name}, {@code Name[]}, or a field of a structure, {@code Name.Field}, of
      * each of a list's structures, {@code Name[].Field}, or of a field of each of them, {@code Name[].Item.Field}, or
-     * of each of a map's structure values, {@code Name{}.Field}, or a map's keys, {@code Name{}}.
+     * each of a list each of them holds, {@code Name[].Items[]}, or of each of a map's structure values,
+     * {@code Name{}.Field}, or a map's keys, {@code Name{}}.
      */
     private static Member fillMember(String operation, String path) {
         if (!FILL_MEMBER.matcher(path).matches()) {

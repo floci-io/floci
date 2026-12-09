@@ -1566,7 +1566,7 @@ def with_a_create() -> dict:
     (lambda d: d["operations"]["svc:A"]["resources"][0].update(fixed={"GroupId": "x"}), "neither an ARN member"),
     (lambda d: d["operations"]["svc:B"]["resources"][0].update(made=False), "not true"),
     (lambda d: d["operations"]["svc:A"]["resources"][0].update(made="true"), "not true"),
-    (lambda d: d["operations"]["svc:B"]["resources"][0]["fill"].update(GroupName="Groups[].Names[]"), "no variables"),
+    (lambda d: d["operations"]["svc:B"]["resources"][0]["fill"].update(GroupName="Groups[].Names[].Value"), "no variables"),
     (lambda d: d["operations"]["svc:B"]["resources"][0]["fill"].update(GroupId="Groups[].Id"), "more than one list"),
     (lambda d: d["operations"]["svc:B"]["resources"][0].update(arnOf={"Groups[].Name": "thing"}), "types of one variable"),
     (lambda d: d["operations"]["svc:B"]["resources"][0]["fill"].update(Other="Name"), "no variables"),
@@ -2656,9 +2656,19 @@ def test_controltower_entries_are_derived_without_operation_corrections(operatio
     (r"arn:aws:service:[a|b]+", True), (r"arn:aws:service:foo\|bar", True),
     (r"^arn:aws:service:.*$|plain-name", False),
     (r"(arn:aws:service:.*)?plain-name", False),
+    (r"(^arn:aws:service:[a-z]+\/[0-9]+$)", True), (r"(^arn:aws:service:.*$)|(plain-name)", False),
 ])
 def test_arn_only_patterns_distinguish_nested_and_top_level_alternatives(pattern, expected):
     assert r.only_arn(pattern) is expected
+
+
+def test_a_member_named_with_no_kind_after_an_acted_on_type_and_taking_only_arns_holds_one():
+    # DetectModerationLabels' `ProjectVersion` "Expects the ProjectVersionArn as a value".
+    patterns = {"ProjectVersion": {r"(^arn:[a-z\d-]+:rekognition:[a-z\d-]+:\d{12}:project\/.+$)"},
+                "ProjectVersionId": {r"^arn:aws:rekognition:.*$"}, "opaqueReference": {"arn:.*"},
+                "ProjectVersionArn": {r"^arn:aws:rekognition:.*$"}}
+    # One named as an ARN holds one by its name, and keeps the reading its name gives it.
+    assert r.pattern_arn_members(patterns, ["projectversion"]) == {"ProjectVersion"}
 
 
 def test_arn_only_identifier_never_fills_a_different_resource_id():
@@ -2863,6 +2873,39 @@ def test_a_structures_field_and_each_lists_element_name_the_type_they_are_named_
     entries["shapes"]["In"]["members"]["Entries"] = {"shape": "Entries"}
     assert r.map_fields({"svc": entries}, "PutEvents") == {"Entries[].BusName": "BusName"}
 
+
+LAUNCH_FORMATS = {"security-group": "arn:${Partition}:ec2:${Region}:${Account}:security-group/${SecurityGroupId}",
+                  "group": "arn:${Partition}:resource-groups:${Region}:${Account}:group/${GroupName}",
+                  "placement-group": "arn:${Partition}:ec2:${Region}:${Account}:placement-group/${PlacementGroupName}"}
+
+
+def test_a_structures_field_documented_as_another_acted_on_types_names_only_that_type():
+    # RunInstances' `Placement.GroupId` ends as a security group's id does and `Placement.GroupName` as a resource
+    # group's name does, but both are documented as the placement group's.
+    model_ = documented("RunInstances", {})
+    model_["shapes"]["Placement"] = {"type": "structure", "members": {
+        "GroupId": {"shape": "String",
+                    "documentation": "<p>The ID of the placement group that the instance is in.</p>"},
+        "GroupName": {"shape": "String",
+                      "documentation": "<p>The name of the placement group that the instance is in.</p>"}}}
+    model_["shapes"]["In"]["members"]["Placement"] = {"shape": "Placement"}
+    assert r.with_documented("ec2:RunInstances", ["group", "placement-group", "security-group"], LAUNCH_FORMATS,
+                             {"ec2": model_}, []) == [
+        {"type": "placement-group", "fill": {"PlacementGroupName": "Placement.GroupName"}}]
+
+
+def test_a_list_named_for_a_more_qualified_variable_is_reserved_and_takes_its_elements_kind():
+    # RunInstances' `SecurityGroups`, named for a security group, fills no resource group's `${GroupName}`.
+    named = members("SecurityGroupIds[]", "SecurityGroups[]")
+    assert all(resource.get("type") != "group" for resource in
+               r.resources_for("ec2:RunInstances", ["group", "security-group"], LAUNCH_FORMATS, named))
+    # It holds `SecurityGroupName`s, which fill no `${SecurityGroupId}`: the ids `SecurityGroupIds` holds do.
+    elements = {"SecurityGroupIds": "SecurityGroupId", "SecurityGroups": "SecurityGroupName"}
+    assert r.resources_for("ec2:RunInstances", ["group", "security-group"], LAUNCH_FORMATS, named,
+                           elements=elements) == [
+        {"type": "security-group", "fill": {"SecurityGroupId": "SecurityGroupIds[]"}}]
+    assert r.resources_for("ec2:RunInstances", ["group", "security-group"], LAUNCH_FORMATS,
+                           members("SecurityGroups[]"), elements=elements) == []
 
 def test_the_id_a_create_answers_beside_another_types_arn_is_that_types():
     model_ = documented("TerminateJobFlows", {"JobFlowIds": ("Strings", "A list of job flows to be shut down.")})
@@ -3293,6 +3336,53 @@ def test_ec2_query_names_follow_model_serialization_and_only_read_resource_membe
     ec2["metadata"]["protocol"] = "query"
     assert r.ec2_query_members("ec2:CreateNetworkInterface", {"ec2": ec2}, {"Groups"}) == {}
 
+
+
+def launch_model() -> dict:
+    """An EC2 model whose RunInstances takes security groups and a subnet at its top level or on each network
+    interface, as botocore's does."""
+    ec2 = model({"RunInstances": {"SecurityGroupIds": "SecurityGroupIdList", "SubnetId": "SubnetId",
+                                  "NetworkInterfaces": "Interfaces"}}, "ec2")
+    ec2["shapes"].update({
+        "SecurityGroupId": {"type": "string"}, "SubnetId": {"type": "string"},
+        "SecurityGroupIdList": {"type": "list", "member": {"shape": "SecurityGroupId", "locationName": "SecurityGroupId"}},
+        "Interfaces": {"type": "list", "member": {"shape": "Interface", "locationName": "item"}},
+        "Interface": {"type": "structure", "members": {
+            "Groups": {"shape": "SecurityGroupIdList", "locationName": "SecurityGroupId"},
+            "SubnetId": {"shape": "String", "locationName": "subnetId"},
+            "Description": {"shape": "String"}}}})
+    members = ec2["shapes"]["RunInstancesIn"]["members"]
+    members["NetworkInterfaces"]["locationName"] = "networkInterface"
+    for name, things in (("SecurityGroupIds", "security groups"), ("SubnetId", "subnets")):
+        members[name]["documentation"] = (f"<p>If you specify a network interface, you must specify any {things} as "
+                                          "part of the network interface instead of using this parameter.</p>")
+    return ec2
+
+
+def test_a_member_documented_as_given_on_each_element_of_a_list_instead_is_read_there_too():
+    ec2 = launch_model()
+    assert r.instead_fields({"ec2": ec2}, "RunInstances") == {
+        "SecurityGroupIds[]": ["NetworkInterfaces[].Groups[]"], "SubnetId": ["NetworkInterfaces[].SubnetId"]}
+    resources = [{"type": "security-group", "fill": {"SecurityGroupId": "SecurityGroupIds[]"}},
+                 {"type": "subnet", "fill": {"SubnetId": "SubnetId"}}]
+    assert r.with_instead_fields(resources, r.instead_fields({"ec2": ec2}, "RunInstances")) == resources + [
+        {"type": "security-group", "fill": {"SecurityGroupId": "NetworkInterfaces[].Groups[]"}},
+        {"type": "subnet", "fill": {"SubnetId": "NetworkInterfaces[].SubnetId"}}]
+    # A member documented otherwise is read at its own path alone.
+    ec2["shapes"]["RunInstancesIn"]["members"]["SubnetId"]["documentation"] = "<p>The ID of the subnet.</p>"
+    assert "SubnetId" not in r.instead_fields({"ec2": ec2}, "RunInstances")
+
+
+def test_ec2_query_names_each_step_of_a_path_into_a_list_of_structures():
+    ec2 = launch_model()
+    paths = {"NetworkInterfaces[].Groups[]", "NetworkInterfaces[].SubnetId", "NetworkInterfaces[].Description",
+             "NetworkInterfaces[].Missing", "SubnetId.Field"}
+    assert r.ec2_query_members("ec2:RunInstances", {"ec2": ec2}, {"NetworkInterfaces"}, paths) == {
+        "NetworkInterfaces[].Groups[]": "NetworkInterface.SecurityGroupId",
+        "NetworkInterfaces[].SubnetId": "NetworkInterface.SubnetId",
+        "NetworkInterfaces[].Description": "NetworkInterface.Description"}
+    assert r._paths([{"fill": {"SubnetId": "NetworkInterfaces[].SubnetId"}}, {"arn": "Placement.HostArn"}]) == {
+        "NetworkInterfaces[].SubnetId", "Placement.HostArn"}
 
 def test_a_typed_list_is_the_targets_only_when_the_request_names_nothing_else_the_action_acts_on():
     ec2 = model({"Launch": {"SecurityGroupIds": "Strings", "ImageId": "String"},

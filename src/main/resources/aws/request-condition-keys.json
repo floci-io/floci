@@ -2,7 +2,7 @@
   "_source": {
     "generator": "tools/aws/regen_request_condition_keys.py",
     "reference": "https://servicereference.us-east-1.amazonaws.com/",
-    "botocore": "botocore 1.44.18 (local/aws/botocore)",
+    "botocore": "botocore 1.44.18 (installed package)",
     "note": "make request-condition-keys-check re-derives members, their shapes and the protocols from botocore; make request-condition-keys-verify checks actions against AWS."
   },
   "actions": {
@@ -27,8 +27,17 @@
       "aws-marketplace:AgreementType",
       "aws-marketplace:PartyType"
     ],
+    "aws-marketplace:ListAssessments": [
+      "aws-marketplace:Catalog"
+    ],
     "aws-marketplace:ListBillingAdjustmentRequests": [
       "aws-marketplace:AgreementType"
+    ],
+    "aws-marketplace:ListChangeSets": [
+      "aws-marketplace:Catalog"
+    ],
+    "aws-marketplace:ListEntities": [
+      "aws-marketplace:Catalog"
     ],
     "aws-marketplace:StartChangeSet": [
       "aws-marketplace:Intent"
@@ -1293,6 +1302,9 @@
     "aws-marketplace:AgreementType": [
       "ArrayOfString"
     ],
+    "aws-marketplace:Catalog": [
+      "String"
+    ],
     "aws-marketplace:Intent": [
       "String"
     ],
@@ -2030,9 +2042,24 @@
         "partyType"
       ]
     },
+    "aws-marketplace:ListAssessments": {
+      "aws-marketplace:Catalog": [
+        "Catalog"
+      ]
+    },
     "aws-marketplace:ListBillingAdjustmentRequests": {
       "aws-marketplace:AgreementType": [
         "agreementType"
+      ]
+    },
+    "aws-marketplace:ListChangeSets": {
+      "aws-marketplace:Catalog": [
+        "Catalog"
+      ]
+    },
+    "aws-marketplace:ListEntities": {
+      "aws-marketplace:Catalog": [
+        "Catalog"
       ]
     },
     "aws-marketplace:StartChangeSet": {
@@ -4303,8 +4330,17 @@
       "agreementType": "AgreementType",
       "partyType": "PartyType"
     },
+    "aws-marketplace:ListAssessments": {
+      "Catalog": "Catalog"
+    },
     "aws-marketplace:ListBillingAdjustmentRequests": {
       "agreementType": "AgreementType"
+    },
+    "aws-marketplace:ListChangeSets": {
+      "Catalog": "Catalog"
+    },
+    "aws-marketplace:ListEntities": {
+      "Catalog": "Catalog"
     },
     "aws-marketplace:StartChangeSet": {
       "Intent": "Intent"
@@ -5517,8 +5553,17 @@
       "agreementType": "string",
       "partyType": "string"
     },
+    "aws-marketplace:ListAssessments": {
+      "Catalog": "string"
+    },
     "aws-marketplace:ListBillingAdjustmentRequests": {
       "agreementType": "string"
+    },
+    "aws-marketplace:ListChangeSets": {
+      "Catalog": "string"
+    },
+    "aws-marketplace:ListEntities": {
+      "Catalog": "string"
     },
     "aws-marketplace:StartChangeSet": {
       "Intent": "string"
@@ -6716,7 +6761,10 @@
     "aws-marketplace:ListAgreementCancellationRequests": "smithy-rpc-v2-cbor",
     "aws-marketplace:ListAgreementCharges": "smithy-rpc-v2-cbor",
     "aws-marketplace:ListAgreementPaymentRequests": "smithy-rpc-v2-cbor",
+    "aws-marketplace:ListAssessments": "rest-json",
     "aws-marketplace:ListBillingAdjustmentRequests": "smithy-rpc-v2-cbor",
+    "aws-marketplace:ListChangeSets": "rest-json",
+    "aws-marketplace:ListEntities": "rest-json",
     "aws-marketplace:StartChangeSet": "rest-json",
     "backup:AssociateBackupVaultMpaApprovalTeam": "rest-json",
     "backup:CreateLogicallyAirGappedBackupVault": "rest-json",

@@ -4158,6 +4158,16 @@ for each target. The readers preserve the handler's parameter ordering, first du
 and stop at the first missing list index. A list a type's ARN variable names, such as
 `InstanceIds`, is the request's targets only when the request names nothing else the action acts
 on: a launch's `SecurityGroupIds` are read beside its image and subnet, each on its own ARN.
+A field botocore documents as another type's names that type alone: a launch's `Placement.GroupName`,
+"The name of the placement group that the instance is in", is checked as its placement group, and its
+`Placement.GroupId` names no security group. A launch's `SecurityGroups` hold group names
+(`SecurityGroupName`), which fill no security group ID. Botocore documents a launch's
+`SecurityGroupIds` and `SubnetId` as given on the network interface instead ("If you specify a
+network interface, you must specify any security groups as part of the network interface instead of
+using this parameter"), so the groups and subnet each `NetworkInterfaces` element names are checked too.
+A path into an EC2 list of structures is read under the names the EC2 Query protocol sends it with:
+`NetworkInterfaces[].Groups[]` as `NetworkInterface.N.SecurityGroupId.N`, and
+`SecurityGroupRules[].SecurityGroupRuleId` as `SecurityGroupRule.N.SecurityGroupRuleId`.
 
 Nothing of this is written out in Java. The table gives each IAM operation its action, types and
 members from the Service Reference and botocore, as for any other service, and what neither says
