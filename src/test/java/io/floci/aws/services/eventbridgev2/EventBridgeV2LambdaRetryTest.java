@@ -916,10 +916,10 @@ class EventBridgeV2LambdaRetryTest {
         put(entry("one", "{\"EventGroupId\":\"group-1\"}"));
         put(entry("two", "{\"EventGroupId\":\"group-1\"}"));
 
-        awaitSent(2);
+        List<String> expected = List.of("invoke one", "dead-letter", "invoke two", "dead-letter");
+        await().atMost(10, TimeUnit.SECONDS).untilAsserted(() -> assertEquals(expected, timeline));
         assertEquals(3, sendAttempts.get());
         assertEquals(List.of(Duration.ofMillis(500)), waits);
-        assertEquals(List.of("invoke one", "dead-letter", "invoke two", "dead-letter"), timeline);
     }
 
     private void assertWaitingRetryEnds(String type, Runnable cancel) {

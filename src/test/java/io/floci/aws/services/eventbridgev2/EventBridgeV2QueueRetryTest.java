@@ -1096,9 +1096,9 @@ class EventBridgeV2QueueRetryTest {
 
         put(entry("one", ""));
 
-        awaitDeadLetters(1);
+        List<String> expected = List.of("attempt one", "dead-letter");
+        await().atMost(10, TimeUnit.SECONDS).untilAsserted(() -> assertEquals(expected, timeline));
         assertEquals(List.of(Duration.ofMillis(500), Duration.ofSeconds(2), Duration.ofSeconds(8)), waits);
-        assertEquals(List.of("attempt one", "dead-letter"), timeline);
     }
 
     @Test
