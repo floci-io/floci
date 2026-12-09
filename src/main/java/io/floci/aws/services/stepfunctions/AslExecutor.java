@@ -5732,9 +5732,11 @@ public class AslExecutor {
                     throw new FailStateException("States.Runtime",
                             "States.ArrayContains: first argument must be an array");
                 }
+                // Numbers compare by value, as in States.ArrayUnique: a literal 5 is a LongNode
+                // while a 5 read from the input is an IntNode.
                 boolean contains = false;
                 for (JsonNode element : array) {
-                    if (element.equals(value)) {
+                    if (intrinsicNodesEqual(element, value)) {
                         contains = true;
                         break;
                     }
