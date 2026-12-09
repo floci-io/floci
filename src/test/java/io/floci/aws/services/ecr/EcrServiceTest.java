@@ -502,6 +502,20 @@ class EcrServiceTest {
                         () -> service.batchDeleteImage(REPO, List.of(), null, REGION)).getErrorCode());
     }
 
+    /**
+     * The archived statuses are answered from what Floci stores, so a registry that cannot start cannot
+     * change them: a sweep for archived images is empty whether or not Docker is reachable.
+     */
+    @Test
+    void archivedImageStatusAnswersEmptyWhenRegistryIsUnavailable() {
+        service.createRepository(REPO, null, null, null, null, null, null, REGION);
+        when(registryManager.tryEnsureStarted()).thenReturn(false);
+
+        assertTrue(service.listImages(REPO, null, REGION, null, null, null, "ARCHIVED").items().isEmpty());
+        assertTrue(service.describeImages(REPO, null, null, REGION, null, "ACTIVATING", null, null)
+                .imageDetails().isEmpty());
+    }
+
     @Test
     void getAuthorizationToken_succeedsWhenRegistryIsUnavailable() {
         when(registryManager.tryEnsureStarted()).thenReturn(false);
