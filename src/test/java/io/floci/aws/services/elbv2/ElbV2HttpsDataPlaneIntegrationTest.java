@@ -1508,6 +1508,137 @@ class ElbV2HttpsDataPlaneIntegrationTest {
     }
 
     @Test
+    @Order(12)
+    void tlsListenerOnANetworkLoadBalancerDoesNotHoldItsPortAgainstAnHttpsListener() throws Exception {
+        String network = null;
+        String laterNetwork = null;
+        String targetGroup = null;
+        String tlsListener = null;
+        String laterTlsListener = null;
+        LoadBalancerRef application = null;
+        String httpsListener = null;
+        Certificate certificate = null;
+        try {
+            network = createNetworkLoadBalancer("tls-before-https-nlb");
+            targetGroup = createTcpTargetGroup("tls-before-https-tg");
+            application = createLoadBalancer("tls-before-https-alb");
+            certificate = requestCertificate(application.dnsName());
+            tlsListener = createNetworkListener(network, "TLS", HTTPS_PORT, certificate.getArn(), targetGroup);
+            httpsListener = createFixedResponseListener(application.arn(), "HTTPS", HTTPS_PORT,
+                    certificate.getArn(), "alb");
+
+            HttpsResult served = awaitHttps(application.dnsName(), certificate);
+            assertEquals(200, served.statusCode());
+            assertEquals("alb", served.body());
+            assertPeerCertificate(served.session(), certificate, application.dnsName());
+
+            laterNetwork = createNetworkLoadBalancer("https-before-tls-nlb");
+            laterTlsListener = createNetworkListener(laterNetwork, "TLS", HTTPS_PORT, certificate.getArn(),
+                    targetGroup);
+            assertEquals("alb", awaitHttps(application.dnsName(), certificate).body());
+        } finally {
+            deleteListener(httpsListener);
+            deleteListener(tlsListener);
+            deleteListener(laterTlsListener);
+            deleteLoadBalancer(laterNetwork);
+            if (application != null) {
+                deleteLoadBalancer(application.arn());
+            }
+            deleteLoadBalancer(network);
+            deleteTargetGroup(targetGroup);
+            if (certificate != null) {
+                acmService.deleteCertificate(certificate.getArn(), REGION);
+            }
+        }
+        awaitListenerPortClosed();
+    }
+
+    @Test
+    @Order(13)
+    void changingATcpListenerToTlsReleasesItsPortForAnHttpsListener() throws Exception {
+        String network = null;
+        String targetGroup = null;
+        String networkListener = null;
+        LoadBalancerRef application = null;
+        String httpsListener = null;
+        Certificate certificate = null;
+        try {
+            network = createNetworkLoadBalancer("tcp-to-tls-nlb");
+            targetGroup = createTcpTargetGroup("tcp-to-tls-tg");
+            application = createLoadBalancer("tcp-to-tls-alb");
+            certificate = requestCertificate(application.dnsName());
+            networkListener = createNetworkListener(network, "TCP", HTTPS_PORT, null, targetGroup);
+            AlbFixtures.awaitListenerSocket(HTTPS_PORT);
+
+            given().header("Authorization", AUTH)
+                    .formParam("Action", "ModifyListener").formParam("ListenerArn", networkListener)
+                    .formParam("Protocol", "TLS")
+                    .formParam("SslPolicy", "ELBSecurityPolicy-TLS13-1-2-2021-06")
+                    .formParam("Certificates.member.1.CertificateArn", certificate.getArn())
+                .when().post("/").then().statusCode(200);
+            awaitListenerPortClosed();
+
+            httpsListener = createFixedResponseListener(application.arn(), "HTTPS", HTTPS_PORT,
+                    certificate.getArn(), "after-tls");
+            HttpsResult served = awaitHttps(application.dnsName(), certificate);
+            assertEquals(200, served.statusCode());
+            assertEquals("after-tls", served.body());
+        } finally {
+            deleteListener(httpsListener);
+            deleteListener(networkListener);
+            if (application != null) {
+                deleteLoadBalancer(application.arn());
+            }
+            deleteLoadBalancer(network);
+            deleteTargetGroup(targetGroup);
+            if (certificate != null) {
+                acmService.deleteCertificate(certificate.getArn(), REGION);
+            }
+        }
+        awaitListenerPortClosed();
+    }
+
+    private static String createNetworkLoadBalancer(String name) {
+        return given().header("Authorization", AUTH)
+                .formParam("Action", "CreateLoadBalancer")
+                .formParam("Name", name)
+                .formParam("Type", "network")
+                .formParam("Subnets.member.1", Ec2Service.defaultSubnetId(REGION, "a", "000000000000"))
+                .formParam("Subnets.member.2", Ec2Service.defaultSubnetId(REGION, "b", "000000000000"))
+            .when().post("/").then().statusCode(200).extract()
+                .path("CreateLoadBalancerResponse.CreateLoadBalancerResult.LoadBalancers.member.LoadBalancerArn");
+    }
+
+    private static String createTcpTargetGroup(String name) {
+        return given().header("Authorization", AUTH)
+                .formParam("Action", "CreateTargetGroup")
+                .formParam("Name", name)
+                .formParam("Protocol", "TCP")
+                .formParam("Port", "443")
+                .formParam("TargetType", "ip")
+                .formParam("VpcId", Ec2Service.defaultVpcId(REGION, "000000000000"))
+            .when().post("/").then().statusCode(200).extract()
+                .path("CreateTargetGroupResponse.CreateTargetGroupResult.TargetGroups.member.TargetGroupArn");
+    }
+
+    private static String createNetworkListener(String lbArn, String protocol, int port, String certificateArn,
+                                                String targetGroupArn) {
+        RequestSpecification request = given().header("Authorization", AUTH)
+                .formParam("Action", "CreateListener")
+                .formParam("LoadBalancerArn", lbArn)
+                .formParam("Protocol", protocol)
+                .formParam("Port", String.valueOf(port))
+                .formParam("DefaultActions.member.1.Type", "forward")
+                .formParam("DefaultActions.member.1.TargetGroupArn", targetGroupArn);
+        if (certificateArn != null) {
+            request.formParam("SslPolicy", "ELBSecurityPolicy-TLS13-1-2-2021-06")
+                    .formParam("Certificates.member.1.CertificateArn", certificateArn);
+        }
+        return request.when().post("/").then().statusCode(200).extract()
+                .path("CreateListenerResponse.CreateListenerResult.Listeners.member.ListenerArn");
+    }
+
+    @Test
     @Order(Integer.MAX_VALUE - 2)
     void cleanupResources() {
         deleteListener(firstListenerArn);
