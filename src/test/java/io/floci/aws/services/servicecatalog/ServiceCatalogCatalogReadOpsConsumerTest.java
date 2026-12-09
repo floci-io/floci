@@ -209,6 +209,12 @@ class ServiceCatalogCatalogReadOpsConsumerTest {
             .statusCode(400)
             .body("__type", equalTo("InvalidParametersException"))
             .body("message", startsWith("OrganizationNode.Value must be an account id"));
+
+        // The point of the check is that no key is written, so the listing has to stay empty.
+        call("DescribePortfolioShares", "{\"PortfolioId\":\"" + portfolioId + "\"}")
+        .then()
+            .statusCode(200)
+            .body("PortfolioShareDetails.size()", equalTo(0));
     }
 
     /** An empty value beside a real type used to store a share keyed by nothing. */

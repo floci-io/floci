@@ -171,8 +171,8 @@ class ServiceCatalogPortfolioSharePaginationIntegrationTest extends ServiceCatal
     /**
      * The cursor carries the share key, so the pattern's longest legal value is what decides whether
      * a minted {@code PageToken} fits the 2,024 characters the model bounds it with. This is the
-     * guarantee the write-side value check exists to keep: a page over the longest {@code OU} ARN
-     * the pattern allows still resumes.
+     * guarantee the write-side value check exists to keep, so the longest share must be the one that
+     * mints the token rather than the last row of the listing, which mints none.
      */
     @Test
     void theLongestModeledValueStillMintsAResumableToken() {
@@ -183,14 +183,24 @@ class ServiceCatalogPortfolioSharePaginationIntegrationTest extends ServiceCatal
         client.createPortfolioShare(request -> request.portfolioId(portfolioId).accountId("222222222201"));
         client.createPortfolioShare(request -> request.portfolioId(portfolioId)
                 .organizationNode(node -> node.type("ORGANIZATIONAL_UNIT").value(longest)));
+        client.createPortfolioShare(request -> request.portfolioId(portfolioId)
+                .organizationNode(node -> node.type("ORGANIZATIONAL_UNIT").value("ou-zzzz-zzzzzzzz")));
 
         DescribePortfolioSharesResponse first = client.describePortfolioShares(request -> request
                 .portfolioId(portfolioId).pageSize(1));
-        assertNotNull(first.nextPageToken());
-        assertTrue(first.nextPageToken().length() <= 2024);
-        DescribePortfolioSharesResponse last = client.describePortfolioShares(request -> request
+        assertEquals(List.of("222222222201"), principals(first));
+
+        DescribePortfolioSharesResponse second = client.describePortfolioShares(request -> request
                 .portfolioId(portfolioId).pageSize(1).pageToken(first.nextPageToken()));
-        assertEquals(List.of(longest), principals(last));
+        assertEquals(List.of(longest), principals(second));
+        assertNotNull(second.nextPageToken());
+        assertTrue(second.nextPageToken().length() <= 2024,
+                "token from the longest cursor was " + second.nextPageToken().length() + " characters");
+
+        DescribePortfolioSharesResponse last = client.describePortfolioShares(request -> request
+                .portfolioId(portfolioId).pageSize(1).pageToken(second.nextPageToken()));
+        assertEquals(List.of("ou-zzzz-zzzzzzzz"), principals(last));
+        assertNull(last.nextPageToken());
     }
 
     @Test
