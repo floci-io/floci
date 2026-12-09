@@ -83,11 +83,11 @@ class ServiceCatalogPortfolioSharePaginationIntegrationTest extends ServiceCatal
         client.createPortfolioShare(request -> request.portfolioId(portfolioId).accountId("222222222201"));
         client.createPortfolioShare(request -> request.portfolioId(portfolioId).accountId("222222222202"));
         client.createPortfolioShare(request -> request.portfolioId(portfolioId)
-                .organizationNode(node -> node.type("ORGANIZATIONAL_UNIT").value("ou-root")));
+                .organizationNode(node -> node.type("ORGANIZATIONAL_UNIT").value("ou-team-platforms")));
 
         DescribePortfolioSharesResponse units = client.describePortfolioShares(request -> request
                 .portfolioId(portfolioId).type("ORGANIZATIONAL_UNIT").pageSize(1));
-        assertEquals(List.of("ou-root"), principals(units));
+        assertEquals(List.of("ou-team-platforms"), principals(units));
         assertNull(units.nextPageToken());
 
         DescribePortfolioSharesResponse accounts = client.describePortfolioShares(
@@ -153,7 +153,7 @@ class ServiceCatalogPortfolioSharePaginationIntegrationTest extends ServiceCatal
         client.createPortfolioShare(request -> request.portfolioId(portfolioId).accountId("222222222201"));
         client.createPortfolioShare(request -> request.portfolioId(portfolioId).accountId("222222222202"));
         client.createPortfolioShare(request -> request.portfolioId(portfolioId)
-                .organizationNode(node -> node.type("ORGANIZATIONAL_UNIT").value("ou-root")));
+                .organizationNode(node -> node.type("ORGANIZATIONAL_UNIT").value("ou-team-platforms")));
 
         String token = client.describePortfolioShares(request -> request
                 .portfolioId(portfolioId).type("ACCOUNT").pageSize(1)).nextPageToken();
@@ -166,6 +166,31 @@ class ServiceCatalogPortfolioSharePaginationIntegrationTest extends ServiceCatal
         DescribePortfolioSharesResponse resumed = client.describePortfolioShares(request -> request
                 .portfolioId(portfolioId).type("ACCOUNT").pageSize(2).pageToken(token));
         assertEquals(List.of("222222222202"), principals(resumed));
+    }
+
+    /**
+     * The cursor carries the share key, so the pattern's longest legal value is what decides whether
+     * a minted {@code PageToken} fits the 2,024 characters the model bounds it with. This is the
+     * guarantee the write-side value check exists to keep: a page over the longest {@code OU} ARN
+     * the pattern allows still resumes.
+     */
+    @Test
+    void theLongestModeledValueStillMintsAResumableToken() {
+        String portfolioId = portfolio("shares-longest-value");
+        String longest = "arn:aws:organizations::123456789012:ou/o-" + "a".repeat(32)
+                + "/ou-" + "b".repeat(32) + "-" + "c".repeat(32);
+        assertEquals(142, longest.length());
+        client.createPortfolioShare(request -> request.portfolioId(portfolioId).accountId("222222222201"));
+        client.createPortfolioShare(request -> request.portfolioId(portfolioId)
+                .organizationNode(node -> node.type("ORGANIZATIONAL_UNIT").value(longest)));
+
+        DescribePortfolioSharesResponse first = client.describePortfolioShares(request -> request
+                .portfolioId(portfolioId).pageSize(1));
+        assertNotNull(first.nextPageToken());
+        assertTrue(first.nextPageToken().length() <= 2024);
+        DescribePortfolioSharesResponse last = client.describePortfolioShares(request -> request
+                .portfolioId(portfolioId).pageSize(1).pageToken(first.nextPageToken()));
+        assertEquals(List.of(longest), principals(last));
     }
 
     @Test
