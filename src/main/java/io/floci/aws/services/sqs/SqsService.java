@@ -752,6 +752,7 @@ public class SqsService implements Resettable, ResourceProvider {
         validateMaximumMessageSize(attributes);
         attributes = validateMessageRetentionPeriod(attributes);
         validateDelaySeconds(attributes);
+        validatePolicy(attributes);
         attributes = compactRedrivePolicies(attributes);
 
         String accountId = regionResolver.getAccountId();
@@ -1287,7 +1288,7 @@ public class SqsService implements Resettable, ResourceProvider {
         return normalized;
     }
 
-    private static final ObjectMapper REDRIVE_POLICY_MAPPER = JacksonConfig.jsonMapperBuilder()
+    private static final ObjectMapper STRICT_JSON_MAPPER = JacksonConfig.jsonMapperBuilder()
             .enable(DeserializationFeature.FAIL_ON_TRAILING_TOKENS)
             .build();
 
@@ -1308,11 +1309,11 @@ public class SqsService implements Resettable, ResourceProvider {
             }
             String compact;
             try {
-                JsonNode document = REDRIVE_POLICY_MAPPER.readTree(value);
+                JsonNode document = STRICT_JSON_MAPPER.readTree(value);
                 if (document == null || !document.isObject()) {
                     continue;
                 }
-                compact = REDRIVE_POLICY_MAPPER.writeValueAsString(document);
+                compact = STRICT_JSON_MAPPER.writeValueAsString(document);
             } catch (JacksonException ignored) {
                 continue;
             }
@@ -1342,6 +1343,26 @@ public class SqsService implements Resettable, ResourceProvider {
             throw new AwsException("InvalidAttributeValue",
                     "Invalid value for the parameter DelaySeconds.", 400);
         }
+    }
+
+    private static void validatePolicy(Map<String, String> attributes) {
+        String value = attributes == null ? null : attributes.get("Policy");
+        // An empty value removes the policy.
+        if (value == null || value.isEmpty()) {
+            return;
+        }
+        try {
+            if (STRICT_JSON_MAPPER.readTree(value).isMissingNode()) {
+                throw invalidPolicy();
+            }
+        } catch (JacksonException ignored) {
+            throw invalidPolicy();
+        }
+    }
+
+    private static AwsException invalidPolicy() {
+        return new AwsException("InvalidAttributeValue",
+                "Invalid value for the parameter Policy.", 400);
     }
 
     private static AwsException invalidMessageRetentionPeriod() {
@@ -1874,6 +1895,7 @@ public class SqsService implements Resettable, ResourceProvider {
         validateMaximumMessageSize(attributes);
         attributes = validateMessageRetentionPeriod(attributes);
         validateDelaySeconds(attributes);
+        validatePolicy(attributes);
         attributes = compactRedrivePolicies(attributes);
         if (attributes != null) {
             for (Map.Entry<String, String> entry : attributes.entrySet()) {
@@ -2336,12 +2358,10 @@ public class SqsService implements Resettable, ResourceProvider {
         try {
             parsed = POLICY_MAPPER.readTree(raw);
         } catch (Exception e) {
-            throw new AwsException("InvalidAttributeValue",
-                    "Invalid value for the parameter Policy.", 400);
+            throw invalidPolicy();
         }
         if (!(parsed instanceof ObjectNode obj)) {
-            throw new AwsException("InvalidAttributeValue",
-                    "Invalid value for the parameter Policy.", 400);
+            throw invalidPolicy();
         }
         if (!obj.has("Version")) {
             obj.put("Version", "2012-10-17");
