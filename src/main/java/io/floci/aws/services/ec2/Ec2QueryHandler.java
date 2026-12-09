@@ -452,6 +452,16 @@ public class Ec2QueryHandler {
         }
     }
 
+    /**
+     * {@code MaxResults} when the request sets it, read before a dry run is answered: AWS refuses a value that isn't an
+     * integer ahead of {@code DryRunOperation}, and answers the dry run for one outside the call's range (measured in
+     * us-east-1).
+     */
+    private Integer optionalMaxResults(MultivaluedMap<String, String> p) {
+        String value = p.getFirst("MaxResults");
+        return value == null || value.isEmpty() ? null : parseIntParam(p, "MaxResults", 0);
+    }
+
     private List<BlockDeviceMapping> parseBlockDeviceMappings(MultivaluedMap<String, String> p) {
         List<BlockDeviceMapping> mappings = new ArrayList<>();
         for (int i = 1; ; i++) {
@@ -1514,14 +1524,12 @@ public class Ec2QueryHandler {
     }
 
     private Response handleDescribeInstances(MultivaluedMap<String, String> p, String region) {
+        Integer maxResults = optionalMaxResults(p);
         checkDryRun(p);
         List<String> ids = getList(p, "InstanceId");
         List<Map.Entry<String, List<String>>> filters = getFiltersList(p);
-        String maxResults = p.getFirst("MaxResults");
         PaginatedResult<Reservation> page = service.describeInstances(region, ids, filters,
-                includeManagedResources(p),
-                maxResults == null || maxResults.isEmpty() ? null : parseIntParam(p, "MaxResults", 0),
-                p.getFirst("NextToken"));
+                includeManagedResources(p), maxResults, p.getFirst("NextToken"));
         List<Reservation> reservations = page.items();
 
         XmlBuilder xml = new XmlBuilder()
@@ -1999,8 +2007,8 @@ public class Ec2QueryHandler {
     }
 
     private Response handleDescribeDhcpOptions(MultivaluedMap<String, String> p, String region) {
-        checkDryRun(p);
         int maxResults = parseIntParam(p, "MaxResults", 0);
+        checkDryRun(p);
         if (p.containsKey("MaxResults") && maxResults == 0) {
             throw new AwsException("InvalidMaxResults", "MaxResults must be between 5 and 1000", 400);
         }
@@ -3009,9 +3017,10 @@ public class Ec2QueryHandler {
     }
 
     private Response handleGetManagedPrefixListEntries(MultivaluedMap<String, String> p, String region) {
+        Long targetVersion = longOrNull(p, "TargetVersion");
         checkDryRun(p, "PrefixListId");
         List<PrefixListEntry> entries = service.getManagedPrefixListEntries(
-                region, p.getFirst("PrefixListId"), longOrNull(p, "TargetVersion"));
+                region, p.getFirst("PrefixListId"), targetVersion);
         XmlBuilder xml = new XmlBuilder()
                 .start("GetManagedPrefixListEntriesResponse", AwsNamespaces.EC2)
                 .elem("requestId", UUID.randomUUID().toString())
@@ -3774,10 +3783,10 @@ public class Ec2QueryHandler {
     }
 
     private Response handleDescribeEgressOnlyInternetGateways(MultivaluedMap<String, String> p, String region) {
+        Integer maxResults = p.getFirst("MaxResults") == null ? null : parseIntParam(p, "MaxResults", 0);
         checkDryRun(p);
         EgressOnlyInternetGatewayListResult result = service.describeEgressOnlyInternetGateways(
-                region, getList(p, "EgressOnlyInternetGatewayId"), getFiltersList(p),
-                p.getFirst("MaxResults") == null ? null : parseIntParam(p, "MaxResults", 0),
+                region, getList(p, "EgressOnlyInternetGatewayId"), getFiltersList(p), maxResults,
                 p.getFirst("NextToken"));
         XmlBuilder xml = new XmlBuilder()
                 .start("DescribeEgressOnlyInternetGatewaysResponse", AwsNamespaces.EC2)
@@ -4717,10 +4726,9 @@ public class Ec2QueryHandler {
     }
 
     private Response handleDescribeTags(MultivaluedMap<String, String> p, String region) {
+        Integer maxResults = optionalMaxResults(p);
         checkDryRun(p);
-        String maxResults = p.getFirst("MaxResults");
-        PaginatedResult<Map<String, String>> result = service.describeTags(region, getFiltersList(p),
-                maxResults == null || maxResults.isEmpty() ? null : parseIntParam(p, "MaxResults", 0),
+        PaginatedResult<Map<String, String>> result = service.describeTags(region, getFiltersList(p), maxResults,
                 p.getFirst("NextToken"));
         XmlBuilder xml = new XmlBuilder()
                 .start("DescribeTagsResponse", AwsNamespaces.EC2)
@@ -5727,10 +5735,10 @@ public class Ec2QueryHandler {
     }
 
     private Response handleDescribeInstanceTypeOfferings(MultivaluedMap<String, String> p, String region) {
+        Integer maxResults = p.getFirst("MaxResults") == null ? null : parseIntParam(p, "MaxResults", 0);
         checkDryRun(p);
         List<String> typeNames = getList(p, "InstanceType");
         List<Map.Entry<String, List<String>>> filters = getFiltersList(p);
-        Integer maxResults = p.getFirst("MaxResults") == null ? null : parseIntParam(p, "MaxResults", 0);
         PaginatedResult<Map<String, String>> result = service.describeInstanceTypeOfferings(
                 region, typeNames, p.getFirst("LocationType"), filters, maxResults, p.getFirst("NextToken"));
         XmlBuilder xml = new XmlBuilder()

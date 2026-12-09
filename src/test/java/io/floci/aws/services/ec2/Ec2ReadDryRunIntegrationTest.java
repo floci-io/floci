@@ -10,12 +10,14 @@ import java.util.concurrent.atomic.AtomicLong;
 
 import static io.floci.aws.services.ec2.Ec2QueryCalls.dryRun;
 import static io.floci.aws.services.ec2.Ec2QueryCalls.ec2;
+import static io.floci.aws.services.ec2.Ec2QueryCalls.params;
 import static org.hamcrest.Matchers.equalTo;
 
 /**
  * DryRun on the EC2 read calls is answered with DryRunOperation and HTTP 412 before any ID or filter is checked, as
  * AWS answers it (measured in us-east-1): an unknown or malformed ID, or an unknown filter name, still gets it.
- * GetSecurityGroupsForVpc is the exception: AWS looks the VPC up first.
+ * GetSecurityGroupsForVpc is the exception: AWS looks the VPC up first; and an integer member that isn't an integer is
+ * refused first.
  */
 @QuarkusTest
 class Ec2ReadDryRunIntegrationTest {
@@ -73,6 +75,39 @@ class Ec2ReadDryRunIntegrationTest {
                         equalTo("Request would have succeeded, but DryRun flag is set."));
     }
 
+    /**
+     * Measured on AWS: an integer member that isn't an integer is refused before the dry run is answered, with the
+     * same error as the real call; one outside the call's range, or a boolean member that isn't a boolean, still gets
+     * DryRunOperation.
+     */
+    @ParameterizedTest
+    @CsvSource(delimiter = '|', value = {
+            "DescribeDhcpOptions|MaxResults=abc",
+            "DescribeEgressOnlyInternetGateways|MaxResults=abc",
+            "DescribeInstanceTypeOfferings|MaxResults=abc",
+            "DescribeInstances|MaxResults=abc",
+            "DescribeTags|MaxResults=abc",
+            "GetManagedPrefixListEntries|PrefixListId=pl-xyz&TargetVersion=abc"
+    })
+    void aDryRunWithAnIntegerThatIsNotAnIntegerIsRefusedAsTheRealCallIs(String action, String query) {
+        String code = realCallError(action, query);
+
+        dryRun(account, action, query).then()
+                .statusCode(400)
+                .body("Response.Errors.Error.Code", equalTo(code));
+    }
+
+    @ParameterizedTest
+    @CsvSource(delimiter = '|', value = {
+            "DescribeInstances|MaxResults=3",
+            "DescribeKeyPairs|IncludePublicKey=maybe"
+    })
+    void aDryRunWithAnOutOfRangeOrNonBooleanMemberIsAnswered(String action, String query) {
+        dryRun(account, action, query).then()
+                .statusCode(412)
+                .body("Response.Errors.Error.Code", equalTo("DryRunOperation"));
+    }
+
     /** A dry run without a member the call's model marks required is refused with MissingParameter. */
     @ParameterizedTest
     @CsvSource(delimiter = '|', value = {
@@ -100,6 +135,12 @@ class Ec2ReadDryRunIntegrationTest {
         dryRun(account, "GetSecurityGroupsForVpc", "VpcId=" + vpcId).then()
                 .statusCode(412)
                 .body("Response.Errors.Error.Code", equalTo("DryRunOperation"));
+    }
+
+    /** The error code the real call answers with, checked to be a refusal. */
+    private String realCallError(String action, String query) {
+        return QueryRequests.request(account, "ec2", action).formParams(params(query)).post("/").then()
+                .statusCode(400).extract().path("Response.Errors.Error.Code");
     }
 
     /** A DryRun that isn't a boolean is refused, as on the other EC2 calls. */
