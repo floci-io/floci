@@ -35,7 +35,6 @@ import java.io.IOException;
 import java.io.InputStream;
 import java.nio.charset.StandardCharsets;
 import java.time.Instant;
-import java.util.List;
 import java.util.Map;
 
 /**
@@ -207,12 +206,13 @@ public class S3CloudTrailFilter implements ContainerRequestFilter, ContainerResp
                 .responseElements(errorCode == null
                         ? S3CloudTrailEvents.responseElements(event.name(), response::getHeaderString, query) : null)
                 .build());
-        if ("DeleteObjects".equals(event.name()) && errorCode == null && entity != null) {
+        if ("DeleteObjects".equals(event.name()) && errorCode == null) {
             // "the event record for an Amazon S3 DeleteObjects data event includes both the DeleteObjects event
-            // and a DeleteObject event for each object deleted as part of that operation"
-            for (String deleted : deletedKeys(entity)) {
-                cloudTrail.emitS3DataEvent(dataEvent(region, "DeleteObject", bucket, deleted, accessKeyId, sourceIp,
-                        userAgent, null, null).build());
+            // and a DeleteObject event for each object deleted as part of that operation", which a quiet answer
+            // leaves out of its body.
+            for (S3Service.DeleteResult deleted : S3AccessLogFilter.deletedObjects(currentRequest)) {
+                cloudTrail.emitS3DataEvent(dataEvent(region, "DeleteObject", bucket, deleted.key(), accessKeyId,
+                        sourceIp, userAgent, null, null).build());
             }
         }
     }
@@ -273,13 +273,6 @@ public class S3CloudTrailFilter implements ContainerRequestFilter, ContainerResp
                 .errorCode(errorCode)
                 .errorMessage(errorMessage)
                 .eventTimeMillis(System.currentTimeMillis());
-    }
-
-    private static List<String> deletedKeys(String entity) {
-        return XmlParser.extractGroups(entity, "Deleted").stream()
-                .map(deleted -> deleted.get("Key"))
-                .filter(key -> key != null && !key.isEmpty())
-                .toList();
     }
 
     /** The error S3 answered with; a response without a body, as to a HEAD, names none. */

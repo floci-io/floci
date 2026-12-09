@@ -180,6 +180,25 @@ class CloudTrailS3CoverageIntegrationTest {
     }
 
     @Test
+    void aQuietDeleteObjectsRecordsADeleteObjectForEachObjectItDeleted() throws IOException {
+        String suffix = UUID.randomUUID().toString().substring(0, 8);
+        String bucket = "ct-s3-quiet-" + suffix;
+        given().when().put("/" + bucket).then().statusCode(200);
+        removeBucketAfterTest(bucket);
+        given().body("a").when().put("/" + bucket + "/a.txt").then().statusCode(200);
+        given().body("b").when().put("/" + bucket + "/b.txt").then().statusCode(200);
+        String logs = startTrail(suffix, bucket);
+        given().body("<Delete><Quiet>true</Quiet><Object><Key>a.txt</Key></Object><Object><Key>b.txt</Key></Object>"
+                        + "</Delete>")
+                .when().post("/" + bucket + "?delete").then().statusCode(200);
+
+        List<JsonNode> records = records(logs, bucket);
+        assertThat(names(records), contains("DeleteObjects", "DeleteObject", "DeleteObject"));
+        assertThat(records.subList(1, 3).stream().map(record -> record.path("requestParameters").path("key")
+                .asString()).toList(), containsInAnyOrder("a.txt", "b.txt"));
+    }
+
+    @Test
     void annotationReadsAreRecordedAsTheReadTheRequestNames() throws IOException {
         String suffix = UUID.randomUUID().toString().substring(0, 8);
         String bucket = "ct-s3-notes-" + suffix;
