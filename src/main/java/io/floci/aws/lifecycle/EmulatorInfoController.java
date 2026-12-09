@@ -28,6 +28,7 @@ import java.util.Comparator;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.TreeMap;
 
 @Path("{prefix:(_floci|_localstack)}")
@@ -265,7 +266,7 @@ public class EmulatorInfoController {
                 service.beforeReset();
             }
             // Storage still precedes clear(): services recreate their bootstrap state there.
-            storageFactory.clearAll();
+            storageFactory.clearAll(Set.of(storageFactory.dataPath().resolve("tls")));
             for (Resettable service : services) {
                 service.clear();
             }
