@@ -92,8 +92,17 @@ public class KinesisStreamingViews {
         return support.hasViewsInDatabase(accountId, clusterKey, databaseName);
     }
 
+    public List<KinesisViewBinding> viewsInDatabase(String accountId, String clusterKey, String databaseName) {
+        return support.viewsInDatabase(accountId, clusterKey, databaseName);
+    }
+
     public void renameDatabase(String accountId, String clusterKey, String from, String to) {
         support.renameDatabase(accountId, clusterKey, from, to);
+    }
+
+    public void renameDatabase(String accountId, String clusterKey, String from, String to,
+                               List<KinesisViewBinding> staleAtTarget) {
+        support.renameDatabase(accountId, clusterKey, from, to, staleAtTarget);
     }
 
     public void unbind(KinesisViewBinding view) {

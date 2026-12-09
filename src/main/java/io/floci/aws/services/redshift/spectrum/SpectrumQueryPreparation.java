@@ -389,9 +389,10 @@ public class SpectrumQueryPreparation {
             try {
                 if (hasDatabaseBindings(session.accountId(), session.clusterKey(), from)) {
                     rejectTransaction(session);
+                    DestinationSnapshot stale = snapshotDestination(session.accountId(), session.clusterKey(), to);
                     backend.execute("ALTER DATABASE " + ExternalTableMaterializer.quote(from) + " RENAME TO "
                             + ExternalTableMaterializer.quote(to));
-                    renameDatabaseBindings(session.accountId(), session.clusterKey(), from, to);
+                    renameDatabaseBindings(session.accountId(), session.clusterKey(), from, to, stale);
                     return true;
                 }
             } finally {
@@ -1214,15 +1215,38 @@ public class SpectrumQueryPreparation {
                 || mskViews.hasViewsInDatabase(accountId, clusterKey, databaseName);
     }
 
-    private void renameDatabaseBindings(String accountId, String clusterKey, String from, String to) {
-        registry.renameDatabase(accountId, clusterKey, from, to);
-        materializer.renameDatabase(clusterKey, from, to);
-        kinesisSchemas.renameDatabase(accountId, clusterKey, from, to);
-        mskSchemas.renameDatabase(accountId, clusterKey, from, to);
-        federatedSchemas.renameDatabase(accountId, clusterKey, from, to);
-        functions.renameDatabase(accountId, clusterKey, from, to);
-        views.renameDatabase(accountId, clusterKey, from, to);
-        mskViews.renameDatabase(accountId, clusterKey, from, to);
+    private record DestinationSnapshot(
+            List<ExternalSchemaBinding> catalog,
+            Map<String, ExternalTableMaterializer.TableSnapshot> materialized,
+            List<KinesisSchemaBinding> kinesis,
+            List<MskSchemaBinding> msk,
+            List<FederatedSchemaBinding> federated,
+            List<ExternalFunctionBinding> functions,
+            List<KinesisViewBinding> kinesisViews,
+            List<MskViewBinding> mskViews) { }
+
+    private DestinationSnapshot snapshotDestination(String accountId, String clusterKey, String targetDatabase) {
+        return new DestinationSnapshot(
+                registry.list(accountId, clusterKey, targetDatabase),
+                materializer.snapshotDatabase(clusterKey, targetDatabase),
+                kinesisSchemas.list(accountId, clusterKey, targetDatabase),
+                mskSchemas.list(accountId, clusterKey, targetDatabase),
+                federatedSchemas.list(accountId, clusterKey, targetDatabase),
+                functions.list(accountId, clusterKey, targetDatabase),
+                views.viewsInDatabase(accountId, clusterKey, targetDatabase),
+                mskViews.viewsInDatabase(accountId, clusterKey, targetDatabase));
+    }
+
+    private void renameDatabaseBindings(String accountId, String clusterKey, String from, String to,
+                                        DestinationSnapshot stale) {
+        registry.renameDatabase(accountId, clusterKey, from, to, stale.catalog());
+        materializer.renameDatabase(clusterKey, from, to, stale.materialized());
+        kinesisSchemas.renameDatabase(accountId, clusterKey, from, to, stale.kinesis());
+        mskSchemas.renameDatabase(accountId, clusterKey, from, to, stale.msk());
+        federatedSchemas.renameDatabase(accountId, clusterKey, from, to, stale.federated());
+        functions.renameDatabase(accountId, clusterKey, from, to, stale.functions());
+        views.renameDatabase(accountId, clusterKey, from, to, stale.kinesisViews());
+        mskViews.renameDatabase(accountId, clusterKey, from, to, stale.mskViews());
     }
 
     /** Truncates an identifier to PostgreSQL's 63-byte NAMEDATALEN limit on a UTF-8 character boundary. */

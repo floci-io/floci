@@ -61,8 +61,16 @@ final class StreamingViewSupport<B extends SchemaBinding> {
         return !registry.list(accountId, clusterKey, databaseName).isEmpty();
     }
 
+    List<B> viewsInDatabase(String accountId, String clusterKey, String databaseName) {
+        return registry.list(accountId, clusterKey, databaseName);
+    }
+
     void renameDatabase(String accountId, String clusterKey, String from, String to) {
         registry.renameDatabase(accountId, clusterKey, from, to);
+    }
+
+    void renameDatabase(String accountId, String clusterKey, String from, String to, List<B> staleAtTarget) {
+        registry.renameDatabase(accountId, clusterKey, from, to, staleAtTarget);
     }
 
     /** Unbinds a view captured earlier, unless a view of the same name over another source has replaced it. */

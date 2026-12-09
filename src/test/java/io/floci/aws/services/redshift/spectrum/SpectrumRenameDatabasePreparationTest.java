@@ -17,6 +17,7 @@ import static org.hamcrest.Matchers.empty;
 import static org.hamcrest.Matchers.equalTo;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.mockito.ArgumentMatchers.argThat;
+import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
@@ -84,7 +85,7 @@ class SpectrumRenameDatabasePreparationTest {
         assertThat(preparation.prepare("ALTER DATABASE dev RENAME TO dw", SESSION, backend), equalTo(true));
 
         verify(backend).execute("ALTER DATABASE \"dev\" RENAME TO \"dw\"");
-        verify(materializer).renameDatabase(CLUSTER, "dev", "dw");
+        verify(materializer).renameDatabase(CLUSTER, "dev", "dw", Map.of());
         assertThat(catalogSchemas.find(ACCOUNT, CLUSTER, "dev", "ext_glue").isPresent(), equalTo(false));
         ExternalSchemaBinding moved = catalogSchemas.find(ACCOUNT, CLUSTER, "dw", "ext_glue").orElseThrow();
         assertThat(moved.databaseName(), equalTo("dw"));
@@ -185,7 +186,7 @@ class SpectrumRenameDatabasePreparationTest {
         assertThat(catalogSchemas.find(ACCOUNT, CLUSTER, "dev", "ext_glue").isPresent(), equalTo(true));
         assertThat(kinesisSchemas.find(ACCOUNT, CLUSTER, "dev", "kds").isPresent(), equalTo(true));
         assertThat(mskSchemas.find(ACCOUNT, CLUSTER, "dev", "msk").isPresent(), equalTo(true));
-        verify(materializer, never()).renameDatabase(CLUSTER, "dev", "dw");
+        verify(materializer, never()).renameDatabase(CLUSTER, "dev", "dw", Map.of());
     }
 
     @Test
@@ -277,5 +278,26 @@ class SpectrumRenameDatabasePreparationTest {
         assertThat(catalogSchemas.find(ACCOUNT, CLUSTER, "dw", "stale_glue").isPresent(), equalTo(false));
         assertThat(mskSchemas.find(ACCOUNT, CLUSTER, "dw", "stale_msk").isPresent(), equalTo(false));
         assertThat(kinesisSchemas.find(ACCOUNT, CLUSTER, "dw", "kds").isPresent(), equalTo(true));
+    }
+
+    @Test
+    void preservesFreshBindingCreatedInTargetDatabaseDuringRename() {
+        catalogSchemas.bind(new ExternalSchemaBinding(ACCOUNT, CLUSTER, "dev", "ext_glue", "lake", ROLE));
+        // Pre-existing stale binding at "dw" before the rename begins.
+        kinesisSchemas.bind(new KinesisSchemaBinding(ACCOUNT, CLUSTER, "dw", "stale_kds", null, ROLE));
+
+        // Simulate another connection opening "dw" right after PostgreSQL executes ALTER DATABASE and creating
+        // a brand-new Kinesis schema before renameDatabaseBindings reaches kinesisSchemas.
+        doAnswer(invocation -> {
+            kinesisSchemas.bind(new KinesisSchemaBinding(ACCOUNT, CLUSTER, "dw", "fresh_kds", "us-west-2", ROLE));
+            return null;
+        }).when(backend).execute("ALTER DATABASE \"dev\" RENAME TO \"dw\"");
+
+        assertThat(preparation.prepare("ALTER DATABASE dev RENAME TO dw", SESSION, backend), equalTo(true));
+
+        assertThat(catalogSchemas.find(ACCOUNT, CLUSTER, "dw", "ext_glue").isPresent(), equalTo(true));
+        assertThat(kinesisSchemas.find(ACCOUNT, CLUSTER, "dw", "stale_kds").isPresent(), equalTo(false));
+        assertThat(kinesisSchemas.find(ACCOUNT, CLUSTER, "dw", "fresh_kds").orElseThrow().region(),
+                equalTo("us-west-2"));
     }
 }

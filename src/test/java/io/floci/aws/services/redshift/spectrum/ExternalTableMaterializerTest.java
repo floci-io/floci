@@ -679,11 +679,50 @@ class ExternalTableMaterializerTest {
         assertThat(materializer.loadedTables(BINDING.clusterKey(), "dw", "stale_schema").contains("events"),
                 equalTo(true));
 
+        Map<String, ExternalTableMaterializer.TableSnapshot> staleSnapshot =
+                materializer.snapshotDatabase(BINDING.clusterKey(), "dw");
+        // A table loaded into "dw" after the snapshot (e.g. from another connection after ALTER DATABASE)
+        // must survive the rename cleanup.
+        ExternalSchemaBinding dwFreshBinding = new ExternalSchemaBinding(ACCOUNT, BINDING.clusterKey(),
+                "dw", "fresh_schema", "lake", BINDING.iamRoleArn());
+        materializer.ensureCurrent(backend, dwSession, dwFreshBinding, "events");
+
         materializer.ensureCurrent(backend, session(false), BINDING, "events");
-        materializer.renameDatabase(BINDING.clusterKey(), "dev", "dw");
+        materializer.renameDatabase(BINDING.clusterKey(), "dev", "dw", staleSnapshot);
 
         assertThat(materializer.loadedTables(BINDING.clusterKey(), "dw", "stale_schema").isEmpty(), equalTo(true));
+        assertThat(materializer.loadedTables(BINDING.clusterKey(), "dw", "fresh_schema").contains("events"),
+                equalTo(true));
         assertThat(materializer.loadedTables(BINDING.clusterKey(), "dw", "analytics").contains("events"), equalTo(true));
+    }
+
+    @Test
+    void renamingADatabaseDoesNotAffectAnotherDatabaseWhoseNameContainsPipe() {
+        when(glue.getTable("lake", "events")).thenReturn(csvTable());
+        SpectrumSession pipeSession = new SpectrumSession(ACCOUNT, BINDING.clusterKey(), "dev|other",
+                List.of(BINDING.iamRoleArn()), false);
+        ExternalSchemaBinding pipeBinding = BINDING.withDatabaseName("dev|other");
+
+        materializer.ensureCurrent(backend, session(false), BINDING, "events");
+        materializer.ensureCurrent(backend, pipeSession, pipeBinding, "events");
+
+        materializer.renameDatabase(BINDING.clusterKey(), "dev", "dw");
+
+        assertThat(materializer.loadedTables(BINDING.clusterKey(), "dw", "analytics").contains("events"), equalTo(true));
+        assertThat(materializer.loadedTables(BINDING.clusterKey(), "dev|other", "analytics").contains("events"),
+                equalTo(true));
+
+        backend.statements.clear();
+        assertThat(materializer.ensureCurrent(backend, pipeSession, pipeBinding, "events"),
+                equalTo(ExternalTableMaterializer.Outcome.CURRENT));
+        assertThat(backend.statements.isEmpty(), equalTo(true));
+
+        forceReload();
+        assertThat(materializer.ensureCurrent(backend, pipeSession, pipeBinding, "events"),
+                equalTo(ExternalTableMaterializer.Outcome.LOADED));
+        String swap = backend.statements.getLast();
+        assertThat(swap, containsString("TRUNCATE \"analytics\".\"events\""));
+        assertThat(swap, not(containsString("DROP TABLE IF EXISTS \"analytics\".\"events\"")));
     }
 
     private void forceReload() {
