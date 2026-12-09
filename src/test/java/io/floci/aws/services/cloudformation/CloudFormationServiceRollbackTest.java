@@ -387,6 +387,46 @@ class CloudFormationServiceRollbackTest {
     }
 
     @Test
+    void createStack_rollsBackQueuePolicyWritesWhenASecondWriteFails() throws Exception {
+        String queueA = "http://localhost:4566/000000000000/queue-a";
+        String queueB = "http://localhost:4566/000000000000/queue-b";
+        String policy = "{\"Version\":\"2012-10-17\"}";
+        SqsService sqs = mock(SqsService.class);
+        doThrow(new AwsException("InternalFailure", "injected failure", 500))
+                .when(sqs).setQueueAttributes(queueB, Map.of("Policy", policy), REGION);
+        CfnResourceDispatcher dispatcher = CfnProvisionerFixture.builder()
+                .provisioners(new SqsCfnProvisioner(sqs))
+                .build();
+        CloudFormationService realService = CloudFormationServiceFixture.create(dispatcher);
+        String template = """
+                {
+                  "Resources": {
+                    "Policy": {
+                      "Type": "AWS::SQS::QueuePolicy",
+                      "Properties": {
+                        "Queues": ["%s", "%s"],
+                        "PolicyDocument": {"Version": "2012-10-17"}
+                      }
+                    }
+                  }
+                }
+                """.formatted(queueA, queueB);
+
+        try {
+            realService.createChangeSet("queue-policy-create-rollback", "create", "CREATE", template, null,
+                    Map.of(), List.of(), Map.of(), REGION, ACCOUNT);
+            realService.executeChangeSet("queue-policy-create-rollback", "create", REGION, ACCOUNT)
+                    .get(30, TimeUnit.SECONDS);
+
+            Stack stack = realService.describeStacks("queue-policy-create-rollback", REGION, ACCOUNT).getFirst();
+            assertEquals("ROLLBACK_COMPLETE", stack.getStatus());
+            verify(sqs).setQueueAttributes(queueA, Map.of("Policy", ""), REGION);
+        } finally {
+            realService.stop();
+        }
+    }
+
+    @Test
     void createRollback_clearsQueuePoliciesFromAFailedQueuePolicyCreate() {
         String queueA = "http://localhost:4566/000000000000/queue-a";
         String queueB = "http://localhost:4566/000000000000/queue-b";
