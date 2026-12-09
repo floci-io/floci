@@ -5323,7 +5323,7 @@ public class DynamoDbService {
 
     private Collection<JsonNode> queryCandidates(ConcurrentSkipListMap<String, JsonNode> items,
                                                 DynamoDbAccessPath accessPath, JsonNode partitionKeyValue) {
-        if (accessPath.isIndex() || partitionKeyValue == null) {
+        if (accessPath.isGlobalSecondaryIndex() || partitionKeyValue == null) {
             return items.values();
         }
         String pkName = accessPath.partitionKeyName();
