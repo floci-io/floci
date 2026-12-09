@@ -50,14 +50,7 @@ class CloudFrontS3AuthServingTest {
     void servesPrivateS3OriginThroughOacPolicyGrant() {
         String suffix = Long.toString(System.nanoTime(), 36);
         String bucket = "cf-oac-" + suffix;
-        OriginAccessControl oac = new OriginAccessControl();
-        oac.setName("oac-" + suffix);
-        oac.setSigningBehavior("always");
-        oac.setSigningProtocol("sigv4");
-        oac.setOriginAccessControlOriginType("s3");
-        oac = cloudFrontService.createOriginAccessControl(oac);
-
-        Distribution distribution = distribution(bucket, false, oac.getId(), null);
+        Distribution distribution = distribution(bucket, false, originAccessControl(suffix, "always").getId(), null);
         s3Service.putBucketPolicy(
                 bucket, oacReadPolicy(bucket, distribution.getArn()));
 
@@ -69,11 +62,7 @@ class CloudFrontS3AuthServingTest {
     void servesPrivateS3OriginThroughOaiObjectAclGrant() {
         String suffix = Long.toString(System.nanoTime(), 36);
         String bucket = "cf-oai-" + suffix;
-        CloudFrontOriginAccessIdentity oai = new CloudFrontOriginAccessIdentity();
-        oai.setCallerReference("oai-" + suffix);
-        oai.setComment("Private origin access");
-        oai = cloudFrontService.createCloudFrontOriginAccessIdentity(oai);
-
+        CloudFrontOriginAccessIdentity oai = originAccessIdentity(suffix);
         Distribution distribution = distribution(
                 bucket,
                 false,
@@ -101,14 +90,7 @@ class CloudFrontS3AuthServingTest {
     void oacNeverSigningRequiresPublicS3Access() {
         String suffix = Long.toString(System.nanoTime(), 36);
         String bucket = "cf-oac-never-" + suffix;
-        OriginAccessControl oac = new OriginAccessControl();
-        oac.setName("oac-never-" + suffix);
-        oac.setSigningBehavior("never");
-        oac.setSigningProtocol("sigv4");
-        oac.setOriginAccessControlOriginType("s3");
-        oac = cloudFrontService.createOriginAccessControl(oac);
-
-        Distribution distribution = distribution(bucket, false, oac.getId(), null);
+        Distribution distribution = distribution(bucket, false, originAccessControl(suffix, "never").getId(), null);
         s3Service.putBucketPolicy(
                 bucket, oacReadPolicy(bucket, distribution.getArn()));
 
@@ -120,14 +102,8 @@ class CloudFrontS3AuthServingTest {
     void oacNoOverridePreservesViewerAuthorization() {
         String suffix = Long.toString(System.nanoTime(), 36);
         String bucket = "cf-oac-viewer-auth-" + suffix;
-        OriginAccessControl oac = new OriginAccessControl();
-        oac.setName("oac-viewer-auth-" + suffix);
-        oac.setSigningBehavior("no-override");
-        oac.setSigningProtocol("sigv4");
-        oac.setOriginAccessControlOriginType("s3");
-        oac = cloudFrontService.createOriginAccessControl(oac);
-
-        Distribution distribution = distribution(bucket, false, oac.getId(), null);
+        Distribution distribution =
+                distribution(bucket, false, originAccessControl(suffix, "no-override").getId(), null);
 
         given()
                 .header("Host", distribution.getDomainName())
@@ -151,7 +127,7 @@ class CloudFrontS3AuthServingTest {
     void oacMissingObjectIsAccessDeniedWithoutListBucket() {
         String suffix = Long.toString(System.nanoTime(), 36);
         String bucket = "cf-oac-missing-" + suffix;
-        Distribution distribution = distribution(bucket, false, alwaysSigningOac(suffix).getId(), null);
+        Distribution distribution = distribution(bucket, false, originAccessControl(suffix, "always").getId(), null);
         s3Service.putBucketPolicy(bucket, oacReadPolicy(bucket, distribution.getArn()));
         s3Service.putBucketVersioning(bucket, "Enabled");
         s3Service.putObject(bucket, "deleted.html", "GONE".getBytes(StandardCharsets.UTF_8),
@@ -167,7 +143,7 @@ class CloudFrontS3AuthServingTest {
     void oacMissingObjectIsNoSuchKeyWithListBucket() {
         String suffix = Long.toString(System.nanoTime(), 36);
         String bucket = "cf-oac-listable-" + suffix;
-        Distribution distribution = distribution(bucket, false, alwaysSigningOac(suffix).getId(), null);
+        Distribution distribution = distribution(bucket, false, originAccessControl(suffix, "always").getId(), null);
         s3Service.putBucketPolicy(bucket, oacReadAndListPolicy(bucket, distribution.getArn()));
 
         assertNoSuchKey(distribution, "/missing.html");
@@ -178,7 +154,7 @@ class CloudFrontS3AuthServingTest {
     void oacMissingObjectIsNoSuchKeyWhenTheBucketAclLetsEveryoneList() {
         String suffix = Long.toString(System.nanoTime(), 36);
         String bucket = "cf-oac-public-list-" + suffix;
-        Distribution distribution = distribution(bucket, false, alwaysSigningOac(suffix).getId(), null);
+        Distribution distribution = distribution(bucket, false, originAccessControl(suffix, "always").getId(), null);
         s3Service.putBucketPolicy(bucket, oacReadPolicy(bucket, distribution.getArn()));
         s3Service.deletePublicAccessBlock(bucket);
         s3Service.putBucketOwnershipControls(bucket, "<OwnershipControls><Rule>"
@@ -257,10 +233,10 @@ class CloudFrontS3AuthServingTest {
         return distribution;
     }
 
-    private OriginAccessControl alwaysSigningOac(String suffix) {
+    private OriginAccessControl originAccessControl(String suffix, String signingBehavior) {
         OriginAccessControl oac = new OriginAccessControl();
-        oac.setName("oac-" + suffix);
-        oac.setSigningBehavior("always");
+        oac.setName("oac-" + signingBehavior + "-" + suffix);
+        oac.setSigningBehavior(signingBehavior);
         oac.setSigningProtocol("sigv4");
         oac.setOriginAccessControlOriginType("s3");
         return cloudFrontService.createOriginAccessControl(oac);
