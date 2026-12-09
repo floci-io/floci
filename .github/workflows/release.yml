@@ -125,9 +125,9 @@ jobs:
     # Pinned, like the arm64 jobs. Built on ubuntu-26.04 the binary asks glibc for x86-64-v3
     # whatever -march says, and no longer starts on x86-64-v2 CPUs.
     runs-on: ubuntu-24.04
-    # The build takes about 7 minutes. A runner that runs out of memory stops answering instead
+    # The job takes 9 to 13 minutes. A runner that runs out of memory stops answering instead
     # of failing, so a short limit is what ends that job.
-    timeout-minutes: 25
+    timeout-minutes: 30
 
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
