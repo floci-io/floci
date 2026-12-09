@@ -480,15 +480,15 @@ naming different VPCs find nothing.
 |--------|-------------|
 | RunInstances | Creates one or more local EC2 instances, starting Docker-backed runtime when not in mock mode. Security groups come from `SecurityGroupId.N` or, as Terraform sends them with an interface spec, from the primary interface's `NetworkInterface.1.SecurityGroupId.N`; both in one request is `InvalidParameterCombination`. A launch without groups uses the default security group of its subnet's VPC. Each `TagSpecification` tags the resource type it names: `instance` the instances, `volume` the EBS volumes the launch creates and `network-interface` the interfaces it creates. A launch template's tags for each of those types apply too, a request tag replacing the template's tag of the same key. A rejected tag fails the launch before anything is created. |
 | CreateFleet | Creates an instant local fleet from launch-template configurations and on-demand or spot overrides. DryRun returns the AWS-compatible `DryRunOperation` error without launching instances. |
-| DescribeInstances | Lists or returns stored EC2 instances. |
+| DescribeInstances | Lists or returns stored EC2 instances. `DryRun=true` is answered with `DryRunOperation` before any ID or filter is checked, as AWS answers it. |
 | TerminateInstances | Terminates instances and updates their stored lifecycle state. |
 | StartInstances | Starts stopped instances and their local runtime when applicable. |
 | StopInstances | Stops running instances and updates their stored lifecycle state. |
 | RebootInstances | Reboots instances through the local EC2 service model. |
-| DescribeInstanceStatus | Returns status records for stored instances. |
+| DescribeInstanceStatus | Returns status records for stored instances. `DryRun=true` is answered with `DryRunOperation` before any ID or filter is checked, as AWS answers it. |
 | GetConsoleOutput | Returns a console log carrying the guest's SSH host keys between the `-----BEGIN SSH HOST KEY KEYS-----` and `-----END SSH HOST KEY KEYS-----` markers cloud-init prints, read from the running instance container. An instance that is not running, or whose container cannot be read, returns an empty log, as a just-launched one does on AWS. An instance in another region is `InvalidInstanceID.NotFound`. `DryRun=true` returns `DryRunOperation` before the instance is looked up, as on AWS. |
 | DescribeInstanceCreditSpecifications | Returns the CPU credit option of burstable performance instances. A named instance id reports the option the instance acquired at launch, either the explicit `CreditSpecification.CpuCredits` or the family default, `standard` for t2 and `unlimited` for t3, t3a and t4g. An id that is not a burstable performance instance reports `standard`, and only an unknown id is an error. Naming no id returns the instances on the unlimited option, including one that kept `unlimited` after a resize onto a non-burstable type. `Filter.N` supports the modeled `instance-id` and narrows whichever set the request selected. `MaxResults` accepts 5 through 1000 and cannot be combined with instance ids. `DryRun=true` returns `DryRunOperation`. |
-| DescribeInstanceAttribute | Returns a supported attribute for an instance. `ebsOptimized` reports what `RunInstances` (or its launch template) set; instances launched by CloudFormation, Auto Scaling or Fleet report `false`. |
+| DescribeInstanceAttribute | Returns a supported attribute for an instance. `ebsOptimized` reports what `RunInstances` (or its launch template) set; instances launched by CloudFormation, Auto Scaling or Fleet report `false`. `DryRun=true` is answered with `DryRunOperation` once `InstanceId` and `Attribute` are given, before anything is looked up, as AWS answers it. |
 | ModifyInstanceAttribute | Updates supported mutable attributes for an instance. `UserData.Value` (base64) needs the instance stopped, as on AWS, and answers `IncorrectInstanceState` otherwise. A group or `SourceDestCheck` change on an instance with more than one network interface answers `InvalidInstanceID` ("There are multiple interfaces attached to instance..."), as on AWS; change each interface with `ModifyNetworkInterfaceAttribute` instead. |
 | ModifyInstanceMetadataOptions | Updates an instance's IMDS options, changing only the fields the request names. An EKS cluster node is refused with `OperationNotPermitted`. |
 
@@ -497,17 +497,17 @@ naming different VPCs find nothing.
 | Action | Description |
 |--------|-------------|
 | CreateVpc | Creates a VPC with the requested CIDR block. `InstanceTenancy` accepts `default` or `dedicated`; `host` is rejected with `InvalidParameterValue`, as on AWS. `DryRun=true` is answered with `DryRunOperation` and creates nothing. A tag specification error keeps its own error; the CIDR block and the tenancy are checked only without `DryRun`. |
-| DescribeVpcs | Lists or returns stored VPCs. |
+| DescribeVpcs | Lists or returns stored VPCs. `DryRun=true` is answered with `DryRunOperation` before any ID or filter is checked, as AWS answers it. |
 | DeleteVpc | Deletes a VPC from the local EC2 store, together with its default security group and rules, main route table and default network ACL. Docker network cleanup waits for an in-flight creation and prevents queued attaches from recreating the deleted network. Fails with `DependencyViolation` while the VPC still has a subnet, a security group, route table or network ACL other than those defaults, a VPC endpoint, an attached internet gateway or egress-only internet gateway, a transit gateway attachment, an Elastic Load Balancing v2 load balancer, or anything still holding a network interface in one of its subnets: an instance that is not terminated, a NAT gateway that is not deleted or failed, a standalone network interface, an interface endpoint, or a Lambda function or published version configured in the VPC. |
 | ModifyVpcAttribute | Updates supported VPC attributes. |
-| DescribeVpcAttribute | Returns a supported VPC attribute. |
+| DescribeVpcAttribute | Returns a supported VPC attribute. `DryRun=true` is answered with `DryRunOperation` once `VpcId` and `Attribute` are given, before anything is looked up, as AWS answers it. |
 | CreateDhcpOptions | Creates a DHCP options set with the supplied configurations and optional tags. |
-| DescribeDhcpOptions | Lists DHCP options sets by ID or filters, with paginated results. |
+| DescribeDhcpOptions | Lists DHCP options sets by ID or filters, with paginated results. `DryRun=true` is answered with `DryRunOperation` before any ID or filter is checked, as AWS answers it. |
 | AssociateDhcpOptions | Associates an options set with a VPC; `default` leaves the VPC with no DHCP options. |
 | DeleteDhcpOptions | Deletes an unassociated DHCP options set. |
 | DescribeVpcEndpointServices | Lists common AWS interface endpoint services, and S3 and DynamoDB (gateway and interface), in every availability zone, named per partition (see [Partitions](../configuration/partitions.md)). A `ServiceName` filter is echoed back as asked. `DryRun=true` is answered with `DryRunOperation` before any id is looked up, so a well-formed id that names nothing still gets it. The account's own endpoint services are listed too, to that account only. |
 | CreateVpcEndpoint | Creates a VPC endpoint record, including its `PolicyDocument` and the per-subnet IPv4 and IPv6 addresses named by `SubnetConfiguration.N`. `IpAddressType` defaults to `ipv4`. Interface and gateway address types are stored as metadata. Synthesized endpoint interfaces still carry IPv4 only; IPv6 networking is not emulated. An `Ipv4` value outside the named subnet's CIDR, or among the first four or the last address AWS reserves in it, is rejected with `InvalidParameterValue`. `DryRun=true` is answered with `DryRunOperation` once the VPC and every route table, subnet and security group the request names pass the checks the real call makes, as AWS answers it after refusing an unknown VPC or route table, and nothing is created. |
-| DescribeVpcEndpoints | Lists or returns stored VPC endpoints, including their IP address type. |
+| DescribeVpcEndpoints | Lists or returns stored VPC endpoints, including their IP address type. `DryRun=true` is answered with `DryRunOperation` before any ID or filter is checked, as AWS answers it. |
 | ModifyVpcEndpoint | Associates or disassociates route tables, subnets and security groups, sets or resets the endpoint policy, and updates stored `IpAddressType` metadata. Omitting the type preserves its current value; malformed types are rejected before changes are applied. `SubnetConfiguration.N` replaces the addresses pinned for a subnet, under the same address validation as CreateVpcEndpoint. `DnsOptions` is accepted and ignored. `DryRun=true` is answered with `DryRunOperation` once the endpoint and every ID the request adds pass the checks the real call makes, as AWS answers it after refusing an unknown endpoint, and nothing changes. |
 | DeleteVpcEndpoints | Deletes VPC endpoint records. An endpoint that does not exist is listed under `unsuccessful` with `InvalidVpcEndpoint.NotFound` and the message `user <account> does not own a resource <id>`, naming the caller's account, while the others named are deleted, as AWS answers it. A request without an endpoint ID fails with `InvalidParameter` (`vpc_endpoint_id is a required member`), dry run or not, as AWS answers it. `DryRun=true` is answered with `DryRunOperation` before any endpoint is looked up, as AWS answers it: an unknown or malformed one still gets it, and the endpoints stay. |
 | CreateVpcEndpointServiceConfiguration | Creates a PrivateLink endpoint service backed by existing network or gateway load balancers, `Available` at once, with `ClientToken` replay and `vpc-endpoint-service` tags. `AcceptanceRequired` defaults to `true`. A `PrivateDnsName` is reported `pendingVerification`; no verification runs. |
@@ -516,7 +516,7 @@ naming different VPCs find nothing.
 | DeleteVpcEndpointServiceConfigurations | Deletes endpoint services and their tags, listing unknown IDs under `unsuccessful`. |
 | DescribeVpcEndpointServicePermissions | Lists the principals recorded as allowed on an endpoint service. |
 | ModifyVpcEndpointServicePermissions | Records or removes allowed principals (`*`, or an account root, user, role or organizational unit ARN). They are not enforced. |
-| DescribeVpnGateways | Validates filters and returns empty discovery results; explicit IDs return not-found errors. |
+| DescribeVpnGateways | Validates filters and returns empty discovery results; explicit IDs return not-found errors. `DryRun=true` is answered with `DryRunOperation` before any ID or filter is checked, as AWS answers it. |
 | CreateDefaultVpc | Creates or returns the default VPC for the region. |
 | AssociateVpcCidrBlock | Adds a secondary CIDR block association to a VPC. |
 | DisassociateVpcCidrBlock | Removes a secondary CIDR block association from a VPC. |
@@ -534,7 +534,7 @@ not refused.
 | Action | Description |
 |--------|-------------|
 | CreateSubnet | Creates a subnet in a VPC. `DryRun=true` is answered with `DryRunOperation` and creates nothing. A tag specification error or a missing `VpcId` or VPC keeps its own error; the CIDR block, zone, IPv6 block and overlap with other subnets are checked only without `DryRun`. |
-| DescribeSubnets | Lists or returns stored subnets. The `default-for-az` filter and its `defaultForAz` alias select default or non-default subnets; values are ORed and separate filters are ANDed. |
+| DescribeSubnets | Lists or returns stored subnets. The `default-for-az` filter and its `defaultForAz` alias select default or non-default subnets; values are ORed and separate filters are ANDed. `DryRun=true` is answered with `DryRunOperation` before any ID or filter is checked, as AWS answers it. |
 | DeleteSubnet | Deletes a subnet from the local EC2 store. Fails with `DependencyViolation` while the subnet still has a transit gateway attachment, an Elastic Load Balancing v2 load balancer, or anything holding a network interface in it: an instance that is not terminated, a NAT gateway that is not deleted or failed, a standalone network interface, an interface endpoint, or a Lambda function or published version whose `VpcConfig` names the subnet. |
 | ModifySubnetAttribute | Updates supported subnet attributes. |
 
@@ -545,14 +545,14 @@ New security groups in a VPC with an IPv6 CIDR block include the default `::/0` 
 | Action | Description |
 |--------|-------------|
 | CreateSecurityGroup | Creates a security group in a VPC, the default VPC when `VpcId` is absent or empty. `DryRun=true` is answered with `DryRunOperation` and creates nothing. A tag specification error or a missing `GroupName`, `GroupDescription` or VPC keeps its own error; a taken group name is checked only without `DryRun`. |
-| DescribeSecurityGroups | Lists or returns stored security groups. |
+| DescribeSecurityGroups | Lists or returns stored security groups. `DryRun=true` is answered with `DryRunOperation` before any ID or filter is checked, as AWS answers it. |
 | DeleteSecurityGroup | Deletes a group and its rules by ID, or by name within the account and region's default VPC. Name lookup reports `VPCIdNotSpecified` when no default VPC exists. Default groups cannot be deleted. Existing network-interface, active-instance and other same-VPC group references report `DependencyViolation`; self-references do not prevent deletion. `DryRun` reports `DryRunOperation` without deleting the group or rules. Blank or malformed boolean values are rejected before deletion. |
 | AuthorizeSecurityGroupIngress | Adds inbound permissions. Sources may be IPv4 ranges, IPv6 ranges, or another security group (`UserIdGroupPairs`, sent on the wire as `Groups`); prefix list sources are not stored. One rule is stored per source, each carrying its own description. |
 | AuthorizeSecurityGroupEgress | Adds outbound permissions, with the same source types as the inbound call. |
 | RevokeSecurityGroupIngress | Removes inbound permissions. Matches on protocol and port range only, so it removes every permission on that port regardless of source. Protocol numbers and names match each other (`6` is `tcp`), and an all-traffic (`-1`) permission matches whatever ports the request names, as on AWS (Terraform revokes the default egress rule as `-1` with ports `0`). |
 | RevokeSecurityGroupEgress | Removes outbound permissions, matched the same way as the inbound call. |
-| GetSecurityGroupsForVpc | Lists the security groups belonging to one VPC, with the same filters as the describe call. |
-| DescribeSecurityGroupRules | Lists stored security group rules. |
+| GetSecurityGroupsForVpc | Lists the security groups belonging to one VPC, with the same filters as the describe call. `DryRun=true` is answered with `DryRunOperation` once the VPC is found, as AWS looks it up first. |
+| DescribeSecurityGroupRules | Lists stored security group rules. `DryRun=true` is answered with `DryRunOperation` before any ID or filter is checked, as AWS answers it. |
 | ModifySecurityGroupRules | Applies only the nested `SecurityGroupRule.Description` field; other rule fields are ignored. Updates both rule and group views. Every rule must belong to the requested group before any update is applied. |
 | UpdateSecurityGroupRuleDescriptionsIngress | Updates descriptions on matching inbound security group rules. |
 | UpdateSecurityGroupRuleDescriptionsEgress | Updates descriptions on matching outbound security group rules. |
@@ -597,7 +597,7 @@ and `sk-ecdsa-sha2-nistp256@openssh.com`.
 | Action | Description |
 |--------|-------------|
 | CreateKeyPair | Creates an RSA or ED25519 key pair and returns its private key as PEM or as a PuTTY `.ppk` file, with `key-pair` tags from `TagSpecification` returned in `tagSet`. |
-| DescribeKeyPairs | Lists or returns stored key pairs. |
+| DescribeKeyPairs | Lists or returns stored key pairs. `DryRun=true` is answered with `DryRunOperation` before any ID or filter is checked, as AWS answers it. |
 | DeleteKeyPair | Deletes a key pair from the local EC2 store. `DryRun=true` is answered with `DryRunOperation` and deletes nothing. |
 | ImportKeyPair | Imports a public key as a local key pair, with `key-pair` tags from `TagSpecification` returned in `tagSet`. `DryRun=true` is answered with `DryRunOperation` and changes nothing once the tags are valid; as on AWS, base64 material that isn't a key is answered `DryRunOperation`. A request without `PublicKeyMaterial`, or with material that isn't base64, is still refused. |
 
@@ -615,7 +615,7 @@ with `DryRunOperation` before any of these checks, and creates nothing either.
 
 | Action | Description |
 |--------|-------------|
-| DescribeImages | Returns AMI metadata known to the local EC2 service. |
+| DescribeImages | Returns AMI metadata known to the local EC2 service. `DryRun=true` is answered with `DryRunOperation` before any ID or filter is checked, as AWS answers it. |
 | CreateImage | Captures an instance as a new AMI. Reboots the source unless `NoReboot=true`; a request without a `Name`, or with one another image holds, is refused before the reboot, so the instance keeps running. If another `CreateImage`, `RegisterImage` or `CopyImage` takes the name after that check, `CreateImage` itself still fails with `InvalidAMIName.Duplicate`, after the reboot. Applies `image` and `snapshot` tags from `TagSpecification` to the AMI and its new snapshots. `DryRun=true` is answered with `DryRunOperation` and changes nothing, once `InstanceId` and `Name` are given and the tags are valid; as on AWS, the instance isn't looked up first. |
 | RegisterImage | Registers an AMI from supplied metadata and block device mappings, with `image` tags from `TagSpecification`. `DryRun=true` is answered with `DryRunOperation` and changes nothing, once `Name` is given; as on AWS, nothing else is checked first. |
 | CopyImage | Copies an AMI from `SourceRegion` into the request's region as a new AMI the caller owns, applying `image` and `snapshot` tags from `TagSpecification` to the copy and its new snapshots. By default the source's tags are not copied. With `CopyImageTags=true` the copy also gets the caller's tags on the source AMI's own id, without its `aws:` system tags; tags put on a catalog alias such as `ami-amazonlinux2` stay behind. When a `TagSpecification` tag has the same key as a copied one, Floci keeps the `TagSpecification` value, and the copied and specified tags together may not exceed 50 (`TagLimitExceeded`, and nothing is created). `DryRun=true` is answered with `DryRunOperation` and changes nothing, once `Name`, `SourceImageId` and `SourceRegion` are given; as on AWS, the source image isn't looked up first. |
@@ -645,7 +645,7 @@ as `image-id` does.
 |--------|-------------|
 | CreateTags | Adds tags to supported EC2 resources. |
 | DeleteTags | Removes tags from supported EC2 resources. |
-| DescribeTags | Lists tags stored for EC2 resources. |
+| DescribeTags | Lists tags stored for EC2 resources. `DryRun=true` is answered with `DryRunOperation` before any ID or filter is checked, as AWS answers it. |
 
 Tags are regional, like the resources they label: `DescribeTags` lists only the tags of resources
 in the request's region, and a tag set in one region is not visible from another. Each result
@@ -690,12 +690,12 @@ Nested launch-template tags follow AWS's case-sensitive check: `aws:` is rejecte
 | Action | Description |
 |--------|-------------|
 | CreateInternetGateway | Creates an internet gateway. |
-| DescribeInternetGateways | Lists or returns stored internet gateways. |
+| DescribeInternetGateways | Lists or returns stored internet gateways. `DryRun=true` is answered with `DryRunOperation` before any ID or filter is checked, as AWS answers it. |
 | DeleteInternetGateway | Deletes an internet gateway. Fails with `DependencyViolation` while the gateway is still attached to a VPC; detach it first. |
 | AttachInternetGateway | Attaches an internet gateway to a VPC. |
 | DetachInternetGateway | Detaches an internet gateway from a VPC. |
 | CreateEgressOnlyInternetGateway | Creates an egress-only internet gateway attached to an existing VPC (`InvalidVpcID.NotFound` otherwise). Tags are validated before the gateway is created, so a rejected tag leaves nothing behind. A retry with the same `ClientToken` returns the gateway the first call created, unchanged; the same token with a different `VpcId` or different `TagSpecification` tags fails with `IdempotentParameterMismatch`. `DryRun=true` is answered with `DryRunOperation` once the tags are valid, before the VPC is looked up, as AWS answers it: an unknown or empty `VpcId` still gets it, and nothing is created. |
-| DescribeEgressOnlyInternetGateways | Lists stored egress-only internet gateways, filtered by ID and by the `egress-only-internet-gateway-id`, `attachment.vpc-id`, `attachment.state` and tag filters. An unknown ID returns an empty set, as AWS does. `MaxResults` (5 to 255) pages the results, ordered by ID, with `NextToken`. |
+| DescribeEgressOnlyInternetGateways | Lists stored egress-only internet gateways, filtered by ID and by the `egress-only-internet-gateway-id`, `attachment.vpc-id`, `attachment.state` and tag filters. An unknown ID returns an empty set, as AWS does. `MaxResults` (5 to 255) pages the results, ordered by ID, with `NextToken`. `DryRun=true` is answered with `DryRunOperation` before any ID or filter is checked, as AWS answers it. |
 | DeleteEgressOnlyInternetGateway | Deletes an egress-only internet gateway; an unknown ID fails with `InvalidGatewayID.NotFound`. Routes that targeted it stay in their route tables with state `blackhole`. `DryRun=true` is answered with `DryRunOperation` before the gateway is looked up, as AWS answers it: an unknown one still gets it, and the gateway stays. |
 
 ### Route Tables
@@ -728,7 +728,7 @@ With `floci.services.ec2.vpc-route-programming` on (`FLOCI_SERVICES_EC2_VPC_ROUT
 |--------|-------------|
 | CreateVpcPeeringConnection | Creates a peering connection between the local VPC and a peer VPC, in status `pending-acceptance`. `DryRun=true` is answered with `DryRunOperation` before either VPC is looked up, as AWS answers it: an unknown or malformed VPC, the same VPC twice, or an unknown Region still gets it, and nothing is created. |
 | AcceptVpcPeeringConnection | Transitions a `pending-acceptance` connection to `active`, and gives it a router ([Traffic between peered VPCs](#traffic-between-peered-vpcs)). `DryRun=true` is answered with `DryRunOperation` once the connection is one the caller could accept, as AWS answers it after refusing an unknown connection, and it stays `pending-acceptance`. |
-| DescribeVpcPeeringConnections | Lists or returns stored peering connections. |
+| DescribeVpcPeeringConnections | Lists or returns stored peering connections. `DryRun=true` is answered with `DryRunOperation` before any ID or filter is checked, as AWS answers it. |
 | ModifyVpcPeeringConnectionOptions | Sets `allow_remote_vpc_dns_resolution` independently per side. `DryRun=true` is answered with `DryRunOperation` before the connection is looked up, as AWS answers it: an unknown or malformed connection still gets it, and nothing changes. |
 | DeleteVpcPeeringConnection | Deletes a peering connection from the local EC2 store, and removes its router. `DryRun=true` is answered with `DryRunOperation` once the connection is one the caller sees, as AWS answers it after refusing an unknown connection, and it stays. |
 
@@ -786,7 +786,7 @@ With VPC networks (`floci.services.ec2.vpc-networks.enabled`) and `floci.service
 | DescribePrefixLists | Returns prefix lists known to the local EC2 service. `DryRun=true` is answered with `DryRunOperation` before any id is looked up, so a well-formed id that names nothing still gets it. |
 | CreateManagedPrefixList | Creates a customer-managed prefix list with its initial entries. `DryRun=true` is answered with `DryRunOperation` and changes nothing, once its required members are given and its numbers parse; as on AWS, the address family and entries aren't checked first. |
 | DescribeManagedPrefixLists | Lists customer-managed and AWS-managed prefix lists. `DryRun=true` is answered with `DryRunOperation` before any id is looked up, so a well-formed id that names nothing still gets it. |
-| GetManagedPrefixListEntries | Returns the entries of a prefix list, optionally at an earlier version. |
+| GetManagedPrefixListEntries | Returns the entries of a prefix list, optionally at an earlier version. `DryRun=true` is answered with `DryRunOperation` once `PrefixListId` is given, before anything is looked up, as AWS answers it. |
 | ModifyManagedPrefixList | Adds or removes entries, renames the list, or raises its entry limit. `DryRun=true` is answered with `DryRunOperation` and changes nothing, once `PrefixListId` is given and its numbers parse; as on AWS, the prefix list isn't looked up first. |
 | DeleteManagedPrefixList | Deletes a customer-managed prefix list. `DryRun=true` is answered with `DryRunOperation` and changes nothing, once `PrefixListId` is given; as on AWS, the prefix list isn't looked up first. |
 
@@ -981,14 +981,14 @@ that rejects the peering instead. Peering attachments do not yet appear in
 | DeleteTransitGatewayRouteTable | Deletes a route table, along with its propagations and static routes. `DryRun=true` is answered with `DryRunOperation` and changes nothing, once `TransitGatewayRouteTableId` is given; as on AWS, the route table isn't looked up first. |
 | AssociateTransitGatewayRouteTable | Associates an attachment with a route table. `DryRun=true` is answered with `DryRunOperation` and associates nothing. |
 | DisassociateTransitGatewayRouteTable | Removes an attachment's association. `DryRun=true` is answered with `DryRunOperation` and changes nothing, once both IDs are given; as on AWS, neither is looked up first. |
-| GetTransitGatewayRouteTableAssociations | Lists the attachments associated with a route table. |
+| GetTransitGatewayRouteTableAssociations | Lists the attachments associated with a route table. `DryRun=true` is answered with `DryRunOperation` once `TransitGatewayRouteTableId` is given, before anything is looked up, as AWS answers it. |
 | EnableTransitGatewayRouteTablePropagation | Propagates an attachment's routes into a route table. `DryRun=true` is answered with `DryRunOperation` and changes nothing, once `TransitGatewayRouteTableId` is given; as on AWS, the route table and attachment aren't looked up first. |
 | DisableTransitGatewayRouteTablePropagation | Stops an attachment propagating into a route table. `DryRun=true` is answered with `DryRunOperation` and leaves the propagation enabled. |
-| GetTransitGatewayRouteTablePropagations | Lists the propagations into a route table. |
+| GetTransitGatewayRouteTablePropagations | Lists the propagations into a route table. `DryRun=true` is answered with `DryRunOperation` once `TransitGatewayRouteTableId` is given, before anything is looked up, as AWS answers it. |
 | CreateTransitGatewayRoute | Adds a static or blackhole route to a route table. `DryRun=true` is answered with `DryRunOperation` and writes no route. |
 | DeleteTransitGatewayRoute | Removes a static route. `DryRun=true` is answered with `DryRunOperation` and changes nothing, once `TransitGatewayRouteTableId` and `DestinationCidrBlock` are given; as on AWS, neither is checked first. |
 | ReplaceTransitGatewayRoute | Points an existing route at a different target, or writes it if absent. `DryRun=true` is answered with `DryRunOperation` and changes nothing, once `TransitGatewayRouteTableId` and `DestinationCidrBlock` are given; as on AWS, neither is checked first. |
-| SearchTransitGatewayRoutes | Returns a route table's routes, static and propagated, filtered. |
+| SearchTransitGatewayRoutes | Returns a route table's routes, static and propagated, filtered. `DryRun=true` is answered with `DryRunOperation` once `TransitGatewayRouteTableId` and a filter are given, before anything is looked up, as AWS answers it. |
 | ExportTransitGatewayRoutes | Reports the S3 object a route-table export would be written to. `DryRun=true` is answered with `DryRunOperation`. |
 
 A route table asked for by name is never a default one; only the table a gateway mints for itself
@@ -1168,8 +1168,8 @@ fixed socket/core/vCPU shape rather than one derived from the instance family.
 | Action | Description |
 |--------|-------------|
 | AllocateAddress | Allocates an Elastic IP address record. `DryRun=true` is answered with `DryRunOperation` before any resource is looked up, as AWS answers it: it allocates and tags nothing; only a tag specification Floci refuses is refused first. |
-| DescribeAddresses | Lists or returns stored Elastic IP address records. |
-| DescribeAddressesAttribute | Returns allocation ID and public IP attributes for Elastic IP addresses. |
+| DescribeAddresses | Lists or returns stored Elastic IP address records. `DryRun=true` is answered with `DryRunOperation` before any ID or filter is checked, as AWS answers it. |
+| DescribeAddressesAttribute | Returns allocation ID and public IP attributes for Elastic IP addresses. `DryRun=true` is answered with `DryRunOperation` before any ID or filter is checked, as AWS answers it. |
 | AssociateAddress | Associates an Elastic IP address with a resource. `DryRun=true` is answered with `DryRunOperation` before any resource is looked up, as AWS answers it: an unknown address or target still gets it, and nothing moves. |
 | DisassociateAddress | Removes an Elastic IP address association. `DryRun=true` is answered with `DryRunOperation` and leaves the address associated. |
 | ReleaseAddress | Releases an Elastic IP address record. `DryRun=true` is answered with `DryRunOperation` before any resource is looked up, as AWS answers it: an unknown address or one in use still gets it, and the address stays. |
@@ -1227,7 +1227,7 @@ allocated address.
 
 | Action | Description |
 |--------|-------------|
-| DescribeAvailabilityZones | Returns the configured local availability zones. |
+| DescribeAvailabilityZones | Returns the configured local availability zones. `DryRun=true` is answered with `DryRunOperation` before any ID or filter is checked, as AWS answers it. |
 | DescribeRegions | Returns the regions known to the local EC2 service. `DryRun=true` is answered with `DryRunOperation`. |
 | DescribeAccountAttributes | Returns local account-level EC2 attributes. `DryRun=true` is answered with `DryRunOperation`. |
 
@@ -1246,7 +1246,7 @@ regions, for which AWS publishes no zone id, keep the whole region as the prefix
 | Action | Description |
 |--------|-------------|
 | DescribeInstanceTypes | Returns instance type metadata known to the local EC2 service, including `burstablePerformanceSupported` for the T families. `DryRun=true` is answered with `DryRunOperation` before any id is looked up, so a well-formed id that names nothing still gets it. |
-| DescribeInstanceTypeOfferings | Returns instance type offerings for the requested location filters. An `instance-type` filter value may hold `*` and `?` wildcards, such as `t3.*`. |
+| DescribeInstanceTypeOfferings | Returns instance type offerings for the requested location filters. An `instance-type` filter value may hold `*` and `?` wildcards, such as `t3.*`. `DryRun=true` is answered with `DryRunOperation` before any ID or filter is checked, as AWS answers it. |
 
 ### Launch Templates
 
@@ -1254,8 +1254,8 @@ regions, for which AWS publishes no zone id, keep the whole region as the prefix
 |--------|-------------|
 | CreateLaunchTemplate | Creates a launch template with an initial version. `DryRun=true` is answered with `DryRunOperation` and changes nothing, once `LaunchTemplateName` is given and the tags and numbers are valid; as on AWS, the template data and the name aren't checked further first. |
 | CreateLaunchTemplateVersion | Creates a new launch template version, optionally from a source version. `DryRun=true` is answered with `DryRunOperation` and changes nothing after every check the real call makes: an unknown template keeps the real call's error, as AWS refuses it on a dry run. |
-| DescribeLaunchTemplates | Lists or returns stored launch templates. |
-| DescribeLaunchTemplateVersions | Lists versions stored for a launch template. |
+| DescribeLaunchTemplates | Lists or returns stored launch templates. `DryRun=true` is answered with `DryRunOperation` before any ID or filter is checked, as AWS answers it. |
+| DescribeLaunchTemplateVersions | Lists versions stored for a launch template. `DryRun=true` is answered with `DryRunOperation` before any ID or filter is checked, as AWS answers it. |
 | ModifyLaunchTemplate | Updates launch template metadata such as the default version. |
 | DeleteLaunchTemplate | Deletes a launch template and its versions. `DryRun=true` is answered with `DryRunOperation` and deletes nothing. |
 | DeleteLaunchTemplateVersions | Deletes up to 200 numbered versions by template ID or name, with separate success and error items. The default version is retained, and `DryRun` leaves all versions unchanged. |
@@ -1520,7 +1520,7 @@ missing. `DescribeNetworkInterfaces` and `DescribeNetworkInterfacePermissions` r
 | Action | Description |
 |--------|-------------|
 | CreateVolume | Creates an EBS volume record. |
-| DescribeVolumes | Lists or returns stored EBS volume records. |
+| DescribeVolumes | Lists or returns stored EBS volume records. `DryRun=true` is answered with `DryRunOperation` before any ID or filter is checked, as AWS answers it. |
 | DeleteVolume | Deletes an EBS volume record. |
 | ModifyVolume | Modifies size, type, IOPS, throughput, or multi-attach settings of an EBS volume record. |
 | DescribeVolumesModifications | Reports the current modification state for EBS volumes, filterable by volume ID and state. |
@@ -1547,7 +1547,7 @@ Validation matches AWS behavior:
 
 | Action | Description |
 |--------|-------------|
-| DescribeSnapshots | Lists or returns stored snapshots, filterable by id and owner. |
+| DescribeSnapshots | Lists or returns stored snapshots, filterable by id and owner. `DryRun=true` is answered with `DryRunOperation` before any ID or filter is checked, as AWS answers it. |
 | CreateSnapshot | Snapshots a volume. The snapshot takes the volume's size and encryption, is owned by the caller and accepts `snapshot` tags from `TagSpecification`. |
 | DeleteSnapshot | Deletes a snapshot and its tags. A snapshot a registered AMI still uses fails with `InvalidSnapshot.InUse`. |
 | CopySnapshot | Copies a snapshot from `SourceRegion` into the request's region as a new snapshot the caller owns. |
@@ -1559,7 +1559,7 @@ Validation matches AWS behavior:
 | Action | Description |
 |--------|-------------|
 | CreateFlowLogs | Creates flow logs for the given resources; returns one flow log id per resource. A `vpc-flow-log` `TagSpecification` tags each one, and `DescribeFlowLogs` returns the tags. `DestinationOptions` (`FileFormat`, `HiveCompatiblePartitions`, `PerHourPartition`) are stored and returned by `DescribeFlowLogs`; an `s3` flow log created without them reports `plain-text`, `false`, `false`, and a `cloud-watch-logs` flow log omits the element. A partition flag that is not a boolean is refused. A request naming a VPC, subnet, network interface, transit gateway or transit gateway attachment that does not exist is refused whole (`InvalidVpcId.NotFound`, `InvalidSubnetId.NotFound`, `InvalidNetworkInterfaceId.NotFound`, `InvalidTransitGatewayID.NotFound`, `InvalidTransitGatewayAttachmentID.NotFound`), dry run or not, and nothing is created, as AWS answers it. `DryRun=true` is answered with `DryRunOperation` once the request is one Floci would carry out, and nothing is created. |
-| DescribeFlowLogs | Lists stored flow logs, optionally filtered by id. |
+| DescribeFlowLogs | Lists stored flow logs, optionally filtered by id. `DryRun=true` is answered with `DryRunOperation` before any ID or filter is checked, as AWS answers it. |
 | DeleteFlowLogs | Deletes the named flow logs. `DryRun=true` is answered with `DryRunOperation` and deletes nothing. |
 
 For `AWS::EC2::FlowLog`, set `LogGroupName` to the log group name or a `Ref` to
@@ -1573,7 +1573,7 @@ Floci currently reports as a `ValidationError`.
 | Action | Description |
 |--------|-------------|
 | RequestSpotInstances | Requests spot instances from a launch specification; returns the created spot instance requests. |
-| DescribeSpotInstanceRequests | Lists spot instance requests, optionally filtered by id. |
+| DescribeSpotInstanceRequests | Lists spot instance requests, optionally filtered by id. `DryRun=true` is answered with `DryRunOperation` before any ID or filter is checked, as AWS answers it. |
 | CancelSpotInstanceRequests | Cancels the named spot instance requests, returning each id with its new state. |
 | DescribeSpotPriceHistory | Returns synthetic spot price history for known instance types across modeled availability zones. |
 
@@ -1714,10 +1714,10 @@ All three actions honor `DryRun`. A request that would otherwise succeed returns
 | ModifyIpamPool | Updates a pool's description, auto-import flag and netmask-length bounds. |
 | DeleteIpamPool | Deletes a pool. |
 | ProvisionIpamPoolCidr | Provisions a CIDR onto a pool, validated against its source pool. `DryRun=true` is answered with `DryRunOperation` and changes nothing, once `IpamPoolId` is given; as on AWS, the pool isn't looked up first. |
-| GetIpamPoolCidrs | Returns a pool's provisioned CIDRs. |
+| GetIpamPoolCidrs | Returns a pool's provisioned CIDRs. `DryRun=true` is answered with `DryRunOperation` once `IpamPoolId` is given, before anything is looked up, as AWS answers it. |
 | AllocateIpamPoolCidr | Allocates a CIDR from a pool, by explicit CIDR or by netmask length. An `ipam-pool-allocation` `TagSpecification` tags the allocation. `DryRun=true` is answered with `DryRunOperation` and changes nothing, once `IpamPoolId` is given and `NetmaskLength` parses; as on AWS, the pool isn't looked up first. |
 | ReleaseIpamPoolAllocation | Releases an allocation, returning its space to the pool. `DryRun=true` is answered with `DryRunOperation` and changes nothing, once `IpamPoolId`, `Cidr` and `IpamPoolAllocationId` are given; as on AWS, the allocation isn't looked up first. |
-| GetIpamPoolAllocations | Returns a pool's live allocations. |
+| GetIpamPoolAllocations | Returns a pool's live allocations. `DryRun=true` is answered with `DryRunOperation` once `IpamPoolId` is given, before anything is looked up, as AWS answers it. |
 | AssociateIpamByoasn | Associates a BYOASN with a CIDR. |
 | DisassociateIpamByoasn | Removes a BYOASN association. |
 | DescribeIpamByoasn | Lists BYOASN associations in the region. |

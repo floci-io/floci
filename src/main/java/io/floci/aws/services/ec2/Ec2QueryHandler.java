@@ -1514,6 +1514,7 @@ public class Ec2QueryHandler {
     }
 
     private Response handleDescribeInstances(MultivaluedMap<String, String> p, String region) {
+        checkDryRun(p);
         List<String> ids = getList(p, "InstanceId");
         List<Map.Entry<String, List<String>>> filters = getFiltersList(p);
         String maxResults = p.getFirst("MaxResults");
@@ -1650,6 +1651,7 @@ public class Ec2QueryHandler {
     }
 
     private Response handleDescribeInstanceStatus(MultivaluedMap<String, String> p, String region) {
+        checkDryRun(p);
         List<String> ids = getList(p, "InstanceId");
         List<Instance> runningInstances = service.describeInstanceStatus(region, ids,
                 includeManagedResources(p));
@@ -1723,6 +1725,7 @@ public class Ec2QueryHandler {
     }
 
     private Response handleDescribeInstanceAttribute(MultivaluedMap<String, String> p, String region) {
+        checkDryRun(p, "InstanceId", "Attribute");
         String instanceId = p.getFirst("InstanceId");
         String attribute = p.getFirst("Attribute");
         Instance inst = service.describeInstanceAttribute(region, instanceId, attribute);
@@ -1916,6 +1919,7 @@ public class Ec2QueryHandler {
     }
 
     private Response handleDescribeVpcs(MultivaluedMap<String, String> p, String region) {
+        checkDryRun(p);
         List<String> ids = getList(p, "VpcId");
         List<Map.Entry<String, List<String>>> filters = getFiltersList(p);
         // Resolve the lookup first so unsupported filters retain their error precedence.
@@ -1995,6 +1999,7 @@ public class Ec2QueryHandler {
     }
 
     private Response handleDescribeDhcpOptions(MultivaluedMap<String, String> p, String region) {
+        checkDryRun(p);
         int maxResults = parseIntParam(p, "MaxResults", 0);
         if (p.containsKey("MaxResults") && maxResults == 0) {
             throw new AwsException("InvalidMaxResults", "MaxResults must be between 5 and 1000", 400);
@@ -2059,6 +2064,7 @@ public class Ec2QueryHandler {
     }
 
     private Response handleDescribeVpcAttribute(MultivaluedMap<String, String> p, String region) {
+        checkDryRun(p, "VpcId", "Attribute");
         String vpcId = p.getFirst("VpcId");
         String attribute = p.getFirst("Attribute");
         Vpc vpc = service.describeVpcAttribute(region, vpcId, attribute);
@@ -2387,6 +2393,7 @@ public class Ec2QueryHandler {
     }
 
     private Response handleDescribeFlowLogs(MultivaluedMap<String, String> p, String region) {
+        checkDryRun(p);
         List<String> ids = getList(p, "FlowLogId");
         if (ids.isEmpty()) {
             ids = getList(p, "FlowLogIds.member");
@@ -2742,6 +2749,7 @@ public class Ec2QueryHandler {
     }
 
     private Response handleGetIpamPoolCidrs(MultivaluedMap<String, String> p, String region) {
+        checkDryRun(p, "IpamPoolId");
         XmlBuilder xml = new XmlBuilder()
                 .start("GetIpamPoolCidrsResponse", AwsNamespaces.EC2)
                 .elem("requestId", UUID.randomUUID().toString())
@@ -2791,6 +2799,7 @@ public class Ec2QueryHandler {
     }
 
     private Response handleGetIpamPoolAllocations(MultivaluedMap<String, String> p, String region) {
+        checkDryRun(p, "IpamPoolId");
         String poolRegion = ipamService.poolRegion(region, p.getFirst("IpamPoolId"));
         XmlBuilder xml = new XmlBuilder()
                 .start("GetIpamPoolAllocationsResponse", AwsNamespaces.EC2)
@@ -2923,6 +2932,7 @@ public class Ec2QueryHandler {
     }
 
     private Response handleDescribeVpcEndpoints(MultivaluedMap<String, String> p, String region) {
+        checkDryRun(p);
         List<String> endpointIds = getList(p, "VpcEndpointId");
         List<Map.Entry<String, List<String>>> filters = getFiltersList(p);
         List<VpcEndpoint> endpoints = service.describeVpcEndpoints(region, endpointIds, filters);
@@ -2999,6 +3009,7 @@ public class Ec2QueryHandler {
     }
 
     private Response handleGetManagedPrefixListEntries(MultivaluedMap<String, String> p, String region) {
+        checkDryRun(p, "PrefixListId");
         List<PrefixListEntry> entries = service.getManagedPrefixListEntries(
                 region, p.getFirst("PrefixListId"), longOrNull(p, "TargetVersion"));
         XmlBuilder xml = new XmlBuilder()
@@ -3427,6 +3438,7 @@ public class Ec2QueryHandler {
 
     private Response handleGetTransitGatewayRouteTableAssociations(
             MultivaluedMap<String, String> p, String region) {
+        checkDryRun(p, "TransitGatewayRouteTableId");
         String routeTableId = p.getFirst("TransitGatewayRouteTableId");
         List<TransitGatewayVpcAttachment> associated =
                 service.associationsOf(region, routeTableId, getFiltersList(p));
@@ -3471,6 +3483,7 @@ public class Ec2QueryHandler {
 
     private Response handleGetTransitGatewayRouteTablePropagations(
             MultivaluedMap<String, String> p, String region) {
+        checkDryRun(p, "TransitGatewayRouteTableId");
         List<TransitGatewayRouteTablePropagation> propagations =
                 service.propagationsOf(region, p.getFirst("TransitGatewayRouteTableId"), getFiltersList(p));
         XmlBuilder xml = new XmlBuilder()
@@ -3532,6 +3545,7 @@ public class Ec2QueryHandler {
     }
 
     private Response handleSearchTransitGatewayRoutes(MultivaluedMap<String, String> p, String region) {
+        checkDryRun(p, "TransitGatewayRouteTableId", "Filter.1.Name");
         List<TransitGatewayRoute> routes = service.searchTransitGatewayRoutes(
                 region, p.getFirst("TransitGatewayRouteTableId"), getFiltersList(p));
         XmlBuilder xml = new XmlBuilder()
@@ -3760,6 +3774,7 @@ public class Ec2QueryHandler {
     }
 
     private Response handleDescribeEgressOnlyInternetGateways(MultivaluedMap<String, String> p, String region) {
+        checkDryRun(p);
         EgressOnlyInternetGatewayListResult result = service.describeEgressOnlyInternetGateways(
                 region, getList(p, "EgressOnlyInternetGatewayId"), getFiltersList(p),
                 p.getFirst("MaxResults") == null ? null : parseIntParam(p, "MaxResults", 0),
@@ -3930,6 +3945,7 @@ public class Ec2QueryHandler {
     }
 
     private Response handleDescribeSubnets(MultivaluedMap<String, String> p, String region) {
+        checkDryRun(p);
         List<String> ids = getList(p, "SubnetId");
         List<Map.Entry<String, List<String>>> filters = getFiltersList(p);
         // A requested id that does not exist is an error, not an omission from the result. Returning
@@ -4018,6 +4034,7 @@ public class Ec2QueryHandler {
     }
 
     private Response handleDescribeSecurityGroups(MultivaluedMap<String, String> p, String region) {
+        checkDryRun(p);
         List<String> groupIds = getList(p, "GroupId");
         List<String> groupNames = getList(p, "GroupName");
         List<Map.Entry<String, List<String>>> filters = getFiltersList(p);
@@ -4035,6 +4052,11 @@ public class Ec2QueryHandler {
 
     private Response handleGetSecurityGroupsForVpc(MultivaluedMap<String, String> p, String region) {
         String vpcId = p.getFirst("VpcId");
+        if (dryRun(p)) {
+            // AWS looks the VPC up first, so the dry run is answered once it is found (measured in us-east-1).
+            service.requireVpc(region, requiredParam(p, "VpcId"));
+            throw Ec2Service.dryRunOperation();
+        }
         List<Map.Entry<String, List<String>>> filters = getFiltersList(p);
         List<SecurityGroup> sgs = service.getSecurityGroupsForVpc(region, vpcId, filters);
         XmlBuilder xml = new XmlBuilder()
@@ -4131,6 +4153,7 @@ public class Ec2QueryHandler {
     }
 
     private Response handleDescribeSecurityGroupRules(MultivaluedMap<String, String> p, String region) {
+        checkDryRun(p);
         List<Map.Entry<String, List<String>>> filters = getFiltersList(p);
         // The AWS SDK sends the security group id as a filter with name "group-id". Rule ids can
         // arrive as the SecurityGroupRuleId.N parameter or the "security-group-rule-id" filter;
@@ -4217,6 +4240,7 @@ public class Ec2QueryHandler {
     }
 
     private Response handleDescribeKeyPairs(MultivaluedMap<String, String> p, String region) {
+        checkDryRun(p);
         boolean includePublicKey = Boolean.TRUE.equals(parseOptionalBoolean(p.getFirst("IncludePublicKey"), "IncludePublicKey"));
         List<String> keyNames = getList(p, "KeyName");
         List<String> keyPairIds = getList(p, "KeyPairId");
@@ -4326,6 +4350,7 @@ public class Ec2QueryHandler {
     // ─── AMI handlers ─────────────────────────────────────────────────────────
 
     private Response handleDescribeImages(MultivaluedMap<String, String> p, String region) {
+        checkDryRun(p);
         List<String> imageIds = getList(p, "ImageId");
         List<String> owners = getList(p, "Owner");
         List<Map.Entry<String, List<String>>> filters = getFiltersList(p);
@@ -4605,6 +4630,7 @@ public class Ec2QueryHandler {
     }
 
     private Response handleDescribeSnapshots(MultivaluedMap<String, String> p, String region) {
+        checkDryRun(p);
         List<String> ids = getList(p, "SnapshotId");
         List<String> owners = getList(p, "Owner", "OwnerId", "OwnerIds");
         List<Map.Entry<String, List<String>>> filters = getFiltersList(p);
@@ -4691,6 +4717,7 @@ public class Ec2QueryHandler {
     }
 
     private Response handleDescribeTags(MultivaluedMap<String, String> p, String region) {
+        checkDryRun(p);
         String maxResults = p.getFirst("MaxResults");
         PaginatedResult<Map<String, String>> result = service.describeTags(region, getFiltersList(p),
                 maxResults == null || maxResults.isEmpty() ? null : parseIntParam(p, "MaxResults", 0),
@@ -4730,6 +4757,7 @@ public class Ec2QueryHandler {
     }
 
     private Response handleDescribeInternetGateways(MultivaluedMap<String, String> p, String region) {
+        checkDryRun(p);
         List<String> ids = getList(p, "InternetGatewayId");
         List<Map.Entry<String, List<String>>> filters = getFiltersList(p);
         List<InternetGateway> igws = service.describeInternetGateways(region, ids, filters);
@@ -4775,6 +4803,7 @@ public class Ec2QueryHandler {
     }
 
     private Response handleDescribeVpnGateways(MultivaluedMap<String, String> p) {
+        checkDryRun(p);
         service.describeVpnGatewayIds(getList(p, "VpnGatewayId"), getFiltersList(p));
         return emptyDescribeResponse("DescribeVpnGateways", "vpnGatewaySet");
     }
@@ -4918,6 +4947,7 @@ public class Ec2QueryHandler {
     }
 
     private Response handleDescribeVpcPeeringConnections(MultivaluedMap<String, String> p, String region) {
+        checkDryRun(p);
         List<String> ids = getList(p, "VpcPeeringConnectionId");
         List<Map.Entry<String, List<String>>> filters = getFiltersList(p);
         List<VpcPeeringConnection> connections = service.describeVpcPeeringConnections(region, ids, filters);
@@ -5517,6 +5547,7 @@ public class Ec2QueryHandler {
     }
 
     private Response handleDescribeAddresses(MultivaluedMap<String, String> p, String region) {
+        checkDryRun(p);
         List<String> allocationIds = getList(p, "AllocationId");
         List<Map.Entry<String, List<String>>> filters = getFiltersList(p);
         List<Address> addrs = service.describeAddresses(region, allocationIds, filters);
@@ -5532,6 +5563,7 @@ public class Ec2QueryHandler {
     }
 
     private Response handleDescribeAddressesAttribute(MultivaluedMap<String, String> p, String region) {
+        checkDryRun(p);
         List<String> allocationIds = getList(p, "AllocationId");
         List<Address> addrs = service.describeAddresses(region, allocationIds, Map.of());
         XmlBuilder xml = new XmlBuilder()
@@ -5554,6 +5586,7 @@ public class Ec2QueryHandler {
     // ─── Region / AZ / Account handlers ──────────────────────────────────────
 
     private Response handleDescribeAvailabilityZones(MultivaluedMap<String, String> p, String region) {
+        checkDryRun(p);
         List<String> zoneNames = getList(p, "ZoneName");
         List<String> zoneIds = getList(p, "ZoneId");
         List<Map.Entry<String, List<String>>> filters = getFiltersList(p);
@@ -5694,6 +5727,7 @@ public class Ec2QueryHandler {
     }
 
     private Response handleDescribeInstanceTypeOfferings(MultivaluedMap<String, String> p, String region) {
+        checkDryRun(p);
         List<String> typeNames = getList(p, "InstanceType");
         List<Map.Entry<String, List<String>>> filters = getFiltersList(p);
         Integer maxResults = p.getFirst("MaxResults") == null ? null : parseIntParam(p, "MaxResults", 0);
@@ -5758,6 +5792,7 @@ public class Ec2QueryHandler {
     }
 
     private Response handleDescribeLaunchTemplates(MultivaluedMap<String, String> p, String region) {
+        checkDryRun(p);
         List<String> ids = getList(p, "LaunchTemplateId");
         List<String> names = getList(p, "LaunchTemplateName");
         List<Map.Entry<String, List<String>>> filters = getFiltersList(p);
@@ -5774,6 +5809,7 @@ public class Ec2QueryHandler {
     }
 
     private Response handleDescribeLaunchTemplateVersions(MultivaluedMap<String, String> p, String region) {
+        checkDryRun(p);
         String id = p.getFirst("LaunchTemplateId");
         String name = p.getFirst("LaunchTemplateName");
         List<String> versions = getList(p, "LaunchTemplateVersion");
@@ -7503,6 +7539,7 @@ public class Ec2QueryHandler {
     }
 
     private Response handleDescribeVolumes(MultivaluedMap<String, String> p, String region) {
+        checkDryRun(p);
         List<String> ids = getList(p, "VolumeId");
         List<Map.Entry<String, List<String>>> filters = getFiltersList(p);
         List<Volume> volList = service.describeVolumes(region, ids, filters);
@@ -7770,6 +7807,7 @@ public class Ec2QueryHandler {
     }
 
     private Response handleDescribeSpotInstanceRequests(MultivaluedMap<String, String> p, String region) {
+        checkDryRun(p);
         List<String> ids = getList(p, "SpotInstanceRequestId");
         List<Map.Entry<String, List<String>>> filters = getFiltersList(p);
         List<SpotInstanceRequest> requests = service.describeSpotInstanceRequests(region, ids, filters);
