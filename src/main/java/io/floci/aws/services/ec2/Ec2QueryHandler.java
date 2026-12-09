@@ -470,8 +470,9 @@ public class Ec2QueryHandler {
         }
     }
 
+    /** The value is echoed as the client wrote it, any character an XML document can't carry replaced. */
     private static AwsException invalidInteger(String value) {
-        return new AwsException("InvalidParameterValue", "Invalid integer value " + value, 400);
+        return new AwsException("InvalidParameterValue", "Invalid integer value " + XmlBuilder.cleaned(value), 400);
     }
 
     /**
@@ -2737,15 +2738,18 @@ public class Ec2QueryHandler {
     }
 
     private Response handleModifyIpamPool(MultivaluedMap<String, String> p, String region) {
+        Integer minNetmaskLength = parseOptionalInt(p.getFirst("AllocationMinNetmaskLength"));
+        Integer maxNetmaskLength = parseOptionalInt(p.getFirst("AllocationMaxNetmaskLength"));
+        Integer defaultNetmaskLength = parseOptionalInt(p.getFirst("AllocationDefaultNetmaskLength"));
         checkDryRun(p);
         IpamPool pool = ipamService.modifyIpamPool(
                 region,
                 p.getFirst("IpamPoolId"),
                 p.getFirst("Description"),
                 p.getFirst("AutoImport") == null ? null : Boolean.parseBoolean(p.getFirst("AutoImport")),
-                parseOptionalInt(p.getFirst("AllocationMinNetmaskLength")),
-                parseOptionalInt(p.getFirst("AllocationMaxNetmaskLength")),
-                parseOptionalInt(p.getFirst("AllocationDefaultNetmaskLength")),
+                minNetmaskLength,
+                maxNetmaskLength,
+                defaultNetmaskLength,
                 Boolean.parseBoolean(p.getFirst("ClearAllocationDefaultNetmaskLength")));
         XmlBuilder xml = new XmlBuilder()
                 .start("ModifyIpamPoolResponse", AwsNamespaces.EC2)
@@ -5901,12 +5905,11 @@ public class Ec2QueryHandler {
     // ─── Network Interface handlers ───────────────────────────────────────────
 
     private Response handleDescribeNetworkInterfaces(MultivaluedMap<String, String> p, String region) {
+        int maxResults = parseIntParam(p, "MaxResults", 0);
         checkDryRun(p);
         List<String> ids = getList(p, "NetworkInterfaceId");
         List<Map.Entry<String, List<String>>> filters = getFiltersList(p);
 
-        // Phase 5: pagination parameters
-        int maxResults = parseIntParam(p, "MaxResults", 0);
         String nextToken = p.getFirst("NextToken");
 
         NetworkInterfaceListResult result = service.describeNetworkInterfaces(region, ids, filters, maxResults, nextToken);

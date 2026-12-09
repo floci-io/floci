@@ -3,6 +3,7 @@ package io.floci.aws.services.ec2;
 import io.floci.aws.testing.QueryRequests;
 import io.quarkus.test.junit.QuarkusTest;
 import io.restassured.response.Response;
+import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
 
@@ -57,12 +58,21 @@ class Ec2InvalidIntegerValueIntegrationTest {
             "AuthorizeSecurityGroupIngress|GroupId=sg-12345678&IpPermissions.1.IpProtocol=tcp"
                     + "&IpPermissions.1.FromPort=abc&IpPermissions.1.ToPort=22"
                     + "&IpPermissions.1.IpRanges.1.CidrIp=10.0.0.0/8",
+            "DescribeNetworkInterfaces|MaxResults=abc",
+            "ModifyIpamPool|IpamPoolId=ipam-pool-12345678&AllocationMinNetmaskLength=abc",
             "RunInstances|ImageId=ami-12345678&MinCount=abc&MaxCount=1",
             "CreateCapacityReservation|InstanceType=t3.micro&InstancePlatform=Linux/UNIX"
                     + "&AvailabilityZone=us-east-1a&InstanceCount=abc"
     })
     void aDryRunRefusesAnIntegerThatIsNotAnIntegerFirst(String action, String query) {
         assertInvalidInteger(dryRun(account, action, query), "abc");
+    }
+
+    /** The value is echoed, a character an XML document can't carry replaced, so the answer stays readable. */
+    @Test
+    void aValueWithACharacterXmlCannotCarryIsEchoedReadably() {
+        assertInvalidInteger(QueryRequests.request(account, "ec2", "DescribeInstances")
+                .formParam("MaxResults", "1\u00012").post("/"), "1\uFFFD2");
     }
 
     private static void assertInvalidInteger(Response response, String value) {
