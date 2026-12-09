@@ -59,7 +59,7 @@ class IamAuthorizedActionsTest {
         assertEquals("cloudwatch:ListMetrics", IamAuthorizedActions.actionFor("cloudwatch", "GetLabels"));
         assertEquals("cloudwatch:GetMetricData", IamAuthorizedActions.actionFor("cloudwatch", "QueryMetrics"));
         assertEquals(List.of(new IamAuthorizedActions.Companion("cloudwatch:ListMetrics", null, null, null, null, null,
-                false, true)), IamAuthorizedActions.companions("cloudwatch:QueryMetrics"));
+                false, true, List.of())), IamAuthorizedActions.companions("cloudwatch:QueryMetrics"));
         assertEquals(List.of(), IamAuthorizedActions.companions("cloudwatch:GetSeries"));
     }
 

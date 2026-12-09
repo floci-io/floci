@@ -304,20 +304,17 @@ public class S3TablesService {
     /**
      * The policies S3 Tables holds on what {@code arn} names, found as {@link #storedTags} finds it, in the account and
      * Region the ARN names, whichever account asks: a table bucket's own, and for a table of it the bucket's and the
-     * table's, which both govern it; empty for another ARN, one naming nothing stored, or nothing with a policy.
+     * table's, which both govern it. A table of the bucket it holds none of yet (the one a create makes, its id open)
+     * is governed by the bucket's alone. Empty for another ARN, one naming no stored bucket, or nothing with a policy.
      */
     public synchronized List<String> storedPolicies(String arn) {
         TableBucket bucket = storedBucketOf(arn).orElse(null);
         if (bucket == null) {
             return List.of();
         }
-        if (arn.equals(bucket.getArn())) {
-            return bucket.getResourcePolicy() == null ? List.of() : List.of(bucket.getResourcePolicy());
-        }
-        return storedTableOf(bucket, arn)
-                .map(table -> Stream.of(bucket.getResourcePolicy(), table.getResourcePolicy())
-                        .filter(Objects::nonNull).toList())
-                .orElse(List.of());
+        String tablePolicy = arn.equals(bucket.getArn()) ? null
+                : storedTableOf(bucket, arn).map(S3Table::getResourcePolicy).orElse(null);
+        return Stream.of(bucket.getResourcePolicy(), tablePolicy).filter(Objects::nonNull).toList();
     }
 
     /** The table bucket {@code arn} names, or the bucket of the table it names, in the account and Region it names. */

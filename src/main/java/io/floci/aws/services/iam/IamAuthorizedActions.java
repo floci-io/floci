@@ -157,9 +157,23 @@ public final class IamAuthorizedActions {
      * names no source: a CloudWatch PromQL query needs {@code cloudwatch:ListMetrics} beside
      * {@code cloudwatch:GetMetricData}, as the user guide's PromQL permissions say ("To execute PromQL queries, you
      * need both cloudwatch:GetMetricData and cloudwatch:ListMetrics permissions").
+     *
+     * <p>A companion with {@code types}, the resource types the Service Reference gives its action, is checked on the
+     * resources of those types the operation acts on, or else on the ones of them it creates
+     * ({@code RequestResources#ofTypes}): S3 Tables' Iceberg createTable needs
+     * {@code s3tables:PutTableData}, which acts on a table, on the table it creates, not on the table bucket its
+     * {@code s3tables:CreateTable} acts on. One without is checked where the operation is.
      */
     public record Companion(String action, String member, String attribute, String claim, String key,
-                            String carried, boolean callerPolicyWhenChained, boolean always) {
+                            String carried, boolean callerPolicyWhenChained, boolean always, List<String> types) {
+
+        /**
+         * A companion every request of an operation needs, whatever it sets, of no one's carried value, on resources of
+         * {@code types}.
+         */
+        public static Companion onEveryRequest(String action, List<String> types) {
+            return new Companion(action, null, null, null, null, null, false, true, List.copyOf(types));
+        }
 
         /**
          * Whether the companion's key names each tag its value carries, under the Service Reference's
@@ -403,7 +417,7 @@ public final class IamAuthorizedActions {
                                 + operation.getKey() + " a companion every request needs that also names a source");
                     }
                     needed.add(new Companion(actionOf(namespace.getKey(), operation.getKey(), companion.path("action")),
-                            null, null, null, null, null, false, true));
+                            null, null, null, null, null, false, true, List.of()));
                     continue;
                 }
                 boolean fromMember = member != null && attribute == null && claim == null;
@@ -417,7 +431,7 @@ public final class IamAuthorizedActions {
                 }
                 needed.add(new Companion(actionOf(namespace.getKey(), operation.getKey(), companion.path("action")),
                         member, attribute, claim, key, carried,
-                        JsonNodes.asBoolean(companion.path("callerPolicyWhenChained"), false), false));
+                        JsonNodes.asBoolean(companion.path("callerPolicyWhenChained"), false), false, List.of()));
             }
             found.put(namespace.getKey() + ":" + operation.getKey(), List.copyOf(needed));
         }));

@@ -764,10 +764,18 @@ REQUEST_CONDITION_KEYS_PATHS := src/main/resources/aws/request-condition-keys.js
 	tools/aws/sources/lambda-condition-keys.json tools/aws/fetch_lambda_conditions.py \
 	tools/aws/test_fetch_lambda_conditions.py tools/aws/sources/ec2-instance-connect-tunnel-parameters.json \
 	tools/aws/fetch_eic_tunnel_parameters.py tools/aws/test_fetch_eic_tunnel_parameters.py \
+	tools/aws/sources/s3tables-condition-keys.json tools/aws/fetch_s3tables_conditions.py \
+	tools/aws/test_fetch_s3tables_conditions.py tools/aws/vendored_sources.py tools/aws/test_vendored_sources.py \
 	src/main/resources/aws/iam-request-resources.json src/main/resources/aws/iam-condition-keys.json \
 	src/main/resources/aws/dynamodb-condition-keys.json
 DOCUMENTED_ROUTES_PATHS := src/main/resources/aws/rest-routes.json tools/aws/regen_rest_routes.py \
-	tools/aws/test_regen_rest_routes.py tools/aws/regen_partitions.py tools/aws/regen_query_services.py
+	tools/aws/test_regen_rest_routes.py tools/aws/regen_partitions.py tools/aws/regen_query_services.py \
+	tools/aws/sources/s3tables-iceberg-rest-members.json tools/aws/fetch_s3tables_iceberg_rest_members.py \
+	tools/aws/test_fetch_s3tables_iceberg_rest_members.py tools/aws/fetch_eks_conditions.py \
+	tools/aws/sources/s3tables-iceberg-rest-translations.json tools/aws/fetch_s3tables_iceberg_rest_translations.py \
+	tools/aws/test_fetch_s3tables_iceberg_rest_translations.py tools/aws/sources/glue-iceberg-rest-translations.json \
+	tools/aws/fetch_glue_iceberg_rest_translations.py tools/aws/test_fetch_glue_iceberg_rest_translations.py \
+	tools/aws/vendored_sources.py tools/aws/test_vendored_sources.py
 IAM_REQUEST_RESOURCES_PATHS := src/main/resources/aws/iam-request-resources.json \
 	tools/aws/regen_iam_request_resources.py $(IAM_PASSED_ROLES_GENERATOR) \
 	tools/aws/test_regen_iam_request_resources.py tools/aws/sources/athena-glue-ddl-permissions.json \
@@ -1189,7 +1197,12 @@ documented-routes-sync: ## Read the REST routes AWS documents for endpoints boto
 legacy-routes-sync: ## Read the legacy REST routes again from the botocore release each model's are read from (commit the result)
 	$(PYTHON) tools/aws/regen_rest_routes.py --fetch-legacy
 documented-routes-verify: ## CI gate (online): the vendored documented and legacy REST routes must still be what their sources give
-	$(PYTHON) tools/aws/regen_rest_routes.py --verify
+	@status=0; \
+	$(PYTHON) tools/aws/fetch_s3tables_iceberg_rest_members.py --verify || status=1; \
+	$(PYTHON) tools/aws/fetch_s3tables_iceberg_rest_translations.py --verify || status=1; \
+	$(PYTHON) tools/aws/fetch_glue_iceberg_rest_translations.py --verify || status=1; \
+	$(PYTHON) tools/aws/regen_rest_routes.py --verify || status=1; \
+	exit $$status
 
 cloudtrail-s3-data-events-sync: ## Regenerate src/main/resources/aws/cloudtrail-s3-data-events.json (online; commit the result)
 	$(PYTHON) tools/aws/regen_cloudtrail_s3_data_events.py

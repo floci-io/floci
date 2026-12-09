@@ -355,9 +355,11 @@ public class IamEnforcementFilter implements ContainerRequestFilter {
         ctx.setProperty(RESOLVED_OPERATION_PROPERTY, resolvedOperation.operation());
         String credentialScope = resolvedOperation.credentialScope();
         String action = resolvedOperation.action();
-        if (IamActionRegistry.takenByDocumentedRoute(credentialScope, ctx)) {
+        boolean documentedRoute = IamActionRegistry.takenByDocumentedRoute(credentialScope, ctx);
+        if (documentedRoute) {
             // Another API's request (Glue's Iceberg REST endpoint takes Apache Iceberg's) carries none of the
-            // operation's members, so none is read from it: not its resources, condition keys, tags or roles.
+            // operation's members in its body, so none is read from it: not its resources, condition keys, tags or
+            // roles. Its route may still locate some in its own path or query (S3 Tables' {prefix}).
             IamConditionContextResolver.readNoMembers(ctx);
         }
         if (action == null) {
@@ -534,7 +536,7 @@ public class IamEnforcementFilter implements ContainerRequestFilter {
             conditionContext = conditionContext == null ? new HashMap<>() : new HashMap<>(conditionContext);
             callerArns.get().putPrincipalKeys(conditionContext);
         }
-        List<Companion> companions = IamAuthorizedActions.companions(resolvedOperation.operation());
+        List<Companion> companions = companions(resolvedOperation.operation(), documentedRoute, ctx);
         conditionContext = withCarriedValues(companions, action, ctx, conditionContext);
         // Internal transfers bypass customer policies only for a registered session scope in a tagged bucket.
         if (isScratchTransfer(ctx, credentialScope, action, resources, akid, callerArns.orElse(null))) {
@@ -646,7 +648,9 @@ public class IamEnforcementFilter implements ContainerRequestFilter {
         // A caller that is itself a role session needs it of its own permissions as well, a trust policy naming its
         // role not standing in for them, when the table says so (Companion#callerPolicyWhenChained). One the table
         // gives every request of the operation is checked whatever the request sets (Companion#always): a PromQL
-        // query needs cloudwatch:ListMetrics beside cloudwatch:GetMetricData.
+        // query needs cloudwatch:ListMetrics beside cloudwatch:GetMetricData. One taking resource types of its own
+        // is checked on the resources of those types the operation acts on or else creates (Companion#types): an
+        // S3 Tables Iceberg createTable needs s3tables:PutTableData on the table it creates, not on its bucket.
         boolean roleSession = callerArns.map(arns -> CallerArns.TYPE_ASSUMED_ROLE.equals(arns.principalType()))
                 .orElse(false);
         for (Companion companion : companions) {
@@ -656,13 +660,16 @@ public class IamEnforcementFilter implements ContainerRequestFilter {
             boolean sets = companion.always() || IamConditionContextResolver.namesMember(ctx, companion.member())
                     || (conditionContext != null && companion.carried() != null
                     && conditionContext.containsKey(companion.carried()));
+            List<String> companionOn = !sets || companion.types().isEmpty() ? checkedOn
+                    : RequestResources.ofTypes(resolvedOperation.operation(), companion.types(), checkedOn, ctx,
+                            requestPartition(), region, accountId, IamActionRegistry.pathLabels(credentialScope, ctx));
             if (sets && roleSession && companion.callerPolicyWhenChained()
-                    && abortIfOwnPolicyDenies(ctx, caller, companion.action(), credentialScope, checkedOn,
+                    && abortIfOwnPolicyDenies(ctx, caller, companion.action(), credentialScope, companionOn,
                     targetContexts, accountId, akid)) {
                 return;
             }
-            if (sets && abortIfDenied(ctx, caller, principal, companion.action(), action, credentialScope, checkedOn,
-                    targetContexts, region, accountId, akid)) {
+            if (sets && abortIfDenied(ctx, caller, principal, companion.action(), action, credentialScope,
+                    companionOn, targetContexts, region, accountId, akid)) {
                 return;
             }
         }
@@ -1173,6 +1180,23 @@ public class IamEnforcementFilter implements ContainerRequestFilter {
             }
         }
         return false;
+    }
+
+    /**
+     * The actions {@code operation} needs beside its own: the generated table's, and, on a route of a model AWS
+     * documents on a page of its own, each action the page lists after the operation's, which every request of the
+     * route needs (S3 Tables' Iceberg loadTable needs {@code s3tables:GetTableData} on its table).
+     */
+    private static List<Companion> companions(String operation, boolean documentedRoute, ContainerRequestContext ctx) {
+        List<Companion> companions = IamAuthorizedActions.companions(operation);
+        List<Companion> routed = documentedRoute ? IamActionRegistry.routeMembers(operation, ctx).companions()
+                : List.of();
+        if (routed.isEmpty()) {
+            return companions;
+        }
+        List<Companion> withRoute = new ArrayList<>(companions);
+        withRoute.addAll(routed);
+        return List.copyOf(withRoute);
     }
 
     /**

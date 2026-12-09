@@ -22,6 +22,7 @@ import io.floci.aws.services.iam.model.CallerContext;
 import io.floci.aws.services.s3.S3Controller;
 import io.floci.aws.services.s3.S3ScratchSpace;
 import io.floci.aws.services.s3.S3Service;
+import io.floci.aws.services.s3tables.S3TablesController;
 import io.floci.aws.services.scheduler.SchedulerController;
 import io.quarkus.vertx.http.runtime.CurrentVertxRequest;
 import jakarta.enterprise.inject.Instance;
@@ -39,6 +40,8 @@ import org.junit.jupiter.params.provider.CsvSource;
 import org.mockito.ArgumentCaptor;
 import tools.jackson.core.JacksonException;
 
+import java.net.URI;
+import java.net.URLEncoder;
 import java.nio.charset.StandardCharsets;
 import java.time.Clock;
 import java.time.Instant;
@@ -524,6 +527,108 @@ class IamEnforcementFilterTest {
                 ServiceProtocol.QUERY, Set.of("cloudwatch"), PromQlController.class)));
         when(actionRegistry.resolveMatchedRoute(eq("cloudwatch"), any())).thenReturn("cloudwatch:GetMetricData");
         when(actionRegistry.matchedRouteOperation(eq("cloudwatch"), any())).thenReturn("cloudwatch:QueryMetrics");
+        when(iamService.resolveCallerContext(eq("AKIAUSER"), any())).thenReturn(CallerContext.of(List.of()));
+        return containerRequest;
+    }
+
+    /**
+     * The S3 User Guide gives S3 Tables' Iceberg loadTable {@code s3tables:GetTableData} after its own
+     * {@code s3tables:GetTableMetadataLocation}, which every request of its documented route needs: a caller allowed
+     * the operation's own action alone is refused, as the route's companion action.
+     */
+    @Test
+    void aDocumentedRoutesCompanionIsCheckedOnEveryRequestOfIt() {
+        ContainerRequestContext containerRequest = icebergLoadTable();
+        when(evaluator.evaluateResolvedResourcePolicy(any(), any(), any(), eq("s3tables:GetTableMetadataLocation"),
+                any(), any())).thenReturn(IamPolicyEvaluator.Decision.ALLOW);
+        when(evaluator.evaluateResolvedResourcePolicy(any(), any(), any(), eq("s3tables:GetTableData"), any(), any()))
+                .thenReturn(IamPolicyEvaluator.Decision.DENY);
+
+        newFilter(resourceInfo(S3TablesController.class)).filter(containerRequest);
+
+        ArgumentCaptor<Response> refusal = ArgumentCaptor.forClass(Response.class);
+        verify(containerRequest).abortWith(refusal.capture());
+        assertEquals(403, refusal.getValue().getStatus());
+        assertTrue(String.valueOf(refusal.getValue().getEntity()).contains("s3tables:GetTableData"),
+                String.valueOf(refusal.getValue().getEntity()));
+    }
+
+    @Test
+    void aCallerAllowedADocumentedRoutesCompanionIsServed() {
+        ContainerRequestContext containerRequest = icebergLoadTable();
+        when(evaluator.evaluateResolvedResourcePolicy(any(), any(), any(), any(), any(), any()))
+                .thenReturn(IamPolicyEvaluator.Decision.ALLOW);
+
+        newFilter(resourceInfo(S3TablesController.class)).filter(containerRequest);
+
+        verify(containerRequest, never()).abortWith(any());
+        verify(evaluator).evaluateResolvedResourcePolicy(any(), any(), any(), eq("s3tables:GetTableData"), any(),
+                any());
+    }
+
+    /**
+     * The S3 User Guide gives S3 Tables' Iceberg createTable {@code s3tables:PutTableData} after its own
+     * {@code s3tables:CreateTable}, and the Service Reference gives that action a table, not the table bucket
+     * CreateTable acts on: it is checked on the table the request creates in the bucket its {@code {prefix}} names.
+     */
+    @Test
+    void aDocumentedRoutesCompanionIsCheckedOnTheResourceOfItsTypeTheOperationCreates() {
+        String bucket = "arn:aws:s3tables:us-east-1:000000000000:bucket/lake";
+        ContainerRequestContext containerRequest = iceberg("POST", "/namespaces/analytics/tables",
+                "s3tables:CreateTable");
+        when(arnBuilder.buildResources(eq("s3tables"), any(), eq(containerRequest), eq("us-east-1"),
+                eq("000000000000"), eq("aws"))).thenReturn(List.of(bucket));
+        when(evaluator.evaluateResolvedResourcePolicy(any(), any(), any(), any(), any(), any()))
+                .thenReturn(IamPolicyEvaluator.Decision.ALLOW);
+        when(evaluator.evaluateResolvedResourcePolicy(any(), any(), any(), eq("s3tables:PutTableData"), eq(bucket),
+                any())).thenReturn(IamPolicyEvaluator.Decision.DENY);
+
+        newFilter(resourceInfo(S3TablesController.class)).filter(containerRequest);
+
+        verify(containerRequest, never()).abortWith(any());
+        verify(evaluator).evaluateResolvedResourcePolicy(any(), any(), any(), eq("s3tables:CreateTable"), eq(bucket),
+                any());
+        verify(evaluator).evaluateResolvedResourcePolicy(any(), any(), any(), eq("s3tables:PutTableData"),
+                eq(bucket + "/table/*"), any());
+        verify(evaluator, never()).evaluateResolvedResourcePolicy(any(), any(), any(), eq("s3tables:PutTableData"),
+                eq(bucket), any());
+    }
+
+    /** A signed Iceberg REST loadTable S3 Tables' route filter moved under its internal prefix, as it moves its own. */
+    private ContainerRequestContext icebergLoadTable() {
+        return iceberg("GET", "/namespaces/analytics/tables/events", "s3tables:GetTableMetadataLocation");
+    }
+
+    /**
+     * A signed Iceberg REST request of the table bucket {@code lake} to the path {@code tail} under its prefix, which
+     * S3 Tables' route filter moved under its internal prefix, as it moves its own, taken as {@code operation}.
+     */
+    private ContainerRequestContext iceberg(String method, String tail, String operation) {
+        ContainerRequestContext containerRequest = mock(ContainerRequestContext.class);
+        String auth = "AWS4-HMAC-SHA256 Credential=AKIAUSER/20260924/us-east-1/s3tables/aws4_request, "
+                + "SignedHeaders=host, Signature=abc";
+        requestContext.setAccountId("000000000000");
+        requestContext.setRegion("us-east-1");
+        requestContext.setPartition("aws");
+        String path = "/_s3tables/iceberg/v1/"
+                + URLEncoder.encode("arn:aws:s3tables:us-east-1:000000000000:bucket/lake", StandardCharsets.UTF_8)
+                + tail;
+        UriInfo uriInfo = mock(UriInfo.class);
+        when(uriInfo.getQueryParameters()).thenReturn(new MultivaluedHashMap<>());
+        when(uriInfo.getPath()).thenReturn(path);
+        when(uriInfo.getRequestUri()).thenReturn(URI.create("http://localhost" + path));
+        when(uriInfo.getBaseUri()).thenReturn(URI.create("http://localhost/"));
+        when(containerRequest.getUriInfo()).thenReturn(uriInfo);
+        when(containerRequest.getMethod()).thenReturn(method);
+        when(containerRequest.getHeaders()).thenReturn(new MultivaluedHashMap<>());
+        when(containerRequest.getProperty(SignedServiceRoute.INTERNAL_PREFIX_PROPERTY))
+                .thenReturn("/_s3tables");
+        when(accountResolver.extractAccessKeyId(auth)).thenReturn("AKIAUSER");
+        when(containerRequest.getHeaderString("Authorization")).thenReturn(auth);
+        when(containerRequest.getProperty(AwsProtocolClaimFilter.CLAIM_PROPERTY)).thenReturn(ProtocolClaim.rest());
+        when(catalog.byResourceClass(S3TablesController.class)).thenReturn(Optional.of(descriptor("s3tables",
+                ServiceProtocol.REST_JSON, Set.of("s3tables"), S3TablesController.class)));
+        when(actionRegistry.resolveRoute("s3tables", containerRequest)).thenReturn(operation);
         when(iamService.resolveCallerContext(eq("AKIAUSER"), any())).thenReturn(CallerContext.of(List.of()));
         return containerRequest;
     }
