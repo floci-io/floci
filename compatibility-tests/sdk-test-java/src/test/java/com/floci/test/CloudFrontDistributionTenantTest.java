@@ -2,6 +2,7 @@ package com.floci.test;
 
 import org.junit.jupiter.api.Test;
 import software.amazon.awssdk.core.sync.RequestBody;
+import software.amazon.awssdk.regions.Region;
 import software.amazon.awssdk.services.acm.AcmClient;
 import software.amazon.awssdk.services.acm.model.CertificateDetail;
 import software.amazon.awssdk.services.cloudfront.CloudFrontClient;
@@ -73,6 +74,7 @@ import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.junit.jupiter.api.Assumptions.assumeFalse;
+import static org.junit.jupiter.api.Assumptions.assumeTrue;
 
 class CloudFrontDistributionTenantTest {
 
@@ -150,6 +152,8 @@ class CloudFrontDistributionTenantTest {
 
     @Test
     void associatesAWebAclWithATenantAndInvalidatesItsPathsWithTheAwsSdk() {
+        assumeTrue(List.of("aws", "aws-cn", "aws-eusc").contains(TestFixtures.partition()),
+                "the CLOUDFRONT web ACL scope exists only in the partitions that have CloudFront");
         String unique = TestFixtures.uniqueName();
         try (CloudFrontClient cloudFront = TestFixtures.cloudFrontClient();
              Wafv2Client waf = TestFixtures.wafv2Client()) {
@@ -221,8 +225,7 @@ class CloudFrontDistributionTenantTest {
     void requestsAManagedCertificateForATenantWithTheAwsSdk() {
         String unique = TestFixtures.uniqueName();
         String domain = "managed-" + unique + ".example.com";
-        try (CloudFrontClient cloudFront = TestFixtures.cloudFrontClient();
-             AcmClient acm = TestFixtures.acmClient()) {
+        try (CloudFrontClient cloudFront = TestFixtures.cloudFrontClient()) {
             String distributionId = cloudFront.createDistribution(request -> request
                             .distributionConfig(tenantOnlyConfig("managed-" + unique)))
                     .distribution().id();
@@ -240,8 +243,12 @@ class CloudFrontDistributionTenantTest {
                 ManagedCertificateDetails details = cloudFront.getManagedCertificateDetails(request -> request
                         .identifier(id)).managedCertificateDetails();
                 certificateArn = details.certificateArn();
-                CertificateDetail certificate = acm.describeCertificate(request -> request
-                        .certificateArn(details.certificateArn())).certificate();
+                assertEquals(TestFixtures.globalRegion(), arnRegion(details.certificateArn()));
+                CertificateDetail certificate;
+                try (AcmClient acm = TestFixtures.acmClient(arnRegion(details.certificateArn()))) {
+                    certificate = acm.describeCertificate(request -> request
+                            .certificateArn(details.certificateArn())).certificate();
+                }
 
                 assertNotNull(details.certificateStatus());
                 assertEquals(ValidationTokenHost.SELF_HOSTED, details.validationTokenHost());
@@ -258,7 +265,9 @@ class CloudFrontDistributionTenantTest {
                 disableAndDeleteDistribution(cloudFront, distributionId);
                 if (certificateArn != null) {
                     String arn = certificateArn;
-                    acm.deleteCertificate(request -> request.certificateArn(arn));
+                    try (AcmClient acm = TestFixtures.acmClient(arnRegion(arn))) {
+                        acm.deleteCertificate(request -> request.certificateArn(arn));
+                    }
                 }
             }
         }
@@ -327,8 +336,7 @@ class CloudFrontDistributionTenantTest {
         String zone = "ldc-" + unique + ".example.com";
         String shop = "shop." + zone;
         Deque<Runnable> teardown = new ArrayDeque<>();
-        try (CloudFrontClient cloudFront = TestFixtures.cloudFrontClient();
-             AcmClient acm = TestFixtures.acmClient()) {
+        try (CloudFrontClient cloudFront = TestFixtures.cloudFrontClient()) {
             try {
                 String distributionId = cloudFront.createDistribution(request -> request
                                 .distributionConfig(tenantOnlyConfig("ldc-" + unique)))
@@ -347,7 +355,7 @@ class CloudFrontDistributionTenantTest {
                                 .managedCertificateRequest(ManagedCertificateRequest.builder()
                                         .validationTokenHost(ValidationTokenHost.SELF_HOSTED).build()))
                         .distributionTenant().id();
-                teardown.push(() -> disableAndDeleteWithItsCertificate(cloudFront, acm, shopId));
+                teardown.push(() -> disableAndDeleteWithItsCertificate(cloudFront, shopId));
                 String account = wildcardTenant.distributionTenant().arn().split(":")[4];
 
                 ListDomainConflictsResponse first = cloudFront.listDomainConflicts(request -> request.domain(shop)
@@ -509,12 +517,21 @@ class CloudFrontDistributionTenantTest {
     }
 
     /** Deletes a tenant and then the managed certificate it requested, which ACM refuses while the tenant exists. */
-    private static void disableAndDeleteWithItsCertificate(CloudFrontClient cloudFront, AcmClient acm,
-                                                           String tenantId) {
+    private static void disableAndDeleteWithItsCertificate(CloudFrontClient cloudFront, String tenantId) {
         String certificateArn = cloudFront.getManagedCertificateDetails(request -> request.identifier(tenantId))
                 .managedCertificateDetails().certificateArn();
         disableAndDelete(cloudFront, tenantId);
-        acm.deleteCertificate(request -> request.certificateArn(certificateArn));
+        try (AcmClient acm = TestFixtures.acmClient(arnRegion(certificateArn))) {
+            acm.deleteCertificate(request -> request.certificateArn(certificateArn));
+        }
+    }
+
+    /**
+     * The region of a regional ARN. A certificate CloudFront requests lives in its partition's global region
+     * ({@code us-east-1}, {@code cn-northwest-1}), not necessarily the region the suite signs for.
+     */
+    private static Region arnRegion(String arn) {
+        return Region.of(arn.split(":")[3]);
     }
 
     private static void changeCname(Route53Client route53, String zoneId, ChangeAction action, String name,
