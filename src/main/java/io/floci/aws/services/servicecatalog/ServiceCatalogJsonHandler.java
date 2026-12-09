@@ -325,11 +325,17 @@ public class ServiceCatalogJsonHandler {
         // cursor unique per row: this emulator takes any OrganizationNode.Value without a format check, so
         // one id can sit under two share types, and either half alone would put two shares on one cursor
         // and drop the second past every page.
+        // The filter the token was minted under belongs in the namespace for the same reason: a cursor
+        // read back against a different filter names a position in a listing the caller is not walking,
+        // and every ACCOUNT cursor sorts before an ORGANIZATIONAL_UNIT one, so the resume would answer an
+        // empty final page while account shares are still unread. PageSize stays out of it, so a caller
+        // may shrink or grow the page between requests.
+        String filter = type == null ? "ALL" : type;
         PaginatedResult<ObjectNode> page = Pagination.paginate(
                 service.describePortfolioShares(portfolioId, type),
                 item -> text(item, "Type") + ":" + text(item, "PrincipalId"), pageSize, pageToken,
                 100, 100, 2024, "InvalidParametersException",
-                "DescribePortfolioShares:" + accountId + ":" + region + ":" + portfolioId);
+                "DescribePortfolioShares:" + accountId + ":" + region + ":" + portfolioId + ":" + filter);
         page.items().forEach(details::add);
         if (page.nextToken() != null) {
             response.put("NextPageToken", page.nextToken());

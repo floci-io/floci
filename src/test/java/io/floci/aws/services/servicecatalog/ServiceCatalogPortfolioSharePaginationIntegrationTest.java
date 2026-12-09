@@ -146,6 +146,21 @@ class ServiceCatalogPortfolioSharePaginationIntegrationTest {
         assertNotNull(accounts.nextPageToken());
     }
 
+    /** One id can sit under two share types here, so a cursor made of the principal alone drops the second. */
+    @Test
+    void onePrincipalSharedUnderTwoTypesStillWalksBoth() {
+        String portfolioId = portfolio("shares-one-principal");
+        client.createPortfolioShare(request -> request.portfolioId(portfolioId).accountId("222222222201"));
+        client.createPortfolioShare(request -> request.portfolioId(portfolioId)
+                .organizationNode(node -> node.type("ORGANIZATIONAL_UNIT").value("222222222201")));
+
+        List<String> walked = client.describePortfolioSharesPaginator(
+                        request -> request.portfolioId(portfolioId).pageSize(1)).stream()
+                .flatMap(response -> response.portfolioShareDetails().stream())
+                .map(detail -> detail.type().toString() + ":" + detail.principalId()).toList();
+        assertEquals(List.of("ACCOUNT:222222222201", "ORGANIZATIONAL_UNIT:222222222201"), walked);
+    }
+
     @ParameterizedTest
     @ValueSource(ints = {-1, 101})
     void pageSizesOutsideTheModeledRangeAreRejected(int size) {
@@ -179,6 +194,28 @@ class ServiceCatalogPortfolioSharePaginationIntegrationTest {
         assertNotNull(token);
         invalid(() -> client.describePortfolioShares(
                 request -> request.portfolioId(second).pageSize(1).pageToken(token)));
+    }
+
+    /** A token is a position in one filtered listing, so it cannot be read back under another filter. */
+    @Test
+    void tokensCarryTheTypeFilterThatMintedThem() {
+        String portfolioId = portfolio("shares-token-type");
+        client.createPortfolioShare(request -> request.portfolioId(portfolioId).accountId("222222222201"));
+        client.createPortfolioShare(request -> request.portfolioId(portfolioId).accountId("222222222202"));
+        client.createPortfolioShare(request -> request.portfolioId(portfolioId)
+                .organizationNode(node -> node.type("ORGANIZATIONAL_UNIT").value("ou-root")));
+
+        String token = client.describePortfolioShares(request -> request
+                .portfolioId(portfolioId).type("ACCOUNT").pageSize(1)).nextPageToken();
+        assertNotNull(token);
+        invalid(() -> client.describePortfolioShares(request -> request
+                .portfolioId(portfolioId).pageSize(1).pageToken(token)));
+        invalid(() -> client.describePortfolioShares(request -> request
+                .portfolioId(portfolioId).type("ORGANIZATIONAL_UNIT").pageSize(1).pageToken(token)));
+
+        DescribePortfolioSharesResponse resumed = client.describePortfolioShares(request -> request
+                .portfolioId(portfolioId).type("ACCOUNT").pageSize(2).pageToken(token));
+        assertEquals(List.of("222222222202"), principals(resumed));
     }
 
     @Test

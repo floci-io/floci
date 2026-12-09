@@ -18,9 +18,10 @@ The existing seeded Control Tower portfolio participates in pagination.
 
 `DescribePortfolioShares` pages the same way, with the same bounds and the same
 emulator default of 100. Its cursor is a share's `Type` and `PrincipalId`
-together, and its token is scoped to the portfolio that minted it, so a share
-listed as an account and one listed as an organizational unit keep their own
-positions, and a page never counts shares its `Type` filter excluded.
+together, and its token is scoped to the account, region, portfolio and `Type`
+filter that minted it, so a share listed as an account and one listed as an
+organizational unit keep their own positions, and a token made under one filter
+cannot be resumed under another or under none.
 
 ## Supported Actions
 
@@ -193,8 +194,10 @@ When the resolved product is the Account Factory product, `ProvisionProduct` cre
 - **`DescribePortfolioShares` orders a portfolio's shares by their `Type` + `PrincipalId` cursor.**
   AWS leaves the order of a share listing unspecified; sorting is what lets a token name a position,
   so a resumed page reads the shares stored at resume time and a share deleted between pages simply
-  does not appear. An omitted or zero `PageSize` means the model maximum of 100, which AWS does not
-  document for this operation.
+  does not appear. A `Type` given on the first request is part of the token, so resuming without it —
+  or with a different one — is a foreign token rather than a wider page. `PageSize` is not part of it,
+  so a caller may change the page size between requests. An omitted or zero `PageSize` means the model
+  maximum of 100, which AWS does not document for this operation.
 - **`DescribeProduct` omits `Budgets` and `LaunchPaths`.** Neither budgets nor launch paths are
   modelled, so the fields are absent rather than returned empty.
 - **`DescribeProvisioningArtifact` omits `Info`.** The CloudFormation template URL map is not
