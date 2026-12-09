@@ -40,6 +40,7 @@ import tools.jackson.databind.ObjectMapper;
 import tools.jackson.databind.node.ArrayNode;
 import tools.jackson.databind.node.ObjectNode;
 
+import java.math.BigDecimal;
 import java.net.URI;
 import java.time.Instant;
 import java.util.ArrayList;
@@ -1278,16 +1279,88 @@ public class NativeDynamoDbJsonHandler {
             String pkName = table.getPartitionKeyName();
             JsonNode pkValue = itemOrKey.get(pkName);
             if (pkValue == null) return;
-            ObjectNode metrics = objectMapper.createObjectNode();
-            ObjectNode collKey = objectMapper.createObjectNode();
-            collKey.set(pkName, pkValue);
-            metrics.set("ItemCollectionKey", collKey);
-            ArrayNode sizeRange = objectMapper.createArrayNode();
-            sizeRange.add(0.0);
-            sizeRange.add(1.0);
-            metrics.set("SizeEstimateRangeGB", sizeRange);
+            ObjectNode metrics = itemCollectionEntry(pkName, pkValue);
             response.set("ItemCollectionMetrics", metrics);
         } catch (Exception ignored) {}
+    }
+
+    private ObjectNode itemCollectionEntry(String partitionKeyName, JsonNode partitionKeyValue) {
+        ObjectNode metrics = objectMapper.createObjectNode();
+        ObjectNode collKey = objectMapper.createObjectNode();
+        collKey.set(partitionKeyName, partitionKeyValue);
+        metrics.set("ItemCollectionKey", collKey);
+        ArrayNode sizeRange = objectMapper.createArrayNode();
+        sizeRange.add(0.0);
+        sizeRange.add(1.0);
+        metrics.set("SizeEstimateRangeGB", sizeRange);
+        return metrics;
+    }
+
+    private static boolean wantsItemCollectionMetrics(JsonNode request) {
+        return "SIZE".equals(JsonNodes.asText(request.path("ReturnItemCollectionMetrics"), null));
+    }
+
+    private static boolean hasItemCollections(TableDefinition table) {
+        return table.getLocalSecondaryIndexes() != null && !table.getLocalSecondaryIndexes().isEmpty();
+    }
+
+    private ObjectNode buildItemCollectionMetrics(Map<String, List<JsonNode>> keysByTable, String region,
+                                                  boolean plainSpelling) {
+        ObjectNode result = objectMapper.createObjectNode();
+        for (Map.Entry<String, List<JsonNode>> entry : keysByTable.entrySet()) {
+            TableDefinition table = dynamoDbService.requireTableForItemCall(entry.getKey(), region);
+            if (!hasItemCollections(table)) {
+                continue;
+            }
+            String pkName = table.getPartitionKeyName();
+            Set<String> seen = new HashSet<>();
+            ArrayNode entries = result.putArray(entry.getKey());
+            for (JsonNode keyNode : entry.getValue()) {
+                JsonNode value = keyNode.get(pkName);
+                JsonNode normalized = DynamoDbNumberUtils.normalizeNumbersInItem(
+                        objectMapper.createObjectNode().set(pkName, value)).get(pkName);
+                if (seen.add(normalized.toString())) {
+                    entries.add(itemCollectionEntry(pkName, plainSpelling ? plainNumber(value) : normalized));
+                }
+            }
+        }
+        return result;
+    }
+
+    private JsonNode plainNumber(JsonNode value) {
+        if (!value.has("N")) {
+            return value;
+        }
+        return objectMapper.createObjectNode().put("N", new BigDecimal(JsonNodes.asText(value.get("N"))).toPlainString());
+    }
+
+    private ObjectNode batchWriteItemCollectionMetrics(JsonNode requestItems, String region) {
+        Map<String, List<JsonNode>> keysByTable = new LinkedHashMap<>();
+        for (Map.Entry<String, JsonNode> entry : requestItems.properties()) {
+            List<JsonNode> keys = new ArrayList<>();
+            for (JsonNode writeReq : entry.getValue()) {
+                keys.add(writeReq.has("PutRequest")
+                        ? writeReq.get("PutRequest").get("Item")
+                        : writeReq.get("DeleteRequest").get("Key"));
+            }
+            keysByTable.put(entry.getKey(), keys);
+        }
+        return buildItemCollectionMetrics(keysByTable, region, true);
+    }
+
+    private ObjectNode transactWriteItemCollectionMetrics(List<TransactAction> actions,
+                                                          Map<String, String> tableArns, String region) {
+        Map<String, List<JsonNode>> keysByTable = new LinkedHashMap<>();
+        for (TransactAction action : actions) {
+            if ("ConditionCheck".equals(action.type())) {
+                continue;
+            }
+            String resolved = DynamoDbTableNames.resolve(JsonNodes.asText(action.op().path("TableName")));
+            JsonNode keyNode = "Put".equals(action.type()) ? action.op().get("Item") : action.op().get("Key");
+            keysByTable.computeIfAbsent(tableArns.getOrDefault(resolved, resolved),
+                    k -> new ArrayList<>()).add(keyNode);
+        }
+        return buildItemCollectionMetrics(keysByTable, region, false);
     }
 
     private static final int MAX_TOTAL_SEGMENTS = 1_000_000;
@@ -1854,10 +1927,16 @@ public class NativeDynamoDbJsonHandler {
             }
         }
 
+        ObjectNode collectionMetrics = wantsItemCollectionMetrics(request)
+                ? batchWriteItemCollectionMetrics(requestItems, region) : null;
+
         dynamoDbService.batchWriteItem(withSortedPutItems(items), region);
 
         ObjectNode response = objectMapper.createObjectNode();
         response.set("UnprocessedItems", objectMapper.createObjectNode());
+        if (collectionMetrics != null) {
+            response.set("ItemCollectionMetrics", collectionMetrics);
+        }
         if (costs != null) {
             ArrayNode ccArray = objectMapper.createArrayNode();
             for (Map.Entry<String, DynamoDbWriteCapacity.Cost> entry : costs.entrySet()) {
@@ -3038,12 +3117,17 @@ public class NativeDynamoDbJsonHandler {
                 : null;
 
         Map<String, String> tableArns = tableArnsByName(checked.actions());
+        ObjectNode collectionMetrics = wantsItemCollectionMetrics(request)
+                ? transactWriteItemCollectionMetrics(checked.actions(), tableArns, region) : null;
         try {
             DynamoDbService.TransactWriteResult result =
                     dynamoDbService.transactWriteItems(withSortedMaps(transactItems), region,
                             clientRequestToken, request);
             ObjectNode response = objectMapper.createObjectNode();
             addTransactWriteConsumedCapacity(response, request, result, tableArns);
+            if (collectionMetrics != null) {
+                response.set("ItemCollectionMetrics", collectionMetrics);
+            }
             return Response.ok(response).build();
         } catch (TransactionCanceledException e) {
             return transactWriteCanceled(e);
