@@ -32,8 +32,7 @@ class Ec2DescribeInstancesFilterNameIntegrationTest {
 
             assertEquals(400, thrown.statusCode());
             assertEquals("InvalidParameterValue", thrown.awsErrorDetails().errorCode());
-            assertTrue(thrown.getMessage().contains("The filter '" + UNKNOWN + "' is invalid"),
-                    thrown.getMessage());
+            assertEquals("The filter '" + UNKNOWN + "' is invalid", thrown.awsErrorDetails().errorMessage());
         }
     }
 
@@ -44,8 +43,7 @@ class Ec2DescribeInstancesFilterNameIntegrationTest {
                     () -> client.describeInstances(request -> request.filters(unknownFilter()).maxResults(4)));
 
             assertEquals("InvalidParameterValue", thrown.awsErrorDetails().errorCode());
-            assertTrue(thrown.getMessage().contains("The filter '" + UNKNOWN + "' is invalid"),
-                    thrown.getMessage());
+            assertEquals("The filter '" + UNKNOWN + "' is invalid", thrown.awsErrorDetails().errorMessage());
             assertFalse(thrown.getMessage().contains("maxResults"), thrown.getMessage());
         }
     }
@@ -72,6 +70,33 @@ class Ec2DescribeInstancesFilterNameIntegrationTest {
 
             DescribeInstancesResponse response = client.describeInstances(
                     request -> request.filters(availabilityZone, tag, tagValue));
+
+            assertEquals(200, response.sdkHttpResponse().statusCode());
+        }
+    }
+
+    /**
+     * The reservation specification filters are documented for DescribeInstances even though this
+     * emulator does not evaluate them, so the allowlist has to carry all three: a client filtering
+     * by reservation preference, target reservation or target resource-group ARN must not be told
+     * its filter name is invalid.
+     */
+    @Test
+    void capacityReservationSpecificationFiltersAreAccepted() {
+        try (Ec2Client client = AwsTestClients.create(Ec2Client.builder(), "test", "test", Region.US_EAST_1)) {
+            Filter preference = Filter.builder()
+                    .name("capacity-reservation-specification.capacity-reservation-preference")
+                    .values("open").build();
+            Filter targetId = Filter.builder()
+                    .name("capacity-reservation-specification.capacity-reservation-target.capacity-reservation-id")
+                    .values("cr-00000000000000000").build();
+            Filter targetGroup = Filter.builder()
+                    .name("capacity-reservation-specification.capacity-reservation-target"
+                            + ".capacity-reservation-resource-group-arn")
+                    .values("arn:aws:resource-groups:us-east-1:000000000000:group/fixture").build();
+
+            DescribeInstancesResponse response = client.describeInstances(
+                    request -> request.filters(preference, targetId, targetGroup));
 
             assertEquals(200, response.sdkHttpResponse().statusCode());
         }
