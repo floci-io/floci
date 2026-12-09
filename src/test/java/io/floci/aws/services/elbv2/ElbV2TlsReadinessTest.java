@@ -82,7 +82,7 @@ class ElbV2TlsReadinessTest {
         byte[] response = "pong".getBytes(StandardCharsets.US_ASCII);
         AtomicInteger accepted = new AtomicInteger();
         AtomicReference<IOException> serverFailure = new AtomicReference<>();
-        try (ServerSocket listener = new ServerSocket(0, 1, InetAddress.getLoopbackAddress())) {
+        try (ServerSocket listener = new ServerSocket(0, 1, InetAddress.getByName("127.0.0.1"))) {
             listener.setSoTimeout(5000);
             Thread server = Thread.ofVirtual().start(() -> {
                 try {
@@ -105,6 +105,26 @@ class ElbV2TlsReadinessTest {
         }
         assertNull(serverFailure.get());
         assertEquals(2, accepted.get());
+    }
+
+    @Test
+    void resetOnFirstPlainResponseReadIsRetried() {
+        byte[] response = "pong".getBytes(StandardCharsets.US_ASCII);
+        AtomicInteger attempts = new AtomicInteger();
+        ElbV2TlsReadiness.await(() -> {
+            boolean unserved = attempts.incrementAndGet() == 1;
+            InputStream served = new ByteArrayInputStream(response);
+            assertArrayEquals(response, ElbV2TlsReadiness.readServed(new InputStream() {
+                @Override
+                public int read() throws IOException {
+                    if (unserved) {
+                        throw new SocketException("Connection reset");
+                    }
+                    return served.read();
+                }
+            }));
+        });
+        assertEquals(2, attempts.get());
     }
 
     @Test
