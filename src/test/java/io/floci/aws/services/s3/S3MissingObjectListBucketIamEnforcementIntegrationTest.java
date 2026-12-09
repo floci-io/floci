@@ -49,7 +49,7 @@ class S3MissingObjectListBucketIamEnforcementIntegrationTest {
 
     @Test
     void aCallerWhoCannotListTheBucketIsDeniedAMissingKeyAndADeleteMarker() throws Exception {
-        String bucket = bucket();
+        String bucket = EnforcementFixtures.createBucketWithDeleteMarker(cleanup, endpoint.getPort(), ROOT);
         S3RequestSigner caller = user(bucket, false);
 
         given().filter(caller).when().get("/" + bucket + "/present.txt").then().statusCode(200);
@@ -87,7 +87,7 @@ class S3MissingObjectListBucketIamEnforcementIntegrationTest {
     @Test
     void aCallerWhoCanListTheBucketGetsNoSuchKey() throws Exception {
         // Passes on main too: listing was never needed for a 404.
-        String bucket = bucket();
+        String bucket = EnforcementFixtures.createBucketWithDeleteMarker(cleanup, endpoint.getPort(), ROOT);
         S3RequestSigner caller = user(bucket, true);
 
         for (String key : new String[] {"missing.txt", "deleted.txt"}) {
@@ -119,7 +119,7 @@ class S3MissingObjectListBucketIamEnforcementIntegrationTest {
     @Test
     void aConditionalWriteOrDeleteOfAMissingKeyIsNoSuchKeyWithoutListBucket() {
         // Passes on main too: it pins that the rule stays on the reads.
-        String bucket = bucket();
+        String bucket = EnforcementFixtures.createBucketWithDeleteMarker(cleanup, endpoint.getPort(), ROOT);
         S3RequestSigner caller = user(bucket, false);
         String etag = given().filter(ROOT).when().head("/" + bucket + "/present.txt")
                 .then().statusCode(200).extract().header("ETag");
@@ -141,7 +141,7 @@ class S3MissingObjectListBucketIamEnforcementIntegrationTest {
     @Test
     void aListingGrantScopedToTheBucketsTagsTurnsAMissingKeyIntoNoSuchKey() {
         // The grant holds through aws:ResourceTag once ABAC is on, as an ordinary listing reads it.
-        String bucket = bucket();
+        String bucket = EnforcementFixtures.createBucketWithDeleteMarker(cleanup, endpoint.getPort(), ROOT);
         given().filter(ROOT).contentType("application/xml")
                 .body("<Tagging><TagSet><Tag><Key>team</Key><Value>blue</Value></Tag></TagSet></Tagging>")
                 .when().put("/" + bucket + "?tagging").then().statusCode(204);
@@ -162,7 +162,7 @@ class S3MissingObjectListBucketIamEnforcementIntegrationTest {
     @Test
     void aBucketPolicyDenyingListBucketInTheRequestsRegionTurnsAMissingKeyIntoAccessDenied() {
         // The bucket policy is read with the request's global condition keys, aws:RequestedRegion among them.
-        String bucket = bucket();
+        String bucket = EnforcementFixtures.createBucketWithDeleteMarker(cleanup, endpoint.getPort(), ROOT);
         String name = "missing-list-" + UUID.randomUUID().toString().substring(0, 8);
         S3RequestSigner caller = user(name, READS.formatted(bucket) + "," + LIST.formatted(bucket));
         given().filter(ROOT).contentType("application/json").body("""
@@ -178,21 +178,6 @@ class S3MissingObjectListBucketIamEnforcementIntegrationTest {
             .body("Error.Code", equalTo("AccessDenied"));
     }
 
-    /** A versioned bucket holding {@code present.txt}, and {@code deleted.txt} under a delete marker. */
-    private String bucket() {
-        String bucket = "missing-list-" + UUID.randomUUID().toString().substring(0, 8);
-        given().filter(ROOT).when().put("/" + bucket).then().statusCode(200);
-        cleanup.register(() -> EnforcementFixtures.removeBucket(endpoint.getPort(), ROOT, bucket));
-        given().filter(ROOT).contentType("application/xml")
-                .body("<VersioningConfiguration><Status>Enabled</Status></VersioningConfiguration>")
-                .when().put("/" + bucket + "?versioning").then().statusCode(200);
-        for (String key : new String[] {"present.txt", "deleted.txt"}) {
-            given().filter(ROOT).contentType("text/plain").body("a,b\n1,2\n")
-                    .when().put("/" + bucket + "/" + key).then().statusCode(200);
-        }
-        given().filter(ROOT).when().delete("/" + bucket + "/deleted.txt").then().statusCode(204);
-        return bucket;
-    }
 
     /** A user of the default account allowed the object reads and writes, and listing when {@code list}. */
     private S3RequestSigner user(String bucket, boolean list) {

@@ -45,7 +45,7 @@ class S3MissingObjectListBucketPolicyIntegrationTest {
 
     @Test
     void aBucketPolicyDenyingListBucketTurnsAMissingKeyIntoAccessDenied() {
-        String bucket = bucket();
+        String bucket = EnforcementFixtures.createBucketWithDeleteMarker(cleanup, endpoint.getPort(), ROOT);
         String name = "missing-list-" + UUID.randomUUID().toString().substring(0, 8);
         S3RequestSigner caller = user(name);
         given().filter(ROOT).contentType("application/json").body(DENY.formatted(name, "s3:ListBucket", "arn:aws:s3:::" + bucket))
@@ -68,7 +68,7 @@ class S3MissingObjectListBucketPolicyIntegrationTest {
     @Test
     void aBucketPolicyDenyingGetObjectRefusesAMissingKeyThatCouldBeListed() {
         // Passes on main too: it pins that the read is checked before listing.
-        String bucket = bucket();
+        String bucket = EnforcementFixtures.createBucketWithDeleteMarker(cleanup, endpoint.getPort(), ROOT);
         String name = "missing-list-" + UUID.randomUUID().toString().substring(0, 8);
         S3RequestSigner caller = user(name);
         given().filter(ROOT).contentType("application/json")
@@ -84,7 +84,7 @@ class S3MissingObjectListBucketPolicyIntegrationTest {
     @Test
     void withoutABucketPolicyAMissingKeyIsNoSuchKey() {
         // Passes on main too: a caller of the bucket's account may list it unless a policy says otherwise.
-        String bucket = bucket();
+        String bucket = EnforcementFixtures.createBucketWithDeleteMarker(cleanup, endpoint.getPort(), ROOT);
         S3RequestSigner caller = user("missing-list-" + UUID.randomUUID().toString().substring(0, 8));
 
         given().filter(caller).when().get("/" + bucket + "/missing.txt")
@@ -97,21 +97,6 @@ class S3MissingObjectListBucketPolicyIntegrationTest {
             .header("x-amz-delete-marker", equalTo("true"));
     }
 
-    /** A versioned bucket holding {@code present.txt}, and {@code deleted.txt} under a delete marker. */
-    private String bucket() {
-        String bucket = "missing-list-" + UUID.randomUUID().toString().substring(0, 8);
-        given().filter(ROOT).when().put("/" + bucket).then().statusCode(200);
-        cleanup.register(() -> EnforcementFixtures.removeBucket(endpoint.getPort(), ROOT, bucket));
-        given().filter(ROOT).contentType("application/xml")
-                .body("<VersioningConfiguration><Status>Enabled</Status></VersioningConfiguration>")
-                .when().put("/" + bucket + "?versioning").then().statusCode(200);
-        for (String key : new String[] {"present.txt", "deleted.txt"}) {
-            given().filter(ROOT).contentType("text/plain").body("present")
-                    .when().put("/" + bucket + "/" + key).then().statusCode(200);
-        }
-        given().filter(ROOT).when().delete("/" + bucket + "/deleted.txt").then().statusCode(204);
-        return bucket;
-    }
 
     private S3RequestSigner user(String name) {
         UserCredentials keys = EnforcementFixtures.createUser(cleanup, RestAssured.port, auth("test", "iam"), name);
