@@ -361,6 +361,8 @@ def definition_items(lines: list[str], index: int | None) -> list[str]:
         return []
     return [match.group(1) for match in (DEFINITION_ITEM.match(line) for line in lines[index + 1:block_end(lines, index)])
             if match is not None]
+
+
 def defined_routes(definition: str) -> dict[tuple[str, str], set[str]]:
     """The method and path of every operation an OpenAPI definition defines, each with the query parameters it declares
     in place."""

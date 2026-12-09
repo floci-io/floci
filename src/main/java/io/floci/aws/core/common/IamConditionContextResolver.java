@@ -629,7 +629,9 @@ public class IamConditionContextResolver {
      * it arrives in. A member left out, or given a JSON null, names nothing, so an update takes no value from what the
      * resource already has. A member of the query string ({@code ?name}) is read from it in any protocol, and one of
      * the URI's path ({@code /label}, EKS's DisassociateAccessPolicy {@code policyArn}) from the label of the route
-     * the request matches ({@link IamActionRegistry#pathLabels}), decoded.
+     * the request matches ({@link IamActionRegistry#pathLabels}), decoded. A request a documented route takes
+     * ({@link #readNoMembers}) gives a member only where its route locates it, so S3 Tables' Iceberg routes give
+     * {@code s3tables:namespace} the path's {@code {namespace}}, never a query parameter the caller adds.
      */
     private Map<String, List<String>> requestMemberConditions(String credentialScope, String action,
                                                               ContainerRequestContext ctx) {
@@ -666,13 +668,21 @@ public class IamConditionContextResolver {
             return null;
         }
         MultivaluedMap<String, String> query = ctx.getUriInfo() == null ? null : ctx.getUriInfo().getQueryParameters();
+        Map<String, String> routed = carriesNoMembers(ctx) ? RequestResources.routeLocatedValues(action, ctx,
+                IamActionRegistry.pathLabels(credentialScope, ctx)) : null;
         Map<String, String> labels = keys.stream().flatMap(key -> RequestConditionKeys.members(action, key).stream())
                 .anyMatch(member -> member.startsWith("/")) ? IamActionRegistry.pathLabels(credentialScope, ctx)
                 : Map.of();
-        Function<String, List<String>> values = member -> member.startsWith("?")
-                ? (query == null ? List.of() : query.getOrDefault(member.substring(1), List.of()))
-                : member.startsWith("/") ? Optional.ofNullable(labels.get(member.substring(1))).map(List::of)
-                .orElse(List.of()) : body.apply(member);
+        Function<String, List<String>> values = member -> {
+            String name = member.startsWith("?") || member.startsWith("/") ? member.substring(1) : member;
+            if (routed != null) {
+                String value = routed.get(name);
+                return value == null ? List.of() : List.of(value);
+            }
+            return member.startsWith("?") ? (query == null ? List.of() : query.getOrDefault(name, List.of()))
+                    : member.startsWith("/") ? Optional.ofNullable(labels.get(name)).map(List::of).orElse(List.of())
+                    : body.apply(member);
+        };
         return requestConditions(action, member -> formattedValues(member, values),
                 requestConditionSpelling(namespace));
     }

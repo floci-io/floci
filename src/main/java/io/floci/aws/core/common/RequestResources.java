@@ -781,6 +781,15 @@ public final class RequestResources {
     }
 
     /**
+     * The value the request gives each member the route of {@code operation} it matched locates, by the member's name:
+     * a path label's from {@code labels}, a query parameter's first value; none for one the request does not give.
+     */
+    static Map<String, String> routeLocatedValues(String operation, ContainerRequestContext ctx,
+                                                  Map<String, String> labels) {
+        return locatedValues(IamActionRegistry.routeMembers(operation, ctx).located(), ctx, labels);
+    }
+
+    /**
      * The value the request gives each member the table locates, by the member's name: a path label's from
      * {@code labels}, a query parameter's first value; none for one the request does not give.
      */
