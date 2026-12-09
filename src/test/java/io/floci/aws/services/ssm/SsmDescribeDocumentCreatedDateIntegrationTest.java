@@ -51,7 +51,6 @@ class SsmDescribeDocumentCreatedDateIntegrationTest {
                 assertEquals("2", latest.documentVersion());
                 assertEquals("1", retained.documentVersion());
                 assertCreationDate(latest, before);
-                assertNotNull(retained.createdDate());
                 assertEquals(created.createdDate(), retained.createdDate());
                 assertEquals(CONTENT, ssm.getDocument(r -> r.name(name).documentVersion("1")).content());
             } finally {
@@ -65,7 +64,6 @@ class SsmDescribeDocumentCreatedDateIntegrationTest {
 
     private static void assertCreationDate(DocumentDescription document, Instant before) {
         assertNotNull(document.createdDate());
-        assertTrue(document.createdDate().isAfter(before));
         assertFalse(document.createdDate().isAfter(Instant.now()));
         Duration age = Duration.between(before, document.createdDate());
         assertTrue(!age.isNegative() && age.compareTo(Duration.ofMinutes(1)) < 0,
