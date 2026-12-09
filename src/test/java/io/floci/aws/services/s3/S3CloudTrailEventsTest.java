@@ -89,6 +89,9 @@ class S3CloudTrailEventsTest {
         assertThat(S3CloudTrailEvents.of("GET", "b", null, Set.of("uploads"), null), nullValue());
         assertThat(S3CloudTrailEvents.of("GET", "b", null, Set.of("metrics"), null), nullValue());
         assertThat(S3CloudTrailEvents.of("PUT", "b", null, Set.of("location"), null), nullValue());
+        assertThat(S3CloudTrailEvents.of("PUT", "b", null, Set.of("abac"), null), nullValue());
+        assertThat(S3CloudTrailEvents.of("GET", "b", null, Set.of("abac"), null), nullValue());
+        assertThat(S3CloudTrailEvents.of("DELETE", "b", null, Set.of("versions"), null), nullValue());
     }
 
     @Test

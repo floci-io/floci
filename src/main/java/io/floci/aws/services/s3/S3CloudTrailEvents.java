@@ -226,6 +226,10 @@ public final class S3CloudTrailEvents {
             };
             return name == null ? null : new Event(name, Category.MANAGEMENT, subresource.getKey());
         }
+        if (S3BucketSubresources.vendored().names().stream().anyMatch(query::contains)) {
+            // Another of S3's sub-resources, such as ?abac, is not the bucket's own operation.
+            return null;
+        }
         return switch (method) {
             case "GET" -> new Event("ListObjects", Category.DATA, null);
             case "PUT" -> new Event("CreateBucket", Category.MANAGEMENT, null);

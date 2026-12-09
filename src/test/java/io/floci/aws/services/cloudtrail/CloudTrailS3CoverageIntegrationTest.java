@@ -240,6 +240,21 @@ class CloudTrailS3CoverageIntegrationTest {
     }
 
     @Test
+    void aBucketSubResourceTheGuideListsNoEventForIsNotRecordedAsTheBucketsOwnCall() throws IOException {
+        String suffix = UUID.randomUUID().toString().substring(0, 8);
+        String bucket = "ct-s3-abac-" + suffix;
+        given().when().put("/" + bucket).then().statusCode(200);
+        removeBucketAfterTest(bucket);
+        String logs = startTrail(suffix, bucket);
+        given().body("<AbacStatus><Status>Enabled</Status></AbacStatus>")
+                .when().put("/" + bucket + "?abac").then().statusCode(200);
+        given().when().get("/" + bucket + "?abac").then().statusCode(200);
+        given().when().get("/" + bucket + "?versioning").then().statusCode(200);
+
+        assertThat(names(records(logs, bucket)), contains("GetBucketVersioning"));
+    }
+
+    @Test
     void annotationReadsAreRecordedAsTheReadTheRequestNames() throws IOException {
         String suffix = UUID.randomUUID().toString().substring(0, 8);
         String bucket = "ct-s3-notes-" + suffix;
