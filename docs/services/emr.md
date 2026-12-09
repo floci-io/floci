@@ -701,7 +701,11 @@ holding the driver and its executors, or a command or a script. The cluster itse
   **Pig steps**); on a cluster that does not install it, EMR's `pig-script`, which the image has, says "Pig isn't
   installed.", and the step fails.
 * **Commands and scripts**: they run as the image's `hadoop` user in `/home/hadoop`, with `bash`, Python
-  3, Java, `curl` and the AWS CLI v2, which reaches Floci through `AWS_ENDPOINT_URL`. A
+  3, Java, `curl` and the AWS CLI, which reaches Floci through `AWS_ENDPOINT_URL`. A command, a Hive step's shell
+  commands too, finds Floci's `aws` first on its `PATH`, which runs the next one: an AWS CLI older than 1.29.0 or
+  2.13.0, the first to "Configure the endpoint URL ... via an environment variable", gets that URL as its
+  `--endpoint-url`, ahead of the command's own, which wins, as the `emr-6.x` images' 1.18 does; a newer one, as the
+  `emr-7.x` images' 2.38, runs as it is, so a service's own endpoint still wins there. A
   `script-runner.jar` step's script is fetched from S3 with the AWS CLI and the step's credentials, then
   run with the step's other arguments; a path not in S3 is run as it is, a bare name from `/home/hadoop`
   when a file there has it, one a former step left there included. A step can run `sudo`, as the Release Guide's
@@ -1286,7 +1290,8 @@ holding the driver and its executors, or a command or a script. The cluster itse
   path names the same bucket, and another path is the image's own) and runs with its `Args` in
   `/home/hadoop`, with the credentials of the cluster's `JobFlowRole` instance profile, as a step would.
   "Bootstrap actions execute as the Hadoop user by default", and `sudo` gives them root, but the image
-  has no `sudo`: an action runs as root, with a `sudo` that runs its command as it is, and what it leaves
+  has no `sudo`: an action runs as root, with a `sudo` that runs its command as it is, and the `aws` a step has
+  (see **Commands and scripts**), and what it leaves
   in `/home/hadoop` is the `hadoop` user's. Once every action has succeeded, the container is kept as an
   image named after the cluster, which its steps run in, so that what the actions installed or wrote is
   there for each of them; the image goes once the cluster has ended and its last step is done. An action
