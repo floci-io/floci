@@ -1,0 +1,177 @@
+package io.floci.aws.services.bedrockruntime.backend;
+
+import io.floci.aws.core.common.AwsEventStreamWriter;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ObjectNode;
+
+import java.io.OutputStream;
+import java.util.SortedSet;
+import java.util.TreeSet;
+
+/**
+ * Writes a cli command's events to a ConverseStream response, filling in what a minimal command
+ * leaves out: {@code messageStart}, a {@code contentBlockStop} for every open block, a
+ * {@code messageStop} ({@code tool_use} after a tool-use block, otherwise {@code end_turn}) and a
+ * {@code metadata} event with zero usage. Other fields the command puts in {@code messageStop} and
+ * {@code metadata}, such as {@code additionalModelResponseFields} or {@code trace}, are forwarded;
+ * Floci only fills in usage and measures {@code metrics.latencyMs} itself. Text and reasoning blocks get no
+ * {@code contentBlockStart}, as in Bedrock, where only tool use has a start event.
+ */
+final class CliStreamWriter {
+
+    private final ObjectMapper mapper;
+    private final OutputStream out;
+    private final long startNanos;
+    private final SortedSet<Integer> openBlocks = new TreeSet<>();
+    private boolean started;
+    private boolean sawToolUse;
+    private boolean stopped;
+    private boolean finished;
+
+    CliStreamWriter(ObjectMapper mapper, OutputStream out, long startNanos) {
+        this.mapper = mapper;
+        this.out = out;
+        this.startNanos = startNanos;
+    }
+
+    /** Writes one event. Returns true once the response is complete and later events are ignored. */
+    boolean write(CliProtocol.Event event, int lineNumber) {
+        if (finished) {
+            return true;
+        }
+        ObjectNode body = event.body();
+        switch (event.name()) {
+            case CliProtocol.MESSAGE_START -> ensureStarted();
+            case CliProtocol.CONTENT_BLOCK_START, CliProtocol.CONTENT_BLOCK_DELTA -> {
+                if (stopped) {
+                    throw CliProtocol.contentAfterStop(lineNumber);
+                }
+                sawToolUse |= CliProtocol.CONTENT_BLOCK_START.equals(event.name());
+                ensureStarted();
+                int index = CliProtocol.blockIndex(body, lineNumber);
+                ObjectNode payload = body.deepCopy();
+                payload.put("contentBlockIndex", index);
+                openBlocks.add(index);
+                AwsEventStreamWriter.writeEvent(mapper, out, event.name(), payload);
+            }
+            case CliProtocol.CONTENT_BLOCK_STOP -> {
+                int index = CliProtocol.blockIndex(body, lineNumber);
+                if (openBlocks.remove(index)) {
+                    writeBlockStop(index);
+                }
+            }
+            case CliProtocol.MESSAGE_STOP -> writeMessageStop(body);
+            case CliProtocol.METADATA -> {
+                if (!stopped) {
+                    throw CliProtocol.metadataBeforeStop(lineNumber);
+                }
+                writeMetadata(body);
+            }
+            default -> {
+                // error events are handled by the caller before they reach the writer.
+            }
+        }
+        return finished;
+    }
+
+    /** Completes a response whose command ended without the closing events. */
+    void finish() {
+        if (finished) {
+            return;
+        }
+        writeMessageStop(null);
+        writeMetadata(null);
+    }
+
+    boolean isFinished() {
+        return finished;
+    }
+
+    /** True once a messageStop was written, so the answer itself is complete. */
+    boolean isStopped() {
+        return stopped;
+    }
+
+    void writeException(String exceptionType, String message) {
+        writeException(exceptionType, message, "");
+    }
+
+    /** Writes an exception frame; a non-empty {@code stderr} goes in its own field, outside the message. */
+    void writeException(String exceptionType, String message, String stderr) {
+        ObjectNode payload = mapper.createObjectNode();
+        payload.put("message", message);
+        if (!stderr.isEmpty()) {
+            payload.put("stderr", stderr);
+        }
+        AwsEventStreamWriter.writeException(mapper, out, exceptionType, payload);
+        finished = true;
+    }
+
+    private void ensureStarted() {
+        if (started) {
+            return;
+        }
+        started = true;
+        ObjectNode payload = mapper.createObjectNode();
+        payload.put("role", "assistant");
+        AwsEventStreamWriter.writeEvent(mapper, out, CliProtocol.MESSAGE_START, payload);
+    }
+
+    private void writeBlockStop(int index) {
+        ObjectNode payload = mapper.createObjectNode();
+        payload.put("contentBlockIndex", index);
+        AwsEventStreamWriter.writeEvent(mapper, out, CliProtocol.CONTENT_BLOCK_STOP, payload);
+    }
+
+    /** Writes the command's messageStop, or a filled-in one when {@code supplied} is null. */
+    private void writeMessageStop(ObjectNode supplied) {
+        if (stopped) {
+            return;
+        }
+        ensureStarted();
+        for (Integer index : openBlocks) {
+            writeBlockStop(index);
+        }
+        openBlocks.clear();
+        stopped = true;
+        ObjectNode payload = supplied == null ? mapper.createObjectNode() : supplied.deepCopy();
+        if (!payload.path("stopReason").isString()) {
+            payload.put("stopReason", sawToolUse ? "tool_use" : "end_turn");
+        }
+        AwsEventStreamWriter.writeEvent(mapper, out, CliProtocol.MESSAGE_STOP, payload);
+    }
+
+    /** Writes the command's metadata with usage filled in and Floci's own latency, or a filled-in one. */
+    private void writeMetadata(ObjectNode supplied) {
+        ObjectNode payload = supplied == null ? mapper.createObjectNode() : supplied.deepCopy();
+        payload.set("usage", normalizeUsage(mapper, payload.get("usage")));
+        ObjectNode metrics = payload.get("metrics") instanceof ObjectNode reported ? reported : payload.putObject("metrics");
+        metrics.put("latencyMs", (System.nanoTime() - startNanos) / 1_000_000);
+        AwsEventStreamWriter.writeEvent(mapper, out, CliProtocol.METADATA, payload);
+        finished = true;
+    }
+
+    /** Usage with the three required counters (zero when absent) and the cache counters when given. */
+    static ObjectNode normalizeUsage(ObjectMapper mapper, JsonNode usage) {
+        ObjectNode normalized = mapper.createObjectNode();
+        long input = counter(usage, "inputTokens");
+        long output = counter(usage, "outputTokens");
+        normalized.put("inputTokens", input);
+        normalized.put("outputTokens", output);
+        JsonNode total = usage == null ? null : usage.get("totalTokens");
+        normalized.put("totalTokens", total != null && total.canConvertToLong() ? total.longValue() : input + output);
+        for (String cacheField : new String[] {"cacheReadInputTokens", "cacheWriteInputTokens"}) {
+            JsonNode value = usage == null ? null : usage.get(cacheField);
+            if (value != null && value.isIntegralNumber() && value.canConvertToLong()) {
+                normalized.put(cacheField, value.longValue());
+            }
+        }
+        return normalized;
+    }
+
+    private static long counter(JsonNode usage, String field) {
+        JsonNode value = usage == null ? null : usage.get(field);
+        return value != null && value.isIntegralNumber() && value.canConvertToLong() ? value.longValue() : 0L;
+    }
+}

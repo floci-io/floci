@@ -3459,13 +3459,43 @@ public interface EmulatorConfig {
 
         /**
          * Converse/InvokeModel backend: "stub" (default, hardcoded response, no
-         * external calls) or "proxy" (forwards Converse to an OpenAI-compatible
-         * /chat/completions endpoint; see {@link BedrockProxyConfig}).
+         * external calls), "proxy" (forwards Converse to an OpenAI-compatible
+         * /chat/completions endpoint; see {@link BedrockProxyConfig}) or "cli"
+         * (runs a configured local command per Converse request; see
+         * {@link BedrockCliConfig}).
          */
         @WithDefault("stub")
         String backend();
 
         BedrockProxyConfig proxy();
+
+        BedrockCliConfig cli();
+    }
+
+    interface BedrockCliConfig {
+        /**
+         * Executable run once per Converse request when backend=cli: an absolute path, or a
+         * name found on Floci's PATH. Run directly, never through a shell. Required when
+         * backend=cli.
+         */
+        Optional<String> command();
+
+        /** Arguments passed to the command, in order. */
+        Optional<List<String>> args();
+
+        /**
+         * How long one request may run, from starting the command to its last event, before
+         * Floci stops the command and fails the request with ModelTimeoutException.
+         */
+        @WithDefault("300")
+        int requestTimeoutSeconds();
+
+        /**
+         * How many commands may run at once. Further requests wait in arrival order, and the wait
+         * counts toward request-timeout-seconds.
+         */
+        @WithDefault("4")
+        int maxConcurrency();
     }
 
     interface BedrockProxyConfig {

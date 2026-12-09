@@ -1059,6 +1059,11 @@ floci:
         # api-key: sk-...
         # default-model: llama3
         # model-mapping: "anthropic.claude-3-sonnet-20240229-v1:0=claude-3-sonnet"
+      cli:
+        request-timeout-seconds: 300
+        max-concurrency: 4     # commands running at once; more requests wait in order
+        # command: /usr/local/bin/my-bedrock-command
+        # args: ["--flag", "value"]
     eks:
       enabled: true
       mock: false

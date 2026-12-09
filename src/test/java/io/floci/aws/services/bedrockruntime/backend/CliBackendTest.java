@@ -1,0 +1,1072 @@
+package io.floci.aws.services.bedrockruntime.backend;
+
+import io.floci.aws.config.EmulatorConfig;
+import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JacksonConfig;
+import io.floci.aws.testing.ParallelLocks;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.condition.DisabledOnOs;
+import org.junit.jupiter.api.condition.OS;
+import org.junit.jupiter.api.io.TempDir;
+import org.junit.jupiter.api.parallel.ResourceAccessMode;
+import org.junit.jupiter.api.parallel.ResourceLock;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ObjectNode;
+
+import java.io.ByteArrayOutputStream;
+import java.io.File;
+import java.io.IOException;
+import java.io.OutputStream;
+import java.io.UncheckedIOException;
+import java.nio.ByteBuffer;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.time.Duration;
+import java.util.ArrayList;
+import java.util.Comparator;
+import java.util.List;
+import java.util.Map;
+import java.util.Optional;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutionException;
+import java.util.concurrent.Executor;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicLong;
+import java.util.function.BooleanSupplier;
+import java.util.function.Consumer;
+import java.util.function.Supplier;
+import java.util.stream.Stream;
+
+import static io.floci.aws.testing.ProcessAssertions.assertProcessGone;
+import static io.floci.aws.testing.ProcessAssertions.awaitPid;
+import static org.awaitility.Awaitility.await;
+import static org.hamcrest.MatcherAssert.assertThat;
+import static org.hamcrest.Matchers.contains;
+import static org.hamcrest.Matchers.containsString;
+import static org.hamcrest.Matchers.lessThan;
+import static org.hamcrest.Matchers.not;
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertInstanceOf;
+import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.when;
+
+/**
+ * Runs the cli backend against small {@code /bin/sh} scripts standing in for the configured command.
+ */
+@DisabledOnOs(OS.WINDOWS)
+@ResourceLock(value = ParallelLocks.PORTS, mode = ResourceAccessMode.READ)
+class CliBackendTest {
+
+    private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
+    private static final String MODEL_ID = "test.model-v1";
+    /** The deadline of a request a test times out by moving the clock past it, not by waiting. */
+    private static final Duration DEADLINE = Duration.ofSeconds(30);
+    /** Past the deadline plus the watchdog's grace period, so the watchdog stops the command too. */
+    private static final Duration PAST_WATCHDOG = DEADLINE.plusSeconds(3);
+
+    @TempDir
+    Path dir;
+
+    /** How far this test has moved the backends' clock past the wall clock. */
+    private final AtomicLong clockOffset = new AtomicLong();
+
+    @Test
+    void converse_returnsTheCommandsTextAndUsage() throws IOException {
+        CliBackend backend = backend("""
+                cat > /dev/null
+                echo '{"messageStart":{"role":"assistant"}}'
+                echo '{"contentBlockDelta":{"contentBlockIndex":0,"delta":{"text":"Hel"}}}'
+                echo '{"contentBlockDelta":{"contentBlockIndex":0,"delta":{"text":"lo"}}}'
+                echo '{"contentBlockStop":{"contentBlockIndex":0}}'
+                echo '{"messageStop":{"stopReason":"end_turn"}}'
+                echo '{"metadata":{"usage":{"inputTokens":12,"outputTokens":2,"totalTokens":14},"metrics":{"latencyMs":99999}}}'
+                """);
+
+        ObjectNode response = backend.converse(MODEL_ID, request());
+
+        assertEquals("Hello", response.path("output").path("message").path("content").path(0).path("text").stringValue());
+        assertEquals("end_turn", response.path("stopReason").stringValue());
+        assertEquals(14, response.path("usage").path("totalTokens").intValue());
+        assertThat(response.path("metrics").path("latencyMs").longValue(), lessThan(99999L));
+    }
+
+    @Test
+    void converse_writesTheProtocolRequestToStdin() throws IOException {
+        Path captured = dir.resolve("stdin.json");
+        CliBackend backend = backend("cat > '" + captured + "'\n"
+                + "echo '{\"contentBlockDelta\":{\"delta\":{\"text\":\"ok\"}}}'\n");
+
+        backend.converse(MODEL_ID, request());
+
+        JsonNode stdin = MAPPER.readTree(Files.readString(captured));
+        assertEquals(1, stdin.path("protocolVersion").intValue());
+        assertEquals("Converse", stdin.path("operation").stringValue());
+        assertEquals(MODEL_ID, stdin.path("modelId").stringValue());
+        assertFalse(stdin.path("requestId").stringValue().isBlank());
+        assertEquals(request(), stdin.path("request"));
+    }
+
+    @Test
+    void converse_fillsStopReasonAndUsageForAMinimalCommand() throws IOException {
+        CliBackend backend = backend("echo '{\"contentBlockDelta\":{\"delta\":{\"text\":\"hi\"}}}'\n");
+
+        ObjectNode response = backend.converse(MODEL_ID, request());
+
+        assertEquals("hi", response.path("output").path("message").path("content").path(0).path("text").stringValue());
+        assertEquals("end_turn", response.path("stopReason").stringValue());
+        assertEquals(0, response.path("usage").path("inputTokens").intValue());
+        assertEquals(0, response.path("usage").path("totalTokens").intValue());
+    }
+
+    @Test
+    void converse_joinsToolInputFragmentsIntoAnObject() throws IOException {
+        CliBackend backend = backend("""
+                echo '{"contentBlockStart":{"contentBlockIndex":0,"start":{"toolUse":{"toolUseId":"t-1","name":"get_weather"}}}}'
+                echo '{"contentBlockDelta":{"contentBlockIndex":0,"delta":{"toolUse":{"input":"{\\"city\\":"}}}}'
+                echo '{"contentBlockDelta":{"contentBlockIndex":0,"delta":{"toolUse":{"input":"\\"Taipei\\"}"}}}}'
+                echo '{"messageStop":{"stopReason":"tool_use"}}'
+                """);
+
+        ObjectNode response = backend.converse(MODEL_ID, request());
+
+        JsonNode toolUse = response.path("output").path("message").path("content").path(0).path("toolUse");
+        assertEquals("t-1", toolUse.path("toolUseId").stringValue());
+        assertEquals("get_weather", toolUse.path("name").stringValue());
+        assertEquals("Taipei", toolUse.path("input").path("city").stringValue());
+        assertEquals("tool_use", response.path("stopReason").stringValue());
+    }
+
+    @Test
+    void converse_rejectsToolInputThatIsNotAnObject() throws IOException {
+        CliBackend backend = backend("""
+                echo '{"contentBlockStart":{"start":{"toolUse":{"toolUseId":"t-1","name":"f"}}}}'
+                echo '{"contentBlockDelta":{"delta":{"toolUse":{"input":"[1,2]"}}}}'
+                echo '{"messageStop":{"stopReason":"tool_use"}}'
+                """);
+
+        AwsException error = assertThrows(AwsException.class, () -> backend.converse(MODEL_ID, request()));
+
+        assertEquals(424, error.getHttpStatus());
+        assertEquals("ModelErrorException", error.getErrorCode());
+    }
+
+    @Test
+    void converse_buildsReasoningContent() throws IOException {
+        CliBackend backend = backend("""
+                echo '{"contentBlockDelta":{"contentBlockIndex":0,"delta":{"reasoningContent":{"text":"think"}}}}'
+                echo '{"contentBlockDelta":{"contentBlockIndex":0,"delta":{"reasoningContent":{"signature":"sig"}}}}'
+                echo '{"contentBlockDelta":{"contentBlockIndex":1,"delta":{"text":"answer"}}}'
+                echo '{"messageStop":{"stopReason":"end_turn"}}'
+                """);
+
+        ObjectNode response = backend.converse(MODEL_ID, request());
+
+        JsonNode content = response.path("output").path("message").path("content");
+        assertEquals("think", content.path(0).path("reasoningContent").path("reasoningText").path("text").stringValue());
+        assertEquals("sig", content.path(0).path("reasoningContent").path("reasoningText").path("signature").stringValue());
+        assertEquals("answer", content.path(1).path("text").stringValue());
+    }
+
+    @Test
+    void converse_rejectsAnUnknownStopReason() throws IOException {
+        CliBackend backend = backend("""
+                echo '{"contentBlockDelta":{"delta":{"text":"hi"}}}'
+                echo '{"messageStop":{"stopReason":"done"}}'
+                """);
+
+        AwsException error = assertThrows(AwsException.class, () -> backend.converse(MODEL_ID, request()));
+
+        assertEquals(424, error.getHttpStatus());
+        assertThat(error.getMessage(), containsString("stopReason"));
+    }
+
+    @ParameterizedTest
+    @CsvSource({
+        "validation, ValidationException, 400",
+        "accessDenied, AccessDeniedException, 403",
+        "throttling, ThrottlingException, 429",
+        "timeout, ModelTimeoutException, 408",
+        "unavailable, ServiceUnavailableException, 503",
+        "modelError, ModelErrorException, 424",
+        "internal, InternalServerException, 500",
+        "somethingElse, ModelErrorException, 424"
+    })
+    void converse_mapsAnErrorEventToTheMatchingHttpError(String kind, String errorCode, int status) throws IOException {
+        CliBackend backend = backend("echo '{\"error\":{\"kind\":\"" + kind + "\",\"message\":\"boom\"}}'\n");
+
+        AwsException error = assertThrows(AwsException.class, () -> backend.converse(MODEL_ID, request()));
+
+        assertEquals(errorCode, error.getErrorCode());
+        assertEquals(status, error.getHttpStatus());
+        assertEquals("boom", error.getMessage());
+    }
+
+    @Test
+    void converse_reportsTheLineThatIsNotJson() throws IOException {
+        CliBackend backend = backend("""
+                echo '{"contentBlockDelta":{"delta":{"text":"hi"}}}'
+                echo 'not json'
+                """);
+
+        AwsException error = assertThrows(AwsException.class, () -> backend.converse(MODEL_ID, request()));
+
+        assertEquals(424, error.getHttpStatus());
+        assertThat(error.getMessage(), containsString("line 2"));
+    }
+
+    @Test
+    void converse_failsWithTheStderrTailWhenTheCommandExitsNonZero() throws IOException {
+        CliBackend backend = backend("""
+                echo 'login expired' >&2
+                exit 3
+                """);
+
+        AwsException error = assertThrows(AwsException.class, () -> backend.converse(MODEL_ID, request()));
+
+        assertEquals(424, error.getHttpStatus());
+        assertThat(error.getMessage(), containsString("code 3"));
+        assertThat(error.getMessage(), not(containsString("login expired")));
+        assertEquals("login expired", error.getExtendedData().get("stderr"));
+    }
+
+    @Test
+    void converse_failsWhenTheCommandExitsNonZeroAfterMessageStop() throws IOException {
+        CliBackend backend = backend("""
+                echo '{"contentBlockDelta":{"delta":{"text":"partial"}}}'
+                echo '{"messageStop":{"stopReason":"end_turn"}}'
+                exit 1
+                """);
+
+        AwsException error = assertThrows(AwsException.class, () -> backend.converse(MODEL_ID, request()));
+
+        assertEquals(424, error.getHttpStatus());
+        assertThat(error.getMessage(), containsString("code 1"));
+    }
+
+    @Test
+    void converse_joinsSignatureAndRedactedContentFragments() throws IOException {
+        CliBackend backend = backend("""
+                echo '{"contentBlockDelta":{"contentBlockIndex":0,"delta":{"reasoningContent":{"text":"think"}}}}'
+                echo '{"contentBlockDelta":{"contentBlockIndex":0,"delta":{"reasoningContent":{"signature":"sig-"}}}}'
+                echo '{"contentBlockDelta":{"contentBlockIndex":0,"delta":{"reasoningContent":{"signature":"part2"}}}}'
+                echo '{"contentBlockDelta":{"contentBlockIndex":1,"delta":{"reasoningContent":{"redactedContent":"YQ=="}}}}'
+                echo '{"contentBlockDelta":{"contentBlockIndex":1,"delta":{"reasoningContent":{"redactedContent":"Yg=="}}}}'
+                echo '{"messageStop":{"stopReason":"end_turn"}}'
+                """);
+
+        ObjectNode response = backend.converse(MODEL_ID, request());
+
+        JsonNode content = response.path("output").path("message").path("content");
+        assertEquals("sig-part2",
+                content.path(0).path("reasoningContent").path("reasoningText").path("signature").stringValue());
+        assertEquals("YWI=", content.path(1).path("reasoningContent").path("redactedContent").stringValue());
+    }
+
+    @Test
+    void converse_rejectsRedactedContentThatIsNotBase64() throws IOException {
+        CliBackend backend = backend("""
+                echo '{"contentBlockDelta":{"delta":{"reasoningContent":{"redactedContent":"not base64!"}}}}'
+                """);
+
+        AwsException error = assertThrows(AwsException.class, () -> backend.converse(MODEL_ID, request()));
+
+        assertEquals(424, error.getHttpStatus());
+        assertThat(error.getMessage(), containsString("not base64"));
+    }
+
+    @Test
+    void converse_givesTheWholeTreeTheGracePeriodToStop() throws Exception {
+        // On SIGTERM the child writes a marker, then cleans up and exits only once the test has seen
+        // the marker, so it is still running after the signal. Its stdio is detached because some
+        // shells skip the trap when a SIGTERM arrives while their output is a pipe.
+        Path pidFile = dir.resolve("child.pid");
+        Path marker = dir.resolve("child.term");
+        Path cleanedFile = dir.resolve("cleaned.txt");
+        CliBackend backend = backend("sh -c 'trap \"echo term > " + marker + "; "
+                + "while [ ! -e " + marker + ".go ]; do sleep 0.05; done; echo cleaned > " + cleanedFile + "; exit 0\" TERM; "
+                + "echo $$ > " + pidFile + "; while :; do sleep 0.1; done' </dev/null >/dev/null 2>&1 &\nwait\n",
+                DEADLINE, () -> false);
+        CompletableFuture<ObjectNode> call = converseAsync(backend);
+        awaitPid(pidFile);
+
+        advanceClock(DEADLINE);
+        await("SIGTERM handled").atMost(Duration.ofSeconds(10)).until(() -> Files.exists(marker));
+        Files.writeString(Path.of(marker + ".go"), "go");
+
+        failure(call);
+        assertProcessGone(pidFile);
+        assertTrue(Files.exists(cleanedFile), "the child was killed before its SIGTERM cleanup finished");
+    }
+
+    @Test
+    void converse_failsWhenTheCommandPrintsNothing() throws IOException {
+        CliBackend backend = backend("exit 0\n");
+
+        AwsException error = assertThrows(AwsException.class, () -> backend.converse(MODEL_ID, request()));
+
+        assertEquals(424, error.getHttpStatus());
+    }
+
+    @Test
+    void converse_timesOutAndStopsTheProcessTree() throws Exception {
+        Path pidFile = dir.resolve("child.pid");
+        CliBackend backend = backend("sleep 60 &\necho $! > '" + pidFile + "'\nwait\n", DEADLINE, () -> false);
+        CompletableFuture<ObjectNode> call = converseAsync(backend);
+        awaitPid(pidFile);
+
+        advanceClock(DEADLINE);
+        AwsException error = failure(call);
+
+        assertEquals("ModelTimeoutException", error.getErrorCode());
+        assertEquals(408, error.getHttpStatus());
+        assertProcessGone(pidFile);
+    }
+
+    @Test
+    void converse_doesNotWaitForAChildThatKeepsStdoutOpen() throws Exception {
+        Path pidFile = dir.resolve("child.pid");
+        CliBackend backend = backend("sleep 60 &\necho $! > '" + pidFile + "'\n" + """
+                echo '{"contentBlockDelta":{"delta":{"text":"hi"}}}'
+                echo '{"messageStop":{"stopReason":"end_turn"}}'
+                echo '{"metadata":{"usage":{"inputTokens":1,"outputTokens":1,"totalTokens":2}}}'
+                wait
+                """);
+
+        long start = System.nanoTime();
+        ObjectNode response = backend.converse(MODEL_ID, request());
+        long elapsedMillis = (System.nanoTime() - start) / 1_000_000;
+
+        assertEquals("hi", response.path("output").path("message").path("content").path(0).path("text").stringValue());
+        assertThat(elapsedMillis, lessThan(8_000L));
+        assertProcessGone(pidFile);
+    }
+
+    @Test
+    void converse_stopsAChildLeftBehindWhenTheCommandExits() throws Exception {
+        // The command exits only once Floci has recorded its child, so the child is known to be
+        // Floci's to stop even though it is reparented when the command exits.
+        Path pidFile = dir.resolve("child.pid");
+        Path go = dir.resolve("child.go");
+        CliBackend backend = backend("sleep 60 &\necho $! > '" + pidFile + "'\n"
+                + "while [ ! -e '" + go + "' ]; do sleep 0.05; done\n" + """
+                echo '{"contentBlockDelta":{"delta":{"text":"hi"}}}'
+                echo '{"messageStop":{"stopReason":"end_turn"}}'
+                echo '{"metadata":{"usage":{"inputTokens":1,"outputTokens":1,"totalTokens":2}}}'
+                exit 0
+                """);
+        CompletableFuture<ObjectNode> call = converseAsync(backend);
+        awaitPid(pidFile);
+
+        await("the child recorded").atMost(Duration.ofSeconds(10)).until(() -> backend.recordedDescendants() >= 1);
+        Files.writeString(go, "go");
+
+        call.get(30, TimeUnit.SECONDS);
+        assertProcessGone(pidFile);
+    }
+
+    @Test
+    void converse_timesOutWhenTheCommandNeverReadsALargeRequest() throws Exception {
+        Path pidFile = dir.resolve("command.pid");
+        CliBackend backend = backend("echo $$ > '" + pidFile + "'\nsleep 60\n", DEADLINE, () -> false);
+        ObjectNode request = request();
+        request.withArray("messages").addObject().put("role", "user").putArray("content").addObject()
+                .put("text", "x".repeat(2 * 1024 * 1024));
+        CompletableFuture<ObjectNode> call = converseAsync(backend, request);
+        awaitPid(pidFile);
+
+        long start = System.nanoTime();
+        advanceClock(DEADLINE);
+        AwsException error = failure(call);
+
+        assertEquals(408, error.getHttpStatus());
+        assertThat((System.nanoTime() - start) / 1_000_000, lessThan(10_000L));
+    }
+
+    @Test
+    void converse_rejectsMetadataBeforeMessageStop() throws IOException {
+        CliBackend backend = backend("""
+                echo '{"contentBlockDelta":{"delta":{"text":"hi"}}}'
+                echo '{"metadata":{"usage":{"inputTokens":1,"outputTokens":1,"totalTokens":2}}}'
+                echo '{"messageStop":{"stopReason":"end_turn"}}'
+                """);
+
+        AwsException error = assertThrows(AwsException.class, () -> backend.converse(MODEL_ID, request()));
+
+        assertEquals(424, error.getHttpStatus());
+        assertThat(error.getMessage(), containsString("metadata must follow messageStop"));
+    }
+
+    @Test
+    void converseStream_stopsTheCommandAtTheDeadlineWhenTheResponseIsNeverWritten() throws Exception {
+        Path pidFile = dir.resolve("child.pid");
+        CliBackend backend = backend("echo '{\"contentBlockDelta\":{\"delta\":{\"text\":\"hi\"}}}'\n"
+                + "sleep 60 &\necho $! > '" + pidFile + "'\nwait\n", DEADLINE, () -> false);
+
+        backend.converseStream(MODEL_ID, request());
+        awaitPid(pidFile);
+
+        advanceClock(PAST_WATCHDOG);
+        assertProcessGone(pidFile);
+    }
+
+    @Test
+    void commandLine_resolvesARelativePathAgainstFlocisWorkingDirectory() {
+        EmulatorConfig.BedrockCliConfig cli = mock(EmulatorConfig.BedrockCliConfig.class);
+        when(cli.command()).thenReturn(Optional.of("./bin/command"));
+        when(cli.args()).thenReturn(Optional.of(List.of("--flag")));
+
+        List<String> line = CliBackend.commandLine(cli);
+
+        assertEquals(List.of(Path.of("./bin/command").toAbsolutePath().toString(), "--flag"), line);
+    }
+
+    @Test
+    void converse_stopsTheCommandWhenTheCallerDisconnects() throws Exception {
+        Path pidFile = dir.resolve("child.pid");
+        AtomicBoolean disconnected = new AtomicBoolean();
+        CliBackend backend = backend("sleep 60 &\necho $! > '" + pidFile + "'\nwait\n",
+                Duration.ofSeconds(60), disconnected::get);
+        Thread.ofVirtual().start(() -> {
+            try {
+                awaitPid(pidFile);
+            } catch (IOException e) {
+                throw new UncheckedIOException(e);
+            } finally {
+                // Disconnect even if the pid never shows up, so the request below cannot hang.
+                disconnected.set(true);
+            }
+        });
+
+        assertThrows(AwsException.class, () -> backend.converse(MODEL_ID, request()));
+
+        assertProcessGone(pidFile);
+    }
+
+    @Test
+    void converse_passesOnlyTheAllowlistedEnvironment() throws IOException {
+        Path envFile = dir.resolve("env.txt");
+        CliBackend backend = backend("env > '" + envFile + "'\n"
+                + "echo '{\"contentBlockDelta\":{\"delta\":{\"text\":\"ok\"}}}'\n");
+
+        backend.converse(MODEL_ID, request());
+
+        String env = Files.readString(envFile);
+        assertThat(env, containsString("PATH="));
+        if (System.getenv("HOME") != null) {
+            assertThat(env, containsString("HOME="));
+        }
+        assertFalse(env.contains("FLOCI_"), env);
+        assertFalse(env.contains("AWS_"), env);
+    }
+
+    @Test
+    void allowedEnvironment_dropsCredentialsAndFlociSettings() {
+        Map<String, String> allowed = CliProcess.allowedEnvironment(Map.of(
+                "PATH", "/usr/bin", "HOME", "/home/dev", "LC_ALL", "C",
+                "AWS_ACCESS_KEY_ID", "key", "AWS_SECRET_ACCESS_KEY", "secret",
+                "FLOCI_SERVICES_BEDROCK_RUNTIME_BACKEND", "cli", "ANTHROPIC_API_KEY", "api-key"));
+
+        assertEquals(Map.of("PATH", "/usr/bin", "HOME", "/home/dev", "LC_ALL", "C"), allowed);
+    }
+
+    @Test
+    void invokeModel_isNotSupported() throws IOException {
+        CliBackend backend = backend("exit 0\n");
+
+        AwsException error = assertThrows(AwsException.class, () -> backend.invokeModel(MODEL_ID, new byte[0]));
+
+        assertEquals(400, error.getHttpStatus());
+    }
+
+    @Test
+    void converseStream_writesTheEventsInOrderAndFillsTheClosingEvents() throws IOException {
+        CliBackend backend = backend("""
+                echo '{"contentBlockDelta":{"delta":{"text":"Hel"}}}'
+                echo '{"contentBlockDelta":{"delta":{"text":"lo"}}}'
+                """);
+
+        List<Frame> frames = stream(backend);
+
+        assertThat(frames.stream().map(Frame::type).toList(), contains("messageStart", "contentBlockDelta",
+                "contentBlockDelta", "contentBlockStop", "messageStop", "metadata"));
+        assertEquals(0, frames.get(1).payload().path("contentBlockIndex").intValue());
+        assertEquals("end_turn", frames.get(4).payload().path("stopReason").stringValue());
+        assertEquals(0, frames.get(5).payload().path("usage").path("totalTokens").intValue());
+    }
+
+    @Test
+    void converseStream_doesNotAddAStartEventForATextBlock() throws IOException {
+        CliBackend backend = backend("echo '{\"contentBlockDelta\":{\"delta\":{\"text\":\"hi\"}}}'\n");
+
+        List<Frame> frames = stream(backend);
+
+        assertFalse(frames.stream().anyMatch(frame -> frame.type().equals("contentBlockStart")));
+    }
+
+    @Test
+    void converseStream_forwardsToolUseStartAndInputFragments() throws IOException {
+        CliBackend backend = backend("""
+                echo '{"contentBlockStart":{"contentBlockIndex":0,"start":{"toolUse":{"toolUseId":"t-1","name":"f"}}}}'
+                echo '{"contentBlockDelta":{"contentBlockIndex":0,"delta":{"toolUse":{"input":"{\\"a\\":"}}}}'
+                echo '{"contentBlockDelta":{"contentBlockIndex":0,"delta":{"toolUse":{"input":"1}"}}}}'
+                echo '{"contentBlockStop":{"contentBlockIndex":0}}'
+                echo '{"messageStop":{"stopReason":"tool_use"}}'
+                """);
+
+        List<Frame> frames = stream(backend);
+
+        assertThat(frames.stream().map(Frame::type).toList(), contains("messageStart", "contentBlockStart",
+                "contentBlockDelta", "contentBlockDelta", "contentBlockStop", "messageStop", "metadata"));
+        assertEquals("t-1", frames.get(1).payload().path("start").path("toolUse").path("toolUseId").stringValue());
+        assertEquals("{\"a\":", frames.get(2).payload().path("delta").path("toolUse").path("input").stringValue());
+        assertEquals("tool_use", frames.get(5).payload().path("stopReason").stringValue());
+    }
+
+    @Test
+    void converseStream_sendsTheFirstDeltaBeforeTheCommandFinishes() throws IOException {
+        // The command prints its second delta only once the caller has received the first, so the
+        // stream finishes only if Floci flushes each delta as it arrives.
+        Path go = dir.resolve("second.go");
+        CliBackend backend = backend("echo '{\"contentBlockDelta\":{\"delta\":{\"text\":\"first\"}}}'\n"
+                + "while [ ! -e '" + go + "' ]; do sleep 0.05; done\n"
+                + "echo '{\"contentBlockDelta\":{\"delta\":{\"text\":\"second\"}}}'\n",
+                Duration.ofSeconds(10), () -> false);
+        ReleasingOutputStream out = new ReleasingOutputStream(go);
+
+        backend.converseStream(MODEL_ID, request()).accept(out);
+
+        List<Frame> frames = decode(out.bytes.toByteArray());
+        assertTrue(out.released, "no contentBlockDelta frame was flushed before the command finished");
+        assertEquals("metadata", frames.get(frames.size() - 1).type());
+        assertEquals("second", frames.stream().filter(frame -> "contentBlockDelta".equals(frame.type()))
+                .reduce((first, second) -> second).orElseThrow().payload().path("delta").path("text").stringValue());
+    }
+
+    @Test
+    void converseStream_returnsAnHttpErrorForAnErrorBeforeTheFirstContent() throws IOException {
+        CliBackend backend = backend("echo '{\"error\":{\"kind\":\"throttling\",\"message\":\"limit\"}}'\n");
+
+        AwsException error = assertThrows(AwsException.class, () -> backend.converseStream(MODEL_ID, request()));
+
+        assertEquals(429, error.getHttpStatus());
+        assertEquals("ThrottlingException", error.getErrorCode());
+    }
+
+    @Test
+    void converseStream_sendsAStreamExceptionForAnErrorAfterTheFirstContent() throws IOException {
+        CliBackend backend = backend("""
+                echo '{"contentBlockDelta":{"delta":{"text":"partial"}}}'
+                echo '{"error":{"kind":"throttling","message":"limit"}}'
+                """);
+
+        List<Frame> frames = stream(backend);
+
+        Frame last = frames.get(frames.size() - 1);
+        assertEquals("exception", last.messageType());
+        assertEquals("throttlingException", last.type());
+        assertEquals("limit", last.payload().path("message").stringValue());
+    }
+
+    @Test
+    void converseStream_sendsAStreamExceptionWhenTheCommandDiesMidStream() throws IOException {
+        CliBackend backend = backend("""
+                echo '{"contentBlockDelta":{"delta":{"text":"partial"}}}'
+                echo 'crashed' >&2
+                exit 1
+                """);
+
+        List<Frame> frames = stream(backend);
+
+        Frame last = frames.get(frames.size() - 1);
+        assertEquals("modelStreamErrorException", last.type());
+        assertThat(last.payload().path("message").stringValue(), not(containsString("crashed")));
+        assertEquals("crashed", last.payload().path("stderr").stringValue());
+    }
+
+    @Test
+    void converseStream_sendsAStreamExceptionWhenTheCommandExitsNonZeroAfterMessageStop() throws IOException {
+        CliBackend backend = backend("""
+                echo '{"contentBlockDelta":{"delta":{"text":"partial"}}}'
+                echo '{"messageStop":{"stopReason":"end_turn"}}'
+                exit 1
+                """);
+
+        List<Frame> frames = stream(backend);
+
+        Frame last = frames.get(frames.size() - 1);
+        assertEquals("exception", last.messageType());
+        assertEquals("modelStreamErrorException", last.type());
+    }
+
+    @Test
+    void watchdog_releasesTheStdoutReaderWhenNobodyReadsAFullQueue() throws Exception {
+        Path pidFile = dir.resolve("child.pid");
+        Path command = dir.resolve("flood.sh");
+        Files.writeString(command, "#!/bin/sh\nsleep 60 &\necho $! > '" + pidFile + "'\n"
+                + "i=0\nwhile [ $i -lt 5000 ]; do\n"
+                + "  echo '{\"contentBlockDelta\":{\"delta\":{\"text\":\"x\"}}}'\n  i=$((i+1))\ndone\nwait\n");
+        assertTrue(command.toFile().setExecutable(true));
+
+        CountDownLatch finished = new CountDownLatch(1);
+        CliProcess process = CliProcess.start(List.of(command.toString()), new byte[0],
+                nanoTime() + DEADLINE.toNanos(), this::nanoTime, () -> false, finished::countDown);
+
+        awaitPid(pidFile);
+        advanceClock(PAST_WATCHDOG);
+        assertTrue(process.awaitStdoutReader(Duration.ofSeconds(10)), "the stdout reader is still blocked");
+        assertProcessGone(pidFile);
+        assertTrue(finished.await(10, TimeUnit.SECONDS), "the run never reported that it finished");
+    }
+
+    @Test
+    void converse_queuesRequestsBeyondMaxConcurrencyInOrder() throws Exception {
+        CliBackend backend = backend(waitForGoScript(), Duration.ofSeconds(30), () -> () -> false, 2);
+        List<CompletableFuture<ObjectNode>> calls = new ArrayList<>();
+        for (int i = 0; i < 3; i++) {
+            calls.add(converseAsync(backend));
+            awaitStarted(Math.min(i + 1, 2));
+        }
+
+        await().atMost(Duration.ofSeconds(10)).until(() -> backend.queuedRequests() == 1);
+        assertEquals(2, started().size(), "a third command started past the limit");
+        assertEquals(2, backend.runningCommands());
+
+        Path first = started().get(0);
+        long firstPid = Long.parseLong(Files.readString(first).trim());
+        Files.writeString(Path.of(first + ".go"), "go");
+        awaitStarted(3);
+        assertFalse(ProcessHandle.of(firstPid).map(ProcessHandle::isAlive).orElse(false),
+                "the third command started while the first one was still running");
+        assertTrue(ProcessHandle.of(Long.parseLong(Files.readString(started().get(1)).trim()))
+                .map(ProcessHandle::isAlive).orElse(false), "the second command should still be waiting");
+
+        for (Path marker : started()) {
+            Files.writeString(Path.of(marker + ".go"), "go");
+        }
+        for (CompletableFuture<ObjectNode> call : calls) {
+            assertEquals("ok", call.get(30, TimeUnit.SECONDS).path("output").path("message").path("content")
+                    .path(0).path("text").stringValue());
+        }
+        awaitNoRunningCommands(backend);
+    }
+
+    @Test
+    void converse_timesOutInTheQueueAndKeepsTheSlotUntilAStoppedCommandExits() throws Exception {
+        // Both deadlines pass at once. The running command ignores SIGTERM, so its slot stays taken
+        // through the grace periods Floci gives it to stop, and the queued request times out meanwhile.
+        CliBackend backend = backend("trap '' TERM\n" + waitForGoScript(), DEADLINE, () -> () -> false, 1);
+        CompletableFuture<ObjectNode> running = converseAsync(backend);
+        awaitStarted(1);
+        long runningPid = Long.parseLong(Files.readString(started().get(0)).trim());
+        CompletableFuture<ObjectNode> waiting = converseAsync(backend);
+        await().atMost(Duration.ofSeconds(10)).until(() -> backend.queuedRequests() == 1);
+
+        advanceClock(DEADLINE);
+        AwsException queued = failure(waiting);
+
+        assertEquals(408, queued.getHttpStatus());
+        assertThat(queued.getMessage(), containsString("waiting"));
+        assertTrue(ProcessHandle.of(runningPid).map(ProcessHandle::isAlive).orElse(false),
+                "the stopped command exited before the queued request timed out; the test proves nothing");
+        assertEquals(1, started().size(), "the queued request started a command");
+        assertThrows(Exception.class, () -> running.get(30, TimeUnit.SECONDS));
+        awaitNoRunningCommands(backend);
+        assertFalse(ProcessHandle.of(runningPid).map(ProcessHandle::isAlive).orElse(false));
+    }
+
+    @Test
+    void converse_leavesTheQueueWithoutStartingACommandWhenTheCallerDisconnects() throws Exception {
+        AtomicBoolean queuedCallerLeft = new AtomicBoolean();
+        CliBackend backend = backend(waitForGoScript(), Duration.ofSeconds(30),
+                () -> "queued".equals(Thread.currentThread().getName()) ? queuedCallerLeft::get : () -> false, 1);
+        CompletableFuture<ObjectNode> running = converseAsync(backend);
+        awaitStarted(1);
+        CompletableFuture<AwsException> queued = new CompletableFuture<>();
+        Thread.ofVirtual().name("queued").start(() -> {
+            try {
+                backend.converse(MODEL_ID, request());
+                queued.complete(null);
+            } catch (AwsException e) {
+                queued.complete(e);
+            }
+        });
+
+        await().atMost(Duration.ofSeconds(10)).until(() -> backend.queuedRequests() == 1);
+        queuedCallerLeft.set(true);
+        AwsException error = queued.get(10, TimeUnit.SECONDS);
+
+        assertEquals(424, error.getHttpStatus());
+        assertEquals(1, started().size(), "the request that left the queue started a command");
+        Files.writeString(Path.of(started().get(0) + ".go"), "go");
+        running.get(30, TimeUnit.SECONDS);
+        // The queue is not stuck behind the request that left: the next one runs.
+        CompletableFuture<ObjectNode> next = converseAsync(backend);
+        awaitStarted(2);
+        Files.writeString(Path.of(started().get(1) + ".go"), "go");
+        next.get(30, TimeUnit.SECONDS);
+    }
+
+    @Test
+    void converseStream_sendsAStreamExceptionOnTimeoutAfterTheFirstContent() throws Exception {
+        Path pidFile = dir.resolve("child.pid");
+        CliBackend backend = backend("echo '{\"contentBlockDelta\":{\"delta\":{\"text\":\"partial\"}}}'\n"
+                + "sleep 60 &\necho $! > '" + pidFile + "'\nwait\n", DEADLINE, () -> false);
+        CompletableFuture<List<Frame>> call = CompletableFuture.supplyAsync(() -> stream(backend), virtualThreads());
+        awaitPid(pidFile);
+
+        advanceClock(DEADLINE);
+        List<Frame> frames = call.get(30, TimeUnit.SECONDS);
+
+        assertEquals("modelStreamErrorException", frames.get(frames.size() - 1).type());
+        assertProcessGone(pidFile);
+    }
+
+    @Test
+    void converseStream_stopsTheCommandWhenTheCallerLeavesBeforeTheStreamIsWritten() throws Exception {
+        Path pidFile = dir.resolve("child.pid");
+        AtomicBoolean disconnected = new AtomicBoolean();
+        CliBackend backend = backend("echo '{\"contentBlockDelta\":{\"delta\":{\"text\":\"partial\"}}}'\n"
+                + "sleep 60 &\necho $! > '" + pidFile + "'\nwait\n", Duration.ofSeconds(60), disconnected::get);
+
+        backend.converseStream(MODEL_ID, request());
+        awaitPid(pidFile);
+        disconnected.set(true);
+
+        // The returned stream is never written, so only the watchdog can notice the disconnect.
+        assertProcessGone(pidFile);
+        awaitNoRunningCommands(backend);
+    }
+
+    @Test
+    void converse_keepsAdditionalFieldsFromMessageStopAndMetadata() throws IOException {
+        CliBackend backend = backend("""
+                echo '{"contentBlockDelta":{"delta":{"text":"hi"}}}'
+                echo '{"messageStop":{"stopReason":"end_turn","additionalModelResponseFields":{"note":"kept"}}}'
+                echo '{"metadata":{"usage":{"inputTokens":1,"outputTokens":1},"trace":{"guardrail":{}},"serviceTier":{"type":"default"}}}'
+                """);
+
+        ObjectNode response = backend.converse(MODEL_ID, request());
+
+        assertEquals("kept", response.path("additionalModelResponseFields").path("note").stringValue());
+        assertTrue(response.path("trace").has("guardrail"));
+        assertEquals("default", response.path("serviceTier").path("type").stringValue());
+    }
+
+    @Test
+    void converseStream_keepsAdditionalFieldsFromMessageStopAndMetadata() throws IOException {
+        CliBackend backend = backend("""
+                echo '{"contentBlockDelta":{"delta":{"text":"hi"}}}'
+                echo '{"messageStop":{"stopReason":"end_turn","additionalModelResponseFields":{"note":"kept"}}}'
+                echo '{"metadata":{"usage":{"inputTokens":1,"outputTokens":1},"trace":{"guardrail":{}},"metrics":{"latencyMs":99999}}}'
+                """);
+
+        List<Frame> frames = stream(backend);
+
+        JsonNode stop = frames.stream().filter(frame -> "messageStop".equals(frame.type())).findFirst().orElseThrow().payload();
+        JsonNode metadata = frames.get(frames.size() - 1).payload();
+        assertEquals("kept", stop.path("additionalModelResponseFields").path("note").stringValue());
+        assertTrue(metadata.path("trace").has("guardrail"));
+        assertThat(metadata.path("metrics").path("latencyMs").longValue(), lessThan(99999L));
+    }
+
+    @Test
+    void converse_rejectsContentAfterMessageStop() throws IOException {
+        CliBackend backend = backend("""
+                echo '{"contentBlockDelta":{"delta":{"text":"hi"}}}'
+                echo '{"messageStop":{"stopReason":"end_turn"}}'
+                echo '{"contentBlockDelta":{"delta":{"text":"late"}}}'
+                """);
+
+        AwsException error = assertThrows(AwsException.class, () -> backend.converse(MODEL_ID, request()));
+
+        assertEquals(424, error.getHttpStatus());
+        assertThat(error.getMessage(), containsString("content event after messageStop"));
+    }
+
+    @Test
+    void converseStream_sendsAStreamExceptionForContentAfterMessageStop() throws IOException {
+        CliBackend backend = backend("""
+                echo '{"contentBlockDelta":{"delta":{"text":"hi"}}}'
+                echo '{"messageStop":{"stopReason":"end_turn"}}'
+                echo '{"contentBlockDelta":{"delta":{"text":"late"}}}'
+                """);
+
+        List<Frame> frames = stream(backend);
+
+        assertEquals("modelStreamErrorException", frames.get(frames.size() - 1).type());
+        assertThat(frames.get(frames.size() - 1).payload().path("message").stringValue(),
+                containsString("content event after messageStop"));
+    }
+
+    @Test
+    void converse_reportsToolUseWhenTheCommandOmitsMessageStop() throws IOException {
+        CliBackend backend = backend("""
+                echo '{"contentBlockStart":{"contentBlockIndex":0,"start":{"toolUse":{"toolUseId":"t-1","name":"f"}}}}'
+                echo '{"contentBlockDelta":{"contentBlockIndex":0,"delta":{"toolUse":{"input":"{}"}}}}'
+                """);
+
+        assertEquals("tool_use", backend.converse(MODEL_ID, request()).path("stopReason").stringValue());
+        JsonNode stop = stream(backend).stream().filter(frame -> "messageStop".equals(frame.type()))
+                .findFirst().orElseThrow().payload();
+        assertEquals("tool_use", stop.path("stopReason").stringValue());
+    }
+
+    @Test
+    void converseStream_returnsAnHttpErrorForAnErrorAfterAMessageStopWithoutContent() throws IOException {
+        CliBackend backend = backend("""
+                echo '{"messageStop":{"stopReason":"end_turn"}}'
+                echo '{"error":{"kind":"throttling","message":"slow down"}}'
+                """);
+
+        AwsException error = assertThrows(AwsException.class, () -> backend.converseStream(MODEL_ID, request()));
+
+        assertEquals(429, error.getHttpStatus());
+    }
+
+    @Test
+    void converseStream_returnsAnHttpErrorForANonZeroExitAfterAMessageStopWithoutContent() throws IOException {
+        CliBackend backend = backend("echo '{\"messageStop\":{\"stopReason\":\"end_turn\"}}'\nexit 3\n");
+
+        AwsException error = assertThrows(AwsException.class, () -> backend.converseStream(MODEL_ID, request()));
+
+        assertEquals(424, error.getHttpStatus());
+        assertThat(error.getMessage(), containsString("code 3"));
+    }
+
+    @Test
+    void converse_rejectsANewlineTerminatedLineLongerThanTheLimit() throws IOException {
+        CliBackend backend = backend("head -c " + (CliProcess.MAX_LINE_BYTES + 10)
+                + " /dev/zero | tr '\\000' a\necho\n");
+
+        AwsException error = assertThrows(AwsException.class, () -> backend.converse(MODEL_ID, request()));
+
+        assertEquals(424, error.getHttpStatus());
+        assertThat(error.getMessage(), containsString("longer than"));
+    }
+
+    @Test
+    void converse_timesOutWhenTheCommandIgnoresSigtermAndNeverReadsStdin() throws Exception {
+        // The request is larger than a pipe buffer, so the stdin writer stays blocked; stopping the
+        // command must not wait on that pipe.
+        Path pidFile = dir.resolve("child.pid");
+        CliBackend backend = backend("trap '' TERM\nsleep 60 &\necho $! > '" + pidFile + "'\n"
+                + "while :; do sleep 1; done\n", DEADLINE, () -> false);
+        ObjectNode request = MAPPER.createObjectNode();
+        request.putArray("messages").addObject().put("role", "user").putArray("content").addObject()
+                .put("text", "x".repeat(1024 * 1024));
+        CompletableFuture<ObjectNode> call = converseAsync(backend, request);
+        awaitPid(pidFile);
+        long start = System.nanoTime();
+
+        advanceClock(DEADLINE);
+        AwsException error = failure(call);
+
+        assertEquals(408, error.getHttpStatus());
+        assertThat(Duration.ofNanos(System.nanoTime() - start).toSeconds(), lessThan(20L));
+        assertProcessGone(pidFile);
+        awaitNoRunningCommands(backend);
+    }
+
+    @Test
+    void stopRunningCommands_stopsACommandThatIsStillRunning() throws Exception {
+        Path pidFile = dir.resolve("child.pid");
+        CliBackend backend = backend("sleep 60 &\necho $! > '" + pidFile + "'\nwait\n");
+        CompletableFuture<ObjectNode> call = converseAsync(backend);
+        awaitPid(pidFile);
+
+        backend.stopRunningCommands();
+
+        assertProcessGone(pidFile);
+        assertThrows(Exception.class, () -> call.get(15, TimeUnit.SECONDS));
+    }
+
+    @Test
+    void commandLine_launchesABareNameFoundThroughARelativePathEntry() throws IOException {
+        Path bin = Files.createDirectories(dir.resolve("relative-bin"));
+        Path script = bin.resolve("my-bedrock-command");
+        Files.writeString(script, "#!/bin/sh\n");
+        assertTrue(script.toFile().setExecutable(true));
+        String relativeEntry = Path.of("").toAbsolutePath().relativize(bin).toString();
+        EmulatorConfig.BedrockCliConfig cli = mock(EmulatorConfig.BedrockCliConfig.class);
+        when(cli.command()).thenReturn(Optional.of("my-bedrock-command"));
+        when(cli.args()).thenReturn(Optional.empty());
+
+        List<String> line = CliBackend.commandLine(cli, "/nonexistent" + File.pathSeparator + relativeEntry);
+
+        assertEquals(List.of(script.toAbsolutePath().toString()), line);
+    }
+
+    private CliBackend backend(String script) throws IOException {
+        return backend(script, Duration.ofSeconds(30), () -> false);
+    }
+
+    private CliBackend backend(String script, Duration timeout, BooleanSupplier cancelled) throws IOException {
+        return backend(script, timeout, () -> cancelled, 4);
+    }
+
+    private CliBackend backend(String script, Duration timeout, Supplier<BooleanSupplier> cancellation,
+            int maxConcurrency) throws IOException {
+        Path command = dir.resolve("command-" + System.nanoTime() + ".sh");
+        Files.writeString(command, "#!/bin/sh\n" + script);
+        assertTrue(command.toFile().setExecutable(true));
+        return new CliBackend(MAPPER, List.of(command.toString()), timeout, cancellation, maxConcurrency,
+                this::nanoTime);
+    }
+
+    /** The backends' clock: the wall clock, moved on by {@link #advanceClock}. */
+    private long nanoTime() {
+        return System.nanoTime() + clockOffset.get();
+    }
+
+    private void advanceClock(Duration by) {
+        clockOffset.addAndGet(by.toNanos());
+    }
+
+    private static CompletableFuture<ObjectNode> converseAsync(CliBackend backend) {
+        return converseAsync(backend, request());
+    }
+
+    private static CompletableFuture<ObjectNode> converseAsync(CliBackend backend, ObjectNode request) {
+        return CompletableFuture.supplyAsync(() -> backend.converse(MODEL_ID, request), virtualThreads());
+    }
+
+    /** The AwsException a call fails with, waiting up to 30 seconds for it. */
+    private static AwsException failure(CompletableFuture<?> call) {
+        ExecutionException e = assertThrows(ExecutionException.class, () -> call.get(30, TimeUnit.SECONDS));
+        return assertInstanceOf(AwsException.class, e.getCause());
+    }
+
+    /** Records its start in a started.* file holding its pid, then waits for that file plus .go before answering. */
+    private String waitForGoScript() {
+        return "marker=$(mktemp '" + dir + "/started.XXXXXX')\n"
+                + "echo $$ > \"$marker\"\n"
+                + "while [ ! -e \"$marker.go\" ]; do sleep 0.05; done\n"
+                + "echo '{\"contentBlockDelta\":{\"delta\":{\"text\":\"ok\"}}}'\n";
+    }
+
+    /** The started.* files the commands wrote, oldest first. */
+    private List<Path> started() throws IOException {
+        try (Stream<Path> files = Files.list(dir)) {
+            return files.filter(file -> file.getFileName().toString().startsWith("started."))
+                    .filter(file -> !file.getFileName().toString().endsWith(".go"))
+                    .filter(file -> {
+                        try {
+                            return !Files.readString(file).isBlank();
+                        } catch (IOException ignored) {
+                            // A command may be writing its file right now; the caller polls again.
+                            return false;
+                        }
+                    })
+                    .sorted(Comparator.comparing(file -> {
+                        try {
+                            return Files.getLastModifiedTime(file);
+                        } catch (IOException e) {
+                            throw new UncheckedIOException(e);
+                        }
+                    }))
+                    .toList();
+        }
+    }
+
+    private void awaitStarted(int count) {
+        await("commands started").atMost(Duration.ofSeconds(10)).until(() -> started().size() >= count);
+    }
+
+    private static void awaitNoRunningCommands(CliBackend backend) {
+        await("slots released").atMost(Duration.ofSeconds(10)).until(() -> backend.runningCommands() == 0);
+    }
+
+    private static Executor virtualThreads() {
+        return task -> Thread.ofVirtual().start(task);
+    }
+
+    private static ObjectNode request() {
+        ObjectNode request = MAPPER.createObjectNode();
+        request.putArray("messages").addObject().put("role", "user").putArray("content").addObject().put("text", "hi");
+        return request;
+    }
+
+    private static List<Frame> stream(CliBackend backend) {
+        Consumer<OutputStream> stream = backend.converseStream(MODEL_ID, request());
+        ByteArrayOutputStream out = new ByteArrayOutputStream();
+        stream.accept(out);
+        return decode(out.toByteArray());
+    }
+
+    private record Frame(String messageType, String type, JsonNode payload) {
+    }
+
+    /** Decodes {@code application/vnd.amazon.eventstream} frames whose headers are all strings. */
+    private static List<Frame> decode(byte[] bytes) {
+        List<Frame> frames = new ArrayList<>();
+        ByteBuffer buffer = ByteBuffer.wrap(bytes);
+        while (buffer.remaining() > 0) {
+            int start = buffer.position();
+            int totalLength = buffer.getInt();
+            int headersLength = buffer.getInt();
+            buffer.getInt();
+            int headersEnd = buffer.position() + headersLength;
+            String messageType = null;
+            String type = null;
+            while (buffer.position() < headersEnd) {
+                byte[] name = new byte[buffer.get() & 0xff];
+                buffer.get(name);
+                buffer.get();
+                byte[] value = new byte[buffer.getShort() & 0xffff];
+                buffer.get(value);
+                String headerName = new String(name, StandardCharsets.UTF_8);
+                String headerValue = new String(value, StandardCharsets.UTF_8);
+                if (headerName.equals(":message-type")) {
+                    messageType = headerValue;
+                } else if (headerName.equals(":event-type") || headerName.equals(":exception-type")) {
+                    type = headerValue;
+                }
+            }
+            byte[] payload = new byte[start + totalLength - 4 - buffer.position()];
+            buffer.get(payload);
+            buffer.getInt();
+            frames.add(new Frame(messageType, type, MAPPER.readTree(payload)));
+        }
+        return frames;
+    }
+
+    /** Creates {@code release} once the first contentBlockDelta frame is flushed to it. */
+    private static final class ReleasingOutputStream extends OutputStream {
+
+        private final ByteArrayOutputStream bytes = new ByteArrayOutputStream();
+        private final Path release;
+        private boolean released;
+
+        ReleasingOutputStream(Path release) {
+            this.release = release;
+        }
+
+        @Override
+        public void write(int b) {
+            bytes.write(b);
+        }
+
+        @Override
+        public void write(byte[] b, int off, int len) {
+            bytes.write(b, off, len);
+        }
+
+        @Override
+        public void flush() throws IOException {
+            if (!released && bytes.toString(StandardCharsets.ISO_8859_1).contains("contentBlockDelta")) {
+                released = true;
+                Files.writeString(release, "go");
+            }
+        }
+    }
+}
