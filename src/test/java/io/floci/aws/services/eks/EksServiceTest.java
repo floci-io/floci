@@ -1482,6 +1482,28 @@ class EksServiceTest {
     }
 
     @Test
+    void listClustersAcceptsBlankAndLowercaseAllIncludeAndRefusesOtherValues() {
+        eksService.createCluster(clusterRequest("cluster-include"));
+
+        assertEquals(List.of("cluster-include"), eksService.listClusters(null, null, null).items());
+        assertEquals(List.of("cluster-include"), eksService.listClusters(null, null, List.of()).items());
+        assertEquals(List.of("cluster-include"), eksService.listClusters(null, null, List.of("")).items());
+        assertEquals(List.of("cluster-include"), eksService.listClusters(null, null, List.of("all")).items());
+
+        for (List<String> invalid : List.of(
+                List.of("ALL"),
+                List.of("All"),
+                List.of("external"),
+                List.of("all", "external"),
+                List.of(" "))) {
+            AwsException ex = assertThrows(AwsException.class,
+                    () -> eksService.listClusters(null, null, invalid));
+            assertEquals("InvalidParameterException", ex.getErrorCode());
+            assertEquals(400, ex.getHttpStatus());
+        }
+    }
+
+    @Test
     void deleteCluster() {
         CreateClusterRequest req = new CreateClusterRequest();
         req.setName("to-delete");

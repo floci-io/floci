@@ -123,9 +123,10 @@ public class EksController {
     @GET
     @Path("/clusters")
     public Response listClusters(@QueryParam("maxResults") String maxResults,
-                                 @QueryParam("nextToken") String nextToken) {
+                                 @QueryParam("nextToken") String nextToken,
+                                 @QueryParam("include") List<String> include) {
         PaginatedResult<String> page = eksService.listClusters(
-                Pagination.parseMaxResults(maxResults, "InvalidParameterException"), nextToken);
+                Pagination.parseMaxResults(maxResults, "InvalidParameterException"), nextToken, include);
         return Response.ok(page.nextToken() == null ? Map.of("clusters", page.items())
                 : Map.of("clusters", page.items(), "nextToken", page.nextToken())).build();
     }

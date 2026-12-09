@@ -2084,11 +2084,24 @@ public class EksService implements TagHandler, ResourceProvider, Ec2InstanceLaun
                 token -> new AwsException("InvalidParameterException", "Invalid nextToken", 400));
     }
 
-    public PaginatedResult<String> listClusters(Integer maxResults, String nextToken) {
+    public PaginatedResult<String> listClusters(Integer maxResults, String nextToken, List<String> include) {
+        validateListClustersInclude(include);
         int limit = EksAccessEntryService.pageSize(maxResults);
         List<String> names = listClusters().stream().sorted().toList();
         return Pagination.paginate(names, name -> name, limit, nextToken, "clusters:" + regionResolver.getAccountId() + ":" + regionResolver.getRegion(),
                 token -> new AwsException("InvalidParameterException", "Invalid nextToken", 400));
+    }
+
+    private static void validateListClustersInclude(List<String> include) {
+        if (include == null || include.isEmpty()) {
+            return;
+        }
+        for (String value : include) {
+            if (value != null && !value.isEmpty() && !"all".equals(value)) {
+                throw new AwsException("InvalidParameterException",
+                        "Invalid include parameter value: '" + value + "'. Valid value is 'all'.", 400);
+            }
+        }
     }
 
     /**
