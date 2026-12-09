@@ -52,8 +52,7 @@ public class Ec2QueryHandler {
             "Attachment.DefaultEnaQueueCount", "Attachment.EnaQueueCount");
     private static final List<String> UNSUPPORTED_ROUTE_TARGETS = List.of(
             "CarrierGatewayId", "CoreNetworkArn", "EgressOnlyInternetGatewayId",
-            "LocalGatewayId", "OdbNetworkArn",
-            "TransitGatewayId", "VpcEndpointId");
+            "LocalGatewayId", "OdbNetworkArn", "VpcEndpointId");
 
     /** The gateway id a route table's built-in route carries (see Ec2Service#createRouteTable). */
     private static final String LOCAL_GATEWAY_ID = "local";
@@ -4883,7 +4882,7 @@ public class Ec2QueryHandler {
         String instanceId = p.getFirst("InstanceId");
         String networkInterfaceId = p.getFirst("NetworkInterfaceId");
         service.createRoute(region, rtId, dest, destIpv6, destPrefixList, gwId, natGwId, eigwId, pcxId,
-                instanceId, networkInterfaceId);
+                instanceId, networkInterfaceId, p.getFirst("TransitGatewayId"));
         return booleanResponse("CreateRoute");
     }
 
@@ -4906,18 +4905,19 @@ public class Ec2QueryHandler {
         String pcxId = p.getFirst("VpcPeeringConnectionId");
         String instanceId = p.getFirst("InstanceId");
         String networkInterfaceId = p.getFirst("NetworkInterfaceId");
+        String transitGatewayId = p.getFirst("TransitGatewayId");
         // Resetting a route to the local target is expressible: `local` is the gateway id the
         // route table's built-in route already carries, so it needs no new field on Route.
         if (Boolean.parseBoolean(p.getFirst("LocalTarget"))) {
-            if (gwId != null || natGwId != null || pcxId != null || instanceId != null || networkInterfaceId != null) {
+            if (gwId != null || natGwId != null || pcxId != null || instanceId != null || networkInterfaceId != null
+                    || transitGatewayId != null) {
                 throw new AwsException("InvalidParameterCombination",
                         "ReplaceRoute takes exactly one target.", 400);
             }
             gwId = LOCAL_GATEWAY_ID;
         }
         service.replaceRoute(region, rtId, dest, destIpv6, destPrefixList, gwId, natGwId, pcxId,
-                instanceId, networkInterfaceId,
-                dryRun(p));
+                instanceId, networkInterfaceId, transitGatewayId, dryRun(p));
         return booleanResponse("ReplaceRoute");
     }
 
@@ -6595,6 +6595,7 @@ public class Ec2QueryHandler {
                     .elem("networkInterfaceId", r.getNetworkInterfaceId())
                     .elem("egressOnlyInternetGatewayId", r.getEgressOnlyInternetGatewayId())
                     .elem("vpcPeeringConnectionId", r.getVpcPeeringConnectionId())
+                    .elem("transitGatewayId", r.getTransitGatewayId())
                     .elem("state", r.getState())
                     .elem("origin", r.getOrigin())
                     .end("item");

@@ -678,9 +678,9 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
         }
         RouteTable view;
         try {
-            view = resolveNatGatewayRoutes(callerAccountId(), routeTable, new HashMap<>());
+            view = resolveRouteStates(callerAccountId(), routeTable, new HashMap<>());
         } catch (RuntimeException e) {
-            LOG.warnv(e, "Could not read NAT gateway state for route table {0}", routeTable.getRouteTableId());
+            LOG.warnv(e, "Could not read the route targets' state for route table {0}", routeTable.getRouteTableId());
             return;
         }
         for (VpcRouteTableListener listener : routeTableListeners) {
@@ -14266,26 +14266,37 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
         List<RouteTable> accountRouteTables = routeTables instanceof AccountAwareStorageBackend<RouteTable> aware
                 ? aware.scanForAccount(safeAccount, k -> true)
                 : routeTables.scan(k -> true);
-        Map<String, String> natRouteStates = new HashMap<>();
+        Map<String, String> targetStates = new HashMap<>();
         return accountRouteTables.stream()
                 .filter(rt -> rt.getRegion().equals(region))
                 .filter(rt -> routeTableIds.isEmpty() || routeTableIds.contains(rt.getRouteTableId()))
-                .map(rt -> resolveNatGatewayRoutes(safeAccount, rt, natRouteStates))
+                .map(rt -> resolveRouteStates(safeAccount, rt, targetStates))
                 .filter(rt -> matchesFilters(rt, filters, region))
                 .collect(Collectors.toList());
     }
 
-    // Route reads and notifications use the same gateway record. A delete never rewrites stored NAT routes.
-    private RouteTable resolveNatGatewayRoutes(String accountId, RouteTable table, Map<String, String> natRouteStates) {
+    /**
+     * The state of each route to a NAT gateway or a transit gateway, read from its target: route reads and
+     * notifications use the same record, and a delete never rewrites the stored routes. A route to a transit gateway
+     * is active while the gateway has an available attachment in the table's VPC, and a blackhole once it has none, as
+     * AWS keeps it after the attachment and the gateway are deleted (measured in us-east-1).
+     */
+    private RouteTable resolveRouteStates(String accountId, RouteTable table, Map<String, String> targetStates) {
         List<Route> routes = table.getRoutes();
         List<Route> updated = null;
         for (int index = 0; index < routes.size(); index++) {
             Route route = routes.get(index);
-            if (!isSet(route.getNatGatewayId())) {
+            String state;
+            if (isSet(route.getNatGatewayId())) {
+                state = targetStates.computeIfAbsent(route.getNatGatewayId(),
+                        id -> natGatewayRouteState(accountId, table.getRegion(), id));
+            } else if (isSet(route.getTransitGatewayId())) {
+                state = targetStates.computeIfAbsent(table.getVpcId() + "/" + route.getTransitGatewayId(),
+                        unused -> transitGatewayAttached(accountId, table.getRegion(), table.getVpcId(),
+                                route.getTransitGatewayId()) ? "active" : "blackhole");
+            } else {
                 continue;
             }
-            String state = natRouteStates.computeIfAbsent(route.getNatGatewayId(),
-                    id -> natGatewayRouteState(accountId, table.getRegion(), id));
             if (!state.equals(route.getState())) {
                 if (updated == null) {
                     updated = new ArrayList<>(routes);
@@ -14493,47 +14504,55 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
     }
 
     /**
-     * An egress-only internet gateway is IPv6-only and is a target in its own right, so it cannot
-     * be combined with the IPv4 targets. Only the newly accepted parameter is validated here:
-     * CreateRoute has never enforced exclusivity between GatewayId and NatGatewayId, and starting
-     * to would be a behaviour change beyond this fix.
+     * A route takes one target: a route naming an egress-only internet gateway, a peering connection, an instance, a
+     * network interface or a transit gateway together with another target is refused, in AWS's wording (measured in
+     * us-east-1). A GatewayId with a NatGatewayId alone stays accepted, as CreateRoute always has: refusing it would be
+     * a behaviour change beyond these targets.
      */
-    private static void requireEgressOnlyGatewayIsTheOnlyTarget(String gatewayId, String natGatewayId,
-                                                                String egressOnlyInternetGatewayId,
-                                                                String vpcPeeringConnectionId,
-                                                                String instanceId,
-                                                                String networkInterfaceId) {
-        if (!isSet(egressOnlyInternetGatewayId)) {
-            return;
-        }
-        if (isSet(gatewayId) || isSet(natGatewayId) || isSet(vpcPeeringConnectionId)
-                || isSet(instanceId) || isSet(networkInterfaceId)) {
-            throw new AwsException("InvalidParameterCombination",
-                    "EgressOnlyInternetGatewayId cannot be combined with another target; "
-                            + "a route takes one target.", 400);
+    private static void requireOneTarget(String gatewayId, String natGatewayId, String egressOnlyInternetGatewayId,
+                                         String vpcPeeringConnectionId, String instanceId, String networkInterfaceId,
+                                         String transitGatewayId) {
+        long oneTargetOnly = Stream.of(egressOnlyInternetGatewayId, vpcPeeringConnectionId, instanceId,
+                networkInterfaceId, transitGatewayId).filter(Ec2Service::isSet).count();
+        long others = Stream.of(gatewayId, natGatewayId).filter(Ec2Service::isSet).count();
+        if (oneTargetOnly > 0 && oneTargetOnly + others > 1) {
+            throw new AwsException("InvalidParameterCombination", "The request must contain exactly one of gatewayId,"
+                    + " localGatewayId, carrierGatewayId, natGatewayId, networkInterfaceId, vpcPeeringConnectionId,"
+                    + " egressOnlyInternetGatewayId, transitGatewayId, vpcEndpointId, coreNetworkArn or instanceId",
+                    400);
         }
     }
 
     /**
-     * A peering connection is a target in its own right, same as an egress-only gateway. Without
-     * this check CreateRoute would silently accept both a gateway/NAT-gateway target and a
-     * VpcPeeringConnectionId on the same route, storing an AWS-invalid multi-target route that
-     * DescribeRouteTables would then echo back and ReplaceRoute could never reconcile.
+     * A transit gateway is a route's target only while it has an available attachment in the route table's VPC: AWS
+     * answers any other id, an unknown or malformed one, a gateway not attached to the VPC, an attachment still pending
+     * or deleted, as one that doesn't exist (measured in us-east-1). The attachment is the VPC owner's, so it is
+     * looked up in the table owner's account.
      */
-    private static void requireVpcPeeringConnectionIsTheOnlyTarget(String gatewayId, String natGatewayId,
-                                                                    String egressOnlyInternetGatewayId,
-                                                                    String vpcPeeringConnectionId,
-                                                                    String instanceId,
-                                                                    String networkInterfaceId) {
-        if (!isSet(vpcPeeringConnectionId)) {
+    private void requireAttachedTransitGateway(String region, RouteTable table, String transitGatewayId) {
+        if (transitGatewayId == null) {
             return;
         }
-        if (isSet(gatewayId) || isSet(natGatewayId) || isSet(egressOnlyInternetGatewayId)
-                || isSet(instanceId) || isSet(networkInterfaceId)) {
-            throw new AwsException("InvalidParameterCombination",
-                    "VpcPeeringConnectionId cannot be combined with GatewayId, NatGatewayId, "
-                            + "EgressOnlyInternetGatewayId, InstanceId or NetworkInterfaceId; a route takes one target.", 400);
+        if (!transitGatewayAttached(table.getOwnerId(), region, table.getVpcId(), transitGatewayId)) {
+            throw new AwsException("InvalidTransitGatewayID.NotFound",
+                    "The transitGateway ID '" + transitGatewayId + "' does not exist.", 400);
         }
+    }
+
+    /** A blank TransitGatewayId is refused as malformed, ahead of any other check of the target (measured as above). */
+    private static void requireTransitGatewayIdForm(String transitGatewayId) {
+        if (transitGatewayId != null && transitGatewayId.isBlank()) {
+            throw new AwsException("InvalidTransitGatewayID.Malformed", "Invalid id: \"" + transitGatewayId + "\"",
+                    400);
+        }
+    }
+
+    /** Whether {@code accountId}'s VPC {@code vpcId} has an available attachment to {@code transitGatewayId}. */
+    private boolean transitGatewayAttached(String accountId, String region, String vpcId, String transitGatewayId) {
+        return AccountAwareStorageBackend.scanInAccount(transitGatewayVpcAttachments, accountId,
+                        k -> k.startsWith(region + "::")).stream()
+                .anyMatch(attachment -> transitGatewayId.equals(attachment.getTransitGatewayId())
+                        && vpcId.equals(attachment.getVpcId()) && "available".equals(attachment.getState()));
     }
 
     private String resolveInstanceOwnerId(String region, String instanceId) {
@@ -14542,36 +14561,6 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
         }
         getRequiredInstance(region, instanceId);
         return callerAccountId();
-    }
-
-    private static void requireInstanceIsTheOnlyTarget(String gatewayId, String natGatewayId,
-                                                       String egressOnlyInternetGatewayId,
-                                                       String vpcPeeringConnectionId,
-                                                       String networkInterfaceId,
-                                                       String instanceId) {
-        if (!isSet(instanceId)) {
-            return;
-        }
-        if (isSet(gatewayId) || isSet(natGatewayId) || isSet(egressOnlyInternetGatewayId)
-                || isSet(vpcPeeringConnectionId) || isSet(networkInterfaceId)) {
-            throw new AwsException("InvalidParameterCombination",
-                    "InstanceId cannot be combined with another target; a route takes one target.", 400);
-        }
-    }
-
-    private static void requireNetworkInterfaceIsTheOnlyTarget(String gatewayId, String natGatewayId,
-                                                               String egressOnlyInternetGatewayId,
-                                                               String vpcPeeringConnectionId,
-                                                               String instanceId,
-                                                               String networkInterfaceId) {
-        if (!isSet(networkInterfaceId)) {
-            return;
-        }
-        if (isSet(gatewayId) || isSet(natGatewayId) || isSet(egressOnlyInternetGatewayId)
-                || isSet(vpcPeeringConnectionId) || isSet(instanceId)) {
-            throw new AwsException("InvalidParameterCombination",
-                    "NetworkInterfaceId cannot be combined with another target; a route takes one target.", 400);
-        }
     }
 
     public void createRoute(String region, String routeTableId, String destinationCidrBlock,
@@ -14588,16 +14577,22 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
                             String gatewayId, String natGatewayId,
                             String egressOnlyInternetGatewayId, String vpcPeeringConnectionId,
                             String instanceId, String networkInterfaceId) {
+        createRoute(region, routeTableId, destinationCidrBlock, destinationIpv6CidrBlock, destinationPrefixListId,
+                gatewayId, natGatewayId, egressOnlyInternetGatewayId, vpcPeeringConnectionId, instanceId,
+                networkInterfaceId, null);
+    }
+
+    /** As above; with {@code transitGatewayId}, a transit gateway with an available attachment in the table's VPC. */
+    public void createRoute(String region, String routeTableId, String destinationCidrBlock,
+                            String destinationIpv6CidrBlock, String destinationPrefixListId,
+                            String gatewayId, String natGatewayId,
+                            String egressOnlyInternetGatewayId, String vpcPeeringConnectionId,
+                            String instanceId, String networkInterfaceId, String transitGatewayId) {
         requireExactlyOneDestination("CreateRoute", destinationCidrBlock, destinationIpv6CidrBlock,
                 destinationPrefixListId);
-        requireEgressOnlyGatewayIsTheOnlyTarget(gatewayId, natGatewayId, egressOnlyInternetGatewayId,
-                vpcPeeringConnectionId, instanceId, networkInterfaceId);
-        requireVpcPeeringConnectionIsTheOnlyTarget(gatewayId, natGatewayId, egressOnlyInternetGatewayId,
-                vpcPeeringConnectionId, instanceId, networkInterfaceId);
-        requireInstanceIsTheOnlyTarget(gatewayId, natGatewayId, egressOnlyInternetGatewayId,
-                vpcPeeringConnectionId, networkInterfaceId, instanceId);
-        requireNetworkInterfaceIsTheOnlyTarget(gatewayId, natGatewayId, egressOnlyInternetGatewayId,
-                vpcPeeringConnectionId, instanceId, networkInterfaceId);
+        requireTransitGatewayIdForm(transitGatewayId);
+        requireOneTarget(gatewayId, natGatewayId, egressOnlyInternetGatewayId, vpcPeeringConnectionId, instanceId,
+                networkInterfaceId, transitGatewayId);
         final String canonicalDestinationCidrBlock = canonicalizeIpv4Cidr(destinationCidrBlock);
         ensureDefaultResources(region);
         synchronized (lockFor(key(region, routeTableId))) {
@@ -14616,6 +14611,7 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
                                 + " already exists", 400);
             }
             String effectiveInstanceOwnerId = resolveInstanceOwnerId(region, instanceId);
+            requireAttachedTransitGateway(region, current, transitGatewayId);
             Route route = new Route(canonicalDestinationCidrBlock, gatewayId, "CreateRoute");
             route.setDestinationIpv6CidrBlock(destinationIpv6CidrBlock);
             route.setDestinationPrefixListId(destinationPrefixListId);
@@ -14625,6 +14621,7 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
             route.setInstanceId(instanceId);
             route.setInstanceOwnerId(effectiveInstanceOwnerId);
             route.setNetworkInterfaceId(networkInterfaceId);
+            route.setTransitGatewayId(transitGatewayId);
             next.add(route);
             current.setRoutes(next);
             routeTables.put(key(region, routeTableId), current);
@@ -14654,21 +14651,34 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
                              String gatewayId, String natGatewayId, String vpcPeeringConnectionId,
                              String instanceId, String networkInterfaceId,
                              boolean dryRun) {
+        replaceRoute(region, routeTableId, destinationCidrBlock, destinationIpv6CidrBlock, destinationPrefixListId,
+                gatewayId, natGatewayId, vpcPeeringConnectionId, instanceId, networkInterfaceId, null, dryRun);
+    }
+
+    /** As above; with {@code transitGatewayId}, checked as CreateRoute checks it, after the dry run's answer. */
+    public void replaceRoute(String region, String routeTableId, String destinationCidrBlock,
+                             String destinationIpv6CidrBlock, String destinationPrefixListId,
+                             String gatewayId, String natGatewayId, String vpcPeeringConnectionId,
+                             String instanceId, String networkInterfaceId, String transitGatewayId,
+                             boolean dryRun) {
         requireExactlyOneDestination("ReplaceRoute", destinationCidrBlock, destinationIpv6CidrBlock,
                 destinationPrefixListId);
+        requireTransitGatewayIdForm(transitGatewayId);
         // AWS takes exactly one target. Rejecting both-or-neither also keeps the targets this
-        // emulator cannot model (transit gateway, ...) from silently clearing
+        // emulator cannot model (VPC endpoint, ...) from silently clearing
         // the route and reporting success.
         boolean hasGateway = isSet(gatewayId);
         boolean hasNatGateway = isSet(natGatewayId);
         boolean hasPeeringConnection = isSet(vpcPeeringConnectionId);
         boolean hasInstance = isSet(instanceId);
         boolean hasNetworkInterface = isSet(networkInterfaceId);
+        boolean hasTransitGateway = isSet(transitGatewayId);
         if ((hasGateway ? 1 : 0) + (hasNatGateway ? 1 : 0) + (hasPeeringConnection ? 1 : 0)
-                + (hasInstance ? 1 : 0) + (hasNetworkInterface ? 1 : 0) != 1) {
+                + (hasInstance ? 1 : 0) + (hasNetworkInterface ? 1 : 0) + (hasTransitGateway ? 1 : 0) != 1) {
             throw new AwsException("InvalidParameterCombination",
                     "ReplaceRoute takes exactly one target, and only GatewayId, NatGatewayId, "
-                            + "VpcPeeringConnectionId, InstanceId or NetworkInterfaceId is supported.", 400);
+                            + "VpcPeeringConnectionId, InstanceId, NetworkInterfaceId or TransitGatewayId is supported.",
+                    400);
         }
         final String canonicalDestinationCidrBlock = canonicalizeIpv4Cidr(destinationCidrBlock);
 
@@ -14693,6 +14703,7 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
             if (dryRun) {
                 throw dryRunOperation();
             }
+            requireAttachedTransitGateway(region, current, transitGatewayId);
 
             // The target the request does not name is cleared rather than carried over from the
             // route being replaced.
@@ -14704,6 +14715,7 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
             replacement.setInstanceId(hasInstance ? instanceId : null);
             replacement.setInstanceOwnerId(effectiveInstanceOwnerId);
             replacement.setNetworkInterfaceId(hasNetworkInterface ? networkInterfaceId : null);
+            replacement.setTransitGatewayId(hasTransitGateway ? transitGatewayId : null);
             next.set(next.indexOf(existing), replacement);
             current.setRoutes(next);
             routeTables.put(key(region, routeTableId), current);
@@ -17264,6 +17276,8 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
                         .anyMatch(r -> r.getInstanceId() != null && matchesValue(values, r.getInstanceId()));
                 case "route.network-interface-id" -> rt.getRoutes().stream()
                         .anyMatch(r -> r.getNetworkInterfaceId() != null && matchesValue(values, r.getNetworkInterfaceId()));
+                case "route.transit-gateway-id" -> rt.getRoutes().stream()
+                        .anyMatch(r -> r.getTransitGatewayId() != null && matchesValue(values, r.getTransitGatewayId()));
                 default -> true;
             };
         }
