@@ -2018,38 +2018,34 @@ public class S3Service implements Resettable, ResourceProvider {
 
     /** Whether the bucket ACL lets {@code canonicalUserId} read the bucket, which lets it list the objects. */
     private boolean canonicalUserBucketAclAllowsRead(Bucket bucket, String canonicalUserId) {
-        if (ownershipIsEnforced(bucket) || canonicalUserId == null || canonicalUserId.isBlank()
-                || bucket.getAcl() == null) {
+        if (ownershipIsEnforced(bucket)) {
             return false;
         }
-        try {
-            return S3AclPolicy.parse(bucket.getAcl()).grants().stream()
-                    .anyMatch(grant -> grant.allowsCanonicalUserRead(canonicalUserId));
-        } catch (S3AclPolicy.AclParseException e) {
-            LOG.debugv(e, "Failed to parse S3 bucket ACL for CloudFront OAI access");
-            return false;
-        }
+        return aclAllowsCanonicalUserRead(bucket.getAcl(), canonicalUserId);
     }
 
     private boolean canonicalUserObjectAclAllowsRead(
             Bucket bucket, String bucketName, String key, String canonicalUserId) {
-        if (ownershipIsEnforced(bucket) || canonicalUserId == null || canonicalUserId.isBlank()) {
+        if (ownershipIsEnforced(bucket)) {
             return false;
         }
         return objectStore.get(objectKey(bucketName, key))
                 .filter(object -> !object.isDeleteMarker())
-                .map(S3Object::getAcl)
-                .map(acl -> {
-                    try {
-                        return S3AclPolicy.parse(acl).grants().stream()
-                                .anyMatch(grant ->
-                                        grant.allowsCanonicalUserRead(canonicalUserId));
-                    } catch (S3AclPolicy.AclParseException e) {
-                        LOG.debugv(e, "Failed to parse S3 ACL for CloudFront OAI access");
-                        return false;
-                    }
-                })
+                .map(object -> aclAllowsCanonicalUserRead(object.getAcl(), canonicalUserId))
                 .orElse(false);
+    }
+
+    private static boolean aclAllowsCanonicalUserRead(String acl, String canonicalUserId) {
+        if (acl == null || canonicalUserId == null || canonicalUserId.isBlank()) {
+            return false;
+        }
+        try {
+            return S3AclPolicy.parse(acl).grants().stream()
+                    .anyMatch(grant -> grant.allowsCanonicalUserRead(canonicalUserId));
+        } catch (S3AclPolicy.AclParseException e) {
+            LOG.debugv(e, "Failed to parse S3 ACL for CloudFront OAI access");
+            return false;
+        }
     }
 
     private void applyObjectLock(S3Object object, Bucket bucket,
