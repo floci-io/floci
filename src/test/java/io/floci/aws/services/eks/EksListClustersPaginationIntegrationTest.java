@@ -72,7 +72,7 @@ class EksListClustersPaginationIntegrationTest {
     }
 
     @Test
-    @Order(9)
+    @Order(10)
     void deleteClusters() {
         for (String name : CLUSTERS) {
             given().when().delete("/clusters/" + name).then().statusCode(200);
