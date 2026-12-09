@@ -916,6 +916,71 @@ def test_an_endpoint_operation_is_authorized_as_the_first_action_its_paths_requi
     assert r.companions([CLOUDWATCH], None, endpoints=ENDPOINTS) == always
 
 
+BEDROCK = service("bedrock", {
+    "Converse": ["bedrock:ApplyGuardrail", "bedrock:CallWithBearerToken", "bedrock:InvokeModel", "bedrock:InvokeTool"],
+    "ConverseStream": ["bedrock:ApplyGuardrail", "bedrock:CallWithBearerToken",
+                       "bedrock:InvokeModelWithResponseStream", "bedrock:InvokeTool"],
+    "InvokeModel": ["bedrock:ApplyGuardrail", "bedrock:InvokeModel"],
+    "StartAsyncInvoke": ["bedrock:CallWithBearerToken", "bedrock:InvokeModel", "bedrock:TagResource"],
+}, ["ApplyGuardrail", "CallWithBearerToken", "InvokeModel", "InvokeModelWithResponseStream", "InvokeTool",
+    "TagResource"])
+BEDROCK_REQUIRED = {"required": [
+    {"operation": "Converse", "sentence": "This operation requires permission for the bedrock:InvokeModel action on "
+                                          "both the inference target and the project.",
+     "action": "bedrock:InvokeModel"},
+    {"operation": "ConverseStream", "sentence": "This operation requires permission for the "
+                                                "bedrock:InvokeModelWithResponseStream action on both the inference "
+                                                "target and the project.",
+     "action": "bedrock:InvokeModelWithResponseStream"},
+    {"operation": "StartAsyncInvoke", "sentence": "This operation requires permission for the bedrock:InvokeModel "
+                                                  "action.",
+     "action": "bedrock:InvokeModel"},
+]}
+
+
+def test_an_operation_several_actions_authorize_is_the_one_its_api_reference_page_requires():
+    # The reference lists Converse with four actions and publishes no bedrock:Converse, so it alone would leave the
+    # operation checked as an action no policy can grant.
+    assert r.authorized_actions_from([BEDROCK]) == {}
+    assert r.authorized_actions([BEDROCK], required=BEDROCK_REQUIRED) == {"bedrock": {
+        "Converse": "bedrock:InvokeModel", "ConverseStream": "bedrock:InvokeModelWithResponseStream",
+        "StartAsyncInvoke": "bedrock:InvokeModel"}}
+    document = anchored(r.authorized_actions([BEDROCK], required=BEDROCK_REQUIRED))
+    assert r.validate(document, []) == []
+
+
+def test_a_required_action_of_an_operation_or_namespace_the_reference_does_not_list_is_left_alone():
+    assert r.required_actions([], BEDROCK_REQUIRED) == {}
+    assert r.required_actions([BEDROCK], None) == {}
+    only_invoke = service("bedrock", {"InvokeModel": ["bedrock:InvokeModel"]}, ["InvokeModel"])
+    assert r.required_actions([only_invoke], BEDROCK_REQUIRED) == {}
+
+
+@pytest.mark.parametrize("reference", [
+    # The page's action is not among those the reference lists for the operation.
+    service("bedrock", {"Converse": ["bedrock:ApplyGuardrail", "bedrock:InvokeTool"]},
+            ["ApplyGuardrail", "InvokeModel", "InvokeTool"]),
+    # The reference has since published an action of the operation's own name.
+    service("bedrock", {"Converse": ["bedrock:Converse", "bedrock:InvokeModel"]}, ["Converse", "InvokeModel"]),
+])
+def test_a_required_action_the_reference_no_longer_agrees_with_fails_the_generation(reference):
+    with pytest.raises(ValueError, match="the API reference requires bedrock:InvokeModel"):
+        r.required_actions([reference], {"required": BEDROCK_REQUIRED["required"][:1]})
+
+
+def test_a_required_action_disagreeing_with_the_reference_s_one_answer_fails_the_generation():
+    # The reference's own rule gives an operation named after one of its actions that action; a page requiring
+    # another leaves which one AWS checks unknown.
+    prefixed = service("bedrock", {"InvokeModelConverse": [
+        "bedrock:ApplyGuardrail", "bedrock:InvokeModel", "bedrock:InvokeModelWithResponseStream"]},
+        ["ApplyGuardrail", "InvokeModel", "InvokeModelWithResponseStream"])
+    assert r.authorized_actions_from([prefixed]) == {"bedrock": {"InvokeModelConverse": "bedrock:InvokeModel"}}
+    with pytest.raises(ValueError, match="the reference gives bedrock:InvokeModel, the API reference "
+                                         "bedrock:InvokeModelWithResponseStream"):
+        r.authorized_actions([prefixed], required={"required": [
+            {"operation": "InvokeModelConverse", "sentence": "s", "action": "bedrock:InvokeModelWithResponseStream"}]})
+
+
 def test_endpoint_operations_join_the_file_sorted_and_validate():
     renamed = r.with_endpoint_operations({"cloudwatch": {"GetLookupData": "cloudwatch:GetLookup"},
                                           "sqs": {"SendMessageBatch": "sqs:SendMessage"}}, [CLOUDWATCH], ENDPOINTS)

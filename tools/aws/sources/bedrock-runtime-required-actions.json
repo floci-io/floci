@@ -1,0 +1,75 @@
+{
+  "_source": {
+    "pages": [
+      "https://servicereference.us-east-1.amazonaws.com/v1/bedrock/bedrock.json",
+      "https://docs.aws.amazon.com/bedrock/latest/APIReference/API_runtime_Converse.html",
+      "https://docs.aws.amazon.com/bedrock/latest/APIReference/API_runtime_ConverseStream.html",
+      "https://docs.aws.amazon.com/bedrock/latest/APIReference/API_runtime_StartAsyncInvoke.html"
+    ],
+    "fetcher": "tools/aws/fetch_bedrock_runtime_required_actions.py",
+    "retrieved": "2026-12-09",
+    "note": "The sentence of each Bedrock Runtime operation's API reference page saying the action it requires permission for, for the operations the Service Reference lists as authorized by several actions, none of their own name, copied as it stands with the action it names, and the sentence after it saying what a request leaving a member out acts on, with the member, the value it stands for and the type it names, and the note saying which member names the resources inference actions deny, with the member and the actions."
+  },
+  "required": [
+    {
+      "operation": "Converse",
+      "sentence": "This operation requires permission for the bedrock:InvokeModel action on both the inference target and the project.",
+      "action": "bedrock:InvokeModel"
+    },
+    {
+      "operation": "ConverseStream",
+      "sentence": "This operation requires permission for the bedrock:InvokeModelWithResponseStream action on both the inference target and the project.",
+      "action": "bedrock:InvokeModelWithResponseStream"
+    },
+    {
+      "operation": "StartAsyncInvoke",
+      "sentence": "This operation requires permission for the bedrock:InvokeModel action.",
+      "action": "bedrock:InvokeModel"
+    }
+  ],
+  "omitted": [
+    {
+      "operation": "Converse",
+      "sentence": "If you omit projectIdentifier or specify default, this includes permission on the default project for your account.",
+      "member": "projectIdentifier",
+      "value": "default",
+      "type": "project"
+    },
+    {
+      "operation": "ConverseStream",
+      "sentence": "If you omit projectIdentifier or specify default, this includes permission on the default project for your account.",
+      "member": "projectIdentifier",
+      "value": "default",
+      "type": "project"
+    }
+  ],
+  "specified": [
+    {
+      "operation": "Converse",
+      "sentence": "To deny all inference access to resources that you specify in the modelId field, you need to deny access to the bedrock:InvokeModel and bedrock:InvokeModelWithResponseStream actions.",
+      "member": "modelId",
+      "actions": [
+        "bedrock:InvokeModel",
+        "bedrock:InvokeModelWithResponseStream"
+      ]
+    },
+    {
+      "operation": "ConverseStream",
+      "sentence": "To deny all inference access to resources that you specify in the modelId field, you need to deny access to the bedrock:InvokeModel and bedrock:InvokeModelWithResponseStream actions.",
+      "member": "modelId",
+      "actions": [
+        "bedrock:InvokeModel",
+        "bedrock:InvokeModelWithResponseStream"
+      ]
+    },
+    {
+      "operation": "StartAsyncInvoke",
+      "sentence": "To deny all inference access to resources that you specify in the modelId field, you need to deny access to the bedrock:InvokeModel and bedrock:InvokeModelWithResponseStream actions.",
+      "member": "modelId",
+      "actions": [
+        "bedrock:InvokeModel",
+        "bedrock:InvokeModelWithResponseStream"
+      ]
+    }
+  ]
+}
