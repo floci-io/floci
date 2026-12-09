@@ -273,9 +273,8 @@ public class S3Controller {
         if (request.method() == null) {
             return true;
         }
-        String copySource = request.getHeader("x-amz-copy-source");
         S3CloudTrailEvents.Event event = S3CloudTrailEvents.of(request.method().name(), bucket, key,
-                request.params().names(), copySource != null && !copySource.isEmpty());
+                request.params().names(), request.getHeader("x-amz-copy-source"));
         return event == null || eventName.equals(event.name());
     }
 

@@ -1774,9 +1774,8 @@ public class IamEnforcementFilter implements ContainerRequestFilter {
             }
             // A management event is recorded by S3CloudTrailFilter, from the refusal this filter answers.
             String[] target = parseS3Resource(resource);
-            String copySource = ctx.getHeaderString("x-amz-copy-source");
             S3CloudTrailEvents.Event event = S3CloudTrailEvents.of(ctx.getMethod(), target[0], target[1],
-                    ctx.getUriInfo().getQueryParameters().keySet(), copySource != null && !copySource.isEmpty());
+                    ctx.getUriInfo().getQueryParameters().keySet(), ctx.getHeaderString("x-amz-copy-source"));
             if (event != null && event.category() == S3CloudTrailEvents.Category.MANAGEMENT) {
                 ctx.setProperty(S3CloudTrailFilter.DENIAL_MESSAGE_PROPERTY, denyMessage);
             }

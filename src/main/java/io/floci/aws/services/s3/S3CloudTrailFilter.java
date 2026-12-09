@@ -129,9 +129,8 @@ public class S3CloudTrailFilter implements ContainerRequestFilter, ContainerResp
 
     private static S3CloudTrailEvents.Event event(ContainerRequestContext request) {
         MultivaluedMap<String, String> path = request.getUriInfo().getPathParameters();
-        String copySource = request.getHeaderString("x-amz-copy-source");
         return S3CloudTrailEvents.of(request.getMethod(), path.getFirst("bucket"), path.getFirst("key"),
-                request.getUriInfo().getQueryParameters().keySet(), copySource != null && !copySource.isEmpty());
+                request.getUriInfo().getQueryParameters().keySet(), request.getHeaderString("x-amz-copy-source"));
     }
 
     /** The service root also answers SNS's subscription links and Floci's own page, which are no S3 calls. */

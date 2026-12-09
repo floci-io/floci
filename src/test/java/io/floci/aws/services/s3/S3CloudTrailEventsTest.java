@@ -69,23 +69,24 @@ class S3CloudTrailEventsTest {
     void eventsAreNamedAsTheS3UserGuideNamesThem(String method, String bucket, String key, String query,
                                                   String name, S3CloudTrailEvents.Category category) {
         S3CloudTrailEvents.Event event = S3CloudTrailEvents.of(method, bucket, key, query(query == null ? "" : query),
-                false);
+                null);
         assertThat(event.name(), equalTo(name));
         assertThat(event.category(), equalTo(category));
     }
 
     @Test
     void aCopyIsCopyObjectAndAPartCopyUploadPartCopy() {
-        assertThat(S3CloudTrailEvents.of("PUT", "b", "k", Set.of(), true).name(), equalTo("CopyObject"));
-        assertThat(S3CloudTrailEvents.of("PUT", "b", "k", Set.of("partNumber", "uploadId"), true).name(),
+        assertThat(S3CloudTrailEvents.of("PUT", "b", "k", Set.of(), "src/k").name(), equalTo("CopyObject"));
+        assertThat(S3CloudTrailEvents.of("PUT", "b", "k", Set.of("partNumber", "uploadId"), "src/k").name(),
                 equalTo("UploadPartCopy"));
+        assertThat(S3CloudTrailEvents.of("PUT", "b", "k", Set.of(), "").name(), equalTo("PutObject"));
     }
 
     @Test
     void requestsTheGuideListsNoEventForHaveNone() {
-        assertThat(S3CloudTrailEvents.of("GET", "b", null, Set.of("uploads"), false), nullValue());
-        assertThat(S3CloudTrailEvents.of("GET", "b", null, Set.of("metrics"), false), nullValue());
-        assertThat(S3CloudTrailEvents.of("PUT", "b", null, Set.of("location"), false), nullValue());
+        assertThat(S3CloudTrailEvents.of("GET", "b", null, Set.of("uploads"), null), nullValue());
+        assertThat(S3CloudTrailEvents.of("GET", "b", null, Set.of("metrics"), null), nullValue());
+        assertThat(S3CloudTrailEvents.of("PUT", "b", null, Set.of("location"), null), nullValue());
     }
 
     @Test

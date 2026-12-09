@@ -172,10 +172,10 @@ public final class S3CloudTrailEvents {
      * @param bucket          the bucket the request names, null for a request on the service
      * @param key             the object key the request names, null for a request on a bucket
      * @param queryParameters the names of the request's query parameters
-     * @param copySource      whether the request carries {@code x-amz-copy-source}
+     * @param copySource      the request's {@code x-amz-copy-source} header, null when it sent none
      */
     public static Event of(String method, String bucket, String key, Set<String> queryParameters,
-                           boolean copySource) {
+                           String copySource) {
         if (method == null) {
             return null;
         }
@@ -185,7 +185,7 @@ public final class S3CloudTrailEvents {
         String verb = method.toUpperCase(Locale.ROOT);
         return key == null || key.isEmpty()
                 ? bucketEvent(verb, queryParameters)
-                : objectEvent(verb, queryParameters, copySource);
+                : objectEvent(verb, queryParameters, copySource != null && !copySource.isEmpty());
     }
 
     private static Event bucketEvent(String method, Set<String> query) {
