@@ -1,9 +1,9 @@
 package io.floci.aws.services.ec2;
 
+import io.floci.aws.testing.ClassFixturePort;
 import io.floci.aws.testing.QueryRequests;
 import io.quarkus.test.common.http.TestHTTPResource;
 import io.quarkus.test.junit.QuarkusTest;
-import io.restassured.path.xml.XmlPath;
 import io.restassured.specification.RequestSpecification;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeAll;
@@ -19,6 +19,8 @@ import java.util.List;
 import java.util.Map;
 import java.util.stream.Stream;
 
+import static io.floci.aws.services.ec2.Ec2QueryCalls.body;
+import static io.floci.aws.services.ec2.Ec2QueryCalls.ec2;
 import static org.awaitility.Awaitility.await;
 import static org.hamcrest.Matchers.equalTo;
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -65,8 +67,8 @@ class Ec2VpcDryRunIntegrationTest {
     /** The fixture's ids by the names the requests below give them in braces, such as {vpc}. */
     private static final Map<String, String> IDS = new HashMap<>();
 
-    /** The test port: RestAssured learns it only per test, and the fixture is built before the first one. */
-    private static int port;
+    /** RestAssured's port before {@link ClassFixturePort#pin}, put back once the class is done. */
+    private static int previousPort;
 
     @TestHTTPResource("/")
     URI baseUri;
@@ -83,7 +85,7 @@ class Ec2VpcDryRunIntegrationTest {
      */
     @BeforeAll
     void buildTheNetwork() {
-        port = baseUri.getPort();
+        previousPort = ClassFixturePort.pin(baseUri);
         IDS.clear();
         IDS.put("vpc", create("CreateVpc", "vpc.vpcId", "CidrBlock", "10.0.0.0/16"));
         IDS.put("emptyVpc", create("CreateVpc", "vpc.vpcId", "CidrBlock", "10.1.0.0/16"));
@@ -95,10 +97,10 @@ class Ec2VpcDryRunIntegrationTest {
                 "SubnetId", IDS.get("subnet")));
         IDS.put("gateway", create("CreateInternetGateway", "internetGateway.internetGatewayId"));
         IDS.put("spareGateway", create("CreateInternetGateway", "internetGateway.internetGatewayId"));
-        ec2("AttachInternetGateway", "InternetGatewayId", IDS.get("gateway"), "VpcId", IDS.get("vpc"));
+        ec2(ACCOUNT, "AttachInternetGateway", "InternetGatewayId", IDS.get("gateway"), "VpcId", IDS.get("vpc"));
         IDS.put("table", create("CreateRouteTable", "routeTable.routeTableId", "VpcId", IDS.get("vpc")));
         IDS.put("spareTable", create("CreateRouteTable", "routeTable.routeTableId", "VpcId", IDS.get("vpc")));
-        ec2("CreateRoute", "RouteTableId", IDS.get("table"), "DestinationCidrBlock", "0.0.0.0/0",
+        ec2(ACCOUNT, "CreateRoute", "RouteTableId", IDS.get("table"), "DestinationCidrBlock", "0.0.0.0/0",
                 "GatewayId", IDS.get("gateway"));
         IDS.put("association", create("AssociateRouteTable", "associationId", "RouteTableId", IDS.get("table"),
                 "SubnetId", IDS.get("subnet")));
@@ -109,7 +111,7 @@ class Ec2VpcDryRunIntegrationTest {
         IDS.put("instance", create("RunInstances", "instancesSet.item.instanceId", "ImageId", "ami-0abcdef1234567890",
                 "InstanceType", "t3.micro", "MinCount", "1", "MaxCount", "1", "SubnetId", IDS.get("subnet")));
         await().atMost(Duration.ofSeconds(10)).pollInterval(Duration.ofMillis(100)).untilAsserted(() ->
-                assertEquals("running", ec2("DescribeInstances", "InstanceId.1", IDS.get("instance"))
+                assertEquals("running", ec2(ACCOUNT, "DescribeInstances", "InstanceId.1", IDS.get("instance"))
                         .getString("DescribeInstancesResponse.reservationSet.item.instancesSet.item.instanceState.name")));
         IDS.put("attachedInterface", create("CreateNetworkInterface", "networkInterface.networkInterfaceId",
                 "SubnetId", IDS.get("subnet")));
@@ -132,28 +134,33 @@ class Ec2VpcDryRunIntegrationTest {
 
     @AfterAll
     void deleteTheNetwork() {
-        ec2("DeleteVpcPeeringConnection", "VpcPeeringConnectionId", IDS.get("peering"));
-        ec2("DeleteVpcEndpoints", "VpcEndpointId.1", IDS.get("endpoint"));
-        ec2("DeleteNatGateway", "NatGatewayId", IDS.get("natGateway"));
-        ec2("DeleteEgressOnlyInternetGateway", "EgressOnlyInternetGatewayId", IDS.get("egressOnlyGateway"));
-        ec2("DisassociateAddress", "AssociationId", IDS.get("addressAssociation"));
-        ec2("ReleaseAddress", "AllocationId", IDS.get("associatedAddress"));
-        ec2("ReleaseAddress", "AllocationId", IDS.get("address"));
-        ec2("DetachNetworkInterface", "AttachmentId", IDS.get("attachment"));
-        ec2("DeleteNetworkInterface", "NetworkInterfaceId", IDS.get("attachedInterface"));
-        ec2("TerminateInstances", "InstanceId.1", IDS.get("instance"));
-        ec2("DeleteSecurityGroup", "GroupId", IDS.get("group"));
-        ec2("DisassociateRouteTable", "AssociationId", IDS.get("association"));
-        ec2("DeleteRouteTable", "RouteTableId", IDS.get("table"));
-        ec2("DeleteRouteTable", "RouteTableId", IDS.get("spareTable"));
-        ec2("DetachInternetGateway", "InternetGatewayId", IDS.get("gateway"), "VpcId", IDS.get("vpc"));
-        ec2("DeleteInternetGateway", "InternetGatewayId", IDS.get("gateway"));
-        ec2("DeleteInternetGateway", "InternetGatewayId", IDS.get("spareGateway"));
-        ec2("DeleteNetworkInterface", "NetworkInterfaceId", IDS.get("networkInterface"));
-        ec2("DeleteSubnet", "SubnetId", IDS.get("subnet"));
-        ec2("DeleteSubnet", "SubnetId", IDS.get("freeSubnet"));
-        ec2("DeleteVpc", "VpcId", IDS.get("vpc"));
-        ec2("DeleteVpc", "VpcId", IDS.get("emptyVpc"));
+        try {
+            ec2(ACCOUNT, "DeleteVpcPeeringConnection", "VpcPeeringConnectionId", IDS.get("peering"));
+            ec2(ACCOUNT, "DeleteVpcEndpoints", "VpcEndpointId.1", IDS.get("endpoint"));
+            ec2(ACCOUNT, "DeleteNatGateway", "NatGatewayId", IDS.get("natGateway"));
+            ec2(ACCOUNT, "DeleteEgressOnlyInternetGateway", "EgressOnlyInternetGatewayId",
+                    IDS.get("egressOnlyGateway"));
+            ec2(ACCOUNT, "DisassociateAddress", "AssociationId", IDS.get("addressAssociation"));
+            ec2(ACCOUNT, "ReleaseAddress", "AllocationId", IDS.get("associatedAddress"));
+            ec2(ACCOUNT, "ReleaseAddress", "AllocationId", IDS.get("address"));
+            ec2(ACCOUNT, "DetachNetworkInterface", "AttachmentId", IDS.get("attachment"));
+            ec2(ACCOUNT, "DeleteNetworkInterface", "NetworkInterfaceId", IDS.get("attachedInterface"));
+            ec2(ACCOUNT, "TerminateInstances", "InstanceId.1", IDS.get("instance"));
+            ec2(ACCOUNT, "DeleteSecurityGroup", "GroupId", IDS.get("group"));
+            ec2(ACCOUNT, "DisassociateRouteTable", "AssociationId", IDS.get("association"));
+            ec2(ACCOUNT, "DeleteRouteTable", "RouteTableId", IDS.get("table"));
+            ec2(ACCOUNT, "DeleteRouteTable", "RouteTableId", IDS.get("spareTable"));
+            ec2(ACCOUNT, "DetachInternetGateway", "InternetGatewayId", IDS.get("gateway"), "VpcId", IDS.get("vpc"));
+            ec2(ACCOUNT, "DeleteInternetGateway", "InternetGatewayId", IDS.get("gateway"));
+            ec2(ACCOUNT, "DeleteInternetGateway", "InternetGatewayId", IDS.get("spareGateway"));
+            ec2(ACCOUNT, "DeleteNetworkInterface", "NetworkInterfaceId", IDS.get("networkInterface"));
+            ec2(ACCOUNT, "DeleteSubnet", "SubnetId", IDS.get("subnet"));
+            ec2(ACCOUNT, "DeleteSubnet", "SubnetId", IDS.get("freeSubnet"));
+            ec2(ACCOUNT, "DeleteVpc", "VpcId", IDS.get("vpc"));
+            ec2(ACCOUNT, "DeleteVpc", "VpcId", IDS.get("emptyVpc"));
+        } finally {
+            ClassFixturePort.restore(previousPort);
+        }
     }
 
     /** A request each call's real call accepts in the fixture. */
@@ -418,28 +425,22 @@ class Ec2VpcDryRunIntegrationTest {
      */
     private static String snapshot() {
         return String.join("\n",
-                body("DescribeVpcs"),
-                body("DescribeSubnets"),
-                body("DescribeNetworkInterfaces"),
-                body("DescribeSecurityGroups"),
-                body("DescribeSecurityGroupRules"),
-                body("DescribeNetworkAcls"),
-                body("DescribeInternetGateways"),
-                body("DescribeRouteTables"),
-                body("DescribeInstances"),
-                body("DescribeAddresses"),
-                body("DescribeEgressOnlyInternetGateways"),
-                body("DescribeNatGateways"),
-                body("DescribeVpcEndpoints"),
-                body("DescribeVpcPeeringConnections"),
-                body("DescribeFlowLogs"),
-                body("DescribeTags"));
-    }
-
-    /** A describe call's answer without the request id, the one part that differs on every call. */
-    private static String body(String action) {
-        return request(action).post("/").then().statusCode(200).extract().asString()
-                .replaceAll("<requestId>[^<]*</requestId>", "");
+                body(ACCOUNT, "DescribeVpcs"),
+                body(ACCOUNT, "DescribeSubnets"),
+                body(ACCOUNT, "DescribeNetworkInterfaces"),
+                body(ACCOUNT, "DescribeSecurityGroups"),
+                body(ACCOUNT, "DescribeSecurityGroupRules"),
+                body(ACCOUNT, "DescribeNetworkAcls"),
+                body(ACCOUNT, "DescribeInternetGateways"),
+                body(ACCOUNT, "DescribeRouteTables"),
+                body(ACCOUNT, "DescribeInstances"),
+                body(ACCOUNT, "DescribeAddresses"),
+                body(ACCOUNT, "DescribeEgressOnlyInternetGateways"),
+                body(ACCOUNT, "DescribeNatGateways"),
+                body(ACCOUNT, "DescribeVpcEndpoints"),
+                body(ACCOUNT, "DescribeVpcPeeringConnections"),
+                body(ACCOUNT, "DescribeFlowLogs"),
+                body(ACCOUNT, "DescribeTags"));
     }
 
     /** {@code Key=Value} pairs separated by spaces, with a fixture's name in braces standing for its id. */
@@ -469,14 +470,10 @@ class Ec2VpcDryRunIntegrationTest {
 
     /** Runs {@code action} and returns what its answer holds at {@code path}. */
     private static String create(String action, String path, String... params) {
-        return ec2(action, params).getString(action + "Response." + path);
-    }
-
-    private static XmlPath ec2(String action, String... params) {
-        return request(action, params).post("/").then().statusCode(200).extract().xmlPath();
+        return ec2(ACCOUNT, action, params).getString(action + "Response." + path);
     }
 
     private static RequestSpecification request(String action, String... params) {
-        return QueryRequests.request(ACCOUNT, "ec2", action, params).port(port);
+        return QueryRequests.request(ACCOUNT, "ec2", action, params);
     }
 }

@@ -1,8 +1,8 @@
 package io.floci.aws.services.ec2;
 
+import io.floci.aws.testing.QueryRequests;
 import io.quarkus.test.junit.QuarkusTest;
 import io.restassured.path.xml.XmlPath;
-import io.restassured.specification.RequestSpecification;
 import org.junit.jupiter.api.Test;
 
 import java.util.ArrayList;
@@ -11,6 +11,7 @@ import java.util.List;
 import java.util.Set;
 import java.util.UUID;
 
+import static io.floci.aws.services.ec2.Ec2QueryCalls.ec2;
 import static io.restassured.RestAssured.given;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -26,21 +27,6 @@ class Ec2RepeatedFilterNamesIntegrationTest {
     /** An account of its own, so nothing another test creates shows up in these answers. */
     private static final String ACCOUNT = "246813579135";
     private static final String AMI = "ami-0abcdef1234567890";
-
-    private static RequestSpecification request(String service, String action, String... params) {
-        RequestSpecification request = given()
-                .header("Authorization", "AWS4-HMAC-SHA256 Credential=" + ACCOUNT
-                        + "/20261021/us-east-1/" + service + "/aws4_request, SignedHeaders=host, Signature=abc")
-                .formParam("Action", action);
-        for (int i = 0; i < params.length; i += 2) {
-            request = request.formParam(params[i], params[i + 1]);
-        }
-        return request;
-    }
-
-    private static XmlPath ec2(String action, String... params) {
-        return request("ec2", action, params).when().post("/").then().statusCode(200).extract().xmlPath();
-    }
 
     private static String[] filter(String name, String... values) {
         String[] filter = new String[values.length + 1];
@@ -59,7 +45,7 @@ class Ec2RepeatedFilterNamesIntegrationTest {
                 all.add(filters[i][j]);
             }
         }
-        return ec2(action, all.toArray(String[]::new));
+        return ec2(ACCOUNT, action, all.toArray(String[]::new));
     }
 
     private static Set<String> values(XmlPath xml, String path) {
@@ -80,21 +66,22 @@ class Ec2RepeatedFilterNamesIntegrationTest {
                         "TagSpecification.1.Tag." + (i + 1) + ".Value", "v"));
             }
         }
-        return ec2("RunInstances", params.toArray(String[]::new))
+        return ec2(ACCOUNT, "RunInstances", params.toArray(String[]::new))
                 .getString("RunInstancesResponse.instancesSet.item.instanceId");
     }
 
     private static String createVpc(String cidr) {
-        return ec2("CreateVpc", "CidrBlock", cidr).getString("CreateVpcResponse.vpc.vpcId");
+        return ec2(ACCOUNT, "CreateVpc", "CidrBlock", cidr).getString("CreateVpcResponse.vpc.vpcId");
     }
 
     private static String createSubnet(String vpcId, String cidr) {
-        return ec2("CreateSubnet", "VpcId", vpcId, "CidrBlock", cidr)
+        return ec2(ACCOUNT, "CreateSubnet", "VpcId", vpcId, "CidrBlock", cidr)
                 .getString("CreateSubnetResponse.subnet.subnetId");
     }
 
     private static String createSecurityGroup(String vpcId) {
-        return ec2("CreateSecurityGroup", "GroupName", unique("repeated-"), "GroupDescription", "repeated filters",
+        return ec2(ACCOUNT, "CreateSecurityGroup", "GroupName", unique("repeated-"),
+                "GroupDescription", "repeated filters",
                 "VpcId", vpcId).getString("CreateSecurityGroupResponse.groupId");
     }
 
@@ -135,8 +122,8 @@ class Ec2RepeatedFilterNamesIntegrationTest {
         String key = unique("Stage");
         String prod = createVpc("10.163.0.0/16");
         String dev = createVpc("10.164.0.0/16");
-        ec2("CreateTags", "ResourceId.1", prod, "Tag.1.Key", key, "Tag.1.Value", "prod");
-        ec2("CreateTags", "ResourceId.1", dev, "Tag.1.Key", key, "Tag.1.Value", "dev");
+        ec2(ACCOUNT, "CreateTags", "ResourceId.1", prod, "Tag.1.Key", key, "Tag.1.Value", "prod");
+        ec2(ACCOUNT, "CreateTags", "ResourceId.1", dev, "Tag.1.Key", key, "Tag.1.Value", "dev");
         String path = "DescribeVpcsResponse.vpcSet.item.vpcId";
 
         assertEquals(Set.of(prod), values(describe("DescribeVpcs", List.of(),
@@ -186,12 +173,12 @@ class Ec2RepeatedFilterNamesIntegrationTest {
     @Test
     void describeIamInstanceProfileAssociationsOfTwoInstancesAtOnceFindsNone() {
         String profile = unique("repeated-filters-");
-        request("iam", "CreateInstanceProfile", "InstanceProfileName", profile)
+        QueryRequests.request(ACCOUNT, "iam", "CreateInstanceProfile", new String[] {"InstanceProfileName", profile})
                 .post("/").then().statusCode(200);
         String first = runInstance();
         String second = runInstance();
         for (String instance : List.of(first, second)) {
-            ec2("AssociateIamInstanceProfile", "InstanceId", instance, "IamInstanceProfile.Name", profile);
+            ec2(ACCOUNT, "AssociateIamInstanceProfile", "InstanceId", instance, "IamInstanceProfile.Name", profile);
         }
         String path = "DescribeIamInstanceProfileAssociationsResponse.iamInstanceProfileAssociationSet.item.instanceId";
 
@@ -225,11 +212,12 @@ class Ec2RepeatedFilterNamesIntegrationTest {
 
     @Test
     void searchTransitGatewayRoutesAndsTwoExactMatchFilters() {
-        String gateway = ec2("CreateTransitGateway").getString("CreateTransitGatewayResponse.transitGateway.transitGatewayId");
-        String routeTable = ec2("CreateTransitGatewayRouteTable", "TransitGatewayId", gateway)
+        String gateway = ec2(ACCOUNT, "CreateTransitGateway")
+                .getString("CreateTransitGatewayResponse.transitGateway.transitGatewayId");
+        String routeTable = ec2(ACCOUNT, "CreateTransitGatewayRouteTable", "TransitGatewayId", gateway)
                 .getString("CreateTransitGatewayRouteTableResponse.transitGatewayRouteTable.transitGatewayRouteTableId");
         for (String cidr : List.of("10.168.0.0/16", "10.169.0.0/16")) {
-            ec2("CreateTransitGatewayRoute", "TransitGatewayRouteTableId", routeTable,
+            ec2(ACCOUNT, "CreateTransitGatewayRoute", "TransitGatewayRouteTableId", routeTable,
                     "DestinationCidrBlock", cidr, "Blackhole", "true");
         }
         String path = "SearchTransitGatewayRoutesResponse.routeSet.item.destinationCidrBlock";
