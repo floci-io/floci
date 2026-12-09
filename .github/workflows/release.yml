@@ -125,7 +125,9 @@ jobs:
     # Pinned, like the arm64 jobs. Built on ubuntu-26.04 the binary asks glibc for x86-64-v3
     # whatever -march says, and no longer starts on x86-64-v2 CPUs.
     runs-on: ubuntu-24.04
-    timeout-minutes: 45
+    # The build takes about 7 minutes. A runner that runs out of memory stops answering instead
+    # of failing, so a short limit is what ends that job.
+    timeout-minutes: 25
 
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -161,7 +163,10 @@ jobs:
         # single call site of a very large method; inlined, the method outgrows the aarch64
         # conditional-branch range and the build dies with BranchTargetOutOfBoundsException.
         # The flag only exists on Mandrel, so it is passed here rather than in application.yml.
-        run: ./mvnw clean package -Dnative -DskipTests -B -Dquarkus.native.additional-build-args-append="-march=x86-64-v2,-H:-AOTSingleCallsiteInline"
+        # Left to itself native-image takes 75% of the runner's 16 GB as heap, and the build has
+        # filled it and taken the runner down. With 10 GB it collects earlier, and a build that
+        # needs more fails with an OutOfMemoryError in the log.
+        run: ./mvnw clean package -Dnative -DskipTests -B -Dquarkus.native.native-image-xmx=10g -Dquarkus.native.additional-build-args-append="-march=x86-64-v2,-H:-AOTSingleCallsiteInline"
 
       - name: Check the x86-64 ISA level of the binary
         # The image and the release asset must run on x86-64-v2 CPUs. The runner's CPU has v3, so
