@@ -25,8 +25,10 @@
 | `DeleteBackupVaultAccessPolicy` | `DELETE` | `/backup-vaults/{backupVaultName}/access-policy` | Remove a vault's resource policy |
 
 With IAM enforcement enabled, the stored policy is the vault's resource-based policy: IAM evaluates it beside
-the caller's own policies for a request on the vault, so an explicit `Deny` in it refuses the request and a
-caller from another account needs it to allow the request. See
+the caller's own policies for a request on the vault, so an explicit `Deny` in it refuses the request. AWS
+honours one cross-account grant in a vault policy, `backup:CopyIntoBackupVault`, and rejects every other
+request from another account whatever the policy says. Floci does not refuse the others yet: a vault policy
+that allows another account any action lets that account call it. See
 [Resource-based policies](iam.md#resource-based-policies) for the rules.
 
 ### Backup Vault Notifications
