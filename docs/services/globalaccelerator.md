@@ -128,7 +128,8 @@ These operations return `UnknownOperationException` rather than a stub success:
 `ListAccelerators`, `ListListeners` and `ListEndpointGroups` support `MaxResults` (1–100, default
 10) and `NextToken`. Each token is opaque and scoped to its operation and parent, so a token minted
 under one accelerator is refused on another, as is a listener's token replayed on a different
-listener; both come back as `InvalidNextTokenException`.
+listener; both come back as `InvalidNextTokenException`. The model bounds a token only by length, with
+no minimum, so an omitted or empty `NextToken` reads as the first page rather than as an error.
 
 Other gaps are worth calling out:
 

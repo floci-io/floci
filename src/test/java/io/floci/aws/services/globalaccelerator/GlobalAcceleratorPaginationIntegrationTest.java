@@ -197,11 +197,25 @@ class GlobalAcceleratorPaginationIntegrationTest {
                 .body("__type", equalTo("InvalidNextTokenException"));
     }
 
+    /**
+     * The malformed page sizes travel with a parent ARN under the account that seeded it: without a
+     * parent the missing ARN raises the same {@code InvalidArgumentException} on its own, and a caller
+     * that cannot name the seeded parent fails on that instead, so only the type guard itself is left to
+     * make these requests fail.
+     */
     @ParameterizedTest
     @ValueSource(strings = {"ListListeners", "ListEndpointGroups"})
     void httpRejectsMalformedPageSizesOnTheChildListings(String action) {
-        for (String body : List.of("{\"MaxResults\":4294967297}", "{\"MaxResults\":1.5}", "{\"MaxResults\":\"1\"}")) {
-            given().header("X-Amz-Target", "GlobalAccelerator_V20180706." + action)
+        String acceleratorArn = seed(ACCOUNT, 1).get(0);
+        String listenerArn = seedListeners(ACCOUNT, acceleratorArn, 1).get(0);
+        String parent = "ListListeners".equals(action)
+                ? "{\"AcceleratorArn\":\"" + acceleratorArn + "\","
+                : "{\"ListenerArn\":\"" + listenerArn + "\",";
+        for (String body : List.of(parent + "\"MaxResults\":4294967297}", parent + "\"MaxResults\":1.5}",
+                parent + "\"MaxResults\":\"1\"}")) {
+            given().header("Authorization", "AWS4-HMAC-SHA256 Credential=" + ACCOUNT
+                            + "/20260215/" + REGION.id() + "/globalaccelerator/aws4_request")
+                    .header("X-Amz-Target", "GlobalAccelerator_V20180706." + action)
                     .contentType("application/x-amz-json-1.1").body(body)
                     .post("/").then().statusCode(400)
                     .body("__type", equalTo("InvalidArgumentException"));
@@ -326,6 +340,26 @@ class GlobalAcceleratorPaginationIntegrationTest {
                     request -> request.acceleratorArn(acceleratorArn).nextToken("x".repeat(256)))).statusCode());
             assertEquals(400, assertThrows(InvalidNextTokenException.class, () -> client.listEndpointGroups(
                     request -> request.listenerArn(listenerArn).nextToken("x".repeat(256)))).statusCode());
+        }
+    }
+
+    /**
+     * The model bounds a {@code NextToken} only by length, with no minimum, and {@code ListAccelerators}
+     * has always read the empty string as the first page; the child listings inherit that contract, so an
+     * empty saved cursor restarts a walk instead of failing it.
+     */
+    @Test
+    void sdkReadsAnEmptyTokenAsTheFirstPage() {
+        String acceleratorArn = seed(ACCOUNT, 3).get(0);
+        String listenerArn = seedListeners(ACCOUNT, acceleratorArn, 3).get(0);
+        seedEndpointGroups(ACCOUNT, listenerArn, 3);
+        try (GlobalAcceleratorClient client = client(ACCOUNT, REGION)) {
+            assertEquals(1, client.listAccelerators(request -> request
+                    .maxResults(1).nextToken("")).accelerators().size());
+            assertEquals(1, client.listListeners(request -> request
+                    .acceleratorArn(acceleratorArn).maxResults(1).nextToken("")).listeners().size());
+            assertEquals(1, client.listEndpointGroups(request -> request
+                    .listenerArn(listenerArn).maxResults(1).nextToken("")).endpointGroups().size());
         }
     }
 
