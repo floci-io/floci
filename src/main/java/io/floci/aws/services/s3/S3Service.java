@@ -1522,14 +1522,31 @@ public class S3Service implements Resettable, ResourceProvider {
                         "s3:GetObject",
                         resourceArn,
                         context);
-        if (decision == S3PublicAccessEvaluator.PublicAccessDecision.DENY) {
+        if (decision == S3PublicAccessEvaluator.PublicAccessDecision.DENY
+                || (decision != S3PublicAccessEvaluator.PublicAccessDecision.ALLOW
+                        && !canonicalUserObjectAclAllowsRead(bucket, bucketName, key, canonicalUserId))) {
             throw new AwsException("AccessDenied", "Access Denied", 403);
         }
-        if (decision == S3PublicAccessEvaluator.PublicAccessDecision.ALLOW
-                || canonicalUserObjectAclAllowsRead(bucket, bucketName, key, canonicalUserId)) {
-            return;
+        // S3 answers a key that does not exist, or whose current version is a delete marker, with
+        // NoSuchKey only when the requester may also list the bucket, and with AccessDenied otherwise.
+        if (!readableObjectExists(bucketName, key)) {
+            S3PublicAccessEvaluator.PublicAccessDecision listDecision =
+                    S3PublicAccessEvaluator.principalPolicyDecision(
+                            objectMapper,
+                            bucket.getPolicy(),
+                            principalType,
+                            principalValue,
+                            "s3:ListBucket",
+                            S3ResourceArns.bucket(bucketPartition(bucketName), bucketName),
+                            context);
+            boolean listGranted = listDecision == S3PublicAccessEvaluator.PublicAccessDecision.ALLOW
+                    || canonicalUserBucketAclAllowsRead(bucket, canonicalUserId)
+                    || (!effectiveBlockPublicAccess(bucketName).ignorePublicAcls()
+                            && publicBucketAclAllowsRead(bucket));
+            if (listDecision == S3PublicAccessEvaluator.PublicAccessDecision.DENY || !listGranted) {
+                throw new AwsException("AccessDenied", "Access Denied", 403);
+            }
         }
-        throw new AwsException("AccessDenied", "Access Denied", 403);
     }
 
     void authorizeBucketRead(String bucketName, String action, RequestAuthorization authorization) {
@@ -1999,25 +2016,36 @@ public class S3Service implements Resettable, ResourceProvider {
                 .orElse(false);
     }
 
+    /** Whether the bucket ACL lets {@code canonicalUserId} read the bucket, which lets it list the objects. */
+    private boolean canonicalUserBucketAclAllowsRead(Bucket bucket, String canonicalUserId) {
+        if (ownershipIsEnforced(bucket)) {
+            return false;
+        }
+        return aclAllowsCanonicalUserRead(bucket.getAcl(), canonicalUserId);
+    }
+
     private boolean canonicalUserObjectAclAllowsRead(
             Bucket bucket, String bucketName, String key, String canonicalUserId) {
-        if (ownershipIsEnforced(bucket) || canonicalUserId == null || canonicalUserId.isBlank()) {
+        if (ownershipIsEnforced(bucket)) {
             return false;
         }
         return objectStore.get(objectKey(bucketName, key))
                 .filter(object -> !object.isDeleteMarker())
-                .map(S3Object::getAcl)
-                .map(acl -> {
-                    try {
-                        return S3AclPolicy.parse(acl).grants().stream()
-                                .anyMatch(grant ->
-                                        grant.allowsCanonicalUserRead(canonicalUserId));
-                    } catch (S3AclPolicy.AclParseException e) {
-                        LOG.debugv(e, "Failed to parse S3 ACL for CloudFront OAI access");
-                        return false;
-                    }
-                })
+                .map(object -> aclAllowsCanonicalUserRead(object.getAcl(), canonicalUserId))
                 .orElse(false);
+    }
+
+    private static boolean aclAllowsCanonicalUserRead(String acl, String canonicalUserId) {
+        if (acl == null || canonicalUserId == null || canonicalUserId.isBlank()) {
+            return false;
+        }
+        try {
+            return S3AclPolicy.parse(acl).grants().stream()
+                    .anyMatch(grant -> grant.allowsCanonicalUserRead(canonicalUserId));
+        } catch (S3AclPolicy.AclParseException e) {
+            LOG.debugv(e, "Failed to parse S3 ACL for CloudFront OAI access");
+            return false;
+        }
     }
 
     private void applyObjectLock(S3Object object, Bucket bucket,

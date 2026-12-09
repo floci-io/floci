@@ -481,6 +481,12 @@ These operations store what they are given and return it, so code that manages t
   service-principal bucket-policy grants (including the distribution `AWS:SourceArn`) when strict S3
   authentication is enabled. OAC `always`, `never`, and unsigned `no-override` requests follow their
   documented signing behavior; signed `no-override` viewer requests retain their authorization.
+- With strict S3 authentication enabled, a missing key, or one whose current version is a delete
+  marker, answers 404 only when the requester may also `s3:ListBucket` the bucket, and 403 otherwise,
+  as S3 does. The requester is the OAC (`always`, or `no-override` without a viewer signature), the
+  OAI, or an anonymous viewer, and the listing grant can come from the bucket policy, a bucket ACL
+  `READ` grant to an OAI, or a public bucket ACL. A signed `no-override` viewer whose read is
+  authorized still gets 404 without `s3:ListBucket`.
 - Requests to custom origins carry what the matched cache behavior forwards. With a cache policy,
   the viewer headers, cookies and query strings selected by the cache policy's
   `ParametersInCacheKeyAndForwardedToOrigin` and by the origin request policy are forwarded (the
