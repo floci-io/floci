@@ -364,7 +364,7 @@ class AthenaTest {
     @Order(10)
     @DisplayName("listTagsForResource returns the tags set on workgroup creation")
     void listTagsForResourceReturnsTagsSetOnCreation() {
-        String groupName = "sdk-tags-" + UUID.randomUUID().toString().replace("-", "").substring(0, 8);
+        String groupName = TestFixtures.uniqueName("sdk-tags");
         athena.createWorkGroup(CreateWorkGroupRequest.builder()
                 .name(groupName)
                 .tags(Tag.builder()
@@ -385,7 +385,7 @@ class AthenaTest {
     @Order(11)
     @DisplayName("updateWorkGroup round-trips changes through the Athena SDK")
     void updateWorkGroupRoundTripsThroughSdk() {
-        String groupName = "sdk-update-" + UUID.randomUUID().toString().replace("-", "").substring(0, 8);
+        String groupName = TestFixtures.uniqueName("sdk-update");
         athena.createWorkGroup(CreateWorkGroupRequest.builder()
                 .name(groupName)
                 .description("before")
@@ -423,9 +423,8 @@ class AthenaTest {
     @Order(12)
     @DisplayName("a query in a work group that enforces its configuration writes its result there")
     void aQueryWritesItsResultToTheLocationItsWorkGroupEnforces() throws InterruptedException {
-        String suffix = UUID.randomUUID().toString().replace("-", "").substring(0, 8);
-        String groupName = "sdk-enforced-" + suffix;
-        String bucket = "sdk-athena-wg-" + suffix;
+        String groupName = TestFixtures.uniqueName("sdk-enforced");
+        String bucket = TestFixtures.uniqueName("sdk-athena-wg");
         try (S3Client s3 = TestFixtures.s3Client()) {
             s3.createBucket(r -> r.bucket(bucket));
             try {
@@ -511,7 +510,7 @@ class AthenaTest {
     @Order(14)
     @DisplayName("a named query round-trips through create, list, update and delete")
     void namedQueryRoundTripsThroughSdk() {
-        String groupName = "sdk-named-" + UUID.randomUUID().toString().replace("-", "").substring(0, 8);
+        String groupName = TestFixtures.uniqueName("sdk-named");
         athena.createWorkGroup(CreateWorkGroupRequest.builder().name(groupName).build());
         try {
             String id = athena.createNamedQuery(CreateNamedQueryRequest.builder()
@@ -546,7 +545,7 @@ class AthenaTest {
     @Order(15)
     @DisplayName("untagResource removes every tag key it names")
     void untagResourceRemovesEveryKeyItNames() {
-        String groupName = "sdk-untag-" + UUID.randomUUID().toString().replace("-", "").substring(0, 8);
+        String groupName = TestFixtures.uniqueName("sdk-untag");
         String arn = TestFixtures.arn("athena", "000000000000", "workgroup/" + groupName);
         athena.createWorkGroup(CreateWorkGroupRequest.builder().name(groupName).build());
         try {
@@ -569,8 +568,8 @@ class AthenaTest {
     @Order(16)
     @DisplayName("listWorkGroups pages through MaxResults and NextToken")
     void listWorkGroupsPagesThroughMaxResultsAndNextToken() {
-        String first = "sdk-page-" + UUID.randomUUID().toString().replace("-", "").substring(0, 8);
-        String second = "sdk-page-" + UUID.randomUUID().toString().replace("-", "").substring(0, 8);
+        String first = TestFixtures.uniqueName("sdk-page");
+        String second = TestFixtures.uniqueName("sdk-page");
         athena.createWorkGroup(CreateWorkGroupRequest.builder().name(first).build());
         athena.createWorkGroup(CreateWorkGroupRequest.builder().name(second).build());
         try {
@@ -599,7 +598,7 @@ class AthenaTest {
     @Order(17)
     @DisplayName("a data catalog round-trips through create, list, update and delete")
     void dataCatalogRoundTripsThroughSdk() {
-        String name = "sdk_catalog_" + UUID.randomUUID().toString().replace("-", "").substring(0, 8);
+        String name = TestFixtures.uniqueName("sdk-catalog");
         Map<String, String> parameters = Map.of("metadata-function",
                 TestFixtures.arn("lambda", "000000000000", "function:catalog"));
         athena.createDataCatalog(r -> r.name(name).type(DataCatalogType.HIVE).parameters(parameters));
