@@ -148,6 +148,23 @@ class SnsQueryHandlerPublishBatchTest {
     }
 
     @Test
+    void publishBatch_entryWithoutFields_refusesTheWholeRequestAndDeliversNothing() {
+        String topicArn = fixture.topicWithRawQueue("no-fields");
+        MultivaluedMap<String, String> params = new MultivaluedHashMap<>();
+        params.add("TopicArn", topicArn);
+        putBatchEntry(params, 1, "e1", "m");
+        params.add("PublishBatchRequestEntries.member.2", "");
+
+        Response response = handler.handle("PublishBatch", params, REGION);
+
+        assertEquals(400, response.getStatus());
+        String body = (String) response.getEntity();
+        assertTrue(body.contains("<Code>ValidationError</Code>"));
+        assertTrue(body.contains("publishBatchRequestEntries.2.member.id"));
+        assertTrue(fixture.receive("no-fields").isEmpty());
+    }
+
+    @Test
     void publishBatch_withoutTheList_isAMissingMember() {
         String topicArn = fixture.topicWithRawQueue("no-list");
         MultivaluedMap<String, String> params = new MultivaluedHashMap<>();
