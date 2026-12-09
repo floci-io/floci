@@ -26,7 +26,6 @@ import java.io.IOException;
 import java.time.Instant;
 import java.util.List;
 
-import static io.restassured.RestAssured.given;
 import static org.hamcrest.Matchers.contains;
 import static org.hamcrest.Matchers.equalTo;
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -79,7 +78,7 @@ class EcrImageStatusFilterIntegrationTest {
         ListImagesResponse response = fixture.client().listImages(request -> request
                 .repositoryName(fixture.repository())
                 .filter(filter -> filter.imageStatus(ImageStatusFilter.fromValue(status))));
-        assertEquals(List.of("tag-000", "tag-001"), tags(response));
+        assertEquals(List.of("tag-000", "tag-001"), fixture.tags(response));
         assertNull(response.nextToken());
     }
 
@@ -116,12 +115,12 @@ class EcrImageStatusFilterIntegrationTest {
         fixture.images().put(UNTAGGED_DIGEST, UNTAGGED_DIGEST);
         ecrService.recordImagePush(ACCOUNT, REGION.id(), fixture.repository(), DIGEST, Instant.now());
         ecrService.recordImagePush(ACCOUNT, REGION.id(), fixture.repository(), UNTAGGED_DIGEST, Instant.now());
-        assertEquals(List.of(DIGEST + "/tag-000"), listed(TagStatus.TAGGED, ImageStatusFilter.ACTIVE));
+        assertEquals(List.of(DIGEST + "/tag-000"), fixture.listed(TagStatus.TAGGED, ImageStatusFilter.ACTIVE));
         assertEquals(List.of(DIGEST + "/tag-000", UNTAGGED_DIGEST + "/null"),
-                listed(TagStatus.ANY, ImageStatusFilter.ANY));
-        assertTrue(listed(TagStatus.TAGGED, ImageStatusFilter.ARCHIVED).isEmpty());
-        assertTrue(listed(TagStatus.ANY, ImageStatusFilter.ARCHIVED).isEmpty());
-        assertEquals(List.of(UNTAGGED_DIGEST + "/null"), listed(TagStatus.UNTAGGED, ImageStatusFilter.ANY));
+                fixture.listed(TagStatus.ANY, ImageStatusFilter.ANY));
+        assertTrue(fixture.listed(TagStatus.TAGGED, ImageStatusFilter.ARCHIVED).isEmpty());
+        assertTrue(fixture.listed(TagStatus.ANY, ImageStatusFilter.ARCHIVED).isEmpty());
+        assertEquals(List.of(UNTAGGED_DIGEST + "/null"), fixture.listed(TagStatus.UNTAGGED, ImageStatusFilter.ANY));
     }
 
     /** The status is part of the response the filter reads, so a described image reports it. */
@@ -142,9 +141,9 @@ class EcrImageStatusFilterIntegrationTest {
         String token = fixture.client().listImages(request -> request.repositoryName(fixture.repository())
                 .maxResults(1).filter(filter -> filter.imageStatus(ImageStatusFilter.ACTIVE))).nextToken();
         assertNotNull(token);
-        assertEquals(List.of("tag-001"), tags(fixture.client().listImages(request -> request
+        assertEquals(List.of("tag-001"), fixture.tags(fixture.client().listImages(request -> request
                 .repositoryName(fixture.repository()).maxResults(1).nextToken(token))));
-        assertEquals(List.of("tag-001"), tags(fixture.client().listImages(request -> request
+        assertEquals(List.of("tag-001"), fixture.tags(fixture.client().listImages(request -> request
                 .repositoryName(fixture.repository()).maxResults(1).nextToken(token)
                 .filter(filter -> filter.imageStatus(ImageStatusFilter.ANY)))));
         assertThrows(InvalidParameterException.class, () -> fixture.client().listImages(request -> request
@@ -167,34 +166,16 @@ class EcrImageStatusFilterIntegrationTest {
     @ValueSource(strings = {"BOGUE", "archived", ""})
     void httpRejectsAnImageStatusOutsideTheModel(String status) {
         fixture.seed(1, DIGEST);
-        given().header("X-Amz-Target", "AmazonEC2ContainerRegistry_V20150921.ListImages")
-                .header("Authorization", "AWS4-HMAC-SHA256 Credential=" + ACCOUNT
-                        + "/20261025/" + REGION.id() + "/ecr/aws4_request")
-                .contentType("application/x-amz-json-1.1")
-                .body("{\"repositoryName\":\"" + fixture.repository() + "\","
-                        + "\"filter\":{\"imageStatus\":\"" + status + "\"}}")
-                .post("/").then().statusCode(400).body("__type", equalTo("InvalidParameterException"));
+        fixture.raw("ListImages", "{\"repositoryName\":\"" + fixture.repository() + "\","
+                + "\"filter\":{\"imageStatus\":\"" + status + "\"}}")
+                .then().statusCode(400).body("__type", equalTo("InvalidParameterException"));
     }
 
     @Test
     void httpKeepsARepositoryWideListForAnEmptyFilter() {
         fixture.seed(2, DIGEST);
-        given().header("X-Amz-Target", "AmazonEC2ContainerRegistry_V20150921.ListImages")
-                .header("Authorization", "AWS4-HMAC-SHA256 Credential=" + ACCOUNT
-                        + "/20261025/" + REGION.id() + "/ecr/aws4_request")
-                .contentType("application/x-amz-json-1.1")
-                .body("{\"repositoryName\":\"" + fixture.repository() + "\",\"filter\":{}}")
-                .post("/").then().statusCode(200)
-                .body("imageIds.imageTag", contains("tag-000", "tag-001"));
+        fixture.raw("ListImages", "{\"repositoryName\":\"" + fixture.repository() + "\",\"filter\":{}}")
+                .then().statusCode(200).body("imageIds.imageTag", contains("tag-000", "tag-001"));
     }
 
-    private List<String> listed(TagStatus tagStatus, ImageStatusFilter imageStatus) {
-        return fixture.client().listImages(request -> request.repositoryName(fixture.repository())
-                .filter(filter -> filter.tagStatus(tagStatus).imageStatus(imageStatus))).imageIds().stream()
-                .map(image -> image.imageDigest() + "/" + image.imageTag()).sorted().toList();
-    }
-
-    private static List<String> tags(ListImagesResponse response) {
-        return response.imageIds().stream().map(image -> image.imageTag()).toList();
-    }
 }

@@ -24,7 +24,6 @@ import java.io.IOException;
 import java.time.Instant;
 import java.util.List;
 
-import static io.restassured.RestAssured.given;
 import static org.hamcrest.Matchers.equalTo;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
@@ -73,16 +72,16 @@ class EcrListImagesPaginationIntegrationTest {
         fixture.seed(3, DIGEST);
         ListImagesResponse first = fixture.client().listImages(request -> request
                 .repositoryName(fixture.repository()).maxResults(1));
-        assertEquals(List.of("tag-000"), tags(first));
+        assertEquals(List.of("tag-000"), fixture.tags(first));
         assertNotNull(first.nextToken());
         ListImagesResponse second = fixture.client().listImages(request -> request
                 .repositoryName(fixture.repository()).registryId(ACCOUNT)
                 .maxResults(1).nextToken(first.nextToken()));
-        assertEquals(List.of("tag-001"), tags(second));
+        assertEquals(List.of("tag-001"), fixture.tags(second));
         assertNotNull(second.nextToken());
         ListImagesResponse last = fixture.client().listImages(request -> request
                 .repositoryName(fixture.repository()).maxResults(1).nextToken(second.nextToken()));
-        assertEquals(List.of("tag-002"), tags(last));
+        assertEquals(List.of("tag-002"), fixture.tags(last));
         assertNull(last.nextToken());
         assertEquals(List.of("tag-000", "tag-001", "tag-002"), fixture.client().listImagesPaginator(request -> request
                 .repositoryName(fixture.repository()).maxResults(2)).imageIds().stream()
@@ -113,7 +112,7 @@ class EcrListImagesPaginationIntegrationTest {
         assertNotNull(first.nextToken());
         ListImagesResponse second = fixture.client().listImages(request -> request
                 .repositoryName(fixture.repository()).maxResults(1).nextToken(first.nextToken()));
-        assertEquals(List.of("tag-001"), tags(second));
+        assertEquals(List.of("tag-001"), fixture.tags(second));
         assertEquals(2, fixture.manifestHeads());
     }
 
@@ -166,12 +165,12 @@ class EcrListImagesPaginationIntegrationTest {
         fixture.seed(3, DIGEST);
         ListImagesResponse first = fixture.client().listImages(request -> request
                 .repositoryName(fixture.repository()).maxResults(1));
-        assertEquals(List.of("tag-000"), tags(first));
+        assertEquals(List.of("tag-000"), fixture.tags(first));
         assertNotNull(first.nextToken());
         fixture.images().remove("tag-000");
         ListImagesResponse last = fixture.client().listImages(request -> request
                 .repositoryName(fixture.repository()).maxResults(2).nextToken(first.nextToken()));
-        assertEquals(List.of("tag-001", "tag-002"), tags(last));
+        assertEquals(List.of("tag-001", "tag-002"), fixture.tags(last));
         assertNull(last.nextToken());
     }
 
@@ -181,10 +180,10 @@ class EcrListImagesPaginationIntegrationTest {
         fixture.images().put(UNTAGGED_DIGEST, UNTAGGED_DIGEST);
         ecrService.recordImagePush(ACCOUNT, REGION.id(), fixture.repository(), DIGEST, Instant.now());
         ecrService.recordImagePush(ACCOUNT, REGION.id(), fixture.repository(), UNTAGGED_DIGEST, Instant.now());
-        assertEquals(List.of(DIGEST + "/tag-000", UNTAGGED_DIGEST + "/null"), listed(null));
-        assertEquals(List.of(DIGEST + "/tag-000", UNTAGGED_DIGEST + "/null"), listed(TagStatus.ANY));
-        assertEquals(List.of(DIGEST + "/tag-000"), listed(TagStatus.TAGGED));
-        assertEquals(List.of(UNTAGGED_DIGEST + "/null"), listed(TagStatus.UNTAGGED));
+        assertEquals(List.of(DIGEST + "/tag-000", UNTAGGED_DIGEST + "/null"), fixture.listed(null, null));
+        assertEquals(List.of(DIGEST + "/tag-000", UNTAGGED_DIGEST + "/null"), fixture.listed(TagStatus.ANY, null));
+        assertEquals(List.of(DIGEST + "/tag-000"), fixture.listed(TagStatus.TAGGED, null));
+        assertEquals(List.of(UNTAGGED_DIGEST + "/null"), fixture.listed(TagStatus.UNTAGGED, null));
         List<ImageDetail> details = fixture.client().describeImages(request -> request
                 .repositoryName(fixture.repository())
                 .filter(filter -> filter.tagStatus(TagStatus.UNTAGGED))).imageDetails();
@@ -205,26 +204,9 @@ class EcrListImagesPaginationIntegrationTest {
     @ValueSource(strings = {"\"maxResults\":4294967297", "\"maxResults\":1.5", "\"maxResults\":\"1\"",
             "\"nextToken\":{}", "\"nextToken\":[]"})
     void httpRejectsMalformedPaginationFields(String field) {
-        given().header("X-Amz-Target", "AmazonEC2ContainerRegistry_V20150921.ListImages")
-                .header("Authorization", "AWS4-HMAC-SHA256 Credential=" + ACCOUNT
-                        + "/20261025/" + REGION.id() + "/ecr/aws4_request")
-                .contentType("application/x-amz-json-1.1")
-                .body("{\"repositoryName\":\"" + fixture.repository() + "\",\"registryId\":\""
-                        + ACCOUNT + "\"," + field + "}")
-                .post("/").then().statusCode(400).body("__type", equalTo("InvalidParameterException"));
+        fixture.raw("ListImages", "{\"repositoryName\":\"" + fixture.repository() + "\",\"registryId\":\""
+                + ACCOUNT + "\"," + field + "}")
+                .then().statusCode(400).body("__type", equalTo("InvalidParameterException"));
     }
 
-    private List<String> listed(TagStatus status) {
-        return fixture.client().listImages(request -> {
-            request.repositoryName(fixture.repository());
-            if (status != null) {
-                request.filter(filter -> filter.tagStatus(status));
-            }
-        }).imageIds().stream()
-                .map(image -> image.imageDigest() + "/" + image.imageTag()).sorted().toList();
-    }
-
-    private static List<String> tags(ListImagesResponse response) {
-        return response.imageIds().stream().map(image -> image.imageTag()).toList();
-    }
 }

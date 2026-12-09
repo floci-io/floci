@@ -15,7 +15,6 @@ import org.junit.jupiter.params.provider.ValueSource;
 import software.amazon.awssdk.regions.Region;
 import software.amazon.awssdk.services.ecr.EcrClient;
 import software.amazon.awssdk.services.ecr.model.DescribeImagesResponse;
-import software.amazon.awssdk.services.ecr.model.ImageDetail;
 import software.amazon.awssdk.services.ecr.model.InvalidParameterException;
 import software.amazon.awssdk.services.ecr.model.TagStatus;
 import tools.jackson.databind.ObjectMapper;
@@ -23,7 +22,6 @@ import tools.jackson.databind.ObjectMapper;
 import java.io.IOException;
 import java.util.List;
 
-import static io.restassured.RestAssured.given;
 import static org.hamcrest.Matchers.equalTo;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
@@ -69,17 +67,17 @@ class EcrDescribeImagesPaginationIntegrationTest {
         fixture.seedDistinct(3);
         DescribeImagesResponse first = fixture.client().describeImages(request -> request
                 .repositoryName(fixture.repository()).maxResults(1));
-        assertEquals(List.of("tag-000"), tags(first));
+        assertEquals(List.of("tag-000"), fixture.tags(first));
         assertNotNull(first.nextToken());
 
         DescribeImagesResponse second = fixture.client().describeImages(request -> request
                 .repositoryName(fixture.repository()).registryId(ACCOUNT).maxResults(1).nextToken(first.nextToken()));
-        assertEquals(List.of("tag-001"), tags(second));
+        assertEquals(List.of("tag-001"), fixture.tags(second));
         assertNotNull(second.nextToken());
 
         DescribeImagesResponse last = fixture.client().describeImages(request -> request
                 .repositoryName(fixture.repository()).maxResults(1).nextToken(second.nextToken()));
-        assertEquals(List.of("tag-002"), tags(last));
+        assertEquals(List.of("tag-002"), fixture.tags(last));
         assertNull(last.nextToken());
 
         List<String> paginated = fixture.client().describeImagesPaginator(request -> request
@@ -117,7 +115,7 @@ class EcrDescribeImagesPaginationIntegrationTest {
 
         DescribeImagesResponse second = fixture.client().describeImages(request -> request
                 .repositoryName(fixture.repository()).maxResults(1).nextToken(first.nextToken()));
-        assertEquals(List.of("tag-001"), tags(second));
+        assertEquals(List.of("tag-001"), fixture.tags(second));
         assertEquals(2, fixture.manifestGets());
     }
 
@@ -126,7 +124,7 @@ class EcrDescribeImagesPaginationIntegrationTest {
         fixture.seedDistinct(3);
         DescribeImagesResponse explicit = fixture.client().describeImages(request -> request
                 .repositoryName(fixture.repository()).imageIds(id -> id.imageTag("tag-001")));
-        assertEquals(List.of("tag-001"), tags(explicit));
+        assertEquals(List.of("tag-001"), fixture.tags(explicit));
         assertNull(explicit.nextToken());
 
         String token = fixture.client().describeImages(request -> request
@@ -199,14 +197,14 @@ class EcrDescribeImagesPaginationIntegrationTest {
         fixture.seedDistinct(3);
         DescribeImagesResponse first = fixture.client().describeImages(request -> request
                 .repositoryName(fixture.repository()).maxResults(1));
-        assertEquals(List.of("tag-000"), tags(first));
+        assertEquals(List.of("tag-000"), fixture.tags(first));
         assertNotNull(first.nextToken());
 
         fixture.images().remove("tag-000");
 
         DescribeImagesResponse last = fixture.client().describeImages(request -> request
                 .repositoryName(fixture.repository()).maxResults(2).nextToken(first.nextToken()));
-        assertEquals(List.of("tag-001", "tag-002"), tags(last));
+        assertEquals(List.of("tag-001", "tag-002"), fixture.tags(last));
         assertNull(last.nextToken());
     }
 
@@ -222,19 +220,9 @@ class EcrDescribeImagesPaginationIntegrationTest {
     @ValueSource(strings = {"\"maxResults\":4294967297", "\"maxResults\":1.5", "\"maxResults\":\"1\"",
             "\"nextToken\":{}", "\"nextToken\":[]"})
     void httpRejectsMalformedPaginationFields(String field) {
-        given().header("X-Amz-Target", "AmazonEC2ContainerRegistry_V20150921.DescribeImages")
-                .header("Authorization", "AWS4-HMAC-SHA256 Credential=" + ACCOUNT
-                        + "/20261206/" + REGION.id() + "/ecr/aws4_request")
-                .contentType("application/x-amz-json-1.1")
-                .body("{\"repositoryName\":\"" + fixture.repository() + "\",\"registryId\":\""
-                        + ACCOUNT + "\"," + field + "}")
-                .post("/").then().statusCode(400).body("__type", equalTo("InvalidParameterException"));
+        fixture.raw("DescribeImages", "{\"repositoryName\":\"" + fixture.repository() + "\",\"registryId\":\""
+                + ACCOUNT + "\"," + field + "}")
+                .then().statusCode(400).body("__type", equalTo("InvalidParameterException"));
     }
 
-    private static List<String> tags(DescribeImagesResponse response) {
-        return response.imageDetails().stream()
-                .map(ImageDetail::imageTags)
-                .map(list -> list.get(0))
-                .toList();
-    }
 }
