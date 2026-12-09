@@ -68,6 +68,7 @@ class EventBridgeV2LambdaDeliveryTest {
     private LambdaService lambdaService;
     private SqsService sqsService;
     private EventBridgeV2Delivery delivery;
+    private final EventBridgeV2DeliveryRole role = EventBridgeV2DeliveryFixture.allowingRole();
     private EventBridgeV2Service service;
     private String bus;
 
@@ -75,18 +76,11 @@ class EventBridgeV2LambdaDeliveryTest {
     void setUp() {
         lambdaService = mock(LambdaService.class);
         sqsService = mock(SqsService.class);
-        EmulatorConfig config = mock(EmulatorConfig.class);
-        when(config.baseUrl()).thenReturn("http://floci.test:4566");
+        EmulatorConfig config = EventBridgeV2DeliveryFixture.config();
         Clock clock = Clock.fixed(Instant.parse("2026-11-29T12:00:00Z"), ZoneOffset.UTC);
         delivery = new EventBridgeV2Delivery(sqsService, mock(SnsService.class), lambdaService, config, clock,
-                new JsonataEvaluator(MAPPER), (duration, scope) -> false);
-        RegionResolver regionResolver = new RegionResolver(REGION, ACCOUNT);
-        EventBridgeV2EventSources eventSources = new EventBridgeV2EventSources(
-                AccountAwareStorageBackend.inMemory(ACCOUNT), mock(SecretsManagerService.class), regionResolver, clock,
-                "http://floci.test:4566", mock(TlsCertificateManager.class), mock(EventBridgeService.class),
-                mock(KmsService.class));
-        service = new EventBridgeV2Service(AccountAwareStorageBackend.inMemory(ACCOUNT),
-                AccountAwareStorageBackend.inMemory(ACCOUNT), regionResolver, delivery, eventSources, clock, true);
+                new JsonataEvaluator(MAPPER), role, (duration, scope) -> false);
+        service = EventBridgeV2DeliveryFixture.service(delivery, clock);
         bus = service.createEventBus(json("{\"Name\":\"orders\"}"), REGION).getArn();
         when(lambdaService.invoke(any(), any(), any(), any(), any(), any(), any()))
                 .thenReturn(new InvokeResult(200, null, new byte[0], null, "request"));

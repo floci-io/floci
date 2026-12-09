@@ -173,16 +173,19 @@ public class EventBridgeV2Delivery {
     private final Clock clock;
     private final Sleeper sleeper;
     private final EventExpressions expressions;
+    private final EventBridgeV2DeliveryRole role;
 
     @Inject
     public EventBridgeV2Delivery(SqsService sqsService, SnsService snsService, LambdaService lambdaService,
-                                 EmulatorConfig config, Clock clock, JsonataEvaluator jsonata) {
-        this(sqsService, snsService, lambdaService, config, clock, jsonata,
+                                 EmulatorConfig config, Clock clock, JsonataEvaluator jsonata,
+                                 EventBridgeV2DeliveryRole role) {
+        this(sqsService, snsService, lambdaService, config, clock, jsonata, role,
                 (duration, scope) -> scope.awaitClosed(duration));
     }
 
     EventBridgeV2Delivery(SqsService sqsService, SnsService snsService, LambdaService lambdaService,
-                          EmulatorConfig config, Clock clock, JsonataEvaluator jsonata, Sleeper sleeper) {
+                          EmulatorConfig config, Clock clock, JsonataEvaluator jsonata,
+                          EventBridgeV2DeliveryRole role, Sleeper sleeper) {
         this.sqsService = sqsService;
         this.snsService = snsService;
         this.lambdaService = lambdaService;
@@ -190,6 +193,7 @@ public class EventBridgeV2Delivery {
         this.clock = clock;
         this.sleeper = sleeper;
         this.expressions = new EventExpressions(jsonata);
+        this.role = role;
     }
 
     /**
@@ -377,6 +381,10 @@ public class EventBridgeV2Delivery {
         } catch (DeliveryFailureException e) {
             return e.failure();
         }
+        String invokedArn = qualifier == null ? functionArn : qualifiedArn(functionArn, qualifier);
+        if (!role.mayCall(subscriber, TargetType.FUNCTION.action(), invokedArn)) {
+            return accessDenied(functionArn);
+        }
         byte[] payload = batch.payload().getBytes(StandardCharsets.UTF_8);
         if ("JSONATA".equals(transformerType(subscriber)) && payload.length > 0) {
             try {
@@ -420,6 +428,17 @@ public class EventBridgeV2Delivery {
     private static String text(JsonNode parameters, String name) {
         JsonNode value = parameters.get(name);
         return value == null || value.isNull() ? null : JsonNodes.asText(value);
+    }
+
+    private static Failure accessDenied(String targetArn) {
+        return new Failure("ACCESS_DENIED", "EventBridge could not access " + targetArn + ". Check that it exists and "
+                + "that the subscriber's delivery role is allowed to access it.", UUID.randomUUID().toString());
+    }
+
+    private static Failure queueNotFound() {
+        String requestId = UUID.randomUUID().toString();
+        return new Failure("RESOURCE_NOT_FOUND", "The specified queue does not exist. (Service: Sqs, "
+                + "Status Code: 400, Request ID: " + requestId + ") (SDK Attempt Count: 1)", requestId);
     }
 
     private static String qualifiedArn(String functionArn, String qualifier) {
@@ -560,6 +579,11 @@ public class EventBridgeV2Delivery {
                     + "so nothing was sent", subscriber.getArn(), queueArn);
             return;
         }
+        if (!role.mayCall(subscriber, TargetType.QUEUE.action(), queueArn)) {
+            LOG.warnv("EventBridge V2 subscriber {0} has a delivery role that may not send to its dead-letter queue "
+                    + "{1}, so nothing was sent", subscriber.getArn(), queueArn);
+            return;
+        }
         String targetArn = JsonNodes.asText(subscriber.getInvokeConfiguration().path("TargetArn"));
         Map<String, MessageAttributeValue> attributes = new LinkedHashMap<>();
         attributes.put("BUS_ARN", new MessageAttributeValue(subscriber.getEventBusArn(), "String"));
@@ -628,8 +652,8 @@ public class EventBridgeV2Delivery {
             requireBase64BinaryValues(batch.entries());
             AwsArnUtils.Arn target = AwsArnUtils.parse(targetArn);
             failure = RequestScopes.callAs(target.accountId(), target.region(), () -> topic
-                    ? sendToTopic(batch.entries(), targetArn, target.region())
-                    : sendToQueue(batch.entries(), target, AwsArnUtils.arnToQueueUrl(targetArn, baseUrl)));
+                    ? sendToTopic(subscriber, batch.entries(), targetArn, target.region())
+                    : sendToQueue(subscriber, batch.entries(), target, AwsArnUtils.arnToQueueUrl(targetArn, baseUrl)));
         } catch (DeliveryFailureException e) {
             failure = e.failure();
         } catch (RuntimeException e) {
@@ -723,14 +747,17 @@ public class EventBridgeV2Delivery {
         }
     }
 
-    private Failure sendToQueue(List<Entry> entries, AwsArnUtils.Arn queue, String queueUrl) {
+    private Failure sendToQueue(SubscriberV2 subscriber, List<Entry> entries, AwsArnUtils.Arn queue,
+                                String queueUrl) {
+        String queueArn = JsonNodes.asText(subscriber.getInvokeConfiguration().path("TargetArn"));
+        if (!role.mayCall(subscriber, TargetType.QUEUE.action(), queueArn)) {
+            return sqsService.queueExists(queueUrl, queue.region()) ? accessDenied(queueArn) : queueNotFound();
+        }
         try {
             checkRequest(entries, queue, queueUrl);
         } catch (AwsException e) {
             if ("AWS.SimpleQueueService.NonExistentQueue".equals(e.getErrorCode())) {
-                String requestId = UUID.randomUUID().toString();
-                return new Failure("RESOURCE_NOT_FOUND", "The specified queue does not exist. (Service: Sqs, "
-                        + "Status Code: 400, Request ID: " + requestId + ") (SDK Attempt Count: 1)", requestId);
+                return queueNotFound();
             }
             return new Failure("CUSTOMER_VALIDATION", e.getMessage(), UUID.randomUUID().toString());
         }
@@ -767,7 +794,7 @@ public class EventBridgeV2Delivery {
                 + "Target error codes: " + String.join(", ", refusedCodes) + ".", null);
     }
 
-    private Failure sendToTopic(List<Entry> entries, String topicArn, String region) {
+    private Failure sendToTopic(SubscriberV2 subscriber, List<Entry> entries, String topicArn, String region) {
         String requestId = UUID.randomUUID().toString();
         List<Map<String, Object>> publishEntries = new ArrayList<>();
         for (int position = 0; position < entries.size(); position++) {
@@ -792,6 +819,10 @@ public class EventBridgeV2Delivery {
         }
         SnsService.BatchPublishResult result;
         try {
+            if (!role.mayCall(subscriber, TargetType.TOPIC.action(), topicArn)) {
+                snsService.checkBatchMembers(publishEntries);
+                return accessDenied(topicArn);
+            }
             result = snsService.publishBatch(topicArn, publishEntries, region);
         } catch (AwsException e) {
             if ("NotFound".equals(e.getErrorCode())) {

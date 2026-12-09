@@ -10,20 +10,26 @@ import java.util.Arrays;
 import java.util.Optional;
 
 enum TargetType {
-    QUEUE("sqs", "SqsParameters", 10, SqsService.AWS_MAXIMUM_MESSAGE_SIZE * 95L / 100),
-    TOPIC("sns", "SnsParameters", 10, SnsService.DEFAULT_MAX_MESSAGE_SIZE * 95L / 100),
-    FUNCTION("lambda", "LambdaParameters", 100, Long.MAX_VALUE);
+    QUEUE("sqs", "SqsParameters", 10, SqsService.AWS_MAXIMUM_MESSAGE_SIZE * 95L / 100, "sqs:SendMessage"),
+    TOPIC("sns", "SnsParameters", 10, SnsService.DEFAULT_MAX_MESSAGE_SIZE * 95L / 100, "sns:Publish"),
+    FUNCTION("lambda", "LambdaParameters", 100, Long.MAX_VALUE, "lambda:InvokeFunction");
 
     private final String service;
     private final String parametersBlock;
     private final int maxBatchSizeLimit;
     private final long maxBatchBytes;
+    private final String action;
 
-    TargetType(String service, String parametersBlock, int maxBatchSizeLimit, long maxBatchBytes) {
+    TargetType(String service, String parametersBlock, int maxBatchSizeLimit, long maxBatchBytes, String action) {
         this.service = service;
         this.parametersBlock = parametersBlock;
         this.maxBatchSizeLimit = maxBatchSizeLimit;
         this.maxBatchBytes = maxBatchBytes;
+        this.action = action;
+    }
+
+    String action() {
+        return action;
     }
 
     String parametersBlock() {
