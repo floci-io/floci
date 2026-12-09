@@ -22,10 +22,13 @@
       "https://docs.aws.amazon.com/AmazonECS/latest/developerguide/CWE_IAM_role.html",
       "https://docs.aws.amazon.com/AmazonECS/latest/APIReference/API_StartTask.html",
       "https://docs.aws.amazon.com/AmazonECS/latest/APIReference/API_UpdateService.html",
-      "https://docs.aws.amazon.com/AmazonECS/latest/APIReference/API_CreateTaskSet.html"
+      "https://docs.aws.amazon.com/AmazonECS/latest/APIReference/API_CreateTaskSet.html",
+      "https://docs.aws.amazon.com/AmazonECS/latest/APIReference/API_CreateDaemon.html",
+      "https://docs.aws.amazon.com/AmazonECS/latest/developerguide/managed-daemons-task-definitions.html",
+      "https://docs.aws.amazon.com/AmazonECS/latest/APIReference/API_UpdateDaemon.html"
     ],
     "fetcher": "tools/aws/fetch_member_roles.py",
-    "retrieved": "2026-12-06",
+    "retrieved": "2026-12-09",
     "note": "Each member's description on its API reference page, copied as it stands, and the sentence of it saying what the member names (sentence), with the sentence of another page or entry it joins (guideSentence): a member naming no role the request passes (passesNone), one naming a role the rule does not read (namesRole), or one whose role goes to the services the trust policies on its role's page name (trustedBy), with that page's title and its sentence joining the description. A member naming a task definition, whose roles are the ones passed, to the services the trust policies on its roles' page name (namesTaskDefinition)."
   },
   "members": [
@@ -217,7 +220,7 @@
       "trustedBy": [
         "ecs-tasks.amazonaws.com"
       ],
-      "namesTaskDefinition": true
+      "namesTaskDefinition": "task-definition"
     },
     {
       "operation": "StartTask",
@@ -232,7 +235,7 @@
       "trustedBy": [
         "ecs-tasks.amazonaws.com"
       ],
-      "namesTaskDefinition": true
+      "namesTaskDefinition": "task-definition"
     },
     {
       "operation": "CreateService",
@@ -247,7 +250,7 @@
       "trustedBy": [
         "ecs-tasks.amazonaws.com"
       ],
-      "namesTaskDefinition": true
+      "namesTaskDefinition": "task-definition"
     },
     {
       "operation": "UpdateService",
@@ -262,7 +265,7 @@
       "trustedBy": [
         "ecs-tasks.amazonaws.com"
       ],
-      "namesTaskDefinition": true
+      "namesTaskDefinition": "task-definition"
     },
     {
       "operation": "CreateTaskSet",
@@ -277,7 +280,39 @@
       "trustedBy": [
         "ecs-tasks.amazonaws.com"
       ],
-      "namesTaskDefinition": true
+      "namesTaskDefinition": "task-definition"
+    },
+    {
+      "operation": "CreateDaemon",
+      "member": "daemonTaskDefinitionArn",
+      "page": "https://docs.aws.amazon.com/AmazonECS/latest/APIReference/API_CreateDaemon.html",
+      "description": "The Amazon Resource Name (ARN) of the daemon task definition to use for the daemon.",
+      "sentence": "The Amazon Resource Name (ARN) of the daemon task definition to use for the daemon.",
+      "guidePage": "https://docs.aws.amazon.com/AmazonECS/latest/developerguide/managed-daemons-task-definitions.html",
+      "guideSentence": "For Task execution role , select ecsTaskExecutionRole .",
+      "rolePage": "https://docs.aws.amazon.com/AmazonECS/latest/developerguide/task_execution_IAM_role.html",
+      "title": "Amazon ECS task execution IAM role - Amazon Elastic Container Service",
+      "roleSentence": "Create an IAM role named ecsTaskExecutionRole using the trust policy created in the previous step.",
+      "trustedBy": [
+        "ecs-tasks.amazonaws.com"
+      ],
+      "namesTaskDefinition": "daemon-task-definition"
+    },
+    {
+      "operation": "UpdateDaemon",
+      "member": "daemonTaskDefinitionArn",
+      "page": "https://docs.aws.amazon.com/AmazonECS/latest/APIReference/API_UpdateDaemon.html",
+      "description": "The Amazon Resource Name (ARN) of the daemon task definition to use for the updated daemon.",
+      "sentence": "The Amazon Resource Name (ARN) of the daemon task definition to use for the updated daemon.",
+      "guidePage": "https://docs.aws.amazon.com/AmazonECS/latest/developerguide/managed-daemons-task-definitions.html",
+      "guideSentence": "For Task execution role , select ecsTaskExecutionRole .",
+      "rolePage": "https://docs.aws.amazon.com/AmazonECS/latest/developerguide/task_execution_IAM_role.html",
+      "title": "Amazon ECS task execution IAM role - Amazon Elastic Container Service",
+      "roleSentence": "Create an IAM role named ecsTaskExecutionRole using the trust policy created in the previous step.",
+      "trustedBy": [
+        "ecs-tasks.amazonaws.com"
+      ],
+      "namesTaskDefinition": "daemon-task-definition"
     }
   ]
 }

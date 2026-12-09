@@ -48,6 +48,7 @@ class PassedRoleMembersTest {
     private static final String INSTANCE = "i-passed";
     private static final String LAUNCH_TEMPLATE = "lt-passed";
     private static final String GROUP = "passed-group";
+    private static final String RUNBOOK = "passed-runbook";
 
     /** The prefix of a resource that holds, at whatever member, the value the rest of its name gives. */
     private static final String HOLDS = "holds-";
@@ -56,8 +57,9 @@ class PassedRoleMembersTest {
      * IAM holds {@code named-role} under the path {@code /held/}, the instance profile {@code passed-profile}
      * holding the role {@code passed}, and the task definition {@code passed-task:1} holding it as well; the instance
      * {@code i-passed} and the launch template {@code lt-passed} take that profile, and so does the group
-     * {@code passed-group} once a refresh applies that template; a resource named with {@link #HOLDS} holds the value
-     * the rest of its name gives; nothing else is there to look up.
+     * {@code passed-group} once a refresh applies that template; the Automation runbook {@code passed-runbook} assumes
+     * it; a resource named with {@link #HOLDS} holds the value the rest of its name gives; nothing else is there to look
+     * up.
      */
     private static final PassedRoles.Lookups LOOKUPS = new PassedRoles.Lookups() {
         @Override
@@ -66,8 +68,13 @@ class PassedRoleMembersTest {
         }
 
         @Override
-        public List<String> taskDefinitionRoles(String reference) {
+        public List<String> taskDefinitionRoles(String kind, String reference) {
             return TASK_DEFINITION.equals(reference) ? List.of(ROLE) : List.of();
+        }
+
+        @Override
+        public Optional<String> runbook(String name, String version) {
+            return RUNBOOK.equals(name) ? Optional.of("{\"assumeRole\":\"" + ROLE + "\"}") : Optional.empty();
         }
 
         @Override
@@ -204,8 +211,11 @@ class PassedRoleMembersTest {
         if (member.instanceProfile()) {
             return PROFILE;
         }
-        if (member.taskDefinition()) {
+        if (member.taskDefinition() != null) {
             return TASK_DEFINITION;
+        }
+        if (member.runbook() != null) {
+            return RUNBOOK;
         }
         if (member.instance()) {
             return INSTANCE;
@@ -221,8 +231,8 @@ class PassedRoleMembersTest {
             return new PassedRole(ROLE, ServicePrincipals.of(member.pipeline().sources().get(pipelineSource(member))));
         }
         boolean byName = member.document().isEmpty() ? member.byName() : member.document().getFirst().byName();
-        boolean held = member.instanceProfile() || member.taskDefinition() || member.instance()
-                || member.launchTemplate() != null;
+        boolean held = member.instanceProfile() || member.taskDefinition() != null || member.runbook() != null
+                || member.instance() || member.launchTemplate() != null;
         return new PassedRole(byName && !held ? HELD : ROLE,
                 member.passedTo() == null ? null : ServicePrincipals.of(member.passedTo()));
     }

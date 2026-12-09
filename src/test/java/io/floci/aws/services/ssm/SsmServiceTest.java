@@ -1053,6 +1053,21 @@ class SsmServiceTest {
         assertEquals("false", ssmService.resetServiceSetting(arn, "eu-west-1").getSettingValue());
     }
 
+    @Test
+    void theDefaultHostManagementRoleIsNoneUntilARoleIsNamedByIdOrArn() {
+        String setting = "/ssm/managed-instance/default-ec2-instance-management-role";
+        ServiceSetting unset = ssmService.getServiceSetting(setting, "us-east-1");
+        assertEquals("$None", unset.getSettingValue());
+        assertEquals("Default", unset.getStatus());
+
+        String role = "service-role/AWSSystemsManagerDefaultEC2InstanceManagementRole";
+        ssmService.updateServiceSetting(unset.getArn(), role, "us-east-1");
+        ServiceSetting named = ssmService.getServiceSetting(setting, "us-east-1");
+        assertEquals(role, named.getSettingValue());
+        assertEquals("Customized", named.getStatus());
+        assertEquals("$None", ssmService.resetServiceSetting(setting, "us-east-1").getSettingValue());
+    }
+
     private AwsArnUtils.Arn highThroughputArn() {
         return AwsArnUtils.parse(ssmService.getServiceSetting(HIGH_THROUGHPUT, "eu-west-1").getArn());
     }

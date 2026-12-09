@@ -3034,8 +3034,9 @@ domain configuration, a package or a package version; the IoT Data and Jobs Data
 Discovery and Reporting routes are checked the same way, each resource by the ids its path or query string gives, and
 an `aws:ResourceTag` condition reads the tags Marketplace holds on a catalog entity, a change set or a deployment
 parameter, and an entity named by its id alone is checked under the ARN Marketplace minted it with; the entities a
-`BatchDescribeEntities` lists or a `StartChangeSet` acts on, `StartChangeSet`'s `catalog:ChangeType` and the role in its
-AMI changes' details are not checked yet. IAM Identity Center OIDC's and AWS
+`BatchDescribeEntities` lists or a `StartChangeSet` acts on and `StartChangeSet`'s `catalog:ChangeType` are not checked
+yet, while the role an AMI change's details name is passed to Marketplace, as the passed roles below say. IAM Identity
+Center OIDC's and AWS
 Sign-In's routes are checked the same way, each as the action AWS checks for its operation; the ones AWS serves
 without credentials stay unsigned and unchecked.
 AWS AppSync's routes are checked the
@@ -3265,7 +3266,13 @@ role each passes:
   `ecs.amazonaws.com`, so a role a source gives by the type holding it for a service the reference
   does not pass that operation's roles to is not passed there. A role given by its name, where the API
   reference takes one (a task definition's `taskRoleArn`, the service's `role`), is the role of that
-  name in the caller's account, and a task definition that does not exist passes nothing.
+  name in the caller's account, and a task definition that does not exist passes nothing. `CreateDaemon` and
+  `UpdateDaemon` pass the roles of the daemon task definition their `daemonTaskDefinitionArn` names ("The Amazon
+  Resource Name (ARN) of the daemon task definition to use for the daemon", joined to the daemon task definition
+  guide's "For Task execution role, select ecsTaskExecutionRole"). The table gives the kind of task definition each
+  member names, `task-definition` or `daemon-task-definition`, by the resource its name gives, so a daemon's
+  reference never resolves a task definition of the same name. Floci keeps no daemon task definitions, so a daemon
+  passes nothing until it does.
 - **Step Functions:** `CreateStateMachine` and `UpdateStateMachine` pass `roleArn` to
   `states.amazonaws.com`, in a JSON or a CBOR body.
 - **EventBridge:** `PutRule` passes `RoleArn`, and `PutTargets` each target's `RoleArn`, to
@@ -3357,8 +3364,11 @@ role each passes:
   and `infrastructureRoleArn` needs "the iam:PassRole permission for this role with the condition
   iam:PassedToService: ecs.amazonaws.com", the update's naming the same role in the same words.
   `RegisterJobDefinition` passes the `jobRoleArn`, `taskRoleArn` and `executionRoleArn` of each container and ECS task
-  to `ecs-tasks.amazonaws.com`. `SubmitServiceJob`, which Floci does not serve, names its role inside the SageMaker
-  request it queues, a string the table does not read.
+  to `ecs-tasks.amazonaws.com`. `SubmitServiceJob`, which Floci does not serve, passes the `RoleArn` of the SageMaker
+  request its `serviceRequestPayload` holds to `sagemaker.amazonaws.com` when its `serviceJobType` is
+  `SAGEMAKER_TRAINING`: the Batch guide's "For SageMaker Training jobs, this payload contains the same parameters you
+  would use with the SageMaker AI CreateTrainingJob API", whose reference says "To be able to pass this role to
+  SageMaker, the caller of this API must have the iam:PassRole permission".
 - **Bedrock AgentCore:** creating an agent runtime, a gateway, a memory, a harness, a browser, a code interpreter, a
   consent portal, an online evaluation configuration, an A/B test, a payment manager or a registry record passes its
   role to `bedrock-agentcore.amazonaws.com`, the one service the Service Reference passes it to, and so does updating
@@ -3371,6 +3381,9 @@ role each passes:
   `computeConfiguration.ec2Configuration.launchTemplateSource.launchParameters.instanceProfileArn` "the IAM instance
   profile to associate with launched instances", whose roles are passed to `ec2.amazonaws.com`, the service the IAM
   User Guide's trust policy for an EC2 instance's role names. All are read from the table below.
+- **CloudWatch Logs:** `CreateImportTask` passes `importRoleArn` to `cloudtrail.amazonaws.com`. The Service Reference
+  passes its role to `cloudtrail.amazonaws.com` and `logs.amazonaws.com` without saying which, and its API reference
+  says "The provided IAM role must trust the "cloudtrail.amazonaws.com" principal".
 - **CloudWatch Observability Admin:** `CreateConnector` passes `RoleArn` to `observabilityadmin.amazonaws.com` and
   `CreateS3TableIntegration` its `RoleArn` to `logs.amazonaws.com`, the one service the Service Reference passes each
   one's role to. The reference passes `CreateDatasetIntegration`'s and `UpdateDatasetIntegration`'s `RoleArn` to
@@ -3460,6 +3473,22 @@ role each passes:
   `tools/aws/fetch_member_roles.py` copies the DMS API reference's description of it: "Specifies the
   Amazon Resource Name (ARN) of the IAM role that grants AWS DMS access to the secret containing key
   cache file for the kerberos authentication".
+- **Systems Manager:** `UpdateServiceSetting` passes the role its `SettingValue` names by name to
+  `ssm.amazonaws.com` when its `SettingId` is the Default Host Management Configuration's
+  `/ssm/managed-instance/default-ec2-instance-management-role` ("For
+  /ssm/managed-instance/default-ec2-instance-management-role, enter the name of an IAM role.", joined to the
+  configuration guide's "you must have permissions for the iam:PassRole permission for the
+  AWSSystemsManagerDefaultEC2InstanceManagementRole IAM role"), given as that id or as the setting's ARN.
+  `StartAutomationExecution`, each of the `Runbooks` of `StartChangeRequestExecution` and each remediation of Config's
+  `PutRemediationConfigurations` pass the role the Automation runbook they run assumes, its `assumeRole`, to
+  `ssm.amazonaws.com`: a constant ARN, or the runbook parameter it names (`{{ AutomationAssumeRole }}`) as the
+  request's `Parameters` give it (a remediation's `StaticValue.Values`, "the ARN of the assumed role"), or else as the
+  runbook's own default does. The Systems Manager guide's Automation variables page names those two forms ("Constant
+  ARN assumeRole at creation", "Runbook parameter supplied for AssumeRole when the automation is started"), and its
+  troubleshooting page names the check at start ("The user attempting to start the automation doesn't have PassRole
+  permission for the assume role"). The runbook is the one its `DocumentName` (a remediation's
+  `TargetId`) names at the version its `DocumentVersion` (`TargetVersion`) names, as Floci's SSM holds it; one it does
+  not hold, or one assuming no role, passes none. Floci serves none of the three yet, so the reading waits on them.
 
 Launching an instance from a launch template does not check the template's role, as on AWS: the EC2
 user guide warns that a user who can create launch template versions "can potentially update a launch
@@ -3583,11 +3612,16 @@ when the caller may not pass the role.
   grants access to the S3 bucket where you want to store your audit logs." The table reads the
   `Value` of each such setting beside its `Name`, every setting of every option a `ModifyOptionGroup`
   request includes, in either list form.
+- An AWS Marketplace `StartChangeSet` change adding an AMI product's delivery options names the
+  role AWS Marketplace reads each AMI with, deep in its details: the Catalog API's single-AMI page
+  describes `AccessRoleArn` as the "IAM role Amazon Resource Name (ARN) used by AWS Marketplace to
+  access the provided AMI", and its `AddDeliveryOptions` request example holds it at
+  `DeliveryOptions[].Details.AmiDeliveryOptionDetails.AmiSource.AccessRoleArn` and at
+  `DeliveryOptions[].Details.DeploymentTemplateDeliveryOptionDetails.TemplateSources[].AmiSource.AccessRoleArn`.
+  The table reads both in each change whose `ChangeType` is `AddDeliveryOptions`, from its
+  `DetailsDocument` JSON value or its `Details` string alike.
 - Not read: an operation whose request names no role (SSM `CreateDocument` and CloudWatch Logs
-  `StartQuery`, for two); one whose role is a parameter of the runbook it runs (SSM
-  `StartAutomationExecution`, Config `PutRemediationConfigurations`); one the Service Reference
-  passes roles from to several services without saying which member goes where (CloudWatch Logs
-  `CreateImportTask`); and one the botocore
+  `StartQuery`, for two); and one the botocore
   models Floci is pinned to do not have yet (SSM `RegisterDefaultHostManagementConfiguration`,
   Kinesis Analytics `ImportSnapshot`, Secrets Manager `AssociateCrossAccountReplica`), whose role
   the generator reads as soon as a release that has it is pinned. A REST service is read once

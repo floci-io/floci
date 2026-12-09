@@ -673,6 +673,29 @@ def test_a_create_making_a_type_nested_under_its_parent_names_it_from_the_parent
                       "arn:${Partition}:svc:${Region}:${Account}:thing/${ThingName}") is None
 
 
+def test_a_member_whose_documented_example_arn_drops_the_ids_leading_slash_fills_its_variable_without_it(isolated,
+                                                                                                        tmp_path):
+    # SSM's SettingId gives an example ARN and lists the same setting's id with one more leading slash.
+    formats = {"setting": "arn:${Partition}:svc:${Region}:${Account}:setting/${ResourceId}",
+               "thing": "arn:${Partition}:svc:${Region}:${Account}:thing/${ThingId}"}
+    api = model({"UpdateSetting": {"SettingId": "String"}, "GetThing": {"ThingId": "String"}})
+    api["shapes"]["UpdateSettingIn"]["members"]["SettingId"]["documentation"] = (
+        "<p>The ARN of the setting. For example, <code>arn:aws:svc:us-east-1:111122223333:setting/svc/a/b</code>."
+        "</p><p>The setting ID can be one of the following.</p><ul><li><p><code>/svc/a/b</code></p></li></ul>")
+    # An example whose id the documentation does not list with a slash names it as given.
+    api["shapes"]["GetThingIn"]["members"]["ThingId"]["documentation"] = (
+        "<p>For example, <code>arn:aws:svc:us-east-1:111122223333:thing/t-1</code>, or <code>t-1</code>.</p>")
+    write_models(tmp_path, {"svc": api})
+    document = r.build([reference("svc", {"UpdateSetting": ["setting"], "GetThing": ["thing"]}, formats)], "test",
+                       tmp_path, "botocore test")
+    assert document["withoutLeadingSlash"] == {"svc": {"setting": ["ResourceId"]}}
+    assert r.derive(document, tmp_path) == []
+    document["withoutLeadingSlash"] = {}
+    assert any("withoutLeadingSlash differs from botocore" in problem for problem in r.derive(document, tmp_path))
+    document["withoutLeadingSlash"] = {"svc": {"setting": ["Account"]}}
+    assert r.validate(document) == ["withoutLeadingSlash names no ARN variables for svc:setting"]
+
+
 def test_rest_arn_alternatives_and_integer_shapes_fill_versioned_resources(isolated, tmp_path):
     formats = {
         "product": "arn:${Partition}:svc:${Region}:${Account}:product:${ProductName}",

@@ -49,7 +49,8 @@ which service a member's role goes to when the reference names several. Budgets'
 Cognito user pools', ECS's, OpenSearch's, Firehose's, Glue's, QuickSight's, SageMaker's, Service Catalog's and
 Systems Manager's API references and guides say each of those for the members they describe
 (tools/aws/fetch_member_roles.py), and ECS's which member names a task definition, whose roles are the
-ones passed (`taskDefinition`). EKS's API reference names the role each member takes, and its user
+ones passed (`taskDefinition`, the kind of task definition the reference's resource names: a `task-definition`,
+or a daemon's `daemon-task-definition`). EKS's API reference names the role each member takes, and its user
 guide the service each role's trust policy is for; EMR's management guide names the default role of
 each role RunJobFlow takes and the service its full access policy passes each to, and its API reference
 which member names an instance profile, whose roles are the ones passed (`instanceProfile`), and which
@@ -184,24 +185,9 @@ NOT_IN_BOTOCORE = "the pinned botocore does not have the operation yet, so its r
 # since the pin. NOT_READ wins over what the request names, so take the entry out with the bump that brings the
 # member in, and entry_for reads it.
 MEMBER_NOT_IN_BOTOCORE = "the pinned botocore does not have the member naming the role yet, so it cannot be read"
-RUNBOOK_PARAMETER = "the role is a parameter of the runbook it runs, not a member of the request"
-QUEUED_REQUEST = "the role is a member of the request of the service the job queues, which the request holds as a string"
-# AWS Marketplace's Catalog API reference gives an AMI change's role in its details document, whose shape the change
-# type gives: `DeliveryOptions[].Details.<option>.AmiSource.AccessRoleArn` (AddDeliveryOptions, UpdateDeliveryOptions).
-CHANGE_DETAILS = "the role is a member of a change's details document, whose shape its change type gives"
 
 # Operations whose request names no role this file can read.
-NOT_READ = {
-    "aws-marketplace:StartChangeSet": CHANGE_DETAILS,
-    "batch:SubmitServiceJob": QUEUED_REQUEST,
-    "config:PutRemediationConfigurations": RUNBOOK_PARAMETER,
-    "ecs:CreateDaemon": "the roles are the daemon task definition's, which only a lookup finds",
-    "ecs:UpdateDaemon": "the roles are the daemon task definition's, which only a lookup finds",
-    "logs:CreateImportTask": "the reference passes the role to cloudtrail or logs and nothing says which",
-    "ssm:StartAutomationExecution": RUNBOOK_PARAMETER,
-    "ssm:StartChangeRequestExecution": RUNBOOK_PARAMETER,
-    "ssm:UpdateServiceSetting": "a role is only ever a setting's value, which the request names by SettingId",
-}
+NOT_READ: dict[str, str] = {}
 
 # ROLE_SOURCES: the namespaces whose documentation says which role a request member names and the service that role is
 # for, where the reference passes an operation's roles to several services without saying which member's goes where, and
@@ -414,6 +400,9 @@ def _takes_name(name: str, member: dict, model: dict) -> bool:
     """Whether the member takes a role by name: it is named for one, or its documentation says it takes
     one, unless its pattern only admits an ARN."""
     shape = _leaf(model, member["shape"])
+    if shape is None:
+        # A JSON value holding a document names its roles by its keys, which say whether they take a name.
+        return False
     if shape.get("pattern", "").lstrip("^").startswith("arn:"):
         return False
     return bool(ROLE_NAME_MEMBER_RE.search(name) or BY_NAME_DOC_RE.search(_documentation(member, shape)))
@@ -492,7 +481,10 @@ def role_members(model: dict, operation: str, named: frozenset[str] = frozenset(
                     for key in keys or ("",):
                         step = (_key_step(model, member["shape"], key) if key
                                 else _step(model["shapes"][member["shape"]]))
-                        if keys and (step is None or _leaf(model, member["shape"]) is None):
+                        # A JSON value (a botocore document) holds a document whose keys a source reads, as a
+                        # string does.
+                        if keys and (step is None or _leaf(model, member["shape"]) is None
+                                     and not model["shapes"][member["shape"]].get("document")):
                             raise ValueError(f"{operation}'s {paths[0]} is not the string or map of strings with the "
                                              f"key {key!r} its vendored role source (ROLE_SOURCES) names")
                         by_name = _takes_name(name, member, model)
@@ -596,7 +588,7 @@ def vendored_named_roles(namespace: str, model: dict, operation: str) -> dict[tu
     found = {}
     for entry in _role_source(namespace):
         if not (entry.get("namesRole") or entry.get("namesInstanceProfile") or entry.get("namesTaskDefinition")
-                or entry.get("namesInstance")):
+                or entry.get("namesInstance") or entry.get("namesRunbook")):
             continue
         if "operation" in entry:
             if entry["operation"] != operation or "input" not in spec:
@@ -903,6 +895,32 @@ def vendored_role(operation: str, path: str, models: dict[str, dict]) -> dict | 
     return None
 
 
+def runbook_keys(operation: str, path: str, models: dict[str, dict], runbook: dict) -> dict:
+    """The members beside the one at `path` naming a runbook that the vendored source gives its version and parameters
+    in, and the path in a parameter's value to the values it gives (`values`), as the botocore type holding them has
+    them: a string version, and a map of parameters whose value, or what `values` walks to in it, is a list of
+    strings (an automation's `Parameters`, a remediation's `Parameters{}.StaticValue.Values`)."""
+    name = operation.split(":", 1)[1]
+    for model in models.values():
+        walked = _walk(model, name, path)
+        if walked is None:
+            continue
+        holder = model["shapes"][walked[0]].get("members", {})
+        version = holder.get(runbook["version"])
+        parameters = holder.get(runbook["parameters"])
+        shape = model["shapes"][parameters["shape"]] if parameters is not None else {}
+        value = model["shapes"][shape["value"]["shape"]] if shape.get("type") == "map" else None
+        for step in runbook["values"].split(".") if runbook.get("values") else []:
+            member = value.get("members", {}).get(step) if value is not None and value["type"] == "structure" else None
+            value = model["shapes"][member["shape"]] if member is not None else None
+        if (version is None or model["shapes"][version["shape"]]["type"] != "string" or value is None
+                or value["type"] != "list" or model["shapes"][value["member"]["shape"]]["type"] != "string"):
+            raise ValueError(f"{operation}: the runbook {path} names has no {runbook['version']} string beside it, or "
+                             f"no {runbook['parameters']} map whose values give strings")
+        return {key: runbook[key] for key in ("version", "parameters", "values") if key in runbook}
+    raise ValueError(f"{operation}: no model has {path}, which names a runbook")
+
+
 def _held_steps(model: dict, operation: str, path: str) -> list[tuple[str, str]]:
     """The botocore type and member of each member `path` steps through before its last: those holding it."""
     steps = path.split(".")
@@ -979,9 +997,13 @@ def role_named_members(model: dict, operation: str) -> list[str]:
 def vendored_document(operation: str, path: str, models: dict[str, dict]) -> dict[str, bool]:
     """The keys of the JSON document the member at `path` holds that name a role, by the namespace's vendored role
     source (`document`), each with whether it takes the role by name, as a key named for a role's name does: a
-    launch constraint's `Parameters` names its launch role by `RoleArn` or by `LocalRoleName`. Empty for a member
-    naming a role itself, which a member holding a document cannot be, so the member must be a string."""
+    launch constraint's `Parameters` names its launch role by `RoleArn` or by `LocalRoleName`, and a Marketplace
+    change's details by `DeliveryOptions[].Details.AmiDeliveryOptionDetails.AmiSource.AccessRoleArn`. The member is the
+    request's own, or one of the botocore type holding it, as vendored_role finds it. Empty for a member naming a role
+    itself, which a member holding a document cannot be, so the member must be a string or a JSON value (a botocore
+    document)."""
     name = operation.split(":", 1)[1]
+    own = PATH_STEP_RE.match(path) is not None
     found: dict[str, bool] = {}
     for model in models.values():
         walked = _walk(model, name, path)
@@ -989,13 +1011,21 @@ def vendored_document(operation: str, path: str, models: dict[str, dict]) -> dic
             continue
         owner, member, shape = walked
         for entry in _role_source(namespace_of(operation)):
-            if entry["member"] != member or entry.get("operation") != name or "document" not in entry:
+            if (entry["member"] != member or "document" not in entry
+                    or (entry.get("operation") != name if own else entry.get("type") != owner)):
                 continue
-            if shape.get("type") != "string" or PATH_STEP_RE.fullmatch(entry["document"]) is None:
+            if (shape.get("type") != "string" and not shape.get("document")) or not member_path(entry["document"]):
                 raise ValueError(f"{operation}: the role at {path} is read from the document it holds by "
-                                 f"{entry['document']!r}, but only a string holds a document, read by a member path")
+                                 f"{entry['document']!r}, but only a string or a JSON value holds a document, read by "
+                                 f"a member path")
             found[entry["document"]] = bool(ROLE_NAME_MEMBER_RE.search(entry["document"]))
     return dict(sorted(found.items()))
+
+
+def member_path(path: str) -> bool:
+    """Whether `path` is a path of members, each step one PATH_STEP_RE takes: `RoleArn`, or
+    `DeliveryOptions[].Details.AmiDeliveryOptionDetails.AmiSource.AccessRoleArn`."""
+    return all(PATH_STEP_RE.fullmatch(step) for step in path.split("."))
 
 
 def vendored_when(operation: str, path: str, models: dict[str, dict]) -> dict[str, list[str]]:
@@ -1339,7 +1369,9 @@ def entry_for(operation: str, passed_to: list[str], models: dict[str, dict],
         if vendored.get("instanceProfile") or vendored.get("namesInstanceProfile"):
             role["instanceProfile"] = True
         if vendored.get("namesTaskDefinition"):
-            role["taskDefinition"] = True
+            role["taskDefinition"] = vendored["namesTaskDefinition"]
+        if vendored.get("namesRunbook"):
+            role["runbook"] = runbook_keys(operation, path, models, vendored["runbook"])
         if vendored.get("namesInstance"):
             role["instance"] = True
         unless = vendored_unless(operation, path, models)
@@ -1385,6 +1417,7 @@ def build(documents: list[dict], provenance: str, data: Path, botocore: str) -> 
         except ValueError as e:
             unread.append(str(e))
     unread += _unmatched_corrections(covered, namespaces, data)
+    unread += _unlisted_task_definitions(operations, documents)
     if unread:
         raise ValueError("\n".join(unread))
     elsewhere = sorted({namespace_of(operation) for operation in upstream} - set(NAMESPACES))
@@ -1402,6 +1435,16 @@ def build(documents: list[dict], provenance: str, data: Path, botocore: str) -> 
         "otherNamespaces": [namespace for namespace in elsewhere if namespace not in NOT_COVERED],
         "operations": operations,
     }
+
+
+def _unlisted_task_definitions(operations: dict[str, dict], documents: list[dict]) -> list[str]:
+    """A member naming a kind of task definition (`taskDefinition`) its namespace's reference lists no resource of."""
+    resources = {document.get("Name"): {resource.get("Name") for resource in document.get("Resources", [])}
+                 for document in documents}
+    return [f"{operation}: {role['member']} names a {role['taskDefinition']}, which the reference lists no resource of"
+            for operation, entry in operations.items() for role in entry.get("roles", [])
+            if "taskDefinition" in role
+            and role["taskDefinition"] not in resources.get(namespace_of(operation), set())]
 
 
 def _unmatched_corrections(covered: dict[str, dict], namespaces: dict[str, list[str]], data: Path) -> list[str]:
@@ -1534,11 +1577,18 @@ def validate(document: dict) -> list[str]:
             document = role.get("document", {"key": False})
             template = role.get("launchTemplate", {"id": "i", "name": "n", "version": "v"})
             names = [role.get(field, ["name"]) for field in ("unless", "exceptRoles")]
-            held = [field for field in ("instanceProfile", "taskDefinition", "instance", "launchTemplate")
+            held = [field for field in ("instanceProfile", "taskDefinition", "instance", "launchTemplate", "runbook")
                     if field in role]
+            runbook = role.get("runbook", {"version": "v", "parameters": "p"})
             if (set(role) - {"member", "passedTo", "byName", "instanceProfile", "taskDefinition", "openApi", "payload",
                              "pipeline", "when", "document", "heldBy", "instance", "unless", "exceptRoles",
-                             "launchTemplate", "default"}
+                             "launchTemplate", "default", "runbook"}
+                    or not isinstance(runbook, dict) or set(runbook) - {"version", "parameters", "values"}
+                    or not all(isinstance(runbook.get(key), str) and PATH_STEP_RE.fullmatch(runbook[key])
+                               for key in ("version", "parameters"))
+                    or not isinstance(runbook.get("values", "v"), str)
+                    or re.fullmatch(r"[A-Za-z][A-Za-z0-9_]*(?:\.[A-Za-z][A-Za-z0-9_]*)*", runbook.get("values", "v"))
+                    is None
                     or ("heldBy" in role and "when" not in role and "default" not in role)
                     # A resource is named by the request itself, and a member of a structure the request holds is
                     # read beside that structure's own members, so it is a member of its own (see vendored_when).
@@ -1554,7 +1604,7 @@ def validate(document: dict) -> list[str]:
                     or set(template) - {"id", "name", "version", "appliedTo"}
                     or not all(isinstance(key, str) and PATH_STEP_RE.fullmatch(key) for key in template.values())
                     or not isinstance(document, dict) or not document
-                    or any(not isinstance(key, str) or PATH_STEP_RE.fullmatch(key) is None or not isinstance(by, bool)
+                    or any(not isinstance(key, str) or not member_path(key) or not isinstance(by, bool)
                            for key, by in document.items())
                     or not isinstance(when, dict) or not when
                     or not isinstance(default, dict) or set(default) - {"role", "unlessHolds"}
@@ -1566,7 +1616,8 @@ def validate(document: dict) -> list[str]:
                     or any(not isinstance(values, list) or not values or values != sorted(set(values))
                            or not all(isinstance(value, str) for value in values) for values in when.values())
                     or role.get("byName", True) is not True or role.get("instanceProfile", True) is not True
-                    or role.get("taskDefinition", True) is not True
+                    or not isinstance(role.get("taskDefinition", "task-definition"), str)
+                    or re.fullmatch(r"[a-z0-9]+(?:-[a-z0-9]+)*", role.get("taskDefinition", "task-definition")) is None
                     or ("instanceProfile" in role and "taskDefinition" in role)
                     or role.get("payload", True) is not True
                     or not isinstance(role.get("openApi", {}), dict)):
