@@ -2363,7 +2363,7 @@ public class SsmService implements ResourceProvider, StoredResourceArns, PassedR
      * The {@code parameter/<name>} ARN a legacy {@code parameter<name>} ARN of the caller's partition, Region and
      * account names, which the tagging operations act on as {@link #parameterTagName} reads it, the account-less ARN
      * of a public image-catalog parameter or path under {@code /aws/service} that no stored parameter takes, or the ARN
-     * of an AWS-owned Session document. Other resource identifiers use their regular ARN template.
+     * of an AWS-owned managed document. Other resource identifiers use their regular ARN template.
      */
     @Override
     public Optional<String> find(String type, List<String> names, String region) {

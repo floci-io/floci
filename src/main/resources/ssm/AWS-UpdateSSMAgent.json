@@ -7,6 +7,10 @@
       "description":"(Optional) Allow the Amazon SSM Agent service to be downgraded to an earlier version. If set to false, the service can be upgraded to newer versions only (default). If set to true, specify the earlier version.",
       "default":"false",
       "allowedValues":["true","false"]
+    },
+    "version":{
+      "type":"String",
+      "description":"(Optional) The version of SSM Agent to install. If you don't specify a version, the agent is updated to the latest version. Set allowDowngrade to true to install an earlier version."
     }
   },
   "mainSteps":[
@@ -16,7 +20,8 @@
       "inputs":{
         "agentName":"amazon-ssm-agent",
         "source":"https://s3.{Region}.amazonaws.com/amazon-ssm-{Region}/ssm-agent-manifest.json",
-        "allowDowngrade":"{{ allowDowngrade }}"
+        "allowDowngrade":"{{ allowDowngrade }}",
+        "targetVersion":"{{ version }}"
       }
     }
   ]

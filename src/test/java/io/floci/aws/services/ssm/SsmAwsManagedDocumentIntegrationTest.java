@@ -73,8 +73,11 @@ class SsmAwsManagedDocumentIntegrationTest {
                 .documentVersion(description.defaultVersion())).content());
         assertEquals("2.2", content.path("schemaVersion").asString());
         assertEquals("false", content.at("/parameters/allowDowngrade/default").asString());
+        assertEquals("String", content.at("/parameters/version/type").asString());
         assertEquals("aws:updateSsmAgent", content.at("/mainSteps/0/action").asString());
         assertEquals("amazon-ssm-agent", content.at("/mainSteps/0/inputs/agentName").asString());
+        assertEquals("{{ allowDowngrade }}", content.at("/mainSteps/0/inputs/allowDowngrade").asString());
+        assertEquals("{{ version }}", content.at("/mainSteps/0/inputs/targetVersion").asString());
     }
 
     @Test
