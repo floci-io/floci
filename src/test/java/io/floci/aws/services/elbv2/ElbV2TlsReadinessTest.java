@@ -8,15 +8,19 @@ import org.junit.jupiter.api.parallel.ResourceLock;
 import javax.net.ssl.SSLException;
 import javax.net.ssl.SSLHandshakeException;
 import javax.net.ssl.SSLProtocolException;
+import java.io.ByteArrayInputStream;
 import java.io.IOException;
+import java.io.InputStream;
 import java.net.ConnectException;
 import java.net.InetAddress;
 import java.net.InetSocketAddress;
 import java.net.ServerSocket;
 import java.net.Socket;
 import java.net.SocketException;
+import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicReference;
 
 import static org.junit.jupiter.api.Assertions.*;
 
@@ -70,6 +74,84 @@ class ElbV2TlsReadinessTest {
             }));
             assertEquals(2, attempts.get());
         }
+    }
+
+    @Test
+    void resetBeforeFirstPlainResponseByteDoesNotEndReadiness() throws Exception {
+        byte[] request = "ping".getBytes(StandardCharsets.US_ASCII);
+        byte[] response = "pong".getBytes(StandardCharsets.US_ASCII);
+        AtomicInteger accepted = new AtomicInteger();
+        AtomicReference<IOException> serverFailure = new AtomicReference<>();
+        try (ServerSocket listener = new ServerSocket(0, 1, InetAddress.getByName("127.0.0.1"))) {
+            listener.setSoTimeout(5000);
+            Thread server = Thread.ofVirtual().start(() -> {
+                try {
+                    try (Socket unserved = listener.accept()) {
+                        accepted.incrementAndGet();
+                        unserved.setSoLinger(true, 0);
+                    }
+                    try (Socket served = listener.accept()) {
+                        accepted.incrementAndGet();
+                        served.getInputStream().readNBytes(request.length);
+                        served.getOutputStream().write(response);
+                    }
+                } catch (IOException failure) {
+                    serverFailure.set(failure);
+                }
+            });
+            ElbV2TlsReadiness.await(() -> assertArrayEquals(response,
+                    ElbV2TlsReadiness.plainExchange(listener.getLocalPort(), 500, request)));
+            server.join();
+        }
+        assertNull(serverFailure.get());
+        assertEquals(2, accepted.get());
+    }
+
+    @Test
+    void resetOnFirstPlainResponseReadIsRetried() {
+        byte[] response = "pong".getBytes(StandardCharsets.US_ASCII);
+        AtomicInteger attempts = new AtomicInteger();
+        ElbV2TlsReadiness.await(() -> {
+            boolean unserved = attempts.incrementAndGet() == 1;
+            InputStream served = new ByteArrayInputStream(response);
+            assertArrayEquals(response, ElbV2TlsReadiness.readServed(new InputStream() {
+                @Override
+                public int read() throws IOException {
+                    if (unserved) {
+                        throw new SocketException("Connection reset");
+                    }
+                    return served.read();
+                }
+            }));
+        });
+        assertEquals(2, attempts.get());
+    }
+
+    @Test
+    void resetAfterFirstPlainResponseByteIsNotRetried() {
+        AtomicInteger attempts = new AtomicInteger();
+        SocketException failure = new SocketException("Connection reset");
+        assertSame(failure, assertThrows(SocketException.class, () -> ElbV2TlsReadiness.await(() -> {
+            attempts.incrementAndGet();
+            ElbV2TlsReadiness.readServed(new InputStream() {
+                private boolean started;
+
+                @Override
+                public int read() throws IOException {
+                    if (started) {
+                        throw failure;
+                    }
+                    started = true;
+                    return 'H';
+                }
+            });
+        })));
+        assertEquals(1, attempts.get());
+    }
+
+    @Test
+    void plainConnectionClosedWithoutResponseServesNothing() throws Exception {
+        assertEquals(0, ElbV2TlsReadiness.readServed(new ByteArrayInputStream(new byte[0])).length);
     }
 
     @Test
