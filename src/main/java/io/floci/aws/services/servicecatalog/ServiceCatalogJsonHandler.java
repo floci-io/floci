@@ -305,7 +305,7 @@ public class ServiceCatalogJsonHandler {
 
     private Response describePortfolioShares(JsonNode request) {
         ObjectNode response = objectMapper.createObjectNode();
-        ArrayNode details = response.putArray("PortfolioShareDetails");
+        String portfolioId = text(request, "PortfolioId");
         String type = text(request, "Type");
         // Validated only when supplied: botocore marks Type required, but this emulator has
         // always treated it as an optional filter and tests pin that leniency (lesson 3's
@@ -315,7 +315,24 @@ public class ServiceCatalogJsonHandler {
             ServiceCatalogService.requireEnum(type, "Type",
                     ServiceCatalogService.DESCRIBE_PORTFOLIO_SHARE_TYPES);
         }
-        service.describePortfolioShares(text(request, "PortfolioId"), type).forEach(details::add);
+        // The shape models PageSize (1-100) and PageToken, and the response models
+        // NextPageToken, so this pages the same way ListPortfolios does. A zero page size asks
+        // for the default rather than a page of no shares, as it does there.
+        Integer pageSize = Pagination.parseMaxResults(request, "PageSize", "InvalidParametersException");
+        if (pageSize != null && pageSize == 0) {
+            pageSize = null;
+        }
+        String pageToken = Pagination.parseNextToken(request, "PageToken", "InvalidParametersException");
+        PaginatedResult<ObjectNode> page = Pagination.paginate(
+                service.describePortfolioShares(portfolioId, type),
+                share -> text(share, "Type") + ":" + text(share, "PrincipalId"),
+                pageSize, pageToken, 100, 100, 2024, "InvalidParametersException",
+                "DescribePortfolioShares:" + portfolioId + ":" + type);
+        ArrayNode details = response.putArray("PortfolioShareDetails");
+        page.items().forEach(details::add);
+        if (page.nextToken() != null) {
+            response.put("NextPageToken", page.nextToken());
+        }
         return Response.ok(response).build();
     }
 

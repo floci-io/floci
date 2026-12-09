@@ -3,12 +3,15 @@ package io.floci.aws.services.servicecatalog;
 import io.floci.aws.testing.RestAssuredJsonUtils;
 import io.quarkus.test.junit.QuarkusTest;
 import io.restassured.response.Response;
+
+import java.util.List;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 
 import static io.restassured.RestAssured.given;
 import static org.hamcrest.Matchers.equalTo;
 import static org.hamcrest.Matchers.hasItem;
+import static org.hamcrest.Matchers.nullValue;
 import static org.hamcrest.Matchers.notNullValue;
 import static org.hamcrest.Matchers.startsWith;
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -312,5 +315,85 @@ class ServiceCatalogCatalogReadOpsConsumerTest {
         .then()
             .statusCode(400)
             .body("__type", equalTo("ResourceNotFoundException"));
+    }
+
+    // ---------- DescribePortfolioShares paging ----------
+
+    private static void shareAccount(String portfolioId, String accountId) {
+        call("CreatePortfolioShare", "{\"PortfolioId\":\"" + portfolioId
+                + "\",\"AccountId\":\"" + accountId + "\"}").then().statusCode(200);
+    }
+
+    /**
+     * The shape models PageSize (1-100), PageToken and NextPageToken, so a caller using the SDK
+     * paginator walks the shares instead of receiving one oversized page with no token.
+     */
+    @Test
+    void describePortfolioShares_pagesSharesAndDropsTheTokenOnTheLastPage() {
+        String portfolioId = createPortfolio("ab-shares-paging");
+        shareAccount(portfolioId, "222222222201");
+        shareAccount(portfolioId, "222222222202");
+        shareAccount(portfolioId, "222222222203");
+
+        Response first = call("DescribePortfolioShares", "{\"PortfolioId\":\"" + portfolioId
+                + "\",\"Type\":\"ACCOUNT\",\"PageSize\":2}");
+        first.then()
+                .statusCode(200)
+                .body("PortfolioShareDetails.size()", equalTo(2))
+                .body("NextPageToken", notNullValue());
+        String token = first.path("NextPageToken");
+
+        call("DescribePortfolioShares", "{\"PortfolioId\":\"" + portfolioId
+                + "\",\"Type\":\"ACCOUNT\",\"PageSize\":2,\"PageToken\":\"" + token + "\"}")
+        .then()
+                .statusCode(200)
+                .body("PortfolioShareDetails.size()", equalTo(1))
+                .body("PortfolioShareDetails[0].PrincipalId", equalTo("222222222203"))
+                .body("NextPageToken", nullValue());
+    }
+
+    /** A page size outside the shape's 1-100 bounds is refused, not silently clamped. */
+    @Test
+    void describePortfolioShares_pageSizeOutsideTheModelBoundsIsRefused() {
+        String portfolioId = createPortfolio("ab-shares-badpage");
+        for (String pageSize : new String[] {"-1", "101"}) {
+            call("DescribePortfolioShares", "{\"PortfolioId\":\"" + portfolioId
+                    + "\",\"PageSize\":" + pageSize + "}")
+            .then()
+                    .statusCode(400)
+                    .body("__type", equalTo("InvalidParametersException"));
+        }
+    }
+
+    @Test
+    void describePortfolioShares_tokenItDidNotMintIsRefused() {
+        String portfolioId = createPortfolio("ab-shares-badtoken");
+        call("DescribePortfolioShares", "{\"PortfolioId\":\"" + portfolioId
+                + "\",\"PageToken\":\"%%%%\"}")
+        .then()
+                .statusCode(400)
+                .body("__type", equalTo("InvalidParametersException"));
+    }
+
+    /**
+     * A token names a position in the list, so the order has to repeat between calls. The share
+     * store used to yield its keys in whatever order the map held them.
+     */
+    @Test
+    void describePortfolioShares_returnsSharesInARepeatableOrder() {
+        String portfolioId = createPortfolio("ab-shares-order");
+        shareAccount(portfolioId, "222222222203");
+        shareAccount(portfolioId, "222222222201");
+        shareAccount(portfolioId, "222222222202");
+
+        List<String> first = call("DescribePortfolioShares", "{\"PortfolioId\":\"" + portfolioId
+                + "\",\"Type\":\"ACCOUNT\"}").then().statusCode(200)
+                .extract().path("PortfolioShareDetails.PrincipalId");
+        List<String> second = call("DescribePortfolioShares", "{\"PortfolioId\":\"" + portfolioId
+                + "\",\"Type\":\"ACCOUNT\"}").then().statusCode(200)
+                .extract().path("PortfolioShareDetails.PrincipalId");
+
+        assertEquals(List.of("222222222201", "222222222202", "222222222203"), first);
+        assertEquals(first, second);
     }
 }

@@ -719,6 +719,12 @@ public class ServiceCatalogService implements PassedRoleLookup {
                 results.add(result);
             });
         }
+        // The share store yields keys in whatever order its backing map holds them, so two
+        // calls for the same portfolio could list the same shares differently. A page token
+        // names a position in this list, so the order has to repeat between calls: sort by
+        // the share's own identity, which is what the cursor is built from.
+        results.sort(Comparator.comparing((ObjectNode share) -> text(share, "Type"))
+                .thenComparing(share -> text(share, "PrincipalId")));
         return results;
     }
 
