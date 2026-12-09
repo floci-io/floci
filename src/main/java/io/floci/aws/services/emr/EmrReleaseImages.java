@@ -149,17 +149,16 @@ public class EmrReleaseImages implements ReleaseImages {
      * it to a registry for an image only this daemon has.
      */
     @Override
-    public String image(String releaseLabel, String sparkImage, String hiveImage, boolean withHive,
-                        boolean withPig, boolean withHbase, boolean withPhoenix, boolean withLivy,
-                        EmrQueryEngine queryEngine, String engineImage) {
-        List<Copy> copies = copies(releaseLabel, withHive, withPig);
-        PigDistribution pig = withPig && hadoopFolder(releaseLabel) == null ? pigDistribution : null;
-        HbaseDistribution hbase = withHbase && hadoopFolder(releaseLabel) == null ? hbaseDistribution : null;
-        PhoenixDistribution phoenix = hbase != null && withPhoenix ? phoenixDistribution : null;
-        LivyDistribution livy = withLivy && hadoopFolder(releaseLabel) == null ? livyDistribution : null;
+    public String image(String releaseLabel, String sparkImage, String hiveImage, Contents contents) {
+        List<Copy> copies = copies(releaseLabel, contents.hive(), contents.pig());
+        PigDistribution pig = contents.pig() && hadoopFolder(releaseLabel) == null ? pigDistribution : null;
+        HbaseDistribution hbase = contents.hbase() && hadoopFolder(releaseLabel) == null ? hbaseDistribution : null;
+        PhoenixDistribution phoenix = hbase != null && contents.phoenix() ? phoenixDistribution : null;
+        LivyDistribution livy = contents.livy() && hadoopFolder(releaseLabel) == null ? livyDistribution : null;
         boolean hbaseOnReleaseHadoop = EmrHbase.onReleaseHadoop(releaseLabel);
         String hbaseCommand = EmrHbase.command(hbaseOnReleaseHadoop, phoenix != null);
-        String engine = engineImage != null ? containerBuilder.resolveImage(engineImage) : null;
+        EmrQueryEngine queryEngine = contents.engine();
+        String engine = contents.engineImage() != null ? containerBuilder.resolveImage(contents.engineImage()) : null;
         Copy cli = engine != null ? engineCli(queryEngine) : null;
         // What is copied, the Pig written after it, by its checksum, HBase and ZooKeeper, by theirs, with the Hadoop
         // jars HBase goes without and Floci's hbase, Phoenix and its Query Server, by theirs, with Floci's command for
@@ -190,7 +189,7 @@ public class EmrReleaseImages implements ReleaseImages {
                 return hold(docker.inspectImageCmd(repository + ":" + tag).exec().getId());
             } catch (NotFoundException e) {
                 LOG.infov("Making {0}:{1} for EMR clusters {2}, from {3} and {4}", repository, tag,
-                        (withHive ? "with Hive" : "without Hive") + (pig != null ? ", with Pig" : "")
+                        (contents.hive() ? "with Hive" : "without Hive") + (pig != null ? ", with Pig" : "")
                                 + (hbase != null ? ", with HBase and ZooKeeper" : "")
                                 + (phoenix != null ? ", with Phoenix and its Query Server" : "")
                                 + (livy != null ? ", with Livy's server" : "")
