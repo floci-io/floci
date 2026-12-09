@@ -305,21 +305,37 @@ class SqsServiceTest {
     }
 
     @ParameterizedTest
-    @ValueSource(strings = {"{\"Statement\":[", "{\"Statement\":[]} {}", " "})
-    void policyAttributeThatIsNotOneJsonValueIsRejected(String invalid) {
+    @ValueSource(strings = {"{\"Statement\":[", "{\"Statement\":[]} {}", " ", "[]", "5", "true"})
+    void policyAttributeThatIsNotOneJsonObjectIsRejected(String invalid) {
         String region = "eu-west-1";
         AwsException onCreate = assertThrows(AwsException.class,
                 () -> sqsService.createQueue("policy-json", Map.of("Policy", invalid), region));
         assertEquals("InvalidAttributeValue", onCreate.getErrorCode());
         assertEquals("Invalid value for the parameter Policy.", onCreate.getMessage());
+        assertThrows(AwsException.class, () -> sqsService.getQueueUrl("policy-json", region));
 
         String policy = "{ \"Statement\": [] }\n";
         Queue queue = sqsService.createQueue("policy-json", Map.of("Policy", policy), region);
         AwsException onSet = assertThrows(AwsException.class,
                 () -> sqsService.setQueueAttributes(queue.getQueueUrl(), Map.of("Policy", invalid), region));
         assertEquals("InvalidAttributeValue", onSet.getErrorCode());
+        assertEquals("Invalid value for the parameter Policy.", onSet.getMessage());
         assertEquals(policy, sqsService.getQueueAttributes(queue.getQueueUrl(), List.of("Policy"), region)
                 .get("Policy"));
+    }
+
+    @Test
+    void policyObjectIsPreservedAndEmptyValueRemovesIt() {
+        String region = "eu-west-1";
+        String policy = "{ \"Statement\": [] }\n";
+        Queue queue = sqsService.createQueue("policy-object-control", Map.of("Policy", ""), region);
+        String url = queue.getQueueUrl();
+
+        sqsService.setQueueAttributes(url, Map.of("Policy", policy), region);
+        assertEquals(policy, sqsService.getQueueAttributes(url, List.of("Policy"), region).get("Policy"));
+
+        sqsService.setQueueAttributes(url, Map.of("Policy", ""), region);
+        assertFalse(sqsService.getQueueAttributes(url, List.of("Policy"), region).containsKey("Policy"));
     }
 
     @ParameterizedTest
