@@ -1826,6 +1826,38 @@ class EmrServerlessSparkRunnerTest {
     }
 
     @Test
+    void aStepsCommandFindsAnAwsThatTakesTheImagesCliToFloci(@TempDir Path folder) throws Exception {
+        ContainerBuilder builder = mock(ContainerBuilder.class);
+        ContainerBuilder.Builder spec = mock(ContainerBuilder.Builder.class, RETURNS_SELF);
+        when(builder.newContainer(anyString())).thenReturn(spec);
+
+        runner(builder).run(commandJob(List.of("bash", "-c", "aws s3 cp s3://bucket/key /tmp/"), Map.of(), STORAGE),
+                progress);
+
+        ArgumentCaptor<List<String>> entrypoint = ArgumentCaptor.captor();
+        verify(spec).withEntrypoint(entrypoint.capture());
+        String script = entrypoint.getValue().get(2);
+        // The wrapper's lines that write it and make it runnable, in the block they run in, in a folder of the test's.
+        int start = script.indexOf("  cat > /tmp/floci-bin/sudo");
+        assertTrue(start >= 0, script);
+        int end = script.indexOf("\n", script.indexOf("  chmod +x ", start));
+        Path bin = Files.createDirectory(folder.resolve("bin"));
+        Path image = Files.createDirectory(folder.resolve("image"));
+        for (String name : List.of("hdfs", "hadoop-streaming")) {
+            Files.writeString(bin.resolve(name), "");
+        }
+        FakeAwsCli.write(image, "1.18.147");
+        String lines = script.substring(start, end).replace("/tmp/floci-bin/", bin + "/");
+        BootstrapProcess.Result written = BootstrapProcess.run(new ProcessBuilder("bash", "-c",
+                "if true; then\n" + lines + "\nfi").directory(folder.toFile()));
+        assertEquals(0, written.exit(), written.output());
+
+        assertEquals(new BootstrapProcess.Result(0, "--endpoint-url|http://floci:4566|s3|ls|"),
+                BootstrapProcess.run(FakeAwsCli.command(List.of(bin.resolve("aws").toString(), "s3", "ls"),
+                        bin + ":" + image + ":/usr/bin:/bin", "http://floci:4566", folder)));
+    }
+
+    @Test
     void aHiveStepOnAClusterFindsTheSudoAStepHasButAnEmrServerlessHiveRunDoesNot(@TempDir Path folder)
             throws Exception {
         ContainerBuilder builder = mock(ContainerBuilder.class);
@@ -1849,6 +1881,14 @@ class EmrServerlessSparkRunnerTest {
                 block + "\nsudo -u hadoop sh -c 'printf \"%s|\" \"$0\"' ran").directory(folder.toFile());
         shell.environment().put("FLOCI_CLUSTER_STEP", "1");
         assertEquals(new BootstrapProcess.Result(0, "ran|"), BootstrapProcess.run(shell));
+        // Its shell commands find Floci's aws too, which takes the emr-6.x images' CLI to Floci.
+        Path image = Files.createDirectory(folder.resolve("image"));
+        FakeAwsCli.write(image, "1.18.147");
+        ProcessBuilder aws = FakeAwsCli.command(List.of("bash", "-c", block + "\naws s3 ls"),
+                image + ":/usr/bin:/bin", "http://floci:4566", folder);
+        aws.environment().put("FLOCI_CLUSTER_STEP", "1");
+        assertEquals(new BootstrapProcess.Result(0, "--endpoint-url|http://floci:4566|s3|ls|"),
+                BootstrapProcess.run(aws.directory(folder.toFile())));
 
         ContainerBuilder serverlessBuilder = mock(ContainerBuilder.class);
         ContainerBuilder.Builder serverless = mock(ContainerBuilder.Builder.class, RETURNS_SELF);
