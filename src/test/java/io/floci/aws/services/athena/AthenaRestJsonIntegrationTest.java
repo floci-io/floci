@@ -1,5 +1,6 @@
 package io.floci.aws.services.athena;
 
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.testing.EnforcementFixtures;
 import io.floci.aws.testing.RestAssuredJsonUtils;
 import io.quarkus.test.junit.QuarkusTest;
@@ -7,6 +8,7 @@ import io.restassured.specification.RequestSpecification;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
+import tools.jackson.databind.ObjectMapper;
 
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
@@ -17,6 +19,7 @@ import java.util.UUID;
 import java.util.zip.GZIPOutputStream;
 
 import static io.restassured.RestAssured.given;
+import static org.hamcrest.MatcherAssert.assertThat;
 import static org.hamcrest.Matchers.containsString;
 import static org.hamcrest.Matchers.empty;
 import static org.hamcrest.Matchers.equalTo;
@@ -34,6 +37,7 @@ class AthenaRestJsonIntegrationTest {
 
     private static final String ACCOUNT = "741680900001";
     private static final String REGION = "eu-west-3";
+    private static final ObjectMapper CBOR_MAPPER = JacksonConfig.cborMapper();
 
     private final List<String> workGroups = new ArrayList<>();
     private final List<String> dataCatalogs = new ArrayList<>();
@@ -385,6 +389,25 @@ class AthenaRestJsonIntegrationTest {
                 .when().post("/")
                 .then().statusCode(200)
                 .body("WorkGroups.Name", hasItem("primary"));
+    }
+
+    @Test
+    void stillAnswersRpcV2CborSignedForAthena() {
+        byte[] response = signedFor("athena")
+                .header("smithy-protocol", "rpc-v2-cbor")
+                .contentType("application/cbor")
+                .accept("application/cbor")
+                .body(CBOR_MAPPER.writeValueAsBytes(CBOR_MAPPER.createObjectNode()))
+                .when().post("/service/AmazonAthena/operation/ListWorkGroups")
+                .then().statusCode(200)
+                .header("smithy-protocol", equalTo("rpc-v2-cbor"))
+                .contentType("application/cbor")
+                .extract().asByteArray();
+
+        List<String> names = new ArrayList<>();
+        CBOR_MAPPER.readTree(response).path("WorkGroups")
+                .forEach(group -> names.add(group.path("Name").asString()));
+        assertThat(names, hasItem("primary"));
     }
 
     private String createWorkGroup() {
