@@ -426,6 +426,65 @@ class SqsCfnProvisionerTest {
     }
 
     @Test
+    void queuePolicyRejectsAnArrayDocumentProperty() {
+        ObjectNode props = queuePolicyProps(List.of("http://q/a"), "2012-10-17");
+        props.putArray("PolicyDocument").add("Version").add("2012-10-17");
+
+        AwsException failure = assertThrows(AwsException.class,
+                () -> provisioner.provision(resource("AWS::SQS::QueuePolicy", "MyPolicy"), props, ctx()));
+
+        assertEquals("ValidationError", failure.getErrorCode());
+        verify(sqs, never()).setQueueAttributes(anyString(), any(), anyString());
+    }
+
+    @Test
+    void queuePolicyRejectsANumericDocumentProperty() {
+        ObjectNode props = queuePolicyProps(List.of("http://q/a"), "2012-10-17");
+        props.put("PolicyDocument", 1);
+
+        AwsException failure = assertThrows(AwsException.class,
+                () -> provisioner.provision(resource("AWS::SQS::QueuePolicy", "MyPolicy"), props, ctx()));
+
+        assertEquals("ValidationError", failure.getErrorCode());
+        verify(sqs, never()).setQueueAttributes(anyString(), any(), anyString());
+    }
+
+    @Test
+    void queuePolicyRejectsABooleanDocumentProperty() {
+        ObjectNode props = queuePolicyProps(List.of("http://q/a"), "2012-10-17");
+        props.put("PolicyDocument", true);
+
+        AwsException failure = assertThrows(AwsException.class,
+                () -> provisioner.provision(resource("AWS::SQS::QueuePolicy", "MyPolicy"), props, ctx()));
+
+        assertEquals("ValidationError", failure.getErrorCode());
+        verify(sqs, never()).setQueueAttributes(anyString(), any(), anyString());
+    }
+
+    @Test
+    void queuePolicyAcceptsAnObjectDocumentProperty() {
+        ObjectNode props = queuePolicyProps(List.of("http://q/a"), "2012-10-17");
+
+        provisioner.provision(resource("AWS::SQS::QueuePolicy", "MyPolicy"), props, ctx());
+
+        ArgumentCaptor<Map<String, String>> attributes = ArgumentCaptor.captor();
+        verify(sqs).setQueueAttributes(eq("http://q/a"), attributes.capture(), anyString());
+        assertTrue(attributes.getValue().get("Policy").contains("\"Version\":\"2012-10-17\""));
+    }
+
+    @Test
+    void queuePolicyAcceptsASerializedObjectDocumentProperty() {
+        ObjectNode props = queuePolicyProps(List.of("http://q/a"), "2012-10-17");
+        props.put("PolicyDocument", "{\"Version\":\"2012-10-17\"}");
+
+        provisioner.provision(resource("AWS::SQS::QueuePolicy", "MyPolicy"), props, ctx());
+
+        ArgumentCaptor<Map<String, String>> attributes = ArgumentCaptor.captor();
+        verify(sqs).setQueueAttributes(eq("http://q/a"), attributes.capture(), anyString());
+        assertEquals("{\"Version\":\"2012-10-17\"}", attributes.getValue().get("Policy"));
+    }
+
+    @Test
     void aQueuePolicyKeepsItsIdAcrossUpdatesAndClearsDroppedQueues() {
         String queueA = "http://localhost:4566/000000000000/queue-a";
         String queueB = "http://localhost:4566/000000000000/queue-b";

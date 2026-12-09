@@ -303,7 +303,18 @@ public class SqsCfnProvisioner implements CfnResourceProvisioner {
             throw new AwsException("ValidationError",
                     "AWS::SQS::QueuePolicy requires a PolicyDocument.", 400);
         }
-        String policy = ctx.engine().resolveJsonAttribute(props.path("PolicyDocument"));
+        JsonNode document = ctx.engine().resolveNode(props.path("PolicyDocument"));
+        if (document != null && !document.isNull() && !document.isMissingNode()
+                && !document.isObject() && !document.isTextual()) {
+            // The provider schema declares PolicyDocument as an object or a string, so an array,
+            // a number or a boolean is a template error rather than a policy to store (#10493).
+            throw new AwsException("ValidationError",
+                    "AWS::SQS::QueuePolicy requires a PolicyDocument that is a JSON object or a "
+                            + "string containing one.", 400);
+        }
+        String policy = document == null || document.isNull() || document.isMissingNode()
+                ? null
+                : document.isTextual() ? JsonNodes.asText(document) : document.toString();
         if (policy == null || policy.isBlank()) {
             throw new AwsException("ValidationError",
                     "AWS::SQS::QueuePolicy requires a PolicyDocument.", 400);
