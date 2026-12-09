@@ -58,7 +58,10 @@ names a runtime role, whose access a condition key controls instead, so it passe
 Admin's API reference and the CloudWatch user guide say a telemetry pipeline's request names its roles
 in the configuration it carries as YAML, which of that configuration's parameters name one, and the
 service each goes to by the pipeline's source type (`pipeline`), which `PassedRoles` reads from the
-configuration.
+configuration. A member holding a document whose own sentence says it may be YAML is read as YAML while
+another member of the request holds the value its entry lists for that format, and as JSON otherwise
+(`documentYamlWhen`), as Systems Manager's API reference has an SSM document's content in the format its
+`DocumentFormat` names.
 
 Only the namespaces in `NAMESPACES` are read, and in them every operation the reference lists with
 `iam:PassRole`, whether Floci serves it or not, so an operation Floci adds is checked from the
@@ -1022,6 +1025,33 @@ def vendored_document(operation: str, path: str, models: dict[str, dict]) -> dic
     return dict(sorted(found.items()))
 
 
+def vendored_document_yaml_when(operation: str, path: str, models: dict[str, dict]) -> dict[str, list[str]]:
+    """The values another member of the request must hold for the document the member at `path` holds to be read as
+    YAML, by the namespace's vendored role source (`documentYamlWhen`), as an SSM document's content is in the format
+    its `DocumentFormat` names; empty for a document read as JSON alone. The other member is a string member of the
+    request itself, by the name it has on the wire."""
+    name = operation.split(":", 1)[1]
+    found: dict[str, set[str]] = {}
+    for model in models.values():
+        walked = _walk(model, name, path)
+        if walked is None:
+            continue
+        _owner, member, _shape = walked
+        for entry in _role_source(namespace_of(operation)):
+            if entry["member"] != member or entry.get("operation") != name or "documentYamlWhen" not in entry:
+                continue
+            spec = model["operations"][name].get("input") or {}
+            held = model["shapes"].get(spec.get("shape"), {}).get("members", {})
+            for other, value in entry["documentYamlWhen"].items():
+                if PATH_STEP_RE.fullmatch(path) is None or other not in held \
+                        or model["shapes"][held[other]["shape"]]["type"] != "string":
+                    raise ValueError(f"{operation}: the document at {path} is read as YAML when {other} holds "
+                                     f"{value!r}, but only a string member of the request itself says so, for a "
+                                     f"member of its own")
+                found.setdefault(serialized_name(other, held[other], model), set()).add(value)
+    return {other: sorted(values) for other, values in sorted(found.items())}
+
+
 def member_path(path: str) -> bool:
     """Whether `path` is a path of members, each step one PATH_STEP_RE takes: `RoleArn`, or
     `DeliveryOptions[].Details.AmiDeliveryOptionDetails.AmiSource.AccessRoleArn`."""
@@ -1391,6 +1421,9 @@ def entry_for(operation: str, passed_to: list[str], models: dict[str, dict],
         document = vendored_document(operation, path, models)
         if document:
             role["document"] = document
+            yaml_when = vendored_document_yaml_when(operation, path, models)
+            if yaml_when:
+                role["documentYamlWhen"] = yaml_when
         role.update(fields.get(path, {}))
         roles.append(role)
     return {"passedTo": passed_to, "roles": roles}
@@ -1573,6 +1606,7 @@ def validate(document: dict) -> list[str]:
                 problems.append(f"{operation}: the role at {path} goes to {service}, which the reference "
                                 f"does not name")
             when = role.get("when", {"member": ["value"]})
+            yaml_when = role.get("documentYamlWhen", {"member": ["value"]})
             default = role.get("default", {"role": "r", "unlessHolds": {"member": ["value"]}})
             document = role.get("document", {"key": False})
             template = role.get("launchTemplate", {"id": "i", "name": "n", "version": "v"})
@@ -1581,8 +1615,8 @@ def validate(document: dict) -> list[str]:
                     if field in role]
             runbook = role.get("runbook", {"version": "v", "parameters": "p"})
             if (set(role) - {"member", "passedTo", "byName", "instanceProfile", "taskDefinition", "openApi", "payload",
-                             "pipeline", "when", "document", "heldBy", "instance", "unless", "exceptRoles",
-                             "launchTemplate", "default", "runbook"}
+                             "pipeline", "when", "document", "documentYamlWhen", "heldBy", "instance", "unless",
+                             "exceptRoles", "launchTemplate", "default", "runbook"}
                     or not isinstance(runbook, dict) or set(runbook) - {"version", "parameters", "values"}
                     or not all(isinstance(runbook.get(key), str) and PATH_STEP_RE.fullmatch(runbook[key])
                                for key in ("version", "parameters"))
@@ -1620,6 +1654,10 @@ def validate(document: dict) -> list[str]:
                     or re.fullmatch(r"[a-z0-9]+(?:-[a-z0-9]+)*", role.get("taskDefinition", "task-definition")) is None
                     or ("instanceProfile" in role and "taskDefinition" in role)
                     or role.get("payload", True) is not True
+                    or ("documentYamlWhen" in role and "document" not in role)
+                    or not isinstance(yaml_when, dict) or not yaml_when
+                    or any(not isinstance(values, list) or not values or values != sorted(set(values))
+                           or not all(isinstance(value, str) for value in values) for values in yaml_when.values())
                     or not isinstance(role.get("openApi", {}), dict)):
                 problems.append(f"{operation}: the role at {path} carries an unknown field")
     return problems

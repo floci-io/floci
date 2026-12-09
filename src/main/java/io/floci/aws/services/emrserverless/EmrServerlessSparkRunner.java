@@ -195,8 +195,50 @@ public class EmrServerlessSparkRunner implements SparkJobRunner, ContainerTeardo
             "  esac",
             "done",
             "exec env \"$@\"");
-    /** Writes {@link #SUDO} to /tmp/floci-bin/sudo, a folder that is there already. */
-    public static final String SUDO_FILE = String.join("\n", "cat > /tmp/floci-bin/sudo <<'SUDO'", SUDO, "SUDO");
+    /** Where {@link #AWS} keeps each AWS CLI's version, under {@code TMPDIR}, {@code /tmp} by default. */
+    public static final String AWS_VERSIONS = "floci-aws-cli-";
+    /**
+     * The {@code aws} a cluster's bootstrap actions and steps find first on their PATH, which runs the next
+     * {@code aws} on it, the image's or one an action installed, giving one older than versions 1.29.0 and 2.13.0,
+     * the first that "Configure the endpoint URL ... via an environment variable", {@code AWS_ENDPOINT_URL} as its
+     * {@code --endpoint-url}, ahead of the command's own, which wins. The {@code emr-6.x} images' AWS CLI is 1.18; the
+     * {@code emr-7.x} images' 2.38 reads the variable, so it runs as it is, a service's own endpoint winning there.
+     * Each CLI's version is asked once and kept by the file's identity.
+     */
+    public static final String AWS = String.join("\n",
+            "#!/bin/bash",
+            "mapfile -t found < <(type -aP aws)",
+            "for aws in \"${found[@]}\"; do",
+            "  if [ ! \"$aws\" -ef \"$0\" ]; then",
+            "    endpoint=()",
+            "    if [ -n \"${AWS_ENDPOINT_URL:-}\" ]; then",
+            "      id=$(stat -Lc %d-%i-%Y \"$aws\" 2>/dev/null)",
+            "      kept=\"${TMPDIR:-/tmp}/" + AWS_VERSIONS + "$id\"",
+            "      version=$([ -n \"$id\" ] && cat \"$kept\" 2>/dev/null)",
+            "      if [ -z \"$version\" ]; then",
+            "        version=$(\"$aws\" --version 2>&1)",
+            "        if [ -n \"$id\" ]; then",
+            "          printf '%s\\n' \"$version\" > \"$kept.$$\" 2>/dev/null && mv -f \"$kept.$$\" \"$kept\"",
+            "        fi",
+            "      fi",
+            "      case \"$version\" in",
+            "        aws-cli/1.[0-9].*|aws-cli/1.1[0-9].*|aws-cli/1.2[0-8].*|aws-cli/2.[0-9].*|aws-cli/2.1[0-2].*)",
+            "          endpoint=(--endpoint-url \"$AWS_ENDPOINT_URL\") ;;",
+            "      esac",
+            "    fi",
+            "    exec \"$aws\" \"${endpoint[@]}\" \"$@\"",
+            "  fi",
+            "done",
+            "echo \"aws: command not found\" >&2",
+            "exit 127");
+    /**
+     * Writes {@link #SUDO} and {@link #AWS} to /tmp/floci-bin, a folder that is there already, runnable by anyone:
+     * a bootstrap action runs them as root, a step as the image's user.
+     */
+    public static final String WRAPPERS = String.join("\n",
+            "cat > /tmp/floci-bin/sudo <<'SUDO'", SUDO, "SUDO",
+            "cat > /tmp/floci-bin/aws <<'AWS'", AWS, "AWS",
+            "chmod 755 /tmp/floci-bin/sudo /tmp/floci-bin/aws");
     /** The variable naming the instance role of an EMR cluster's container, MASTER, CORE or TASK (see NODE_INFO). */
     public static final String INSTANCE_ROLE_VARIABLE = "FLOCI_INSTANCE_ROLE";
     /** The file an EMR node's {@code isMaster} is in, which the EMR Management Guide's bootstrap action reads. */
@@ -251,7 +293,8 @@ public class EmrServerlessSparkRunner implements SparkJobRunner, ContainerTeardo
     // alone, without MapReduce, so the MapReduce home is Floci's (see MAPRED_HOME). The image's hdfs command cannot
     // run, so hdfs dfs runs as hadoop fs, and its hadoop-streaming names a jar it does not have, so the one it has
     // runs. A step's command can run sudo, as on EMR, which the image does not have, so it finds Floci's first (see
-    // SUDO).
+    // SUDO), and aws, which on the emr-6.x images does not read AWS_ENDPOINT_URL, so it finds Floci's first too (see
+    // AWS).
     private static final List<String> HADOOP_CONF_SETUP = List.of(
             "if [ -n \"${" + HADOOP_SITE_VARIABLE + ":-}\" ]; then",
             "  hadoop_conf=/tmp/floci-hadoop-conf source_conf=\"${HADOOP_CONF_DIR:-/etc/hadoop/conf}\"",
@@ -292,8 +335,8 @@ public class EmrServerlessSparkRunner implements SparkJobRunner, ContainerTeardo
                     + " 'echo \"hdfs $1: only hdfs dfs runs here, as hadoop fs\" >&2' 'exit 1' > /tmp/floci-bin/hdfs",
             "  printf '%s\\n' '#!/bin/bash' 'exec hadoop jar /usr/lib/hadoop/hadoop-streaming.jar \"$@\"'"
                     + " > /tmp/floci-bin/hadoop-streaming",
-            "  " + SUDO_FILE,
-            "  chmod +x /tmp/floci-bin/hdfs /tmp/floci-bin/hadoop-streaming /tmp/floci-bin/sudo",
+            "  " + WRAPPERS,
+            "  chmod +x /tmp/floci-bin/hdfs /tmp/floci-bin/hadoop-streaming",
             "  for jar in " + String.join(" ", MAPRED_JARS) + "; do",
             "    if [ -f \"$jar\" ]; then ln -sf \"$jar\" " + MAPRED_HOME + "/;",
             "    else echo \"" + MISSING_JAR + "\" >&2; fi",
@@ -495,8 +538,8 @@ public class EmrServerlessSparkRunner implements SparkJobRunner, ContainerTeardo
     // the root of the container for one; so the container starts as root, makes that path its user's, then runs hive
     // as that user, in that user's home, as a Spark image's working directory is: Tez in local mode puts each task's
     // files in the working directory, and the Hive image names none, which leaves the root. In an EMR cluster's image
-    // with Hive, Hive reads its own Hadoop configuration (HIVE_HADOOP_CONF), and a step on a cluster finds SUDO first on
-    // its PATH, as a Spark step does.
+    // with Hive, Hive reads its own Hadoop configuration (HIVE_HADOOP_CONF), and a step on a cluster finds SUDO and AWS
+    // first on its PATH, as a Spark step does.
     private static final String HIVE_WRAPPER = String.join("\n",
             "host=$(hostname)",
             "export CLIENT_AM_BIND_ADDRESS=0.0.0.0 TASK_AM_BIND_ADDRESS=0.0.0.0 SHUFFLE_BIND_ADDRESS=0.0.0.0",
@@ -508,8 +551,7 @@ public class EmrServerlessSparkRunner implements SparkJobRunner, ContainerTeardo
             "if [ -d " + HIVE_HADOOP_CONF + " ]; then export HADOOP_CONF_DIR=" + HIVE_HADOOP_CONF + "; fi",
             "if [ -n \"${" + CLUSTER_STEP_VARIABLE + ":-}\" ]; then",
             "  mkdir -p /tmp/floci-bin || exit",
-            "  " + SUDO_FILE,
-            "  chmod 755 /tmp/floci-bin/sudo",
+            "  " + WRAPPERS,
             "  export PATH=\"/tmp/floci-bin:$PATH\"",
             "fi",
             NODE_INFO,

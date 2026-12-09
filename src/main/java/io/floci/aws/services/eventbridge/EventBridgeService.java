@@ -1656,10 +1656,10 @@ public class EventBridgeService implements ResourceProvider, StoredResourceArns 
         if (element.isObject()) {
             String value = actual != null && actual.isString() ? JsonNodes.asText(actual) : null;
             if (element.has("prefix")) {
-                return value != null && value.startsWith(JsonNodes.asText(element.get("prefix")));
+                return actual != null && PipesFilterMatcher.matchesAffix(element.get("prefix"), actual, true);
             }
             if (element.has("suffix")) {
-                return value != null && value.endsWith(JsonNodes.asText(element.get("suffix")));
+                return actual != null && PipesFilterMatcher.matchesAffix(element.get("suffix"), actual, false);
             }
             // Amazon EventBridge User Guide, Comparison operators for use in event patterns,
             // Matching using wildcards: each * matches any run of characters in a string value,

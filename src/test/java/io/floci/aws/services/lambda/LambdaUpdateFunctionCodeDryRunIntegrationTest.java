@@ -1,17 +1,14 @@
 package io.floci.aws.services.lambda;
 
+import io.floci.aws.testing.LambdaCodeFixtures;
 import io.quarkus.test.junit.QuarkusTest;
 import io.restassured.path.json.JsonPath;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
 
-import java.io.ByteArrayOutputStream;
-import java.util.Base64;
 import java.util.List;
 import java.util.concurrent.atomic.AtomicInteger;
-import java.util.zip.ZipEntry;
-import java.util.zip.ZipOutputStream;
 
 import static io.restassured.RestAssured.given;
 import static org.hamcrest.Matchers.equalTo;
@@ -31,28 +28,23 @@ class LambdaUpdateFunctionCodeDryRunIntegrationTest {
     /** A function name of this test's own, so a failed run leaves nothing for the next. */
     private final String fn = "update-code-dry-run-" + FUNCTIONS.incrementAndGet();
 
-    private static String zipBase64(String marker) throws Exception {
-        ByteArrayOutputStream baos = new ByteArrayOutputStream();
-        try (ZipOutputStream zos = new ZipOutputStream(baos)) {
-            zos.putNextEntry(new ZipEntry("handler.py"));
-            zos.write(("def handler(e, c):\n    return '" + marker + "'\n").getBytes());
-            zos.closeEntry();
-        }
-        return Base64.getEncoder().encodeToString(baos.toByteArray());
+    /** Code that differs by {@code marker}, so each update changes the function's code. */
+    private static String code(String marker) {
+        return LambdaCodeFixtures.nodeJsZipBase64("exports.handler = async () => '" + marker + "';\n");
     }
 
-    private void createFunction() throws Exception {
+    private void createFunction() {
         given()
             .contentType("application/json")
             .body("""
                 {
                     "FunctionName": "%s",
-                    "Runtime": "python3.12",
+                    "Runtime": "nodejs20.x",
                     "Role": "%s",
-                    "Handler": "handler.handler",
+                    "Handler": "index.handler",
                     "Code": { "ZipFile": "%s" }
                 }
-                """.formatted(fn, ROLE, zipBase64("v1")))
+                """.formatted(fn, ROLE, code("v1")))
         .when()
             .post("/2015-03-31/functions")
         .then()
@@ -64,7 +56,7 @@ class LambdaUpdateFunctionCodeDryRunIntegrationTest {
     }
 
     @Test
-    void aDryRunChangesNothingAndPublishesNoVersion() throws Exception {
+    void aDryRunChangesNothingAndPublishesNoVersion() {
         createFunction();
         try {
             dryRunChangesNothing();
@@ -73,12 +65,12 @@ class LambdaUpdateFunctionCodeDryRunIntegrationTest {
         }
     }
 
-    private void dryRunChangesNothing() throws Exception {
+    private void dryRunChangesNothing() {
         JsonPath before = configuration();
 
         given()
             .contentType("application/json")
-            .body("{\"ZipFile\": \"" + zipBase64("v2") + "\", \"Architectures\": [\"arm64\"],"
+            .body("{\"ZipFile\": \"" + code("v2") + "\", \"Architectures\": [\"arm64\"],"
                     + " \"Publish\": true, \"DryRun\": true}")
         .when()
             .put("/2015-03-31/functions/" + fn + "/code")
@@ -100,7 +92,7 @@ class LambdaUpdateFunctionCodeDryRunIntegrationTest {
 
     /** Measured on AWS: the strings "true" and "false" are read as booleans. */
     @Test
-    void aDryRunGivenAsTheStringTrueIsAnswered() throws Exception {
+    void aDryRunGivenAsTheStringTrueIsAnswered() {
         createFunction();
         try {
             stringTrueIsAnswered();
@@ -109,11 +101,11 @@ class LambdaUpdateFunctionCodeDryRunIntegrationTest {
         }
     }
 
-    private void stringTrueIsAnswered() throws Exception {
+    private void stringTrueIsAnswered() {
         String revision = configuration().getString("RevisionId");
         given()
             .contentType("application/json")
-            .body("{\"ZipFile\": \"" + zipBase64("v3") + "\", \"DryRun\": \"true\"}")
+            .body("{\"ZipFile\": \"" + code("v3") + "\", \"DryRun\": \"true\"}")
         .when()
             .put("/2015-03-31/functions/" + fn + "/code")
         .then()
@@ -124,7 +116,7 @@ class LambdaUpdateFunctionCodeDryRunIntegrationTest {
 
     /** Measured on AWS: the string "false" is read as false, so the update is made. */
     @Test
-    void theStringFalseIsARealUpdate() throws Exception {
+    void theStringFalseIsARealUpdate() {
         createFunction();
         try {
             stringFalseUpdates();
@@ -133,11 +125,11 @@ class LambdaUpdateFunctionCodeDryRunIntegrationTest {
         }
     }
 
-    private void stringFalseUpdates() throws Exception {
+    private void stringFalseUpdates() {
         JsonPath before = configuration();
         given()
             .contentType("application/json")
-            .body("{\"ZipFile\": \"" + zipBase64("v4") + "\", \"DryRun\": \"false\"}")
+            .body("{\"ZipFile\": \"" + code("v4") + "\", \"DryRun\": \"false\"}")
         .when()
             .put("/2015-03-31/functions/" + fn + "/code")
         .then()
@@ -164,7 +156,7 @@ class LambdaUpdateFunctionCodeDryRunIntegrationTest {
             "SELF|{\"ZipFile\": \"UEsFBgAAAAAAAAAAAAAAAAAAAAAAAA==\", \"RevisionId\": \"stale\", \"DryRun\": true}"
                     + "|412|PreconditionFailedException"
     })
-    void aDryRunKeepsTheRealCallsChecks(String function, String body, int status, String type) throws Exception {
+    void aDryRunKeepsTheRealCallsChecks(String function, String body, int status, String type) {
         createFunction();
         try {
             given()

@@ -503,9 +503,23 @@ public class OpenSearchService implements ResourceProvider, StoredResourceArns {
     public Domain updateDomainConfig(String domainName, String engineVersion,
                                       ClusterConfig clusterConfig, EbsOptions ebsOptions,
                                       String accessPolicies, DomainOptions options, String region) {
+        return updateDomainConfig(domainName, engineVersion, clusterConfig, ebsOptions, accessPolicies, options,
+                region, false);
+    }
+
+    /**
+     * As above; with {@code dryRun}, returns the domain as it is after every check the update makes, and changes
+     * nothing. AWS looks the domain up before it answers a dry run (measured in us-east-1).
+     */
+    public Domain updateDomainConfig(String domainName, String engineVersion,
+                                      ClusterConfig clusterConfig, EbsOptions ebsOptions,
+                                      String accessPolicies, DomainOptions options, String region, boolean dryRun) {
         Domain domain = describeDomain(domainName, region);
         OpenSearchVersions.validate(engineVersion);
         validateOptions(options);
+        if (dryRun) {
+            return domain;
+        }
 
         if (engineVersion != null && !engineVersion.isBlank()) {
             domain.setEngineVersion(engineVersion);

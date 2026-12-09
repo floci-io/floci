@@ -118,6 +118,7 @@ public class EmrReleaseImages implements ReleaseImages {
     private final ImageCacheService imageCacheService;
     private final EmulatorConfig config;
     private final PigDistribution pigDistribution;
+    private final SqoopDistribution sqoopDistribution;
     private final HbaseDistribution hbaseDistribution;
     private final PhoenixDistribution phoenixDistribution;
     private final LivyDistribution livyDistribution;
@@ -125,13 +126,15 @@ public class EmrReleaseImages implements ReleaseImages {
     @Inject
     public EmrReleaseImages(ContainerLifecycleManager lifecycleManager, ContainerBuilder containerBuilder,
                             ImageCacheService imageCacheService, EmulatorConfig config,
-                            PigDistribution pigDistribution, HbaseDistribution hbaseDistribution,
-                            PhoenixDistribution phoenixDistribution, LivyDistribution livyDistribution) {
+                            PigDistribution pigDistribution, SqoopDistribution sqoopDistribution,
+                            HbaseDistribution hbaseDistribution, PhoenixDistribution phoenixDistribution,
+                            LivyDistribution livyDistribution) {
         this.lifecycleManager = lifecycleManager;
         this.containerBuilder = containerBuilder;
         this.imageCacheService = imageCacheService;
         this.config = config;
         this.pigDistribution = pigDistribution;
+        this.sqoopDistribution = sqoopDistribution;
         this.hbaseDistribution = hbaseDistribution;
         this.phoenixDistribution = phoenixDistribution;
         this.livyDistribution = livyDistribution;
@@ -152,6 +155,7 @@ public class EmrReleaseImages implements ReleaseImages {
     public String image(String releaseLabel, String sparkImage, String hiveImage, Contents contents) {
         List<Copy> copies = copies(releaseLabel, contents.hive(), contents.pig());
         PigDistribution pig = contents.pig() && hadoopFolder(releaseLabel) == null ? pigDistribution : null;
+        SqoopDistribution sqoop = contents.sqoop() && hadoopFolder(releaseLabel) == null ? sqoopDistribution : null;
         HbaseDistribution hbase = contents.hbase() && hadoopFolder(releaseLabel) == null ? hbaseDistribution : null;
         PhoenixDistribution phoenix = hbase != null && contents.phoenix() ? phoenixDistribution : null;
         LivyDistribution livy = contents.livy() && hadoopFolder(releaseLabel) == null ? livyDistribution : null;
@@ -161,11 +165,13 @@ public class EmrReleaseImages implements ReleaseImages {
         String engine = contents.engineImage() != null ? containerBuilder.resolveImage(contents.engineImage()) : null;
         Copy cli = engine != null ? engineCli(queryEngine) : null;
         String flink = contents.flinkImage() != null ? containerBuilder.resolveImage(contents.flinkImage()) : null;
-        // What is copied, the Pig written after it, by its checksum, HBase and ZooKeeper, by theirs, with the Hadoop
-        // jars HBase goes without and Floci's hbase, Phoenix and its Query Server, by theirs, with Floci's command for
-        // the Query Server, Livy's server, by its checksum, with Floci's command for it, the engine's CLI with its
-        // command, and EMR's Flink with Floci's defaults for its commands.
-        String content = copies + (pig != null ? "\n" + pig.identity() : "")
+        // What is copied, the Pig and the Sqoop written after it, each by its checksum and the files Floci writes in
+        // it, with Floci's command for it, HBase and ZooKeeper, by theirs, with the Hadoop jars HBase goes without and
+        // Floci's hbase, Phoenix and its Query Server, by theirs, with Floci's command for the Query Server, Livy's
+        // server, by its checksum, with Floci's command for it, the engine's CLI with its command, and EMR's Flink with
+        // Floci's defaults for its commands.
+        String content = copies + (pig != null ? "\n" + pig.identity() + "\n" + PigDistribution.COMMAND : "")
+                + (sqoop != null ? "\n" + sqoop.identity() + "\n" + SqoopDistribution.COMMAND : "")
                 + (hbase != null ? "\n" + hbase.identity() + "\n"
                         + (hbaseOnReleaseHadoop ? HbaseDistribution.HADOOP_JARS + "\n" : "") + hbaseCommand : "")
                 + (phoenix != null ? "\n" + phoenix.identity() + "\n" + EmrPhoenix.QUERY_SERVER_COMMAND : "")
@@ -196,6 +202,7 @@ public class EmrReleaseImages implements ReleaseImages {
             } catch (NotFoundException e) {
                 LOG.infov("Making {0}:{1} for EMR clusters {2}, from {3} and {4}", repository, tag,
                         (contents.hive() ? "with Hive" : "without Hive") + (pig != null ? ", with Pig" : "")
+                                + (sqoop != null ? ", with Sqoop" : "")
                                 + (hbase != null ? ", with HBase and ZooKeeper" : "")
                                 + (phoenix != null ? ", with Phoenix and its Query Server" : "")
                                 + (livy != null ? ", with Livy's server" : "")
@@ -214,6 +221,7 @@ public class EmrReleaseImages implements ReleaseImages {
             // goes once the image is made, or a later download has failed.
             List<Path> downloaded = new ArrayList<>();
             Path pigArchive;
+            Path sqoopArchive;
             Path hbaseArchive;
             Path zookeeperArchive;
             Path phoenixArchive;
@@ -221,6 +229,7 @@ public class EmrReleaseImages implements ReleaseImages {
             Path livyArchive;
             try {
                 pigArchive = pig != null ? kept(downloaded, pig.download()) : null;
+                sqoopArchive = sqoop != null ? kept(downloaded, sqoop.download()) : null;
                 hbaseArchive = hbase != null ? kept(downloaded, hbase.downloadHbase()) : null;
                 zookeeperArchive = hbase != null ? kept(downloaded, hbase.downloadZookeeper()) : null;
                 phoenixArchive = phoenix != null ? kept(downloaded, phoenix.downloadPhoenix()) : null;
@@ -246,6 +255,12 @@ public class EmrReleaseImages implements ReleaseImages {
                             out -> PigDistribution.write(pigArchive, out));
                     RetryingTarCopier.copyBytes(docker, target, PigDistribution.COMMAND_FOLDER, PigDistribution.NAME,
                             PigDistribution.COMMAND.getBytes(StandardCharsets.UTF_8), 0755);
+                }
+                if (sqoopArchive != null) {
+                    RetryingTarCopier.copyStreamed(docker, target, SqoopDistribution.FOLDER, SqoopDistribution.HOME,
+                            out -> SqoopDistribution.write(sqoopArchive, out));
+                    RetryingTarCopier.copyBytes(docker, target, SqoopDistribution.COMMAND_FOLDER,
+                            SqoopDistribution.NAME, SqoopDistribution.COMMAND.getBytes(StandardCharsets.UTF_8), 0755);
                 }
                 if (hbaseArchive != null) {
                     RetryingTarCopier.copyStreamed(docker, target, HbaseDistribution.HBASE.folder(),

@@ -129,6 +129,9 @@ class PassedRolesTest {
                 case "constant-runbook null" -> Optional.of("{\"schemaVersion\":\"0.3\",\"assumeRole\":\"" + ROLES
                         + "constant\"}");
                 case "caller-runbook null" -> Optional.of("{\"schemaVersion\":\"0.3\"}");
+                // YAML opening with a quoted key, which is no JSON document though its first key is a JSON string.
+                case "quoted-runbook null" -> Optional.of("\"schemaVersion\": \"0.3\"\n\"assumeRole\": \"" + ROLES
+                        + "quoted\"\n");
                 default -> Optional.empty();
             };
         }
@@ -180,6 +183,8 @@ class PassedRolesTest {
         assertEquals(List.of(passed("constant", ssm)), PassedRoles.of("ssm:StartAutomationExecution",
                 json("{\"DocumentName\":\"constant-runbook\",\"Parameters\":{\"AutomationAssumeRole\":[\"" + ROLES
                         + "given\"]}}"), LOOKUPS));
+        assertEquals(List.of(passed("quoted", ssm)), PassedRoles.of("ssm:StartAutomationExecution",
+                json("{\"DocumentName\":\"quoted-runbook\"}"), LOOKUPS));
         // A runbook assuming no role runs as its caller, and one Floci does not hold passes nothing.
         for (String runbook : List.of("caller-runbook", "missing-runbook")) {
             assertEquals(List.of(), PassedRoles.of("ssm:StartAutomationExecution",
@@ -204,6 +209,56 @@ class PassedRolesTest {
                           {"ConfigRuleName":"b","TargetType":"SSM_DOCUMENT","TargetId":"param-runbook",
                            "Parameters":{"AutomationAssumeRole":{"ResourceValue":{"Value":"RESOURCE_ID"}}}}]}"""
                         .formatted(ROLES)), LOOKUPS));
+    }
+
+    @Test
+    void creatingAnAutomationRunbookPassesTheConstantRoleItsContentAssumesInTheFormatTheRequestNames() {
+        // "Constant ARN assumeRole at creation. An authorization check is performed to verify that the calling user is
+        // permitted to pass the given assumeRole", in content that is JSON, or YAML where DocumentFormat says so.
+        PassedRole automation = passed("automation", "ssm.amazonaws.com");
+        String json = "{\"schemaVersion\":\"0.3\",\"assumeRole\":\"" + ROLES + "automation\",\"mainSteps\":[]}";
+        String yaml = """
+                schemaVersion: '0.3'
+                assumeRole: '%1$sautomation'
+                mainSteps: []
+                """.formatted(ROLES);
+        assertEquals(List.of(automation), PassedRoles.of("ssm:CreateDocument",
+                createDocument(json, "Automation", null), LOOKUPS));
+        assertEquals(List.of(automation), PassedRoles.of("ssm:CreateDocument",
+                createDocument(json, "Automation", "YAML"), LOOKUPS));
+        assertEquals(List.of(automation), PassedRoles.of("ssm:CreateDocument",
+                createDocument(yaml, "Automation", "YAML"), LOOKUPS));
+        // A YAML role in a block, ending in a line break, and YAML opening with a quoted key are YAML all the same.
+        assertEquals(List.of(automation), PassedRoles.of("ssm:CreateDocument", createDocument(
+                "schemaVersion: '0.3'\nassumeRole: |\n  " + ROLES + "automation\n", "Automation", "YAML"), LOOKUPS));
+        assertEquals(List.of(automation), PassedRoles.of("ssm:CreateDocument", createDocument(
+                "\"schemaVersion\": \"0.3\"\n\"assumeRole\": \"" + ROLES + "automation\"\n", "Automation", "YAML"),
+                LOOKUPS));
+        // JSON is the default format, so YAML content naming no format is no document the operation reads.
+        assertEquals(List.of(), PassedRoles.of("ssm:CreateDocument", createDocument(yaml, "Automation", null),
+                LOOKUPS));
+        assertEquals(List.of(), PassedRoles.of("ssm:CreateDocument", createDocument(yaml, "Automation", "JSON"),
+                LOOKUPS));
+        // A runbook parameter is resolved when the automation starts, and another type of document assumes no role.
+        assertEquals(List.of(), PassedRoles.of("ssm:CreateDocument", createDocument(
+                yaml.replace(ROLES + "automation", "{{ AutomationAssumeRole }}"), "Automation", "YAML"), LOOKUPS));
+        assertEquals(List.of(), PassedRoles.of("ssm:CreateDocument", createDocument(json, "Command", null), LOOKUPS));
+        assertEquals(List.of(), PassedRoles.of("ssm:CreateDocument", createDocument(json, null, null), LOOKUPS));
+        // A document the table reads as JSON alone stays so: a launch constraint's parameters are JSON.
+        assertEquals(List.of(), PassedRoles.of("servicecatalog:CreateConstraint",
+                json(constraint("LAUNCH", "RoleArn: " + ROLES + "launch")), LOOKUPS));
+    }
+
+    /** A CreateDocument request for the content, type and format given; one naming neither for a null one. */
+    private static ContainerRequestContext createDocument(String content, String type, String format) {
+        ObjectNode body = JacksonConfig.jsonMapper().createObjectNode().put("Name", "runbook").put("Content", content);
+        if (type != null) {
+            body.put("DocumentType", type);
+        }
+        if (format != null) {
+            body.put("DocumentFormat", format);
+        }
+        return json(body.toString());
     }
 
     @Test

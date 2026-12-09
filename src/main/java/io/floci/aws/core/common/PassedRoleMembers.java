@@ -76,10 +76,13 @@ final class PassedRoleMembers {
      * that structure's other members hold them, as an option setting's {@code Value} where its {@code Name} is
      * {@code IAM_ROLE_ARN}. A member with {@code document} holds a JSON document whose
      * keys name the roles, as a launch constraint's {@code Parameters} does by {@code RoleArn} or
-     * {@code LocalRoleName}. A member naming an EC2 instance ({@code instance}) passes the roles of the instance's
-     * profile, and one naming a launch template ({@code launchTemplate}) those of the template's, its
-     * {@code queryKeys} matching each form parameter of the structure and capturing the structure's own as
-     * {@code holder}. A member names nothing while the request names any of the members {@code unless} gives, as a
+     * {@code LocalRoleName}, a document read as YAML while each other member of the request {@code documentYamlWhen}
+     * gives holds one of its values, as an Automation runbook's content names the role it runs with by
+     * {@code assumeRole} in the format its {@code DocumentFormat} names. A member naming an EC2 instance
+     * ({@code instance}) passes the roles of the instance's profile, and one naming a launch template
+     * ({@code launchTemplate}) those of the template's, its {@code queryKeys} matching each form parameter of the
+     * structure and capturing the structure's own
+     * as {@code holder}. A member names nothing while the request names any of the members {@code unless} gives, as a
      * launch configuration made from an instance takes the instance's profile unless it names one, and passes none of
      * the service-linked roles {@code exceptRoles} names under the service-linked path of the service it goes to, as
      * Auto Scaling's default service-linked role. A member naming no role passes the one the table's {@code default}
@@ -89,8 +92,8 @@ final class PassedRoleMembers {
     record Member(String path, List<Step> steps, Pattern queryKeys, String passedTo, boolean byName,
                   boolean instanceProfile, String taskDefinition, OpenApi openApi, boolean payload,
                   Pipeline pipeline, Map<String, Set<String>> when, String heldBy, List<DocumentKey> document,
-                  boolean instance, Set<String> unless, Set<String> exceptRoles, LaunchTemplate launchTemplate,
-                  Default fallback, Runbook runbook) {
+                  Map<String, Set<String>> documentYamlWhen, boolean instance, Set<String> unless,
+                  Set<String> exceptRoles, LaunchTemplate launchTemplate, Default fallback, Runbook runbook) {
 
         /**
          * Whether the member's condition is read beside it in each structure of the request holding it, rather than in
@@ -241,6 +244,7 @@ final class PassedRoleMembers {
                 JsonNodes.asBoolean(role.path("payload"), false),
                 pipeline.isObject() ? pipeline(operation, pipeline) : null, when(role.path("when")),
                 JsonNodes.asText(role.path("heldBy"), null), document(operation, role.path("document")),
+                when(role.path("documentYamlWhen")),
                 JsonNodes.asBoolean(role.path("instance"), false),
                 texts(role.path("unless")), texts(role.path("exceptRoles")),
                 template.isObject() ? new LaunchTemplate(JsonNodes.asText(template.path("id")),

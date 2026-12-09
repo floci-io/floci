@@ -502,6 +502,78 @@ def test_a_document_key_no_request_example_holds_for_the_value_is_refused(monkey
         f.build("svc", CHANGE_PAGES.__getitem__)
 
 
+CREATE_DOC_PAGE = API + "API_CreateDoc.html"
+DOC_VARIABLES_PAGE = GUIDE + "doc-variables.html"
+DOC_PAGES = {
+    CREATE_DOC_PAGE: api(entry("svc-CreateDoc-request-Content", "Content", "The content, in JSON or YAML format."),
+                         '<dt id="svc-CreateDoc-request-DocumentType"><b><code class="code">DocumentType</code></b>'
+                         '</dt><dd><p>The type.</p><p>Type: String</p><p>Valid Values: Command | Automation</p></dd>',
+                         '<dt id="svc-CreateDoc-request-DocumentFormat"><b><code class="code">DocumentFormat</code></b>'
+                         '</dt><dd><p>The format can be JSON or YAML. JSON is the default.</p><p>Type: String</p>'
+                         '<p>Valid Values: YAML | JSON</p></dd>'),
+    DOC_VARIABLES_PAGE: guide("Variables", "<p>Constant ARN assumeRole at creation. The caller must be able to pass "
+                                           "the given assumeRole.</p>"),
+    GUIDE + "service-role.html": PAGES[GUIDE + "service-role.html"]}
+
+
+def doc_declaration(**changes) -> dict:
+    return {"operation": "CreateDoc", "member": "Content", "reads": "namesRole", "page": CREATE_DOC_PAGE,
+            "entry": "svc-CreateDoc-request-Content", "says": r"The content, in JSON or YAML format\.",
+            "document": "assumeRole",
+            "documentIn": {"page": DOC_VARIABLES_PAGE,
+                           "says": r"Constant ARN assumeRole at creation\. The caller must be able to pass the given "
+                                   r"assumeRole\."},
+            "when": {"member": "DocumentType", "value": "Automation", "entry": "svc-CreateDoc-request-DocumentType"},
+            "documentYamlWhen": {"member": "DocumentFormat", "value": "YAML",
+                                 "entry": "svc-CreateDoc-request-DocumentFormat",
+                                 "says": r"The format can be JSON or YAML\. JSON is the default\."},
+            "rolePage": GUIDE + "service-role.html", "roleSays": r"You must create a service role for your thing\.",
+            **changes}
+
+
+def test_a_document_is_yaml_where_its_format_member_says_so_and_its_role_goes_where_its_page_trusts(monkeypatch):
+    # A runbook's content is in the format another member names, JSON by default, and names its role by assumeRole for
+    # an Automation document, a role going to the service its page's trust policy is for, though the rule reads no
+    # member named for a role.
+    monkeypatch.setattr(f, "DECLARATIONS", {"svc": (doc_declaration(),)})
+    built = f.build("svc", DOC_PAGES.__getitem__)
+    (member,) = built["members"]
+    assert member["document"] == "assumeRole" and member["when"] == {"DocumentType": "Automation"}
+    assert member["documentYamlWhen"] == {"DocumentFormat": "YAML"}
+    assert member["documentYamlWhenSentence"] == "The format can be JSON or YAML. JSON is the default."
+    assert member["namesRole"] is True and member["trustedBy"] == ["svc.amazonaws.com"]
+    assert member["roleSentence"] == "You must create a service role for your thing."
+    assert "(documentYamlWhen, documentYamlWhenSentence)" in built["_source"]["note"]
+    assert "(namesRole, trustedBy)" in built["_source"]["note"]
+    # With no role page its role goes where the reference says, and with no format member it is JSON alone.
+    declared = doc_declaration()
+    del declared["rolePage"], declared["roleSays"], declared["documentYamlWhen"]
+    monkeypatch.setattr(f, "DECLARATIONS", {"svc": (declared,)})
+    (member,) = f.build("svc", DOC_PAGES.__getitem__)["members"]
+    assert "documentYamlWhen" not in member and "trustedBy" not in member
+
+
+@pytest.mark.parametrize("changes, refusal", [
+    ({"says": r"The content, in JSON or YAML format\.", "documentYamlWhen": {
+        "member": "DocumentFormat", "value": "TEXT", "entry": "svc-CreateDoc-request-DocumentFormat",
+        "says": r"The format can be JSON or YAML\. JSON is the default\."}}, "does not list TEXT"),
+    ({"says": r"The content, in JSON or YAML format\.", "documentYamlWhen": {
+        "member": "DocumentFormat", "value": "YAML", "entry": "svc-CreateDoc-request-DocumentFormat",
+        "says": r"YAML is the default\."}}, "YAML is the default"),
+])
+def test_a_yaml_format_its_entry_does_not_list_or_say_is_refused(monkeypatch, changes, refusal):
+    monkeypatch.setattr(f, "DECLARATIONS", {"svc": (doc_declaration(**changes),)})
+    with pytest.raises(ValueError, match=refusal):
+        f.build("svc", DOC_PAGES.__getitem__)
+
+
+def test_a_document_its_own_sentence_does_not_say_may_be_yaml_is_never_read_as_yaml(monkeypatch):
+    pages = {**DOC_PAGES, CREATE_DOC_PAGE: DOC_PAGES[CREATE_DOC_PAGE].replace("JSON or YAML format", "JSON format")}
+    monkeypatch.setattr(f, "DECLARATIONS", {"svc": (doc_declaration(says=r"The content, in JSON format\."),)})
+    with pytest.raises(ValueError, match="does not say the document may be YAML"):
+        f.build("svc", pages.__getitem__)
+
+
 START_PAGE = API + "API_StartThing.html"
 VALUES_PAGE = API + "API_StaticValue.html"
 RUNBOOK_PAGE = GUIDE + "variables.html"

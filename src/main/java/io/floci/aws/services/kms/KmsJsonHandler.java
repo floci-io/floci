@@ -177,7 +177,7 @@ public class KmsJsonHandler {
         request.path("Tags").forEach(t -> tags.put(JsonNodes.asText(t.path("TagKey")), JsonNodes.asText(t.path("TagValue"))));
         rejectUnknownReservedTags(tags,"TagException");
         String origin = JsonNodes.asText(request.path("Origin"), null);
-        boolean multiRegion = JsonNodes.asBoolean(request.path("MultiRegion"), false);
+        boolean multiRegion = booleanMember(request, "MultiRegion");
         KmsKey key = service.createKey(description, keyUsage, keySpec, policy, tags, origin, multiRegion, region);
         ObjectNode response = objectMapper.createObjectNode();
         response.set("KeyMetadata", addKeyMetadata(key));
@@ -380,14 +380,18 @@ public class KmsJsonHandler {
         return Response.ok().build();
     }
 
+    private static boolean dryRun(JsonNode request) {
+        return booleanMember(request, "DryRun");
+    }
+
     /**
-     * The request's {@code DryRun}, read as KMS's JSON deserializer reads a boolean (measured on AWS):
+     * The request's boolean {@code member}, read as KMS's JSON deserializer reads a boolean (measured on AWS):
      * true or false, or a string naming one in any case ({@code true}, {@code yes}, {@code y}, {@code t}
      * or {@code 1}, and {@code false}, {@code no}, {@code n}, {@code f} or {@code 0}); absent or null is
      * false. Any other value is refused with the deserializer's SerializationException.
      */
-    private static boolean dryRun(JsonNode request) {
-        return JsonBooleanCoercion.fromJson(request.path("DryRun"), "DECIMAL_VALUE cannot be converted to Boolean");
+    private static boolean booleanMember(JsonNode request, String member) {
+        return JsonBooleanCoercion.fromJson(request.path(member), "DECIMAL_VALUE cannot be converted to Boolean");
     }
 
     /** The result of a call that changes nothing, or DryRunOperationException in its place for a dry run. */

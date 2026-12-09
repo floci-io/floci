@@ -34,17 +34,17 @@ public interface ReleaseImages {
 
     /**
      * What a cluster's image holds beside its release's Spark and its Hive image's HDFS, MapReduce and YARN: Hive where
-     * {@code hive}, Tez and Apache Pig where {@code pig}, Apache HBase and ZooKeeper where {@code hbase}, Apache
-     * Phoenix with its Query Server too where {@code phoenix}, Apache Livy's server where {@code livy}, and EMR's
-     * command for the CLI of {@code engine}, the query engine of {@code engineImage}, unless that is null, and EMR's
-     * Flink, from {@code flinkImage}, unless that is null. Built from {@link #HADOOP} with a {@code with} method for
-     * each part, so each call names the parts it sets.
+     * {@code hive}, Tez and Apache Pig where {@code pig}, Apache Sqoop where {@code sqoop}, Apache HBase and ZooKeeper
+     * where {@code hbase}, Apache Phoenix with its Query Server too where {@code phoenix}, Apache Livy's server where
+     * {@code livy}, and EMR's command for the CLI of {@code engine}, the query engine of {@code engineImage}, unless
+     * that is null, and EMR's Flink, from {@code flinkImage}, unless that is null. Built from {@link #HADOOP} with a
+     * {@code with} method for each part, so each call names the parts it sets.
      */
-    record Contents(boolean hive, boolean pig, boolean hbase, boolean phoenix, boolean livy, EmrQueryEngine engine,
-                    String engineImage, String flinkImage) {
+    record Contents(boolean hive, boolean pig, boolean sqoop, boolean hbase, boolean phoenix, boolean livy,
+                    EmrQueryEngine engine, String engineImage, String flinkImage) {
 
         /** Hadoop's services alone. */
-        static final Contents HADOOP = new Contents(false, false, false, false, false, null, null, null);
+        static final Contents HADOOP = new Contents(false, false, false, false, false, false, null, null, null);
 
         /** Hive or Hadoop's services alone, and Pig or not, with nothing else. */
         static Contents of(boolean hive, boolean pig) {
@@ -52,33 +52,37 @@ public interface ReleaseImages {
         }
 
         Contents withHive(boolean hive) {
-            return new Contents(hive, pig, hbase, phoenix, livy, engine, engineImage, flinkImage);
+            return new Contents(hive, pig, sqoop, hbase, phoenix, livy, engine, engineImage, flinkImage);
         }
 
         Contents withPig(boolean pig) {
-            return new Contents(hive, pig, hbase, phoenix, livy, engine, engineImage, flinkImage);
+            return new Contents(hive, pig, sqoop, hbase, phoenix, livy, engine, engineImage, flinkImage);
+        }
+
+        Contents withSqoop(boolean sqoop) {
+            return new Contents(hive, pig, sqoop, hbase, phoenix, livy, engine, engineImage, flinkImage);
         }
 
         Contents withHbase(boolean hbase) {
-            return new Contents(hive, pig, hbase, phoenix, livy, engine, engineImage, flinkImage);
+            return new Contents(hive, pig, sqoop, hbase, phoenix, livy, engine, engineImage, flinkImage);
         }
 
         Contents withPhoenix(boolean phoenix) {
-            return new Contents(hive, pig, hbase, phoenix, livy, engine, engineImage, flinkImage);
+            return new Contents(hive, pig, sqoop, hbase, phoenix, livy, engine, engineImage, flinkImage);
         }
 
         Contents withLivy(boolean livy) {
-            return new Contents(hive, pig, hbase, phoenix, livy, engine, engineImage, flinkImage);
+            return new Contents(hive, pig, sqoop, hbase, phoenix, livy, engine, engineImage, flinkImage);
         }
 
         /** With EMR's command for the CLI of {@code engine}, from {@code engineImage}; none where that is null. */
         Contents withEngine(EmrQueryEngine engine, String engineImage) {
-            return new Contents(hive, pig, hbase, phoenix, livy, engine, engineImage, flinkImage);
+            return new Contents(hive, pig, sqoop, hbase, phoenix, livy, engine, engineImage, flinkImage);
         }
 
         /** With EMR's Flink, from {@code flinkImage}; none where that is null. */
         Contents withFlink(String flinkImage) {
-            return new Contents(hive, pig, hbase, phoenix, livy, engine, engineImage, flinkImage);
+            return new Contents(hive, pig, sqoop, hbase, phoenix, livy, engine, engineImage, flinkImage);
         }
     }
 }
