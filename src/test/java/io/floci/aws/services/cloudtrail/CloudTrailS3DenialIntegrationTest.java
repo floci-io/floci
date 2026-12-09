@@ -62,13 +62,7 @@ class CloudTrailS3DenialIntegrationTest {
                     .when().put("/" + name).then().statusCode(200);
             cleanup.register(() -> EnforcementFixtures.removeBucket(baseUri.getPort(), auth(ACCOUNT, "s3"), name));
         }
-        String trail = "ct-deny-" + suffix;
-        cloudTrail("CreateTrail", "{\"Name\":\"" + trail + "\",\"S3BucketName\":\"" + logs + "\"}");
-        cleanup.register(() -> cloudTrail("DeleteTrail", "{\"Name\":\"" + trail + "\"}"));
-        cloudTrail("PutEventSelectors", "{\"TrailName\":\"" + trail + "\",\"EventSelectors\":[{\"ReadWriteType\":"
-                + "\"All\",\"IncludeManagementEvents\":true,\"DataResources\":[{\"Type\":\"AWS::S3::Object\","
-                + "\"Values\":[\"arn:aws:s3:::" + bucket + "/\"]}]}]}");
-        cloudTrail("StartLogging", "{\"Name\":\"" + trail + "\"}");
+        CloudTrailRequests.startS3Trail(cleanup, auth(ACCOUNT, "cloudtrail"), "ct-deny-" + suffix, logs, bucket);
         String user = "ct-deny-user-" + suffix;
         String key = EnforcementFixtures.createUser(cleanup, baseUri.getPort(), auth(ACCOUNT, "iam"), user)
                 .accessKeyId();
@@ -99,9 +93,5 @@ class CloudTrailS3DenialIntegrationTest {
         assertThat(records.get(2).path("errorCode").asString(), equalTo("AccessDenied"));
         assertThat(put.path("x-amz-server-side-encryption").asString(), equalTo("AES256"));
         assertThat(put.has("x-amz-tagging"), equalTo(false));
-    }
-
-    private static void cloudTrail(String action, String body) {
-        CloudTrailRequests.invokeCloudTrail(auth(ACCOUNT, "cloudtrail"), action, body).then().statusCode(200);
     }
 }

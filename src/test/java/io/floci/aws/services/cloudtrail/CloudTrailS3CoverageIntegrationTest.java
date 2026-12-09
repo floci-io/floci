@@ -60,6 +60,7 @@ class CloudTrailS3CoverageIntegrationTest {
         String bucket = "ct-s3-config-" + suffix;
         String logs = startTrail(suffix, bucket);
         given().when().put("/" + bucket).then().statusCode(200);
+        removeBucketAfterTest(bucket);
         given().body("<VersioningConfiguration xmlns=\"http://s3.amazonaws.com/doc/2006-03-01/\">"
                         + "<Status>Suspended</Status></VersioningConfiguration>")
                 .when().put("/" + bucket + "?versioning").then().statusCode(200);
@@ -320,9 +321,7 @@ class CloudTrailS3CoverageIntegrationTest {
         assertThat(plain.get(0).path("responseElements").has("x-amz-version-id"), equalTo(false));
         assertThat(plain.get(1).path("responseElements").isNull(), equalTo(true));
 
-        cloudTrail("PutEventSelectors", "{\"TrailName\":\"ct-s3-" + suffix + "\",\"EventSelectors\":[{"
-                + "\"ReadWriteType\":\"All\",\"IncludeManagementEvents\":true,\"DataResources\":[{\"Type\":"
-                + "\"AWS::S3::Object\",\"Values\":[\"arn:aws:s3:::" + locked + "/\"]}]}]}");
+        CloudTrailRequests.selectS3Data(null, "ct-s3-" + suffix, locked);
         String version = given().body("x").when().put("/" + locked + "/held.txt")
                 .then().statusCode(200).extract().header("x-amz-version-id");
         given().body("<LegalHold><Status>ON</Status></LegalHold>")
@@ -387,26 +386,14 @@ class CloudTrailS3CoverageIntegrationTest {
 
     private String startTrail(String suffix, String bucket) {
         String logs = "ct-s3-logs-" + suffix;
-        String trail = "ct-s3-" + suffix;
         given().when().put("/" + logs).then().statusCode(200);
         removeBucketAfterTest(logs);
-        cloudTrail("CreateTrail", "{\"Name\":\"" + trail + "\",\"S3BucketName\":\"" + logs + "\"}");
-        // The trail records every management event of the account: it outlives the class on the shared
-        // emulator unless deleted, which runs before its buckets are emptied.
-        cleanup.register(() -> cloudTrail("DeleteTrail", "{\"Name\":\"" + trail + "\"}"));
-        cloudTrail("PutEventSelectors", "{\"TrailName\":\"" + trail + "\",\"EventSelectors\":[{\"ReadWriteType\":"
-                + "\"All\",\"IncludeManagementEvents\":true,\"DataResources\":[{\"Type\":\"AWS::S3::Object\","
-                + "\"Values\":[\"arn:aws:s3:::" + bucket + "/\"]}]}]}");
-        cloudTrail("StartLogging", "{\"Name\":\"" + trail + "\"}");
+        CloudTrailRequests.startS3Trail(cleanup, null, "ct-s3-" + suffix, logs, bucket);
         return logs;
     }
 
     private void removeBucketAfterTest(String bucket) {
         cleanup.register(() -> EnforcementFixtures.removeBucket(baseUri.getPort(), auth("test", "s3"), bucket));
-    }
-
-    private static void cloudTrail(String action, String body) {
-        CloudTrailRequests.invokeCloudTrail(action, body).then().statusCode(200);
     }
 
     /** The records naming {@code bucket}, in the order the trail buffered them, from every delivered file. */
