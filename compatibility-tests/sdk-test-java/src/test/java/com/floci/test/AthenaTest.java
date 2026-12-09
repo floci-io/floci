@@ -5,8 +5,7 @@ import org.junit.jupiter.api.parallel.ResourceLock;
 import software.amazon.awssdk.core.sync.RequestBody;
 import software.amazon.awssdk.services.athena.AthenaClient;
 import software.amazon.awssdk.services.athena.model.*;
-// Named because both wildcards bring in a Tag, JUnit's and Athena's: this one is Athena's.
-import software.amazon.awssdk.services.athena.model.Tag;
+import software.amazon.awssdk.services.athena.model.Tag; // Athena's, not the Tag JUnit's wildcard brings in
 import software.amazon.awssdk.services.glue.GlueClient;
 import software.amazon.awssdk.services.s3.S3Client;
 
