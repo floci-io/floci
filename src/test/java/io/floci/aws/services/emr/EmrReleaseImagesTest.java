@@ -237,7 +237,7 @@ class EmrReleaseImagesTest {
         assertFalse(Files.exists(queryServerDownload));
         // An image with Phoenix is another than one with HBase alone.
         ArgumentCaptor<String> tags = ArgumentCaptor.forClass(String.class);
-        images.image("emr-7.5.0", SPARK, HIVE, true, false, true, false, false, null, null);
+        images.image("emr-7.5.0", SPARK, HIVE, ReleaseImages.Contents.HADOOP.withHive(true).withHbase(true));
         verify(lifecycle, times(2)).commit(eq("target"), anyString(), tags.capture(), anyString(), any());
         assertNotEquals(tags.getAllValues().get(0), tags.getAllValues().get(1));
         verify(phoenix).identity();
@@ -701,8 +701,9 @@ class EmrReleaseImagesTest {
         when(listImages.exec()).thenAnswer(invocation -> listed);
         when(docker.listImagesCmd()).thenReturn(listImages);
 
-        assertEquals("sha256:made", images.image(release, SPARK, HIVE, withHive, withPig, withHbase, withPhoenix,
-                withLivy, trino != null ? EmrTrino.ENGINE : null, trino));
+        assertEquals("sha256:made", images.image(release, SPARK, HIVE, ReleaseImages.Contents.HADOOP.withHive(withHive)
+                .withPig(withPig).withHbase(withHbase).withPhoenix(withPhoenix).withLivy(withLivy)
+                .withEngine(trino != null ? EmrTrino.ENGINE : null, trino)));
         return copied;
     }
 

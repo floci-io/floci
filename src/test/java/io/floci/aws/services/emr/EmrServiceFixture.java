@@ -345,14 +345,13 @@ final class EmrServiceFixture {
         RuntimeException failure;
 
         @Override
-        public String image(String releaseLabel, String sparkImage, String hiveImage, boolean withHive,
-                            boolean withPig, boolean withHbase, boolean withPhoenix, boolean withLivy,
-                            EmrQueryEngine engine, String trinoImage) {
-            asked.add(List.of(releaseLabel, sparkImage, hiveImage, String.valueOf(withHive), String.valueOf(withPig)));
-            trinoImages.add(trinoImage);
-            hbase.add(withHbase);
-            phoenix.add(withPhoenix);
-            livy.add(withLivy);
+        public String image(String releaseLabel, String sparkImage, String hiveImage, Contents contents) {
+            asked.add(List.of(releaseLabel, sparkImage, hiveImage, String.valueOf(contents.hive()),
+                    String.valueOf(contents.pig())));
+            trinoImages.add(contents.engineImage());
+            hbase.add(contents.hbase());
+            phoenix.add(contents.phoenix());
+            livy.add(contents.livy());
             if (failure != null) {
                 throw failure;
             }

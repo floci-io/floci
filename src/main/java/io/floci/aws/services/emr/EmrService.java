@@ -4138,13 +4138,10 @@ public class EmrService implements Resettable, StoredResourceArns, ContainerTear
         String release = cluster.getReleaseLabel();
         String spark = EmrServerlessSparkRunner.image(imageTemplate, release);
         String hive = hdfsImage(release);
-        EmrQueryEngine engine = runningEngineOf(cluster);
-        String engineImage = engineImage(cluster);
-        boolean withHbase = withHbase(cluster);
-        boolean withPhoenix = withPhoenix(cluster);
-        boolean withLivy = withLivy(cluster);
-        return () -> releaseImages.image(release, spark, hive, withHive, withPig, withHbase, withPhoenix, withLivy,
-                engine, engineImage);
+        ReleaseImages.Contents contents = ReleaseImages.Contents.HADOOP.withHive(withHive).withPig(withPig)
+                .withHbase(withHbase(cluster)).withPhoenix(withPhoenix(cluster)).withLivy(withLivy(cluster))
+                .withEngine(runningEngineOf(cluster), engineImage(cluster));
+        return () -> releaseImages.image(release, spark, hive, contents);
     }
 
     // Whether a cluster's image has Hive, and its primary node Hive's metastore service: it installs Hive or HCatalog,
