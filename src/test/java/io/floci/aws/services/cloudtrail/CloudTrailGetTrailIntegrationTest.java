@@ -7,6 +7,7 @@ import org.junit.jupiter.api.Test;
 import software.amazon.awssdk.regions.Region;
 import software.amazon.awssdk.services.cloudtrail.CloudTrailClient;
 import software.amazon.awssdk.services.cloudtrail.model.CreateTrailResponse;
+import software.amazon.awssdk.services.cloudtrail.model.InvalidTrailNameException;
 import software.amazon.awssdk.services.cloudtrail.model.Trail;
 import software.amazon.awssdk.services.cloudtrail.model.TrailNotFoundException;
 
@@ -110,6 +111,17 @@ class CloudTrailGetTrailIntegrationTest {
         try (CloudTrailClient other = cloudTrail(newAccount(), Region.US_EAST_1)) {
             assertThrows(TrailNotFoundException.class, () -> other.getTrail(r -> r.name(name)));
             assertThrows(TrailNotFoundException.class, () -> other.getTrail(r -> r.name(arn)));
+        }
+    }
+
+    @Test
+    void getTrailWithoutANameIsRefusedEvenWhenATrailIsCalledNull() {
+        try (CloudTrailClient cloudTrail = cloudTrail(newAccount(), Region.US_EAST_1)) {
+            cloudTrail.createTrail(r -> r.name("null").s3BucketName("logs-null"));
+
+            assertThrows(InvalidTrailNameException.class, () -> cloudTrail.getTrail(r -> { }));
+            assertThrows(InvalidTrailNameException.class, () -> cloudTrail.getTrail(r -> r.name("")));
+            assertEquals("null", cloudTrail.getTrail(r -> r.name("null")).trail().name());
         }
     }
 
