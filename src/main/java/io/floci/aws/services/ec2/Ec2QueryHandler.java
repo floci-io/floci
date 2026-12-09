@@ -4887,9 +4887,9 @@ public class Ec2QueryHandler {
     }
 
     private Response handleReplaceRoute(MultivaluedMap<String, String> p, String region) {
-        // A route holds only a gateway or a NAT gateway here. Every other AWS target keeps the
-        // UnsupportedOperation it returned before this action existed, rather than being accepted
-        // and quietly clearing the route it was meant to repoint.
+        // A target a route can't hold here keeps the UnsupportedOperation it returned before this
+        // action existed, rather than being accepted and quietly clearing the route it was meant
+        // to repoint.
         for (String target : UNSUPPORTED_ROUTE_TARGETS) {
             if (p.getFirst(target) != null) {
                 throw new AwsException("UnsupportedOperation",
@@ -4911,8 +4911,7 @@ public class Ec2QueryHandler {
         if (Boolean.parseBoolean(p.getFirst("LocalTarget"))) {
             if (gwId != null || natGwId != null || pcxId != null || instanceId != null || networkInterfaceId != null
                     || transitGatewayId != null) {
-                throw new AwsException("InvalidParameterCombination",
-                        "ReplaceRoute takes exactly one target.", 400);
+                throw Ec2Service.replaceRouteTargetCount(2);
             }
             gwId = LOCAL_GATEWAY_ID;
         }

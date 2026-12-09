@@ -115,6 +115,21 @@ class Ec2TransitGatewayRouteTargetIntegrationTest {
     }
 
     @Test
+    void aTransitGatewayAttachedToAnotherVpcIsRefusedAndItsRouteIsABlackhole() {
+        attach();
+        String otherVpc = client.createVpc(request -> request.cidrBlock("10.97.0.0/16")).vpc().vpcId();
+        cleanup.register(() -> client.deleteVpc(request -> request.vpcId(otherVpc)));
+        String otherTable = client.createRouteTable(request -> request.vpcId(otherVpc)).routeTable().routeTableId();
+        cleanup.register(() -> client.deleteRouteTable(request -> request.routeTableId(otherTable)));
+
+        Ec2Exception error = assertThrows(Ec2Exception.class, () -> client.createRoute(request -> request
+                .routeTableId(otherTable).destinationCidrBlock(DESTINATION).transitGatewayId(gateway)));
+
+        assertEquals("InvalidTransitGatewayID.NotFound", error.awsErrorDetails().errorCode());
+        assertEquals("The transitGateway ID '" + gateway + "' does not exist.", error.awsErrorDetails().errorMessage());
+    }
+
+    @Test
     void aDeletedAttachmentIsNoLongerATarget() {
         String attachment = attach();
         client.deleteTransitGatewayVpcAttachment(request -> request.transitGatewayAttachmentId(attachment));
@@ -136,6 +151,29 @@ class Ec2TransitGatewayRouteTargetIntegrationTest {
                 request -> request.transitGatewayId(gateway).gatewayId(internetGateway));
         assertRefused("InvalidParameterCombination", COMBINED,
                 request -> request.vpcPeeringConnectionId("pcx-0123456789abcdef0").natGatewayId("nat-0123456789abcdef0"));
+        // A blank id is a target AWS counts: with another one, the request has two.
+        assertRefused("InvalidParameterCombination", COMBINED,
+                request -> request.transitGatewayId("").gatewayId(internetGateway));
+        client.createRoute(request -> request.routeTableId(table).destinationCidrBlock(DESTINATION)
+                .gatewayId(internetGateway));
+        Ec2Exception replaced = assertThrows(Ec2Exception.class, () -> client.replaceRoute(request -> request
+                .routeTableId(table).destinationCidrBlock(DESTINATION).transitGatewayId(gateway)
+                .gatewayId(internetGateway)));
+        assertEquals("InvalidParameterCombination", replaced.awsErrorDetails().errorCode());
+        assertEquals(COMBINED + ", or must have localTarget set to true", replaced.awsErrorDetails().errorMessage());
+    }
+
+    @Test
+    void aBlankTransitGatewayIdAloneIsRefusedAsMalformedByReplaceRoute() {
+        client.createRoute(request -> request.routeTableId(table).destinationCidrBlock(DESTINATION)
+                .gatewayId(internetGateway));
+
+        Ec2Exception error = assertThrows(Ec2Exception.class, () -> client.replaceRoute(request -> request
+                .routeTableId(table).destinationCidrBlock(DESTINATION).transitGatewayId("")));
+
+        assertEquals("InvalidTransitGatewayID.Malformed", error.awsErrorDetails().errorCode());
+        assertEquals("Invalid id: \"\"", error.awsErrorDetails().errorMessage());
+        assertEquals(internetGateway, route(DESTINATION).gatewayId());
     }
 
     @Test

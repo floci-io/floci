@@ -678,7 +678,8 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
         }
         RouteTable view;
         try {
-            view = resolveRouteStates(callerAccountId(), routeTable, new HashMap<>());
+            view = resolveRouteStates(isSet(routeTable.getOwnerId()) ? routeTable.getOwnerId() : callerAccountId(),
+                    routeTable, new HashMap<>());
         } catch (RuntimeException e) {
             LOG.warnv(e, "Could not read the route targets' state for route table {0}", routeTable.getRouteTableId());
             return;
@@ -14512,15 +14513,22 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
     private static void requireOneTarget(String gatewayId, String natGatewayId, String egressOnlyInternetGatewayId,
                                          String vpcPeeringConnectionId, String instanceId, String networkInterfaceId,
                                          String transitGatewayId) {
+        // A blank TransitGatewayId is a target AWS counts, and refuses as malformed only when it is the only one.
         long oneTargetOnly = Stream.of(egressOnlyInternetGatewayId, vpcPeeringConnectionId, instanceId,
-                networkInterfaceId, transitGatewayId).filter(Ec2Service::isSet).count();
+                networkInterfaceId).filter(Ec2Service::isSet).count() + (transitGatewayId != null ? 1 : 0);
         long others = Stream.of(gatewayId, natGatewayId).filter(Ec2Service::isSet).count();
         if (oneTargetOnly > 0 && oneTargetOnly + others > 1) {
-            throw new AwsException("InvalidParameterCombination", "The request must contain exactly one of gatewayId,"
-                    + " localGatewayId, carrierGatewayId, natGatewayId, networkInterfaceId, vpcPeeringConnectionId,"
-                    + " egressOnlyInternetGatewayId, transitGatewayId, vpcEndpointId, coreNetworkArn or instanceId",
-                    400);
+            throw new AwsException("InvalidParameterCombination", ONE_TARGET, 400);
         }
+    }
+
+    /**
+     * ReplaceRoute's answer to a request naming {@code targets} targets, none or several (LocalTarget counted), in AWS's
+     * wording (measured in us-east-1).
+     */
+    static AwsException replaceRouteTargetCount(int targets) {
+        return new AwsException(targets == 0 ? "MissingParameter" : "InvalidParameterCombination",
+                ONE_TARGET + ", or must have localTarget set to true", 400);
     }
 
     /**
@@ -14539,7 +14547,7 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
         }
     }
 
-    /** A blank TransitGatewayId is refused as malformed, ahead of any other check of the target (measured as above). */
+    /** A blank TransitGatewayId, the request's only target, is refused as malformed (measured as above). */
     private static void requireTransitGatewayIdForm(String transitGatewayId) {
         if (transitGatewayId != null && transitGatewayId.isBlank()) {
             throw new AwsException("InvalidTransitGatewayID.Malformed", "Invalid id: \"" + transitGatewayId + "\"",
@@ -14554,6 +14562,11 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
                 .anyMatch(attachment -> transitGatewayId.equals(attachment.getTransitGatewayId())
                         && vpcId.equals(attachment.getVpcId()) && "available".equals(attachment.getState()));
     }
+
+    /** AWS's answer to a route naming several targets (measured in us-east-1). */
+    private static final String ONE_TARGET = "The request must contain exactly one of gatewayId, localGatewayId,"
+            + " carrierGatewayId, natGatewayId, networkInterfaceId, vpcPeeringConnectionId, egressOnlyInternetGatewayId,"
+            + " transitGatewayId, vpcEndpointId, coreNetworkArn or instanceId";
 
     private String resolveInstanceOwnerId(String region, String instanceId) {
         if (!isSet(instanceId)) {
@@ -14590,9 +14603,9 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
                             String instanceId, String networkInterfaceId, String transitGatewayId) {
         requireExactlyOneDestination("CreateRoute", destinationCidrBlock, destinationIpv6CidrBlock,
                 destinationPrefixListId);
-        requireTransitGatewayIdForm(transitGatewayId);
         requireOneTarget(gatewayId, natGatewayId, egressOnlyInternetGatewayId, vpcPeeringConnectionId, instanceId,
                 networkInterfaceId, transitGatewayId);
+        requireTransitGatewayIdForm(transitGatewayId);
         final String canonicalDestinationCidrBlock = canonicalizeIpv4Cidr(destinationCidrBlock);
         ensureDefaultResources(region);
         synchronized (lockFor(key(region, routeTableId))) {
@@ -14663,7 +14676,6 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
                              boolean dryRun) {
         requireExactlyOneDestination("ReplaceRoute", destinationCidrBlock, destinationIpv6CidrBlock,
                 destinationPrefixListId);
-        requireTransitGatewayIdForm(transitGatewayId);
         // AWS takes exactly one target. Rejecting both-or-neither also keeps the targets this
         // emulator cannot model (VPC endpoint, ...) from silently clearing
         // the route and reporting success.
@@ -14672,13 +14684,12 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
         boolean hasPeeringConnection = isSet(vpcPeeringConnectionId);
         boolean hasInstance = isSet(instanceId);
         boolean hasNetworkInterface = isSet(networkInterfaceId);
-        boolean hasTransitGateway = isSet(transitGatewayId);
-        if ((hasGateway ? 1 : 0) + (hasNatGateway ? 1 : 0) + (hasPeeringConnection ? 1 : 0)
-                + (hasInstance ? 1 : 0) + (hasNetworkInterface ? 1 : 0) + (hasTransitGateway ? 1 : 0) != 1) {
-            throw new AwsException("InvalidParameterCombination",
-                    "ReplaceRoute takes exactly one target, and only GatewayId, NatGatewayId, "
-                            + "VpcPeeringConnectionId, InstanceId, NetworkInterfaceId or TransitGatewayId is supported.",
-                    400);
+        // A blank TransitGatewayId is a target AWS counts (measured in us-east-1), refused below as malformed.
+        boolean hasTransitGateway = transitGatewayId != null;
+        int targets = (hasGateway ? 1 : 0) + (hasNatGateway ? 1 : 0) + (hasPeeringConnection ? 1 : 0)
+                + (hasInstance ? 1 : 0) + (hasNetworkInterface ? 1 : 0) + (hasTransitGateway ? 1 : 0);
+        if (targets != 1) {
+            throw replaceRouteTargetCount(targets);
         }
         final String canonicalDestinationCidrBlock = canonicalizeIpv4Cidr(destinationCidrBlock);
 
@@ -14703,6 +14714,7 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
             if (dryRun) {
                 throw dryRunOperation();
             }
+            requireTransitGatewayIdForm(transitGatewayId);
             requireAttachedTransitGateway(region, current, transitGatewayId);
 
             // The target the request does not name is cleared rather than carried over from the

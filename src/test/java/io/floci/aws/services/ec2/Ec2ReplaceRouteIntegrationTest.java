@@ -21,6 +21,10 @@ import static org.hamcrest.Matchers.not;
 @TestMethodOrder(MethodOrderer.OrderAnnotation.class)
 class Ec2ReplaceRouteIntegrationTest {
 
+    /** AWS's answer to a ReplaceRoute naming no target or several (measured in us-east-1). */
+    private static final String ONE_TARGET = "The request must contain exactly one of gatewayId, localGatewayId,"
+            + " carrierGatewayId, natGatewayId, networkInterfaceId, vpcPeeringConnectionId, egressOnlyInternetGatewayId,"
+            + " transitGatewayId, vpcEndpointId, coreNetworkArn or instanceId, or must have localTarget set to true";
     private static final String AUTH_HEADER =
             "AWS4-HMAC-SHA256 Credential=test/20260205/us-east-1/ec2/aws4_request";
 
@@ -173,7 +177,8 @@ class Ec2ReplaceRouteIntegrationTest {
             .post("/")
         .then()
             .statusCode(400)
-            .body("Response.Errors.Error.Code", equalTo("InvalidParameterCombination"));
+            .body("Response.Errors.Error.Code", equalTo("InvalidParameterCombination"))
+            .body("Response.Errors.Error.Message", equalTo(ONE_TARGET));
     }
 
     /**
@@ -258,7 +263,10 @@ class Ec2ReplaceRouteIntegrationTest {
         assertThat(table, not(containsString(NAT_GATEWAY)));
     }
 
-    /** A destination with no target at all must not blank the route and report success. */
+    /**
+     * A destination with no target at all must not blank the route and report success. AWS answers it as a missing
+     * parameter (measured in us-east-1).
+     */
     @Test
     @Order(10)
     void replaceRouteWithNoTargetAtAllIsRejected() {
@@ -271,7 +279,8 @@ class Ec2ReplaceRouteIntegrationTest {
             .post("/")
         .then()
             .statusCode(400)
-            .body("Response.Errors.Error.Code", equalTo("InvalidParameterCombination"));
+            .body("Response.Errors.Error.Code", equalTo("MissingParameter"))
+            .body("Response.Errors.Error.Message", equalTo(ONE_TARGET));
 
         given()
             .formParam("Action", "DescribeRouteTables")
