@@ -89,6 +89,16 @@ reference cannot:
   (`previews`): "To create an instance in the Database Preview Environment using the RDS API or the AWS CLI, use the
   following endpoint. rds-preview.us-east-2.amazonaws.com". The endpoint is the service's name, a Region and
   amazonaws.com, so the service is the name before the Region: `rds-preview`.
+- The Automation runbooks AWS owns, whose content Floci holds no copy of, with the parameter naming the role each runs
+  with (`ownedRunbooks`). The Systems Manager Automation Runbook Reference describes each, one page to a runbook its
+  table of contents lists ("This reference includes topics that describe each of the Systems Manager runbooks that are
+  owned by AWS, AWS Support, and AWS Config"). A runbook's role parameter is the one its page describes as the role
+  that allows Automation to perform the actions on your behalf, as the Automation variables page's example runbook
+  names the parameter it describes so in its `assumeRole` ("assumeRole: '{{AutomationAssumeRole}}'", "The ARN of the
+  role that allows Automation to perform the actions on your behalf").
+- The Automation system variables a runbook names the account and the partition it runs in by (`runbookVariables`),
+  as the Automation variables page's table of system variables describes them ("global:ACCOUNT_ID: The AWS account ID
+  of the user or role in which Automation runs").
 
 Each member is declared below by the page and entry describing it (by the entry's id, or on a page whose entries carry
 none, as the Redshift API reference's do, by the term it is listed under) and the literal sentence saying it, each
@@ -108,9 +118,14 @@ import html
 import json
 import re
 import sys
+import time
+import urllib.error
 import urllib.request
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone
+from html.parser import HTMLParser
 from pathlib import Path
+from urllib.parse import urljoin, urlsplit
 
 from fetch_batch_roles import SERVICE_RE, body, code, statements, text, trusted_by
 
@@ -1134,6 +1149,36 @@ CHECKS: dict[str, dict] = {
                             r"the ec2:RunInstances and iam:PassRole actions\.",
                     "reads": "namesLaunchTemplate"},
 }
+# A namespace whose role source gives the Automation runbooks AWS owns, by the runbook reference describing each
+# (`page`, `says`), one page to a runbook its table of contents (`contents`) lists: the parameter a runbook's page
+# describes in a sentence matching `parameterSays`, which the example runbook on `rolePage` shows is the one its
+# assumeRole names (`roleNamed`), describing it in a sentence matching `roleSays`.
+RUNBOOK_REFERENCE = "https://docs.aws.amazon.com/systems-manager-automation-runbooks/latest/userguide/"
+OWNED_RUNBOOKS: dict[str, dict] = {
+    "ssm": {"contents": RUNBOOK_REFERENCE + "toc-contents.json",
+            "page": RUNBOOK_REFERENCE + "automation-runbook-reference.html",
+            "says": r"This reference includes topics that describe each of the Systems Manager runbooks that are owned "
+                    r"by AWS, AWS Support, and AWS Config\.",
+            "rolePage": RUNBOOK["page"],
+            "roleNamed": r"assumeRole: '\{\{ ?(?P<parameter>[A-Za-z0-9_]+) ?\}\}'",
+            "roleSays": r"The ARN of the role that allows Automation to perform the actions on your behalf\.",
+            # The page's own words for that role, naming Systems Manager as AWS, SSM or neither, as the role or its ARN.
+            "parameterSays": r"(?:The|Enter the) [^.]*?role (?:ARN )?(?:that allows (?:the )?(?:AWS )?"
+                             r"(?:Systems Manager |SSM )?(?:\(Systems Manager\) )?Automation(?: runbook)? to perform"
+                             r"|that (?:AWS )?(?:Systems Manager |SSM )?Automation uses to perform) "
+                             r"(?:the )?actions on your behalf\.",
+            # The system variables `rolePage` describes as the account and the partition a runbook runs in.
+            "variables": {"account": r"The AWS account ID of the user or role in which Automation runs\.",
+                          "partition": r"The partition that the resource is in\."}},
+}
+# A heading naming a runbook parameter, as a parameter list or a page's instructions give it: "AutomationAssumeRole",
+# "AutomationAssumeRole (Optional):".
+RUNBOOK_PARAMETER_RE = re.compile(r"(?P<parameter>[A-Za-z][A-Za-z0-9_]*)(?: ?\((?:Optional|Required)\))?:?"
+                                  r"(?: ?\((?:Optional|Required)\))?")
+# An SSM document's name, as the reference's runbooks are named.
+RUNBOOK_NAME_RE = re.compile(r"[A-Za-z0-9_.\-]{3,128}")
+# An Automation system variable, as the Automation variables page's table names one: "global:ACCOUNT_ID".
+RUNBOOK_VARIABLE_RE = re.compile(r"global:[A-Z_]+")
 
 
 def example_paths(page: str, member: str, value: str, document: str, key: str) -> set[str]:
@@ -1231,11 +1276,162 @@ def read_checks(declared: dict, fetch) -> dict:
             "operations": re.findall(r"[A-Z][A-Za-z]+", said.group("operations")), "reads": declared["reads"]}
 
 
+class _Headed(HTMLParser):
+    """A page's title and, as each closes, innermost first, each list item and each definition list entry as its heading
+    (an item's first paragraph, an entry's term) and its own text."""
+
+    def __init__(self):
+        super().__init__(convert_charrefs=True)
+        self.title: list[str] = []
+        self.items: list[tuple[str, str]] = []
+        self._open: list[dict] = []
+        self._in_title = False
+        self._term: list[str] | None = None
+        self._last_term = ""
+        self._definition: list[str] | None = None
+
+    def handle_starttag(self, tag, attrs):
+        if tag == "li":
+            self._open.append({"text": [], "heading": None, "paragraph": None})
+        elif tag == "p" and self._open and self._open[-1]["heading"] is None and self._open[-1]["paragraph"] is None:
+            self._open[-1]["paragraph"] = []
+        elif tag == "h1":
+            self._in_title = True
+        elif tag == "dt":
+            self._term = []
+        elif tag == "dd":
+            self._definition = []
+
+    def handle_endtag(self, tag):
+        if tag == "li" and self._open:
+            item = self._open.pop()
+            self.items.append((_flat("".join(item["heading"] or ())), _flat("".join(item["text"]))))
+        elif tag == "p" and self._open and self._open[-1]["paragraph"] is not None:
+            self._open[-1]["heading"], self._open[-1]["paragraph"] = self._open[-1]["paragraph"], None
+        elif tag == "h1":
+            self._in_title = False
+        elif tag == "dt" and self._term is not None:
+            self._last_term, self._term = _flat("".join(self._term)), None
+        elif tag == "dd" and self._definition is not None:
+            self.items.append((self._last_term, _flat("".join(self._definition))))
+            self._definition = None
+
+    def handle_data(self, data):
+        for item in self._open:
+            item["text"].append(data)
+        if self._open and self._open[-1]["paragraph"] is not None:
+            self._open[-1]["paragraph"].append(data)
+        for collected in (self.title if self._in_title else None, self._term, self._definition):
+            if collected is not None:
+                collected.append(data)
+
+
+def _flat(shown: str) -> str:
+    return re.sub(r"\s+", " ", shown).strip()
+
+
+def _hrefs(contents) -> list[str]:
+    """The pages a table of contents lists, in its order, each once."""
+    found: list[str] = []
+    if isinstance(contents, dict):
+        if "href" in contents:
+            found.append(contents["href"])
+        for child in contents.values():
+            found += _hrefs(child)
+    elif isinstance(contents, list):
+        for child in contents:
+            found += _hrefs(child)
+    return list(dict.fromkeys(found))
+
+
+def read_owned_runbooks(declared: dict, fetch, vendored: list[dict] = ()) -> dict:
+    """The Automation runbooks the reference describes as AWS's, each with the parameter its page describes as the role
+    that allows Automation to perform the actions on your behalf, and that sentence; the example runbook joining such a
+    parameter to the assumeRole naming it. A runbook naming no such parameter is left out, and one naming two fails the
+    script, as a page whose wording changed does, a page listing a parameter other pages describe so in other words,
+    and a table of contents that does not parse or lists a page outside the reference. So does a runbook `vendored`
+    already holds whose page the contents still list and which still names its role parameter, but no longer as its
+    role; one whose page is gone, or no longer names that parameter, is left out, as AWS retired it or its role."""
+    owned = sentence(declared["says"], text(body(fetch(declared["page"]))), declared["page"])
+    example = None
+    for block in re.findall(r"<pre\b[^>]*>(.*?)</pre>", body(fetch(declared["rolePage"])), re.S):
+        shown = _flat(code(block))
+        named = re.search(declared["roleNamed"], shown)
+        said = named and re.search(rf"\b{re.escape(named.group('parameter'))}: (?:(?![A-Za-z0-9_]+: type:).)*?"
+                                   rf"(?P<sentence>{declared['roleSays']})", shown)
+        if said:
+            example = (named.group(0), said.group("sentence"))
+            break
+    if example is None:
+        raise ValueError(f"{declared['rolePage']} has no example runbook whose assumeRole names a parameter it "
+                         f"describes as {declared['roleSays']!r}: its wording changed")
+    try:
+        contents = json.loads(fetch(declared["contents"]))
+    except ValueError as e:
+        raise ValueError(f"{declared['contents']} is no table of contents ({e}): its layout changed") from e
+    urls = [urljoin(declared["contents"], href) for href in _hrefs(contents)]
+    reference = urljoin(declared["contents"], ".")
+    outside = [url for url in urls if not url.startswith(reference)]
+    if outside:
+        raise ValueError(f"{declared['contents']} lists {outside[0]}, which is no page of {reference}: its layout "
+                         f"changed")
+    # The reference has a page to each of several hundred runbooks.
+    with ThreadPoolExecutor(max_workers=8) as pool:
+        pages = list(pool.map(fetch, urls))
+    runbooks: dict[str, dict] = {}
+    listed: dict[str, list] = {}
+    for url, page in zip(urls, pages):
+        headed = _Headed()
+        headed.feed(body(page))
+        listed[url] = headed.items
+        found: dict[str, str] = {}
+        for heading, shown in headed.items:
+            parameter = RUNBOOK_PARAMETER_RE.fullmatch(heading)
+            said = parameter and re.search(declared["parameterSays"], shown)
+            if said:
+                found.setdefault(parameter.group("parameter"), said.group(0))
+        if not found:
+            continue
+        name = _flat("".join(headed.title))
+        if not RUNBOOK_NAME_RE.fullmatch(name) or len(found) != 1:
+            raise ValueError(f"{url} describes {sorted(found)} as the role of {name!r}, which is not one runbook's "
+                             f"one parameter: its wording changed")
+        ((parameter, said),) = found.items()
+        if name in runbooks and runbooks[name]["parameter"] != parameter:
+            raise ValueError(f"{runbooks[name]['page']} and {url} name different role parameters of {name}")
+        runbooks.setdefault(name, {"runbook": name, "page": url, "parameter": parameter, "sentence": said})
+    if not runbooks:
+        raise ValueError(f"{declared['contents']} lists no runbook naming its role: its layout changed")
+    roles = {runbook["parameter"] for runbook in runbooks.values()}
+    for url, items in listed.items():
+        for heading, shown in items:
+            parameter = RUNBOOK_PARAMETER_RE.fullmatch(heading)
+            if parameter and parameter.group("parameter") in roles and not re.search(declared["parameterSays"], shown):
+                raise ValueError(f"{url} lists {parameter.group('parameter')}, which other pages describe as a "
+                                 f"runbook's role, in other words: its wording changed")
+    pages_by_url = dict(zip(urls, pages))
+    for before in vendored:
+        if before["runbook"] in runbooks or before["page"] not in pages_by_url:
+            continue
+        if re.search(rf"\b{re.escape(before['parameter'])}\b", text(body(pages_by_url[before["page"]]))):
+            raise ValueError(f"{before['page']} still names {before['parameter']}, the role of {before['runbook']}, "
+                             f"but no longer as its role: its wording or layout changed")
+    return {"page": declared["page"], "sentence": owned.group(0), "contents": declared["contents"],
+            "rolePage": declared["rolePage"], "roleExample": example[0], "roleSentence": example[1],
+            "runbooks": [runbooks[name] for name in sorted(runbooks)]}
+
+
 def build(namespace: str, fetch) -> dict:
     members = [read_member(declared, fetch) for declared in DECLARATIONS[namespace]]
     previews = [read_preview(PREVIEWS[namespace], fetch)] if namespace in PREVIEWS else []
     template = read_launch_template(LAUNCH_TEMPLATES[namespace], fetch) if namespace in LAUNCH_TEMPLATES else None
     checks = [read_checks(CHECKS[namespace], fetch)] if namespace in CHECKS else []
+    owned = (read_owned_runbooks(OWNED_RUNBOOKS[namespace], fetch,
+                                 _vendored(namespace).get("ownedRunbooks", {}).get("runbooks", ()))
+             if namespace in OWNED_RUNBOOKS else None)
+    variables = read_runbook_variables(OWNED_RUNBOOKS[namespace], fetch) if namespace in OWNED_RUNBOOKS else None
+    if owned is not None and not any(member.get("namesRunbook") for member in members):
+        raise ValueError(f"{namespace} gives the runbooks AWS owns, but declares no member naming a runbook")
     for member in members:
         scope = "operation" if "operation" in member else "type"
         for other in member.get("unless", ()):
@@ -1261,6 +1457,7 @@ def build(namespace: str, fetch) -> dict:
     pages += [preview["page"] for preview in previews]
     pages += [template["page"]] if template is not None else []
     pages += [check["page"] for check in checks]
+    pages += [owned[key] for key in ("contents", "page", "rolePage")] if owned is not None else []
     built = {
         "_source": {
             "namespace": namespace,
@@ -1346,11 +1543,46 @@ def build(namespace: str, fetch) -> dict:
         built["_source"]["note"] += (" The operations a guide's sentence names as checking iam:PassRole for what a kind "
                                      "of member names (checks).")
         built["checks"] = checks
+    if owned is not None:
+        built["_source"]["note"] += (" The Automation runbooks AWS owns, each by the page of the runbook reference "
+                                     "describing it, with the parameter its page describes as its role and that "
+                                     "sentence, as the example runbook on another page names such a parameter in its "
+                                     "assumeRole (ownedRunbooks). The system variables the Automation variables "
+                                     "page describes as the account and the partition a runbook runs in "
+                                     "(runbookVariables).")
+        built["ownedRunbooks"] = owned
+        built["runbookVariables"] = variables
     return built
+
+
+def read_runbook_variables(declared: dict, fetch) -> dict:
+    """The Automation system variables the variables page's table describes as the account and the partition a
+    runbook runs in, each with its sentence; a table describing either other than once fails the script, as a page
+    whose wording changed does."""
+    page = declared["rolePage"]
+    rows = []
+    for row in re.findall(r"<tr\b[^>]*>(.*?)</tr>", body(fetch(page)), re.S):
+        cells = [_flat(text(cell)) for cell in re.findall(r"<td\b[^>]*>(.*?)</td>", row, re.S)]
+        if len(cells) == 2 and RUNBOOK_VARIABLE_RE.fullmatch(cells[0]):
+            rows.append(cells)
+    variables = []
+    for value, says in sorted(declared["variables"].items()):
+        found = [(variable, said.group(0)) for variable, details in rows if (said := re.match(says, details))]
+        if len(found) != 1:
+            raise ValueError(f"{page} describes {len(found)} system variables as {says!r}, not one: its wording "
+                             f"changed")
+        variables.append({"variable": found[0][0], "value": value, "sentence": found[0][1]})
+    return {"page": page, "variables": variables}
 
 
 def output(namespace: str) -> Path:
     return SOURCES / f"{namespace}-roles.json"
+
+
+def _vendored(namespace: str) -> dict:
+    """The namespace's vendored file as it stands, or nothing before its first fetch."""
+    path = output(namespace)
+    return json.loads(path.read_text(encoding="utf-8")) if path.exists() else {}
 
 
 def _shown(path: Path) -> Path:
@@ -1360,9 +1592,33 @@ def _shown(path: Path) -> Path:
         return path
 
 
-def fetch_url(url: str) -> str:
+def fetch_url(url: str, attempts: int = 3) -> str:
+    """The page, asked for again after a failure, as the documentation site now and then fails one request of the
+    several hundred the runbook reference takes."""
+    for attempt in range(1, attempts):
+        try:
+            return _fetch_once(url)
+        except OSError:
+            time.sleep(2 ** attempt)
+    return _fetch_once(url)
+
+
+class _SameSiteRedirects(urllib.request.HTTPRedirectHandler):
+    """Follows a redirect only within the site asked, so no page the script reads leads it to another site."""
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        asked, led = urlsplit(req.full_url), urlsplit(newurl)
+        if (led.scheme, led.netloc) != (asked.scheme, asked.netloc):
+            raise urllib.error.HTTPError(newurl, code, f"{req.full_url} redirects off its site", headers, fp)
+        return super().redirect_request(req, fp, code, msg, headers, newurl)
+
+
+_OPENER = urllib.request.build_opener(_SameSiteRedirects)
+
+
+def _fetch_once(url: str) -> str:
     request = urllib.request.Request(url, headers={"User-Agent": "floci-tools"})
-    with urllib.request.urlopen(request, timeout=60) as response:
+    with _OPENER.open(request, timeout=60) as response:
         return response.read().decode("utf-8")
 
 
@@ -1383,7 +1639,8 @@ def fetch_all(fetch=fetch_url) -> tuple:
 def stale(vendored: dict, pages: dict[str, str]) -> bool:
     """Whether the pages now give something other than the vendored file of the namespace it names, its date aside."""
     built = build(vendored["_source"]["namespace"], lambda url: pages[url])
-    return any(vendored.get(key) != built.get(key) for key in ("members", "previews", "launchTemplate", "checks"))
+    return any(vendored.get(key) != built.get(key)
+               for key in ("members", "previews", "launchTemplate", "checks", "ownedRunbooks", "runbookVariables"))
 
 
 def main(argv: list[str] | None = None, fetch=fetch_url) -> int:
@@ -1394,6 +1651,9 @@ def main(argv: list[str] | None = None, fetch=fetch_url) -> int:
         (pages,) = fetch_all(fetch)
     except OSError as e:
         print(f"error: could not read the AWS documentation ({e})", file=sys.stderr)
+        return 2
+    except ValueError as e:
+        print(f"error: the AWS documentation no longer reads as this script expects ({e})", file=sys.stderr)
         return 2
     if args.verify:
         changed = [namespace for namespace in DECLARATIONS

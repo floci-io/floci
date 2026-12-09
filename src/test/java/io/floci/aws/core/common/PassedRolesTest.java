@@ -109,6 +109,16 @@ class PassedRolesTest {
         }
 
         @Override
+        public String accountId() {
+            return "111122223333";
+        }
+
+        @Override
+        public String partition() {
+            return "aws";
+        }
+
+        @Override
         public Optional<String> heldRoleArn(String roleName) {
             return "app-role".equals(roleName) ? Optional.of(ROLES + "app/app-role") : Optional.empty();
         }
@@ -129,6 +139,11 @@ class PassedRolesTest {
                 case "constant-runbook null" -> Optional.of("{\"schemaVersion\":\"0.3\",\"assumeRole\":\"" + ROLES
                         + "constant\"}");
                 case "caller-runbook null" -> Optional.of("{\"schemaVersion\":\"0.3\"}");
+                // A document held under a name AWS owns a runbook under, which AWS's runbook is read in place of.
+                case "AWS-StopEC2Instance null" -> Optional.of("{\"assumeRole\":\"" + ROLES + "held-stop\"}");
+                // A runbook naming its role's partition and account by Automation's system variables.
+                case "variable-runbook null" -> Optional.of("{\"assumeRole\":"
+                        + "\"arn:{{ global:AWS_PARTITION }}:iam::{{global:ACCOUNT_ID}}:role/variables\"}");
                 // YAML opening with a quoted key, which is no JSON document though its first key is a JSON string.
                 case "quoted-runbook null" -> Optional.of("\"schemaVersion\": \"0.3\"\n\"assumeRole\": \"" + ROLES
                         + "quoted\"\n");
@@ -209,6 +224,72 @@ class PassedRolesTest {
                           {"ConfigRuleName":"b","TargetType":"SSM_DOCUMENT","TargetId":"param-runbook",
                            "Parameters":{"AutomationAssumeRole":{"ResourceValue":{"Value":"RESOURCE_ID"}}}}]}"""
                         .formatted(ROLES)), LOOKUPS));
+    }
+
+    @Test
+    void aRunbookAwsOwnsPassesTheRoleItsRoleParameterIsGivenAndNoneWithoutOne() {
+        // The Automation Runbook Reference describes AWS-RestartEC2Instance's AutomationAssumeRole as "The Amazon
+        // Resource Name (ARN) of the AWS Identity and Access Management (IAM) role that allows Systems Manager
+        // Automation to perform the actions on your behalf. If no role is specified, Systems Manager Automation uses
+        // the permissions of the user that starts this runbook."
+        String ssm = "ssm.amazonaws.com";
+        assertEquals(List.of(passed("restart", ssm)), PassedRoles.of("ssm:StartAutomationExecution", json("""
+                {"DocumentName":"AWS-RestartEC2Instance","DocumentVersion":"1",
+                 "Parameters":{"AutomationAssumeRole":["%1$srestart"],"InstanceId":["i-0123456789abcdef0"]}}"""
+                .formatted(ROLES)), LOOKUPS));
+        // AWS-ExportPatchReportToS3 names its role parameter assumeRole.
+        assertEquals(List.of(passed("export", ssm)), PassedRoles.of("ssm:StartAutomationExecution", json(
+                "{\"DocumentName\":\"AWS-ExportPatchReportToS3\",\"Parameters\":{\"assumeRole\":[\"" + ROLES
+                        + "export\"]}}"), LOOKUPS));
+        // No role given its role parameter, a role given another parameter, or a name AWS owns no runbook under passes
+        // none.
+        for (String body : List.of(
+                "{\"DocumentName\":\"AWS-RestartEC2Instance\",\"Parameters\":{\"InstanceId\":[\"i-1\"]}}",
+                "{\"DocumentName\":\"AWS-RestartEC2Instance\",\"Parameters\":{\"AutomationAssumeRole\":[\" \"]}}",
+                "{\"DocumentName\":\"AWS-ExportPatchReportToS3\",\"Parameters\":{\"AutomationAssumeRole\":[\"" + ROLES
+                        + "other\"]}}",
+                "{\"DocumentName\":\"AWS-NoSuchRunbook\",\"Parameters\":{\"AutomationAssumeRole\":[\"" + ROLES
+                        + "other\"]}}")) {
+            assertEquals(List.of(), PassedRoles.of("ssm:StartAutomationExecution", json(body), LOOKUPS), body);
+        }
+        // A change request's runbooks and a remediation's target are read alike.
+        assertEquals(List.of(passed("change", ssm)), PassedRoles.of("ssm:StartChangeRequestExecution", json("""
+                {"DocumentName":"template","Runbooks":[
+                  {"DocumentName":"AWS-RestartEC2Instance","Parameters":{"AutomationAssumeRole":["%1$schange"]}}]}"""
+                .formatted(ROLES)), LOOKUPS));
+        assertEquals(List.of(passed("notify", ssm)), PassedRoles.of("config:PutRemediationConfigurations", json("""
+                {"RemediationConfigurations":[
+                  {"ConfigRuleName":"a","TargetType":"SSM_DOCUMENT","TargetId":"AWS-PublishSNSNotification",
+                   "Parameters":{"AutomationAssumeRole":{"StaticValue":{"Values":["%1$snotify"]}}}}]}"""
+                .formatted(ROLES)), LOOKUPS));
+        // A name AWS owns a runbook under is that runbook whatever its service holds under the name, as AWS reserves
+        // its prefixes ("These are reserved by AWS for use as document name prefixes").
+        assertEquals(List.of(passed("given", ssm)), PassedRoles.of("ssm:StartAutomationExecution", json(
+                "{\"DocumentName\":\"AWS-StopEC2Instance\",\"Parameters\":{\"AutomationAssumeRole\":[\"" + ROLES
+                        + "given\"]}}"), LOOKUPS));
+        // An ARN of it with no account, as AWS's own documents have, names it too; one with an account names the
+        // document that account holds, which its service holds none of here.
+        assertEquals(List.of(passed("restart", ssm)), PassedRoles.of("ssm:StartAutomationExecution", json("""
+                {"DocumentName":"arn:aws:ssm:us-east-1::document/AWS-RestartEC2Instance",
+                 "Parameters":{"AutomationAssumeRole":["%1$srestart"]}}""".formatted(ROLES)), LOOKUPS));
+        assertEquals(List.of(), PassedRoles.of("ssm:StartAutomationExecution", json("""
+                {"DocumentName":"arn:aws:ssm:us-east-1:444455556666:document/AWS-RestartEC2Instance",
+                 "Parameters":{"AutomationAssumeRole":["%1$srestart"]}}""".formatted(ROLES)), LOOKUPS));
+    }
+
+    @Test
+    void aRunbookRoleNamingItsAccountAndPartitionBySystemVariablesPassesTheRequestsOwn() {
+        // AWS-UpdateLinuxAmi's AutomationAssumeRole: "System variable {{global:ACCOUNT_ID}} can be used in place of the
+        // AWS Account ID in the arn."
+        String ssm = "ssm.amazonaws.com";
+        assertEquals(List.of(passed("ami", ssm)), PassedRoles.of("ssm:StartAutomationExecution", json("""
+                {"DocumentName":"AWS-UpdateLinuxAmi",
+                 "Parameters":{"AutomationAssumeRole":["arn:aws:iam::{{global:ACCOUNT_ID}}:role/ami"]}}"""),
+                LOOKUPS));
+        // A runbook's own assumeRole, with the partition too ("global:AWS_PARTITION: The partition that the resource
+        // is in").
+        assertEquals(List.of(passed("variables", ssm)), PassedRoles.of("ssm:StartAutomationExecution",
+                json("{\"DocumentName\":\"variable-runbook\"}"), LOOKUPS));
     }
 
     @Test

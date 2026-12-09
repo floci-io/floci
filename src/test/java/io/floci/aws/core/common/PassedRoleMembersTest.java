@@ -105,6 +105,16 @@ class PassedRoleMembersTest {
         }
 
         @Override
+        public String accountId() {
+            return "111122223333";
+        }
+
+        @Override
+        public String partition() {
+            return "aws";
+        }
+
+        @Override
         public Optional<String> heldRoleArn(String roleName) {
             return NAMED.equals(roleName) ? Optional.of(HELD) : Optional.empty();
         }

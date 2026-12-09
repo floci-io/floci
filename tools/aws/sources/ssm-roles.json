@@ -11,11 +11,13 @@
       "https://docs.aws.amazon.com/systems-manager/latest/APIReference/API_UpdateServiceSetting.html",
       "https://docs.aws.amazon.com/systems-manager/latest/userguide/fleet-manager-default-host-management-configuration.html",
       "https://docs.aws.amazon.com/systems-manager/latest/APIReference/API_TargetLocation.html",
-      "https://docs.aws.amazon.com/systems-manager/latest/userguide/running-automations-multiple-accounts-regions.html"
+      "https://docs.aws.amazon.com/systems-manager/latest/userguide/running-automations-multiple-accounts-regions.html",
+      "https://docs.aws.amazon.com/systems-manager-automation-runbooks/latest/userguide/toc-contents.json",
+      "https://docs.aws.amazon.com/systems-manager-automation-runbooks/latest/userguide/automation-runbook-reference.html"
     ],
     "fetcher": "tools/aws/fetch_member_roles.py",
     "retrieved": "2026-12-09",
-    "note": "Each member's description on its API reference page, copied as it stands, and the sentence of it saying what the member names (sentence), with the sentence of another page or entry it joins (guideSentence): a member naming no role the request passes (passesNone), one naming a role the rule does not read (namesRole), or one whose role goes to the services the trust policies on its role's page name (trustedBy), with that page's title and its sentence joining the description. A member holding a JSON document whose key, which its sentence names, names a role (document). A key deep in the document is named by the last step of its path, in the sentence of a page describing the document (documentPage, documentSentence). A member naming a role the rule does not read may give the services its role goes to the same way (namesRole, trustedBy). A document the member's own sentence says may be YAML is read as YAML while another member of the request holds the value that member's entry lists for it, and as JSON otherwise, by that entry's sentence (documentYamlWhen, documentYamlWhenSentence). A member naming a role only when another member of the request, or of the structure holding it, holds the value its entry lists (when), or a guide's table gives in a row whose description says what the member names (whenSentence). A member naming an Automation runbook, whose assumeRole is the role starting it passes (checkSentence): a constant ARN, or the runbook parameter it names, as the request's parameters or else the runbook's default give it, by the members beside it giving the runbook's version and parameters and the path in a structured parameter value to its values (namesRunbook, runbook)."
+    "note": "Each member's description on its API reference page, copied as it stands, and the sentence of it saying what the member names (sentence), with the sentence of another page or entry it joins (guideSentence): a member naming no role the request passes (passesNone), one naming a role the rule does not read (namesRole), or one whose role goes to the services the trust policies on its role's page name (trustedBy), with that page's title and its sentence joining the description. A member holding a JSON document whose key, which its sentence names, names a role (document). A key deep in the document is named by the last step of its path, in the sentence of a page describing the document (documentPage, documentSentence). A member naming a role the rule does not read may give the services its role goes to the same way (namesRole, trustedBy). A document the member's own sentence says may be YAML is read as YAML while another member of the request holds the value that member's entry lists for it, and as JSON otherwise, by that entry's sentence (documentYamlWhen, documentYamlWhenSentence). A member naming a role only when another member of the request, or of the structure holding it, holds the value its entry lists (when), or a guide's table gives in a row whose description says what the member names (whenSentence). A member naming an Automation runbook, whose assumeRole is the role starting it passes (checkSentence): a constant ARN, or the runbook parameter it names, as the request's parameters or else the runbook's default give it, by the members beside it giving the runbook's version and parameters and the path in a structured parameter value to its values (namesRunbook, runbook). The Automation runbooks AWS owns, each by the page of the runbook reference describing it, with the parameter its page describes as its role and that sentence, as the example runbook on another page names such a parameter in its assumeRole (ownedRunbooks). The system variables the Automation variables page describes as the account and the partition a runbook runs in (runbookVariables)."
   },
   "members": [
     {
@@ -105,5 +107,2448 @@
       "guideSentence": "This procedure also describes how to create the AWS-SystemsManager-AutomationExecutionRole role. You must create this role in every account that you want to target to run multi-Region and multi-account automations.",
       "passesNone": true
     }
-  ]
+  ],
+  "ownedRunbooks": {
+    "page": "https://docs.aws.amazon.com/systems-manager-automation-runbooks/latest/userguide/automation-runbook-reference.html",
+    "sentence": "This reference includes topics that describe each of the Systems Manager runbooks that are owned by AWS, AWS Support, and AWS Config.",
+    "contents": "https://docs.aws.amazon.com/systems-manager-automation-runbooks/latest/userguide/toc-contents.json",
+    "rolePage": "https://docs.aws.amazon.com/systems-manager/latest/userguide/automation-variables.html",
+    "roleExample": "assumeRole: '{{AutomationAssumeRole}}'",
+    "roleSentence": "The ARN of the role that allows Automation to perform the actions on your behalf.",
+    "runbooks": [
+      {
+        "runbook": "AWS-ASGEnterStandby",
+        "page": "https://docs.aws.amazon.com/systems-manager-automation-runbooks/latest/userguide/automation-aws-asgenterstandby.html",
+        "parameter": "AutomationAssumeRole",
+        "sentence": "The Amazon Resource Name (ARN) of the AWS Identity and Access Management (IAM) role that allows Systems Manager Automation to perform the actions on your behalf."
+      },
+      {
+        "runbook": "AWS-ASGExitStandby",
+        "page": "https://docs.aws.amazon.com/systems-manager-automation-runbooks/latest/userguide/automation-aws-asgexitstandby.html",
+        "parameter": "AutomationAssumeRole",
+        "sentence": "The Amazon Resource Name (ARN) of the AWS Identity and Access Management (IAM) role that allows Systems Manager Automation to perform the actions on your behalf."
+      },
+      {
+        "runbook": "AWS-AddOpsItemDedupStringToEventBridgeRule",
+        "page": "https://docs.aws.amazon.com/systems-manager-automation-runbooks/latest/userguide/automation-aws-add-dedup-string-ev.html",
+        "parameter": "AutomationAssumeRole",
+        "sentence": "The Amazon Resource Name (ARN) of the AWS Identity and Access Management (IAM) role that allows Systems Manager Automation to perform the actions on your behalf."
+      },
+      {
+        "runbook": "AWS-AddWAFRegionalRuleToRuleGroup",
+        "page": "https://docs.aws.amazon.com/systems-manager-automation-runbooks/latest/userguide/AWS-AddWAFRegionalRuleToRuleGroup.html",
+        "parameter": "AutomationAssumeRole",
+        "sentence": "The Amazon Resource Name (ARN) of the AWS Identity and Access Management (IAM) role that allows Systems Manager Automation to perform the actions on your behalf."
+      },
+      {
+        "runbook": "AWS-AddWAFRegionalRuleToWebAcl",
+        "page": "https://docs.aws.amazon.com/systems-manager-automation-runbooks/latest/userguide/AWS-AddWAFRegionalRuleToWebAcl.html",
+        "parameter": "AutomationAssumeRole",
+        "sentence": "The Amazon Resource Name (ARN) of the AWS Identity and Access Management (IAM) role that allows Systems Manager Automation to perform the actions on your behalf."
+      },
+      {
+        "runbook": "AWS-ArchiveEBSVolumeSnapshots",
+        "page": "https://docs.aws.amazon.com/systems-manager-automation-runbooks/latest/userguide/aws-archiveebsvolumesnapshots.html",
+        "parameter": "AutomationAssumeRole",
+        "sentence": "The Amazon Resource Name (ARN) of the AWS Identity and Access Management (IAM) role that allows Systems Manager Automation to perform the actions on your behalf."
+      },
+      {
+        "runbook": "AWS-ArchiveS3BucketToIntelligentTiering",
+        "page": "https://docs.aws.amazon.com/systems-manager-automation-runbooks/latest/userguide/automation-aws-archives3buckettointelligenttiering.html",
+        "parameter": "AutomationAssumeRole",
+        "sentence": "The Amazon Resource Name (ARN) of the AWS Identity and Access Management (IAM) role that allows Systems Manager Automation to perform the actions on your behalf."
+      },
+      {
+        "runbook": "AWS-AttachEBSVolume",
+        "page": "https://docs.aws.amazon.com/systems-manager-automation-runbooks/latest/userguide/automation-aws-attachebsvolume.html",
+        "parameter": "AutomationAssumeRole",
+        "sentence": "The Amazon Resource Name (ARN) of the AWS Identity and Access Management (IAM) role that allows Systems Manager Automation to perform the actions on your behalf."
+      },
+      {
+        "runbook": "AWS-AttachIAMToInstance",
+        "page": "https://docs.aws.amazon.com/systems-manager-automation-runbooks/latest/userguide/automation-aws-attachiamtoinstance.html",
+        "parameter": "AutomationAssumeRole",
+        "sentence": "The Amazon Resource Name (ARN) of the AWS Identity and Access Management (IAM) role that allows Systems Manager Automation to perform the actions on your behalf."
+      },
+      {
+        "runbook": "AWS-BulkDeleteAssociation",
+        "page": "https://docs.aws.amazon.com/systems-manager-automation-runbooks/latest/userguide/aws-bulkdeleteassociation.html",
+        "parameter": "AutomationAssumeRole",
+        "sentence": "The Amazon Resource Name (ARN) of the AWS Identity and Access Management (IAM) role that allows Systems Manager Automation to perform the actions on your behalf."
+      },
+      {
+        "runbook": "AWS-BulkEditOpsItems",
+        "page": "https://docs.aws.amazon.com/systems-manager-automation-runbooks/latest/userguide/automation-aws-bulk-edit-opsitems.html",
+        "parameter": "AutomationAssumeRole",
+        "sentence": "The Amazon Resource Name (ARN) of the AWS Identity and Access Management (IAM) role that allows Systems Manager Automation to perform the actions on your behalf."
+      },
+      {
+        "runbook": "AWS-BulkResolveOpsItems",
+        "page": "https://docs.aws.amazon.com/systems-manager-automation-runbooks/latest/userguide/automation-aws-bulk-resolve-opsitems.html",
+        "parameter": "AutomationAssumeRole",
+        "sentence": "The Amazon Resource Name (ARN) of the AWS Identity and Access Management (IAM) role that allows Systems Manager Automation to perform the actions on your behalf."
+      },
+      {
+        "runbook": "AWS-ChangeDDBRWCapacityMode",
+        "page": "https://docs.aws.amazon.com/systems-manager-automation-runbooks/latest/userguide/change-read-write-capacity.html",
+        "parameter": "AutomationAssumeRole",
+        "sentence": "The Amazon Resource Name (ARN) of the AWS Identity and Access Management (IAM) role that allows Systems Manager Automation to perform the actions on your behalf."
+      },
+      {
+        "runbook": "AWS-CloseSecurityGroup",
+        "page": "https://docs.aws.amazon.com/systems-manager-automation-runbooks/latest/userguide/close-security-group.html",
+        "parameter": "AutomationAssumeRole",
+        "sentence": "The Amazon Resource Name (ARN) of the AWS Identity and Access Management (IAM) role that allows Systems Manager Automation to perform the actions on your behalf."
+      },
+      {
+        "runbook": "AWS-ConfigureCloudWatchOnEC2Instance",
+        "page": "https://docs.aws.amazon.com/systems-manager-automation-runbooks/latest/userguide/automation-aws-configurecloudwatchonec2instance.html",
+        "parameter": "AutomationAssumeRole",
+        "sentence": "The Amazon Resource Name (ARN) of the AWS Identity and Access Management (IAM) role that allows Systems Manager Automation to perform the actions on your behalf."
+      },
+      {
+        "runbook": "AWS-ConfigureMaintenanceWindows",
+        "page": "https://docs.aws.amazon.com/systems-manager-automation-runbooks/latest/userguide/aws-configuremaintenancewindows.html",
+        "parameter": "AutomationAssumeRole",
+        "sentence": "The Amazon Resource Name (ARN) of the AWS Identity and Access Management (IAM) role that allows Systems Manager Automation to perform the actions on your behalf."
+      },
+      {
+        "runbook": "AWS-ConfigureS3BucketLogging",
+        "page": "https://docs.aws.amazon.com/systems-manager-automation-runbooks/latest/userguide/automation-aws-configures3bucketlogging.html",
+        "parameter": "AutomationAssumeRole",
+        "sentence": "The Amazon Resource Name (ARN) of the AWS Identity and Access Management (IAM) role that allows Systems Manager Automation to perform the actions on your behalf."
+      },
+      {
+        "runbook": "AWS-ConfigureS3BucketVersioning",
+        "page": "https://docs.aws.amazon.com/systems-manager-automation-runbooks/latest/userguide/automation-aws-configures3bucketversioning.html",
+        "parameter": "AutomationAssumeRole",
+        "sentence": "The Amazon Resource Name (ARN) of the AWS Identity and Access Management (IAM) role that allows Systems Manager Automation to perform the actions on your behalf."
+      },
+      {
+        "runbook": "AWS-CopySnapshot",
+        "page": "https://docs.aws.amazon.com/systems-manager-automation-runbooks/latest/userguide/automation-aws-copysnapshot.html",
+        "parameter": "AutomationAssumeRole",
+        "sentence": "The Amazon Resource Name (ARN) of the AWS Identity and Access Management (IAM) role that allows Systems Manager Automation to perform the actions on your behalf."
+      },
+      {
+        "runbook": "AWS-CreateDSManagementInstance",
+        "page": "https://docs.aws.amazon.com/systems-manager-automation-runbooks/latest/userguide/automation-awssupport-create-ds-management-instance.html",
+        "parameter": "AutomationAssumeRole",
+        "sentence": "The Amazon Resource Name (ARN) of the AWS Identity and Access Management (IAM) role that allows Systems Manager Automation to perform the actions on your behalf."
+      },
+      {
+        "runbook": "AWS-CreateDynamoDBBackup",
+        "page": "https://docs.aws.amazon.com/systems-manager-automation-runbooks/latest/userguide/automation-aws-createdynamodbbackup.html",
+        "parameter": "AutomationAssumeRole",
+        "sentence": "The Amazon Resource Name (ARN) of the AWS Identity and Access Management (IAM) role that allows Systems Manager Automation to perform the actions on your behalf."
+      },
+      {
+        "runbook": "AWS-CreateEKSClusterWithFargateProfile",
+        "page": "https://docs.aws.amazon.com/systems-manager-automation-runbooks/latest/userguide/aws-createeksclusterwithfargateprofile.html",
+        "parameter": "AutomationAssumeRole",
+        "sentence": "The Amazon Resource Name (ARN) of the AWS Identity and Access Management (IAM) role that allows Systems Manager Automation to perform the actions on your behalf."
+      },
+      {
+        "runbook": "AWS-CreateEKSClusterWithNodegroup",
+        "page": "https://docs.aws.amazon.com/systems-manager-automation-runbooks/latest/userguide/aws-createeksclusterwithnodegroup.html",
+        "parameter": "AutomationAssumeRole",
+        "sentence": "The Amazon Resource Name (ARN) of the AWS Identity and Access Management (IAM) role that allows Systems Manager Automation to perform the actions on your behalf."
+      },
+      {
+        "runbook": "AWS-CreateEncryptedRdsSnapshot",
+        "page": "https://docs.aws.amazon.com/systems-manager-automation-runbooks/latest/userguide/create-encrypted-rds-snapshot.html",
+        "parameter": "AutomationAssumeRole",
+        "sentence": "The Amazon Resource Name (ARN) of the AWS Identity and Access Management (IAM) role that allows Systems Manager Automation to perform the actions on your behalf."
+      },
+      {
+        "runbook": "AWS-CreateImage",
+        "page": "https://docs.aws.amazon.com/systems-manager-automation-runbooks/latest/userguide/automation-aws-createimage.html",
+        "parameter": "AutomationAssumeRole",
+        "sentence": "The Amazon Resource Name (ARN) of the AWS Identity and Access Management (IAM) role that allows Systems Manager Automation to perform the actions on your behalf."
+      },
+      {
+        "runbook": "AWS-CreateManagedLinuxInstance",
+        "page": "https://docs.aws.amazon.com/systems-manager-automation-runbooks/latest/userguide/automation-aws-createmanagedlinuxinstance.html",
+        "parameter": "AutomationAssumeRole",
+        "sentence": "The Amazon Resource Name (ARN) of the AWS Identity and Access Management (IAM) role that allows Systems Manager Automation to perform the actions on your behalf."
+      },
+      {
+        "runbook": "AWS-CreateManagedWindowsInstance",
+        "page": "https://docs.aws.amazon.com/systems-manager-automation-runbooks/latest/userguide/automation-aws-createmanagedwindowsinstance.html",
+        "parameter": "AutomationAssumeRole",
+        "sentence": "The Amazon Resource Name (ARN) of the AWS Identity and Access Management (IAM) role that allows Systems Manager Automation to perform the actions on your behalf."
+      },
+      {
+        "runbook": "AWS-CreateRdsSnapshot",
+        "page": "https://docs.aws.amazon.com/systems-manager-automation-runbooks/latest/userguide/automation-aws-createrdssnapshot.html",
+        "parameter": "AutomationAssumeRole",
+        "sentence": "The Amazon Resource Name (ARN) of the AWS Identity and Access Management (IAM) role that allows Systems Manager Automation to perform the actions on your behalf."
+      },
+      {
+        "runbook": "AWS-CreateS3PolicyToExpireMultipartUploads",
+        "page": "https://docs.aws.amazon.com/systems-manager-automation-runbooks/latest/userguide/AWS-CreateS3PolicyToExpireMultipartUploads.html",
+        "parameter": "AutomationAssumeRole",
+        "sentence": "The Amazon Resource Name (ARN) of the AWS Identity and Access Management (IAM) role that allows Systems Manager Automation to perform the actions on your behalf."
+      },
+      {
+        "runbook": "AWS-CreateServiceNowIncident",
+        "page": "https://docs.aws.amazon.com/systems-manager-automation-runbooks/latest/userguide/automation-aws-createservicenowincident.html",
+        "parameter": "AutomationAssumeRole",
+        "sentence": "The Amazon Resource Name (ARN) of the AWS Identity and Access Management (IAM) role that allows Systems Manager Automation to perform the actions on your behalf."
+      },
+      {
+        "runbook": "AWS-CreateSnapshot",
+        "page": "https://docs.aws.amazon.com/systems-manager-automation-runbooks/latest/userguide/automation-aws-createsnapshot.html",
+        "parameter": "AutomationAssumeRole",
+        "sentence": "The Amazon Resource Name (ARN) of the AWS Identity and Access Management (IAM) role that allows Systems Manager Automation to perform the actions on your behalf."
+      },
+      {
+        "runbook": "AWS-CreateWorkSpace",
+        "page": "https://docs.aws.amazon.com/systems-manager-automation-runbooks/latest/userguide/aws-create-workspace.html",
+        "parameter": "AutomationAssumeRole",
+        "sentence": "The Amazon Resource Name (ARN) of the AWS Identity and Access Management (IAM) role that allows Systems Manager Automation to perform the actions on your behalf."
+      },
+      {
+        "runbook": "AWS-DeleteCloudFormationStack",
+        "page": "https://docs.aws.amazon.com/systems-manager-automation-runbooks/latest/userguide/automation-aws-deletecloudformationstack.html",
+        "parameter": "AutomationAssumeRole",
+        "sentence": "The Amazon Resource Name (ARN) of the AWS Identity and Access Management (IAM) role that allows Systems Manager Automation to perform the actions on your behalf."
+      },
+      {
+        "runbook": "AWS-DeleteDynamoDbBackup",
+        "page": "https://docs.aws.amazon.com/systems-manager-automation-runbooks/latest/userguide/automation-aws-deletedynamodbbackup.html",
+        "parameter": "AutomationAssumeRole",
+        "sentence": "The Amazon Resource Name (ARN) of the AWS Identity and Access Management (IAM) role that allows Systems Manager Automation to perform the actions on your behalf."
+      },
+      {
+        "runbook": "AWS-DeleteDynamoDbTableBackups",
+        "page": "https://docs.aws.amazon.com/systems-manager-automation-runbooks/latest/userguide/automation-aws-deletedynamodbtablebackups.html",
+        "parameter": "AutomationAssumeRole",
+        "sentence": "The Amazon Resource Name (ARN) of the AWS Identity and Access Management (IAM) role that allows Systems Manager Automation to perform the actions on your behalf."
+      },
+      {
+        "runbook": "AWS-DeleteEKSCluster",
+        "page": "https://docs.aws.amazon.com/systems-manager-automation-runbooks/latest/userguide/automation-aws-deleteekscluster.html",
+        "parameter": "AutomationAssumeRole",
+        "sentence": "The Amazon Resource Name (ARN) of the AWS Identity and Access Management (IAM) role that allows Systems Manager Automation to perform the actions on your behalf."
+      },
+      {
+        "runbook": "AWS-DeleteIAMInlinePolicy",
+        "page": "https://docs.aws.amazon.com/systems-manager-automation-runbooks/latest/userguide/delete-iam-inline-policy.html",
+        "parameter": "AutomationAssumeRole",
+        "sentence": "The Amazon Resource Name (ARN) of the AWS Identity and Access Management (IAM) role that allows Systems Manager Automation to perform the actions on your behalf."
+      },
+      {
+        "runbook": "AWS-DeleteImage",
+        "page": "https://docs.aws.amazon.com/systems-manager-automation-runbooks/latest/userguide/automation-aws-deleteimage.html",
+        "parameter": "AutomationAssumeRole",
+        "sentence": "The Amazon Resource Name (ARN) of the AWS Identity and Access Management (IAM) role that allows Systems Manager Automation to perform the actions on your behalf."
+      },
+      {
+        "runbook": "AWS-DeleteSnapshot",
+        "page": "https://docs.aws.amazon.com/systems-manager-automation-runbooks/latest/userguide/automation-aws-deletesnapshot.html",
+        "parameter": "AutomationAssumeRole",
+        "sentence": "The Amazon Resource Name (ARN) of the AWS Identity and Access Management (IAM) role that allows Systems Manager Automation to perform the actions on your behalf."
+      },
+      {
+        "runbook": "AWS-DeregisterAMIs",
+        "page": "https://docs.aws.amazon.com/systems-manager-automation-runbooks/latest/userguide/aws-deregisteramis.html",
+        "parameter": "AutomationAssumeRole",
+        "sentence": "The Amazon Resource Name (ARN) of the AWS Identity and Access Management (IAM) role that allows Systems Manager Automation to perform the actions on your behalf."
+      },
+      {
+        "runbook": "AWS-DetachEBSVolume",
+        "page": "https://docs.aws.amazon.com/systems-manager-automation-runbooks/latest/userguide/automation-aws-detachebsvolume.html",
+        "parameter": "AutomationAssumeRole",
+        "sentence": "The Amazon Resource Name (ARN) of the AWS Identity and Access Management (IAM) role that allows Systems Manager Automation to perform the actions on your behalf."
+      },
+      {
+        "runbook": "AWS-DisableEventBridgeRule",
+        "page": "https://docs.aws.amazon.com/systems-manager-automation-runbooks/latest/userguide/automation-aws-disable-ev-rule.html",
+        "parameter": "AutomationAssumeRole",
+        "sentence": "The Amazon Resource Name (ARN) of the AWS Identity and Access Management (IAM) role that allows Systems Manager Automation to perform the actions on your behalf."
+      },
+      {
+        "runbook": "AWS-DisableIncomingSSHOnPort22",
+        "page": "https://docs.aws.amazon.com/systems-manager-automation-runbooks/latest/userguide/disable-incoming-ssh.html",
+        "parameter": "AutomationAssumeRole",
+        "sentence": "The Amazon Resource Name (ARN) of the AWS Identity and Access Management (IAM) role that allows Systems Manager Automation to perform the actions on your behalf."
+      },
+      {
+        "runbook": "AWS-DisablePublicAccessForSecurityGroup",
+        "page": "https://docs.aws.amazon.com/systems-manager-automation-runbooks/latest/userguide/automation-aws-disablepublicaccessforsecuritygroup.html",
+        "parameter": "AutomationAssumeRole",
+        "sentence": "The Amazon Resource Name (ARN) of the AWS Identity and Access Management (IAM) role that allows Systems Manager Automation to perform the actions on your behalf."
+      },
+      {
+        "runbook": "AWS-DisableS3BucketPublicReadWrite",
+        "page": "https://docs.aws.amazon.com/systems-manager-automation-runbooks/latest/userguide/automation-aws-disables3bucketpublicreadwrite.html",
+        "parameter": "AutomationAssumeRole",
+        "sentence": "The Amazon Resource Name (ARN) of the AWS Identity and Access Management (IAM) role that allows Systems Manager Automation to perform the actions on your behalf."
+      },
+      {
+        "runbook": "AWS-DisableSageMakerNotebookRootAccess",
+        "page": "https://docs.aws.amazon.com/systems-manager-automation-runbooks/latest/userguide/AWS-DisableSageMakerNotebookRootAccess.html",
+        "parameter": "AutomationAssumeRole",
+        "sentence": "The Amazon Resource Name (ARN) of the AWS Identity and Access Management (IAM) role that allows Systems Manager Automation to perform the actions on your behalf."
+      },
+      {
+        "runbook": "AWS-ECSRunTask",
+        "page": "https://docs.aws.amazon.com/systems-manager-automation-runbooks/latest/userguide/aws-run-ecs-task.html",
+        "parameter": "AutomationAssumeRole",
+        "sentence": "The Amazon Resource Name (ARN) of the AWS Identity and Access Management (IAM) role that allows Systems Manager Automation to perform the actions on your behalf."
+      },
+      {
+        "runbook": "AWS-EnableAppSyncGraphQLApiLogging",
+        "page": "https://docs.aws.amazon.com/systems-manager-automation-runbooks/latest/userguide/aws-enable-appsync-graphql-api-logging.html",
+        "parameter": "AutomationAssumeRole",
+        "sentence": "The Amazon Resource Name (ARN) of the AWS Identity and Access Management (IAM) role that allows Systems Manager Automation to perform the actions on your behalf."
+      },
+      {
+        "runbook": "AWS-EnableAthenaWorkGroupEncryptionAtRest",
+        "page": "https://docs.aws.amazon.com/systems-manager-automation-runbooks/latest/userguide/aws-enable-athena-workgroup-encryption-at-rest.html",
+        "parameter": "AutomationAssumeRole",
+        "sentence": "The Amazon Resource Name (ARN) of the AWS Identity and Access Management (IAM) role that allows Systems Manager Automation to perform the actions on your behalf."
+      },
+      {
+        "runbook": "AWS-EnableCLBAccessLogs",
+        "page": "https://docs.aws.amazon.com/systems-manager-automation-runbooks/latest/userguide/enable-clb-access-logs.html",
+        "parameter": "AutomationAssumeRole",
+        "sentence": "The Amazon Resource Name (ARN) of the AWS Identity and Access Management (IAM) role that allows Systems Manager Automation to perform the actions on your behalf."
+      },
+      {
+        "runbook": "AWS-EnableCLBConnectionDraining",
+        "page": "https://docs.aws.amazon.com/systems-manager-automation-runbooks/latest/userguide/AWS-EnableCLBConnectionDraining.html",
+        "parameter": "AutomationAssumeRole",
+        "sentence": "The Amazon Resource Name (ARN) of the AWS Identity and Access Management (IAM) role that allows Systems Manager Automation to perform the actions on your behalf."
+      },
+      {
+        "runbook": "AWS-EnableCWAlarm",
+        "page": "https://docs.aws.amazon.com/systems-manager-automation-runbooks/latest/userguide/enable-cw-alarm.html",
+        "parameter": "AutomationAssumeRole",
+        "sentence": "The Amazon Resource Name (ARN) of the AWS Identity and Access Management (IAM) role that allows Systems Manager Automation to perform the actions on your behalf."
+      },
+      {
+        "runbook": "AWS-EnableCloudFormationSNSNotification",
+        "page": "https://docs.aws.amazon.com/systems-manager-automation-runbooks/latest/userguide/AWS-EnableCloudFormationStackSNSNotification.html",
+        "parameter": "AutomationAssumeRole",
+        "sentence": "The Amazon Resource Name (ARN) of the AWS Identity and Access Management (IAM) role that allows Systems Manager Automation to perform the actions on your behalf."
+      },
+      {
+        "runbook": "AWS-EnableCloudTrail",
+        "page": "https://docs.aws.amazon.com/systems-manager-automation-runbooks/latest/userguide/automation-aws-enablecloudtrail.html",
+        "parameter": "AutomationAssumeRole",
+        "sentence": "The Amazon Resource Name (ARN) of the AWS Identity and Access Management (IAM) role that allows Systems Manager Automation to perform the actions on your behalf."
+      },
+      {
+        "runbook": "AWS-EnableCloudTrailCloudWatchLogs",
+        "page": "https://docs.aws.amazon.com/systems-manager-automation-runbooks/latest/userguide/enable-cloudtrail-cloudwatch-logs.html",
+        "parameter": "AutomationAssumeRole",
+        "sentence": "The Amazon Resource Name (ARN) of the AWS Identity and Access Management (IAM) role that allows Systems Manager Automation to perform the actions on your behalf."
+      },
+      {
+        "runbook": "AWS-EnableCloudTrailKmsEncryption",
+        "page": "https://docs.aws.amazon.com/systems-manager-automation-runbooks/latest/userguide/enable-cloudtrail-kms-encryption.html",
+        "parameter": "AutomationAssumeRole",
+        "sentence": "The Amazon Resource Name (ARN) of the AWS Identity and Access Management (IAM) role that allows Systems Manager Automation to perform the actions on your behalf."
+      },
+      {
+        "runbook": "AWS-EnableCloudTrailLogFileValidation",
+        "page": "https://docs.aws.amazon.com/systems-manager-automation-runbooks/latest/userguide/enable-cloudtrail-log-validation.html",
+        "parameter": "AutomationAssumeRole",
+        "sentence": "The Amazon Resource Name (ARN) of the AWS Identity and Access Management (IAM) role that allows Systems Manager Automation to perform the actions on your behalf."
+      },
+      {
+        "runbook": "AWS-EnableDocDbClusterBackupRetentionPeriod",
+        "page": "https://docs.aws.amazon.com/systems-manager-automation-runbooks/latest/userguide/aws-enabledocdbclusterbackupretentionperiod.html",
+        "parameter": "AutomationAssumeRole",
+        "sentence": "The Amazon Resource Name (ARN) of the AWS Identity and Access Management (IAM) role that allows Systems Manager Automation to perform the actions on your behalf."
+      },
+      {
+        "runbook": "AWS-EnableDynamoDbAutoscaling",
+        "page": "https://docs.aws.amazon.com/systems-manager-automation-runbooks/latest/userguide/AWS-EnableDynamoDbAutoscaling.html",
+        "parameter": "AutomationAssumeRole",
+        "sentence": "The Amazon Resource Name (ARN) of the AWS Identity and Access Management (IAM) role that allows Systems Manager Automation to perform the actions on your behalf."
+      },
+      {
+        "runbook": "AWS-EnableKinesisStreamEncryption",
+        "page": "https://docs.aws.amazon.com/systems-manager-automation-runbooks/latest/userguide/aws-enablekinesisstreamencryption.html",
+        "parameter": "AutomationAssumeRole",
+        "sentence": "The Amazon Resource Name (ARN) of the AWS Identity and Access Management (IAM) role that allows Systems Manager Automation to perform the actions on your behalf."
+      },
+      {
+        "runbook": "AWS-EnableNeptuneClusterDeletionProtection",
+        "page": "https://docs.aws.amazon.com/systems-manager-automation-runbooks/latest/userguide/AWS-EnableNeptuneClusterDeletionProtection.html",
+        "parameter": "AutomationAssumeRole",
+        "sentence": "The Amazon Resource Name (ARN) of the AWS Identity and Access Management (IAM) role that allows Systems Manager Automation to perform the actions on your behalf."
+      },
+      {
+        "runbook": "AWS-EnableNeptuneDbAuditLogsToCloudWatch",
+        "page": "https://docs.aws.amazon.com/systems-manager-automation-runbooks/latest/userguide/AWS-EnableNeptuneDbAuditLogsToCloudWatch.html",
+        "parameter": "AutomationAssumeRole",
+        "sentence": "The Amazon Resource Name (ARN) of the AWS Identity and Access Management (IAM) role that allows Systems Manager Automation to perform the actions on your behalf."
+      },
+      {
+        "runbook": "AWS-EnableNeptuneDbBackupRetentionPeriod",
+        "page": "https://docs.aws.amazon.com/systems-manager-automation-runbooks/latest/userguide/AWS-EnableNeptuneDbBackupRetentionPeriod.html",
+        "parameter": "AutomationAssumeRole",
+        "sentence": "The Amazon Resource Name (ARN) of the AWS Identity and Access Management (IAM) role that allows Systems Manager Automation to perform the actions on your behalf."
+      },
+      {
+        "runbook": "AWS-EnableS3BucketEncryption",
+        "page": "https://docs.aws.amazon.com/systems-manager-automation-runbooks/latest/userguide/automation-aws-enableS3bucketencryption.html",
+        "parameter": "AutomationAssumeRole",
+        "sentence": "The Amazon Resource Name (ARN) of the AWS Identity and Access Management (IAM) role that allows Systems Manager Automation to perform the actions on your behalf."
+      },
+      {
+        "runbook": "AWS-EnableS3BucketKeys",
+        "page": "https://docs.aws.amazon.com/systems-manager-automation-runbooks/latest/userguide/automation-aws-enableS3bucketkeys.html",
+        "parameter": "AutomationAssumeRole",
+        "sentence": "The Amazon Resource Name (ARN) of the AWS Identity and Access Management (IAM) role that allows Systems Manager Automation to perform the actions on your behalf."
+      },
+      {
+        "runbook": "AWS-EnableSNSTopicDeliveryStatusLogging",
+        "page": "https://docs.aws.amazon.com/systems-manager-automation-runbooks/latest/userguide/aws-enable-sns-topic-delivery-status-logging.html",
+        "parameter": "AutomationAssumeRole",
+        "sentence": "The Amazon Resource Name (ARN) of the AWS Identity and Access Management (IAM) role that allows Systems Manager Automation to perform the actions on your behalf."
+      },
+      {
+        "runbook": "AWS-EnableSQSEncryption",
+        "page": "https://docs.aws.amazon.com/systems-manager-automation-runbooks/latest/userguide/aws-enablesqsencryption.html",
+        "parameter": "AutomationAssumeRole",
+        "sentence": "The Amazon Resource Name (ARN) of the AWS Identity and Access Management (IAM) role that allows Systems Manager Automation to perform the actions on your behalf."
+      },
+      {
+        "runbook": "AWS-EnableStepFunctionsStateMachineLogging",
+        "page": "https://docs.aws.amazon.com/systems-manager-automation-runbooks/latest/userguide/aws-enablestepfunctionsstatemachinelogging.html",
+        "parameter": "AutomationAssumeRole",
+        "sentence": "The Amazon Resource Name (ARN) of the AWS Identity and Access Management (IAM) role that allows Systems Manager Automation to perform the actions on your behalf."
+      },
+      {
+        "runbook": "AWS-ExportOpsDataToS3",
+        "page": "https://docs.aws.amazon.com/systems-manager-automation-runbooks/latest/userguide/automation-aws-exportopsdatatos3.html",
+        "parameter": "AutomationAssumeRole",
+        "sentence": "The Amazon Resource Name (ARN) of the AWS Identity and Access Management (IAM) role that allows Systems Manager Automation to perform the actions on your behalf."
+      },
+      {
+        "runbook": "AWS-ExportPatchReportToS3",
+        "page": "https://docs.aws.amazon.com/systems-manager-automation-runbooks/latest/userguide/automation-aws-exportpatchreporttos3.html",
+        "parameter": "assumeRole",
+        "sentence": "The Amazon Resource Name (ARN) of the AWS Identity and Access Management (IAM) role that allows Systems Manager Automation to perform the actions on your behalf."
+      },
+      {
+        "runbook": "AWS-ExtendEbsVolume",
+        "page": "https://docs.aws.amazon.com/systems-manager-automation-runbooks/latest/userguide/aws-extendebsvolume.html",
+        "parameter": "AutomationAssumeRole",
+        "sentence": "The Amazon Resource Name (ARN) of the AWS Identity and Access Management (IAM) role that allows Systems Manager Automation to perform the actions on your behalf."
+      },
+      {
+        "runbook": "AWS-InstallAmazonECSAgent",
+        "page": "https://docs.aws.amazon.com/systems-manager-automation-runbooks/latest/userguide/automation-aws-install-ecs-agent.html",
+        "parameter": "AutomationAssumeRole",
+        "sentence": "The Amazon Resource Name (ARN) of the AWS Identity and Access Management (IAM) role that allows Systems Manager Automation to perform the actions on your behalf."
+      },
+      {
+        "runbook": "AWS-MigrateSSMDocumentSharingToRAM",
+        "page": "https://docs.aws.amazon.com/systems-manager-automation-runbooks/latest/userguide/automation-aws-migratessmdocumentsharingtoram.html",
+        "parameter": "AutomationAssumeRole",
+        "sentence": "The Amazon Resource Name (ARN) of the AWS Identity and Access Management (IAM) role that allows Systems Manager Automation to perform the actions on your behalf."
+      },
+      {
+        "runbook": "AWS-MigrateToNewEKSSelfManagedNodeGroup",
+        "page": "https://docs.aws.amazon.com/systems-manager-automation-runbooks/latest/userguide/aws-migratetoneweksselfmanagedlinuxnodegroup.html",
+        "parameter": "AutomationAssumeRole",
+        "sentence": "The Amazon Resource Name (ARN) of the AWS Identity and Access Management (IAM) role that allows Systems Manager Automation to perform the actions on your behalf."
+      },
+      {
+        "runbook": "AWS-PatchAsgInstance",
+        "page": "https://docs.aws.amazon.com/systems-manager-automation-runbooks/latest/userguide/automation-aws-patchasginstance.html",
+        "parameter": "AutomationAssumeRole",
+        "sentence": "The Amazon Resource Name (ARN) of the AWS Identity and Access Management (IAM) role that allows Systems Manager Automation to perform the actions on your behalf."
+      },
+      {
+        "runbook": "AWS-PatchInstanceWithRollback",
+        "page": "https://docs.aws.amazon.com/systems-manager-automation-runbooks/latest/userguide/automation-aws-patchinstancewithrollback.html",
+        "parameter": "AutomationAssumeRole",
+        "sentence": "The Amazon Resource Name (ARN) of the AWS Identity and Access Management (IAM) role that allows Systems Manager Automation to perform the actions on your behalf."
+      },
+      {
+        "runbook": "AWS-PublishSNSNotification",
+        "page": "https://docs.aws.amazon.com/systems-manager-automation-runbooks/latest/userguide/automation-aws-publishsnsnotification.html",
+        "parameter": "AutomationAssumeRole",
+        "sentence": "The Amazon Resource Name (ARN) of the AWS Identity and Access Management (IAM) role that allows Systems Manager Automation to perform the actions on your behalf."
+      },
+      {
+        "runbook": "AWS-QuarantineEC2Instance",
+        "page": "https://docs.aws.amazon.com/systems-manager-automation-runbooks/latest/userguide/aws-quarantineec2instance.html",
+        "parameter": "AutomationAssumeRole",
+        "sentence": "The Amazon Resource Name (ARN) of the AWS Identity and Access Management (IAM) role that allows Systems Manager Automation to perform the actions on your behalf."
+      },
+      {
+        "runbook": "AWS-QueryCloudTrailLogs",
+        "page": "https://docs.aws.amazon.com/systems-manager-automation-runbooks/latest/userguide/aws-querycloudtraillogs.html",
+        "parameter": "AutomationAssumeRole",
+        "sentence": "The Amazon Resource Name (ARN) of the AWS Identity and Access Management (IAM) role that allows Systems Manager Automation to perform the actions on your behalf."
+      },
+      {
+        "runbook": "AWS-RebootRdsInstance",
+        "page": "https://docs.aws.amazon.com/systems-manager-automation-runbooks/latest/userguide/automation-aws-rebootrdsinstance.html",
+        "parameter": "AutomationAssumeRole",
+        "sentence": "The Amazon Resource Name (ARN) of the AWS Identity and Access Management (IAM) role that allows Systems Manager Automation to perform the actions on your behalf."
+      },
+      {
+        "runbook": "AWS-ReleaseElasticIP",
+        "page": "https://docs.aws.amazon.com/systems-manager-automation-runbooks/latest/userguide/automation-aws-releaseelasticip.html",
+        "parameter": "AutomationAssumeRole",
+        "sentence": "The Amazon Resource Name (ARN) of the AWS Identity and Access Management (IAM) role that allows Systems Manager Automation to perform the actions on your behalf."
+      },
+      {
+        "runbook": "AWS-RemoveNetworkACLUnrestrictedSSHRDP",
+        "page": "https://docs.aws.amazon.com/systems-manager-automation-runbooks/latest/userguide/aws-remove-nacl-unrestricted-ssh-rdp.html",
+        "parameter": "AutomationAssumeRole",
+        "sentence": "The Amazon Resource Name (ARN) of the AWS Identity and Access Management (IAM) role that allows Systems Manager Automation to perform the actions on your behalf."
+      },
+      {
+        "runbook": "AWS-ResizeInstance",
+        "page": "https://docs.aws.amazon.com/systems-manager-automation-runbooks/latest/userguide/automation-aws-resizeinstance.html",
+        "parameter": "AutomationAssumeRole",
+        "sentence": "The Amazon Resource Name (ARN) of the AWS Identity and Access Management (IAM) role that allows Systems Manager Automation to perform the actions on your behalf."
+      },
+      {
+        "runbook": "AWS-RestartEC2Instance",
+        "page": "https://docs.aws.amazon.com/systems-manager-automation-runbooks/latest/userguide/automation-aws-restartec2instance.html",
+        "parameter": "AutomationAssumeRole",
+        "sentence": "The Amazon Resource Name (ARN) of the AWS Identity and Access Management (IAM) role that allows Systems Manager Automation to perform the actions on your behalf."
+      },
+      {
+        "runbook": "AWS-RestoreDynamoDBTable",
+        "page": "https://docs.aws.amazon.com/systems-manager-automation-runbooks/latest/userguide/aws-restore-dynamodb-table.html",
+        "parameter": "AutomationAssumeRole",
+        "sentence": "The Amazon Resource Name (ARN) of the AWS Identity and Access Management (IAM) role that allows Systems Manager Automation to perform the actions on your behalf."
+      },
+      {
+        "runbook": "AWS-RunCfnLint",
+        "page": "https://docs.aws.amazon.com/systems-manager-automation-runbooks/latest/userguide/automation-aws-runcfnlint.html",
+        "parameter": "AutomationAssumeRole",
+        "sentence": "The Amazon Resource Name (ARN) of the AWS Identity and Access Management (IAM) role that allows Systems Manager Automation to perform the actions on your behalf."
+      },
+      {
+        "runbook": "AWS-RunPacker",
+        "page": "https://docs.aws.amazon.com/systems-manager-automation-runbooks/latest/userguide/automation-aws-runpacker.html",
+        "parameter": "AutomationAssumeRole",
+        "sentence": "The Amazon Resource Name (ARN) of the AWS Identity and Access Management (IAM) role that allows Systems Manager Automation to perform the actions on your behalf."
+      },
+      {
+        "runbook": "AWS-SetupInventory",
+        "page": "https://docs.aws.amazon.com/systems-manager-automation-runbooks/latest/userguide/automation-aws-setupinventory.html",
+        "parameter": "AutomationAssumeRole",
+        "sentence": "The Amazon Resource Name (ARN) of the AWS Identity and Access Management (IAM) role that allows Systems Manager Automation to perform the actions on your behalf."
+      },
+      {
+        "runbook": "AWS-SetupJupyter",
+        "page": "https://docs.aws.amazon.com/systems-manager-automation-runbooks/latest/userguide/aws-setup-jupyter.html",
+        "parameter": "AutomationAssumeRole",
+        "sentence": "The Amazon Resource Name (ARN) of the AWS Identity and Access Management (IAM) role that allows Systems Manager Automation to perform the actions on your behalf."
+      },
+      {
+        "runbook": "AWS-SetupManagedInstance",
+        "page": "https://docs.aws.amazon.com/systems-manager-automation-runbooks/latest/userguide/automation-aws-setupmanagedinstance.html",
+        "parameter": "AutomationAssumeRole",
+        "sentence": "The Amazon Resource Name (ARN) of the AWS Identity and Access Management (IAM) role that allows Systems Manager Automation to perform the actions on your behalf."
+      },
+      {
+        "runbook": "AWS-SetupManagedRoleOnEC2Instance",
+        "page": "https://docs.aws.amazon.com/systems-manager-automation-runbooks/latest/userguide/automation-aws-setupmanagedroleonec2instance.html",
+        "parameter": "AutomationAssumeRole",
+        "sentence": "The Amazon Resource Name (ARN) of the AWS Identity and Access Management (IAM) role that allows Systems Manager Automation to perform the actions on your behalf."
+      },
+      {
+        "runbook": "AWS-StartEC2Instance",
+        "page": "https://docs.aws.amazon.com/systems-manager-automation-runbooks/latest/userguide/automation-aws-startec2instance.html",
+        "parameter": "AutomationAssumeRole",
+        "sentence": "The Amazon Resource Name (ARN) of the AWS Identity and Access Management (IAM) role that allows Systems Manager Automation to perform the actions on your behalf."
+      },
+      {
+        "runbook": "AWS-StartRdsInstance",
+        "page": "https://docs.aws.amazon.com/systems-manager-automation-runbooks/latest/userguide/automation-aws-startrdsinstance.html",
+        "parameter": "AutomationAssumeRole",
+        "sentence": "The Amazon Resource Name (ARN) of the AWS Identity and Access Management (IAM) role that allows Systems Manager Automation to perform the actions on your behalf."
+      },
+      {
+        "runbook": "AWS-StartStopAuroraCluster",
+        "page": "https://docs.aws.amazon.com/systems-manager-automation-runbooks/latest/userguide/start-stop-aurora-cluster.html",
+        "parameter": "AutomationAssumeRole",
+        "sentence": "The Amazon Resource Name (ARN) of the AWS Identity and Access Management (IAM) role that allows Systems Manager Automation to perform the actions on your behalf."
+      },
+      {
+        "runbook": "AWS-StopEC2Instance",
+        "page": "https://docs.aws.amazon.com/systems-manager-automation-runbooks/latest/userguide/automation-aws-stopec2instance.html",
+        "parameter": "AutomationAssumeRole",
+        "sentence": "The Amazon Resource Name (ARN) of the AWS Identity and Access Management (IAM) role that allows Systems Manager Automation to perform the actions on your behalf."
+      },
+      {
+        "runbook": "AWS-StopRdsInstance",
+        "page": "https://docs.aws.amazon.com/systems-manager-automation-runbooks/latest/userguide/automation-aws-stoprdsinstance.html",
+        "parameter": "AutomationAssumeRole",
+        "sentence": "The Amazon Resource Name (ARN) of the AWS Identity and Access Management (IAM) role that allows Systems Manager Automation to perform the actions on your behalf."
+      },
+      {
+        "runbook": "AWS-TerminateEC2Instance",
+        "page": "https://docs.aws.amazon.com/systems-manager-automation-runbooks/latest/userguide/automation-aws-terminateec2instance.html",
+        "parameter": "AutomationAssumeRole",
+        "sentence": "The Amazon Resource Name (ARN) of the AWS Identity and Access Management (IAM) role that allows Systems Manager Automation to perform the actions on your behalf."
+      },
+      {
+        "runbook": "AWS-UpdateALBDesyncMitigationMode",
+        "page": "https://docs.aws.amazon.com/systems-manager-automation-runbooks/latest/userguide/AWS-UpdateALBDesyncMitigationMode.html",
+        "parameter": "AutomationAssumeRole",
+        "sentence": "The Amazon Resource Name (ARN) of the AWS Identity and Access Management (IAM) role that allows Systems Manager Automation to perform the actions on your behalf."
+      },
+      {
+        "runbook": "AWS-UpdateAmazonECSAgent",
+        "page": "https://docs.aws.amazon.com/systems-manager-automation-runbooks/latest/userguide/automation-aws-update-ecs-agent.html",
+        "parameter": "AutomationAssumeRole",
+        "sentence": "The Amazon Resource Name (ARN) of the AWS Identity and Access Management (IAM) role that allows Systems Manager Automation to perform the actions on your behalf."
+      },
+      {
+        "runbook": "AWS-UpdateCLBDesyncMitigationMode",
+        "page": "https://docs.aws.amazon.com/systems-manager-automation-runbooks/latest/userguide/AWS-UpdateCLBDesyncMitigationMode.html",
+        "parameter": "AutomationAssumeRole",
+        "sentence": "The Amazon Resource Name (ARN) of the AWS Identity and Access Management (IAM) role that allows Systems Manager Automation to perform the actions on your behalf."
+      },
+      {
+        "runbook": "AWS-UpdateCloudFormationStack",
+        "page": "https://docs.aws.amazon.com/systems-manager-automation-runbooks/latest/userguide/automation-aws-updatecloudformationstack.html",
+        "parameter": "AutomationAssumeRole",
+        "sentence": "The Amazon Resource Name (ARN) of the AWS Identity and Access Management (IAM) role that allows Systems Manager Automation to perform the actions on your behalf."
+      },
+      {
+        "runbook": "AWS-UpdateEKSCluster",
+        "page": "https://docs.aws.amazon.com/systems-manager-automation-runbooks/latest/userguide/automation-updateekscluster.html",
+        "parameter": "AutomationAssumeRole",
+        "sentence": "The Amazon Resource Name (ARN) of the AWS Identity and Access Management (IAM) role that allows Systems Manager Automation to perform the actions on your behalf."
+      },
+      {
+        "runbook": "AWS-UpdateEKSManagedNodeGroup",
+        "page": "https://docs.aws.amazon.com/systems-manager-automation-runbooks/latest/userguide/aws-updateeksmanagednodegroup.html",
+        "parameter": "AutomationAssumeRole",
+        "sentence": "The Amazon Resource Name (ARN) of the AWS Identity and Access Management (IAM) role that allows Systems Manager Automation to perform the actions on your behalf."
+      },
+      {
+        "runbook": "AWS-UpdateEKSSelfManagedLinuxNodeGroups",
+        "page": "https://docs.aws.amazon.com/systems-manager-automation-runbooks/latest/userguide/aws-updateeksselfmanagedlinuxnodegroup.html",
+        "parameter": "AutomationAssumeRole",
+        "sentence": "The Amazon Resource Name (ARN) of the AWS Identity and Access Management (IAM) role that allows Systems Manager Automation to perform the actions on your behalf."
+      },
+      {
+        "runbook": "AWS-UpdateLinuxAmi",
+        "page": "https://docs.aws.amazon.com/systems-manager-automation-runbooks/latest/userguide/automation-aws-updatelinuxami.html",
+        "parameter": "AutomationAssumeRole",
+        "sentence": "The Amazon Resource Name (ARN) of the AWS Identity and Access Management (IAM) role that allows Systems Manager Automation to perform the actions on your behalf."
+      },
+      {
+        "runbook": "AWS-UpdateWindowsAmi",
+        "page": "https://docs.aws.amazon.com/systems-manager-automation-runbooks/latest/userguide/automation-aws-updatewindowsami.html",
+        "parameter": "AutomationAssumeRole",
+        "sentence": "The Amazon Resource Name (ARN) of the AWS Identity and Access Management (IAM) role that allows Systems Manager Automation to perform the actions on your behalf."
+      },
+      {
+        "runbook": "AWSConfigRemediation-CancelKeyDeletion",
+        "page": "https://docs.aws.amazon.com/systems-manager-automation-runbooks/latest/userguide/automation-aws-cancel-key-deletion.html",
+        "parameter": "AutomationAssumeRole",
+        "sentence": "The Amazon Resource Name (ARN) of the AWS Identity and Access Management (IAM) role that allows Systems Manager Automation to perform the actions on your behalf."
+      },
+      {
+        "runbook": "AWSConfigRemediation-ConfigureCodeBuildProjectWithKMSCMK",
+        "page": "https://docs.aws.amazon.com/systems-manager-automation-runbooks/latest/userguide/automation-aws-codebuild-cmk.html",
+        "parameter": "AutomationAssumeRole",
+        "sentence": "The Amazon Resource Name (ARN) of the AWS Identity and Access Management (IAM) role that allows Systems Manager Automation to perform the actions on your behalf."
+      },
+      {
+        "runbook": "AWSConfigRemediation-ConfigureLambdaFunctionXRayTracing",
+        "page": "https://docs.aws.amazon.com/systems-manager-automation-runbooks/latest/userguide/automation-aws-config-lambda-xray.html",
+        "parameter": "AutomationAssumeRole",
+        "sentence": "The Amazon Resource Name (ARN) of the AWS Identity and Access Management (IAM) role that allows Systems Manager Automation to perform the actions on your behalf."
+      },
+      {
+        "runbook": "AWSConfigRemediation-ConfigureS3BucketPublicAccessBlock",
+        "page": "https://docs.aws.amazon.com/systems-manager-automation-runbooks/latest/userguide/automation-aws-block-public-s3-bucket.html",
+        "parameter": "AutomationAssumeRole",
+        "sentence": "The Amazon Resource Name (ARN) of the AWS Identity and Access Management (IAM) role that allows Systems Manager Automation to perform the actions on your behalf."
+      },
+      {
+        "runbook": "AWSConfigRemediation-ConfigureS3PublicAccessBlock",
+        "page": "https://docs.aws.amazon.com/systems-manager-automation-runbooks/latest/userguide/automation-aws-block-public-s3.html",
+        "parameter": "AutomationAssumeRole",
+        "sentence": "The Amazon Resource Name (ARN) of the AWS Identity and Access Management (IAM) role that allows Systems Manager Automation to perform the actions on your behalf."
+      },
+      {
+        "runbook": "AWSConfigRemediation-CreateCloudTrailMultiRegionTrail",
+        "page": "https://docs.aws.amazon.com/systems-manager-automation-runbooks/latest/userguide/automation-aws-create-ct-mr.html",
+        "parameter": "AutomationAssumeRole",
+        "sentence": "The Amazon Resource Name (ARN) of the AWS Identity and Access Management (IAM) role that allows Systems Manager Automation to perform the actions on your behalf."
+      },
+      {
+        "runbook": "AWSConfigRemediation-CreateGuardDutyDetector",
+        "page": "https://docs.aws.amazon.com/systems-manager-automation-runbooks/latest/userguide/automation-aws-enable-guard-detect.html",
+        "parameter": "AutomationAssumeRole",
+        "sentence": "The Amazon Resource Name (ARN) of the AWS Identity and Access Management (IAM) role that allows Systems Manager Automation to perform the actions on your behalf."
+      },
+      {
+        "runbook": "AWSConfigRemediation-DeleteAPIGatewayStage",
+        "page": "https://docs.aws.amazon.com/systems-manager-automation-runbooks/latest/userguide/automation-aws-delete-apigw-stage.html",
+        "parameter": "AutomationAssumeRole",
+        "sentence": "The Amazon Resource Name (ARN) of the AWS Identity and Access Management (IAM) role that allows Systems Manager Automation to perform the actions on your behalf."
+      },
+      {
+        "runbook": "AWSConfigRemediation-DeleteAccessKeysFromCodeBuildProject",
+        "page": "https://docs.aws.amazon.com/systems-manager-automation-runbooks/latest/userguide/automation-aws-delete-cb-keys.html",
+        "parameter": "AutomationAssumeRole",
+        "sentence": "The Amazon Resource Name (ARN) of the AWS Identity and Access Management (IAM) role that allows Systems Manager Automation to perform the actions on your behalf."
+      },
+      {
+        "runbook": "AWSConfigRemediation-DeleteDynamoDbTable",
+        "page": "https://docs.aws.amazon.com/systems-manager-automation-runbooks/latest/userguide/automation-aws-deletedynamodbtable.html",
+        "parameter": "AutomationAssumeRole",
+        "sentence": "The Amazon Resource Name (ARN) of the AWS Identity and Access Management (IAM) role that allows Systems Manager Automation to perform the actions on your behalf."
+      },
+      {
+        "runbook": "AWSConfigRemediation-DeleteEgressOnlyInternetGateway",
+        "page": "https://docs.aws.amazon.com/systems-manager-automation-runbooks/latest/userguide/automation-aws-delete-egress-igw.html",
+        "parameter": "AutomationAssumeRole",
+        "sentence": "The Amazon Resource Name (ARN) of the AWS Identity and Access Management (IAM) role that allows Systems Manager Automation to perform the actions on your behalf."
+      },
+      {
+        "runbook": "AWSConfigRemediation-DeleteIAMRole",
+        "page": "https://docs.aws.amazon.com/systems-manager-automation-runbooks/latest/userguide/automation-aws-delete-iam-role.html",
+        "parameter": "AutomationAssumeRole",
+        "sentence": "The Amazon Resource Name (ARN) of the AWS Identity and Access Management (IAM) role that allows Systems Manager Automation to perform the actions on your behalf."
+      },
+      {
+        "runbook": "AWSConfigRemediation-DeleteIAMUser",
+        "page": "https://docs.aws.amazon.com/systems-manager-automation-runbooks/latest/userguide/automation-aws-delete-iam-user.html",
+        "parameter": "AutomationAssumeRole",
+        "sentence": "The Amazon Resource Name (ARN) of the AWS Identity and Access Management (IAM) role that allows Systems Manager Automation to perform the actions on your behalf."
+      },
+      {
+        "runbook": "AWSConfigRemediation-DeleteLambdaFunction",
+        "page": "https://docs.aws.amazon.com/systems-manager-automation-runbooks/latest/userguide/automation-aws-delete-lambda.html",
+        "parameter": "AutomationAssumeRole",
+        "sentence": "The Amazon Resource Name (ARN) of the AWS Identity and Access Management (IAM) role that allows Systems Manager Automation to perform the actions on your behalf."
+      },
+      {
+        "runbook": "AWSConfigRemediation-DeleteOpenSearchDomain",
+        "page": "https://docs.aws.amazon.com/systems-manager-automation-runbooks/latest/userguide/automation-aws-delete-opensearch-domain.html",
+        "parameter": "AutomationAssumeRole",
+        "sentence": "The Amazon Resource Name (ARN) of the AWS Identity and Access Management (IAM) role that allows Systems Manager Automation to perform the actions on your behalf."
+      },
+      {
+        "runbook": "AWSConfigRemediation-DeleteRDSCluster",
+        "page": "https://docs.aws.amazon.com/systems-manager-automation-runbooks/latest/userguide/automation-aws-delete-rds-cluster.html",
+        "parameter": "AutomationAssumeRole",
+        "sentence": "The Amazon Resource Name (ARN) of the AWS Identity and Access Management (IAM) role that allows Systems Manager Automation to perform the actions on your behalf."
+      },
+      {
+        "runbook": "AWSConfigRemediation-DeleteRDSClusterSnapshot",
+        "page": "https://docs.aws.amazon.com/systems-manager-automation-runbooks/latest/userguide/automation-aws-delete-rds-cluster-snap.html",
+        "parameter": "AutomationAssumeRole",
+        "sentence": "The Amazon Resource Name (ARN) of the AWS Identity and Access Management (IAM) role that allows Systems Manager Automation to perform the actions on your behalf."
+      },
+      {
+        "runbook": "AWSConfigRemediation-DeleteRDSInstance",
+        "page": "https://docs.aws.amazon.com/systems-manager-automation-runbooks/latest/userguide/automation-aws-delete-rds-instance.html",
+        "parameter": "AutomationAssumeRole",
+        "sentence": "The Amazon Resource Name (ARN) of the AWS Identity and Access Management (IAM) role that allows Systems Manager Automation to perform the actions on your behalf."
+      },
+      {
+        "runbook": "AWSConfigRemediation-DeleteRDSInstanceSnapshot",
+        "page": "https://docs.aws.amazon.com/systems-manager-automation-runbooks/latest/userguide/automation-aws-delete-rds-snapshot.html",
+        "parameter": "AutomationAssumeRole",
+        "sentence": "The Amazon Resource Name (ARN) of the AWS Identity and Access Management (IAM) role that allows Systems Manager Automation to perform the actions on your behalf."
+      },
+      {
+        "runbook": "AWSConfigRemediation-DeleteRedshiftCluster",
+        "page": "https://docs.aws.amazon.com/systems-manager-automation-runbooks/latest/userguide/automation-aws-delete-redshift.html",
+        "parameter": "AutomationAssumeRole",
+        "sentence": "The Amazon Resource Name (ARN) of the AWS Identity and Access Management (IAM) role that allows Systems Manager Automation to perform the actions on your behalf."
+      },
+      {
+        "runbook": "AWSConfigRemediation-DeleteSecret",
+        "page": "https://docs.aws.amazon.com/systems-manager-automation-runbooks/latest/userguide/automation-aws-delete-secret.html",
+        "parameter": "AutomationAssumeRole",
+        "sentence": "The Amazon Resource Name (ARN) of the AWS Identity and Access Management (IAM) role that allows Systems Manager Automation to perform the actions on your behalf."
+      },
+      {
+        "runbook": "AWSConfigRemediation-DeleteUnusedEBSVolume",
+        "page": "https://docs.aws.amazon.com/systems-manager-automation-runbooks/latest/userguide/automation-aws-delete-ebs-volume.html",
+        "parameter": "AutomationAssumeRole",
+        "sentence": "The Amazon Resource Name (ARN) of the AWS Identity and Access Management (IAM) role that allows Systems Manager Automation to perform the actions on your behalf."
+      },
+      {
+        "runbook": "AWSConfigRemediation-DeleteUnusedENI",
+        "page": "https://docs.aws.amazon.com/systems-manager-automation-runbooks/latest/userguide/automation-aws-delete-eni.html",
+        "parameter": "AutomationAssumeRole",
+        "sentence": "The Amazon Resource Name (ARN) of the AWS Identity and Access Management (IAM) role that allows Systems Manager Automation to perform the actions on your behalf."
+      },
+      {
+        "runbook": "AWSConfigRemediation-DeleteUnusedIAMGroup",
+        "page": "https://docs.aws.amazon.com/systems-manager-automation-runbooks/latest/userguide/automation-aws-delete-iam-group.html",
+        "parameter": "AutomationAssumeRole",
+        "sentence": "The Amazon Resource Name (ARN) of the AWS Identity and Access Management (IAM) role that allows Systems Manager Automation to perform the actions on your behalf."
+      },
+      {
+        "runbook": "AWSConfigRemediation-DeleteUnusedIAMPolicy",
+        "page": "https://docs.aws.amazon.com/systems-manager-automation-runbooks/latest/userguide/automation-aws-delete-iam-policy.html",
+        "parameter": "AutomationAssumeRole",
+        "sentence": "The Amazon Resource Name (ARN) of the AWS Identity and Access Management (IAM) role that allows Systems Manager Automation to perform the actions on your behalf."
+      },
+      {
+        "runbook": "AWSConfigRemediation-DeleteUnusedSecurityGroup",
+        "page": "https://docs.aws.amazon.com/systems-manager-automation-runbooks/latest/userguide/automation-aws-delete-ec2-security-group.html",
+        "parameter": "AutomationAssumeRole",
+        "sentence": "The Amazon Resource Name (ARN) of the AWS Identity and Access Management (IAM) role that allows Systems Manager Automation to perform the actions on your behalf."
+      },
+      {
+        "runbook": "AWSConfigRemediation-DeleteUnusedVPCNetworkACL",
+        "page": "https://docs.aws.amazon.com/systems-manager-automation-runbooks/latest/userguide/automation-aws-delete-vpc-nacl.html",
+        "parameter": "AutomationAssumeRole",
+        "sentence": "The Amazon Resource Name (ARN) of the AWS Identity and Access Management (IAM) role that allows Systems Manager Automation to perform the actions on your behalf."
+      },
+      {
+        "runbook": "AWSConfigRemediation-DeleteVPCFlowLog",
+        "page": "https://docs.aws.amazon.com/systems-manager-automation-runbooks/latest/userguide/automation-aws-delete-vpc-flow-log.html",
+        "parameter": "AutomationAssumeRole",
+        "sentence": "The Amazon Resource Name (ARN) of the AWS Identity and Access Management (IAM) role that allows Systems Manager Automation to perform the actions on your behalf."
+      },
+      {
+        "runbook": "AWSConfigRemediation-DetachAndDeleteInternetGateway",
+        "page": "https://docs.aws.amazon.com/systems-manager-automation-runbooks/latest/userguide/automation-aws-detach-delete-igw.html",
+        "parameter": "AutomationAssumeRole",
+        "sentence": "The Amazon Resource Name (ARN) of the AWS Identity and Access Management (IAM) role that allows Systems Manager Automation to perform the actions on your behalf."
+      },
+      {
+        "runbook": "AWSConfigRemediation-DetachAndDeleteVirtualPrivateGateway",
+        "page": "https://docs.aws.amazon.com/systems-manager-automation-runbooks/latest/userguide/automation-aws-detach-delete-vpg.html",
+        "parameter": "AutomationAssumeRole",
+        "sentence": "The Amazon Resource Name (ARN) of the AWS Identity and Access Management (IAM) role that allows Systems Manager Automation to perform the actions on your behalf."
+      },
+      {
+        "runbook": "AWSConfigRemediation-DetachIAMPolicy",
+        "page": "https://docs.aws.amazon.com/systems-manager-automation-runbooks/latest/userguide/automation-aws-detach-iam-policy.html",
+        "parameter": "AutomationAssumeRole",
+        "sentence": "The Amazon Resource Name (ARN) of the AWS Identity and Access Management (IAM) role that allows Systems Manager Automation to perform the actions on your behalf."
+      },
+      {
+        "runbook": "AWSConfigRemediation-DisablePublicAccessToRDSInstance",
+        "page": "https://docs.aws.amazon.com/systems-manager-automation-runbooks/latest/userguide/automation-aws-disable-rds-instance-public-access.html",
+        "parameter": "AutomationAssumeRole",
+        "sentence": "The Amazon Resource Name (ARN) of the AWS Identity and Access Management (IAM) role that allows Systems Manager Automation to perform the actions on your behalf."
+      },
+      {
+        "runbook": "AWSConfigRemediation-DisablePublicAccessToRedshiftCluster",
+        "page": "https://docs.aws.amazon.com/systems-manager-automation-runbooks/latest/userguide/automation-aws-disable-redshift-public-access.html",
+        "parameter": "AutomationAssumeRole",
+        "sentence": "The Amazon Resource Name (ARN) of the AWS Identity and Access Management (IAM) role that allows Systems Manager Automation to perform the actions on your behalf."
+      },
+      {
+        "runbook": "AWSConfigRemediation-DisableSubnetAutoAssignPublicIP",
+        "page": "https://docs.aws.amazon.com/systems-manager-automation-runbooks/latest/userguide/automation-aws-disable-subnet-auto-public-ip.html",
+        "parameter": "AutomationAssumeRole",
+        "sentence": "The Amazon Resource Name (ARN) of the AWS Identity and Access Management (IAM) role that allows Systems Manager Automation to perform the actions on your behalf."
+      },
+      {
+        "runbook": "AWSConfigRemediation-DropInvalidHeadersForALB",
+        "page": "https://docs.aws.amazon.com/systems-manager-automation-runbooks/latest/userguide/automation-aws-drop-alb-headers.html",
+        "parameter": "AutomationAssumeRole",
+        "sentence": "The Amazon Resource Name (ARN) of the AWS Identity and Access Management (IAM) role that allows Systems Manager Automation to perform the actions on your behalf."
+      },
+      {
+        "runbook": "AWSConfigRemediation-EnableAPIGatewayTracing",
+        "page": "https://docs.aws.amazon.com/systems-manager-automation-runbooks/latest/userguide/automation-aws-enable-apigw-tracing.html",
+        "parameter": "AutomationAssumeRole",
+        "sentence": "The Amazon Resource Name (ARN) of the AWS Identity and Access Management (IAM) role that allows Systems Manager Automation to perform the actions on your behalf."
+      },
+      {
+        "runbook": "AWSConfigRemediation-EnableAccountAccessAnalyzer",
+        "page": "https://docs.aws.amazon.com/systems-manager-automation-runbooks/latest/userguide/automation-aws-enable-account-access-analyzer.html",
+        "parameter": "AutomationAssumeRole",
+        "sentence": "The Amazon Resource Name (ARN) of the AWS Identity and Access Management (IAM) role that allows Systems Manager Automation to perform the actions on your behalf."
+      },
+      {
+        "runbook": "AWSConfigRemediation-EnableAutoScalingGroupELBHealthCheck",
+        "page": "https://docs.aws.amazon.com/systems-manager-automation-runbooks/latest/userguide/automation-aws-enable-asg-health-check.html",
+        "parameter": "AutomationAssumeRole",
+        "sentence": "The Amazon Resource Name (ARN) of the AWS Identity and Access Management (IAM) role that allows Systems Manager Automation to perform the actions on your behalf."
+      },
+      {
+        "runbook": "AWSConfigRemediation-EnableBeanstalkEnvironmentNotifications",
+        "page": "https://docs.aws.amazon.com/systems-manager-automation-runbooks/latest/userguide/automation-aws-enable-eb-notifications.html",
+        "parameter": "AutomationAssumeRole",
+        "sentence": "The Amazon Resource Name (ARN) of the AWS Identity and Access Management (IAM) role that allows Systems Manager Automation to perform the actions on your behalf."
+      },
+      {
+        "runbook": "AWSConfigRemediation-EnableCLBCrossZoneLoadBalancing",
+        "page": "https://docs.aws.amazon.com/systems-manager-automation-runbooks/latest/userguide/automation-aws-enable-clb-crosszone.html",
+        "parameter": "AutomationAssumeRole",
+        "sentence": "The Amazon Resource Name (ARN) of the AWS Identity and Access Management (IAM) role that allows Systems Manager Automation to perform the actions on your behalf."
+      },
+      {
+        "runbook": "AWSConfigRemediation-EnableCWLoggingForSessionManager",
+        "page": "https://docs.aws.amazon.com/systems-manager-automation-runbooks/latest/userguide/automation-aws-enable-cw-log-sm.html",
+        "parameter": "AutomationAssumeRole",
+        "sentence": "The Amazon Resource Name (ARN) of the AWS Identity and Access Management (IAM) role that allows Systems Manager Automation to perform the actions on your behalf."
+      },
+      {
+        "runbook": "AWSConfigRemediation-EnableCloudFrontAccessLogs",
+        "page": "https://docs.aws.amazon.com/systems-manager-automation-runbooks/latest/userguide/automation-aws-enable-cloudfront-access-logs.html",
+        "parameter": "AutomationAssumeRole",
+        "sentence": "The Amazon Resource Name (ARN) of the AWS Identity and Access Management (IAM) role that allows Systems Manager Automation to perform the actions on your behalf."
+      },
+      {
+        "runbook": "AWSConfigRemediation-EnableCloudFrontDefaultRootObject",
+        "page": "https://docs.aws.amazon.com/systems-manager-automation-runbooks/latest/userguide/automation-aws-enable-cloudfront-root-object.html",
+        "parameter": "AutomationAssumeRole",
+        "sentence": "The Amazon Resource Name (ARN) of the AWS Identity and Access Management (IAM) role that allows Systems Manager Automation to perform the actions on your behalf."
+      },
+      {
+        "runbook": "AWSConfigRemediation-EnableCloudFrontOriginAccessIdentity",
+        "page": "https://docs.aws.amazon.com/systems-manager-automation-runbooks/latest/userguide/automation-aws-enable-cloudfront-origin-access.html",
+        "parameter": "AutomationAssumeRole",
+        "sentence": "The Amazon Resource Name (ARN) of the AWS Identity and Access Management (IAM) role that allows Systems Manager Automation to perform the actions on your behalf."
+      },
+      {
+        "runbook": "AWSConfigRemediation-EnableCloudFrontOriginFailover",
+        "page": "https://docs.aws.amazon.com/systems-manager-automation-runbooks/latest/userguide/automation-aws-enable-cloudfront-failover.html",
+        "parameter": "AutomationAssumeRole",
+        "sentence": "The Amazon Resource Name (ARN) of the AWS Identity and Access Management (IAM) role that allows Systems Manager Automation to perform the actions on your behalf."
+      },
+      {
+        "runbook": "AWSConfigRemediation-EnableCloudFrontViewerPolicyHTTPS",
+        "page": "https://docs.aws.amazon.com/systems-manager-automation-runbooks/latest/userguide/automation-aws-enable-cloudfront-viewer-policy.html",
+        "parameter": "AutomationAssumeRole",
+        "sentence": "The Amazon Resource Name (ARN) of the AWS Identity and Access Management (IAM) role that allows Systems Manager Automation to perform the actions on your behalf."
+      },
+      {
+        "runbook": "AWSConfigRemediation-EnableCloudTrailEncryptionWithKMS",
+        "page": "https://docs.aws.amazon.com/systems-manager-automation-runbooks/latest/userguide/automation-aws-ctrail-kms.html",
+        "parameter": "AutomationAssumeRole",
+        "sentence": "The Amazon Resource Name (ARN) of the AWS Identity and Access Management (IAM) role that allows Systems Manager Automation to perform the actions on your behalf."
+      },
+      {
+        "runbook": "AWSConfigRemediation-EnableCloudTrailLogFileValidation",
+        "page": "https://docs.aws.amazon.com/systems-manager-automation-runbooks/latest/userguide/automation-aws-enable-ctrail-log-validation.html",
+        "parameter": "AutomationAssumeRole",
+        "sentence": "The Amazon Resource Name (ARN) of the AWS Identity and Access Management (IAM) role that allows Systems Manager Automation to perform the actions on your behalf."
+      },
+      {
+        "runbook": "AWSConfigRemediation-EnableCopyTagsToSnapshotOnRDSCluster",
+        "page": "https://docs.aws.amazon.com/systems-manager-automation-runbooks/latest/userguide/automation-aws-enable-tags-snapshot-rds-cluster.html",
+        "parameter": "AutomationAssumeRole",
+        "sentence": "The Amazon Resource Name (ARN) of the AWS Identity and Access Management (IAM) role that allows Systems Manager Automation to perform the actions on your behalf."
+      },
+      {
+        "runbook": "AWSConfigRemediation-EnableCopyTagsToSnapshotOnRDSDBInstance",
+        "page": "https://docs.aws.amazon.com/systems-manager-automation-runbooks/latest/userguide/automation-aws-enable-tags-snapshot-rds-instance.html",
+        "parameter": "AutomationAssumeRole",
+        "sentence": "The Amazon Resource Name (ARN) of the AWS Identity and Access Management (IAM) role that allows Systems Manager Automation to perform the actions on your behalf."
+      },
+      {
+        "runbook": "AWSConfigRemediation-EnableELBDeletionProtection",
+        "page": "https://docs.aws.amazon.com/systems-manager-automation-runbooks/latest/userguide/automation-aws-enable-elb-protection.html",
+        "parameter": "AutomationAssumeRole",
+        "sentence": "The Amazon Resource Name (ARN) of the AWS Identity and Access Management (IAM) role that allows Systems Manager Automation to perform the actions on your behalf."
+      },
+      {
+        "runbook": "AWSConfigRemediation-EnableEbsEncryptionByDefault",
+        "page": "https://docs.aws.amazon.com/systems-manager-automation-runbooks/latest/userguide/automation-aws-enable-ebs-encryption.html",
+        "parameter": "AutomationAssumeRole",
+        "sentence": "The Amazon Resource Name (ARN) of the AWS Identity and Access Management (IAM) role that allows Systems Manager Automation to perform the actions on your behalf."
+      },
+      {
+        "runbook": "AWSConfigRemediation-EnableElasticBeanstalkEnvironmentLogStreaming",
+        "page": "https://docs.aws.amazon.com/systems-manager-automation-runbooks/latest/userguide/automation-aws-enable-eb-logging.html",
+        "parameter": "AutomationAssumeRole",
+        "sentence": "The Amazon Resource Name (ARN) of the AWS Identity and Access Management (IAM) role that allows Systems Manager Automation to perform the actions on your behalf."
+      },
+      {
+        "runbook": "AWSConfigRemediation-EnableEncryptionOnDynamoDbTable",
+        "page": "https://docs.aws.amazon.com/systems-manager-automation-runbooks/latest/userguide/automation-aws-enable-ddb-encrypt.html",
+        "parameter": "AutomationAssumeRole",
+        "sentence": "The Amazon Resource Name (ARN) of the AWS Identity and Access Management (IAM) role that allows Systems Manager Automation to perform the actions on your behalf."
+      },
+      {
+        "runbook": "AWSConfigRemediation-EnableEnhancedMonitoringOnRDSInstance",
+        "page": "https://docs.aws.amazon.com/systems-manager-automation-runbooks/latest/userguide/automation-aws-enable-rds-monitoring.html",
+        "parameter": "AutomationAssumeRole",
+        "sentence": "The Amazon Resource Name (ARN) of the AWS Identity and Access Management (IAM) role that allows Systems Manager Automation to perform the actions on your behalf."
+      },
+      {
+        "runbook": "AWSConfigRemediation-EnableKeyRotation",
+        "page": "https://docs.aws.amazon.com/systems-manager-automation-runbooks/latest/userguide/automation-aws-enable-key-rotation.html",
+        "parameter": "AutomationAssumeRole",
+        "sentence": "The Amazon Resource Name (ARN) of the AWS Identity and Access Management (IAM) role that allows Systems Manager Automation to perform the actions on your behalf."
+      },
+      {
+        "runbook": "AWSConfigRemediation-EnableLoggingForALBAndCLB",
+        "page": "https://docs.aws.amazon.com/systems-manager-automation-runbooks/latest/userguide/automation-aws-enable-logging-alb-clb.html",
+        "parameter": "AutomationAssumeRole",
+        "sentence": "The Amazon Resource Name (ARN) of the AWS Identity and Access Management (IAM) role that allows Systems Manager Automation to perform the actions on your behalf."
+      },
+      {
+        "runbook": "AWSConfigRemediation-EnableMinorVersionUpgradeOnRDSDBInstance",
+        "page": "https://docs.aws.amazon.com/systems-manager-automation-runbooks/latest/userguide/automation-aws-enable-rds-minor-version.html",
+        "parameter": "AutomationAssumeRole",
+        "sentence": "The Amazon Resource Name (ARN) of the AWS Identity and Access Management (IAM) role that allows Systems Manager Automation to perform the actions on your behalf."
+      },
+      {
+        "runbook": "AWSConfigRemediation-EnableMultiAZOnRDSInstance",
+        "page": "https://docs.aws.amazon.com/systems-manager-automation-runbooks/latest/userguide/automation-aws-multi-az-rds.html",
+        "parameter": "AutomationAssumeRole",
+        "sentence": "The Amazon Resource Name (ARN) of the AWS Identity and Access Management (IAM) role that allows Systems Manager Automation to perform the actions on your behalf."
+      },
+      {
+        "runbook": "AWSConfigRemediation-EnableNLBCrossZoneLoadBalancing",
+        "page": "https://docs.aws.amazon.com/systems-manager-automation-runbooks/latest/userguide/automation-aws-enable-nlb-crosszone.html",
+        "parameter": "AutomationAssumeRole",
+        "sentence": "The Amazon Resource Name (ARN) of the AWS Identity and Access Management (IAM) role that allows Systems Manager Automation to perform the actions on your behalf."
+      },
+      {
+        "runbook": "AWSConfigRemediation-EnablePITRForDynamoDbTable",
+        "page": "https://docs.aws.amazon.com/systems-manager-automation-runbooks/latest/userguide/automation-aws-enable-pitr-ddb.html",
+        "parameter": "AutomationAssumeRole",
+        "sentence": "The Amazon Resource Name (ARN) of the AWS Identity and Access Management (IAM) role that allows Systems Manager Automation to perform the actions on your behalf."
+      },
+      {
+        "runbook": "AWSConfigRemediation-EnablePerformanceInsightsOnRDSInstance",
+        "page": "https://docs.aws.amazon.com/systems-manager-automation-runbooks/latest/userguide/automation-aws-enable-performance-insights-rds.html",
+        "parameter": "AutomationAssumeRole",
+        "sentence": "The Amazon Resource Name (ARN) of the AWS Identity and Access Management (IAM) role that allows Systems Manager Automation to perform the actions on your behalf."
+      },
+      {
+        "runbook": "AWSConfigRemediation-EnableRDSClusterDeletionProtection",
+        "page": "https://docs.aws.amazon.com/systems-manager-automation-runbooks/latest/userguide/automation-aws-enable-rds-cluster-deletion-protection.html",
+        "parameter": "AutomationAssumeRole",
+        "sentence": "The Amazon Resource Name (ARN) of the AWS Identity and Access Management (IAM) role that allows Systems Manager Automation to perform the actions on your behalf."
+      },
+      {
+        "runbook": "AWSConfigRemediation-EnableRDSInstanceBackup",
+        "page": "https://docs.aws.amazon.com/systems-manager-automation-runbooks/latest/userguide/automation-aws-enable-rds-instance-backup.html",
+        "parameter": "AutomationAssumeRole",
+        "sentence": "The Amazon Resource Name (ARN) of the AWS Identity and Access Management (IAM) role that allows Systems Manager Automation to perform the actions on your behalf."
+      },
+      {
+        "runbook": "AWSConfigRemediation-EnableRDSInstanceDeletionProtection",
+        "page": "https://docs.aws.amazon.com/systems-manager-automation-runbooks/latest/userguide/automation-aws-enable-rds-instance-deletion-protection.html",
+        "parameter": "AutomationAssumeRole",
+        "sentence": "The Amazon Resource Name (ARN) of the AWS Identity and Access Management (IAM) role that allows Systems Manager Automation to perform the actions on your behalf."
+      },
+      {
+        "runbook": "AWSConfigRemediation-EnableRedshiftClusterAuditLogging",
+        "page": "https://docs.aws.amazon.com/systems-manager-automation-runbooks/latest/userguide/automation-aws-enable-redshift-audit.html",
+        "parameter": "AutomationAssumeRole",
+        "sentence": "The Amazon Resource Name (ARN) of the AWS Identity and Access Management (IAM) role that allows Systems Manager Automation to perform the actions on your behalf."
+      },
+      {
+        "runbook": "AWSConfigRemediation-EnableRedshiftClusterAutomatedSnapshot",
+        "page": "https://docs.aws.amazon.com/systems-manager-automation-runbooks/latest/userguide/automation-aws-enable-redshift-snapshot.html",
+        "parameter": "AutomationAssumeRole",
+        "sentence": "The Amazon Resource Name (ARN) of the AWS Identity and Access Management (IAM) role that allows Systems Manager Automation to perform the actions on your behalf."
+      },
+      {
+        "runbook": "AWSConfigRemediation-EnableRedshiftClusterEncryption",
+        "page": "https://docs.aws.amazon.com/systems-manager-automation-runbooks/latest/userguide/automation-aws-enable-redshift-encrypt.html",
+        "parameter": "AutomationAssumeRole",
+        "sentence": "The Amazon Resource Name (ARN) of the AWS Identity and Access Management (IAM) role that allows Systems Manager Automation to perform the actions on your behalf."
+      },
+      {
+        "runbook": "AWSConfigRemediation-EnableRedshiftClusterEnhancedVPCRouting",
+        "page": "https://docs.aws.amazon.com/systems-manager-automation-runbooks/latest/userguide/automation-aws-enable-redshift-enhanced-routing.html",
+        "parameter": "AutomationAssumeRole",
+        "sentence": "The Amazon Resource Name (ARN) of the AWS Identity and Access Management (IAM) role that allows Systems Manager Automation to perform the actions on your behalf."
+      },
+      {
+        "runbook": "AWSConfigRemediation-EnableSecurityHub",
+        "page": "https://docs.aws.amazon.com/systems-manager-automation-runbooks/latest/userguide/automation-aws-enable-security-hub.html",
+        "parameter": "AutomationAssumeRole",
+        "sentence": "The Amazon Resource Name (ARN) of the AWS Identity and Access Management (IAM) role that allows Systems Manager Automation to perform the actions on your behalf."
+      },
+      {
+        "runbook": "AWSConfigRemediation-EnableVPCFlowLogsToCloudWatch",
+        "page": "https://docs.aws.amazon.com/systems-manager-automation-runbooks/latest/userguide/automation-aws-enable-flow-logs-cw.html",
+        "parameter": "AutomationAssumeRole",
+        "sentence": "The Amazon Resource Name (ARN) of the AWS Identity and Access Management (IAM) role that allows Systems Manager Automation to perform the actions on your behalf."
+      },
+      {
+        "runbook": "AWSConfigRemediation-EnableVPCFlowLogsToS3Bucket",
+        "page": "https://docs.aws.amazon.com/systems-manager-automation-runbooks/latest/userguide/automation-aws-enable-flow-logs-s3.html",
+        "parameter": "AutomationAssumeRole",
+        "sentence": "The Amazon Resource Name (ARN) of the AWS Identity and Access Management (IAM) role that allows Systems Manager Automation to perform the actions on your behalf."
+      },
+      {
+        "runbook": "AWSConfigRemediation-EnableWAFClassicLogging",
+        "page": "https://docs.aws.amazon.com/systems-manager-automation-runbooks/latest/userguide/automation-aws-enable-waf-logging.html",
+        "parameter": "AutomationAssumeRole",
+        "sentence": "The Amazon Resource Name (ARN) of the AWS Identity and Access Management (IAM) role that allows Systems Manager Automation to perform the actions on your behalf."
+      },
+      {
+        "runbook": "AWSConfigRemediation-EnableWAFClassicRegionalLogging",
+        "page": "https://docs.aws.amazon.com/systems-manager-automation-runbooks/latest/userguide/automation-aws-enable-waf-reg-logging.html",
+        "parameter": "AutomationAssumeRole",
+        "sentence": "The Amazon Resource Name (ARN) of the AWS Identity and Access Management (IAM) role that allows Systems Manager Automation to perform the actions on your behalf."
+      },
+      {
+        "runbook": "AWSConfigRemediation-EnableWAFV2Logging",
+        "page": "https://docs.aws.amazon.com/systems-manager-automation-runbooks/latest/userguide/automation-aws-enable-wafv2-logging.html",
+        "parameter": "AutomationAssumeRole",
+        "sentence": "The Amazon Resource Name (ARN) of the AWS Identity and Access Management (IAM) role that allows Systems Manager Automation to perform the actions on your behalf."
+      },
+      {
+        "runbook": "AWSConfigRemediation-EncryptLambdaEnvironmentVariablesWithCMK",
+        "page": "https://docs.aws.amazon.com/systems-manager-automation-runbooks/latest/userguide/automation-aws-encrypt-lambda-variables.html",
+        "parameter": "AutomationAssumeRole",
+        "sentence": "The Amazon Resource Name (ARN) of the AWS Identity and Access Management (IAM) role that allows Systems Manager Automation to perform the actions on your behalf."
+      },
+      {
+        "runbook": "AWSConfigRemediation-EncryptSNSTopic",
+        "page": "https://docs.aws.amazon.com/systems-manager-automation-runbooks/latest/userguide/automation-aws-encrypt-sns-topic.html",
+        "parameter": "AutomationAssumeRole",
+        "sentence": "The Amazon Resource Name (ARN) of the AWS Identity and Access Management (IAM) role that allows Systems Manager Automation to perform the actions on your behalf."
+      },
+      {
+        "runbook": "AWSConfigRemediation-EnforceEC2InstanceIMDSv2",
+        "page": "https://docs.aws.amazon.com/systems-manager-automation-runbooks/latest/userguide/automation-aws-enforce-ec2-imdsv2.html",
+        "parameter": "AutomationAssumeRole",
+        "sentence": "The Amazon Resource Name (ARN) of the AWS Identity and Access Management (IAM) role that allows Systems Manager Automation to perform the actions on your behalf."
+      },
+      {
+        "runbook": "AWSConfigRemediation-EnforceHTTPSOnOpenSearchDomain",
+        "page": "https://docs.aws.amazon.com/systems-manager-automation-runbooks/latest/userguide/automation-aws-enforce-https-opensearch.html",
+        "parameter": "AutomationAssumeRole",
+        "sentence": "The Amazon Resource Name (ARN) of the AWS Identity and Access Management (IAM) role that allows Systems Manager Automation to perform the actions on your behalf."
+      },
+      {
+        "runbook": "AWSConfigRemediation-EnforceSSLOnlyConnectionsToRedshiftCluster",
+        "page": "https://docs.aws.amazon.com/systems-manager-automation-runbooks/latest/userguide/automation-aws-enforce-redshift-ssl-only.html",
+        "parameter": "AutomationAssumeRole",
+        "sentence": "The Amazon Resource Name (ARN) of the AWS Identity and Access Management (IAM) role that allows Systems Manager Automation to perform the actions on your behalf."
+      },
+      {
+        "runbook": "AWSConfigRemediation-ModifyEBSVolumeType",
+        "page": "https://docs.aws.amazon.com/systems-manager-automation-runbooks/latest/userguide/automation-aws-modify-ebs-type.html",
+        "parameter": "AutomationAssumeRole",
+        "sentence": "The Amazon Resource Name (ARN) of the AWS Identity and Access Management (IAM) role that allows Systems Manager Automation to perform the actions on your behalf."
+      },
+      {
+        "runbook": "AWSConfigRemediation-ModifyRDSInstancePortNumber",
+        "page": "https://docs.aws.amazon.com/systems-manager-automation-runbooks/latest/userguide/automation-aws-modify-rds-port.html",
+        "parameter": "AutomationAssumeRole",
+        "sentence": "The Amazon Resource Name (ARN) of the AWS Identity and Access Management (IAM) role that allows Systems Manager Automation to perform the actions on your behalf."
+      },
+      {
+        "runbook": "AWSConfigRemediation-ModifyRedshiftClusterMaintenanceSettings",
+        "page": "https://docs.aws.amazon.com/systems-manager-automation-runbooks/latest/userguide/automation-aws-modify-redshift-maintenance.html",
+        "parameter": "AutomationAssumeRole",
+        "sentence": "The Amazon Resource Name (ARN) of the AWS Identity and Access Management (IAM) role that allows Systems Manager Automation to perform the actions on your behalf."
+      },
+      {
+        "runbook": "AWSConfigRemediation-ModifyRedshiftClusterNodeType",
+        "page": "https://docs.aws.amazon.com/systems-manager-automation-runbooks/latest/userguide/automation-aws-modify-redshift-cluster-node.html",
+        "parameter": "AutomationAssumeRole",
+        "sentence": "The Amazon Resource Name (ARN) of the AWS Identity and Access Management (IAM) role that allows Systems Manager Automation to perform the actions on your behalf."
+      },
+      {
+        "runbook": "AWSConfigRemediation-MoveLambdaToVPC",
+        "page": "https://docs.aws.amazon.com/systems-manager-automation-runbooks/latest/userguide/automation-aws-lambda-to-vpc.html",
+        "parameter": "AutomationAssumeRole",
+        "sentence": "The Amazon Resource Name (ARN) of the AWS Identity and Access Management (IAM) role that allows Systems Manager Automation to perform the actions on your behalf."
+      },
+      {
+        "runbook": "AWSConfigRemediation-RemovePrincipalStarFromS3BucketPolicy",
+        "page": "https://docs.aws.amazon.com/systems-manager-automation-runbooks/latest/userguide/automation-aws-remove-s3-wildcard.html",
+        "parameter": "AutomationAssumeRole",
+        "sentence": "The Amazon Resource Name (ARN) of the AWS Identity and Access Management (IAM) role that allows Systems Manager Automation to perform the actions on your behalf."
+      },
+      {
+        "runbook": "AWSConfigRemediation-RemoveUnrestrictedSourceIngressRules",
+        "page": "https://docs.aws.amazon.com/systems-manager-automation-runbooks/latest/userguide/automation-aws-remove-unrestricted-source-ingress.html",
+        "parameter": "AutomationAssumeRole",
+        "sentence": "The Amazon Resource Name (ARN) of the AWS Identity and Access Management (IAM) role that allows Systems Manager Automation to perform the actions on your behalf."
+      },
+      {
+        "runbook": "AWSConfigRemediation-RemoveUserPolicies",
+        "page": "https://docs.aws.amazon.com/systems-manager-automation-runbooks/latest/userguide/automation-aws-remove-user-policies.html",
+        "parameter": "AutomationAssumeRole",
+        "sentence": "The Amazon Resource Name (ARN) of the AWS Identity and Access Management (IAM) role that allows Systems Manager Automation to perform the actions on your behalf."
+      },
+      {
+        "runbook": "AWSConfigRemediation-RemoveVPCDefaultSecurityGroupRules",
+        "page": "https://docs.aws.amazon.com/systems-manager-automation-runbooks/latest/userguide/automation-aws-remove-default-secg-rules.html",
+        "parameter": "AutomationAssumeRole",
+        "sentence": "The Amazon Resource Name (ARN) of the AWS Identity and Access Management (IAM) role that allows Systems Manager Automation to perform the actions on your behalf."
+      },
+      {
+        "runbook": "AWSConfigRemediation-ReplaceIAMInlinePolicy",
+        "page": "https://docs.aws.amazon.com/systems-manager-automation-runbooks/latest/userguide/automation-aws-replace-iam-policy.html",
+        "parameter": "AutomationAssumeRole",
+        "sentence": "The Amazon Resource Name (ARN) of the AWS Identity and Access Management (IAM) role that allows Systems Manager Automation to perform the actions on your behalf."
+      },
+      {
+        "runbook": "AWSConfigRemediation-RestrictBucketSSLRequestsOnly",
+        "page": "https://docs.aws.amazon.com/systems-manager-automation-runbooks/latest/userguide/automation-aws-s3-deny-http.html",
+        "parameter": "AutomationAssumeRole",
+        "sentence": "The Amazon Resource Name (ARN) of the AWS Identity and Access Management (IAM) role that allows Systems Manager Automation to perform the actions on your behalf."
+      },
+      {
+        "runbook": "AWSConfigRemediation-RevokeUnusedIAMUserCredentials",
+        "page": "https://docs.aws.amazon.com/systems-manager-automation-runbooks/latest/userguide/automation-aws-revoke-iam-user.html",
+        "parameter": "AutomationAssumeRole",
+        "sentence": "The Amazon Resource Name (ARN) of the AWS Identity and Access Management (IAM) role that allows Systems Manager Automation to perform the actions on your behalf."
+      },
+      {
+        "runbook": "AWSConfigRemediation-RotateSecret",
+        "page": "https://docs.aws.amazon.com/systems-manager-automation-runbooks/latest/userguide/automation-aws-rotate-secret.html",
+        "parameter": "AutomationAssumeRole",
+        "sentence": "The Amazon Resource Name (ARN) of the AWS Identity and Access Management (IAM) role that allows Systems Manager Automation to perform the actions on your behalf."
+      },
+      {
+        "runbook": "AWSConfigRemediation-SetIAMPasswordPolicy",
+        "page": "https://docs.aws.amazon.com/systems-manager-automation-runbooks/latest/userguide/automation-aws-set-iam-policy.html",
+        "parameter": "AutomationAssumeRole",
+        "sentence": "The Amazon Resource Name (ARN) of the AWS Identity and Access Management (IAM) role that allows Systems Manager Automation to perform the actions on your behalf."
+      },
+      {
+        "runbook": "AWSConfigRemediation-UpdateAPIGatewayMethodCaching",
+        "page": "https://docs.aws.amazon.com/systems-manager-automation-runbooks/latest/userguide/automation-aws-update-api-gateway.html",
+        "parameter": "AutomationAssumeRole",
+        "sentence": "The Amazon Resource Name (ARN) of the AWS Identity and Access Management (IAM) role that allows Systems Manager Automation to perform the actions on your behalf."
+      },
+      {
+        "runbook": "AWSConfigRemediation-UpdateOpenSearchDomainSecurityGroups",
+        "page": "https://docs.aws.amazon.com/systems-manager-automation-runbooks/latest/userguide/automation-aws-update-opensearch-security-group.html",
+        "parameter": "AutomationAssumeRole",
+        "sentence": "The Amazon Resource Name (ARN) of the AWS Identity and Access Management (IAM) role that allows Systems Manager Automation to perform the actions on your behalf."
+      },
+      {
+        "runbook": "AWSConfigRemediation-UpdateXRayKMSKey",
+        "page": "https://docs.aws.amazon.com/systems-manager-automation-runbooks/latest/userguide/automation-aws-update-xray-key.html",
+        "parameter": "AutomationAssumeRole",
+        "sentence": "The Amazon Resource Name (ARN) of the AWS Identity and Access Management (IAM) role that allows Systems Manager Automation to perform the actions on your behalf."
+      },
+      {
+        "runbook": "AWSPremiumSupport-ChangeInstanceTypeIntelToAMD",
+        "page": "https://docs.aws.amazon.com/systems-manager-automation-runbooks/latest/userguide/automation-aws-changeinstancetypeinteltoamd.html",
+        "parameter": "AutomationAssumeRole",
+        "sentence": "The Amazon Resource Name (ARN) of the AWS Identity and Access Management (IAM) role that allows Systems Manager Automation to perform the actions on your behalf."
+      },
+      {
+        "runbook": "AWSPremiumSupport-CollectAWSGlueMetadata",
+        "page": "https://docs.aws.amazon.com/systems-manager-automation-runbooks/latest/userguide/automation-awspremiumsupport-collectawsgluemetadata.html",
+        "parameter": "AutomationAssumeRole",
+        "sentence": "The ARN of the role that allows the Automation runbook to perform the actions on your behalf."
+      },
+      {
+        "runbook": "AWSPremiumSupport-DDoSResiliencyAssessment",
+        "page": "https://docs.aws.amazon.com/systems-manager-automation-runbooks/latest/userguide/automation-aws-ddosresiliencyassessment.html",
+        "parameter": "AutomationAssumeRole",
+        "sentence": "The Amazon Resource Name (ARN) of the AWS Identity and Access Management (IAM) role that allows Systems Manager Automation to perform the actions on your behalf."
+      },
+      {
+        "runbook": "AWSPremiumSupport-DiagnoseDiskUsageOnLinux",
+        "page": "https://docs.aws.amazon.com/systems-manager-automation-runbooks/latest/userguide/automation-awspremiumsupport-diagnosediskusageonlinux.html",
+        "parameter": "AutomationAssumeRole",
+        "sentence": "The Amazon Resource Name (ARN) of the IAM role that allows Systems Manager Automation to perform the actions on your behalf."
+      },
+      {
+        "runbook": "AWSPremiumSupport-DiagnoseDiskUsageOnWindows",
+        "page": "https://docs.aws.amazon.com/systems-manager-automation-runbooks/latest/userguide/automation-awspremiumsupport-diagnosediskusageonwindows.html",
+        "parameter": "AutomationAssumeRole",
+        "sentence": "The Amazon Resource Name (ARN) of the AWS Identity and Access Management (IAM) role that allows Systems Manager Automation to perform the actions on your behalf."
+      },
+      {
+        "runbook": "AWSPremiumSupport-ExtendVolumesOnLinux",
+        "page": "https://docs.aws.amazon.com/systems-manager-automation-runbooks/latest/userguide/automation-awspremiumsupport-extendvolumesonlinux.html",
+        "parameter": "AutomationAssumeRole",
+        "sentence": "The Amazon Resource Name (ARN) of the AWS Identity and Access Management (IAM) role that allows Systems Manager Automation to perform the actions on your behalf."
+      },
+      {
+        "runbook": "AWSPremiumSupport-ExtendVolumesOnWindows",
+        "page": "https://docs.aws.amazon.com/systems-manager-automation-runbooks/latest/userguide/automation-awspremiumsupport-extendvolumesonwindows.html",
+        "parameter": "AutomationAssumeRole",
+        "sentence": "The Amazon Resource Name (ARN) of the IAM role that allows Systems Manager Automation to perform the actions on your behalf."
+      },
+      {
+        "runbook": "AWSPremiumSupport-OnboardWorkloadToIDR",
+        "page": "https://docs.aws.amazon.com/systems-manager-automation-runbooks/latest/userguide/automation-awspremisumsupport-onboardworkloadtoidr.html",
+        "parameter": "AutomationAssumeRole",
+        "sentence": "The Amazon Resource Name (ARN) of the AWS Identity and Access Management (IAM) role that allows Systems Manager Automation to perform the actions on your behalf."
+      },
+      {
+        "runbook": "AWSPremiumSupport-PostgreSQLWorkloadReview",
+        "page": "https://docs.aws.amazon.com/systems-manager-automation-runbooks/latest/userguide/automation-aws-postgresqlworkloadreview.html",
+        "parameter": "AutomationAssumeRole",
+        "sentence": "The Amazon Resource Name (ARN) of the AWS Identity and Access Management (IAM) role that allows Systems Manager Automation to perform the actions on your behalf."
+      },
+      {
+        "runbook": "AWSPremiumSupport-ResizeNitroInstance",
+        "page": "https://docs.aws.amazon.com/systems-manager-automation-runbooks/latest/userguide/automation-aws-resizenitroinstance.html",
+        "parameter": "AutomationAssumeRole",
+        "sentence": "The Amazon Resource Name (ARN) of the AWS Identity and Access Management (IAM) role that allows Systems Manager Automation to perform the actions on your behalf."
+      },
+      {
+        "runbook": "AWSPremiumSupport-TroubleshootEC2DiskUsage",
+        "page": "https://docs.aws.amazon.com/systems-manager-automation-runbooks/latest/userguide/automation-awspremiumsupport-troubleshootEC2diskusage.html",
+        "parameter": "AutomationAssumeRole",
+        "sentence": "The Amazon Resource Name (ARN) of the AWS Identity and Access Management (IAM) role that allows Systems Manager Automation to perform the actions on your behalf."
+      },
+      {
+        "runbook": "AWSPremiumSupport-TroubleshootEKSCluster",
+        "page": "https://docs.aws.amazon.com/systems-manager-automation-runbooks/latest/userguide/automation-awspremiumsupport-troubleshootekscluster.html",
+        "parameter": "AutomationAssumeRole",
+        "sentence": "The Amazon Resource Name (ARN) of the AWS Identity and Access Management (IAM) role that allows Systems Manager Automation to perform the actions on your behalf."
+      },
+      {
+        "runbook": "AWSSupport-ActivateWindowsWithAmazonLicense",
+        "page": "https://docs.aws.amazon.com/systems-manager-automation-runbooks/latest/userguide/automation-awssupport-activatewindowswithamazonlicense.html",
+        "parameter": "AutomationAssumeRole",
+        "sentence": "The Amazon Resource Name (ARN) of the AWS Identity and Access Management (IAM) role that allows Systems Manager Automation to perform the actions on your behalf."
+      },
+      {
+        "runbook": "AWSSupport-AnalyzeAWSEndpointReachabilityFromEC2",
+        "page": "https://docs.aws.amazon.com/systems-manager-automation-runbooks/latest/userguide/automation-awssupport-analyzeawsendpointreachabilityfromec2.html",
+        "parameter": "AutomationAssumeRole",
+        "sentence": "The Amazon Resource Name (ARN) of the AWS Identity and Access Management (IAM) role that allows Systems Manager Automation to perform the actions on your behalf."
+      },
+      {
+        "runbook": "AWSSupport-AnalyzeEBSResourceUsage",
+        "page": "https://docs.aws.amazon.com/systems-manager-automation-runbooks/latest/userguide/automation-aws-analyze-ebs-resource-usage.html",
+        "parameter": "AutomationAssumeRole",
+        "sentence": "The Amazon Resource Name (ARN) of the AWS Identity and Access Management (IAM) role that allows Systems Manager Automation to perform the actions on your behalf."
+      },
+      {
+        "runbook": "AWSSupport-AnalyzeEMRLogs",
+        "page": "https://docs.aws.amazon.com/systems-manager-automation-runbooks/latest/userguide/automation-awssupport-analyzeemrlogs.html",
+        "parameter": "AutomationAssumeRole",
+        "sentence": "The Amazon Resource Name (ARN) of the AWS Identity and Access Management (IAM) role that allows Systems Manager Automation to perform the actions on your behalf."
+      },
+      {
+        "runbook": "AWSSupport-AnalyzeSESMessageSendingStatus",
+        "page": "https://docs.aws.amazon.com/systems-manager-automation-runbooks/latest/userguide/awssupport-analyze-ses-message-sending-status.html",
+        "parameter": "AutomationAssumeRole",
+        "sentence": "The Amazon Resource Name (ARN) of the AWS AWS Identity and Access Management (IAM) role that allows Systems Manager Automation to perform the actions on your behalf."
+      },
+      {
+        "runbook": "AWSSupport-AssociatePhoneNumbersToConnectContactFlows",
+        "page": "https://docs.aws.amazon.com/systems-manager-automation-runbooks/latest/userguide/automation-associate-phone-numbers-to-connect-contact-flows.html",
+        "parameter": "AutomationAssumeRole",
+        "sentence": "The Amazon Resource Name (ARN) of the AWS AWS Identity and Access Management (IAM) role that allows Systems Manager Automation to perform the actions on your behalf."
+      },
+      {
+        "runbook": "AWSSupport-CalculateEBSPerformanceMetrics",
+        "page": "https://docs.aws.amazon.com/systems-manager-automation-runbooks/latest/userguide/automation-calculate-ebs-performance-metrics.html",
+        "parameter": "AutomationAssumeRole",
+        "sentence": "The Amazon Resource Name (ARN) of the AWS AWS Identity and Access Management (IAM) role that allows Systems Manager Automation to perform the actions on your behalf."
+      },
+      {
+        "runbook": "AWSSupport-CheckAndMountEFS",
+        "page": "https://docs.aws.amazon.com/systems-manager-automation-runbooks/latest/userguide/automation-awssupport-check-and-mount-efs.html",
+        "parameter": "AutomationAssumeRole",
+        "sentence": "The Amazon Resource Name (ARN) of the AWS Identity and Access Management (IAM) role that allows Systems Manager Automation to perform the actions on your behalf."
+      },
+      {
+        "runbook": "AWSSupport-CheckXenToNitroMigrationRequirements",
+        "page": "https://docs.aws.amazon.com/systems-manager-automation-runbooks/latest/userguide/automation-awssupport-checkxentonitromigrationrequirements.html",
+        "parameter": "AutomationAssumeRole",
+        "sentence": "The Amazon Resource Name (ARN) of the AWS Identity and Access Management (IAM) role that allows Systems Manager Automation to perform the actions on your behalf."
+      },
+      {
+        "runbook": "AWSSupport-CleanupRDSParameterGroups",
+        "page": "https://docs.aws.amazon.com/systems-manager-automation-runbooks/latest/userguide/automation-aws-cleanuprdsparametergroups.html",
+        "parameter": "AutomationAssumeRole",
+        "sentence": "The Amazon Resource Name (ARN) of the AWS Identity and Access Management (IAM) role that allows Systems Manager Automation to perform the actions on your behalf."
+      },
+      {
+        "runbook": "AWSSupport-CloneXenEC2InstanceAndMigrateToNitro",
+        "page": "https://docs.aws.amazon.com/systems-manager-automation-runbooks/latest/userguide/automation-awssupport-clonexenec2instanceandmigratetonitro.html",
+        "parameter": "AutomationAssumeRole",
+        "sentence": "The ARN of the AWS Identity and Access Management (IAM) role that allows Systems Manager Automation to perform the actions on your behalf."
+      },
+      {
+        "runbook": "AWSSupport-CollectAmazonConnectContactFlowLog",
+        "page": "https://docs.aws.amazon.com/systems-manager-automation-runbooks/latest/userguide/automation-collect-amazon-connect-contact-flow-log.html",
+        "parameter": "AutomationAssumeRole",
+        "sentence": "The Amazon Resource Name (ARN) of the AWS Identity and Access Management (IAM) role that allows Systems Manager Automation to perform the actions on your behalf."
+      },
+      {
+        "runbook": "AWSSupport-CollectECSInstanceLogs",
+        "page": "https://docs.aws.amazon.com/systems-manager-automation-runbooks/latest/userguide/automation-awssupport-collectecsinstancelogs.html",
+        "parameter": "AutomationAssumeRole",
+        "sentence": "The Amazon Resource Name (ARN) of the AWS Identity and Access Management (IAM) role that allows Systems Manager Automation to perform the actions on your behalf."
+      },
+      {
+        "runbook": "AWSSupport-CollectEKSInstanceLogs",
+        "page": "https://docs.aws.amazon.com/systems-manager-automation-runbooks/latest/userguide/automation-awssupport-collecteksinstancelogs.html",
+        "parameter": "AutomationAssumeRole",
+        "sentence": "The Amazon Resource Name (ARN) of the AWS Identity and Access Management (IAM) role that allows Systems Manager Automation to perform the actions on your behalf."
+      },
+      {
+        "runbook": "AWSSupport-CollectEKSLinuxNodeStatistics",
+        "page": "https://docs.aws.amazon.com/systems-manager-automation-runbooks/latest/userguide/automation-awssupport-collectekslinuxnodestatistics.html",
+        "parameter": "AutomationAssumeRole",
+        "sentence": "The Amazon Resource Name (ARN) of the IAM role that allows Systems Manager Automation to perform the actions on your behalf."
+      },
+      {
+        "runbook": "AWSSupport-CollectElasticBeanstalkLogs",
+        "page": "https://docs.aws.amazon.com/systems-manager-automation-runbooks/latest/userguide/automation-awssupport-collectbeanstalk-logs.html",
+        "parameter": "AutomationAssumeRole",
+        "sentence": "The Amazon Resource Name (ARN) of the AWS Identity and Access Management (IAM) role that allows Systems Manager Automation to perform the actions on your behalf."
+      },
+      {
+        "runbook": "AWSSupport-CollectSAPHANALogs",
+        "page": "https://docs.aws.amazon.com/systems-manager-automation-runbooks/latest/userguide/automation-awssupport-collectsaphanalogs.html",
+        "parameter": "AutomationAssumeRole",
+        "sentence": "The Amazon Resource Name (ARN) of the AWS Identity and Access Management (IAM) role that allows Systems Manager Automation to perform the actions on your behalf."
+      },
+      {
+        "runbook": "AWSSupport-ConfigureDNSQueryLogging",
+        "page": "https://docs.aws.amazon.com/systems-manager-automation-runbooks/latest/userguide/automation-aws-configure-dns-query-logging.html",
+        "parameter": "AutomationAssumeRole",
+        "sentence": "The Amazon Resource Name (ARN) of the AWS Identity and Access Management (IAM) role that allows Systems Manager Automation to perform the actions on your behalf."
+      },
+      {
+        "runbook": "AWSSupport-ConfigureEC2Metadata",
+        "page": "https://docs.aws.amazon.com/systems-manager-automation-runbooks/latest/userguide/automation-awssupport-configureec2metadata.html",
+        "parameter": "AutomationAssumeRole",
+        "sentence": "The Amazon Resource Name (ARN) of the AWS Identity and Access Management (IAM) role that allows Systems Manager Automation to perform the actions on your behalf."
+      },
+      {
+        "runbook": "AWSSupport-ConfigureS3ReplicationSameAndCrossAccount",
+        "page": "https://docs.aws.amazon.com/systems-manager-automation-runbooks/latest/userguide/automation-aws-configures3replicationsameandcrossaccount.html",
+        "parameter": "AutomationAssumeRole",
+        "sentence": "The Amazon Resource Name (ARN) of the AWS Identity and Access Management (IAM) role that allows Systems Manager Automation to perform the actions on your behalf."
+      },
+      {
+        "runbook": "AWSSupport-ConfigureTrafficMirroring",
+        "page": "https://docs.aws.amazon.com/systems-manager-automation-runbooks/latest/userguide/automation-aws-configuretrafficmirroring.html",
+        "parameter": "AutomationAssumeRole",
+        "sentence": "The Amazon Resource Name (ARN) of the AWS Identity and Access Management (IAM) role that allows Systems Manager Automation to perform the actions on your behalf."
+      },
+      {
+        "runbook": "AWSSupport-ConnectivityTroubleshooter",
+        "page": "https://docs.aws.amazon.com/systems-manager-automation-runbooks/latest/userguide/automation-awssupport-connectivitytroubleshooter.html",
+        "parameter": "AutomationAssumeRole",
+        "sentence": "The Amazon Resource Name (ARN) of the AWS Identity and Access Management (IAM) role that allows Systems Manager Automation to perform the actions on your behalf."
+      },
+      {
+        "runbook": "AWSSupport-ContainEC2Instance",
+        "page": "https://docs.aws.amazon.com/systems-manager-automation-runbooks/latest/userguide/automation-awssupport-containec2instance.html",
+        "parameter": "AutomationAssumeRole",
+        "sentence": "The Amazon Resource Name (ARN) of the AWS AWS Identity and Access Management (IAM) role that allows Systems Manager Automation to perform the actions on your behalf."
+      },
+      {
+        "runbook": "AWSSupport-ContainIAMPrincipal",
+        "page": "https://docs.aws.amazon.com/systems-manager-automation-runbooks/latest/userguide/awssupport-contain-iam-principal.html",
+        "parameter": "AutomationAssumeRole",
+        "sentence": "The Amazon Resource Name (ARN) of the AWS Identity and Access Management (IAM) role that allows Systems Manager Automation to perform the actions on your behalf."
+      },
+      {
+        "runbook": "AWSSupport-ContainS3Resource",
+        "page": "https://docs.aws.amazon.com/systems-manager-automation-runbooks/latest/userguide/automation-awssupport-contains3resource.html",
+        "parameter": "AutomationAssumeRole",
+        "sentence": "The Amazon Resource Name (ARN) of the IAM role that allows Systems Manager Automation to perform the actions on your behalf."
+      },
+      {
+        "runbook": "AWSSupport-CopyEC2Instance",
+        "page": "https://docs.aws.amazon.com/systems-manager-automation-runbooks/latest/userguide/automation-awssupport-copyec2instance.html",
+        "parameter": "AutomationAssumeRole",
+        "sentence": "The Amazon Resource Name (ARN) of the AWS Identity and Access Management (IAM) role that allows Systems Manager Automation to perform the actions on your behalf."
+      },
+      {
+        "runbook": "AWSSupport-DeploySESSendingLogsToCloudWatchLogs",
+        "page": "https://docs.aws.amazon.com/systems-manager-automation-runbooks/latest/userguide/automation-awssupport-deploysessendinglogstocloudwatchlogs.html",
+        "parameter": "AutomationAssumeRole",
+        "sentence": "The Amazon Resource Name (ARN) of the IAM role that allows Systems Manager Automation to perform the actions on your behalf."
+      },
+      {
+        "runbook": "AWSSupport-DiagnoseEMRLogsWithAthena",
+        "page": "https://docs.aws.amazon.com/systems-manager-automation-runbooks/latest/userguide/awssupport-diagnose-emr-logs-with-athena.html",
+        "parameter": "AutomationAssumeRole",
+        "sentence": "The Amazon Resource Name (ARN) of the AWS Identity and Access Management (IAM) role that allows Systems Manager Automation to perform the actions on your behalf."
+      },
+      {
+        "runbook": "AWSSupport-EmptyS3Bucket",
+        "page": "https://docs.aws.amazon.com/systems-manager-automation-runbooks/latest/userguide/automation-aws-empty-s3-bucket.html",
+        "parameter": "AutomationAssumeRole",
+        "sentence": "The Amazon Resource Name (ARN) of the AWS AWS Identity and Access Management (IAM) role that allows Systems Manager Automation to perform the actions on your behalf."
+      },
+      {
+        "runbook": "AWSSupport-EnableVPCFlowLogs",
+        "page": "https://docs.aws.amazon.com/systems-manager-automation-runbooks/latest/userguide/automation-aws-enable-vpc-flowlogs.html",
+        "parameter": "AutomationAssumeRole",
+        "sentence": "The Amazon Resource Name (ARN) of the AWS Identity and Access Management (IAM) role that allows Systems Manager Automation to perform the actions on your behalf."
+      },
+      {
+        "runbook": "AWSSupport-EnableWindowsEC2SerialConsole",
+        "page": "https://docs.aws.amazon.com/systems-manager-automation-runbooks/latest/userguide/automation-enable-windows-ec2-serial-console.html",
+        "parameter": "AutomationAssumeRole",
+        "sentence": "The Amazon Resource Name (ARN) of the IAM role that allows Systems Manager Automation to perform the actions on your behalf."
+      },
+      {
+        "runbook": "AWSSupport-ExecuteEC2Rescue",
+        "page": "https://docs.aws.amazon.com/systems-manager-automation-runbooks/latest/userguide/automation-awssupport-executeec2rescue.html",
+        "parameter": "AutomationAssumeRole",
+        "sentence": "The Amazon Resource Name (ARN) of the AWS Identity and Access Management (IAM) role that allows Systems Manager Automation to perform the actions on your behalf."
+      },
+      {
+        "runbook": "AWSSupport-GrantPermissionsToIAMUser",
+        "page": "https://docs.aws.amazon.com/systems-manager-automation-runbooks/latest/userguide/automation-awssupport-grantpermissionstoiamuser.html",
+        "parameter": "AutomationAssumeRole",
+        "sentence": "The Amazon Resource Name (ARN) of the AWS Identity and Access Management (IAM) role that allows Systems Manager Automation to perform the actions on your behalf."
+      },
+      {
+        "runbook": "AWSSupport-InstallEC2Rescue",
+        "page": "https://docs.aws.amazon.com/systems-manager-automation-runbooks/latest/userguide/automation-awssupport-installec2rescue.html",
+        "parameter": "AutomationAssumeRole",
+        "sentence": "The Amazon Resource Name (ARN) of the AWS Identity and Access Management (IAM) role that allows Systems Manager Automation to perform the actions on your behalf."
+      },
+      {
+        "runbook": "AWSSupport-ListEC2Resources",
+        "page": "https://docs.aws.amazon.com/systems-manager-automation-runbooks/latest/userguide/automation-awssupport-listec2resources.html",
+        "parameter": "AutomationAssumeRole",
+        "sentence": "The Amazon Resource Name (ARN) of the AWS Identity and Access Management (IAM) role that allows Systems Manager Automation to perform the actions on your behalf."
+      },
+      {
+        "runbook": "AWSSupport-ManageRDPSettings",
+        "page": "https://docs.aws.amazon.com/systems-manager-automation-runbooks/latest/userguide/automation-awssupport-managerdpsettings.html",
+        "parameter": "AutomationAssumeRole",
+        "sentence": "The Amazon Resource Name (ARN) of the AWS Identity and Access Management (IAM) role that allows Systems Manager Automation to perform the actions on your behalf."
+      },
+      {
+        "runbook": "AWSSupport-ManageWindowsService",
+        "page": "https://docs.aws.amazon.com/systems-manager-automation-runbooks/latest/userguide/automation-awssupport-managewindowsservice.html",
+        "parameter": "AutomationAssumeRole",
+        "sentence": "The Amazon Resource Name (ARN) of the AWS Identity and Access Management (IAM) role that allows Systems Manager Automation to perform the actions on your behalf."
+      },
+      {
+        "runbook": "AWSSupport-MigrateXenToNitroLinux",
+        "page": "https://docs.aws.amazon.com/systems-manager-automation-runbooks/latest/userguide/automation-awssupport-migrate-xen-to-nitro.html",
+        "parameter": "AutomationAssumeRole",
+        "sentence": "The Amazon Resource Name (ARN) of the AWS Identity and Access Management (IAM) role that allows Systems Manager Automation to perform the actions on your behalf."
+      },
+      {
+        "runbook": "AWSSupport-ModifyEBSSnapshotPermission",
+        "page": "https://docs.aws.amazon.com/systems-manager-automation-runbooks/latest/userguide/automation-awssupport-modifyebssnapshotpermission.html",
+        "parameter": "AutomationAssumeRole",
+        "sentence": "The Amazon Resource Name (ARN) of the AWS Identity and Access Management (IAM) role that allows Systems Manager Automation to perform the actions on your behalf."
+      },
+      {
+        "runbook": "AWSSupport-ModifyRDSSnapshotPermission",
+        "page": "https://docs.aws.amazon.com/systems-manager-automation-runbooks/latest/userguide/automation-awssupport-modifyrdssnapshotpermission.html",
+        "parameter": "AutomationAssumeRole",
+        "sentence": "The Amazon Resource Name (ARN) of the AWS Identity and Access Management (IAM) role that allows Systems Manager Automation to perform the actions on your behalf."
+      },
+      {
+        "runbook": "AWSSupport-RecoverWorkSpace",
+        "page": "https://docs.aws.amazon.com/systems-manager-automation-runbooks/latest/userguide/automation-awssupport-recover-workspace.html",
+        "parameter": "AutomationAssumeRole",
+        "sentence": "The Amazon Resource Name (ARN) of the AWS Identity and Access Management (IAM) role that allows Systems Manager Automation to perform the actions on your behalf."
+      },
+      {
+        "runbook": "AWSSupport-RecoverWorkSpaceWithApproval",
+        "page": "https://docs.aws.amazon.com/systems-manager-automation-runbooks/latest/userguide/automation-aws-recoverworkspacewithapproval.html",
+        "parameter": "AutomationAssumeRole",
+        "sentence": "The AWS IAM role ARN that allows Systems Manager Automation to perform the actions on your behalf."
+      },
+      {
+        "runbook": "AWSSupport-RemediateLambdaS3Event",
+        "page": "https://docs.aws.amazon.com/systems-manager-automation-runbooks/latest/userguide/automation-awssupport-remediatelambdas3event.html",
+        "parameter": "AutomationAssumeRole",
+        "sentence": "The Amazon Resource Name (ARN) of the AWS Identity and Access Management (IAM) role that allows Systems Manager Automation to perform the actions on your behalf."
+      },
+      {
+        "runbook": "AWSSupport-RequestSageMakerLimitIncrease",
+        "page": "https://docs.aws.amazon.com/systems-manager-automation-runbooks/latest/userguide/automation-awssupport-requestsagemakerlimitincrease.html",
+        "parameter": "AutomationAssumeRole",
+        "sentence": "The Amazon Resource Name (ARN) of the AWS Identity and Access Management (IAM) role that allows AWS Systems Manager (Systems Manager) Automation to perform the actions on your behalf."
+      },
+      {
+        "runbook": "AWSSupport-ResetAccess",
+        "page": "https://docs.aws.amazon.com/systems-manager-automation-runbooks/latest/userguide/automation-awssupport-resetaccess.html",
+        "parameter": "AutomationAssumeRole",
+        "sentence": "The Amazon Resource Name (ARN) of the AWS Identity and Access Management (IAM) role that allows Systems Manager Automation to perform the actions on your behalf."
+      },
+      {
+        "runbook": "AWSSupport-ResetLinuxUserPassword",
+        "page": "https://docs.aws.amazon.com/systems-manager-automation-runbooks/latest/userguide/automation-awssupport-resetlinuxuserpassword.html",
+        "parameter": "AutomationAssumeRole",
+        "sentence": "The Amazon Resource Name (ARN) of the AWS Identity and Access Management (IAM) role that allows Systems Manager Automation to perform the actions on your behalf."
+      },
+      {
+        "runbook": "AWSSupport-RestoreEC2InstanceFromSnapshot",
+        "page": "https://docs.aws.amazon.com/systems-manager-automation-runbooks/latest/userguide/automation-awssupport-restoreec2instancefromsnapshot.html",
+        "parameter": "AutomationAssumeRole",
+        "sentence": "The Amazon Resource Name (ARN) of the AWS Identity and Access Management (IAM) role that allows Systems Manager Automation to perform the actions on your behalf."
+      },
+      {
+        "runbook": "AWSSupport-SendLogBundleToS3Bucket",
+        "page": "https://docs.aws.amazon.com/systems-manager-automation-runbooks/latest/userguide/automation-awssupport-sendlogbundletos3bucket.html",
+        "parameter": "AutomationAssumeRole",
+        "sentence": "The Amazon Resource Name (ARN) of the AWS Identity and Access Management (IAM) role that allows Systems Manager Automation to perform the actions on your behalf."
+      },
+      {
+        "runbook": "AWSSupport-SetupConfig",
+        "page": "https://docs.aws.amazon.com/systems-manager-automation-runbooks/latest/userguide/automation-aws-setup-config.html",
+        "parameter": "AutomationAssumeRole",
+        "sentence": "The Amazon Resource Name (ARN) of the AWS Identity and Access Management (IAM) role that allows Systems Manager Automation to perform the actions on your behalf."
+      },
+      {
+        "runbook": "AWSSupport-SetupIPMonitoringFromVPC",
+        "page": "https://docs.aws.amazon.com/systems-manager-automation-runbooks/latest/userguide/automation-awssupport-setupipmonitoringfromvpc.html",
+        "parameter": "AutomationAssumeRole",
+        "sentence": "The Amazon Resource Name (ARN) of the AWS Identity and Access Management (IAM) role that allows Systems Manager Automation to perform the actions on your behalf."
+      },
+      {
+        "runbook": "AWSSupport-SetupK8sApiProxyForEKS",
+        "page": "https://docs.aws.amazon.com/systems-manager-automation-runbooks/latest/userguide/automation-awssupport-setupk8sapiproxyforeks.html",
+        "parameter": "AutomationAssumeRole",
+        "sentence": "The Amazon Resource Name (ARN) of the AWS Identity and Access Management (IAM) role that allows Systems Manager Automation to perform the actions on your behalf."
+      },
+      {
+        "runbook": "AWSSupport-ShareEncryptedAMIOrEBSSnapshot",
+        "page": "https://docs.aws.amazon.com/systems-manager-automation-runbooks/latest/userguide/awssupport-share-encrypted-ami-or-ebs-snapshot.html",
+        "parameter": "AutomationAssumeRole",
+        "sentence": "The Amazon Resource Name of the AWS AWS Identity and Access Management role that allows Systems Manager Automation to perform the actions on your behalf."
+      },
+      {
+        "runbook": "AWSSupport-ShareRDSSnapshot",
+        "page": "https://docs.aws.amazon.com/systems-manager-automation-runbooks/latest/userguide/automation-aws-sharerdssnapshot.html",
+        "parameter": "AutomationAssumeRole",
+        "sentence": "The Amazon Resource Name (ARN) of the AWS Identity and Access Management (IAM) role that allows Systems Manager Automation to perform the actions on your behalf."
+      },
+      {
+        "runbook": "AWSSupport-StartEC2RescueWorkflow",
+        "page": "https://docs.aws.amazon.com/systems-manager-automation-runbooks/latest/userguide/automation-awssupport-startec2rescueworkflow.html",
+        "parameter": "AutomationAssumeRole",
+        "sentence": "The Amazon Resource Name (ARN) of the AWS Identity and Access Management (IAM) role that allows Systems Manager Automation to perform the actions on your behalf."
+      },
+      {
+        "runbook": "AWSSupport-TroubleshootADConnectorConnectivity",
+        "page": "https://docs.aws.amazon.com/systems-manager-automation-runbooks/latest/userguide/automation-awssupport-troubleshootadconnectorconnectivity.html",
+        "parameter": "AutomationAssumeRole",
+        "sentence": "The Amazon Resource Name (ARN) of the AWS Identity and Access Management (IAM) role that allows Systems Manager Automation to perform the actions on your behalf."
+      },
+      {
+        "runbook": "AWSSupport-TroubleshootALB5XXErrors",
+        "page": "https://docs.aws.amazon.com/systems-manager-automation-runbooks/latest/userguide/automation-awssupport-troubleshootalb5xxerrors.html",
+        "parameter": "AutomationAssumeRole",
+        "sentence": "The Amazon Resource Name (ARN) of the AWS Identity and Access Management (IAM) role that allows Systems Manager Automation to perform the actions on your behalf."
+      },
+      {
+        "runbook": "AWSSupport-TroubleshootAPIGatewayCustomDomainConfig",
+        "page": "https://docs.aws.amazon.com/systems-manager-automation-runbooks/latest/userguide/automation-awssupport-troubleshootapigateway-customdomainconfig.html",
+        "parameter": "AutomationAssumeRole",
+        "sentence": "The Amazon Resource Name (ARN) of the IAM role that allows Systems Manager Automation to perform the actions on your behalf."
+      },
+      {
+        "runbook": "AWSSupport-TroubleshootAPIGatewayHttpErrors",
+        "page": "https://docs.aws.amazon.com/systems-manager-automation-runbooks/latest/userguide/automation-aws-troubleshootapigatewayhttp-errors.html",
+        "parameter": "AutomationAssumeRole",
+        "sentence": "The Amazon Resource Name (ARN) of the AWS Identity and Access Management (IAM) role that allows SSM Automation to perform the actions on your behalf."
+      },
+      {
+        "runbook": "AWSSupport-TroubleshootAPIGatewayLambdaInvocation",
+        "page": "https://docs.aws.amazon.com/systems-manager-automation-runbooks/latest/userguide/automation-awssupport-troubleshootapigatewaylambdainvocation.html",
+        "parameter": "AutomationAssumeRole",
+        "sentence": "The Amazon Resource Name (ARN) of the IAM role that allows Systems Manager Automation to perform the actions on your behalf."
+      },
+      {
+        "runbook": "AWSSupport-TroubleshootAPIGatewayVpcLinkIntegration",
+        "page": "https://docs.aws.amazon.com/systems-manager-automation-runbooks/latest/userguide/automation-awssupport-troubleshootapigatewayvpclinkintegration.html",
+        "parameter": "AutomationAssumeRole",
+        "sentence": "The Amazon Resource Name (ARN) of the IAM role that Systems Manager Automation uses to perform actions on your behalf."
+      },
+      {
+        "runbook": "AWSSupport-TroubleshootAWSBatchJob",
+        "page": "https://docs.aws.amazon.com/systems-manager-automation-runbooks/latest/userguide/automation-aws-troubleshoot-aws-batch-job.html",
+        "parameter": "AutomationAssumeRole",
+        "sentence": "The Amazon Resource Name (ARN) of the AWS Identity and Access Management (IAM) role that allows Systems Manager Automation to perform the actions on your behalf."
+      },
+      {
+        "runbook": "AWSSupport-TroubleshootAWSECSHealthChecks",
+        "page": "https://docs.aws.amazon.com/systems-manager-automation-runbooks/latest/userguide/automation-awssupport-troubleshootawsecshealthchecks.html",
+        "parameter": "AutomationAssumeRole",
+        "sentence": "The Amazon Resource Name (ARN) of the AWS Identity and Access Management (IAM) role that allows Systems Manager Automation to perform the actions on your behalf."
+      },
+      {
+        "runbook": "AWSSupport-TroubleshootActiveDirectoryReplication",
+        "page": "https://docs.aws.amazon.com/systems-manager-automation-runbooks/latest/userguide/automation-aws-troubleshootactivedirectoryreplication.html",
+        "parameter": "AutomationAssumeRole",
+        "sentence": "The Amazon Resource Name (ARN) of the AWS Identity and Access Management (IAM) role that allows Systems Manager Automation to perform the actions on your behalf."
+      },
+      {
+        "runbook": "AWSSupport-TroubleshootCFNCustomResource",
+        "page": "https://docs.aws.amazon.com/systems-manager-automation-runbooks/latest/userguide/automation-awssupport-TroubleshootCFNCustomResource.html",
+        "parameter": "AutomationAssumeRole",
+        "sentence": "The Amazon Resource Name (ARN) of the AWS Identity and Access Management (IAM) role that allows Systems Manager Automation to perform the actions on your behalf."
+      },
+      {
+        "runbook": "AWSSupport-TroubleshootCloudWatchAgent",
+        "page": "https://docs.aws.amazon.com/systems-manager-automation-runbooks/latest/userguide/automation-aws-troubleshootcloudwatchagent.html",
+        "parameter": "AutomationAssumeRole",
+        "sentence": "The ARN of the IAM role that allows Systems Manager Automation to perform the actions on your behalf."
+      },
+      {
+        "runbook": "AWSSupport-TroubleshootCloudWatchAlarm",
+        "page": "https://docs.aws.amazon.com/systems-manager-automation-runbooks/latest/userguide/automation-awssupport-troubleshoot-cloudwatchalarm.html",
+        "parameter": "AutomationAssumeRole",
+        "sentence": "The Amazon Resource Name (ARN) of the AWS AWS Identity and Access Management (IAM) role that allows Systems Manager Automation to perform the actions on your behalf."
+      },
+      {
+        "runbook": "AWSSupport-TroubleshootCodeDeploy",
+        "page": "https://docs.aws.amazon.com/systems-manager-automation-runbooks/latest/userguide/automation-awssupport-troubleshootcodedeploy.html",
+        "parameter": "AutomationAssumeRole",
+        "sentence": "The Amazon Resource Name (ARN) of the AWS Identity and Access Management (IAM) role that allows Systems Manager Automation to perform the actions on your behalf."
+      },
+      {
+        "runbook": "AWSSupport-TroubleshootConnectivityToRDS",
+        "page": "https://docs.aws.amazon.com/systems-manager-automation-runbooks/latest/userguide/automation-awssupport-troubleshootconnectivitytords.html",
+        "parameter": "AutomationAssumeRole",
+        "sentence": "The Amazon Resource Name (ARN) of the AWS Identity and Access Management (IAM) role that allows Systems Manager Automation to perform the actions on your behalf."
+      },
+      {
+        "runbook": "AWSSupport-TroubleshootDMSEndpointConnection",
+        "page": "https://docs.aws.amazon.com/systems-manager-automation-runbooks/latest/userguide/automation-awssupport-troubleshootdmsendpointconnection.html",
+        "parameter": "AutomationAssumeRole",
+        "sentence": "The Amazon Resource Name (ARN) of the AWS Identity and Access Management (IAM) role that allows SSM Automation to perform the actions on your behalf."
+      },
+      {
+        "runbook": "AWSSupport-TroubleshootDMSTableErrors",
+        "page": "https://docs.aws.amazon.com/systems-manager-automation-runbooks/latest/userguide/awssupport-troubleshoot-dms-table-errors.html",
+        "parameter": "AutomationAssumeRole",
+        "sentence": "The Amazon Resource Name (ARN) of the AWS Identity and Access Management (IAM) role that allows Systems Manager Automation to perform the actions on your behalf."
+      },
+      {
+        "runbook": "AWSSupport-TroubleshootDirectoryTrust",
+        "page": "https://docs.aws.amazon.com/systems-manager-automation-runbooks/latest/userguide/automation-awssupport-troubleshootdirectorytrust.html",
+        "parameter": "AutomationAssumeRole",
+        "sentence": "The Amazon Resource Name (ARN) of the AWS Identity and Access Management (IAM) role that allows Systems Manager Automation to perform the actions on your behalf."
+      },
+      {
+        "runbook": "AWSSupport-TroubleshootEC2ConnectivityToRedshift",
+        "page": "https://docs.aws.amazon.com/systems-manager-automation-runbooks/latest/userguide/automation-awssupport-troubleshootec2connectivitytoredshift.html",
+        "parameter": "AutomationAssumeRole",
+        "sentence": "The AWS Identity and Access Management (IAM) role ARN that allows Systems Manager Automation to perform actions on your behalf."
+      },
+      {
+        "runbook": "AWSSupport-TroubleshootEC2InstanceConnect",
+        "page": "https://docs.aws.amazon.com/systems-manager-automation-runbooks/latest/userguide/automation-troubleshoot-ec2-instance-connect.html",
+        "parameter": "AutomationAssumeRole",
+        "sentence": "The ARN of the IAM role that allows Systems Manager Automation to perform the actions on your behalf."
+      },
+      {
+        "runbook": "AWSSupport-TroubleshootECSContainerInstance",
+        "page": "https://docs.aws.amazon.com/systems-manager-automation-runbooks/latest/userguide/automation-aws-troubleshoot-ecs-container-instance.html",
+        "parameter": "AutomationAssumeRole",
+        "sentence": "The Amazon Resource Name (ARN) of the AWS Identity and Access Management (IAM) role that allows Systems Manager Automation to perform the actions on your behalf."
+      },
+      {
+        "runbook": "AWSSupport-TroubleshootECSTaskFailedToStart",
+        "page": "https://docs.aws.amazon.com/systems-manager-automation-runbooks/latest/userguide/automation-aws-troubleshootecstaskfailedtostart.html",
+        "parameter": "AutomationAssumeRole",
+        "sentence": "The Amazon Resource Name (ARN) of the AWS Identity and Access Management (IAM) role that allows Systems Manager Automation to perform the actions on your behalf."
+      },
+      {
+        "runbook": "AWSSupport-TroubleshootEKSALBControllerIssues",
+        "page": "https://docs.aws.amazon.com/systems-manager-automation-runbooks/latest/userguide/automation-awssupport-troubleshoot-eks-alb-controller-issues.html",
+        "parameter": "AutomationAssumeRole",
+        "sentence": "The Amazon Resource Name (ARN) of the AWS Identity and Access Management (IAM) role that allows Systems Manager Automation to perform actions on your behalf."
+      },
+      {
+        "runbook": "AWSSupport-TroubleshootEKSCNI",
+        "page": "https://docs.aws.amazon.com/systems-manager-automation-runbooks/latest/userguide/automation-awssupport-troubleshootekscni.html",
+        "parameter": "AutomationAssumeRole",
+        "sentence": "The Amazon Resource Name (ARN) of the IAM role that allows Systems Manager Automation to perform the actions on your behalf."
+      },
+      {
+        "runbook": "AWSSupport-TroubleshootEKSDNSFailure",
+        "page": "https://docs.aws.amazon.com/systems-manager-automation-runbooks/latest/userguide/automation-awssupport-troubleshooteksdnsfailure.html",
+        "parameter": "AutomationAssumeRole",
+        "sentence": "The Amazon Resource Name (ARN) of the AWS Identity and Access Management (IAM) role that allows Systems Manager Automation to perform the actions on your behalf."
+      },
+      {
+        "runbook": "AWSSupport-TroubleshootEKSNetwork",
+        "page": "https://docs.aws.amazon.com/systems-manager-automation-runbooks/latest/userguide/automation-awssupport-troubleshooteksnetwork.html",
+        "parameter": "AutomationAssumeRole",
+        "sentence": "The ARN of the IAM role that allows Systems Manager Automation to perform the actions on your behalf."
+      },
+      {
+        "runbook": "AWSSupport-TroubleshootEKSWorkerNode",
+        "page": "https://docs.aws.amazon.com/systems-manager-automation-runbooks/latest/userguide/automation-awssupport-troubleshooteksworkernode.html",
+        "parameter": "AutomationAssumeRole",
+        "sentence": "The Amazon Resource Name (ARN) of the AWS Identity and Access Management (IAM) role that allows Systems Manager Automation to perform the actions on your behalf."
+      },
+      {
+        "runbook": "AWSSupport-TroubleshootELBHealthChecks",
+        "page": "https://docs.aws.amazon.com/systems-manager-automation-runbooks/latest/userguide/automation-aws-troubleshootelbhealthchecks.html",
+        "parameter": "AutomationAssumeRole",
+        "sentence": "The Amazon Resource Name (ARN) of the AWS Identity and Access Management (IAM) role that allows SSM Automation to perform the actions on your behalf."
+      },
+      {
+        "runbook": "AWSSupport-TroubleshootEbsCsiDriversForEks",
+        "page": "https://docs.aws.amazon.com/systems-manager-automation-runbooks/latest/userguide/automation-awssupport-troubleshoot-ebs-csi-drivers-for-eks.html",
+        "parameter": "AutomationAssumeRole",
+        "sentence": "The Amazon Resource Name (ARN) of the AWS Identity and Access Management (IAM) role that allows SSM Automation to perform the actions on your behalf."
+      },
+      {
+        "runbook": "AWSSupport-TroubleshootElasticBeanstalk",
+        "page": "https://docs.aws.amazon.com/systems-manager-automation-runbooks/latest/userguide/automation-awssupport-troubleshoot-elastic-beanstalk.html",
+        "parameter": "AutomationAssumeRole",
+        "sentence": "The Amazon Resource Name (ARN) of the AWS Identity and Access Management (IAM) role that allows Systems Manager Automation to perform the actions on your behalf."
+      },
+      {
+        "runbook": "AWSSupport-TroubleshootGlueConnection",
+        "page": "https://docs.aws.amazon.com/systems-manager-automation-runbooks/latest/userguide/automation-awssupport-troubleshootglueconnection.html",
+        "parameter": "AutomationAssumeRole",
+        "sentence": "The Amazon Resource Name (ARN) of the AWS AWS Identity and Access Management (IAM) role that allows Systems Manager Automation to perform the actions on your behalf."
+      },
+      {
+        "runbook": "AWSSupport-TroubleshootIAMAccessDeniedEvents",
+        "page": "https://docs.aws.amazon.com/systems-manager-automation-runbooks/latest/userguide/awssupport-troubleshootiamaccessdeniedevents.html",
+        "parameter": "AutomationAssumeRole",
+        "sentence": "The Amazon Resource Name (ARN) of the AWS Identity and Access Management (IAM) role that allows SSM Automation to perform the actions on your behalf."
+      },
+      {
+        "runbook": "AWSSupport-TroubleshootLambdaInternetAccess",
+        "page": "https://docs.aws.amazon.com/systems-manager-automation-runbooks/latest/userguide/AWSSupport-TroubleshootLambdaInternetAccess.html",
+        "parameter": "AutomationAssumeRole",
+        "sentence": "The Amazon Resource Name (ARN) of the AWS Identity and Access Management (IAM) role that allows Systems Manager Automation to perform the actions on your behalf."
+      },
+      {
+        "runbook": "AWSSupport-TroubleshootLambdaS3Event",
+        "page": "https://docs.aws.amazon.com/systems-manager-automation-runbooks/latest/userguide/automation-aws-troubleshootlambdas3event.html",
+        "parameter": "AutomationAssumeRole",
+        "sentence": "The Amazon Resource Name (ARN) of the AWS Identity and Access Management (IAM) role that allows Systems Manager Automation to perform the actions on your behalf."
+      },
+      {
+        "runbook": "AWSSupport-TroubleshootLambdaVpcConnectivity",
+        "page": "https://docs.aws.amazon.com/systems-manager-automation-runbooks/latest/userguide/automation-awssupport-troubleshootlambdavpcconnectivity.html",
+        "parameter": "AutomationAssumeRole",
+        "sentence": "The Amazon Resource Name (ARN) of the AWS Identity and Access Management (IAM) role that allows Systems Manager Automation to perform the actions on your behalf."
+      },
+      {
+        "runbook": "AWSSupport-TroubleshootLinuxMGNDRSAgentLogs",
+        "page": "https://docs.aws.amazon.com/systems-manager-automation-runbooks/latest/userguide/automation-troublshoot-linux-mngdrs-agent-logs.html",
+        "parameter": "AutomationAssumeRole",
+        "sentence": "The Amazon Resource Name (ARN) of the AWS AWS Identity and Access Management (IAM) role that allows Systems Manager Automation to perform the actions on your behalf."
+      },
+      {
+        "runbook": "AWSSupport-TroubleshootMSKClusterConnection",
+        "page": "https://docs.aws.amazon.com/systems-manager-automation-runbooks/latest/userguide/automation-awssupport-troubleshootmskclusterconnection.html",
+        "parameter": "AutomationAssumeRole",
+        "sentence": "The Amazon Resource Name (ARN) of the AWS Identity and Access Management (IAM) role that allows Systems Manager Automation to perform the actions on your behalf."
+      },
+      {
+        "runbook": "AWSSupport-TroubleshootMWAAEnvironmentCreation",
+        "page": "https://docs.aws.amazon.com/systems-manager-automation-runbooks/latest/userguide/automation-troubleshoot-mwaa-environment-creation.html",
+        "parameter": "AutomationAssumeRole",
+        "sentence": "The Amazon Resource Name (ARN) of the AWS AWS Identity and Access Management (IAM) role that allows Systems Manager Automation to perform the actions on your behalf."
+      },
+      {
+        "runbook": "AWSSupport-TroubleshootManagedInstance",
+        "page": "https://docs.aws.amazon.com/systems-manager-automation-runbooks/latest/userguide/automation-awssupport-troubleshoot-managed-instance.html",
+        "parameter": "AutomationAssumeRole",
+        "sentence": "The Amazon Resource Name (ARN) of the AWS Identity and Access Management (IAM) role that allows Systems Manager Automation to perform the actions on your behalf."
+      },
+      {
+        "runbook": "AWSSupport-TroubleshootOpenSearchHighCPU",
+        "page": "https://docs.aws.amazon.com/systems-manager-automation-runbooks/latest/userguide/automation-troubleshoot-opensearch-high-cpu.html",
+        "parameter": "AutomationAssumeRole",
+        "sentence": "The Amazon Resource Name (ARN) of the AWS Identity and Access Management (IAM) role that allows Systems Manager Automation to perform the actions on your behalf."
+      },
+      {
+        "runbook": "AWSSupport-TroubleshootOpenSearchRedYellowCluster",
+        "page": "https://docs.aws.amazon.com/systems-manager-automation-runbooks/latest/userguide/automation-troubleshoot-opensearch-red-yellow-cluster.html",
+        "parameter": "AutomationAssumeRole",
+        "sentence": "The Amazon Resource Name (ARN) of the AWS Identity and Access Management (IAM) role that allows Systems Manager Automation to perform the actions on your behalf."
+      },
+      {
+        "runbook": "AWSSupport-TroubleshootPatchManagerLinux",
+        "page": "https://docs.aws.amazon.com/systems-manager-automation-runbooks/latest/userguide/automation-troubleshoot-patch-manager-linux.html",
+        "parameter": "AutomationAssumeRole",
+        "sentence": "Enter the ARN of the IAM role that allows Automation to perform actions on your behalf."
+      },
+      {
+        "runbook": "AWSSupport-TroubleshootR53DNSResolution",
+        "page": "https://docs.aws.amazon.com/systems-manager-automation-runbooks/latest/userguide/automation-awssupport-troubleshoot-r53-dns-resolution.html",
+        "parameter": "AutomationAssumeRole",
+        "sentence": "The Amazon Resource Name (ARN) of the AWS Identity and Access Management (IAM) role that allows Systems Manager Automation to perform the actions on your behalf."
+      },
+      {
+        "runbook": "AWSSupport-TroubleshootRDP",
+        "page": "https://docs.aws.amazon.com/systems-manager-automation-runbooks/latest/userguide/automation-awssupport-troubleshootrdp.html",
+        "parameter": "AutomationAssumeRole",
+        "sentence": "The Amazon Resource Name (ARN) of the AWS Identity and Access Management (IAM) role that allows Systems Manager Automation to perform the actions on your behalf."
+      },
+      {
+        "runbook": "AWSSupport-TroubleshootRDSIAMAuthentication",
+        "page": "https://docs.aws.amazon.com/systems-manager-automation-runbooks/latest/userguide/automation-aws-troubleshoot-rds-iam-authentication.html",
+        "parameter": "AutomationAssumeRole",
+        "sentence": "The Amazon Resource Name (ARN) of the AWS Identity and Access Management (IAM) role that allows Systems Manager Automation to perform the actions on your behalf."
+      },
+      {
+        "runbook": "AWSSupport-TroubleshootS3AccessSameAccount",
+        "page": "https://docs.aws.amazon.com/systems-manager-automation-runbooks/latest/userguide/automation-aws-troubleshoots3accesssameaccount.html",
+        "parameter": "AutomationAssumeRole",
+        "sentence": "The Amazon Resource Name (ARN) of the IAM role that allows Systems Manager Automation to perform the actions on your behalf."
+      },
+      {
+        "runbook": "AWSSupport-TroubleshootS3EventNotifications",
+        "page": "https://docs.aws.amazon.com/systems-manager-automation-runbooks/latest/userguide/awssupport-troubleshoot-s3-event-notifications.html",
+        "parameter": "AutomationAssumeRole",
+        "sentence": "The Amazon Resource Name (ARN) of the AWS Identity and Access Management (IAM) role that allows Systems Manager Automation to perform the actions on your behalf."
+      },
+      {
+        "runbook": "AWSSupport-TroubleshootS3PublicRead",
+        "page": "https://docs.aws.amazon.com/systems-manager-automation-runbooks/latest/userguide/automation-awssupport-troubleshoots3publicread.html",
+        "parameter": "AutomationAssumeRole",
+        "sentence": "The Amazon Resource Name (ARN) of the AWS Identity and Access Management (IAM) role that allows Systems Manager Automation to perform the actions on your behalf."
+      },
+      {
+        "runbook": "AWSSupport-TroubleshootSAMLIssues",
+        "page": "https://docs.aws.amazon.com/systems-manager-automation-runbooks/latest/userguide/awssupport-troubleshootsamlissues.html",
+        "parameter": "AutomationAssumeRole",
+        "sentence": "The Amazon Resource Name (ARN) of the AWS Identity and Access Management (IAM) role that allows SSM Automation to perform the actions on your behalf."
+      },
+      {
+        "runbook": "AWSSupport-TroubleshootSSH",
+        "page": "https://docs.aws.amazon.com/systems-manager-automation-runbooks/latest/userguide/automation-awssupport-troubleshootssh.html",
+        "parameter": "AutomationAssumeRole",
+        "sentence": "The Amazon Resource Name (ARN) of the AWS Identity and Access Management (IAM) role that allows Systems Manager Automation to perform the actions on your behalf."
+      },
+      {
+        "runbook": "AWSSupport-TroubleshootSUSERegistration",
+        "page": "https://docs.aws.amazon.com/systems-manager-automation-runbooks/latest/userguide/automation-awssupport-troubleshoot-suse-registration.html",
+        "parameter": "AutomationAssumeRole",
+        "sentence": "The Amazon Resource Name (ARN) of the AWS Identity and Access Management (IAM) role that allows Systems Manager Automation to perform the actions on your behalf."
+      },
+      {
+        "runbook": "AWSSupport-TroubleshootSessionManager",
+        "page": "https://docs.aws.amazon.com/systems-manager-automation-runbooks/latest/userguide/automation-awssupport-troubleshoot-session-manager.html",
+        "parameter": "AutomationAssumeRole",
+        "sentence": "The Amazon Resource Name (ARN) of the AWS Identity and Access Management (IAM) role that allows Systems Manager Automation to perform the actions on your behalf."
+      },
+      {
+        "runbook": "AWSSupport-TroubleshootVPN",
+        "page": "https://docs.aws.amazon.com/systems-manager-automation-runbooks/latest/userguide/automation-aws-troubleshoot-vpn.html",
+        "parameter": "AutomationAssumeRole",
+        "sentence": "The Amazon Resource Name (ARN) of the AWS Identity and Access Management (IAM) role that allows Systems Manager Automation to perform the actions on your behalf."
+      },
+      {
+        "runbook": "AWSSupport-TroubleshootWindowsPerformance",
+        "page": "https://docs.aws.amazon.com/systems-manager-automation-runbooks/latest/userguide/awssupport-troubleshoot-windows-performance.html",
+        "parameter": "AutomationAssumeRole",
+        "sentence": "The Amazon Resource Name (ARN) of the AWS AWS Identity and Access Management (IAM) role that allows Systems Manager Automation to perform the actions on your behalf."
+      },
+      {
+        "runbook": "AWSSupport-TroubleshootWindowsUpdate",
+        "page": "https://docs.aws.amazon.com/systems-manager-automation-runbooks/latest/userguide/awssupport-troubleshoot-windows-update.html",
+        "parameter": "AutomationAssumeRole",
+        "sentence": "The Amazon Resource Name (ARN) of the AWS AWS Identity and Access Management (IAM) role that allows Systems Manager Automation to perform the actions on your behalf."
+      },
+      {
+        "runbook": "AWSSupport-UpgradeWindowsAWSDrivers",
+        "page": "https://docs.aws.amazon.com/systems-manager-automation-runbooks/latest/userguide/automation-awssupport-upgradewindowsawsdrivers.html",
+        "parameter": "AutomationAssumeRole",
+        "sentence": "The Amazon Resource Name (ARN) of the AWS Identity and Access Management (IAM) role that allows Systems Manager Automation to perform the actions on your behalf."
+      },
+      {
+        "runbook": "AWSSupport-ValidateFSxWindowsADConfig",
+        "page": "https://docs.aws.amazon.com/systems-manager-automation-runbooks/latest/userguide/awssupport-validate-fsxwindows-adconfig.html",
+        "parameter": "AutomationAssumeRole",
+        "sentence": "The Amazon Resource Name (ARN) of the AWS Identity and Access Management (IAM) role that allows Systems Manager Automation to perform the actions on your behalf."
+      },
+      {
+        "runbook": "AWSSupport-ValidateMWAADependencies",
+        "page": "https://docs.aws.amazon.com/systems-manager-automation-runbooks/latest/userguide/automation-awssupport-validatemwaadependencies.html",
+        "parameter": "AutomationAssumeRole",
+        "sentence": "The Amazon Resource Name (ARN) of the IAM role that allows Systems Manager Automation to perform the actions on your behalf."
+      },
+      {
+        "runbook": "AWSSupport-ValidateRdsNetworkConfiguration",
+        "page": "https://docs.aws.amazon.com/systems-manager-automation-runbooks/latest/userguide/automation-aws-validate-rds-network-configuration.html",
+        "parameter": "AutomationAssumeRole",
+        "sentence": "The Amazon Resource Name (ARN) of the AWS Identity and Access Management (IAM) role that allows Systems Manager Automation to perform the actions on your behalf."
+      },
+      {
+        "runbook": "AWSSupportRemediator-BlockS3BucketPublicAccess",
+        "page": "https://docs.aws.amazon.com/systems-manager-automation-runbooks/latest/userguide/automation-awssupportremediator-blocks3bucketpublicaccess.html",
+        "parameter": "AutomationAssumeRole",
+        "sentence": "The Amazon Resource Name (ARN) of the AWS Identity and Access Management (IAM) role that allows Systems Manager Automation to perform the actions on your behalf."
+      },
+      {
+        "runbook": "AWSSupportRemediator-CancelKeyDeletion",
+        "page": "https://docs.aws.amazon.com/systems-manager-automation-runbooks/latest/userguide/automation-awssupportremediator-cancelkeydeletion.html",
+        "parameter": "AutomationAssumeRole",
+        "sentence": "The Amazon Resource Name (ARN) of the AWS Identity and Access Management (IAM) role that allows Systems Manager Automation to perform the actions on your behalf."
+      },
+      {
+        "runbook": "AWSSupportRemediator-ChangeInstanceType",
+        "page": "https://docs.aws.amazon.com/systems-manager-automation-runbooks/latest/userguide/automation-awssupportremediator-changeinstancetype.html",
+        "parameter": "AutomationAssumeRole",
+        "sentence": "The Amazon Resource Name (ARN) of the AWS Identity and Access Management (IAM) role that allows Systems Manager Automation to perform the actions on your behalf."
+      },
+      {
+        "runbook": "AWSSupportRemediator-CreateEbsSnapshot",
+        "page": "https://docs.aws.amazon.com/systems-manager-automation-runbooks/latest/userguide/automation-awssupportremediator-createebssnapshot.html",
+        "parameter": "AutomationAssumeRole",
+        "sentence": "The Amazon Resource Name (ARN) of the AWS Identity and Access Management (IAM) role that allows Systems Manager Automation to perform the actions on your behalf."
+      },
+      {
+        "runbook": "AWSSupportRemediator-DeactivateIamAccessKey",
+        "page": "https://docs.aws.amazon.com/systems-manager-automation-runbooks/latest/userguide/automation-awssupportremediator-deactivateiamaccesskey.html",
+        "parameter": "AutomationAssumeRole",
+        "sentence": "The Amazon Resource Name (ARN) of the AWS Identity and Access Management (IAM) role that allows Systems Manager Automation to perform the actions on your behalf."
+      },
+      {
+        "runbook": "AWSSupportRemediator-DeleteIdleClassicLoadBalancer",
+        "page": "https://docs.aws.amazon.com/systems-manager-automation-runbooks/latest/userguide/automation-awssupportremediator-deleteidleclassicloadbalancer.html",
+        "parameter": "AutomationAssumeRole",
+        "sentence": "The Amazon Resource Name (ARN) of the AWS Identity and Access Management (IAM) role that allows Systems Manager Automation to perform the actions on your behalf."
+      },
+      {
+        "runbook": "AWSSupportRemediator-DeleteUnusedEbsVolume",
+        "page": "https://docs.aws.amazon.com/systems-manager-automation-runbooks/latest/userguide/automation-awssupportremediator-deleteunusedebsvolume.html",
+        "parameter": "AutomationAssumeRole",
+        "sentence": "The Amazon Resource Name (ARN) of the AWS Identity and Access Management (IAM) role that allows Systems Manager Automation to perform the actions on your behalf."
+      },
+      {
+        "runbook": "AWSSupportRemediator-DeleteUnusedNacl",
+        "page": "https://docs.aws.amazon.com/systems-manager-automation-runbooks/latest/userguide/automation-awssupportremediator-deleteunusednacl.html",
+        "parameter": "AutomationAssumeRole",
+        "sentence": "The Amazon Resource Name (ARN) of the AWS Identity and Access Management (IAM) role that allows Systems Manager Automation to perform the actions on your behalf."
+      },
+      {
+        "runbook": "AWSSupportRemediator-DisableAutoAssignPublicIpv4Addresses",
+        "page": "https://docs.aws.amazon.com/systems-manager-automation-runbooks/latest/userguide/automation-awssupportremediator-disableautoassignpublicipv4addresses.html",
+        "parameter": "AutomationAssumeRole",
+        "sentence": "The Amazon Resource Name (ARN) of the AWS Identity and Access Management (IAM) role that allows Systems Manager Automation to perform the actions on your behalf."
+      },
+      {
+        "runbook": "AWSSupportRemediator-DisablePublicAccessOnDocumentDbSnapshot",
+        "page": "https://docs.aws.amazon.com/systems-manager-automation-runbooks/latest/userguide/automation-awssupportremediator-disablepublicaccessondocumentdbsnapshot.html",
+        "parameter": "AutomationAssumeRole",
+        "sentence": "The Amazon Resource Name (ARN) of the AWS Identity and Access Management (IAM) role that allows Systems Manager Automation to perform the actions on your behalf."
+      },
+      {
+        "runbook": "AWSSupportRemediator-DisablePublicAccessOnEbsSnapshot",
+        "page": "https://docs.aws.amazon.com/systems-manager-automation-runbooks/latest/userguide/automation-awssupportremediator-disablepublicaccessonebssnapshot.html",
+        "parameter": "AutomationAssumeRole",
+        "sentence": "The Amazon Resource Name (ARN) of the AWS Identity and Access Management (IAM) role that allows Systems Manager Automation to perform the actions on your behalf."
+      },
+      {
+        "runbook": "AWSSupportRemediator-DisablePublicAccessOnRdsInstance",
+        "page": "https://docs.aws.amazon.com/systems-manager-automation-runbooks/latest/userguide/automation-awssupportremediator-disablepublicaccessonrdsinstance.html",
+        "parameter": "AutomationAssumeRole",
+        "sentence": "The Amazon Resource Name (ARN) of the AWS Identity and Access Management (IAM) role that allows Systems Manager Automation to perform the actions on your behalf."
+      },
+      {
+        "runbook": "AWSSupportRemediator-DisablePublicAccessOnRdsSnapshot",
+        "page": "https://docs.aws.amazon.com/systems-manager-automation-runbooks/latest/userguide/automation-awssupportremediator-disablepublicaccessonrdssnapshot.html",
+        "parameter": "AutomationAssumeRole",
+        "sentence": "The Amazon Resource Name (ARN) of the AWS Identity and Access Management (IAM) role that allows Systems Manager Automation to perform the actions on your behalf."
+      },
+      {
+        "runbook": "AWSSupportRemediator-DisablePublicAccessOnRedshiftCluster",
+        "page": "https://docs.aws.amazon.com/systems-manager-automation-runbooks/latest/userguide/automation-awssupportremediator-disablepublicaccessonredshiftcluster.html",
+        "parameter": "AutomationAssumeRole",
+        "sentence": "The Amazon Resource Name (ARN) of the AWS Identity and Access Management (IAM) role that allows Systems Manager Automation to perform the actions on your behalf."
+      },
+      {
+        "runbook": "AWSSupportRemediator-DisablePublicAccessOnSsmDocument",
+        "page": "https://docs.aws.amazon.com/systems-manager-automation-runbooks/latest/userguide/automation-awssupportremediator-disablepublicaccessonssmdocument.html",
+        "parameter": "AutomationAssumeRole",
+        "sentence": "The Amazon Resource Name (ARN) of the AWS Identity and Access Management (IAM) role that allows Systems Manager Automation to perform the actions on your behalf."
+      },
+      {
+        "runbook": "AWSSupportRemediator-DisableSageMakerNotebookInstanceRootAccess",
+        "page": "https://docs.aws.amazon.com/systems-manager-automation-runbooks/latest/userguide/automation-awssupportremediator-disablesagemakernotebookinstancerootaccess.html",
+        "parameter": "AutomationAssumeRole",
+        "sentence": "The Amazon Resource Name (ARN) of the AWS Identity and Access Management (IAM) role that allows Systems Manager Automation to perform the actions on your behalf."
+      },
+      {
+        "runbook": "AWSSupportRemediator-DisableTgwAutoVpcAttach",
+        "page": "https://docs.aws.amazon.com/systems-manager-automation-runbooks/latest/userguide/automation-awssupportremediator-disabletgwautovpcattach.html",
+        "parameter": "AutomationAssumeRole",
+        "sentence": "The Amazon Resource Name (ARN) of the AWS Identity and Access Management (IAM) role that allows Systems Manager Automation to perform the actions on your behalf."
+      },
+      {
+        "runbook": "AWSSupportRemediator-DropInvalidHeadersForAlb",
+        "page": "https://docs.aws.amazon.com/systems-manager-automation-runbooks/latest/userguide/automation-awssupportremediator-dropinvalidheadersforalb.html",
+        "parameter": "AutomationAssumeRole",
+        "sentence": "The Amazon Resource Name (ARN) of the AWS Identity and Access Management (IAM) role that allows Systems Manager Automation to perform the actions on your behalf."
+      },
+      {
+        "runbook": "AWSSupportRemediator-EnableApiGateWayExecutionLogging",
+        "page": "https://docs.aws.amazon.com/systems-manager-automation-runbooks/latest/userguide/automation-awssupportremediator-enableapigatewayexecutionlogging.html",
+        "parameter": "AutomationAssumeRole",
+        "sentence": "The Amazon Resource Name (ARN) of the AWS Identity and Access Management (IAM) role that allows Systems Manager Automation to perform the actions on your behalf."
+      },
+      {
+        "runbook": "AWSSupportRemediator-EnableApiGatewayCacheEncryption",
+        "page": "https://docs.aws.amazon.com/systems-manager-automation-runbooks/latest/userguide/automation-awssupportremediator-enableapigatewaycacheencryption.html",
+        "parameter": "AutomationAssumeRole",
+        "sentence": "The Amazon Resource Name (ARN) of the AWS Identity and Access Management (IAM) role that allows Systems Manager Automation to perform the actions on your behalf."
+      },
+      {
+        "runbook": "AWSSupportRemediator-EnableApiGatewayXRayTracing",
+        "page": "https://docs.aws.amazon.com/systems-manager-automation-runbooks/latest/userguide/automation-awssupportremediator-enableapigatewayxraytracing.html",
+        "parameter": "AutomationAssumeRole",
+        "sentence": "The Amazon Resource Name (ARN) of the AWS Identity and Access Management (IAM) role that allows Systems Manager Automation to perform the actions on your behalf."
+      },
+      {
+        "runbook": "AWSSupportRemediator-EnableAutoScalingGroupElbHealthCheck",
+        "page": "https://docs.aws.amazon.com/systems-manager-automation-runbooks/latest/userguide/automation-awssupportremediator-enableautoscalinggroupelbhealthcheck.html",
+        "parameter": "AutomationAssumeRole",
+        "sentence": "The Amazon Resource Name (ARN) of the AWS Identity and Access Management (IAM) role that allows Systems Manager Automation to perform the actions on your behalf."
+      },
+      {
+        "runbook": "AWSSupportRemediator-EnableBucketAccessLogging",
+        "page": "https://docs.aws.amazon.com/systems-manager-automation-runbooks/latest/userguide/automation-awssupportremediator-enablebucketaccesslogging.html",
+        "parameter": "AutomationAssumeRole",
+        "sentence": "The Amazon Resource Name (ARN) of the AWS Identity and Access Management (IAM) role that allows Systems Manager Automation to perform the actions on your behalf."
+      },
+      {
+        "runbook": "AWSSupportRemediator-EnableBucketVersioning",
+        "page": "https://docs.aws.amazon.com/systems-manager-automation-runbooks/latest/userguide/automation-awssupportremediator-enablebucketversioning.html",
+        "parameter": "AutomationAssumeRole",
+        "sentence": "The Amazon Resource Name (ARN) of the AWS Identity and Access Management (IAM) role that allows Systems Manager Automation to perform the actions on your behalf."
+      },
+      {
+        "runbook": "AWSSupportRemediator-EnableClbConnectionDraining",
+        "page": "https://docs.aws.amazon.com/systems-manager-automation-runbooks/latest/userguide/automation-awssupportremediator-enableclbconnectiondraining.html",
+        "parameter": "AutomationAssumeRole",
+        "sentence": "The Amazon Resource Name (ARN) of the AWS Identity and Access Management (IAM) role that allows Systems Manager Automation to perform the actions on your behalf."
+      },
+      {
+        "runbook": "AWSSupportRemediator-EnableCloudFrontDistributionLogging",
+        "page": "https://docs.aws.amazon.com/systems-manager-automation-runbooks/latest/userguide/automation-awssupportremediator-enablecloudfrontdistributionlogging.html",
+        "parameter": "AutomationAssumeRole",
+        "sentence": "The Amazon Resource Name (ARN) of the AWS Identity and Access Management (IAM) role that allows Systems Manager Automation to perform the actions on your behalf."
+      },
+      {
+        "runbook": "AWSSupportRemediator-EnableCloudTrailLogValidation",
+        "page": "https://docs.aws.amazon.com/systems-manager-automation-runbooks/latest/userguide/automation-awssupportremediator-enablecloudtraillogvalidation.html",
+        "parameter": "AutomationAssumeRole",
+        "sentence": "The Amazon Resource Name (ARN) of the AWS Identity and Access Management (IAM) role that allows Systems Manager Automation to perform the actions on your behalf."
+      },
+      {
+        "runbook": "AWSSupportRemediator-EnableCodeBuildLoggingConfig",
+        "page": "https://docs.aws.amazon.com/systems-manager-automation-runbooks/latest/userguide/automation-awssupportremediator-enablecodebuildloggingconfig.html",
+        "parameter": "AutomationAssumeRole",
+        "sentence": "The Amazon Resource Name (ARN) of the AWS Identity and Access Management (IAM) role that allows Systems Manager Automation to perform the actions on your behalf."
+      },
+      {
+        "runbook": "AWSSupportRemediator-EnableDocumentDbClusterDeletionProtection",
+        "page": "https://docs.aws.amazon.com/systems-manager-automation-runbooks/latest/userguide/automation-awssupportremediator-enabledocumentdbclusterdeletionprotection.html",
+        "parameter": "AutomationAssumeRole",
+        "sentence": "The Amazon Resource Name (ARN) of the AWS Identity and Access Management (IAM) role that allows Systems Manager Automation to perform the actions on your behalf."
+      },
+      {
+        "runbook": "AWSSupportRemediator-EnableDynamoDbDeletionProtection",
+        "page": "https://docs.aws.amazon.com/systems-manager-automation-runbooks/latest/userguide/automation-awssupportremediator-enabledynamodbdeletionprotection.html",
+        "parameter": "AutomationAssumeRole",
+        "sentence": "The Amazon Resource Name (ARN) of the AWS Identity and Access Management (IAM) role that allows Systems Manager Automation to perform the actions on your behalf."
+      },
+      {
+        "runbook": "AWSSupportRemediator-EnableDynamoDbPitr",
+        "page": "https://docs.aws.amazon.com/systems-manager-automation-runbooks/latest/userguide/automation-awssupportremediator-enabledynamodbpitr.html",
+        "parameter": "AutomationAssumeRole",
+        "sentence": "The Amazon Resource Name (ARN) of the AWS Identity and Access Management (IAM) role that allows Systems Manager Automation to perform the actions on your behalf."
+      },
+      {
+        "runbook": "AWSSupportRemediator-EnableEc2InstanceDetailedMonitoring",
+        "page": "https://docs.aws.amazon.com/systems-manager-automation-runbooks/latest/userguide/automation-awssupportremediator-enableec2instancedetailedmonitoring.html",
+        "parameter": "AutomationAssumeRole",
+        "sentence": "The Amazon Resource Name (ARN) of the AWS Identity and Access Management (IAM) role that allows Systems Manager Automation to perform the actions on your behalf."
+      },
+      {
+        "runbook": "AWSSupportRemediator-EnableEc2InstanceImdsv2",
+        "page": "https://docs.aws.amazon.com/systems-manager-automation-runbooks/latest/userguide/automation-awssupportremediator-enableec2instanceimdsv2.html",
+        "parameter": "AutomationAssumeRole",
+        "sentence": "The Amazon Resource Name (ARN) of the AWS Identity and Access Management (IAM) role that allows Systems Manager Automation to perform the actions on your behalf."
+      },
+      {
+        "runbook": "AWSSupportRemediator-EnableEksAuditLogging",
+        "page": "https://docs.aws.amazon.com/systems-manager-automation-runbooks/latest/userguide/automation-awssupportremediator-enableeksauditlogging.html",
+        "parameter": "AutomationAssumeRole",
+        "sentence": "The Amazon Resource Name (ARN) of the AWS Identity and Access Management (IAM) role that allows Systems Manager Automation to perform the actions on your behalf."
+      },
+      {
+        "runbook": "AWSSupportRemediator-EnableElbDeletionProtection",
+        "page": "https://docs.aws.amazon.com/systems-manager-automation-runbooks/latest/userguide/automation-awssupportremediator-enableelbdeletionprotection.html",
+        "parameter": "AutomationAssumeRole",
+        "sentence": "The Amazon Resource Name (ARN) of the AWS Identity and Access Management (IAM) role that allows Systems Manager Automation to perform the actions on your behalf."
+      },
+      {
+        "runbook": "AWSSupportRemediator-EnableElbLogging",
+        "page": "https://docs.aws.amazon.com/systems-manager-automation-runbooks/latest/userguide/automation-awssupportremediator-enableelblogging.html",
+        "parameter": "AutomationAssumeRole",
+        "sentence": "The Amazon Resource Name (ARN) of the AWS Identity and Access Management (IAM) role that allows Systems Manager Automation to perform the actions on your behalf."
+      },
+      {
+        "runbook": "AWSSupportRemediator-EnableEmrBlockPublicAccess",
+        "page": "https://docs.aws.amazon.com/systems-manager-automation-runbooks/latest/userguide/automation-awssupportremediator-enableemrblockpublicaccess.html",
+        "parameter": "AutomationAssumeRole",
+        "sentence": "The Amazon Resource Name (ARN) of the AWS Identity and Access Management (IAM) role that allows Systems Manager Automation to perform the actions on your behalf."
+      },
+      {
+        "runbook": "AWSSupportRemediator-EnableNeptuneDbClusterDeletionProtection",
+        "page": "https://docs.aws.amazon.com/systems-manager-automation-runbooks/latest/userguide/automation-awssupportremediator-enableneptunedbclusterdeletionprotection.html",
+        "parameter": "AutomationAssumeRole",
+        "sentence": "The Amazon Resource Name (ARN) of the AWS Identity and Access Management (IAM) role that allows Systems Manager Automation to perform the actions on your behalf."
+      },
+      {
+        "runbook": "AWSSupportRemediator-EnableNetworkFirewallDeletionProtection",
+        "page": "https://docs.aws.amazon.com/systems-manager-automation-runbooks/latest/userguide/automation-awssupportremediator-enablenetworkfirewalldeletionprotection.html",
+        "parameter": "AutomationAssumeRole",
+        "sentence": "The Amazon Resource Name (ARN) of the AWS Identity and Access Management (IAM) role that allows Systems Manager Automation to perform the actions on your behalf."
+      },
+      {
+        "runbook": "AWSSupportRemediator-EnableNlbCrossZoneLoadBalancing",
+        "page": "https://docs.aws.amazon.com/systems-manager-automation-runbooks/latest/userguide/automation-awssupportremediator-enablenlbcrosszoneloadbalancing.html",
+        "parameter": "AutomationAssumeRole",
+        "sentence": "The Amazon Resource Name (ARN) of the AWS Identity and Access Management (IAM) role that allows Systems Manager Automation to perform the actions on your behalf."
+      },
+      {
+        "runbook": "AWSSupportRemediator-EnableOpenSearchLogging",
+        "page": "https://docs.aws.amazon.com/systems-manager-automation-runbooks/latest/userguide/automation-awssupportremediator-enableopensearchlogging.html",
+        "parameter": "AutomationAssumeRole",
+        "sentence": "The Amazon Resource Name (ARN) of the AWS Identity and Access Management (IAM) role that allows Systems Manager Automation to perform the actions on your behalf."
+      },
+      {
+        "runbook": "AWSSupportRemediator-EnableOpenSearchNodeToNodeEncryption",
+        "page": "https://docs.aws.amazon.com/systems-manager-automation-runbooks/latest/userguide/automation-awssupportremediator-enableopensearchnodetonodeencryption.html",
+        "parameter": "AutomationAssumeRole",
+        "sentence": "The Amazon Resource Name (ARN) of the AWS Identity and Access Management (IAM) role that allows Systems Manager Automation to perform the actions on your behalf."
+      },
+      {
+        "runbook": "AWSSupportRemediator-EnableRdsBackupRetention",
+        "page": "https://docs.aws.amazon.com/systems-manager-automation-runbooks/latest/userguide/automation-awssupportremediator-enablerdsbackupretention.html",
+        "parameter": "AutomationAssumeRole",
+        "sentence": "The Amazon Resource Name (ARN) of the AWS Identity and Access Management (IAM) role that allows Systems Manager Automation to perform the actions on your behalf."
+      },
+      {
+        "runbook": "AWSSupportRemediator-EnableRdsCopyTagsToSnapshot",
+        "page": "https://docs.aws.amazon.com/systems-manager-automation-runbooks/latest/userguide/automation-awssupportremediator-enablerdscopytagstosnapshot.html",
+        "parameter": "AutomationAssumeRole",
+        "sentence": "The Amazon Resource Name (ARN) of the AWS Identity and Access Management (IAM) role that allows Systems Manager Automation to perform the actions on your behalf."
+      },
+      {
+        "runbook": "AWSSupportRemediator-EnableRdsDeletionProtection",
+        "page": "https://docs.aws.amazon.com/systems-manager-automation-runbooks/latest/userguide/automation-awssupportremediator-enablerdsdeletionprotection.html",
+        "parameter": "AutomationAssumeRole",
+        "sentence": "The Amazon Resource Name (ARN) of the AWS Identity and Access Management (IAM) role that allows Systems Manager Automation to perform the actions on your behalf."
+      },
+      {
+        "runbook": "AWSSupportRemediator-EnableRdsEnhancedMonitoring",
+        "page": "https://docs.aws.amazon.com/systems-manager-automation-runbooks/latest/userguide/automation-awssupportremediator-enablerdsenhancedmonitoring.html",
+        "parameter": "AutomationAssumeRole",
+        "sentence": "The Amazon Resource Name (ARN) of the AWS Identity and Access Management (IAM) role that allows Systems Manager Automation to perform the actions on your behalf."
+      },
+      {
+        "runbook": "AWSSupportRemediator-EnableRdsIamDatabaseAuthentication",
+        "page": "https://docs.aws.amazon.com/systems-manager-automation-runbooks/latest/userguide/automation-awssupportremediator-enablerdsiamdatabaseauthentication.html",
+        "parameter": "AutomationAssumeRole",
+        "sentence": "The Amazon Resource Name (ARN) of the AWS Identity and Access Management (IAM) role that allows Systems Manager Automation to perform the actions on your behalf."
+      },
+      {
+        "runbook": "AWSSupportRemediator-EnableRdsInstanceStorageAutoScaling",
+        "page": "https://docs.aws.amazon.com/systems-manager-automation-runbooks/latest/userguide/automation-awssupportremediator-enablerdsinstancestorageautoscaling.html",
+        "parameter": "AutomationAssumeRole",
+        "sentence": "The Amazon Resource Name (ARN) of the AWS Identity and Access Management (IAM) role that allows Systems Manager Automation to perform the actions on your behalf."
+      },
+      {
+        "runbook": "AWSSupportRemediator-EnableRdsLogExports",
+        "page": "https://docs.aws.amazon.com/systems-manager-automation-runbooks/latest/userguide/automation-awssupportremediator-enablerdslogexports.html",
+        "parameter": "AutomationAssumeRole",
+        "sentence": "The Amazon Resource Name (ARN) of the AWS Identity and Access Management (IAM) role that allows Systems Manager Automation to perform the actions on your behalf."
+      },
+      {
+        "runbook": "AWSSupportRemediator-EnableRdsMultiAz",
+        "page": "https://docs.aws.amazon.com/systems-manager-automation-runbooks/latest/userguide/automation-awssupportremediator-enablerdsmultiaz.html",
+        "parameter": "AutomationAssumeRole",
+        "sentence": "The Amazon Resource Name (ARN) of the AWS Identity and Access Management (IAM) role that allows Systems Manager Automation to perform the actions on your behalf."
+      },
+      {
+        "runbook": "AWSSupportRemediator-EnableRdsPerformanceInsights",
+        "page": "https://docs.aws.amazon.com/systems-manager-automation-runbooks/latest/userguide/automation-awssupportremediator-enablerdsperformanceinsights.html",
+        "parameter": "AutomationAssumeRole",
+        "sentence": "The Amazon Resource Name (ARN) of the AWS Identity and Access Management (IAM) role that allows Systems Manager Automation to perform the actions on your behalf."
+      },
+      {
+        "runbook": "AWSSupportRemediator-EnableRedshiftClusterAuditLogging",
+        "page": "https://docs.aws.amazon.com/systems-manager-automation-runbooks/latest/userguide/automation-awssupportremediator-enableredshiftclusterauditlogging.html",
+        "parameter": "AutomationAssumeRole",
+        "sentence": "The Amazon Resource Name (ARN) of the AWS Identity and Access Management (IAM) role that allows Systems Manager Automation to perform the actions on your behalf."
+      },
+      {
+        "runbook": "AWSSupportRemediator-EnableRedshiftClusterEnhancedVpcRouting",
+        "page": "https://docs.aws.amazon.com/systems-manager-automation-runbooks/latest/userguide/automation-awssupportremediator-enableredshiftclusterenhancedvpcrouting.html",
+        "parameter": "AutomationAssumeRole",
+        "sentence": "The Amazon Resource Name (ARN) of the AWS Identity and Access Management (IAM) role that allows Systems Manager Automation to perform the actions on your behalf."
+      },
+      {
+        "runbook": "AWSSupportRemediator-EnableRedshiftClusterVersionAutoUpgrade",
+        "page": "https://docs.aws.amazon.com/systems-manager-automation-runbooks/latest/userguide/automation-awssupportremediator-enableredshiftclusterversionautoupgrade.html",
+        "parameter": "AutomationAssumeRole",
+        "sentence": "The Amazon Resource Name (ARN) of the AWS Identity and Access Management (IAM) role that allows Systems Manager Automation to perform the actions on your behalf."
+      },
+      {
+        "runbook": "AWSSupportRemediator-EnableS3AbortIncompleteMultipartUpload",
+        "page": "https://docs.aws.amazon.com/systems-manager-automation-runbooks/latest/userguide/automation-awssupportremediator-enables3abortincompletemultipartupload.html",
+        "parameter": "AutomationAssumeRole",
+        "sentence": "The Amazon Resource Name (ARN) of the AWS Identity and Access Management (IAM) role that allows Systems Manager Automation to perform the actions on your behalf."
+      },
+      {
+        "runbook": "AWSSupportRemediator-EnableSnsEncryptionAtRest",
+        "page": "https://docs.aws.amazon.com/systems-manager-automation-runbooks/latest/userguide/automation-awssupportremediator-enablesnsencryptionatrest.html",
+        "parameter": "AutomationAssumeRole",
+        "sentence": "The Amazon Resource Name (ARN) of the AWS Identity and Access Management (IAM) role that allows Systems Manager Automation to perform the actions on your behalf."
+      },
+      {
+        "runbook": "AWSSupportRemediator-EnableSqsEncryptionAtRest",
+        "page": "https://docs.aws.amazon.com/systems-manager-automation-runbooks/latest/userguide/automation-awssupportremediator-enablesqsencryptionatrest.html",
+        "parameter": "AutomationAssumeRole",
+        "sentence": "The Amazon Resource Name (ARN) of the AWS Identity and Access Management (IAM) role that allows Systems Manager Automation to perform the actions on your behalf."
+      },
+      {
+        "runbook": "AWSSupportRemediator-EncryptEbsByDefault",
+        "page": "https://docs.aws.amazon.com/systems-manager-automation-runbooks/latest/userguide/automation-awssupportremediator-encryptebsbydefault.html",
+        "parameter": "AutomationAssumeRole",
+        "sentence": "The Amazon Resource Name (ARN) of the AWS Identity and Access Management (IAM) role that allows Systems Manager Automation to perform the actions on your behalf."
+      },
+      {
+        "runbook": "AWSSupportRemediator-EnforceOpenSearchEncryptionWithLatestPolicy",
+        "page": "https://docs.aws.amazon.com/systems-manager-automation-runbooks/latest/userguide/automation-awssupportremediator-enforceopensearchencryptionwithlatestpolicy.html",
+        "parameter": "AutomationAssumeRole",
+        "sentence": "The Amazon Resource Name (ARN) of the AWS Identity and Access Management (IAM) role that allows Systems Manager Automation to perform the actions on your behalf."
+      },
+      {
+        "runbook": "AWSSupportRemediator-IncreaseServiceQuota",
+        "page": "https://docs.aws.amazon.com/systems-manager-automation-runbooks/latest/userguide/automation-awssupportremediator-increaseservicequota.html",
+        "parameter": "AutomationAssumeRole",
+        "sentence": "The Amazon Resource Name (ARN) of the AWS Identity and Access Management (IAM) role that allows Systems Manager Automation to perform the actions on your behalf."
+      },
+      {
+        "runbook": "AWSSupportRemediator-IntegrateCloudTrailWithCloudWatch",
+        "page": "https://docs.aws.amazon.com/systems-manager-automation-runbooks/latest/userguide/automation-awssupportremediator-integratecloudtrailwithcloudwatch.html",
+        "parameter": "AutomationAssumeRole",
+        "sentence": "The Amazon Resource Name (ARN) of the AWS Identity and Access Management (IAM) role that allows Systems Manager Automation to perform the actions on your behalf."
+      },
+      {
+        "runbook": "AWSSupportRemediator-PauseRedshiftCluster",
+        "page": "https://docs.aws.amazon.com/systems-manager-automation-runbooks/latest/userguide/automation-awssupportremediator-pauseredshiftcluster.html",
+        "parameter": "AutomationAssumeRole",
+        "sentence": "The Amazon Resource Name (ARN) of the AWS Identity and Access Management (IAM) role that allows Systems Manager Automation to perform the actions on your behalf."
+      },
+      {
+        "runbook": "AWSSupportRemediator-PutEcrRepositoryLifecyclePolicy",
+        "page": "https://docs.aws.amazon.com/systems-manager-automation-runbooks/latest/userguide/automation-awssupportremediator-putecrrepositorylifecyclepolicy.html",
+        "parameter": "AutomationAssumeRole",
+        "sentence": "The Amazon Resource Name (ARN) of the AWS Identity and Access Management (IAM) role that allows Systems Manager Automation to perform the actions on your behalf."
+      },
+      {
+        "runbook": "AWSSupportRemediator-ReleaseElasticIP",
+        "page": "https://docs.aws.amazon.com/systems-manager-automation-runbooks/latest/userguide/automation-awssupportremediator-releaseelasticip.html",
+        "parameter": "AutomationAssumeRole",
+        "sentence": "The Amazon Resource Name (ARN) of the AWS Identity and Access Management (IAM) role that allows Systems Manager Automation to perform the actions on your behalf."
+      },
+      {
+        "runbook": "AWSSupportRemediator-RemediateRdsParameterGroupParameter",
+        "page": "https://docs.aws.amazon.com/systems-manager-automation-runbooks/latest/userguide/automation-awssupportremediator-remediaterdsparametergroupparameter.html",
+        "parameter": "AutomationAssumeRole",
+        "sentence": "The Amazon Resource Name (ARN) of the AWS Identity and Access Management (IAM) role that allows Systems Manager Automation to perform the actions on your behalf."
+      },
+      {
+        "runbook": "AWSSupportRemediator-RemoveAllRulesFromDefaultSg",
+        "page": "https://docs.aws.amazon.com/systems-manager-automation-runbooks/latest/userguide/automation-awssupportremediator-removeallrulesfromdefaultsg.html",
+        "parameter": "AutomationAssumeRole",
+        "sentence": "The Amazon Resource Name (ARN) of the AWS Identity and Access Management (IAM) role that allows Systems Manager Automation to perform the actions on your behalf."
+      },
+      {
+        "runbook": "AWSSupportRemediator-ResizeInstanceByComputeOptimizerRecommendation",
+        "page": "https://docs.aws.amazon.com/systems-manager-automation-runbooks/latest/userguide/automation-awssupportremediator-resizeinstancebycomputeoptimizerrecommendation.html",
+        "parameter": "AutomationAssumeRole",
+        "sentence": "The Amazon Resource Name (ARN) of the AWS Identity and Access Management (IAM) role that allows Systems Manager Automation to perform the actions on your behalf."
+      },
+      {
+        "runbook": "AWSSupportRemediator-ResizeInstanceByOneLevel",
+        "page": "https://docs.aws.amazon.com/systems-manager-automation-runbooks/latest/userguide/automation-awssupportremediator-resizeinstancebyonelevel.html",
+        "parameter": "AutomationAssumeRole",
+        "sentence": "The Amazon Resource Name (ARN) of the AWS Identity and Access Management (IAM) role that allows Systems Manager Automation to perform the actions on your behalf."
+      },
+      {
+        "runbook": "AWSSupportRemediator-ResizeLambdaMemory",
+        "page": "https://docs.aws.amazon.com/systems-manager-automation-runbooks/latest/userguide/automation-awssupportremediator-resizelambdamemory.html",
+        "parameter": "AutomationAssumeRole",
+        "sentence": "The Amazon Resource Name (ARN) of the AWS Identity and Access Management (IAM) role that allows Systems Manager Automation to perform the actions on your behalf."
+      },
+      {
+        "runbook": "AWSSupportRemediator-SetImageTagImmutability",
+        "page": "https://docs.aws.amazon.com/systems-manager-automation-runbooks/latest/userguide/automation-awssupportremediator-setimagetagimmutability.html",
+        "parameter": "AutomationAssumeRole",
+        "sentence": "The Amazon Resource Name (ARN) of the AWS Identity and Access Management (IAM) role that allows Systems Manager Automation to perform the actions on your behalf."
+      },
+      {
+        "runbook": "AWSSupportRemediator-StopEc2Instance",
+        "page": "https://docs.aws.amazon.com/systems-manager-automation-runbooks/latest/userguide/automation-awssupportremediator-stopec2instance.html",
+        "parameter": "AutomationAssumeRole",
+        "sentence": "The Amazon Resource Name (ARN) of the AWS Identity and Access Management (IAM) role that allows Systems Manager Automation to perform the actions on your behalf."
+      },
+      {
+        "runbook": "AWSSupportRemediator-StopIdleRdsInstance",
+        "page": "https://docs.aws.amazon.com/systems-manager-automation-runbooks/latest/userguide/automation-awssupportremediator-stopidlerdsinstance.html",
+        "parameter": "AutomationAssumeRole",
+        "sentence": "The Amazon Resource Name (ARN) of the AWS Identity and Access Management (IAM) role that allows Systems Manager Automation to perform the actions on your behalf."
+      },
+      {
+        "runbook": "AWSSupportRemediator-TerminateEc2Instance",
+        "page": "https://docs.aws.amazon.com/systems-manager-automation-runbooks/latest/userguide/automation-awssupportremediator-terminateec2instance.html",
+        "parameter": "AutomationAssumeRole",
+        "sentence": "The Amazon Resource Name (ARN) of the AWS Identity and Access Management (IAM) role that allows Systems Manager Automation to perform the actions on your behalf."
+      },
+      {
+        "runbook": "AWSSupportRemediator-TerminateEc2InstanceStoppedForPeriodOfTime",
+        "page": "https://docs.aws.amazon.com/systems-manager-automation-runbooks/latest/userguide/automation-awssupportremediator-terminateec2instancestoppedforperiodoftime.html",
+        "parameter": "AutomationAssumeRole",
+        "sentence": "The Amazon Resource Name (ARN) of the AWS Identity and Access Management (IAM) role that allows Systems Manager Automation to perform the actions on your behalf."
+      },
+      {
+        "runbook": "AWSSupportRemediator-UpdateLambdaMemory",
+        "page": "https://docs.aws.amazon.com/systems-manager-automation-runbooks/latest/userguide/automation-awssupportremediator-updatelambdamemory.html",
+        "parameter": "AutomationAssumeRole",
+        "sentence": "The Amazon Resource Name (ARN) of the AWS Identity and Access Management (IAM) role that allows Systems Manager Automation to perform the actions on your behalf."
+      },
+      {
+        "runbook": "AWSSupportRemediator-UpdateRdsInstanceMinorVersionUpgrade",
+        "page": "https://docs.aws.amazon.com/systems-manager-automation-runbooks/latest/userguide/automation-awssupportremediator-updaterdsinstanceminorversionupgrade.html",
+        "parameter": "AutomationAssumeRole",
+        "sentence": "The Amazon Resource Name (ARN) of the AWS Identity and Access Management (IAM) role that allows Systems Manager Automation to perform the actions on your behalf."
+      }
+    ]
+  },
+  "runbookVariables": {
+    "page": "https://docs.aws.amazon.com/systems-manager/latest/userguide/automation-variables.html",
+    "variables": [
+      {
+        "variable": "global:ACCOUNT_ID",
+        "value": "account",
+        "sentence": "The AWS account ID of the user or role in which Automation runs."
+      },
+      {
+        "variable": "global:AWS_PARTITION",
+        "value": "partition",
+        "sentence": "The partition that the resource is in."
+      }
+    ]
+  }
 }

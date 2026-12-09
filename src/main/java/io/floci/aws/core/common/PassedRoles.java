@@ -215,6 +215,12 @@ final class PassedRoles {
          */
         String roleArn(String roleName);
 
+        /** The account the request is made in. */
+        String accountId();
+
+        /** The partition the request is made in. */
+        String partition();
+
         /**
          * The ARN, path included, of the role IAM holds under {@code roleName}, or under the name a path prefixes with
          * that path; empty when it holds none.
@@ -646,8 +652,13 @@ final class PassedRoles {
      * passes, as the Systems Manager guide's troubleshooting page has it ("The user attempting to start the automation
      * doesn't have PassRole permission for the assume role"): a constant ARN, or the runbook parameter it names
      * ({@code {{ AutomationAssumeRole }}}), as the parameters beside the member give it, or else as the runbook's own
-     * default does. A runbook its service does
-     * not hold, or one giving its role any other way, passes none.
+     * default does. A runbook AWS owns, by its name or an ARN of it with no account, passes the role the parameters
+     * give the parameter the table says names its role, and none where they give none ("If no role is specified,
+     * Systems Manager Automation uses the permissions of the user that starts this runbook"); such a name is AWS's
+     * runbook whatever its service holds under it, as AWS reserves its prefixes ("You can't use the following strings
+     * as document name prefixes. These are reserved by AWS for use as document name prefixes"). Any other runbook its
+     * service does not hold, or one giving its role any other way, passes none. Each Automation system variable the
+     * table gives the account or the partition as stands in the role for the request's own.
      */
     private static List<String> runbookRoles(PassedRoleMembers.Member member, JsonNode body, Lookups lookups) {
         PassedRoleMembers.Runbook keys = member.runbook();
@@ -658,22 +669,48 @@ final class PassedRoles {
             if (name == null) {
                 return;
             }
-            lookups.runbook(name, blankToNull(JsonNodes.asText(holder.path(keys.version()), null)))
-                    .flatMap(content -> assumeRole(content, parameter -> {
-                        List<String> given = new ArrayList<>();
-                        collect(holder.path(keys.parameters()).path(parameter), keys.values(), 0,
-                                (Consumer<JsonNode>) values -> {
-                                    if (values.isArray()) {
-                                        values.forEach(value -> addScalar(value, given));
-                                    } else {
-                                        addScalar(values, given);
-                                    }
-                                });
-                        return given.isEmpty() ? null : given.getFirst();
-                    }))
+            UnaryOperator<String> given = parameter -> {
+                List<String> values = new ArrayList<>();
+                collect(holder.path(keys.parameters()).path(parameter), keys.values(), 0,
+                        (Consumer<JsonNode>) found -> {
+                            if (found.isArray()) {
+                                found.forEach(value -> addScalar(value, values));
+                            } else {
+                                addScalar(found, values);
+                            }
+                        });
+                return values.isEmpty() ? null : blankToNull(values.getFirst());
+            };
+            Optional<String> owned = PassedRoleMembers.ownedRunbookRoleParameter(
+                    RequestResourceMembers.awsOwnedName(name).orElse(name));
+            (owned.isPresent() ? owned.map(given)
+                    : lookups.runbook(name, blankToNull(JsonNodes.asText(holder.path(keys.version()), null)))
+                            .flatMap(content -> assumeRole(content, given)))
+                    .map(role -> withRunbookVariables(role, lookups))
                     .ifPresent(roles::add);
         });
         return roles;
+    }
+
+    /**
+     * The role with the request's account and partition in place of each Automation system variable the table gives
+     * them as, as the Automation variables page describes those ("The AWS account ID of the user or role in which
+     * Automation runs").
+     */
+    private static String withRunbookVariables(String role, Lookups lookups) {
+        String resolved = role;
+        for (Map.Entry<String, String> variable : PassedRoleMembers.runbookVariables().entrySet()) {
+            String value = switch (variable.getKey()) {
+                case "account" -> lookups.accountId();
+                case "partition" -> lookups.partition();
+                default -> null;
+            };
+            if (value != null) {
+                resolved = Pattern.compile("\\{\\{\\s*" + Pattern.quote(variable.getValue()) + "\\s*}}")
+                        .matcher(resolved).replaceAll(Matcher.quoteReplacement(value));
+            }
+        }
+        return resolved;
     }
 
     /**

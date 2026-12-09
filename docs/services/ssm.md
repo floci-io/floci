@@ -129,7 +129,11 @@ With IAM enforcement on, creating an Automation runbook whose content names its 
 `iam:PassRole` on that role for `ssm.amazonaws.com`, as AWS checks it at creation. The content is read as JSON, or as
 YAML when `DocumentFormat` is `YAML`. A runbook
 parameter there, such as `{{ AutomationAssumeRole }}`, names no role until the automation starts, so creating the
-runbook checks none.
+runbook checks none. Floci does not run automations yet, but with IAM enforcement on a `StartAutomationExecution`
+request is checked first: for a runbook AWS owns, such as `AWS-RestartEC2Instance`, it needs `iam:PassRole` for
+`ssm.amazonaws.com` on the role the request gives the runbook's role parameter, as the Automation Runbook Reference
+describes it. A role ARN written with `{{global:ACCOUNT_ID}}` in place of the account is checked in the account the
+request is made in.
 
 ### Associations
 
