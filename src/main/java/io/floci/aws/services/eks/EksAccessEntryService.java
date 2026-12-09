@@ -16,6 +16,7 @@ import io.floci.aws.services.eks.model.AssociatedAccessPolicy;
 import io.floci.aws.services.eks.model.Cluster;
 import io.floci.aws.services.eks.model.ClusterStatus;
 import io.floci.aws.services.eks.model.CreateAccessEntryRequest;
+import io.floci.aws.services.eks.model.UpdateAccessEntryRequest;
 import io.floci.aws.services.iam.IamService;
 import io.floci.aws.services.iam.model.IamRole;
 import io.floci.aws.services.iam.model.IamUser;
@@ -216,17 +217,8 @@ public class EksAccessEntryService {
                         .map(IamUser::getUserId).orElseThrow(() -> invalid("IAM user does not exist"));
         String username = node ? "system:node:{{EC2PrivateDNSName}}"
                 : autoModeNode ? AUTO_MODE_NODE_USERNAME : request.username();
-        if (username != null && !node && !autoModeNode && (username.isBlank()
-                || username.matches("^(system|eks|aws|amazon|iam):.*"))) {
-            throw invalid("Invalid username");
-        }
         if (username != null && !node && !autoModeNode) {
-            for (String placeholder : List.of("{{SessionName}}", "{{SessionNameRaw}}")) {
-                int position = username.indexOf(placeholder);
-                if (position >= 0 && !username.substring(0, position).contains(":")) {
-                    throw invalid("A session-name placeholder must be preceded by a colon");
-                }
-            }
+            requireCustomUsername(username);
         }
         if (username == null) {
             username = role ? AwsArnUtils.Arn.global(arn.partition(), "sts", arn.accountId(),
@@ -234,9 +226,7 @@ public class EksAccessEntryService {
         }
         List<String> groups = node || autoModeNode ? List.of("system:nodes")
                 : request.kubernetesGroups() == null ? List.of() : request.kubernetesGroups();
-        if (groups.stream().anyMatch(group -> group == null || group.isBlank())) {
-            throw invalid("kubernetesGroups must contain nonempty strings");
-        }
+        requireGroupNames(groups);
         Map<String, String> tags = request.tags() == null ? Map.of() : request.tags();
         if (tags.size() > 50 || tags.entrySet().stream().anyMatch(tag -> tag.getKey() == null
                 || tag.getKey().isEmpty() || tag.getKey().length() > 128 || tag.getValue() == null
@@ -267,6 +257,55 @@ public class EksAccessEntryService {
                 type, username, List.copyOf(groups), Map.copyOf(tags), now, now);
         entries.put(key, new StoredEntry(entry, principalId, token, List.of()));
         return entry;
+    }
+
+    /**
+     * UpdateAccessEntry: replaces the username, the Kubernetes groups or both of the entry {@code principal} has on
+     * {@code cluster}. A member the request leaves out keeps its value, and an empty group list removes every group.
+     * The entry's ARN, type, tags, creation time and access policies are not part of the request and stay as they
+     * were. Only a STANDARD entry has a username and groups of its own, so the other types refuse both, as
+     * CreateAccessEntry does.
+     */
+    public synchronized AccessEntry update(Cluster cluster, String principal, UpdateAccessEntryRequest request) {
+        StoredEntry stored = storedEntry(cluster, principal);
+        AccessEntry current = stored.entry();
+        String username = request == null ? null : request.username();
+        List<String> groups = request == null ? null : request.kubernetesGroups();
+        if (!"STANDARD".equals(current.type()) && (username != null || groups != null)) {
+            throw invalid(current.type() + " entries cannot specify username or kubernetesGroups");
+        }
+        if (username != null) {
+            requireCustomUsername(username);
+        }
+        if (groups != null) {
+            requireGroupNames(groups);
+        }
+        AccessEntry updated = new AccessEntry(current.accessEntryArn(), current.clusterName(), current.principalArn(),
+                current.type(), username == null ? current.username() : username,
+                groups == null ? current.kubernetesGroups() : List.copyOf(groups), current.tags(),
+                current.createdAt(), EpochSeconds.fromMillis(clock.millis()));
+        entries.put(prefix(cluster) + principal, new StoredEntry(updated, stored.principalId(),
+                stored.clientRequestToken(), stored.accessPolicies()));
+        return updated;
+    }
+
+    /** The username a caller may give a STANDARD entry: not blank, and outside the prefixes EKS reserves. */
+    private static void requireCustomUsername(String username) {
+        if (username.isBlank() || username.matches("^(system|eks|aws|amazon|iam):.*")) {
+            throw invalid("Invalid username");
+        }
+        for (String placeholder : List.of("{{SessionName}}", "{{SessionNameRaw}}")) {
+            int position = username.indexOf(placeholder);
+            if (position >= 0 && !username.substring(0, position).contains(":")) {
+                throw invalid("A session-name placeholder must be preceded by a colon");
+            }
+        }
+    }
+
+    private static void requireGroupNames(List<String> groups) {
+        if (groups.stream().anyMatch(group -> group == null || group.isBlank())) {
+            throw invalid("kubernetesGroups must contain nonempty strings");
+        }
     }
 
     private static String entryArn(Cluster cluster, AwsArnUtils.Arn principal, boolean role) {
