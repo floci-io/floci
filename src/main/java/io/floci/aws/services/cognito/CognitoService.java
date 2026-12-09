@@ -3289,7 +3289,13 @@ public class CognitoService implements ResourceProvider, StoredResourceArns {
         String attrValue = getUserAttribute(user, attrName);
         boolean matches = false;
         if (attrValue != null) {
-            matches = startsWithOp ? attrValue.startsWith(rawValue) : attrValue.equals(rawValue);
+            // cognito:user_status is the one operand ListUsers matches case-insensitively.
+            boolean ignoreCase = "cognito:user_status".equals(attrName);
+            if (startsWithOp) {
+                matches = attrValue.regionMatches(ignoreCase, 0, rawValue, 0, rawValue.length());
+            } else {
+                matches = ignoreCase ? attrValue.equalsIgnoreCase(rawValue) : attrValue.equals(rawValue);
+            }
         }
         LOG.infov("Matching user {0} against filter [{1}]: attrName=[{2}], rawValue=[{3}], attrValue=[{4}], matches={5}",
                 user.getUsername(), originalFilter, attrName, rawValue, attrValue, matches);
@@ -3299,7 +3305,9 @@ public class CognitoService implements ResourceProvider, StoredResourceArns {
     private String getUserAttribute(CognitoUser user, String attrName) {
         return switch (attrName) {
             case "username" -> user.getUsername();
-            case "cognito:user_status", "status" -> user.getUserStatus();
+            case "cognito:user_status" -> user.getUserStatus();
+            // "Enabled" in the console: the user's enabled flag, not its status.
+            case "status" -> user.isEnabled() ? "Enabled" : "Disabled";
             default -> user.getAttributes().get(attrName);
         };
     }
