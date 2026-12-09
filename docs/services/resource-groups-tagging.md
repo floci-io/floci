@@ -32,6 +32,12 @@ API is invoked` (or `UntagResources`), and nothing is tagged or untagged.
 `GetResources`, `GetTagKeys`, and `GetTagValues` support pagination tokens for
 multi-page responses; a token past the last result returns an empty page.
 
+`TagResources` and `UntagResources` also enforce the member sizes the AWS model
+declares: `ResourceARNList` carries 1 to 20 ARNs, and `Tags` and `TagKeys` 1 to
+50 entries. A request outside those bounds names the member that is missing or
+too long in an HTTP 400 `InvalidParameterException`, and nothing is tagged or
+untagged.
+
 ## Resource discovery
 
 Reads merge two sources for the request's region and account:

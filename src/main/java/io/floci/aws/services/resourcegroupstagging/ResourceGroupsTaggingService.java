@@ -45,6 +45,10 @@ public class ResourceGroupsTaggingService implements Resettable {
     private static final Pattern TYPE_DELIMITER = Pattern.compile("[/:]");
     private static final String WILDCARD_SUFFIX = ":*";
     private static final String GLOBAL_REGION = "global";
+    /** The size the AWS model gives {@code ResourceARNList} for both writes. */
+    private static final int MAX_TAGGED_RESOURCES = 20;
+    /** The size the AWS model gives the {@code Tags} map and the {@code TagKeys} list for both writes. */
+    private static final int MAX_TAG_ENTRIES = 50;
 
     private final StorageFactory storageFactory;
     private final Iterable<ResourceProvider> providers;
@@ -189,10 +193,12 @@ public class ResourceGroupsTaggingService implements Resettable {
      * @return the owning service's rejection per ARN, empty when every ARN was tagged; an ARN whose
      *         owner could not be read is reported as {@code InternalServiceException}, and one from
      *         another account as {@code AccessDeniedException}
-     * @throws AwsException {@code InvalidParameterException} when an ARN names another region;
-     *                      nothing is tagged then
+     * @throws AwsException {@code InvalidParameterException} when the request's sizes are outside what the
+     *                      AWS model declares, or when an ARN names another region; nothing is tagged then
      */
     public Map<String, AwsException> applyTags(List<String> resourceArns, Map<String, String> tags, String region) {
+        rejectUnsupportedSize("ResourceARNList", resourceArns.size(), MAX_TAGGED_RESOURCES);
+        rejectUnsupportedSize("Tags", tags.size(), MAX_TAG_ENTRIES);
         rejectOtherRegion(resourceArns, region, "TagResources");
         Map<String, AwsException> failures = new LinkedHashMap<>();
         Map<String, TagHandler> owners = listedOwners(resourceArns, region, failures);
@@ -223,10 +229,12 @@ public class ResourceGroupsTaggingService implements Resettable {
      * @return the owning service's rejection per ARN, empty when every ARN was untagged; an ARN whose
      *         owner could not be read is reported as {@code InternalServiceException}, and one from
      *         another account as {@code AccessDeniedException}
-     * @throws AwsException {@code InvalidParameterException} when an ARN names another region;
-     *                      nothing is untagged then
+     * @throws AwsException {@code InvalidParameterException} when the request's sizes are outside what the
+     *                      AWS model declares, or when an ARN names another region; nothing is untagged then
      */
     public Map<String, AwsException> removeTags(List<String> resourceArns, List<String> tagKeys, String region) {
+        rejectUnsupportedSize("ResourceARNList", resourceArns.size(), MAX_TAGGED_RESOURCES);
+        rejectUnsupportedSize("TagKeys", tagKeys.size(), MAX_TAG_ENTRIES);
         rejectOtherRegion(resourceArns, region, "UntagResources");
         Map<String, AwsException> failures = new LinkedHashMap<>();
         Map<String, TagHandler> owners = listedOwners(resourceArns, region, failures);
@@ -243,6 +251,17 @@ public class ResourceGroupsTaggingService implements Resettable {
         }
         untagResources(resolved, tagKeys, region);
         return failures;
+    }
+
+    /** AWS requires both writes to carry each of their members and bounds how many entries it takes. */
+    private static void rejectUnsupportedSize(String member, int size, int max) {
+        if (size == 0) {
+            throw new AwsException("InvalidParameterException", member + " is required", 400);
+        }
+        if (size > max) {
+            throw new AwsException("InvalidParameterException",
+                    member + " exceeds the maximum size of " + max, 400);
+        }
     }
 
     private static void rejectOtherRegion(List<String> resourceArns, String region, String operation) {

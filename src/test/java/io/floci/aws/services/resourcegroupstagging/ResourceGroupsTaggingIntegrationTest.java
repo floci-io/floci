@@ -8,6 +8,9 @@ import org.junit.jupiter.api.Order;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.TestMethodOrder;
 
+import java.util.stream.Collectors;
+import java.util.stream.IntStream;
+
 import static io.restassured.RestAssured.given;
 import static org.hamcrest.Matchers.*;
 
@@ -290,6 +293,222 @@ class ResourceGroupsTaggingIntegrationTest {
             .body("ResourceTagMappingList[0].Tags.size()", equalTo(1))
             .body("ResourceTagMappingList[0].Tags[0].Key", equalTo("Environment"))
             .body("ResourceTagMappingList[0].Tags[0].Value", equalTo("prod"));
+    }
+
+    // ─── Write request validation ──────────────────────────────────────────────
+
+    /** AWS declares ResourceARNList for TagResources and UntagResources as a required list of 1 to 20
+     *  ARNs, and Tags and TagKeys as required members of 1 to 50 entries, so a request outside those
+     *  bounds is answered with InvalidParameterException, which is the only parameter error the two
+     *  operations declare. */
+    @Test
+    @Order(14)
+    void tagResourcesRejectsAMissingArnList() {
+        given()
+            .header("X-Amz-Target", TARGET_PREFIX + "TagResources")
+            .contentType(CONTENT_TYPE)
+            .body("""
+                {"Tags": {"Environment": "prod"}}
+                """)
+        .when()
+            .post("/")
+        .then()
+            .statusCode(400)
+            .body("__type", equalTo("InvalidParameterException"))
+            .body("message", equalTo("ResourceARNList is required"));
+    }
+
+    @Test
+    @Order(14)
+    void tagResourcesRejectsAnEmptyArnList() {
+        given()
+            .header("X-Amz-Target", TARGET_PREFIX + "TagResources")
+            .contentType(CONTENT_TYPE)
+            .body("""
+                {"ResourceARNList": [], "Tags": {"Environment": "prod"}}
+                """)
+        .when()
+            .post("/")
+        .then()
+            .statusCode(400)
+            .body("__type", equalTo("InvalidParameterException"))
+            .body("message", equalTo("ResourceARNList is required"));
+    }
+
+    @Test
+    @Order(14)
+    void tagResourcesAcceptsTwentyArns() {
+        given()
+            .header("X-Amz-Target", TARGET_PREFIX + "TagResources")
+            .contentType(CONTENT_TYPE)
+            .body("""
+                {"ResourceARNList": [%s], "Tags": {"Environment": "prod"}}
+                """.formatted(arnList(20)))
+        .when()
+            .post("/")
+        .then()
+            .statusCode(200)
+            .body("FailedResourcesMap", anEmptyMap());
+    }
+
+    @Test
+    @Order(14)
+    void tagResourcesRejectsTwentyOneArns() {
+        given()
+            .header("X-Amz-Target", TARGET_PREFIX + "TagResources")
+            .contentType(CONTENT_TYPE)
+            .body("""
+                {"ResourceARNList": [%s], "Tags": {"Environment": "prod"}}
+                """.formatted(arnList(21)))
+        .when()
+            .post("/")
+        .then()
+            .statusCode(400)
+            .body("__type", equalTo("InvalidParameterException"))
+            .body("message", equalTo("ResourceARNList exceeds the maximum size of 20"));
+    }
+
+    @Test
+    @Order(14)
+    void tagResourcesRejectsAMissingTags() {
+        given()
+            .header("X-Amz-Target", TARGET_PREFIX + "TagResources")
+            .contentType(CONTENT_TYPE)
+            .body("""
+                {"ResourceARNList": ["%s"]}
+                """.formatted(ARN_INSTANCE))
+        .when()
+            .post("/")
+        .then()
+            .statusCode(400)
+            .body("__type", equalTo("InvalidParameterException"))
+            .body("message", equalTo("Tags is required"));
+    }
+
+    @Test
+    @Order(14)
+    void tagResourcesRejectsAnEmptyTagsMap() {
+        given()
+            .header("X-Amz-Target", TARGET_PREFIX + "TagResources")
+            .contentType(CONTENT_TYPE)
+            .body("""
+                {"ResourceARNList": ["%s"], "Tags": {}}
+                """.formatted(ARN_INSTANCE))
+        .when()
+            .post("/")
+        .then()
+            .statusCode(400)
+            .body("__type", equalTo("InvalidParameterException"))
+            .body("message", equalTo("Tags is required"));
+    }
+
+    @Test
+    @Order(14)
+    void tagResourcesRejectsFiftyOneTags() {
+        given()
+            .header("X-Amz-Target", TARGET_PREFIX + "TagResources")
+            .contentType(CONTENT_TYPE)
+            .body("""
+                {"ResourceARNList": ["%s"], "Tags": %s}
+                """.formatted(ARN_INSTANCE, tags(51)))
+        .when()
+            .post("/")
+        .then()
+            .statusCode(400)
+            .body("__type", equalTo("InvalidParameterException"))
+            .body("message", equalTo("Tags exceeds the maximum size of 50"));
+    }
+
+    @Test
+    @Order(15)
+    void untagResourcesRejectsAMissingTagKeys() {
+        given()
+            .header("X-Amz-Target", TARGET_PREFIX + "UntagResources")
+            .contentType(CONTENT_TYPE)
+            .body("""
+                {"ResourceARNList": ["%s"]}
+                """.formatted(ARN_INSTANCE))
+        .when()
+            .post("/")
+        .then()
+            .statusCode(400)
+            .body("__type", equalTo("InvalidParameterException"))
+            .body("message", equalTo("TagKeys is required"));
+    }
+
+    @Test
+    @Order(15)
+    void untagResourcesRejectsAnEmptyTagKeysList() {
+        given()
+            .header("X-Amz-Target", TARGET_PREFIX + "UntagResources")
+            .contentType(CONTENT_TYPE)
+            .body("""
+                {"ResourceARNList": ["%s"], "TagKeys": []}
+                """.formatted(ARN_INSTANCE))
+        .when()
+            .post("/")
+        .then()
+            .statusCode(400)
+            .body("__type", equalTo("InvalidParameterException"))
+            .body("message", equalTo("TagKeys is required"));
+    }
+
+    @Test
+    @Order(15)
+    void untagResourcesRejectsTwentyOneArns() {
+        given()
+            .header("X-Amz-Target", TARGET_PREFIX + "UntagResources")
+            .contentType(CONTENT_TYPE)
+            .body("""
+                {"ResourceARNList": [%s], "TagKeys": ["Team"]}
+                """.formatted(arnList(21)))
+        .when()
+            .post("/")
+        .then()
+            .statusCode(400)
+            .body("__type", equalTo("InvalidParameterException"))
+            .body("message", equalTo("ResourceARNList exceeds the maximum size of 20"));
+    }
+
+    /** A rejected request tags nothing, so the ARN keeps the tags it already had. */
+    @Test
+    @Order(16)
+    void rejectedWritesLeaveTheTagsUntouched() {
+        given()
+            .header("X-Amz-Target", TARGET_PREFIX + "TagResources")
+            .contentType(CONTENT_TYPE)
+            .body("""
+                {"ResourceARNList": [%s], "Tags": {"Extra": "value"}}
+                """.formatted(arnList(21)))
+        .when()
+            .post("/")
+        .then()
+            .statusCode(400);
+
+        given()
+            .header("X-Amz-Target", TARGET_PREFIX + "GetResources")
+            .contentType(CONTENT_TYPE)
+            .body("""
+                {"ResourceARNList": ["%s"]}
+                """.formatted(ARN_INSTANCE))
+        .when()
+            .post("/")
+        .then()
+            .statusCode(200)
+            .body("ResourceTagMappingList[0].Tags.size()", equalTo(1))
+            .body("ResourceTagMappingList[0].Tags[0].Key", equalTo("Environment"));
+    }
+
+    private static String arnList(int count) {
+        return IntStream.rangeClosed(1, count)
+                .mapToObj(i -> "\"arn:aws:ec2:us-east-1:000000000000:instance/i-" + i + "\"")
+                .collect(Collectors.joining(", "));
+    }
+
+    private static String tags(int count) {
+        return IntStream.rangeClosed(1, count)
+                .mapToObj(i -> "\"k" + i + "\": \"v" + i + "\"")
+                .collect(Collectors.joining(", ", "{", "}"));
     }
 
     // ─── Unsupported action ────────────────────────────────────────────────────

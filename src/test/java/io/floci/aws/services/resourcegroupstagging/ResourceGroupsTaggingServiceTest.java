@@ -22,6 +22,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.stream.IntStream;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNull;
@@ -501,6 +502,107 @@ class ResourceGroupsTaggingServiceTest {
         assertTrue(handler.tagged.isEmpty());
         assertTrue(service.getTagsForResource(REGION, QUEUE_ARN).isEmpty());
         assertTrue(service.getTagsForResource(REGION, westQueueArn).isEmpty());
+    }
+
+    /** AWS declares ResourceARNList for both writes as a required list of 1 to 20 ARNs, and Tags and
+     *  TagKeys as required members of 1 to 50 entries, answered with the InvalidParameterException the
+     *  two operations declare. */
+    @Test
+    void applyTagsRejectsAnEmptyArnListAndWritesNothing() {
+        ResourceGroupsTaggingService service = service(List.of(), List.of());
+
+        AwsException e = assertThrows(AwsException.class,
+                () -> service.applyTags(List.of(), Map.of("k", "v"), REGION));
+
+        assertEquals("InvalidParameterException", e.getErrorCode());
+        assertEquals(400, e.getHttpStatus());
+        assertEquals("ResourceARNList is required", e.getMessage());
+    }
+
+    @Test
+    void applyTagsRejectsMoreThanTwentyArnsAndWritesNothing() {
+        ResourceGroupsTaggingService service = service(List.of(), List.of());
+        List<String> arns = instanceArns(21);
+
+        AwsException e = assertThrows(AwsException.class,
+                () -> service.applyTags(arns, Map.of("k", "v"), REGION));
+
+        assertEquals("InvalidParameterException", e.getErrorCode());
+        assertEquals(400, e.getHttpStatus());
+        assertEquals("ResourceARNList exceeds the maximum size of 20", e.getMessage());
+        assertTrue(service.getTagsForResource(REGION, arns.get(0)).isEmpty());
+        assertTrue(service.getTagsForResource(REGION, arns.get(20)).isEmpty());
+    }
+
+    @Test
+    void applyTagsAcceptsTwentyArns() {
+        ResourceGroupsTaggingService service = service(List.of(), List.of());
+        List<String> arns = instanceArns(20);
+
+        assertTrue(service.applyTags(arns, Map.of("k", "v"), REGION).isEmpty());
+        assertEquals("v", service.getTagsForResource(REGION, arns.get(19)).get("k"));
+    }
+
+    @Test
+    void applyTagsRejectsAnEmptyTagMap() {
+        ResourceGroupsTaggingService service = service(List.of(), List.of());
+
+        AwsException e = assertThrows(AwsException.class,
+                () -> service.applyTags(List.of(INSTANCE_ARN), Map.of(), REGION));
+
+        assertEquals("InvalidParameterException", e.getErrorCode());
+        assertEquals(400, e.getHttpStatus());
+        assertEquals("Tags is required", e.getMessage());
+    }
+
+    @Test
+    void applyTagsRejectsMoreThanFiftyTagsAndWritesNothing() {
+        ResourceGroupsTaggingService service = service(List.of(), List.of());
+        Map<String, String> tags = new LinkedHashMap<>();
+        IntStream.rangeClosed(1, 51).forEach(i -> tags.put("k" + i, "v" + i));
+
+        AwsException e = assertThrows(AwsException.class,
+                () -> service.applyTags(List.of(INSTANCE_ARN), tags, REGION));
+
+        assertEquals("InvalidParameterException", e.getErrorCode());
+        assertEquals(400, e.getHttpStatus());
+        assertEquals("Tags exceeds the maximum size of 50", e.getMessage());
+        assertTrue(service.getTagsForResource(REGION, INSTANCE_ARN).isEmpty());
+    }
+
+    @Test
+    void removeTagsRejectsAnEmptyTagKeyList() {
+        ResourceGroupsTaggingService service = service(List.of(), List.of());
+        service.tagResources(List.of(INSTANCE_ARN), Map.of("k", "v"), REGION);
+
+        AwsException e = assertThrows(AwsException.class,
+                () -> service.removeTags(List.of(INSTANCE_ARN), List.of(), REGION));
+
+        assertEquals("InvalidParameterException", e.getErrorCode());
+        assertEquals(400, e.getHttpStatus());
+        assertEquals("TagKeys is required", e.getMessage());
+        assertEquals("v", service.getTagsForResource(REGION, INSTANCE_ARN).get("k"));
+    }
+
+    @Test
+    void removeTagsRejectsMoreThanFiftyTagKeys() {
+        ResourceGroupsTaggingService service = service(List.of(), List.of());
+        service.tagResources(List.of(INSTANCE_ARN), Map.of("k", "v"), REGION);
+        List<String> keys = IntStream.rangeClosed(1, 51).mapToObj(i -> "k" + i).toList();
+
+        AwsException e = assertThrows(AwsException.class,
+                () -> service.removeTags(List.of(INSTANCE_ARN), keys, REGION));
+
+        assertEquals("InvalidParameterException", e.getErrorCode());
+        assertEquals(400, e.getHttpStatus());
+        assertEquals("TagKeys exceeds the maximum size of 50", e.getMessage());
+        assertEquals("v", service.getTagsForResource(REGION, INSTANCE_ARN).get("k"));
+    }
+
+    private static List<String> instanceArns(int count) {
+        return IntStream.rangeClosed(1, count)
+                .mapToObj(i -> "arn:aws:ec2:us-east-1:000000000000:instance/i-" + i)
+                .toList();
     }
 
     @Test
