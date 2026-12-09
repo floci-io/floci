@@ -33,6 +33,7 @@ import tools.jackson.databind.node.ObjectNode;
 import java.io.ByteArrayInputStream;
 import java.io.IOException;
 import java.io.InputStream;
+import java.io.SequenceInputStream;
 import java.nio.charset.StandardCharsets;
 import java.time.Instant;
 import java.util.Map;
@@ -94,16 +95,28 @@ public class S3CloudTrailFilter implements ContainerRequestFilter, ContainerResp
         if (event == null || event.category() != S3CloudTrailEvents.Category.MANAGEMENT || event.subresource() == null) {
             return;
         }
-        InputStream entity = request.getEntityStream();
-        byte[] body = entity.readNBytes(MAX_RECORDED_BODY + 1);
-        byte[] rest = entity.readAllBytes();
-        byte[] whole = new byte[body.length + rest.length];
-        System.arraycopy(body, 0, whole, 0, body.length);
-        System.arraycopy(rest, 0, whole, body.length, rest.length);
-        request.setEntityStream(new ByteArrayInputStream(whole));
-        if (whole.length <= MAX_RECORDED_BODY) {
-            request.setProperty(BODY_PROPERTY, whole);
+        HeldBody held = hold(request.getEntityStream(), MAX_RECORDED_BODY);
+        request.setEntityStream(held.stream());
+        if (held.recorded() != null) {
+            request.setProperty(BODY_PROPERTY, held.recorded());
         }
+    }
+
+    /** A request body as {@link #hold} leaves it: the bytes to record, null for none, and what the handler reads. */
+    record HeldBody(byte[] recorded, InputStream stream) {
+    }
+
+    /**
+     * Reads at most {@code limit + 1} bytes of {@code entity}: a body of at most {@code limit} bytes is held to be
+     * recorded; a longer one is not, and the handler reads the bytes read so far followed by the rest of
+     * {@code entity}, which is not read here.
+     */
+    static HeldBody hold(InputStream entity, int limit) throws IOException {
+        byte[] head = entity.readNBytes(limit + 1);
+        if (head.length <= limit) {
+            return new HeldBody(head, new ByteArrayInputStream(head));
+        }
+        return new HeldBody(null, new SequenceInputStream(new ByteArrayInputStream(head), entity));
     }
 
     @Override

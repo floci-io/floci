@@ -128,6 +128,25 @@ class CloudTrailS3CoverageIntegrationTest {
     }
 
     @Test
+    void aConfigurationOverTheRecordedLimitIsAppliedWholeAndRecordedWithoutItsBody() throws IOException {
+        String suffix = UUID.randomUUID().toString().substring(0, 8);
+        String bucket = "ct-s3-large-" + suffix;
+        given().when().put("/" + bucket).then().statusCode(200);
+        removeBucketAfterTest(bucket);
+        String logs = startTrail(suffix, bucket);
+        given().body("<Tagging><TagSet>" + " ".repeat(70 * 1024) + "<Tag><Key>owner</Key><Value>it</Value></Tag>"
+                        + "</TagSet></Tagging>")
+                .when().put("/" + bucket + "?tagging").then().statusCode(lessThan(300));
+        given().when().get("/" + bucket + "?tagging").then().statusCode(200)
+                .body("Tagging.TagSet.Tag.Key", equalTo("owner"));
+
+        List<JsonNode> records = records(logs, bucket);
+        assertThat(names(records), contains("PutBucketTagging", "GetBucketTagging"));
+        assertThat(records.get(0).path("requestParameters").has("Tagging"), equalTo(false));
+        assertThat(records.get(0).path("requestParameters").has("tagging"), equalTo(true));
+    }
+
+    @Test
     void objectLevelCallsBeyondTheBasicOnesAreDataEvents() throws IOException {
         String suffix = UUID.randomUUID().toString().substring(0, 8);
         String bucket = "ct-s3-data-" + suffix;
