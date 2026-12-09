@@ -11,18 +11,10 @@ public class FederatedSchemaRegistry extends SchemaBindingRegistry<FederatedSche
     @Inject
     public FederatedSchemaRegistry(StorageFactory storageFactory) {
         super(storageFactory.<FederatedSchemaBinding>create("redshift", "redshift-federated-schemas.json",
-                new TypeReference<>() { }));
+                new TypeReference<>() { }), FederatedSchemaBinding::withDatabaseName);
     }
 
     FederatedSchemaRegistry(AccountAwareStorageBackend<FederatedSchemaBinding> bindings) {
-        super(bindings);
-    }
-
-    /** Moves the schemas of a renamed database to its new name, so the connections to it find them. */
-    public synchronized void renameDatabase(String accountId, String clusterKey, String from, String to) {
-        for (FederatedSchemaBinding binding : list(accountId, clusterKey, from)) {
-            unbind(accountId, clusterKey, from, binding.schemaName());
-            replace(binding.withDatabaseName(to));
-        }
+        super(bindings, FederatedSchemaBinding::withDatabaseName);
     }
 }

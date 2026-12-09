@@ -65,6 +65,8 @@ public class SpectrumQueryPreparation {
     private final IntegrationDatabaseCreator integrationDatabases;
     /** Serialises creating a federated schema with dropping it, by account, cluster, database and schema. */
     private final Map<String, ReentrantLock> federatedSchemaLocks = new ConcurrentHashMap<>();
+    /** Serialises database renames per account and cluster so concurrent renames cannot interleave with registry moves. */
+    private final Map<String, ReentrantLock> databaseRenameLocks = new ConcurrentHashMap<>();
     /** Bumped each time a cluster's runtime is forgotten, so a schema created meanwhile is not bound under it. */
     private final Map<String, Long> runtimeGenerations = new ConcurrentHashMap<>();
     private final Object runtimeFence = new Object();
@@ -325,7 +327,7 @@ public class SpectrumQueryPreparation {
             case ExternalStatement.CreateFunction ignored -> true;
             case ExternalStatement.CreateIntegrationDatabase ignored -> true;
             case ExternalStatement.RenameDatabase rename ->
-                    !federatedSchemas.list(session.accountId(), session.clusterKey(), rename.from()).isEmpty();
+                    hasDatabaseBindings(session.accountId(), session.clusterKey(), truncatePgIdentifier(rename.from()));
             case ExternalStatement.DropFunction function -> findFunctionToDrop(function, session, backend).isPresent();
             case ExternalStatement.CreateTable table -> session.inTransaction()
                     || bindingsOf(registry, session).containsKey(table.schemaName())
@@ -378,13 +380,24 @@ public class SpectrumQueryPreparation {
                 && dropFederatedSchema(schema, session, backend)) {
             return true;
         }
-        if (statement.orElse(null) instanceof ExternalStatement.RenameDatabase rename
-                && !federatedSchemas.list(session.accountId(), session.clusterKey(), rename.from()).isEmpty()) {
-            rejectTransaction(session);
-            backend.execute("ALTER DATABASE " + ExternalTableMaterializer.quote(rename.from()) + " RENAME TO "
-                    + ExternalTableMaterializer.quote(rename.to()));
-            federatedSchemas.renameDatabase(session.accountId(), session.clusterKey(), rename.from(), rename.to());
-            return true;
+        if (statement.orElse(null) instanceof ExternalStatement.RenameDatabase rename) {
+            String from = truncatePgIdentifier(rename.from());
+            String to = truncatePgIdentifier(rename.to());
+            ReentrantLock renameLock = databaseRenameLocks.computeIfAbsent(
+                    runtimeKey(session.accountId(), session.clusterKey()), ignored -> new ReentrantLock());
+            renameLock.lock();
+            try {
+                if (hasDatabaseBindings(session.accountId(), session.clusterKey(), from)) {
+                    rejectTransaction(session);
+                    DestinationSnapshot stale = snapshotDestination(session.accountId(), session.clusterKey(), to);
+                    backend.execute("ALTER DATABASE " + ExternalTableMaterializer.quote(from) + " RENAME TO "
+                            + ExternalTableMaterializer.quote(to));
+                    renameDatabaseBindings(session.accountId(), session.clusterKey(), from, to, stale);
+                    return true;
+                }
+            } finally {
+                renameLock.unlock();
+            }
         }
         if (statement.orElse(null) instanceof ExternalStatement.CreateSchema schema) {
             return createSchema(schema, session, backend);
@@ -1190,6 +1203,69 @@ public class SpectrumQueryPreparation {
             bindings.put(binding.schemaName(), binding);
         }
         return bindings;
+    }
+
+    private boolean hasDatabaseBindings(String accountId, String clusterKey, String databaseName) {
+        return !registry.list(accountId, clusterKey, databaseName).isEmpty()
+                || !kinesisSchemas.list(accountId, clusterKey, databaseName).isEmpty()
+                || !mskSchemas.list(accountId, clusterKey, databaseName).isEmpty()
+                || !federatedSchemas.list(accountId, clusterKey, databaseName).isEmpty()
+                || !functions.list(accountId, clusterKey, databaseName).isEmpty()
+                || views.hasViewsInDatabase(accountId, clusterKey, databaseName)
+                || mskViews.hasViewsInDatabase(accountId, clusterKey, databaseName);
+    }
+
+    private record DestinationSnapshot(
+            List<ExternalSchemaBinding> catalog,
+            Map<String, ExternalTableMaterializer.TableSnapshot> materialized,
+            List<KinesisSchemaBinding> kinesis,
+            List<MskSchemaBinding> msk,
+            List<FederatedSchemaBinding> federated,
+            List<ExternalFunctionBinding> functions,
+            List<KinesisViewBinding> kinesisViews,
+            List<MskViewBinding> mskViews) { }
+
+    private DestinationSnapshot snapshotDestination(String accountId, String clusterKey, String targetDatabase) {
+        return new DestinationSnapshot(
+                registry.list(accountId, clusterKey, targetDatabase),
+                materializer.snapshotDatabase(clusterKey, targetDatabase),
+                kinesisSchemas.list(accountId, clusterKey, targetDatabase),
+                mskSchemas.list(accountId, clusterKey, targetDatabase),
+                federatedSchemas.list(accountId, clusterKey, targetDatabase),
+                functions.list(accountId, clusterKey, targetDatabase),
+                views.viewsInDatabase(accountId, clusterKey, targetDatabase),
+                mskViews.viewsInDatabase(accountId, clusterKey, targetDatabase));
+    }
+
+    private void renameDatabaseBindings(String accountId, String clusterKey, String from, String to,
+                                        DestinationSnapshot stale) {
+        registry.renameDatabase(accountId, clusterKey, from, to, stale.catalog());
+        materializer.renameDatabase(clusterKey, from, to, stale.materialized());
+        kinesisSchemas.renameDatabase(accountId, clusterKey, from, to, stale.kinesis());
+        mskSchemas.renameDatabase(accountId, clusterKey, from, to, stale.msk());
+        federatedSchemas.renameDatabase(accountId, clusterKey, from, to, stale.federated());
+        functions.renameDatabase(accountId, clusterKey, from, to, stale.functions());
+        views.renameDatabase(accountId, clusterKey, from, to, stale.kinesisViews());
+        mskViews.renameDatabase(accountId, clusterKey, from, to, stale.mskViews());
+    }
+
+    /** Truncates an identifier to PostgreSQL's 63-byte NAMEDATALEN limit on a UTF-8 character boundary. */
+    private static String truncatePgIdentifier(String identifier) {
+        if (identifier.getBytes(StandardCharsets.UTF_8).length <= MAX_IDENTIFIER_BYTES) {
+            return identifier;
+        }
+        int bytes = 0;
+        int index = 0;
+        while (index < identifier.length()) {
+            int codePoint = identifier.codePointAt(index);
+            int charBytes = codePoint <= 0x7F ? 1 : codePoint <= 0x7FF ? 2 : codePoint <= 0xFFFF ? 3 : 4;
+            if (bytes + charBytes > MAX_IDENTIFIER_BYTES) {
+                break;
+            }
+            bytes += charBytes;
+            index += Character.charCount(codePoint);
+        }
+        return identifier.substring(0, index);
     }
 
     public void forgetRuntime(String accountId, String clusterKey) {
