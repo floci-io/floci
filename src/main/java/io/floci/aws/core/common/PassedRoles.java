@@ -6,8 +6,10 @@ import jakarta.ws.rs.core.HttpHeaders;
 import jakarta.ws.rs.core.MediaType;
 import org.jboss.logging.Logger;
 import tools.jackson.core.JacksonException;
+import tools.jackson.databind.DeserializationFeature;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.ObjectReader;
 
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
@@ -141,11 +143,23 @@ import java.util.regex.Pattern;
  * {@code RoleArn} or by {@code LocalRoleName}, which names the role without its path, so it is checked on
  * the ARN IAM holds the role under. The table reads both keys of a launch constraint's parameters, as the vendored
  * Service Catalog role source gives them, by the type a create names or, for an update, the constraint's own.
+ *
+ * <p>An Automation runbook's content names the role it runs with: "Constant ARN assumeRole at creation. An
+ * authorization check is performed to verify that the calling user is permitted to pass the given assumeRole." The
+ * table reads the content's {@code assumeRole} while the document created is an Automation one, as JSON, or as YAML
+ * while its {@code DocumentFormat} is YAML ("JSON is the default format"), as the vendored Systems Manager role source
+ * gives it; a runbook parameter there is no role ARN, so it passes none until the runbook runs.
  */
 final class PassedRoles {
 
     private static final Logger LOG = Logger.getLogger(PassedRoles.class);
     private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
+    /**
+     * Reads a whole text as one JSON value, refusing what follows it, so YAML opening with a quoted key ({@code
+     * "assumeRole": ...}) is not taken for the JSON string that key is.
+     */
+    private static final ObjectReader WHOLE_JSON = MAPPER.readerFor(JsonNode.class)
+            .with(DeserializationFeature.FAIL_ON_TRAILING_TOKENS);
     /** Reads the CBOR bodies the RPC v2 path carries, which name the role in the same member JSON does. */
     private static final ObjectMapper CBOR_MAPPER = JacksonConfig.cborMapper();
     /** The fields of an OpenAPI Path Item that hold its Operation objects, one for each HTTP method. */
@@ -291,7 +305,7 @@ final class PassedRoles {
         List<PassedRole> passed = new ArrayList<>();
         paths.forEach((member, path) -> {
             List<String> values = read.getOrDefault(path, List.of()).stream().map(String::strip).toList();
-            passed.addAll(memberRoles(member, values, named, held));
+            passed.addAll(memberRoles(member, values, false, named, held));
         });
         return passed;
     }
@@ -410,7 +424,9 @@ final class PassedRoles {
                         member.passedTo() == null ? null : ServicePrincipals.of(member.passedTo())));
                 continue;
             }
-            passed.addAll(memberRoles(member, roles, named, held));
+            boolean yaml = !member.documentYamlWhen().isEmpty()
+                    && holds(member.documentYamlWhen(), other -> topLevel(other, form, body));
+            passed.addAll(memberRoles(member, roles, yaml, named, held));
         }
         return new ArrayList<>(new LinkedHashSet<>(passed));
     }
@@ -419,20 +435,23 @@ final class PassedRoles {
      * The roles a member's values pass, to the service the table gives it: a member naming an instance profile, an
      * instance or a task definition passes the roles of the one each value names, as {@code held} finds them; one
      * taking a role by name the role {@code named} gives for a name; any other the role ARNs it holds; none of them a
-     * role whose name the member's {@code exceptRoles} gives.
+     * role whose name the member's {@code exceptRoles} gives. A member holding a document reads it as YAML where
+     * {@code yaml} says the request gives it so, and as JSON otherwise, each key's value without the whitespace around
+     * it, as a YAML block scalar ends in a line break the role does not have.
      */
-    private static List<PassedRole> memberRoles(PassedRoleMembers.Member member, List<String> values,
+    private static List<PassedRole> memberRoles(PassedRoleMembers.Member member, List<String> values, boolean yaml,
                                                 UnaryOperator<String> named,
                                                 BiFunction<PassedRoleMembers.Member, String, List<String>> held) {
         List<String> roles;
         if (!member.document().isEmpty()) {
             roles = new ArrayList<>();
             for (String value : values) {
-                JsonNode document = embeddedJson(value);
+                JsonNode document = yaml ? embeddedYaml(value) : embeddedJson(value);
                 for (PassedRoleMembers.DocumentKey key : document == null ? List.<PassedRoleMembers.DocumentKey>of()
                         : member.document()) {
                     List<String> found = new ArrayList<>();
                     collect(document, key.steps(), 0, found);
+                    found.replaceAll(String::strip);
                     roles.addAll(key.byName() ? heldOrNamedRoles(found, named) : found);
                 }
             }
@@ -719,14 +738,14 @@ final class PassedRoles {
     /**
      * A document a request carries as text, JSON or YAML: an OpenAPI definition, as API Gateway takes one ("Currently,
      * only OpenAPI definition JSON/YAML files are supported"), or a pipeline configuration; null for one that does not
-     * parse, which its operation refuses.
+     * parse, which its operation refuses. It is JSON only when the whole text is one JSON value.
      */
     private static JsonNode document(String text, String what) {
         if (text == null || text.isBlank()) {
             return null;
         }
         try {
-            return MAPPER.readTree(text);
+            return WHOLE_JSON.readValue(text);
         } catch (JacksonException expected) {
             // Not JSON, which YAML would also take but for JSON indented with tabs: read as YAML.
             try {
@@ -856,6 +875,20 @@ final class PassedRoles {
                 addScalar(node, found);
             }
         };
+    }
+
+    /** The YAML document a string member holds; null when the member holds no YAML. */
+    private static JsonNode embeddedYaml(String member) {
+        if (member == null) {
+            return null;
+        }
+        try {
+            return YamlHolder.MAPPER.readTree(member);
+        } catch (JacksonException e) {
+            // A document that is not YAML has no member to name a role in.
+            LOG.debugv(e, "Embedded document is not YAML, so it passes no role");
+            return null;
+        }
     }
 
     /** The JSON document a string member holds; null when the member holds no JSON. */

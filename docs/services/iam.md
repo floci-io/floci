@@ -3620,9 +3620,18 @@ when the caller may not pass the role.
   `DeliveryOptions[].Details.DeploymentTemplateDeliveryOptionDetails.TemplateSources[].AmiSource.AccessRoleArn`.
   The table reads both in each change whose `ChangeType` is `AddDeliveryOptions`, from its
   `DetailsDocument` JSON value or its `Details` string alike.
-- Not read: an operation whose request names no role (SSM `CreateDocument` and CloudWatch Logs
-  `StartQuery`, for two); and one the botocore
-  models Floci is pinned to do not have yet (SSM `RegisterDefaultHostManagementConfiguration`,
+- An SSM `CreateDocument` creating an Automation runbook names the role the runbook runs with in its
+  `Content`, which the API reference takes as JSON or YAML ("The content for the new SSM document in
+  JSON or YAML format"). The Automation variables page has "Constant ARN assumeRole at creation. An
+  authorization check is performed to verify that the calling user is permitted to pass the given
+  assumeRole", so the table reads the content's `assumeRole` while `DocumentType` is `Automation`, as
+  JSON, or as YAML while `DocumentFormat` is `YAML` ("The document format can be JSON, YAML, or TEXT.
+  JSON is the default format."), and passes it to `ssm.amazonaws.com`, the service the Automation
+  role's trust policy names. A runbook parameter there names no role until the automation starts, where it is read. SSM
+  `UpdateDocument` is not read: the Service Reference lists `iam:PassRole` for it, but no AWS page says
+  which member of an update names the role.
+- Not read: an operation whose request names no role (CloudWatch Logs `StartQuery`, for one); and
+  one the botocore models Floci is pinned to do not have yet (SSM `RegisterDefaultHostManagementConfiguration`,
   Kinesis Analytics `ImportSnapshot`, Secrets Manager `AssociateCrossAccountReplica`), whose role
   the generator reads as soon as a release that has it is pinned. A REST service is read once
   Floci routes its requests by operation, as Access Analyzer, AppConfig, Bedrock, Bedrock AgentCore, CloudFront (its XML body,

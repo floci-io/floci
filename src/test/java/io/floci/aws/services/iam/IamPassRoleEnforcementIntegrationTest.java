@@ -1789,6 +1789,35 @@ class IamPassRoleEnforcementIntegrationTest {
     }
 
     @Test
+    void creatingAnAutomationRunbookNeedsPassRoleOnTheConstantRoleItAssumesForSsm() {
+        String role = role("runbook-create");
+        User user = user("passrole-runbook-create");
+        // YAML opening with a quoted key, its role in a block ending in a line break.
+        String runbook = "\"schemaVersion\": '0.3'\nassumeRole: |\n  " + role + "\nmainSteps:\n- name: wait\n"
+                + "  action: aws:sleep\n  inputs:\n    Duration: PT1S\n";
+        String create = allow("ssm:CreateDocument", "*");
+
+        // A grant to pass the role to Lambda does not cover SSM.
+        user.policy(create + "," + passRole(role, LAMBDA));
+        deniedJson(ssm(user, "CreateDocument").body(automationRunbook("passrole-" + suffix(), runbook))
+                .post("/").then());
+        user.policy(create + "," + passRole(role, SSM));
+        createRunbook(user, runbook);
+    }
+
+    /** Creates the YAML Automation runbook as the user, under a fresh name deleted after the test. */
+    private void createRunbook(User user, String content) {
+        String name = "passrole-" + suffix();
+        ssm(user, "CreateDocument").body(automationRunbook(name, content)).post("/").then().statusCode(200);
+        cleanup.register(() -> ssmAdmin("DeleteDocument", "{\"Name\":\"" + name + "\"}"));
+    }
+
+    private static String automationRunbook(String name, String content) {
+        return JacksonConfig.jsonMapper().createObjectNode().put("Name", name).put("Content", content)
+                .put("DocumentType", "Automation").put("DocumentFormat", "YAML").toString();
+    }
+
+    @Test
     void aServiceCatalogLaunchRoleNeedsPassRoleForServiceCatalog() {
         String role = role("catalog-launch");
         User user = user("passrole-catalog");
