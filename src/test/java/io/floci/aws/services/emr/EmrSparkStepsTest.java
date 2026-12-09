@@ -419,6 +419,31 @@ class EmrSparkStepsTest {
     }
 
     @Test
+    void aSqoopStepIsOneRunningEmrsSqoop() {
+        assertTrue(EmrSparkSteps.runsSqoop(step("command-runner.jar", null, "sqoop", "import", "--table", "t")));
+        assertTrue(EmrSparkSteps.runsSqoop(step("command-runner.jar", null, "/usr/bin/sqoop", "version")));
+        assertTrue(EmrSparkSteps.runsSqoop(step("command-runner.jar", null, "/usr/lib/sqoop/bin/sqoop", "version")));
+        // A Sqoop of the step's own, as a bootstrap action may install one.
+        assertFalse(EmrSparkSteps.runsSqoop(step("command-runner.jar", null, "/opt/sqoop/bin/sqoop", "version")));
+        assertFalse(EmrSparkSteps.runsSqoop(step("command-runner.jar", null, "sqoop-import", "--table", "t")));
+        assertFalse(EmrSparkSteps.runsSqoop(step("script-runner.jar", null, "s3://bucket/sqoop")));
+        assertFalse(EmrSparkSteps.runsSqoop(step("command-runner.jar", null)));
+    }
+
+    @Test
+    void aClusterInstallsSqoopWhereItsApplicationsNameItOnAReleaseThatHasIt() {
+        String sqoop = "[{\"Name\": \"Hadoop\"}, {\"Name\": \"Sqoop\"}]";
+        assertTrue(EmrSparkSteps.installsSqoop("emr-7.4.0", sqoop, objectMapper));
+        assertTrue(EmrSparkSteps.installsSqoop("emr-5.36.2", "[{\"Name\": \"sqoop\"}]", objectMapper));
+        // "The last release to include Apache Sqoop was Amazon EMR Release 7.4.", a release Floci does not list too.
+        assertTrue(EmrSparkSteps.installsSqoop("emr-6.99.0", sqoop, objectMapper));
+        assertFalse(EmrSparkSteps.installsSqoop("emr-7.5.0", sqoop, objectMapper));
+        assertFalse(EmrSparkSteps.installsSqoop("emr-7.99.0", sqoop, objectMapper));
+        assertFalse(EmrSparkSteps.installsSqoop("emr-spark-8.1.0", sqoop, objectMapper));
+        assertFalse(EmrSparkSteps.installsSqoop("emr-7.4.0", "[{\"Name\": \"Hadoop\"}]", objectMapper));
+    }
+
+    @Test
     void aClustersPigPropertiesCanRunPigOnMapReduce() {
         // "You can explicitly set exectype=mapreduce in the pig-properties configuration classification".
         String configurations = """

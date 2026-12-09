@@ -38,6 +38,7 @@ import org.mockito.ArgumentCaptor;
 import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
+import java.io.InputStream;
 import java.io.UncheckedIOException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
@@ -89,13 +90,16 @@ class EmrReleaseImagesTest {
     private final ImageCacheService imageCache = mock(ImageCacheService.class);
     // The images of the made image's kind the daemon lists, and the command listing them.
     private final List<Image> listed = new ArrayList<>();
+    // What is copied into the image's container, each archive read whole with the path it goes to, where a test asks.
+    private List<Map.Entry<String, byte[]>> copiedInto;
     private final ListImagesCmd listImages = mock(ListImagesCmd.class, RETURNS_SELF);
     private final PigDistribution pig = mock(PigDistribution.class);
+    private final SqoopDistribution sqoop = mock(SqoopDistribution.class);
     private final HbaseDistribution hbase = mock(HbaseDistribution.class);
     private final PhoenixDistribution phoenix = mock(PhoenixDistribution.class);
     private final LivyDistribution livy = mock(LivyDistribution.class);
     private final EmrReleaseImages images = new EmrReleaseImages(lifecycle, containerBuilder, imageCache, config,
-            pig, hbase, phoenix, livy);
+            pig, sqoop, hbase, phoenix, livy);
 
     @Test
     void aCopyPutsItsSourceUnderItsNameInItsFolderAndTezsGoodiesLinksLeadToTheHiveImagesCopy() throws IOException {
@@ -184,6 +188,56 @@ class EmrReleaseImagesTest {
         List<EmrReleaseImages.Copy> withHive = EmrReleaseImages.copies("emr-7.5.0", true, true);
         assertEquals(EmrReleaseImages.COPIES, withHive);
         assertTrue(withHive.containsAll(EmrReleaseImages.TEZ_COPIES));
+    }
+
+    @Test
+    void anImageForAClusterWithSqoopHasSqoopWrittenAfterItsCopiesAndANameOfItsOwn(@TempDir Path folder)
+            throws IOException {
+        when(sqoop.identity()).thenReturn("sqoop " + "5".repeat(128));
+        Path downloaded = folder.resolve("floci-sqoop-1.tar.gz");
+        ByteArrayOutputStream distribution = new ByteArrayOutputStream();
+        try (TarArchiveOutputStream tar = new TarArchiveOutputStream(new GZIPOutputStream(distribution))) {
+            for (String name : List.of("bin/sqoop", "sqoop-1.4.7.jar", "docs/index.html")) {
+                byte[] content = name.getBytes(StandardCharsets.UTF_8);
+                TarArchiveEntry entry = new TarArchiveEntry("sqoop-1.4.7.bin__hadoop-2.6.0/" + name);
+                entry.setSize(content.length);
+                tar.putArchiveEntry(entry);
+                tar.write(content);
+                tar.closeArchiveEntry();
+            }
+            tar.finish();
+        }
+        Files.write(downloaded, distribution.toByteArray());
+        when(sqoop.download()).thenReturn(downloaded);
+        copiedInto = new ArrayList<>();
+
+        List<String> copied = makesMissing("emr-6.15.0", ReleaseImages.Contents.HADOOP.withSqoop(true));
+
+        // Sqoop runs its jobs on MapReduce, which every image has, so it adds no copies of its own.
+        assertEquals(EmrReleaseImages.copies("emr-6.15.0", false, false).stream().map(EmrReleaseImages.Copy::from)
+                .toList(), copied);
+        verify(sqoop).download();
+        // Sqoop goes in /usr/lib/sqoop with Floci's sqoop-env.sh, its docs left out, and /usr/bin/sqoop runs it.
+        List<String> written = new ArrayList<>();
+        for (Map.Entry<String, byte[]> archive : copiedInto) {
+            entries(archive.getValue()).forEach(entry -> written.add(archive.getKey() + " " + entry));
+        }
+        assertTrue(written.containsAll(List.of("/usr/lib sqoop/bin/sqoop = bin/sqoop",
+                "/usr/lib sqoop/sqoop-1.4.7.jar = sqoop-1.4.7.jar",
+                "/usr/lib sqoop/conf/sqoop-env.sh = " + SqoopDistribution.ENVIRONMENT,
+                "/usr/bin sqoop = " + SqoopDistribution.COMMAND)), written.toString());
+        assertTrue(written.stream().noneMatch(entry -> entry.contains("docs")), written.toString());
+        byte[] launcher = copiedInto.stream().filter(archive -> archive.getKey().equals("/usr/bin")).findFirst()
+                .orElseThrow().getValue();
+        try (TarArchiveInputStream in = new TarArchiveInputStream(new ByteArrayInputStream(launcher))) {
+            assertEquals(0755, in.getNextEntry().getMode() & 0777);
+        }
+        // The download goes once the image is made of it.
+        assertFalse(Files.exists(downloaded));
+        ArgumentCaptor<String> tags = ArgumentCaptor.forClass(String.class);
+        images.image("emr-6.15.0", SPARK, HIVE, ReleaseImages.Contents.HADOOP);
+        verify(lifecycle, times(2)).commit(eq("target"), anyString(), tags.capture(), anyString(), any());
+        assertNotEquals(tags.getAllValues().get(0), tags.getAllValues().get(1));
     }
 
     @Test
@@ -634,7 +688,7 @@ class EmrReleaseImagesTest {
         when(lifecycle.getDockerClient()).thenReturn(daemon);
         when(containerBuilder.resolveImage(anyString())).thenAnswer(invocation -> invocation.getArgument(0));
         EmrReleaseImages cached = new EmrReleaseImages(lifecycle, containerBuilder,
-                new ImageCacheService(daemon, cacheConfig), config, pig, hbase, phoenix, livy);
+                new ImageCacheService(daemon, cacheConfig), config, pig, sqoop, hbase, phoenix, livy);
 
         cached.image("emr-7.5.0", SPARK, HIVE, true, false);
         tags.put(HIVE, "sha256:newer-hive");
@@ -683,6 +737,15 @@ class EmrReleaseImagesTest {
     // where withLivy, and with EMR's Flink of flink, a path of that image's container as flink:<path>.
     private List<String> makesMissing(String release, boolean withHive, boolean withPig, String trino,
                                       boolean withHbase, boolean withPhoenix, boolean withLivy, String flink) {
+        return makesMissing(release, ReleaseImages.Contents.HADOOP.withHive(withHive).withPig(withPig)
+                .withHbase(withHbase).withPhoenix(withPhoenix).withLivy(withLivy)
+                .withEngine(trino != null ? EmrTrino.ENGINE : null, trino).withFlink(flink));
+    }
+
+    // What the image of a release with those contents copies from the Hive image, and from the engine's and Flink's.
+    private List<String> makesMissing(String release, ReleaseImages.Contents contents) {
+        String trino = contents.engineImage();
+        String flink = contents.flinkImage();
         when(lifecycle.getDockerClient()).thenReturn(docker);
         String repository = ContainerStorageHelper.dockerName(config, "emr-release");
         // The two are pulled as a container's image would be, from the image-registry-base it names.
@@ -730,17 +793,18 @@ class EmrReleaseImagesTest {
                 return from;
             });
         }
-        when(docker.copyArchiveToContainerCmd("target"))
-                .thenReturn(copyCommand());
+        if (copiedInto != null) {
+            when(docker.copyArchiveToContainerCmd("target")).thenAnswer(invocation -> recording(copiedInto));
+        } else {
+            when(docker.copyArchiveToContainerCmd("target")).thenReturn(copyCommand());
+        }
         when(lifecycle.commit(eq("target"), eq(repository), anyString(), eq("hadoop:hadoop"), any()))
                 .thenReturn("sha256:made");
         when(docker.removeContainerCmd(anyString())).thenReturn(mock(RemoveContainerCmd.class, RETURNS_SELF));
         when(listImages.exec()).thenAnswer(invocation -> listed);
         when(docker.listImagesCmd()).thenReturn(listImages);
 
-        assertEquals("sha256:made", images.image(release, SPARK, HIVE, ReleaseImages.Contents.HADOOP.withHive(withHive)
-                .withPig(withPig).withHbase(withHbase).withPhoenix(withPhoenix).withLivy(withLivy)
-                .withEngine(trino != null ? EmrTrino.ENGINE : null, trino).withFlink(flink)));
+        assertEquals("sha256:made", images.image(release, SPARK, HIVE, contents));
         return copied;
     }
 
@@ -752,6 +816,21 @@ class EmrReleaseImagesTest {
         // These fixtures verify source paths, not copy-command calls. Recording every call
         // would retain each closed tar pipe's 16 MiB buffer for the lifetime of this mock.
         return mock(CopyArchiveToContainerCmd.class, withSettings().defaultAnswer(RETURNS_SELF).stubOnly());
+    }
+
+    // A stub-only command that keeps each archive it is given, read whole, with the path it goes to.
+    private static CopyArchiveToContainerCmd recording(List<Map.Entry<String, byte[]>> archives) {
+        CopyArchiveToContainerCmd copy = copyCommand();
+        AtomicReference<String> path = new AtomicReference<>();
+        when(copy.withRemotePath(anyString())).thenAnswer(invocation -> {
+            path.set(invocation.getArgument(0));
+            return copy;
+        });
+        when(copy.withTarInputStream(any())).thenAnswer(invocation -> {
+            archives.add(Map.entry(path.get(), invocation.<InputStream>getArgument(0).readAllBytes()));
+            return copy;
+        });
+        return copy;
     }
 
     // A download of an empty distribution, a gzipped tar with nothing in it.

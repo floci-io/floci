@@ -221,6 +221,9 @@ public class EmrService implements Resettable, StoredResourceArns, ContainerTear
     private final String dockerNetwork;
     // Whether a cluster whose Applications name Pig gets Apache Pig in its image (floci.services.emr.pig.enabled).
     private final boolean pigEnabled;
+    // Whether a cluster whose Applications name Sqoop gets Apache Sqoop in its image
+    // (floci.services.emr.sqoop.enabled).
+    private final boolean sqoopEnabled;
     // Whether a cluster whose Applications name HBase runs it, with ZooKeeper (floci.services.emr.hbase.enabled).
     private final boolean hbaseEnabled;
     // Whether a cluster whose Applications name Phoenix runs it on its HBase (floci.services.emr.phoenix.enabled).
@@ -470,6 +473,7 @@ public class EmrService implements Resettable, StoredResourceArns, ContainerTear
         this.hiveImageTemplate = config.services().emr().hiveImageTemplate().orElse(null);
         this.dockerNetwork = config.services().emr().dockerNetwork().orElse(null);
         this.pigEnabled = config.services().emr().pig().enabled();
+        this.sqoopEnabled = config.services().emr().sqoop().enabled();
         this.hbaseEnabled = config.services().emr().hbase().enabled();
         this.phoenixEnabled = config.services().emr().phoenix().enabled();
         this.livyEnabled = config.services().emr().livy().enabled();
@@ -3902,6 +3906,13 @@ public class EmrService implements Resettable, StoredResourceArns, ContainerTear
             if (flinkMissing) {
                 command = null;
             }
+            // A Sqoop step on a cluster that installs Sqoop, which Floci has not added, fails the same way.
+            boolean sqoopMissing = command != null && !withSqoop(cluster) && EmrSparkSteps.runsSqoop(step)
+                    && EmrSparkSteps.installsSqoop(cluster.getReleaseLabel(), cluster.getApplications(),
+                    SNAPSHOT_MAPPER);
+            if (sqoopMissing) {
+                command = null;
+            }
             OnCluster onCluster = onCluster(cluster, accountId, region,
                     hive != null || application != null || command != null);
             SparkJobRunner.Storage storage = onCluster.storage();
@@ -3938,7 +3949,8 @@ public class EmrService implements Resettable, StoredResourceArns, ContainerTear
                     teardowns.get());
             executing.add(stepKey(accountId, step.getId()));
             String containerLogs = yarn ? EmrSparkSteps.containerLogFolder(cluster, step) : null;
-            String refusal = flinkMissing ? EmrSparkSteps.FLINK_NOT_RUN : EmrSparkSteps.NOT_RUN;
+            String refusal = flinkMissing ? EmrSparkSteps.FLINK_NOT_RUN
+                    : sqoopMissing ? EmrSparkSteps.SQOOP_NOT_RUN : EmrSparkSteps.NOT_RUN;
             stepExecutor.execute(() -> runStep(job, refusal, launch, onCluster.releaseImage(), onCluster.hdfs(),
                     containerLogs, onCluster.primary()));
         }
@@ -4183,6 +4195,7 @@ public class EmrService implements Resettable, StoredResourceArns, ContainerTear
         String spark = EmrServerlessSparkRunner.image(imageTemplate, release);
         String hive = hdfsImage(release);
         ReleaseImages.Contents contents = ReleaseImages.Contents.HADOOP.withHive(withHive).withPig(withPig)
+                .withSqoop(withSqoop(cluster))
                 .withHbase(withHbase(cluster)).withPhoenix(withPhoenix(cluster)).withLivy(withLivy(cluster))
                 .withEngine(runningEngineOf(cluster), engineImage(cluster))
                 .withFlink(withFlink(cluster) ? String.format(flinkImageTemplate, release) : null);
@@ -4356,6 +4369,15 @@ public class EmrService implements Resettable, StoredResourceArns, ContainerTear
     private boolean withPig(EmrCluster cluster) {
         return pigEnabled && EmrSparkSteps.installsPig(cluster.getReleaseLabel(), cluster.getApplications(),
                 SNAPSHOT_MAPPER);
+    }
+
+    // Whether a cluster's image has Floci's Sqoop: it installs Sqoop on a release that has it, runs YARN, which Sqoop's
+    // MapReduce jobs run on, and floci.services.emr.sqoop.enabled adds it; for one that runs the image its bootstrap
+    // actions left, that image was made with it, as Floci may have had it off then.
+    private boolean withSqoop(EmrCluster cluster) {
+        return sqoopEnabled && runsYarn(cluster) && EmrSparkSteps.installsSqoop(cluster.getReleaseLabel(),
+                cluster.getApplications(), SNAPSHOT_MAPPER)
+                && (cluster.getBootstrapImage() == null || cluster.isBootstrapImageHasSqoop());
     }
 
     // The variables a step that is not a Hive step runs with: its cluster's spark-env exports and its own Properties
@@ -5121,6 +5143,7 @@ public class EmrService implements Resettable, StoredResourceArns, ContainerTear
             // Asked before the image is the cluster's, while it says only that the release's image made this one.
             cluster.setBootstrapImageRunsYarn(runsYarn(cluster));
             cluster.setBootstrapImageHasFlink(withFlink(cluster));
+            cluster.setBootstrapImageHasSqoop(withSqoop(cluster));
         } else if (outcome.exitCode() != null) {
             message = BOOTSTRAP_ACTION_FAILED.formatted(master, outcome.failedAction());
             errorDetails = List.of(bootstrapErrorDetail(BOOTSTRAP_FAILURE_PRIMARY_WITH_NON_ZERO_CODE, master,

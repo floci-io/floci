@@ -779,6 +779,10 @@ floci:
         enabled: false                      # true = add Apache Pig, downloaded, to a docker cluster that installs Pig
         # urls: https://dlcdn.apache.org/pig/pig-0.18.0/pig-0.18.0.tar.gz,https://archive.apache.org/dist/pig/pig-0.18.0/pig-0.18.0.tar.gz
         # sha256: 6845adb936a3c3bcc71451765953cae4103e410ba2f6c5a47cc9becade0a434a
+      sqoop:
+        enabled: false                      # true = add Apache Sqoop, downloaded, to a docker cluster that installs Sqoop
+        # urls: https://archive.apache.org/dist/sqoop/1.4.7/sqoop-1.4.7.bin__hadoop-2.6.0.tar.gz
+        # sha512: b8330e5a1f8c84b406b9acc9834a53aeea6f8af30b7d4cc973788147796826640f4fbbf6c6da42f3cbd67f66f125c9971a131c4e6aa37e3011225bbf04638426
       trino:
         enabled: false                      # true = run Trino on a docker cluster that installs Trino
         # image: trinodb/trino:%s           # %s = the release's Trino version

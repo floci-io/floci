@@ -18,6 +18,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.function.Predicate;
 
 /**
  * What a step runs in the {@code docker} runner mode, in a container of the release's EMR Serverless image.
@@ -40,6 +41,8 @@ final class EmrSparkSteps {
     static final String FLINK_NOT_RUN = "Floci does not run this step: Flink is not in the image steps run in."
             + " floci.services.emr.flink.enabled adds EMR's Flink to a cluster of release emr-6.13.0 or later"
             + " that runs YARN.";
+    static final String SQOOP_NOT_RUN = "Floci does not run this step: Sqoop is not in the image steps run in."
+            + " floci.services.emr.sqoop.enabled adds Apache Sqoop to a cluster that runs YARN.";
     static final String INTERRUPTED = "Floci stopped while the step was running.";
 
     private static final String COMMAND_RUNNER = "command-runner.jar";
@@ -88,6 +91,10 @@ final class EmrSparkSteps {
     private static final String TEZ_SITE = "tez-site";
     private static final String FLINK = "flink";
     private static final String FLINK_YARN_SESSION = "flink-yarn-session";
+    private static final Set<String> SQOOP_COMMANDS = Set.of(SqoopDistribution.NAME,
+            SqoopDistribution.COMMAND_FOLDER + "/" + SqoopDistribution.NAME,
+            SqoopDistribution.HOME + "/bin/" + SqoopDistribution.NAME);
+    private static final String SQOOP_APPLICATION = "Sqoop";
     // The release pages' Flink classifications, each of which "Restarts Flink history server".
     private static final String FLINK_CONF = "flink-conf";
     private static final String FLINK_LOG4J = "flink-log4j";
@@ -213,9 +220,14 @@ final class EmrSparkSteps {
      * {@code flink-yarn-session}, as the Release Guide's Flink steps do.
      */
     static boolean runsFlink(EmrStep step) {
+        return runsCommand(step, command -> named(command, FLINK) || named(command, FLINK_YARN_SESSION));
+    }
+
+    // Whether a step is a command-runner.jar step whose command, its first argument, is one the test takes.
+    private static boolean runsCommand(EmrStep step, Predicate<String> test) {
         List<String> args = step.getArgs();
         return step.getJar() != null && named(step.getJar(), COMMAND_RUNNER) && args != null && !args.isEmpty()
-                && (named(args.getFirst(), FLINK) || named(args.getFirst(), FLINK_YARN_SESSION));
+                && test.test(args.getFirst());
     }
 
     /**
@@ -442,6 +454,27 @@ final class EmrSparkSteps {
      */
     static boolean installsFlink(String releaseLabel, String applications, ObjectMapper objectMapper) {
         return installs(releaseLabel, applications, objectMapper, EmrFlink.APPLICATION);
+    }
+
+    /**
+     * Whether a cluster installs Sqoop: its {@code Applications} name it, on a release that has it. A release Floci
+     * lists says which of its applications it has; for one it does not list, the Release Guide's "The last release to
+     * include Apache Sqoop was Amazon EMR Release 7.4" says.
+     */
+    static boolean installsSqoop(String releaseLabel, String applications, ObjectMapper objectMapper) {
+        return installs(releaseLabel, applications, objectMapper, SQOOP_APPLICATION)
+                && EmrReleaseCatalog.release(releaseLabel).map(release -> release.applications().stream()
+                        .anyMatch(application -> SQOOP_APPLICATION.equals(application.name())))
+                        .orElseGet(() -> !EmrService.releaseAtLeast(releaseLabel, 7, 5, 0));
+    }
+
+    /**
+     * Whether a step runs EMR's Sqoop: a {@code command-runner.jar} step running {@code sqoop}, by that name or by the
+     * path EMR has it at, {@code /usr/bin/sqoop} or {@code /usr/lib/sqoop/bin/sqoop}; a Sqoop at another path, as a
+     * bootstrap action may install one, is the step's own.
+     */
+    static boolean runsSqoop(EmrStep step) {
+        return runsCommand(step, SQOOP_COMMANDS::contains);
     }
 
     /**
