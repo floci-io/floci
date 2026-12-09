@@ -995,12 +995,15 @@ public class CloudFrontServingController {
             return CustomOriginTarget.refused(OriginResponse.error(502, "Bad Gateway."));
         }
         Map<String, String> originHeaders = originCustomHeaders(origin);
+        // The relay's own headers replace any of the same name, whatever its case, from the origin's custom
+        // headers; sent even when empty, they also replace a viewer's, since a forwarded header of a name the
+        // origin headers carry is dropped.
+        originHeaders.keySet().removeIf(name -> name.equalsIgnoreCase(S3PresignRelay.HEADER)
+                || name.equalsIgnoreCase(S3PresignRelay.VIEWER_PORT_HEADER));
         originHeaders.put("Host", host);
         originHeaders.put(S3PresignRelay.HEADER, presignRelay.token());
         Integer viewerPort = viewerPort();
-        if (viewerPort != null) {
-            originHeaders.put(S3PresignRelay.VIEWER_PORT_HEADER, viewerPort.toString());
-        }
+        originHeaders.put(S3PresignRelay.VIEWER_PORT_HEADER, viewerPort == null ? "" : viewerPort.toString());
         return new CustomOriginTarget(flociListenerUri(localAddress, forwardPath, originRequest.rawQuery()),
                 flociClient, originHeaders, null);
     }

@@ -33,6 +33,7 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
+import java.util.function.Predicate;
 import java.util.stream.Collectors;
 
 import static io.floci.aws.core.common.auth.SigV4RequestValidator.LEGACY_ACCESS_KEY_ID;
@@ -59,25 +60,33 @@ public class PreSignedUrlFilter implements ContainerRequestFilter {
     private final IamService iamService;
     private final CurrentVertxRequest currentVertxRequest;
     private final ResourceInfo resourceInfo;
-
-    // Field-injected so the unit tests' constructors stay as they are; null there, where nothing is relayed.
-    @Inject
-    S3PresignRelay presignRelay;
-
-    @Inject
-    S3VirtualHostFilter virtualHostFilter;
+    private final S3PresignRelay presignRelay;
+    private final S3VirtualHostFilter virtualHostFilter;
 
     @Inject
     public PreSignedUrlFilter(PreSignedUrlGenerator presignGenerator,
                               S3Service s3Service,
                               IamService iamService,
                               CurrentVertxRequest currentVertxRequest,
-                              @Context ResourceInfo resourceInfo) {
+                              @Context ResourceInfo resourceInfo,
+                              S3PresignRelay presignRelay,
+                              S3VirtualHostFilter virtualHostFilter) {
         this.presignGenerator = presignGenerator;
         this.s3Service = s3Service;
         this.iamService = iamService;
         this.currentVertxRequest = currentVertxRequest;
         this.resourceInfo = resourceInfo;
+        this.presignRelay = presignRelay;
+        this.virtualHostFilter = virtualHostFilter;
+    }
+
+    PreSignedUrlFilter(PreSignedUrlGenerator presignGenerator,
+                       S3Service s3Service,
+                       IamService iamService,
+                       CurrentVertxRequest currentVertxRequest,
+                       ResourceInfo resourceInfo) {
+        this(presignGenerator, s3Service, iamService, currentVertxRequest, resourceInfo,
+                new S3PresignRelay(), new S3VirtualHostFilter());
     }
 
     PreSignedUrlFilter(PreSignedUrlGenerator presignGenerator,
@@ -299,18 +308,19 @@ public class PreSignedUrlFilter implements ContainerRequestFilter {
                 payloadHash = "UNSIGNED-PAYLOAD";
             }
             String finalPayloadHash = payloadHash;
+            // Derived once: only the host in the canonical request changes from one candidate to the next.
             byte[] signingKey = asymmetric ? null
                     : SigV4RequestValidator.deriveSigningKey(secretKey, date, region, service);
+            Predicate<String> sigV4aVerifier = asymmetric
+                    ? SigV4aSignature.verifier(secretKey, credParts[0], signature) : null;
             SignedHostCheck signedFor = host -> {
                 String canonicalRequest = S3PresignedCanonicalRequest.build(
                         requestContext.getMethod(), path, canonicalQueryString, signedHeaders,
                         header -> "host".equals(header) ? host : requestContext.getHeaderString(header),
                         finalPayloadHash);
                 if (asymmetric) {
-                    return SigV4aSignature.verify(secretKey, credParts[0],
-                            S3PresignedCanonicalRequest.stringToSign(
-                                    SigV4aSignature.ALGORITHM, amzDate, credentialScope, canonicalRequest),
-                            signature);
+                    return sigV4aVerifier.test(S3PresignedCanonicalRequest.stringToSign(
+                            SigV4aSignature.ALGORITHM, amzDate, credentialScope, canonicalRequest));
                 }
                 String stringToSign = S3PresignedCanonicalRequest.stringToSign(
                         amzDate, credentialScope, canonicalRequest);
@@ -358,8 +368,7 @@ public class PreSignedUrlFilter implements ContainerRequestFilter {
      */
     private Set<String> relayedFlociAuthorities(ContainerRequestContext requestContext, String authority,
                                                 String region) {
-        if (presignRelay == null || virtualHostFilter == null
-                || !presignRelay.marks(requestContext.getHeaderString(S3PresignRelay.HEADER))) {
+        if (!presignRelay.marks(requestContext.getHeaderString(S3PresignRelay.HEADER))) {
             return Set.of();
         }
         String bucket = virtualHostFilter.bucketOf(authority);
@@ -367,6 +376,7 @@ public class PreSignedUrlFilter implements ContainerRequestFilter {
             return Set.of();
         }
         Set<Integer> ports = new LinkedHashSet<>();
+        // The relay always sends this, empty when the viewer named no port.
         String viewerPort = requestContext.getHeaderString(S3PresignRelay.VIEWER_PORT_HEADER);
         if (viewerPort != null && viewerPort.matches("[0-9]{1,5}")) {
             ports.add(Integer.parseInt(viewerPort));

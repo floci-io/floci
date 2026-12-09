@@ -327,6 +327,16 @@ class CloudFrontS3PresignedServingTest {
         PresignedRequest presigned = presignPut(URI.create("http://localhost.floci.io:" + mappedPort),
                 bucket, "uploads/mapped.png", body.length);
 
+        // A viewer that names no port cannot add one through the relay's port header, which the behavior forwards.
+        toDistribution(distribution, presigned).header(S3PresignRelay.VIEWER_PORT_HEADER, Integer.toString(mappedPort))
+                .contentType(CONTENT_TYPE).body(body)
+        .when()
+            .put(pathAndQuery(presigned))
+        .then()
+            .statusCode(403)
+            .body(containsString("<Code>SignatureDoesNotMatch</Code>"));
+        assertNoObject(bucket, "uploads/mapped.png");
+
         toHost(distribution.getDomainName() + ":" + mappedPort, presigned).contentType(CONTENT_TYPE).body(body)
         .when()
             .put(pathAndQuery(presigned))

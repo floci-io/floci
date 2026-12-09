@@ -542,15 +542,17 @@ These operations store what they are given and return it, so code that manages t
   an expired URL, verifies the signature against that host when `floci.auth.validate-signatures` or
   `floci.services.s3.enforce-auth` is on (so a tampered URL is refused), and applies conditional
   headers such as `If-None-Match` and a read's `Range`. So a URL presigned for
-  `<bucket>.s3.<region>.amazonaws.com` can be sent to the distribution, as on AWS. A URL presigned
-  with Floci's endpoint, for the origin's bucket under one of Floci's own hosts (such as
+  `<bucket>.s3.<region>.amazonaws.com` can be sent to the distribution, as on AWS. A virtual-hosted URL
+  presigned with Floci's endpoint, for the origin's bucket under one of Floci's own hosts (such as
   `<bucket>.localhost.floci.io:4566`), is also accepted on this path, so a client of Floci, a Lambda
   included, does not have to sign for the AWS host; on AWS such a URL could not exist. The host is
   tried bare, with the listener's port and with the port the viewer sent the request to, so a URL
   signed for a port mapped to Floci's (as Testcontainers maps it) is accepted when the viewer reaches
   the distribution on that same port. A SigV4A URL signed for a regional host (`<bucket>.s3.<region>.`)
-  is accepted when its region set names that one region. This applies only to requests the
-  distribution sends on; the same URL sent straight to the AWS host is refused. With neither
+  is accepted when its region set names that one region. A path-style URL, with the bucket in the
+  path as a client set to `forcePathStyle` signs it, is still refused: presign with virtual-hosted
+  addressing, set up as the S3 guide's "Virtual-Hosted Style" section describes. This applies only to
+  requests the distribution sends on; the same URL sent straight to the AWS host is refused. With neither
   setting on, Floci's S3 verifies no signature, so a presigned write through a distribution is no
   more checked than one sent to the bucket. The behavior has to forward the query string and the
   signed headers, for example with the managed `AllViewerExceptHostHeader` origin request policy.
