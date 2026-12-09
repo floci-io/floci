@@ -20,6 +20,7 @@ import java.util.Map;
 
 import static io.restassured.RestAssured.given;
 import static org.hamcrest.Matchers.equalTo;
+import static org.hamcrest.Matchers.nullValue;
 
 @QuarkusTest
 @TestProfile(S3EnforceAuthProfile.class)
@@ -146,6 +147,132 @@ class CloudFrontS3AuthServingTest {
                 .statusCode(403);
     }
 
+    @Test
+    void oacMissingObjectIsAccessDeniedWithoutListBucket() {
+        String suffix = Long.toString(System.nanoTime(), 36);
+        String bucket = "cf-oac-missing-" + suffix;
+        Distribution distribution = distribution(bucket, false, alwaysSigningOac(suffix).getId(), null);
+        s3Service.putBucketPolicy(bucket, oacReadPolicy(bucket, distribution.getArn()));
+        s3Service.putBucketVersioning(bucket, "Enabled");
+        s3Service.putObject(bucket, "deleted.html", "GONE".getBytes(StandardCharsets.UTF_8),
+                "text/html", Map.of());
+        s3Service.deleteObject(bucket, "deleted.html");
+
+        assertAccessDenied(distribution, "/missing.html");
+        assertAccessDenied(distribution, "/deleted.html");
+    }
+
+    // Passes on main too: it pins that a requester allowed to list the bucket still gets 404.
+    @Test
+    void oacMissingObjectIsNoSuchKeyWithListBucket() {
+        String suffix = Long.toString(System.nanoTime(), 36);
+        String bucket = "cf-oac-listable-" + suffix;
+        Distribution distribution = distribution(bucket, false, alwaysSigningOac(suffix).getId(), null);
+        s3Service.putBucketPolicy(bucket, oacReadAndListPolicy(bucket, distribution.getArn()));
+
+        assertNoSuchKey(distribution, "/missing.html");
+    }
+
+    // Passes on main too, which answers 404 for every missing key.
+    @Test
+    void oacMissingObjectIsNoSuchKeyWhenTheBucketAclLetsEveryoneList() {
+        String suffix = Long.toString(System.nanoTime(), 36);
+        String bucket = "cf-oac-public-list-" + suffix;
+        Distribution distribution = distribution(bucket, false, alwaysSigningOac(suffix).getId(), null);
+        s3Service.putBucketPolicy(bucket, oacReadPolicy(bucket, distribution.getArn()));
+        s3Service.deletePublicAccessBlock(bucket);
+        s3Service.putBucketOwnershipControls(bucket, "<OwnershipControls><Rule>"
+                + "<ObjectOwnership>ObjectWriter</ObjectOwnership></Rule></OwnershipControls>");
+        s3Service.putBucketAcl(bucket, null, "public-read", null, null, null, null, null);
+
+        assertNoSuchKey(distribution, "/missing.html");
+    }
+
+    @Test
+    void oaiMissingObjectIsAccessDeniedWithoutListBucket() {
+        String suffix = Long.toString(System.nanoTime(), 36);
+        String bucket = "cf-oai-missing-" + suffix;
+        CloudFrontOriginAccessIdentity oai = originAccessIdentity(suffix);
+        Distribution distribution = distribution(
+                bucket, false, null, "origin-access-identity/cloudfront/" + oai.getId());
+        s3Service.putBucketPolicy(bucket, oaiPolicy(bucket, oai.getId(), null));
+
+        given().header("Host", distribution.getDomainName()).when().get("/index.html")
+                .then().statusCode(200).body(equalTo("PRIVATE-ORIGIN"));
+        assertAccessDenied(distribution, "/missing.html");
+    }
+
+    // Passes on main too: it pins that a requester allowed to list the bucket still gets 404.
+    @Test
+    void oaiMissingObjectIsNoSuchKeyWithListBucket() {
+        String suffix = Long.toString(System.nanoTime(), 36);
+        String bucket = "cf-oai-listable-" + suffix;
+        CloudFrontOriginAccessIdentity oai = originAccessIdentity(suffix);
+        Distribution distribution = distribution(
+                bucket, false, null, "origin-access-identity/cloudfront/" + oai.getId());
+        s3Service.putBucketPolicy(bucket, oaiPolicy(bucket, oai.getId(), "Allow"));
+
+        assertNoSuchKey(distribution, "/missing.html");
+    }
+
+    // Passes on main too, which answers 404 for every missing key.
+    @Test
+    void oaiMissingObjectIsNoSuchKeyWithBucketAclRead() {
+        String suffix = Long.toString(System.nanoTime(), 36);
+        assertNoSuchKey(oaiDistributionWithBucketAclRead("cf-oai-bucket-acl-" + suffix, suffix, null),
+                "/missing.html");
+    }
+
+    @Test
+    void oaiMissingObjectIsAccessDeniedWhenThePolicyDeniesListBucketOverABucketAclRead() {
+        String suffix = Long.toString(System.nanoTime(), 36);
+        assertAccessDenied(oaiDistributionWithBucketAclRead("cf-oai-list-denied-" + suffix, suffix, "Deny"),
+                "/missing.html");
+    }
+
+    private static void assertAccessDenied(Distribution distribution, String path) {
+        given().header("Host", distribution.getDomainName()).when().get(path)
+                .then().statusCode(403)
+                .header("x-amz-delete-marker", nullValue());
+        given().header("Host", distribution.getDomainName()).when().head(path)
+                .then().statusCode(403);
+    }
+
+    private static void assertNoSuchKey(Distribution distribution, String path) {
+        given().header("Host", distribution.getDomainName()).when().get(path)
+                .then().statusCode(404);
+        given().header("Host", distribution.getDomainName()).when().head(path)
+                .then().statusCode(404);
+    }
+
+    private Distribution oaiDistributionWithBucketAclRead(String bucket, String suffix, String listBucketEffect) {
+        CloudFrontOriginAccessIdentity oai = originAccessIdentity(suffix);
+        Distribution distribution = distribution(
+                bucket, false, null, "origin-access-identity/cloudfront/" + oai.getId());
+        s3Service.putBucketPolicy(bucket, oaiPolicy(bucket, oai.getId(), listBucketEffect));
+        s3Service.putBucketOwnershipControls(bucket, "<OwnershipControls><Rule>"
+                + "<ObjectOwnership>ObjectWriter</ObjectOwnership></Rule></OwnershipControls>");
+        s3Service.putBucketAcl(bucket, canonicalReadAcl(oai.getS3CanonicalUserId()),
+                null, null, null, null, null, null);
+        return distribution;
+    }
+
+    private OriginAccessControl alwaysSigningOac(String suffix) {
+        OriginAccessControl oac = new OriginAccessControl();
+        oac.setName("oac-" + suffix);
+        oac.setSigningBehavior("always");
+        oac.setSigningProtocol("sigv4");
+        oac.setOriginAccessControlOriginType("s3");
+        return cloudFrontService.createOriginAccessControl(oac);
+    }
+
+    private CloudFrontOriginAccessIdentity originAccessIdentity(String suffix) {
+        CloudFrontOriginAccessIdentity oai = new CloudFrontOriginAccessIdentity();
+        oai.setCallerReference("oai-" + suffix);
+        oai.setComment("Private origin access");
+        return cloudFrontService.createCloudFrontOriginAccessIdentity(oai);
+    }
+
     private Distribution distribution(
             String bucket, boolean publicRead, String oacId, String originAccessIdentity) {
         s3Service.createBucket(bucket, "us-east-1");
@@ -205,6 +332,56 @@ class CloudFrontS3AuthServingTest {
                   }
                 }
                 """.formatted(bucket, distributionArn);
+    }
+
+    private static String oacReadAndListPolicy(String bucket, String distributionArn) {
+        return """
+                {
+                  "Version": "2012-10-17",
+                  "Statement": [
+                    {
+                      "Effect": "Allow",
+                      "Principal": {"Service": "cloudfront.amazonaws.com"},
+                      "Action": "s3:GetObject",
+                      "Resource": "arn:aws:s3:::%1$s/*",
+                      "Condition": {"StringEquals": {"AWS:SourceArn": "%2$s"}}
+                    },
+                    {
+                      "Effect": "Allow",
+                      "Principal": {"Service": "cloudfront.amazonaws.com"},
+                      "Action": "s3:ListBucket",
+                      "Resource": "arn:aws:s3:::%1$s",
+                      "Condition": {"StringEquals": {"AWS:SourceArn": "%2$s"}}
+                    }
+                  ]
+                }
+                """.formatted(bucket, distributionArn);
+    }
+
+    private static String oaiPolicy(String bucket, String oaiId, String listBucketEffect) {
+        String principal = "arn:aws:iam::cloudfront:user/CloudFront Origin Access Identity " + oaiId;
+        String list = listBucketEffect == null ? "" : """
+                    ,{
+                      "Effect": "%3$s",
+                      "Principal": {"AWS": "%1$s"},
+                      "Action": "s3:ListBucket",
+                      "Resource": "arn:aws:s3:::%2$s"
+                    }
+                """;
+        return ("""
+                {
+                  "Version": "2012-10-17",
+                  "Statement": [
+                    {
+                      "Effect": "Allow",
+                      "Principal": {"AWS": "%1$s"},
+                      "Action": "s3:GetObject",
+                      "Resource": "arn:aws:s3:::%2$s/*"
+                    }
+                """ + list + """
+                  ]
+                }
+                """).formatted(principal, bucket, listBucketEffect);
     }
 
     private static String canonicalReadAcl(String canonicalUserId) {
