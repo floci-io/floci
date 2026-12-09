@@ -28,7 +28,7 @@ class EventBridgeV2DeliveryRoleTest {
     private static final String QUEUE_ARN = "arn:aws:sqs:eu-west-1:111122223333:target";
     private static final String OPERATION = "sqs:SendMessageBatch";
     private static final ObjectNode REQUEST = JacksonConfig.jsonMapper().createObjectNode()
-            .put("QueueUrl", "http://localhost:4566/111122223333/target");
+            .put("QueueUrl", "https://sqs.eu-west-1.amazonaws.com/111122223333/target");
 
     private EmulatorConfig config;
     private ServiceRoleAuthorizer serviceRoles;
