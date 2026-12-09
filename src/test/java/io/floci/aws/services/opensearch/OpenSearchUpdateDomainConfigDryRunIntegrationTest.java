@@ -1,13 +1,20 @@
 package io.floci.aws.services.opensearch;
 
+import io.floci.aws.testing.AwsTestClients;
 import io.quarkus.test.junit.QuarkusTest;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
+import software.amazon.awssdk.regions.Region;
+import software.amazon.awssdk.services.opensearch.OpenSearchClient;
+import software.amazon.awssdk.services.opensearch.model.DryRunMode;
+import software.amazon.awssdk.services.opensearch.model.OpenSearchPartitionInstanceType;
+import software.amazon.awssdk.services.opensearch.model.UpdateDomainConfigResponse;
 
 import static io.restassured.RestAssured.given;
 import static org.hamcrest.Matchers.equalTo;
+import static org.hamcrest.Matchers.nullValue;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 
 /**
@@ -93,13 +100,45 @@ class OpenSearchUpdateDomainConfigDryRunIntegrationTest {
             "{\"DryRun\": 1}|SerializationException|NUMBER_VALUE cannot be converted to Boolean",
             "{\"DryRun\": true, \"DryRunMode\": \"Nope\"}|ValidationException|1 validation error detected: Value 'Nope'"
                     + " at 'dryRunMode' failed to satisfy constraint: Member must satisfy enum value set:"
-                    + " [Verbose, Basic]"
+                    + " [Verbose, Basic]",
+            "{\"DryRun\": true, \"DryRunMode\": {\"a\": 1}}|SerializationException"
+                    + "|Start of structure or map found where not expected",
+            "{\"DryRun\": true, \"DryRunMode\": 5}|SerializationException|NUMBER_VALUE cannot be converted to String",
+            "{\"DryRun\": true, \"DryRunMode\": true}|SerializationException|TRUE_VALUE cannot be converted to String"
     })
     void aMalformedDryRunIsRefusedBeforeTheLookup(String body, String type, String message) {
         given().contentType("application/json").header("Authorization", AUTH).body(body)
                 .when().post(DOMAINS + "/no-such-dry-run-domain/config").then().statusCode(400)
                 .body("__type", equalTo(type))
                 .body("message", equalTo(message));
+    }
+
+    /** Measured on AWS: an array where the mode belongs is refused with no message. */
+    @Test
+    void aDryRunModeGivenAsAnArrayIsRefusedBeforeTheLookup() {
+        given().contentType("application/json").header("Authorization", AUTH)
+                .body("{\"DryRun\": true, \"DryRunMode\": [\"Basic\"]}")
+                .when().post(DOMAINS + "/no-such-dry-run-domain/config").then().statusCode(400)
+                .body("__type", equalTo("SerializationException"))
+                .body("message", nullValue());
+    }
+
+    /** The SDK's own request and response: the dry run results read back, and the domain stays as it was. */
+    @Test
+    void anSdkDryRunChangesNothing() {
+        createDomain();
+        String before = config();
+        try (OpenSearchClient openSearch = AwsTestClients.create(OpenSearchClient.builder(), "000000000000",
+                Region.US_EAST_1)) {
+            UpdateDomainConfigResponse answer = openSearch.updateDomainConfig(r -> r.domainName(DOMAIN)
+                    .dryRun(true).dryRunMode(DryRunMode.VERBOSE)
+                    .clusterConfig(c -> c.instanceType(OpenSearchPartitionInstanceType.R6_G_LARGE_SEARCH)
+                            .instanceCount(3)));
+
+            assertEquals("Undetermined", answer.dryRunResults().deploymentType());
+            assertEquals(1, answer.domainConfig().clusterConfig().options().instanceCount());
+        }
+        assertEquals(before, config());
     }
 
     private static void createDomain() {

@@ -236,12 +236,15 @@ public class OpenSearchController {
 
     /**
      * {@code DryRun} and {@code DryRunMode}, read before the domain is looked up: AWS refuses a {@code DryRun} that
-     * isn't a boolean (it reads the strings "true" and "false" as booleans) or an unknown {@code DryRunMode} ahead
-     * of an unknown domain (measured in us-east-1).
+     * isn't a boolean (it reads the strings "true" and "false" as booleans), a {@code DryRunMode} that isn't a string,
+     * or an unknown one, ahead of an unknown domain (measured in us-east-1).
      */
     private static boolean dryRun(JsonNode req) {
         JsonNode mode = req.path("DryRunMode");
         if (!mode.isMissingNode() && !mode.isNull()) {
+            if (!mode.isString()) {
+                throw new AwsException("SerializationException", notAString(mode), 400);
+            }
             String value = JsonNodes.asText(mode, null);
             if (!"Basic".equals(value) && !"Verbose".equals(value)) {
                 throw SmithyValidationErrors.validationException("Value '" + value + "' at 'dryRunMode' failed to "
@@ -261,6 +264,20 @@ public class OpenSearchController {
         }
         throw new AwsException("SerializationException", dryRun.isNumber()
                 ? "NUMBER_VALUE cannot be converted to Boolean" : "Unexpected token received from parser", 400);
+    }
+
+    /** AWS's message for a JSON value given where a string member belongs; an array gets none. */
+    private static String notAString(JsonNode value) {
+        if (value.isObject()) {
+            return "Start of structure or map found where not expected";
+        }
+        if (value.isNumber()) {
+            return "NUMBER_VALUE cannot be converted to String";
+        }
+        if (value.isBoolean()) {
+            return (value.booleanValue() ? "TRUE_VALUE" : "FALSE_VALUE") + " cannot be converted to String";
+        }
+        return null;
     }
 
     @DELETE
