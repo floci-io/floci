@@ -592,6 +592,36 @@ class IamRestRouteEnforcementIntegrationTest {
     }
 
     @Test
+    void updatingAnEksAccessEntryIsCheckedAsUpdateAccessEntryOnTheClustersEntries() {
+        // The update shares its path with DescribeAccessEntry and its method with AssociateAccessPolicy, so a grant
+        // of either must not cover it, and a grant of it on another cluster's entries must not either.
+        String user = user("route-eks-update");
+        String name = "route-update-" + suffix();
+        String base = "/clusters/" + name + "/access-entries";
+        eksCluster(name);
+        String trust = "{\"Version\":\"2012-10-17\",\"Statement\":[" + allow("s3:*", "*") + "]}";
+        String role = EnforcementFixtures.createRole(cleanup, baseUri.getPort(), ACCOUNT, "/", "route-update-" + suffix(),
+                trust);
+        String entry = eks().body("{\"principalArn\":\"" + role + "\"}").post(base).then().statusCode(200)
+                .extract().path("accessEntry.accessEntryArn");
+        String entries = entry.substring(0, entry.indexOf(":access-entry/")) + ":access-entry/" + name + "/*";
+        String other = entries.replace("/" + name + "/", "/" + name + "-other/");
+        String update = "{\"kubernetesGroups\":[\"writers\"]}";
+
+        policy(user, "{\"Effect\":\"Allow\",\"Action\":[\"eks:DescribeAccessEntry\",\"eks:AssociateAccessPolicy\"],"
+                + "\"Resource\":\"" + entries + "\"}");
+        refused(as(user, "eks").urlEncodingEnabled(false).body(update).post(base + "/" + encoded(role)).then(),
+                "eks:UpdateAccessEntry");
+        policy(user, "{\"Effect\":\"Allow\",\"Action\":\"eks:UpdateAccessEntry\",\"Resource\":\"" + other + "\"}");
+        refused(as(user, "eks").urlEncodingEnabled(false).body(update).post(base + "/" + encoded(role)).then(),
+                "eks:UpdateAccessEntry");
+
+        policy(user, "{\"Effect\":\"Allow\",\"Action\":\"eks:UpdateAccessEntry\",\"Resource\":\"" + entries + "\"}");
+        as(user, "eks").urlEncodingEnabled(false).body(update).post(base + "/" + encoded(role)).then().statusCode(200)
+                .body("accessEntry.kubernetesGroups[0]", equalTo("writers"));
+    }
+
+    @Test
     void eksTaggingIsCheckedOnTheArnItCarriesAndTagsOnlyThatResource() {
         // A tagging request is checked on the ARN its modeled route carries, and on the caller's resource of that name
         // when the ARN names another account. That account's cluster is another account's resource, which EKS holds no
