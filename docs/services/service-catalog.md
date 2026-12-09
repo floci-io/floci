@@ -23,6 +23,15 @@ filter that minted it, so a share listed as an account and one listed as an
 organizational unit keep their own positions, and a token made under one filter
 cannot be resumed under another or under none.
 
+The portfolio-share operations validate `OrganizationNode.Value` against the
+modeled pattern before a share is stored or deleted: a 12-digit account id, an
+organization id (`o-...`), an organizational unit id (`ou-...-...`), or the ARN
+of an organization or organizational unit, in any partition. Anything else
+returns `InvalidParametersException`. The one exception is
+`DeletePortfolioShare` for a share already stored under such a value by an
+earlier version, which is still removed so that it cannot block
+`DeletePortfolio`.
+
 ## Supported Actions
 
 <!-- floci:actions:start -->
