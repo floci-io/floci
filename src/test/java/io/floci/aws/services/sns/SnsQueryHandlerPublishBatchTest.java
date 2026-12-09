@@ -165,6 +165,42 @@ class SnsQueryHandlerPublishBatchTest {
     }
 
     @Test
+    void publishBatch_skippedEntryIndex_isAnEntryWithoutFields() {
+        String topicArn = fixture.topicWithRawQueue("gap");
+        MultivaluedMap<String, String> params = new MultivaluedHashMap<>();
+        params.add("TopicArn", topicArn);
+        putBatchEntry(params, 1, "e1", "m");
+        putBatchEntry(params, 3, "e3", "m");
+
+        Response response = handler.handle("PublishBatch", params, REGION);
+
+        assertEquals(400, response.getStatus());
+        String body = (String) response.getEntity();
+        assertTrue(body.contains("<Code>ValidationError</Code>"));
+        assertTrue(body.contains("2 validation errors detected"));
+        assertTrue(body.contains("publishBatchRequestEntries.2.member.id"));
+        assertTrue(body.contains("publishBatchRequestEntries.2.member.message"));
+        assertTrue(fixture.receive("gap").isEmpty());
+    }
+
+    @Test
+    void publishBatch_tooSparseEntryIndexes_isMalformedInput() {
+        String topicArn = fixture.topicWithRawQueue("sparse");
+        MultivaluedMap<String, String> params = new MultivaluedHashMap<>();
+        params.add("TopicArn", topicArn);
+        putBatchEntry(params, 1, "e1", "m");
+        putBatchEntry(params, 12, "e12", "m");
+
+        Response response = handler.handle("PublishBatch", params, REGION);
+
+        assertEquals(400, response.getStatus());
+        String body = (String) response.getEntity();
+        assertTrue(body.contains("<Code>MalformedInput</Code>"));
+        assertTrue(body.contains("Excessively sparse input would skip 11 list elements"));
+        assertTrue(fixture.receive("sparse").isEmpty());
+    }
+
+    @Test
     void publishBatch_withoutTheList_isAMissingMember() {
         String topicArn = fixture.topicWithRawQueue("no-list");
         MultivaluedMap<String, String> params = new MultivaluedHashMap<>();

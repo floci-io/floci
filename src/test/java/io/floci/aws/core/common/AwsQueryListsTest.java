@@ -4,6 +4,7 @@ import jakarta.ws.rs.core.MultivaluedHashMap;
 import jakarta.ws.rs.core.MultivaluedMap;
 import org.junit.jupiter.api.Test;
 
+import java.util.Arrays;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -11,6 +12,7 @@ import java.util.regex.Pattern;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 class AwsQueryListsTest {
@@ -100,10 +102,49 @@ class AwsQueryListsTest {
     }
 
     @Test
+    void byPositionPutsEachMemberAtItsIndexAndNullWhereOneIsSkipped() {
+        assertEquals(Arrays.asList(member(1), null, member(3)), AwsQueryLists.byPosition(List.of(member(1), member(3))));
+        assertEquals(Arrays.asList(null, member(2)), AwsQueryLists.byPosition(List.of(member(2))));
+        assertEquals(List.of(member(1), member(2)), AwsQueryLists.byPosition(List.of(member(1), member(2))));
+        assertEquals(List.of(new AwsQueryLists.IndexedMember("L.member.01", "01")),
+                AwsQueryLists.byPosition(List.of(new AwsQueryLists.IndexedMember("L.member.01", "01"))));
+    }
+
+    @Test
+    void byPositionCountsASkipFromTheLastMemberOrFromTheFirstPositionOfAnEmptyList() {
+        assertEquals(11, AwsQueryLists.byPosition(List.of(member(1), member(11))).size());
+        assertEquals(11, AwsQueryLists.byPosition(List.of(member(11))).size());
+        assertEquals(12, AwsQueryLists.byPosition(List.of(member(1), member(2), member(12))).size());
+        assertMalformed("Excessively sparse input would skip 11 list elements", member(1), member(12));
+        assertMalformed("Excessively sparse input would skip 11 list elements", member(12));
+        assertMalformed("Excessively sparse input would skip 11 list elements", member(1), member(5), member(16));
+        assertMalformed("Excessively sparse input would skip 214,748,368 list elements", member(214_748_369));
+    }
+
+    @Test
+    void byPositionRefusesIndexZeroAndAnIndexPastTheLimit() {
+        assertMalformed("0 is not a valid index", new AwsQueryLists.IndexedMember("L.member.0", "0"), member(2));
+        assertMalformed("Index 214748370 is illegal", member(1), member(214_748_370));
+        assertMalformed("Index 99999999999 is illegal", member(1),
+                new AwsQueryLists.IndexedMember("L.member.99999999999", "99999999999"));
+    }
+
+    @Test
     void aMemberIndexIsTheNumberTheKeyEndsIn() {
         assertEquals(12, AwsQueryLists.memberIndex("Filters.Filter.3.Values.Value.12"));
         assertEquals(Integer.MAX_VALUE, AwsQueryLists.memberIndex("Name"));
         assertEquals(Integer.MAX_VALUE, AwsQueryLists.memberIndex("List.member."));
         assertEquals(Integer.MAX_VALUE, AwsQueryLists.memberIndex("List.member.99999999999"));
+    }
+
+    private static AwsQueryLists.IndexedMember member(int index) {
+        return new AwsQueryLists.IndexedMember("L.member." + index, String.valueOf(index));
+    }
+
+    private static void assertMalformed(String message, AwsQueryLists.IndexedMember... members) {
+        AwsException e = assertThrows(AwsException.class, () -> AwsQueryLists.byPosition(List.of(members)));
+        assertEquals("MalformedInput", e.getErrorCode());
+        assertEquals(400, e.getHttpStatus());
+        assertEquals(message, e.getMessage());
     }
 }
