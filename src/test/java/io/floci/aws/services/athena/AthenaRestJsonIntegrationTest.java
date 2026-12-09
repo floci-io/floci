@@ -1,5 +1,6 @@
 package io.floci.aws.services.athena;
 
+import io.floci.aws.testing.EnforcementFixtures;
 import io.floci.aws.testing.RestAssuredJsonUtils;
 import io.quarkus.test.junit.QuarkusTest;
 import io.restassured.specification.RequestSpecification;
@@ -416,7 +417,6 @@ class AthenaRestJsonIntegrationTest {
     }
 
     private static RequestSpecification signedFor(String service) {
-        return given().header("Authorization", "AWS4-HMAC-SHA256 Credential=" + ACCOUNT
-                + "/20261208/" + REGION + "/" + service + "/aws4_request, SignedHeaders=host, Signature=0");
+        return given().header("Authorization", EnforcementFixtures.auth(ACCOUNT, REGION, service));
     }
 }
