@@ -55,6 +55,7 @@ import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyInt;
+import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.spy;
@@ -103,6 +104,7 @@ class EventBridgeV2QueueRetryTest {
     private ManualClock clock;
     private JsonataEvaluator jsonata;
     private SqsService sqsService;
+    private final EventBridgeV2DeliveryRole role = EventBridgeV2DeliveryFixture.allowingRole();
     private EventBridgeV2Service service;
     private String bus;
 
@@ -110,11 +112,10 @@ class EventBridgeV2QueueRetryTest {
     void setUp() {
         sqsService = mock(SqsService.class);
         jsonata = spy(new JsonataEvaluator(MAPPER));
-        EmulatorConfig config = mock(EmulatorConfig.class);
-        when(config.baseUrl()).thenReturn("http://floci.test:4566");
+        EmulatorConfig config = EventBridgeV2DeliveryFixture.config();
         clock = new ManualClock(Instant.parse(INGESTED));
         EventBridgeV2Delivery delivery = new EventBridgeV2Delivery(sqsService, mock(SnsService.class),
-                mock(LambdaService.class), config, clock, jsonata, (duration, scope) -> {
+                mock(LambdaService.class), config, clock, jsonata, role, (duration, scope) -> {
                     sleeping.incrementAndGet();
                     if (waitOnScope) {
                         boolean cancelled = scope.awaitClosed(Duration.ofHours(1));
@@ -128,13 +129,7 @@ class EventBridgeV2QueueRetryTest {
                     clock.advance(duration);
                     return false;
                 });
-        RegionResolver regionResolver = new RegionResolver(REGION, ACCOUNT);
-        EventBridgeV2EventSources eventSources = new EventBridgeV2EventSources(
-                AccountAwareStorageBackend.inMemory(ACCOUNT), mock(SecretsManagerService.class), regionResolver, clock,
-                "http://floci.test:4566", mock(TlsCertificateManager.class), mock(EventBridgeService.class),
-                mock(KmsService.class));
-        service = new EventBridgeV2Service(AccountAwareStorageBackend.inMemory(ACCOUNT),
-                AccountAwareStorageBackend.inMemory(ACCOUNT), regionResolver, delivery, eventSources, clock, true);
+        service = EventBridgeV2DeliveryFixture.service(delivery, clock);
         bus = service.createEventBus(json("{\"Name\":\"orders\"}"), REGION).getArn();
         doAnswer(this::checkQueueExists).when(sqsService).validateBatchPayloadSize(any(), any(), anyInt());
         doAnswer(this::checkFifoDelays).when(sqsService).validateBatchDelaySeconds(any(), any(), any());
@@ -838,10 +833,10 @@ class EventBridgeV2QueueRetryTest {
                 return Instant.ofEpochMilli(ticks.incrementAndGet());
             }
         };
-        EmulatorConfig config = mock(EmulatorConfig.class);
-        when(config.baseUrl()).thenReturn("http://floci.test:4566");
+        EmulatorConfig config = EventBridgeV2DeliveryFixture.config();
         EventBridgeV2Delivery delivery = new EventBridgeV2Delivery(sqsService, mock(SnsService.class),
-                mock(LambdaService.class), config, ticking, new JsonataEvaluator(MAPPER), (duration, scope) -> false);
+                mock(LambdaService.class), config, ticking, new JsonataEvaluator(MAPPER), role,
+                (duration, scope) -> false);
         SubscriberV2 subscriber = new SubscriberV2();
         subscriber.setArn("arn:aws:events:us-east-1:000000000000:subscriber/t/abc");
         String now = "{% $string($millis()) %}";
@@ -996,6 +991,100 @@ class EventBridgeV2QueueRetryTest {
         assertEquals("PARTIAL_BATCH_FAILURE", record(0).path("errorCode").asString());
         assertEquals("The target rejected one or more batch entries. Target error codes: EmptyValue.",
                 record(0).path("errorMessage").asString());
+    }
+
+    @Test
+    void refusedRole_binaryValueThatIsNotBase64_isStillCustomerValidation() {
+        refuse("target");
+        subscribeWith("{\"MessageAttributes\":{\"k\":{\"DataType\":\"Binary\",\"BinaryValue\":\"not base64!\"}}}",
+                "{\"MaxRetryAttempts\":0}", null);
+
+        put(entry("one", ""));
+
+        awaitDeadLetters(1);
+        assertEquals("CUSTOMER_VALIDATION", record(0).path("errorCode").asString());
+        assertEquals(List.of(), delivered);
+    }
+
+    @Test
+    void refusedRole_missingQueue_isStillResourceNotFound() {
+        refuse("target");
+        targetExists = false;
+        subscribe(null, "{\"MaxRetryAttempts\":0}");
+
+        put(entry("one", ""));
+
+        awaitDeadLetters(1);
+        assertEquals("RESOURCE_NOT_FOUND", record(0).path("errorCode").asString());
+        assertEquals(List.of(), delivered);
+    }
+
+    @Test
+    void refusedRole_existingQueue_isAccessDenied() {
+        refuse("target");
+        SubscriberV2 subscriber = subscribe(null, "{\"MaxRetryAttempts\":0}");
+
+        put(entry("one", ""), entry("two", ""));
+
+        awaitDeadLetters(1);
+        String requestId = record(0).at("/failedMessages/0/targetRequestId").asString();
+        assertEquals(requestId, UUID.fromString(requestId).toString());
+        assertRecord(record(0), subscriber, "ACCESS_DENIED", accessDenied("target"), "MaximumRetryAttempts", 0);
+        assertEquals(List.of(), delivered);
+    }
+
+    @Test
+    void refusedRole_fifoQueueWhereAnEventHasNoGroup_isAccessDenied() {
+        refuse("target.fifo");
+        targetName = "target.fifo";
+        SubscriberV2 subscriber = subscribeWith("{\"MessageGroupId\":\"{% $events.Data.detail.g %}\"}",
+                "{\"MaxRetryAttempts\":0}", null);
+
+        put(entry("one", ",\"g\":\"a\""), entry("two", ""));
+
+        awaitDeadLetters(1);
+        assertRecord(record(0), subscriber, "ACCESS_DENIED", accessDenied("target.fifo"), "MaximumRetryAttempts", 0);
+        assertEquals(List.of(), delivered);
+    }
+
+    @Test
+    void refusedRole_thenAllowedOnARetry_deliversWithoutADeadLetter() {
+        when(role.mayCall(any(), eq("sqs:SendMessageBatch"), eq(queueRequest("target")))).thenReturn(false, true);
+        subscribe(null, "{\"MaxRetryAttempts\":2}");
+
+        put(entry("one", ""));
+
+        await().atMost(10, TimeUnit.SECONDS).untilAsserted(() -> assertEquals(List.of("one"), deliveredMarkers()));
+        assertEquals(List.of(), deadLetters);
+    }
+
+    @Test
+    void refusedRole_forTheDeadLetterQueue_sendsNoDeadLetter() {
+        refuse("target");
+        when(role.mayCall(any(), eq("sqs:SendMessage"), eq(queueRequest("dead")))).thenReturn(false);
+        subscribe(null, "{\"MaxRetryAttempts\":0}");
+
+        put(entry("one", ""));
+
+        await().atMost(10, TimeUnit.SECONDS).untilAsserted(() -> verify(role)
+                .mayCall(any(), eq("sqs:SendMessage"), eq(queueRequest("dead"))));
+        assertEquals(List.of(), deadLetters);
+        assertEquals(List.of(), delivered);
+    }
+
+    /** Refuses the batch a delivery sends to the queue. */
+    private void refuse(String queueName) {
+        when(sqsService.queueExists(any(), any())).thenAnswer(call -> targetExists);
+        when(role.mayCall(any(), eq("sqs:SendMessageBatch"), eq(queueRequest(queueName)))).thenReturn(false);
+    }
+
+    /** The request a send to the queue is, naming it by its URL. */
+    private static ObjectNode queueRequest(String queueName) {
+        return MAPPER.createObjectNode().put("QueueUrl", URL_PREFIX + queueName);
+    }
+
+    private static String accessDenied(String queueName) {
+        return EventBridgeV2DeliveryFixture.accessDeniedMessage(QUEUE_ARN_PREFIX + queueName);
     }
 
     private void putRaw(ObjectNode... entries) {

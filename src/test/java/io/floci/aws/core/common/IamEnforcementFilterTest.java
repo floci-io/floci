@@ -114,6 +114,8 @@ class IamEnforcementFilterTest {
         arnBuilder = mock(ResourceArnBuilder.class);
         requestContext = new RequestContext();
         conditionContextResolver = mock(IamConditionContextResolver.class);
+        // A resource's keys come from the stubbed resourceTags and resourceKeys, joined as the real resolver does.
+        when(conditionContextResolver.withResourceContext(any(), anyString(), anyString())).thenCallRealMethod();
         catalog = mock(ResolvedServiceCatalog.class);
         sessionAccountLookup = mock(SessionAccountLookup.class);
 

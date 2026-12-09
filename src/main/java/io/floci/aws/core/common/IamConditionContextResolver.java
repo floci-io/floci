@@ -304,6 +304,17 @@ public class IamConditionContextResolver {
     }
 
     /**
+     * {@code context} with the condition keys the resource {@code resource} names gives a request for
+     * {@code action}, as each resource a request names is checked: its stored tags
+     * ({@link #resourceTags(String, String)}), then its record ({@link #resourceKeys}).
+     */
+    public Map<String, List<String>> withResourceContext(Map<String, List<String>> context, String action,
+                                                         String resource) {
+        return withResourceTags(withResourceTags(context, resourceTags(action, resource)),
+                resourceKeys(action, resource));
+    }
+
+    /**
      * {@code context} with the condition keys read from a resource itself, its stored tags through
      * {@link #resourceTags} or its record through {@link #resourceKeys}, each in place of
      * any key of the same name, case aside, the context held; {@code context} itself when there are none.

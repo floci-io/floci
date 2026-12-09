@@ -45,7 +45,9 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.doAnswer;
+import static org.mockito.Mockito.doCallRealMethod;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
 
@@ -70,6 +72,7 @@ class EventBridgeV2TopicDeliveryTest {
     private final AtomicInteger refusingPublishes = new AtomicInteger();
 
     private SnsService snsService;
+    private final EventBridgeV2DeliveryRole role = EventBridgeV2DeliveryFixture.allowingRole();
     private EventBridgeV2Service service;
     private String bus;
     private String subscriberArn;
@@ -78,21 +81,14 @@ class EventBridgeV2TopicDeliveryTest {
     void setUp() {
         snsService = mock(SnsService.class);
         SqsService sqsService = mock(SqsService.class);
-        EmulatorConfig config = mock(EmulatorConfig.class);
-        when(config.baseUrl()).thenReturn("http://floci.test:4566");
+        EmulatorConfig config = EventBridgeV2DeliveryFixture.config();
         ManualClock clock = new ManualClock(Instant.parse("2026-12-01T22:52:52.762Z"));
         EventBridgeV2Delivery delivery = new EventBridgeV2Delivery(sqsService, snsService, mock(LambdaService.class),
-                config, clock, new JsonataEvaluator(MAPPER), (duration, scope) -> {
+                config, clock, new JsonataEvaluator(MAPPER), role, (duration, scope) -> {
                     clock.advance(duration);
                     return false;
                 });
-        RegionResolver regionResolver = new RegionResolver(REGION, ACCOUNT);
-        EventBridgeV2EventSources eventSources = new EventBridgeV2EventSources(
-                AccountAwareStorageBackend.inMemory(ACCOUNT), mock(SecretsManagerService.class), regionResolver, clock,
-                "http://floci.test:4566", mock(TlsCertificateManager.class), mock(EventBridgeService.class),
-                mock(KmsService.class));
-        service = new EventBridgeV2Service(AccountAwareStorageBackend.inMemory(ACCOUNT),
-                AccountAwareStorageBackend.inMemory(ACCOUNT), regionResolver, delivery, eventSources, clock, true);
+        service = EventBridgeV2DeliveryFixture.service(delivery, clock);
         bus = service.createEventBus(json("{\"Name\":\"orders\"}"), REGION).getArn();
         when(snsService.publishBatch(any(), any(), any())).thenAnswer(this::publish);
         when(sqsService.sendMessage(any(), any(), any(), any(), any(), any(), any())).thenAnswer(call -> {
@@ -401,6 +397,65 @@ class EventBridgeV2TopicDeliveryTest {
         release.countDown();
         awaitWorker();
         assertEquals(1, published.size());
+    }
+
+    @Test
+    void refusedRole_isAccessDeniedNamingTheTopicAndNothingIsPublished() {
+        refuse();
+        SubscriberV2 subscriber = subscribe(null, NO_RETRIES, null);
+
+        put(entry("one", ""), entry("two", ""));
+
+        awaitDeadLetters(1);
+        assertAccessDenied(record(0), subscriber);
+        assertEquals(List.of(), published);
+    }
+
+    @Test
+    void refusedRole_attributeWithoutADataType_isCustomerValidationFirst() {
+        refuse();
+        doCallRealMethod().when(snsService).checkBatchMembers(any());
+        subscribeWith("{\"MessageAttributes\":{\"k\":{\"StringValue\":\"v\"}}}", NO_RETRIES, null);
+
+        put(entry("one", ""));
+
+        awaitDeadLetters(1);
+        assertEquals("CUSTOMER_VALIDATION", record(0).path("errorCode").asString());
+        assertEquals(List.of(), published);
+    }
+
+    @Test
+    void refusedRole_missingTopic_isStillAccessDenied() {
+        refuse();
+        publishFailure = new AwsException("NotFound", "Topic does not exist.", 404);
+        SubscriberV2 subscriber = subscribe(null, NO_RETRIES, null);
+
+        put(entry("one", ""));
+
+        awaitDeadLetters(1);
+        assertAccessDenied(record(0), subscriber);
+    }
+
+    @Test
+    void refusedRole_attributeThatResolvesEmpty_isAccessDenied() {
+        refuse();
+        SubscriberV2 subscriber = subscribeWith("{\"MessageAttributes\":{\"k\":{\"DataType\":\"String\","
+                + "\"StringValue\":\"{% $events.Data.detail.nope %}\"}}}", NO_RETRIES, null);
+
+        put(entry("one", ""));
+
+        awaitDeadLetters(1);
+        assertAccessDenied(record(0), subscriber);
+        assertEquals(List.of(), published);
+    }
+
+    private void refuse() {
+        when(role.mayCall(any(), eq("sns:PublishBatch"), eq(MAPPER.createObjectNode().put("TopicArn", TOPIC_ARN))))
+                .thenReturn(false);
+    }
+
+    private static void assertAccessDenied(JsonNode record, SubscriberV2 subscriber) {
+        EventBridgeV2DeliveryFixture.assertAccessDenied(record, subscriber, TOPIC_ARN);
     }
 
     private Object publish(InvocationOnMock call) {
