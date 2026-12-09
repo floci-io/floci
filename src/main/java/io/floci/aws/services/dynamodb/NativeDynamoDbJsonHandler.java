@@ -953,7 +953,7 @@ public class NativeDynamoDbJsonHandler {
             response.set("Item", item);
         }
         addConsumedCapacity(response, request, tableName,
-                readCapacityUnits(itemBytes, JsonNodes.asBoolean(request.path("ConsistentRead"), false)), null);
+                readCapacityUnits(itemBytes, JsonNodes.asBoolean(request.path("ConsistentRead"), false)), 0.0, null);
         return Response.ok(response).build();
     }
 
@@ -1462,9 +1462,11 @@ public class NativeDynamoDbJsonHandler {
             DynamoDbAccessPathValidator.validateExclusiveStartKey(exclusiveStartKey, queryTable, queryAccessPath);
         }
 
+        boolean fetchItems = queryAccessPath.fetchesFromTable(queryTable, select,
+                DynamoDbAccessPathValidator.requestedAttributes(projectionExpression, attributesToGet, exprAttrNames));
         DynamoDbService.QueryResult result = dynamoDbService.query(tableName, keyConditions,
                 exprAttrValues, keyConditionExpr, filterExpr, limit, scanIndexForward, indexName,
-                exclusiveStartKey, exprAttrNames, region);
+                exclusiveStartKey, exprAttrNames, region, DynamoDbService.MAX_RESPONSE_BYTES, fetchItems);
 
         List<JsonNode> queryItems = result.items();
         // Apply QueryFilter (legacy API)
@@ -1506,8 +1508,9 @@ public class NativeDynamoDbJsonHandler {
         if (result.lastEvaluatedKey() != null) {
             response.set("LastEvaluatedKey", result.lastEvaluatedKey());
         }
-        addConsumedCapacity(response, request, tableName,
-                readCapacityUnits(result.scannedBytes(), JsonNodes.asBoolean(request.path("ConsistentRead"), false)), queryAccessPath);
+        boolean consistentQuery = JsonNodes.asBoolean(request.path("ConsistentRead"), false);
+        addConsumedCapacity(response, request, tableName, readCapacityUnits(result.scannedBytes(), consistentQuery),
+                readCapacityUnits(result.fetchedBytes(), consistentQuery), queryAccessPath);
         return Response.ok(response).build();
     }
 
@@ -1621,10 +1624,13 @@ public class NativeDynamoDbJsonHandler {
             DynamoDbAccessPathValidator.validateScanExclusiveStartKey(exclusiveStartKey, scanTable, scanAccessPath);
         }
 
+        boolean fetchItems = scanAccessPath.fetchesFromTable(scanTable, select,
+                DynamoDbAccessPathValidator.requestedAttributes(
+                        projectionExpressionScan, attributesToGetScan, exprAttrNames));
         DynamoDbService.ScanResult result = dynamoDbService.scan(
                 tableName, filterExpr, exprAttrNames, exprAttrValues, scanFilter, limit,
                 exclusiveStartKey, indexNameScan, segment, totalSegments,
-                textOrNull(request, "ConditionalOperator"), region);
+                textOrNull(request, "ConditionalOperator"), region, fetchItems);
 
         List<JsonNode> scanItems = result.items();
         // Apply index projection (KEYS_ONLY / INCLUDE) when scanning a secondary index
@@ -1659,8 +1665,9 @@ public class NativeDynamoDbJsonHandler {
         if (result.lastEvaluatedKey() != null) {
             response.set("LastEvaluatedKey", result.lastEvaluatedKey());
         }
-        addConsumedCapacity(response, request, tableName,
-                readCapacityUnits(result.readBytes(), JsonNodes.asBoolean(request.path("ConsistentRead"), false)), scanAccessPath);
+        boolean consistentScan = JsonNodes.asBoolean(request.path("ConsistentRead"), false);
+        addConsumedCapacity(response, request, tableName, readCapacityUnits(result.readBytes(), consistentScan),
+                readCapacityUnits(result.fetchedBytes(), consistentScan), scanAccessPath);
         return Response.ok(response).build();
     }
 
@@ -3964,18 +3971,18 @@ public class NativeDynamoDbJsonHandler {
     }
 
     private void addConsumedCapacity(ObjectNode response, JsonNode request, String tableName,
-                                      double cu, DynamoDbAccessPath accessPath) {
+                                      double cu, double tableUnits, DynamoDbAccessPath accessPath) {
         String returnCC = JsonNodes.asText(request.path("ReturnConsumedCapacity"), "NONE");
         if ("NONE".equals(returnCC)) return;
 
         ObjectNode cc = objectMapper.createObjectNode();
         cc.put("TableName", DynamoDbTableNames.resolve(tableName));
-        cc.put("CapacityUnits", cu);
+        cc.put("CapacityUnits", cu + tableUnits);
 
         if ("INDEXES".equals(returnCC)) {
             ObjectNode tableCap = objectMapper.createObjectNode();
             if (accessPath != null && accessPath.isIndex()) {
-                tableCap.put("CapacityUnits", 0.0);
+                tableCap.put("CapacityUnits", tableUnits);
                 cc.set("Table", tableCap);
                 ObjectNode indexCaps = objectMapper.createObjectNode();
                 ObjectNode indexCap = objectMapper.createObjectNode();

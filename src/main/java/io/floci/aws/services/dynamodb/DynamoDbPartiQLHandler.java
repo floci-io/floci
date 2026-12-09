@@ -132,45 +132,29 @@ class DynamoDbPartiQLHandler {
         if (lastEvaluatedKey != null) {
             resp.put("NextToken", encodeNextToken(lastEvaluatedKey, ctx.tokenBinding()));
         }
-        return new Result(resp, readCapacity(stmt, table, accessPath, page, ctx.consistentRead()));
+        return new Result(resp, readCapacity(accessPath, page, ctx.consistentRead()));
     }
 
-    private static DynamoDbWriteCapacity.Cost readCapacity(Stmt.Select stmt, TableDefinition table,
-                                                           DynamoDbAccessPath accessPath, Page page,
+    private static DynamoDbWriteCapacity.Cost readCapacity(DynamoDbAccessPath accessPath, Page page,
                                                            boolean consistentRead) {
         double units = NativeDynamoDbJsonHandler.readCapacityUnits(page.readBytes(), consistentRead);
         if (!accessPath.isIndex()) {
             return new DynamoDbWriteCapacity.Cost(units, Map.of(), Map.of());
         }
-        double tableUnits = 0;
-        if (fetchesFromTable(stmt, table, accessPath)) {
-            for (JsonNode item : page.scannedItems()) {
-                tableUnits += NativeDynamoDbJsonHandler.readCapacityUnits(
-                        DynamoDbItemSize.billedItemSize(table, item), consistentRead);
-            }
-        }
+        double tableUnits = NativeDynamoDbJsonHandler.readCapacityUnits(page.fetchedBytes(), consistentRead);
         Map<String, Double> indexUnits = Map.of(accessPath.indexName(), units);
         return accessPath.isGlobalSecondaryIndex()
                 ? new DynamoDbWriteCapacity.Cost(tableUnits, indexUnits, Map.of())
                 : new DynamoDbWriteCapacity.Cost(tableUnits, Map.of(), indexUnits);
     }
 
-    // An LSI read that selects an attribute the index does not project fetches every row it
-    // walks from the base table, and each fetch is charged on its own.
-    private static boolean fetchesFromTable(Stmt.Select stmt, TableDefinition table,
-                                            DynamoDbAccessPath accessPath) {
-        if (accessPath.isGlobalSecondaryIndex() || "ALL".equals(accessPath.projectionType())) {
-            return false;
-        }
-        Set<String> projected = accessPath.projectedAttributeNames(table);
-        return stmt.columns().stream()
-                .map(Path::root)
-                .anyMatch(column -> !projected.contains(column));
+    private static boolean fetchesRows(Stmt.Select stmt, TableDefinition table, DynamoDbAccessPath accessPath) {
+        return accessPath.fetchesFromTable(table, null, stmt.columns().stream().map(Path::root).toList());
     }
 
     // readBytes holds the bytes of each read DynamoDB charges on its own.
     private record Page(List<JsonNode> items, JsonNode lastEvaluatedKey, List<Long> readBytes,
-                        List<JsonNode> scannedItems) {}
+                        List<Long> fetchedBytes) {}
 
     // DynamoDB scans the table or index when it cannot read every branch by key.
     private Page readScan(Stmt.Select stmt, TableDefinition table, DynamoDbAccessPath accessPath,
@@ -178,17 +162,18 @@ class DynamoDbPartiQLHandler {
         requireColumnsProjected(stmt, accessPath, table);
         ExprAttrBuilder eav = new ExprAttrBuilder();
         ExprAttrNameBuilder ean = new ExprAttrNameBuilder();
-        boolean partialProjection = !"ALL".equals(accessPath.projectionType());
+        boolean fetchItems = fetchesRows(stmt, table, accessPath);
+        boolean partialProjection = !"ALL".equals(accessPath.projectionType()) && !fetchItems;
         String fe = partialProjection ? null : buildFe(stmt.where(), eav, ean);
         DynamoDbAccessPathValidator.validateExclusiveStartKey(exclusiveStartKey, table, accessPath);
         DynamoDbService.ScanResult result = service.scan(stmt.table(), fe,
                 ean.isEmpty() ? null : ean.toNode(mapper),
                 eav.isEmpty() ? null : eav.toNode(mapper),
-                null, limit, exclusiveStartKey, accessPath.indexName(), region);
+                null, limit, exclusiveStartKey, accessPath.indexName(), null, null, "AND", region, fetchItems);
         List<JsonNode> matching = partialProjection
                 ? matchingIndexView(result.items(), stmt.where(), accessPath, table)
                 : result.items();
-        return new Page(matching, result.lastEvaluatedKey(), result.readBytes(), result.scannedItems());
+        return new Page(matching, result.lastEvaluatedKey(), result.readBytes(), result.fetchedBytes());
     }
 
     // DynamoDB reads each branch as a Query of its own, in key order, and charges each read on its own.
@@ -213,7 +198,9 @@ class DynamoDbPartiQLHandler {
         JsonNode exclusiveStartKey = cursor == null ? null : cursor.get("k");
         List<JsonNode> rows = new ArrayList<>();
         List<Long> readBytes = new ArrayList<>();
-        List<JsonNode> scannedItems = new ArrayList<>();
+        List<Long> fetchedBytes = new ArrayList<>();
+        boolean fetchItems = fetchesRows(stmt, table, accessPath);
+        int scanned = 0;
         int bytesLeft = DynamoDbService.MAX_RESPONSE_BYTES;
         for (; read < reads.size(); read++) {
             DynamoDbPartiQLKeyPlan.KeyRead keyRead = reads.get(read);
@@ -222,25 +209,26 @@ class DynamoDbPartiQLHandler {
             String kce = buildKce(keyRead.partition(), keyRead.sortCondition(), accessPath.partitionKeyName(),
                     accessPath.sortKeyName(), eav, ean);
             DynamoDbAccessPathValidator.validateExclusiveStartKey(exclusiveStartKey, table, accessPath);
-            Integer remaining = limit == null ? null : limit - scannedItems.size();
+            Integer remaining = limit == null ? null : limit - scanned;
             DynamoDbService.QueryResult result = service.query(stmt.table(), null, eav.toNode(mapper), kce, null,
                     remaining, !keyRead.descending(), accessPath.indexName(), exclusiveStartKey,
-                    ean.toNode(mapper), region, bytesLeft);
+                    ean.toNode(mapper), region, bytesLeft, fetchItems);
             exclusiveStartKey = null;
             readBytes.add(result.scannedBytes());
             bytesLeft -= result.readSize();
-            scannedItems.addAll(result.items());
+            scanned += result.scannedCount();
+            fetchedBytes.addAll(result.fetchedBytes());
             rows.addAll(matchingIndexView(result.items(), keyRead.filters(), accessPath, table));
             if (result.lastEvaluatedKey() != null) {
-                return new Page(rows, readCursor(read, result.lastEvaluatedKey()), readBytes, scannedItems);
+                return new Page(rows, readCursor(read, result.lastEvaluatedKey()), readBytes, fetchedBytes);
             }
-            if ((limit != null && scannedItems.size() >= limit) || bytesLeft <= 0) {
+            if ((limit != null && scanned >= limit) || bytesLeft <= 0) {
                 read++;
                 break;
             }
         }
         JsonNode next = read < reads.size() || refusal != null ? readCursor(read, null) : null;
-        return new Page(rows, next, readBytes, scannedItems);
+        return new Page(rows, next, readBytes, fetchedBytes);
     }
 
     private static void requireReadAccepted(Stmt.Select stmt, DynamoDbPartiQLKeyPlan.KeyRead read,
