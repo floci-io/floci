@@ -1271,9 +1271,9 @@ public class NativeDynamoDbJsonHandler {
 
     private void addItemCollectionMetrics(ObjectNode response, JsonNode request, String tableName,
                                            JsonNode itemOrKey, String region) {
-        String ricm = request.has("ReturnItemCollectionMetrics")
-                ? JsonNodes.asText(request.get("ReturnItemCollectionMetrics")) : null;
-        if (!"SIZE".equals(ricm) || itemOrKey == null) return;
+        if (!wantsItemCollectionMetrics(request) || itemOrKey == null) {
+            return;
+        }
         try {
             TableDefinition table = dynamoDbService.requireTableForItemCall(tableName, region);
             String pkName = table.getPartitionKeyName();
