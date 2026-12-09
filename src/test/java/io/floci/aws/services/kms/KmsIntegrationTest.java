@@ -94,13 +94,7 @@ class KmsIntegrationTest {
     }
 
     private static ValidatableResponse createKeyWithMultiRegion(String value) {
-        return given()
-                .header("X-Amz-Target", "TrentService.CreateKey")
-                .contentType(KMS_CONTENT_TYPE)
-                .body("{\"MultiRegion\": " + value + "}")
-                .when()
-                .post("/")
-                .then();
+        return callKms("CreateKey", "{\"MultiRegion\": " + value + "}").then();
     }
 
     @Test
