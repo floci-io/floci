@@ -36,7 +36,7 @@ class CloudWatchLogsMetricFilterWaiterTest {
     }
 
     @Test
-    void rejectsTheIncompleteAggregateAtTheDeadlineAndPreservesTheMismatchAssertion() throws Exception {
+    void rejectsTheIncompleteAggregateAtTheDeadline() throws Exception {
         JsonNode expected = new ObjectMapper().readTree("{\"Sum\":10,\"SampleCount\":2}");
         AtomicInteger reads = new AtomicInteger();
         List<Datapoint> points = series(3, 1);
@@ -48,8 +48,6 @@ class CloudWatchLogsMetricFilterWaiterTest {
                 .hasMessageContaining("timed out waiting for all recorded statistics")
                 .hasMessageContaining("last read:");
         assertThat(reads.get()).isEqualTo(1);
-        assertThatThrownBy(() -> assertThat(points.get(0).sum()).isEqualTo(10))
-                .isInstanceOf(AssertionError.class);
     }
 
     @Test

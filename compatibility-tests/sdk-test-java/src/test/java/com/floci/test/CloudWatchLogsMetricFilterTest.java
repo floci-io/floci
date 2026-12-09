@@ -370,11 +370,11 @@ class CloudWatchLogsMetricFilterTest {
      */
     private static void assertSeries(String metric, Instant minute, List<Dimension> dimensions, JsonNode expected)
             throws Exception {
-        boolean present = expected != null && expected.has("Sum");
-        List<String> recorded = present ? MetricFilterQueryAssertions.recorded(expected) : List.of();
+        List<String> recorded = recordedStatistics(expected);
+        boolean present = !recorded.isEmpty();
         List<Statistic> statistics = MetricFilterQueryAssertions.STATISTICS.stream().map(Statistic::fromValue).toList();
         List<Datapoint> points = awaitSeries(
-                () -> statistics(metric, minute, dimensions, statistics), expected, Duration.ofSeconds(10),
+                () -> statistics(metric, minute, dimensions, statistics), expected, recorded, Duration.ofSeconds(10),
                 metric + " at " + minute + " " + dimensions);
         assertThat(points).as(metric + " at " + minute + " " + dimensions).hasSize(present ? 1 : 0);
         if (present) {
@@ -410,13 +410,17 @@ class CloudWatchLogsMetricFilterTest {
 
     static List<Datapoint> awaitSeries(Supplier<List<Datapoint>> read, JsonNode expected, Duration timeout)
             throws InterruptedException {
-        return awaitSeries(read, expected, timeout, "metric series");
+        return awaitSeries(read, expected, recordedStatistics(expected), timeout, "metric series");
+    }
+
+    private static List<String> recordedStatistics(JsonNode expected) {
+        return expected != null && expected.has("Sum") ? MetricFilterQueryAssertions.recorded(expected) : List.of();
     }
 
     private static List<Datapoint> awaitSeries(Supplier<List<Datapoint>> read, JsonNode expected,
-                                              Duration timeout, String resourceName) throws InterruptedException {
-        boolean present = expected != null && expected.has("Sum");
-        List<String> recorded = present ? MetricFilterQueryAssertions.recorded(expected) : List.of();
+                                              List<String> recorded, Duration timeout, String resourceName)
+            throws InterruptedException {
+        boolean present = !recorded.isEmpty();
         long deadline = System.nanoTime() + timeout.toNanos();
         AtomicReference<List<Datapoint>> lastRead = new AtomicReference<>(read.get());
         if (present && !matchesSeries(lastRead.get(), expected, recorded)) {
