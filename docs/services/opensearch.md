@@ -62,7 +62,7 @@ The plugin starts from the domain's settings at creation. A domain created while
 | `DescribeDomain` | `GET /2021-01-01/opensearch/domain/{name}` | Get domain details |
 | `DescribeDomains` | `POST /2021-01-01/opensearch/domain-info` | Batch describe domains |
 | `DescribeDomainConfig` | `GET /2021-01-01/opensearch/domain/{name}/config` | Get domain configuration |
-| `UpdateDomainConfig` | `POST /2021-01-01/opensearch/domain/{name}/config` | Update cluster config, EBS options, engine version, access policies |
+| `UpdateDomainConfig` | `POST /2021-01-01/opensearch/domain/{name}/config` | Update cluster config, EBS options, engine version, access policies; with `DryRun` (here and on `UpdateElasticsearchDomainConfig`), answers with the configuration as it is after the same checks and `DryRunResults.DeploymentType` read from the developer guide's lists: `Blue/Green` (with its message) for a change that usually causes a blue/green deployment (instance type, engine version, advanced settings, dedicated masters turned on or off, zone awareness, a smaller volume or another volume type, VPC subnets or security groups, fine-grained access control or encryption turned on), `DynamicUpdate` for any other change, `None` for none; changing nothing |
 | `DeleteDomain` | `DELETE /2021-01-01/opensearch/domain/{name}` | Delete a domain |
 | `ListDomainNames` | `GET /2021-01-01/domain` | List the caller's Region's domains (supports `?engineType=` filter) |
 
