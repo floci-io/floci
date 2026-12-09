@@ -252,6 +252,38 @@ class ResourceGroupsTaggingIntegrationTest {
             .body("TagValues", hasItems("prod", "staging"));
     }
 
+    /** AWS declares Key as required with a minimum length of 1, and answers a missing required parameter
+     *  with InvalidParameterException rather than an empty page. */
+    @Test
+    @Order(19)
+    void getTagValuesRejectsAMissingKey() {
+        given()
+            .header("X-Amz-Target", TARGET_PREFIX + "GetTagValues")
+            .contentType(CONTENT_TYPE)
+            .body("{}")
+        .when()
+            .post("/")
+        .then()
+            .statusCode(400)
+            .body("__type", equalTo("InvalidParameterException"));
+    }
+
+    @Test
+    @Order(19)
+    void getTagValuesRejectsAnEmptyKey() {
+        given()
+            .header("X-Amz-Target", TARGET_PREFIX + "GetTagValues")
+            .contentType(CONTENT_TYPE)
+            .body("""
+                {"Key": ""}
+                """)
+        .when()
+            .post("/")
+        .then()
+            .statusCode(400)
+            .body("__type", equalTo("InvalidParameterException"));
+    }
+
     // ─── UntagResources ────────────────────────────────────────────────────────
 
     @Test
