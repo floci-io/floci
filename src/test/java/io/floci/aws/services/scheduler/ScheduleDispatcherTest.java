@@ -131,6 +131,23 @@ class ScheduleDispatcherTest {
     }
 
     @Test
+    void deliversADueOneTimeScheduleAfterAFailedScan() {
+        Instant scheduledTime = Instant.parse("2026-04-21T09:17:50Z");
+        Schedule schedule = newSchedule("recover", "at(2026-04-21T09:17:50)", "ENABLED");
+        when(schedulerService.listAllSchedules())
+                .thenThrow(new IllegalStateException("schedule store unavailable"))
+                .thenReturn(List.of(schedule));
+        dispatcher.onStart(null);
+
+        time.advance(Duration.ofSeconds(10));
+        verify(schedulerService).listAllSchedules();
+        verifyNoInteractions(invoker);
+
+        time.advance(Duration.ofSeconds(10));
+        verify(invoker).invoke(eq(schedule), eq(scheduledTime), anyString(), eq(1));
+    }
+
+    @Test
     void resetPausesScansAndClearsPendingRetries() {
         Schedule schedule = failingSchedule("reset", "at(2026-04-21T09:17:50)", new RetryPolicy(3600, 1));
         dispatcher.onStart(null);
