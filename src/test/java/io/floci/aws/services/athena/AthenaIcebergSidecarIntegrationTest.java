@@ -202,20 +202,10 @@ class AthenaIcebergSidecarIntegrationTest {
     }
 
     @Test
-    void anS3TablesCatalogIsCreatedWrittenAndReadInItsOwnNameAndAsTheContext() throws Exception {
+    void anS3TablesCatalogIsCreatedWrittenAndReadInItsOwnNameAndAsTheContext() {
         String tableBucket = "athena-s3t-" + System.nanoTime();
         String catalogName = "s3tablescatalog/" + tableBucket;
-        TableBucket created = RequestScopes.callAs(ACCOUNT, REGION, () -> {
-            TableBucket made = s3Tables.createTableBucket(tableBucket, null, null, Map.of(), REGION);
-            try {
-                catalogs.createCatalog("s3tablescatalog", JacksonConfig.jsonMapper().readTree(
-                        "{\"FederatedCatalog\":{\"Identifier\":\"" + made.getArn()
-                                + "\",\"ConnectionName\":\"aws:s3tables\"}}"), Map.of(), REGION);
-            } catch (JacksonException e) {
-                throw new IllegalStateException(e);
-            }
-            return made;
-        });
+        TableBucket created = createFederatedTableBucket(tableBucket);
         try {
             run(catalogName, null, "CREATE DATABASE sales");
             run(catalogName, "sales", "CREATE TABLE orders (id bigint, name string) "
@@ -241,17 +231,69 @@ class AthenaIcebergSidecarIntegrationTest {
             assertTrue(RequestScopes.callAs(ACCOUNT, REGION,
                     () -> s3Tables.listTables(created.getArn(), "sales", null, REGION)).isEmpty());
         } finally {
-            RequestScopes.runAs(ACCOUNT, REGION, () -> {
-                catalogs.deleteCatalog("s3tablescatalog", REGION);
-                for (Namespace namespace : s3Tables.listNamespaces(created.getArn(), null, REGION)) {
-                    for (S3Table table : s3Tables.listTables(created.getArn(), namespace.getName(), null, REGION)) {
-                        s3Tables.deleteTable(created.getArn(), namespace.getName(), table.getName(), REGION);
-                    }
-                    s3Tables.deleteNamespace(created.getArn(), namespace.getName(), REGION);
-                }
-                s3Tables.deleteTableBucket(created.getArn(), REGION);
-            });
+            deleteFederatedTableBucket(created);
         }
+    }
+
+    /** Athena lists an S3 Tables table's columns in {@code information_schema.columns} before any query has read it. */
+    @Test
+    void informationSchemaListsTheColumnsOfAnS3TablesTableNothingHasRead() {
+        String tableBucket = "athena-s3t-" + System.nanoTime();
+        String catalogName = "s3tablescatalog/" + tableBucket;
+        TableBucket created = createFederatedTableBucket(tableBucket);
+        try {
+            run(catalogName, null, "CREATE DATABASE ns");
+            run(catalogName, null, "CREATE DATABASE other");
+            run(catalogName, "ns", "CREATE TABLE t (id string, v int) TBLPROPERTIES ('table_type' = 'iceberg')");
+            run(catalogName, "other", "CREATE TABLE u (a bigint) TBLPROPERTIES ('table_type' = 'iceberg')");
+
+            assertEquals(List.of("id", "v"), firstColumn(catalogName, "ns", "SELECT column_name "
+                    + "FROM information_schema.columns WHERE table_schema = 'ns' AND table_name = 't' "
+                    + "ORDER BY ordinal_position"));
+            assertEquals(List.of("ns.t.id", "ns.t.v", "other.u.a"), firstColumn(catalogName, null,
+                    "SELECT table_schema || '.' || table_name || '.' || column_name "
+                            + "FROM information_schema.columns WHERE table_catalog = '" + catalogName
+                            + "' ORDER BY 1"));
+        } finally {
+            deleteFederatedTableBucket(created);
+        }
+    }
+
+    /** The first column of each row {@code sql} returns, run as Athena runs a query, its header row left out. */
+    private List<String> firstColumn(String catalogName, String contextDatabase, String sql) {
+        QueryExecution execution = execute(catalogName, contextDatabase, sql);
+        assertEquals(QueryExecutionState.SUCCEEDED, execution.getStatus().getState(),
+                execution.getStatus().getStateChangeReason());
+        return athena.results(execution).getRows().stream().skip(1)
+                .map(row -> row.getData().getFirst().getVarCharValue()).toList();
+    }
+
+    /** A table bucket, and the federated {@code s3tablescatalog} Glue catalog Athena reaches it through. */
+    private TableBucket createFederatedTableBucket(String name) {
+        return RequestScopes.callAs(ACCOUNT, REGION, () -> {
+            TableBucket made = s3Tables.createTableBucket(name, null, null, Map.of(), REGION);
+            try {
+                catalogs.createCatalog("s3tablescatalog", JacksonConfig.jsonMapper().readTree(
+                        "{\"FederatedCatalog\":{\"Identifier\":\"" + made.getArn()
+                                + "\",\"ConnectionName\":\"aws:s3tables\"}}"), Map.of(), REGION);
+            } catch (JacksonException e) {
+                throw new IllegalStateException(e);
+            }
+            return made;
+        });
+    }
+
+    private void deleteFederatedTableBucket(TableBucket created) {
+        RequestScopes.runAs(ACCOUNT, REGION, () -> {
+            catalogs.deleteCatalog("s3tablescatalog", REGION);
+            for (Namespace namespace : s3Tables.listNamespaces(created.getArn(), null, REGION)) {
+                for (S3Table table : s3Tables.listTables(created.getArn(), namespace.getName(), null, REGION)) {
+                    s3Tables.deleteTable(created.getArn(), namespace.getName(), table.getName(), REGION);
+                }
+                s3Tables.deleteNamespace(created.getArn(), namespace.getName(), REGION);
+            }
+            s3Tables.deleteTableBucket(created.getArn(), REGION);
+        });
     }
 
     private void run(String sql) {

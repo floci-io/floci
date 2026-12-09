@@ -33,6 +33,7 @@ import java.util.Map;
 import java.util.Set;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -199,6 +200,70 @@ class AthenaIcebergStatementsTest {
                 "SELECT * FROM \"s3tablescatalog/lake\".sales.orders", "s3tablescatalog/lake", "default");
         assertTrue(attachment.attachSql().contains("AS \"s3tablescatalog/lake\""), attachment.attachSql());
         assertEquals("", attachment.searchPathSql());
+    }
+
+    /**
+     * The engine lists a placeholder column for an Iceberg table no statement has bound, so a query reading
+     * {@code information_schema.columns} describes every table of each catalog it attaches first, leaving out what
+     * the catalog cannot list or load: the engine would stop at a statement that fails.
+     */
+    @Test
+    void aQueryReadingInformationSchemaColumnsDescribesEveryTableOfItsS3TablesCatalogs() {
+        when(tokens.mint(eq("111122223333"), eq("eu-west-1"), any())).thenReturn("tok");
+        when(catalog.listTables("s3tablescatalog:lake", "ops")).thenReturn(tables("ops"));
+        IcebergRestException missing = InlineMocks.inlineMock(IcebergRestException.class);
+        when(catalog.listNamespaces("s3tablescatalog:gone", null)).thenThrow(missing);
+        when(catalog.listNamespaces("s3tablescatalog:lake", null)).thenReturn(namespaces("dropped", "sales", "ops"));
+        when(catalog.listTables("s3tablescatalog:lake", "dropped")).thenThrow(missing);
+        when(catalog.listTables("s3tablescatalog:lake", "sales"))
+                .thenReturn(tables("sales", "orders", "unreadable", "a\"b"));
+        when(catalog.loadTable("s3tablescatalog:lake", "sales", "unreadable", null)).thenThrow(missing);
+
+        AthenaIcebergStatements.S3TablesAttachment attachment = statements.s3TablesAttachment(
+                "SELECT column_name FROM Information_Schema.Columns c JOIN \"s3tablescatalog/gone\".ns.t ON true",
+                "s3tablescatalog/lake", "sales");
+
+        assertTrue(attachment.attachSql().endsWith("ACCESS_DELEGATION_MODE 'none');\n"
+                + "DESCRIBE \"s3tablescatalog/lake\".\"sales\".\"orders\";\n"
+                + "DESCRIBE \"s3tablescatalog/lake\".\"sales\".\"a\"\"b\";\n"), attachment.attachSql());
+        assertEquals(2, attachment.attachSql().split("DESCRIBE ", -1).length - 1, attachment.attachSql());
+        for (String split : List.of("information_schema./* c */columns", "information_schema /* c */ .columns",
+                "information_schema -- c\n.columns")) {
+            assertTrue(statements.s3TablesAttachment("SELECT * FROM " + split, "s3tablescatalog/lake", "sales")
+                    .attachSql().contains("DESCRIBE "), split);
+        }
+    }
+
+    @Test
+    void aQueryThatDoesNotReadInformationSchemaColumnsDescribesNoTable() {
+        when(tokens.mint(eq("111122223333"), eq("eu-west-1"), any())).thenReturn("tok");
+        for (String query : List.of("SELECT * FROM orders", "SELECT table_name FROM information_schema.tables",
+                "SELECT 'information_schema.columns' FROM orders -- information_schema.columns",
+                "SELECT columns FROM orders", "SELECT information_schema, columns FROM orders",
+                "SELECT information_schema /* c */ columns FROM orders")) {
+            assertFalse(statements.s3TablesAttachment(query, "s3tablescatalog/lake", "sales").attachSql()
+                    .contains("DESCRIBE"), query);
+        }
+        verify(catalog, never()).listNamespaces(anyString(), any());
+    }
+
+    private ObjectNode namespaces(String... names) {
+        ObjectNode listed = mapper.createObjectNode();
+        for (String name : names) {
+            listed.withArray("namespaces").addArray().add(name);
+        }
+        return listed;
+    }
+
+    private ObjectNode tables(String namespace, String... names) {
+        ObjectNode listed = mapper.createObjectNode();
+        listed.putArray("identifiers");
+        for (String name : names) {
+            ObjectNode identifier = listed.withArray("identifiers").addObject();
+            identifier.putArray("namespace").add(namespace);
+            identifier.put("name", name);
+        }
+        return listed;
     }
 
     // ─── CREATE TABLE ─────────────────────────────────────────────────────────────

@@ -114,7 +114,7 @@ public class GlueIcebergCatalog {
 
     // ─── Namespaces ───────────────────────────────────────────────────────────────
 
-    ObjectNode listNamespaces(String catalog, String parent) {
+    public ObjectNode listNamespaces(String catalog, String parent) {
         IcebergCatalogStore store = store(catalog);
         ObjectNode result = mapper.createObjectNode();
         ArrayNode namespaces = result.putArray("namespaces");
@@ -172,7 +172,7 @@ public class GlueIcebergCatalog {
 
     // ─── Tables ───────────────────────────────────────────────────────────────────
 
-    ObjectNode listTables(String catalog, String namespace) {
+    public ObjectNode listTables(String catalog, String namespace) {
         IcebergCatalogStore store = store(catalog);
         String name = namespace(namespace);
         ObjectNode result = mapper.createObjectNode();
