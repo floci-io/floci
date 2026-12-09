@@ -56,11 +56,13 @@ import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
+import java.util.concurrent.FutureTask;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
 import java.util.zip.GZIPInputStream;
 import java.util.zip.GZIPOutputStream;
 
+import static org.awaitility.Awaitility.await;
 import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
@@ -4530,6 +4532,72 @@ class DynamoDbServiceTest {
             release.countDown();
             executor.shutdownNow();
         }
+    }
+
+    @Test
+    void transactGetItemsWaitsForTheWriteThatHoldsAnItem() throws Exception {
+        createUsersTable("us-east-1");
+        service.putItem("Users", item("userId", "a"), "us-east-1");
+        service.putItem("Users", item("userId", "b"), "us-east-1");
+        CountDownLatch deleting = new CountDownLatch(1);
+        CountDownLatch release = new CountDownLatch(1);
+        FutureTask<JsonNode> delete = new FutureTask<>(() -> service.deleteItem("Users", item("userId", "b"),
+                null, null, null, "us-east-1", "NONE", existing -> {
+                    deleting.countDown();
+                    assertDoesNotThrow(() -> release.await());
+                }));
+        FutureTask<DynamoDbService.TransactGetResult> read = new FutureTask<>(() ->
+                service.transactGetItems(List.of(transactGet("a"), transactGet("b")), "us-east-1"));
+        try {
+            Thread.ofPlatform().daemon().start(delete);
+            assertTrue(deleting.await(5, TimeUnit.SECONDS));
+            Thread reader = Thread.ofPlatform().daemon().start(read);
+            await().until(() -> Set.of(Thread.State.WAITING, Thread.State.TERMINATED).contains(reader.getState()));
+        } finally {
+            release.countDown();
+        }
+
+        delete.get(5, TimeUnit.SECONDS);
+        assertEquals(Arrays.asList(item("userId", "a"), null), read.get(5, TimeUnit.SECONDS).items());
+    }
+
+    @Test
+    void transactGetItemsNeverSeesHalfOfATransaction() throws Exception {
+        createUsersTable("us-east-1");
+        List<JsonNode> transfer = List.of(transactAdd("a", -1), transactAdd("b", 1));
+        service.transactWriteItems(transfer, "us-east-1");
+        FutureTask<Void> transfers = new FutureTask<>(() -> {
+            for (int i = 0; i < 5000; i++) {
+                service.transactWriteItems(transfer, "us-east-1");
+            }
+        }, null);
+        CountDownLatch reading = new CountDownLatch(1);
+        FutureTask<Void> reads = new FutureTask<>(() -> {
+            do {
+                List<JsonNode> items = service.transactGetItems(
+                        List.of(transactGet("a"), transactGet("b")), "us-east-1").items();
+                assertEquals(0, items.stream().mapToInt(item -> Integer.parseInt(item.path("n").path("N").asString())).sum());
+                reading.countDown();
+            } while (!transfers.isDone());
+        }, null);
+
+        Thread.ofPlatform().daemon().start(reads);
+        assertTrue(reading.await(5, TimeUnit.SECONDS));
+        Thread.ofPlatform().daemon().start(transfers);
+
+        transfers.get(30, TimeUnit.SECONDS);
+        reads.get(30, TimeUnit.SECONDS);
+    }
+
+    private JsonNode transactGet(String userId) {
+        return mapper.readTree("{\"Get\":{\"TableName\":\"Users\",\"Key\":{\"userId\":{\"S\":\"" + userId + "\"}}}}");
+    }
+
+    private JsonNode transactAdd(String userId, int amount) {
+        return mapper.readTree("""
+                {"Update":{"TableName":"Users","Key":{"userId":{"S":"%s"}},"UpdateExpression":"ADD n :n",
+                 "ExpressionAttributeValues":{":n":{"N":"%d"}}}}
+                """.formatted(userId, amount));
     }
 
     @Test
