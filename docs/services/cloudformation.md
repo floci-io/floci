@@ -1118,6 +1118,9 @@ an embedded `Fn::Transform`/`AWS::Include` was accepted against a real account w
 against that enum, rejecting anything else with a `ValidationError` naming the value, matching AWS.
 `Original` returns the template exactly as submitted, `Fn::Transform` node and all. `Processed`
 returns the merged and SAM-expanded tree, the same one a `CreateChangeSet` preview diffs against.
+With `ChangeSetName` (a name with `StackName`, or the change set's ARN alone) it returns that change
+set's template instead of the stack's: `Original` is the body the change set was created from and
+`Processed` the one its execution deploys. A change set that failed to create offers only `Original`.
 
 floci expands neither `AWS::LanguageExtensions`, nor a third-party macro, nor the top-level
 `Transform: {Name: AWS::Include, Parameters: {Location: ...}}` form. A template carrying only one of

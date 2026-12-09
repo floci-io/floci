@@ -2608,11 +2608,18 @@ public class CloudFormationService implements ResourceProvider {
     // AWS's own StagesAvailable order (Original first), which every GetTemplate call reports.
     private static final List<String> TEMPLATE_STAGES_AVAILABLE = List.of(STAGE_ORIGINAL, STAGE_PROCESSED);
 
-    public String getTemplate(String stackName, String templateStage, String region) {
+    /** A template GetTemplate returns, with the stages its source offers. */
+    public record StagedTemplate(String body, List<String> stagesAvailable) {}
+
+    public StagedTemplate getTemplate(String stackName, String changeSetName, String templateStage,
+                                      String region) {
         // AWS validates TemplateStage before it looks the stack up (measured against a real
         // account: an invalid stage is rejected the same way whether or not the stack exists), so
         // this must run before getStackOrThrow.
         String stage = validateTemplateStage(templateStage);
+        if (changeSetName != null) {
+            return changeSetTemplate(stackName, changeSetName, stage, region);
+        }
         Stack stack = getStackOrThrow(stackName, region);
         // Processed is the SAM/AWS::Include-expanded form templateBody holds after executeTemplate.
         // Original (also the default, matching real AWS) is the template exactly as the caller
@@ -2623,7 +2630,35 @@ public class CloudFormationService implements ResourceProvider {
         if (body == null) {
             body = stack.getTemplateBody();
         }
-        return body != null ? body : "{}";
+        return new StagedTemplate(body != null ? body : "{}", TEMPLATE_STAGES_AVAILABLE);
+    }
+
+    /**
+     * A change set's template: Original is the body it was created from, Processed the body its
+     * execution deploys, with AWS::Include merged and the SAM transform applied. Processed is
+     * available only once the change set was created successfully.
+     */
+    private StagedTemplate changeSetTemplate(String stackName, String changeSetName, String stage,
+                                             String region) {
+        String accountId = currentAccount();
+        Stack stack = getStackForChangeSet(stackName, changeSetName, region, accountId);
+        ChangeSet cs = getChangeSetOrThrow(stack, changeSetName, region, accountId);
+        if (!"CREATE_COMPLETE".equals(cs.getStatus())) {
+            return new StagedTemplate(cs.getTemplateBody(), List.of(STAGE_ORIGINAL));
+        }
+        String body = STAGE_PROCESSED.equals(stage) ? processedChangeSetTemplate(cs, region) : cs.getTemplateBody();
+        return new StagedTemplate(body, TEMPLATE_STAGES_AVAILABLE);
+    }
+
+    private String processedChangeSetTemplate(ChangeSet cs, String region) {
+        String body = cs.templateForExecution();
+        JsonNode template = readTemplate(body);
+        if (!samTransformProcessor.hasSamTransform(template)) {
+            return body;
+        }
+        JsonNode expanded = samTransformProcessor.expandSamTemplate(template,
+                samTransformParameters(template, cs.getParameters(), region));
+        return objectMapper.writerWithDefaultPrettyPrinter().writeValueAsString(expanded);
     }
 
     private String validateTemplateStage(String templateStage) {
@@ -2640,10 +2675,6 @@ public class CloudFormationService implements ResourceProvider {
                             + String.join(", ", TEMPLATE_STAGE_ENUM) + "]");
         }
         return templateStage;
-    }
-
-    public List<String> templateStagesAvailable() {
-        return TEMPLATE_STAGES_AVAILABLE;
     }
 
     // ── GetTemplateSummary ────────────────────────────────────────────────────
