@@ -5,6 +5,8 @@ import org.junit.jupiter.api.parallel.ResourceLock;
 import software.amazon.awssdk.core.sync.RequestBody;
 import software.amazon.awssdk.services.athena.AthenaClient;
 import software.amazon.awssdk.services.athena.model.*;
+// Named because both wildcards bring in a Tag, JUnit's and Athena's: this one is Athena's.
+import software.amazon.awssdk.services.athena.model.Tag;
 import software.amazon.awssdk.services.glue.GlueClient;
 import software.amazon.awssdk.services.s3.S3Client;
 
@@ -366,7 +368,7 @@ class AthenaTest {
         String groupName = "sdk-tags-" + UUID.randomUUID().toString().replace("-", "").substring(0, 8);
         athena.createWorkGroup(CreateWorkGroupRequest.builder()
                 .name(groupName)
-                .tags(software.amazon.awssdk.services.athena.model.Tag.builder()
+                .tags(Tag.builder()
                         .key("env").value("prod").build())
                 .build());
 
@@ -550,14 +552,14 @@ class AthenaTest {
         athena.createWorkGroup(CreateWorkGroupRequest.builder().name(groupName).build());
         try {
             athena.tagResource(r -> r.resourceARN(arn).tags(
-                    software.amazon.awssdk.services.athena.model.Tag.builder().key("team").value("data").build(),
-                    software.amazon.awssdk.services.athena.model.Tag.builder().key("stage").value("dev").build(),
-                    software.amazon.awssdk.services.athena.model.Tag.builder().key("owner").value("Alice").build()));
+                    Tag.builder().key("team").value("data").build(),
+                    Tag.builder().key("stage").value("dev").build(),
+                    Tag.builder().key("owner").value("Alice").build()));
 
             athena.untagResource(r -> r.resourceARN(arn).tagKeys("team", "stage"));
 
             assertThat(athena.listTagsForResource(r -> r.resourceARN(arn)).tags())
-                    .extracting(software.amazon.awssdk.services.athena.model.Tag::key)
+                    .extracting(Tag::key)
                     .containsExactly("owner");
         } finally {
             athena.deleteWorkGroup(r -> r.workGroup(groupName));
@@ -578,7 +580,12 @@ class AthenaTest {
             assertThat(page.workGroups()).hasSize(1);
             assertThat(page.nextToken()).isNotBlank();
 
-            List<String> names = athena.listWorkGroupsPaginator(r -> r.maxResults(1)).stream()
+            List<ListWorkGroupsResponse> pages = athena.listWorkGroupsPaginator(r -> r.maxResults(1)).stream()
+                    .toList();
+            // A request that carries NextToken keeps the page size too.
+            assertThat(pages).allSatisfy(response -> assertThat(response.workGroups()).hasSizeLessThanOrEqualTo(1));
+
+            List<String> names = pages.stream()
                     .flatMap(response -> response.workGroups().stream())
                     .map(WorkGroupSummary::name)
                     .toList();
