@@ -505,6 +505,16 @@ class ElbV2ServiceTest {
     }
 
     @Test
+    void aRequestRepeatingASubnetOfAnExistingNameIsRefused() {
+        service.createLoadBalancerRequest(REGION, "replayed", "internal", "application", "ipv4", ALB_SUBNETS,
+                List.of(), Map.of());
+        AwsException refusal = assertThrows(AwsException.class, () -> service.createLoadBalancerRequest(REGION,
+                "replayed", "internal", "application", "ipv4", List.of("subnet-a", "subnet-b", "subnet-a"),
+                List.of(), Map.of()));
+        assertEquals("DuplicateLoadBalancerName", refusal.getErrorCode());
+    }
+
+    @Test
     void anInternalCreateStillReportsATakenName() {
         service.createLoadBalancer(REGION, "taken", "internal", "application", "ipv4", ALB_SUBNETS, List.of(),
                 Map.of());

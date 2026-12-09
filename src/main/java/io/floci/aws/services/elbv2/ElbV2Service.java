@@ -466,10 +466,14 @@ public class ElbV2Service implements ResourceProvider, ServerCertificateReferenc
                         .collect(Collectors.toSet());
         Set<String> existingGroups = existing.getSecurityGroups() == null ? Set.of()
                 : new HashSet<>(existing.getSecurityGroups());
+        List<String> requestedSubnets = subnets == null ? List.of() : subnets;
+        if (new HashSet<>(requestedSubnets).size() != requestedSubnets.size()) {
+            return false;
+        }
         return type.equals(existing.getType())
                 && scheme.equals(existing.getScheme())
                 && ipAddressType.equals(existing.getIpAddressType())
-                && existingSubnets.equals(subnets == null ? Set.of() : new HashSet<>(subnets))
+                && existingSubnets.equals(new HashSet<>(requestedSubnets))
                 && existingGroups.equals(securityGroups == null ? Set.of() : new HashSet<>(securityGroups));
     }
 
