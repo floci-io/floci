@@ -678,7 +678,7 @@ iam-action-resources-verify: ## CI gate (online): every vendored IAM action reso
 # leaves alone; without it, as on the weekly run, it runs every check.
 # CHANGED_FILE carries the same paths without putting a large diff in argv or the environment.
 IAM_PASSED_ROLES_GENERATOR := tools/aws/regen_iam_passed_roles.py tools/aws/regen_iam_authorized_actions.py \
-	tools/aws/regen_partitions.py tools/aws/regen_query_services.py
+	tools/aws/regen_partitions.py tools/aws/regen_query_services.py tools/aws/regen_rest_routes.py
 IAM_NAMESPACES_PATHS := src/main/resources/aws/iam-service-namespaces.json \
 	tools/aws/regen_service_namespaces.py tools/aws/test_regen_service_namespaces.py
 IAM_ACTION_RESOURCES_PATHS := src/main/resources/aws/iam-action-resources.json \
@@ -714,7 +714,7 @@ IAM_PASSED_ROLES_PATHS := src/main/resources/aws/iam-passed-roles.json $(IAM_PAS
 	tools/aws/sources/cognito-idp-roles.json tools/aws/sources/dms-roles.json tools/aws/sources/ec2-roles.json \
 	tools/aws/sources/ecs-roles.json tools/aws/sources/es-roles.json \
 	tools/aws/sources/firehose-roles.json tools/aws/sources/glue-roles.json tools/aws/sources/logs-roles.json \
-	tools/aws/sources/pipes-roles.json \
+	tools/aws/sources/pipes-roles.json tools/aws/sources/quicksight-roles.json \
 	tools/aws/sources/rds-roles.json \
 	tools/aws/sources/redshift-roles.json tools/aws/sources/redshift-serverless-roles.json \
 	tools/aws/sources/sagemaker-roles.json \
@@ -970,6 +970,11 @@ iam-passed-roles-verify: ## CI gate (online): every vendored operation must stil
 	if [ $$status -eq 2 ]; then \
 		echo ""; \
 		echo "error: could not reach AWS's service reference, so nothing was verified."; \
+		exit 1; \
+	elif [ $$status -eq 3 ]; then \
+		echo ""; \
+		echo "error: the pinned botocore is not installed (pip install -r tools/aws/requirements.txt),"; \
+		echo "       so nothing was verified."; \
 		exit 1; \
 	elif [ $$status -ne 0 ]; then \
 		echo ""; \

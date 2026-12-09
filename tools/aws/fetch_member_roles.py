@@ -16,7 +16,11 @@ reference cannot:
   Pipes uses the IAM role that you specify on the pipe"), one the request takes away ("Zero or more IAM roles in ARN
   format to disassociate from the cluster"), one the request names as the default of the roles it holds ("the IAM role
   that was set as default for the cluster"), or a role that is no IAM role at all ("The Snowflake role you wish to
-  configure", "The Amazon Redshift system-defined roles that an IdP group can grant").
+  configure", "The Amazon Redshift system-defined roles that an IdP group can grant", or a QuickSight data source's
+  "DatabaseAccessControlRole", for which "the default Snowflake role is used"). A member holding others holds none
+  when it is a list the request's own parameters are only compared with ("The API operation compares the
+  DataSourceParameters structure that's in the request with the structures in the AlternateDataSourceParameters
+  allow list"), every role under it left out.
 - A member the rule does not read names one (`namesRole`), by its description ("This is the ARN of the IAM role in
   your AWS account that Amazon Cognito will use to send SMS messages"), the description of a key of the map it is
   ("The LAUNCH_ROLE key accepts role ARNs"), or a guide's page ("The IAM role that defines the view must have ... The
@@ -118,6 +122,8 @@ OPENSEARCH = "https://docs.aws.amazon.com/opensearch-service/latest/APIReference
 OPENSEARCH_GUIDE = "https://docs.aws.amazon.com/opensearch-service/latest/developerguide/"
 PIPES = "https://docs.aws.amazon.com/eventbridge/latest/pipes-reference/"
 PIPES_GUIDE = "https://docs.aws.amazon.com/eventbridge/latest/userguide/"
+QUICK_GUIDE = "https://docs.aws.amazon.com/quick/latest/userguide/"
+QUICKSIGHT = "https://docs.aws.amazon.com/quicksight/latest/APIReference/"
 RDS = "https://docs.aws.amazon.com/AmazonRDS/latest/APIReference/"
 RDS_GUIDE = "https://docs.aws.amazon.com/AmazonRDS/latest/UserGuide/"
 REDSHIFT = "https://docs.aws.amazon.com/redshift/latest/APIReference/"
@@ -399,6 +405,14 @@ DECLARATIONS: dict[str, tuple[dict, ...]] = {
          "guide": {"page": OPENSEARCH_GUIDE + "saml.html",
                    "says": r"If you add admins to the SAML master backend role field, any user that belongs to the "
                            r"admins group receives full permissions\."}},
+        # An OpenSearch UI application's IAM Identity Center role, which the IAM policy reference passes to the
+        # application.
+        {"type": "IamIdentityCenterOptionsInput", "member": "iamRoleForIdentityCenterApplicationArn",
+         "reads": "namesRole", "page": OPENSEARCH + "API_IamIdentityCenterOptionsInput.html",
+         "entry": "opensearchservice-Type-IamIdentityCenterOptionsInput-iamRoleForIdentityCenterApplicationArn",
+         "says": r"The ARN of the IAM role associated with the IAM Identity Center application\.",
+         "guide": {"page": OPENSEARCH_GUIDE + "application-iam-policy-reference.html",
+                   "says": r"iam:PassRole Pass the IAM role to the AWS IAM Identity Center application"}},
     ),
     "firehose": (
         {"type": "SnowflakeRoleConfiguration", "member": "SnowflakeRole", "reads": "passesNone",
@@ -459,6 +473,32 @@ DECLARATIONS: dict[str, tuple[dict, ...]] = {
                                  r"task\."),
             ("TaskRoleArn", r"The Amazon Resource Name \(ARN\) of the IAM role that containers in this task can "
                             r"assume\."))),
+    "quicksight": (
+        # A data source's database access control role is a role of the database it connects to, whose default the
+        # database takes when the request names none.
+        *({"type": f"{engine}Parameters", "member": "DatabaseAccessControlRole", "reads": "passesNone",
+           "page": QUICKSIGHT + f"API_{engine}Parameters.html",
+           "entry": f"QS-Type-{engine}Parameters-DatabaseAccessControlRole",
+           "says": r"The database access control role\.",
+           "guide": {"page": QUICK_GUIDE + f"connecting-to-{engine.lower()}.html",
+                     "says": r"Tables are displayed based on the role used in the DatabaseAccessControlRole parameter "
+                             r"that is passed in a CreateDataSource API call\. If this parameter is not defined when "
+                             rf"the data source connection is created, the default {engine} role is used\."}}
+          for engine in ("Snowflake", "Starburst")),
+        # A cross-account Athena data source's consumer account role is one its RoleArn assumes.
+        {"type": "AthenaParameters", "member": "ConsumerAccountRoleArn", "reads": "passesNone",
+         "page": QUICKSIGHT + "API_AthenaParameters.html",
+         "entry": "QS-Type-AthenaParameters-ConsumerAccountRoleArn",
+         "says": r"Provide this along with RoleArn to enable role-chaining, where Amazon Quick Sight first assumes the "
+                 r"RoleArn and then assumes the ConsumerAccountRoleArn to access Athena resources\."},
+        # The alternate parameters of a data source's credentials are an allow list the request's own parameters are
+        # compared with, so the roles in them are none the request passes.
+        {"type": "CredentialPair", "member": "AlternateDataSourceParameters", "reads": "passesNone",
+         "page": QUICKSIGHT + "API_CredentialPair.html",
+         "entry": "QS-Type-CredentialPair-AlternateDataSourceParameters",
+         "says": r"The API operation compares the DataSourceParameters structure that's in the request with the "
+                 r"structures in the AlternateDataSourceParameters allow list\."},
+    ),
     # The rule reads RDS's members itself; its source gives the service of its preview environment (PREVIEWS).
     "rds": (
         # An option's settings name a role in the value of the setting named IAM_ROLE_ARN, as SQL Server's audit and

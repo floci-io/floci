@@ -855,6 +855,72 @@ class IamPassRoleEnforcementIntegrationTest {
     }
 
     @Test
+    void anOpenSearchDomainNeedsPassRoleOnItsCognitoRoleForOpenSearchService() {
+        // The Service Reference lists the opensearch client's CreateDomain in an opensearch document of its own, while
+        // the client signs as es: the request is authorized as es:CreateDomain, and its role passed to OpenSearch
+        // Service.
+        String role = role("os-cognito");
+        User user = user("passrole-os");
+        String name = "passrole-os-" + suffix();
+        String domain = """
+                {"DomainName":"%s",
+                 "CognitoOptions":{"Enabled":true,"UserPoolId":"us-east-1_passrole","IdentityPoolId":
+                  "us-east-1:00000000-0000-0000-0000-000000000000","RoleArn":"%s"}}""".formatted(name, role);
+        String create = allow("es:CreateDomain", "*");
+
+        user.policy(create);
+        denied(user.rest("es").body(domain).post("/2021-01-01/opensearch/domain").then());
+        user.policy(create + "," + passRole(role, "ec2.amazonaws.com"));
+        denied(user.rest("es").body(domain).post("/2021-01-01/opensearch/domain").then());
+        user.policy(create + "," + passRole(role, "es.amazonaws.com"));
+        user.rest("es").body(domain).post("/2021-01-01/opensearch/domain").then().statusCode(200);
+        cleanup.register(() -> admin("es").delete("/2021-01-01/opensearch/domain/" + name));
+    }
+
+    @Test
+    void aQuickSightDataSourceNeedsPassRoleOnlyOnTheRoleItsOwnParametersGiveIt() {
+        // An Athena data source's role is passed to QuickSight. The consumer account role is one QuickSight assumes
+        // through it, and the roles of the credentials' alternate parameters are an allow list the request's own
+        // parameters are compared with, so neither is passed. A Snowflake data source's DatabaseAccessControlRole is
+        // a role of the database, whose default the database takes when the request names none, so no role is passed
+        // for it either, even one written as a role's ARN.
+        String role = role("qs-athena");
+        String consumer = role("qs-consumer");
+        String alternate = role("qs-alternate");
+        String database = role("qs-snowflake");
+        User user = user("passrole-qs");
+        String path = "/accounts/" + ACCOUNT + "/data-sources";
+        String athenaId = "passrole-qs-" + suffix();
+        String athena = """
+                {"DataSourceId":"%s","Name":"athena","Type":"ATHENA",
+                 "DataSourceParameters":{"AthenaParameters":{"WorkGroup":"primary","RoleArn":"%s",
+                  "ConsumerAccountRoleArn":"%s"}},
+                 "Credentials":{"CredentialPair":{"Username":"reader","Password":"secret",
+                  "AlternateDataSourceParameters":[{"AthenaParameters":{"WorkGroup":"other","RoleArn":"%s"}}]}}}"""
+                .formatted(athenaId, role, consumer, alternate);
+        String create = allow("quicksight:CreateDataSource", "*");
+
+        // QuickSight's model sends AccessDeniedException as a 401.
+        user.policy(create);
+        user.rest("quicksight").body(athena).post(path).then().statusCode(401).body(containsString("iam:PassRole"));
+        user.policy(create + "," + passRole(role, "ec2.amazonaws.com"));
+        user.rest("quicksight").body(athena).post(path).then().statusCode(401).body(containsString("iam:PassRole"));
+        user.policy(create + "," + passRole(role, "quicksight.amazonaws.com"));
+        user.rest("quicksight").body(athena).post(path).then().statusCode(202);
+        cleanup.register(() -> admin("quicksight").delete(path + "/" + athenaId));
+
+        String snowflakeId = "passrole-qs-" + suffix();
+        String snowflake = """
+                {"DataSourceId":"%s","Name":"snowflake","Type":"SNOWFLAKE",
+                 "DataSourceParameters":{"SnowflakeParameters":{"Host":"example.snowflakecomputing.com",
+                  "Database":"sales","Warehouse":"reporting","DatabaseAccessControlRole":"%s"}}}"""
+                .formatted(snowflakeId, database);
+        user.policy(create);
+        user.rest("quicksight").body(snowflake).post(path).then().statusCode(202);
+        cleanup.register(() -> admin("quicksight").delete(path + "/" + snowflakeId));
+    }
+
+    @Test
     void aGuardDutyMalwareProtectionPlanNeedsPassRoleOnItsRoleForThePlan() {
         String role = role("malware-plan");
         String other = role("malware-plan-other");

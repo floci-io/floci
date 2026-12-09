@@ -5,7 +5,7 @@
       "https://docs.aws.amazon.com/IAM/latest/APIReference/API_Operations.html"
     ],
     "fetcher": "tools/aws/fetch_iam_identifiers.py",
-    "retrieved": "2026-12-08",
+    "retrieved": "2026-12-09",
     "note": "The identifiers page's ARN syntax and examples, each variable written {name}, and its sentences on paths given through the API; and each sentence of the description or of a request parameter of the API reference page of each operation the actions page lists that says the operation acts on the user who signs it, that the caller needs permission on the old and the new name, that a parameter's value is the resource's ARN, or the format of an identifier, copied as they stand."
   },
   "arns": {
@@ -25,7 +25,12 @@
       "arn:aws:iam::{account}:server-certificate/{certificate-name-with-path}",
       "arn:aws:iam::{account}:saml-provider/{provider-name}",
       "arn:aws:iam::{account}:oidc-provider/{provider-name}",
-      "arn:aws:iam::aws:contextProvider/{context-provider-name}"
+      "arn:aws:iam::aws:contextProvider/{context-provider-name}",
+      "arn:aws:iam::{account}:workload-identity-provider/{provider-name}",
+      "arn:aws:iam::{organization-id}:workload-identity-provider/{provider-name}",
+      "arn:aws:iam::{account}:workload-identity-template/{template-name}",
+      "arn:aws:iam::{organization-id}:workload-identity-template/{template-name}",
+      "arn:aws:iam::aws:workload-identity-template-definition/{service-principal}/{definition-path}:{major-version}"
     ],
     "examples": [
       "arn:aws:iam::123456789012:root",
@@ -51,7 +56,12 @@
       "arn:aws:iam::123456789012:oidc-provider/GoogleProvider",
       "arn:aws:iam::123456789012:oidc-provider/oidc.eks.us-west-2.amazonaws.com/id/a1b2c3d4567890abcdefEXAMPLE11111",
       "arn:aws:iam::123456789012:oidc-provider/server.example.org",
-      "arn:aws:iam::aws:contextProvider/IdentityCenter"
+      "arn:aws:iam::aws:contextProvider/IdentityCenter",
+      "arn:aws:iam::123456789012:workload-identity-provider/payments-prod",
+      "arn:aws:iam::o-a1b2c3d4e5:workload-identity-provider/corp-example-prod",
+      "arn:aws:iam::123456789012:workload-identity-template/eks-prod-1",
+      "arn:aws:iam::o-a1b2c3d4e5:workload-identity-template/eks-payments",
+      "arn:aws:iam::aws:workload-identity-template-definition/eks.amazonaws.com/account-provider-default:1"
     ],
     "paths": [
       "If you use the IAM API or AWS Command Line Interface (AWS CLI) to create IAM resources, you can add an optional path."
