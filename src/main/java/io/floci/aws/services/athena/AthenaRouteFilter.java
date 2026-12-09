@@ -17,7 +17,9 @@ import jakarta.ws.rs.ext.Provider;
  *
  * <p>Every path but the root is Athena's when the request is signed for it, so a route Floci does
  * not serve is answered by {@link AthenaRestController} rather than as a missing bucket. The root
- * stays where it is: a JSON 1.1 client posts there with its {@code X-Amz-Target}.
+ * stays where it is: a JSON 1.1 client posts there with its {@code X-Amz-Target}. So does
+ * {@code /service/}, where a Smithy RPC v2 client posts {@code /service/<name>/operation/<op>};
+ * Athena's model has no route there.
  */
 @Provider
 @PreMatching
@@ -25,6 +27,7 @@ import jakarta.ws.rs.ext.Provider;
 public class AthenaRouteFilter implements ContainerRequestFilter {
 
     static final String INTERNAL_PREFIX = "/_athena";
+    private static final String RPC_V2_PREFIX = "/service/";
 
     private final SignedServiceRoute route;
 
@@ -39,6 +42,6 @@ public class AthenaRouteFilter implements ContainerRequestFilter {
     }
 
     static boolean isRestPath(String path) {
-        return path.length() > 1 && !path.startsWith("/_");
+        return path.length() > 1 && !path.startsWith("/_") && !path.startsWith(RPC_V2_PREFIX);
     }
 }
