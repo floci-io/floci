@@ -5919,7 +5919,165 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
      */
     List<Reservation> describeInstances(String region, List<String> instanceIds,
                                         List<Map.Entry<String, List<String>>> filters, boolean includeManaged) {
+        validateDescribeInstancesFilters(filters);
         return groupIntoReservations(matchingInstances(region, instanceIds, filters, includeManaged));
+    }
+
+    /**
+     * The filter names DescribeInstances accepts, as the EC2 API reference lists them, plus the
+     * aliases this emulator has always taken ({@code availabilityZone}) and {@code tag:<key>} /
+     * {@code tag-value}, which are handled by prefix. AWS answers an unknown name with
+     * InvalidParameterValue, before it looks at the MaxResults minimum, so a call can be refused
+     * for the name even when the page size would also be wrong. Names the reference documents but
+     * this emulator does not evaluate still pass: they keep matching everything, as before.
+     */
+    private static final Set<String> DESCRIBE_INSTANCES_FILTER_NAMES = Set.of(
+            "affinity",
+            "architecture",
+            "availability-zone",
+            "availability-zone-id",
+            "availabilityZone",
+            "block-device-mapping.attach-time",
+            "block-device-mapping.delete-on-termination",
+            "block-device-mapping.device-name",
+            "block-device-mapping.status",
+            "block-device-mapping.volume-id",
+            "boot-mode",
+            "capacity-reservation-id",
+            "client-token",
+            "current-instance-boot-mode",
+            "dns-name",
+            "ebs-optimized",
+            "ena-support",
+            "enclave-options.enabled",
+            "hibernation-options.configured",
+            "host-id",
+            "hypervisor",
+            "iam-instance-profile.arn",
+            "iam-instance-profile.id",
+            "image-id",
+            "instance-id",
+            "instance-lifecycle",
+            "instance-state-code",
+            "instance-state-name",
+            "instance-type",
+            "instance.group-id",
+            "instance.group-name",
+            "ip-address",
+            "ipv6-address",
+            "kernel-id",
+            "key-name",
+            "launch-index",
+            "launch-time",
+            "maintenance-options.auto-recovery",
+            "metadata-options.http-endpoint",
+            "metadata-options.http-protocol-ipv4",
+            "metadata-options.http-protocol-ipv6",
+            "metadata-options.http-put-response-hop-limit",
+            "metadata-options.http-tokens",
+            "metadata-options.instance-metadata-tags",
+            "metadata-options.state",
+            "monitoring-state",
+            "network-interface.addresses.association.allocation-id",
+            "network-interface.addresses.association.association-id",
+            "network-interface.addresses.association.carrier-ip",
+            "network-interface.addresses.association.customer-owned-ip",
+            "network-interface.addresses.association.ip-owner-id",
+            "network-interface.addresses.association.public-dns-name",
+            "network-interface.addresses.association.public-ip",
+            "network-interface.addresses.primary",
+            "network-interface.addresses.private-dns-name",
+            "network-interface.addresses.private-ip-address",
+            "network-interface.association.allocation-id",
+            "network-interface.association.association-id",
+            "network-interface.association.carrier-ip",
+            "network-interface.association.customer-owned-ip",
+            "network-interface.association.ip-owner-id",
+            "network-interface.association.public-dns-name",
+            "network-interface.association.public-ip",
+            "network-interface.attachment.attach-time",
+            "network-interface.attachment.attachment-id",
+            "network-interface.attachment.delete-on-termination",
+            "network-interface.attachment.device-index",
+            "network-interface.attachment.instance-id",
+            "network-interface.attachment.instance-owner-id",
+            "network-interface.attachment.network-card-index",
+            "network-interface.attachment.status",
+            "network-interface.availability-zone",
+            "network-interface.deny-all-igw-traffic",
+            "network-interface.description",
+            "network-interface.group-id",
+            "network-interface.group-name",
+            "network-interface.ipv4-prefixes.ipv4-prefix",
+            "network-interface.ipv6-address",
+            "network-interface.ipv6-addresses.ipv6-address",
+            "network-interface.ipv6-addresses.is-primary-ipv6",
+            "network-interface.ipv6-native",
+            "network-interface.ipv6-prefixes.ipv6-prefix",
+            "network-interface.mac-address",
+            "network-interface.network-interface-id",
+            "network-interface.operator.managed",
+            "network-interface.operator.principal",
+            "network-interface.outpost-arn",
+            "network-interface.owner-id",
+            "network-interface.private-dns-name",
+            "network-interface.private-ip-address",
+            "network-interface.public-dns-name",
+            "network-interface.requester-id",
+            "network-interface.requester-managed",
+            "network-interface.source-dest-check",
+            "network-interface.status",
+            "network-interface.subnet-id",
+            "network-interface.tag-key",
+            "network-interface.tag-value",
+            "network-interface.vpc-id",
+            "network-performance-options.bandwidth-weighting",
+            "operator.managed",
+            "operator.principal",
+            "outpost-arn",
+            "owner-id",
+            "placement-group-name",
+            "placement-partition-number",
+            "platform",
+            "platform-details",
+            "private-dns-name",
+            "private-dns-name-options.enable-resource-name-dns-a-record",
+            "private-dns-name-options.enable-resource-name-dns-aaaa-record",
+            "private-dns-name-options.hostname-type",
+            "private-ip-address",
+            "product-code",
+            "product-code.type",
+            "ramdisk-id",
+            "reason",
+            "requester-id",
+            "reservation-id",
+            "root-device-name",
+            "root-device-type",
+            "source-dest-check",
+            "spot-instance-request-id",
+            "state-reason-code",
+            "state-reason-message",
+            "subnet-id",
+            "tag-key",
+            "tag-value",
+            "tenancy",
+            "tpm-support",
+            "usage-operation",
+            "usage-operation-update-time",
+            "virtualization-type",
+            "vpc-id");
+
+    private static void validateDescribeInstancesFilters(List<Map.Entry<String, List<String>>> filters) {
+        if (filters == null || filters.isEmpty()) {
+            return;
+        }
+        for (Map.Entry<String, List<String>> filter : filters) {
+            String name = filter.getKey();
+            if (name == null || name.startsWith("tag:") || DESCRIBE_INSTANCES_FILTER_NAMES.contains(name)) {
+                continue;
+            }
+            throw new AwsException("InvalidParameterValue", "The filter '" + name + "' is invalid", 400);
+        }
     }
 
     private static final int DESCRIBE_INSTANCES_MIN_MAX_RESULTS = 5;
@@ -5940,6 +6098,7 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
             throw new AwsException("InvalidParameterCombination",
                     "The parameter instancesSet cannot be used with the parameter maxResults", 400);
         }
+        validateDescribeInstancesFilters(filters);
         if (maxResults != null && maxResults < DESCRIBE_INSTANCES_MIN_MAX_RESULTS) {
             throw new AwsException("InvalidParameterValue", "Value ( " + maxResults
                     + " ) for parameter maxResults is invalid. Expecting a value greater than "
