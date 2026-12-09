@@ -202,6 +202,8 @@ public class OpenSearchController {
 
             Domain domain = service.updateDomainConfig(domainName, engineVersion, clusterConfig,
                     ebsOptions, accessPolicies, options, regionResolver.resolveRegion(headers), dryRun);
+            String deploymentType = dryRun ? OpenSearchDeploymentTypes.of(objectMapper, domain, engineVersion,
+                    clusterConfig, ebsOptions, accessPolicies, options) : null;
 
             long epochSeconds = domain.getCreatedAt() != null ? domain.getCreatedAt().getEpochSecond() : 0;
             ObjectNode response = objectMapper.createObjectNode();
@@ -221,9 +223,11 @@ public class OpenSearchController {
 
             attachDomainOptionConfigs(domainConfig, domain, epochSeconds);
             if (dryRun) {
-                // The domain's configuration as it is. Floci applies a change at once, with no blue/green
-                // deployment to predict, so the deployment type is the one AWS answers when it can't tell.
-                response.putObject("DryRunResults").put("DeploymentType", "Undetermined");
+                // The domain's configuration as it is, and the deployment the change would take on AWS.
+                ObjectNode results = response.putObject("DryRunResults").put("DeploymentType", deploymentType);
+                if (OpenSearchDeploymentTypes.BLUE_GREEN.equals(deploymentType)) {
+                    results.put("Message", OpenSearchDeploymentTypes.BLUE_GREEN_MESSAGE);
+                }
             }
 
             return Response.ok(response).build();

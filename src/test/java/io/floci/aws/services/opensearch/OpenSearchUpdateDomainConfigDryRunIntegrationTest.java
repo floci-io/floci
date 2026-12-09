@@ -47,7 +47,8 @@ class OpenSearchUpdateDomainConfigDryRunIntegrationTest {
                  "EBSOptions": {"VolumeSize": 50},
                  "AdvancedOptions": {"rest.action.multi.allow_explicit_index": "false"}}
                 """).when().post(DOMAINS + "/" + DOMAIN + "/config").then().statusCode(200)
-                .body("DryRunResults.DeploymentType", equalTo("Undetermined"))
+                .body("DryRunResults.DeploymentType", equalTo("Blue/Green"))
+                .body("DryRunResults.Message", equalTo("This change will require a blue/green deployment."))
                 .body("DomainConfig.EngineVersion.Options", equalTo("OpenSearch_2.19"))
                 .body("DomainConfig.ClusterConfig.Options.InstanceType", equalTo("m5.large.search"))
                 .body("DomainConfig.ClusterConfig.Options.InstanceCount", equalTo(1))
@@ -64,7 +65,8 @@ class OpenSearchUpdateDomainConfigDryRunIntegrationTest {
         given().contentType("application/json").header("Authorization", AUTH).body("""
                 {"DryRun": true, "ElasticsearchClusterConfig": {"InstanceCount": 4}}
                 """).when().post(LEGACY_DOMAINS + "/" + DOMAIN + "/config").then().statusCode(200)
-                .body("DryRunResults.DeploymentType", equalTo("Undetermined"))
+                .body("DryRunResults.DeploymentType", equalTo("DynamicUpdate"))
+                .body("DryRunResults.Message", nullValue())
                 .body("DomainConfig.ElasticsearchClusterConfig.Options.InstanceCount", equalTo(1));
 
         assertEquals(before, config());
@@ -79,7 +81,7 @@ class OpenSearchUpdateDomainConfigDryRunIntegrationTest {
         given().contentType("application/json").header("Authorization", AUTH)
                 .body("{\"DryRun\": \"true\", \"ClusterConfig\": {\"InstanceCount\": 2}}")
                 .when().post(DOMAINS + "/" + DOMAIN + "/config").then().statusCode(200)
-                .body("DryRunResults.DeploymentType", equalTo("Undetermined"));
+                .body("DryRunResults.DeploymentType", equalTo("DynamicUpdate"));
 
         assertEquals(before, config());
     }
@@ -123,6 +125,34 @@ class OpenSearchUpdateDomainConfigDryRunIntegrationTest {
                 .body("message", nullValue());
     }
 
+    /**
+     * The deployment type, read from the developer guide's lists against the domain as it is (OpenSearch_2.19, one
+     * m5.large.search node, a 10 GiB gp2 volume): {@code None} for no change, a member set to the value it has
+     * included.
+     */
+    @ParameterizedTest
+    @CsvSource(delimiter = '|', value = {
+        "{}|None",
+        "{\"EngineVersion\": \"OpenSearch_2.19\", \"ClusterConfig\": {\"InstanceCount\": 1}}|None",
+        "{\"EBSOptions\": {\"VolumeSize\": 20}}|DynamicUpdate",
+        "{\"EBSOptions\": {\"VolumeSize\": 5}}|Blue/Green",
+        "{\"EBSOptions\": {\"VolumeType\": \"gp3\"}}|Blue/Green",
+        "{\"AccessPolicies\": \"{\\\"Version\\\": \\\"2012-10-17\\\", \\\"Statement\\\": []}\"}|DynamicUpdate",
+        "{\"DomainEndpointOptions\": {\"EnforceHTTPS\": true}}|DynamicUpdate",
+        "{\"ClusterConfig\": {\"DedicatedMasterEnabled\": true}}|Blue/Green",
+        "{\"ClusterConfig\": {\"ZoneAwarenessEnabled\": true}}|Blue/Green",
+        "{\"EncryptionAtRestOptions\": {\"Enabled\": true}}|Blue/Green",
+        "{\"ClusterConfig\": {\"InstanceCount\": 2}, \"AdvancedOptions\": {\"indices.fielddata.cache.size\": \"40\"}}|Blue/Green"
+    })
+    void aDryRunAnswersTheDeploymentTheChangeWouldTake(String change, String deploymentType) {
+        createDomain();
+        String body = change.equals("{}") ? "{\"DryRun\": true}" : "{\"DryRun\": true, " + change.substring(1);
+
+        given().contentType("application/json").header("Authorization", AUTH).body(body)
+                .when().post(DOMAINS + "/" + DOMAIN + "/config").then().statusCode(200)
+                .body("DryRunResults.DeploymentType", equalTo(deploymentType));
+    }
+
     /** The SDK's own request and response: the dry run results read back, and the domain stays as it was. */
     @Test
     void anSdkDryRunChangesNothing() {
@@ -135,7 +165,7 @@ class OpenSearchUpdateDomainConfigDryRunIntegrationTest {
                     .clusterConfig(c -> c.instanceType(OpenSearchPartitionInstanceType.R6_G_LARGE_SEARCH)
                             .instanceCount(3)));
 
-            assertEquals("Undetermined", answer.dryRunResults().deploymentType());
+            assertEquals("Blue/Green", answer.dryRunResults().deploymentType());
             assertEquals(1, answer.domainConfig().clusterConfig().options().instanceCount());
         }
         assertEquals(before, config());
