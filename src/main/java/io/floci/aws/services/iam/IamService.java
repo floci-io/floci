@@ -2392,7 +2392,12 @@ public class IamService implements SessionAccountLookup, ResourceProvider {
         return new PolicyEntities(attachedRoles, attachedUsers, attachedGroups);
     }
 
+    /** The listing an unfiltered request asks for: every policy the scope and path qualify. */
     public List<IamPolicy> listPolicies(String scope, String pathPrefix) {
+        return listPolicies(scope, pathPrefix, false);
+    }
+
+    public List<IamPolicy> listPolicies(String scope, String pathPrefix, boolean onlyAttached) {
         if (scope != null && !scope.isBlank()
                 && !"All".equalsIgnoreCase(scope)
                 && !"AWS".equalsIgnoreCase(scope)
@@ -2413,6 +2418,7 @@ public class IamService implements SessionAccountLookup, ResourceProvider {
             policies.scan(k -> true).stream()
                     .filter(p -> !AwsManagedPolicies.isManagedPolicyArn(p.getArn()))
                     .filter(p -> p.getPath().startsWith(prefix))
+                    .filter(p -> !onlyAttached || p.getAttachmentCount() > 0)
                     .sorted(Comparator.comparing(IamPolicy::getPolicyName))
                     .forEach(result::add);
         }
@@ -2420,9 +2426,12 @@ public class IamService implements SessionAccountLookup, ResourceProvider {
             // AWS-managed policies are global (account-less arn:aws:iam::aws:policy/... ARN), so
             // every caller sees the full set regardless of the request account — mirroring the
             // getPolicy fix, and keeping the ListPolicies and GetPolicy read paths consistent.
+            // OnlyAttached reads that same account-scoped map: a catalog policy's own counter is
+            // shared across accounts, so it would answer one account's attachments to another.
             Map<String, Integer> attachmentCounts = managedPolicyAttachmentCounts();
             awsManagedPolicies(regionResolver.getPartition()).values().stream()
                     .filter(p -> p.getPath().startsWith(prefix))
+                    .filter(p -> !onlyAttached || attachmentCounts.getOrDefault(p.getArn(), 0) > 0)
                     .map(p -> managedPolicySnapshot(p, attachmentCounts.getOrDefault(p.getArn(), 0)))
                     .forEach(result::add);
         }
