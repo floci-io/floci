@@ -12,6 +12,7 @@ import tools.jackson.databind.node.ObjectNode;
 import javax.xml.stream.XMLStreamConstants;
 import javax.xml.stream.XMLStreamException;
 import javax.xml.stream.XMLStreamReader;
+import java.math.BigInteger;
 import java.nio.charset.StandardCharsets;
 import java.util.List;
 import java.util.Locale;
@@ -108,6 +109,8 @@ public final class S3CloudTrailEvents {
     /** Members whose text is a caller's own, kept as sent. */
     private static final Set<String> TEXT_MEMBERS = Set.of("Key", "Value", "Prefix", "ID", "Suffix");
     private static final Pattern INTEGER = Pattern.compile("-?\\d+");
+    /** Far deeper than any S3 configuration nests; a deeper body is left out rather than read recursively. */
+    private static final int MAX_BODY_DEPTH = 64;
     private static final String PRESIGNED_PREFIX = "X-Amz-";
     private static final String VERSION_ID = "x-amz-version-id";
 
@@ -396,7 +399,7 @@ public final class S3CloudTrailEvents {
      * attributes and namespace declarations as members ({@code "xmlns"}), as the guide's
      * {@code PutBucketAcl} record shows
      * (https://docs.aws.amazon.com/AmazonS3/latest/userguide/cloudtrail-logging-understanding-s3-entries.html).
-     * Null for a body that is not XML.
+     * Null for a body that is not one well-formed XML document.
      */
     static ObjectNode xmlBody(byte[] body) {
         if (body == null || body.length == 0) {
@@ -405,15 +408,18 @@ public final class S3CloudTrailEvents {
         try {
             XMLStreamReader reader = XmlParser.newStreamReader(new String(body, StandardCharsets.UTF_8));
             try {
+                ObjectNode document = null;
                 while (reader.hasNext()) {
                     if (reader.next() == XMLStreamConstants.START_ELEMENT) {
-                        ObjectNode document = MAPPER.createObjectNode();
+                        if (document != null) {
+                            throw new XMLStreamException("a second document element");
+                        }
+                        document = MAPPER.createObjectNode();
                         String name = reader.getLocalName();
-                        document.set(name, readElement(reader));
-                        return document;
+                        document.set(name, readElement(reader, 1));
                     }
                 }
-                return null;
+                return document;
             } finally {
                 reader.close();
             }
@@ -423,7 +429,10 @@ public final class S3CloudTrailEvents {
         }
     }
 
-    private static JsonNode readElement(XMLStreamReader reader) throws XMLStreamException {
+    private static JsonNode readElement(XMLStreamReader reader, int depth) throws XMLStreamException {
+        if (depth > MAX_BODY_DEPTH) {
+            throw new XMLStreamException("nested deeper than " + MAX_BODY_DEPTH + " elements");
+        }
         String name = reader.getLocalName();
         ObjectNode element = MAPPER.createObjectNode();
         for (int i = 0; i < reader.getNamespaceCount(); i++) {
@@ -443,7 +452,7 @@ public final class S3CloudTrailEvents {
             if (event == XMLStreamConstants.START_ELEMENT) {
                 children = true;
                 String childName = reader.getLocalName();
-                JsonNode child = readElement(reader);
+                JsonNode child = readElement(reader, depth + 1);
                 JsonNode existing = element.get(childName);
                 if (existing == null) {
                     element.set(childName, child);
@@ -462,22 +471,27 @@ public final class S3CloudTrailEvents {
             }
         }
         if (!children && element.isEmpty()) {
-            return leaf(name, text.toString().trim());
+            return leaf(name, text.toString());
         }
         return element;
     }
 
     /**
      * A value as S3 types it in a record: a boolean as one, a member S3 models as a number as one,
-     * anything else as the text sent. A tag's or a filter's text stays text, whatever it reads as.
+     * anything else as the text sent. A tag's or a filter's text stays text, whatever it reads as,
+     * and keeps its spaces, as S3 stores it.
      */
     private static JsonNode leaf(String name, String text) {
-        if (!TEXT_MEMBERS.contains(name) && ("true".equals(text) || "false".equals(text))) {
-            return MAPPER.getNodeFactory().booleanNode(Boolean.parseBoolean(text));
+        if (TEXT_MEMBERS.contains(name)) {
+            return MAPPER.getNodeFactory().stringNode(text);
         }
-        if (NUMBER_MEMBERS.contains(name) && INTEGER.matcher(text).matches()) {
-            return MAPPER.getNodeFactory().numberNode(Long.parseLong(text));
+        String trimmed = text.trim();
+        if ("true".equals(trimmed) || "false".equals(trimmed)) {
+            return MAPPER.getNodeFactory().booleanNode(Boolean.parseBoolean(trimmed));
         }
-        return MAPPER.getNodeFactory().stringNode(text);
+        if (NUMBER_MEMBERS.contains(name) && INTEGER.matcher(trimmed).matches()) {
+            return MAPPER.getNodeFactory().numberNode(new BigInteger(trimmed));
+        }
+        return MAPPER.getNodeFactory().stringNode(trimmed);
     }
 }

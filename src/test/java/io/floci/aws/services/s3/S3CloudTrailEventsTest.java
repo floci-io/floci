@@ -3,8 +3,10 @@ package io.floci.aws.services.s3;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
+import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.node.ObjectNode;
 
+import java.math.BigInteger;
 import java.nio.charset.StandardCharsets;
 import java.util.Arrays;
 import java.util.List;
@@ -103,6 +105,45 @@ class S3CloudTrailEventsTest {
         assertThat(rule.path("Filter").path("Prefix").isString(), equalTo(true));
         assertThat(rule.path("Tag").path("Key").isString(), equalTo(true));
         assertThat(rule.path("Tag").path("Value").isString(), equalTo(true));
+    }
+
+    @Test
+    void aTagIsRecordedWithTheSpacesItWasSentWith() {
+        ObjectNode body = S3CloudTrailEvents.xmlBody(
+                "<Tagging><TagSet><Tag><Key> owner </Key><Value>  production  </Value></Tag></TagSet></Tagging>"
+                        .getBytes(StandardCharsets.UTF_8));
+        ObjectNode tag = (ObjectNode) body.path("Tagging").path("TagSet").path("Tag");
+        assertThat(tag.path("Key").asString(), equalTo(" owner "));
+        assertThat(tag.path("Value").asString(), equalTo("  production  "));
+    }
+
+    @Test
+    void aNumberBeyondALongIsStillRecordedAsANumber() {
+        ObjectNode body = S3CloudTrailEvents.xmlBody(
+                "<LifecycleConfiguration><Rule><Expiration><Days>99999999999999999999</Days></Expiration></Rule>"
+                        .concat("</LifecycleConfiguration>").getBytes(StandardCharsets.UTF_8));
+        JsonNode days = body.path("LifecycleConfiguration").path("Rule").path("Expiration").path("Days");
+        assertThat(days.isNumber(), equalTo(true));
+        assertThat(days.bigIntegerValue(), equalTo(new BigInteger("99999999999999999999")));
+    }
+
+    @Test
+    void aBodyNestedDeeperThanAnyConfigurationIsLeftOut() {
+        int depth = 200_000;
+        byte[] deep = ("<a>".repeat(depth) + "</a>".repeat(depth)).getBytes(StandardCharsets.UTF_8);
+        assertThat(S3CloudTrailEvents.xmlBody(deep), nullValue());
+        byte[] nested = ("<a>".repeat(20) + "</a>".repeat(20)).getBytes(StandardCharsets.UTF_8);
+        assertThat(S3CloudTrailEvents.xmlBody(nested).has("a"), equalTo(true));
+    }
+
+    @Test
+    void aBodyWithContentAfterItsDocumentElementIsLeftOut() {
+        assertThat(S3CloudTrailEvents.xmlBody(
+                "<VersioningConfiguration><Status>Enabled</Status></VersioningConfiguration><Second/>"
+                        .getBytes(StandardCharsets.UTF_8)), nullValue());
+        assertThat(S3CloudTrailEvents.xmlBody(
+                "<VersioningConfiguration><Status>Enabled</Status></VersioningConfiguration><"
+                        .getBytes(StandardCharsets.UTF_8)), nullValue());
     }
 
     @Test

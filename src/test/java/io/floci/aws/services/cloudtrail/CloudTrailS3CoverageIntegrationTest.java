@@ -65,7 +65,7 @@ class CloudTrailS3CoverageIntegrationTest {
                         + "<Status>Suspended</Status></VersioningConfiguration>")
                 .when().put("/" + bucket + "?versioning").then().statusCode(200);
         given().when().get("/" + bucket + "?versioning").then().statusCode(200);
-        given().body("<Tagging><TagSet><Tag><Key>owner</Key><Value>it</Value></Tag>"
+        given().body("<Tagging><TagSet><Tag><Key>owner</Key><Value>  it  </Value></Tag>"
                         + "<Tag><Key>env</Key><Value>prod</Value></Tag></TagSet></Tagging>")
                 .when().put("/" + bucket + "?tagging").then().statusCode(lessThan(300));
         given().body("{\"Version\":\"2012-10-17\",\"Statement\":[{\"Effect\":\"Deny\",\"Principal\":\"*\","
@@ -90,8 +90,9 @@ class CloudTrailS3CoverageIntegrationTest {
         assertThat(versioning.path("VersioningConfiguration").path("Status").asString(), equalTo("Suspended"));
         assertThat(versioning.path("VersioningConfiguration").path("xmlns").asString(),
                 equalTo("http://s3.amazonaws.com/doc/2006-03-01/"));
-        assertThat(records.get(3).path("requestParameters").path("Tagging").path("TagSet").path("Tag").size(),
-                equalTo(2));
+        JsonNode tags = records.get(3).path("requestParameters").path("Tagging").path("TagSet").path("Tag");
+        assertThat(tags.size(), equalTo(2));
+        assertThat(tags.get(0).path("Value").asString(), equalTo("  it  "));
         JsonNode policy = records.get(4).path("requestParameters");
         assertThat(policy.path("policy").asString(), equalTo(""));
         assertThat(policy.path("bucketPolicy").path("Statement").get(0).path("Effect").asString(), equalTo("Deny"));
