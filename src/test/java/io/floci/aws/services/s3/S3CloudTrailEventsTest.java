@@ -63,6 +63,8 @@ class S3CloudTrailEventsTest {
         "GET|b|k|uploadId|ListParts|DATA",
         "GET|b|k|attributes|GetObjectAttributes|DATA",
         "DELETE|b|k|tagging|DeleteObjectTagging|DATA",
+        "GET|b|k|annotation|ListObjectAnnotations|DATA",
+        "GET|b|k|annotation&annotationName|GetObjectAnnotation|DATA",
         "PUT|b|k||PutObject|DATA"})
     void eventsAreNamedAsTheS3UserGuideNamesThem(String method, String bucket, String key, String query,
                                                   String name, S3CloudTrailEvents.Category category) {

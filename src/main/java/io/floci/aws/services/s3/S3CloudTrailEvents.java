@@ -265,13 +265,15 @@ public final class S3CloudTrailEvents {
         for (Map.Entry<String, String> read : List.of(Map.entry("acl", "GetObjectAcl"),
                 Map.entry("tagging", "GetObjectTagging"), Map.entry("legal-hold", "GetObjectLockLegalHold"),
                 Map.entry("retention", "GetObjectLockRetention"), Map.entry("attributes", "GetObjectAttributes"),
-                Map.entry("torrent", "GetObjectTorrent"), Map.entry("annotation", "GetObjectAnnotation"))) {
+                Map.entry("torrent", "GetObjectTorrent"))) {
             if (query.contains(read.getKey())) {
                 return data(read.getValue(), read.getKey());
             }
         }
-        if (query.contains("annotations")) {
-            return data("ListObjectAnnotations", "annotations");
+        if (query.contains("annotation")) {
+            // One sub-resource for both reads, as S3Controller serves them: naming an annotation reads it.
+            return data(query.contains("annotationName") ? "GetObjectAnnotation" : "ListObjectAnnotations",
+                    "annotation");
         }
         return query.contains("uploadId") ? data("ListParts", null) : data("GetObject", null);
     }

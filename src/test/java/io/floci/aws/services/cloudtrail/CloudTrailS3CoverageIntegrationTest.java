@@ -180,6 +180,23 @@ class CloudTrailS3CoverageIntegrationTest {
     }
 
     @Test
+    void annotationReadsAreRecordedAsTheReadTheRequestNames() throws IOException {
+        String suffix = UUID.randomUUID().toString().substring(0, 8);
+        String bucket = "ct-s3-notes-" + suffix;
+        given().when().put("/" + bucket).then().statusCode(200);
+        removeBucketAfterTest(bucket);
+        String logs = startTrail(suffix, bucket);
+        given().body("x").when().put("/" + bucket + "/doc.txt").then().statusCode(200);
+        given().body("{\"classification\": \"report\"}")
+                .when().put("/" + bucket + "/doc.txt?annotation&annotationName=labels").then().statusCode(200);
+        given().when().get("/" + bucket + "/doc.txt?annotation").then().statusCode(200);
+        given().when().get("/" + bucket + "/doc.txt?annotation&annotationName=labels").then().statusCode(200);
+
+        assertThat(names(records(logs, bucket)), contains("PutObject", "PutObjectAnnotation",
+                "ListObjectAnnotations", "GetObjectAnnotation"));
+    }
+
+    @Test
     void objectLockCallsAreRecordedWithTheRetentionAndLegalHoldTheyLeave() throws IOException {
         String suffix = UUID.randomUUID().toString().substring(0, 8);
         String bucket = "ct-s3-lock-" + suffix;
