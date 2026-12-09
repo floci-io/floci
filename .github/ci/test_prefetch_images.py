@@ -1,5 +1,6 @@
 """Run the prefetch script with an owned fake Docker command; never contact a daemon."""
 import os
+import re
 from pathlib import Path
 import shutil
 import subprocess
@@ -9,10 +10,18 @@ import unittest
 ROOT = Path(__file__).resolve().parents[2]
 SCRIPT = Path(os.environ.get("PREFETCH_SCRIPT_UNDER_TEST", ROOT / ".github/ci/prefetch-images.sh"))
 FIXTURE = "RdsTemplateDatabaseRestoreDockerNightlyIntegrationTest"
+IMAGE_ENTRY = re.compile(r'("floci\.services\.rds\.default-postgres-image"\s*,\s*")([^"]+)(")')
+
+
+def configured_image(text):
+    matches = IMAGE_ENTRY.findall(text)
+    if len(matches) != 1:
+        raise AssertionError("Expected exactly one PostgreSQL image setting")
+    return matches[0][1]
 
 
 class PostgisPrefetchTest(unittest.TestCase):
-    def run_prefetch(self, selected=True, profile_image=None, missing_profile=False, inline_image=None):
+    def run_prefetch(self, selected=True, profile_image=None, missing_profile=False, inline_image=None, alternate_profile=False):
         with tempfile.TemporaryDirectory(prefix="postgis-prefetch-test-") as directory:
             root = Path(directory)
             test_sources = root / "src/test/java/renamed"
@@ -22,9 +31,22 @@ class PostgisPrefetchTest(unittest.TestCase):
             profile = next((ROOT / "src/test/java").rglob("CloudFormationSettingsProfile.java"))
             text = profile.read_text()
             if profile_image is not None:
-                text = text.replace("postgis/postgis:17-3.5-alpine", profile_image)
+                configured_image(text)
+                text, replacements = IMAGE_ENTRY.subn(lambda match: match[1] + profile_image + match[3], text)
+                self.assertEqual(1, replacements)
             if not missing_profile:
                 (test_sources / profile.name).write_text(text)
+            if alternate_profile:
+                alternate_name = "SelectedRestoreProfile"
+                fixture_copy = test_sources / fixture.name
+                fixture_text, replacements = re.subn(
+                    r"@TestProfile\([A-Za-z0-9_]+\.class\)",
+                    "@TestProfile(" + alternate_name + ".class)", fixture_copy.read_text())
+                self.assertEqual(1, replacements)
+                fixture_copy.write_text(fixture_text)
+                (test_sources / profile.name).write_text(profile.read_text())
+                (test_sources / (alternate_name + ".java")).write_text(
+                    text.replace(profile.stem, alternate_name))
             if inline_image is not None:
                 with (test_sources / fixture.name).open("a") as out:
                     out.write('\nMap.entry("floci.services.rds.default-postgres-image", "' + inline_image + '");\n')
@@ -50,12 +72,20 @@ class PostgisPrefetchTest(unittest.TestCase):
 
     def test_current_named_profile_image_is_prefetched(self):
         calls, _ = self.run_prefetch()
-        self.assertIn("pull -q postgis/postgis:17-3.5-alpine", calls)
+        profile = next((ROOT / "src/test/java").rglob("CloudFormationSettingsProfile.java"))
+        self.assertIn("pull -q " + configured_image(profile.read_text()), calls)
 
     def test_profile_override_is_read_instead_of_copying_an_image_pin(self):
         calls, _ = self.run_prefetch(profile_image="example.invalid/owned-postgis:test")
         self.assertIn("pull -q example.invalid/owned-postgis:test", calls)
         self.assertFalse(any("postgis/postgis:" in call for call in calls))
+
+    def test_annotation_selects_alternate_profile_while_original_remains_available(self):
+        image = "example.invalid/selected-postgis:test"
+        calls, _ = self.run_prefetch(profile_image=image, alternate_profile=True)
+        profile = next((ROOT / "src/test/java").rglob("CloudFormationSettingsProfile.java"))
+        self.assertIn("pull -q " + image, calls)
+        self.assertNotIn("pull -q " + configured_image(profile.read_text()), calls)
 
     def test_unselected_fixture_does_not_pull_its_image(self):
         calls, _ = self.run_prefetch(selected=False)
