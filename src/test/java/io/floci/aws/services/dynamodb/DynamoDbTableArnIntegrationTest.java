@@ -2,6 +2,7 @@ package io.floci.aws.services.dynamodb;
 
 import io.floci.aws.testing.RestAssuredJsonUtils;
 import io.quarkus.test.junit.QuarkusTest;
+import io.restassured.response.ValidatableResponse;
 import io.restassured.specification.RequestSpecification;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
@@ -353,43 +354,43 @@ class DynamoDbTableArnIntegrationTest {
     }
 
     @Test
-    void consumedCapacityReturnsCanonicalTableName() {
+    void consumedCapacityNamesTheTableAsTheRequestDid() {
         String tableName = tableName("consumed-cap");
         String tableArn = createTable(tableName);
 
-        given()
-            .header("X-Amz-Target", "DynamoDB_20120810.PutItem")
-            .contentType(DYNAMODB_CONTENT_TYPE)
-            .body("""
-                {
-                    "TableName": "%s",
-                    "Item": {"pk": {"S": "user-1"}},
-                    "ReturnConsumedCapacity": "TOTAL"
-                }
+        send("PutItem", """
+                {"TableName": "%s", "Item": {"pk": {"S": "user-1"}}, "ReturnConsumedCapacity": "TOTAL"}
                 """.formatted(tableArn))
-        .when()
-            .post("/")
-        .then()
-            .statusCode(200)
+            .body("ConsumedCapacity.TableName", equalTo(tableArn));
+        send("GetItem", """
+                {"TableName": "%s", "Key": {"pk": {"S": "user-1"}}, "ReturnConsumedCapacity": "INDEXES"}
+                """.formatted(tableName))
             .body("ConsumedCapacity.TableName", equalTo(tableName));
-
-        given()
-            .header("X-Amz-Target", "DynamoDB_20120810.BatchWriteItem")
-            .contentType(DYNAMODB_CONTENT_TYPE)
-            .body("""
-                {
-                    "RequestItems": {
-                        "%s": [
-                            {"PutRequest": {"Item": {"pk": {"S": "user-2"}}}}
-                        ]
-                    },
-                    "ReturnConsumedCapacity": "TOTAL"
-                }
+        send("Query", """
+                {"TableName": "%s", "KeyConditionExpression": "pk = :p",
+                 "ExpressionAttributeValues": {":p": {"S": "user-1"}}, "ReturnConsumedCapacity": "TOTAL"}
                 """.formatted(tableArn))
-        .when()
-            .post("/")
-        .then()
-            .statusCode(200)
+            .body("ConsumedCapacity.TableName", equalTo(tableArn));
+        send("BatchWriteItem", """
+                {"RequestItems": {"%s": [{"PutRequest": {"Item": {"pk": {"S": "user-2"}}}}]},
+                 "ReturnConsumedCapacity": "TOTAL"}
+                """.formatted(tableArn))
+            .body("ConsumedCapacity[0].TableName", equalTo(tableArn));
+        send("BatchGetItem", """
+                {"RequestItems": {"%s": {"Keys": [{"pk": {"S": "user-2"}}]}}, "ReturnConsumedCapacity": "TOTAL"}
+                """.formatted(tableArn))
+            .body("ConsumedCapacity[0].TableName", equalTo(tableArn));
+        send("TransactWriteItems", """
+                {"TransactItems": [{"Put": {"TableName": "%s", "Item": {"pk": {"S": "user-3"}}}},
+                                   {"Put": {"TableName": "%s", "Item": {"pk": {"S": "user-4"}}}}],
+                 "ReturnConsumedCapacity": "TOTAL"}
+                """.formatted(tableName, tableArn))
+            .body("ConsumedCapacity", hasSize(1))
+            .body("ConsumedCapacity[0].TableName", equalTo(tableArn));
+        send("TransactGetItems", """
+                {"TransactItems": [{"Get": {"TableName": "%s", "Key": {"pk": {"S": "user-3"}}}}],
+                 "ReturnConsumedCapacity": "TOTAL"}
+                """.formatted(tableName))
             .body("ConsumedCapacity[0].TableName", equalTo(tableName));
     }
 
@@ -511,6 +512,17 @@ class DynamoDbTableArnIntegrationTest {
             .extract()
             .jsonPath()
             .getString("StreamDescriptionSummary.StreamARN");
+    }
+
+    private static ValidatableResponse send(String operation, String body) {
+        return given()
+            .header("X-Amz-Target", "DynamoDB_20120810." + operation)
+            .contentType(DYNAMODB_CONTENT_TYPE)
+            .body(body)
+        .when()
+            .post("/")
+        .then()
+            .statusCode(200);
     }
 
     private static String tableName(String prefix) {

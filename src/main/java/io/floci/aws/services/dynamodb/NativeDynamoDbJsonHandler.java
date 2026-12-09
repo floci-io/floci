@@ -3913,10 +3913,24 @@ public class NativeDynamoDbJsonHandler {
         if ("NONE".equals(returnCC) || capacityByTable.isEmpty()) {
             return;
         }
+        Map<String, String> tableArns = tableArnsByName(request.path("TransactItems"));
         ArrayNode entries = objectMapper.createArrayNode();
-        capacityByTable.forEach((tableName, cost) ->
-                entries.add(writeCapacityNode(tableName, cost, "INDEXES".equals(returnCC), unitsField)));
+        capacityByTable.forEach((tableName, cost) -> entries.add(writeCapacityNode(
+                tableArns.getOrDefault(tableName, tableName), cost, "INDEXES".equals(returnCC), unitsField)));
         response.set("ConsumedCapacity", entries);
+    }
+
+    private static Map<String, String> tableArnsByName(JsonNode transactItems) {
+        Map<String, String> tableArns = new HashMap<>();
+        for (JsonNode transactItem : transactItems) {
+            for (JsonNode operation : transactItem) {
+                String tableName = JsonNodes.asText(operation.path("TableName"), null);
+                if (tableName != null && AwsArnUtils.looksLikeArn(tableName)) {
+                    tableArns.putIfAbsent(DynamoDbTableNames.resolve(tableName), tableName);
+                }
+            }
+        }
+        return tableArns;
     }
 
     private ObjectNode writeCapacityNode(String tableName, DynamoDbWriteCapacity.Cost cost,
@@ -3927,7 +3941,7 @@ public class NativeDynamoDbJsonHandler {
     private ObjectNode writeCapacityNode(String tableName, DynamoDbWriteCapacity.Cost cost,
                                           boolean withBreakdown, String unitsField) {
         ObjectNode cc = objectMapper.createObjectNode();
-        cc.put("TableName", DynamoDbTableNames.resolve(tableName));
+        cc.put("TableName", tableName);
         cc.setAll(capacityUnitsNode(cost.total(), unitsField));
         if (withBreakdown) {
             cc.set("Table", capacityUnitsNode(cost.table(), unitsField));
@@ -3976,7 +3990,7 @@ public class NativeDynamoDbJsonHandler {
         if ("NONE".equals(returnCC)) return;
 
         ObjectNode cc = objectMapper.createObjectNode();
-        cc.put("TableName", DynamoDbTableNames.resolve(tableName));
+        cc.put("TableName", tableName);
         cc.put("CapacityUnits", cu + tableUnits);
 
         if ("INDEXES".equals(returnCC)) {
@@ -4010,7 +4024,7 @@ public class NativeDynamoDbJsonHandler {
         ArrayNode ccArray = objectMapper.createArrayNode();
         unitsByTable.forEach((tableName, units) -> {
             ObjectNode cc = objectMapper.createObjectNode();
-            cc.put("TableName", DynamoDbTableNames.resolve(tableName));
+            cc.put("TableName", tableName);
             cc.put("CapacityUnits", units);
             if ("INDEXES".equals(returnCC)) {
                 cc.set("Table", capacityUnitsNode(units, null));
