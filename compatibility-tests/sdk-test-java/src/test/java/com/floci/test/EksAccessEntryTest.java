@@ -50,18 +50,24 @@ class EksAccessEntryTest {
                 eks.createAccessEntry(builder -> builder.clusterName(cluster).principalArn(second));
                 AccessEntry standard = eks.describeAccessEntry(builder -> builder.clusterName(cluster)
                         .principalArn(second)).accessEntry();
+                AccessEntry updated = eks.updateAccessEntry(builder -> builder.clusterName(cluster)
+                        .principalArn(second).username("sdk-user").kubernetesGroups("writers", "auditors"))
+                        .accessEntry();
+                assertThat(updated.username()).isEqualTo("sdk-user");
+                assertThat(updated.kubernetesGroups()).containsExactlyInAnyOrder("writers", "auditors");
+                assertThat(updated.accessEntryArn()).isEqualTo(standard.accessEntryArn());
+                assertThat(updated.modifiedAt()).isNotNull();
+                assertThat(eks.describeAccessEntry(builder -> builder.clusterName(cluster).principalArn(second))
+                        .accessEntry()).isEqualTo(updated);
+                // EKS resets a member the request leaves out: the username to the generated one, the groups to none.
                 AccessEntry regrouped = eks.updateAccessEntry(builder -> builder.clusterName(cluster)
-                        .principalArn(second).kubernetesGroups("writers", "auditors")).accessEntry();
-                assertThat(regrouped.kubernetesGroups()).containsExactly("writers", "auditors");
+                        .principalArn(second).kubernetesGroups("readers")).accessEntry();
                 assertThat(regrouped.username()).isEqualTo(standard.username());
-                assertThat(regrouped.accessEntryArn()).isEqualTo(standard.accessEntryArn());
-                assertThat(regrouped.modifiedAt()).isNotNull();
+                assertThat(regrouped.kubernetesGroups()).containsExactly("readers");
                 AccessEntry renamed = eks.updateAccessEntry(builder -> builder.clusterName(cluster)
                         .principalArn(second).username("sdk-user")).accessEntry();
                 assertThat(renamed.username()).isEqualTo("sdk-user");
-                assertThat(renamed.kubernetesGroups()).containsExactly("writers", "auditors");
-                assertThat(eks.describeAccessEntry(builder -> builder.clusterName(cluster).principalArn(second))
-                        .accessEntry()).isEqualTo(renamed);
+                assertThat(renamed.kubernetesGroups()).isEmpty();
                 assertThatThrownBy(() -> eks.updateAccessEntry(builder -> builder.clusterName(cluster)
                         .principalArn(second + "-absent").username("sdk-user")))
                         .isInstanceOf(ResourceNotFoundException.class);

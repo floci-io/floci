@@ -161,25 +161,32 @@ class EksAccessEntryIntegrationTest {
                             "tags", Map.of("team", "platform")))
                     .post(path).then().statusCode(200).extract().path("accessEntry.accessEntryArn");
             eks(account, REGION).urlEncodingEnabled(false)
-                    .body(Map.of("kubernetesGroups", List.of("writers", "auditors"), "clientRequestToken", "retry"))
+                    .body(Map.of("username", "bob", "kubernetesGroups", List.of("writers", "auditors"),
+                            "clientRequestToken", "retry"))
                     .post(entryPath).then().statusCode(200).contentType(containsString("application/json"))
                     .body("accessEntry.accessEntryArn", equalTo(arn))
                     .body("accessEntry.clusterName", equalTo(name))
                     .body("accessEntry.principalArn", equalTo(principal))
                     .body("accessEntry.type", equalTo("STANDARD"))
-                    .body("accessEntry.username", equalTo("alice"))
+                    .body("accessEntry.username", equalTo("bob"))
                     .body("accessEntry.kubernetesGroups", contains("writers", "auditors"))
                     .body("accessEntry.tags.team", equalTo("platform"))
                     .body("accessEntry.modifiedAt", instanceOf(Number.class));
             eks(account, REGION).urlEncodingEnabled(false)
-                    .body(Map.of("username", "bob"))
-                    .post(entryPath).then().statusCode(200)
-                    .body("accessEntry.username", equalTo("bob"))
-                    .body("accessEntry.kubernetesGroups", contains("writers", "auditors"));
-            eks(account, REGION).urlEncodingEnabled(false)
                     .get(entryPath).then().statusCode(200)
                     .body("accessEntry.username", equalTo("bob"))
                     .body("accessEntry.kubernetesGroups", contains("writers", "auditors"));
+            // A member the request leaves out goes back to its default: the generated username, no groups.
+            eks(account, REGION).urlEncodingEnabled(false)
+                    .body(Map.of("kubernetesGroups", List.of("readers")))
+                    .post(entryPath).then().statusCode(200)
+                    .body("accessEntry.username", endsWith(":assumed-role/" + role + "/{{SessionName}}"))
+                    .body("accessEntry.kubernetesGroups", contains("readers"));
+            eks(account, REGION).urlEncodingEnabled(false)
+                    .body(Map.of("username", "carol"))
+                    .post(entryPath).then().statusCode(200)
+                    .body("accessEntry.username", equalTo("carol"))
+                    .body("accessEntry.kubernetesGroups", empty());
             // The update route must not take the POST that associates an access policy with the same entry.
             eks(account, REGION).urlEncodingEnabled(false)
                     .body(Map.of("policyArn", view, "accessScope", Map.of("type", "cluster")))

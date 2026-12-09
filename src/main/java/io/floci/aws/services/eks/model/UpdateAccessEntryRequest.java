@@ -5,7 +5,7 @@ import io.quarkus.runtime.annotations.RegisterForReflection;
 
 import java.util.List;
 
-/** The body of UpdateAccessEntry. A member the request leaves out is null, and the entry keeps what it had. */
+/** The body of UpdateAccessEntry. A member the request leaves out is null, which EKS reads as its default. */
 @RegisterForReflection
 @JsonIgnoreProperties(ignoreUnknown = true)
 public record UpdateAccessEntryRequest(List<String> kubernetesGroups, String username, String clientRequestToken) {}

@@ -221,8 +221,7 @@ public class EksAccessEntryService {
             requireCustomUsername(username);
         }
         if (username == null) {
-            username = role ? AwsArnUtils.Arn.global(arn.partition(), "sts", arn.accountId(),
-                    "assumed-role/" + name + "/{{SessionName}}").toString() : principal;
+            username = defaultUsername(principal);
         }
         List<String> groups = node || autoModeNode ? List.of("system:nodes")
                 : request.kubernetesGroups() == null ? List.of() : request.kubernetesGroups();
@@ -260,38 +259,61 @@ public class EksAccessEntryService {
     }
 
     /**
-     * UpdateAccessEntry: replaces the username, the Kubernetes groups or both of the entry {@code principal} has on
-     * {@code cluster}. A member the request leaves out keeps its value, and an empty group list removes every group.
-     * The entry's ARN, type, tags, creation time and access policies are not part of the request and stay as they
-     * were. Only a STANDARD entry has a username and groups of its own, so the other types refuse both, as
-     * CreateAccessEntry does.
+     * UpdateAccessEntry: sets the username and the Kubernetes groups of the entry {@code principal} has on
+     * {@code cluster}. EKS takes the two members as the entry's whole new identity, so one the request leaves out
+     * goes back to its default rather than keeping its value: the username to the one EKS generates for the
+     * principal, the groups to none. That is why Terraform sends both on every update
+     * (hashicorp/terraform-provider-aws#36480). The entry's ARN, type, tags, creation time and access policies are
+     * not part of the request and stay as they were.
+     *
+     * <p>Only a STANDARD entry has a username and groups of its own. Another type keeps the identity EKS generated
+     * for it, and refuses a member that would change it, as CreateAccessEntry refuses to set one. A username that
+     * repeats the entry's own is not checked again, so a client can resend what it read.
      */
     public synchronized AccessEntry update(Cluster cluster, String principal, UpdateAccessEntryRequest request) {
         StoredEntry stored = storedEntry(cluster, principal);
         AccessEntry current = stored.entry();
         String username = request == null ? null : request.username();
         List<String> groups = request == null ? null : request.kubernetesGroups();
-        if (!"STANDARD".equals(current.type()) && (username != null || groups != null)) {
-            throw invalid(current.type() + " entries cannot specify username or kubernetesGroups");
+        if (!"STANDARD".equals(current.type())) {
+            if ((username != null && !username.equals(current.username()))
+                    || (groups != null && !groups.equals(current.kubernetesGroups()))) {
+                throw invalid(current.type() + " entries cannot specify username or kubernetesGroups");
+            }
+            username = current.username();
+            groups = current.kubernetesGroups();
         }
-        if (username != null) {
+        if (username == null) {
+            username = defaultUsername(current.principalArn());
+        } else if (!username.equals(current.username())) {
             requireCustomUsername(username);
         }
-        if (groups != null) {
-            requireGroupNames(groups);
-        }
+        groups = groups == null ? List.of() : groups;
+        requireGroupNames(groups);
         AccessEntry updated = new AccessEntry(current.accessEntryArn(), current.clusterName(), current.principalArn(),
-                current.type(), username == null ? current.username() : username,
-                groups == null ? current.kubernetesGroups() : List.copyOf(groups), current.tags(),
-                current.createdAt(), EpochSeconds.fromMillis(clock.millis()));
+                current.type(), username, List.copyOf(groups), current.tags(), current.createdAt(),
+                EpochSeconds.fromMillis(clock.millis()));
         entries.put(prefix(cluster) + principal, new StoredEntry(updated, stored.principalId(),
                 stored.clientRequestToken(), stored.accessPolicies()));
         return updated;
     }
 
+    /**
+     * The username EKS gives a STANDARD entry that names none: the principal's own ARN for a user, and for a role
+     * the ARN of its sessions, without the role's IAM path and with the session name left as a placeholder.
+     */
+    private static String defaultUsername(String principal) {
+        AwsArnUtils.Arn arn = AwsArnUtils.parse(principal);
+        if (!arn.resource().startsWith("role/")) {
+            return principal;
+        }
+        return AwsArnUtils.Arn.global(arn.partition(), "sts", arn.accountId(),
+                "assumed-role/" + principal.substring(principal.lastIndexOf('/') + 1) + "/{{SessionName}}").toString();
+    }
+
     /** The username a caller may give a STANDARD entry: not blank, and outside the prefixes EKS reserves. */
     private static void requireCustomUsername(String username) {
-        if (username.isBlank() || username.matches("^(system|eks|aws|amazon|iam):.*")) {
+        if (username.isBlank() || username.matches("(?s)^(system|eks|aws|amazon|iam):.*")) {
             throw invalid("Invalid username");
         }
         for (String placeholder : List.of("{{SessionName}}", "{{SessionNameRaw}}")) {
