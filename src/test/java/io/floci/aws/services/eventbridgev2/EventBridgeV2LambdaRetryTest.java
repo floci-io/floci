@@ -52,6 +52,7 @@ import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
@@ -101,6 +102,7 @@ class EventBridgeV2LambdaRetryTest {
     private ManualClock clock;
     private LambdaService lambdaService;
     private SqsService sqsService;
+    private final EventBridgeV2DeliveryRole role = EventBridgeV2DeliveryFixture.allowingRole();
     private EventBridgeV2Service service;
     private String bus;
 
@@ -108,11 +110,10 @@ class EventBridgeV2LambdaRetryTest {
     void setUp() {
         lambdaService = mock(LambdaService.class);
         sqsService = mock(SqsService.class);
-        EmulatorConfig config = mock(EmulatorConfig.class);
-        when(config.baseUrl()).thenReturn("http://floci.test:4566");
+        EmulatorConfig config = EventBridgeV2DeliveryFixture.config();
         clock = new ManualClock(Instant.parse(INGESTED));
         EventBridgeV2Delivery delivery = new EventBridgeV2Delivery(sqsService, mock(SnsService.class), lambdaService,
-                config, clock, new JsonataEvaluator(MAPPER), (duration, scope) -> {
+                config, clock, new JsonataEvaluator(MAPPER), role, (duration, scope) -> {
                     sleeping.incrementAndGet();
                     if (waitOnScope) {
                         boolean cancelled = scope.awaitClosed(Duration.ofHours(1));
@@ -127,13 +128,7 @@ class EventBridgeV2LambdaRetryTest {
                     clock.advance(duration.plus(oversleep));
                     return false;
                 });
-        RegionResolver regionResolver = new RegionResolver(REGION, ACCOUNT);
-        EventBridgeV2EventSources eventSources = new EventBridgeV2EventSources(
-                AccountAwareStorageBackend.inMemory(ACCOUNT), mock(SecretsManagerService.class), regionResolver, clock,
-                "http://floci.test:4566", mock(TlsCertificateManager.class), mock(EventBridgeService.class),
-                mock(KmsService.class));
-        service = new EventBridgeV2Service(AccountAwareStorageBackend.inMemory(ACCOUNT),
-                AccountAwareStorageBackend.inMemory(ACCOUNT), regionResolver, delivery, eventSources, clock, true);
+        service = EventBridgeV2DeliveryFixture.service(delivery, clock);
         bus = service.createEventBus(json("{\"Name\":\"orders\"}"), REGION).getArn();
         AtomicInteger attempts = new AtomicInteger();
         when(lambdaService.invoke(any(), any(), any(), any(), any(), any(), any())).thenAnswer(call -> {
@@ -459,6 +454,94 @@ class EventBridgeV2LambdaRetryTest {
                 + "or token 'null', 'true' or 'false')\n at [Source: REDACTED (`StreamReadFeature."
                 + "INCLUDE_SOURCE_IN_LOCATION` disabled); line: 1, column: 2]", "MaximumRetryAttempts", 0,
                 messages(message(events.get(0), null, null, INGESTED, requestId)));
+    }
+
+    @Test
+    void refusedRole_isAccessDeniedNamingTheTargetAndNothingIsInvoked() {
+        refuse(FUNCTION);
+        SubscriberV2 subscriber = subscribe(null, "{\"MaxRetryAttempts\":0}", true, null);
+
+        put(entry("one", null));
+
+        awaitSent(1);
+        assertEquals(List.of(), invoked);
+        assertAccessDenied(subscriber, FUNCTION);
+    }
+
+    @Test
+    void refusedRole_isRetriedLikeAnyOtherFailure() {
+        refuse(FUNCTION);
+        subscribe(null, "{\"MaxRetryAttempts\":2}", true, null);
+
+        put(entry("one", null));
+
+        awaitSent(1);
+        assertEquals(List.of(Duration.ofMillis(500), Duration.ofSeconds(2)), waits);
+        assertEquals(2, json(sent.get(0).body()).path("retryAttempts").asInt());
+        assertEquals(List.of(), invoked);
+    }
+
+    @Test
+    void refusedRole_withAQualifierParameter_asksWithTheQualifierApartAndNamesTheTarget() {
+        refuse(FUNCTION, "live");
+        SubscriberV2 subscriber = subscribe(null, "{\"MaxRetryAttempts\":0}", true, "{\"Qualifier\":\"live\"}");
+
+        put(entry("one", null));
+
+        awaitSent(1);
+        assertEquals(List.of(), invoked);
+        assertAccessDenied(subscriber, FUNCTION);
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {":live", ":$LATEST"})
+    void refusedRole_withAQualifiedTarget_asksAboutTheTargetAsGiven(String qualifier) {
+        refuse(FUNCTION + qualifier, null);
+        SubscriberV2 subscriber = subscribeTo(FUNCTION + qualifier, null, "{\"MaxRetryAttempts\":0}", true, null);
+
+        put(entry("one", null));
+
+        awaitSent(1);
+        assertEquals(List.of(), invoked);
+        assertAccessDenied(subscriber, FUNCTION + qualifier);
+    }
+
+    @Test
+    void refusedRole_whenTheFunctionIsMissing_isStillAccessDenied() {
+        refuse(FUNCTION);
+        outcome = attempt -> {
+            throw new AwsException("ResourceNotFoundException", "Function not found: " + FUNCTION, 404);
+        };
+        SubscriberV2 subscriber = subscribe(null, "{\"MaxRetryAttempts\":0}", true, null);
+
+        put(entry("one", null));
+
+        awaitSent(1);
+        assertAccessDenied(subscriber, FUNCTION);
+    }
+
+    @Test
+    void refusedRole_withAJsonataPayloadThatIsNotJson_isAccessDenied() {
+        refuse(FUNCTION);
+        transformer = jsonata("{% 'x' %}");
+        SubscriberV2 subscriber = subscribe(null, "{\"MaxRetryAttempts\":0}", true, null);
+
+        put(entry("one", null));
+
+        awaitSent(1);
+        assertAccessDenied(subscriber, FUNCTION);
+    }
+
+    @Test
+    void refusedRole_withAnEventInvocation_isAccessDenied() {
+        refuse(FUNCTION);
+        SubscriberV2 subscriber = subscribe(null, "{\"MaxRetryAttempts\":0}", true, "{\"InvocationType\":\"EVENT\"}");
+
+        put(entry("one", null));
+
+        awaitSent(1);
+        assertEquals(List.of(), invoked);
+        assertAccessDenied(subscriber, FUNCTION);
     }
 
     @Test
@@ -876,6 +959,23 @@ class EventBridgeV2LambdaRetryTest {
         trace.add("dead-letter " + letter.path("errorCode").asString() + " " + letter.path("failedMessages").size()
                 + " " + letter.path("retryAttempts").asInt());
         return null;
+    }
+
+    private void refuse(String functionName) {
+        refuse(functionName, null);
+    }
+
+    /** Refuses the Invoke request the delivery sends: the function as named, and the Qualifier when one is set. */
+    private void refuse(String functionName, String qualifier) {
+        ObjectNode request = MAPPER.createObjectNode().put("FunctionName", functionName);
+        if (qualifier != null) {
+            request.put("Qualifier", qualifier);
+        }
+        when(role.mayCall(any(), eq("lambda:Invoke"), eq(request))).thenReturn(false);
+    }
+
+    private void assertAccessDenied(SubscriberV2 subscriber, String targetArn) {
+        EventBridgeV2DeliveryFixture.assertAccessDenied(json(sent.get(0).body()), subscriber, targetArn);
     }
 
     private void awaitSent(int count) {

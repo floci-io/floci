@@ -211,7 +211,15 @@ body with `EmptyValue`, and a topic with `InvalidParameter`.
   `UpdateSubscriber` answer `InvalidInputException`. A FIFO queue is accepted, and so is a queue that does not exist.
 - A `STOPPED` subscriber receives nothing. `StartingPosition` `POINT_IN_TIME` is stored but delivers
   from the latest event, since events are not retained.
-- The `RoleArn` is checked for shape only; delivery does not assume it.
+- With IAM enforcement on, each delivery and each dead-letter send is made as the `RoleArn` role. The role must
+  trust `events.amazonaws.com`, and `aws:SourceArn` is the subscriber's ARN. A delivery is checked as the same
+  `SendMessageBatch`, `PublishBatch` or `Invoke` request made directly, the target's tags included, and a
+  dead-letter send as a `SendMessage`, so a `Qualifier` given apart from the function's ARN is checked on the
+  function, as a direct `Invoke`'s is. The role's policies and the target's resource policy decide together, so a
+  resource policy that allows only `events.amazonaws.com` does not let the role in. A refused delivery fails with
+  `ACCESS_DENIED` and is retried. When the role is refused, a missing queue is still `RESOURCE_NOT_FOUND`, but a
+  missing topic or function is `ACCESS_DENIED`. When the role is allowed, a missing target is `RESOURCE_NOT_FOUND`
+  as above. A refused dead-letter send is dropped at once, where AWS retries it for a few minutes.
 
 ### Updating a subscriber
 

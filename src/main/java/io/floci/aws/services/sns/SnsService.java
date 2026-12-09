@@ -1829,11 +1829,15 @@ public class SnsService implements Resettable, ResourceProvider {
     public record BatchPublishResult(List<String[]> successful, List<String[]> failed) {
     }
 
-    public BatchPublishResult publishBatch(String topicArn, List<Map<String, Object>> entries, String region) {
+    public void checkBatchMembers(List<Map<String, Object>> entries) {
         SnsPublishChecks.requireBatchMembers(entries);
         for (Map<String, Object> entry : entries) {
             SnsPublishChecks.rejectSurrogates(SnsPublishChecks.attributesOf(entry));
         }
+    }
+
+    public BatchPublishResult publishBatch(String topicArn, List<Map<String, Object>> entries, String region) {
+        checkBatchMembers(entries);
         Topic topic = findTopic(topicArn, region)
                 .orElseThrow(() -> new AwsException("NotFound", "Topic does not exist.", 404));
         return asTopicOwner(topicArn, () -> publishBatchToTopic(topic, topicArn, entries, region));

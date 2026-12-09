@@ -50,6 +50,7 @@ import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ConcurrentMap;
 import java.util.function.BiFunction;
+import java.util.function.BinaryOperator;
 import java.util.function.Consumer;
 import java.util.function.Function;
 import java.util.function.Supplier;
@@ -1266,9 +1267,13 @@ public class EventBridgeV2Service implements Resettable {
             throw invalidInput("InvokeConfiguration.TargetArn: TargetArn resource must be of the form "
                     + "function:{name}[:{qualifier}]");
         }
-        if (type == TargetType.TOPIC && (target.resource().indexOf(':') >= 0 || target.resource().indexOf('/') >= 0)) {
-            throw invalidInput("InvokeConfiguration.TargetArn: TargetArn resource must be of the form {topicName}");
+        if (type != TargetType.FUNCTION
+                && (target.resource().indexOf(':') >= 0 || target.resource().indexOf('/') >= 0)) {
+            throw invalidInput("InvokeConfiguration.TargetArn: TargetArn resource must be of the form {"
+                    + (type == TargetType.TOPIC ? "topicName" : "queueName") + "}");
         }
+        requireCallerPartition(target.partition(), region,
+                (given, partition) -> "InvokeConfiguration.TargetArn: TargetArn must be in partition " + partition);
         if (!region.equals(target.region())) {
             throw invalidInput("InvokeConfiguration.TargetArn: TargetArn must be in region " + region);
         }
@@ -1425,6 +1430,17 @@ public class EventBridgeV2Service implements Resettable {
         }
     }
 
+    /**
+     * Refuses an ARN whose partition, {@code arnPartition}, is not the partition of the caller's {@code region}, with
+     * the message {@code message} words from the ARN's partition and the caller's.
+     */
+    private void requireCallerPartition(String arnPartition, String region, BinaryOperator<String> message) {
+        String partition = regionResolver.partitionForRegion(region);
+        if (!partition.equals(arnPartition)) {
+            throw invalidInput(message.apply(arnPartition, partition));
+        }
+    }
+
     private JsonNode onFailureConfiguration(JsonNode request, String region) {
         JsonNode configuration = optionalStructure(request, "OnFailureConfiguration");
         if (configuration != null) {
@@ -1434,6 +1450,9 @@ public class EventBridgeV2Service implements Resettable {
                         "onFailureConfiguration.arn", arn, ServiceEventsConfigurations.QUEUE_ARN_PATTERN));
             }
             if (arn != null) {
+                requireCallerPartition(AwsArnUtils.parse(arn).partition(), region,
+                        (given, partition) -> "OnFailureConfiguration.Arn partition '" + given
+                                + "' must match the caller's partition '" + partition + "'");
                 ServiceEventsConfigurations.checkQueueScope(arn, region, regionResolver.getAccountId());
             }
         }

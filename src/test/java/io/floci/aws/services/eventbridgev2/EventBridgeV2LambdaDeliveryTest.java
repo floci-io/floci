@@ -68,6 +68,7 @@ class EventBridgeV2LambdaDeliveryTest {
     private LambdaService lambdaService;
     private SqsService sqsService;
     private EventBridgeV2Delivery delivery;
+    private final EventBridgeV2DeliveryRole role = EventBridgeV2DeliveryFixture.allowingRole();
     private EventBridgeV2Service service;
     private String bus;
 
@@ -75,18 +76,11 @@ class EventBridgeV2LambdaDeliveryTest {
     void setUp() {
         lambdaService = mock(LambdaService.class);
         sqsService = mock(SqsService.class);
-        EmulatorConfig config = mock(EmulatorConfig.class);
-        when(config.baseUrl()).thenReturn("http://floci.test:4566");
+        EmulatorConfig config = EventBridgeV2DeliveryFixture.config();
         Clock clock = Clock.fixed(Instant.parse("2026-11-29T12:00:00Z"), ZoneOffset.UTC);
         delivery = new EventBridgeV2Delivery(sqsService, mock(SnsService.class), lambdaService, config, clock,
-                new JsonataEvaluator(MAPPER), (duration, scope) -> false);
-        RegionResolver regionResolver = new RegionResolver(REGION, ACCOUNT);
-        EventBridgeV2EventSources eventSources = new EventBridgeV2EventSources(
-                AccountAwareStorageBackend.inMemory(ACCOUNT), mock(SecretsManagerService.class), regionResolver, clock,
-                "http://floci.test:4566", mock(TlsCertificateManager.class), mock(EventBridgeService.class),
-                mock(KmsService.class));
-        service = new EventBridgeV2Service(AccountAwareStorageBackend.inMemory(ACCOUNT),
-                AccountAwareStorageBackend.inMemory(ACCOUNT), regionResolver, delivery, eventSources, clock, true);
+                new JsonataEvaluator(MAPPER), role, (duration, scope) -> false);
+        service = EventBridgeV2DeliveryFixture.service(delivery, clock);
         bus = service.createEventBus(json("{\"Name\":\"orders\"}"), REGION).getArn();
         when(lambdaService.invoke(any(), any(), any(), any(), any(), any(), any()))
                 .thenReturn(new InvokeResult(200, null, new byte[0], null, "request"));
@@ -143,6 +137,17 @@ class EventBridgeV2LambdaDeliveryTest {
                     + "form {topicName}",
             "arn:aws:sns:eu-west-1:000000000000:t|InvokeConfiguration.TargetArn: TargetArn must be in region "
                     + "us-east-1",
+            "arn:aws:sqs:us-east-1:000000000000:a/b|InvokeConfiguration.TargetArn: TargetArn resource must be of the "
+                    + "form {queueName}",
+            "arn:aws:sqs:us-east-1:000000000000:123456789012/q|InvokeConfiguration.TargetArn: TargetArn resource must "
+                    + "be of the form {queueName}",
+            "arn:aws:sqs:us-east-1:000000000000:a:b|InvokeConfiguration.TargetArn: TargetArn resource must be of the "
+                    + "form {queueName}",
+            "arn:aws-cn:sqs:us-east-1:000000000000:q|InvokeConfiguration.TargetArn: TargetArn must be in partition aws",
+            "arn:aws-us-gov:sns:us-east-1:000000000000:t|InvokeConfiguration.TargetArn: TargetArn must be in "
+                    + "partition aws",
+            "arn:aws-iso:lambda:us-east-1:000000000000:function:f|InvokeConfiguration.TargetArn: TargetArn must be in "
+                    + "partition aws",
     })
     void createSubscriber_refusedTarget_awsMessage(String target, String message) {
         AwsException e = assertThrows(AwsException.class,
@@ -158,6 +163,24 @@ class EventBridgeV2LambdaDeliveryTest {
                 "arn:aws:lambda:eu-west-1:123456789012:function", "");
         assertMessage("InvokeConfiguration.TargetArn: TargetArn must be in region us-east-1",
                 "arn:aws:lambda:eu-west-1:123456789012:function:f", "");
+    }
+
+    @Test
+    void createSubscriber_theResourceFormComesBeforeThePartitionAndThePartitionBeforeTheRegionAndTheAccount() {
+        assertMessage("InvokeConfiguration.TargetArn: TargetArn resource must be of the form {queueName}",
+                "arn:aws-cn:sqs:eu-west-1:123456789012:a/b", "");
+        assertMessage("InvokeConfiguration.TargetArn: TargetArn must be in partition aws",
+                "arn:aws-cn:sqs:eu-west-1:123456789012:q", ",\"SnsParameters\":{}");
+    }
+
+    @Test
+    void createSubscriber_deadLetterQueueOfAnotherPartition_refusedBeforeItsRegionAndAfterTheTarget() {
+        assertDeadLetterRefused("OnFailureConfiguration.Arn partition 'aws-cn' must match the caller's partition "
+                + "'aws'", "arn:aws-cn:sqs:eu-west-1:123456789012:dead");
+        AwsException e = assertThrows(AwsException.class, () -> service.createSubscriber(json(request("s",
+                invoke("arn:aws-cn:sqs:us-east-1:000000000000:q", ""), "arn:aws-cn:sqs:us-east-1:000000000000:dead")),
+                REGION));
+        assertEquals("InvokeConfiguration.TargetArn: TargetArn must be in partition aws", e.getMessage());
     }
 
     @Test
