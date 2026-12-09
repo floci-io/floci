@@ -34,18 +34,20 @@ class Ec2DescribeVolumesFilterNameIntegrationTest {
     }
 
     /**
-     * The attachment and operator filters are documented for DescribeVolumes although this emulator
-     * does not evaluate them, so they have to stay accepted rather than being told they are invalid.
+     * Documented filter names the volume matcher falls through to {@code default -> true}, i.e. it
+     * accepts them but does not narrow anything. They must stay accepted; rejecting them would be
+     * stricter than the emulator's own matching. {@code attachment.device} is deliberately not in
+     * this list: the matcher does evaluate it against each attachment.
      */
     @Test
     void documentedNamesTheEmulatorDoesNotEvaluateAreStillAccepted() {
         try (Ec2Client client = AwsTestClients.create(Ec2Client.builder(), "test", "test", Region.US_EAST_1)) {
-            Filter device = Filter.builder().name("attachment.device").values("/dev/sda1").build();
+            Filter attachTime = Filter.builder().name("attachment.attach-time").values("2024-01-01T00:00:00Z").build();
             Filter managed = Filter.builder().name("operator.managed").values("false").build();
             Filter zoneId = Filter.builder().name("availability-zone-id").values("use1-az1").build();
 
             DescribeVolumesResponse response = client.describeVolumes(
-                    request -> request.filters(device, managed, zoneId));
+                    request -> request.filters(attachTime, managed, zoneId));
 
             assertEquals(200, response.sdkHttpResponse().statusCode());
         }
