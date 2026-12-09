@@ -1580,6 +1580,18 @@ class RequestResourcesTest {
                 "us-east-1", "000000000000", stored));
     }
 
+    /** A service setting is {@code servicesetting/<path>} whether the request gives its id or its ARN. */
+    @Test
+    void aServiceSettingIdAndItsArnNameTheSameResource() {
+        String setting = "arn:aws:ssm:us-east-1:000000000000:servicesetting/ssm/parameter-store/high-throughput-enabled";
+        for (String id : List.of("/ssm/parameter-store/high-throughput-enabled", setting)) {
+            String body = "{\"SettingId\":\"" + id + "\"}";
+            assertEquals(List.of(setting), of("ssm:GetServiceSetting", json(body)), id);
+            assertEquals(List.of(setting), of("ssm:UpdateServiceSetting", json(body)), id);
+            assertEquals(List.of(setting), of("ssm:ResetServiceSetting", json(body)), id);
+        }
+    }
+
     /** A list taking a name or an ARN for each value names each value's resource, whichever it gives. */
     @Test
     void aListMixingNamesAndArnsNamesEachValuesResource() {
