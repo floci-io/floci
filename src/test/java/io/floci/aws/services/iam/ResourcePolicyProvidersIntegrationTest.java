@@ -1,16 +1,24 @@
 package io.floci.aws.services.iam;
 
+import io.floci.aws.core.common.ServicePrincipals;
+import io.floci.aws.testing.AwsTestClients;
+import io.floci.aws.testing.EnforcementFixtures;
 import io.floci.aws.testing.IamEnforcementProfile;
 import io.floci.aws.testing.OrganizationsRequests;
+import io.floci.aws.testing.PartitionCleanup;
 import io.floci.aws.testing.RestAssuredJsonUtils;
 import io.quarkus.test.junit.QuarkusTest;
 import io.quarkus.test.junit.TestProfile;
+import io.restassured.RestAssured;
 import io.restassured.response.ValidatableResponse;
 import io.restassured.specification.RequestSpecification;
 import jakarta.enterprise.inject.Instance;
 import jakarta.inject.Inject;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.extension.RegisterExtension;
+import software.amazon.awssdk.regions.Region;
+import software.amazon.awssdk.services.kinesis.KinesisClient;
 import tools.jackson.databind.ObjectMapper;
 
 import java.net.URLEncoder;
@@ -42,6 +50,9 @@ class ResourcePolicyProvidersIntegrationTest {
     /** The management account of an organization of this class's own. */
     private static final String ORGANIZATION_OWNER = "731000000173";
     private static final String REGION = "us-east-1";
+
+    @RegisterExtension
+    final PartitionCleanup cleanup = new PartitionCleanup();
 
     @Inject
     Instance<ResourcePolicyProvider> providers;
@@ -135,14 +146,31 @@ class ResourcePolicyProvidersIntegrationTest {
 
     @Test
     void cloudWatchLogsSuppliesADestinationsPolicy() {
+        KinesisClient kinesis = AwsTestClients.create(KinesisClient.builder(), OWNER, Region.of(REGION));
+        cleanup.register(kinesis::close);
+        String stream = name("logs-stream");
+        kinesis.createStream(b -> b.streamName(stream).shardCount(1));
+        cleanup.register(() -> kinesis.deleteStream(b -> b.streamName(stream)));
+        String streamArn = kinesis.describeStreamSummary(b -> b.streamName(stream))
+                .streamDescriptionSummary().streamARN();
+        String roleArn = createLogsDeliveryRole(streamArn);
+
         String destination = name("destination");
         String arn = json("logs", "Logs_20140328.PutDestination", "1.1", Map.of("destinationName", destination,
-                "targetArn", "arn:aws:kinesis:" + REGION + ":" + OWNER + ":stream/logs",
-                "roleArn", "arn:aws:iam::" + OWNER + ":role/logs")).extract().path("destination.arn");
+                "targetArn", streamArn, "roleArn", roleArn)).extract().path("destination.arn");
         String sid = sid();
         json("logs", "Logs_20140328.PutDestinationPolicy", "1.1", Map.of("destinationName", destination,
                 "accessPolicy", policy(sid, "logs:PutSubscriptionFilter", arn)));
         assertSupplied(arn, sid);
+    }
+
+    private String createLogsDeliveryRole(String streamArn) {
+        String trust = objectMapper.writeValueAsString(Map.of("Version", "2012-10-17", "Statement", List.of(Map.of(
+                "Effect", "Allow", "Principal", Map.of("Service", ServicePrincipals.of("logs")),
+                "Action", "sts:AssumeRole"))));
+        String delivery = objectMapper.writeValueAsString(Map.of("Version", "2012-10-17", "Statement", List.of(Map.of(
+                "Effect", "Allow", "Action", "kinesis:PutRecord", "Resource", streamArn))));
+        return EnforcementFixtures.createRole(cleanup, RestAssured.port, OWNER, "/", name("logs-role"), trust, delivery);
     }
 
     @Test
