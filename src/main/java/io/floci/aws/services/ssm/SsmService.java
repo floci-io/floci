@@ -62,7 +62,8 @@ public class SsmService implements ResourceProvider, StoredResourceArns {
 
     private static final Logger LOG = Logger.getLogger(SsmService.class);
 
-    private static final String PUBLIC_PARAMETER_PREFIX = "/aws/service/";
+    private static final String PUBLIC_PARAMETER_PATH = "/aws/service";
+    private static final String PUBLIC_PARAMETER_PREFIX = PUBLIC_PARAMETER_PATH + "/";
     private static final String DOCUMENT_PREFIX = "document/";
     private static final String PARAMETER_PREFIX = "parameter/";
     private static final String ASSOCIATION_PREFIX = "association/";
@@ -1540,6 +1541,10 @@ public class SsmService implements ResourceProvider, StoredResourceArns {
         if (AwsArnUtils.looksLikeArn(name)) {
             return false;
         }
+        return hasStoredParameterByName(name, region);
+    }
+
+    private boolean hasStoredParameterByName(String name, String region) {
         if (parameterStore.get(regionKey(region, name)).isPresent()) {
             return true;
         }
@@ -1600,12 +1605,22 @@ public class SsmService implements ResourceProvider, StoredResourceArns {
             try {
                 AwsArnUtils.Arn arn = AwsArnUtils.parse(nameOrArn);
                 if ("ssm".equals(arn.service()) && arn.resource().startsWith("parameter")) {
-                    if (parameterRead && (!arn.resource().startsWith("parameter/")
-                            || arn.resource().startsWith("parameter" + SECRET_REFERENCE_PREFIX)
-                            || !arn.accountId().equals(regionResolver.getAccountId())
-                            || !arn.region().equals(region)
-                            || !arn.partition().equals(regionResolver.partitionForRegion(region)))) {
-                        return nameOrArn;
+                    if (parameterRead) {
+                        if (!arn.resource().startsWith("parameter/")
+                                || arn.resource().startsWith("parameter" + SECRET_REFERENCE_PREFIX)
+                                || !arn.region().equals(region)
+                                || !arn.partition().equals(regionResolver.partitionForRegion(region))) {
+                            return nameOrArn;
+                        }
+                        String candidate = arn.resource().substring("parameter".length());
+                        boolean publicParameter = candidate.startsWith(PUBLIC_PARAMETER_PREFIX)
+                                && !hasStoredParameterByName(candidate, region);
+                        boolean expectedAccount = publicParameter
+                                ? arn.accountId().isEmpty()
+                                : arn.accountId().equals(regionResolver.getAccountId());
+                        if (!expectedAccount) {
+                            return nameOrArn;
+                        }
                     }
                     String name = arn.resource().substring("parameter".length());
                     int separator = name.lastIndexOf(':');
@@ -2299,10 +2314,25 @@ public class SsmService implements ResourceProvider, StoredResourceArns {
                         regionKey(parsed.region(), parsed.resource().substring(DOCUMENT_PREFIX.length()))).isPresent();
     }
 
+    private static boolean isPublicParameterPath(String path) {
+        return path != null && (path.equals(PUBLIC_PARAMETER_PATH) || path.startsWith(PUBLIC_PARAMETER_PREFIX));
+    }
+
+    private boolean hasPublicParametersUnderPath(String path, String region) {
+        if (imageCatalog == null || !isPublicParameterPath(path)) {
+            return false;
+        }
+        String normalizedPath = path.endsWith("/") ? path : path + "/";
+        return imageCatalog.publicParameterNames().stream()
+                .anyMatch(candidate -> candidate.startsWith(normalizedPath)
+                        && publicParameter(candidate, region).isPresent());
+    }
+
     /**
      * The {@code parameter/<name>} ARN a legacy {@code parameter<name>} ARN of the caller's partition, Region and
-     * account names, which the tagging operations act on as {@link #parameterTagName} reads it, or the ARN of an
-     * AWS-owned Session document. Other resource identifiers use their regular ARN template.
+     * account names, which the tagging operations act on as {@link #parameterTagName} reads it, the account-less ARN
+     * of a public image-catalog parameter or path under {@code /aws/service} that no stored parameter takes, or the ARN
+     * of an AWS-owned Session document. Other resource identifiers use their regular ARN template.
      */
     @Override
     public Optional<String> find(String type, List<String> names, String region) {
@@ -2318,7 +2348,21 @@ public class SsmService implements ResourceProvider, StoredResourceArns {
         }
         String arn = withLegacyParameterSlash(name, regionResolver.partitionForRegion(region), region,
                 regionResolver.getAccountId());
-        return arn == null || arn.equals(name) ? Optional.empty() : Optional.of(arn);
+        if (arn != null && !arn.equals(name)) {
+            return Optional.of(arn);
+        }
+        String fullName = "/" + name;
+        if (isPublicParameterPath(fullName) && !hasStoredParameterByName(fullName, region)) {
+            Optional<Parameter> catalogParameter = publicParameter(fullName, region);
+            if (catalogParameter.isPresent()) {
+                return Optional.of(catalogParameter.get().getArn());
+            }
+            if (!hasStoredParametersUnderPath(fullName, region)
+                    && hasPublicParametersUnderPath(fullName, region)) {
+                return Optional.of(AwsArnUtils.Arn.of("ssm", region, "", parameterResource(fullName)).toString());
+            }
+        }
+        return Optional.empty();
     }
 
     @Override
