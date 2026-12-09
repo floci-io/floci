@@ -309,8 +309,16 @@ public class SqsCfnProvisioner implements CfnResourceProvisioner {
                     "AWS::SQS::QueuePolicy requires a PolicyDocument.", 400);
         }
         List<String> priorQueues = ctx.isUpdate() ? readQueueUrls(r) : List.of();
+        List<String> applied = new ArrayList<>();
         for (String queueUrl : queues) {
             sqsService.setQueueAttributes(queueUrl, Map.of("Policy", policy), ctx.region());
+            // Record each completed create write before the next one can fail, so a stack rollback
+            // clears every policy this resource already applied. An update keeps its prior list
+            // for rollbackUpdate and the dropped-queue cleanup below.
+            if (!ctx.isUpdate()) {
+                applied.add(queueUrl);
+                r.getAttributes().put(POLICY_QUEUES_ATTR, writeQueueUrls(applied));
+            }
         }
         Set<String> currentQueues = new HashSet<>(queues);
         for (String priorQueue : priorQueues) {

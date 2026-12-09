@@ -456,6 +456,25 @@ class SqsCfnProvisionerTest {
     }
 
     @Test
+    void failedQueuePolicyCreateClearsOnlyTheQueueItUpdated() {
+        String queueA = "http://localhost:4566/000000000000/queue-a";
+        String queueB = "http://localhost:4566/000000000000/queue-b";
+        StackResource r = resource("AWS::SQS::QueuePolicy", "MyPolicy");
+        String policy = "{\"Version\":\"2012-10-17\"}";
+        doThrow(new AwsException("InternalFailure", "injected failure", 500))
+                .when(sqs).setQueueAttributes(queueB, Map.of("Policy", policy), "us-east-1");
+
+        assertThrows(AwsException.class,
+                () -> provisioner.provision(r, queuePolicyProps(List.of(queueA, queueB), "2012-10-17"), ctx()));
+
+        // The stack rollback calls delete on the partially created resource.
+        provisioner.delete(r, "us-east-1");
+
+        verify(sqs).setQueueAttributes(queueA, Map.of("Policy", ""), "us-east-1");
+        verify(sqs, never()).setQueueAttributes(queueB, Map.of("Policy", ""), "us-east-1");
+    }
+
+    @Test
     void queuePolicyRequiresQueuesAndPolicyDocument() {
         StackResource r = resource("AWS::SQS::QueuePolicy", "MyPolicy");
         ObjectNode noQueues = mapper.createObjectNode();
