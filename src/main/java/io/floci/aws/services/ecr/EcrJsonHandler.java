@@ -352,7 +352,7 @@ public class EcrJsonHandler {
         Integer maxResults = parseImageMaxResults(request);
         String nextToken = parseImageNextToken(request);
         PaginatedResult<ImageIdentifier> page = service.listImages(repo, registryId, region,
-                maxResults, nextToken, tagStatus(request));
+                maxResults, nextToken, tagStatus(request), imageStatus(request));
 
         ObjectNode response = objectMapper.createObjectNode();
         ArrayNode arr = objectMapper.createArrayNode();
@@ -378,6 +378,10 @@ public class EcrJsonHandler {
         return JsonNodes.asText(request.path("filter").path("tagStatus"), null);
     }
 
+    private static String imageStatus(JsonNode request) {
+        return JsonNodes.asText(request.path("filter").path("imageStatus"), null);
+    }
+
     private Response handleDescribeImages(JsonNode request, String region) {
         String repo = JsonNodes.asText(request.path("repositoryName"), null);
         String registryId = JsonNodes.asText(request.path("registryId"), null);
@@ -386,7 +390,7 @@ public class EcrJsonHandler {
         String nextToken = parseImageNextToken(request);
 
         EcrService.DescribeImagesResult result = service.describeImages(repo, requested, registryId, region,
-                tagStatus(request), maxResults, nextToken);
+                tagStatus(request), imageStatus(request), maxResults, nextToken);
 
         ObjectNode response = objectMapper.createObjectNode();
         ArrayNode details = objectMapper.createArrayNode();
@@ -868,6 +872,9 @@ public class EcrJsonHandler {
         for (String t : d.getImageTags()) tags.add(t);
         n.set("imageTags", tags);
         n.put("imageSizeInBytes", d.getImageSizeInBytes());
+        // An image here always sits in standard storage: no lifecycle path archives one, so the status the
+        // model reports for every described image is the one AWS reserves for images that can be pulled.
+        n.put("imageStatus", "ACTIVE");
         if (d.getImagePushedAt() != null) {
             n.put("imagePushedAt", d.getImagePushedAt().getEpochSecond());
         }

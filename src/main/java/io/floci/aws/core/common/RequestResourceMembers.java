@@ -12,6 +12,7 @@ import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
 import java.util.regex.Matcher;
@@ -203,6 +204,19 @@ final class RequestResourceMembers {
         String variable(String arn) {
             String resource = format.split(":", 6)[5];
             return AwsArnUtils.parse(arn).resource().substring(resource.indexOf("${"));
+        }
+
+        /**
+         * The value an ARN of the format gives the one variable its resource holds ({@code DocumentName} in
+         * {@code document/${DocumentName}}); null for a format holding several, or an ARN not of the format.
+         */
+        String onlyVariable(String arn) {
+            Matcher each = VARIABLE.matcher(format.split(":", 6)[5]);
+            List<String> names = new ArrayList<>();
+            while (each.find()) {
+                names.add(each.group(1));
+            }
+            return names.size() == 1 ? variable(arn, names.getFirst()) : null;
         }
 
         /**
@@ -585,6 +599,28 @@ final class RequestResourceMembers {
     }
 
     private RequestResourceMembers() {
+    }
+
+    /**
+     * The name an ARN of a resource AWS owns gives it: an ARN with no account, as AWS's own SSM documents have
+     * ({@code arn:aws:ssm:us-east-1::document/AWS-RunShellScript} names {@code AWS-RunShellScript}), read by the one
+     * format of its service whose resource holds a single variable the ARN fits; empty for any other value.
+     */
+    static Optional<String> awsOwnedName(String value) {
+        if (!AwsArnUtils.isArn(value)) {
+            return Optional.empty();
+        }
+        AwsArnUtils.Arn arn = AwsArnUtils.parse(value);
+        if (!arn.accountId().isEmpty()) {
+            return Optional.empty();
+        }
+        List<String> names = table().formats().getOrDefault(arn.service(), Map.of()).values().stream()
+                .filter(format -> format.format().split(":", 6)[2].equals(arn.service()))
+                .map(format -> format.onlyVariable(value))
+                .filter(Objects::nonNull)
+                .distinct()
+                .toList();
+        return names.size() == 1 ? Optional.of(names.getFirst()) : Optional.empty();
     }
 
     static Table table() {

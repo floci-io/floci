@@ -798,31 +798,65 @@ public class EcrService implements ResourceProvider, Resettable {
 
     public PaginatedResult<ImageIdentifier> listImages(String repositoryName, String registryId, String region,
                                                        Integer maxResults, String nextToken, String tagStatus) {
+        return listImages(repositoryName, registryId, region, maxResults, nextToken, tagStatus, null);
+    }
+
+    public PaginatedResult<ImageIdentifier> listImages(String repositoryName, String registryId, String region,
+                                                       Integer maxResults, String nextToken, String tagStatus,
+                                                       String imageStatus) {
         String status = normalizeTagStatus(tagStatus);
         Repository repo = requireRepo(repositoryName, registryId, region);
+        String namespace = imageNamespace("ListImages", repo, region, status, imageStatus);
+        requireResumableToken(nextToken, namespace);
+        if (selectsNoImage(imageStatus)) {
+            return new PaginatedResult<>(List.of(), null);
+        }
         requireRegistry();
         String internal = resolveRegistryRepoName(repo.getRegistryId(), region, repositoryName);
-        PaginatedResult<String> page = pageImageReferences(
-                "ListImages", repo, region, internal, status, maxResults, nextToken);
+        PaginatedResult<String> page = pageImageReferences(namespace, repo, region, internal, status,
+                maxResults, nextToken);
         return callRegistry(() -> new PaginatedResult<>(
                 imageIdentifiers(registryManager.httpClient(), internal, page.items()), page.nextToken()),
                 EcrService::registryUnavailable);
     }
 
-    private PaginatedResult<String> pageImageReferences(String action, Repository repo, String region,
-                                                        String internal, String status,
-                                                        Integer maxResults, String nextToken) {
-        String namespace = action + ":" + region + ":" + repo.getRegistryId() + ":" + repo.getRepositoryName()
-                + ":" + status;
-        if (nextToken != null && (nextToken.isEmpty() || !Pagination.tokenStartsWith(nextToken, namespace + ":"))) {
-            throw invalidNextToken();
-        }
+    private PaginatedResult<String> pageImageReferences(String namespace, Repository repo, String region,
+                                                        String internal, String status, Integer maxResults,
+                                                        String nextToken) {
         int limit = maxResults != null ? maxResults : 100;
         return callRegistry(() -> Pagination.paginate(
                 imageReferences(registryManager.httpClient(), repo.getRegistryId(), region,
                         repo.getRepositoryName(), internal, status),
                 Function.identity(), limit, nextToken, namespace, token -> invalidNextToken()),
                 EcrService::registryUnavailable);
+    }
+
+    /** The page-token namespace of one filtered image listing: the action, the scope, and both filters. */
+    private static String imageNamespace(String action, Repository repo, String region, String status,
+                                         String imageStatus) {
+        return action + ":" + region + ":" + repo.getRegistryId() + ":" + repo.getRepositoryName() + ":" + status
+                + ":" + imageScope(imageStatus);
+    }
+
+    /** A token names a position in one listing, so a token from another listing is refused before any read. */
+    private static void requireResumableToken(String nextToken, String namespace) {
+        if (nextToken != null && (nextToken.isEmpty() || !Pagination.tokenStartsWith(nextToken, namespace + ":"))) {
+            throw invalidNextToken();
+        }
+    }
+
+    /**
+     * How a page token sees the {@code imageStatus} filter. Nothing here is ever archived, so the statuses
+     * that name standard storage walk the same listing and share one scope; the archived ones walk nothing.
+     */
+    private static String imageScope(String imageStatus) {
+        return imageStatus == null || imageStatus.isEmpty()
+                || imageStatus.equals("ACTIVE") || imageStatus.equals("ANY") ? "ACTIVE" : imageStatus;
+    }
+
+    /** An image stays in standard storage here, so no archived or activating image exists to list. */
+    private static boolean selectsNoImage(String imageStatus) {
+        return "ARCHIVED".equals(imageStatus) || "ACTIVATING".equals(imageStatus);
     }
 
     private static AwsException invalidNextToken() {
@@ -901,6 +935,17 @@ public class EcrService implements ResourceProvider, Resettable {
                                                 String tagStatus,
                                                 Integer maxResults,
                                                 String nextToken) {
+        return describeImages(repositoryName, requested, registryId, region, tagStatus, null, maxResults, nextToken);
+    }
+
+    public DescribeImagesResult describeImages(String repositoryName,
+                                                List<ImageIdentifier> requested,
+                                                String registryId,
+                                                String region,
+                                                String tagStatus,
+                                                String imageStatus,
+                                                Integer maxResults,
+                                                String nextToken) {
         boolean explicitRequest = requested != null && !requested.isEmpty();
         if (explicitRequest && (maxResults != null || nextToken != null)) {
             throw new AwsException("InvalidParameterException",
@@ -908,6 +953,13 @@ public class EcrService implements ResourceProvider, Resettable {
         }
         String status = normalizeTagStatus(tagStatus);
         Repository repo = requireRepo(repositoryName, registryId, region);
+        String namespace = imageNamespace("DescribeImages", repo, region, status, imageStatus);
+        if (!explicitRequest) {
+            requireResumableToken(nextToken, namespace);
+            if (selectsNoImage(imageStatus)) {
+                return new DescribeImagesResult(List.of(), List.of(), null);
+            }
+        }
         requireRegistry();
         String internal = resolveRegistryRepoName(repo.getRegistryId(), region, repositoryName);
         RegistryHttpClient http = registryManager.httpClient();
@@ -915,8 +967,8 @@ public class EcrService implements ResourceProvider, Resettable {
         List<String> refs = new ArrayList<>();
         String responseNextToken = null;
         if (!explicitRequest) {
-            PaginatedResult<String> page = pageImageReferences(
-                    "DescribeImages", repo, region, internal, status, maxResults, nextToken);
+            PaginatedResult<String> page = pageImageReferences(namespace, repo, region, internal, status,
+                    maxResults, nextToken);
             refs.addAll(page.items());
             responseNextToken = page.nextToken();
         } else {

@@ -467,6 +467,72 @@ def test_a_member_naming_a_runbook_passes_the_role_its_assume_role_gives(correct
                                                                  "parameters": "Parameters"}}]
 
 
+RUNBOOK_ROLE = {"member": "DocumentName", "passedTo": "svc",
+                "runbook": {"version": "DocumentVersion", "parameters": "Parameters"}}
+
+
+def owned(*runbooks: tuple[str, str]) -> dict:
+    """A role source's runbooks AWS owns, each by its name and role parameter."""
+    return {"ownedRunbooks": {"runbooks": [{"runbook": name, "page": "p", "parameter": parameter, "sentence": "s"}
+                                           for name, parameter in runbooks]}}
+
+
+def variables(*given: tuple[str, str]) -> dict:
+    """A role source's system variables a runbook names the account and the partition by, each by what it stands for
+    and its name."""
+    return {"runbookVariables": {"page": "p", "variables": [{"variable": variable, "value": value, "sentence": "s"}
+                                                            for value, variable in given]}}
+
+
+def test_the_runbook_variables_are_given_where_an_operation_reads_a_runbook(corrections, tmp_path):
+    role_document(corrections, tmp_path, variables(("partition", "global:AWS_PARTITION"),
+                                                   ("account", "global:ACCOUNT_ID")))
+    reading = {"svc:StartThing": {"passedTo": ["svc"], "roles": [RUNBOOK_ROLE]}}
+    assert r.runbook_variables(reading) == {"account": "global:ACCOUNT_ID", "partition": "global:AWS_PARTITION"}
+    assert r.runbook_variables({"svc:CreateThing": {"passedTo": ["svc"], "roles": [{"member": "RoleArn"}]}}) == {}
+    role_document(corrections, tmp_path, variables(("account", "global:ACCOUNT_ID"), ("account", "global:ACCOUNT")))
+    with pytest.raises(ValueError, match="global:ACCOUNT_ID and global:ACCOUNT as the account"):
+        r.runbook_variables(reading)
+
+
+def test_the_runbooks_aws_owns_are_given_where_an_operation_reads_a_runbook(corrections, tmp_path):
+    role_document(corrections, tmp_path, owned(("AWS-RestartThing", "AutomationAssumeRole"),
+                                               ("AWS-ExportThing", "assumeRole")))
+    reading = {"svc:StartThing": {"passedTo": ["svc"], "roles": [RUNBOOK_ROLE]}}
+    assert r.owned_runbooks(reading) == {"AWS-ExportThing": "assumeRole", "AWS-RestartThing": "AutomationAssumeRole"}
+    # Where no operation reads a runbook, none is given.
+    assert r.owned_runbooks({"svc:CreateThing": {"passedTo": ["svc"], "roles": [{"member": "RoleArn"}]}}) == {}
+    # One runbook named with two role parameters is refused.
+    role_document(corrections, tmp_path, owned(("AWS-RestartThing", "AutomationAssumeRole"),
+                                               ("AWS-RestartThing", "assumeRole")))
+    with pytest.raises(ValueError, match="AWS-RestartThing's role"):
+        r.owned_runbooks(reading)
+
+
+def test_the_runbooks_aws_owns_render_one_to_a_line_and_derive_from_the_role_sources(corrections, tmp_path):
+    role_document(corrections, tmp_path, owned(("AWS-RestartThing", "AutomationAssumeRole"))
+                  | variables(("account", "global:ACCOUNT_ID")))
+    document = {"_source": {}, "namespaces": {"svc": ["svc"]}, "notCovered": {}, "otherNamespaces": [],
+                "ownedRunbooks": {"AWS-RestartThing": "AutomationAssumeRole"},
+                "runbookVariables": {"account": "global:ACCOUNT_ID"},
+                "operations": {"svc:StartThing": {"passedTo": ["svc"], "roles": [RUNBOOK_ROLE]}}}
+    rendered = r.render(document)
+    assert '\n    "AWS-RestartThing": "AutomationAssumeRole"\n' in rendered
+    assert '\n  "runbookVariables": {"account": "global:ACCOUNT_ID"},\n' in rendered
+    assert json.loads(rendered) == document
+    assert r.validate(document) == []
+    corrections.setattr(r, "entry_for", lambda operation, passed_to, models, passed: document["operations"][operation])
+    corrections.setattr(r, "load_models", lambda data, clients: {})
+    corrections.setattr(r, "signing_siblings", lambda data, clients, operations: set())
+    assert r.derive(document, tmp_path) == []
+    role_document(corrections, tmp_path, owned(("AWS-RestartThing", "assumeRole"))
+                  | variables(("account", "global:ACCOUNT_ID")))
+    assert r.derive(document, tmp_path) == ["ownedRunbooks is not what the vendored role sources give; regenerate it"]
+    role_document(corrections, tmp_path, owned(("AWS-RestartThing", "AutomationAssumeRole")))
+    assert r.derive(document, tmp_path) == [
+        "runbookVariables is not what the vendored role sources give; regenerate it"]
+
+
 def test_a_runbook_s_parameter_values_are_where_its_values_path_walks_to(corrections, tmp_path):
     # A remediation's parameter value is a structure, whose StaticValue.Values gives the strings.
     m = runbook_model(structure(StaticValue="Static"))
@@ -1196,6 +1262,20 @@ def test_a_well_formed_document_validates():
     (lambda d: d["operations"]["svc:A"]["roles"][0].update(when={"Type": ["LAUNCH"]}, heldBy=1), "unknown field"),
     (lambda d: d["operations"]["svc:A"]["roles"][0].update(document={"Role Arn": False}), "unknown field"),
     (lambda d: d["operations"]["svc:A"]["roles"][0].update(document={"RoleArn": "no"}), "unknown field"),
+    # The runbooks AWS owns are sorted runbook names, each with a parameter, beside an operation reading a runbook.
+    (lambda d: d.update(ownedRunbooks={"B-Runbook": "Role", "A-Runbook": "Role"}), "not sorted"),
+    (lambda d: d.update(ownedRunbooks={}), "empty"),
+    (lambda d: d.update(ownedRunbooks={"A Runbook": "Role"}), "no runbook"),
+    (lambda d: d.update(ownedRunbooks={"A-Runbook": "{{ Role }}"}), "no runbook parameter"),
+    (lambda d: d.update(ownedRunbooks={"A-Runbook": "Role"}), "no operation reads a runbook"),
+    # The runbook variables are the account's and the partition's, sorted, beside an operation reading a runbook.
+    (lambda d: d.update(runbookVariables={"partition": "global:AWS_PARTITION", "account": "global:ACCOUNT_ID"}),
+     "not sorted"),
+    (lambda d: d.update(runbookVariables={}), "empty"),
+    (lambda d: d.update(runbookVariables={"region": "global:REGION"}), "no account or partition"),
+    (lambda d: d.update(runbookVariables={"account": "ACCOUNT_ID"}), "no account or partition"),
+    (lambda d: d.update(runbookVariables={"account": "global:ACCOUNT_ID"}),
+     "runbookVariables is given, but no operation reads a runbook"),
     # Only a document is read as YAML, while a member holds one of the values given.
     (lambda d: d["operations"]["svc:A"]["roles"][0].update(documentYamlWhen={"Format": ["YAML"]}), "unknown field"),
     (lambda d: d["operations"]["svc:A"]["roles"][0].update(document={"RoleArn": False}, documentYamlWhen={}),
