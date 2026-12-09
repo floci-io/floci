@@ -220,6 +220,26 @@ class CloudTrailS3CoverageIntegrationTest {
     }
 
     @Test
+    void aQueryParameterNamedAfterTheTargetDoesNotReplaceIt() throws IOException {
+        String suffix = UUID.randomUUID().toString().substring(0, 8);
+        String bucket = "ct-s3-target-" + suffix;
+        given().when().put("/" + bucket).then().statusCode(200);
+        removeBucketAfterTest(bucket);
+        String logs = startTrail(suffix, bucket);
+        given().body("x").when().put("/" + bucket + "/real.txt").then().statusCode(200);
+        given().when().get("/" + bucket + "/real.txt?tagging&bucketName=other&key=hidden&Host=elsewhere")
+                .then().statusCode(200);
+        given().when().get("/" + bucket + "?versioning&bucketName=other&Host=elsewhere").then().statusCode(200);
+
+        List<JsonNode> records = records(logs, bucket);
+        assertThat(names(records), contains("PutObject", "GetObjectTagging", "GetBucketVersioning"));
+        assertThat(records.get(1).path("requestParameters").path("key").asString(), equalTo("real.txt"));
+        for (JsonNode record : records.subList(1, 3)) {
+            assertThat(record.path("requestParameters").path("Host").asString(), not(equalTo("elsewhere")));
+        }
+    }
+
+    @Test
     void annotationReadsAreRecordedAsTheReadTheRequestNames() throws IOException {
         String suffix = UUID.randomUUID().toString().substring(0, 8);
         String bucket = "ct-s3-notes-" + suffix;

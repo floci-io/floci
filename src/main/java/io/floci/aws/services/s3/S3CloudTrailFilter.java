@@ -187,12 +187,17 @@ public class S3CloudTrailFilter implements ContainerRequestFilter, ContainerResp
             }
             parameters.put("Host", bucket == null ? "s3." + AwsRegions.dnsSuffixFor(region)
                     : AwsEndpoints.s3Host(bucket, region));
-            query.forEach(parameters::put);
+            // The bucket and host the request was served for stand, whatever its query or body names.
+            query.forEach((name, value) -> {
+                if (!parameters.has(name)) {
+                    parameters.put(name, value);
+                }
+            });
             parameters.setAll(S3CloudTrailEvents.recordedRequestHeaders(event.name(), request::getHeaderString));
             if (request.getProperty(BODY_PROPERTY) instanceof byte[] body) {
                 ObjectNode read = "policy".equals(event.subresource())
                         ? S3CloudTrailEvents.policyBody(body) : S3CloudTrailEvents.xmlBody(body);
-                if (read != null) {
+                if (read != null && !parameters.has(read.propertyNames().iterator().next())) {
                     parameters.setAll(read);
                 }
             }

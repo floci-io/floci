@@ -1126,7 +1126,12 @@ public class CloudTrailService implements StoredResourceArns, Resettable {
         if (in.bucketName() != null) reqParams.put("bucketName", in.bucketName());
         reqParams.put("Host", s3Host);
         if (in.key() != null) reqParams.put("key", in.key());
-        in.queryParameters().forEach(reqParams::put);
+        // The bucket, host and key the request was served for stand, whatever its query names.
+        in.queryParameters().forEach((name, value) -> {
+            if (!reqParams.has(name)) {
+                reqParams.put(name, value);
+            }
+        });
         if (in.requestHeaders() != null) {
             reqParams.setAll(in.requestHeaders().deepCopy());
         }
