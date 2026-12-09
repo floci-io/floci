@@ -9340,6 +9340,15 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
         return describeSubnets(region, subnetIds, filterList(filters));
     }
 
+    /** Stored subnet metadata for already validated IDs, without default seeding or derived IP availability. */
+    public List<Subnet> subnetMetadata(String region, List<String> subnetIds) {
+        if (subnetIds.isEmpty()) {
+            return List.of();
+        }
+        return subnetIds.stream().map(id -> subnets.get(key(region, id)).orElse(null))
+                .filter(Objects::nonNull).toList();
+    }
+
     List<Subnet> describeSubnets(String region, List<String> subnetIds, List<Map.Entry<String, List<String>>> filters) {
         ensureDefaultResources(region);
         List<Subnet> result = subnets.scan(k -> true).stream()

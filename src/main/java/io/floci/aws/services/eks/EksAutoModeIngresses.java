@@ -1,7 +1,9 @@
 package io.floci.aws.services.eks;
 
 import io.floci.aws.core.common.JsonNodes;
+import io.floci.aws.services.ec2.Ec2Service;
 import io.floci.aws.services.ec2.model.Instance;
+import io.floci.aws.services.ec2.model.Subnet;
 import io.floci.aws.services.eks.model.Cluster;
 import io.floci.aws.services.elbv2.ElbV2Service;
 import io.floci.aws.services.elbv2.model.Action;
@@ -31,8 +33,8 @@ import java.util.Set;
  *
  * <ul>
  *   <li>named {@code k8s-<namespace>-<name>-<hash>}, with the scheme and subnets of the class's
- *   {@code IngressClassParams}, else the {@code alb.ingress.kubernetes.io/scheme} annotation and the cluster's
- *   subnets, and {@code internal} by default;</li>
+ *   {@code IngressClassParams}, else the {@code alb.ingress.kubernetes.io/scheme} annotation and one cluster subnet
+ *   per Availability Zone with the scheme's load balancer role tag, and {@code internal} by default;</li>
  *   <li>an HTTP listener on port 80 whose default answers a fixed 404 ({@code text/plain}), or forwards to the
  *   Ingress's default backend;</li>
  *   <li>a rule per host and path, in order, forwarding to a target group of the backend Service: {@code Prefix /} is
@@ -59,16 +61,20 @@ final class EksAutoModeIngresses {
     static final String SCHEME_ANNOTATION = "alb.ingress.kubernetes.io/scheme";
     static final String TARGET_TYPE_ANNOTATION = "alb.ingress.kubernetes.io/target-type";
     static final String HEALTH_CHECK_PATH_ANNOTATION = "alb.ingress.kubernetes.io/healthcheck-path";
+    private static final String PUBLIC_SUBNET_ROLE = "kubernetes.io/role/elb";
+    private static final String INTERNAL_SUBNET_ROLE = "kubernetes.io/role/internal-elb";
     private static final String PARAMS_GROUP = "eks.amazonaws.com"; // partition-literal: a Kubernetes API group
     private static final String DEFAULT_CLASS_ANNOTATION = "ingressclass.kubernetes.io/is-default-class";
     /** What Ingress names hash besides the Ingress, so a Service of the same name gets another name. */
     static final String KIND = "ingress/";
 
+    private final Ec2Service ec2;
     private final ElbV2Service elb;
     private final EksAutoModeElb resources;
     private final EksAutoModeKubectl kubectl;
 
-    EksAutoModeIngresses(ElbV2Service elb, EksAutoModeElb resources, EksAutoModeKubectl kubectl) {
+    EksAutoModeIngresses(Ec2Service ec2, ElbV2Service elb, EksAutoModeElb resources, EksAutoModeKubectl kubectl) {
+        this.ec2 = ec2;
         this.elb = elb;
         this.resources = resources;
         this.kubectl = kubectl;
@@ -134,13 +140,28 @@ final class EksAutoModeIngresses {
             }
             // One Ingress ELBv2 refuses, for its subnets say, leaves the others served.
             try {
+                List<String> replacement = null;
                 if (lb != null && !ingress.scheme().equals(lb.getScheme())) {
+                    replacement = subnets(cluster, region, ingress);
+                    if (replacement.size() < minimumAlbSubnets(region)) {
+                        LOG.warnv("Ingress {0} of EKS cluster {1} keeps its load balancer: too few eligible subnets "
+                                + "for scheme {2}", ingress.stack(), cluster.getName(), ingress.scheme());
+                        continue;
+                    }
+                    try {
+                        elb.validateAlbSubnets(region, replacement);
+                    } catch (RuntimeException e) {
+                        LOG.warnv("Ingress {0} of EKS cluster {1} keeps its load balancer: replacement subnets "
+                                + "are invalid for scheme {2}: {3}", ingress.stack(), cluster.getName(),
+                                ingress.scheme(), e.getMessage());
+                        continue;
+                    }
                     // A load balancer's scheme can't change, so another scheme takes another load balancer.
                     delete(cluster, region, ingress.stack(), lb);
                     lb = null;
                 }
                 if (lb == null) {
-                    lb = createLoadBalancer(cluster, region, ingress);
+                    lb = createLoadBalancer(cluster, region, ingress, replacement);
                 } else {
                     keepSubnets(cluster, region, ingress, lb);
                 }
@@ -328,8 +349,9 @@ final class EksAutoModeIngresses {
         return List.of(trimmed, trimmed + "/*");
     }
 
-    private LoadBalancer createLoadBalancer(Cluster cluster, String region, AlbIngress ingress) {
-        List<String> subnets = subnets(cluster, ingress);
+    private LoadBalancer createLoadBalancer(Cluster cluster, String region, AlbIngress ingress,
+                                            List<String> replacement) {
+        List<String> subnets = replacement == null ? subnets(cluster, region, ingress) : replacement;
         LoadBalancer lb = elb.createLoadBalancer(region, EksAutoModeElb.resourceName(cluster, KIND, ingress.stack(), ""),
                 ingress.scheme(), "application", "ipv4", subnets, List.of(),
                 tags(cluster, ingress, "LoadBalancer"));
@@ -340,17 +362,53 @@ final class EksAutoModeIngresses {
 
     /** The load balancer moves to the subnets the Ingress's class names now, when they differ. */
     private void keepSubnets(Cluster cluster, String region, AlbIngress ingress, LoadBalancer lb) {
-        List<String> wanted = subnets(cluster, ingress);
+        List<String> wanted = subnets(cluster, region, ingress);
         List<String> have = lb.getAvailabilityZones() == null ? List.of()
                 : lb.getAvailabilityZones().stream().map(AvailabilityZone::getSubnetId).toList();
+        if (ingress.subnets().isEmpty() && wanted.size() < minimumAlbSubnets(region)) {
+            LOG.warnv("Ingress {0} of EKS cluster {1} keeps its current subnets: too few eligible subnets",
+                    ingress.stack(), cluster.getName());
+            return;
+        }
         if (!wanted.isEmpty() && !Set.copyOf(wanted).equals(Set.copyOf(have))) {
             elb.setSubnets(region, lb.getLoadBalancerArn(), wanted);
         }
     }
 
-    private static List<String> subnets(Cluster cluster, AlbIngress ingress) {
-        return !ingress.subnets().isEmpty() ? ingress.subnets()
-                : cluster.getResourcesVpcConfig() == null ? List.of() : cluster.getResourcesVpcConfig().getSubnetIds();
+    private int minimumAlbSubnets(String region) {
+        return elb.requiresTwoAlbZones(region) ? 2 : 1;
+    }
+
+    private List<String> subnets(Cluster cluster, String region, AlbIngress ingress) {
+        if (!ingress.subnets().isEmpty()) {
+            return ingress.subnets();
+        }
+        if (cluster.getResourcesVpcConfig() == null || cluster.getResourcesVpcConfig().getSubnetIds() == null) {
+            return List.of();
+        }
+        List<String> candidates = cluster.getResourcesVpcConfig().getSubnetIds();
+        String role = "internet-facing".equals(ingress.scheme()) ? PUBLIC_SUBNET_ROLE : INTERNAL_SUBNET_ROLE;
+        Map<String, Subnet> byId = new HashMap<>();
+        for (Subnet subnet : ec2.subnetMetadata(region, candidates)) {
+            byId.put(subnet.getSubnetId(), subnet);
+        }
+        Set<String> zones = new LinkedHashSet<>();
+        List<String> selected = new ArrayList<>();
+        for (String id : candidates) {
+            Subnet subnet = byId.get(id);
+            if (subnet == null || subnet.getAvailabilityZone() == null || !hasRoleTag(subnet, role)) {
+                continue;
+            }
+            if (zones.add(subnet.getAvailabilityZone())) {
+                selected.add(id);
+            }
+        }
+        return List.copyOf(selected);
+    }
+
+    private static boolean hasRoleTag(Subnet subnet, String role) {
+        return subnet.getTags() != null && subnet.getTags().stream().anyMatch(tag -> tag != null
+                && role.equals(tag.getKey()) && ("1".equals(tag.getValue()) || "".equals(tag.getValue())));
     }
 
     /**

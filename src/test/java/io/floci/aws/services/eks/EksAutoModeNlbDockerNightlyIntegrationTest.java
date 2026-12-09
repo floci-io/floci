@@ -4,6 +4,7 @@ import com.github.dockerjava.api.DockerClient;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.RequestScopes;
 import io.floci.aws.services.ec2.Ec2Service;
+import io.floci.aws.services.ec2.model.Tag;
 import io.floci.aws.services.eks.model.Cluster;
 import io.floci.aws.services.eks.model.ElasticLoadBalancing;
 import io.floci.aws.services.eks.model.KubernetesNetworkConfig;
@@ -173,6 +174,8 @@ class EksAutoModeNlbDockerNightlyIntegrationTest {
     @Test
     void anIngressOfAnAlbClassGetsAnApplicationLoadBalancerRoutingToItsServicesNodePort() {
         cluster = clusterInAVpc("alb-", "10.63", true);
+        RequestScopes.runAs(ACCOUNT, REGION, () -> ec2.createTags(REGION,
+                cluster.getResourcesVpcConfig().getSubnetIds(), List.of(new Tag("kubernetes.io/role/elb", "1"))));
         EksTestNode node = EksTestNode.start(dockerClient, eksClusterManager, cluster, Duration.ofSeconds(90));
         // The IngressClassParams kind Floci installs with load balancing, as Auto Mode does.
         await("IngressClassParams kind").atMost(Duration.ofSeconds(60)).pollInterval(Duration.ofSeconds(2))
