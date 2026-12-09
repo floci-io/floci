@@ -71,6 +71,17 @@ class CloudTrailTest {
     }
 
     @Test
+    @Order(2)
+    void getTrailByNameAndArn() {
+        Trail byName = cloudTrail.getTrail(r -> r.name(trailName)).trail();
+
+        assertThat(byName.name()).isEqualTo(trailName);
+        assertThat(byName.s3BucketName()).isEqualTo(bucketName);
+        assertThat(byName.isMultiRegionTrail()).isTrue();
+        assertThat(cloudTrail.getTrail(r -> r.name(byName.trailARN())).trail()).isEqualTo(byName);
+    }
+
+    @Test
     @Order(3)
     void updateTrail() {
         UpdateTrailResponse response = cloudTrail.updateTrail(r -> r
@@ -110,6 +121,8 @@ class CloudTrailTest {
         cloudTrail.deleteTrail(r -> r.name(trailName));
 
         assertThatThrownBy(() -> cloudTrail.getTrailStatus(r -> r.name(trailName)))
+                .isInstanceOf(TrailNotFoundException.class);
+        assertThatThrownBy(() -> cloudTrail.getTrail(r -> r.name(trailName)))
                 .isInstanceOf(TrailNotFoundException.class);
     }
 
