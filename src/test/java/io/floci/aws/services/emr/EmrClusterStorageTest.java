@@ -1265,6 +1265,38 @@ class EmrClusterStorageTest {
     }
 
     @Test
+    void aClustersInstanceSessionIsMadeOnceAndGoesWithItsStorage() {
+        when(lifecycle.removeNetwork(any())).thenReturn(true);
+        String role = "arn:aws:iam::123456789012:role/EMR_EC2_DefaultRole";
+        Optional<SessionCreds> session = Optional.of(new SessionCreds("ASIAINSTANCE", "secret", "token"));
+        when(roleCredentials.forRole(role, "123456789012", hdfsName)).thenReturn(session);
+
+        // Each step on the cluster gets the same one, a session started by one step outliving it.
+        assertEquals(session, storage.instanceSession("j-1", role, "123456789012"));
+        assertEquals(session, storage.instanceSession("j-1", role, "123456789012"));
+        verify(roleCredentials, times(1)).forRole(role, "123456789012", hdfsName);
+        verify(roleCredentials, never()).unregister(anyString(), anyString());
+
+        assertTrue(storage.remove("j-1"));
+
+        verify(roleCredentials).unregister("123456789012", "ASIAINSTANCE");
+    }
+
+    @Test
+    void aClustersInstanceSessionGoesWhenFlocisContainersStop() {
+        String role = "arn:aws:iam::123456789012:role/EMR_EC2_DefaultRole";
+        when(roleCredentials.forRole(role, "123456789012", hdfsName))
+                .thenReturn(Optional.of(new SessionCreds("ASIAINSTANCE", "secret", "token")));
+        storage.instanceSession("j-1", role, "123456789012");
+
+        storage.stopManagedContainers();
+
+        verify(roleCredentials).unregister("123456789012", "ASIAINSTANCE");
+        // A cluster whose instance profile IAM does not hold has none.
+        assertEquals(Optional.empty(), storage.instanceSession("j-2", null, "123456789012"));
+    }
+
+    @Test
     void aClustersEndRemovesTheDataOfANodeAShutdownLeftWithoutItsContainer() {
         when(lifecycle.removeNetwork(any())).thenReturn(true);
         nodeVolumes(nodeVolume(coreName, CORE_HOST, true));

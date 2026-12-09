@@ -13,6 +13,7 @@ import io.floci.aws.services.emrserverless.SessionServers;
 import io.floci.aws.services.emrserverless.SparkJobRunner;
 import io.floci.aws.services.eventbridge.EventBridgeService;
 import io.floci.aws.services.iam.IamService;
+import io.floci.aws.services.iam.model.SessionCreds;
 import io.floci.aws.testing.InMemoryStorageFactory;
 import io.floci.aws.testing.MutableClock;
 import tools.jackson.databind.JsonNode;
@@ -94,6 +95,9 @@ final class EmrServiceFixture {
         Consumer<BooleanSupplier> whileStartingHdfs = stopped -> { };
         final List<String> removed = new ArrayList<>();
         final List<Set<String>> kept = new ArrayList<>();
+        // Each session of a cluster's instance profile's role asked for: its cluster, role and account.
+        final List<List<String>> instanceSessions = new ArrayList<>();
+        static final SessionCreds INSTANCE_SESSION = new SessionCreds("ASIAINSTANCE", "secret", "token");
         // Each resize asked for: its cluster and the nodes it wants.
         final List<ClusterStorage.Yarn> resizes = new ArrayList<>();
         // Run while a resize waits for the nodes it no longer wants to go.
@@ -324,6 +328,12 @@ final class EmrServiceFixture {
         }
 
         @Override
+        public Optional<SessionCreds> instanceSession(String clusterId, String role, String accountId) {
+            instanceSessions.add(List.of(clusterId, role, accountId));
+            return Optional.of(INSTANCE_SESSION);
+        }
+
+        @Override
         public void removeAllBut(Set<String> kept) {
             this.kept.add(kept);
         }
@@ -340,6 +350,8 @@ final class EmrServiceFixture {
         final List<Boolean> hbase = new ArrayList<>();
         final List<Boolean> phoenix = new ArrayList<>();
         final List<Boolean> livy = new ArrayList<>();
+        // The Flink image each one asked for has EMR's Flink from, null for none, in the same order.
+        final List<String> flinkImages = new ArrayList<>();
         // Each image released, by id.
         final List<String> released = new ArrayList<>();
         RuntimeException failure;
@@ -352,6 +364,7 @@ final class EmrServiceFixture {
             hbase.add(contents.hbase());
             phoenix.add(contents.phoenix());
             livy.add(contents.livy());
+            flinkImages.add(contents.flinkImage());
             if (failure != null) {
                 throw failure;
             }
@@ -606,6 +619,17 @@ final class EmrServiceFixture {
         when(config.services().emr().hbase().enabled()).thenReturn(true);
         when(config.services().emr().phoenix().enabled()).thenReturn(true);
         when(config.services().iam().enforcementEnabled()).thenReturn(iamEnforced);
+        return new EmrService(storage, config, new RegionResolver(REGION, ACCOUNT), publisher, clock,
+                mock(EmrService.Wakeups.class), runner, bootstrap, clusterStorage, releaseImages, this::handToThread,
+                iam, scaling);
+    }
+
+    /** A new service on the same storage and clock, with Floci's Flink on at its default image. */
+    EmrService withFlink() {
+        EmulatorConfig config = config(false);
+        when(config.services().emr().flink().enabled()).thenReturn(true);
+        when(config.services().emr().flink().imageTemplate())
+                .thenReturn("public.ecr.aws/emr-on-eks/flink/%s-flink:latest");
         return new EmrService(storage, config, new RegionResolver(REGION, ACCOUNT), publisher, clock,
                 mock(EmrService.Wakeups.class), runner, bootstrap, clusterStorage, releaseImages, this::handToThread,
                 iam, scaling);

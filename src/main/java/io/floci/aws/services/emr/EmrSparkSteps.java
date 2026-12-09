@@ -37,6 +37,9 @@ final class EmrSparkSteps {
     // No source gives AWS's wording for these; they are Floci's.
     static final String NOT_RUN = "Floci does not run this step: Pig is not in the image steps run in."
             + " floci.services.emr.pig.enabled adds Apache Pig to it.";
+    static final String FLINK_NOT_RUN = "Floci does not run this step: Flink is not in the image steps run in."
+            + " floci.services.emr.flink.enabled adds EMR's Flink to a cluster of release emr-6.13.0 or later"
+            + " that runs YARN.";
     static final String INTERRUPTED = "Floci stopped while the step was running.";
 
     private static final String COMMAND_RUNNER = "command-runner.jar";
@@ -83,6 +86,13 @@ final class EmrSparkSteps {
     private static final String PIG_LOG4J = "pig-log4j";
     private static final String PIG_ENV = "pig-env";
     private static final String TEZ_SITE = "tez-site";
+    private static final String FLINK = "flink";
+    private static final String FLINK_YARN_SESSION = "flink-yarn-session";
+    // The release pages' Flink classifications, each of which "Restarts Flink history server".
+    private static final String FLINK_CONF = "flink-conf";
+    private static final String FLINK_LOG4J = "flink-log4j";
+    private static final String FLINK_LOG4J_SESSION = "flink-log4j-session";
+    private static final String FLINK_LOG4J_CLI = "flink-log4j-cli";
     private static final String PIG_EXECTYPE = "exectype";
     private static final String PIG_TEZ = "tez";
     // Pig's setting for the log4j.properties it reads, which then is the one the cluster's pig-log4j changes.
@@ -196,6 +206,16 @@ final class EmrSparkSteps {
             return command;
         }
         return null;
+    }
+
+    /**
+     * Whether a step runs EMR's Flink: a {@code command-runner.jar} step running {@code flink} or
+     * {@code flink-yarn-session}, as the Release Guide's Flink steps do.
+     */
+    static boolean runsFlink(EmrStep step) {
+        List<String> args = step.getArgs();
+        return step.getJar() != null && named(step.getJar(), COMMAND_RUNNER) && args != null && !args.isEmpty()
+                && (named(args.getFirst(), FLINK) || named(args.getFirst(), FLINK_YARN_SESSION));
     }
 
     /**
@@ -414,6 +434,46 @@ final class EmrSparkSteps {
      */
     static boolean installsLivy(String releaseLabel, String applications, ObjectMapper objectMapper) {
         return installs(releaseLabel, applications, objectMapper, EmrLivy.APPLICATION);
+    }
+
+    /**
+     * Whether a cluster installs Flink: its {@code Applications} name it, unless its release is of the AWS runtime for
+     * Apache Spark, whose applications do not include it.
+     */
+    static boolean installsFlink(String releaseLabel, String applications, ObjectMapper objectMapper) {
+        return installs(releaseLabel, applications, objectMapper, EmrFlink.APPLICATION);
+    }
+
+    /**
+     * The variables a step's command gets on a cluster with EMR's Flink: that its image has it, which gives the step
+     * Floci's lines for Flink ({@link EmrServerlessSparkRunner#FLINK_VARIABLE}), then those its Flink configuration
+     * takes after them: the release pages' {@code flink-conf}, which will "Change flink-conf.yaml settings", as that
+     * file's {@code key: value} lines, and {@code flink-log4j}, {@code flink-log4j-session} and
+     * {@code flink-log4j-cli}, which change Flink's {@code log4j.properties}, {@code log4j-session.properties} and
+     * {@code log4j-cli.properties}.
+     */
+    static Map<String, String> flinkEnvironment(String configurations, ObjectMapper objectMapper) {
+        Map<String, String> variables = new LinkedHashMap<>();
+        variables.put(EmrServerlessSparkRunner.FLINK_VARIABLE, "1");
+        List<String> conf = new ArrayList<>();
+        properties(configurations, objectMapper, FLINK_CONF).forEach((key, value) -> conf.add(key + ": " + value));
+        if (!conf.isEmpty()) {
+            variables.put(EmrServerlessSparkRunner.FLINK_CONF_VARIABLE, String.join("\n", conf));
+        }
+        flinkLog4j(variables, EmrServerlessSparkRunner.FLINK_LOG4J_VARIABLE,
+                properties(configurations, objectMapper, FLINK_LOG4J));
+        flinkLog4j(variables, EmrServerlessSparkRunner.FLINK_LOG4J_SESSION_VARIABLE,
+                properties(configurations, objectMapper, FLINK_LOG4J_SESSION));
+        flinkLog4j(variables, EmrServerlessSparkRunner.FLINK_LOG4J_CLI_VARIABLE,
+                properties(configurations, objectMapper, FLINK_LOG4J_CLI));
+        return variables;
+    }
+
+    // A Log4j file's lines in variable, unless the classification sets none.
+    private static void flinkLog4j(Map<String, String> variables, String variable, Map<String, String> properties) {
+        if (!properties.isEmpty()) {
+            variables.put(variable, EmrServerlessSparkRunner.propertiesLines(properties));
+        }
     }
 
     /** The properties of a cluster's {@code livy-conf}, which "Change values in Livy's livy.conf file". */

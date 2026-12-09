@@ -314,6 +314,28 @@ class EmrReleaseImagesTest {
     }
 
     @Test
+    void anImageForAClusterWithFlocisFlinkHasEmrsFlinkFromItsImageAndANameOfItsOwn() {
+        String flink = "public.ecr.aws/emr-on-eks/flink/emr-7.5.0-flink:latest";
+        List<String> copied = makesMissing("emr-7.5.0", false, false, null, false, false, false, flink);
+
+        // EMR's Flink, its configuration, its commands and its log folders, from a container of the EMR on EKS image,
+        // never started, which then goes.
+        assertEquals(List.of("flink:/usr/lib/flink", "flink:/etc/flink", "flink:/usr/bin/flink",
+                "flink:/usr/bin/flink-yarn-session", "flink:/var/log/flink", "flink:/var/log/flink-cli"),
+                copied.stream().filter(path -> path.startsWith("flink:")).toList());
+        verify(docker).removeContainerCmd("flink");
+        // Its /etc/default/flink, which /usr/bin/flink sources, keeps a FLINK_CONF_DIR or HADOOP_CONF_DIR already set.
+        assertTrue(EmrFlink.DEFAULTS.contains("export FLINK_CONF_DIR=\"${FLINK_CONF_DIR:-/etc/flink/conf}\""));
+        ArgumentCaptor<String> tags = ArgumentCaptor.forClass(String.class);
+        ArgumentCaptor<Map<String, String>> labels = mapCaptor();
+        images.image("emr-7.5.0", SPARK, HIVE, false, false);
+        verify(lifecycle, times(2)).commit(eq("target"), anyString(), tags.capture(), anyString(), labels.capture());
+        assertNotEquals(tags.getAllValues().get(0), tags.getAllValues().get(1));
+        assertNotEquals(labels.getAllValues().get(0).get(EmrReleaseImages.KIND_LABEL),
+                labels.getAllValues().get(1).get(EmrReleaseImages.KIND_LABEL));
+    }
+
+    @Test
     void aReleaseOfTheAwsRuntimeForSparkGetsNoPig() throws IOException {
         // "Pig and Oozie are not included."
         List<String> copied = makesMissing("emr-spark-8.1.0", false, true);
@@ -651,11 +673,16 @@ class EmrReleaseImagesTest {
         return makesMissing(release, withHive, withPig, trino, withHbase, withPhoenix, false);
     }
 
-    // What the image made copies, a path of the Trino image's container as cli:<path>, with Trino's CLI of trino, with
-    // HBase and ZooKeeper where withHbase, with Phoenix and its Query Server where withPhoenix, and with Livy's server
-    // where withLivy.
     private List<String> makesMissing(String release, boolean withHive, boolean withPig, String trino,
                                       boolean withHbase, boolean withPhoenix, boolean withLivy) {
+        return makesMissing(release, withHive, withPig, trino, withHbase, withPhoenix, withLivy, null);
+    }
+
+    // What the image made copies, a path of the Trino image's container as cli:<path>, with Trino's CLI of trino, with
+    // HBase and ZooKeeper where withHbase, with Phoenix and its Query Server where withPhoenix, with Livy's server
+    // where withLivy, and with EMR's Flink of flink, a path of that image's container as flink:<path>.
+    private List<String> makesMissing(String release, boolean withHive, boolean withPig, String trino,
+                                      boolean withHbase, boolean withPhoenix, boolean withLivy, String flink) {
         when(lifecycle.getDockerClient()).thenReturn(docker);
         String repository = ContainerStorageHelper.dockerName(config, "emr-release");
         // The two are pulled as a container's image would be, from the image-registry-base it names.
@@ -693,6 +720,16 @@ class EmrReleaseImagesTest {
                 return from;
             });
         }
+        if (flink != null) {
+            resolves("mirror/" + flink, "sha256:flink");
+            container("sha256:flink", "flink");
+            when(docker.copyArchiveFromContainerCmd(eq("flink"), anyString())).thenAnswer(invocation -> {
+                copied.add("flink:" + invocation.getArgument(1));
+                CopyArchiveFromContainerCmd from = mock(CopyArchiveFromContainerCmd.class);
+                when(from.exec()).thenAnswer(read -> new ByteArrayInputStream(new byte[0]));
+                return from;
+            });
+        }
         when(docker.copyArchiveToContainerCmd("target"))
                 .thenReturn(copyCommand());
         when(lifecycle.commit(eq("target"), eq(repository), anyString(), eq("hadoop:hadoop"), any()))
@@ -703,7 +740,7 @@ class EmrReleaseImagesTest {
 
         assertEquals("sha256:made", images.image(release, SPARK, HIVE, ReleaseImages.Contents.HADOOP.withHive(withHive)
                 .withPig(withPig).withHbase(withHbase).withPhoenix(withPhoenix).withLivy(withLivy)
-                .withEngine(trino != null ? EmrTrino.ENGINE : null, trino)));
+                .withEngine(trino != null ? EmrTrino.ENGINE : null, trino).withFlink(flink)));
         return copied;
     }
 

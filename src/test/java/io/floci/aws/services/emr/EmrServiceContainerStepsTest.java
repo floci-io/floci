@@ -73,6 +73,7 @@ class EmrServiceContainerStepsTest {
     private static final String DRIVER_FAILED = "The Spark driver exited with code 1.";
     private static final String INSTALL = "s3://bucket/bootstrap/install.sh";
     private static final String PIG = "[{\"Name\": \"Hadoop\"}, {\"Name\": \"Pig\"}]";
+    private static final String FLINK = "[{\"Name\": \"Hadoop\"}, {\"Name\": \"Flink\"}]";
     private static final String TRINO = "[{\"Name\": \"Trino\"}]";
     // A cluster's classifications that put its HBase's root folder in S3 (Release Guide, "HBase on Amazon S3").
     private static final String HBASE_ON_S3 = """
@@ -1468,6 +1469,188 @@ class EmrServiceContainerStepsTest {
         assertEquals(EmrServiceFixture.RecordingReleaseImages.IMAGE, job.imageTemplate());
         assertEquals("exectype = tez\nmapreduce.job.working.dir = /user/${user.name}\npig.exec.reducers.max = 8",
                 job.environment().get("FLOCI_PIG_PROPERTIES"));
+    }
+
+    @Test
+    void aFlinkStepWithFlocisFlinkRunsInTheReleasesImageWithEmrsFlinkAndItsClassifications() {
+        fixture.clusterStorage.ownNetwork = true;
+        EmrService withFlink = fixture.withFlink();
+        EmrStep session = sparkStep("session", "CONTINUE");
+        session.setArgs(List.of("flink-yarn-session", "-d"));
+        EmrCluster requested = cluster("flink", true, session);
+        requested.setApplications(FLINK);
+        requested.setConfigurations("[{\"Classification\": \"flink-conf\", \"Properties\": "
+                + "{\"taskmanager.numberOfTaskSlots\": \"2\"}}, {\"Classification\": \"flink-log4j-cli\", "
+                + "\"Properties\": {\"rootLogger.level\": \"WARN\"}}]");
+        withFlink.runJobFlow(requested, REGION);
+
+        fixture.runStepThread();
+
+        assertEquals(List.of("public.ecr.aws/emr-on-eks/flink/emr-7.5.0-flink:latest"),
+                fixture.releaseImages.flinkImages);
+        SparkJobRunner.Job job = runner.jobs.get(0);
+        assertEquals(List.of("flink-yarn-session", "-d"), job.command());
+        assertEquals(EmrServiceFixture.RecordingReleaseImages.IMAGE, job.imageTemplate());
+        assertEquals("1", job.environment().get("FLOCI_FLINK"));
+        assertEquals("taskmanager.numberOfTaskSlots: 2", job.environment().get("FLOCI_FLINK_CONF"));
+        assertEquals("rootLogger.level = WARN", job.environment().get("FLOCI_FLINK_LOG4J_CLI"));
+        assertFalse(job.environment().containsKey("FLOCI_FLINK_LOG4J"));
+    }
+
+    @Test
+    void aFlinkStepOnAClusterWithFlinkWithoutFlocisFlinkFailsWithoutRunning() {
+        fixture.clusterStorage.ownNetwork = true;
+        EmrStep run = sparkStep("run", "CONTINUE");
+        run.setArgs(List.of("flink", "run", "-m", "yarn-cluster", "/usr/lib/flink/examples/streaming/WordCount.jar"));
+        EmrCluster requested = cluster("flink", true, run);
+        requested.setApplications(FLINK);
+        EmrCluster cluster = service.runJobFlow(requested, REGION);
+
+        fixture.runStepThread();
+
+        EmrStep failed = service.describeStep(cluster.getId(), cluster.getSteps().get(0).getId());
+        assertEquals("FAILED", failed.getState());
+        assertEquals(EmrSparkSteps.FLINK_NOT_RUN, failed.getFailureMessage());
+        assertEquals(List.of(), runner.jobs);
+    }
+
+    @Test
+    void aFlinkStepOnAReleaseWithoutEmrsFlinkImageFailsWithoutRunning() {
+        // EMR on EKS publishes no Flink image for emr-5.x releases.
+        fixture.clusterStorage.ownNetwork = true;
+        EmrService withFlink = fixture.withFlink();
+        EmrStep session = sparkStep("session", "CONTINUE");
+        session.setArgs(List.of("flink-yarn-session", "-d"));
+        EmrCluster requested = cluster("flink", true, session);
+        requested.setApplications(FLINK);
+        requested.setReleaseLabel("emr-5.36.2");
+        EmrCluster cluster = withFlink.runJobFlow(requested, REGION);
+
+        fixture.runStepThread();
+
+        EmrStep failed = withFlink.describeStep(cluster.getId(), cluster.getSteps().get(0).getId());
+        assertEquals("FAILED", failed.getState());
+        assertEquals(EmrSparkSteps.FLINK_NOT_RUN, failed.getFailureMessage());
+        assertEquals(List.of(), runner.jobs);
+    }
+
+    @Test
+    void aFlinkStepOnAClusterWithoutFlinkRunsItsCommandWhichFindsNoFlink() {
+        fixture.clusterStorage.ownNetwork = true;
+        EmrService withFlink = fixture.withFlink();
+        EmrStep session = sparkStep("session", "CONTINUE");
+        session.setArgs(List.of("flink-yarn-session", "-d"));
+        withFlink.runJobFlow(cluster("no-flink", true, session), REGION);
+
+        fixture.runStepThread();
+
+        assertEquals(List.of("flink-yarn-session", "-d"), runner.jobs.get(0).command());
+        assertEquals(Collections.singletonList(null), fixture.releaseImages.flinkImages);
+        assertFalse(runner.jobs.get(0).environment().containsKey("FLOCI_FLINK"));
+    }
+
+    @Test
+    void aFlinkClustersStepsWithoutARuntimeRoleGiveItsYarnApplicationsOneSessionOfItsInstanceProfilesRole() {
+        // A session's JobManager and TaskManagers outlive the step that started them, whose credentials end with it.
+        IamService iam = mock(IamService.class);
+        InstanceProfile profile = new InstanceProfile();
+        profile.setRoleNames(List.of("emr-ec2"));
+        IamRole role = new IamRole();
+        role.setArn("arn:aws:iam::" + ACCOUNT + ":role/emr-ec2");
+        when(iam.findInstanceProfile(ACCOUNT, "EMR_EC2_DefaultRole")).thenReturn(Optional.of(profile));
+        when(iam.findRole(ACCOUNT, "emr-ec2")).thenReturn(Optional.of(role));
+        EmrServiceFixture withIam = EmrServiceFixture.docker(runner, iam);
+        withIam.clusterStorage.ownNetwork = true;
+        EmrService withFlink = withIam.withFlink();
+        EmrStep session = sparkStep("session", "CONTINUE");
+        session.setArgs(List.of("flink-yarn-session", "-d"));
+        EmrStep job = sparkStep("job", "CONTINUE");
+        job.setArgs(List.of("flink", "run", "-m", "yarn-cluster", "/usr/lib/flink/examples/streaming/WordCount.jar"));
+        EmrStep withRole = sparkStep("with-role", "CONTINUE");
+        withRole.setArgs(List.of("flink", "run", "-m", "yarn-cluster", "/usr/lib/flink/examples/streaming/WordCount.jar"));
+        withRole.setExecutionRoleArn("arn:aws:iam::" + ACCOUNT + ":role/step");
+        EmrCluster requested = cluster("flink", true, session, job, withRole);
+        requested.setApplications(FLINK);
+        requested.setJobFlowRole("EMR_EC2_DefaultRole");
+        EmrCluster cluster = withFlink.runJobFlow(requested, REGION);
+
+        withIam.runStepThread();
+        withIam.runStepThread();
+        withIam.runStepThread();
+
+        // The steps that run as the instance profile's role share one of its sessions, which outlives each of them.
+        List<String> asked = List.of(cluster.getId(), "arn:aws:iam::" + ACCOUNT + ":role/emr-ec2", ACCOUNT);
+        assertEquals(List.of(asked, asked), withIam.clusterStorage.instanceSessions);
+        assertEquals(EmrServiceFixture.RecordingStorage.INSTANCE_SESSION,
+                runner.jobs.get(0).storage().instanceSession());
+        assertEquals(EmrServiceFixture.RecordingStorage.INSTANCE_SESSION,
+                runner.jobs.get(1).storage().instanceSession());
+        // A runtime role's jobs "can't ... use the EC2 instance profile of the cluster".
+        assertEquals("arn:aws:iam::" + ACCOUNT + ":role/step", runner.jobs.get(2).executionRole());
+        assertNull(runner.jobs.get(2).storage().instanceSession());
+    }
+
+    @Test
+    void aClusterWithoutFlocisFlinkAsksForNoSessionOfItsInstanceProfilesRole() {
+        IamService iam = mock(IamService.class);
+        InstanceProfile profile = new InstanceProfile();
+        profile.setRoleNames(List.of("emr-ec2"));
+        IamRole role = new IamRole();
+        role.setArn("arn:aws:iam::" + ACCOUNT + ":role/emr-ec2");
+        when(iam.findInstanceProfile(ACCOUNT, "EMR_EC2_DefaultRole")).thenReturn(Optional.of(profile));
+        when(iam.findRole(ACCOUNT, "emr-ec2")).thenReturn(Optional.of(role));
+        EmrServiceFixture withIam = EmrServiceFixture.docker(runner, iam);
+        withIam.clusterStorage.ownNetwork = true;
+        EmrStep step = sparkStep("report", "CONTINUE");
+        EmrCluster requested = cluster("spark", true, step);
+        requested.setJobFlowRole("EMR_EC2_DefaultRole");
+        withIam.withFlink().runJobFlow(requested, REGION);
+
+        withIam.runStepThread();
+
+        assertEquals(List.of(), withIam.clusterStorage.instanceSessions);
+        assertNull(runner.jobs.get(0).storage().instanceSession());
+    }
+
+    @Test
+    void aFlinkStepOnAClusterBootstrappedWhileFlocisFlinkWasOffFailsWithoutRunning() {
+        // Its bootstrap actions left an image made without Flink, which its steps keep running in.
+        EmrServiceFixture bootstrapping = EmrServiceFixture.docker(runner, bootstrap, null);
+        bootstrapping.clusterStorage.ownNetwork = true;
+        EmrCluster requested = bootstrapped(cluster("flink-off", true));
+        requested.setApplications(FLINK);
+        EmrCluster cluster = bootstrapping.service.runJobFlow(requested, REGION);
+        bootstrapping.runStepThread();
+        EmrService withFlink = bootstrapping.withFlink();
+        EmrStep session = sparkStep("session", "CONTINUE");
+        session.setArgs(List.of("flink-yarn-session", "-d"));
+
+        String stepId = withFlink.addJobFlowSteps(cluster.getId(), List.of(session)).get(0);
+        bootstrapping.runStepThread();
+
+        EmrStep failed = withFlink.describeStep(cluster.getId(), stepId);
+        assertEquals("FAILED", failed.getState());
+        assertEquals(EmrSparkSteps.FLINK_NOT_RUN, failed.getFailureMessage());
+        assertEquals(List.of(), runner.jobs);
+    }
+
+    @Test
+    void aFlinkStepOnAClusterBootstrappedWithFlocisFlinkRunsInTheImageItsBootstrapActionsLeft() {
+        EmrServiceFixture bootstrapping = EmrServiceFixture.docker(runner, bootstrap, null);
+        bootstrapping.clusterStorage.ownNetwork = true;
+        EmrService withFlink = bootstrapping.withFlink();
+        EmrStep session = sparkStep("session", "CONTINUE");
+        session.setArgs(List.of("flink-yarn-session", "-d"));
+        EmrCluster requested = bootstrapped(cluster("flink-on", true, session));
+        requested.setApplications(FLINK);
+        EmrCluster cluster = withFlink.runJobFlow(requested, REGION);
+
+        bootstrapping.runStepThread();
+        bootstrapping.runStepThread();
+
+        assertTrue(withFlink.describeCluster(cluster.getId()).isBootstrapImageHasFlink());
+        assertEquals(List.of("flink-yarn-session", "-d"), runner.jobs.get(0).command());
+        assertEquals("1", runner.jobs.get(0).environment().get("FLOCI_FLINK"));
     }
 
     @Test

@@ -801,6 +801,9 @@ floci:
         enabled: false                      # true = run Apache Livy's server on a docker cluster that installs Livy
         # urls: https://archive.apache.org/dist/incubator/livy/0.8.0-incubating/apache-livy-0.8.0-incubating_2.12-bin.zip
         # sha512: 467c977d4c72c67c2f7fa08134b9d0eeb5123b843cba67b5840620dba521e7f8cd532e7ab00b97b3e73cd737658f8937b0fea6e8179242a5f1a6ce29ba7b1d4f
+      flink:
+        enabled: false                      # true = add EMR's Flink to a docker cluster that installs Flink
+        # image-template: public.ecr.aws/emr-on-eks/flink/%s-flink:latest   # %s = the cluster's release label
       presto:
         enabled: false                      # true = run PrestoDB on a docker cluster that installs Presto
         # image: prestodb/presto:%s         # %s = the release's Presto version

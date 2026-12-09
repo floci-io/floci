@@ -2583,6 +2583,9 @@ public interface EmulatorConfig {
         /** Apache Livy's server on a {@code docker} cluster, which no AWS image carries; off unless enabled. */
         EmrLivyConfig livy();
 
+        /** EMR's Flink on a {@code docker} cluster, from AWS's own Flink image, a large pull; off unless enabled. */
+        EmrFlinkConfig flink();
+
         /**
          * When true, Floci removes, in the {@code docker} runner mode, every EMR step driver and bootstrap
          * container a previous run of <em>this same</em> Floci left on the daemon (matched by the
@@ -2803,6 +2806,27 @@ public interface EmulatorConfig {
         @WithDefault("467c977d4c72c67c2f7fa08134b9d0eeb5123b843cba67b5840620dba521e7f8cd532e7ab00b97b3e73cd737658f89"
                 + "37b0fea6e8179242a5f1a6ce29ba7b1d4f")
         String sha512();
+    }
+
+    interface EmrFlinkConfig {
+        /**
+         * When true, a {@code docker} cluster whose {@code Applications} name Flink has EMR's Flink in the image its
+         * steps and YARN run in, taken from {@link #imageTemplate()} when Floci makes that image, so its steps run
+         * {@code flink-yarn-session} and {@code flink}. Off by default, as the image is about 5 GB to pull.
+         *
+         * Env var: FLOCI_SERVICES_EMR_FLINK_ENABLED
+         */
+        @WithDefault("false")
+        boolean enabled();
+
+        /**
+         * The image EMR's Flink comes from, {@code %s} the cluster's release label: by default AWS's Amazon EMR on EKS
+         * Flink image of the release, which has it where an EMR cluster does, in {@code /usr/lib/flink}.
+         *
+         * Env var: FLOCI_SERVICES_EMR_FLINK_IMAGE_TEMPLATE
+         */
+        @WithDefault("public.ecr.aws/emr-on-eks/flink/%s-flink:latest") // partition-literal: configurable; ECR Public exists only in the commercial partition
+        String imageTemplate();
     }
 
     interface EmrPrestoConfig {

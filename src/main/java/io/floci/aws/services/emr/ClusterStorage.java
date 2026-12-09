@@ -3,6 +3,7 @@ package io.floci.aws.services.emr;
 import io.floci.aws.core.common.docker.ContainerLifecycleManager;
 import io.floci.aws.services.ec2.model.Instance;
 import io.floci.aws.services.emrserverless.SparkJobRunner;
+import io.floci.aws.services.iam.model.SessionCreds;
 import tools.jackson.databind.JsonNode;
 
 import java.time.Duration;
@@ -365,6 +366,16 @@ public interface ClusterStorage {
      * volumes are gone, false when Docker refused, so the caller can try again. Its kept history stays.
      */
     boolean remove(String clusterId);
+
+    /**
+     * A session of {@code role}, the role of cluster {@code clusterId}'s EC2 instance profile, in {@code accountId},
+     * for what its steps leave running on its YARN past their own end, as a Flink session's JobManager and
+     * TaskManagers: the same one each time, held until the cluster's storage is removed or Floci's containers stop;
+     * empty where IAM holds no such role, which then reaches S3 with its account's credentials.
+     */
+    default Optional<SessionCreds> instanceSession(String clusterId, String role, String accountId) {
+        return Optional.empty();
+    }
 
     /**
      * Removes the storage of every cluster of this deployment but those in {@code kept}, by id: after a

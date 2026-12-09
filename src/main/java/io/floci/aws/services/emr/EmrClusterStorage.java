@@ -664,6 +664,8 @@ public class EmrClusterStorage implements ClusterStorage, ContainerTeardown {
     // The containers this process started that reach Floci's S3, metastore services, query engines and HBase's daemons
     // on S3, by container name: the session each reaches S3 with, if any, and the address of Floci's it was given.
     private final Map<String, MetastoreSession> sessions = new ConcurrentHashMap<>();
+    // For each cluster, the session of its instance profile's role what its steps leave on its YARN reaches S3 with.
+    private final Map<String, InstanceSession> instanceSessions = new ConcurrentHashMap<>();
     // For each node, the size of each container log already in S3, by its path under YARN_LOGS.
     private final Map<String, Map<String, Long>> archivedLogs = new ConcurrentHashMap<>();
     // The HDFS containers this process has started or found running, by name, which a reset or a shutdown removes.
@@ -2370,6 +2372,28 @@ public class EmrClusterStorage implements ClusterStorage, ContainerTeardown {
     private record MetastoreSession(String accountId, String accessKeyId, String endpoint) {
     }
 
+    @Override
+    public Optional<SessionCreds> instanceSession(String clusterId, String role, String accountId) {
+        if (role == null) {
+            return Optional.empty();
+        }
+        // Made once, a step racing another for it taking the same, named for the cluster's primary node.
+        return Optional.ofNullable(instanceSessions.computeIfAbsent(clusterId, known -> new InstanceSession(accountId,
+                roleCredentials.forRole(role, accountId, hdfsName(known)).orElse(null))).credentials());
+    }
+
+    // The session the cluster's YARN applications reached S3 with goes with its storage, or with Floci's containers.
+    private void releaseInstanceSession(String clusterId) {
+        InstanceSession session = instanceSessions.remove(clusterId);
+        if (session != null && session.credentials() != null) {
+            roleCredentials.unregister(session.accountId(), session.credentials().accessKeyId());
+        }
+    }
+
+    // A cluster's session, null where IAM holds no such role, which is kept so it is asked for once.
+    private record InstanceSession(String accountId, SessionCreds credentials) {
+    }
+
     // The cluster of another HDFS container of this deployment running in the namespace network gives, or null.
     private String otherRunningHdfs(String clusterId, String network) {
         for (Container container : lifecycleManager.getDockerClient().listContainersCmd()
@@ -3090,8 +3114,10 @@ public class EmrClusterStorage implements ClusterStorage, ContainerTeardown {
         // Its query engine before its primary node, whose network it shares.
         boolean engineGone = removeEnginesKnown(clusterId, run);
         boolean containerGone = engineGone && removeKnown(hdfsName(clusterId));
-        // Its relay goes, trusted no more, and every address given on its network with it.
+        // Its relay goes, trusted no more, and every address given on its network with it, as does the session its
+        // YARN applications reached S3 with, which went with its nodes.
         boolean relayGone = relays == null || relays.stop(clusterId);
+        releaseInstanceSession(clusterId);
         identities.remove(clusterId);
         String nodes = ContainerStorageHelper.dockerName(config, SERVICE + "-" + clusterId + "-node-");
         nodeAddresses.keySet().removeIf(name -> name.equals(hdfsName(clusterId)) || name.startsWith(nodes));
@@ -3114,6 +3140,10 @@ public class EmrClusterStorage implements ClusterStorage, ContainerTeardown {
     @Override
     public void stopManagedContainers() {
         teardowns.incrementAndGet();
+        // The YARN applications that held them go with the nodes.
+        for (String clusterId : List.copyOf(instanceSessions.keySet())) {
+            releaseInstanceSession(clusterId);
+        }
         nodeRequests.clear();
         draining.clear();
         departed.clear();
