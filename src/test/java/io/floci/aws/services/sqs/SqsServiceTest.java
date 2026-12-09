@@ -305,6 +305,24 @@ class SqsServiceTest {
     }
 
     @ParameterizedTest
+    @ValueSource(strings = {"{\"Statement\":[", "{\"Statement\":[]} {}", " "})
+    void policyAttributeThatIsNotOneJsonValueIsRejected(String invalid) {
+        String region = "eu-west-1";
+        AwsException onCreate = assertThrows(AwsException.class,
+                () -> sqsService.createQueue("policy-json", Map.of("Policy", invalid), region));
+        assertEquals("InvalidAttributeValue", onCreate.getErrorCode());
+        assertEquals("Invalid value for the parameter Policy.", onCreate.getMessage());
+
+        String policy = "{ \"Statement\": [] }\n";
+        Queue queue = sqsService.createQueue("policy-json", Map.of("Policy", policy), region);
+        AwsException onSet = assertThrows(AwsException.class,
+                () -> sqsService.setQueueAttributes(queue.getQueueUrl(), Map.of("Policy", invalid), region));
+        assertEquals("InvalidAttributeValue", onSet.getErrorCode());
+        assertEquals(policy, sqsService.getQueueAttributes(queue.getQueueUrl(), List.of("Policy"), region)
+                .get("Policy"));
+    }
+
+    @ParameterizedTest
     @ValueSource(ints = {901, -1})
     void sendMessageRejectsDelaySecondsOutsideAwsRange(int delay) {
         String region = "eu-west-1";

@@ -483,33 +483,6 @@ class SqsCfnProvisionerTest {
     }
 
     @Test
-    void queuePolicyRejectsAStringThatIsNotOneJsonValueBeforeWriting() {
-        for (String document : List.of("{\"Statement\":[", "{\"Statement\":[]} {}")) {
-            StackResource r = resource("AWS::SQS::QueuePolicy", "MyPolicy");
-            ObjectNode props = mapper.createObjectNode().put("PolicyDocument", document);
-            props.putArray("Queues").add("http://localhost:4566/000000000000/queue-a");
-
-            AwsException failure = assertThrows(AwsException.class,
-                    () -> provisioner.provision(r, props, ctx()), document);
-
-            assertEquals("ValidationError", failure.getErrorCode());
-        }
-        verifyNoInteractions(sqs);
-    }
-
-    @Test
-    void queuePolicyStoresASerializedDocumentAsWritten() {
-        String queue = "http://localhost:4566/000000000000/queue-a";
-        String document = "{ \"Statement\": [] }\n";
-        ObjectNode props = mapper.createObjectNode().put("PolicyDocument", document);
-        props.putArray("Queues").add(queue);
-
-        provisioner.provision(resource("AWS::SQS::QueuePolicy", "MyPolicy"), props, ctx());
-
-        verify(sqs).setQueueAttributes(queue, Map.of("Policy", document), "us-east-1");
-    }
-
-    @Test
     void deleteQueueDelegatesToService() {
         provisioner.delete("AWS::SQS::Queue", "http://q/url", "us-east-1");
         verify(sqs).deleteQueue("http://q/url", "us-east-1");
