@@ -1266,8 +1266,13 @@ public class EventBridgeV2Service implements Resettable {
             throw invalidInput("InvokeConfiguration.TargetArn: TargetArn resource must be of the form "
                     + "function:{name}[:{qualifier}]");
         }
-        if (type == TargetType.TOPIC && (target.resource().indexOf(':') >= 0 || target.resource().indexOf('/') >= 0)) {
-            throw invalidInput("InvokeConfiguration.TargetArn: TargetArn resource must be of the form {topicName}");
+        if (type != TargetType.FUNCTION && (target.resource().indexOf(':') >= 0 || target.resource().indexOf('/') >= 0)) {
+            throw invalidInput("InvokeConfiguration.TargetArn: TargetArn resource must be of the form {"
+                    + (type == TargetType.TOPIC ? "topicName" : "queueName") + "}");
+        }
+        String partition = regionResolver.partitionForRegion(region);
+        if (!partition.equals(target.partition())) {
+            throw invalidInput("InvokeConfiguration.TargetArn: TargetArn must be in partition " + partition);
         }
         if (!region.equals(target.region())) {
             throw invalidInput("InvokeConfiguration.TargetArn: TargetArn must be in region " + region);
@@ -1434,6 +1439,12 @@ public class EventBridgeV2Service implements Resettable {
                         "onFailureConfiguration.arn", arn, ServiceEventsConfigurations.QUEUE_ARN_PATTERN));
             }
             if (arn != null) {
+                String partition = regionResolver.partitionForRegion(region);
+                String arnPartition = AwsArnUtils.parse(arn).partition();
+                if (!partition.equals(arnPartition)) {
+                    throw invalidInput("OnFailureConfiguration.Arn partition '" + arnPartition
+                            + "' must match the caller's partition '" + partition + "'");
+                }
                 ServiceEventsConfigurations.checkQueueScope(arn, region, regionResolver.getAccountId());
             }
         }
