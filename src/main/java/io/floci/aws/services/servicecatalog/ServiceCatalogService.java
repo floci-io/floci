@@ -589,6 +589,14 @@ public class ServiceCatalogService implements PassedRoleLookup {
     private static final Pattern ACCOUNT_ID_PATTERN =
             Pattern.compile("[0-9]{12}");
 
+    /** botocore {@code OrganizationNodeValue}: an account id, an organization or unit id, or one of the two ARNs. */
+    private static final Pattern ORGANIZATION_NODE_VALUE_PATTERN = Pattern.compile(
+            "[0-9]{12}"
+            + "|arn:aws:organizations::[0-9]{12}:organization/o-[a-z0-9]{10,32}"
+            + "|o-[a-z0-9]{10,32}"
+            + "|arn:aws:organizations::[0-9]{12}:ou/o-[a-z0-9]{10,32}/ou-[0-9a-z]{4,32}-[0-9a-z]{8,32}"
+            + "|ou-[0-9a-z]{4,32}-[a-z0-9]{8,32}");
+
     /**
      * Rejects a value botocore does not list in the member's enum. Accepting one leaves the
      * emulator holding state AWS would never have created — a portfolio share keyed by an
@@ -604,8 +612,12 @@ public class ServiceCatalogService implements PassedRoleLookup {
     /**
      * Resolves the {@code AccountId} / {@code OrganizationNode} pair the portfolio-share
      * operations key their store on, enforcing the constraints botocore pins on each:
-     * {@code AccountId} matches {@code ^[0-9]{12}$} and {@code OrganizationNode.Type} is an
-     * {@code OrganizationNodeType}. Both used to be concatenated into the key unchecked.
+     * {@code AccountId} matches {@code ^[0-9]{12}$}, {@code OrganizationNode.Type} is an
+     * {@code OrganizationNodeType}, and {@code OrganizationNode.Value} matches
+     * {@code OrganizationNodeValue}. The value matters beyond the missing rejection: it is the
+     * second half of the {@code DescribePortfolioShares} cursor, so an unbounded value lets the
+     * emulator mint a {@code PageToken} longer than the 2,024 characters the model allows and
+     * then refuse to resume its own listing.
      */
     private String shareTarget(JsonNode request) {
         if (request.hasNonNull("AccountId")) {
@@ -624,6 +636,11 @@ public class ServiceCatalogService implements PassedRoleLookup {
                     "AccountId or OrganizationNode is required", 400);
         }
         requireEnum(type, "OrganizationNode.Type", ORGANIZATION_NODE_TYPES);
+        if (!ORGANIZATION_NODE_VALUE_PATTERN.matcher(value).matches()) {
+            throw new AwsException("InvalidParametersException",
+                    "OrganizationNode.Value must be an account id, an organization or unit id, or an"
+                            + " organization ARN: " + value, 400);
+        }
         return type + ":" + value;
     }
 

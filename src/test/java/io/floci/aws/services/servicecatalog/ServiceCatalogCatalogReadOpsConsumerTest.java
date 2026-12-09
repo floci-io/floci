@@ -3,6 +3,7 @@ package io.floci.aws.services.servicecatalog;
 import io.floci.aws.testing.RestAssuredJsonUtils;
 import io.quarkus.test.junit.QuarkusTest;
 import io.restassured.response.Response;
+import io.restassured.response.ValidatableResponse;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 
@@ -191,6 +192,94 @@ class ServiceCatalogCatalogReadOpsConsumerTest {
             .statusCode(400)
             .body("__type", equalTo("InvalidParametersException"))
             .body("message", startsWith("AccountId must be a 12-digit"));
+    }
+
+    /**
+     * botocore's {@code OrganizationNodeValue} names five shapes and nothing else, yet only the
+     * {@code Type} was checked, so any string at all became a stored share key that
+     * {@code DescribePortfolioShares} then reported back as though it were real.
+     */
+    @Test
+    void createPortfolioShare_unmodelledOrganizationNodeValue_returnsInvalidParameters() {
+        String portfolioId = createPortfolio("ab-share-badnodevalue");
+        call("CreatePortfolioShare", "{\"PortfolioId\":\"" + portfolioId
+                + "\",\"OrganizationNode\":{\"Type\":\"ORGANIZATIONAL_UNIT\","
+                + "\"Value\":\"not-an-organizational-node\"}}")
+        .then()
+            .statusCode(400)
+            .body("__type", equalTo("InvalidParametersException"))
+            .body("message", startsWith("OrganizationNode.Value must be an account id"));
+    }
+
+    /** An empty value beside a real type used to store a share keyed by nothing. */
+    @Test
+    void createPortfolioShare_emptyOrganizationNodeValue_returnsInvalidParameters() {
+        String portfolioId = createPortfolio("ab-share-emptynodevalue");
+        call("CreatePortfolioShare", "{\"PortfolioId\":\"" + portfolioId
+                + "\",\"OrganizationNode\":{\"Type\":\"ORGANIZATION\",\"Value\":\"\"}}")
+        .then()
+            .statusCode(400)
+            .body("__type", equalTo("InvalidParametersException"))
+            .body("message", startsWith("OrganizationNode.Value must be an account id"));
+    }
+
+    /**
+     * A value beyond the longest shape the pattern allows is what pushes a
+     * {@code DescribePortfolioShares} cursor past the 2,024 characters the model bounds
+     * {@code PageToken} with, so the write is the only place that can keep it out.
+     */
+    @Test
+    void createPortfolioShare_overlongOrganizationNodeValue_returnsInvalidParameters() {
+        String portfolioId = createPortfolio("ab-share-longnodevalue");
+        call("CreatePortfolioShare", "{\"PortfolioId\":\"" + portfolioId
+                + "\",\"OrganizationNode\":{\"Type\":\"ORGANIZATIONAL_UNIT\",\"Value\":\""
+                + "ou-abcd-abcdefgh".concat("x".repeat(5000)) + "\"}}")
+        .then()
+            .statusCode(400)
+            .body("__type", equalTo("InvalidParametersException"))
+            .body("message", startsWith("OrganizationNode.Value must be an account id"));
+    }
+
+    /** Delete resolves the same target as create, so an unmodelled value cannot reach a key either. */
+    @Test
+    void deletePortfolioShare_unmodelledOrganizationNodeValue_returnsInvalidParameters() {
+        String portfolioId = createPortfolio("ab-share-deletenodevalue");
+        call("DeletePortfolioShare", "{\"PortfolioId\":\"" + portfolioId
+                + "\",\"OrganizationNode\":{\"Type\":\"ACCOUNT\",\"Value\":\"account-1\"}}")
+        .then()
+            .statusCode(400)
+            .body("__type", equalTo("InvalidParametersException"))
+            .body("message", startsWith("OrganizationNode.Value must be an account id"));
+    }
+
+    /** Every shape botocore's pattern does name stays storable, so the new check cannot over-reject. */
+    @Test
+    void createPortfolioShare_acceptsEveryModeledOrganizationNodeValue() {
+        String portfolioId = createPortfolio("ab-share-nodevalue-shapes");
+        String[][] shapes = {
+            {"ACCOUNT", "222222222201"},
+            {"ORGANIZATION", "o-a1b2c3d4e5"},
+            {"ORGANIZATIONAL_UNIT", "ou-abcd-abcdefgh"},
+            {"ORGANIZATION", "arn:aws:organizations::123456789012:organization/o-a1b2c3d4e5"},
+            {"ORGANIZATIONAL_UNIT",
+                    "arn:aws:organizations::123456789012:ou/o-a1b2c3d4e5/ou-abcd-abcdefgh"},
+        };
+        for (String[] shape : shapes) {
+            call("CreatePortfolioShare", "{\"PortfolioId\":\"" + portfolioId
+                    + "\",\"OrganizationNode\":{\"Type\":\"" + shape[0] + "\",\"Value\":\""
+                    + shape[1] + "\"}}")
+            .then()
+                .statusCode(200)
+                .body("Status", equalTo("COMPLETED"));
+        }
+        ValidatableResponse listed = call("DescribePortfolioShares",
+                "{\"PortfolioId\":\"" + portfolioId + "\"}")
+        .then()
+            .statusCode(200)
+            .body("PortfolioShareDetails.size()", equalTo(shapes.length));
+        for (String[] shape : shapes) {
+            listed.body("PortfolioShareDetails.PrincipalId", hasItem(shape[1]));
+        }
     }
 
     // ---------- ListPortfoliosForProduct ----------
