@@ -64,12 +64,22 @@ def test_an_operation_with_no_action_is_missing_data_not_a_free_call():
     assert r.authorized_actions_from([service("elasticbeanstalk", {"AbortEnvironmentUpdate": []})]) == {}
 
 
-def test_an_action_in_another_namespace_is_not_vendored():
+def test_an_action_of_another_name_in_another_namespace_is_not_vendored():
+    # A lone iam:PassRole is the side permission, the operation's own action missing from the data.
+    assert r.authorized_actions_from([service("transcribe", {"UpdateLanguageModel": ["iam:PassRole"]})]) == {}
+
+
+def test_the_operations_own_name_in_another_namespace_is_the_operation_authorized_there():
     found = r.authorized_actions_from([
-        service("transcribe", {"UpdateLanguageModel": ["iam:PassRole"]}),
+        service("iotjobsdata", {"StartCommandExecution": ["iot:StartCommandExecution"]}, ["DescribeJobExecution"]),
         service("opensearch", {"AddTags": ["es:AddTags"]}),
     ])
-    assert found == {}
+    assert found == {"iotjobsdata": {"StartCommandExecution": "iot:StartCommandExecution"},
+                     "opensearch": {"AddTags": "es:AddTags"}}
+
+
+def test_the_operations_own_name_in_another_namespace_is_left_alone_where_its_namespace_has_that_action():
+    assert r.authorized_actions_from([service("svc", {"GetThing": ["other:GetThing"]}, ["GetThing"])]) == {}
 
 
 def test_an_operation_whose_own_name_is_also_an_action_is_left_alone():
@@ -249,6 +259,10 @@ def test_a_freshly_built_document_validates():
 def test_an_action_in_another_namespace_is_rejected():
     problems = r.validate(anchored({"sqs": {"PurgeQueueBatch": "sns:Publish"}}), [])
     assert any("not an action of sqs" in problem for problem in problems)
+
+
+def test_an_operation_mapped_to_its_own_name_under_another_namespace_validates():
+    assert r.validate(anchored({"iotjobsdata": {"StartCommandExecution": "iot:StartCommandExecution"}}), []) == []
 
 
 def test_an_operation_mapped_to_its_own_name_is_rejected():
@@ -1283,3 +1297,69 @@ def test_the_built_document_carries_the_vendored_session_claims_and_malformed_on
     assert ("webIdentitySession is not the claims naming, limiting and authorizing a session, each with its member and "
             "error codes, the seconds the limiting one takes and the key the authorizing one sets") \
         in r.validate(broken_document, [])
+
+
+# --------------------------------------------------------------------------- #
+# scope_namespaces: the namespace of a name a client signs or is routed under
+# --------------------------------------------------------------------------- #
+def listed(namespace: str, clients: dict[str, list[str]], actions: list[str] | None = None) -> dict:
+    """A reference document listing each client's operations, none authorized by an action of another name."""
+    return {
+        "Name": namespace,
+        "Actions": [{"Name": name} for name in (actions or [])],
+        "Operations": [{"Name": operation, "AuthorizedActions": [], "SDK": [{"Name": client, "Package": "Boto3"}]}
+                       for client, operations in clients.items() for operation in operations],
+    }
+
+
+def test_a_signing_name_and_endpoint_prefix_that_are_no_namespace_take_the_clients():
+    documents = [listed("iot", {"iot-data": ["Publish"], "iot": ["DescribeThing"]})]
+    metadata = {"iot-data": {"signingName": "iotdata", "endpointPrefix": "data-ats.iot"},
+                "iot": {"endpointPrefix": "iot"}}
+    assert r.scope_namespaces(documents, metadata) == {"data-ats.iot": "iot", "iot-data": "iot", "iotdata": "iot"}
+
+
+def test_the_endpoint_prefix_signs_a_client_whose_model_gives_no_signing_name():
+    documents = [listed("cloudwatch", {"cloudwatch": ["PutMetricData"]})]
+    assert r.scope_namespaces(documents, {"cloudwatch": {"endpointPrefix": "monitoring"}}) == {"monitoring": "cloudwatch"}
+
+
+def test_a_name_that_is_a_namespace_is_never_moved():
+    # EventBridge V2 signs events, a namespace; its endpoint prefix eventsv2 is none.
+    documents = [listed("events", {"eventbridgev2": ["CreateSubscriber"]}), listed("eventbridgev2", {})]
+    metadata = {"eventbridgev2": {"signingName": "events", "endpointPrefix": "eventsv2"}}
+    assert r.scope_namespaces(documents, metadata) == {"eventsv2": "events"}
+
+
+def test_a_name_the_reference_gives_no_one_namespace_is_left_out():
+    documents = [listed("one", {"split": ["GetOne"], "first": ["GetFirst"]}),
+                 listed("two", {"split": ["GetTwo"], "second": ["GetSecond"]})]
+    metadata = {"split": {"endpointPrefix": "split"}, "first": {"endpointPrefix": "shared"},
+                "second": {"endpointPrefix": "shared"}}
+    assert r.scope_namespaces(documents, metadata) == {"first": "one", "second": "two"}
+
+
+def test_a_client_botocore_does_not_model_goes_by_its_own_name():
+    assert r.scope_namespaces([listed("iotjobsdata", {"iot-jobs-data": ["DescribeJobExecution"]})], {}) \
+        == {"iot-jobs-data": "iotjobsdata"}
+
+
+def test_the_routed_namespaces_read_a_scope_that_is_no_namespace_under_its_namespace():
+    routes = {"models": {"iot": {"credentialScope": "iot", "operations": {"DescribeThing": {"method": "GET"}}},
+                         "iot-data": {"credentialScope": "iotdata", "operations": {"Publish": {"method": "POST"}}}}}
+    scopes = {"iotdata": "iot"}
+    assert r.routed_namespaces(routes, scopes) == ["iot"]
+    assert r.route_methods(routes, scopes) == {"iot": {"DescribeThing": ["GET"], "Publish": ["POST"]}}
+
+
+@pytest.mark.parametrize("scopes", [
+    {"b": "iot", "a": "iot"},
+    {"iot": "iot"},
+    {"iotdata": "Not A Namespace"},
+    {"bad name!": "iot"},
+    ["iotdata"],
+])
+def test_a_malformed_scope_table_is_rejected(scopes):
+    document = anchored()
+    document["scopeNamespaces"] = scopes
+    assert any("scopeNamespaces" in problem for problem in r.validate(document, []))

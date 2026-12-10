@@ -273,6 +273,29 @@ def test_a_member_of_the_uri_s_path_is_read_from_its_label_where_its_namespace_i
     assert named_carried(model, "Input", "Mode") == ("/mode", "String")
 
 
+def test_a_key_of_another_prefix_its_namespace_defines_is_read_where_the_namespace_is_granted(monkeypatch):
+    # The IoT Jobs data plane defines iot:JobId, the jobId its DescribeJobExecution carries in its path.
+    import regen_request_condition_keys as r
+    reference = {"Name": "svc", "ConditionKeys": [{"Name": "other:JobId", "Types": ["String"]}],
+                 "Actions": [{"Name": "CreateThing", "ActionConditionKeys": ["other:JobId", "other:Mode"]}]}
+    model = json_model({"jobId": {"shape": "String", "location": "uri", "locationName": "jobId"},
+                        "Mode": {"shape": "String"}}, "rest-json")
+    monkeypatch.setattr(r, "PATH_MEMBER_NAMESPACES", ("svc",))
+    assert action_keys("svc", reference, {"svc": model}) == {}
+    monkeypatch.setattr(r, "DEFINED_KEY_NAMESPACES", ("svc",))
+    # other:Mode, which the namespace does not define, is the other service's to fill.
+    assert action_keys("svc", reference, {"svc": model}) == {"svc:CreateThing": ["other:JobId"]}
+    assert named_candidates("svc", reference["Actions"][0], frozenset({"other:jobid"})) == ["other:JobId"]
+    assert named_member("svc:CreateThing", "other:JobId", {"svc": model}) == ("svc", "jobId")
+
+
+def test_the_vendored_table_reads_the_iot_jobs_data_planes_job_id_from_its_path():
+    document = json.loads(OUTPUT.read_text())
+    for action in ("iotjobsdata:DescribeJobExecution", "iotjobsdata:UpdateJobExecution"):
+        assert document["actions"][action] == ["iot:JobId"]
+        assert document["members"][action] == {"iot:JobId": ["/jobId"]}
+
+
 def test_an_xml_member_the_body_does_not_nest_fails():
     with pytest.raises(ValueError, match="a map or a flattened list"):
         request_members("route53", xml_model(flattened=True), ROUTE53_ACTIONS)

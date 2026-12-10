@@ -841,6 +841,12 @@
     "iot:SendDirectMessage": [
       "iot:Topic"
     ],
+    "iotjobsdata:DescribeJobExecution": [
+      "iot:JobId"
+    ],
+    "iotjobsdata:UpdateJobExecution": [
+      "iot:JobId"
+    ],
     "kms:CreateGrant": [
       "kms:GranteePrincipal",
       "kms:GranteeServicePrincipal",
@@ -2132,6 +2138,9 @@
     ],
     "iot:IncludeSocketInformation": [
       "Bool"
+    ],
+    "iot:JobId": [
+      "String"
     ],
     "iot:Topic": [
       "String"
@@ -4229,6 +4238,16 @@
     "iot:SendDirectMessage": {
       "iot:Topic": [
         "?topic"
+      ]
+    },
+    "iotjobsdata:DescribeJobExecution": {
+      "iot:JobId": [
+        "/jobId"
+      ]
+    },
+    "iotjobsdata:UpdateJobExecution": {
+      "iot:JobId": [
+        "/jobId"
       ]
     },
     "kms:CreateGrant": {
@@ -6336,6 +6355,12 @@
     "iot:SendDirectMessage": {
       "?topic": "Topic"
     },
+    "iotjobsdata:DescribeJobExecution": {
+      "/jobId": "DescribeJobExecutionJobId"
+    },
+    "iotjobsdata:UpdateJobExecution": {
+      "/jobId": "JobId"
+    },
     "kms:CreateGrant": {
       "GranteePrincipal": "PrincipalIdType",
       "GranteeServicePrincipal": "ServicePrincipalType",
@@ -7811,6 +7836,12 @@
     "iot:SendDirectMessage": {
       "?topic": "string"
     },
+    "iotjobsdata:DescribeJobExecution": {
+      "/jobId": "string"
+    },
+    "iotjobsdata:UpdateJobExecution": {
+      "/jobId": "string"
+    },
     "kms:CreateGrant": {
       "GranteePrincipal": "string",
       "GranteeServicePrincipal": "string",
@@ -8692,6 +8723,8 @@
     "iot:GetThingConnectivityData": "rest-json",
     "iot:RotateTunnelAccessToken": "json",
     "iot:SendDirectMessage": "rest-json",
+    "iotjobsdata:DescribeJobExecution": "rest-json",
+    "iotjobsdata:UpdateJobExecution": "rest-json",
     "kms:CreateGrant": "json",
     "kms:CreateKey": "json",
     "kms:Decapsulate": "json",

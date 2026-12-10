@@ -14,18 +14,20 @@ AWS publishes the mapping per service, in the `Operations` list of each Service 
     https://servicereference.us-east-1.amazonaws.com/v1/<svc>/<svc>.json
 
 Each operation names the actions it is authorized by. Only one shape is vendored: an operation
-authorized by exactly one action of its own namespace under another name, where no action of the
-operation's own name exists. Everything else stays authorized as the operation's own name, and
-each exclusion is deliberate:
+authorized by exactly one action, of its own namespace under another name or of another namespace under
+its own name, where no action of the operation's own name exists in its namespace. Everything else stays
+authorized as the operation's own name, and each exclusion is deliberate:
 
 - **Several actions.** `CreateAutoScalingGroup` lists `autoscaling:CreateOrUpdateTags` and
   `iam:PassRole` beside its own action, but AWS checks those only when tags or a role are passed,
   which the reference does not say. Requiring them all would deny calls AWS allows.
 - **No action.** Elastic Beanstalk lists almost every operation with none, which is missing data,
   not operations that need no permission.
-- **Another namespace.** A lone `iam:PassRole` is the side permission with the operation's own
-  action missing from the data, and a namespace alias such as `opensearch` to `es` is a question
-  of which namespace a service is authorized under, not of the action's name.
+- **Another namespace, under another name.** A lone `iam:PassRole` is the side permission with the
+  operation's own action missing from the data. One of the operation's own name under another namespace
+  is vendored: the operation is authorized under that namespace. The IoT Jobs data plane's
+  `StartCommandExecution`, which the reference lists under `iotjobsdata`, is `iot:StartCommandExecution`,
+  and OpenSearch Service's `opensearch` operations are `es` actions of their names.
 - **An action of the operation's own name exists.** Glue lists `CreatePartitionIndex` as
   authorized by `glue:UpdateTable` while also publishing `glue:CreatePartitionIndex`, and no source
   says which one AWS checks. A name differing only in case falls here too: IAM matches action
@@ -153,16 +155,27 @@ method, and the one-action shape above does not already name its action. An oper
 own name exists keeps it, as everywhere in this file: `CreatePortal` lists `apigateway:CreatePortal` beside
 `apigateway:POST`.
 
+It gives too, `scopeNamespaces`, the namespace a request is authorized under when the name it is signed or routed under
+is no namespace. A client signs with the name its botocore model gives and reaches the endpoint its prefix names, and
+neither is always the namespace the reference lists its operations under: the IoT data plane's client signs `iotdata`
+and is listed under `iot`, the Jobs data plane's signs `iot-jobs-data` and is listed under `iotjobsdata`, Cloud
+Control's signs `cloudcontrolapi` and is listed under `cloudformation`, and the Resource Groups Tagging API's signs
+`tagging` and is listed under `tag`. A name that is a namespace keeps it: S3 signs a directory bucket's requests
+`s3express`, a namespace of its own. The routes `rest-routes.json` reads are read under these namespaces too.
+
 The endpoint is live rather than a pinned dependency, so a fresh generation is not byte-identical.
 As with `regen_iam_action_resources.py`, what must hold is that nothing here is invented:
 
 - `--check` is offline and structural: sorted, every name usable, every action in its own
-  namespace and differing from the operation, and the anchor cases still present; the actions
+  namespace and differing from the operation or of its name under another namespace, and the anchor
+  cases still present; the actions
   without resource types are listed for exactly the scopes `rest-routes.json` reads routes for; and
-  an operation authorized by method is one a route of its scope serves, named nowhere else here.
+  an operation authorized by method is one a route of its scope serves, named nowhere else here; and
+  every name `scopeNamespaces` moves is a usable name moved to another namespace.
 - `--verify` is the real gate and needs the network. Every vendored entry must still be what AWS
   publishes for that operation, every action listed without resource types must still have none,
-  and every operation authorized by method must still list its routes' methods. An entry AWS has
+  every operation authorized by method must still list its routes' methods, and `scopeNamespaces` must still be
+  what the reference's clients and botocore's models give. An entry AWS has
   added is reported without failing: being behind leaves that operation authorized as its own name,
   or that route unchecked, which is where it was before this existed.
 
@@ -183,7 +196,7 @@ from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone
 from pathlib import Path
 
-from regen_partitions import resolve_botocore_data
+from regen_partitions import latest_version, resolve_botocore_data
 from regen_query_services import latest_model_dir, load_model
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
@@ -236,6 +249,9 @@ FETCH_WORKERS = 8
 NAMESPACE_RE = re.compile(r"^[a-z0-9][a-z0-9-]{0,63}$")
 # An operation or action name.
 NAME_RE = re.compile(r"^[A-Za-z][A-Za-z0-9]{0,127}$")
+# A name a client signs or is routed under: its own, its signing name or its endpoint prefix, which may hold dots
+# (`runtime.sagemaker`) or capitals (`IoTSecuredTunneling`).
+SCOPE_NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9.-]{0,63}$")
 # The tagging actions AWS lists as a side permission of a create-with-tags operation.
 TAGGING_ACTION_RE = re.compile(r"^(CreateTags|DeleteTags|TagResource|UntagResource|CreateOrUpdateTags"
                                r"|AddTags\w*|RemoveTags\w*)$")
@@ -315,7 +331,8 @@ def fetch_references(source_dir: Path | None) -> tuple[list[dict], str]:
 
 
 def authorized_actions_from(documents: list[dict]) -> dict[str, dict[str, str]]:
-    """Each namespace's operations authorized by one action of another name, sorted.
+    """Each namespace's operations authorized by one action of another name, or of their own name under another
+    namespace, sorted.
 
     An operation whose own name is no action and that several authorize is the one its name starts
     with as a word, when one does. An operation keeps its own name when the reference gives it no single answer: when it is listed
@@ -352,6 +369,11 @@ def authorized_actions_from(documents: list[dict]) -> dict[str, dict[str, str]]:
                 if (service == namespace and NAME_RE.match(action) and action != name
                         and name.lower() not in own_actions and not TAGGING_ACTION_RE.match(action)):
                     mapped = f"{namespace}:{action}"
+                elif (service != namespace and NAMESPACE_RE.match(service) and action == name
+                      and name.lower() not in own_actions):
+                    # Its own name under another namespace: the operation is authorized under that one (the Jobs
+                    # data plane's StartCommandExecution is iot:StartCommandExecution).
+                    mapped = f"{service}:{action}"
             answers.setdefault(namespace, {}).setdefault(name, set()).add(mapped)
     found = {namespace: {name: next(iter(mapped)) for name, mapped in sorted(operations.items())
                          if len(mapped) == 1 and None not in mapped}
@@ -627,9 +649,44 @@ def _sdk_clients(namespace: str, operation: dict) -> set[str]:
     return {sdk["Name"] for sdk in sdks}
 
 
-def routed_namespaces(routes: dict) -> list[str]:
-    """The credential scopes whose REST routes the vendored routes read: every model's."""
-    return sorted({model["credentialScope"] for model in (routes.get("models") or {}).values()})
+def routed_namespaces(routes: dict, scopes: dict[str, str] | None = None) -> list[str]:
+    """The namespaces whose REST routes the vendored routes read: every model's credential scope, or the namespace
+    `scopes` (`scope_namespaces`) gives it, as the IoT data plane's `iotdata` is read as `iot`'s."""
+    return sorted({(scopes or {}).get(model["credentialScope"], model["credentialScope"])
+                   for model in (routes.get("models") or {}).values()})
+
+
+def scope_namespaces(documents: list[dict], metadata: dict[str, dict] | None = None) -> dict[str, str]:
+    """The namespace a request signed or routed under a name that is no namespace is authorized under, sorted by name.
+
+    Each Boto3 client the reference lists operations of goes by its own name, the name botocore's model signs its
+    requests with (`signingName`, its endpoint prefix when it gives none) and its endpoint prefix; `metadata` gives each
+    client's botocore `metadata`, read from botocore unless given, and a client botocore does not model goes by its own
+    name alone. Each of those names no document is a namespace of is authorized under the namespace the reference lists
+    the client's operations under: the IoT data plane's client, `iot-data`, signs `iotdata` and is listed under `iot`;
+    the Jobs data plane's, `iot-jobs-data`, under `iotjobsdata`; CloudWatch's signs `monitoring`. A name is left out
+    when the reference gives it no one namespace: its client is listed under several, or two clients going by it are
+    listed under different ones. A name that is a namespace is never moved: S3 signs a directory bucket's requests
+    `s3express`, a namespace of its own."""
+    namespaces = {document.get("Name") for document in documents}
+    listed: dict[str, set[str]] = {}
+    for document in documents:
+        namespace = document.get("Name")
+        for operation in document.get("Operations") or []:
+            for client in _sdk_clients(namespace, operation):
+                listed.setdefault(client, set()).add(namespace)
+    if metadata is None and listed:
+        data, _ = resolve_botocore_data(None)
+        metadata = {client: load_model(latest_model_dir(data, client))["metadata"] for client in listed
+                    if (data / client).is_dir() and latest_version(data / client) is not None}
+    found: dict[str, set[str]] = {}
+    for client, under in listed.items():
+        model = (metadata or {}).get(client) or {}
+        prefix = model.get("endpointPrefix")
+        for name in {client, model.get("signingName") or prefix, prefix} - {None}:
+            if name not in namespaces:
+                found.setdefault(name, set()).update(under)
+    return {name: next(iter(under)) for name, under in sorted(found.items()) if len(under) == 1}
 
 
 def actions_without_resource_types(documents: list[dict], namespaces: list[str]) -> dict[str, list[str]]:
@@ -648,12 +705,12 @@ def actions_without_resource_types(documents: list[dict], namespaces: list[str])
     return found
 
 
-def route_methods(routes: dict) -> dict[str, dict[str, list[str]]]:
-    """Each routed scope's operations, with the HTTP methods of every route the vendored routes give them, an
-    alternative's own method included."""
+def route_methods(routes: dict, scopes: dict[str, str] | None = None) -> dict[str, dict[str, list[str]]]:
+    """Each routed namespace's operations (`routed_namespaces`), with the HTTP methods of every route the vendored
+    routes give them, an alternative's own method included."""
     methods: dict[str, dict[str, set[str]]] = {}
     for model in (routes.get("models") or {}).values():
-        scope = model["credentialScope"]
+        scope = (scopes or {}).get(model["credentialScope"], model["credentialScope"])
         for operation, route in (model.get("operations") or {}).items():
             found = methods.setdefault(scope, {}).setdefault(operation, set())
             found.add(route["method"])
@@ -1049,11 +1106,12 @@ def build(documents: list[dict], provenance: str, routed: list[str],
           methods: dict[str, dict[str, list[str]]] | None = None, page: dict | None = None,
           models: dict | None = None, query: dict[str, list[str]] | None = None,
           source_identity: dict | None = None, requests: dict[str, dict[str, set[str]]] | None = None,
-          session_tags: dict | None = None) -> dict:
+          session_tags: dict | None = None, scopes: dict[str, str] | None = None) -> dict:
     """The vendored document; `page` is the S3 user guide's operations (`load_s3_required`), `models` the vendored
     routes' models, `query` botocore's S3 query parameters (`s3_query_parameters`, unless given), `source_identity`
     the IAM user guide's page on source identity (`load_source_identity`), `requests` botocore's request members
-    (`request_members`, unless given) and `session_tags` its page on session tags (`load_session_tags`)."""
+    (`request_members`, unless given), `session_tags` its page on session tags (`load_session_tags`) and `scopes` the
+    namespace of each name that is none (`scope_namespaces`, unless given)."""
     if query is None and any(document.get("Name") == "s3" for document in documents):
         query = s3_query_parameters()
     renamed = with_endpoint_operations(authorized_actions(documents, page, models, query), documents,
@@ -1075,6 +1133,7 @@ def build(documents: list[dict], provenance: str, routed: list[str],
         "returnedOnlyIf": returned_only_if(documents, load_response_permissions()),
         "webIdentityClaims": web_identity_claims(load_web_identity_claims()),
         "webIdentitySession": web_identity_session(load_web_identity_session()),
+        "scopeNamespaces": scope_namespaces(documents) if scopes is None else scopes,
     }
 
 
@@ -1104,10 +1163,11 @@ def validate(document: dict, routed: list[str], methods: dict[str, dict[str, lis
             if not NAME_RE.match(operation):
                 problems.append(f"{namespace}: {operation!r} is not usable as an operation name")
             prefix, _, name = action.partition(":") if isinstance(action, str) else ("", "", "")
-            if prefix != namespace or not NAME_RE.match(name):
-                problems.append(f"{namespace}:{operation} maps to {action!r}, "
-                                f"which is not an action of {namespace}")
-            elif name.lower() == operation.lower():
+            moved = prefix != namespace and bool(NAMESPACE_RE.match(prefix)) and name == operation
+            if not moved and (prefix != namespace or not NAME_RE.match(name)):
+                problems.append(f"{namespace}:{operation} maps to {action!r}, which is not an action of "
+                                f"{namespace}, nor its own name under another namespace")
+            elif not moved and name.lower() == operation.lower():
                 problems.append(f"{namespace}:{operation} maps to its own name")
     problems += _section_problems(document)
     for (namespace, operation), expected in ANCHORS.items():
@@ -1172,6 +1232,12 @@ def _section_problems(document: dict) -> list[str]:
     if claims is not None and not _web_identity_claims_hold(claims):
         problems.append("webIdentityClaims is not each key with the claim it is read from, and the claims a token's "
                         "audience is read from, which one key reads")
+    scopes = document.get("scopeNamespaces")
+    if not isinstance(scopes, dict) or list(scopes) != sorted(scopes) or not all(
+            isinstance(name, str) and SCOPE_NAME_RE.match(name) and isinstance(namespace, str)
+            and NAMESPACE_RE.match(namespace) and namespace != name for name, namespace in scopes.items()):
+        problems.append("scopeNamespaces is not a sorted map from each name a client signs or is routed under to "
+                        "another namespace")
     if not _web_identity_session_holds(document.get("webIdentitySession")):
         problems.append("webIdentitySession is not the claims naming, limiting and authorizing a session, each with its "
                         "member and error codes, the seconds the limiting one takes and the key the authorizing one "
@@ -1378,7 +1444,8 @@ def main(argv: list[str] | None = None) -> int:
             return 1
         document = json.loads(args.output.read_text(encoding="utf-8"))
         routes = _routes(args.routes)
-        problems = validate(document, routed_namespaces(routes), route_methods(routes))
+        scopes = document.get("scopeNamespaces") or {}
+        problems = validate(document, routed_namespaces(routes, scopes), route_methods(routes, scopes))
         for problem in problems:
             print(f"error: {problem}", file=sys.stderr)
         if problems:
@@ -1479,7 +1546,8 @@ def main(argv: list[str] | None = None) -> int:
             upstream = with_endpoint_operations(authorized_actions(documents, page, models, query), documents,
                                                 endpoint_permissions)
             upstream_unscoped = actions_without_resource_types(documents, list(unscoped))
-            methods = route_methods(_routes(args.routes)) if by_method else {}
+            scopes = scope_namespaces(documents)
+            methods = route_methods(_routes(args.routes), scopes) if by_method else {}
             upstream_by_method = authorized_by_method(
                 documents, {scope: methods.get(scope, {}) for scope in by_method}, upstream)
         except (OSError, ValueError) as e:
@@ -1494,7 +1562,8 @@ def main(argv: list[str] | None = None) -> int:
                     "perEntry": per_entry_actions(documents, load_required_permissions()),
                     "returnedOnlyIf": returned_only_if(documents, load_response_permissions()),
                     "webIdentityClaims": web_identity_claims(claim_keys),
-                    "webIdentitySession": web_identity_session(web_session)}
+                    "webIdentitySession": web_identity_session(web_session),
+                    "scopeNamespaces": scopes}
         for section, value in sections.items():
             if vendored_document.get(section, {}) != value:
                 untrue.append(f"{section} differs from what AWS gives: expected {json.dumps(value)}")
@@ -1522,10 +1591,11 @@ def main(argv: list[str] | None = None) -> int:
     try:
         documents, provenance = fetch_references(args.source_dir)
         routes = _routes(args.routes)
-        routed = routed_namespaces(routes)
-        methods = route_methods(routes)
+        scopes = scope_namespaces(documents)
+        routed = routed_namespaces(routes, scopes)
+        methods = route_methods(routes, scopes)
         document = build(documents, provenance, routed, methods, load_s3_required(), routes["models"],
-                         source_identity=load_source_identity(), session_tags=load_session_tags())
+                         source_identity=load_source_identity(), session_tags=load_session_tags(), scopes=scopes)
     except (OSError, ValueError) as e:
         print(f"error: could not read the Service Reference ({e})", file=sys.stderr)
         return 2

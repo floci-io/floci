@@ -325,10 +325,77 @@ class IamAuthorizedActionsTest {
     }
 
     @Test
-    void anActionOfAnotherNamespaceIsRefused() {
+    void anActionOfAnotherNameInAnotherNamespaceIsRefused() {
         assertThrows(IllegalStateException.class, () -> IamAuthorizedActions.parse(json("""
-                {"authorizedActions": {"sqs": {"SendMessageBatch": "sns:Publish"}}}
+                {"authorizedActions": {"sqs": {"SendMessageBatch": "sns:Publish"}},
+                 "actionsWithoutResourceTypes": {}, "authorizedByMethod": {}}
                 """)));
+    }
+
+    /**
+     * The Service Reference lists the IoT Jobs data plane's StartCommandExecution under {@code iotjobsdata},
+     * authorized as {@code iot:StartCommandExecution}: the operation keeps its name, under another namespace.
+     */
+    @Test
+    void theOperationsOwnNameUnderAnotherNamespaceIsTheOperationAuthorizedThere() throws IOException {
+        IamAuthorizedActions.Table parsed = IamAuthorizedActions.parse(json("""
+                {"authorizedActions": {"iotjobsdata": {"StartCommandExecution": "iot:StartCommandExecution"}},
+                 "actionsWithoutResourceTypes": {}, "authorizedByMethod": {}}
+                """));
+        assertEquals(Map.of("iotjobsdata:StartCommandExecution", "iot:StartCommandExecution"), parsed.actions());
+        assertEquals("iot:StartCommandExecution", IamAuthorizedActions.actionFor("iotjobsdata", "StartCommandExecution"));
+        assertEquals("aws-catalog:GetCatalogDiscovery", IamAuthorizedActions.actionFor("glue", "GetCatalogDiscovery"));
+    }
+
+    @Test
+    void anOperationAuthorizedAsItsOwnNameUnderAnotherNamespaceIsAuthorizedUnderThatOne() {
+        assertEquals("iot", IamAuthorizedActions.authorizingNamespace("iotjobsdata", "StartCommandExecution",
+                "iot:StartCommandExecution"));
+        assertEquals("iotjobsdata", IamAuthorizedActions.authorizingNamespace("iotjobsdata", "DescribeJobExecution",
+                "iotjobsdata:DescribeJobExecution"));
+        // Another name is the action authorizing the operation, under the namespace serving it.
+        assertEquals("sqs", IamAuthorizedActions.authorizingNamespace("sqs", "SendMessageBatch", "sqs:SendMessage"));
+        assertEquals("sqs", IamAuthorizedActions.authorizingNamespace("sqs", "SendMessage", null));
+        // Without an action, the one the vendored file gives the operation.
+        assertEquals("iot", IamAuthorizedActions.authorizingNamespace("iotjobsdata", "StartCommandExecution"));
+        assertEquals("iotjobsdata", IamAuthorizedActions.authorizingNamespace("iotjobsdata", "DescribeJobExecution"));
+    }
+
+    @Test
+    void theVendoredFileMustGiveTheNamesClientsSignUnderThatAreNoNamespace() throws IOException {
+        String actions = """
+                {"authorizedActions": {"sqs": {"SendMessageBatch": "sqs:SendMessage"}},
+                 "actionsWithoutResourceTypes": {}, "authorizedByMethod": {}""";
+        assertThrows(IllegalStateException.class, () -> IamAuthorizedActions.vendored(json(actions + "}")));
+        assertThrows(IllegalStateException.class,
+                () -> IamAuthorizedActions.vendored(json(actions + ", \"scopeNamespaces\": {}}")));
+        assertEquals(Map.of("iotdata", "iot"), IamAuthorizedActions.vendored(
+                json(actions + ", \"scopeNamespaces\": {\"iotdata\": \"iot\"}}")).scopeNamespaces());
+    }
+
+    @Test
+    void aSigningNameThatIsNoNamespaceIsReadUnderTheNamespaceTheFileGivesIt() throws IOException {
+        IamAuthorizedActions.Table parsed = IamAuthorizedActions.parse(json("""
+                {"authorizedActions": {"sqs": {"SendMessageBatch": "sqs:SendMessage"}},
+                 "actionsWithoutResourceTypes": {}, "authorizedByMethod": {},
+                 "scopeNamespaces": {"iotdata": "iot", "monitoring": "cloudwatch"}}
+                """));
+        assertEquals(Map.of("iotdata", "iot", "monitoring", "cloudwatch"), parsed.scopeNamespaces());
+        assertEquals("iot", IamAuthorizedActions.namespaceOf("iotdata"));
+        assertEquals("iotjobsdata", IamAuthorizedActions.namespaceOf("iot-jobs-data"));
+        assertEquals("s3express", IamAuthorizedActions.namespaceOf("s3express"));
+        assertNull(IamAuthorizedActions.namespaceOf(null));
+    }
+
+    @Test
+    void aMalformedScopeTableIsRefused() {
+        String base = """
+                {"authorizedActions": {"sqs": {"SendMessageBatch": "sqs:SendMessage"}},
+                 "actionsWithoutResourceTypes": {}, "authorizedByMethod": {}, "scopeNamespaces": """;
+        for (String scopes : List.of("[]", "{\"iotdata\": 1}", "{\"iotdata\": \"\"}", "{\"iot\": \"iot\"}")) {
+            assertThrows(IllegalStateException.class, () -> IamAuthorizedActions.parse(json(base + scopes + "}")),
+                    scopes);
+        }
     }
 
     @Test

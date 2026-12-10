@@ -86,14 +86,15 @@ public final class IamAuthorizedActions {
      * {@code <namespace>:<Operation>@<model>}, the operations whose action a request parameter chooses, and the
      * reference's spelling of an action named as its operation in another case, the actions each operation needs
      * beside its own when it sets a value, and those it needs on each entry it reads, keyed by
-     * {@code <namespace>:<Operation>}, the condition keys a web identity token's claims are read as, and the claims it
-     * names, limits and authorizes its session with, null where the file gives none.
+     * {@code <namespace>:<Operation>}, the condition keys a web identity token's claims are read as, the claims it
+     * names, limits and authorizes its session with, null where the file gives none, and the namespace each name a
+     * client signs or is routed under that is no namespace is authorized under.
      */
     record Table(Map<String, String> actions, Set<String> withoutResourceTypes, Set<String> byMethod,
                  Map<String, String> byModel, Map<String, Versioned> versioned, Map<String, String> spellings,
                  Map<String, List<Companion>> companions, Map<String, List<PerEntry>> perEntry,
                  Map<String, List<ReturnedOnlyIf>> returnedOnlyIf, WebIdentityClaims webIdentityClaims,
-                 WebIdentitySession webIdentitySession) {
+                 WebIdentitySession webIdentitySession, Map<String, String> scopeNamespaces) {
     }
 
     /**
@@ -242,7 +243,19 @@ public final class IamAuthorizedActions {
 
     private static final class Holder {
         static final Table TABLE = VendoredResources.read(RESOURCE_NAME, "IAM authorized action map",
-                IamAuthorizedActions::parse);
+                IamAuthorizedActions::vendored);
+    }
+
+    /**
+     * The vendored file's entries, which must give the names clients sign under that are no namespace: without them a
+     * request signed {@code iotdata} would be checked under a namespace no action is listed under, and let through.
+     */
+    static Table vendored(InputStream in) throws IOException {
+        Table table = parse(in);
+        if (table.scopeNamespaces().isEmpty()) {
+            throw new IllegalStateException(RESOURCE_NAME + " carries no scopeNamespaces");
+        }
+        return table;
     }
 
     private IamAuthorizedActions() {
@@ -353,6 +366,42 @@ public final class IamAuthorizedActions {
         return session;
     }
 
+    /**
+     * The namespace a request signed or routed under {@code scope} is authorized under: the one the file gives a name
+     * a client signs or is routed under that is no namespace, as the IoT data plane signs {@code iotdata} and its
+     * requests are authorized under {@code iot}, and {@code scope} itself otherwise. A name that is a namespace keeps
+     * it: S3 signs a directory bucket's requests {@code s3express}, a namespace of its own.
+     */
+    public static String namespaceOf(String scope) {
+        return scope == null ? null : Holder.TABLE.scopeNamespaces().getOrDefault(scope, scope);
+    }
+
+    /**
+     * The namespace a request of {@code operation}, served under {@code namespace} and checked as {@code action}, is
+     * authorized under: the action's, when the action is the operation's own name under another namespace (the Jobs
+     * data plane's StartCommandExecution, served under {@code iotjobsdata}, is {@code iot:StartCommandExecution}, on
+     * iot's commands and things), and {@code namespace} otherwise.
+     */
+    public static String authorizingNamespace(String namespace, String operation, String action) {
+        String other = otherNamespace(namespace, operation, action);
+        return other == null ? namespace : other;
+    }
+
+    /** {@link #authorizingNamespace(String, String, String)} for the action the file gives the operation. */
+    public static String authorizingNamespace(String namespace, String operation) {
+        return authorizingNamespace(namespace, operation, actionFor(namespace, operation));
+    }
+
+    /**
+     * The namespace {@code action} names when it is {@code operation}'s own name under a namespace other than
+     * {@code namespace}, and null otherwise.
+     */
+    private static String otherNamespace(String namespace, String operation, String action) {
+        int colon = action == null ? -1 : action.indexOf(':');
+        return colon > 0 && !action.startsWith(namespace + ":") && action.substring(colon + 1).equals(operation)
+                ? action.substring(0, colon) : null;
+    }
+
     /** The file's entries. */
     static Table parse(InputStream in) throws IOException {
         JsonNode document = MAPPER.readTree(in);
@@ -368,11 +417,15 @@ public final class IamAuthorizedActions {
             }
             namespace.getValue().properties().forEach(operation -> {
                 String action = JsonNodes.asText(operation.getValue(), "");
-                if (!action.startsWith(namespace.getKey() + ":")
-                        || action.length() == namespace.getKey().length() + 1) {
+                // Its own name under another namespace is the operation authorized under that one: the Jobs data
+                // plane's StartCommandExecution is iot:StartCommandExecution.
+                boolean moved = otherNamespace(namespace.getKey(), operation.getKey(), action) != null;
+                if (!moved && (!action.startsWith(namespace.getKey() + ":")
+                        || action.length() == namespace.getKey().length() + 1)) {
                     throw new IllegalStateException(RESOURCE_NAME + " maps " + namespace.getKey() + ":"
                             + operation.getKey() + " to " + operation.getValue()
-                            + ", which is not an action of " + namespace.getKey());
+                            + ", which is not an action of " + namespace.getKey()
+                            + ", nor its own name under another namespace");
                 }
                 actions.put(namespace.getKey() + ":" + operation.getKey(), action);
             });
@@ -382,7 +435,28 @@ public final class IamAuthorizedActions {
                 versioned(document.path("versioned")), spellings(document.path("spellings")),
                 companions(document.path("companions")), perEntry(document.path("perEntry")),
                 returnedOnlyIf(document.path("returnedOnlyIf")), webIdentityClaims(document.path("webIdentityClaims")),
-                webIdentitySession(document.path("webIdentitySession")));
+                webIdentitySession(document.path("webIdentitySession")),
+                scopeNamespaces(document.path("scopeNamespaces")));
+    }
+
+    /** Each name a client signs or is routed under that is no namespace, with the namespace it is authorized under. */
+    private static Map<String, String> scopeNamespaces(JsonNode scopes) {
+        if (scopes.isMissingNode()) {
+            return Map.of();
+        }
+        if (!scopes.isObject()) {
+            throw new IllegalStateException(RESOURCE_NAME + " has scopeNamespaces as something other than a map");
+        }
+        Map<String, String> found = new LinkedHashMap<>();
+        scopes.properties().forEach(scope -> {
+            String namespace = JsonNodes.asText(scope.getValue(), "");
+            if (!scope.getValue().isString() || namespace.isEmpty() || namespace.equals(scope.getKey())) {
+                throw new IllegalStateException(RESOURCE_NAME + " gives " + scope.getKey() + " the namespace "
+                        + scope.getValue() + ", which is not another one");
+            }
+            found.put(scope.getKey(), namespace);
+        });
+        return Map.copyOf(found);
     }
 
     /**

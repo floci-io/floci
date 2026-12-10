@@ -24,6 +24,7 @@ import java.util.Optional;
 import java.util.Set;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
+import java.util.stream.Stream;
 
 /**
  * The routes of the REST operations botocore models, read once from the vendored {@code aws/rest-routes.json}:
@@ -251,6 +252,12 @@ final class IamRestRoutes {
     private final Map<String, DocumentedAccessDenied> documentedRefusals;
     /** Each botocore model's credential scope, the signing name AWS signs its requests with, by model. */
     private final Map<String, String> modelScopes;
+    /**
+     * The scopes whose routes serve an operation authorized as its own name under another namespace, by that
+     * namespace: the Jobs data plane's StartCommandExecution is {@code iot:StartCommandExecution}, its route
+     * {@code iotjobsdata}'s.
+     */
+    private final Map<String, Set<String>> movedInto;
 
     private IamRestRoutes(Map<String, Map<String, List<Route>>> routes, Map<String, Integer> accessDeniedStatuses,
                           Set<String> documentedScopes, Map<String, DocumentedAccessDenied> documentedRefusals,
@@ -260,13 +267,22 @@ final class IamRestRoutes {
         this.documentedScopes = documentedScopes;
         this.documentedRefusals = documentedRefusals;
         this.modelScopes = modelScopes;
+        Map<String, Set<String>> moved = new HashMap<>();
+        routes.forEach((scope, byMethod) -> byMethod.values().stream().flatMap(List::stream).map(Route::operation)
+                .distinct()
+                .map(operation -> IamAuthorizedActions.authorizingNamespace(scope, operation))
+                .filter(namespace -> !namespace.equals(scope))
+                .forEach(namespace -> moved.computeIfAbsent(namespace, key -> new HashSet<>()).add(scope)));
+        Map<String, Set<String>> copied = new HashMap<>();
+        moved.forEach((namespace, scopes) -> copied.put(namespace, Set.copyOf(scopes)));
+        this.movedInto = Map.copyOf(copied);
     }
 
     /**
      * The scope a request of {@code scope} is matched under: the scope itself when the file routes it, and else, for
-     * the name of a botocore model the file vendors, the scope its model gives, the signing name AWS signs that
-     * model's requests with. AppConfig Data's model, {@code appconfigdata}, is signed {@code appconfig}, so a request
-     * Floci serves under the model's name is matched to that model's routes, as one an SDK signs is.
+     * the name of a botocore model the file vendors, the scope its model gives, the namespace of the signing name AWS
+     * signs that model's requests with. AppConfig Data's model, {@code appconfigdata}, is signed {@code appconfig}, so a
+     * request Floci serves under the model's name is matched to that model's routes, as one an SDK signs is.
      */
     String signedScope(String scope) {
         return scope == null || routes.containsKey(scope) ? scope : modelScopes.getOrDefault(scope, scope);
@@ -330,6 +346,27 @@ final class IamRestRoutes {
         Optional<Match> match = best(scope, method, requestPath, query, false, headers, routed, false);
         return match.isPresent() ? match : best(scope, method, requestPath, query, true, headers, routed,
                 !movedUnderPrefix);
+    }
+
+    /**
+     * The route a request of {@code operation}, as {@code <namespace>:<Operation>}, matches with the method and path:
+     * one of its namespace's, or, for an operation authorized as its own name under that namespace, one of the scope
+     * whose routes serve it, as the Jobs data plane's StartCommandExecution, {@code iot:StartCommandExecution}, is
+     * {@code iotjobsdata}'s. Empty when no route of the operation matches.
+     */
+    Optional<Match> matchOperation(String operation, String method, String path, MultivaluedMap<String, String> query,
+                                   boolean movedUnderPrefix, MultivaluedMap<String, String> headers,
+                                   Collection<String> routed) {
+        int separator = operation.indexOf(':');
+        String namespace = operation.substring(0, separator);
+        String name = operation.substring(separator + 1);
+        return Stream.concat(Stream.of(namespace), movedInto.getOrDefault(namespace, Set.of()).stream().sorted())
+                .flatMap(scope -> match(scope, method, path, query, movedUnderPrefix, headers, routed)
+                        .filter(match -> match.operation().equals(name))
+                        .filter(match -> scope.equals(namespace)
+                                || namespace.equals(IamAuthorizedActions.authorizingNamespace(scope, name)))
+                        .stream())
+                .findFirst();
     }
 
     private Optional<Match> best(String scope, String method, String requestPath, MultivaluedMap<String, String> query,
@@ -457,7 +494,10 @@ final class IamRestRoutes {
         Map<String, DocumentedAccessDenied> documentedRefusals = new HashMap<>();
         Map<String, String> modelScopes = new HashMap<>();
         models.properties().forEach(model -> {
-            String scope = JsonNodes.asText(model.getValue().path("credentialScope"), "");
+            // Read under the namespace the scope is authorized under: the IoT data plane signs iotdata, and its routes
+            // are iot's beside the control plane's.
+            String scope = IamAuthorizedActions.namespaceOf(
+                    JsonNodes.asText(model.getValue().path("credentialScope"), ""));
             if (!scope.isEmpty()) {
                 modelScopes.put(model.getKey(), scope);
             }
@@ -661,14 +701,14 @@ final class IamRestRoutes {
             int literalFrom = 0;
             boolean labelled = false;
             while (label.find()) {
-                pattern.append(Pattern.quote(segment.substring(literalFrom, label.start()))).append("([^/]+)");
-                spanning.append(Pattern.quote(segment.substring(literalFrom, label.start()))).append("(.+)");
+                pattern.append(literal(segment.substring(literalFrom, label.start()))).append("([^/]+)");
+                spanning.append(literal(segment.substring(literalFrom, label.start()))).append("(.+)");
                 labels.add(segment.substring(label.start() + 1, label.end() - 1));
                 literalFrom = label.end();
                 labelled = true;
             }
-            pattern.append(Pattern.quote(segment.substring(literalFrom))).append(MATRIX);
-            spanning.append(Pattern.quote(segment.substring(literalFrom))).append(MATRIX);
+            pattern.append(literal(segment.substring(literalFrom))).append(MATRIX);
+            spanning.append(literal(segment.substring(literalFrom))).append(MATRIX);
             ranks[i] = !labelled ? LITERAL : LABEL.matcher(segment).matches() ? ONE_SEGMENT : MIXED;
         }
         Map<String, String> query = new LinkedHashMap<>();
@@ -683,5 +723,31 @@ final class IamRestRoutes {
                 Pattern.compile(spanning.isEmpty() ? "/" : spanning.toString()), List.copyOf(labels), ranks,
                 Map.copyOf(query), located, documented, companions, requiredQuery, requiredHeaders, deprecated, model,
                 apiVersion, modelKey);
+    }
+
+    /**
+     * The pattern of a route's literal text, matched against the path the router matched. A character outside RFC
+     * 3986's unreserved set matches its percent-encoding too, as the router decodes a path parameter and so serves
+     * {@code /jobs/%24next} as the Jobs data plane's {@code /jobs/$next}; an unreserved one arrives as itself, the
+     * router's normalization having decoded it.
+     */
+    private static String literal(String text) {
+        StringBuilder pattern = new StringBuilder();
+        int from = 0;
+        for (int i = 0; i < text.length(); i += Character.charCount(text.codePointAt(i))) {
+            int c = text.codePointAt(i);
+            if (c < 0x80 && (Character.isLetterOrDigit(c) || "-._~".indexOf(c) >= 0)) {
+                continue;
+            }
+            String character = Character.toString(c);
+            StringBuilder encoded = new StringBuilder();
+            for (byte b : character.getBytes(StandardCharsets.UTF_8)) {
+                encoded.append(String.format(Locale.ROOT, "%%%02X", b & 0xFF));
+            }
+            pattern.append(Pattern.quote(text.substring(from, i))).append("(?:").append(Pattern.quote(character))
+                    .append("|(?i:").append(encoded).append("))");
+            from = i + character.length();
+        }
+        return pattern.append(Pattern.quote(text.substring(from))).toString();
     }
 }

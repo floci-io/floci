@@ -137,7 +137,7 @@ class IamRestRouteCoverageTest {
         JsonNode models = document.path("models");
         List<DynamicTest> tests = new ArrayList<>();
         for (String model : routedModels(document)) {
-            String scope = models.path(model).path("credentialScope").asString();
+            String scope = IamAuthorizedActions.namespaceOf(models.path(model).path("credentialScope").asString());
             for (Map.Entry<String, JsonNode> operation : operationsOf(models.path(model))) {
                 String method = operation.getValue().path("method").asString();
                 List<Route> routes = new ArrayList<>(List.of(new Route(scope, model, operation.getKey(), method,
@@ -147,7 +147,8 @@ class IamRestRouteCoverageTest {
                         alternative.path("requestUri").asString())));
                 // An unread operation names what it acts on in a body the reader does not read, so it is left to its
                 // service, as one whose resources nothing reads is.
-                boolean read = RequestResources.reads(scope + ":" + operation.getKey());
+                boolean read = RequestResources.reads(IamActionRegistry.operationOf(scope, operation.getKey(),
+                        IamAuthorizedActions.actionFor(scope, operation.getKey())));
                 for (Route route : routes) {
                     tests.add(DynamicTest.dynamicTest(route.toString(), () -> {
                         ContainerRequestContext request = route.request();
@@ -173,7 +174,7 @@ class IamRestRouteCoverageTest {
         JsonNode models = document.path("models");
         List<DynamicTest> tests = new ArrayList<>();
         for (String model : routedModels(document)) {
-            String scope = models.path(model).path("credentialScope").asString();
+            String scope = IamAuthorizedActions.namespaceOf(models.path(model).path("credentialScope").asString());
             for (Map.Entry<String, JsonNode> operation : operationsOf(models.path(model))) {
                 Route route = new Route(scope, model, operation.getKey(), operation.getValue().path("method").asString(),
                         operation.getValue().path("requestUri").asString(), operation.getValue().path("requires"));
@@ -218,7 +219,7 @@ class IamRestRouteCoverageTest {
         Iterator<Map.Entry<String, JsonNode>> all = models.properties().iterator();
         while (all.hasNext()) {
             Map.Entry<String, JsonNode> model = all.next();
-            if (!scope.equals(model.getValue().path("credentialScope").asString())) {
+            if (!scope.equals(IamAuthorizedActions.namespaceOf(model.getValue().path("credentialScope").asString()))) {
                 continue;
             }
             for (Map.Entry<String, JsonNode> route : operationsOf(model.getValue())) {

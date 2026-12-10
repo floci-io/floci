@@ -347,9 +347,9 @@ public class IamEnforcementFilter implements ContainerRequestFilter {
             refuseUnreadableCredential(ctx, auth);
             return;
         }
-        // Normalise signing aliases (s3express → s3) before anything keyed by scope runs:
-        // action routes, ARN building and condition keys all match the canonical name, so an
-        // alias would resolve to no action and be allowed through without any policy check.
+        // Move a signing name that is no namespace (iotdata, monitoring) to the namespace it is authorized
+        // under before anything keyed by scope runs: action routes, ARN building and condition keys all
+        // match the namespace, so the name would resolve to no action and be allowed through unchecked.
         String claimedScope = catalog.canonicalCredentialScope(rawScope);
         ResolvedOperation resolvedOperation = operationResolver.resolve(auth, claimedScope, ctx, resourceInfo);
         ctx.setProperty(RESOLVED_OPERATION_PROPERTY, resolvedOperation.operation());
@@ -1518,13 +1518,12 @@ public class IamEnforcementFilter implements ContainerRequestFilter {
         if (akid == null || LEGACY_ACCESS_KEY_ID.equals(akid)) {
             return;
         }
-        String rawScope = extractCredentialScope(authorizationHeader);
-        if (rawScope == null) {
+        if (extractCredentialScope(authorizationHeader) == null) {
             return;
         }
-        // Canonicalised as filter() does, so a signing alias (s3express) is refused below with its
-        // canonical service's (s3) error codes.
-        String credentialScope = catalog.canonicalCredentialScope(rawScope);
+        // Refused below in the vocabulary of the action's service, the one serving the request: S3 answers a
+        // DeleteObjects signed for s3express, a namespace of its own, with its own codes.
+        String credentialScope = action.split(":", 2)[0];
 
         String accountId = resolveCredentialAccountId(akid, authorizationHeader);
         String previousAccountId = requestContext.getAccountId();
@@ -1761,8 +1760,8 @@ public class IamEnforcementFilter implements ContainerRequestFilter {
         if (effectiveDecision == null) {
             // Resource policies belong to the service that owns the resource, which is the action's
             // service, not whichever service the caller signed for. filter() picks them by the route's
-            // serving service for the same reason; a credential scoped to another service, or to a
-            // signing alias such as s3express, would otherwise see no bucket policy at all.
+            // serving service for the same reason; a credential scoped to another service, s3express
+            // included, would otherwise see no bucket policy at all.
             String resourcePolicyScope = catalog.canonicalCredentialScope(action.split(":", 2)[0]);
             List<ResourcePolicyProvider.ResourcePolicy> resourcePolicies = resolveResourcePolicies(
                     resourcePolicyScope, action, resource);

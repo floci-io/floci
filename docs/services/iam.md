@@ -3037,8 +3037,10 @@ them: a policy's ARN ends in a `${ResourceName}`, a name, which the table fills 
 routes are checked the same way: each resource by the name or id its path gives, a domain configuration named by its
 name alone on the ARN IoT minted for it, the roles a topic rule's actions, a role alias or the logging options name
 passed to IoT, and an `aws:ResourceTag` condition reads the tags IoT holds on a policy, a topic rule, an authorizer, a
-domain configuration, a package or a package version; the IoT Data and Jobs Data planes, which sign as `iotdata` and
-`iot-jobs-data` rather than their IAM namespaces, are not checked yet. AWS Marketplace's Catalog, Deployment,
+domain configuration, a package or a package version. The IoT Data and Jobs Data planes, which sign as `iotdata` and
+`iot-jobs-data`, are checked under `iot` and `iotjobsdata`, the namespaces the Service Authorization Reference lists
+their actions in, and the Jobs Data plane's `StartCommandExecution` as `iot:StartCommandExecution`, on the command and
+the thing it names. AWS Marketplace's Catalog, Deployment,
 Discovery and Reporting routes are checked the same way, each resource by the ids its path or query string gives, and
 an `aws:ResourceTag` condition reads the tags Marketplace holds on a catalog entity, a change set or a deployment
 parameter, and an entity named by its id alone is checked under the ARN Marketplace minted it with; the entities a
@@ -3944,6 +3946,17 @@ covers the call. The mapping is taken from AWS's Service Reference and vendored 
 AWS checks as `dynamodb:GetItem`, is checked item by item, as described under
 [Condition keys floci populates](#condition-keys-floci-populates): each `Get` as
 `dynamodb:GetItem` on its own table, with its own `dynamodb:LeadingKeys`.
+
+A request is checked under the IAM namespace the Service Reference lists its SDK client's operations in, whatever name
+it is signed with. A signing name, endpoint prefix or client name that is no namespace is read under that namespace, as
+the same file's `scopeNamespaces` gives it from the Service Reference and botocore: CloudWatch's `monitoring` is
+`cloudwatch`, the Resource Groups Tagging API's `tagging` is `tag`, Cloud Control's `cloudcontrolapi` is
+`cloudformation`, the IoT Data plane's `iotdata` is `iot` and the IoT Jobs Data plane's `iot-jobs-data` is
+`iotjobsdata`. A name that is a namespace of its own is not moved: S3 Express One Zone's `s3express` stays `s3express`,
+and Floci, which serves no directory bucket, checks a request signed with it on S3's routes as an `s3` action. An
+operation the Service Reference authorizes as its own name under another namespace is checked as that namespace's
+operation: the IoT Jobs Data plane's `StartCommandExecution` is `iot:StartCommandExecution`, on the command and the
+thing its request names, and Glue's `GetCatalogDiscovery` and `PutCatalogDiscovery` are `aws-catalog:` actions.
 
 ### Resource-based policies
 
