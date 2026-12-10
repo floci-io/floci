@@ -82,6 +82,18 @@ class S3TablesCreateTableMetadataTest {
     }
 
     @Test
+    void aTableTheWriterWritesNoFileForHasNoMetadataLocation() {
+        Map<String, Object> iceberg = Map.of("schema", SCHEMA, "properties", Map.of("format-version", "1"));
+
+        S3Table table = create(Map.of("iceberg", iceberg));
+
+        verify(writer).writeInitialMetadata(table.getWarehouseLocation(), iceberg);
+        assertNull(table.getMetadataLocation());
+        assertEquals(List.of("orders"), service.listTables(bucket, "sales", null, REGION).stream()
+                .map(S3Table::getName).toList());
+    }
+
+    @Test
     void propertiesWithoutASchemaGoToTheWriterToBeRefused() {
         Map<String, Object> iceberg = Map.of("properties", Map.of("format-version", "3"));
         when(writer.writeInitialMetadata(anyString(), any()))

@@ -10,8 +10,9 @@ public interface IcebergTableMetadataWriter {
 
     /**
      * Writes the metadata {@code iceberg}, the request's {@code metadata.iceberg}, describes as the first metadata
-     * file under {@code warehouseLocation}, and answers its location. Metadata that does not describe an Iceberg
-     * table, properties without a schema included, is refused with {@code BadRequestException}.
+     * file under {@code warehouseLocation}, and answers its location, or null when it writes none for a table it
+     * accepts. Metadata that does not describe an Iceberg table, properties without a schema included, is refused
+     * with {@code BadRequestException}.
      */
     String writeInitialMetadata(String warehouseLocation, Map<?, ?> iceberg);
 }

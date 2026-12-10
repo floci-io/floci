@@ -28,9 +28,11 @@ name or a type, a name given twice, ids given for only some fields or given twic
 an Iceberg primitive of the table's format version (`timestamp_ns`, `timestamptz_ns`, `variant`,
 `unknown`, `geometry` and `geography` need format version 3), a decimal precision above 38 or below
 its scale, a `fixed` length of 0, and a required `unknown` field.
-AWS also creates a format version 1 table, which Floci refuses with the same error. The
+`format-version` 1 is checked the same way, but Floci writes no file for it, where AWS writes a
+format version 1 table. The
 `schemaV2`, `partitionSpec` and `writeOrder` members do not shape that file yet, and a table created
-without a schema, or with only a `schemaV2`, has no metadata location until a client commits one. Deleting the table deletes its warehouse
+without a schema, with only a `schemaV2`, or in format version 1 has no metadata location until a
+client commits one. Deleting the table deletes its warehouse
 and everything in it, every object version included. A warehouse bucket is the
 table's storage, not a general purpose bucket, so `ListBuckets` leaves it out. Floci does not run an Iceberg engine itself: compaction,
 snapshot expiry, replication, data encryption, and publishing metrics to CloudWatch are outside

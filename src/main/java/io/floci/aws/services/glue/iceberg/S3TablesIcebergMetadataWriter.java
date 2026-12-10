@@ -24,14 +24,14 @@ import java.util.regex.Pattern;
 
 /**
  * The first metadata file of a table S3 Tables' {@code CreateTable} describes with {@code metadata.iceberg}, as S3
- * Tables writes it: the format version its {@code format-version} property names (2 unless given, 3 allowed), the
+ * Tables writes it: the format version its {@code format-version} property names (2 unless given, or 3), the
  * schema's fields numbered from 1 in order, unpartitioned and unsorted, and its other properties with the Parquet
  * compression codec S3 Tables sets unless one is given. Like S3 Tables, it refuses with the one
  * {@code BadRequestException} a request without a schema, a field without a name or a type, a name given twice, ids
  * given for some fields only or given twice, a type that is not an Iceberg primitive of the table's format version, a
  * decimal precision above 38 or below its scale, a {@code fixed} length of 0, and a required {@code unknown} field.
- * Format version 1, which S3 Tables also creates, is refused: the metadata written here
- * has the version 2 layout.
+ * A format version 1 table, which S3 Tables also creates, is checked the same way but gets no file: the metadata
+ * written here has the version 2 layout, so the table is left without metadata until a client commits some.
  */
 @ApplicationScoped
 public class S3TablesIcebergMetadataWriter implements IcebergTableMetadataWriter {
@@ -40,6 +40,7 @@ public class S3TablesIcebergMetadataWriter implements IcebergTableMetadataWriter
     static final String DEFAULT_COMPRESSION_CODEC = "zstd";
     static final String INVALID_METADATA = "The specified metadata is not valid";
     private static final String FORMAT_VERSION = "format-version";
+    private static final int UNWRITTEN_FORMAT_VERSION = 1;
     private static final String UNKNOWN = "unknown";
     private static final int MAX_DECIMAL_PRECISION = 38;
     private static final Set<String> PRIMITIVE_TYPES = Set.of("boolean", "int", "long", "float", "double", "date",
@@ -66,8 +67,12 @@ public class S3TablesIcebergMetadataWriter implements IcebergTableMetadataWriter
 
     @Override
     public String writeInitialMetadata(String warehouseLocation, Map<?, ?> iceberg) {
+        ObjectNode request = createRequest(iceberg);
+        if (request.path("properties").path(FORMAT_VERSION).asInt() == UNWRITTEN_FORMAT_VERSION) {
+            return null;
+        }
         String location = IcebergGlueTables.stripTrailingSlash(warehouseLocation);
-        ObjectNode metadata = IcebergTableMetadata.forCreate(createRequest(iceberg), location, clock.millis());
+        ObjectNode metadata = IcebergTableMetadata.forCreate(request, location, clock.millis());
         metadata.withObject("properties").remove(FORMAT_VERSION);
         String metadataLocation = location + "/metadata/00000-" + UUID.randomUUID() + ".metadata.json";
         IcebergGlueTables.S3Location target = IcebergGlueTables.s3Location(metadataLocation);
@@ -148,6 +153,7 @@ public class S3TablesIcebergMetadataWriter implements IcebergTableMetadataWriter
             return IcebergTableMetadata.DEFAULT_FORMAT_VERSION;
         }
         return switch (given.trim()) {
+            case "1" -> 1;
             case "2" -> 2;
             case "3" -> 3;
             default -> throw invalid();

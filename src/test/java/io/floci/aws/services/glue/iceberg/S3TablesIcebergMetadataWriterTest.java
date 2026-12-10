@@ -16,6 +16,7 @@ import java.util.List;
 import java.util.Map;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.eq;
@@ -136,6 +137,16 @@ class S3TablesIcebergMetadataWriterTest {
     }
 
     @Test
+    void formatVersionOneIsAcceptedWithoutAFile() {
+        String location = writer.writeInitialMetadata(WAREHOUSE, Map.of(
+                "schema", Map.of("fields", List.of(Map.of("name", "id", "type", "long"))),
+                "properties", Map.of("format-version", "1")));
+
+        assertNull(location);
+        verifyNoInteractions(s3);
+    }
+
+    @Test
     void propertiesAreKeptAndAGivenCodecReplacesTheDefault() throws Exception {
         String location = writer.writeInitialMetadata(WAREHOUSE, Map.of(
                 "schema", Map.of("fields", List.of(Map.of("name", "id", "type", "long"))),
@@ -183,7 +194,9 @@ class S3TablesIcebergMetadataWriterTest {
                 withFields(List.of(Map.of("id", 1, "name", "a", "type", "long"),
                         Map.of("id", 1, "name", "b", "type", "long"))),
                 withFields(List.of(Map.of("id", "1", "name", "a", "type", "long"))),
-                Map.of("schema", Map.of("fields", List.of(id)), "properties", Map.of("format-version", "1")),
+                Map.of("schema", Map.of("fields", List.of(Map.of("name", "t", "type", "timestamp_ns"))),
+                        "properties", Map.of("format-version", "1")),
+                Map.of("properties", Map.of("format-version", "1")),
                 Map.of("schema", Map.of("fields", List.of(id)), "properties", Map.of("format-version", "4")),
                 Map.of("schema", Map.of("fields", List.of(id)), "properties", Map.of("format-version", "abc")),
                 Map.of("schema", Map.of("fields", List.of(id)), "properties", Map.of("format-version", 3)),
