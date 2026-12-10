@@ -113,7 +113,7 @@ class CloudFormationLambdaAliasProvisionedConcurrencyIntegrationTest {
         assertEquals("UPDATE_COMPLETE", CfnStackWaits.awaitTerminal(stack, CFN_AUTH).status());
         verify(pool).delete("us-east-1", fn, "live", ACCOUNT);
 
-        cloudFormation(stack, "DeleteStack", null);
+        CfnStackWaits.deleteStack(stack, CFN_AUTH);
         CfnStackWaits.awaitStackDeleted(stack);
     }
 
@@ -131,7 +131,7 @@ class CloudFormationLambdaAliasProvisionedConcurrencyIntegrationTest {
         verify(pool, never()).put(anyString(), eq(fn), anyString(), anyInt(), anyString());
         verify(pool, never()).delete(anyString(), eq(fn), anyString(), anyString());
 
-        cloudFormation(stack, "DeleteStack", null);
+        CfnStackWaits.deleteStack(stack, CFN_AUTH);
         CfnStackWaits.awaitStackDeleted(stack);
     }
 
@@ -151,7 +151,7 @@ class CloudFormationLambdaAliasProvisionedConcurrencyIntegrationTest {
         assertEquals("UPDATE_COMPLETE", CfnStackWaits.awaitTerminal(stack, CFN_AUTH).status());
         verify(pool).put("us-east-1", fn, "live", 1, ACCOUNT);
 
-        cloudFormation(stack, "DeleteStack", null);
+        CfnStackWaits.deleteStack(stack, CFN_AUTH);
         CfnStackWaits.awaitStackDeleted(stack);
     }
 
@@ -165,7 +165,7 @@ class CloudFormationLambdaAliasProvisionedConcurrencyIntegrationTest {
         assertEquals("CREATE_COMPLETE", CfnStackWaits.awaitTerminal(stack, CFN_AUTH).status());
         verify(pool).put("us-east-1", fn, "live", 1, ACCOUNT);
 
-        cloudFormation(stack, "DeleteStack", null);
+        CfnStackWaits.deleteStack(stack, CFN_AUTH);
         CfnStackWaits.awaitStackDeleted(stack);
     }
 
@@ -180,25 +180,16 @@ class CloudFormationLambdaAliasProvisionedConcurrencyIntegrationTest {
 
         cloudFormation(stack, "CreateStack", template(fn, provisioned(50)));
         CfnStackWaits.StackState outcome = CfnStackWaits.awaitTerminal(stack, CFN_AUTH);
-        assertEquals("ROLLBACK_COMPLETE", outcome.status(), describeEvents(stack));
-        assertThat(describeEvents(stack), containsString("warm-pool capacity"));
+        assertEquals("ROLLBACK_COMPLETE", outcome.status());
+        assertThat(CfnStackWaits.failedResourceReason(stack, CFN_AUTH), containsString("warm-pool capacity"));
         given().when().get("/2015-03-31/functions/" + fn + "/aliases/live").then().statusCode(404);
 
-        cloudFormation(stack, "DeleteStack", null);
+        CfnStackWaits.deleteStack(stack, CFN_AUTH);
         CfnStackWaits.awaitStackDeleted(stack);
     }
 
     private static String template(String fn, String aliasProperties) {
         return TEMPLATE.formatted("", fn, aliasProperties, "");
-    }
-
-    private static String describeEvents(String stack) {
-        return given()
-            .contentType("application/x-www-form-urlencoded")
-            .header("Authorization", CFN_AUTH)
-            .formParam("Action", "DescribeStackEvents")
-            .formParam("StackName", stack)
-        .when().post("/").then().statusCode(200).extract().asString();
     }
 
     private static String provisioned(int executions) {

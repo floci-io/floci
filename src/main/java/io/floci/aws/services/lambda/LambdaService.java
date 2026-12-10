@@ -3620,12 +3620,14 @@ public class LambdaService implements ResourceProvider, VpcDependencyProvider {
 
     /** PutProvisionedConcurrencyConfig for a version or alias in the caller's account. */
     public void putProvisionedConcurrency(String region, String functionName, String qualifier, int executions) {
-        warmPool.putProvisioned(region, functionName, qualifier, executions, regionResolver.getAccountId());
+        warmPool.putProvisioned(region, canonicalFunctionName(region, functionName), qualifier, executions,
+                regionResolver.getAccountId());
     }
 
     /** DeleteProvisionedConcurrencyConfig for a version or alias in the caller's account. */
     public void deleteProvisionedConcurrency(String region, String functionName, String qualifier) {
-        warmPool.deleteProvisioned(region, functionName, qualifier, regionResolver.getAccountId());
+        warmPool.deleteProvisioned(region, canonicalFunctionName(region, functionName), qualifier,
+                regionResolver.getAccountId());
     }
 
     // ──────────────────────────── Function URL Config ────────────────────────────
