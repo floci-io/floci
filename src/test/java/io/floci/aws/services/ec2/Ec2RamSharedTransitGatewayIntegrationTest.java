@@ -30,6 +30,9 @@ class Ec2RamSharedTransitGatewayIntegrationTest {
     private static final String REGION = "us-east-1";
     private static final String OWNER = "333333333333";
     private static final String CONSUMER = "444444444444";
+    // Consumers of their own, so the gateways shared with them stay out of CONSUMER's listings, whatever the order.
+    private static final String PROPAGATING_CONSUMER = "444444444401";
+    private static final String MANAGED_CONSUMER = "444444444402";
     private static final String STRANGER = "555555555555";
 
     @Inject
@@ -64,7 +67,7 @@ class Ec2RamSharedTransitGatewayIntegrationTest {
                     request -> request.transitGatewayIds(transitGatewayId)));
             assertTrue(consumerEc2.describeTransitGateways().transitGateways().isEmpty());
 
-            share(ownerRam, consumerRam, arn);
+            share(ownerRam, consumerRam, CONSUMER, arn);
 
             assertTrue(consumerRam.listResources(request -> request.resourceOwner(ResourceOwner.OTHER_ACCOUNTS))
                     .resources().stream().anyMatch(resource -> arn.equals(resource.arn())));
@@ -108,12 +111,12 @@ class Ec2RamSharedTransitGatewayIntegrationTest {
     @Test
     void theOwnersRouteTableShowsTheRouteAConsumersAttachmentPropagates() {
         try (Ec2Client ownerEc2 = AwsTestClients.create(Ec2Client.builder(), OWNER, Region.US_EAST_1);
-             Ec2Client consumerEc2 = AwsTestClients.create(Ec2Client.builder(), CONSUMER, Region.US_EAST_1);
+             Ec2Client consumerEc2 = AwsTestClients.create(Ec2Client.builder(), PROPAGATING_CONSUMER, Region.US_EAST_1);
              RamClient ownerRam = AwsTestClients.create(RamClient.builder(), OWNER, Region.US_EAST_1);
-             RamClient consumerRam = AwsTestClients.create(RamClient.builder(), CONSUMER, Region.US_EAST_1)) {
+             RamClient consumerRam = AwsTestClients.create(RamClient.builder(), PROPAGATING_CONSUMER, Region.US_EAST_1)) {
             TransitGateway gateway = ownerEc2.createTransitGateway(request -> request.description("propagating-hub"))
                     .transitGateway();
-            share(ownerRam, consumerRam, gateway.transitGatewayArn());
+            share(ownerRam, consumerRam, PROPAGATING_CONSUMER, gateway.transitGatewayArn());
             String vpcId = consumerEc2.createVpc(request -> request.cidrBlock("10.78.0.0/16")).vpc().vpcId();
             String subnetId = consumerEc2.createSubnet(request -> request.vpcId(vpcId).cidrBlock("10.78.1.0/24")
                     .availabilityZone(REGION + "a")).subnet().subnetId();
@@ -140,12 +143,12 @@ class Ec2RamSharedTransitGatewayIntegrationTest {
     @Test
     void theOwnerSeesAndChangesAConsumersAttachmentInItsRouteTables() {
         try (Ec2Client ownerEc2 = AwsTestClients.create(Ec2Client.builder(), OWNER, Region.US_EAST_1);
-             Ec2Client consumerEc2 = AwsTestClients.create(Ec2Client.builder(), CONSUMER, Region.US_EAST_1);
+             Ec2Client consumerEc2 = AwsTestClients.create(Ec2Client.builder(), MANAGED_CONSUMER, Region.US_EAST_1);
              RamClient ownerRam = AwsTestClients.create(RamClient.builder(), OWNER, Region.US_EAST_1);
-             RamClient consumerRam = AwsTestClients.create(RamClient.builder(), CONSUMER, Region.US_EAST_1)) {
+             RamClient consumerRam = AwsTestClients.create(RamClient.builder(), MANAGED_CONSUMER, Region.US_EAST_1)) {
             TransitGateway gateway = ownerEc2.createTransitGateway(request -> request.description("managed-hub"))
                     .transitGateway();
-            share(ownerRam, consumerRam, AwsArnUtils.Arn.of("ec2", REGION, OWNER,
+            share(ownerRam, consumerRam, MANAGED_CONSUMER, AwsArnUtils.Arn.of("ec2", REGION, OWNER,
                     "transit-gateway/" + gateway.transitGatewayId()).toString());
             String vpcId = consumerEc2.createVpc(request -> request.cidrBlock("10.79.0.0/16")).vpc().vpcId();
             String subnetId = consumerEc2.createSubnet(request -> request.vpcId(vpcId).cidrBlock("10.79.1.0/24")
@@ -180,7 +183,7 @@ class Ec2RamSharedTransitGatewayIntegrationTest {
             ownerEc2.enableTransitGatewayRouteTablePropagation(request -> request
                     .transitGatewayRouteTableId(defaultTable).transitGatewayAttachmentId(attachmentId));
             List<String> inConsumersAccount = new ArrayList<>();
-            RequestScopes.runAs(CONSUMER, REGION, () -> ec2Service.propagationsOf(REGION, defaultTable)
+            RequestScopes.runAs(MANAGED_CONSUMER, REGION, () -> ec2Service.propagationsOf(REGION, defaultTable)
                     .forEach(propagation -> inConsumersAccount.add(propagation.getTransitGatewayAttachmentId())));
             assertEquals(List.of(attachmentId), inConsumersAccount);
             ownerEc2.disableTransitGatewayRouteTablePropagation(request -> request
@@ -209,11 +212,11 @@ class Ec2RamSharedTransitGatewayIntegrationTest {
         }
     }
 
-    /** Shares {@code arn} with the consumer, who accepts. */
-    private static void share(RamClient ownerRam, RamClient consumerRam, String arn) {
+    /** Shares {@code arn} with {@code consumer}, who accepts. */
+    private static void share(RamClient ownerRam, RamClient consumerRam, String consumer, String arn) {
         String shareArn = ownerRam.createResourceShare(request -> request
                 .name("tgw-accepted-" + UUID.randomUUID())
-                .principals(CONSUMER)
+                .principals(consumer)
                 .resourceArns(arn)
                 .allowExternalPrincipals(true)).resourceShare().resourceShareArn();
         String invitationArn = consumerRam.getResourceShareInvitations(
