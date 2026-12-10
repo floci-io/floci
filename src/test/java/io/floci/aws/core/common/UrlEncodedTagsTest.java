@@ -1,5 +1,6 @@
 package io.floci.aws.core.common;
 
+import io.floci.aws.testutil.UrlEncodedTagSets;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
@@ -39,6 +40,19 @@ class UrlEncodedTagsTest {
         AwsException refused = assertThrows(AwsException.class, () -> UrlEncodedTags.parse(value));
         assertEquals("InvalidArgument", refused.getErrorCode());
         assertEquals(400, refused.getHttpStatus());
+    }
+
+    /** The same pairs, with S3's limit on an object's tags left to S3's {@code parse}: IoT takes up to 50. */
+    @Test
+    void pairsReadsMoreTagsThanAnObjectTakesAndParseRefusesThem() {
+        String eleven = UrlEncodedTagSets.header(UrlEncodedTagSets.numbered(11));
+        assertEquals(11, UrlEncodedTags.pairs(eleven).size());
+        assertEquals("BadRequest", assertThrows(AwsException.class, () -> UrlEncodedTags.parse(eleven)).getErrorCode());
+        assertEquals(Map.of(), UrlEncodedTags.pairs(null));
+        for (String value : List.of("team", "=a", "team=a&team=b", "team=%zz")) {
+            assertEquals("InvalidArgument", assertThrows(AwsException.class, () -> UrlEncodedTags.pairs(value))
+                    .getErrorCode(), value);
+        }
     }
 
     /** The header as sent, empty too, else the query parameter a presigner hoists it into. */

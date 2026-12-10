@@ -52,8 +52,7 @@ public class Ec2QueryHandler {
             "Attachment.DefaultEnaQueueCount", "Attachment.EnaQueueCount");
     private static final List<String> UNSUPPORTED_ROUTE_TARGETS = List.of(
             "CarrierGatewayId", "CoreNetworkArn", "EgressOnlyInternetGatewayId",
-            "LocalGatewayId", "OdbNetworkArn",
-            "TransitGatewayId", "VpcEndpointId");
+            "LocalGatewayId", "OdbNetworkArn", "VpcEndpointId");
 
     /** The gateway id a route table's built-in route carries (see Ec2Service#createRouteTable). */
     private static final String LOCAL_GATEWAY_ID = "local";
@@ -4883,14 +4882,14 @@ public class Ec2QueryHandler {
         String instanceId = p.getFirst("InstanceId");
         String networkInterfaceId = p.getFirst("NetworkInterfaceId");
         service.createRoute(region, rtId, dest, destIpv6, destPrefixList, gwId, natGwId, eigwId, pcxId,
-                instanceId, networkInterfaceId);
+                instanceId, networkInterfaceId, p.getFirst("TransitGatewayId"));
         return booleanResponse("CreateRoute");
     }
 
     private Response handleReplaceRoute(MultivaluedMap<String, String> p, String region) {
-        // A route holds only a gateway or a NAT gateway here. Every other AWS target keeps the
-        // UnsupportedOperation it returned before this action existed, rather than being accepted
-        // and quietly clearing the route it was meant to repoint.
+        // A target a route can't hold here keeps the UnsupportedOperation it returned before this
+        // action existed, rather than being accepted and quietly clearing the route it was meant
+        // to repoint.
         for (String target : UNSUPPORTED_ROUTE_TARGETS) {
             if (p.getFirst(target) != null) {
                 throw new AwsException("UnsupportedOperation",
@@ -4906,18 +4905,19 @@ public class Ec2QueryHandler {
         String pcxId = p.getFirst("VpcPeeringConnectionId");
         String instanceId = p.getFirst("InstanceId");
         String networkInterfaceId = p.getFirst("NetworkInterfaceId");
+        String transitGatewayId = p.getFirst("TransitGatewayId");
         // Resetting a route to the local target is expressible: `local` is the gateway id the
         // route table's built-in route already carries, so it needs no new field on Route.
         if (Boolean.parseBoolean(p.getFirst("LocalTarget"))) {
-            if (gwId != null || natGwId != null || pcxId != null || instanceId != null || networkInterfaceId != null) {
-                throw new AwsException("InvalidParameterCombination",
-                        "ReplaceRoute takes exactly one target.", 400);
+            // A dry run is answered before the targets are counted, as AWS answers it (measured in us-east-1).
+            if ((gwId != null || natGwId != null || pcxId != null || instanceId != null || networkInterfaceId != null
+                    || transitGatewayId != null) && !dryRun(p)) {
+                throw Ec2Service.replaceRouteTargetCount(2);
             }
             gwId = LOCAL_GATEWAY_ID;
         }
         service.replaceRoute(region, rtId, dest, destIpv6, destPrefixList, gwId, natGwId, pcxId,
-                instanceId, networkInterfaceId,
-                dryRun(p));
+                instanceId, networkInterfaceId, transitGatewayId, dryRun(p));
         return booleanResponse("ReplaceRoute");
     }
 
@@ -6595,6 +6595,7 @@ public class Ec2QueryHandler {
                     .elem("networkInterfaceId", r.getNetworkInterfaceId())
                     .elem("egressOnlyInternetGatewayId", r.getEgressOnlyInternetGatewayId())
                     .elem("vpcPeeringConnectionId", r.getVpcPeeringConnectionId())
+                    .elem("transitGatewayId", r.getTransitGatewayId())
                     .elem("state", r.getState())
                     .elem("origin", r.getOrigin())
                     .end("item");

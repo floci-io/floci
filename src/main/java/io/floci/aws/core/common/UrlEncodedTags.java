@@ -7,9 +7,11 @@ import java.util.List;
 import java.util.Map;
 
 /**
- * A tag set sent as a URL-encoded query string, {@code k=v&k=v}, as S3 takes an object's tags in its
- * {@code x-amz-tagging} header: "The tag-set must be encoded as URL Query parameters." The S3 handler applies the
- * tags this reads, and IAM checks the same ones ({@link TagOnCreate}), so the tags checked are the tags stored.
+ * A tag set sent as a URL-encoded query string, {@code k=v&k=v}, in an {@code x-amz-tagging} header: S3 takes an
+ * object's tags so ("The tag-set must be encoded as URL Query parameters."), and IoT a topic rule's ("For URI Request
+ * parameters use format: ...key1=value1&key2=value2..."). The handlers apply the tags {@link #pairs} reads, and IAM
+ * checks the same ones ({@link TagOnCreate}), so the tags checked are the tags stored; S3's own limits on an object's
+ * tags are its handler's ({@link #parse}).
  */
 public final class UrlEncodedTags {
 
@@ -20,19 +22,30 @@ public final class UrlEncodedTags {
     }
 
     /**
-     * The tags of {@code value}, in the order it gives them; empty for null or empty input. A value over 8 KB, a pair
-     * with no {@code =}, an empty key, a key given twice or an undecodable escape is refused as
-     * {@code InvalidArgument}, and more than 10 tags as {@code BadRequest}.
+     * An object's tags as S3 takes them: {@link #pairs}, a value over 8 KB refused as {@code InvalidArgument} and more
+     * than 10 tags as {@code BadRequest}.
      *
      * <p>Note: these error codes match real-AWS S3 behavior observed in practice but are not in the S3 Smithy service
      * model.
      */
     public static Map<String, String> parse(String value) {
+        if (value != null && value.getBytes(StandardCharsets.UTF_8).length > MAX_BYTES) {
+            throw new AwsException("InvalidArgument", "The x-amz-tagging header exceeds the 8 KB limit.", 400);
+        }
+        Map<String, String> tags = pairs(value);
+        if (tags.size() > MAX_TAGS) {
+            throw new AwsException("BadRequest", "Object tags cannot be greater than " + MAX_TAGS, 400);
+        }
+        return tags;
+    }
+
+    /**
+     * The tags of {@code value}, in the order it gives them; empty for null or empty input. A pair with no {@code =},
+     * an empty key, a key given twice or an undecodable escape is refused as {@code InvalidArgument}.
+     */
+    public static Map<String, String> pairs(String value) {
         if (value == null || value.isEmpty()) {
             return Map.of();
-        }
-        if (value.getBytes(StandardCharsets.UTF_8).length > MAX_BYTES) {
-            throw new AwsException("InvalidArgument", "The x-amz-tagging header exceeds the 8 KB limit.", 400);
         }
         Map<String, String> tags = new LinkedHashMap<>();
         for (String pair : value.split("&")) {
@@ -52,9 +65,6 @@ public final class UrlEncodedTags {
                 throw new AwsException("InvalidArgument",
                         "The x-amz-tagging header contains duplicate tag key: " + key, 400);
             }
-        }
-        if (tags.size() > MAX_TAGS) {
-            throw new AwsException("BadRequest", "Object tags cannot be greater than " + MAX_TAGS, 400);
         }
         return tags;
     }

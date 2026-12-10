@@ -1363,6 +1363,11 @@ public class IamEnforcementFilter implements ContainerRequestFilter {
         authorizeAdditionalResource(authorizationHeader, action, resource, null, null);
     }
 
+    /** Whether IAM evaluates requests against their callers' policies. */
+    public boolean enforces() {
+        return config.services().iam().enforcementEnabled();
+    }
+
     /**
      * Authorizes a secondary resource using an already principal-filtered resource-policy
      * decision. This preserves explicit-deny precedence while allowing either the identity or

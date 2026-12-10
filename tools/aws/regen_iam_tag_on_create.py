@@ -128,6 +128,7 @@ Run from anywhere in the repo:
 from __future__ import annotations
 
 import argparse
+import html
 import json
 import re
 import sys
@@ -208,11 +209,13 @@ TYPED_REQUEST_TAG_NAMESPACES = ("s3",)
 TYPED_REQUEST_TAG_RE = re.compile(r"^(?P<namespace>[a-z0-9-]+):Request(?P<type>[A-Za-z][A-Za-z0-9]*)Tag/"
                                   r"(?:<key>|\$\{TagKey}|tag-key)$")
 # The namespaces whose requests' header members are read as tag sets where the model's documentation of the member
-# says it holds one encoded as a query string (`URL_ENCODED_TAGS`): S3's PutObject, CopyObject and
+# says, in the namespace's own words, that it holds one encoded as a query string: S3's PutObject, CopyObject and
 # CreateMultipartUpload send the object's tags as `Tagging`, in the `x-amz-tagging` header, documented "The tag-set must
-# be encoded as URL Query parameters. (For example, "Key1=Value1")". Granted for each namespace whose members say so.
-HEADER_TAG_NAMESPACES = ("s3",)
-URL_ENCODED_TAGS = "The tag-set must be encoded as URL Query parameters."
+# be encoded as URL Query parameters. (For example, "Key1=Value1")", and IoT's CreateTopicRule sends the rule's `tags`
+# in the same header, documented "For URI Request parameters use format: ...key1=value1&key2=value2...". Granted for
+# each namespace whose members say so.
+HEADER_TAG_NAMESPACES = {"s3": "The tag-set must be encoded as URL Query parameters.",
+                         "iot": "For URI Request parameters use format: ...key1=value1&key2=value2..."}
 # A member's documentation saying the service applies it only when another header has a value: CopyObject's `Tagging`,
 # "This value must be used in conjunction with the x-amz-tagging-directive if you choose REPLACE for the
 # x-amz-tagging-directive." The other header must be a member of the request whose values include it.
@@ -629,16 +632,22 @@ def tag_members(model: dict, operation: str) -> tuple[list[dict], str | None]:
 
 
 def _documentation(member: dict) -> str:
-    """A member's botocore documentation as text: its markup dropped, its spacing made single."""
-    text = re.sub(r"\s+", " ", re.sub(r"<[^>]+>", " ", member.get("documentation", "")))
+    """A member's botocore documentation as text (`_text`)."""
+    return _text(member.get("documentation", ""))
+
+
+def _text(documentation: str) -> str:
+    """Documentation as text: its markup dropped, its entities read (`&amp;` as `&`), its spacing made single and none
+    before punctuation."""
+    text = re.sub(r"\s+", " ", html.unescape(re.sub(r"<[^>]+>", " ", documentation)))
     return re.sub(r" ([.,;:])", r"\1", text).strip()
 
 
-def header_tag_members(model: dict, operation: str) -> list[dict]:
+def header_tag_members(model: dict, operation: str, encoded: str) -> list[dict]:
     """The request's string members in a header whose documentation says they hold a tag set encoded as a query
-    string (`URL_ENCODED_TAGS`), each with its header and, where its documentation says the service applies it only
-    when another header has a value (`APPLIED_WHEN_RE`), that header and the value. Fails where that header is no
-    member of the request taking the value."""
+    string, in the words `encoded` gives (`HEADER_TAG_NAMESPACES`), each with its header and, where its documentation
+    says the service applies it only when another header has a value (`APPLIED_WHEN_RE`), that header and the value.
+    Fails where that header is no member of the request taking the value."""
     spec = model["operations"].get(operation)
     if not isinstance(spec, dict) or "input" not in spec:
         return []
@@ -649,7 +658,7 @@ def header_tag_members(model: dict, operation: str) -> list[dict]:
         if member.get("location") != "header" or model["shapes"][member["shape"]]["type"] != "string":
             continue
         documentation = _documentation(member)
-        if URL_ENCODED_TAGS not in documentation:
+        if _text(encoded) not in documentation:
             continue
         read = {"member": name, "header": member["locationName"], "encoding": "query"}
         applied = APPLIED_WHEN_RE.search(documentation)
@@ -849,7 +858,7 @@ def entry_for(operation: str, upstream: dict, models: dict[str, dict]) -> dict:
             members.setdefault(member["member"], with_query_name(read, operation, client, models[client]))
     if namespace_of(operation) in HEADER_TAG_NAMESPACES:
         for model in models.values():
-            for member in header_tag_members(model, name):
+            for member in header_tag_members(model, name, HEADER_TAG_NAMESPACES[namespace_of(operation)]):
                 members.setdefault(member["member"], member)
     # A tagging action checked only for one member is checked for that member's tags alone, wherever it sits, and the
     # others need the rest.

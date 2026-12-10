@@ -4,8 +4,8 @@ import subprocess
 
 import pytest
 
-from regen_request_condition_keys import (OUTPUT, action_keys, member_shapes, named_candidates, named_carried,
-                                          named_member, request_members, validate)
+from regen_request_condition_keys import (OUTPUT, action_keys, carried_member, member_shapes, named_candidates,
+                                          named_carried, named_member, request_members, validate)
 
 
 def test_resource_and_action_keys_are_combined():
@@ -121,6 +121,7 @@ def test_a_shape_two_members_share_names_the_key_under_each_so_it_is_not_read():
 
 
 @pytest.mark.parametrize("member, protocol, payload", [
+    # A member of the path, for a namespace PATH_MEMBER_NAMESPACES does not grant.
     ({"shape": "String", "location": "uri", "locationName": "Mode"}, "rest-json", None),
     ({"shape": "String", "location": "header", "locationName": "x-mode"}, "rest-json", None),
     # The member that is the whole body, which is no value of it.
@@ -247,6 +248,18 @@ def test_a_json_member_keeps_its_member_names_and_has_a_shape():
              "shapes": {"Input": {"members": {"authType": {"shape": "AuthType"}}}, "AuthType": {}}}
     assert member_shapes("lambda", model, {"lambda:CreateWebFunctionEndpoint": [
         "lambda:Request/WebFunctionAuthType"]}) == {"lambda:CreateWebFunctionEndpoint": {"authType": "AuthType"}}
+
+
+def test_a_member_of_the_uri_s_path_is_read_from_its_label_where_its_namespace_is_granted(monkeypatch):
+    # A request carries a member in its path at the top level, which the reader takes from the label of the route the
+    # request matches: `/` and the label, as `?` and the parameter name spell one of its query string.
+    import regen_request_condition_keys as r
+    model = json_model({"Mode": {"shape": "String", "location": "uri", "locationName": "mode"}}, "rest-json")
+    assert named_member("svc:CreateThing", "svc:Mode", {"svc": model}) is None
+    monkeypatch.setattr(r, "PATH_MEMBER_NAMESPACES", ("svc",))
+    assert named_member("svc:CreateThing", "svc:Mode", {"svc": model}) == ("svc", "Mode")
+    assert carried_member(model, "Input", "Mode", False) == ("/mode", "String")
+    assert named_carried(model, "Input", "Mode") == ("/mode", "String")
 
 
 def test_an_xml_member_the_body_does_not_nest_fails():
@@ -470,14 +483,15 @@ EKS = {"metadata": {"protocol": "rest-json"}, "operations": {
 
 def test_a_vendored_key_is_read_where_the_request_carries_its_member_in_the_body():
     # The Service Authorization Reference gives EKS's access entry keys as what the requests carry: a list's values
-    # are read each, a member in the URI or a structure, which the page does not say which value of holds the key,
-    # is not read.
+    # are read each, a member in the URI's path from its label, and a structure, which the page does not say which
+    # value of holds the key, is not read.
     actions = {"eks:CreateAccessEntry": ["eks:kubernetesGroups", "eks:principalArn"],
                "eks:AssociateAccessPolicy": ["eks:accessScope", "eks:namespaces", "eks:policyArn"],
                "eks:DisassociateAccessPolicy": ["eks:accessScope", "eks:namespaces", "eks:policyArn"]}
     assert request_members("eks", EKS, actions) == {
         "eks:CreateAccessEntry": {"eks:kubernetesGroups": ["kubernetesGroups.*"], "eks:principalArn": ["principalArn"]},
-        "eks:AssociateAccessPolicy": {"eks:namespaces": ["accessScope.namespaces.*"], "eks:policyArn": ["policyArn"]}}
+        "eks:AssociateAccessPolicy": {"eks:namespaces": ["accessScope.namespaces.*"], "eks:policyArn": ["policyArn"]},
+        "eks:DisassociateAccessPolicy": {"eks:policyArn": ["/policyArn"]}}
 
 
 def test_a_vendored_key_on_a_resource_type_alone_is_not_read_from_the_request():
@@ -497,7 +511,7 @@ def test_the_vendored_table_reads_eks_access_entries_and_policies():
         "eks:principalArn": ["principalArn"], "eks:username": ["username"]}
     assert document["members"]["eks:AssociateAccessPolicy"] == {
         "eks:namespaces": ["accessScope.namespaces.*"], "eks:policyArn": ["policyArn"]}
-    assert "eks:DisassociateAccessPolicy" not in document["members"]
+    assert document["members"]["eks:DisassociateAccessPolicy"] == {"eks:policyArn": ["/policyArn"]}
     assert "eks:UpdateAccessEntry" not in document["actions"]
 
 

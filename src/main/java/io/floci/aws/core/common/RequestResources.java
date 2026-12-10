@@ -1281,7 +1281,7 @@ public final class RequestResources {
             }
             for (String value : values(form, body, resource.find().getFirst())) {
                 foundOne(arns, resource.types().getFirst(), List.of(resource.find().getFirst().path()),
-                        List.of(value), formats, partition, region, account, accountId, stored);
+                        List.of(value), Map.of(), formats, partition, region, account, accountId, stored);
             }
             return;
         }
@@ -1300,21 +1300,25 @@ public final class RequestResources {
         if (account == null) {
             return;
         }
+        Map<String, String> filled = new HashMap<>();
+        resource.fill().forEach((variable, member) -> filled.put(variable,
+                names.get(resource.find().indexOf(member))));
         foundOne(arns, resource.types().getFirst(), resource.find().stream().map(RequestResourceMembers.Member::path)
-                .toList(), names, formats, partition, region, account, accountId, stored);
+                .toList(), names, filled, formats, partition, region, account, accountId, stored);
     }
 
     /**
      * The resource of the type {@code stored} finds by the values of the members in the account, or else its ARN with
-     * its id open.
+     * the variables {@code filled} gives filled (an access entry's cluster) and the others open.
      */
     private static void foundOne(Set<String> arns, String type, List<String> members, List<String> names,
-                                 Map<String, RequestResourceMembers.ArnFormat> formats, String partition,
-                                 String region, String account, String accountId, StoredResourceArns stored) {
+                                 Map<String, String> filled, Map<String, RequestResourceMembers.ArnFormat> formats,
+                                 String partition, String region, String account, String accountId,
+                                 StoredResourceArns stored) {
         Optional<String> found = stored == null ? Optional.empty()
                 : account.equals(accountId) ? stored.findByMembers(type, members, names, region)
                 : stored.findInAccount(type, names, account, region);
-        arns.add(found.orElseGet(() -> render(formats.get(type).format(), Map.of(), partition, region, account)));
+        arns.add(found.orElseGet(() -> render(formats.get(type).format(), filled, partition, region, account)));
     }
 
     /**
@@ -1589,18 +1593,49 @@ public final class RequestResources {
             return sent;
         }
         Map<String, String> form = new HashMap<>(sent);
-        members.forEach((member, wire) -> {
-            // Ignore forged SDK/Query spellings the EC2 handler itself does not read.
-            form.keySet().removeIf(key -> key.equals(member.name()) || key.startsWith(member.name() + "."));
-            if (member.list()) {
-                for (int index = 1; sent.containsKey(wire + "." + index); index++) {
-                    form.put(member.name() + ".member." + index, sent.get(wire + "." + index));
-                }
-            } else if (sent.containsKey(wire)) {
-                form.put(member.name(), sent.get(wire));
-            }
-        });
+        // Ignore forged SDK/Query spellings the EC2 handler itself does not read.
+        members.keySet().forEach(member -> form.keySet().removeIf(
+                key -> key.equals(member.name()) || key.startsWith(member.name() + ".")));
+        members.forEach((member, wire) -> fromWire(sent, form, member, List.of(wire.split("\\.")), "", ""));
         return form;
+    }
+
+    /**
+     * Puts each value of a member a form sends under its EC2 wire names, a list's elements as {@code Name.N}, under
+     * the member's own, {@code Name.member.N}, as the reader takes it: RunInstances'
+     * {@code NetworkInterface.1.SecurityGroupId.2} as {@code NetworkInterfaces.member.1.Groups.member.2}. A list is
+     * read as the EC2 handler reads it, from 1 to its first missing element.
+     */
+    private static void fromWire(Map<String, String> sent, Map<String, String> form,
+                                 RequestResourceMembers.Member member, List<String> wire, String from, String to) {
+        String sentKey = from + wire.getFirst();
+        String formKey = to + member.name();
+        List<String> rest = wire.subList(1, wire.size());
+        if (!member.list()) {
+            fromWireAt(sent, form, member.field(), rest, sentKey, formKey);
+            return;
+        }
+        for (int index = 1; member.field() == null ? sent.containsKey(sentKey + "." + index)
+                : sendsUnder(sent, sentKey + "." + index + "."); index++) {
+            fromWireAt(sent, form, member.field(), rest, sentKey + "." + index, formKey + ".member." + index);
+        }
+    }
+
+    private static void fromWireAt(Map<String, String> sent, Map<String, String> form,
+                                   RequestResourceMembers.Member field, List<String> wire, String sentKey,
+                                   String formKey) {
+        if (field == null) {
+            if (sent.containsKey(sentKey)) {
+                form.put(formKey, sent.get(sentKey));
+            }
+        } else {
+            fromWire(sent, form, field, wire, sentKey + ".", formKey + ".");
+        }
+    }
+
+    /** Whether a form sends a parameter under a prefix: an element of a list of structures, any of its fields. */
+    private static boolean sendsUnder(Map<String, String> sent, String prefix) {
+        return sent.keySet().stream().anyMatch(key -> key.startsWith(prefix));
     }
 
     /**

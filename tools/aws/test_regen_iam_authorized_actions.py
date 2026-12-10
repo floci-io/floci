@@ -968,6 +968,44 @@ def test_a_required_action_the_reference_no_longer_agrees_with_fails_the_generat
         r.required_actions([reference], {"required": BEDROCK_REQUIRED["required"][:1]})
 
 
+AVP = service("verifiedpermissions", {"BatchIsAuthorized": [], "IsAuthorized": []}, ["IsAuthorized"])
+AVP_REQUIRED = {"required": [
+    {"operation": "BatchIsAuthorized", "sentences": [
+        "The BatchIsAuthorized operation doesn't have its own IAM permission.",
+        "To authorize this operation for AWS principals, include the permission verifiedpermissions:IsAuthorized in "
+        "their IAM policies."],
+     "action": "verifiedpermissions:IsAuthorized"},
+]}
+
+
+def test_an_operation_the_reference_lists_no_action_for_is_the_one_its_api_reference_page_includes():
+    # The reference lists BatchIsAuthorized with no authorized action and publishes no action of its name.
+    assert r.authorized_actions_from([AVP]) == {}
+    assert r.authorized_actions([AVP], required=AVP_REQUIRED) == {
+        "verifiedpermissions": {"BatchIsAuthorized": "verifiedpermissions:IsAuthorized"}}
+
+
+@pytest.mark.parametrize("reference", [
+    # The page's action is not one the namespace publishes.
+    service("verifiedpermissions", {"BatchIsAuthorized": []}, ["GetPolicy"]),
+    # The reference has since published an action of the operation's own name.
+    service("verifiedpermissions", {"BatchIsAuthorized": []}, ["BatchIsAuthorized", "IsAuthorized"]),
+    # The reference now lists what authorizes it, and the page's action is not among them.
+    service("verifiedpermissions", {"BatchIsAuthorized": ["verifiedpermissions:GetPolicy"]},
+            ["GetPolicy", "IsAuthorized"]),
+])
+def test_a_required_action_of_an_operation_listed_with_none_fails_where_the_reference_disagrees(reference):
+    with pytest.raises(ValueError, match="the API reference requires verifiedpermissions:IsAuthorized"):
+        r.required_actions([reference], AVP_REQUIRED)
+
+
+def test_every_vendored_api_reference_s_required_actions_are_loaded():
+    loaded = r.load_required_actions()
+    assert {entry["operation"] for entry in loaded["required"]} >= {
+        "Converse", "BatchIsAuthorized", "BatchIsAuthorizedWithToken", "BatchGetPolicy"}
+    assert r.load_required_actions(()) is None
+
+
 def test_a_required_action_disagreeing_with_the_reference_s_one_answer_fails_the_generation():
     # The reference's own rule gives an operation named after one of its actions that action; a page requiring
     # another leaves which one AWS checks unknown.

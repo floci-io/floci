@@ -698,6 +698,9 @@ IAM_AUTHORIZED_ACTIONS_PATHS := src/main/resources/aws/iam-authorized-actions.js
 	tools/aws/test_fetch_lambda_response_permissions.py \
 	tools/aws/sources/bedrock-runtime-required-actions.json tools/aws/fetch_bedrock_runtime_required_actions.py \
 	tools/aws/test_fetch_bedrock_runtime_required_actions.py \
+	tools/aws/sources/verifiedpermissions-required-actions.json \
+	tools/aws/fetch_verifiedpermissions_required_actions.py \
+	tools/aws/test_fetch_verifiedpermissions_required_actions.py \
 	tools/aws/sources/cloudwatch-promql-permissions.json tools/aws/fetch_cloudwatch_promql_permissions.py \
 	tools/aws/test_fetch_cloudwatch_promql_permissions.py
 IAM_PASSED_ROLES_PATHS := src/main/resources/aws/iam-passed-roles.json $(IAM_PASSED_ROLES_GENERATOR) \
@@ -772,6 +775,9 @@ IAM_REQUEST_RESOURCES_PATHS := src/main/resources/aws/iam-request-resources.json
 	tools/aws/regen_iam_authorized_actions.py tools/aws/sources/s3-required-actions.json \
 	tools/aws/sources/bedrock-runtime-required-actions.json tools/aws/fetch_bedrock_runtime_required_actions.py \
 	tools/aws/test_fetch_bedrock_runtime_required_actions.py \
+	tools/aws/sources/verifiedpermissions-required-actions.json \
+	tools/aws/fetch_verifiedpermissions_required_actions.py \
+	tools/aws/test_fetch_verifiedpermissions_required_actions.py \
 	tools/aws/sources/apigateway-arn-formats.json tools/aws/fetch_apigateway_arn_formats.py \
 	tools/aws/test_fetch_apigateway_arn_formats.py src/main/resources/aws/iam-authorized-actions.json \
 	tools/aws/sources/kms-api-permissions.json tools/aws/fetch_kms_api_permissions.py \
@@ -787,12 +793,19 @@ IAM_REQUEST_RESOURCES_PATHS := src/main/resources/aws/iam-request-resources.json
 	tools/aws/test_fetch_sqs_redrive_permissions.py \
 	tools/aws/sources/sqs-owner-accounts.json tools/aws/fetch_sqs_owner_accounts.py \
 	tools/aws/test_fetch_sqs_owner_accounts.py \
+	tools/aws/sources/eks-access-entry-principals.json tools/aws/fetch_eks_access_entry_principals.py \
+	tools/aws/test_fetch_eks_access_entry_principals.py \
+	tools/aws/sources/eks-condition-keys.json tools/aws/fetch_eks_conditions.py \
+	tools/aws/test_fetch_eks_conditions.py \
 	tools/aws/sources/secretsmanager-required-permissions.json tools/aws/fetch_secretsmanager_required_permissions.py \
 	tools/aws/test_fetch_secretsmanager_required_permissions.py \
 	tools/aws/sources/lambda-layer-permissions.json tools/aws/fetch_lambda_layer_permissions.py \
 	tools/aws/test_fetch_lambda_layer_permissions.py \
 	tools/aws/sources/rds-cluster-group-permissions.json tools/aws/fetch_rds_cluster_group_permissions.py \
 	tools/aws/test_fetch_rds_cluster_group_permissions.py \
+	tools/aws/sources/verifiedpermissions-alias-permissions.json \
+	tools/aws/fetch_verifiedpermissions_alias_permissions.py \
+	tools/aws/test_fetch_verifiedpermissions_alias_permissions.py \
 	tools/aws/sources/required-resource-types.json tools/aws/fetch_required_resource_types.py \
 	tools/aws/test_fetch_required_resource_types.py \
 	tools/aws/sources/apigateway-tag-inheritance.json tools/aws/fetch_apigateway_tag_inheritance.py \

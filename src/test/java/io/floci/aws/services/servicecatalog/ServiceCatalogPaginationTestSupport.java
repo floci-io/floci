@@ -11,6 +11,8 @@ import org.junit.jupiter.api.BeforeEach;
 import software.amazon.awssdk.awscore.exception.AwsServiceException;
 import software.amazon.awssdk.regions.Region;
 import software.amazon.awssdk.services.servicecatalog.ServiceCatalogClient;
+import software.amazon.awssdk.services.servicecatalog.model.DescribePortfolioSharesResponse;
+import software.amazon.awssdk.services.servicecatalog.model.PortfolioShareDetail;
 import tools.jackson.core.type.TypeReference;
 import tools.jackson.databind.node.ObjectNode;
 
@@ -26,7 +28,8 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 /**
  * What the two paged Service Catalog listings need around their assertions: the store files each operation
  * writes through, wiped for both accounts after every test, the SDK client built the way the repository
- * builds them, and the two checks each rejection case repeats.
+ * builds them, and the two checks each rejection case repeats. The portfolio-share classes also share
+ * how they create a portfolio and read the principals off a page of shares.
  */
 abstract class ServiceCatalogPaginationTestSupport {
 
@@ -69,6 +72,15 @@ abstract class ServiceCatalogPaginationTestSupport {
 
     protected ServiceCatalogClient client(String account, Region region) {
         return AwsTestClients.create(ServiceCatalogClient.builder(), account, region, endpoint);
+    }
+
+    protected String portfolio(String displayName) {
+        return client.createPortfolio(request -> request.displayName(displayName).providerName("test"))
+                .portfolioDetail().id();
+    }
+
+    protected List<String> principals(DescribePortfolioSharesResponse response) {
+        return response.portfolioShareDetails().stream().map(PortfolioShareDetail::principalId).toList();
     }
 
     protected void invalid(Runnable call) {

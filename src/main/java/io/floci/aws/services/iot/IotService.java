@@ -96,6 +96,8 @@ public class IotService {
 
     public static final String NON_EXCLUSIVE_THING = "NON_EXCLUSIVE_THING";
     private static final String EXCLUSIVE_THING = "EXCLUSIVE_THING";
+    /** The AWS IoT Core Developer Guide's "Maximum number of tags per resource". */
+    private static final int MAX_TAGS_PER_RESOURCE = 50;
 
     static final String DEFAULT_ENDPOINT_TYPE = "iot:Data-ATS";
 
@@ -1718,23 +1720,31 @@ public class IotService {
     }
 
     public IotTopicRule createTopicRule(String ruleName, JsonNode payload, String region) {
+        return createTopicRule(ruleName, payload, Map.of(), region);
+    }
+
+    /** A rule created with the tags its request gives it, no more than IoT keeps on a resource. */
+    public IotTopicRule createTopicRule(String ruleName, JsonNode payload, Map<String, String> tags, String region) {
+        if (tags.size() > MAX_TAGS_PER_RESOURCE) {
+            throw new AwsException("InvalidRequestException",
+                    "A resource can have at most " + MAX_TAGS_PER_RESOURCE + " tags, not " + tags.size() + ".", 400);
+        }
         if (topicRuleStore.get(topicRuleKey(region, ruleName)).isPresent()) {
             throw new AwsException("ResourceAlreadyExistsException", "Topic rule already exists: " + ruleName, 409);
         }
-        return buildAndStoreTopicRule(ruleName, payload, region, Instant.now());
+        return buildAndStoreTopicRule(ruleName, payload, tags, region, Instant.now());
     }
 
     public IotTopicRule replaceTopicRule(String ruleName, JsonNode payload, String region) {
         IotTopicRule existing = getTopicRule(ruleName, region);
-        IotTopicRule replacement = buildAndStoreTopicRule(ruleName, payload, region, existing.getCreatedAt());
-        replacement.setTags(existing.getTags());
-        topicRuleStore.put(topicRuleKey(region, ruleName), replacement);
-        return replacement;
+        return buildAndStoreTopicRule(ruleName, payload, existing.getTags(), region, existing.getCreatedAt());
     }
 
-    private IotTopicRule buildAndStoreTopicRule(String ruleName, JsonNode payload, String region, Instant createdAt) {
+    private IotTopicRule buildAndStoreTopicRule(String ruleName, JsonNode payload, Map<String, String> tags,
+                                                String region, Instant createdAt) {
         IotTopicRule rule = new IotTopicRule();
         rule.setRuleName(ruleName);
+        rule.setTags(tags);
         rule.setRuleArn(regionResolver.buildArn("iot", region, "rule/" + ruleName));
         rule.setSql(JsonNodes.asText(payload.path("sql")));
         rule.setDescription(JsonNodes.asText(payload.path("description"), null));

@@ -675,11 +675,25 @@ class RequestResourceMembersTest {
                     part);
         }
         // An ARN member past one structure, a member filling a variable past two, or one filling it from a list in a
-        // list.
+        // structure or past a list in a list.
         assertThrows(IllegalStateException.class, () -> parse(document(formats, "{\"types\":[\"thing\"],\"arn\":\"A[].B.ThingArn\"}")));
-        for (String bad : List.of("A.Names[]", "A[].Names[]", "A[].B.C.Name")) {
+        for (String bad : List.of("A.Names[]", "A[].Names[].Value", "A[].B.C.Name")) {
             assertThrows(IllegalStateException.class, () -> parse(document(formats,
                     "{\"type\":\"thing\",\"fill\":{\"ThingName\":\"" + bad + "\"}}")), bad);
+        }
+        // Each of a list each of a list's structures holds fills a variable, one value each (RunInstances'
+        // `NetworkInterfaces[].Groups[]`), and an EC2 Query request sends it under each step's wire name.
+        Member listed = new Member("A", true, new Member("Names", true));
+        assertEquals(Map.of("ThingName", listed), parseUnchecked(document(formats,
+                "{\"type\":\"thing\",\"fill\":{\"ThingName\":\"A[].Names[]\"}}")).operations().get("a:Op")
+                .getFirst().fill());
+        String ec2 = "{\"namespaces\":{\"ec2\":[]},\"arnFormats\":{\"ec2\":{\"thing\":"
+                + "\"arn:${Partition}:ec2:${Region}:${Account}:thing/${ThingName}\"}},\"operations\":{\"ec2:Op\":"
+                + "{\"resources\":[{\"type\":\"thing\",\"fill\":{\"ThingName\":\"A[].Names[]\"}}],\"ec2Query\":";
+        assertEquals(Map.of(listed, "Item.Name"),
+                parseUnchecked(ec2 + "{\"A[].Names[]\":\"Item.Name\"}}}}").ec2Query().get("ec2:Op"));
+        for (String bad : List.of("{\"A[].Names[]\":\"Name\"}", "{\"A[].Names[]\":\"Item..Name\"}")) {
+            assertThrows(IllegalStateException.class, () -> parse(ec2 + bad + "}}}"), bad);
         }
         // A field of each of a list's structures fills a variable, read as given or as an ARN, which only a member
         // filling a variable is.
@@ -903,8 +917,7 @@ class RequestResourceMembersTest {
                         String sent = where == null ? value : "other";
                         put(body, member, sent);
                         String ec2Wire = table.ec2Query().getOrDefault(operation.getKey(), Map.of()).get(member);
-                        String parameter = ec2Wire == null ? parameter(member)
-                                : ec2Wire + (member.list() ? ".1" : "");
+                        String parameter = ec2Wire == null ? parameter(member) : ec2Parameter(member, ec2Wire);
                         form.append('&').append(parameter).append('=').append(encoded(sent));
                     });
                     List<String> named = operation.getValue().stream()
@@ -1217,6 +1230,21 @@ class RequestResourceMembersTest {
         return member.field() == null ? name : name + "." + parameter(member.field());
     }
 
+    /**
+     * The parameter an EC2 Query request sends a member's first value under: each step under its wire name, a list's
+     * first element as {@code Name.1}, so RunInstances' {@code NetworkInterfaces[].Groups[]} as
+     * {@code NetworkInterface.1.SecurityGroupId.1}.
+     */
+    private static String ec2Parameter(Member member, String wire) {
+        StringBuilder parameter = new StringBuilder();
+        Member step = member;
+        for (String name : wire.split("\\.")) {
+            parameter.append(parameter.isEmpty() ? "" : ".").append(name).append(step.list() ? ".1" : "");
+            step = step.field();
+        }
+        return parameter.toString();
+    }
+
     /** An ARN of the format in the test's partition, Region and account, each other variable {@code x}. */
     private static String example(String format) {
         return format.replace("${Partition}", "aws").replace("${Region}", "us-east-1")
@@ -1393,6 +1421,51 @@ class RequestResourceMembersTest {
                     .thenReturn(new ProtocolClaim(WireProtocol.AWS_QUERY, null, "RunInstances", null));
             assertTrue(RequestResources.of("ec2:RunInstances", request, "aws", "us-east-1", "000000000000")
                     .contains(template), version);
+        }
+    }
+
+    /**
+     * A {@code RunInstances} is checked on the security groups its {@code SecurityGroupId.N} names and on the placement
+     * group its {@code Placement.GroupName} names. Its {@code Placement.GroupId}, the placement group's id, names no
+     * security group, and none of its members names a resource group.
+     */
+    @Test
+    void runInstancesIsCheckedOnItsSecurityGroupIdsAndItsPlacementGroup() {
+        ContainerRequestContext request = form("Action=RunInstances&Version=2016-11-15&MinCount=1&MaxCount=1"
+                + "&ImageId=ami-0123456789abcdef0&SecurityGroupId.1=sg-0123456789abcdef0"
+                + "&SecurityGroupId.2=sg-0fedcba9876543210&SecurityGroup.1=web"
+                + "&Placement.GroupName=cluster-group&Placement.GroupId=pg-0123456789abcdef0");
+        when(request.getProperty(AwsProtocolClaimFilter.CLAIM_PROPERTY))
+                .thenReturn(new ProtocolClaim(WireProtocol.AWS_QUERY, null, "RunInstances", null));
+        List<String> read = RequestResources.of("ec2:RunInstances", request, "aws", "us-east-1", "000000000000");
+        assertTrue(read.contains("arn:aws:ec2:us-east-1:000000000000:security-group/sg-0123456789abcdef0"), read::toString);
+        assertTrue(read.contains("arn:aws:ec2:us-east-1:000000000000:security-group/sg-0fedcba9876543210"), read::toString);
+        assertTrue(read.contains("arn:aws:ec2:us-east-1:000000000000:placement-group/cluster-group"), read::toString);
+        assertFalse(read.contains("arn:aws:ec2:us-east-1:000000000000:security-group/pg-0123456789abcdef0"),
+                read::toString);
+        assertFalse(read.contains("arn:aws:ec2:us-east-1:000000000000:security-group/web"), read::toString);
+        assertTrue(read.stream().noneMatch(arn -> arn.contains(":resource-groups:")), read::toString);
+    }
+
+    /**
+     * A {@code RunInstances} giving its security groups and subnet on its network interface, as the EC2 Query protocol
+     * sends them ({@code NetworkInterface.N.SecurityGroupId.N}), is checked on them and on the interface it names.
+     */
+    @Test
+    void runInstancesIsCheckedOnTheGroupsAndSubnetOfItsNetworkInterfaces() {
+        ContainerRequestContext request = form("Action=RunInstances&Version=2016-11-15&MinCount=1&MaxCount=1"
+                + "&ImageId=ami-0123456789abcdef0&NetworkInterface.1.DeviceIndex=0"
+                + "&NetworkInterface.1.SubnetId=subnet-0123456789abcdef0"
+                + "&NetworkInterface.1.SecurityGroupId.1=sg-0123456789abcdef0"
+                + "&NetworkInterface.1.SecurityGroupId.2=sg-0fedcba9876543210"
+                + "&NetworkInterface.2.DeviceIndex=1&NetworkInterface.2.NetworkInterfaceId=eni-0123456789abcdef0");
+        when(request.getProperty(AwsProtocolClaimFilter.CLAIM_PROPERTY))
+                .thenReturn(new ProtocolClaim(WireProtocol.AWS_QUERY, null, "RunInstances", null));
+        List<String> read = RequestResources.of("ec2:RunInstances", request, "aws", "us-east-1", "000000000000");
+        String arn = "arn:aws:ec2:us-east-1:000000000000:";
+        for (String named : List.of("security-group/sg-0123456789abcdef0", "security-group/sg-0fedcba9876543210",
+                "subnet/subnet-0123456789abcdef0", "network-interface/eni-0123456789abcdef0")) {
+            assertTrue(read.contains(arn + named), () -> named + " in " + read);
         }
     }
 
