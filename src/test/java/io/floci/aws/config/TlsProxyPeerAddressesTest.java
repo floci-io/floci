@@ -13,7 +13,6 @@ import io.vertx.core.net.SelfSignedCertificate;
 import io.vertx.core.net.SocketAddress;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
-import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
 import org.junit.jupiter.api.parallel.ResourceLock;
 import org.junit.jupiter.params.ParameterizedTest;
@@ -147,8 +146,9 @@ class TlsProxyPeerAddressesTest {
         }
     }
 
-    @Test
-    void sniRoutePinAndPeerShareCleanupWithoutAffectingAnotherConnection() throws Exception {
+    @ParameterizedTest
+    @ValueSource(strings = {"front", "back", "reset", "stop"})
+    void sniRoutePinAndPeerShareCleanupWithoutAffectingAnotherConnection(String closeSide) throws Exception {
         NetServer plain = backend();
         NetServer secure = backend();
         NetServer routed = backend();
@@ -167,15 +167,26 @@ class TlsProxyPeerAddressesTest {
             TlsProxyServer.PinnedRoute pin = proxy.pinnedRoute(local.port(), remote);
             assertNotNull(pin);
             assertEquals("route-one", pin.routeId());
-            assertEquals(first.peer(), pin.client());
+            assertEquals(SocketAddress.inetSocketAddress(front.getLocalPort(), "127.0.0.1"), first.peer());
             other.getOutputStream().write('G');
             Received second = take();
-            front.close();
+            switch (closeSide) {
+                case "front" -> front.close();
+                case "back" -> first.socket().close();
+                case "reset" -> {
+                    front.setSoLinger(true, 0);
+                    front.close();
+                }
+                case "stop" -> proxy.stop();
+                default -> throw new IllegalArgumentException(closeSide);
+            }
             await().atMost(5, TimeUnit.SECONDS).untilAsserted(() -> {
                 assertNull(proxy.pinnedRoute(local.port(), remote));
                 assertEquals(remote, peers.resolve(remote, local));
             });
-            assertEquals(second.peer(), peers.resolve(second.socket().remoteAddress(), second.socket().localAddress()));
+            if (!closeSide.equals("stop")) {
+                assertEquals(second.peer(), peers.resolve(second.socket().remoteAddress(), second.socket().localAddress()));
+            }
             proxy.stop();
             assertEquals(second.socket().remoteAddress(),
                     peers.resolve(second.socket().remoteAddress(), second.socket().localAddress()));

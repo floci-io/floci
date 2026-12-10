@@ -66,8 +66,9 @@ before forwarding bytes to a loopback backend. Internal consumers can resolve it
 backend's exact remote and local address/port tuple. Unregistered connections retain their
 observed peer. Entries are removed when either socket closes, forwarding fails, or the proxy
 stops; delayed cleanup cannot remove a newer connection using the same tuple. Forwarding
-headers do not populate this registry. This records transport metadata only and does not by
-itself change request authorization.
+headers do not populate this registry. SNI pins hold only the selected route; the ELBv2
+data plane resolves the accepted client from this same registry for forwarding and access logs.
+This records transport metadata only and does not by itself change request authorization.
 
 ## Local CA and Server Certificate
 
