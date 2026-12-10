@@ -20,6 +20,7 @@ import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
 
+import java.net.BindException;
 import java.net.InetSocketAddress;
 import java.net.Socket;
 import java.nio.charset.StandardCharsets;
@@ -257,7 +258,17 @@ class TlsProxyPeerAddressesTest {
     }
 
     private int startProxy(int plain, int secure, int extra) throws Exception {
-        return startProxy(plain, secure, FreePorts.anyInterfacePort(), extra);
+        for (int attempt = 0; ; attempt++) {
+            int port = FreePorts.anyInterfacePort();
+            try {
+                return startProxy(plain, secure, port, extra);
+            } catch (IllegalStateException failure) {
+                if (!(failure.getCause() instanceof BindException) || attempt == 2) {
+                    throw failure;
+                }
+                // Another socket can claim the port between the probe and the proxy's bind.
+            }
+        }
     }
 
     private int startProxy(int plain, int secure, int port, int extra) {
