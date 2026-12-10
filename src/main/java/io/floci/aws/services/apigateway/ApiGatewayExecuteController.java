@@ -857,8 +857,10 @@ public class ApiGatewayExecuteController {
             return headers.getHeaderString(param.substring("method.request.header.".length()));
         }
         if (param.startsWith("method.request.path.")) {
-            return extractPathParams(resourcePath, path)
-                    .get(param.substring("method.request.path.".length()));
+            // A greedy resource's variable is a path parameter too, as the integration reads it.
+            Map<String, String> pathParams = extractPathParams(resourcePath, path);
+            pathParams.putAll(greedyPathParam(resourcePath, path));
+            return pathParams.get(param.substring("method.request.path.".length()));
         }
         return null;
     }
