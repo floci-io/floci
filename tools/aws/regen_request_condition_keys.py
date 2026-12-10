@@ -15,12 +15,14 @@ it. Two readings say which, and where:
   (`codebuild:vpcConfig.vpcId`, CreateProject's `vpcConfig.vpcId`), and a key holding a variable once for each entry
   of the map or element of the list it names, the variable being the entry's key or the element's member of the
   variable's name (`kms:EncryptionContext:${EncryptionContextKey}`, `kms:EncryptionContext:AppName` for an
-  encryption context pair `AppName`). A key the reference types as a boolean is read only from a boolean member. A
-  key several members are named as, none is, or one is in the URI or a header, is not read this way, nor one IAM's or
-  DynamoDB's own condition key table gives for the action (`regen_iam_condition_keys.py`,
-  `regen_dynamodb_condition_keys.py`). An operation botocore does not model is read from the parameters a vendored
-  source gives its request (`PARAMETER_SOURCES`): EC2 Instance Connect's OpenTunnel, a WebSocket upgrade to a URL
-  whose query string the AWS CLI builds from `remotePort`, `privateIpAddress` and `maxTunnelDuration`.
+  encryption context pair `AppName`). A member in a header is read from it where it holds one value
+  (`sagemaker:TargetModel`, InvokeEndpoint's `X-Amzn-SageMaker-Target-Model`). A key the reference types as a boolean
+  is read only from a boolean member. A key several members are named as, none is, one is in the URI, or one is in a
+  map of headers a prefix names, is not read this way, nor one IAM's or DynamoDB's own condition key table gives for
+  the action (`regen_iam_condition_keys.py`, `regen_dynamodb_condition_keys.py`). An operation botocore does not
+  model is read from the parameters a vendored source gives its request (`PARAMETER_SOURCES`): EC2 Instance Connect's
+  OpenTunnel, a WebSocket upgrade to a URL whose query string the AWS CLI builds from `remotePort`, `privateIpAddress`
+  and `maxTunnelDuration`.
 - From a vendored page (`CONDITION_SOURCES`), where AWS's documentation says what a key holds and the key's name is
   not its member's:
   - `eks`: a CreateAccessEntry request is checked with its principal, type, Kubernetes groups and username, and an
@@ -42,6 +44,11 @@ it. Two readings say which, and where:
   - `sts`: an AssumeRole request is checked with the source identity it passes as `sts:SourceIdentity`.
   - `s3tables`: a table operation's request is checked with the name of the table it names as `s3tables:tableName`,
     read from its path where it carries it there (`PATH_MEMBER_NAMESPACES`).
+  - `bedrock`: an InvokeModel, InvokeModelWithResponseStream, Converse or ConverseStream request is checked with the
+    guardrail it applies as `bedrock:GuardrailIdentifier`: its `guardrailIdentifier`, followed by `:` and its
+    `guardrailVersion` for a numeric version, and alone for the DRAFT version, from the headers of the first two and
+    the `guardrailConfig` of the others. Converse and ConverseStream, which AWS authorizes as InvokeModel and
+    InvokeModelWithResponseStream, carry it apart, so the table gives their members under their own names.
 
 The table comes from two sources:
 
@@ -53,7 +60,9 @@ The table comes from two sources:
 - botocore's model of each SDK client a namespace is read from (Apache-2.0, https://github.com/boto/botocore, the
   pinned release), which gives where each request carries the value, and the vendored sources above.
 
-`actions` holds every action that takes a key a namespace reads, with the ones it takes. `members` holds, for
+`actions` holds every action that takes a key a namespace reads, with the ones it takes, and every operation a
+vendored page names for a key that AWS authorizes under another action's name, under its own (`bedrock:Converse`),
+whose request the reader reads apart from the action's own operation's. `members` holds, for
 every action and key read from the request, the paths of the request members that carry it, as the request carries
 them: dotted for a nested one, `*` for each element of a list or map in a JSON body, and in an XML
 body the elements botocore names, a list's own by the name of its member (`ChangeBatch.Changes.Change.Action`). A
@@ -63,14 +72,17 @@ string member holding a JSON document is followed by `#` and the path inside the
 (`EventPattern#source.*`, each literal string of the pattern's `source`).
 A Query request is read as a flat form, so its member must be top-level, and a list is each of the parameters
 botocore numbers its values as, the `*` standing for the number (`TransitiveTagKeys.member.*`); an XML request is
-read from its body, so its member must not be in the URI or a header, nor reached through a map or a flattened list.
+read from its body, so its member must not be in the URI, nor reached through a map or a flattened list. A member in
+a header, in any protocol, is `^` and the header's name (`^X-Amzn-SageMaker-Target-Model`), and holds one value.
 A key read from the stored resource has no member. An operation botocore marks as served without credentials
 (`authtype: none`, Smithy's `noAuth`), as STS's AssumeRoleWithSAML and AssumeRoleWithWebIdentity are, is read for no
 key: the table gives what the caller's identity-based policy is checked with, and no identity-based policy is
 evaluated for a call nobody signs.
 `memberShapes` gives each member's botocore shape, which a service may spell its own way (Route 53's `DNSName`),
-`memberTypes` its botocore type, so a boolean is read as the handler reads one, and `protocols` the protocol each
-action's request is read in, that of the SDK client whose model gives its members. `keyTypes` gives each key the types
+`memberTypes` its botocore type, so a boolean is read as the handler reads one, `omittedPlaces`, for a key read as a
+format, the values of a member that leave its place, and the separator before it, out of the format (`DRAFT`, of a
+guardrail's version), and `protocols` the protocol each action's request is read in, that of the SDK client whose
+model gives its members. `keyTypes` gives each key the types
 the reference gives it, so a key holding an ARN is given no value of another form: a member that takes a name as well
 as an ARN (ECS's `cluster`, Secrets Manager's `SecretId`) gives `ecs:cluster` its value only when the request names an
 ARN.
@@ -97,8 +109,10 @@ import json
 import re
 import sys
 import urllib.request
+from collections.abc import Callable
 from pathlib import Path
 
+import fetch_bedrock_guardrail_conditions
 import fetch_eic_tunnel_parameters
 import fetch_eks_conditions
 import fetch_eventbridge_conditions
@@ -145,8 +159,14 @@ FORMAT_PLACE_RE = re.compile(r"\{(?P<member>[A-Za-z]+)}")
 # tools/aws/fetch_sts_source_identity.py vendors that page and `vendored_service` reads it. And granted for S3 Tables:
 # the Service Authorization Reference's table of the keys S3 Tables defines gives `s3tables:tableName` as "the name of
 # the tables in the table bucket", which botocore's table operations name as their `name` ("The name of the table.");
-# tools/aws/fetch_s3tables_conditions.py vendors that page and `vendored_service` reads it. Each file is written by its
-# own script from the page, unchanged, and nothing about an operation is stated here.
+# tools/aws/fetch_s3tables_conditions.py vendors that page and `vendored_service` reads it. And granted for Bedrock:
+# the Service Authorization Reference's table of the keys Bedrock defines gives `bedrock:GuardrailIdentifier` as "the
+# GuardrailIdentifier containing the GuardrailArn or the GuardrailArn:NumericVersion", InvokeModel's API reference
+# page gives `guardrailVersion` as "the version number for the guardrail. The value can also be DRAFT", and the user
+# guide's page on enforcing guardrails names the inference APIs the key applies to and shows a numeric version's value
+# as the ARN followed by `:1` and the DRAFT version's as the ARN alone; tools/aws/fetch_bedrock_guardrail_conditions.py
+# vendors the three pages and `vendored_service` reads them. Each file is written by its own script from the page,
+# unchanged, and nothing about an operation is stated here.
 CONDITION_SOURCES: dict[str, dict] = {
     "eks": {"model": "eks", "source": REPO_ROOT / "tools/aws/sources/eks-condition-keys.json",
             "fetcher": fetch_eks_conditions},
@@ -160,6 +180,9 @@ CONDITION_SOURCES: dict[str, dict] = {
             "fetcher": fetch_sts_source_identity},
     "s3tables": {"model": "s3tables", "source": REPO_ROOT / "tools/aws/sources/s3tables-condition-keys.json",
                  "fetcher": fetch_s3tables_conditions},
+    "bedrock": {"model": "bedrock-runtime",
+                "source": REPO_ROOT / "tools/aws/sources/bedrock-guardrail-condition-keys.json",
+                "fetcher": fetch_bedrock_guardrail_conditions},
 }
 
 # PARAMETER_SOURCES: the namespaces with an operation botocore does not model, with the vendored source of the
@@ -181,17 +204,23 @@ def vendored_service(namespace: str) -> dict:
     """What a vendored page (`CONDITION_SOURCES`) says a namespace's keys are read from: each key read from the member
     the page says carries it, a field of a JSON document after `#`, or the members its format composes, each in braces
     in the format's place of its value (`VPCId={VPCId},VPCRegion={VPCRegion}`), in the operations the page names for it
-    where it names them (`operations`); and each key read from the stored resource the page names (`stored`). The page
-    gives what a request carries, so a key is read from an action's request only where the reference lists it on that
-    action, not only on a resource type, whose key is the stored resource's value (`vendored`)."""
+    where it names them (`operations`); and each key read from the stored resource the page names (`stored`). A key
+    the page gives as a member followed by a separator and the member holding a version (`version`) is that format,
+    whose version's place, and the separator before it, a version the page names (`unversioned`) leaves out (`omitted`):
+    `{guardrailIdentifier}:{guardrailVersion}`, the identifier alone for `DRAFT`. The page gives what a request carries,
+    so a key is read from an action's request only where the reference lists it on that action, not only on a resource
+    type, whose key is the stored resource's value (`vendored`)."""
     granted = CONDITION_SOURCES[namespace]
     document = json.loads(granted["source"].read_text(encoding="utf-8"))
-    request, operations, stored = {}, {}, []
+    request, operations, stored, omitted = {}, {}, [], {}
     for entry in document["keys"]:
         if "stored" in entry:
             stored.append(entry["key"])
             continue
-        if "format" in entry:
+        if "version" in entry:
+            request[entry["key"]] = f"{{{entry['member']}}}{entry['separator']}{{{entry['version']}}}"
+            omitted[entry["key"]] = {entry["version"]: list(entry["unversioned"])}
+        elif "format" in entry:
             request[entry["key"]] = FORMAT_VALUE_RE.sub(
                 lambda part: f"{part.group('member')}={{{part.group('member')}}}", entry["format"])
         else:
@@ -199,7 +228,7 @@ def vendored_service(namespace: str) -> dict:
         if "operation" in entry or "operations" in entry:
             operations[entry["key"]] = frozenset(entry.get("operations") or [entry["operation"]])
     return {"model": granted["model"], "request": request, "stored": tuple(stored), "operations": operations,
-            "vendored": frozenset(entry["key"] for entry in document["keys"])}
+            "omitted": omitted, "vendored": frozenset(entry["key"] for entry in document["keys"])}
 
 
 # For each namespace a vendored page gives keys of: its botocore model, each key read from the request with the member
@@ -210,6 +239,8 @@ NO_SERVICE = {"request": {}, "stored": ()}
 # The namespaces whose requests are also read by name, with the SDK clients each is read from: every namespace the
 # request resources table reads the requests of (`regen_iam_request_resources.py`).
 REQUEST_RESOURCES = REPO_ROOT / "src/main/resources/aws/iam-request-resources.json"
+# The action AWS authorizes each operation as, where it is another action's name (`regen_iam_authorized_actions.py`).
+AUTHORIZED_ACTIONS = REPO_ROOT / "src/main/resources/aws/iam-authorized-actions.json"
 # A key the tag-on-create table reads: the tags a request names, and the keys of the tags it names, by the key's own
 # name after its namespace, so a key that only holds tag keys in its name is read by name as any other
 # (`sts:TransitiveTagKeys`, AssumeRole's `TransitiveTagKeys`).
@@ -221,8 +252,11 @@ IAM_CONDITION_KEYS = REPO_ROOT / "src/main/resources/aws/iam-condition-keys.json
 DYNAMODB_CONDITION_KEYS = REPO_ROOT / "src/main/resources/aws/dynamodb-condition-keys.json"
 
 # The locations a request carries a member outside its body and query string in, which the request condition reader
-# does not read.
-OUTSIDE_THE_BODY = {"header", "headers"}
+# does not read: a map of the headers a prefix names (S3's `x-amz-meta-`), which no key is named as.
+OUTSIDE_THE_BODY = {"headers"}
+# The botocore types of a member in a header the reader reads, one value of each: a list in a header is its values
+# joined by commas, and a `jsonvalue` string a JSON document encoded in base64, neither of which a key holds as sent.
+HEADER_TYPES = {"string", "boolean", "integer", "long"}
 # The namespaces whose requests' members in the URI's path, at its top level, are read where a key names them, from the
 # label of the route the request matches (`carried_member` spells one `/` and its label): EKS's DisassociateAccessPolicy
 # carries its `policyArn`, which the Service Authorization Reference gives `eks:policyArn` as, in its path, and S3
@@ -367,6 +401,7 @@ def named_member(action: str, key: str, models: dict[str, dict]) -> tuple[str, s
             names = {name for name in _member_names(model, shape) if name.lower() == local.lower()}
             paths = member_paths(model, shape, names) if names else []
         for path in paths:
+            path = _wrapped_value(model, shape, path)
             if _named_readable(model, shape, path, path_labels):
                 found.setdefault(path, set()).add(model["metadata"]["protocol"])
                 clients.setdefault(path, client)
@@ -374,6 +409,20 @@ def named_member(action: str, key: str, models: dict[str, dict]) -> tuple[str, s
         return None
     path = next(iter(found))
     return clients[path], path
+
+
+def _wrapped_value(model: dict, shape: str, path: str) -> str:
+    """The path of the one member of the structure at `path`, where the member named as the key wraps its one value
+    (Bedrock Runtime's Converse `serviceTier`, a ServiceTier of one `type`, the tier InvokeModel sends as its
+    `X-Amzn-Bedrock-Service-Tier` header); `path` itself for any other member."""
+    for step in path.split("."):
+        spec = model["shapes"][shape]
+        shape = spec["member"]["shape"] if step == "*" and spec.get("type") == "list" else (
+            spec.get("members", {}).get(step, {}).get("shape"))
+        if shape is None:
+            return path
+    members = model["shapes"][shape].get("members", {}) if model["shapes"][shape].get("type") == "structure" else {}
+    return f"{path}.{next(iter(members))}" if len(members) == 1 else path
 
 
 def _member_names(model: dict, shape: str, seen: frozenset[str] = frozenset()) -> set[str]:
@@ -459,6 +508,9 @@ def _named_readable(model: dict, shape: str, path: str, path_labels: bool = Fals
     if spec["members"][first].get("location") in OUTSIDE_THE_BODY or (protocol in FLAT_PROTOCOLS and "." in path) \
             or spec["members"][first].get("location") == "uri" and (not path_labels or "." in path):
         return False
+    if spec["members"][first].get("location") == "header":
+        # Read from the header by its own name, which no body spelling bears on.
+        return _one_header_value(model, shape, path)
     if spec["members"][first].get("location") == "uri":
         # Read from the route's label by its own name, which no body spelling bears on.
         return _scalar_or_list(model, shape, path)
@@ -491,7 +543,7 @@ def named_carried(model: dict, shape: str, path: str) -> tuple[str, str]:
     if rest and model["shapes"][shape].get("payload") == first:
         return named_carried(model, model["shapes"][shape]["members"][first]["shape"], rest)
     carried, member = carried_member(model, shape, path, protocol == "rest-xml")
-    if model["shapes"][member].get("type") != "list" or carried.startswith(("?", "/")):
+    if model["shapes"][member].get("type") != "list" or carried.startswith(("?", "/", "^")):
         return carried, member
     if protocol in FLAT_PROTOCOLS:
         return flat_list_carried(model, shape, path, protocol)
@@ -636,10 +688,21 @@ def _formatted(action: str, key: str, template: str, model: dict, protocol: str)
 
 
 def _in_the_body(model: dict, shape: str, path: str, path_labels: bool) -> bool:
-    """Whether the request carries the member at `path` where the reader reads it: in its body, its query string, or,
-    where `path_labels` (`PATH_MEMBER_NAMESPACES`), at the top level of its URI's path; not in its headers."""
+    """Whether the request carries the member at `path` where the reader reads it: in its body, its query string, a
+    header holding one value (`_one_header_value`), or, where `path_labels` (`PATH_MEMBER_NAMESPACES`), at the top
+    level of its URI's path; not in a map of headers."""
     location = model["shapes"][shape]["members"][path.split(".", 1)[0]].get("location")
+    if location == "header":
+        return _one_header_value(model, shape, path)
     return location not in OUTSIDE_THE_BODY and (location != "uri" or path_labels and "." not in path)
+
+
+def _one_header_value(model: dict, shape: str, path: str) -> bool:
+    """Whether the request's header member at `path` holds one value the reader reads as sent (`HEADER_TYPES`)."""
+    if "." in path:
+        return False
+    spec = model["shapes"][model["shapes"][shape]["members"][path]["shape"]]
+    return spec.get("type") in HEADER_TYPES and not spec.get("jsonvalue")
 
 
 def _scalar_or_list(model: dict, shape: str, path: str) -> bool:
@@ -657,12 +720,15 @@ def carried_member(model: dict, shape: str, path: str, xml: bool) -> tuple[str, 
     """The member at `path`, as `member_paths` spells it, as the request carries it, with its botocore shape: the
     same path in a form or a JSON body; in an XML body the elements botocore names, a list's own by the name of its
     member. A member of the query string is `?` and the parameter's name (`?vpcid`), read from the query of a request
-    of any protocol, and one of the URI's path `/` and its label (`/policyArn`), read from the route the request
-    matches. An XML body is read from its elements alone, so a member in a header, or one reached through a map or a
-    flattened list, which do not nest as these paths do, fails rather than being read wrong."""
+    of any protocol, one of the URI's path `/` and its label (`/policyArn`), read from the route the request matches,
+    and one in a header `^` and the header's name (`^X-Amzn-SageMaker-Target-Model`), read from the request's headers
+    in any protocol. An XML body is read from its elements alone, so a member in a map of headers, or one reached
+    through a map or a flattened list, which do not nest as these paths do, fails rather than being read wrong."""
     first = model["shapes"][shape]["members"].get(path.split(".", 1)[0], {})
     if first.get("location") == "querystring" and "." not in path:
         return "?" + first.get("locationName", path), first["shape"]
+    if first.get("location") == "header" and "." not in path:
+        return "^" + first.get("locationName", path), first["shape"]
     if first.get("location") == "uri" and "." not in path:
         return "/" + first.get("locationName", path), first["shape"]
     steps = []
@@ -782,26 +848,97 @@ def _actions(source_dir: Path | None, botocore_data: Path | None) -> tuple[dict[
     `MaxTunnelDuration`, its list of keys gives `maxTunnelDuration`)."""
     data, _ = resolve_botocore_data(botocore_data)
     actions, types = {}, {}
+    loaded: dict[str, dict[str, dict]] = {}
     for namespace in sorted(set(SERVICES) | set(named_namespaces()) | set(PARAMETER_SOURCES)):
         reference = _reference(namespace, source_dir)
-        actions.update(action_keys(namespace, reference, _models(data, namespace)))
+        loaded[namespace] = _models(data, namespace)
+        actions.update(action_keys(namespace, reference, loaded[namespace]))
         types.update({entry["Name"].lower(): list(entry.get("Types") or [])
                       for entry in reference.get("ConditionKeys", [])
                       if isinstance(entry, dict) and isinstance(entry.get("Name"), str)})
+    actions.update(operation_entries(actions, types, lambda namespace: loaded.get(namespace) or _models(data,
+                                                                                                         namespace)))
+    unread = unread_operations(actions)
+    if unread:
+        raise ValueError(f"a vendored page names {', '.join(unread)} for its key, but no action taking it is that "
+                         f"operation's or authorizes it: the page or its operation names changed")
     keys = {key for taken in actions.values() for key in taken}
     return dict(sorted(actions.items())), {key: types[key.lower()] for key in sorted(keys) if types.get(key.lower())}
 
 
+@functools.cache
+def authorized_as() -> dict[str, dict]:
+    """The action each operation AWS authorizes under another action's name is authorized as, by namespace."""
+    return json.loads(AUTHORIZED_ACTIONS.read_text(encoding="utf-8"))["authorizedActions"]
+
+
+def operation_entries(actions: dict[str, list[str]], key_types: dict[str, list[str]],
+                      models: Callable[[str], dict[str, dict]]) -> dict[str, list[str]]:
+    """Each operation AWS authorizes under another action's name taking a key read from requests, under its own name,
+    with the keys of that action its own request carries, none included: its request is not the action's own
+    operation's, so the table gives its members apart. A vendored key is the operation's where its page names the
+    operation (Converse's `bedrock:GuardrailIdentifier`, in its `guardrailConfig`), and another where the operation's
+    request names it as `named_member` reads it (Converse's `bedrock:ServiceTier`, its `serviceTier`'s one `type`);
+    StartAsyncInvoke, which carries no tier, takes none of InvokeModel's `X-Amzn-Bedrock-Service-Tier` header."""
+    found: dict[str, list[str]] = {}
+    for namespace, operations in sorted(authorized_as().items()):
+        service = SERVICES.get(namespace, NO_SERVICE)
+        for operation, action in sorted(operations.items()):
+            entry = f"{namespace}:{operation}"
+            if not isinstance(action, str) or action == entry or not actions.get(action):
+                continue
+            keys = []
+            for key in actions[action]:
+                if key in service["request"] or key in service["stored"]:
+                    if operation in service.get("operations", {}).get(key, ()):
+                        keys.append(key)
+                    continue
+                member = named_member(entry, key, models(namespace))
+                typed = set(key_types.get(key.lower(), ()))
+                if member is not None and (not typed or not typed <= BOOLEAN_KEY_TYPES
+                                           or named_type(entry, member, models(namespace)) == "boolean"):
+                    keys.append(key)
+            found[entry] = sorted(keys)
+    return found
+
+
+def unread_operations(actions: dict[str, list[str]]) -> list[str]:
+    """Each operation a vendored page names for a key that neither an action of its own name taking the key nor its own
+    entry (`operation_entries`) reads, as `<key> on <namespace>:<Operation>`: a name the page misspells, or one AWS
+    renamed, would otherwise leave the key unread on it without a word."""
+    return sorted(f"{key} on {namespace}:{operation}" for namespace, service in SERVICES.items()
+                  for key, operations in service["operations"].items() for operation in operations
+                  if key not in actions.get(f"{namespace}:{operation}", ()))
+
+
+def omitted_places(namespace: str, model: dict, actions: dict[str, list[str]]) -> dict[str, dict[str, list[str]]]:
+    """For each action of the namespace, or operation under its own name, whose key a vendored page gives as a format
+    with a version (`omitted`), each member of its request whose place, and the separator before it, the page's
+    versions leave out of the format, as the request carries it, with those versions."""
+    service = SERVICES[namespace]
+    found: dict[str, dict[str, list[str]]] = {}
+    for action, key, _, _ in _located(namespace, model, actions):
+        shape = model["operations"][action.split(":", 1)[1]]["input"]["shape"]
+        for member, values in service["omitted"].get(key, {}).items():
+            paths = member_paths(model, shape, {member})
+            if len(paths) != 1:
+                raise ValueError(f"{action} takes {key} without {member}, which its request has {len(paths)} of")
+            carried, _ = carried_member(model, shape, paths[0], model["metadata"]["protocol"] == "rest-xml")
+            found.setdefault(action, {})[carried] = values
+    return found
+
+
 def _members(actions: dict[str, list[str]], botocore_data: Path | None) -> tuple[dict, str]:
-    """The `members`, `memberShapes`, `memberTypes` and `protocols` sections botocore gives, and its provenance.
-    `protocols` gives the protocol each action's request is read in: the one of the client whose model gives its
-    members."""
+    """The `members`, `memberShapes`, `memberTypes`, `omittedPlaces` and `protocols` sections botocore gives, and its
+    provenance. `protocols` gives the protocol each action's request is read in: the one of the client whose model
+    gives its members."""
     data, provenance = resolve_botocore_data(botocore_data)
-    members, shapes, types, protocols = {}, {}, {}, {}
+    members, shapes, types, omitted, protocols = {}, {}, {}, {}, {}
     for namespace, service in SERVICES.items():
         model = _model(data, service["model"])
         read = request_members(namespace, model, actions)
         members.update(read)
+        omitted.update(omitted_places(namespace, model, actions))
         for action, paths in member_shapes(namespace, model, actions).items():
             shapes[action] = paths
             types[action] = {path: model["shapes"][shape]["type"] for path, shape in paths.items()}
@@ -832,6 +969,7 @@ def _members(actions: dict[str, list[str]], botocore_data: Path | None) -> tuple
     return {"members": {action: dict(sorted(read.items())) for action, read in sorted(members.items())},
             "memberShapes": {action: dict(sorted(read.items())) for action, read in sorted(shapes.items())},
             "memberTypes": {action: dict(sorted(read.items())) for action, read in sorted(types.items())},
+            "omittedPlaces": {action: dict(sorted(read.items())) for action, read in sorted(omitted.items())},
             "protocols": {action: protocol for action, protocol in sorted(protocols.items()) if protocol}}, provenance
 
 

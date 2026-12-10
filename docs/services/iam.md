@@ -3046,7 +3046,10 @@ parameter, and an entity named by its id alone is checked under the ARN Marketpl
 yet, while the role an AMI change's details name is passed to Marketplace, as the passed roles below say. IAM Identity
 Center OIDC's and AWS
 Sign-In's routes are checked the same way, each as the action AWS checks for its operation; the ones AWS serves
-without credentials stay unsigned and unchecked.
+without credentials stay unsigned and unchecked. SageMaker Runtime's `InvokeEndpoint` is checked the same way, as
+`sagemaker:InvokeEndpoint` on the endpoint its path names and on the inference component its
+`X-Amzn-SageMaker-Inference-Component` header names: the table of request resources reads a member a request carries
+in a header of its own by that header's name, as it reads one in a label of its path or a parameter of its query.
 AWS AppSync's routes are checked the
 same way: a GraphQL API by the id its path gives, a custom domain name by its name, a channel namespace by its API's
 id and its name, and a source or merged API association by its id and the id of the API its path names, the source
@@ -4751,9 +4754,17 @@ floci populates:
   from a `CreateKey`'s `KeySpec`, `cloudformation:RoleArn` from a `CreateStack`'s `RoleARN`, `ecs:privileged` from
   each container definition's `privileged`, `s3:locationconstraint` from the `LocationConstraint` of a
   `CreateBucket`'s configuration, `lambda:Principal` from an `AddPermission`'s `Principal`. The member must carry a
-  value or a list of values in the body, or at the top level of the query string; over Query only at the top level,
-  and no list there. A key several members or none are named as, or one carried in the URI or a header, is not read
-  this way, nor a tag key, nor a key `iam-condition-keys.json` or `dynamodb-condition-keys.json` gives. A member left out, or
+  value or a list of values in the body, or at the top level of the query string, or one value in a header of its
+  own at the top level of the request, as `sagemaker:TargetModel` is read from an `InvokeEndpoint`'s
+  `X-Amzn-SageMaker-Target-Model` and `bedrock:ServiceTier` from an `InvokeModel`'s `X-Amzn-Bedrock-Service-Tier`;
+  over Query only at the top level, and no list there. A member named as the key that is a structure of one member
+  is read from that member: `bedrock:ServiceTier` from a `Converse`'s `serviceTier.type`. An operation AWS
+  authorizes under another action's name is read from its own request, for the keys of that action its request
+  names: `Converse`, authorized as `bedrock:InvokeModel`, carries its tier in its body, and `StartAsyncInvoke`,
+  authorized the same, carries none, so `InvokeModel`'s headers are not read for it. A header botocore gives a list or a JSON document, or a map of
+  the headers a prefix names (S3's `x-amz-meta-`), is no one value and is not read. A key several members or none
+  are named as, or one carried in the URI, is not read this way, nor a tag key, nor a key `iam-condition-keys.json`
+  or `dynamodb-condition-keys.json` gives. A member left out, or
   given a JSON null, names nothing, so an update takes no value from what the resource already has. A boolean member
   is read as AWS's JSON deserializers read one: a string `yes` gives `kms:MultiRegion` the value `true`, and a number,
   which they refuse with a `SerializationException` before the request is authorized, names nothing. A key the Service Reference types as an ARN takes only an ARN: a member that also
@@ -4775,8 +4786,8 @@ floci populates:
   `tools/aws/sources/ec2-instance-connect-tunnel-parameters.json`, written by `tools/aws/fetch_eic_tunnel_parameters.py`,
   gives the parameters the AWS CLI puts in the URL and the keys the
   [EC2 user guide](https://docs.aws.amazon.com/AWSEC2/latest/UserGuide/permissions-for-ec2-instance-connect-endpoint.html)
-  gives of the TCP connection the action establishes. With the vendored pages the bullets below name, 755 keys of 403
-  actions over 52 namespaces are read from their requests. The actions and request members come from
+  gives of the TCP connection the action establishes. With the vendored pages the bullets below name, 760 keys of 406
+  actions over 53 namespaces are read from their requests. The actions and request members come from
   `request-condition-keys.json`, which `tools/aws/regen_request_condition_keys.py` generates from the Service
   Reference, pinned botocore and those vendored sources. Regenerate with `make request-condition-keys-sync`.
 - `lambda:Request/WebFunctionAuthType`: the `authType` a `CreateWebFunction`,
@@ -4844,6 +4855,25 @@ floci populates:
   ARN of the target for the rule", reads `Targets[].Arn`. `PutEvents`, `CreateEventSource` and `UpdateEventSource`
   take `events:source` too, which the page does not describe, so they are not read there. The actions and members
   come from the same `request-condition-keys.json`.
+- `bedrock:GuardrailIdentifier`: the guardrail an `InvokeModel`, `InvokeModelWithResponseStream`, `Converse` or
+  `ConverseStream` request applies, as its ARN followed by `:` and its version for a numeric version, and as its ARN
+  alone for its `DRAFT` version, read from `InvokeModel`'s `X-Amzn-Bedrock-GuardrailIdentifier` and
+  `X-Amzn-Bedrock-GuardrailVersion` headers and from `Converse`'s `guardrailConfig`. A request applying no guardrail,
+  or naming its guardrail by its id rather than its ARN, carries none, so a `StringEquals` on the key refuses it.
+  Neither botocore nor the Service Reference says which members carry the key or how they are joined, so a vendored
+  source, `tools/aws/sources/bedrock-guardrail-condition-keys.json`, written by
+  `tools/aws/fetch_bedrock_guardrail_conditions.py`, gives them from three pages: the
+  [Service Authorization Reference](https://docs.aws.amazon.com/service-authorization/latest/reference/list_amazonbedrock.html)'s
+  row, "the GuardrailIdentifier containing the GuardrailArn or the GuardrailArn:NumericVersion", the
+  [InvokeModel API reference](https://docs.aws.amazon.com/bedrock/latest/APIReference/API_runtime_InvokeModel.html),
+  which names "the guardrail that you want to use" and its version, which "can also be DRAFT", and the
+  [Bedrock user guide](https://docs.aws.amazon.com/bedrock/latest/userguide/guardrails-permissions-id.html)'s
+  examples, which give the numeric version as the ARN with `:1` and the `DRAFT` version as the ARN alone, and list the
+  four operations. `Converse` and `ConverseStream` are authorized as `bedrock:InvokeModel` and
+  `bedrock:InvokeModelWithResponseStream` but carry the guardrail in their body, so `request-condition-keys.json`
+  gives their members under their own names, as it does for every operation the actions table
+  `iam-authorized-actions.json` authorizes under another action's name; its `omittedPlaces` gives the version a
+  formatted key leaves out with the text before it.
 - `eks:authenticationMode`, `eks:bootstrapClusterCreatorAdminPermissions`, `eks:endpointPrivateAccess` and
   `eks:endpointPublicAccess`: the `accessConfig` and `resourcesVpcConfig` members a `CreateCluster` request
   names, and the three an `UpdateClusterConfig` takes, read from the JSON body as given; a member left out or

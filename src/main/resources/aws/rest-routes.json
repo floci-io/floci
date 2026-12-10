@@ -5269,6 +5269,15 @@
         "UpdateMetadataConfiguration": {"method": "POST", "requestUri": "/UpdateMetadataConfiguration"}
       }
     },
+    "sagemaker-runtime": {
+      "credentialScope": "sagemaker",
+      "apiVersion": "2017-05-13",
+      "operations": {
+        "InvokeEndpoint": {"method": "POST", "requestUri": "/endpoints/{EndpointName}/invocations"},
+        "InvokeEndpointAsync": {"method": "POST", "requestUri": "/endpoints/{EndpointName}/async-invocations"},
+        "InvokeEndpointWithResponseStream": {"method": "POST", "requestUri": "/endpoints/{EndpointName}/invocations-response-stream"}
+      }
+    },
     "scheduler": {
       "credentialScope": "scheduler",
       "apiVersion": "2021-06-30",

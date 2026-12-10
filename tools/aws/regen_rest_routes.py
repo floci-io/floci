@@ -88,7 +88,7 @@ MODELS: tuple[str, ...] = (
     "marketplace-deployment", "marketplace-discovery", "marketplace-reporting", "mq", "mwaa", "oam",
     "observabilityadmin", "opensearch", "payment-cryptography-data", "pinpoint-email", "pipes", "quicksight", "ram",
     "rds-data", "resource-explorer-2", "resource-groups", "route53", "rum", "s3", "s3control", "s3tables", "s3vectors",
-    "scheduler", "securityhub", "sesv2", "signer", "signin", "sso-oidc", "xray",
+    "sagemaker-runtime", "scheduler", "securityhub", "sesv2", "signer", "signin", "sso-oidc", "xray",
 )
 
 
