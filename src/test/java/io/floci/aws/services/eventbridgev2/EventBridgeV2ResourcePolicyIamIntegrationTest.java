@@ -11,15 +11,15 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.RegisterExtension;
 import software.amazon.awssdk.regions.Region;
 import software.amazon.awssdk.services.eventbridgev2.EventBridgeV2Client;
-import software.amazon.awssdk.services.eventbridgev2.model.EventBridgeV2Exception;
 
 import java.util.UUID;
-import java.util.function.Supplier;
 
+import static io.floci.aws.services.eventbridgev2.EventBridgeV2SdkFixture.assertDenied;
+import static io.floci.aws.services.eventbridgev2.EventBridgeV2SdkFixture.createBus;
+import static io.floci.aws.services.eventbridgev2.EventBridgeV2SdkFixture.rootClient;
 import static io.floci.aws.testing.EnforcementFixtures.auth;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
-import static org.junit.jupiter.api.Assertions.assertThrows;
 
 @QuarkusTest
 @TestProfile(IamEnforcementProfile.class)
@@ -35,11 +35,10 @@ class EventBridgeV2ResourcePolicyIamIntegrationTest {
         String user = "v2-policy-user-" + suffix;
         EnforcementFixtures.UserCredentials credentials = EnforcementFixtures.createUser(
                 cleanup, RestAssured.port, auth(ACCOUNT, "iam"), user);
-        try (EventBridgeV2Client root = AwsTestClients.create(EventBridgeV2Client.builder(), ACCOUNT,
-                Region.US_EAST_1);
+        try (EventBridgeV2Client root = rootClient();
              EventBridgeV2Client limited = AwsTestClients.create(EventBridgeV2Client.builder(),
                      credentials.accessKeyId(), credentials.secretAccessKey(), Region.US_EAST_1)) {
-            String bus = createBus(root, "policy-" + suffix);
+            String bus = createBus(cleanup, root, "policy-" + suffix);
 
             assertDenied(() -> put(limited, bus));
             assertDenied(() -> limited.describeEventBus(r -> r.eventBusArn(bus)));
@@ -60,11 +59,10 @@ class EventBridgeV2ResourcePolicyIamIntegrationTest {
         String user = "v2-policy-root-" + suffix;
         EnforcementFixtures.UserCredentials credentials = EnforcementFixtures.createUser(
                 cleanup, RestAssured.port, auth(ACCOUNT, "iam"), user);
-        try (EventBridgeV2Client root = AwsTestClients.create(EventBridgeV2Client.builder(), ACCOUNT,
-                Region.US_EAST_1);
+        try (EventBridgeV2Client root = rootClient();
              EventBridgeV2Client limited = AwsTestClients.create(EventBridgeV2Client.builder(),
                      credentials.accessKeyId(), credentials.secretAccessKey(), Region.US_EAST_1)) {
-            String bus = createBus(root, "policy-root-" + suffix);
+            String bus = createBus(cleanup, root, "policy-root-" + suffix);
             root.putResourcePolicy(r -> r.resourceArn(bus).policyDocument(
                     statement(bus, "\"arn:aws:iam::000000000000:root\"", "Allow", "events:*")));
 
@@ -82,11 +80,10 @@ class EventBridgeV2ResourcePolicyIamIntegrationTest {
         EnforcementFixtures.putUserPolicy(RestAssured.port, auth(ACCOUNT, "iam"), user, "allow", """
                 {"Version":"2012-10-17","Statement":[{"Effect":"Allow","Action":"events:*","Resource":"*"}]}
                 """);
-        try (EventBridgeV2Client root = AwsTestClients.create(EventBridgeV2Client.builder(), ACCOUNT,
-                Region.US_EAST_1);
+        try (EventBridgeV2Client root = rootClient();
              EventBridgeV2Client limited = AwsTestClients.create(EventBridgeV2Client.builder(),
                      credentials.accessKeyId(), credentials.secretAccessKey(), Region.US_EAST_1)) {
-            String bus = createBus(root, "policy-deny-" + suffix);
+            String bus = createBus(cleanup, root, "policy-deny-" + suffix);
             assertNotNull(put(limited, bus));
 
             root.putResourcePolicy(r -> r.resourceArn(bus).policyDocument(policy(bus, user, "Deny",
@@ -95,17 +92,6 @@ class EventBridgeV2ResourcePolicyIamIntegrationTest {
             assertDenied(() -> put(limited, bus));
             assertEquals(bus, limited.describeEventBus(r -> r.eventBusArn(bus)).eventBusArn());
         }
-    }
-
-    private String createBus(EventBridgeV2Client root, String name) {
-        String bus = root.createEventBus(r -> r.name(name)).eventBusArn();
-        cleanup.register(() -> {
-            try (EventBridgeV2Client client = AwsTestClients.create(EventBridgeV2Client.builder(), ACCOUNT,
-                    Region.US_EAST_1)) {
-                client.deleteEventBus(r -> r.eventBusArn(bus));
-            }
-        });
-        return bus;
     }
 
     private static Object put(EventBridgeV2Client client, String bus) {
@@ -120,10 +106,5 @@ class EventBridgeV2ResourcePolicyIamIntegrationTest {
     private static String statement(String bus, String principal, String effect, String action) {
         return "{\"Version\":\"2012-10-17\",\"Statement\":[{\"Effect\":\"" + effect + "\",\"Principal\":{\"AWS\":"
                 + principal + "},\"Action\":\"" + action + "\",\"Resource\":\"" + bus + "\"}]}";
-    }
-
-    private static void assertDenied(Supplier<?> call) {
-        EventBridgeV2Exception exception = assertThrows(EventBridgeV2Exception.class, call::get);
-        assertEquals("AccessDeniedException", exception.awsErrorDetails().errorCode());
     }
 }
