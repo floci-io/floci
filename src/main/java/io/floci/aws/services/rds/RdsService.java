@@ -131,6 +131,8 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
     private static final int REPORTED_CLUSTER_ZONES = 3;
     /** Value AWS reports as the OwningService of a secret RDS manages. */
     private static final String MANAGED_SECRET_OWNING_SERVICE = "rds";
+    /** The AWS managed key an instance created with StorageEncrypted and no KmsKeyId is encrypted with. */
+    private static final String DEFAULT_RDS_KMS_KEY_ALIAS = "alias/aws/rds";
     private static final List<ManagedClusterParameterGroup> MANAGED_CLUSTER_PARAMETER_GROUPS = List.of(
             managedDefault("aurora-mysql5.7"),
             managedDefault("aurora-mysql8.0"),
@@ -871,7 +873,8 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
                 dbName, dbInstanceClass, allocatedStorage, iamEnabled, paramGroupName,
                 dbSubnetGroupName, dbClusterIdentifier, availabilityZone, multiAz,
                 manageMasterUserPassword, masterUserSecretKmsKeyId, tags, vpcSecurityGroupIds,
-                optionGroupName, region, autoMinorVersionUpgrade, settings, publiclyAccessible,
+                optionGroupName, region, autoMinorVersionUpgrade,
+                withDefaultKmsKey(settings, dbClusterIdentifier), publiclyAccessible,
                 requestedPort, deletionProtection, true);
     }
 
@@ -5077,6 +5080,21 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
             throw kmsKeyNotAccessible(kmsKeyId);
         }
         return key.getArn();
+    }
+
+    /**
+     * The settings of a {@code CreateDBInstance} request. A standalone instance created with
+     * {@code StorageEncrypted} and no {@code KmsKeyId} is encrypted with the account's default RDS key,
+     * which a live account reports as the instance's {@code KmsKeyId}; the alias is resolved to the key
+     * ARN with any other key. An instance in a DB cluster takes no default. Only the API request gets it:
+     * a read replica follows its source and a CloudFormation instance keeps ignoring {@code KmsKeyId}.
+     */
+    private DbInstanceSettings withDefaultKmsKey(DbInstanceSettings settings, String dbClusterIdentifier) {
+        if (!isBlank(settings.kmsKeyId()) || !Boolean.TRUE.equals(settings.storageEncrypted())
+                || !isBlank(dbClusterIdentifier) || kmsService == null) {
+            return settings;
+        }
+        return settings.withKmsKeyId(DEFAULT_RDS_KMS_KEY_ALIAS);
     }
 
     private static AwsException kmsKeyNotAccessible(String kmsKeyId) {
