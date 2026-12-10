@@ -148,7 +148,7 @@ public class GlueIcebergCatalog {
         if (!levels.isArray() || levels.size() != 1) {
             throw IcebergRestException.badRequest(singleLevelOnly);
         }
-        String namespace = JsonNodes.asText(levels.get(0));
+        String namespace = namespace(JsonNodes.asText(levels.get(0)), singleLevelOnly);
         store.createNamespace(namespace, strings(request.path("properties")));
         ObjectNode result = mapper.createObjectNode();
         result.putArray("namespace").add(namespace);
@@ -221,11 +221,13 @@ public class GlueIcebergCatalog {
     ObjectNode createTable(IcebergCatalogStore store, String singleLevelOnly, String namespace, JsonNode request) {
         requireBody(request);
         String ns = namespace(namespace, singleLevelOnly);
-        store.namespaceProperties(ns);
         String name = JsonNodes.asText(request.path("name"));
         if (name.isBlank()) {
             throw IcebergRestException.badRequest("Table name is required");
         }
+        // Iceberg validates a CreateTableRequest before the catalog looks at its namespace or tables.
+        IcebergTableMetadata.validateCreate(request);
+        store.namespaceProperties(ns);
         String requested = request.hasNonNull("location") ? JsonNodes.asText(request.get("location")) : null;
         Optional<IcebergCatalogStore.StoredTable> existing = store.table(ns, name);
         boolean reserved = existing.isPresent() && store.managesLocations()
