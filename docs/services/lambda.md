@@ -688,6 +688,15 @@ An alias and its resolved published version cannot both have configurations. Dif
 aliases of the same provisioned version also conflict; other versions remain independent.
 `LastModified` uses Lambda's UTC `+0000` form.
 
+An `AWS::Lambda::Alias` in a CloudFormation or SAM template that declares
+`ProvisionedConcurrencyConfig` puts that allocation on the alias when the stack creates or
+updates it, and an update that removes the property deletes the allocation. As in
+CloudFormation, the resource completes once the allocation is `READY`. It fails with the
+initialization error when the allocation turns `FAILED`, when it is not `READY` within ten
+minutes, and when Put would, for example on the ephemeral executor or beyond the local
+warm-pool capacity.
+`ProvisionedConcurrencyConfig` on `AWS::Lambda::Version` is still ignored.
+
 Each environment runs the real function initialization. `READY` requires the runtime and
 every discovered extension to send their first Runtime API `Next` request. Provisioning
 does not enqueue a handler event. Initialization failures become `FAILED`; the initialization
