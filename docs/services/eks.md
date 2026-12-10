@@ -619,6 +619,10 @@ one cluster subnet per Availability Zone tagged `kubernetes.io/role/elb` for an 
 `kubernetes.io/role/internal-elb` for an internal Service (tag value `1` or empty), as
 [on AWS](https://docs.aws.amazon.com/eks/latest/userguide/auto-configure-nlb.html):
 
+Subnet selection happens when a load balancer is created. Existing NLBs retain their subnets after an upgrade, while
+new or recreated Services on untagged subnets stay pending. Floci retries their subnet selection on later reconciliation
+passes, so adding the matching role tags lets them get a load balancer.
+
 ```yaml
 apiVersion: v1
 kind: Service

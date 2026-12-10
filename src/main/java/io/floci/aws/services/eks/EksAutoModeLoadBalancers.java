@@ -27,6 +27,7 @@ import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Set;
 import java.util.concurrent.Executors;
 import java.util.concurrent.ScheduledExecutorService;
@@ -43,8 +44,8 @@ import java.util.concurrent.TimeUnit;
  * when the cluster's load balancing is turned off.
  *
  * <p>Floci reads the cluster with {@code kubectl} in the node, so this reconciles on an interval rather than
- * watching. It keeps no state of its own: each pass makes the load balancer, target groups, registration and
- * listeners the Service needs, so a pass that failed halfway is finished by the next. What it made carries the
+ * watching. It keeps no load balancer state of its own: each pass makes the load balancer, target groups, registration
+ * and listeners the Service needs, so a pass that failed halfway is finished by the next. What it made carries the
  * cluster and the Service in the tags Auto Mode sets, {@code eks:eks-cluster-name} and
  * {@code service.eks.amazonaws.com/stack}, and a name hashed from the cluster's ARN and the Service, and is found
  * again by both.
@@ -63,6 +64,10 @@ public class EksAutoModeLoadBalancers implements EksAutoModeCleanup {
     /** The tag keys Auto Mode sets, the only ones {@code AmazonEKSLoadBalancingPolicy} lets it set on them. */
     static final String STACK_TAG = "service.eks.amazonaws.com/stack"; // partition-literal: a tag key, not a host
     static final String SCHEME_ANNOTATION = "service.beta.kubernetes.io/aws-load-balancer-scheme";
+    private static final long NO_SUBNET_WARNING_INTERVAL_NANOS = TimeUnit.HOURS.toNanos(1);
+
+    /** A pending Service's identity includes the cluster ARN, which scopes its account and Region. */
+    private record PendingService(String clusterArn, String stack, String uid, String scheme) { }
 
     private final EksService eksService;
     private final EksClusterManager clusterManager;
@@ -72,6 +77,7 @@ public class EksAutoModeLoadBalancers implements EksAutoModeCleanup {
     private final EksAutoModeIngresses ingresses;
     private final Ec2Service ec2;
     private final EmulatorConfig config;
+    private final Map<PendingService, Long> noSubnetWarnings = new HashMap<>();
     private final ScheduledExecutorService scheduler =
             Executors.newSingleThreadScheduledExecutor(r -> new Thread(r, "eks-auto-mode-load-balancers"));
 
@@ -100,8 +106,9 @@ public class EksAutoModeLoadBalancers implements EksAutoModeCleanup {
     }
 
     @PreDestroy
-    void stop() {
+    synchronized void stop() {
         scheduler.shutdownNow();
+        noSubnetWarnings.clear();
     }
 
     void reconcileAll() {
@@ -144,18 +151,21 @@ public class EksAutoModeLoadBalancers implements EksAutoModeCleanup {
      * Makes what each Service needs, writes its DNS name back once it can serve, and deletes the load balancers of
      * Services that are gone.
      */
-    void reconcile(Cluster cluster, String region) {
+    synchronized void reconcile(Cluster cluster, String region) {
         List<NlbService> services = nlbServices(kubectl.list(cluster, "services"),
                 clusterManager.runsWithoutServiceLb(cluster));
         Map<String, LoadBalancer> existing = resources.loadBalancersOf(cluster, region, STACK_TAG, "", "network");
         Instance node = clusterManager.getRegisteredClusterNodeInstance(cluster);
+        Set<PendingService> pending = new HashSet<>();
         for (NlbService service : services) {
             LoadBalancer lb = existing.remove(service.stack());
             if (lb == null) {
                 List<String> subnets = EksAutoModeSubnets.forScheme(ec2, cluster, region, service.scheme());
                 if (subnets.isEmpty()) {
-                    LOG.warnv("Service {0} of EKS cluster {1} gets no load balancer: no eligible subnets for scheme {2}",
-                            service.stack(), cluster.getName(), service.scheme());
+                    PendingService key = new PendingService(cluster.getArn(), service.stack(), service.uid(),
+                            service.scheme());
+                    pending.add(key);
+                    warnNoEligibleSubnets(cluster, service, key);
                     continue;
                 }
                 lb = createLoadBalancer(cluster, region, service, subnets);
@@ -165,15 +175,28 @@ public class EksAutoModeLoadBalancers implements EksAutoModeCleanup {
                         lb.getDnsName());
             }
         }
+        noSubnetWarnings.keySet().removeIf(key -> Objects.equals(key.clusterArn(), cluster.getArn())
+                && !pending.contains(key));
         existing.forEach((stack, lb) -> delete(cluster, region, stack, lb));
         ingresses.reconcile(cluster, region, node);
+    }
+
+    private void warnNoEligibleSubnets(Cluster cluster, NlbService service, PendingService key) {
+        long now = System.nanoTime();
+        Long last = noSubnetWarnings.get(key);
+        if (last == null || now - last >= NO_SUBNET_WARNING_INTERVAL_NANOS) {
+            noSubnetWarnings.put(key, now);
+            LOG.warnv("Service {0} of EKS cluster {1} gets no load balancer: no eligible subnets for scheme {2}",
+                    service.stack(), cluster.getName(), service.scheme());
+        }
     }
 
     /**
      * Deletes every load balancer made for {@code cluster}'s Services and Ingresses, with their listeners and target
      * groups.
      */
-    public void deleteLoadBalancers(Cluster cluster, String region) {
+    public synchronized void deleteLoadBalancers(Cluster cluster, String region) {
+        noSubnetWarnings.keySet().removeIf(key -> Objects.equals(key.clusterArn(), cluster.getArn()));
         resources.loadBalancersOf(cluster, region, STACK_TAG, "", "network")
                 .forEach((stack, lb) -> delete(cluster, region, stack, lb));
         ingresses.deleteLoadBalancers(cluster, region);

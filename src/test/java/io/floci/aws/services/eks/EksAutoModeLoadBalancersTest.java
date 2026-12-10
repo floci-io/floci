@@ -20,6 +20,7 @@ import io.floci.aws.services.elbv2.model.Listener;
 import io.floci.aws.services.elbv2.model.LoadBalancer;
 import io.floci.aws.services.elbv2.model.TargetDescription;
 import io.floci.aws.services.elbv2.model.TargetGroup;
+import io.floci.aws.testutil.LogCapture;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
@@ -29,6 +30,7 @@ import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.logging.LogRecord;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
@@ -44,6 +46,7 @@ import static org.mockito.Mockito.RETURNS_DEEP_STUBS;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
@@ -142,9 +145,7 @@ class EksAutoModeLoadBalancersTest {
     @Test
     void aNewServiceGetsALoadBalancerATcpTargetGroupWithItsNodeAListenerAndItsDnsName() {
         Cluster cluster = cluster("prod");
-        when(ec2.subnetMetadata(REGION, cluster.getResourcesVpcConfig().getSubnetIds())).thenReturn(List.of(
-                subnet("subnet-a", "us-east-1a", "kubernetes.io/role/elb", "1"),
-                subnet("subnet-b", "us-east-1b", "kubernetes.io/role/elb", "1")));
+        stubTwoZonePublicSubnets(cluster);
         servicesAre(cluster, SERVICES);
         nodeIs(cluster, "i-0node");
         holdElb();
@@ -202,6 +203,12 @@ class EksAutoModeLoadBalancersTest {
         return subnet;
     }
 
+    private void stubTwoZonePublicSubnets(Cluster cluster) {
+        when(ec2.subnetMetadata(REGION, cluster.getResourcesVpcConfig().getSubnetIds())).thenReturn(List.of(
+                subnet("subnet-a", "us-east-1a", "kubernetes.io/role/elb", "1"),
+                subnet("subnet-b", "us-east-1b", "kubernetes.io/role/elb", "1")));
+    }
+
     @Test
     void anUntaggedServiceDoesNotStopAnotherServiceOrIngressReconciliation() {
         Cluster cluster = cluster("prod");
@@ -238,6 +245,64 @@ class EksAutoModeLoadBalancersTest {
     }
 
     @Test
+    void anUntaggedServiceWarnsOnceUntilItLeavesThePendingState() {
+        Cluster cluster = cluster("prod");
+        servicesAre(cluster, SERVICES);
+        holdElb();
+
+        List<LogRecord> warnings = LogCapture.captureFromThisThread(EksAutoModeLoadBalancers.class, () -> {
+            loadBalancers.reconcile(cluster, REGION);
+            loadBalancers.reconcile(cluster, REGION);
+            servicesAre(cluster, "{\"items\": []}");
+            loadBalancers.reconcile(cluster, REGION);
+            servicesAre(cluster, SERVICES);
+            loadBalancers.reconcile(cluster, REGION);
+        }).stream().filter(record -> LogCapture.formatted(record).contains("no eligible subnets")).toList();
+
+        assertEquals(2, warnings.size());
+        verify(ec2, times(3)).subnetMetadata(REGION, cluster.getResourcesVpcConfig().getSubnetIds());
+    }
+
+    @Test
+    void aServiceRecoversAfterTaggingAndWarnsAgainIfItBecomesPending() {
+        Cluster cluster = cluster("prod");
+        List<String> ids = cluster.getResourcesVpcConfig().getSubnetIds();
+        when(ec2.subnetMetadata(REGION, ids)).thenReturn(List.of(), List.of(
+                subnet("subnet-a", "us-east-1a", "kubernetes.io/role/elb", "1")), List.of());
+        servicesAre(cluster, SERVICES);
+        holdElb();
+
+        List<LogRecord> warnings = LogCapture.captureFromThisThread(EksAutoModeLoadBalancers.class, () -> {
+            loadBalancers.reconcile(cluster, REGION);
+            loadBalancers.reconcile(cluster, REGION);
+            lbs.clear(); // Simulate removal of the provisioned NLB before the role tag is removed.
+            loadBalancers.reconcile(cluster, REGION);
+        }).stream().filter(record -> LogCapture.formatted(record).contains("no eligible subnets")).toList();
+
+        assertEquals(2, warnings.size());
+        verify(ec2, times(3)).subnetMetadata(REGION, ids);
+        verify(elb).createLoadBalancer(eq(REGION), anyString(), eq("internet-facing"), eq("network"), eq("ipv4"),
+                eq(List.of("subnet-a")), eq(List.of()), any());
+    }
+
+    @Test
+    void pendingWarningsAreScopedToTheClusterArn() {
+        Cluster first = cluster("prod");
+        Cluster second = cluster("prod");
+        second.setArn("arn:aws:eks:us-east-1:111111111111:cluster/prod");
+        servicesAre(first, SERVICES);
+        holdElb();
+
+        List<LogRecord> warnings = LogCapture.captureFromThisThread(EksAutoModeLoadBalancers.class, () -> {
+            loadBalancers.reconcile(first, REGION);
+            loadBalancers.reconcile(second, REGION);
+            loadBalancers.reconcile(first, REGION);
+        }).stream().filter(record -> LogCapture.formatted(record).contains("no eligible subnets")).toList();
+
+        assertEquals(2, warnings.size());
+    }
+
+    @Test
     void aPassThatStoppedAfterTheLoadBalancerIsFinishedByTheNext() {
         Cluster cluster = cluster("prod");
         servicesAre(cluster, SERVICES);
@@ -259,9 +324,7 @@ class EksAutoModeLoadBalancersTest {
     @Test
     void aServiceGetsNoAddressUntilTheNodeIsRegisteredAndTheNodeIsRegisteredOnceItIs() {
         Cluster cluster = cluster("prod");
-        when(ec2.subnetMetadata(REGION, cluster.getResourcesVpcConfig().getSubnetIds())).thenReturn(List.of(
-                subnet("subnet-a", "us-east-1a", "kubernetes.io/role/elb", "1"),
-                subnet("subnet-b", "us-east-1b", "kubernetes.io/role/elb", "1")));
+        stubTwoZonePublicSubnets(cluster);
         servicesAre(cluster, SERVICES);
         holdElb();
 
