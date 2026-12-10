@@ -35,7 +35,7 @@ final class LambdaWebPolicyText {
 
     /** The policy as PutResourcePolicy answers and keeps it. {@code policy} has passed the policy checks. */
     static String kept(ObjectMapper mapper, String policy) {
-        JsonNode document = parse(StoredPolicyForm.numbersAsWritten(mapper), policy);
+        JsonNode document = parse(StoredPolicyForm.readerKeepingDecimalScale(mapper), policy);
         JsonNode statements = document.get("Statement");
         List<ObjectNode> keptStatements = new ArrayList<>();
         for (JsonNode statement : statements.isArray() ? statements : List.of(statements)) {

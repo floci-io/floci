@@ -74,7 +74,7 @@ final class BusPolicyDocuments {
     }
 
     private static JsonNode read(ObjectMapper mapper, String document) {
-        ObjectReader reader = StoredPolicyForm.numbersAsWritten(mapper)
+        ObjectReader reader = StoredPolicyForm.readerKeepingDecimalScale(mapper)
                 .with(DeserializationFeature.FAIL_ON_TRAILING_TOKENS)
                 .with(StreamReadFeature.STRICT_DUPLICATE_DETECTION);
         try {

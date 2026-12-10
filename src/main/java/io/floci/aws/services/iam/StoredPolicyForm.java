@@ -29,7 +29,7 @@ public final class StoredPolicyForm {
     private StoredPolicyForm() {
     }
 
-    public static ObjectReader numbersAsWritten(ObjectMapper mapper) {
+    public static ObjectReader readerKeepingDecimalScale(ObjectMapper mapper) {
         return mapper.reader()
                 .with(DeserializationFeature.USE_BIG_DECIMAL_FOR_FLOATS)
                 .without(JsonNodeFeature.STRIP_TRAILING_BIGDECIMAL_ZEROES);

@@ -123,8 +123,8 @@ class StoredPolicyFormTest {
     }
 
     @Test
-    void numbersAsWrittenKeepsTrailingZeros() {
-        JsonNode read = StoredPolicyForm.numbersAsWritten(mapper).readTree("{\"n\":1.50}");
+    void readerKeepingDecimalScaleKeepsTrailingZeros() {
+        JsonNode read = StoredPolicyForm.readerKeepingDecimalScale(mapper).readTree("{\"n\":1.50}");
 
         assertThat(JsonNodes.asText(read.get("n")), equalTo("1.50"));
     }
