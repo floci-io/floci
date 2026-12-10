@@ -348,7 +348,7 @@ public class IamConditionContextResolver {
             return null;
         }
         for (StoredResourceArns stored : storedResourceArns) {
-            if (stored.namespace().equals(namespace)) {
+            if (namespace.equals(stored.namespace())) {
                 return stored;
             }
         }
