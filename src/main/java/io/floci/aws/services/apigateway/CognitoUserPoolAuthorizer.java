@@ -61,9 +61,16 @@ public class CognitoUserPoolAuthorizer {
             if (!providerArns.contains(verifiedPoolArn)) {
                 return new Result(Failure.UNAUTHORIZED, null, null);
             }
-            // AWS answers 401, not 403, when the token claims none of the method's scopes, ID tokens included.
+            // Without authorizationScopes API Gateway expects an ID token, so an access token is refused.
+            // With scopes it is the other way round: the access token must carry one of them.
+            // AWS answers 401, not 403, in both cases.
             List<String> requiredScopes = method.getAuthorizationScopes();
-            if (requiredScopes != null && !requiredScopes.isEmpty()) {
+            boolean scoped = requiredScopes != null && !requiredScopes.isEmpty();
+            if (!scoped) {
+                if (!"id".equals(verified.tokenUse())) {
+                    return new Result(Failure.UNAUTHORIZED, null, null);
+                }
+            } else {
                 if (!"access".equals(verified.tokenUse())) {
                     return new Result(Failure.UNAUTHORIZED, null, null);
                 }
