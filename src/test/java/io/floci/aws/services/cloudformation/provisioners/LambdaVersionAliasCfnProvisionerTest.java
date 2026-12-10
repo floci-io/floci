@@ -506,6 +506,29 @@ class LambdaVersionAliasCfnProvisionerTest {
 
         verify(lambda, never()).putProvisionedConcurrency(any(), any(), any(), anyInt());
         verify(lambda, never()).deleteProvisionedConcurrency(any(), any(), any());
+        verify(lambda).getProvisionedConcurrency("us-east-1", "my-fn", "production");
+    }
+
+    @Test
+    void aliasMovedOntoAVersionWhoseAllocationFailsFailsTheUpdate() throws Exception {
+        when(lambda.createAlias(any(), any(), any(), any(), any(), any()))
+                .thenThrow(new AwsException("ResourceConflictException", "Alias already exists: production", 409));
+        when(lambda.updateAlias(any(), any(), any(), any(), any(), any())).thenReturn(alias("4"));
+        when(lambda.getProvisionedConcurrency("us-east-1", "my-fn", "production"))
+                .thenReturn(provisionedStatus("IN_PROGRESS", null),
+                        provisionedStatus("FAILED", "Init failed for version 4"));
+        StackResource r = resource("AWS::Lambda::Alias", "MyFuncAliasproduction");
+        r.setPhysicalId(ALIAS_ARN);
+
+        RuntimeException thrown = assertThrows(RuntimeException.class,
+                () -> new LambdaVersionAliasCfnProvisioner(lambda, Duration.ofSeconds(5), Duration.ofMillis(1))
+                        .provision(r, mapper.readTree(WITH_PROVISIONED.replace("\"3\"", "\"4\"")),
+                                ProvisionContexts.update("us-east-1", "000000000000", "my-stack", ALIAS_ARN,
+                                        WITH_PROVISIONED)));
+
+        assertTrue(thrown.getMessage().contains("Init failed for version 4"), thrown.getMessage());
+        verify(lambda, never()).putProvisionedConcurrency(any(), any(), any(), anyInt());
+        verify(lambda, never()).deleteAlias(any(), any(), any());
     }
 
     @Test

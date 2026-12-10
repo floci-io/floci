@@ -196,14 +196,16 @@ public class LambdaVersionAliasCfnProvisioner implements CfnResourceProvisioner 
             }
         }
 
-        // An allocation follows its alias to a new version by itself, so an update that leaves the
-        // configuration as it was does not put it again. It does not follow a rename, which creates
-        // a new alias.
-        if (provisionedExecutions != null && (created || !ctx.isUpdate()
-                || ctx.changes(r.getResourceType(), props).kindOf("ProvisionedConcurrencyConfig")
-                        != PropertyChanges.Kind.UNCHANGED)) {
+        if (provisionedExecutions != null) {
             try {
-                putProvisionedConcurrency(ctx.region(), functionName, aliasName, provisionedExecutions);
+                // An allocation follows its alias to a new version by itself, so an update that leaves
+                // the configuration as it was does not put it again. It does not follow a rename, which
+                // creates a new alias. Either way the alias completes only once its capacity is ready.
+                if (created || !ctx.isUpdate()
+                        || ctx.changes(r.getResourceType(), props).kindOf("ProvisionedConcurrencyConfig")
+                                != PropertyChanges.Kind.UNCHANGED) {
+                    putProvisionedConcurrency(ctx.region(), functionName, aliasName, provisionedExecutions);
+                }
                 awaitProvisionedConcurrency(ctx.region(), functionName, aliasName);
             } catch (RuntimeException e) {
                 // A failed resource is not deleted on rollback, and the alias this call just created
