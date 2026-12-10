@@ -8,6 +8,7 @@ import org.junit.jupiter.api.Test;
 
 import java.util.List;
 import java.util.Optional;
+import java.util.Set;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
@@ -86,6 +87,56 @@ class GpuDeviceSelectionTest {
                     thrown.getMessage());
             assertTrue(thrown.getMessage().contains("selects every device"), thrown.getMessage());
         }
+    }
+
+    @Test
+    void devicesHeldElsewhereAreSkippedAndTheFirstFreeOnesTakenInOrder() {
+        GpuDeviceSelection selection = GpuDeviceSelection.select(
+                gpu(GpuRequestMode.CDI, List.of("vendor.com/gpu=0", "vendor.com/gpu=1", "vendor.com/gpu=2")),
+                2, Set.of("vendor.com/gpu=1"), "x.large", PREFIX);
+
+        assertEquals(List.of("vendor.com/gpu=0", "vendor.com/gpu=2"), selection.devices());
+        assertEquals(List.of("vendor.com/gpu=0", "vendor.com/gpu=2"), applied(selection).getDeviceIds());
+    }
+
+    @Test
+    void tooFewFreeDevicesIsRefusedNamingWhatIsFreeAndTheSetting() {
+        GpuDeviceSelection.UnavailableException thrown = assertThrows(GpuDeviceSelection.UnavailableException.class,
+                () -> GpuDeviceSelection.select(gpu(GpuRequestMode.DEVICE_IDS, List.of("0", "1", "0")), 1,
+                        Set.of("0", "1"), "x.large", PREFIX));
+
+        // The listed-twice device still counts once, so the allowlist holds two devices.
+        assertEquals("Instance type x.large needs 1 GPU(s) but only 0 of the 2 device(s) allowed by "
+                + "floci.services.example.gpu.devices are free: other instances hold the rest. Terminate "
+                + "an instance that holds one, or add devices to floci.services.example.gpu.devices.",
+                thrown.getMessage());
+    }
+
+    @Test
+    void aRequestLargerThanTheAllowlistKeepsItsMessageWhateverIsHeld() {
+        GpuDeviceSelection.UnavailableException thrown = assertThrows(GpuDeviceSelection.UnavailableException.class,
+                () -> GpuDeviceSelection.select(gpu(GpuRequestMode.CDI, List.of("vendor.com/gpu=0")), 2,
+                        Set.of("vendor.com/gpu=0"), "x.large", PREFIX));
+
+        assertEquals("Instance type x.large needs 2 GPUs but only 1 device(s) are allowed by "
+                + "floci.services.example.gpu.devices.", thrown.getMessage());
+    }
+
+    @Test
+    void countModeHoldsNoDevicesAndIgnoresWhatOthersHold() {
+        GpuDeviceSelection selection = GpuDeviceSelection.select(gpu(GpuRequestMode.COUNT, List.of("0")), 2,
+                Set.of("0"), "x.large", PREFIX);
+
+        assertEquals(List.of(), selection.devices());
+        assertEquals(2, applied(selection).getCount());
+    }
+
+    @Test
+    void devicesGivenEarlierAreRequestedAgainExactly() {
+        DeviceRequest request = applied(GpuDeviceSelection.of(GpuRequestMode.CDI, List.of("vendor.com/gpu=3")));
+
+        assertEquals("cdi", request.getDriver());
+        assertEquals(List.of("vendor.com/gpu=3"), request.getDeviceIds());
     }
 
     @Test

@@ -5339,6 +5339,11 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
                 synchronized (privateIpAllocationLock) {
                     int admitted = !config.services().ec2().enforceVcpuQuotas() || spot || "host".equals(tenancy)
                             ? count : admittedInstanceCount(region, effectiveInstanceType, minCount, capacityMaxCount);
+                    // Chosen under this lock, which every launch holds until its instances are stored,
+                    // so two launches cannot both take the same free device.
+                    List<List<String>> gpuDevices = gpuResolver.reserve(effectiveInstanceType,
+                            Math.min(Math.max(minCount, 1), admitted), admitted, this::gpuDevicesInUse);
+                    admitted = gpuDevices.size();
                     synchronized (hostLock) {
                         if (hostId != null) {
                             // Re-checked under hostLock: a ReleaseHosts or ModifyHosts may have landed
@@ -5387,6 +5392,9 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
                             inst.setLaunchTime(clock.instant());
                             inst.setAmiLaunchIndex(i);
                             inst.setClientToken(clientToken);
+                            if (!gpuDevices.get(i).isEmpty()) {
+                                inst.setGpuDevices(new ArrayList<>(gpuDevices.get(i)));
+                            }
                             inst.setRegion(region);
                             inst.setUserData(userData);
                             inst.setEncodedUserData(encodedUserData);
@@ -5703,6 +5711,21 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
                             + "give its container one. Start the daemon, or launch a type without a GPU.",
                     400);
         }
+    }
+
+    /**
+     * The GPU devices held by every instance not yet terminated, in every account and region, as
+     * the devices are the host's. A stopped instance keeps its container, and with it its devices.
+     */
+    private Set<String> gpuDevicesInUse() {
+        Set<String> inUse = new HashSet<>();
+        for (Instance instance : AccountAwareStorageBackend.valuesInEveryAccount(instances, key -> true)) {
+            if (instance.getGpuDevices() != null && instance.getState() != null
+                    && !"terminated".equals(instance.getState().getName())) {
+                inUse.addAll(instance.getGpuDevices());
+            }
+        }
+        return inUse;
     }
 
     private void validateArchitectureCompatibility(String region, String imageId, String instanceType) {

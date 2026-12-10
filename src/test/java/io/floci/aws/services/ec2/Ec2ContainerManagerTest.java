@@ -3882,6 +3882,44 @@ class Ec2ContainerManagerTest {
     }
 
     @Test
+    void launchGpuInstanceRequestsTheDevicesRunInstancesGaveIt() throws Exception {
+        Ec2ContainerManager.containerBridgeIpAttempts = 1;
+        Ec2ContainerManager.containerBridgeIpPollMillis = 1;
+        LaunchHarness harness = launchHarness();
+        enableGpus(harness, EmulatorConfig.GpuRequestMode.CDI, List.of("nvidia.com/gpu=0", "nvidia.com/gpu=1"));
+
+        InspectContainerCmd inspect = mock(InspectContainerCmd.class);
+        when(harness.dockerClient.inspectContainerCmd(TEST_CONTAINER_ID)).thenReturn(inspect);
+        InspectContainerResponse inspectResponse = inspectResponse("172.18.0.12");
+        when(inspect.exec()).thenReturn(inspectResponse);
+        harness.stubSuccessfulExecs(new CountDownLatch(0), new CountDownLatch(0));
+
+        Instance instance = instance("i-gpu-reserved");
+        instance.setInstanceType("g4dn.xlarge");
+        instance.setGpuDevices(List.of("nvidia.com/gpu=1"));
+
+        harness.manager.launch(instance, "ubuntu:24.04", null, "us-west-2");
+        awaitUntil(() -> "running".equals(instance.getState().getName()), Duration.ofSeconds(2));
+
+        // Not the first allowed device, which another instance may hold.
+        verify(harness.builder).withCdiDevices(List.of("nvidia.com/gpu=1"));
+    }
+
+    @Test
+    void gpuInstanceGivenNoDevicesAtLaunchFailsRatherThanChoosingSome() throws Exception {
+        LaunchHarness harness = launchHarness();
+        enableGpus(harness, EmulatorConfig.GpuRequestMode.CDI, List.of("nvidia.com/gpu=0"));
+
+        Instance instance = instance("i-gpu-unreserved");
+        instance.setInstanceType("g4dn.xlarge");
+
+        harness.manager.launch(instance, "ubuntu:24.04", null, "us-west-2");
+
+        awaitUntil(() -> "terminated".equals(instance.getState().getName()), Duration.ofSeconds(2));
+        verify(harness.lifecycleManager(), never()).create(any(ContainerSpec.class));
+    }
+
+    @Test
     void launchProducesContainerSpecWithCatalogMemoryAndCpuLimits() throws Exception {
         Ec2ContainerManager.containerBridgeIpAttempts = 1;
         Ec2ContainerManager.containerBridgeIpPollMillis = 1;
@@ -3967,10 +4005,14 @@ class Ec2ContainerManagerTest {
 
     /** Stubs the daemon reachability probe every launch makes before touching Docker. */
     private static void enableGpus(LaunchHarness harness) {
+        enableGpus(harness, EmulatorConfig.GpuRequestMode.COUNT, null);
+    }
+
+    private static void enableGpus(LaunchHarness harness, EmulatorConfig.GpuRequestMode mode, List<String> devices) {
         EmulatorConfig.GpuConfig gpu = mock(EmulatorConfig.GpuConfig.class);
         when(gpu.enabled()).thenReturn(true);
-        when(gpu.mode()).thenReturn(EmulatorConfig.GpuRequestMode.COUNT);
-        when(gpu.devices()).thenReturn(Optional.empty());
+        when(gpu.mode()).thenReturn(mode);
+        when(gpu.devices()).thenReturn(Optional.ofNullable(devices));
         when(harness.config().services().ec2().gpu()).thenReturn(gpu);
     }
 

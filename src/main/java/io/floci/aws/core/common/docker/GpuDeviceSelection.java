@@ -4,8 +4,10 @@ import io.floci.aws.config.EmulatorConfig.GpuConfig;
 import io.floci.aws.config.EmulatorConfig.GpuRequestMode;
 
 import java.util.ArrayList;
+import java.util.Collection;
 import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Set;
 
 /**
  * Which of this host's GPUs a container gets, chosen under a service's {@link GpuConfig}.
@@ -48,6 +50,23 @@ public final class GpuDeviceSelection {
      */
     public static GpuDeviceSelection select(GpuConfig gpu, int requested, String instanceType,
                                             String settingsPrefix) {
+        return select(gpu, requested, Set.of(), instanceType, settingsPrefix);
+    }
+
+    /**
+     * Chooses the devices for a request of {@code requested} GPUs from those no one else holds:
+     * the first allowed devices not in {@code inUse}, in the order they are listed. A service that
+     * keeps track of which devices its running containers hold passes them here, so two
+     * containers are not given the same device. {@code count} mode names no devices, so it
+     * ignores {@code inUse}.
+     *
+     * @param inUse the devices other containers hold
+     * @throws UnavailableException when the allowed devices cannot satisfy the request, or too few
+     *                              of them are free
+     * @see #select(GpuConfig, int, String, String)
+     */
+    public static GpuDeviceSelection select(GpuConfig gpu, int requested, Collection<String> inUse,
+                                            String instanceType, String settingsPrefix) {
         // A device listed twice is still one device, so it must not count towards a request twice.
         List<String> devices = new ArrayList<>(new LinkedHashSet<>(gpu.devices().orElse(List.of())));
         GpuRequestMode mode = gpu.mode();
@@ -64,20 +83,38 @@ public final class GpuDeviceSelection {
         return switch (mode) {
             case CDI -> {
                 requireDevicesConfigured(devices, "cdi", instanceType, settingsPrefix);
-                yield new GpuDeviceSelection(mode, List.copyOf(devices.subList(0, requested)), requested);
+                yield new GpuDeviceSelection(mode,
+                        firstFree(devices, inUse, requested, instanceType, settingsPrefix), requested);
             }
             case DEVICE_IDS -> {
                 requireDevicesConfigured(devices, "device-ids", instanceType, settingsPrefix);
-                yield new GpuDeviceSelection(mode, List.copyOf(devices.subList(0, requested)), requested);
+                yield new GpuDeviceSelection(mode,
+                        firstFree(devices, inUse, requested, instanceType, settingsPrefix), requested);
             }
             // The daemon picks the devices, so no allowlist applies.
             case COUNT -> new GpuDeviceSelection(mode, List.of(), requested);
         };
     }
 
+    /**
+     * The devices given to a container earlier in {@code cdi} or {@code device-ids} mode, to
+     * request them again exactly, rather than choose afresh from the devices free now.
+     */
+    public static GpuDeviceSelection of(GpuRequestMode mode, List<String> devices) {
+        if (mode == GpuRequestMode.COUNT) {
+            throw new IllegalArgumentException("count mode names no devices");
+        }
+        return new GpuDeviceSelection(mode, List.copyOf(devices), devices.size());
+    }
+
     /** How many GPUs the container is given. */
     public int count() {
         return count;
+    }
+
+    /** The devices chosen, in {@code cdi} and {@code device-ids} modes; none in {@code count} mode. */
+    public List<String> devices() {
+        return devices;
     }
 
     /** Adds the chosen devices to {@code builder} as its device request. */
@@ -87,6 +124,24 @@ public final class GpuDeviceSelection {
             case DEVICE_IDS -> builder.withGpuDeviceIds(devices);
             case COUNT -> builder.withGpuCount(count);
         }
+    }
+
+    /**
+     * The first {@code requested} devices not in {@code inUse}. The caller has already checked
+     * that the allowlist as a whole is large enough, so a shortfall here means other containers
+     * hold the rest.
+     */
+    private static List<String> firstFree(List<String> devices, Collection<String> inUse, int requested,
+                                          String instanceType, String settingsPrefix) {
+        List<String> free = devices.stream().filter(device -> !inUse.contains(device)).toList();
+        if (free.size() < requested) {
+            throw new UnavailableException(
+                    "Instance type " + instanceType + " needs " + requested + " GPU(s) but only " + free.size()
+                            + " of the " + devices.size() + " device(s) allowed by " + settingsPrefix
+                            + ".devices are free: other instances hold the rest. Terminate an instance that "
+                            + "holds one, or add devices to " + settingsPrefix + ".devices.");
+        }
+        return List.copyOf(free.subList(0, requested));
     }
 
     /**

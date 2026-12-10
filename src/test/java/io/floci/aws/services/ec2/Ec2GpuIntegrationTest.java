@@ -7,6 +7,7 @@ import io.quarkus.test.junit.QuarkusTest;
 import io.quarkus.test.junit.TestProfile;
 import io.restassured.response.ValidatableResponse;
 import io.restassured.specification.RequestSpecification;
+import org.junit.jupiter.api.Assumptions;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
@@ -107,6 +108,25 @@ class Ec2GpuIntegrationTest {
                 .post("/").then().statusCode(200).extract()
                 .path("DescribeInstancesResponse.reservationSet.item.instancesSet.item.instanceType"));
         terminate(owner, instance);
+    }
+
+    /**
+     * In {@code count} mode the daemon picks the devices, so Floci has none to reserve and cannot
+     * refuse a launch because other instances hold them. {@link Ec2GpuReservationTest} pins the
+     * reservation itself, which needs {@code cdi} or {@code device-ids} mode.
+     */
+    @Test
+    void countModeReservesNoDeviceSoGpuInstancesAreNotRefusedForEachOther() {
+        // The profile switches to cdi mode when a hardware run names a device.
+        String cdiDevice = System.getProperty(ContainerBackedEc2Profile.EC2_GPU_CDI_DEVICE_PROPERTY);
+        Assumptions.assumeTrue(cdiDevice == null || cdiDevice.isBlank(), "count mode only");
+        String owner = Long.toString(ACCOUNTS.incrementAndGet());
+        when(containerManager.isDockerAvailable()).thenReturn(true);
+
+        runInstances(owner, "g4dn.xlarge", 2).statusCode(200);
+        runInstances(owner, "g4dn.xlarge", 1).statusCode(200);
+
+        assertEquals(2, instanceCount(owner));
     }
 
     private static ValidatableResponse runInstances(String owner, String instanceType, int count) {

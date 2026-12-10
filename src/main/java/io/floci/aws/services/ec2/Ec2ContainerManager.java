@@ -822,7 +822,7 @@ public class Ec2ContainerManager {
                         image.dockerPlatform());
                 ContainerSpec spec = buildContainerSpec(containerName, launchImage, region, serviceEndpoint,
                         imdsEndpoint, instanceId, sshHostPort, namespace, instance.getIamInstanceProfileArn() != null,
-                        instance.getInstanceType());
+                        instance.getInstanceType(), instance.getGpuDevices());
                 containerId = image.dockerPlatform() == null
                         ? lifecycleManager.create(spec)
                         : lifecycleManager.create(spec, image.dockerPlatform());
@@ -869,7 +869,8 @@ public class Ec2ContainerManager {
     private ContainerSpec buildContainerSpec(String containerName, ResolvedAmiImage image, String region,
                                              String serviceEndpoint, String imdsEndpoint, String instanceId,
                                              int sshHostPort, SecurityGroupFirewallManager.Namespace namespace,
-                                             boolean hasInstanceProfile, String instanceType) {
+                                             boolean hasInstanceProfile, String instanceType,
+                                             List<String> gpuDevices) {
         // Minimal images keep the historic tail command, while cloud-image AMI guests can boot their init.
         ContainerBuilder.Builder specBuilder = containerBuilder.newContainer(image.dockerImage())
                 .withName(containerName)
@@ -900,9 +901,10 @@ public class Ec2ContainerManager {
                         instanceId, instanceType);
             }
         }
-        // Docker keeps the device request with the container, so a stopped instance started again,
-        // or a rebooted one, comes back with the same GPUs.
-        gpuResolver.applyTo(specBuilder, instanceType);
+        // The devices RunInstances gave the instance, not a fresh choice. Docker keeps the device
+        // request with the container, so a stopped instance started again, or a rebooted one, comes
+        // back with the same GPUs.
+        gpuResolver.applyTo(specBuilder, instanceType, gpuDevices);
         if (namespace == null) {
             specBuilder.withPortBinding(22, sshHostPort);
         } else {

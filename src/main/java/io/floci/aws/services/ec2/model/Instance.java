@@ -102,6 +102,13 @@ public class Instance {
      * restore when {@code publicIpFromServiceNetwork} is on, so reporting it needs no Docker call.
      */
     private String serviceNetworkIp;
+    /**
+     * The local GPU devices this instance's container was given at launch, in {@code cdi} and
+     * {@code device-ids} modes. Held until the instance is terminated, including while it is stopped, so a
+     * launch takes only devices no live instance holds. Null for an instance given none. Not part
+     * of the AWS wire format.
+     */
+    private List<String> gpuDevices;
     private String userData;
     private String encodedUserData;
     private int sshHostPort;
@@ -317,6 +324,9 @@ public class Instance {
     public void setInstanceInitiatedShutdownBehavior(String instanceInitiatedShutdownBehavior) {
         this.instanceInitiatedShutdownBehavior = instanceInitiatedShutdownBehavior;
     }
+
+    public List<String> getGpuDevices() { return gpuDevices; }
+    public void setGpuDevices(List<String> gpuDevices) { this.gpuDevices = gpuDevices; }
 
     public boolean isClusterNodeCopy() { return clusterNodeCopy; }
     public void setClusterNodeCopy(boolean clusterNodeCopy) { this.clusterNodeCopy = clusterNodeCopy; }

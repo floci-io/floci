@@ -13,6 +13,7 @@ import org.junit.jupiter.api.Test;
 
 import java.util.List;
 import java.util.Optional;
+import java.util.Set;
 
 import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -219,6 +220,103 @@ class Ec2GpuResolverTest {
     }
 
     @Test
+    void eachInstanceOfALaunchGetsItsOwnDevices() {
+        Fixture fixture = new Fixture(true, GpuRequestMode.CDI, List.of(UUID_A, UUID_B, UUID_C));
+
+        assertEquals(List.of(List.of(UUID_A), List.of(UUID_B), List.of(UUID_C)),
+                fixture.resolver.reserve("g4dn.xlarge", 3, 3, Set::of));
+    }
+
+    @Test
+    void aLaunchSkipsTheDevicesOtherInstancesHold() {
+        Fixture fixture = new Fixture(true, GpuRequestMode.CDI, List.of(UUID_A, UUID_B, UUID_C, UUID_D));
+
+        // g3.8xlarge has two GPUs: the first two free ones, in allowlist order.
+        assertEquals(List.of(List.of(UUID_A, UUID_C)),
+                fixture.resolver.reserve("g3.8xlarge", 1, 1, () -> Set.of(UUID_B)));
+    }
+
+    @Test
+    void aLaunchIsRefusedWhenTheDevicesItNeedsAreHeldNamingWhatIsFree() {
+        Fixture fixture = new Fixture(true, GpuRequestMode.CDI, List.of(UUID_A, UUID_B));
+
+        AwsException thrown = assertThrows(AwsException.class,
+                () -> fixture.resolver.reserve("g4dn.xlarge", 1, 1, () -> Set.of(UUID_A, UUID_B)));
+
+        assertEquals("InsufficientInstanceCapacity", thrown.getErrorCode());
+        assertEquals(400, thrown.getHttpStatus());
+        assertEquals("Instance type g4dn.xlarge needs 1 GPU(s) but only 0 of the 2 device(s) allowed by "
+                + "floci.services.ec2.gpu.devices are free: other instances hold the rest. Terminate an "
+                + "instance that holds one, or add devices to floci.services.ec2.gpu.devices.",
+                thrown.getMessage());
+    }
+
+    @Test
+    void aLaunchTakesAsManyInstancesAsHaveDevicesDownToItsMinimum() {
+        Fixture fixture = new Fixture(true, GpuRequestMode.CDI, List.of(UUID_A, UUID_B, UUID_C));
+
+        // As AWS does with MinCount and MaxCount: launch what fits, as long as MinCount does.
+        assertEquals(List.of(List.of(UUID_B), List.of(UUID_C)),
+                fixture.resolver.reserve("g4dn.xlarge", 1, 5, () -> Set.of(UUID_A)));
+
+        AwsException thrown = assertThrows(AwsException.class,
+                () -> fixture.resolver.reserve("g4dn.xlarge", 3, 5, () -> Set.of(UUID_A)));
+        assertEquals("InsufficientInstanceCapacity", thrown.getErrorCode());
+        assertTrue(thrown.getMessage().startsWith("Only 2 of the 3 g4dn.xlarge instances MinCount asks for "
+                + "can be given GPUs. Instance type g4dn.xlarge needs 1 GPU(s) but only 0 of the 3 device(s)"),
+                thrown.getMessage());
+    }
+
+    @Test
+    void aRequestLargerThanTheAllowlistKeepsItsMessage() {
+        Fixture fixture = new Fixture(true, GpuRequestMode.CDI, List.of(UUID_A, UUID_B));
+
+        AwsException thrown = assertThrows(AwsException.class,
+                () -> fixture.resolver.reserve("p3.8xlarge", 1, 1, () -> Set.of(UUID_A)));
+
+        assertEquals("InsufficientInstanceCapacity", thrown.getErrorCode());
+        assertTrue(thrown.getMessage().contains("needs 4 GPUs but only 2 device(s) are allowed"), thrown.getMessage());
+    }
+
+    @Test
+    void countModeReservesNothingSoHeldDevicesDoNotLimitALaunch() {
+        Fixture fixture = new Fixture(true, GpuRequestMode.COUNT, List.of(UUID_A));
+
+        // The daemon picks the devices, so Floci cannot know which an instance holds.
+        assertEquals(List.of(List.of(), List.of()),
+                fixture.resolver.reserve("g4dn.xlarge", 2, 2, () -> Set.of(UUID_A)));
+        assertEquals(1, fixture.resolve("g4dn.xlarge", List.of()).deviceRequests().get(0).getCount());
+    }
+
+    @Test
+    void nothingIsReservedWhileTheFeatureIsOffOrForACpuType() {
+        Fixture off = new Fixture(false, GpuRequestMode.CDI, List.of(UUID_A));
+        Fixture on = new Fixture(true, GpuRequestMode.CDI, List.of(UUID_A));
+
+        assertEquals(List.of(List.of(), List.of()), off.resolver.reserve("g4dn.xlarge", 2, 2, () -> Set.of(UUID_A)));
+        assertEquals(List.of(List.of()), on.resolver.reserve("t3.micro", 1, 1, () -> Set.of(UUID_A)));
+        assertEquals(List.of(), off.resolve("g4dn.xlarge", List.of(UUID_A)).deviceRequests());
+    }
+
+    @Test
+    void theContainerGetsExactlyTheDevicesTheInstanceWasGiven() {
+        Fixture fixture = new Fixture(true, GpuRequestMode.CDI, List.of(UUID_A, UUID_B));
+
+        // Not the first device of the allowlist: the one reserved for this instance at launch.
+        assertEquals(List.of(UUID_B),
+                fixture.resolve("g4dn.xlarge", List.of(UUID_B)).deviceRequests().get(0).getDeviceIds());
+    }
+
+    @Test
+    void aContainerWhoseInstanceWasGivenNoDevicesIsNotCreated() {
+        Fixture fixture = new Fixture(true, GpuRequestMode.CDI, List.of(UUID_A));
+
+        // Picking devices here could pick ones another instance holds, so the launch fails instead.
+        assertThrows(IllegalStateException.class, () -> fixture.resolve("g4dn.xlarge", List.of()));
+        assertThrows(IllegalStateException.class, () -> fixture.resolve("g4dn.xlarge", null));
+    }
+
+    @Test
     void tableListsTheDocumentedCountsAndNoUnknownSizes() {
         Ec2InstanceTypeCatalog catalog = new Ec2InstanceTypeCatalog();
 
@@ -271,9 +369,14 @@ class Ec2GpuResolverTest {
             return gpu;
         }
 
+        /** The container of the one instance a launch with no other instance holding a device would start. */
         private ContainerSpec resolve(String instanceType) {
+            return resolve(instanceType, resolver.reserve(instanceType, 1, 1, Set::of).getFirst());
+        }
+
+        private ContainerSpec resolve(String instanceType, List<String> devices) {
             ContainerBuilder.Builder builder = containerBuilder.newContainer("alpine");
-            resolver.applyTo(builder, instanceType);
+            resolver.applyTo(builder, instanceType, devices);
             return builder.build();
         }
     }
