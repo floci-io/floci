@@ -502,6 +502,20 @@ class RdsQueryHandlerTest {
     }
 
     @Test
+    void describeDbInstances_reportsNoStandbyZoneForAClusterMember() {
+        // A cluster member reports MultiAZ for the cluster, but the cluster owns the zone pairing.
+        DbInstance instance = makeInstance("clustermember");
+        instance.setAvailabilityZone("us-east-1a");
+        instance.setMultiAz(true);
+        instance.setDbClusterIdentifier("cluster-multiaz");
+        when(service.listDbInstances(null, null)).thenReturn(List.of(instance));
+
+        String body = (String) handler.handle("DescribeDBInstances", params()).getEntity();
+
+        assertFalse(body.contains("SecondaryAvailabilityZone"), body);
+    }
+
+    @Test
     void describeDbInstances_reportsNoStandbyZoneWithoutMultiAz() {
         DbInstance instance = makeInstance("singleaz");
         instance.setAvailabilityZone("us-east-1a");
