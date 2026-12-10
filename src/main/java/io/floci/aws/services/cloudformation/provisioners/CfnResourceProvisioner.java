@@ -95,7 +95,10 @@ public interface CfnResourceProvisioner {
         return rollbackUpdate(resource);
     }
 
-    /** True if an update writes every property it applies in one call and clears omitted properties. */
+    /**
+     * True if an update writes every property it applies in one call and clears omitted properties.
+     * On a ContinueUpdateRollback retry, the provisioner receives no prior properties and no prior engine.
+     */
     default boolean rollsBackByPreviousProperties(String resourceType) {
         return false;
     }
