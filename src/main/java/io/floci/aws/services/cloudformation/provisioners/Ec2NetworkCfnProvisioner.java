@@ -643,7 +643,10 @@ public class Ec2NetworkCfnProvisioner implements CfnResourceProvisioner {
             writeInPlacePrior(r, prior);
             CfnRollback.guarded(r, ctx, false, () -> { }, () -> undoInPlace(r), () -> {
                 if (egressOnlyInternetGatewayId != null) {
-                    // ReplaceRoute has no egress-only target; re-creating the route is the same outcome.
+                    // ReplaceRoute has no egress-only target; re-creating the route is the same outcome. The targets
+                    // are checked first, as CreateRoute checks them, so a refused combination leaves the route.
+                    Ec2Service.requireOneTarget(gatewayId, natGatewayId, egressOnlyInternetGatewayId,
+                            vpcPeeringConnectionId, instanceId, networkInterfaceId, transitGatewayId);
                     ec2Service.deleteRoute(ctx.region(), routeTableId, destinationCidr, destinationIpv6Cidr, destinationPrefixListId);
                     create.get();
                 } else {

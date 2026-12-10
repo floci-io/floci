@@ -590,6 +590,26 @@ class Ec2NetworkCfnProvisionerTest {
     }
 
     @Test
+    void anEgressOnlyTargetWithAnotherIsRefusedBeforeTheRouteIsDeleted() {
+        Route route = new Route();
+        route.setDestinationIpv6CidrBlock("::/0");
+        route.setGatewayId(IGW_ID);
+        RouteTable rt = new RouteTable();
+        rt.setRouteTableId(RTB_ID);
+        rt.setRoutes(List.of(route));
+        when(ec2.describeRouteTables(REGION, List.of(RTB_ID), Map.of())).thenReturn(List.of(rt));
+        StackResource r = prior("AWS::EC2::Route", "Ipv6Default", RTB_ID + "|::/0", Map.of("CidrBlock", "::/0"));
+        ObjectNode props = mapper.createObjectNode().put("RouteTableId", RTB_ID).put("DestinationIpv6CidrBlock", "::/0")
+                .put("EgressOnlyInternetGatewayId", "eigw-0123456789abcdef0").put("TransitGatewayId", TGW_ID);
+
+        AwsException refused = assertThrows(AwsException.class,
+                () -> provisioner.provision(r, props, ctx(RTB_ID + "|::/0")));
+
+        assertEquals("InvalidParameterCombination", refused.getErrorCode());
+        verify(ec2, never()).deleteRoute(any(), any(), any(), any(), any());
+    }
+
+    @Test
     void aRouteRepointedFromANetworkInterfaceGetsItBackOnRollback() {
         Route route = new Route();
         route.setDestinationCidrBlock("10.22.0.0/16");
