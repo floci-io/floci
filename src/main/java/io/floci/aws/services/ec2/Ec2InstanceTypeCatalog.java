@@ -1,7 +1,7 @@
 package io.floci.aws.services.ec2;
 
 import com.fasterxml.jackson.annotation.JsonIgnoreProperties;
-import io.floci.aws.core.common.AcceleratedInstanceFamilies;
+import io.floci.aws.core.common.InstanceTypeFamilies;
 import io.floci.aws.core.common.JacksonConfig;
 import io.quarkus.runtime.annotations.RegisterForReflection;
 import jakarta.enterprise.context.ApplicationScoped;
@@ -114,13 +114,13 @@ public class Ec2InstanceTypeCatalog {
     }
 
     /**
-     * Whether the type belongs to one of the {@link AcceleratedInstanceFamilies}, whether or not
+     * Whether the type belongs to one of the accelerated {@link InstanceTypeFamilies}, whether or not
      * {@link #gpuCount(String)} lists this size. Case sensitive, like {@link #find(String)}.
      * Floci has no device to attach for Inferentia or Trainium, so those are never listed and are
      * always refused while the feature is on.
      */
     public static boolean isAcceleratorFamily(String instanceType) {
-        return instanceType != null && AcceleratedInstanceFamilies.isAccelerated(familyOf(instanceType));
+        return instanceType != null && InstanceTypeFamilies.isAccelerated(InstanceTypeFamilies.of(instanceType));
     }
 
     /**
@@ -128,19 +128,11 @@ public class Ec2InstanceTypeCatalog {
      * or empty when the type has no burstable credit model.
      */
     public static Optional<String> defaultCpuCredits(String instanceType) {
-        return Optional.ofNullable(DEFAULT_CPU_CREDITS_BY_FAMILY.get(familyOf(instanceType)));
+        return Optional.ofNullable(DEFAULT_CPU_CREDITS_BY_FAMILY.get(InstanceTypeFamilies.of(instanceType)));
     }
 
     public static boolean isBurstablePerformanceType(String instanceType) {
-        return DEFAULT_CPU_CREDITS_BY_FAMILY.containsKey(familyOf(instanceType));
-    }
-
-    private static String familyOf(String instanceType) {
-        if (instanceType == null) {
-            return "";
-        }
-        int separator = instanceType.indexOf('.');
-        return separator < 0 ? instanceType : instanceType.substring(0, separator);
+        return DEFAULT_CPU_CREDITS_BY_FAMILY.containsKey(InstanceTypeFamilies.of(instanceType));
     }
 
     private Loaded loaded() {

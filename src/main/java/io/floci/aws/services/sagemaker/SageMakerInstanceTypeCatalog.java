@@ -1,7 +1,7 @@
 package io.floci.aws.services.sagemaker;
 
 import com.fasterxml.jackson.annotation.JsonIgnoreProperties;
-import io.floci.aws.core.common.AcceleratedInstanceFamilies;
+import io.floci.aws.core.common.InstanceTypeFamilies;
 import io.floci.aws.core.common.JacksonConfig;
 import io.quarkus.runtime.annotations.RegisterForReflection;
 import jakarta.enterprise.context.ApplicationScoped;
@@ -59,13 +59,13 @@ public class SageMakerInstanceTypeCatalog {
     }
 
     /**
-     * Whether the type belongs to one of the {@link AcceleratedInstanceFamilies}, regardless of
-     * whether this catalog lists the specific size.
+     * Whether the type belongs to one of the accelerated {@link InstanceTypeFamilies}, regardless
+     * of whether this catalog lists the specific size.
      *
-     * <p>Case sensitive, like {@link #gpuCount(String)} and like EC2's {@code find} and
-     * {@code familyOf}: AWS instance types are exact tokens, so folding case here would make
-     * this disagree with the catalog lookup and answer "GPU family" for a spelling the lookup
-     * then reports as missing from the catalog.
+     * <p>Case sensitive, like {@link #gpuCount(String)} and like EC2's {@code find}: AWS instance
+     * types are exact tokens, so folding case here would make this disagree with the catalog
+     * lookup and answer "GPU family" for a spelling the lookup then reports as missing from the
+     * catalog.
      */
     public static boolean isAcceleratorFamily(String instanceType) {
         if (instanceType == null || instanceType.isBlank()) {
@@ -75,10 +75,8 @@ public class SageMakerInstanceTypeCatalog {
         if (!normalized.startsWith(TYPE_PREFIX)) {
             return false;
         }
-        String withoutPrefix = normalized.substring(TYPE_PREFIX.length());
-        int separator = withoutPrefix.indexOf('.');
-        return AcceleratedInstanceFamilies.isAccelerated(
-                separator < 0 ? withoutPrefix : withoutPrefix.substring(0, separator));
+        return InstanceTypeFamilies.isAccelerated(
+                InstanceTypeFamilies.of(normalized.substring(TYPE_PREFIX.length())));
     }
 
     private Loaded loaded() {
