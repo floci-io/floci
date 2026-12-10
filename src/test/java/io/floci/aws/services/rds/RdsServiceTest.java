@@ -394,9 +394,64 @@ class RdsServiceTest {
         controller.reset();
 
         InOrder teardown = inOrder(proxyManager, containerManager, storage);
-        teardown.verify(proxyManager).stopAll();
-        teardown.verify(containerManager).stopAll();
+        teardown.verify(proxyManager).stopAllForReset();
+        teardown.verify(containerManager).stopAllForReset();
         teardown.verify(storage).clearAll();
+    }
+
+    @Test
+    void resetWaitsForAnExistingInstanceStart() throws Exception {
+        rdsService.createDbInstance("existing", "postgres", "16", "admin", "password",
+                "dbname", "db.t3.micro", 20, false, null, null, null);
+        rdsService.stopDbInstance("existing", null);
+        CountDownLatch dockerEntered = new CountDownLatch(1);
+        CountDownLatch releaseDocker = new CountDownLatch(1);
+        doAnswer(call -> {
+            dockerEntered.countDown();
+            assertTrue(releaseDocker.await(8, TimeUnit.SECONDS));
+            return new RdsContainerHandle("restarted", "existing", "localhost", 5432);
+        }).when(containerManager).tryStart(any(), any(), any(), any(), any(), any(), any(), any(), any(), any());
+
+        io.floci.core.storage.StorageFactory storage = mock();
+        EmulatorInfoController controller = resetController(storage, mock(), List.of(rdsService));
+        try (ExecutorService executor = Executors.newFixedThreadPool(2)) {
+            Future<DbInstance> start = executor.submit(() -> rdsService.startDbInstance("existing"));
+            try {
+                assertTrue(dockerEntered.await(5, TimeUnit.SECONDS));
+                AtomicReference<Thread> resetThread = new AtomicReference<>();
+                Future<?> reset = executor.submit(() -> {
+                    resetThread.set(Thread.currentThread());
+                    return controller.reset();
+                });
+                await().atMost(Duration.ofSeconds(3)).until(() -> reset.isDone()
+                        || (resetThread.get() != null && resetThread.get().getState() == Thread.State.TIMED_WAITING));
+                assertFalse(reset.isDone());
+                verify(storage, never()).clearAll();
+                verify(proxyManager, never()).stopAllForReset();
+
+                releaseDocker.countDown();
+                start.get(5, TimeUnit.SECONDS);
+                reset.get(5, TimeUnit.SECONDS);
+                verify(storage).clearAll();
+            } finally {
+                releaseDocker.countDown();
+            }
+        }
+    }
+
+    @Test
+    void failedRuntimeTeardownLeavesStorageForARetry() {
+        io.floci.core.storage.StorageFactory storage = mock();
+        EmulatorInfoController controller = resetController(storage, mock(), List.of(rdsService));
+        IllegalStateException failure = new IllegalStateException("Docker unavailable");
+        doThrow(failure).doNothing().when(containerManager).stopAllForReset();
+
+        assertSame(failure, assertThrows(IllegalStateException.class, controller::reset));
+        verify(storage, never()).clearAll();
+
+        controller.reset();
+        verify(storage).clearAll();
+        verify(containerManager, times(2)).stopAllForReset();
     }
 
     private EmulatorInfoController resetController(io.floci.core.storage.StorageFactory storage, ContainerTeardown otherContainers,
@@ -567,6 +622,7 @@ class RdsServiceTest {
         assertEquals("cont-id", ready.getContainerId());
         verify(proxyManager).startProxy(any(), any(), any(), anyBoolean(), eq(ready.getProxyPort()), any(),
                 anyInt(), any(), any(), any(), any(), any(), any());
+        rdsService.afterReset();
         DbInstance modified = rdsService.modifyDbInstance(id, null, null, null, null, null, "us-east-1", false);
         assertFalse(modified.isAutoMinorVersionUpgrade());
     }
@@ -597,6 +653,7 @@ class RdsServiceTest {
                     rdsService.getDbInstance("failed-start").getStatus() == DbInstanceStatus.FAILED);
             rdsService.checkReset();
             rdsService.clear();
+            rdsService.afterReset();
             rdsService.restorePersistedRuntime();
             assertEquals(DbInstanceStatus.FAILED, rdsService.getDbInstance("failed-start").getStatus());
         } finally {

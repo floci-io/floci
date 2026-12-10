@@ -5,6 +5,7 @@ import com.github.dockerjava.api.async.ResultCallback;
 import com.github.dockerjava.api.command.StatsCmd;
 import com.github.dockerjava.api.model.Statistics;
 import io.floci.aws.config.EmulatorConfig;
+import io.floci.aws.core.common.ContainerTeardowns;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.docker.ContainerBuilder;
 import io.floci.aws.core.common.docker.ContainerDetector;
@@ -565,6 +566,13 @@ public class ElastiCacheContainerManager implements ShutdownHook {
     @Override
     public void onShutdown() {
         stopAll();
+    }
+
+    public void stopAllForReset() {
+        ContainerTeardowns.stopForReset(List.copyOf(activeContainers.values()), handle -> {
+            lifecycleManager.stopAndRemoveStrict(handle.getContainerId(), handle.getLogStream());
+            activeContainers.remove(handle.getGroupId(), handle);
+        });
     }
 
     public void stopAll() {

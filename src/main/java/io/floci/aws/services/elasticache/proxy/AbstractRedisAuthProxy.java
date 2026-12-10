@@ -202,18 +202,31 @@ public abstract class AbstractRedisAuthProxy {
     }
 
     public void stop() {
-        running = false;
         try {
-            if (serverSocket != null) {
-                serverSocket.close();
+            stopForReset();
+        } catch (IllegalStateException failure) {
+            log.warnv(failure, "Error closing proxy server socket for {0}", resourceId);
+        }
+    }
+
+    void stopForReset() {
+        synchronized (connections) {
+            running = false;
+            try {
+                if (serverSocket != null) {
+                    serverSocket.close();
+                }
+            } catch (IOException e) {
+                throw new IllegalStateException("Could not close proxy listener for " + resourceId, e);
+            } finally {
+                handshakingClients.forEach(this::closeQuietly);
+                handshakingClients.clear();
+                for (Connection connection : connections) {
+                    closeQuietly(connection.client);
+                    closeQuietly(connection.backend);
+                }
             }
-        } catch (IOException e) {
-            log.warnv("Error closing proxy server socket for {0}: {1}", resourceId, e.getMessage());
         }
-        for (Socket client : handshakingClients) {
-            closeQuietly(client);
-        }
-        handshakingClients.clear();
     }
 
     /** Closes every connection that is not encrypted, as AWS does once transit encryption is required. */
@@ -417,7 +430,15 @@ public abstract class AbstractRedisAuthProxy {
     private void bridgeCommand(Socket client, InputStream input, String[] command, String username,
                                boolean signedIn) throws IOException {
         Socket backend = new Socket(backendHost, backendPort);
+        Connection connection = new Connection(client, backend, signedIn && signsInWithIam(username));
         try {
+            synchronized (connections) {
+                if (!running) {
+                    return;
+                }
+                connections.add(connection);
+                handshakingClients.remove(client);
+            }
             backend.setTcpNoDelay(true);
             initializeBackend(backend, username);
             if (command != null) {
@@ -426,11 +447,10 @@ public abstract class AbstractRedisAuthProxy {
                 writeResponse(client, OK_RESPONSE);
             }
             client.setSoTimeout(0);
-            handshakingClients.remove(client);
-            bridge(new Connection(client, backend, signedIn && signsInWithIam(username)), input);
-        } catch (IOException e) {
+            bridge(connection, input);
+        } finally {
+            connections.remove(connection);
             closeQuietly(backend);
-            throw e;
         }
     }
 
@@ -449,7 +469,6 @@ public abstract class AbstractRedisAuthProxy {
         Socket backend = connection.backend;
         InputStream backendInput = backend.getInputStream();
         boolean checkCredentials = checksCredentials();
-        connections.add(connection);
         Thread t1 = Thread.ofPlatform().daemon(true).name(threadPrefix + "-relay-c2b-" + resourceId)
                 .start(() -> {
                     try {
@@ -479,9 +498,7 @@ public abstract class AbstractRedisAuthProxy {
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
         } finally {
-            connections.remove(connection);
             closeQuietly(client);
-            closeQuietly(backend);
         }
     }
 

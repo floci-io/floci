@@ -216,7 +216,8 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
     private final Map<DbInstance, InstanceStartPhase> standaloneStarts = new ConcurrentHashMap<>();
     private final Object instanceCreationLock = new Object();
     private final ExecutorService instanceStarts = Executors.newVirtualThreadPerTaskExecutor();
-    private int pendingInstanceStarts;
+    private int pendingRuntimePublications;
+    private final ThreadLocal<Boolean> publishingRuntime = new ThreadLocal<>();
     private long instanceStartDeadline;
     private CountDownLatch instanceStartDrain;
     private volatile boolean discardLateInstanceStarts;
@@ -536,15 +537,18 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
     }
 
     public void restorePersistedRuntime() {
-        if (endpointAddresses != null) {
-            endpointAddresses.recoverRelays();
-        }
-        Map<Integer, String> persistedPortOwners = reservePersistedProxyPorts();
-        restoreClusters(persistedPortOwners);
-        restoreInstances(persistedPortOwners);
-        restoreProxies(persistedPortOwners);
-        backfillManagedSecretOwnership();
-        backfillInstanceEngineIdentifiers();
+        withRuntimePublication(() -> {
+            if (endpointAddresses != null) {
+                endpointAddresses.recoverRelays();
+            }
+            Map<Integer, String> persistedPortOwners = reservePersistedProxyPorts();
+            restoreClusters(persistedPortOwners);
+            restoreInstances(persistedPortOwners);
+            restoreProxies(persistedPortOwners);
+            backfillManagedSecretOwnership();
+            backfillInstanceEngineIdentifiers();
+            return null;
+        });
     }
 
     @Override
@@ -572,7 +576,7 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
     @Override
     public void checkReset() {
         if (!drainInstanceStarts()) {
-            throw new AwsException("ServiceUnavailable", "RDS instance startup is still in progress. Retry the reset.", 503);
+            throw new AwsException("ServiceUnavailable", "RDS runtime work is still in progress. Retry the reset.", 503);
         }
     }
 
@@ -581,7 +585,7 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
         long remaining;
         synchronized (instanceCreationLock) {
             if (instanceStartDrain == null) {
-                instanceStartDrain = new CountDownLatch(pendingInstanceStarts);
+                instanceStartDrain = new CountDownLatch(pendingRuntimePublications);
                 instanceStartDeadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(15);
             }
             drain = instanceStartDrain;
@@ -613,8 +617,8 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
 
     @Override
     public void beforeReset() {
-        proxyManager.stopAll();
-        containerManager.stopAll();
+        proxyManager.stopAllForReset();
+        containerManager.stopAllForReset();
     }
 
     @Override
@@ -918,6 +922,30 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
     }
 
     private DbInstance doCreateDbInstance(String id, String engineParam, String engineVersion,
+                                          String masterUsername, String masterPassword,
+                                          String dbName, String dbInstanceClass,
+                                          int allocatedStorage, boolean iamEnabled,
+                                          String paramGroupName, String dbSubnetGroupName,
+                                          String dbClusterIdentifier, String availabilityZone,
+                                          boolean multiAz, boolean manageMasterUserPassword,
+                                          String masterUserSecretKmsKeyId,
+                                          Map<String, String> tags,
+                                          List<String> vpcSecurityGroupIds,
+                                          String optionGroupName,
+                                          String region,
+                                          boolean autoMinorVersionUpgrade,
+                                          DbInstanceSettings settings,
+                                          Boolean publiclyAccessible, Integer requestedPort,
+                                          Boolean deletionProtection, boolean acknowledgeCreate) {
+        return withRuntimePublication(() -> createDbInstanceRuntime(
+                id, engineParam, engineVersion, masterUsername, masterPassword, dbName, dbInstanceClass,
+                allocatedStorage, iamEnabled, paramGroupName, dbSubnetGroupName, dbClusterIdentifier,
+                availabilityZone, multiAz, manageMasterUserPassword, masterUserSecretKmsKeyId, tags,
+                vpcSecurityGroupIds, optionGroupName, region, autoMinorVersionUpgrade, settings,
+                publiclyAccessible, requestedPort, deletionProtection, acknowledgeCreate));
+    }
+
+    private DbInstance createDbInstanceRuntime(String id, String engineParam, String engineVersion,
                                           String masterUsername, String masterPassword,
                                           String dbName, String dbInstanceClass,
                                           int allocatedStorage, boolean iamEnabled,
@@ -1296,14 +1324,16 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
                 writeStarted = true;
                 putInstanceForScope(account, region, id, instance);
                 instanceStarts.execute(() -> {
+                    publishingRuntime.set(true);
                     try {
                         RequestScopes.runAs(account, region,
                                 () -> finishStandaloneInstanceStart(instance, account, region, image, parameters));
                     } finally {
+                        publishingRuntime.remove();
                         instanceStartFinished(instance);
                     }
                 });
-                pendingInstanceStarts++;
+                pendingRuntimePublications++;
                 return response;
             } catch (RuntimeException | Error failure) {
                 standaloneStarts.remove(instance);
@@ -1317,10 +1347,35 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
     private void instanceStartFinished(DbInstance instance) {
         synchronized (instanceCreationLock) {
             standaloneStarts.remove(instance);
-            pendingInstanceStarts--;
+            runtimePublicationFinished();
+        }
+    }
+
+    private void runtimePublicationFinished() {
+        synchronized (instanceCreationLock) {
+            pendingRuntimePublications--;
             if (instanceStartDrain != null) {
                 instanceStartDrain.countDown();
             }
+        }
+    }
+
+    private <T> T withRuntimePublication(Supplier<T> operation) {
+        if (Boolean.TRUE.equals(publishingRuntime.get())) {
+            return operation.get();
+        }
+        synchronized (instanceCreationLock) {
+            if (instanceStartDrain != null || instanceStarts.isShutdown()) {
+                throw new AwsException("ServiceUnavailable", "RDS is not accepting runtime starts.", 503);
+            }
+            pendingRuntimePublications++;
+        }
+        publishingRuntime.set(true);
+        try {
+            return operation.get();
+        } finally {
+            publishingRuntime.remove();
+            runtimePublicationFinished();
         }
     }
 
@@ -6172,6 +6227,10 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
     }
 
     private <T> T withClusterPublication(String id, String region, Supplier<T> operation) {
+        return withRuntimePublication(() -> withClusterPublicationLock(id, region, operation));
+    }
+
+    private <T> T withClusterPublicationLock(String id, String region, Supplier<T> operation) {
         String accountId = currentAccountId();
         String scopeRegion = effectiveRegion(region);
         while (true) {
@@ -6188,6 +6247,10 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
     }
 
     private <T> T withInstancePublication(String id, String region, Supplier<T> operation) {
+        return withRuntimePublication(() -> withInstancePublicationLock(id, region, operation));
+    }
+
+    private <T> T withInstancePublicationLock(String id, String region, Supplier<T> operation) {
         String accountId = currentAccountId();
         String scopeRegion = effectiveRegion(region);
         while (true) {
@@ -6460,6 +6523,24 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
     }
 
     private DbCluster createDbClusterWithPort(String id, String engineParam, String engineVersion,
+                                              String masterUsername, String masterPassword,
+                                              String databaseName, boolean iamEnabled,
+                                              String paramGroupName, String dbSubnetGroupName,
+                                              String availabilityZone, boolean multiAz, String region,
+                                              Double serverlessV2MinCapacity, Double serverlessV2MaxCapacity,
+                                              Integer serverlessV2SecondsUntilAutoPause,
+                                              boolean manageMasterUserPassword, String masterUserSecretKmsKeyId,
+                                              String engineMode, boolean storageEncrypted, Integer requestedPort,
+                                              boolean deletionProtection) {
+        return withRuntimePublication(() -> publishCreateDbClusterWithPort(
+                id, engineParam, engineVersion, masterUsername, masterPassword, databaseName, iamEnabled,
+                paramGroupName, dbSubnetGroupName, availabilityZone, multiAz, region,
+                serverlessV2MinCapacity, serverlessV2MaxCapacity, serverlessV2SecondsUntilAutoPause,
+                manageMasterUserPassword, masterUserSecretKmsKeyId, engineMode, storageEncrypted,
+                requestedPort, deletionProtection));
+    }
+
+    private DbCluster publishCreateDbClusterWithPort(String id, String engineParam, String engineVersion,
                                               String masterUsername, String masterPassword,
                                               String databaseName, boolean iamEnabled,
                                               String paramGroupName, String dbSubnetGroupName,
@@ -7931,6 +8012,19 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
                                                int idleClientTimeout, boolean debugLogging,
                                                Map<String, String> tags, String region,
                                                String endpointNetworkType, String targetConnectionNetworkType) {
+        return withRuntimePublication(() -> publishCreateDbProxy(
+                dbProxyName, engineFamily, requireTls, iamAuth, defaultAuthScheme, roleArn, vpcSubnetIds,
+                vpcSecurityGroupIds, auth, idleClientTimeout, debugLogging, tags, region,
+                endpointNetworkType, targetConnectionNetworkType));
+    }
+
+    private DbProxy publishCreateDbProxy(String dbProxyName, String engineFamily, boolean requireTls,
+                                               boolean iamAuth, String defaultAuthScheme, String roleArn,
+                                               List<String> vpcSubnetIds,
+                                               List<String> vpcSecurityGroupIds, List<DbProxyAuth> auth,
+                                               int idleClientTimeout, boolean debugLogging,
+                                               Map<String, String> tags, String region,
+                                               String endpointNetworkType, String targetConnectionNetworkType) {
         String effectiveDefaultAuthScheme = normalizeDefaultAuthScheme(defaultAuthScheme);
         validateDbProxyCreate(dbProxyName, engineFamily, roleArn, vpcSubnetIds, auth,
                 effectiveDefaultAuthScheme, idleClientTimeout);
@@ -8049,6 +8143,16 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
             Boolean requireTls, Integer idleClientTimeout, Boolean debugLogging,
             String roleArn, List<String> vpcSecurityGroupIds, Map<String, String> tags,
             String region) {
+        return withRuntimePublication(() -> publishModifyDbProxy(
+                dbProxyName, defaultAuthScheme, auth, requireTls, idleClientTimeout, debugLogging, roleArn,
+                vpcSecurityGroupIds, tags, region));
+    }
+
+    private DbProxy publishModifyDbProxy(
+            String dbProxyName, String defaultAuthScheme, List<DbProxyAuth> auth,
+            Boolean requireTls, Integer idleClientTimeout, Boolean debugLogging,
+            String roleArn, List<String> vpcSecurityGroupIds, Map<String, String> tags,
+            String region) {
         String effectiveRegion = effectiveRegion(region);
         String proxyKey = dbProxyKey(effectiveRegion, dbProxyName);
         DbProxy existing = getDbProxy(dbProxyName, effectiveRegion);
@@ -8157,6 +8261,15 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
     }
 
     public synchronized DbProxyTargetGroup registerDbProxyTargets(
+            String dbProxyName, String targetGroupName,
+            List<String> dbClusterIdentifiers, List<String> dbInstanceIdentifiers,
+            int maxConnectionsPercent, int maxIdleConnectionsPercent, String region) {
+        return withRuntimePublication(() -> publishRegisterDbProxyTargets(
+                dbProxyName, targetGroupName, dbClusterIdentifiers, dbInstanceIdentifiers,
+                maxConnectionsPercent, maxIdleConnectionsPercent, region));
+    }
+
+    private DbProxyTargetGroup publishRegisterDbProxyTargets(
             String dbProxyName, String targetGroupName,
             List<String> dbClusterIdentifiers, List<String> dbInstanceIdentifiers,
             int maxConnectionsPercent, int maxIdleConnectionsPercent, String region) {
@@ -8384,6 +8497,18 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
             int maxConnectionsPercent, int maxIdleConnectionsPercent,
             int connectionBorrowTimeout, String initQuery,
             List<String> sessionPinningFilters, String region) {
+        return withRuntimePublication(() -> doReconcileDbProxyTargetGroup(
+                dbProxyName, targetGroupName, dbClusterIdentifiers, dbInstanceIdentifiers,
+                maxConnectionsPercent, maxIdleConnectionsPercent, connectionBorrowTimeout, initQuery,
+                sessionPinningFilters, region));
+    }
+
+    private DbProxyTargetGroup doReconcileDbProxyTargetGroup(
+            String dbProxyName, String targetGroupName,
+            List<String> dbClusterIdentifiers, List<String> dbInstanceIdentifiers,
+            int maxConnectionsPercent, int maxIdleConnectionsPercent,
+            int connectionBorrowTimeout, String initQuery,
+            List<String> sessionPinningFilters, String region) {
         String effectiveRegion = effectiveRegion(region);
         DbProxy proxy = getDbProxy(dbProxyName, effectiveRegion);
         DbProxyTargetGroup original = getDefaultProxyTargetGroup(
@@ -8478,6 +8603,15 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
     }
 
     public synchronized void deregisterDbProxyTargets(
+            String dbProxyName, String targetGroupName,
+            List<String> dbClusterIdentifiers, List<String> dbInstanceIdentifiers, String region) {
+        withRuntimePublication(() -> {
+            doDeregisterDbProxyTargets(dbProxyName, targetGroupName, dbClusterIdentifiers, dbInstanceIdentifiers, region);
+            return null;
+        });
+    }
+
+    private void doDeregisterDbProxyTargets(
             String dbProxyName, String targetGroupName,
             List<String> dbClusterIdentifiers, List<String> dbInstanceIdentifiers, String region) {
         String effectiveRegion = effectiveRegion(region);
@@ -8608,6 +8742,13 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
     }
 
     public synchronized void deleteDbProxy(String name, String region) {
+        withRuntimePublication(() -> {
+            doDeleteDbProxy(name, region);
+            return null;
+        });
+    }
+
+    private void doDeleteDbProxy(String name, String region) {
         String effectiveRegion = effectiveRegion(region);
         String proxyKey = dbProxyKey(effectiveRegion, name);
         DbProxy proxy = getDbProxy(name, effectiveRegion);
@@ -8785,6 +8926,15 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
      * listener through it, and an IAM token signed for that host verifies there.
      */
     public synchronized DbProxyEndpoint createDbProxyEndpoint(String region, String dbProxyName, String endpointName,
+                                                              List<String> vpcSubnetIds,
+                                                              List<String> vpcSecurityGroupIds, String targetRole,
+                                                              String endpointNetworkType, Map<String, String> tags) {
+        return withRuntimePublication(() -> publishCreateDbProxyEndpoint(
+                region, dbProxyName, endpointName, vpcSubnetIds, vpcSecurityGroupIds, targetRole,
+                endpointNetworkType, tags));
+    }
+
+    private DbProxyEndpoint publishCreateDbProxyEndpoint(String region, String dbProxyName, String endpointName,
                                                               List<String> vpcSubnetIds,
                                                               List<String> vpcSecurityGroupIds, String targetRole,
                                                               String endpointNetworkType, Map<String, String> tags) {

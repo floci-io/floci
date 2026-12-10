@@ -822,8 +822,8 @@ public class ElastiCacheService implements ResourceProvider, Resettable {
 
     @Override
     public void beforeReset() {
-        proxyManager.stopAll();
-        containerManager.stopAll();
+        proxyManager.stopAllForReset();
+        containerManager.stopAllForReset();
     }
 
     @Override
@@ -1401,6 +1401,13 @@ public class ElastiCacheService implements ResourceProvider, Resettable {
     }
 
     public void deleteReplicationGroup(String groupId) {
+        provisioningIds.mutate(() -> {
+            doDeleteReplicationGroup(groupId);
+            return null;
+        });
+    }
+
+    private void doDeleteReplicationGroup(String groupId) {
         // one monitor per group for delete and modify: a modify's read-modify-write could
         // otherwise write the group back after this removed it
         synchronized (lockFor("rg:" + groupId)) {
@@ -2278,6 +2285,11 @@ public class ElastiCacheService implements ResourceProvider, Resettable {
      */
     public ReplicationGroup changeReplicaCount(String groupId, Integer newReplicaCount, Boolean applyImmediately,
                                                boolean increase) {
+        return provisioningIds.mutate(() -> publishChangeReplicaCount(groupId, newReplicaCount, applyImmediately, increase));
+    }
+
+    private ReplicationGroup publishChangeReplicaCount(String groupId, Integer newReplicaCount, Boolean applyImmediately,
+                                               boolean increase) {
         requireGroupId(groupId);
         if (applyImmediately == null) {
             throw new AwsException("InvalidParameterValue", "The parameter ApplyImmediately must be provided.", 400);
@@ -2327,6 +2339,10 @@ public class ElastiCacheService implements ResourceProvider, Resettable {
      * the endpoints stay as they are; the roles every API reports change.
      */
     public ReplicationGroup testFailover(String groupId, String nodeGroupId) {
+        return provisioningIds.mutate(() -> publishTestFailover(groupId, nodeGroupId));
+    }
+
+    private ReplicationGroup publishTestFailover(String groupId, String nodeGroupId) {
         requireGroupId(groupId);
         if (nodeGroupId == null || nodeGroupId.isBlank()) {
             throw new AwsException("InvalidParameterValue", "The parameter NodeGroupId must be provided.", 400);
@@ -2397,6 +2413,16 @@ public class ElastiCacheService implements ResourceProvider, Resettable {
      * untouched, which is what a request that names none means.
      */
     public ReplicationGroup modifyReplicationGroup(String groupId, List<String> userGroupIdsToAdd,
+                                                    List<String> userGroupIdsToRemove,
+                                                    boolean removeUserGroups, boolean deleteAuthToken,
+                                                    ReplicationGroupSettings settings,
+                                                    List<String> securityGroupIds) {
+        return provisioningIds.mutate(() -> publishModifyReplicationGroup(
+                groupId, userGroupIdsToAdd, userGroupIdsToRemove, removeUserGroups, deleteAuthToken,
+                settings, securityGroupIds));
+    }
+
+    private ReplicationGroup publishModifyReplicationGroup(String groupId, List<String> userGroupIdsToAdd,
                                                     List<String> userGroupIdsToRemove,
                                                     boolean removeUserGroups, boolean deleteAuthToken,
                                                     ReplicationGroupSettings settings,
@@ -2726,6 +2752,10 @@ public class ElastiCacheService implements ResourceProvider, Resettable {
     }
 
     private Map<String, String> updateReplicationGroupTags(TagResourceRef ref, Map<String, String> tags) {
+        return provisioningIds.mutate(() -> doUpdateReplicationGroupTags(ref, tags));
+    }
+
+    private Map<String, String> doUpdateReplicationGroupTags(TagResourceRef ref, Map<String, String> tags) {
         synchronized (lockFor("rg:" + ref.id())) {
             ReplicationGroup group = getReplicationGroup(ref.id());
             requireResourceArn(group.getArn(), ref.resourceArn(), "ReplicationGroupNotFoundFault", ref.id());
@@ -2736,6 +2766,10 @@ public class ElastiCacheService implements ResourceProvider, Resettable {
     }
 
     private Map<String, String> removeReplicationGroupTags(TagResourceRef ref, List<String> tagKeys) {
+        return provisioningIds.mutate(() -> doRemoveReplicationGroupTags(ref, tagKeys));
+    }
+
+    private Map<String, String> doRemoveReplicationGroupTags(TagResourceRef ref, List<String> tagKeys) {
         synchronized (lockFor("rg:" + ref.id())) {
             ReplicationGroup group = getReplicationGroup(ref.id());
             requireResourceArn(group.getArn(), ref.resourceArn(), "ReplicationGroupNotFoundFault", ref.id());
@@ -3037,6 +3071,13 @@ public class ElastiCacheService implements ResourceProvider, Resettable {
     }
 
     public void deleteUser(String userId) {
+        provisioningIds.mutate(() -> {
+            doDeleteUser(userId);
+            return null;
+        });
+    }
+
+    private void doDeleteUser(String userId) {
         if (findUser(userId).isEmpty()) {
             throw new AwsException("UserNotFound", "User " + userId + " not found.", 404);
         }

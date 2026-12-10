@@ -145,8 +145,8 @@ class ElastiCacheServiceTest {
             reset.beforeReset();
             reset.clear();
             InOrder teardown = inOrder(proxyManager, containerManager);
-            teardown.verify(proxyManager).stopAll();
-            teardown.verify(containerManager).stopAll();
+            teardown.verify(proxyManager).stopAllForReset();
+            teardown.verify(containerManager).stopAllForReset();
             AwsException blocked = assertThrows(AwsException.class,
                     () -> service.createCacheCluster(cacheClusterRequest("during-reset", "redis", 1)));
             assertEquals(503, blocked.getHttpStatus());
@@ -159,18 +159,31 @@ class ElastiCacheServiceTest {
     }
 
     @Test
-    void resetRefusesWhileAClusterIsBeingProvisioned() {
+    void resetWaitsForRestoreAndRejectsReplicationGroupMutation() throws Exception {
         Resettable reset = assertInstanceOf(Resettable.class, service);
-        assertTrue(provisioningIds.claim("starting"));
-        try {
-            AwsException busy = assertThrows(AwsException.class, reset::checkReset);
-            assertEquals(503, busy.getHttpStatus());
-        } finally {
-            reset.cancelResetCheck();
-            provisioningIds.release("starting");
+        CompletableFuture<Void> restoring = new CompletableFuture<>();
+        provisioningIds.restore(() -> restoring);
+        try (ExecutorService executor = Executors.newSingleThreadExecutor()) {
+            AtomicReference<Thread> resetThread = new AtomicReference<>();
+            Future<?> reserved = executor.submit(() -> {
+                resetThread.set(Thread.currentThread());
+                reset.checkReset();
+            });
+            try {
+                await().atMost(Duration.ofSeconds(3)).until(() -> reserved.isDone()
+                        || (resetThread.get() != null && resetThread.get().getState() == Thread.State.TIMED_WAITING));
+                assertFalse(reserved.isDone());
+                AwsException blocked = assertThrows(AwsException.class,
+                        () -> service.testFailover("missing-group", "0001"));
+                assertEquals(503, blocked.getHttpStatus());
+
+                restoring.complete(null);
+                reserved.get(5, TimeUnit.SECONDS);
+            } finally {
+                restoring.complete(null);
+                reset.afterReset();
+            }
         }
-        verify(proxyManager, never()).stopAll();
-        verify(containerManager, never()).stopAll();
     }
 
     @Test

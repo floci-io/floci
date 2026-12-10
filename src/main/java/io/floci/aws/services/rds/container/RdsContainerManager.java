@@ -6,6 +6,7 @@ import com.github.dockerjava.api.exception.NotFoundException;
 import com.github.dockerjava.api.model.Frame;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.AwsArnUtils;
+import io.floci.aws.core.common.ContainerTeardowns;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.Resettable;
 import io.floci.aws.core.common.ServiceConfigAccess;
@@ -694,6 +695,10 @@ public class RdsContainerManager implements RdsBackendGate, RdsBackendEndpointRe
     @Override
     public void onShutdown() {
         stopAll();
+    }
+
+    public void stopAllForReset() {
+        ContainerTeardowns.stopForReset(List.copyOf(activeContainers.values()), this::stop);
     }
 
     public void stopAll() {

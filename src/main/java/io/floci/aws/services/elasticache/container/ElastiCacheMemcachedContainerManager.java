@@ -1,6 +1,7 @@
 package io.floci.aws.services.elasticache.container;
 
 import io.floci.aws.config.EmulatorConfig;
+import io.floci.aws.core.common.ContainerTeardowns;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.Resettable;
 import io.floci.aws.core.common.docker.ContainerBuilder;
@@ -234,12 +235,19 @@ public class ElastiCacheMemcachedContainerManager implements ShutdownHook, Reset
 
     @Override
     public void beforeReset() {
-        stopAll();
+        stopAllForReset();
     }
 
     @Override
     public void clear() {
         // The manager's runtime state is released by stopAll before storage is wiped.
+    }
+
+    public void stopAllForReset() {
+        ContainerTeardowns.stopForReset(List.copyOf(activeContainers.values()), handle -> {
+            lifecycleManager.stopAndRemoveStrict(handle.getContainerId(), handle.getLogStream());
+            activeContainers.remove(handle.getGroupId(), handle);
+        });
     }
 
     public void stopAll() {

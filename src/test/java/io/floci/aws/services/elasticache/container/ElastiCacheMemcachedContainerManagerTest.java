@@ -26,7 +26,9 @@ import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.RETURNS_SELF;
+import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
@@ -36,7 +38,7 @@ class ElastiCacheMemcachedContainerManagerTest {
     private static final Logger LOG = Logger.getLogger(ElastiCacheMemcachedContainerManagerTest.class);
 
     @Test
-    void startLabelsContainerWithResourceIdentity() throws IOException {
+    void resetRetriesFailedRemovalOfTheProvisionedContainer() throws IOException {
         try (ServerSocket serverSocket = new ServerSocket(0, 50, InetAddress.getLoopbackAddress())) {
             Thread acceptor = new Thread(() -> {
                 try (Socket socket = serverSocket.accept()) {
@@ -84,6 +86,13 @@ class ElastiCacheMemcachedContainerManagerTest {
                     "io.floci.resource-id", "my-cluster",
                     "io.floci.account", "000000000000",
                     "io.floci.region", "eu-west-1"));
+
+            doThrow(new IllegalStateException("Docker removal failed")).doNothing()
+                    .when(lifecycleManager).stopAndRemoveStrict(eq("container-id"), any());
+            assertThrows(IllegalStateException.class, manager::stopAllForReset);
+            manager.stopAllForReset();
+            manager.stopAllForReset();
+            verify(lifecycleManager, times(2)).stopAndRemoveStrict(eq("container-id"), any());
         }
     }
 
