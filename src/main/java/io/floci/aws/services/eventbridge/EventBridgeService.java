@@ -86,6 +86,8 @@ public class EventBridgeService implements ResourceProvider, StoredResourceArns 
     private static final Set<String> NUMERIC_OPERATORS = Set.of("=", ">", ">=", "<", "<=");
     private static final List<String> ANYTHING_BUT_OPERATORS =
             List.of("prefix", "suffix", "equals-ignore-case", "wildcard");
+    /** Envelope fields an event pattern can match, each with the entry key that holds its value. */
+    private static final Map<String, String> ENVELOPE_FIELDS = Map.of("version", "Version", "id", "Id", "time", "Time");
 
     private final StorageBackend<String, EventBus> busStore;
     private final StorageBackend<String, Rule> ruleStore;
@@ -1329,6 +1331,12 @@ public class EventBridgeService implements ResourceProvider, StoredResourceArns 
             }
 
             String eventId = UUID.randomUUID().toString();
+            // A pattern's version, id and time fields match the values the delivered envelope carries.
+            entry.put("Version", "0");
+            entry.put("Id", eventId);
+            if (!(entry.get("Time") instanceof Instant)) {
+                entry.put("Time", Instant.now());
+            }
             String rulePrefix = ruleKeyPrefix(region, effectiveBus);
             List<Rule> candidateRules = scanInAccount(ruleStore, accountId, k -> isRuleKeyOfBus(k, rulePrefix));
 
@@ -1427,6 +1435,11 @@ public class EventBridgeService implements ResourceProvider, StoredResourceArns 
         if (event.hasNonNull("region")) {
             entry.put("Region", JsonNodes.asText(event.get("region")));
         }
+        ENVELOPE_FIELDS.forEach((field, key) -> {
+            if (event.hasNonNull(field)) {
+                entry.put(key, JsonNodes.asText(event.get(field)));
+            }
+        });
         return matchesPattern(entry, eventPattern);
     }
 
@@ -1517,6 +1530,16 @@ public class EventBridgeService implements ResourceProvider, StoredResourceArns 
                 String eventRegion = (String) event.getOrDefault(
                         "Region", regionResolver.getDefaultRegion());
                 if (!matchesArrayField(regionField, eventRegion)) {
+                    return false;
+                }
+            }
+            // Amazon EventBridge User Guide, Comparison operators for use in event patterns, Prefix
+            // matching: {"time": [{"prefix": "2017-10-02"}]} matches an event whose time starts with
+            // 2017-10-02. The envelope's version and id are matched the same way.
+            for (Map.Entry<String, String> envelopeField : ENVELOPE_FIELDS.entrySet()) {
+                JsonNode fieldPattern = pattern.get(envelopeField.getKey());
+                if (fieldPattern != null && fieldPattern.isArray()
+                        && !matchesArrayField(fieldPattern, envelopeText(event.get(envelopeField.getValue())))) {
                     return false;
                 }
             }
@@ -1735,6 +1758,11 @@ public class EventBridgeService implements ResourceProvider, StoredResourceArns 
             return false;
         }
         return matcher.test(JsonNodes.asText(operands), value);
+    }
+
+    /** An envelope field's value as the delivered event carries it: a PutEvents time is given to the second. */
+    private static String envelopeText(Object value) {
+        return value instanceof Instant time ? time.truncatedTo(ChronoUnit.SECONDS).toString() : (String) value;
     }
 
     private boolean containsLeafValue(JsonNode actual) {
