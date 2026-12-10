@@ -37,6 +37,7 @@ import static org.junit.jupiter.api.Assertions.fail;
 @QuarkusTest
 class CloudFormationDeletionPolicyIntegrationTest {
 
+    private static final Duration NESTED_ROLLBACK_TIMEOUT = Duration.ofSeconds(15);
     private static final String CUSTOM_AUTH =
             "AWS4-HMAC-SHA256 Credential=111122223333/20260205/eu-west-1/cloudformation/aws4_request";
     /** CUSTOM_AUTH signs for eu-west-1, whose S3 endpoint requires a matching LocationConstraint, as on AWS. */
@@ -972,7 +973,7 @@ class CloudFormationDeletionPolicyIntegrationTest {
                     .formParam("ChangeSetName", changeSetName)
                     .when().post("/").then().statusCode(200);
 
-            CfnStackWaits.awaitStatus(stackName, "ROLLBACK_COMPLETE");
+            CfnStackWaits.awaitStatusWithin(stackName, "ROLLBACK_COMPLETE", NESTED_ROLLBACK_TIMEOUT);
 
             String events = describeStackEvents(stackName);
             assertThat(events, containsString("<LogicalResourceId>ChildStack</LogicalResourceId>"));
@@ -986,7 +987,7 @@ class CloudFormationDeletionPolicyIntegrationTest {
     }
 
     @Test
-    void updateChangeSet_nestedStackUpdateFails_rollsBackParentStack() throws InterruptedException {
+    void updateChangeSet_nestedStackUpdateFails_rollsBackParentStack() {
         String suffix = Long.toString(System.nanoTime(), 36);
         String bucketName = "nested-stack-templates-" + suffix;
         String templateUrl = bucketName + "/child-update-" + suffix + ".json";
@@ -1037,7 +1038,7 @@ class CloudFormationDeletionPolicyIntegrationTest {
                     .formParam("ChangeSetName", changeSetName1)
                     .when().post("/").then().statusCode(200);
 
-            awaitStackStatus(stackName, "CREATE_COMPLETE");
+            CfnStackWaits.awaitStatus(stackName, "CREATE_COMPLETE");
 
             // Now update child template with an unprovisionable/failing resource placed first
             String badSecretName = "bad-secret-" + suffix;
@@ -1079,7 +1080,7 @@ class CloudFormationDeletionPolicyIntegrationTest {
                     .formParam("ChangeSetName", changeSetName2)
                     .when().post("/").then().statusCode(200);
 
-            CfnStackWaits.awaitStatus(stackName, "UPDATE_ROLLBACK_COMPLETE");
+            CfnStackWaits.awaitStatusWithin(stackName, "UPDATE_ROLLBACK_COMPLETE", NESTED_ROLLBACK_TIMEOUT);
 
             String events = describeStackEvents(stackName);
             assertThat(events, containsString("<LogicalResourceId>ChildStack</LogicalResourceId>"));
