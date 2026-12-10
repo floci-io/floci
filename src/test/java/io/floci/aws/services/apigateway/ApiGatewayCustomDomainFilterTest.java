@@ -116,6 +116,7 @@ class ApiGatewayCustomDomainFilterTest {
         ApiGatewayService service = mock(ApiGatewayService.class);
         ApiGatewayService.CustomDomainRoute domain =
                 new ApiGatewayService.CustomDomainRoute("111122223333", "us-east-1", DOMAIN);
+        when(service.findDomainByHost(anyString())).thenCallRealMethod();
         when(service.findDomainByName(DOMAIN)).thenReturn(domain);
         RecordingRequest request = new RecordingRequest(
                 DOMAIN, URI.create("http://" + DOMAIN + "/unmapped"));
@@ -139,6 +140,7 @@ class ApiGatewayCustomDomainFilterTest {
                 new ApiGatewayService.CustomDomainRoute("111122223333", "us-east-1", DOMAIN);
         BasePathMapping mapping = new BasePathMapping(basePath, API_ID, stage);
         mapping.setApiType(type);
+        when(service.findDomainByHost(anyString())).thenCallRealMethod();
         when(service.findDomainByRegionalHostname(DOMAIN + ".regional.local")).thenReturn(domain);
         when(service.findDomainByName(DOMAIN)).thenReturn(domain);
         when(service.resolveBasePathMapping(eq(domain), anyString())).thenReturn(mapping);
