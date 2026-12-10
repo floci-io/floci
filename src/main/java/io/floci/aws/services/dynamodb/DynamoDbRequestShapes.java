@@ -21,8 +21,9 @@ import java.util.Set;
 import java.util.TreeSet;
 
 /**
- * Rejects a DynamoDB request member of the wrong JSON type with the SerializationException
- * DynamoDB answers before it runs the operation. The input shapes come from the vendored
+ * Rejects a DynamoDB request member of the wrong JSON type, or a binary value DynamoDB cannot read as
+ * Base64, with the SerializationException DynamoDB answers before it runs the operation. The input
+ * shapes come from the vendored
  * {@code aws/dynamodb-request-shapes.json}, generated from botocore's DynamoDB model by
  * {@code tools/aws/regen_dynamodb_shapes.py}, and are walked by {@link RequestShapeCheck}.
  *
@@ -52,7 +53,11 @@ public final class DynamoDbRequestShapes {
             true,
             "Unexpected token received from parser",
             "only base-64-encoded strings are convertible to bytes",
-            Set.of("string", "integer", "long", "double", "timestamp", "boolean", "blob"));
+            Set.of("string", "integer", "long", "double", "timestamp", "boolean", "blob"),
+            Map.of(),
+            Map.of(),
+            false,
+            DynamoDbAttributeValueValidator::requireBase64Text);
 
     private static final class Holder {
         static final RequestShapeModel MODEL = RequestShapeModel.load(RESOURCE_NAME, "DynamoDB request shapes");

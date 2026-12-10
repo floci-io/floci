@@ -7,6 +7,7 @@ import tools.jackson.databind.JsonNode;
 import java.util.Map;
 import java.util.Set;
 import java.util.TreeMap;
+import java.util.function.Consumer;
 
 /**
  * Walks a request value against a {@link RequestShapeModel} as AWS's JSON deserializers read a body,
@@ -69,12 +70,23 @@ public final class RequestShapeCheck {
      * @param sortedMembers      whether a structure's members and a map's entries are read in name
      *                           order (Java {@code String} order) rather than body order, so that the
      *                           first bad value by name is reported
+     * @param blobText           checks a blob sent as text and throws to refuse it
      */
     public record Messages(String errorCode, String objectNotExpected, String listNotExpected,
                            ByPosition scalarForStructure, ByPosition scalarForList, ByPosition scalarForMap,
                            String conversion, boolean decimalToken, String invalidBoolean, String blobNotText,
                            Set<String> scalarTypes, Map<String, String> scalarNames,
-                           Map<String, String> conversionByType, boolean sortedMembers) {
+                           Map<String, String> conversionByType, boolean sortedMembers, Consumer<String> blobText) {
+
+        public Messages(String errorCode, String objectNotExpected, String listNotExpected,
+                        ByPosition scalarForStructure, ByPosition scalarForList, ByPosition scalarForMap,
+                        String conversion, boolean decimalToken, String invalidBoolean, String blobNotText,
+                        Set<String> scalarTypes, Map<String, String> scalarNames,
+                        Map<String, String> conversionByType, boolean sortedMembers) {
+            this(errorCode, objectNotExpected, listNotExpected, scalarForStructure, scalarForList, scalarForMap,
+                    conversion, decimalToken, invalidBoolean, blobNotText, scalarTypes, scalarNames, conversionByType,
+                    sortedMembers, text -> { });
+        }
 
         public Messages(String errorCode, String objectNotExpected, String listNotExpected,
                         ByPosition scalarForStructure, ByPosition scalarForList, ByPosition scalarForMap,
@@ -257,7 +269,11 @@ public final class RequestShapeCheck {
     }
 
     private static void checkBlob(JsonNode value, Messages messages) {
-        if (value.isString() || value.isBinary()) {
+        if (value.isString()) {
+            messages.blobText().accept(value.stringValue(null));
+            return;
+        }
+        if (value.isBinary()) {
             return;
         }
         if (messages.blobNotText() != null) {

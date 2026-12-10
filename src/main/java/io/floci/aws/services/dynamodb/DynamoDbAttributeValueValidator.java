@@ -22,6 +22,8 @@ final class DynamoDbAttributeValueValidator {
 
     static final int MAX_NESTING_LEVELS = 32;
 
+    private static final String BASE64_ALPHABET = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+
     private static final String INVALID = "One or more parameter values were invalid: ";
 
     static final String FALSE_NULL = INVALID + "Null attribute value types must have the value of true";
@@ -329,12 +331,15 @@ final class DynamoDbAttributeValueValidator {
         }
     }
 
-    // AWS checks the length before the alphabet, and names only the length.
     private static void requireBase64Text(JsonNode encoded) {
         if (!encoded.isString()) {
             throw serializationEx("only base-64-encoded strings are convertible to bytes");
         }
-        String text = JsonNodes.asText(encoded);
+        requireBase64Text(JsonNodes.asText(encoded));
+    }
+
+    // AWS checks the length before the alphabet, and names only the length.
+    static void requireBase64Text(String text) {
         if (text.length() % 4 != 0) {
             throw serializationEx("Base64 encoded length is expected a multiple of 4 bytes but found: " + text.length());
         }
@@ -343,6 +348,19 @@ final class DynamoDbAttributeValueValidator {
         } catch (IllegalArgumentException e) {
             throw serializationEx("Unexpected value type in payload");
         }
+        if (hasUnusedBitsSet(text)) {
+            // "dectected" is DynamoDB's own spelling.
+            throw serializationEx("Invalid last non-pad Base64 character dectected");
+        }
+    }
+
+    private static boolean hasUnusedBitsSet(String text) {
+        int padding = text.endsWith("==") ? 2 : text.endsWith("=") ? 1 : 0;
+        if (padding == 0) {
+            return false;
+        }
+        int last = BASE64_ALPHABET.indexOf(text.charAt(text.length() - padding - 1));
+        return (last & (padding == 2 ? 0b1111 : 0b11)) != 0;
     }
 
     private static AwsException validationEx(String message) {

@@ -85,6 +85,27 @@ class DynamoDbKeyRequestIntegrationTest {
         }
     }
 
+    @ParameterizedTest(name = "{0}")
+    @MethodSource("unusedBitsWithAnotherProblem")
+    void aBinaryValueWithUnusedBitsSetIsRefusedBeforeAnythingElse(Request request) {
+        given().header("X-Amz-Target", "DynamoDB_20120810." + request.operation())
+                .contentType(CONTENT_TYPE).body(request.body())
+                .when().post("/")
+                .then().statusCode(400)
+                .body("__type", containsString("SerializationException"))
+                .body("message", equalTo("Invalid last non-pad Base64 character dectected"));
+    }
+
+    static Stream<Request> unusedBitsWithAnotherProblem() {
+        String missing = "\"TableName\":\"missing-" + UUID.randomUUID() + "\"";
+        return Stream.of(
+                new Request("missing table", "GetItem", "{" + missing + ",\"Key\":{\"pk\":{\"B\":\"AR==\"}}}"),
+                new Request("Limit 0", "Query", "{" + missing + ",\"Limit\":0,\"KeyConditionExpression\":\"pk = :v\","
+                        + "\"ExpressionAttributeValues\":{\":v\":{\"B\":\"AAB=\"}}}"),
+                new Request("bad number", "PutItem", "{" + missing + ",\"Item\":{\"n\":{\"N\":\"abc\"},"
+                        + "\"a\":{\"L\":[{\"B\":\"A/==\"}]}}}"));
+    }
+
     static Stream<Request> badKeys() {
         return Stream.of("pk", "sk").flatMap(part -> {
             String key = "pk".equals(part) ? "{\"pk\":%s,\"sk\":%s}".formatted(BAD, OK)
