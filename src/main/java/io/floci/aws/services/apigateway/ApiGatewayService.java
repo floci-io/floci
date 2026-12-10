@@ -24,6 +24,7 @@ import io.floci.aws.core.resource.SupportedResourceType;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
 import io.floci.aws.core.storage.WriteProfile;
+import io.floci.aws.services.acm.AcmCertificateReferenceProvider.CertificateReference;
 import io.floci.aws.services.apigateway.model.Account;
 import io.floci.aws.services.apigateway.model.ApiGatewayResource;
 import io.floci.aws.services.apigateway.model.ApiKey;
@@ -3107,6 +3108,27 @@ public class ApiGatewayService implements ResourceProvider, Resettable, PassedRo
 
     public PaginatedResult<CustomDomain> getDomainNamePage(String region, Integer limit, String position) {
         return pageById(getDomainNames(region), CustomDomain::getDomainName, limit, position);
+    }
+
+    /**
+     * The ACM certificates the account's custom domain names serve, each held by its domain, so
+     * ACM lists the domain in {@code InUseBy} and refuses to delete the certificate. Reads the
+     * store without taking {@code domainNameLock}.
+     */
+    public List<CertificateReference> acmCertificateReferences() {
+        List<CertificateReference> references = new ArrayList<>();
+        for (String key : domainStore.keys()) {
+            String region = key.substring(0, key.indexOf("::"));
+            domainStore.get(key).ifPresent(domain -> {
+                String domainArn = domainNameArn(region, domain.getDomainName());
+                for (String certificateArn : new String[] {domain.getCertificateArn(), domain.getRegionalCertificateArn()}) {
+                    if (certificateArn != null && !certificateArn.isBlank()) {
+                        references.add(new CertificateReference(certificateArn, domainArn));
+                    }
+                }
+            });
+        }
+        return references;
     }
 
     public void deleteDomainName(String region, String domainName) {
