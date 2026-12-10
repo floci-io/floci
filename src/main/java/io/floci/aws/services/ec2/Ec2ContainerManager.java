@@ -191,6 +191,7 @@ public class Ec2ContainerManager {
     private final VpcNetworkManager vpcNetworkManager;
     private final ContainerReachableEndpoint reachableEndpoint;
     private final Ec2InstanceTypeCatalog instanceTypeCatalog;
+    private final Ec2GpuResolver gpuResolver;
     private SecurityGroupFirewallManager firewallManager;
     private final ExecutorService executor;
     private final Semaphore guestSetupSlots = new Semaphore(GUEST_SETUP_CONCURRENCY);
@@ -478,6 +479,7 @@ public class Ec2ContainerManager {
         this.vpcNetworkManager = vpcNetworkManager;
         this.reachableEndpoint = reachableEndpoint;
         this.instanceTypeCatalog = instanceTypeCatalog != null ? instanceTypeCatalog : new Ec2InstanceTypeCatalog();
+        this.gpuResolver = new Ec2GpuResolver(config, this.instanceTypeCatalog);
         this.executor = executor;
         this.serviceNetworkRetryExecutor = serviceNetworkRetryExecutor;
         this.userDataExecutionTimeout = userDataExecutionTimeout;
@@ -894,6 +896,9 @@ public class Ec2ContainerManager {
                         instanceId, instanceType);
             }
         }
+        // Docker keeps the device request with the container, so a stopped instance started again,
+        // or a rebooted one, comes back with the same GPUs.
+        gpuResolver.applyTo(specBuilder, instanceType);
         if (namespace == null) {
             specBuilder.withPortBinding(22, sshHostPort);
         } else {

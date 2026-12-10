@@ -3824,6 +3824,34 @@ class Ec2ContainerManagerTest {
     }
 
     @Test
+    void launchGpuInstanceTypeRequestsItsGpusOnTheContainer() throws Exception {
+        Ec2ContainerManager.containerBridgeIpAttempts = 1;
+        Ec2ContainerManager.containerBridgeIpPollMillis = 1;
+        LaunchHarness harness = launchHarness();
+        EmulatorConfig.GpuConfig gpu = mock(EmulatorConfig.GpuConfig.class);
+        when(gpu.enabled()).thenReturn(true);
+        when(gpu.mode()).thenReturn(EmulatorConfig.GpuRequestMode.COUNT);
+        when(gpu.devices()).thenReturn(Optional.empty());
+        when(harness.config.services().ec2().gpu()).thenReturn(gpu);
+
+        InspectContainerCmd inspect = mock(InspectContainerCmd.class);
+        when(harness.dockerClient.inspectContainerCmd(TEST_CONTAINER_ID)).thenReturn(inspect);
+        InspectContainerResponse inspectResponse = inspectResponse("172.18.0.12");
+        when(inspect.exec()).thenReturn(inspectResponse);
+        harness.stubSuccessfulExecs(new CountDownLatch(0), new CountDownLatch(0));
+
+        Instance instance = instance("i-gpu");
+        instance.setInstanceType("g5.12xlarge");
+
+        harness.manager.launch(instance, "ubuntu:24.04", null, "us-west-2");
+        awaitUntil(() -> "running".equals(instance.getState().getName()), Duration.ofSeconds(2));
+
+        // The request is part of the container, so StartInstances and RebootInstances, which start
+        // the same container again, keep it.
+        verify(harness.builder).withGpuCount(4);
+    }
+
+    @Test
     void launchProducesContainerSpecWithCatalogMemoryAndCpuLimits() throws Exception {
         Ec2ContainerManager.containerBridgeIpAttempts = 1;
         Ec2ContainerManager.containerBridgeIpPollMillis = 1;

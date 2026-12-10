@@ -15,6 +15,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
+import java.util.regex.Pattern;
 
 @ApplicationScoped
 public class Ec2InstanceTypeCatalog {
@@ -37,8 +38,18 @@ public class Ec2InstanceTypeCatalog {
             "t3a", "unlimited",
             "t4g", "unlimited");
 
+    /**
+     * The GPU families: g (g4dn, g5, g5g, g6e...), gr (gr6) and p (p3, p4d, p5, p6-b200...).
+     * Used only to decide whether a type missing from {@code ec2/instance-type-gpus.yaml} must
+     * be refused rather than run without a GPU; never to infer a count. Inferentia, Trainium
+     * and other non-GPU accelerators are not GPUs Floci could attach, so they keep running as
+     * before.
+     */
+    private static final Pattern GPU_FAMILY = Pattern.compile("(g|gr|p)[0-9].*");
+
     private volatile Loaded loaded;
     private volatile Map<String, Integer> defaultVcpus;
+    private volatile Map<String, Integer> gpuCounts;
 
     public Ec2InstanceTypeCatalog() {
         // Load lazily so tests and mock-mode paths that do not need instance type
@@ -84,6 +95,39 @@ public class Ec2InstanceTypeCatalog {
             }
         }
         return instanceType == null ? Optional.empty() : Optional.ofNullable(values.get(instanceType));
+    }
+
+    /**
+     * How many GPUs the type has on AWS, or empty when {@code ec2/instance-type-gpus.yaml} does
+     * not list it. Empty is not "no GPU": see {@link #isGpuFamily(String)}.
+     */
+    public Optional<Integer> gpuCount(String instanceType) {
+        Map<String, Integer> values = gpuCounts;
+        if (values == null) {
+            synchronized (this) {
+                values = gpuCounts;
+                if (values == null) {
+                    GpuCatalog catalog = readResource("ec2/instance-type-gpus.yaml", GpuCatalog.class);
+                    if (catalog.gpuCounts == null || catalog.gpuCounts.isEmpty()
+                            || catalog.gpuCounts.entrySet().stream().anyMatch(entry ->
+                            entry.getKey() == null || entry.getKey().isBlank()
+                                    || entry.getValue() == null || entry.getValue() <= 0)) {
+                        throw new IllegalStateException("EC2 GPU catalog must contain positive GPU counts");
+                    }
+                    values = Map.copyOf(catalog.gpuCounts);
+                    gpuCounts = values;
+                }
+            }
+        }
+        return instanceType == null ? Optional.empty() : Optional.ofNullable(values.get(instanceType));
+    }
+
+    /**
+     * Whether the type belongs to a family whose members carry GPUs on AWS, whether or not
+     * {@link #gpuCount(String)} lists this size. Case sensitive, like {@link #find(String)}.
+     */
+    public static boolean isGpuFamily(String instanceType) {
+        return instanceType != null && GPU_FAMILY.matcher(familyOf(instanceType)).matches();
     }
 
     /**
@@ -212,6 +256,12 @@ public class Ec2InstanceTypeCatalog {
     @RegisterForReflection
     public static final class VcpuCatalog {
         public Map<String, Integer> defaultVcpus = Map.of();
+    }
+
+    @JsonIgnoreProperties(ignoreUnknown = true)
+    @RegisterForReflection
+    public static final class GpuCatalog {
+        public Map<String, Integer> gpuCounts = Map.of();
     }
 
     @JsonIgnoreProperties(ignoreUnknown = true)

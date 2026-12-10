@@ -1,0 +1,204 @@
+package io.floci.aws.services.ec2;
+
+import com.github.dockerjava.api.model.DeviceRequest;
+import io.floci.aws.config.EmulatorConfig;
+import io.floci.aws.config.EmulatorConfig.GpuRequestMode;
+import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.dns.EmbeddedDnsServer;
+import io.floci.aws.core.common.docker.ContainerBuilder;
+import io.floci.aws.core.common.docker.ContainerSpec;
+import io.floci.aws.core.common.docker.CurrentContainerNetworkResolver;
+import io.floci.aws.core.common.docker.DockerHostResolver;
+import org.junit.jupiter.api.Test;
+
+import java.util.List;
+import java.util.Optional;
+
+import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.when;
+
+class Ec2GpuResolverTest {
+
+    private static final String UUID_A = "nvidia.com/gpu=GPU-aaaaaaaa";
+    private static final String UUID_B = "nvidia.com/gpu=GPU-bbbbbbbb";
+    private static final String UUID_C = "nvidia.com/gpu=GPU-cccccccc";
+    private static final String UUID_D = "nvidia.com/gpu=GPU-dddddddd";
+
+    @Test
+    void disabledByDefaultLeavesEvenGpuInstanceTypesAlone() {
+        Fixture fixture = new Fixture(false, GpuRequestMode.CDI, List.of());
+
+        // The guard on every existing deployment: with the feature off, a GPU type launches as it
+        // always has, and even a GPU type Floci has no count for is not refused.
+        assertEquals(List.of(), fixture.resolve("g5.xlarge").deviceRequests());
+        assertDoesNotThrow(() -> fixture.resolver.validate("g7e.2xlarge"));
+    }
+
+    @Test
+    void unsetSettingsAreTreatedAsDisabled() {
+        Fixture fixture = new Fixture(null);
+
+        assertEquals(List.of(), fixture.resolve("g5.xlarge").deviceRequests());
+    }
+
+    @Test
+    void cpuInstanceTypeGetsNoDevice() {
+        Fixture fixture = new Fixture(true, GpuRequestMode.CDI, List.of(UUID_A));
+
+        assertEquals(List.of(), fixture.resolve("t3.micro").deviceRequests());
+    }
+
+    @Test
+    void nonGpuAcceleratorTypesKeepRunningAsBefore() {
+        Fixture fixture = new Fixture(true, GpuRequestMode.CDI, List.of(UUID_A));
+
+        // Inferentia and Trainium are not GPUs Floci could attach, so the feature leaves them be.
+        assertEquals(List.of(), fixture.resolve("inf2.xlarge").deviceRequests());
+        assertEquals(List.of(), fixture.resolve("trn1.2xlarge").deviceRequests());
+    }
+
+    @Test
+    void gpuInstanceTypeRequestsItsListedDeviceCount() {
+        Fixture fixture = new Fixture(true, GpuRequestMode.CDI, List.of(UUID_A, UUID_B));
+
+        DeviceRequest request = fixture.resolve("g5.xlarge").deviceRequests().get(0);
+
+        assertEquals("cdi", request.getDriver());
+        assertEquals(List.of(UUID_A), request.getDeviceIds());
+    }
+
+    @Test
+    void multiGpuTypeTakesAsManyDevicesAsTheTableSays() {
+        Fixture fixture = new Fixture(true, GpuRequestMode.CDI, List.of(UUID_A, UUID_B, UUID_C, UUID_D));
+
+        // g4dn.12xlarge has four GPUs on AWS while the larger g4dn.16xlarge has one, which is why
+        // counts come from a table rather than from the size.
+        assertEquals(List.of(UUID_A, UUID_B, UUID_C, UUID_D),
+                fixture.resolve("g4dn.12xlarge").deviceRequests().get(0).getDeviceIds());
+        assertEquals(List.of(UUID_A),
+                fixture.resolve("g4dn.16xlarge").deviceRequests().get(0).getDeviceIds());
+    }
+
+    @Test
+    void multiGpuTypeIsRefusedWhenTheHostAllowsFewerDevices() {
+        Fixture fixture = new Fixture(true, GpuRequestMode.CDI, List.of(UUID_A, UUID_B));
+
+        AwsException thrown = assertThrows(AwsException.class, () -> fixture.resolver.validate("p3.8xlarge"));
+
+        assertEquals("InsufficientInstanceCapacity", thrown.getErrorCode());
+        assertTrue(thrown.getMessage().contains("needs 4 GPUs"), thrown.getMessage());
+        assertTrue(thrown.getMessage().contains("floci.services.ec2.gpu.devices"), thrown.getMessage());
+    }
+
+    @Test
+    void deviceIdsModeUsesTheDaemonIdForm() {
+        Fixture fixture = new Fixture(true, GpuRequestMode.DEVICE_IDS, List.of("0", "1"));
+
+        DeviceRequest request = fixture.resolve("g6.xlarge").deviceRequests().get(0);
+
+        assertEquals(List.of("0"), request.getDeviceIds());
+        assertEquals(List.of(List.of("gpu")), request.getCapabilities());
+    }
+
+    @Test
+    void countModeLetsTheDaemonChooseAndIgnoresTheAllowlist() {
+        Fixture fixture = new Fixture(true, GpuRequestMode.COUNT, List.of());
+
+        assertEquals(8, fixture.resolve("p4d.24xlarge").deviceRequests().get(0).getCount());
+    }
+
+    @Test
+    void gpuFamilyTypeMissingFromTheTableIsRefused() {
+        Fixture fixture = new Fixture(true, GpuRequestMode.COUNT, List.of());
+
+        // The caller asked for a GPU, and running the instance without one would look like a
+        // working launch until the workload quietly ran on CPU.
+        AwsException thrown = assertThrows(AwsException.class, () -> fixture.resolver.validate("g6f.large"));
+
+        assertEquals("Unsupported", thrown.getErrorCode());
+        assertTrue(thrown.getMessage().contains("g6f.large"), thrown.getMessage());
+        assertTrue(thrown.getMessage().contains("ec2/instance-type-gpus.yaml"), thrown.getMessage());
+    }
+
+    @Test
+    void explicitModeWithNoDevicesConfiguredIsRefused() {
+        Fixture fixture = new Fixture(true, GpuRequestMode.CDI, List.of());
+
+        AwsException thrown = assertThrows(AwsException.class, () -> fixture.resolver.validate("g5.xlarge"));
+
+        assertEquals("InsufficientInstanceCapacity", thrown.getErrorCode());
+        assertTrue(thrown.getMessage().contains("floci.services.ec2.gpu.devices is empty"), thrown.getMessage());
+    }
+
+    @Test
+    void gpuFamiliesAreMatchedOnTheLettersBeforeTheGeneration() {
+        assertTrue(Ec2InstanceTypeCatalog.isGpuFamily("g4dn.xlarge"));
+        assertTrue(Ec2InstanceTypeCatalog.isGpuFamily("g5g.metal"));
+        assertTrue(Ec2InstanceTypeCatalog.isGpuFamily("gr6.4xlarge"));
+        assertTrue(Ec2InstanceTypeCatalog.isGpuFamily("p6-b200.48xlarge"));
+        assertFalse(Ec2InstanceTypeCatalog.isGpuFamily("t3.micro"));
+        assertFalse(Ec2InstanceTypeCatalog.isGpuFamily("inf2.xlarge"));
+        assertFalse(Ec2InstanceTypeCatalog.isGpuFamily("gp3"));
+        assertFalse(Ec2InstanceTypeCatalog.isGpuFamily(null));
+    }
+
+    @Test
+    void tableListsTheDocumentedCountsAndNoUnknownSizes() {
+        Ec2InstanceTypeCatalog catalog = new Ec2InstanceTypeCatalog();
+
+        assertEquals(Optional.of(1), catalog.gpuCount("g4dn.xlarge"));
+        assertEquals(Optional.of(8), catalog.gpuCount("g4dn.metal"));
+        assertEquals(Optional.of(4), catalog.gpuCount("g5.12xlarge"));
+        assertEquals(Optional.of(8), catalog.gpuCount("g6e.48xlarge"));
+        assertEquals(Optional.of(1), catalog.gpuCount("p3.2xlarge"));
+        assertEquals(Optional.of(8), catalog.gpuCount("p4d.24xlarge"));
+        assertEquals(Optional.empty(), catalog.gpuCount("t3.micro"));
+        assertEquals(Optional.empty(), catalog.gpuCount(null));
+    }
+
+    /** Wires a real ContainerBuilder so the assertions see the request actually built. */
+    private static final class Fixture {
+        private final Ec2GpuResolver resolver;
+        private final ContainerBuilder containerBuilder;
+
+        private Fixture(boolean enabled, GpuRequestMode mode, List<String> devices) {
+            this(gpu(enabled, mode, devices));
+        }
+
+        private Fixture(EmulatorConfig.GpuConfig gpu) {
+            EmulatorConfig config = mock(EmulatorConfig.class);
+            EmulatorConfig.ServicesConfig services = mock(EmulatorConfig.ServicesConfig.class);
+            EmulatorConfig.Ec2ServiceConfig ec2 = mock(EmulatorConfig.Ec2ServiceConfig.class);
+            EmulatorConfig.DockerConfig docker = mock(EmulatorConfig.DockerConfig.class);
+
+            when(config.services()).thenReturn(services);
+            when(services.ec2()).thenReturn(ec2);
+            when(ec2.gpu()).thenReturn(gpu);
+            when(config.docker()).thenReturn(docker);
+            when(docker.imageRegistryBase()).thenReturn(Optional.empty());
+
+            this.containerBuilder = new ContainerBuilder(config, mock(DockerHostResolver.class),
+                    mock(EmbeddedDnsServer.class), mock(CurrentContainerNetworkResolver.class));
+            this.resolver = new Ec2GpuResolver(config, new Ec2InstanceTypeCatalog());
+        }
+
+        private static EmulatorConfig.GpuConfig gpu(boolean enabled, GpuRequestMode mode, List<String> devices) {
+            EmulatorConfig.GpuConfig gpu = mock(EmulatorConfig.GpuConfig.class);
+            when(gpu.enabled()).thenReturn(enabled);
+            when(gpu.mode()).thenReturn(mode);
+            when(gpu.devices()).thenReturn(Optional.of(devices));
+            return gpu;
+        }
+
+        private ContainerSpec resolve(String instanceType) {
+            ContainerBuilder.Builder builder = containerBuilder.newContainer("alpine");
+            resolver.applyTo(builder, instanceType);
+            return builder.build();
+        }
+    }
+}

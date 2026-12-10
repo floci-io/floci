@@ -323,6 +323,7 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
     private final AmiImageResolver amiImageResolver;
     private final Ec2ImageCatalog imageCatalog;
     private final Ec2InstanceTypeCatalog instanceTypeCatalog;
+    private final Ec2GpuResolver gpuResolver;
 
     // region::id → resource (persisted via StorageFactory so state survives a restart in
     // persistent/hybrid/wal modes; see #1297 — CloudFormation persists stacks/exports that
@@ -1310,6 +1311,7 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
         this.amiImageResolver = amiImageResolver;
         this.imageCatalog = imageCatalog;
         this.instanceTypeCatalog = instanceTypeCatalog;
+        this.gpuResolver = new Ec2GpuResolver(config, instanceTypeCatalog);
         this.vpcs = vpcs;
         this.dhcpOptions = dhcpOptions;
         this.subnets = subnets;
@@ -5049,6 +5051,7 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
             validateHostPlacement(getRequiredAvailableHost(region, hostId), az, effectiveInstanceType, tenancy);
         }
         validateArchitectureCompatibility(region, imageId, effectiveInstanceType);
+        gpuResolver.validate(effectiveInstanceType);
         int count = Math.min(maxCount, Math.max(minCount, 1));
         if (privateIpAddress != null) {
             privateIpAddress = validateRequestedPrivateIp(privateIpAddress, subnet, suppliedEni, maxCount);

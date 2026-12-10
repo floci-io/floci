@@ -41,6 +41,9 @@ import java.util.Map;
  *   address to every mock instance whose launch asks for a public one, and an Elastic IP on its
  *   primary private address shows it too. {@code Ec2MockFixedPublicAddressIntegrationTest} relies on
  *   them.</li>
+ *   <li>{@code floci.services.ec2.gpu.enabled=true}, in the shipped {@code cdi} mode with no
+ *   {@code devices}, refuses a launch of a GPU instance type rather than running it without a GPU.
+ *   {@code Ec2GpuIntegrationTest} relies on it.</li>
  *   <li>{@code floci.services.iam.outbound-federation-issuer-id} fixes the default account's
  *   outbound web identity federation issuer to the UUID {@value #OUTBOUND_FEDERATION_ISSUER_ID}
  *   rather than one minted on the first enable, so
@@ -59,8 +62,11 @@ import java.util.Map;
  * {@code GlobalCorsFilterIntegrationTest} sends an {@code Origin} header, the only request the CORS
  * settings answer differently. Every other class signs its requests for the commercial partition,
  * where AWS publishes each service it calls. Only
- * {@code Ec2MockFixedPublicAddressIntegrationTest} launches an instance. It stays apart from
- * {@link IndependentServiceSettingsProfile}, which runs EC2 for real. The issuer id names only the
+ * {@code Ec2MockFixedPublicAddressIntegrationTest} and {@code Ec2GpuIntegrationTest} launch
+ * instances, and only the GPU class launches a GPU instance type, the only launch the GPU setting
+ * answers differently; the fixed public address its CPU instance gets changes nothing it checks.
+ * Both stay apart from {@link IndependentServiceSettingsProfile}, which runs
+ * EC2 for real. The issuer id names only the
  * default account's outbound web identity federation, which no class here but
  * {@code FixedOutboundFederationIssuerIntegrationTest} enables, and that class reaches only IAM, STS
  * and the unauthenticated discovery routes, so the ECS, Docker, CORS, partition and EC2 settings
@@ -94,6 +100,7 @@ public class ScopedServiceSettingsProfile implements QuarkusTestProfile {
                 Map.entry("floci.partitions.strict", "true"),
                 Map.entry("floci.services.ec2.mock-public-addresses", "fixed"),
                 Map.entry("floci.services.ec2.mock-public-address", MOCK_PUBLIC_ADDRESS),
+                Map.entry("floci.services.ec2.gpu.enabled", "true"),
                 Map.entry("floci.services.iam.outbound-federation-issuer-id",
                         OUTBOUND_FEDERATION_ISSUER_ID));
     }
