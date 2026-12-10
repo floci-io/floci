@@ -185,8 +185,9 @@ public class LambdaVersionAliasCfnProvisioner implements CfnResourceProvisioner 
         }
 
         // An allocation follows its alias to a new version by itself, so an update that leaves the
-        // configuration as it was does not put it again.
-        if (provisionedExecutions != null && (!ctx.isUpdate()
+        // configuration as it was does not put it again. It does not follow a rename, which creates
+        // a new alias.
+        if (provisionedExecutions != null && (created || !ctx.isUpdate()
                 || ctx.changes(r.getResourceType(), props).kindOf("ProvisionedConcurrencyConfig")
                         != PropertyChanges.Kind.UNCHANGED)) {
             try {

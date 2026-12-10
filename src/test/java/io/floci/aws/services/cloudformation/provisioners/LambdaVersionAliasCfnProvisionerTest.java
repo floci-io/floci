@@ -507,4 +507,19 @@ class LambdaVersionAliasCfnProvisionerTest {
         verify(lambda, times(2)).putProvisionedConcurrency("us-east-1", "my-fn", "production", 2);
         assertEquals(ALIAS_ARN, r.getPhysicalId());
     }
+
+    @Test
+    void renamedAliasGetsItsUnchangedProvisionedConcurrency() throws Exception {
+        LambdaAlias renamed = alias("3");
+        renamed.setName("live");
+        renamed.setAliasArn("arn:aws:lambda:us-east-1:000000000000:function:my-fn:live");
+        when(lambda.createAlias(any(), any(), any(), any(), any(), any())).thenReturn(renamed);
+        StackResource r = resource("AWS::Lambda::Alias", "MyFuncAliasproduction");
+        r.setPhysicalId(ALIAS_ARN);
+
+        provisioner.provision(r, mapper.readTree(WITH_PROVISIONED.replace("\"production\"", "\"live\"")),
+                ProvisionContexts.update("us-east-1", "000000000000", "my-stack", ALIAS_ARN, WITH_PROVISIONED));
+
+        verify(lambda).putProvisionedConcurrency("us-east-1", "my-fn", "live", 2);
+    }
 }
