@@ -17,6 +17,8 @@ import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
+import org.junit.jupiter.api.condition.EnabledOnOs;
+import org.junit.jupiter.api.condition.OS;
 import org.junit.jupiter.api.parallel.ResourceLock;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
@@ -118,9 +120,11 @@ class TlsProxyPeerAddressesTest {
 
     /**
      * A request reaching Quarkus through the proxy has the source address of the client the proxy accepted, not the
-     * proxy's own loopback end, nor what a forwarding header claims.
+     * proxy's own loopback end, nor what a forwarding header claims. Linux only: other systems give loopback no
+     * address but 127.0.0.1 to bind the client to.
      */
     @Test
+    @EnabledOnOs(OS.LINUX)
     void aRequestThroughTheProxyHasTheSourceAddressOfItsClient() throws Exception {
         HttpServer http = vertx.createHttpServer().requestHandler(request ->
                 request.response().end(String.valueOf(RequestSourceAddress.of(request, peers))));
