@@ -376,6 +376,8 @@ public class CloudWatchMetricsJsonHandler {
         alarm.setThreshold(JsonNodes.asDouble(request.path("Threshold"), 0));
         alarm.setComparisonOperator(JsonNodes.asText(request.path("ComparisonOperator"), null));
         alarm.setTreatMissingData(JsonNodes.asText(request.path("TreatMissingData"), null));
+        alarm.setEvaluateLowSampleCountPercentile(
+                JsonNodes.asText(request.path("EvaluateLowSampleCountPercentile"), null));
         alarm.setDimensions(parseDimensionsJson(request.path("Dimensions")));
 
         JsonNode criteria = request.path("EvaluationCriteria").path("PromQLCriteria");
@@ -511,6 +513,9 @@ public class CloudWatchMetricsJsonHandler {
             node.put("Threshold", a.getThreshold());
             if (a.getComparisonOperator() != null) node.put("ComparisonOperator", a.getComparisonOperator());
             if (a.getTreatMissingData() != null) node.put("TreatMissingData", a.getTreatMissingData());
+            if (a.getEvaluateLowSampleCountPercentile() != null) {
+                node.put("EvaluateLowSampleCountPercentile", a.getEvaluateLowSampleCountPercentile());
+            }
 
         }
         ArrayNode composites = response.putArray("CompositeAlarms");

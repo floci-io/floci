@@ -947,6 +947,7 @@ public class CloudWatchMetricsQueryHandler {
         a.setThreshold(parseDouble(params.getFirst("Threshold"), 0));
         a.setComparisonOperator(params.getFirst("ComparisonOperator"));
         a.setTreatMissingData(params.getFirst("TreatMissingData"));
+        a.setEvaluateLowSampleCountPercentile(params.getFirst("EvaluateLowSampleCountPercentile"));
 
         a.setDimensions(parseDimensionFilters(params));
 
@@ -1049,7 +1050,8 @@ public class CloudWatchMetricsQueryHandler {
         xml.elem("EvaluationPeriods", String.valueOf(a.getEvaluationPeriods()))
                 .elem("Threshold", String.valueOf(a.getThreshold()))
                 .elem("ComparisonOperator", a.getComparisonOperator())
-                .elem("TreatMissingData", a.getTreatMissingData());
+                .elem("TreatMissingData", a.getTreatMissingData())
+                .elem("EvaluateLowSampleCountPercentile", a.getEvaluateLowSampleCountPercentile());
         // Only an alarm the caller gave an M for carries the member, matching what AWS returns.
         if (a.getDatapointsToAlarm() != null) {
             xml.elem("DatapointsToAlarm", String.valueOf(a.getDatapointsToAlarm()));
