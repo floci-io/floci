@@ -802,6 +802,8 @@ public class EventBridgeV2Service implements Resettable {
         copy.setClientToken(bus.getClientToken());
         copy.setCreateRequest(bus.getCreateRequest());
         copy.setSequenceNumber(bus.getSequenceNumber());
+        copy.setPolicyDocument(bus.getPolicyDocument());
+        copy.setPolicyRevisionId(bus.getPolicyRevisionId());
         return copy;
     }
 

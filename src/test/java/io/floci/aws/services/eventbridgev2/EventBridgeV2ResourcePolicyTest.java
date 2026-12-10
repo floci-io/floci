@@ -215,6 +215,18 @@ class EventBridgeV2ResourcePolicyTest {
     }
 
     @Test
+    void taggingTheBusKeepsItsPolicy() {
+        String revision = service.putResourcePolicy(put(busArn, "", ""), REGION).revisionId();
+
+        service.tagResource(json("{\"ResourceArn\":\"" + busArn + "\",\"Tags\":{\"team\":\"a\"}}"), REGION);
+        service.untagResource(json("{\"ResourceArn\":\"" + busArn + "\",\"TagKeys\":[\"team\"]}"), REGION);
+
+        EventBridgeV2Service.BusPolicy got = service.getResourcePolicy(request(busArn, ""), REGION);
+        assertEquals(document, got.policyDocument());
+        assertEquals(revision, got.revisionId());
+    }
+
+    @Test
     void aDeletedBusTakesItsPolicyWithIt() {
         service.putResourcePolicy(put(busArn, "", ""), REGION);
         service.deleteEventBus(busArn, REGION);
