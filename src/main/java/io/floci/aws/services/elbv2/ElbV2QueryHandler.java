@@ -128,7 +128,7 @@ public class ElbV2QueryHandler {
         List<String> securityGroups = memberList(p, "SecurityGroups");
         Map<String, String> tags = parseTags(p);
 
-        LoadBalancer lb = service.createLoadBalancer(region, name, scheme, type, ipAddressType,
+        LoadBalancer lb = service.createLoadBalancerRequest(region, name, scheme, type, ipAddressType,
                 subnets, securityGroups, tags);
 
         // return provisioning state in create response only
