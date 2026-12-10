@@ -415,6 +415,13 @@ public class IamService implements SessionAccountLookup, ResourceProvider {
     /** AWS generates a fresh report only if the most recent one is older than this. */
     private static final Duration CREDENTIAL_REPORT_MAX_AGE = Duration.ofHours(4);
     /**
+     * The order a user's keys fill the report's {@code access_key_1_*} and {@code access_key_2_*} columns in. The page
+     * names "the first two access keys per user" without saying first by what: by creation, then by key ID, so the
+     * report never depends on the order the store lists keys in.
+     */
+    private static final Comparator<AccessKey> REPORT_ACCESS_KEY_ORDER =
+            Comparator.comparing(AccessKey::getCreateDate).thenComparing(AccessKey::getAccessKeyId);
+    /**
      * The sentences AWS answers a blocked delete with, each of them entirely fixed text: no
      * entity name, no count, nothing taken from the request. A cleanup routine reads the sentence
      * to choose its next step (detach a managed policy, delete an inline one, or remove a role
@@ -8254,7 +8261,9 @@ public class IamService implements SessionAccountLookup, ResourceProvider {
     }
 
     private String userReportRow(IamUser user) {
-        List<AccessKey> keys = userAccessKeys(user.getUserName());
+        List<AccessKey> keys = userAccessKeys(user.getUserName()).stream()
+                .sorted(REPORT_ACCESS_KEY_ORDER)
+                .toList();
         AccessKey key1 = keys.size() > 0 ? keys.get(0) : null;
         AccessKey key2 = keys.size() > 1 ? keys.get(1) : null;
         List<SigningCertificate> certificates = userSigningCertificates(user.getUserName());

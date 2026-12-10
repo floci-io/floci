@@ -1772,6 +1772,8 @@ that returns a policy document (`GetPolicyVersion`, `GetRolePolicy`, and so on),
 URL-encode either.
 
 The credential report holds the 23 columns AWS documents, always led by a `<root_account>` row.
+A user's access keys fill the `access_key_1_*` and `access_key_2_*` columns in the order they were
+created, two created at the same instant by key ID.
 Floci does not model root account credentials at all (`GetAccountSummary`'s
 `AccountPasswordPresent`/`AccountAccessKeysPresent` are always zero for the same reason), so that
 row is placeholder values throughout, including its `mfa_active`, which reports on root rather
