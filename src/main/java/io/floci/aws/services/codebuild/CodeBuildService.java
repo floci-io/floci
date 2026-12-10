@@ -610,6 +610,9 @@ public class CodeBuildService {
         if (project == null) {
             throw new AwsException("ResourceNotFoundException", "Project not found: " + projectName, 400);
         }
+        ProjectEnvironment env = buildEnvironment(project.getEnvironment(), environmentOverride, imageOverride,
+                computeTypeOverride);
+        refusePrivilegedUnlessAllowed(env);
 
         String counterKey = account + ":" + region + ":" + projectName;
         AtomicLong counter = buildCounters.computeIfAbsent(counterKey,
@@ -640,18 +643,7 @@ public class CodeBuildService {
         build.setEncryptionKey(project.getEncryptionKey());
         build.setVpcConfig(project.getVpcConfig());
 
-        ProjectEnvironment env = environmentOverride != null ? environmentOverride : project.getEnvironment();
-        if (imageOverride != null || computeTypeOverride != null) {
-            ProjectEnvironment merged = new ProjectEnvironment();
-            merged.setType(env != null ? env.getType() : null);
-            merged.setImage(imageOverride != null ? imageOverride : (env != null ? env.getImage() : null));
-            merged.setComputeType(computeTypeOverride != null ? computeTypeOverride : (env != null ? env.getComputeType() : null));
-            merged.setEnvironmentVariables(env != null ? env.getEnvironmentVariables() : null);
-            merged.setPrivilegedMode(env != null ? env.getPrivilegedMode() : null);
-            build.setEnvironment(merged);
-        } else {
-            build.setEnvironment(env);
-        }
+        build.setEnvironment(env);
 
         build.setPhases(new CopyOnWriteArrayList<>());
 
@@ -664,6 +656,69 @@ public class CodeBuildService {
         runner.startBuild(region, build, project, buildspecOverride);
 
         return responseBuild;
+    }
+
+    /**
+     * The build's own environment: the project's with StartBuild's overrides applied, each override
+     * replacing the project's value, as {@code privilegedModeOverride} does on AWS. It is a copy, so
+     * an UpdateProject after StartBuild changes neither what the build reports nor how the runner
+     * starts its container.
+     */
+    static ProjectEnvironment buildEnvironment(ProjectEnvironment projectEnvironment, ProjectEnvironment override,
+                                               String imageOverride, String computeTypeOverride) {
+        if (projectEnvironment == null && override == null && imageOverride == null && computeTypeOverride == null) {
+            return null;
+        }
+        ProjectEnvironment env = new ProjectEnvironment();
+        for (ProjectEnvironment source : new ProjectEnvironment[]{projectEnvironment, override}) {
+            if (source == null) {
+                continue;
+            }
+            if (source.getType() != null) {
+                env.setType(source.getType());
+            }
+            if (source.getImage() != null) {
+                env.setImage(source.getImage());
+            }
+            if (source.getComputeType() != null) {
+                env.setComputeType(source.getComputeType());
+            }
+            if (source.getEnvironmentVariables() != null) {
+                env.setEnvironmentVariables(new ArrayList<>(source.getEnvironmentVariables()));
+            }
+            if (source.getPrivilegedMode() != null) {
+                env.setPrivilegedMode(source.getPrivilegedMode());
+            }
+            if (source.getCertificate() != null) {
+                env.setCertificate(source.getCertificate());
+            }
+            if (source.getImagePullCredentialsType() != null) {
+                env.setImagePullCredentialsType(source.getImagePullCredentialsType());
+            }
+        }
+        if (imageOverride != null) {
+            env.setImage(imageOverride);
+        }
+        if (computeTypeOverride != null) {
+            env.setComputeType(computeTypeOverride);
+        }
+        return env;
+    }
+
+    /**
+     * The runner starts the container privileged when the build's environment asks for it, so such a
+     * build is refused here, before it is recorded, unless the operator has set
+     * {@code floci.services.codebuild.allow-privileged-containers}.
+     */
+    private void refusePrivilegedUnlessAllowed(ProjectEnvironment buildEnvironment) {
+        if (config.services().codebuild().allowPrivilegedContainers()) {
+            return;
+        }
+        if (buildEnvironment != null && Boolean.TRUE.equals(buildEnvironment.getPrivilegedMode())) {
+            throw new AwsException("InvalidInputException",
+                    "Privileged mode requires floci.services.codebuild.allow-privileged-containers"
+                            + " (FLOCI_SERVICES_CODEBUILD_ALLOW_PRIVILEGED_CONTAINERS) to be enabled.", 400);
+        }
     }
 
     public Build getBuild(String region, String account, String buildId) {

@@ -1538,6 +1538,14 @@ public interface EmulatorConfig {
         boolean enabled();
 
         Optional<String> dockerNetwork();
+
+        /**
+         * Allow builds whose project or StartBuild override sets {@code privilegedMode} to run their
+         * container with host-level privilege. Off by default: such a container can take over the
+         * Docker host, so a build asking for it is refused until an operator opts in.
+         */
+        @WithDefault("false")
+        boolean allowPrivilegedContainers();
     }
 
     interface BatchServiceConfig {

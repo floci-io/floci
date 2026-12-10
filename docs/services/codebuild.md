@@ -110,6 +110,16 @@ With `FLOCI_SERVICES_IAM_ENFORCEMENT_ENABLED=true`, the CodeBuild condition keys
 | Variable | Default | Description |
 |---|---|---|
 | `FLOCI_SERVICES_CODEBUILD_ENABLED` | `true` | Enable or disable the service |
+| `FLOCI_SERVICES_CODEBUILD_ALLOW_PRIVILEGED_CONTAINERS` | `false` | Allow builds with `privilegedMode` to run their container with Docker privilege on the host |
+
+A project or a `StartBuild` override may set `environment.privilegedMode`, but `StartBuild` (and a
+CodePipeline CodeBuild action) refuses such a build with `InvalidInputException` unless the Floci
+operator sets `FLOCI_SERVICES_CODEBUILD_ALLOW_PRIVILEGED_CONTAINERS=true`. A privileged container
+can take over the Docker host, so enable this only when everyone who can start builds is trusted,
+for example to run Docker inside a build. `privilegedModeOverride` replaces the project's setting
+for one build, as on AWS, so `privilegedModeOverride: false` runs a privileged project's build
+unprivileged without the switch. The setting is fixed when the build starts: a later
+`UpdateProject` does not change it.
 
 ## CLI Examples
 
