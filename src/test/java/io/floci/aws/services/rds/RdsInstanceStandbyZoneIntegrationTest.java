@@ -3,6 +3,7 @@ package io.floci.aws.services.rds;
 import io.floci.aws.testing.RdsMockProfile;
 import io.quarkus.test.junit.QuarkusTest;
 import io.quarkus.test.junit.TestProfile;
+import io.restassured.response.ValidatableResponse;
 import io.restassured.specification.RequestSpecification;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
@@ -23,7 +24,7 @@ import static org.junit.jupiter.api.Assertions.assertNotEquals;
 @TestProfile(RdsMockProfile.class)
 class RdsInstanceStandbyZoneIntegrationTest {
 
-    private static final String ID = "standby-zone-db";
+    private static final String ID = "standby-zone-db-" + Long.toHexString(System.nanoTime());
     private static final String RESULT =
             "DescribeDBInstancesResponse.DescribeDBInstancesResult.DBInstances.DBInstance.";
     private static final String ZONE = "[a-z]{2}-[a-z]+-\\d[a-z]";
@@ -49,15 +50,14 @@ class RdsInstanceStandbyZoneIntegrationTest {
         create().formParam("MultiAZ", "true")
                 .when().post("/").then().statusCode(200);
 
-        String body = rds("DescribeDBInstances").formParam("DBInstanceIdentifier", ID)
+        ValidatableResponse described = rds("DescribeDBInstances").formParam("DBInstanceIdentifier", ID)
                 .when().post("/").then().statusCode(200)
                 .body(RESULT + "MultiAZ", equalTo("true"))
-                .body(RESULT + "SecondaryAvailabilityZone", matchesPattern(ZONE))
-                .extract().asString();
+                .body(RESULT + "SecondaryAvailabilityZone", matchesPattern(ZONE));
 
-        String zone = body.replaceAll("(?s).*<AvailabilityZone>([^<]+)</AvailabilityZone>.*", "$1");
-        String standby = body.replaceAll("(?s).*<SecondaryAvailabilityZone>([^<]+)</SecondaryAvailabilityZone>.*", "$1");
-        assertNotEquals(zone, standby, body);
+        String zone = described.extract().path(RESULT + "AvailabilityZone");
+        String standby = described.extract().path(RESULT + "SecondaryAvailabilityZone");
+        assertNotEquals(zone, standby);
     }
 
     @Test

@@ -3625,7 +3625,7 @@ public class RdsQueryHandler {
            .elem("Iops", iops(i))
            .elem("StorageThroughput", storageThroughput(i))
            .elem("PubliclyAccessible", i.isPubliclyAccessible())
-           .elem("AvailabilityZone", i.getAvailabilityZone() != null ? i.getAvailabilityZone() : config.defaultAvailabilityZone())
+           .elem("AvailabilityZone", primaryAvailabilityZone(i))
            .elem("SecondaryAvailabilityZone", secondaryAvailabilityZone(i))
            .elem("PreferredMaintenanceWindow", i.getPreferredMaintenanceWindow() != null
                    ? i.getPreferredMaintenanceWindow() : DbInstanceSettings.DEFAULT_MAINTENANCE_WINDOW)
@@ -3731,25 +3731,32 @@ public class RdsQueryHandler {
         return gp3 ? (gp3BaselineSteppedUp(i) ? "12000" : "3000") : null;
     }
 
-    /** StorageThroughput as Describe reports it: on gp3 the stored value, else the baseline; 0 on any other type. */
+    /** The zone an instance is in as Describe reports it: the one it was placed in, else Floci's default. */
+    private String primaryAvailabilityZone(DbInstance i) {
+        return i.getAvailabilityZone() != null ? i.getAvailabilityZone() : config.defaultAvailabilityZone();
+    }
+
     /**
      * The standby of a Multi-AZ instance, which AWS places in a second Availability Zone of the instance's DB
-     * subnet group: the first zone of that group other than the instance's own, or none when the instance is not
-     * Multi-AZ or its group's zones are not known.
+     * subnet group: the first zone of that group by name other than the instance's own, or none when the
+     * instance is not Multi-AZ or its group's zones are not known. The choice does not depend on the order the
+     * zones are stored in, which follows the subnet group's map and differs from one run to the next.
      */
     private String secondaryAvailabilityZone(DbInstance i) {
         if (!i.isMultiAz() || i.getSubnetAvailabilityZones() == null) {
             return null;
         }
-        String primary = i.getAvailabilityZone() != null ? i.getAvailabilityZone() : config.defaultAvailabilityZone();
+        String primary = primaryAvailabilityZone(i);
+        SortedSet<String> others = new TreeSet<>();
         for (String zone : i.getSubnetAvailabilityZones().values()) {
             if (zone != null && !zone.equals(primary)) {
-                return zone;
+                others.add(zone);
             }
         }
-        return null;
+        return others.isEmpty() ? null : others.first();
     }
 
+    /** StorageThroughput as Describe reports it: on gp3 the stored value, else the baseline; 0 on any other type. */
     private static String storageThroughput(DbInstance i) {
         if (!"gp3".equals(i.getStorageType())) {
             return "0";
