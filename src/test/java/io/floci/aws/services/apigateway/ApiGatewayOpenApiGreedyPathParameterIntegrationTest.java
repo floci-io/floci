@@ -10,9 +10,11 @@ import software.amazon.awssdk.core.SdkBytes;
 import software.amazon.awssdk.regions.Region;
 import software.amazon.awssdk.services.apigateway.ApiGatewayClient;
 import software.amazon.awssdk.services.apigateway.model.BadRequestException;
+import software.amazon.awssdk.services.apigateway.model.GetIntegrationResponse;
 import software.amazon.awssdk.services.apigateway.model.PutMode;
 import software.amazon.awssdk.services.apigateway.model.Resource;
 
+import java.util.List;
 import java.util.Map;
 
 import static io.restassured.RestAssured.given;
@@ -28,7 +30,8 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
  * characters a parameter name allows. The parameter is stored as {@code method.request.path.proxy},
  * the name the variable is filled under, for an operation and for an ANY method alike. A {@code +}
  * on the name of a variable that is not greedy, or not the last segment of the path, still fails the
- * parameter-name check.
+ * parameter-name check. An integration names the parameter without its {@code +}: AWS refuses
+ * {@code method.request.path.proxy+} as a mapping source or a cache key, measured against real AWS.
  */
 @QuarkusTest
 @TestMethodOrder(MethodOrderer.OrderAnnotation.class)
@@ -109,8 +112,36 @@ class ApiGatewayOpenApiGreedyPathParameterIntegrationTest {
                       application/json: '{"statusCode" : 200}'
             """;
 
+    private static final String INTEGRATION_DEFINITION = """
+            openapi: 3.0.0
+            info:
+              title: greedy-path-parameter-integration
+              version: "1.0"
+            paths:
+              /api/{proxy+}:
+                x-amazon-apigateway-any-method:
+                  parameters:
+                    - in: path
+                      name: proxy+
+                      required: true
+                      schema:
+                        type: string
+                  responses:
+                    "200":
+                      description: ok
+                  x-amazon-apigateway-integration:
+                    type: http_proxy
+                    httpMethod: ANY
+                    uri: http://example.com/{proxy}
+                    requestParameters:
+                      integration.request.path.proxy: %s
+                    cacheKeyParameters:
+                      - %s
+            """;
+
     private static String apiId;
     private static String notGreedyApiId;
+    private static String integrationApiId;
 
     @Test
     @Order(1)
@@ -175,10 +206,48 @@ class ApiGatewayOpenApiGreedyPathParameterIntegrationTest {
     }
 
     @Test
+    @Order(4)
+    void anIntegrationNamesTheGreedyParameterWithoutItsPlus() {
+        try (ApiGatewayClient apigw = apigw()) {
+            integrationApiId = apigw.createRestApi(b -> b.name("greedy-path-parameter-integration")).id();
+            apigw.putRestApi(b -> b.restApiId(integrationApiId).mode(PutMode.OVERWRITE)
+                    .body(SdkBytes.fromUtf8String(INTEGRATION_DEFINITION.formatted(
+                            "method.request.path.proxy", "method.request.path.proxy"))));
+            String resourceId = apigw.getResources(b -> b.restApiId(integrationApiId)).items().stream()
+                    .filter(resource -> "/api/{proxy+}".equals(resource.path()))
+                    .map(Resource::id)
+                    .findFirst()
+                    .orElseThrow();
+            GetIntegrationResponse integration = apigw.getIntegration(
+                    b -> b.restApiId(integrationApiId).resourceId(resourceId).httpMethod("ANY"));
+            assertEquals(Map.of("integration.request.path.proxy", "method.request.path.proxy"),
+                    integration.requestParameters());
+            assertEquals(List.of("method.request.path.proxy"), integration.cacheKeyParameters());
+
+            BadRequestException source = assertThrows(BadRequestException.class,
+                    () -> apigw.putRestApi(b -> b.restApiId(integrationApiId).mode(PutMode.OVERWRITE)
+                            .body(SdkBytes.fromUtf8String(INTEGRATION_DEFINITION.formatted(
+                                    "method.request.path.proxy+", "method.request.path.proxy")))));
+            assertThat(source.awsErrorDetails().errorMessage(), equalTo("Errors found during import:\n\t"
+                    + "Unable to put integration on 'ANY' for resource at path '/api/{proxy+}': "
+                    + "Invalid mapping expression specified: Validation Result: warnings : [], errors : "
+                    + "[Invalid mapping expression parameter specified: method.request.path.proxy+]"));
+
+            BadRequestException cacheKey = assertThrows(BadRequestException.class,
+                    () -> apigw.putRestApi(b -> b.restApiId(integrationApiId).mode(PutMode.OVERWRITE)
+                            .body(SdkBytes.fromUtf8String(INTEGRATION_DEFINITION.formatted(
+                                    "method.request.path.proxy", "method.request.path.proxy+")))));
+            assertThat(cacheKey.awsErrorDetails().errorMessage(), equalTo("Errors found during import:\n\t"
+                    + "Unable to put integration on 'ANY' for resource at path '/api/{proxy+}': "
+                    + "Invalid cache key parameter specified"));
+        }
+    }
+
+    @Test
     @Order(999)
     void cleanup() {
         try (ApiGatewayClient apigw = apigw()) {
-            for (String id : new String[] {apiId, notGreedyApiId}) {
+            for (String id : new String[] {apiId, notGreedyApiId, integrationApiId}) {
                 if (id != null) {
                     apigw.deleteRestApi(b -> b.restApiId(id));
                 }

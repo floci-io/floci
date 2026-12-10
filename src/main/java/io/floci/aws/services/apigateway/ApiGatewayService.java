@@ -659,6 +659,40 @@ public class ApiGatewayService implements ResourceProvider, Resettable, PassedRo
     }
 
     /**
+     * Fails an import whose integration names a path parameter by its greedy template spelling,
+     * {@code method.request.path.proxy+}, as a request parameter source or a cache key. The method
+     * stores that parameter as {@code method.request.path.proxy}, and AWS refuses both spellings with
+     * these messages, measured against real AWS. Without the check the mapping would import and
+     * resolve to nothing.
+     */
+    private static void rejectGreedySpellingInIntegration(String httpMethod, String path,
+                                                          Map<String, Object> integrationExt) {
+        String envelope = "Errors found during import:\n\tUnable to put integration on '" + httpMethod
+                + "' for resource at path '" + path + "': ";
+        if (integrationExt.get("requestParameters") instanceof Map<?, ?> parameters) {
+            for (Object source : parameters.values()) {
+                if (source instanceof String expression && isGreedyPathSpelling(expression)) {
+                    throw new AwsException("BadRequestException", envelope
+                            + "Invalid mapping expression specified: Validation Result: warnings : [], errors : "
+                            + "[Invalid mapping expression parameter specified: " + expression + "]", 400);
+                }
+            }
+        }
+        if (integrationExt.get("cacheKeyParameters") instanceof List<?> keys) {
+            for (Object key : keys) {
+                if (key instanceof String expression && isGreedyPathSpelling(expression)) {
+                    throw new AwsException("BadRequestException",
+                            envelope + "Invalid cache key parameter specified", 400);
+                }
+            }
+        }
+    }
+
+    private static boolean isGreedyPathSpelling(String expression) {
+        return expression.startsWith("method.request.path.") && expression.endsWith("+");
+    }
+
+    /**
      * Validates the names in a method's {@code requestParameters} map, which are of the form
      * {@code method.request.<location>.<name>}. A name may itself contain dots ({@code filter.a}),
      * so everything after the location prefix is the name. Keys that do not carry a recognised
@@ -5495,6 +5529,7 @@ public class ApiGatewayService implements ResourceProvider, Resettable, PassedRo
         }
 
         if (integrationExt != null) {
+            rejectGreedySpellingInIntegration(httpMethod, path, integrationExt);
             applyIntegration(region, apiId, resourceId, httpMethod, integrationExt);
         }
         if (operation.getResponses() != null) {
