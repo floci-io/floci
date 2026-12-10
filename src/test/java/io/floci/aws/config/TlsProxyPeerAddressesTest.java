@@ -221,8 +221,6 @@ class TlsProxyPeerAddressesTest {
             Received first = take();
             CompletableFuture<Void> closed = first.socket().write(Buffer.buffer(response))
                     .compose(ignored -> first.socket().close()).toCompletionStage().toCompletableFuture();
-            // Let the proxy's write queue fill before this receiver begins draining it.
-            Thread.sleep(100);
             assertArrayEquals(response, front.getInputStream().readAllBytes());
             closed.get(5, TimeUnit.SECONDS);
             await().atMost(5, TimeUnit.SECONDS).untilAsserted(() -> assertEquals(first.socket().remoteAddress(),

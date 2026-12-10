@@ -201,6 +201,10 @@ public class TlsProxyServer {
                 List.of(), peerAddresses);
     }
 
+    /**
+     * Visible for testing: {@code configLookup} is what the {@link TlsHostnameContributor}s read their
+     * settings from, and {@code suffixSources} the DNS suffixes Floci claims beyond its own.
+     */
     TlsProxyServer(Vertx vertx, EmulatorConfig config, String host, int httpBackendPort, int httpsBackendPort,
                    ClientHelloDeadline clientHelloDeadline, TlsHostnameContributor.ConfigLookup configLookup,
                    Iterable<DnsSuffixSource> suffixSources, ProxyPeerAddresses peerAddresses) {
