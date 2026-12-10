@@ -987,7 +987,7 @@ public class EcsContainerManager implements DnsClientVpcSource {
             throw new IllegalArgumentException("ECS container dependencies contain a cycle at container "
                     + definition.getName());
         }
-        if (isAwsFirelens(definition)) {
+        if (waitsForRouter(definition, firelensRouter)) {
             addAfterDependencies(firelensRouter, definitionsByName, firelensRouter, visiting, visited, ordered);
         }
         if (definition.getVolumesFrom() != null) {
@@ -1013,6 +1013,17 @@ public class EcsContainerManager implements DnsClientVpcSource {
         visiting.remove(definition);
         visited.add(definition);
         ordered.add(definition);
+    }
+
+    /**
+     * Whether an {@code awsfirelens} container starts after the log router, as the ECS agent orders them: only while
+     * the router declares no {@code dependsOn} of its own, which could otherwise close a cycle, and never the router
+     * itself when it logs through {@code awsfirelens} too. Its log driver connects asynchronously, so a container
+     * started first still reaches the router once it is up.
+     */
+    private static boolean waitsForRouter(ContainerDefinition definition, ContainerDefinition firelensRouter) {
+        return definition != firelensRouter && isAwsFirelens(definition)
+                && (firelensRouter.getDependsOn() == null || firelensRouter.getDependsOn().isEmpty());
     }
 
     /**

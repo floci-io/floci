@@ -20,6 +20,7 @@ import io.floci.aws.core.common.docker.RetryingTarCopier;
 import io.floci.aws.services.common.container.LaunchedContainerAwsEnv;
 import io.floci.aws.services.ecr.registry.EcrRegistryManager;
 import io.floci.aws.services.ecs.model.ContainerDefinition;
+import io.floci.aws.services.ecs.model.ContainerDependency;
 import io.floci.aws.services.ecs.model.EcsTask;
 import io.floci.aws.services.ecs.model.FirelensConfiguration;
 import io.floci.aws.services.ecs.model.LogConfiguration;
@@ -198,6 +199,72 @@ class EcsContainerManagerFirelensTest {
         verify(copyCmd).withTarInputStream(any(InputStream.class));
         assertTrue(readFluentBitConf(new ByteArrayInputStream(uploadedArchive)).contains(
                 "    Endpoint http://host.docker.internal:4566"));
+    }
+
+    @Test
+    void routerWithItsOwnDependsOnStartsAfterTheContainerItWaitsOn() {
+        ContainerDefinition router = new ContainerDefinition();
+        router.setName("log_router");
+        router.setImage("amazon/aws-for-fluent-bit:stable");
+        router.setFirelensConfiguration(new FirelensConfiguration("fluentbit", Map.of()));
+        router.setDependsOn(List.of(new ContainerDependency("app", ContainerDependency.START)));
+
+        ContainerDefinition app = new ContainerDefinition();
+        app.setName("app");
+        app.setImage("app:latest");
+        app.setLogConfiguration(new LogConfiguration("awsfirelens",
+                Map.of("Name", "cloudwatch", "region", "us-east-1"), null));
+
+        manager.startTask(firelensTask(), firelensTaskDefinition(router, app), null, "us-east-1");
+
+        InOrder order = inOrder(lifecycleManager);
+        order.verify(lifecycleManager).createAndStartEphemeral(any(ContainerSpec.class), any());
+        order.verify(lifecycleManager).create(any(ContainerSpec.class), any());
+        order.verify(lifecycleManager).startCreated(anyString(), any());
+
+        ArgumentCaptor<LogConfig> logConfig = ArgumentCaptor.forClass(LogConfig.class);
+        verify(builder).withLogConfig(logConfig.capture());
+        assertEquals(LogConfig.LoggingType.FLUENTD, logConfig.getValue().getType());
+        assertEquals("true", logConfig.getValue().getConfig().get("fluentd-async"));
+    }
+
+    @Test
+    void routerThatLogsThroughAwsfirelensItselfStillStartsFirst() {
+        ContainerDefinition router = new ContainerDefinition();
+        router.setName("log_router");
+        router.setImage("amazon/aws-for-fluent-bit:stable");
+        router.setFirelensConfiguration(new FirelensConfiguration("fluentbit", Map.of()));
+        router.setLogConfiguration(new LogConfiguration("awsfirelens",
+                Map.of("Name", "cloudwatch", "region", "us-east-1"), null));
+
+        ContainerDefinition app = new ContainerDefinition();
+        app.setName("app");
+        app.setImage("app:latest");
+        app.setLogConfiguration(new LogConfiguration("awsfirelens",
+                Map.of("Name", "cloudwatch", "region", "us-east-1"), null));
+
+        manager.startTask(firelensTask(), firelensTaskDefinition(app, router), null, "us-east-1");
+
+        InOrder order = inOrder(lifecycleManager);
+        order.verify(lifecycleManager).create(any(ContainerSpec.class), any());
+        order.verify(lifecycleManager).startCreated(anyString(), any());
+        order.verify(lifecycleManager).createAndStartEphemeral(any(ContainerSpec.class), any());
+    }
+
+    private static TaskDefinition firelensTaskDefinition(ContainerDefinition... containers) {
+        TaskDefinition taskDef = new TaskDefinition();
+        taskDef.setFamily("firelens-family");
+        taskDef.setRevision(1);
+        taskDef.setNetworkMode(NetworkMode.awsvpc);
+        taskDef.setContainerDefinitions(List.of(containers));
+        return taskDef;
+    }
+
+    private static EcsTask firelensTask() {
+        EcsTask task = new EcsTask();
+        task.setTaskArn("arn:aws:ecs:us-east-1:000000000000:task/test-cluster/abc123");
+        task.setClusterArn("arn:aws:ecs:us-east-1:000000000000:cluster/test-cluster");
+        return task;
     }
 
     @Test
