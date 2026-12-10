@@ -3,6 +3,7 @@ package io.floci.aws.core.common.kafka;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.ContainerTeardown;
 import io.floci.aws.core.common.Digests;
+import io.floci.aws.core.common.Sleeper;
 import io.floci.aws.core.common.docker.ContainerBuilder;
 import io.floci.aws.core.common.docker.ContainerDetector;
 import io.floci.aws.core.common.docker.ContainerLifecycleManager;
@@ -52,7 +53,7 @@ public class KarapaceManager implements ContainerTeardown {
     private final DockerHostResolver dockerHostResolver;
     private final Duration readyTimeout;
     private final LongSupplier nanoTime;
-    private final ReadinessPause readinessPause;
+    private final Sleeper readinessPause;
     private final Map<String, URI> restBaseUriByTarget = new ConcurrentHashMap<>();
     private final Map<String, ManagedContainer> containersByTarget = new ConcurrentHashMap<>();
     private final Object lifecycleLock = new Object();
@@ -61,11 +62,6 @@ public class KarapaceManager implements ContainerTeardown {
     private CompletableFuture<Void> teardown;
 
     private record ManagedContainer(String id, int hostPort) {
-    }
-
-    @FunctionalInterface
-    interface ReadinessPause {
-        void sleep(Duration duration) throws InterruptedException;
     }
 
     @Inject
@@ -87,7 +83,7 @@ public class KarapaceManager implements ContainerTeardown {
                     DockerHostResolver dockerHostResolver,
                     Duration readyTimeout,
                     LongSupplier nanoTime,
-                    ReadinessPause readinessPause) {
+                    Sleeper readinessPause) {
         this.containerBuilder = containerBuilder;
         this.lifecycleManager = lifecycleManager;
         this.containerDetector = containerDetector;
