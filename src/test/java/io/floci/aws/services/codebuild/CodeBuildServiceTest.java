@@ -95,6 +95,47 @@ class CodeBuildServiceTest {
         verify(runner).startBuild(eq(REGION), any(Build.class), any(Project.class), eq(null));
     }
 
+    /** The runner starts the container from the build's environment, which an UpdateProject must not reach. */
+    @Test
+    void aProjectUpdateAfterStartBuildLeavesTheBuildUnprivileged() {
+        CodeBuildRunner runner = mock(CodeBuildRunner.class);
+        CodeBuildService service = new CodeBuildService(runner, mock(EmulatorConfig.class, RETURNS_DEEP_STUBS), null);
+        ProjectEnvironment environment = new ProjectEnvironment();
+        environment.setImage("aws/codebuild/standard:7.0");
+        createProject(service, "updated-project", environment);
+        service.startBuild(REGION, ACCOUNT, "updated-project", null, null, null, null, null, null, null);
+        ArgumentCaptor<Build> started = ArgumentCaptor.forClass(Build.class);
+        verify(runner).startBuild(eq(REGION), started.capture(), any(Project.class), eq(null));
+
+        ProjectEnvironment privileged = new ProjectEnvironment();
+        privileged.setImage("aws/codebuild/standard:7.0");
+        privileged.setPrivilegedMode(true);
+        service.updateProject(REGION, "updated-project", null, null, null, null, null, null, privileged,
+                null, null, null, null, null, null, null, null);
+        environment.setPrivilegedMode(true);
+
+        assertNotEquals(Boolean.TRUE, started.getValue().getEnvironment().getPrivilegedMode());
+        assertEquals("aws/codebuild/standard:7.0", started.getValue().getEnvironment().getImage());
+    }
+
+    /** privilegedModeOverride replaces the project's setting for one build, as on AWS. */
+    @Test
+    void aPrivilegedProjectBuildRunsUnprivilegedWithAFalseOverride() {
+        CodeBuildRunner runner = mock(CodeBuildRunner.class);
+        CodeBuildService service = new CodeBuildService(runner, mock(EmulatorConfig.class, RETURNS_DEEP_STUBS), null);
+        ProjectEnvironment environment = new ProjectEnvironment();
+        environment.setPrivilegedMode(true);
+        createProject(service, "privileged-project", environment);
+        ProjectEnvironment override = new ProjectEnvironment();
+        override.setPrivilegedMode(false);
+
+        Build build = service.startBuild(REGION, ACCOUNT, "privileged-project", null, override, null, null, null,
+                null, null);
+
+        assertEquals(Boolean.FALSE, build.getEnvironment().getPrivilegedMode());
+        verify(runner).startBuild(eq(REGION), any(Build.class), any(Project.class), eq(null));
+    }
+
     private static void createProject(CodeBuildService service, String name, ProjectEnvironment environment) {
         ProjectSource source = new ProjectSource();
         source.setType("NO_SOURCE");

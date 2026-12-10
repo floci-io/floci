@@ -162,8 +162,9 @@ namespace the task's containers share.
 Adding a capability outside Docker's default set (`AUDIT_WRITE`, `CHOWN`, `DAC_OVERRIDE`, `FOWNER`,
 `FSETID`, `KILL`, `MKNOD`, `NET_BIND_SERVICE`, `NET_RAW`, `SETFCAP`, `SETGID`, `SETPCAP`, `SETUID`,
 `SYS_CHROOT`) and `SYS_PTRACE`, which Fargate allows, widens what the container can do on the host,
-so a Docker-backed task that adds one, or `ALL`, stops before launch unless the operator sets
-`FLOCI_SERVICES_ECS_ALLOW_PRIVILEGED_CONTAINERS=true`, as for `privileged: true`.
+so in Docker mode `RunTask` and `StartTask` refuse a task that adds one, or `ALL`, with a
+`ClientException` unless the operator sets `FLOCI_SERVICES_ECS_ALLOW_PRIVILEGED_CONTAINERS=true`, as for
+`privileged: true`.
 
 A device hands the container the host's hardware, so Floci refuses one as it refuses a host volume:
 by default, unless its `hostPath` is under `floci.services.ecs.host-volume-roots`
@@ -1167,7 +1168,7 @@ Always rejected, regardless of configuration:
 
 A container device's `hostPath` (`linuxParameters.devices`) goes through the same checks and the same allowlist, since a device hands the container the host's hardware.
 
-An EC2 task definition may contain `privileged: true`, but Docker-backed tasks using it stop before launch unless the Floci operator sets `FLOCI_SERVICES_ECS_ALLOW_PRIVILEGED_CONTAINERS=true`. A privileged container has access to all host devices and can bypass the host path restrictions above, so enable this only when task definition callers are trusted.
+An EC2 task definition may contain `privileged: true`, but in Docker mode `RunTask` and `StartTask` refuse a task using it with a `ClientException` unless the Floci operator sets `FLOCI_SERVICES_ECS_ALLOW_PRIVILEGED_CONTAINERS=true`. A privileged container has access to all host devices and can bypass the host path restrictions above, so enable this only when task definition callers are trusted.
 
 A rejected `sourcePath` or device `hostPath` fails `RegisterTaskDefinition` with `InvalidParameterException`; a rejection caught again at `RunTask` time (e.g. a task definition registered before this policy existed) stops the task with that message as its `stoppedReason`. Named Docker volumes, EFS volumes, and host volumes with no `sourcePath` (ephemeral storage shared within a task) are unaffected by these checks.
 

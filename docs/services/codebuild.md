@@ -112,7 +112,10 @@ A project or a `StartBuild` override may set `environment.privilegedMode`, but `
 CodePipeline CodeBuild action) refuses such a build with `InvalidInputException` unless the Floci
 operator sets `FLOCI_SERVICES_CODEBUILD_ALLOW_PRIVILEGED_CONTAINERS=true`. A privileged container
 can take over the Docker host, so enable this only when everyone who can start builds is trusted,
-for example to run Docker inside a build.
+for example to run Docker inside a build. `privilegedModeOverride` replaces the project's setting
+for one build, as on AWS, so `privilegedModeOverride: false` runs a privileged project's build
+unprivileged without the switch. The setting is fixed when the build starts: a later
+`UpdateProject` does not change it.
 
 ## CLI Examples
 

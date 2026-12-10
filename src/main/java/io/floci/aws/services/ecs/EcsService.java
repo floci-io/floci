@@ -1724,6 +1724,9 @@ public class EcsService implements ContainerTeardown, ResourceProvider, Resettab
             throw new AwsException("ClientException",
                     "Task definition " + taskDef.getTaskDefinitionArn() + " has no container definitions.", 400);
         }
+        if (dockerMode) {
+            containerManager.refusePrivilegedUnlessAllowed(taskDef);
+        }
         int count = Math.max(1, request.getCount());
         NetworkConfiguration networkConfiguration = request.getNetworkConfiguration();
         validateLaunchNetworking(taskDef, networkConfiguration);

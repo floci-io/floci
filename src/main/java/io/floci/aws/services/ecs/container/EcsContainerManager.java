@@ -105,6 +105,8 @@ public class EcsContainerManager implements DnsClientVpcSource {
     private static final Logger LOG = Logger.getLogger(EcsContainerManager.class);
 
     private static final String ATTACHMENT_DELETED = "DELETED";
+    private static final String PRIVILEGED_SWITCH = " floci.services.ecs.allow-privileged-containers"
+            + " (FLOCI_SERVICES_ECS_ALLOW_PRIVILEGED_CONTAINERS) to be enabled.";
     /** The label naming the Floci process that created a container, set by {@link #ownerLabels()}. */
     public static final String RUN_LABEL = ContainerStorageHelper.ECS_RUN_LABEL;
 
@@ -260,27 +262,34 @@ public class EcsContainerManager implements DnsClientVpcSource {
         return startTask(task, taskDef, containerOverrides, region, firelensBackoffMillis, null);
     }
 
+    /**
+     * Refuses a task definition whose containers run privileged or add a capability beyond the
+     * unprivileged set, unless the operator has set {@code floci.services.ecs.allow-privileged-containers}.
+     * RunTask and StartTask call it before any task exists, so the caller gets the error; the launch
+     * calls it again before it starts a container.
+     */
+    public void refusePrivilegedUnlessAllowed(TaskDefinition taskDef) {
+        if (config.services().ecs().allowPrivilegedContainers() || taskDef.getContainerDefinitions() == null) {
+            return;
+        }
+        for (ContainerDefinition def : taskDef.getContainerDefinitions()) {
+            if (Boolean.TRUE.equals(def.getPrivileged())) {
+                throw new AwsException("ClientException", "Privileged containers require" + PRIVILEGED_SWITCH, 400);
+            }
+        }
+        for (ContainerDefinition def : taskDef.getContainerDefinitions()) {
+            List<String> capabilities = EcsLinuxParameters.privilegedCapabilities(def);
+            if (!capabilities.isEmpty()) {
+                throw new AwsException("ClientException", "Adding the Linux capabilities " + capabilities
+                        + " to container " + def.getName() + " requires" + PRIVILEGED_SWITCH, 400);
+            }
+        }
+    }
+
     private EcsTaskHandle startTask(EcsTask task, TaskDefinition taskDef,
                                    List<ContainerOverride> containerOverrides, String region, long firelensBackoffMillis,
                                    ClientVpc hostVpc) {
-        if (!config.services().ecs().allowPrivilegedContainers()
-                && taskDef.getContainerDefinitions().stream()
-                        .anyMatch(def -> Boolean.TRUE.equals(def.getPrivileged()))) {
-            throw new AwsException("ClientException",
-                    "Privileged containers require floci.services.ecs.allow-privileged-containers"
-                            + " (FLOCI_SERVICES_ECS_ALLOW_PRIVILEGED_CONTAINERS) to be enabled.", 400);
-        }
-        if (!config.services().ecs().allowPrivilegedContainers()) {
-            for (ContainerDefinition def : taskDef.getContainerDefinitions()) {
-                List<String> capabilities = EcsLinuxParameters.privilegedCapabilities(def);
-                if (!capabilities.isEmpty()) {
-                    throw new AwsException("ClientException",
-                            "Adding the Linux capabilities " + capabilities + " to container " + def.getName()
-                                    + " requires floci.services.ecs.allow-privileged-containers"
-                                    + " (FLOCI_SERVICES_ECS_ALLOW_PRIVILEGED_CONTAINERS) to be enabled.", 400);
-                }
-            }
-        }
+        refusePrivilegedUnlessAllowed(taskDef);
         String taskId = extractTaskId(task.getTaskArn());
 
         Map<String, String> containerIds = new LinkedHashMap<>();
