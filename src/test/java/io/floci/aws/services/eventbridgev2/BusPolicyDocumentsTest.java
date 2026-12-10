@@ -5,6 +5,7 @@ import io.floci.aws.core.common.JacksonConfig;
 import org.junit.jupiter.api.Test;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.util.List;
 
@@ -82,8 +83,10 @@ class BusPolicyDocumentsTest {
 
     @Test
     void textIsWrittenRawAndFloatsKeepTheirDigits() {
-        String input = statementOf("\"Condition\":{\"StringEquals\":{\"aws:PrincipalTag/x\":\"café ü\","
-                + "\"aws:PrincipalTag/y\":\"a\\/b\"},\"NumericLessThan\":{\"aws:MultiFactorAuthAge\":1.50}}");
+        String input = "{\"Version\":\"2012-10-17\",\"Statement\":[{\"Effect\":\"Allow\",\"Principal\":\"*\","
+                + "\"Action\":\"events:PutEvents\",\"Resource\":\"*\",\"Condition\":{\"StringEquals\":"
+                + "{\"aws:PrincipalTag/x\":\"café ü\",\"aws:PrincipalTag/y\":\"a\\/b\"},\"NumericLessThan\":"
+                + "{\"aws:MultiFactorAuthAge\":1.50}}}]}";
 
         String kept = keep(input);
 
@@ -95,21 +98,23 @@ class BusPolicyDocumentsTest {
     @Test
     void actionsAndResourcesKeepOrderAndDuplicatesAndCase() {
         JsonNode statement = statement(keep(statementOf("\"Action\":[\"events:PutEvents\",\"events:PutEvents\"],"
-                + "\"Resource\":[\"" + BUS + "\",\"*\"],\"NotResource\":[\"x\"],\"NotAction\":\"Events:putevents\"")));
+                + "\"Resource\":[\"" + BUS + "\",\"*\"]")));
+        JsonNode negated = statement(keep(statementWithout(List.of("Action", "Resource"),
+                "\"NotResource\":[\"x\"],\"NotAction\":\"Events:putevents\"")));
 
         assertEquals("[\"events:PutEvents\",\"events:PutEvents\"]", statement.get("Action").toString());
         assertEquals("[\"" + BUS + "\",\"*\"]", statement.get("Resource").toString());
-        assertEquals("x", statement.get("NotResource").stringValue());
-        assertEquals("Events:putevents", statement.get("NotAction").stringValue());
+        assertEquals("x", negated.get("NotResource").stringValue());
+        assertEquals("Events:putevents", negated.get("NotAction").stringValue());
     }
 
     @Test
     void effectIsNormalizedAndMissingVersionBecomesTheOldOne() {
         String kept = keep("{\"Statement\":{\"Effect\":\"allow\",\"Principal\":\"*\",\"Action\":\"events:*\","
-                + "\"Condition\":{\"Bool\":{\"a\":\"b\"}}}}");
+                + "\"Resource\":\"*\",\"Condition\":{\"Bool\":{\"a\":\"b\"}}}}");
 
         assertEquals("{\"Version\":\"2008-10-17\",\"Statement\":[{\"Effect\":\"Allow\",\"Principal\":\"*\","
-                + "\"Action\":\"events:*\",\"Condition\":{\"Bool\":{\"a\":\"b\"}}}]}", kept);
+                + "\"Action\":\"events:*\",\"Resource\":\"*\",\"Condition\":{\"Bool\":{\"a\":\"b\"}}}]}", kept);
         assertEquals("{\"AWS\":\"*\"}", statement(keep(statementOf("\"Principal\":{\"AWS\":\"*\"}")))
                 .get("Principal").toString());
     }
@@ -150,10 +155,52 @@ class BusPolicyDocumentsTest {
                 statementOf("\"Condition\":{\"Bool\":\"x\"}"),
                 statementOf("\"Condition\":{\"Bool\":{\"a\":null}}"),
                 statementOf("\"Condition\":{\"Bool\":{\"a\":{}}}"),
-                statementOf("\"Condition\":{\"Bool\":{\"a\":[]}}"));
+                statementOf("\"Condition\":{\"Bool\":{\"a\":[]}}"),
+                statementOf("\"NotPrincipal\":{\"AWS\":\"*\"}"),
+                statementOf("\"NotAction\":\"events:DescribeEventBus\""),
+                statementOf("\"NotResource\":\"*\""),
+                statementWithout(List.of("Effect"), ""),
+                statementWithout(List.of("Principal"), ""),
+                statementWithout(List.of("Action", "Effect"), ""),
+                statementOf("\"Condition\":{\"StringEqualz\":{\"a\":\"b\"}}"),
+                statementOf("\"Condition\":{\"stringequals\":{\"a\":\"b\"}}"),
+                statementOf("\"Condition\":{\"ForAllValues:Foo\":{\"a\":\"b\"}}"),
+                "{\"Version\":\"2012-10-17\",\"Statement\":[" + statementNode(List.of("Resource"), "") + ","
+                        + statementNode(List.of(), "\"Condition\":{\"Foo\":{\"a\":\"b\"}}") + "]}");
 
         for (String document : documents) {
             assertEquals(INVALID, refusal(document), document);
+        }
+    }
+
+    @Test
+    void aStatementMissingActionOrResourceIsRefusedOnlyAfterEveryStatementIsRead() {
+        assertEquals("Missing required field Action", refusal(statementWithout(List.of("Action", "Resource"), "")));
+        assertEquals("Missing required field Resource", refusal(statementWithout(List.of("Resource"), "")));
+        assertEquals("Missing required field Action", refusal("{\"Version\":\"2012-10-17\",\"Statement\":["
+                + statementNode(List.of(), "") + "," + statementNode(List.of("Action"), "") + "]}"));
+        assertEquals("Missing required field Action", refusal(statementWithout(List.of("Principal", "Action"),
+                "\"NotPrincipal\":{\"AWS\":\"*\"}")));
+    }
+
+    @Test
+    void allowWithNotPrincipalIsRefusedAndDenyIsKept() {
+        assertEquals("Allow with NotPrincipal is not allowed.", refusal(statementWithout(List.of("Principal"),
+                "\"NotPrincipal\":{\"AWS\":\"arn:aws:iam::" + ACCT + ":root\"}")));
+
+        JsonNode kept = statement(keep(statementWithout(List.of("Principal"), "\"Effect\":\"Deny\","
+                + "\"NotPrincipal\":{\"AWS\":\"arn:aws:iam::" + ACCT + ":root\"}")));
+
+        assertEquals("Deny", kept.get("Effect").stringValue());
+        assertEquals("arn:aws:iam::" + ACCT + ":root", kept.get("NotPrincipal").get("AWS").stringValue());
+    }
+
+    @Test
+    void theOperatorsOfTheIamPolicyLanguageAreKept() {
+        for (String operator : List.of("ForAnyValue:StringEquals", "StringEqualsIfExists", "Null")) {
+            JsonNode condition = statement(keep(statementOf("\"Condition\":{\"" + operator + "\":{\"a\":\"b\"}}")))
+                    .get("Condition");
+            assertEquals(List.of(operator), List.copyOf(condition.propertyNames()));
         }
     }
 
@@ -165,7 +212,19 @@ class BusPolicyDocumentsTest {
     }
 
     private static String statementOf(String members) {
-        return "{\"Version\":\"2012-10-17\",\"Statement\":[{" + members + "}]}";
+        return statementWithout(List.of(), members);
+    }
+
+    private static String statementWithout(List<String> removed, String members) {
+        return "{\"Version\":\"2012-10-17\",\"Statement\":[" + statementNode(removed, members) + "]}";
+    }
+
+    private static ObjectNode statementNode(List<String> removed, String members) {
+        ObjectNode statement = (ObjectNode) MAPPER.readTree("{\"Effect\":\"Allow\",\"Principal\":{\"AWS\":"
+                + "\"arn:aws:iam::" + ACCT + ":root\"},\"Action\":\"events:PutEvents\",\"Resource\":\"" + BUS + "\"}");
+        removed.forEach(statement::remove);
+        statement.setAll((ObjectNode) MAPPER.readTree("{" + members + "}"));
+        return statement;
     }
 
     private static JsonNode statement(String kept) {

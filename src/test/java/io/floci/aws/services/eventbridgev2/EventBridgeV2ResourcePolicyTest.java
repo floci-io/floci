@@ -175,6 +175,28 @@ class EventBridgeV2ResourcePolicyTest {
     }
 
     @Test
+    void noPolicyMakesAPutCreateOnly() {
+        String revision = service.putResourcePolicy(put(busArn, "", "NO_POLICY"), REGION).revisionId();
+
+        assertConflict(() -> service.putResourcePolicy(put(busArn, "", "NO_POLICY"), REGION));
+        assertConflict(() -> service.putResourcePolicy(put(busArn, "", "no_policy"), REGION));
+        assertEquals(revision, service.getResourcePolicy(request(busArn, ""), REGION).revisionId());
+    }
+
+    @Test
+    void noPolicyIsRefusedOnADeleteBeforeTheBusIsFound() {
+        String message = "ExpectedRevisionId NO_POLICY is not valid on a request that removes the resource policy. "
+                + "Omit ExpectedRevisionId, or supply the policy's current revision ID.";
+
+        assertInvalid(message, () -> service.deleteResourcePolicy(deleteWith(busArn, "NO_POLICY"), REGION));
+        assertInvalid(message, () -> service.deleteResourcePolicy(
+                deleteWith(busArn.replace("orders", "none"), "NO_POLICY"), REGION));
+        service.putResourcePolicy(put(busArn, "", ""), REGION);
+        assertInvalid(message, () -> service.deleteResourcePolicy(deleteWith(busArn, "NO_POLICY"), REGION));
+        assertTrue(service.resourcePolicy(busArn).isPresent());
+    }
+
+    @Test
     void anInvalidDocumentIsRefusedBeforeTheRevisionCheck() {
         JsonNode request = json("{\"ResourceArn\":\"" + busArn + "\",\"PolicyDocument\":\"{}\","
                 + "\"ExpectedRevisionId\":\"r\"}");

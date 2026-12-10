@@ -76,12 +76,14 @@ Any other policy name fails with `InvalidInputException`.
 A put keeps the document in the form AWS writes. It is compact, with `Version` first, then `Id`, then `Statement`.
 `Statement` is always a list. `Effect` is `Allow` or `Deny`. A one-value list of actions, resources or principals
 becomes a string. Principal values are sorted and de-duplicated, and an account ID under `AWS` becomes its root ARN.
-Condition values are written as text. A document with an unknown key or an invalid value fails with
-`InvalidInputException`, and so does `{}`. Floci does not yet refuse a policy that grants public access, a statement
-on another service's actions or another resource, a statement without `Resource`, or a principal that does not exist.
+Condition values are written as text. A document with an unknown key, an unknown condition operator or an
+invalid value fails with `InvalidInputException`, and so do `{}`, a statement without `Action` or `Resource`, and
+`Allow` with `NotPrincipal`. Floci does not yet refuse a policy that grants public access, a statement on another
+service's actions or another resource, or a principal that does not exist.
 
 Every put makes a new revision ID. `ExpectedRevisionId` that does not match the stored revision fails with
-`ConflictException`. Deleting the bus deletes its policy.
+`ConflictException`. `NO_POLICY` makes a put create-only, and a delete refuses it. Deleting the bus deletes its policy.
+Publishing to a bus of another account is not supported yet.
 
 Under IAM enforcement, the policy of a bus is evaluated with the identity policies on `events` requests that name
 the bus.

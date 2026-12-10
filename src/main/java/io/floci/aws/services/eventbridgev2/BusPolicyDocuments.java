@@ -2,6 +2,7 @@ package io.floci.aws.services.eventbridgev2;
 
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.services.iam.IamPolicyEvaluator;
 import tools.jackson.core.JacksonException;
 import tools.jackson.core.StreamReadFeature;
 import tools.jackson.databind.DeserializationFeature;
@@ -26,11 +27,14 @@ final class BusPolicyDocuments {
     private static final String EMPTY = "PolicyDocument must not be the empty policy \"{}\". "
             + "Use DeleteResourcePolicy to remove the resource policy.";
     private static final String INVALID = "The resource policy is invalid";
+    private static final String ALLOW_WITH_NOT_PRINCIPAL = "Allow with NotPrincipal is not allowed.";
     private static final Set<String> TOP_LEVEL = Set.of("Version", "Id", "Statement");
     private static final Set<String> STATEMENT_KEYS = Set.of("Sid", "Effect", "Principal", "NotPrincipal", "Action",
             "NotAction", "Resource", "NotResource", "Condition");
     private static final List<String> STATEMENT_ORDER = List.of("Sid", "Effect", "Principal", "NotPrincipal", "Action",
             "NotAction", "Resource", "NotResource", "Condition");
+    private static final Map<String, String> NEGATED = Map.of("Principal", "NotPrincipal", "Action", "NotAction",
+            "Resource", "NotResource");
     private static final Set<String> VERSIONS = Set.of("2012-10-17", "2008-10-17");
     private static final String DEFAULT_VERSION = "2008-10-17";
     private static final Pattern ACCOUNT_ID = Pattern.compile("\\d{12}");
@@ -74,6 +78,9 @@ final class BusPolicyDocuments {
         } else {
             throw invalid();
         }
+        for (JsonNode statement : keptStatements) {
+            requireFields(statement);
+        }
         try {
             return mapper.writeValueAsString(kept);
         } catch (JacksonException e) {
@@ -103,6 +110,14 @@ final class BusPolicyDocuments {
                 throw invalid();
             }
         }
+        for (Map.Entry<String, String> pair : NEGATED.entrySet()) {
+            if (statement.has(pair.getKey()) && statement.has(pair.getValue())) {
+                throw invalid();
+            }
+        }
+        if (!statement.has("Effect") || !statement.has("Principal") && !statement.has("NotPrincipal")) {
+            throw invalid();
+        }
         ObjectNode kept = mapper.createObjectNode();
         for (String key : STATEMENT_ORDER) {
             JsonNode value = statement.get(key);
@@ -123,6 +138,18 @@ final class BusPolicyDocuments {
             }
         }
         return kept;
+    }
+
+    private static void requireFields(JsonNode statement) {
+        if (!statement.has("Action") && !statement.has("NotAction")) {
+            throw EventBridgeV2Service.invalidInput("Missing required field Action");
+        }
+        if (!statement.has("Resource") && !statement.has("NotResource")) {
+            throw EventBridgeV2Service.invalidInput("Missing required field Resource");
+        }
+        if ("Allow".equals(statement.path("Effect").stringValue(null)) && statement.has("NotPrincipal")) {
+            throw EventBridgeV2Service.invalidInput(ALLOW_WITH_NOT_PRINCIPAL);
+        }
     }
 
     private static String effect(JsonNode value) {
@@ -203,7 +230,7 @@ final class BusPolicyDocuments {
         }
         Map<String, JsonNode> operators = new HashMap<>();
         for (Map.Entry<String, JsonNode> operator : value.properties()) {
-            if (!operator.getValue().isObject()) {
+            if (!IamPolicyEvaluator.isKnownConditionOperator(operator.getKey()) || !operator.getValue().isObject()) {
                 throw invalid();
             }
             ObjectNode keys = mapper.createObjectNode();

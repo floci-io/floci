@@ -94,6 +94,7 @@ public class EventBridgeV2Service implements Resettable {
             "BatchConfiguration", "Transformer", "RetryPolicy", "OnFailureConfiguration", "LogConfiguration");
     private static final String DEFAULT_POLICY = "default";
     private static final String AWS_RAM_POLICY = "AWS_RAM";
+    private static final String NO_POLICY = "NO_POLICY";
     private static final String POLICY_CONFLICT = "The resource policy revision does not match ExpectedRevisionId, "
             + "or the event bus was recreated since that revision was read. Re-read the policy and re-evaluate "
             + "before retrying. A recent policy change can take up to a minute to be reflected on all endpoints, "
@@ -305,11 +306,15 @@ public class EventBridgeV2Service implements Resettable {
         EventBusV2 bus = requirePolicyBus(request, region);
         String kept = BusPolicyDocuments.keep(MAPPER, text(request, "PolicyDocument"),
                 AwsArnUtils.parse(bus.getArn()).partition());
-        requireExpectedRevision(request, bus);
-        bus.setPolicyDocument(kept);
-        bus.setPolicyRevisionId(UUID.randomUUID().toString());
-        buses.put(storageKey(region, bus.getName()), bus);
-        return new BusPolicy(bus.getArn(), DEFAULT_POLICY, kept, bus.getPolicyRevisionId());
+        String expected = text(request, "ExpectedRevisionId");
+        if (NO_POLICY.equals(expected) ? bus.getPolicyDocument() != null : !matchesRevision(expected, bus)) {
+            throw policyConflict();
+        }
+        EventBusV2 changed = copyOf(bus);
+        changed.setPolicyDocument(kept);
+        changed.setPolicyRevisionId(UUID.randomUUID().toString());
+        buses.put(storageKey(region, bus.getName()), changed);
+        return new BusPolicy(bus.getArn(), DEFAULT_POLICY, kept, changed.getPolicyRevisionId());
     }
 
     public BusPolicy getResourcePolicy(JsonNode request, String region) {
@@ -338,20 +343,26 @@ public class EventBridgeV2Service implements Resettable {
         EventBridgeV2RequestShapes.check("DeleteResourcePolicy", request);
         String policyName = policyName(request);
         requireModifiablePolicy(policyName);
-        if (text(request, "ExpectedRevisionId") == null
-                && findEventBus(text(request, "ResourceArn"), region).isEmpty()) {
+        String expected = text(request, "ExpectedRevisionId");
+        if (NO_POLICY.equals(expected)) {
+            throw invalidInput("ExpectedRevisionId NO_POLICY is not valid on a request that removes the resource "
+                    + "policy. Omit ExpectedRevisionId, or supply the policy's current revision ID.");
+        }
+        if (expected == null && findEventBus(text(request, "ResourceArn"), region).isEmpty()) {
             return null;
         }
         EventBusV2 bus = requirePolicyBus(request, region);
-        requireExpectedRevision(request, bus);
+        if (!matchesRevision(expected, bus)) {
+            throw policyConflict();
+        }
         if (bus.getPolicyDocument() == null) {
             return null;
         }
-        String removed = bus.getPolicyRevisionId();
-        bus.setPolicyDocument(null);
-        bus.setPolicyRevisionId(null);
-        buses.put(storageKey(region, bus.getName()), bus);
-        return removed;
+        EventBusV2 changed = copyOf(bus);
+        changed.setPolicyDocument(null);
+        changed.setPolicyRevisionId(null);
+        buses.put(storageKey(region, bus.getName()), changed);
+        return bus.getPolicyRevisionId();
     }
 
     /** The policy document of the bus the exact ARN names, in the account and Region it names. */
@@ -388,11 +399,12 @@ public class EventBridgeV2Service implements Resettable {
                 busName(arn) == null ? arn : busName(arn)));
     }
 
-    private static void requireExpectedRevision(JsonNode request, EventBusV2 bus) {
-        String expected = text(request, "ExpectedRevisionId");
-        if (expected != null && (bus.getPolicyDocument() == null || !expected.equals(bus.getPolicyRevisionId()))) {
-            throw new AwsException("ConflictException", POLICY_CONFLICT, 409);
-        }
+    private static boolean matchesRevision(String expected, EventBusV2 bus) {
+        return expected == null || bus.getPolicyDocument() != null && expected.equals(bus.getPolicyRevisionId());
+    }
+
+    private static AwsException policyConflict() {
+        return new AwsException("ConflictException", POLICY_CONFLICT, 409);
     }
 
     // ──────────────────────────── Subscribers ────────────────────────────
