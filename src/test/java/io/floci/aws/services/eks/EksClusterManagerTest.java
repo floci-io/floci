@@ -4005,12 +4005,15 @@ class EksClusterManagerTest {
         void autoModeWorkerImageOnlyReturnsArchitecturesWithARegisteringKubelet() {
             Cluster cluster = autoModeCluster(true);
             EksClusterManager mixed = autoModeManager("src/test/resources/eks/auto-mode-x86-kubelet-catalog.yaml");
+            Ec2ImageCatalog catalog = mixed.imageCatalog();
 
             assertEquals(Optional.of("ami-eks-worker-x86-64"),
-                    mixed.autoModeWorkerImage(cluster, "amd64").map(image -> image.imageId));
-            assertTrue(mixed.autoModeWorkerImage(cluster, "arm64").isEmpty());
-            assertTrue(mixed.autoModeWorkerImage(cluster, "unknown").isEmpty());
-            assertTrue(autoModeManager(null).autoModeWorkerImage(cluster, "amd64").isEmpty());
+                    EksClusterManager.autoModeWorkerImage(catalog, cluster.getVersion(), "amd64")
+                            .map(image -> image.imageId));
+            assertTrue(EksClusterManager.autoModeWorkerImage(catalog, cluster.getVersion(), "arm64").isEmpty());
+            assertTrue(EksClusterManager.autoModeWorkerImage(catalog, cluster.getVersion(), "unknown").isEmpty());
+            assertTrue(EksClusterManager.autoModeWorkerImage(autoModeManager(null).imageCatalog(),
+                    cluster.getVersion(), "amd64").isEmpty());
         }
 
         /**

@@ -102,11 +102,6 @@ class EksAutoModeComputeTest {
                     .orElseThrow().kubeletRegistersNode = true;
         }
         when(clusterManager.imageCatalog()).thenReturn(imageCatalog);
-        when(clusterManager.autoModeWorkerImage(any(Cluster.class), anyString())).thenAnswer(inv -> {
-            Cluster cluster = inv.getArgument(0);
-            String architecture = inv.getArgument(1);
-            return EksClusterManager.autoModeWorkerImage(imageCatalog, cluster.getVersion(), architecture);
-        });
         when(clusterManager.autoModeWorkerImages(any(Cluster.class))).thenAnswer(inv -> {
             Cluster cluster = inv.getArgument(0);
             return EksClusterManager.autoModeWorkerImages(imageCatalog, cluster.getVersion());
@@ -131,14 +126,6 @@ class EksAutoModeComputeTest {
         Reservation reservation = new Reservation();
         reservation.setInstances(List.of(launched));
         when(runInstancesWithAnyArguments(ec2, null)).thenReturn(reservation);
-    }
-
-    /** The compute fixture must not invent an image for an architecture the manager does not support. */
-    @Test
-    void workerImageStubRejectsUnknownArchitecture() {
-        Cluster cluster = cluster("prod");
-        assertTrue(clusterManager.autoModeWorkerImage(cluster, "unknown").isEmpty());
-        assertFalse(clusterManager.autoModeWorkerImages(cluster).containsKey("unknown"));
     }
 
     /**

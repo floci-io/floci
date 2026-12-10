@@ -4646,11 +4646,6 @@ public class EksClusterManager
     }
 
     /** The recommended Auto Mode image for {@code architecture}, only when it can register its own worker node. */
-    Optional<CatalogImage> autoModeWorkerImage(Cluster cluster, String architecture) {
-        return autoModeWorkerImage(imageCatalog, cluster.getVersion(), architecture);
-    }
-
-    /** Keep the catalog lookup shared with Auto Mode's compute test fixture. */
     static Optional<CatalogImage> autoModeWorkerImage(Ec2ImageCatalog catalog, String kubernetesVersion,
                                                       String architecture) {
         return Optional.ofNullable(AUTO_MODE_AMI_TYPES.get(architecture))
