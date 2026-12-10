@@ -150,14 +150,7 @@ class CodeBuildServiceTest {
     void retryBuildRetainsOriginalBuildspecOverride() {
         CodeBuildRunner runner = mock(CodeBuildRunner.class);
         CodeBuildService service = new CodeBuildService(runner, mock(EmulatorConfig.class, RETURNS_DEEP_STUBS), null);
-        ProjectSource source = new ProjectSource();
-        source.setType("NO_SOURCE");
-        ProjectArtifacts artifacts = new ProjectArtifacts();
-        artifacts.setType("NO_ARTIFACTS");
-
-        service.createProject(REGION, ACCOUNT, "retry-project", null, source, null, null,
-                artifacts, null, new ProjectEnvironment(), "arn:aws:iam::000000000000:role/codebuild",
-                null, null, null, null, null, null, null);
+        createProject(service, "retry-project", new ProjectEnvironment());
 
         String buildspec = "version: 0.2\nphases:\n  build:\n    commands:\n      - echo retry\n";
         Build original = service.startBuild(REGION, ACCOUNT, "retry-project", buildspec,
