@@ -68,7 +68,7 @@ public class FederatedPostgresMaterializer {
     private final ExternalMetadataWriter metadataWriter;
     private final long maxRows;
     private final ConcurrentHashMap<String, String> schemaSignatures = new ConcurrentHashMap<>();
-    private final ConcurrentHashMap<BackendSql, Map<String, String>> pendingSignatures = new ConcurrentHashMap<>();
+    private final ConcurrentHashMap<Object, Map<String, String>> pendingSignatures = new ConcurrentHashMap<>();
     private final ConcurrentHashMap<Object, Set<String>> transactionLoadedTables = new ConcurrentHashMap<>();
     private final ConcurrentHashMap<String, ReentrantLock> locks = new ConcurrentHashMap<>();
 
@@ -165,14 +165,14 @@ public class FederatedPostgresMaterializer {
                                    Connection connection, List<String> orderedTables, Map<String, TableSpec> catalog,
                                    Object txKey) throws SQLException {
         List<ReentrantLock> acquired = new ArrayList<>(orderedTables.size());
-        for (String tableName : orderedTables) {
-            String key = tableKey(session.clusterKey(), session.databaseName(), binding.schemaName(), tableName);
-            ReentrantLock lock = locks.computeIfAbsent(key, ignored -> new ReentrantLock());
-            acquireLock(lock, session.inTransaction(), binding.schemaName() + "." + tableName);
-            acquired.add(lock);
-        }
         List<String> createdStagings = new ArrayList<>(orderedTables.size());
         try {
+            for (String tableName : orderedTables) {
+                String key = tableKey(session.clusterKey(), session.databaseName(), binding.schemaName(), tableName);
+                ReentrantLock lock = locks.computeIfAbsent(key, ignored -> new ReentrantLock());
+                acquireLock(lock, binding.schemaName() + "." + tableName);
+                acquired.add(lock);
+            }
             List<StagedTable> staged = new ArrayList<>(orderedTables.size());
             for (String tableName : orderedTables) {
                 TableSpec spec = catalog.get(tableName);
@@ -204,7 +204,7 @@ public class FederatedPostgresMaterializer {
                 if (publishImmediately) {
                     schemaSignatures.put(entry.key(), entry.definitions());
                 } else {
-                    pendingSignatures.computeIfAbsent(backend, ignored -> new ConcurrentHashMap<>())
+                    pendingSignatures.computeIfAbsent(txKey, ignored -> new ConcurrentHashMap<>())
                             .put(entry.key(), entry.definitions());
                 }
                 if (session.inTransaction()) {
@@ -262,7 +262,7 @@ public class FederatedPostgresMaterializer {
     }
 
     private String currentSignature(BackendSql backend, String key) {
-        Map<String, String> pending = pendingSignatures.get(backend);
+        Map<String, String> pending = pendingSignatures.get(transactionKey(backend));
         if (pending != null) {
             String staged = pending.get(key);
             if (staged != null) {
@@ -298,13 +298,15 @@ public class FederatedPostgresMaterializer {
     }
 
     public void finishCycle(BackendSql backend) {
-        pendingSignatures.remove(backend);
-        transactionLoadedTables.remove(transactionKey(backend));
+        Object txKey = transactionKey(backend);
+        pendingSignatures.remove(txKey);
+        transactionLoadedTables.remove(txKey);
     }
 
     public void finishCycle(BackendSql backend, boolean committed) {
-        transactionLoadedTables.remove(transactionKey(backend));
-        Map<String, String> completed = pendingSignatures.remove(backend);
+        Object txKey = transactionKey(backend);
+        transactionLoadedTables.remove(txKey);
+        Map<String, String> completed = pendingSignatures.remove(txKey);
         if (!committed || completed == null) {
             return;
         }
@@ -421,15 +423,11 @@ public class FederatedPostgresMaterializer {
         return result;
     }
 
-    private static void acquireLock(ReentrantLock lock, boolean inTransaction, String label) {
+    private static void acquireLock(ReentrantLock lock, String label) {
         try {
-            if (inTransaction) {
-                if (!lock.tryLock(LOCK_TIMEOUT_SECONDS, TimeUnit.SECONDS)) {
-                    throw new SpectrumReadException("58030",
-                            "Timed out waiting to load federated table \"" + label + "\"");
-                }
-            } else {
-                lock.lockInterruptibly();
+            if (!lock.tryLock(LOCK_TIMEOUT_SECONDS, TimeUnit.SECONDS)) {
+                throw new SpectrumReadException("58030",
+                        "Timed out waiting to load federated table \"" + label + "\"");
             }
         } catch (InterruptedException exception) {
             Thread.currentThread().interrupt();

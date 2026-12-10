@@ -473,4 +473,82 @@ class PostgresBackendSessionTest {
             executor.shutdownNow();
         }
     }
+
+    @Test
+    void copyInAbortsWithCopyFailOnUncheckedStreamExceptionAndKeepsSessionUsable() throws Exception {
+        try (ServerSocket listener = new ServerSocket(0, 50, InetAddress.getLoopbackAddress());
+             Socket backend = new Socket("localhost", listener.getLocalPort())) {
+            ExecutorService executor = Executors.newSingleThreadExecutor();
+            Future<String> trace = executor.submit(() -> {
+                try (Socket socket = listener.accept()) {
+                    InputStream in = socket.getInputStream();
+                    OutputStream out = socket.getOutputStream();
+                    Frame query = readFrame(in);
+                    assertEquals('Q', query.type());
+                    send(out, 'G', new byte[]{0, 0, 1, 0, 0});
+                    Frame copyFail = readFrame(in);
+                    send(out, 'E', new byte[]{'C', '5', '7', '0', '1', '4', 0, 'M', 'a', 'b', 'o', 'r', 't', 0, 0});
+                    send(out, 'Z', new byte[]{'I'});
+                    Frame cleanup = readFrame(in);
+                    send(out, 'C', "DROP TABLE\0".getBytes(StandardCharsets.UTF_8));
+                    send(out, 'Z', new byte[]{'I'});
+                    return "" + copyFail.type() + cleanup.type();
+                }
+            });
+            PostgresBackendSession session = new PostgresBackendSession(backend);
+            InputStream failing = new InputStream() {
+                @Override
+                public int read() {
+                    throw new SpectrumReadException("58030", "Row limit exceeded");
+                }
+            };
+            SpectrumReadException thrown = assertThrows(SpectrumReadException.class,
+                    () -> session.copyIn("COPY t FROM STDIN", failing));
+            assertEquals("58030", thrown.sqlState());
+            session.execute("DROP TABLE IF EXISTS t");
+            assertEquals("fQ", trace.get());
+            executor.shutdownNow();
+        }
+    }
+
+    @Test
+    void extendedCopyInAbortsWithCopyFailOnUncheckedStreamException() throws Exception {
+        try (ServerSocket listener = new ServerSocket(0, 50, InetAddress.getLoopbackAddress());
+             Socket backend = new Socket("localhost", listener.getLocalPort())) {
+            ExecutorService executor = Executors.newSingleThreadExecutor();
+            Future<String> trace = executor.submit(() -> {
+                try (Socket socket = listener.accept()) {
+                    InputStream in = socket.getInputStream();
+                    OutputStream out = socket.getOutputStream();
+                    StringBuilder types = new StringBuilder();
+                    Frame frame;
+                    do {
+                        frame = readFrame(in);
+                        types.append(frame.type());
+                    } while (frame.type() != 'H');
+                    send(out, '1', new byte[0]);
+                    send(out, '2', new byte[0]);
+                    send(out, 'G', new byte[]{0, 0, 1, 0, 0});
+                    Frame copyFail = readFrame(in);
+                    send(out, 'E', new byte[]{'C', '5', '7', '0', '1', '4', 0, 'M', 'a', 'b', 'o', 'r', 't', 0, 0});
+                    return types.toString() + copyFail.type();
+                }
+            });
+            PostgresExtendedBackendSession session = new PostgresExtendedBackendSession(backend);
+            InputStream failing = new InputStream() {
+                @Override
+                public int read() {
+                    throw new SpectrumReadException("58030", "Row limit exceeded");
+                }
+            };
+            SpectrumReadException thrown = assertThrows(SpectrumReadException.class,
+                    () -> session.copyIn("COPY t FROM STDIN", failing));
+            assertEquals("58030", thrown.sqlState());
+            SpectrumReadException after = assertThrows(SpectrumReadException.class,
+                    () -> session.execute("DROP TABLE IF EXISTS t"));
+            assertEquals("25P02", after.sqlState());
+            assertEquals("PBEHf", trace.get());
+            executor.shutdownNow();
+        }
+    }
 }

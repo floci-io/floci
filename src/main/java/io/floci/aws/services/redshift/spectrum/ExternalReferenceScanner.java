@@ -272,7 +272,7 @@ public final class ExternalReferenceScanner {
                 inCopyStatement = true;
             }
             boolean expressionFrom = "from".equals(keyword)
-                    && (inCopyStatement || "distinct".equals(previousKeyword)
+                    && ((inCopyStatement && outerContexts.isEmpty()) || "distinct".equals(previousKeyword)
                     || !expressionFromParens.isEmpty() && expressionFromParens.peek());
             if (expressionFrom) {
                 previousKeyword = keyword;
@@ -327,6 +327,33 @@ public final class ExternalReferenceScanner {
             }
         }
         return false;
+    }
+
+    /**
+     * True when {@code sql} is a single statement (allowing a trailing semicolon) without transaction-control
+     * commands, so the proxy can safely wrap it in an implicit transaction block.
+     */
+    public static boolean isSingleNonTransactionStatement(String sql) {
+        if (sql == null || sql.isBlank()) {
+            return false;
+        }
+        List<Token> tokens = tokenize(sql);
+        if (tokens.isEmpty()) {
+            return false;
+        }
+        for (int i = 0; i < tokens.size(); i++) {
+            Token token = tokens.get(i);
+            if (!token.isChain() && token.symbol() == ';' && i < tokens.size() - 1) {
+                return false;
+            }
+            String keyword = token.keyword();
+            if ("begin".equals(keyword) || "commit".equals(keyword) || "rollback".equals(keyword)
+                    || "savepoint".equals(keyword) || "release".equals(keyword)
+                    || ("start".equals(keyword) && keywordAt(tokens, i + 1, "transaction"))) {
+                return false;
+            }
+        }
+        return true;
     }
 
     private static boolean isStatementStart(List<Token> tokens, int index) {

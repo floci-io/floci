@@ -479,4 +479,30 @@ class SpectrumFederatedSchemaPreparationTest {
         preparation.finishCycle(backend, true);
         verify(federatedMaterializer).finishCycle(backend, true);
     }
+
+    @Test
+    void rejectsNestedCopyExportWhenSearchPathResolvesToFederatedSchema() {
+        preparation.prepare(CREATE, SESSION, backend);
+        when(backend.queryString(argThat(sql -> sql != null && sql.contains("ARRAY[E'orders']"))))
+                .thenReturn(Optional.of("apg"));
+
+        SpectrumSqlException error = assertThrows(SpectrumSqlException.class,
+                () -> preparation.prepare("COPY (SELECT * FROM orders) TO STDOUT", SESSION, backend));
+
+        assertThat(error.sqlState(), equalTo("0A000"));
+    }
+
+    @Test
+    void detectsSingleStatementPostgresFederatedQueries() {
+        preparation.prepare(CREATE, SESSION, backend);
+        preparation.prepare(CREATE_MYSQL, SESSION, backend);
+
+        assertThat(preparation.referencesFederatedPostgres(
+                "SELECT * FROM apg.orders o JOIN apg.items i ON i.order_id = o.id", SESSION), equalTo(true));
+        assertThat(preparation.referencesFederatedPostgres("DROP SCHEMA apg", SESSION), equalTo(false));
+        assertThat(preparation.referencesFederatedPostgres(
+                "BEGIN; SELECT * FROM apg.orders; COMMIT;", SESSION), equalTo(false));
+        assertThat(preparation.referencesFederatedPostgres(
+                "SELECT * FROM ams.customers", SESSION), equalTo(false));
+    }
 }

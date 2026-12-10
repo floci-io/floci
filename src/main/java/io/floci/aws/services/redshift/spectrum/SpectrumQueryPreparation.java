@@ -285,6 +285,26 @@ public class SpectrumQueryPreparation {
         return udfEvaluator.referencesExternalFunction(sql, session);
     }
 
+    public boolean referencesFederatedPostgres(String sql, SpectrumSession session) {
+        if (!ExternalReferenceScanner.isSingleNonTransactionStatement(sql)) {
+            return false;
+        }
+        Map<String, FederatedSchemaBinding> federated = bindingsOf(federatedSchemas, session);
+        if (federated.isEmpty()) {
+            return false;
+        }
+        Set<String> postgresSchemas = new LinkedHashSet<>();
+        for (Map.Entry<String, FederatedSchemaBinding> entry : federated.entrySet()) {
+            if (entry.getValue().engine() == FederatedEngine.POSTGRES) {
+                postgresSchemas.add(entry.getKey());
+            }
+        }
+        if (postgresSchemas.isEmpty()) {
+            return false;
+        }
+        return !ExternalReferenceScanner.scan(sql, postgresSchemas).isEmpty();
+    }
+
     public void resetUdfState(BackendSql backend) {
         udfEvaluator.resetState(backend);
     }

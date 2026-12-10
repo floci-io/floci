@@ -272,6 +272,26 @@ class ExternalReferenceScannerTest {
                 contains("orders"));
         assertThat(ExternalReferenceScanner.unqualifiedTables("COPY orders FROM STDIN"),
                 contains("orders"));
+        assertThat(ExternalReferenceScanner.unqualifiedTables("COPY (SELECT * FROM orders) TO STDOUT"),
+                contains("orders"));
+        assertThat(ExternalReferenceScanner.unqualifiedTables(
+                "COPY (SELECT EXTRACT(YEAR FROM created_at) FROM orders) TO STDOUT"),
+                contains("orders"));
+    }
+
+    @Test
+    void detectsSingleNonTransactionStatements() {
+        assertThat(ExternalReferenceScanner.isSingleNonTransactionStatement(
+                "SELECT * FROM apg.orders;"), equalTo(true));
+        assertThat(ExternalReferenceScanner.isSingleNonTransactionStatement(
+                "SELECT * FROM apg.orders"), equalTo(true));
+        assertThat(ExternalReferenceScanner.isSingleNonTransactionStatement(
+                "SELECT 1; SELECT * FROM apg.orders"), equalTo(false));
+        assertThat(ExternalReferenceScanner.isSingleNonTransactionStatement(
+                "BEGIN; SELECT * FROM apg.orders; COMMIT;"), equalTo(false));
+        assertThat(ExternalReferenceScanner.isSingleNonTransactionStatement(
+                "START TRANSACTION"), equalTo(false));
+        assertThat(ExternalReferenceScanner.isSingleNonTransactionStatement("  "), equalTo(false));
     }
 
     @Test

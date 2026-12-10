@@ -20,6 +20,11 @@ import java.sql.Statement;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Set;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
+import java.util.concurrent.TimeUnit;
 
 import static org.hamcrest.MatcherAssert.assertThat;
 import static org.hamcrest.Matchers.containsString;
@@ -51,11 +56,17 @@ class FederatedPostgresMaterializerTest {
     private PreparedStatement catalogStatement;
     private Statement queryStatement;
 
-    private static final class RecordingBackend implements BackendSql {
+    private static class RecordingBackend implements BackendSql {
         private final List<String> statements = new ArrayList<>();
         private final List<String> copySqls = new ArrayList<>();
         private final List<String> copyPayloads = new ArrayList<>();
         private boolean permitsCachePublication = true;
+        private Object connectionKey;
+
+        @Override
+        public Object connectionKey() {
+            return connectionKey;
+        }
 
         @Override
         public boolean permitsCachePublication() {
@@ -348,5 +359,105 @@ class FederatedPostgresMaterializerTest {
         materializer.materialize(backend, session("dw", false), BINDING.withDatabaseName("dw"),
                 Set.of("items"), "us-east-1");
         assertThat(backend.statements.get(1), containsString("DROP TABLE IF EXISTS \"apg\".\"items\""));
+    }
+
+    @Test
+    void releasesFirstTableLockWhenAcquiringSecondTableLockIsInterrupted() throws Exception {
+        CountDownLatch holderEnteredCopy = new CountDownLatch(1);
+        CountDownLatch releaseHolder = new CountDownLatch(1);
+        RecordingBackend holderBackend = new RecordingBackend() {
+            @Override
+            public long copyIn(String sql, InputStream csv) {
+                holderEnteredCopy.countDown();
+                try {
+                    if (!releaseHolder.await(5, TimeUnit.SECONDS)) {
+                        throw new AssertionError("holder latch timed out");
+                    }
+                } catch (InterruptedException exception) {
+                    Thread.currentThread().interrupt();
+                }
+                return super.copyIn(sql, csv);
+            }
+        };
+        stubSingleTableCatalog("orders", "int4", "integer");
+        stubDataRows(1);
+
+        ExecutorService executor = Executors.newFixedThreadPool(2);
+        try {
+            Future<?> holder = executor.submit(() -> materializer.materialize(
+                    holderBackend, session("dev", false), BINDING, Set.of("orders"), "us-east-1"));
+            assertThat(holderEnteredCopy.await(5, TimeUnit.SECONDS), equalTo(true));
+
+            // Prepare a second connection whose catalog has both alpha (not locked) and orders (locked by holder).
+            Connection secondConnection = mock(Connection.class);
+            Statement secondTx = mock(Statement.class);
+            Statement secondQuery = mock(Statement.class);
+            PreparedStatement secondCatalog = mock(PreparedStatement.class);
+            ResultSet secondCatalogRs = mock(ResultSet.class);
+            when(secondCatalogRs.next()).thenReturn(true, true, false);
+            when(secondCatalogRs.getString(1)).thenReturn("alpha", "orders");
+            when(secondCatalogRs.getString(2)).thenReturn("r", "r");
+            when(secondCatalogRs.getString(3)).thenReturn("id", "id");
+            when(secondCatalogRs.getString(4)).thenReturn("int4", "int4");
+            when(secondCatalogRs.getString(5)).thenReturn("b", "b");
+            when(secondCatalogRs.getString(6)).thenReturn("N", "N");
+            when(secondCatalogRs.getString(7)).thenReturn("integer", "integer");
+            when(secondCatalogRs.getBoolean(8)).thenReturn(false, false);
+            when(secondCatalog.executeQuery()).thenReturn(secondCatalogRs);
+            when(secondConnection.prepareStatement(anyString())).thenReturn(secondCatalog);
+            when(secondConnection.createStatement()).thenReturn(secondTx, secondQuery);
+            when(targetResolver.openConnection(any())).thenReturn(
+                    new JdbcHandle(secondConnection, () -> { }),
+                    new JdbcHandle(connection, () -> { }));
+
+            CountDownLatch waiterStarted = new CountDownLatch(1);
+            Future<SpectrumReadException> waiter = executor.submit(() -> {
+                waiterStarted.countDown();
+                return assertThrows(SpectrumReadException.class, () -> materializer.materialize(
+                        new RecordingBackend(), session("dev", false), BINDING, Set.of("alpha", "orders"),
+                        "us-east-1"));
+            });
+            assertThat(waiterStarted.await(5, TimeUnit.SECONDS), equalTo(true));
+            // Interrupt the waiter while it is blocked on "orders" after having acquired "alpha".
+            Thread.sleep(150);
+            waiter.cancel(true);
+            releaseHolder.countDown();
+            holder.get(5, TimeUnit.SECONDS);
+
+            // "alpha" must have been unlocked so a subsequent materialize of "alpha" succeeds without waiting.
+            when(connection.createStatement()).thenReturn(txStatement, queryStatement);
+            stubSingleTableCatalog("alpha", "int4", "integer");
+            stubDataRows(2);
+            materializer.materialize(backend, session("dev", false), BINDING, Set.of("alpha"), "us-east-1");
+            assertThat(backend.statements.get(1), containsString("CREATE TABLE \"apg\".\"alpha\""));
+        } finally {
+            releaseHolder.countDown();
+            executor.shutdownNow();
+        }
+    }
+
+    @Test
+    void publishesPendingSignaturesStagedByAnotherBackendOnSameConnectionKey() throws Exception {
+        Object socketKey = new Object();
+        RecordingBackend stagingBackend = new RecordingBackend();
+        stagingBackend.connectionKey = socketKey;
+        stagingBackend.permitsCachePublication = false;
+
+        RecordingBackend cycleBackend = new RecordingBackend();
+        cycleBackend.connectionKey = socketKey;
+
+        stubSingleTableCatalog("items", "int4", "integer");
+        stubDataRows(1);
+        materializer.materialize(stagingBackend, session("dev", false), BINDING, Set.of("items"), "us-east-1");
+        assertThat(stagingBackend.statements.get(1), containsString("DROP TABLE IF EXISTS \"apg\".\"items\""));
+
+        materializer.finishCycle(cycleBackend, true);
+
+        backend.statements.clear();
+        when(connection.createStatement()).thenReturn(txStatement, queryStatement);
+        stubSingleTableCatalog("items", "int4", "integer");
+        stubDataRows(2);
+        materializer.materialize(backend, session("dev", false), BINDING, Set.of("items"), "us-east-1");
+        assertThat(backend.statements.get(1), containsString("TRUNCATE \"apg\".\"items\""));
     }
 }
