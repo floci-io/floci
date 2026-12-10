@@ -4,6 +4,7 @@ import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.JsonNodes;
+import io.floci.aws.core.common.Sleeper;
 import io.floci.aws.services.cloudformation.CloudFormationTemplateEngine;
 import io.floci.aws.services.cloudformation.model.StackResource;
 import io.floci.aws.services.ec2.Ec2Service;
@@ -85,11 +86,6 @@ public class Ec2InstanceCfnProvisioner implements CfnResourceProvisioner {
         this.ec2Service = ec2Service;
         this.nanoTime = nanoTime;
         this.sleeper = sleeper;
-    }
-
-    @FunctionalInterface
-    interface Sleeper {
-        void sleep(Duration delay) throws InterruptedException;
     }
 
     @Override
