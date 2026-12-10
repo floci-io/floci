@@ -6,6 +6,7 @@ import com.github.dockerjava.api.command.InspectContainerResponse;
 import com.github.dockerjava.api.exception.NotFoundException;
 import com.github.dockerjava.api.exception.NotModifiedException;
 import com.github.dockerjava.api.model.Container;
+import com.github.dockerjava.api.model.ContainerConfig;
 import com.github.dockerjava.api.model.ContainerNetwork;
 import com.github.dockerjava.api.model.Frame;
 import com.github.dockerjava.api.model.Mount;
@@ -54,6 +55,7 @@ import java.nio.charset.StandardCharsets;
 import java.time.Clock;
 import java.time.Duration;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Base64;
 import java.util.HashSet;
 import java.util.LinkedHashSet;
@@ -113,8 +115,8 @@ public class Ec2ContainerManager {
     private static final int LAUNCH_CORE_THREADS = 4;
     private static final int LAUNCH_MAX_THREADS = 8;
     private static final int LAUNCH_QUEUE_CAPACITY = 64;
-    // ponytail: a fixed cap on concurrent post-start IMDS setups; a start beyond it skips the setup.
-    private static final int METADATA_SETUP_CONCURRENCY = 16;
+    // ponytail: a fixed cap on concurrent post-start guest setups; a start beyond it skips the setup.
+    private static final int GUEST_SETUP_CONCURRENCY = 16;
     /** Real host public keys, one line per type, come to well under a kilobyte together. */
     static final int SSH_HOST_KEYS_MAX_BYTES = 16 * 1024;
     private static final int SSH_HOST_KEYS_STDERR_BYTES = 1024;
@@ -191,7 +193,7 @@ public class Ec2ContainerManager {
     private final Ec2InstanceTypeCatalog instanceTypeCatalog;
     private SecurityGroupFirewallManager firewallManager;
     private final ExecutorService executor;
-    private final Semaphore metadataSetupSlots = new Semaphore(METADATA_SETUP_CONCURRENCY);
+    private final Semaphore guestSetupSlots = new Semaphore(GUEST_SETUP_CONCURRENCY);
     private final Map<String, CompletableFuture<Void>> lifecycleOperations = new ConcurrentHashMap<>();
     /**
      * Writes an instance back to the store. The state changes made here run on executor threads
@@ -1606,9 +1608,7 @@ public class Ec2ContainerManager {
                             instance.getInstanceId(), e.getMessage());
                 }
             }
-            if (setUpMetadataEndpoint) {
-                setUpMetadataEndpointWhileRunning(instance, containerId, running);
-            }
+            setUpGuestWhileRunning(instance, containerId, running, setUpMetadataEndpoint);
         }));
     }
 
@@ -1620,39 +1620,79 @@ public class Ec2ContainerManager {
     }
 
     /**
-     * Best effort with its own bounded commands, as at launch, and off the container's lifecycle
+     * Brings up what a restarted container lost, as its boot would on EC2: the link-local IMDS endpoint when
+     * {@code setUpMetadataEndpoint}, and sshd, which a minimal guest has no init to start (a systemd guest starts it
+     * from the image's own unit, as at launch).
+     *
+     * <p>Best effort with its own bounded commands, as at launch, and off the container's lifecycle
      * queue: a slow setup holds neither the instance pending nor a stop queued behind this start.
      * It goes ahead only while {@code running} is still the instance's state, so a stop, terminate
      * or later start makes it stand down; an exec against a container already stopped just fails.
      *
      * <p>Not on {@link #executor}: the start runs on one of its workers, and its backpressure
      * blocks a submitter while the queue is full, so with every worker submitting nothing would
-     * drain it. A setup that finds no free slot is skipped and logged rather than waited for.
+     * drain it. A setup waits for a free slot on its own virtual thread, holding no lifecycle worker,
+     * and stands down if the instance left {@code running} meanwhile.
      */
-    private void setUpMetadataEndpointWhileRunning(Instance instance, String containerId, InstanceState running) {
+    private void setUpGuestWhileRunning(Instance instance, String containerId, InstanceState running,
+                                        boolean setUpMetadataEndpoint) {
         String instanceId = instance.getInstanceId();
-        if (!metadataSetupSlots.tryAcquire()) {
-            LOG.warnv("Skipped link-local IMDS setup for EC2 instance {0}: {1} setups already running",
-                    instanceId, METADATA_SETUP_CONCURRENCY);
-            return;
-        }
         BooleanSupplier stillRunning = () -> instance.getState() == running;
         try {
-            Thread.ofVirtual().name("ec2-imds-setup-" + instanceId).start(() -> {
+            Thread.ofVirtual().name("ec2-guest-setup-" + instanceId).start(() -> {
                 try {
-                    configureLinkLocalMetadataEndpoint(containerId, instanceId, metadataHost(instance, containerId),
-                            config.services().ec2().imdsPort(), stillRunning);
+                    guestSetupSlots.acquire();
+                } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                    LOG.warnv("Gave up the guest setup of EC2 instance {0} while waiting for a slot", instanceId);
+                    return;
+                }
+                try {
+                    if (!stillRunning.getAsBoolean()) {
+                        return;
+                    }
+                    if (setUpMetadataEndpoint) {
+                        configureLinkLocalMetadataEndpoint(containerId, instanceId,
+                                metadataHost(instance, containerId), config.services().ec2().imdsPort(), stillRunning);
+                    }
+                    if (stillRunning.getAsBoolean() && !runsSystemd(containerId)) {
+                        startSshd(containerId, instanceId);
+                    }
                 } catch (RuntimeException e) {
-                    LOG.warnv("Could not configure link-local IMDS endpoint for EC2 instance {0}: {1}",
+                    LOG.warnv("Could not set up EC2 instance {0} after its container started: {1}",
                             instanceId, e.getMessage());
                 } finally {
-                    metadataSetupSlots.release();
+                    guestSetupSlots.release();
                 }
             });
         } catch (RuntimeException e) {
-            metadataSetupSlots.release();
-            LOG.warnv("Could not schedule link-local IMDS setup for EC2 instance {0}: {1}", instanceId, e.getMessage());
+            LOG.warnv("Could not schedule the guest setup of EC2 instance {0}: {1}", instanceId, e.getMessage());
         }
+    }
+
+    /** Whether the container was created with the systemd guest runtime, whose init owns sshd. */
+    private boolean runsSystemd(String containerId) {
+        ContainerConfig containerConfig = dockerClient.inspectContainerCmd(containerId).exec().getConfig();
+        return containerConfig != null && containerConfig.getCmd() != null
+                && isSystemdInitCommand(Arrays.asList(containerConfig.getCmd()));
+    }
+
+    /**
+     * The current systemd command, or the bare {@code /sbin/init} one that a container created before the shared-mount
+     * wrapper still carries.
+     */
+    static boolean isSystemdInitCommand(List<String> command) {
+        return SYSTEMD_INIT_COMMAND.equals(command) || (!command.isEmpty() && "/sbin/init".equals(command.getFirst()));
+    }
+
+    /** Setup slots not held by a running guest setup; all are free once every setup has finished. */
+    int freeGuestSetupSlots() {
+        return guestSetupSlots.availablePermits();
+    }
+
+    /** The setup slots themselves, so a test can hold them all as a burst of slow setups would. */
+    Semaphore guestSetupSlots() {
+        return guestSetupSlots;
     }
 
     ContainerLiveness probeContainer(String containerId) {
@@ -2200,6 +2240,7 @@ public class Ec2ContainerManager {
         submitLifecycleOperation(containerId, () -> {
             flociStoppedContainers.add(containerId);
             networkRestarting(instance);
+            boolean protectedWorkload = true;
             try {
                 dockerClient.restartContainerCmd(containerId).exec();
                 LOG.infov("Rebooted EC2 container {0}", containerId);
@@ -2207,10 +2248,29 @@ public class Ec2ContainerManager {
                 LOG.warnv("Error rebooting EC2 container {0}: {1}", containerId, e.getMessage());
             } finally {
                 watchForGuestShutdown(instance, containerId);
+                protectedWorkload = isProtected(containerId);
                 // Even a restart that reported an error may have given the container a new namespace; it is
                 // programmed again. The instance stays running throughout, so others keep their routes through it,
                 // as on AWS.
-                networkReady(instance, isProtected(containerId));
+                networkReady(instance, protectedWorkload);
+            }
+            // A plain restart gives the container a new namespace, without its link-local IMDS address, and possibly
+            // new bridge addresses; a protected workload's IMDS endpoint lives in its helper, which kept running.
+            boolean restoredMetadata = false;
+            if (!protectedWorkload) {
+                try {
+                    restoredMetadata = restoreMetadataRegistration(instance);
+                } catch (RuntimeException e) {
+                    LOG.warnv("Could not restore the IMDS registration of EC2 instance {0} after its reboot: {1}",
+                            instance.getInstanceId(), e.getMessage());
+                }
+            }
+            if (restoredMetadata) {
+                persist(instance);
+            }
+            InstanceState state = instance.getState();
+            if (state != null && "running".equals(state.getName())) {
+                setUpGuestWhileRunning(instance, containerId, state, restoredMetadata);
             }
         });
     }

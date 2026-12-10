@@ -77,6 +77,10 @@ if starts Ec2GuestShutdownDockerNightlyIntegrationTest; then
     ecr public.ecr.aws/docker/library/alpine:latest
     pull alpine:3.21
 fi
+# Ec2SshdRestartDockerNightlyIntegrationTest launches ami-alpine with a key pair.
+if starts Ec2SshdRestartDockerNightlyIntegrationTest; then
+    ecr public.ecr.aws/docker/library/alpine:latest
+fi
 # EksNodeRestartDockerNightlyIntegrationTest attaches a volume to a k3s node through the same volume helper; the k3s
 # image is pulled for the /eks/ package below.
 if starts EksNodeRestartDockerNightlyIntegrationTest; then
