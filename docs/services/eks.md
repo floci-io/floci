@@ -497,7 +497,7 @@ launches nodes on AWS. Floci checks every 10 seconds.
   pods spread over zones get a node in each. `ScheduleAnyway` constraints, those on another key (`kubernetes.io/
   hostname` among them), `minDomains`, `matchLabelKeys` and the node affinity and taint policies aren't modelled.
 - **Instance.** One node a pool and pass (one a zone for pods that spread over zones), of the smallest type in the instance type catalog with at least 2 vCPUs
-  that fits all of the pool's waiting pods and the DaemonSet pods that would run on it (by their node selector,
+  whose architecture has a recommended image with a registering kubelet, and that fits all of the pool's waiting pods and the DaemonSet pods that would run on it (by their node selector,
   required node affinity and tolerations, against its labels and region), or else the largest of them. A node still joining has room for its
   DaemonSet pods taken too. AWS picked a 2-vCPU `c6a.large` for a pod of
   100m CPU. It is launched in a subnet of the pool's NodeClass, in the zone the pods ask for if they do, with its
@@ -519,9 +519,12 @@ launches nodes on AWS. Floci checks every 10 seconds.
   an Auto Mode node does: a guest shares the Docker host's kernel, so its kubelet sees the host's CPUs and memory,
   and the node's `NodeConfig` reserves the difference as `systemReserved` (Floci's own setting, read from the Docker
   host, less what nodeadm's CPU tiers take from the host's cores beyond the type's own; none when the host is no
-  bigger than the type), with nodeadm's usual reservations on top. Otherwise the instance joins with the Ready node Floci registers and keeps Ready for
-  every joined instance (see [Node metadata](#node-metadata-and-aws-outcome-alignment)), and pods are scheduled to
-  it but don't start.
+  bigger than the type), with nodeadm's usual reservations on top. When the recommended AMI has no worker
+  image whose kubelet registers a node, Auto Mode does not launch it for a pending pod. An Auto Mode instance
+  already joined without a kubelet gets a synthetic Ready node that is cordoned and tainted
+  `io.floci.eks/no-kubelet:NoSchedule` and offers zero allocatable pod slots, so the scheduler cannot put pods on it even if they tolerate every taint. Other joined
+  instances without a kubelet keep the synthetic registration described in
+  [Node metadata](#node-metadata-and-aws-outcome-alignment).
 - **Node.** The instance joins the cluster through its EKS bootstrap user data (a nodeadm `NodeConfig`), as any
   instance does. Its `apiServerEndpoint` is the API server's address in the cluster's VPC (the cluster node's
   address in its subnet, port 6443), as an EKS private endpoint answers inside the VPC: the endpoint
@@ -802,16 +805,16 @@ real nodes run them:
 |---------|----------------------------|-----------|
 | An active managed node group | No | Run on the node, which stands for the group's nodes |
 | Auto Mode compute on, a node image whose kubelet registers its node for every architecture its NodePools launch for user pods | Yes | Get Auto Mode nodes and run there, as on EKS |
-| Auto Mode compute on, any such architecture whose node Floci registers | No | Run on the node, which stands for Auto Mode's nodes |
+| Auto Mode compute on, any such architecture without a registering kubelet | No | Pods without a pool selector may run on the cluster node; pool-selected pods launch only for worker-capable architectures, or stay `Pending` |
 | Neither (no node) | No, unless `FLOCI_SERVICES_EKS_CONTROL_PLANE_RUNS_PODS_WITHOUT_NODES=false` | Run on the node; with the setting `false`, stay `Pending`, as on EKS |
 
 - A NodePool launches for user pods unless its taints keep pods off (`NoSchedule` or `NoExecute`): the built-in
   `system` pool's `CriticalAddonsOnly` taint keeps them off, so with the built-in pools only `general-purpose`'s
   `amd64` counts. A pool's architectures are those its `kubernetes.io/arch` requirement allows, both without one.
-- For each of them, Auto Mode launches the recommended Amazon Linux 2023 image of the cluster's Kubernetes version
-  from the [image catalog](ec2.md); the node refuses user pods only when every one of those images has
-  `kubeletRegistersNode`, as pods on a node Floci registers itself are scheduled there but never start. With Floci's
-  own catalog, whose images are all registered by Floci, the node keeps running them.
+- Auto Mode considers only instance types whose architecture has a recommended Amazon Linux 2023 image of the cluster's Kubernetes version
+  in the [image catalog](ec2.md) with `kubeletRegistersNode: true`. A pod restricted to workerless architectures
+  stays `Pending` when it selects an Auto Mode pool. Floci's bundled catalog has no worker-capable EKS image,
+  so Auto Mode launches no workers from it. The cluster node remains available for pods without a pool selector.
 - Cluster-critical pods tolerate the taint and keep running there: k3s's CoreDNS and metrics-server, and Floci's Auto
   Mode EBS provisioner.
 - A Fargate profile doesn't count as a node: Floci keeps Fargate profiles as metadata only.
