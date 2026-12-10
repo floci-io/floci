@@ -45,17 +45,17 @@ public class Ec2QueryHandler {
     private static final DateTimeFormatter ISO_FMT = DateTimeFormatter.ofPattern("yyyy-MM-dd'T'HH:mm:ss.SSS'Z'")
             .withZone(ZoneOffset.UTC);
 
-    /** ReplaceRoute targets AWS accepts that a stored {@code Route} cannot represent here. */
     /** ModifyNetworkInterfaceAttribute members Floci does not apply, as their query names prefix them. */
     private static final List<String> UNAPPLIED_INTERFACE_ATTRIBUTES = List.of("EnablePrimaryIpv6",
             "EnaSrdSpecification", "ConnectionTrackingSpecification", "AssociatePublicIpAddress", "AssociatedSubnetId",
             "Attachment.DefaultEnaQueueCount", "Attachment.EnaQueueCount");
+    /**
+     * Route targets AWS accepts that ReplaceRoute can't set here, counted towards a route's one target by CreateRoute
+     * (which stores the egress-only gateway, so leaves it out) and ReplaceRoute.
+     */
     private static final List<String> UNSUPPORTED_ROUTE_TARGETS = List.of(
             "CarrierGatewayId", "CoreNetworkArn", "EgressOnlyInternetGatewayId",
             "LocalGatewayId", "OdbNetworkArn", "VpcEndpointId");
-
-    /** The gateway id a route table's built-in route carries (see Ec2Service#createRouteTable). */
-    private static final String LOCAL_GATEWAY_ID = "local";
 
     /**
      * The resource types CreateImage and CopyImage can tag: the AMI either action creates and
@@ -4881,21 +4881,18 @@ public class Ec2QueryHandler {
         String pcxId = p.getFirst("VpcPeeringConnectionId");
         String instanceId = p.getFirst("InstanceId");
         String networkInterfaceId = p.getFirst("NetworkInterfaceId");
+        String transitGatewayId = p.getFirst("TransitGatewayId");
+        // The egress-only gateway is a target CreateRoute holds; the others a route can't hold here are only counted,
+        // a blank one too, as AWS counts a blank TransitGatewayId.
+        List<String> unmodeledTargets = UNSUPPORTED_ROUTE_TARGETS.stream()
+                .filter(target -> !"EgressOnlyInternetGatewayId".equals(target) && p.getFirst(target) != null)
+                .toList();
         service.createRoute(region, rtId, dest, destIpv6, destPrefixList, gwId, natGwId, eigwId, pcxId,
-                instanceId, networkInterfaceId, p.getFirst("TransitGatewayId"));
+                instanceId, networkInterfaceId, transitGatewayId, unmodeledTargets);
         return booleanResponse("CreateRoute");
     }
 
     private Response handleReplaceRoute(MultivaluedMap<String, String> p, String region) {
-        // A target a route can't hold here keeps the UnsupportedOperation it returned before this
-        // action existed, rather than being accepted and quietly clearing the route it was meant
-        // to repoint.
-        for (String target : UNSUPPORTED_ROUTE_TARGETS) {
-            if (p.getFirst(target) != null) {
-                throw new AwsException("UnsupportedOperation",
-                        "ReplaceRoute with " + target + " is not supported.", 400);
-            }
-        }
         String rtId = p.getFirst("RouteTableId");
         String dest = p.getFirst("DestinationCidrBlock");
         String destIpv6 = p.getFirst("DestinationIpv6CidrBlock");
@@ -4906,18 +4903,11 @@ public class Ec2QueryHandler {
         String instanceId = p.getFirst("InstanceId");
         String networkInterfaceId = p.getFirst("NetworkInterfaceId");
         String transitGatewayId = p.getFirst("TransitGatewayId");
-        // Resetting a route to the local target is expressible: `local` is the gateway id the
-        // route table's built-in route already carries, so it needs no new field on Route.
-        if (Boolean.parseBoolean(p.getFirst("LocalTarget"))) {
-            // A dry run is answered before the targets are counted, as AWS answers it (measured in us-east-1).
-            if ((gwId != null || natGwId != null || pcxId != null || instanceId != null || networkInterfaceId != null
-                    || transitGatewayId != null) && !dryRun(p)) {
-                throw Ec2Service.replaceRouteTargetCount(2);
-            }
-            gwId = LOCAL_GATEWAY_ID;
-        }
+        List<String> unmodeledTargets = UNSUPPORTED_ROUTE_TARGETS.stream()
+                .filter(target -> p.getFirst(target) != null).toList();
         service.replaceRoute(region, rtId, dest, destIpv6, destPrefixList, gwId, natGwId, pcxId,
-                instanceId, networkInterfaceId, transitGatewayId, dryRun(p));
+                instanceId, networkInterfaceId, transitGatewayId, unmodeledTargets,
+                Boolean.parseBoolean(p.getFirst("LocalTarget")), dryRun(p));
         return booleanResponse("ReplaceRoute");
     }
 
