@@ -615,7 +615,9 @@ smaller type, as its catalog has no prices, and moves a node's pods only within 
 
 While a cluster has the load balancing capability on (`kubernetesNetworkConfig.elasticLoadBalancing.enabled`), a
 Service of type `LoadBalancer` whose `loadBalancerClass` is `eks.amazonaws.com/nlb` gets a Network Load Balancer in
-the cluster's subnets, as [on AWS](https://docs.aws.amazon.com/eks/latest/userguide/auto-configure-nlb.html):
+one cluster subnet per Availability Zone tagged `kubernetes.io/role/elb` for an internet-facing Service or
+`kubernetes.io/role/internal-elb` for an internal Service (tag value `1` or empty), as
+[on AWS](https://docs.aws.amazon.com/eks/latest/userguide/auto-configure-nlb.html):
 
 ```yaml
 apiVersion: v1

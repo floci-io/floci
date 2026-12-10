@@ -1,11 +1,14 @@
 package io.floci.aws.services.eks;
 
 import io.floci.aws.config.EmulatorConfig;
+import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.docker.ContainerExec;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.services.ec2.Ec2Service;
 import io.floci.aws.services.ec2.model.Instance;
+import io.floci.aws.services.ec2.model.Subnet;
+import io.floci.aws.services.ec2.model.Tag;
 import io.floci.aws.services.eks.model.Cluster;
 import io.floci.aws.services.eks.model.ClusterStatus;
 import io.floci.aws.services.eks.model.ElasticLoadBalancing;
@@ -38,6 +41,7 @@ import static org.mockito.ArgumentMatchers.argThat;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.ArgumentMatchers.isNull;
 import static org.mockito.Mockito.RETURNS_DEEP_STUBS;
+import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
@@ -138,6 +142,9 @@ class EksAutoModeLoadBalancersTest {
     @Test
     void aNewServiceGetsALoadBalancerATcpTargetGroupWithItsNodeAListenerAndItsDnsName() {
         Cluster cluster = cluster("prod");
+        when(ec2.subnetMetadata(REGION, cluster.getResourcesVpcConfig().getSubnetIds())).thenReturn(List.of(
+                subnet("subnet-a", "us-east-1a", "kubernetes.io/role/elb", "1"),
+                subnet("subnet-b", "us-east-1b", "kubernetes.io/role/elb", "1")));
         servicesAre(cluster, SERVICES);
         nodeIs(cluster, "i-0node");
         holdElb();
@@ -164,6 +171,72 @@ class EksAutoModeLoadBalancersTest {
                 + "\"status\":{\"loadBalancer\":{\"ingress\":[{\"hostname\":\"lb-1.elb.test\"}]}}}");
     }
 
+    @ParameterizedTest
+    @CsvSource({"internet-facing,subnet-pub1,subnet-pub2", "internal,subnet-priv1,subnet-priv2"})
+    void aServiceUsesOneSubnetOfItsSchemeInEachZone(String scheme, String first, String second) {
+        Cluster cluster = cluster("prod");
+        List<String> ids = List.of("subnet-priv1", "subnet-pub1", "subnet-pub1-other",
+                "subnet-priv2", "subnet-pub2", "subnet-invalid");
+        cluster.getResourcesVpcConfig().setSubnetIds(ids);
+        when(ec2.subnetMetadata(REGION, ids)).thenReturn(List.of(
+                subnet("subnet-priv1", "us-east-1a", "kubernetes.io/role/internal-elb", "1"),
+                subnet("subnet-pub1", "us-east-1a", "kubernetes.io/role/elb", "1"),
+                subnet("subnet-pub1-other", "us-east-1a", "kubernetes.io/role/elb", "1"),
+                subnet("subnet-priv2", "us-east-1b", "kubernetes.io/role/internal-elb", ""),
+                subnet("subnet-pub2", "us-east-1b", "kubernetes.io/role/elb", ""),
+                subnet("subnet-invalid", "us-east-1c", "kubernetes.io/role/elb", "0")));
+        servicesAre(cluster, SERVICES.replace("internet-facing", scheme));
+        holdElb();
+
+        loadBalancers.reconcile(cluster, REGION);
+
+        verify(elb).createLoadBalancer(eq(REGION), eq(EksAutoModeElb.resourceName(cluster, "shop/web", "")),
+                eq(scheme), eq("network"), eq("ipv4"), eq(List.of(first, second)), eq(List.of()), any());
+    }
+
+    private static Subnet subnet(String id, String zone, String role, String value) {
+        Subnet subnet = new Subnet();
+        subnet.setSubnetId(id);
+        subnet.setAvailabilityZone(zone);
+        subnet.setTags(List.of(new Tag(role, value)));
+        return subnet;
+    }
+
+    @Test
+    void anUntaggedServiceDoesNotStopAnotherServiceOrIngressReconciliation() {
+        Cluster cluster = cluster("prod");
+        List<String> ids = cluster.getResourcesVpcConfig().getSubnetIds();
+        when(ec2.subnetMetadata(REGION, ids)).thenReturn(List.of(
+                subnet("subnet-a", "us-east-1a", "kubernetes.io/role/internal-elb", "1"),
+                subnet("subnet-b", "us-east-1b", "kubernetes.io/role/internal-elb", "1")));
+        servicesAre(cluster, """
+                {"items": [
+                  {"metadata": {"namespace": "shop", "name": "public", "annotations":
+                    {"service.beta.kubernetes.io/aws-load-balancer-scheme": "internet-facing"}},
+                   "spec": {"type": "LoadBalancer", "loadBalancerClass": "eks.amazonaws.com/nlb",
+                            "ports": [{"protocol": "TCP", "port": 80, "nodePort": 31080}]}},
+                  {"metadata": {"namespace": "shop", "name": "private"},
+                   "spec": {"type": "LoadBalancer", "loadBalancerClass": "eks.amazonaws.com/nlb",
+                            "ports": [{"protocol": "TCP", "port": 81, "nodePort": 31081}]}}
+                ]}""");
+        holdElb();
+        // ELBv2 rejects an empty subnet list; one Service must not block the following Service or ALB pass.
+        doThrow(new AwsException("ValidationError", "At least one subnet must be specified", 400)).when(elb)
+                .createLoadBalancer(eq(REGION), anyString(), eq("internet-facing"), eq("network"), eq("ipv4"),
+                        eq(List.of()), eq(List.of()), any());
+
+        loadBalancers.reconcile(cluster, REGION);
+
+        verify(elb, never()).createLoadBalancer(eq(REGION),
+                eq(EksAutoModeElb.resourceName(cluster, "shop/public", "")), anyString(), eq("network"), eq("ipv4"),
+                anyList(), anyList(), any());
+        verify(elb).createLoadBalancer(eq(REGION),
+                eq(EksAutoModeElb.resourceName(cluster, "shop/private", "")), eq("internal"), eq("network"),
+                eq("ipv4"), eq(ids), eq(List.of()), any());
+        verify(clusterManager).execInContainerForResult(eq(cluster.getContainerId()),
+                argThat(cmd -> cmd.length > 2 && "ingressclasses".equals(cmd[2])), eq(15));
+    }
+
     @Test
     void aPassThatStoppedAfterTheLoadBalancerIsFinishedByTheNext() {
         Cluster cluster = cluster("prod");
@@ -186,6 +259,9 @@ class EksAutoModeLoadBalancersTest {
     @Test
     void aServiceGetsNoAddressUntilTheNodeIsRegisteredAndTheNodeIsRegisteredOnceItIs() {
         Cluster cluster = cluster("prod");
+        when(ec2.subnetMetadata(REGION, cluster.getResourcesVpcConfig().getSubnetIds())).thenReturn(List.of(
+                subnet("subnet-a", "us-east-1a", "kubernetes.io/role/elb", "1"),
+                subnet("subnet-b", "us-east-1b", "kubernetes.io/role/elb", "1")));
         servicesAre(cluster, SERVICES);
         holdElb();
 

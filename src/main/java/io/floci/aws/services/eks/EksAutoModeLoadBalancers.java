@@ -36,11 +36,11 @@ import java.util.concurrent.TimeUnit;
  * EKS Auto Mode's load balancing capability, for Services here and for Ingresses through
  * {@link EksAutoModeIngresses}: while a cluster has it on, a Service of type
  * LoadBalancer whose {@code loadBalancerClass} is {@code eks.amazonaws.com/nlb} gets a Network Load Balancer in the
- * cluster's subnets, as on AWS. Each of the Service's TCP ports gets a target group on its NodePort, with the
- * cluster's node registered by instance ID as node group target groups register it and a TCP health check, and a
- * listener on the Service port. Once the node is registered, the load balancer's DNS name is written to the
- * Service's {@code status.loadBalancer}. The load balancer is deleted with the Service, with the cluster, and when
- * the cluster's load balancing is turned off.
+ * cluster's scheme-tagged subnets, one per Availability Zone, as on AWS. Each of the Service's TCP ports gets a target
+ * group on its NodePort, with the cluster's node registered by instance ID as node group target groups register it
+ * and a TCP health check, and a listener on the Service port. Once the node is registered, its load balancer's DNS name
+ * is written to the Service's {@code status.loadBalancer}. The load balancer is deleted with the Service or cluster, or
+ * when the cluster's load balancing is turned off.
  *
  * <p>Floci reads the cluster with {@code kubectl} in the node, so this reconciles on an interval rather than
  * watching. It keeps no state of its own: each pass makes the load balancer, target groups, registration and
@@ -70,6 +70,7 @@ public class EksAutoModeLoadBalancers implements EksAutoModeCleanup {
     private final EksAutoModeElb resources;
     private final EksAutoModeKubectl kubectl;
     private final EksAutoModeIngresses ingresses;
+    private final Ec2Service ec2;
     private final EmulatorConfig config;
     private final ScheduledExecutorService scheduler =
             Executors.newSingleThreadScheduledExecutor(r -> new Thread(r, "eks-auto-mode-load-balancers"));
@@ -83,6 +84,7 @@ public class EksAutoModeLoadBalancers implements EksAutoModeCleanup {
         this.resources = new EksAutoModeElb(elb);
         this.kubectl = new EksAutoModeKubectl(clusterManager);
         this.ingresses = new EksAutoModeIngresses(ec2, elb, resources, kubectl);
+        this.ec2 = ec2;
         this.config = config;
     }
 
@@ -150,7 +152,13 @@ public class EksAutoModeLoadBalancers implements EksAutoModeCleanup {
         for (NlbService service : services) {
             LoadBalancer lb = existing.remove(service.stack());
             if (lb == null) {
-                lb = createLoadBalancer(cluster, region, service);
+                List<String> subnets = EksAutoModeSubnets.forScheme(ec2, cluster, region, service.scheme());
+                if (subnets.isEmpty()) {
+                    LOG.warnv("Service {0} of EKS cluster {1} gets no load balancer: no eligible subnets for scheme {2}",
+                            service.stack(), cluster.getName(), service.scheme());
+                    continue;
+                }
+                lb = createLoadBalancer(cluster, region, service, subnets);
             }
             if (ensurePorts(cluster, region, service, lb, node)) {
                 kubectl.writeHostname(cluster, "service", service.namespace(), service.name(), service.uid(),
@@ -211,9 +219,7 @@ public class EksAutoModeLoadBalancers implements EksAutoModeCleanup {
         return Map.of(EksAutoModeElb.CLUSTER_TAG, cluster.getName(), STACK_TAG, service.stack());
     }
 
-    private LoadBalancer createLoadBalancer(Cluster cluster, String region, NlbService service) {
-        List<String> subnets = cluster.getResourcesVpcConfig() == null ? List.of()
-                : cluster.getResourcesVpcConfig().getSubnetIds();
+    private LoadBalancer createLoadBalancer(Cluster cluster, String region, NlbService service, List<String> subnets) {
         LoadBalancer lb = elb.createLoadBalancer(region, EksAutoModeElb.resourceName(cluster, service.stack(), ""),
                 service.scheme(),
                 "network", "ipv4", subnets, List.of(), tags(cluster, service));
