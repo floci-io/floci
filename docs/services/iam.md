@@ -4753,14 +4753,25 @@ floci populates:
   is read as AWS's JSON deserializers read one: a string `yes` gives `kms:MultiRegion` the value `true`, and a number,
   which they refuse with a `SerializationException` before the request is authorized, names nothing. A key the Service Reference types as an ARN takes only an ARN: a member that also
   accepts a name (ECS's `cluster`, Secrets Manager's `SecretId`) gives `ecs:cluster` no value when the request names
-  the cluster by its name. An EC2 Instance
+  the cluster by its name. In CodeBuild, KMS and SageMaker, a key naming a path of members is read from the member at
+  that path, from the top of the request: `codebuild:vpcConfig.vpcId` from a `CreateProject`'s `vpcConfig.vpcId`. A
+  key holding a variable there is read once for each entry of the map or element of the list it names, in a JSON or
+  CBOR body, under the name the entry's key or the element's member of the variable's name gives it:
+  `kms:EncryptionContext:AppName` from an `Encrypt`'s encryption context pair `AppName`, and
+  `codebuild:secondarySources/mySecondSource.location` from the location of the secondary source whose
+  `sourceIdentifier` is `mySecondSource`. A blank value is read as the request gives it, and a later element of a name
+  replaces an earlier one, as CodeBuild's build takes the last environment variable of a name. A key the Service
+  Reference types as a boolean is read only from a boolean member: CodeBuild's `codebuild:source.buildspec`, which its
+  guide says "supports only the Null operator" and "doesn't evaluate the content of the buildspec", names a string and
+  is not read. `StartBuild` and `StartBuildBatch` send their settings as `...Override` members, which no key names, so
+  their CodeBuild keys are not read. An EC2 Instance
   Connect `OpenTunnel` is a WebSocket upgrade botocore does not model, and its `ec2-instance-connect:remotePort`,
   `privateIpAddress` and `maxTunnelDuration` are read from the parameters of its presigned URL: a vendored source,
   `tools/aws/sources/ec2-instance-connect-tunnel-parameters.json`, written by `tools/aws/fetch_eic_tunnel_parameters.py`,
   gives the parameters the AWS CLI puts in the URL and the keys the
   [EC2 user guide](https://docs.aws.amazon.com/AWSEC2/latest/UserGuide/permissions-for-ec2-instance-connect-endpoint.html)
-  gives of the TCP connection the action establishes. With the vendored pages the bullets below name, 510 keys of 343
-  actions over 50 namespaces are read from their requests. The actions and request members come from
+  gives of the TCP connection the action establishes. With the vendored pages the bullets below name, 710 keys of 373
+  actions over 52 namespaces are read from their requests. The actions and request members come from
   `request-condition-keys.json`, which `tools/aws/regen_request_condition_keys.py` generates from the Service
   Reference, pinned botocore and those vendored sources. Regenerate with `make request-condition-keys-sync`.
 - `lambda:Request/WebFunctionAuthType`: the `authType` a `CreateWebFunction`,

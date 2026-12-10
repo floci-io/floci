@@ -10,8 +10,13 @@ it. Two readings say which, and where:
   (`eks:endpointPublicAccess`, CreateCluster's `resourcesVpcConfig.endpointPublicAccess`; `cloudformation:RoleArn`,
   CreateStack's `RoleARN`). The member must carry a value or a list of values where the request reader reads it: in
   the body, or at the top level of the query string; in a flat form only at the top level, a list there as its
-  numbered values (`sts:TransitiveTagKeys`, AssumeRole's `TransitiveTagKeys.member.1` and on). A key
-  several members are named as, none is, or one is in the URI or a header, is not read this way, nor one IAM's or
+  numbered values (`sts:TransitiveTagKeys`, AssumeRole's `TransitiveTagKeys.member.1` and on). In a namespace
+  `PATH_KEY_NAMESPACES` grants, a key naming a path of members is read from the request's top level, step by step
+  (`codebuild:vpcConfig.vpcId`, CreateProject's `vpcConfig.vpcId`), and a key holding a variable once for each entry
+  of the map or element of the list it names, the variable being the entry's key or the element's member of the
+  variable's name (`kms:EncryptionContext:${EncryptionContextKey}`, `kms:EncryptionContext:AppName` for an
+  encryption context pair `AppName`). A key the reference types as a boolean is read only from a boolean member. A
+  key several members are named as, none is, or one is in the URI or a header, is not read this way, nor one IAM's or
   DynamoDB's own condition key table gives for the action (`regen_iam_condition_keys.py`,
   `regen_dynamodb_condition_keys.py`). An operation botocore does not model is read from the parameters a vendored
   source gives its request (`PARAMETER_SOURCES`): EC2 Instance Connect's OpenTunnel, a WebSocket upgrade to a URL
@@ -215,6 +220,30 @@ OUTSIDE_THE_BODY = {"header", "headers"}
 # carries its `policyArn`, which the Service Authorization Reference gives `eks:policyArn` as, in its path. Granted for
 # each namespace whose path members a key is read from; another's are not read.
 PATH_MEMBER_NAMESPACES = ("eks",)
+# The namespaces whose keys naming a path of request members (`PATH_KEY_RE`) are read: the members joined by `.`,
+# stepped through from the request's top level, letter case aside, and at most one variable after a `/` or a `:`,
+# which the request fills from each entry of the map the key names, its key, or each element of the list, its member
+# of the variable's name. Granted for CodeBuild: its user guide's page on condition keys says "The condition keys
+# cover most of the CodeBuild API request contexts", gives `codebuild:vpcConfig.vpcId` for the VPC of the
+# CreateProject and UpdateProject requests, and says "You can use variables in condition key names like
+# secondarySources/${sourceIdentifier}.location and secondaryArtifacts/${artifactIdentifier}.location, where you can
+# specify your secondary source or secondary artifact identifier in the IAM policy". For KMS: its developer guide's
+# page on condition keys says "To use the kms:EncryptionContext:context-key condition key, replace the context-key
+# placeholder with the encryption context key. Replace the context-value placeholder with the encryption context
+# value." For SageMaker: the Service Authorization Reference gives
+# `sagemaker:CustomerMetadataProperties/${MetadataKey}` as "Filters access by a metadata key and value pair", a pair of
+# the request's `CustomerMetadataProperties`. A variable is read in a JSON or CBOR body alone, which the reader reads as
+# one tree, a map's keys included. Another namespace's such keys are not read.
+PATH_KEY_NAMESPACES = ("codebuild", "kms", "sagemaker")
+PATH_KEY_RE = re.compile(r"(?P<head>[A-Za-z0-9_-]+(?:\.[A-Za-z0-9_-]+)*)"
+                         r"(?:[/:]\$\{(?P<variable>[A-Za-z0-9_]+)}"
+                         r"(?:\.(?P<tail>[A-Za-z0-9_-]+(?:\.[A-Za-z0-9_-]+)*))?)?")
+VARIABLE_PROTOCOLS = ("json", "rest-json", "smithy-rpc-v2-cbor")
+# The types the reference gives a key that holds a boolean, which is read only from a boolean member, as a key holding
+# an ARN takes no name a member also accepts (`keyTypes`): CodeBuild types `codebuild:source.buildspec` as one, and
+# its page says of the string member it names that the key "supports only the Null operator to check the existence of
+# the API field. It doesn't evaluate the content of the buildspec."
+BOOLEAN_KEY_TYPES = frozenset({"Bool", "ArrayOfBool"})
 
 
 def url(namespace: str) -> str:
@@ -224,11 +253,14 @@ def url(namespace: str) -> str:
 def action_keys(namespace: str, reference: dict, models: dict[str, dict] | None = None) -> dict[str, list[str]]:
     """Every action of the namespace that takes a key it reads, with the ones it takes: those a vendored page gives
     (`SERVICES`), and
-    those its request names by their own names in the namespace's SDK clients' `models` (`named_member`)."""
+    those its request names by their own names in the namespace's SDK clients' `models` (`named_member`), a key the
+    reference types as a boolean only from a boolean member (`BOOLEAN_KEY_TYPES`)."""
     service = SERVICES.get(namespace, NO_SERVICE)
     read = set(service["request"]) | set(service["stored"])
     vendored = service.get("vendored", frozenset())
     resource_keys = _resource_keys([reference])
+    types = {entry["Name"].lower(): set(entry.get("Types") or ()) for entry in reference.get("ConditionKeys", [])
+             if isinstance(entry, dict) and isinstance(entry.get("Name"), str)}
     found = {}
     for action in sorted(reference["Actions"], key=lambda entry: entry["Name"]):
         own = set(action.get("ActionConditionKeys") or ())
@@ -236,10 +268,24 @@ def action_keys(namespace: str, reference: dict, models: dict[str, dict] | None 
         keys = {key for key in read & _condition_keys(namespace, action, resource_keys)
                 if key not in vendored or key in own or key in service["stored"]}
         candidates = set(named_candidates(namespace, action)) | parameter_candidates(namespace, action, resource_keys)
-        keys |= {key for key in candidates if named_member(name, key, models or {})}
+        for key in candidates:
+            member = named_member(name, key, models or {})
+            if member is not None and (not types.get(key.lower()) or not types[key.lower()] <= BOOLEAN_KEY_TYPES
+                                       or named_type(name, member, models or {}) == "boolean"):
+                keys.add(key)
         if keys:
             found[name] = sorted(keys)
     return found
+
+
+def named_type(action: str, member: tuple[str, str], models: dict[str, dict]) -> str | None:
+    """The botocore type of each value the member `named_member` found for the action carries, a list's being its
+    members'; None for an operation a vendored source gives the parameters of, which botocore types none of."""
+    model = models[member[0]]
+    if not model["metadata"]["protocol"]:
+        return None
+    _, shape = named_carried(model, model["operations"][action.split(":", 1)[1]]["input"]["shape"], member[1])
+    return model["shapes"][shape].get("type")
 
 
 def parameter_candidates(namespace: str, action: dict, resource_keys: dict) -> set[str]:
@@ -274,12 +320,15 @@ def read_elsewhere() -> frozenset[tuple[str, str]]:
 def named_candidates(namespace: str, action: dict) -> list[str]:
     """The keys an action takes that its request may name by their own names: its own keys of its namespace, not a
     tag's, not one a vendored page gives (`SERVICES`), and not one whose name holds a slash
-    (`Request/WebFunctionAuthType`), as no member's does."""
+    (`Request/WebFunctionAuthType`), as no member's does, but before the variable of a key naming a path of members in
+    a namespace `PATH_KEY_NAMESPACES` grants (`codebuild:secondarySources/${sourceIdentifier}.location`)."""
     service = SERVICES.get(namespace, NO_SERVICE)
     read = set(service["request"]) | set(service["stored"])
     name = f"{namespace}:{action['Name']}"
     return sorted(key for key in action.get("ActionConditionKeys") or ()
-                  if key.startswith(f"{namespace}:") and "/" not in key and not TAG_KEY_RE.search(key)
+                  if key.startswith(f"{namespace}:") and not TAG_KEY_RE.search(key)
+                  and ("/" not in key or namespace in PATH_KEY_NAMESPACES
+                       and PATH_KEY_RE.fullmatch(key.split(":", 1)[1]))
                   and key not in read and (name, key) not in read_elsewhere())
 
 
@@ -288,9 +337,11 @@ def named_member(action: str, key: str, models: dict[str, dict]) -> tuple[str, s
     any depth, named as the key is after its namespace, letter case aside, that the request carries as a value or a
     list of values where the reader reads it (`_named_readable`), in one protocol. None when no member is, or several
     are, as in the requests of an operation served without credentials, which no identity-based policy is checked on.
-    A member in the URI's path is read only for a namespace `PATH_MEMBER_NAMESPACES` grants."""
-    local = key.split(":", 1)[1].lower()
-    path_labels = key.split(":", 1)[0] in PATH_MEMBER_NAMESPACES
+    A member in the URI's path is read only for a namespace `PATH_MEMBER_NAMESPACES` grants. A key naming a path of
+    members, in a namespace `PATH_KEY_NAMESPACES` grants, is read from the member at that path (`path_member`)."""
+    namespace, local = key.split(":", 1)
+    path_labels = namespace in PATH_MEMBER_NAMESPACES
+    pathed = namespace in PATH_KEY_NAMESPACES and ("." in local or "${" in local)
     found: dict[str, set[str]] = {}
     clients: dict[str, str] = {}
     for client, model in sorted(models.items()):
@@ -298,8 +349,13 @@ def named_member(action: str, key: str, models: dict[str, dict]) -> tuple[str, s
         if operation is None or "input" not in operation or unsigned(model, action):
             continue
         shape = operation["input"]["shape"]
-        names = {name for name in _member_names(model, shape) if name.lower() == local}
-        for path in member_paths(model, shape, names) if names else []:
+        if pathed:
+            stepped = path_member(model, shape, local)
+            paths = [stepped] if stepped else []
+        else:
+            names = {name for name in _member_names(model, shape) if name.lower() == local.lower()}
+            paths = member_paths(model, shape, names) if names else []
+        for path in paths:
             if _named_readable(model, shape, path, path_labels):
                 found.setdefault(path, set()).add(model["metadata"]["protocol"])
                 clients.setdefault(path, client)
@@ -324,14 +380,69 @@ def _member_names(model: dict, shape: str, seen: frozenset[str] = frozenset()) -
     return names
 
 
+def path_member(model: dict, shape: str, local: str) -> str | None:
+    """The path of the member a key's name after its namespace names (`PATH_KEY_RE`), from the request's top level:
+    each step the one member of its name, letter case aside, through each element of a list on the way (`*`), as
+    `member_paths` spells one. Its variable steps into each entry of a map, `*()`, whose key fills it, or each element
+    of a list of structures, `*(<member>)`, whose member of the variable's name fills it. None where a step names no
+    one member, or the variable no map or list of structures."""
+    found = PATH_KEY_RE.fullmatch(local)
+    if found is None:
+        return None
+    steps: list[str] = []
+    shape = _stepped(model, shape, found["head"].split("."), steps)
+    if shape is None or found["variable"] is None:
+        return ".".join(steps) if shape is not None else None
+    spec = model["shapes"][shape]
+    if spec.get("type") == "map":
+        steps.append("*()")
+        shape = spec["value"]["shape"]
+    elif spec.get("type") == "list" and "members" in model["shapes"][spec["member"]["shape"]]:
+        named = [name for name in model["shapes"][spec["member"]["shape"]].get("members", {})
+                 if name.lower() == found["variable"].lower()]
+        if len(named) != 1:
+            return None
+        steps.append(f"*({named[0]})")
+        shape = spec["member"]["shape"]
+    else:
+        return None
+    if found["tail"] and _stepped(model, shape, found["tail"].split("."), steps) is None:
+        return None
+    return ".".join(steps)
+
+
+def _stepped(model: dict, shape: str, names: list[str], steps: list[str]) -> str | None:
+    """The shape the members `names` reach from `shape`, each the one member of its name, letter case aside, stepping
+    into each element of a list before it, with each step appended to `steps`; None where one names no one member."""
+    for name in names:
+        while model["shapes"][shape].get("type") == "list":
+            steps.append("*")
+            shape = model["shapes"][shape]["member"]["shape"]
+        named = [member for member in model["shapes"][shape].get("members", {}) if member.lower() == name.lower()]
+        if len(named) != 1:
+            return None
+        steps.append(named[0])
+        shape = model["shapes"][shape]["members"][named[0]]["shape"]
+    return shape
+
+
+def uncaptured(path: str) -> str:
+    """A member path with each step a variable is filled from (`*()`, `*(<member>)`) as the element step it is, `*`."""
+    return ".".join("*" if step.startswith("*(") else step for step in path.split("."))
+
+
 def _named_readable(model: dict, shape: str, path: str, path_labels: bool = False) -> bool:
     """Whether the request reader reads the member at `path`: a value or a list of values the request carries in its
     body, or at the top level of its query string; in a flat form only at the top level, a list as its numbered values
     (`flat_list_carried`). A member the request names as its whole body (`payload`) is no value of it: its own members
-    are the body's."""
+    are the body's. A path a variable is filled from in (`*()`, `*(<member>)`) is read in a JSON or CBOR body alone,
+    of a request no member is the whole body of, so its steps are the body's own."""
     spec = model["shapes"][shape]
     first, _, rest = path.partition(".")
     protocol = model["metadata"]["protocol"]
+    if "*(" in path:
+        return protocol in VARIABLE_PROTOCOLS and "payload" not in spec and _named_readable(
+            model, shape, uncaptured(path), path_labels)
     if spec.get("payload") == first:
         return bool(rest) and _named_readable(model, spec["members"][first]["shape"], rest, path_labels)
     if spec["members"][first].get("location") in OUTSIDE_THE_BODY or (protocol in FLAT_PROTOCOLS and "." in path) \
@@ -355,7 +466,15 @@ def named_carried(model: dict, shape: str, path: str) -> tuple[str, str]:
     in a body, each value of it, as an ArrayOfString key holds them, and in a flat form each numbered parameter
     (`flat_list_carried`). A list in the query string is its one parameter, repeated. A body the request names a
     member as the whole of (`payload`, S3's CreateBucketConfiguration) is that member: a JSON object of its members,
-    or its XML element, which the reader steps over as it does every body's outermost one."""
+    or its XML element, which the reader steps over as it does every body's outermost one. A step a variable is filled
+    from keeps its place (`EncryptionContext.*()`), in a JSON or CBOR body, whose steps are the path's own."""
+    if "*(" in path:
+        carried, member = named_carried(model, shape, uncaptured(path))
+        steps = carried.split(".")
+        for index, step in enumerate(path.split(".")):
+            if step.startswith("*("):
+                steps[index] = step
+        return ".".join(steps), member
     protocol = model["metadata"]["protocol"]
     first, _, rest = path.partition(".")
     if rest and model["shapes"][shape].get("payload") == first:
@@ -587,6 +706,17 @@ def validate(document: dict) -> list[str]:
         untyped = sorted({key for keys in actions.values() for key in keys} - set(key_types))
         if untyped:
             problems.append(f"keyTypes gives no types for {', '.join(untyped[:5])}")
+        member_types = document.get("memberTypes", {})
+        boolean = sorted(f"{action} {key}" for action, keys in members.items() for key, paths in keys.items()
+                         if key_types.get(key) and set(key_types[key]) <= BOOLEAN_KEY_TYPES
+                         and any(member_types.get(action, {}).get(path) != "boolean" for path in paths))
+        if boolean:
+            problems.append(f"a key typed as a boolean is read from a member that holds none: {', '.join(boolean[:5])}")
+    if members.get("codebuild:CreateProject", {}).get("codebuild:vpcConfig.vpcId") != ["vpcConfig.vpcId"]:
+        problems.append("codebuild:CreateProject does not read codebuild:vpcConfig.vpcId from vpcConfig.vpcId")
+    if members.get("kms:Encrypt", {}).get("kms:EncryptionContext:${EncryptionContextKey}") != ["EncryptionContext.*()"]:
+        problems.append("kms:Encrypt does not read kms:EncryptionContext:${EncryptionContextKey} from each pair of its "
+                        "EncryptionContext")
     if members.get("cloudwatch:CreateResourceMetricsConfiguration", {}).get("cloudwatch:ResourceArn") != [
             "ResourceArn"]:
         problems.append("cloudwatch:CreateResourceMetricsConfiguration does not read cloudwatch:ResourceArn from "

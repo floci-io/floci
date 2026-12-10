@@ -549,3 +549,104 @@ def test_a_table_giving_a_key_no_types_is_refused():
     document = json.loads(OUTPUT.read_text())
     del document["keyTypes"]["ecs:cluster"]
     assert validate(document) == ["keyTypes gives no types for ecs:cluster"]
+
+
+def path_model(protocol: str = "json") -> dict:
+    """A request of CreateThing holding a structure, a map of strings and a list of structures each with an
+    identifier."""
+    return {"metadata": {"protocol": protocol}, "operations": {"CreateThing": {"input": {"shape": "Input"}}},
+            "shapes": {"Input": {"type": "structure", "members": {
+                "Settings": {"shape": "Settings"}, "Context": {"shape": "Context"}, "Sources": {"shape": "Sources"}}},
+                "Settings": {"type": "structure", "members": {"Mode": {"shape": "String"},
+                                                              "Names": {"shape": "Names"}}},
+                "Context": {"type": "map", "key": {"shape": "String"}, "value": {"shape": "String"}},
+                "Sources": {"type": "list", "member": {"shape": "Source"}},
+                "Source": {"type": "structure", "members": {"sourceIdentifier": {"shape": "String"},
+                                                            "location": {"shape": "String"},
+                                                            "insecure": {"shape": "Boolean"}}},
+                "Names": {"type": "list", "member": {"shape": "String"}},
+                "String": {"type": "string"}, "Boolean": {"type": "boolean"}}}
+
+
+def test_a_key_naming_a_path_is_read_from_the_top_of_the_request_where_its_namespace_is_granted(monkeypatch):
+    import regen_request_condition_keys as r
+    model = path_model()
+    assert named_member("svc:CreateThing", "svc:Settings.Mode", {"svc": model}) is None
+    monkeypatch.setattr(r, "PATH_KEY_NAMESPACES", ("svc",))
+    assert named_member("svc:CreateThing", "svc:settings.mode", {"svc": model}) == ("svc", "Settings.Mode")
+    # A list on the way is stepped into, and one where the path ends is read value by value.
+    assert named_member("svc:CreateThing", "svc:Sources.location", {"svc": model}) == ("svc", "Sources.*.location")
+    assert named_member("svc:CreateThing", "svc:Settings.Names", {"svc": model}) == ("svc", "Settings.Names")
+    assert named_carried(model, "Input", "Settings.Names") == ("Settings.Names.*", "String")
+    # Each step is a member of the one before, from the top: no step is skipped.
+    assert named_member("svc:CreateThing", "svc:Mode.Other", {"svc": model}) is None
+    assert named_member("svc:CreateThing", "svc:Input.Settings.Mode", {"svc": model}) is None
+
+
+def test_a_variable_is_filled_from_each_entry_of_a_map_or_element_of_a_list(monkeypatch):
+    import regen_request_condition_keys as r
+    monkeypatch.setattr(r, "PATH_KEY_NAMESPACES", ("svc",))
+    model = path_model()
+    assert named_member("svc:CreateThing", "svc:Context:${ContextKey}", {"svc": model}) == ("svc", "Context.*()")
+    assert named_member("svc:CreateThing", "svc:Sources/${sourceIdentifier}.location", {"svc": model}) == (
+        "svc", "Sources.*(sourceIdentifier).location")
+    assert named_carried(model, "Input", "Sources.*(sourceIdentifier).location") == (
+        "Sources.*(sourceIdentifier).location", "String")
+    assert named_carried(model, "Input", "Context.*()") == ("Context.*()", "String")
+    # A list whose elements have no member of the variable's name, or a structure, fills none.
+    assert named_member("svc:CreateThing", "svc:Sources/${id}.location", {"svc": model}) is None
+    assert named_member("svc:CreateThing", "svc:Settings/${id}.Mode", {"svc": model}) is None
+    # A variable is read in a JSON or CBOR body alone; a path without one in any body.
+    assert named_member("svc:CreateThing", "svc:Context:${ContextKey}", {"svc": path_model("smithy-rpc-v2-cbor")}) \
+        == ("svc", "Context.*()")
+    assert named_member("svc:CreateThing", "svc:Context:${ContextKey}", {"svc": path_model("rest-xml")}) is None
+    assert named_member("svc:CreateThing", "svc:Settings.Mode", {"svc": path_model("rest-xml")}) == (
+        "svc", "Settings.Mode")
+
+
+def test_a_key_holding_a_variable_is_named_by_its_request_where_its_namespace_is_granted():
+    keys = ["codebuild:secondarySources/${sourceIdentifier}.location", "codebuild:vpcConfig.vpcId",
+            "codebuild:RequestTag/${TagKey}"]
+    assert named_candidates("codebuild", {"Name": "CreateProject", "ActionConditionKeys": keys}) == [
+        "codebuild:secondarySources/${sourceIdentifier}.location", "codebuild:vpcConfig.vpcId"]
+    assert named_candidates("events", {"Name": "PutRawEvents", "ActionConditionKeys": [
+        "events:Metadata/${MetadataKey}"]}) == []
+
+
+def test_a_key_typed_as_a_boolean_is_read_only_from_a_boolean_member(monkeypatch):
+    import regen_request_condition_keys as r
+    monkeypatch.setattr(r, "PATH_KEY_NAMESPACES", ("svc",))
+    keys = {"svc:Settings.Mode": ["Bool"], "svc:Sources/${sourceIdentifier}.insecure": ["Bool"],
+            "svc:Sources/${sourceIdentifier}.location": ["String"]}
+    reference = {"Name": "svc", "Resources": [],
+                 "Actions": [{"Name": "CreateThing", "ActionConditionKeys": list(keys)}],
+                 "ConditionKeys": [{"Name": key, "Types": types} for key, types in keys.items()]}
+    assert action_keys("svc", reference, {"svc": path_model()}) == {"svc:CreateThing": [
+        "svc:Sources/${sourceIdentifier}.insecure", "svc:Sources/${sourceIdentifier}.location"]}
+
+
+def test_the_vendored_table_reads_codebuild_paths_and_kms_encryption_context_pairs():
+    document = json.loads(OUTPUT.read_text())
+    project = document["members"]["codebuild:CreateProject"]
+    assert project["codebuild:vpcConfig.vpcId"] == ["vpcConfig.vpcId"]
+    assert project["codebuild:secondarySources/${sourceIdentifier}.location"] == [
+        "secondarySources.*(sourceIdentifier).location"]
+    assert document["memberTypes"]["codebuild:CreateProject"][
+        "secondarySources.*(sourceIdentifier).insecureSsl"] == "boolean"
+    # CodeBuild types its buildspec keys as booleans, of a string member: "It doesn't evaluate the content of the
+    # buildspec."
+    assert not [key for key in document["actions"]["codebuild:CreateProject"] if "buildspec" in key]
+    assert document["members"]["kms:Decrypt"]["kms:EncryptionContext:${EncryptionContextKey}"] == [
+        "EncryptionContext.*()"]
+    assert document["members"]["sagemaker:CreateModelPackage"][
+        "sagemaker:CustomerMetadataProperties/${MetadataKey}"] == ["CustomerMetadataProperties.*()"]
+
+
+def test_a_table_reading_a_key_typed_as_a_boolean_from_another_member_is_refused():
+    document = json.loads(OUTPUT.read_text())
+    document["keyTypes"]["codebuild:vpcConfig.vpcId"] = ["Bool"]
+    assert validate(document) == ["a key typed as a boolean is read from a member that holds none: "
+                                  "codebuild:CreateFleet codebuild:vpcConfig.vpcId, "
+                                  "codebuild:CreateProject codebuild:vpcConfig.vpcId, "
+                                  "codebuild:UpdateFleet codebuild:vpcConfig.vpcId, "
+                                  "codebuild:UpdateProject codebuild:vpcConfig.vpcId"]
