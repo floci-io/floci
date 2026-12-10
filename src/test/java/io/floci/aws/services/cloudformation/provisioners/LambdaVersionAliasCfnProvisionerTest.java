@@ -29,10 +29,12 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.ArgumentMatchers.isNull;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
@@ -365,5 +367,67 @@ class LambdaVersionAliasCfnProvisionerTest {
         LambdaAlias stored = real.getAlias("us-east-1", "my-fn", "production");
         assertEquals("1", stored.getFunctionVersion());
         assertEquals(Map.of("2", 0.1), stored.getRoutingConfig());
+    }
+
+    // --- ProvisionedConcurrencyConfig ---
+
+    private static final String WITH_PROVISIONED = """
+            {"FunctionName":"my-fn","Name":"production","FunctionVersion":"3",
+             "ProvisionedConcurrencyConfig":{"ProvisionedConcurrentExecutions":"2"}}
+            """;
+    private static final String WITHOUT_PROVISIONED = """
+            {"FunctionName":"my-fn","Name":"production","FunctionVersion":"3"}
+            """;
+
+    @Test
+    void declaredProvisionedConcurrencyIsAllocatedOnTheAlias() throws Exception {
+        when(lambda.createAlias(any(), any(), any(), any(), any(), any())).thenReturn(alias("3"));
+        StackResource r = resource("AWS::Lambda::Alias", "MyFuncAliasproduction");
+
+        provisioner.provision(r, mapper.readTree(WITH_PROVISIONED), ctx());
+
+        verify(lambda).putProvisionedConcurrency("us-east-1", "my-fn", "production", 2);
+        assertEquals(ALIAS_ARN, r.getPhysicalId());
+    }
+
+    @Test
+    void provisionedConcurrencyWithoutExecutionsFails() throws Exception {
+        when(lambda.createAlias(any(), any(), any(), any(), any(), any())).thenReturn(alias("3"));
+        StackResource r = resource("AWS::Lambda::Alias", "MyFuncAliasproduction");
+        String properties = WITH_PROVISIONED.replace("\"ProvisionedConcurrentExecutions\":\"2\"", "");
+
+        assertThrows(IllegalArgumentException.class,
+                () -> provisioner.provision(r, mapper.readTree(properties), ctx()));
+        verify(lambda, never()).putProvisionedConcurrency(any(), any(), any(), anyInt());
+    }
+
+    @Test
+    void provisionedConcurrencyDroppedFromTheTemplateIsDeletedOnUpdate() throws Exception {
+        when(lambda.createAlias(any(), any(), any(), any(), any(), any()))
+                .thenThrow(new AwsException("ResourceConflictException", "Alias already exists: production", 409));
+        when(lambda.updateAlias(any(), any(), any(), any(), any(), any())).thenReturn(alias("3"));
+        StackResource r = resource("AWS::Lambda::Alias", "MyFuncAliasproduction");
+        r.setPhysicalId(ALIAS_ARN);
+
+        provisioner.provision(r, mapper.readTree(WITHOUT_PROVISIONED),
+                ProvisionContexts.update("us-east-1", "000000000000", "my-stack", ALIAS_ARN, WITH_PROVISIONED));
+
+        verify(lambda).deleteProvisionedConcurrency("us-east-1", "my-fn", "production");
+        verify(lambda, never()).putProvisionedConcurrency(any(), any(), any(), anyInt());
+    }
+
+    @Test
+    void aliasThatNeverDeclaredProvisionedConcurrencyLeavesItAlone() throws Exception {
+        when(lambda.createAlias(any(), any(), any(), any(), any(), any()))
+                .thenThrow(new AwsException("ResourceConflictException", "Alias already exists: production", 409));
+        when(lambda.updateAlias(any(), any(), any(), any(), any(), any())).thenReturn(alias("3"));
+        StackResource r = resource("AWS::Lambda::Alias", "MyFuncAliasproduction");
+        r.setPhysicalId(ALIAS_ARN);
+
+        provisioner.provision(r, mapper.readTree(WITHOUT_PROVISIONED),
+                ProvisionContexts.update("us-east-1", "000000000000", "my-stack", ALIAS_ARN, WITHOUT_PROVISIONED));
+
+        verify(lambda, never()).putProvisionedConcurrency(any(), any(), any(), anyInt());
+        verify(lambda, never()).deleteProvisionedConcurrency(any(), any(), any());
     }
 }

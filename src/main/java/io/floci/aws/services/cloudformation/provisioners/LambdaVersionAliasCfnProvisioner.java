@@ -151,9 +151,11 @@ public class LambdaVersionAliasCfnProvisioner implements CfnResourceProvisioner 
         Map<String, Double> routingConfig = parseRoutingConfig(props, ctx);
 
         LambdaAlias alias;
+        boolean created = false;
         try {
             alias = lambdaService.createAlias(ctx.region(), functionName, aliasName,
                     functionVersion, description, routingConfig);
+            created = true;
         } catch (AwsException e) {
             // An alias surviving from a prior deploy makes create conflict; converge on it rather
             // than failing the stack, so a redeploy is idempotent.
@@ -170,8 +172,42 @@ public class LambdaVersionAliasCfnProvisioner implements CfnResourceProvisioner 
             }
         }
 
+        try {
+            applyProvisionedConcurrency(r, props, ctx, functionName, aliasName);
+        } catch (RuntimeException e) {
+            // A failed resource is not deleted on rollback, and the alias this call just created
+            // would keep its version from being deleted.
+            if (created) {
+                CfnDeletes.safeDelete("Lambda alias", alias.getAliasArn(),
+                        () -> lambdaService.deleteAlias(ctx.region(), functionName, aliasName),
+                        "ResourceNotFoundException");
+            }
+            throw e;
+        }
+
         r.setPhysicalId(alias.getAliasArn());
         r.getAttributes().put("AliasArn", alias.getAliasArn());
+    }
+
+    /**
+     * Allocates the declared {@code ProvisionedConcurrencyConfig} on the alias, or removes the
+     * allocation when an update drops the property. An alias whose template never declared it
+     * keeps any allocation made outside the stack.
+     */
+    private void applyProvisionedConcurrency(StackResource r, JsonNode props, ProvisionContext ctx,
+                                             String functionName, String aliasName) {
+        JsonNode config = props == null || !props.has("ProvisionedConcurrencyConfig") ? null
+                : ctx.engine().resolvePropertyShape(props.get("ProvisionedConcurrencyConfig"));
+        if (config != null && config.isObject()) {
+            Integer executions = ctx.resolveOptionalInt(config, "ProvisionedConcurrentExecutions");
+            if (executions == null) {
+                throw new IllegalArgumentException("ProvisionedConcurrencyConfig requires "
+                        + "ProvisionedConcurrentExecutions (" + r.getLogicalId() + ")");
+            }
+            lambdaService.putProvisionedConcurrency(ctx.region(), functionName, aliasName, executions);
+        } else if (ctx.changes(r.getResourceType(), props).dropped().contains("ProvisionedConcurrencyConfig")) {
+            lambdaService.deleteProvisionedConcurrency(ctx.region(), functionName, aliasName);
+        }
     }
 
     /**

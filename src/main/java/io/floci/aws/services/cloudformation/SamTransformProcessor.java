@@ -1242,6 +1242,7 @@ class SamTransformProcessor {
         aliasProps.set("FunctionName", ref(functionLogicalId));
         aliasProps.set("Name", aliasName.deepCopy());
         aliasProps.set("FunctionVersion", getAtt(versionId, "Version"));
+        copyIfPresent(properties, "ProvisionedConcurrencyConfig", aliasProps);
         aliasDef.set("Properties", aliasProps);
         aliasDef.setAll(passthrough.deepCopy());
         resources.set(aliasId, aliasDef);

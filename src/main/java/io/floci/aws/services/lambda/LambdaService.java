@@ -3618,6 +3618,16 @@ public class LambdaService implements ResourceProvider, VpcDependencyProvider {
         LOG.infov("Deleted alias {0} for function {1}", aliasName, canonical);
     }
 
+    /** PutProvisionedConcurrencyConfig for a version or alias in the caller's account. */
+    public void putProvisionedConcurrency(String region, String functionName, String qualifier, int executions) {
+        warmPool.putProvisioned(region, functionName, qualifier, executions, regionResolver.getAccountId());
+    }
+
+    /** DeleteProvisionedConcurrencyConfig for a version or alias in the caller's account. */
+    public void deleteProvisionedConcurrency(String region, String functionName, String qualifier) {
+        warmPool.deleteProvisioned(region, functionName, qualifier, regionResolver.getAccountId());
+    }
+
     // ──────────────────────────── Function URL Config ────────────────────────────
 
     /** The partitions where AWS documents Lambda function URLs as not available. */

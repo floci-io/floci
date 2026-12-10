@@ -197,6 +197,7 @@ AWS::Lambda::Alias	Description	clear
 AWS::Lambda::Alias	FunctionName	create-only	a drop fails: the provisioner requires it
 AWS::Lambda::Alias	FunctionVersion	keep:the update skips a null, so the stored version stays
 AWS::Lambda::Alias	Name	create-only	a drop fails: the provisioner requires it
+AWS::Lambda::Alias	ProvisionedConcurrencyConfig	clear	the alias's allocation is deleted; one set outside a stack that never declared it stays
 AWS::Lambda::Alias	RoutingConfig	clear	an empty map removes the weights, also when the template never declared it, so weights set outside the stack go
 AWS::SES::ConfigurationSet	ArchivingOptions	clear	GetConfigurationSet reads back no ArchivingOptions
 AWS::SES::ConfigurationSet	DeliveryOptions	clear	TlsPolicy, SendingPoolName and MaxDeliverySeconds read back absent; a SharedPoolDeliveryMode set outside the stack stays
