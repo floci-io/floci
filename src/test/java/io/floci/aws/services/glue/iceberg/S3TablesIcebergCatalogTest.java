@@ -117,7 +117,7 @@ class S3TablesIcebergCatalogTest {
     }
 
     @Test
-    void aStagedCreateIsRefusedBeforeTheStoreCreatesAnything() throws Exception {
+    void aStagedCreateIsRefusedBeforeTheStoreCreatesAnything() {
         IcebergRestException refused = assertThrows(IcebergRestException.class,
                 () -> catalog.createTable(encoded(BUCKET), "sales",
                         mapper.readTree("{\"name\":\"orders\",\"stage-create\":true}")));
@@ -129,7 +129,7 @@ class S3TablesIcebergCatalogTest {
     }
 
     @Test
-    void aStageCreateThatIsNoBooleanIsABadRequest() throws Exception {
+    void aStageCreateThatIsNoBooleanIsABadRequest() {
         for (String value : new String[] {"{}", "\"false\"", "0", "[]"}) {
             String request = "{\"name\":\"orders\",\"stage-create\":" + value + "}";
             IcebergRestException refused = assertThrows(IcebergRestException.class,
@@ -143,7 +143,7 @@ class S3TablesIcebergCatalogTest {
     }
 
     @Test
-    void aCommitIsOneThatCreatesNoTable() throws Exception {
+    void aCommitIsOneThatCreatesNoTable() {
         JsonNode request = mapper.readTree("{\"requirements\":[{\"type\":\"assert-create\"}],\"updates\":[]}");
 
         catalog.commitTable(encoded(BUCKET), "sales", "orders", request);
@@ -154,7 +154,7 @@ class S3TablesIcebergCatalogTest {
     }
 
     @Test
-    void aCreateWithoutStageCreateIsRefusedAsARequiredField() throws Exception {
+    void aCreateWithoutStageCreateIsRefusedAsARequiredField() {
         for (String request : new String[] {"{\"name\":\"orders\"}", "{\"name\":\"orders\",\"stage-create\":null}"}) {
             IcebergRestException refused = assertThrows(IcebergRestException.class,
                     () -> catalog.createTable(encoded(BUCKET), "sales", mapper.readTree(request)), request);

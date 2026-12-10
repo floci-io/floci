@@ -66,49 +66,56 @@ class S3TablesIcebergIamIntegrationTest {
     @Test
     void aBucketScopedAllowOpensThatBucketsPrefixAndWarehouseOnly() throws Exception {
         String allowed = createBucket();
-        String other = createBucket();
-        try (SignedIamUsers.User user = SignedIamUsers.createUser(endpoint, "s3t-iceberg-", "access",
-                allow("[\"s3tables:GetTableBucket\",\"s3tables:ListNamespaces\",\"s3tables:GetNamespace\"]",
-                        allowed))) {
-            AwsRequestSigner signer = user.signer("s3tables");
-            notDenied(send(signer, "GET", "/iceberg/v1/config?warehouse=" + encoded(allowed), null));
-            denied(send(signer, "GET", "/iceberg/v1/config?warehouse=" + encoded(other), null),
-                    "s3tables:GetTableBucket");
-            notDenied(send(signer, "GET", "/iceberg/v1/" + encoded(allowed) + "/namespaces", null));
-            denied(send(signer, "GET", "/iceberg/v1/" + encoded(other) + "/namespaces", null),
-                    "s3tables:ListNamespaces");
-            notDenied(send(signer, "HEAD", "/iceberg/v1/" + encoded(allowed) + "/namespaces/analytics", null));
-            send(signer, "HEAD", "/iceberg/v1/" + encoded(other) + "/namespaces/analytics", null).then()
-                    .statusCode(403);
-            denied(send(signer, "DELETE", "/iceberg/v1/" + encoded(allowed) + "/namespaces/analytics", null),
-                    "s3tables:DeleteNamespace");
+        String other = null;
+        try {
+            other = createBucket();
+            try (SignedIamUsers.User user = SignedIamUsers.createUser(endpoint, "s3t-iceberg-", "access",
+                    allow("[\"s3tables:GetTableBucket\",\"s3tables:ListNamespaces\",\"s3tables:GetNamespace\"]",
+                            allowed))) {
+                AwsRequestSigner signer = user.signer("s3tables");
+                notDenied(send(signer, "GET", "/iceberg/v1/config?warehouse=" + encoded(allowed), null));
+                denied(send(signer, "GET", "/iceberg/v1/config?warehouse=" + encoded(other), null),
+                        "s3tables:GetTableBucket");
+                notDenied(send(signer, "GET", "/iceberg/v1/" + encoded(allowed) + "/namespaces", null));
+                denied(send(signer, "GET", "/iceberg/v1/" + encoded(other) + "/namespaces", null),
+                        "s3tables:ListNamespaces");
+                notDenied(send(signer, "HEAD", "/iceberg/v1/" + encoded(allowed) + "/namespaces/analytics", null));
+                send(signer, "HEAD", "/iceberg/v1/" + encoded(other) + "/namespaces/analytics", null).then()
+                        .statusCode(403);
+                denied(send(signer, "DELETE", "/iceberg/v1/" + encoded(allowed) + "/namespaces/analytics", null),
+                        "s3tables:DeleteNamespace");
+            }
         } finally {
             send(admin, "DELETE", "/buckets/" + encoded(allowed), null).then().statusCode(204);
-            send(admin, "DELETE", "/buckets/" + encoded(other), null).then().statusCode(204);
+            if (other != null) {
+                send(admin, "DELETE", "/buckets/" + encoded(other), null).then().statusCode(204);
+            }
         }
     }
 
     @Test
     void aTableScopedAllowOpensThatTableByItsPathOnly() throws Exception {
         String bucket = createBucket();
-        String events = createTable(bucket, "analytics", "events");
-        createTable(bucket, "analytics", "orders");
         String tables = "/iceberg/v1/" + encoded(bucket) + "/namespaces/analytics/tables/";
-        try (SignedIamUsers.User user = SignedIamUsers.createUser(endpoint, "s3t-iceberg-", "access",
-                allow("[\"s3tables:GetTableMetadataLocation\",\"s3tables:GetTableData\",\"s3tables:GetTable\"]",
-                        events))) {
-            AwsRequestSigner signer = user.signer("s3tables");
-            send(signer, "GET", tables + "events", null).then().statusCode(200);
-            denied(send(signer, "GET", tables + "orders", null), "s3tables:GetTableMetadataLocation");
-            send(signer, "HEAD", tables + "events", null).then().statusCode(204);
-            send(signer, "HEAD", tables + "orders", null).then().statusCode(403);
-            denied(send(signer, "DELETE", tables + "events", null), "s3tables:DeleteTable");
-        } finally {
-            for (String name : new String[] {"events", "orders"}) {
-                send(admin, "DELETE", "/tables/" + encoded(bucket) + "/analytics/" + name, null).then()
-                        .statusCode(204);
+        try {
+            String events = createTable(bucket, "analytics", "events");
+            createTable(bucket, "analytics", "orders");
+            try (SignedIamUsers.User user = SignedIamUsers.createUser(endpoint, "s3t-iceberg-", "access",
+                    allow("[\"s3tables:GetTableMetadataLocation\",\"s3tables:GetTableData\",\"s3tables:GetTable\"]",
+                            events))) {
+                AwsRequestSigner signer = user.signer("s3tables");
+                send(signer, "GET", tables + "events", null).then().statusCode(200);
+                denied(send(signer, "GET", tables + "orders", null), "s3tables:GetTableMetadataLocation");
+                send(signer, "HEAD", tables + "events", null).then().statusCode(204);
+                send(signer, "HEAD", tables + "orders", null).then().statusCode(403);
+                denied(send(signer, "DELETE", tables + "events", null), "s3tables:DeleteTable");
             }
-            send(admin, "DELETE", "/namespaces/" + encoded(bucket) + "/analytics", null).then().statusCode(204);
+        } finally {
+            // The setup may have stopped short of either table or the namespace, so only the bucket must go.
+            for (String name : new String[] {"events", "orders"}) {
+                send(admin, "DELETE", "/tables/" + encoded(bucket) + "/analytics/" + name, null);
+            }
+            send(admin, "DELETE", "/namespaces/" + encoded(bucket) + "/analytics", null);
             send(admin, "DELETE", "/buckets/" + encoded(bucket), null).then().statusCode(204);
         }
     }
