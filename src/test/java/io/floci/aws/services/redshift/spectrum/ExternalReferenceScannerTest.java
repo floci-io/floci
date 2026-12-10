@@ -280,18 +280,22 @@ class ExternalReferenceScannerTest {
     }
 
     @Test
-    void detectsSingleNonTransactionStatements() {
-        assertThat(ExternalReferenceScanner.isSingleNonTransactionStatement(
+    void detectsTransactionControlInStatements() {
+        assertThat(ExternalReferenceScanner.hasNoTransactionControl(
                 "SELECT * FROM apg.orders;"), equalTo(true));
-        assertThat(ExternalReferenceScanner.isSingleNonTransactionStatement(
+        assertThat(ExternalReferenceScanner.hasNoTransactionControl(
                 "SELECT * FROM apg.orders"), equalTo(true));
-        assertThat(ExternalReferenceScanner.isSingleNonTransactionStatement(
-                "SELECT 1; SELECT * FROM apg.orders"), equalTo(false));
-        assertThat(ExternalReferenceScanner.isSingleNonTransactionStatement(
+        assertThat(ExternalReferenceScanner.hasNoTransactionControl(
+                "SET timezone = 'UTC'; SELECT * FROM apg.orders"), equalTo(true));
+        assertThat(ExternalReferenceScanner.hasNoTransactionControl(
+                "SELECT CASE WHEN true THEN 1 END FROM apg.orders"), equalTo(true));
+        assertThat(ExternalReferenceScanner.hasNoTransactionControl(
                 "BEGIN; SELECT * FROM apg.orders; COMMIT;"), equalTo(false));
-        assertThat(ExternalReferenceScanner.isSingleNonTransactionStatement(
+        assertThat(ExternalReferenceScanner.hasNoTransactionControl(
                 "START TRANSACTION"), equalTo(false));
-        assertThat(ExternalReferenceScanner.isSingleNonTransactionStatement("  "), equalTo(false));
+        assertThat(ExternalReferenceScanner.hasNoTransactionControl(
+                "END;"), equalTo(false));
+        assertThat(ExternalReferenceScanner.hasNoTransactionControl("  "), equalTo(false));
     }
 
     @Test

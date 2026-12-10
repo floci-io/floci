@@ -493,12 +493,15 @@ class SpectrumFederatedSchemaPreparationTest {
     }
 
     @Test
-    void detectsSingleStatementPostgresFederatedQueries() {
+    void detectsNonTransactionalPostgresFederatedQueries() {
         preparation.prepare(CREATE, SESSION, backend);
         preparation.prepare(CREATE_MYSQL, SESSION, backend);
 
         assertThat(preparation.referencesFederatedPostgres(
                 "SELECT * FROM apg.orders o JOIN apg.items i ON i.order_id = o.id", SESSION), equalTo(true));
+        assertThat(preparation.referencesFederatedPostgres(
+                "SET timezone = 'UTC'; SELECT * FROM apg.orders o JOIN apg.items i ON i.order_id = o.id", SESSION),
+                equalTo(true));
         assertThat(preparation.referencesFederatedPostgres("DROP SCHEMA apg", SESSION), equalTo(false));
         assertThat(preparation.referencesFederatedPostgres(
                 "BEGIN; SELECT * FROM apg.orders; COMMIT;", SESSION), equalTo(false));

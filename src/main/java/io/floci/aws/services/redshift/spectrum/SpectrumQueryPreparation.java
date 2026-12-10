@@ -286,7 +286,7 @@ public class SpectrumQueryPreparation {
     }
 
     public boolean referencesFederatedPostgres(String sql, SpectrumSession session) {
-        if (!ExternalReferenceScanner.isSingleNonTransactionStatement(sql)) {
+        if (!ExternalReferenceScanner.hasNoTransactionControl(sql)) {
             return false;
         }
         Map<String, FederatedSchemaBinding> federated = bindingsOf(federatedSchemas, session);

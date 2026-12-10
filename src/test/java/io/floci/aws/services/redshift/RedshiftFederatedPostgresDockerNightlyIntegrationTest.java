@@ -149,7 +149,7 @@ class RedshiftFederatedPostgresDockerNightlyIntegrationTest {
 
         clusterId = "fed-rs-" + suffix;
         Cluster cluster = redshiftService.createCluster(clusterId, "dc2.large", "rsadmin", "RsSecret123!");
-        redshiftService.modifyClusterIamRoles(clusterId, List.of(role.getArn()), null);
+        redshiftService.modifyClusterIamRoles(clusterId, List.of(role.getArn()), List.of());
         try (Connection rsConn = waitForConnection(cluster, "rsadmin", "RsSecret123!");
              Statement rsStmt = rsConn.createStatement()) {
             rsStmt.execute("CREATE TABLE public.local_customers (id INTEGER, region VARCHAR(16))");
