@@ -998,24 +998,7 @@ class CognitoServiceTest {
         resetMessages = inlineMock(CognitoMessageDispatcher.class);
         when(resetCodes.issueTracked(any(), any(), eq(VerificationCode.Purpose.PASSWORD_RESET), any()))
                 .thenReturn(new VerificationCodeService.IssuedCode("123456", "hash"));
-        return new CognitoService(
-                poolStore,
-                new InMemoryStorage<>(),
-                new InMemoryStorage<>(),
-                new InMemoryStorage<>(),
-                new InMemoryStorage<>(),
-                userStore,
-                groupStore,
-                revokedTokenStore,
-                "http://localhost:4566",
-                "cloudfront.net",
-                regionResolver,
-                null,
-                acmService,
-                resetCodes,
-                resetMessages,
-                mock(TlsCertificateManager.class)
-        );
+        return serviceWithVerification(resetCodes, resetMessages);
     }
 
     @Test

@@ -3032,8 +3032,8 @@ public class CognitoService implements ResourceProvider, StoredResourceArns {
     }
 
     /**
-     * Issues the code before the password is cleared, so a refused issuance (a code sent less than a
-     * minute ago) leaves the user able to sign in. The code is sent once the lock is released, since a
+     * Issues the code before the password is cleared, so a refused issuance (a code sent less than
+     * 30 seconds ago) leaves the user able to sign in. The code is sent once the lock is released, since a
      * trigger's function may call the pool back, to the user as stored here.
      */
     private PasswordResetSending adminResetUserPasswordUnderUserLock(String userPoolId, String username) {
