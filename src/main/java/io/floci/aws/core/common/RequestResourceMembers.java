@@ -71,10 +71,13 @@ final class RequestResourceMembers {
     private static final Pattern ONE_VARIABLE = Pattern.compile("[^$]*\\$\\{\\w+}");
     /** A separator and the characters a service mints after a name, each {@code ?}: {@code -??????}. */
     private static final Pattern MINTED_SUFFIX = Pattern.compile("[-_.]\\?+");
-    /** A member a REST request carries outside its body, by its name, and where: a path label or a query parameter. */
+    /**
+     * A member a REST request carries outside its body, by its name, and where: a path label, a query parameter or a
+     * header.
+     */
     private static final Pattern LOCATED_MEMBER = Pattern.compile("[A-Za-z][A-Za-z0-9_]*");
-    /** A path label may hold a hyphen, as API Gateway v2's {@code /v2/tags/{resource-arn}} does. */
-    private static final Pattern LOCATION = Pattern.compile("\\{[A-Za-z0-9_-]+}|\\?[A-Za-z0-9_.-]+");
+    /** A path label may hold a hyphen, as API Gateway v2's {@code /v2/tags/{resource-arn}} does, and a header does. */
+    private static final Pattern LOCATION = Pattern.compile("\\{[A-Za-z0-9_-]+}|\\?[A-Za-z0-9_.-]+|\\^[A-Za-z0-9-]+");
     // A botocore client, as the vendored routes name its model, an older API version of it as <client>@<apiVersion>.
     private static final Pattern CLIENT = Pattern.compile("[a-z0-9][a-z0-9-]*(?:@[0-9]{4}-[0-9]{2}-[0-9]{2})?");
     // A member of a request's body at any depth: Delete.Objects[].Key.
@@ -487,8 +490,9 @@ final class RequestResourceMembers {
      * The file: each operation's resources, the resource types its action acts on, the resources it creates under a
      * parent and the one a create whose action acts on no type, or on other types alone, makes ({@code makes}), as
      * {@code <namespace>:<Operation>}, the members a REST operation's request carries outside its body, each
-     * namespace's ARN formats, and the namespaces it reads, those not read yet, and the others with resource types. A located member is a label of the request's path, {@code {Label}}, or a parameter of its
-     * query, {@code ?name}, by the member's name, and one the clients of an operation locate apart is under each
+     * namespace's ARN formats, and the namespaces it reads, those not read yet, and the others with resource types. A
+     * located member is a label of the request's path, {@code {Label}}, a parameter of its query, {@code ?name}, or a
+     * header, {@code ^Name}, by the member's name, and one the clients of an operation locate apart is under each
      * client ({@code locatedApart}), whose vendored route tells a request's client. Each operation's {@code forwarded}
      * requests are those its service makes to another as the caller, and its {@code statements} those it makes as the
      * caller to run each statement its request may carry. An {@code unread} operation names what it acts on in a body
@@ -860,7 +864,8 @@ final class RequestResourceMembers {
                 if (!LOCATED_MEMBER.matcher(member.getKey()).matches()
                         || !LOCATION.matcher(JsonNodes.asText(member.getValue(), "")).matches()) {
                     throw new IllegalStateException(RESOURCE_NAME + " locates " + operation.getKey() + "'s "
-                            + member.getKey() + " at " + member.getValue() + ", no label of a path or query parameter");
+                            + member.getKey() + " at " + member.getValue()
+                            + ", no path label, query parameter or header");
                 }
                 where.put(member.getKey(), JsonNodes.asText(member.getValue()));
             });
@@ -884,7 +889,7 @@ final class RequestResourceMembers {
                             || !LOCATION.matcher(JsonNodes.asText(member.getValue(), "")).matches()) {
                         throw new IllegalStateException(RESOURCE_NAME + " locates " + operation.getKey() + "'s "
                                 + member.getKey() + " at " + member.getValue() + " for " + client.getKey()
-                                + ", no client's label of a path or query parameter");
+                                + ", no client's path label, query parameter or header");
                     }
                     members.put(member.getKey(), JsonNodes.asText(member.getValue()));
                 });

@@ -864,8 +864,8 @@ class RequestResourceMembersTest {
      * variables open (Redshift's {@code DeleteClusterSnapshot} names {@code cluster:<id>} by the
      * {@code SnapshotClusterIdentifier} that also fills {@code snapshot:<id>/<name>}); one named through another
      * resource of its service's own, the ARN its service gives for that, and so is one its service acts on for a
-     * request naming none of its type (a default view). A member the table locates in a REST request's path or query
-     * is given there, and a body or a form giving it another value names nothing.
+     * request naming none of its type (a default view). A member the table locates in a REST request's path, query or
+     * headers is given there, and a body or a form giving it another value names nothing.
      */
     @TestFactory
     Stream<DynamicTest> everyResourceOfTheTableIsReadFromAJsonBodyAndAForm() {
@@ -901,16 +901,19 @@ class RequestResourceMembersTest {
                             given.put(new Member(member, false), allowed.getFirst());
                         }
                     });
-                    // A member the table locates in a REST request's path or query goes there, where the reader takes it
-                    // from, and the body and the form give it another value, which names nothing.
+                    // A member the table locates in a REST request's path, query or headers goes there, where the
+                    // reader takes it from, and the body and the form give it another value, which names nothing.
                     // REST map selectors have no Query form encoding, so they are checked only as JSON.
                     Map<String, String> located = table.located().getOrDefault(operation.getKey(), Map.of());
                     Map<String, String> labels = new LinkedHashMap<>();
                     MultivaluedMap<String, String> query = new MultivaluedHashMap<>();
+                    Map<String, String> headers = new LinkedHashMap<>();
                     given.forEach((member, value) -> {
                         String where = member.field() == null && !member.list() ? located.get(member.name()) : null;
                         if (where != null && where.startsWith("{")) {
                             labels.put(where.substring(1, where.length() - 1), value);
+                        } else if (where != null && where.startsWith("^")) {
+                            headers.put(where.substring(1), value);
                         } else if (where != null) {
                             query.add(where.substring(1), value);
                         }
@@ -938,15 +941,17 @@ class RequestResourceMembersTest {
                                     accountGiven(other, given), given.keySet()))), other).stream())
                             .distinct().toList();
                     StoredResourceArns stored = runningOn(namespace, arn, resource.byDefault());
-                    // A request whose members its path or query carry is a REST one.
+                    // A request whose members its path, query or headers carry is a REST one.
                     WireProtocol protocol = located.isEmpty() ? WireProtocol.AWS_JSON_1_1 : WireProtocol.REST;
                     assertEquals(named, RequestResources.of(operation.getKey(),
-                            sentWith(servedBy(json(body.toString()), resource.endpoint(), protocol), query), "aws",
-                            "us-east-1", "000000000000", stored, labels), body + " " + labels + " " + query);
+                            sentWith(servedBy(json(body.toString()), resource.endpoint(), protocol), query, headers),
+                            "aws", "us-east-1", "000000000000", stored, labels),
+                            body + " " + labels + " " + query + " " + headers);
                     if (given.keySet().stream().noneMatch(Member::map)) {
                         assertEquals(named, RequestResources.of(operation.getKey(),
-                                sentWith(servedBy(form(form.toString()), resource.endpoint(), protocol), query), "aws",
-                                "us-east-1", "000000000000", stored, labels), form + " " + labels + " " + query);
+                                sentWith(servedBy(form(form.toString()), resource.endpoint(), protocol), query,
+                                        headers), "aws", "us-east-1", "000000000000", stored, labels),
+                                form + " " + labels + " " + query + " " + headers);
                     }
                 })));
     }
@@ -965,13 +970,16 @@ class RequestResourceMembersTest {
             ObjectNode body = MAPPER.createObjectNode();
             Map<String, String> labels = new LinkedHashMap<>();
             MultivaluedMap<String, String> query = new MultivaluedHashMap<>();
+            Map<String, String> headers = new LinkedHashMap<>();
             Map<String, String> located = table.located().getOrDefault(operation.getKey(), Map.of());
-            // A member the table locates in a REST request's path or query goes there (CodeArtifact's CreateDomain
-            // names its domain in ?domain), where the reader takes it from.
+            // A member the table locates in a REST request's path, query or headers goes there (CodeArtifact's
+            // CreateDomain names its domain in ?domain), where the reader takes it from.
             made.fill().values().forEach(member -> {
                 String where = located.get(member.name());
                 if (where != null && where.startsWith("{")) {
                     labels.put(where.substring(1, where.length() - 1), "x");
+                } else if (where != null && where.startsWith("^")) {
+                    headers.put(where.substring(1), "x");
                 } else if (where != null) {
                     query.add(where.substring(1), "x");
                 } else {
@@ -981,12 +989,13 @@ class RequestResourceMembersTest {
             String expected = expected(table.formats().get(namespace).get(made.types().getFirst()).format(), made,
                     "000000000000");
             assertEquals(List.of(expected), RequestResources.created(operation.getKey(), null,
-                    sentWith(json(body.toString()), query), "aws", "us-east-1", "000000000000", labels),
-                    body + " " + labels + " " + query);
+                    sentWith(json(body.toString()), query, headers), "aws", "us-east-1", "000000000000", labels),
+                    body + " " + labels + " " + query + " " + headers);
             if (table.types().getOrDefault(operation.getKey(), List.of()).isEmpty()
                     && table.operations().getOrDefault(operation.getKey(), List.of()).isEmpty()) {
-                assertEquals(List.of(), RequestResources.of(operation.getKey(), sentWith(json(body.toString()), query),
-                        "aws", "us-east-1", "000000000000", null, labels));
+                assertEquals(List.of(), RequestResources.of(operation.getKey(),
+                        sentWith(json(body.toString()), query, headers), "aws", "us-east-1", "000000000000", null,
+                        labels));
             }
         }));
     }
@@ -1488,9 +1497,15 @@ class RequestResourceMembersTest {
     /** The request with the query it is sent with. */
     private static ContainerRequestContext sentWith(ContainerRequestContext request,
                                                     MultivaluedMap<String, String> query) {
+        return sentWith(request, query, Map.of());
+    }
+
+    private static ContainerRequestContext sentWith(ContainerRequestContext request,
+                                                    MultivaluedMap<String, String> query, Map<String, String> headers) {
         UriInfo uriInfo = mock(UriInfo.class);
         when(uriInfo.getQueryParameters()).thenReturn(query);
         when(request.getUriInfo()).thenReturn(uriInfo);
+        headers.forEach((name, value) -> when(request.getHeaderString(name)).thenReturn(value));
         return request;
     }
 

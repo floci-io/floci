@@ -122,6 +122,24 @@
     "bedrock-agentcore:UpdatePaymentManager": [
       "bedrock-agentcore:DiscoveryUrl"
     ],
+    "bedrock:Converse": [
+      "bedrock:GuardrailIdentifier",
+      "bedrock:ServiceTier"
+    ],
+    "bedrock:ConverseStream": [
+      "bedrock:GuardrailIdentifier",
+      "bedrock:ServiceTier"
+    ],
+    "bedrock:InvokeModel": [
+      "bedrock:GuardrailIdentifier",
+      "bedrock:ServiceTier"
+    ],
+    "bedrock:InvokeModelWithBidirectionalStream": [],
+    "bedrock:InvokeModelWithResponseStream": [
+      "bedrock:GuardrailIdentifier",
+      "bedrock:ServiceTier"
+    ],
+    "bedrock:StartAsyncInvoke": [],
     "cloudformation:ContinueUpdateRollback": [
       "cloudformation:RoleArn"
     ],
@@ -1321,6 +1339,9 @@
       "sagemaker:PipelineVersionAlias",
       "sagemaker:PipelineVersionId"
     ],
+    "sagemaker:InvokeEndpoint": [
+      "sagemaker:TargetModel"
+    ],
     "sagemaker:ListPipelineExecutions": [
       "sagemaker:PipelineVersionAlias"
     ],
@@ -1636,6 +1657,12 @@
       "ArrayOfString"
     ],
     "bedrock-agentcore:userid": [
+      "String"
+    ],
+    "bedrock:GuardrailIdentifier": [
+      "ARN"
+    ],
+    "bedrock:ServiceTier": [
       "String"
     ],
     "cloudformation:ChangeSetName": [
@@ -2373,6 +2400,9 @@
     "sagemaker:RootAccess": [
       "String"
     ],
+    "sagemaker:TargetModel": [
+      "String"
+    ],
     "sagemaker:WorkteamArn": [
       "ARN"
     ],
@@ -2735,6 +2765,38 @@
     "bedrock-agentcore:UpdatePaymentManager": {
       "bedrock-agentcore:DiscoveryUrl": [
         "authorizerConfiguration.customJWTAuthorizer.discoveryUrl"
+      ]
+    },
+    "bedrock:Converse": {
+      "bedrock:GuardrailIdentifier": [
+        "{guardrailConfig.guardrailIdentifier}:{guardrailConfig.guardrailVersion}"
+      ],
+      "bedrock:ServiceTier": [
+        "serviceTier.type"
+      ]
+    },
+    "bedrock:ConverseStream": {
+      "bedrock:GuardrailIdentifier": [
+        "{guardrailConfig.guardrailIdentifier}:{guardrailConfig.guardrailVersion}"
+      ],
+      "bedrock:ServiceTier": [
+        "serviceTier.type"
+      ]
+    },
+    "bedrock:InvokeModel": {
+      "bedrock:GuardrailIdentifier": [
+        "{^X-Amzn-Bedrock-GuardrailIdentifier}:{^X-Amzn-Bedrock-GuardrailVersion}"
+      ],
+      "bedrock:ServiceTier": [
+        "^X-Amzn-Bedrock-Service-Tier"
+      ]
+    },
+    "bedrock:InvokeModelWithResponseStream": {
+      "bedrock:GuardrailIdentifier": [
+        "{^X-Amzn-Bedrock-GuardrailIdentifier}:{^X-Amzn-Bedrock-GuardrailVersion}"
+      ],
+      "bedrock:ServiceTier": [
+        "^X-Amzn-Bedrock-Service-Tier"
       ]
     },
     "cloudformation:ContinueUpdateRollback": {
@@ -5001,6 +5063,11 @@
         "PipelineVersionId"
       ]
     },
+    "sagemaker:InvokeEndpoint": {
+      "sagemaker:TargetModel": [
+        "^X-Amzn-SageMaker-Target-Model"
+      ]
+    },
     "sagemaker:ListPipelineExecutions": {
       "sagemaker:PipelineVersionAlias": [
         "PipelineVersionAlias"
@@ -5573,6 +5640,18 @@
     },
     "bedrock-agentcore:UpdatePaymentManager": {
       "authorizerConfiguration.customJWTAuthorizer.discoveryUrl": "DiscoveryUrl"
+    },
+    "bedrock:Converse": {
+      "serviceTier.type": "ServiceTierType"
+    },
+    "bedrock:ConverseStream": {
+      "serviceTier.type": "ServiceTierType"
+    },
+    "bedrock:InvokeModel": {
+      "^X-Amzn-Bedrock-Service-Tier": "ServiceTierType"
+    },
+    "bedrock:InvokeModelWithResponseStream": {
+      "^X-Amzn-Bedrock-Service-Tier": "ServiceTierType"
     },
     "cloudformation:ContinueUpdateRollback": {
       "RoleARN": "RoleARN"
@@ -6679,6 +6758,9 @@
       "PipelineVersionAlias": "PipelineVersionAlias",
       "PipelineVersionId": "PipelineVersionId"
     },
+    "sagemaker:InvokeEndpoint": {
+      "^X-Amzn-SageMaker-Target-Model": "TargetModelHeader"
+    },
     "sagemaker:ListPipelineExecutions": {
       "PipelineVersionAlias": "PipelineVersionAlias"
     },
@@ -7033,6 +7115,18 @@
     },
     "bedrock-agentcore:UpdatePaymentManager": {
       "authorizerConfiguration.customJWTAuthorizer.discoveryUrl": "string"
+    },
+    "bedrock:Converse": {
+      "serviceTier.type": "string"
+    },
+    "bedrock:ConverseStream": {
+      "serviceTier.type": "string"
+    },
+    "bedrock:InvokeModel": {
+      "^X-Amzn-Bedrock-Service-Tier": "string"
+    },
+    "bedrock:InvokeModelWithResponseStream": {
+      "^X-Amzn-Bedrock-Service-Tier": "string"
     },
     "cloudformation:ContinueUpdateRollback": {
       "RoleARN": "string"
@@ -8139,6 +8233,9 @@
       "PipelineVersionAlias": "string",
       "PipelineVersionId": "long"
     },
+    "sagemaker:InvokeEndpoint": {
+      "^X-Amzn-SageMaker-Target-Model": "string"
+    },
     "sagemaker:ListPipelineExecutions": {
       "PipelineVersionAlias": "string"
     },
@@ -8377,6 +8474,28 @@
       "LoggingConfiguration.LogScope": "string"
     }
   },
+  "omittedPlaces": {
+    "bedrock:Converse": {
+      "guardrailConfig.guardrailVersion": [
+        "DRAFT"
+      ]
+    },
+    "bedrock:ConverseStream": {
+      "guardrailConfig.guardrailVersion": [
+        "DRAFT"
+      ]
+    },
+    "bedrock:InvokeModel": {
+      "^X-Amzn-Bedrock-GuardrailVersion": [
+        "DRAFT"
+      ]
+    },
+    "bedrock:InvokeModelWithResponseStream": {
+      "^X-Amzn-Bedrock-GuardrailVersion": [
+        "DRAFT"
+      ]
+    }
+  },
   "protocols": {
     "acm:RequestCertificate": "json",
     "acm:UpdateCertificateOptions": "json",
@@ -8412,6 +8531,10 @@
     "bedrock-agentcore:RetrieveMemoryRecords": "rest-json",
     "bedrock-agentcore:UpdateAgentRuntime": "rest-json",
     "bedrock-agentcore:UpdatePaymentManager": "rest-json",
+    "bedrock:Converse": "rest-json",
+    "bedrock:ConverseStream": "rest-json",
+    "bedrock:InvokeModel": "rest-json",
+    "bedrock:InvokeModelWithResponseStream": "rest-json",
     "cloudformation:ContinueUpdateRollback": "query",
     "cloudformation:CreateChangeSet": "query",
     "cloudformation:CreateStack": "query",
@@ -8691,6 +8814,7 @@
     "sagemaker:CreateSpace": "json",
     "sagemaker:CreateTrainingJob": "json",
     "sagemaker:DescribePipeline": "json",
+    "sagemaker:InvokeEndpoint": "rest-json",
     "sagemaker:ListPipelineExecutions": "json",
     "sagemaker:StartPipelineExecution": "json",
     "sagemaker:UpdateCluster": "json",

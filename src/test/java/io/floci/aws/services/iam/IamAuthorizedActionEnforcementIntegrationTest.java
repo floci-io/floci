@@ -27,7 +27,8 @@ import static org.hamcrest.Matchers.equalTo;
  * Operations AWS authorizes as an action of another name are checked as that action, on the Query,
  * JSON and REST paths alike: a batch call needs the single-item permission AWS documents, Bedrock's
  * Converse the InvokeModel permission, and a policy naming the operation, which is no IAM action,
- * grants nothing.
+ * grants nothing. Bedrock's inference is checked on the model, the project and the guardrail the
+ * request names, as its API reference says.
  */
 @QuarkusTest
 @TestProfile(IamEnforcementProfile.class)
@@ -227,6 +228,95 @@ class IamAuthorizedActionEnforcementIntegrationTest {
     }
 
     @Test
+    void invokeModelIsCheckedOnTheModelItsModelIdNamesAndTheProjectItsHeaderNamesOrTheDefault() {
+        // InvokeModel's API reference says what Converse's does: "This operation requires permission for the
+        // bedrock:InvokeModel action on both the inference target and the project. If you omit projectIdentifier or
+        // specify default, this includes permission on the default project for your account."
+        String defaultDenied = userWithPolicy("""
+                {"Version":"2012-10-17","Statement":[
+                  {"Effect":"Allow","Action":"bedrock:InvokeModel","Resource":"*"},
+                  {"Effect":"Deny","Action":"bedrock:InvokeModel","Resource":"arn:aws:bedrock:*:%s:project/default"}
+                ]}""".formatted(ACCOUNT_ID));
+        invokeModel(defaultDenied, "amazon.nova-micro-v1:0", Map.of())
+                .statusCode(403)
+                .body("__type", equalTo("AccessDeniedException"))
+                .body(containsString("project/default"));
+        invokeModel(defaultDenied, "amazon.nova-micro-v1:0", Map.of("X-Amzn-Bedrock-ProjectIdentifier", "default"))
+                .statusCode(403);
+        invokeModel(defaultDenied, "amazon.nova-micro-v1:0", Map.of("X-Amzn-Bedrock-ProjectIdentifier", "proj_other"))
+                .statusCode(200);
+
+        String modelDenied = userWithPolicy("""
+                {"Version":"2012-10-17","Statement":[
+                  {"Effect":"Allow","Action":"bedrock:InvokeModel","Resource":"*"},
+                  {"Effect":"Deny","Action":"bedrock:InvokeModel",
+                   "Resource":"arn:aws:bedrock:*::foundation-model/amazon.nova-micro-v1:0"}
+                ]}""");
+        invokeModel(modelDenied, "amazon.nova-micro-v1:0", Map.of())
+                .statusCode(403)
+                .body(containsString("foundation-model/amazon.nova-micro-v1:0"));
+        invokeModel(modelDenied, "amazon.nova-lite-v1:0", Map.of()).statusCode(200);
+
+        // A grant of the model and the default project covers it, the account's marketplace endpoint aside.
+        String scoped = userWithPolicy("""
+                {"Version":"2012-10-17","Statement":[
+                  {"Effect":"Allow","Action":"bedrock:InvokeModel","Resource":[
+                    "arn:aws:bedrock:*::foundation-model/amazon.nova-micro-v1:0",
+                    "arn:aws:bedrock:*:%s:project/default"]}
+                ]}""".formatted(ACCOUNT_ID));
+        invokeModel(scoped, "amazon.nova-micro-v1:0", Map.of()).statusCode(200);
+        invokeModel(scoped, "amazon.nova-lite-v1:0", Map.of()).statusCode(403);
+    }
+
+    @Test
+    void aGuardrailIsCheckedAsItsArnFollowedByANumericVersionOrAloneForItsDraft() {
+        // The Bedrock user guide's examples check a guardrail's numeric version 1 as its ARN followed by ":1" and its
+        // DRAFT version as its ARN alone, on InvokeModel's headers and Converse's guardrailConfig alike.
+        String guardrail = "arn:aws:bedrock:us-east-1:%s:guardrail/gr1".formatted(ACCOUNT_ID);
+        String draftOnly = guardedBy("StringEquals", guardrail);
+        invokeModel(draftOnly, guardrail, "DRAFT").statusCode(200);
+        invokeModel(draftOnly, guardrail, "1")
+                .statusCode(403)
+                .body(containsString("bedrock:InvokeModel"));
+        converse(draftOnly, "converse", guardrailConfig(guardrail, "DRAFT")).statusCode(200);
+        converse(draftOnly, "converse", guardrailConfig(guardrail, "1")).statusCode(403);
+        // A request applying no guardrail carries no key, which StringEquals never matches.
+        converse(draftOnly, "converse").statusCode(403);
+
+        String versionOne = guardedBy("StringEquals", guardrail + ":1");
+        invokeModel(versionOne, guardrail, "1").statusCode(200);
+        invokeModel(versionOne, guardrail, "DRAFT").statusCode(403);
+        converse(versionOne, "converse", guardrailConfig(guardrail, "1")).statusCode(200);
+        converse(versionOne, "converse", guardrailConfig(guardrail, "2")).statusCode(403);
+        converse(versionOne, "converse-stream", guardrailConfig(guardrail, "1")).statusCode(200);
+
+        String anyNumeric = guardedBy("ArnLike", guardrail + ":*");
+        converse(anyNumeric, "converse", guardrailConfig(guardrail, "7")).statusCode(200);
+        converse(anyNumeric, "converse", guardrailConfig(guardrail, "DRAFT")).statusCode(403);
+    }
+
+    @Test
+    void aServiceTierIsCheckedAsInvokeModelsHeaderAndConversesServiceTierTypeName() {
+        // InvokeModel sends its tier as its X-Amzn-Bedrock-Service-Tier header and Converse as its serviceTier's one
+        // type, both authorized as bedrock:InvokeModel, whose bedrock:ServiceTier key takes it.
+        String priorityOnly = userWithPolicy("""
+                {"Version":"2012-10-17","Statement":[
+                  {"Effect":"Allow","Action":["bedrock:InvokeModel","bedrock:InvokeModelWithResponseStream"],
+                   "Resource":"*","Condition":{"StringEquals":{"bedrock:ServiceTier":"priority"}}}
+                ]}""");
+        String model = "anthropic.claude-3-haiku-20240307-v1:0";
+        invokeModel(priorityOnly, model, Map.of("X-Amzn-Bedrock-Service-Tier", "priority")).statusCode(200);
+        invokeModel(priorityOnly, model, Map.of("X-Amzn-Bedrock-Service-Tier", "flex")).statusCode(403);
+        converse(priorityOnly, "converse", serviceTier("priority")).statusCode(200);
+        converse(priorityOnly, "converse", serviceTier("flex"))
+                .statusCode(403)
+                .body(containsString("bedrock:InvokeModel"));
+        converse(priorityOnly, "converse-stream", serviceTier("priority")).statusCode(200);
+        // A request naming no tier carries no key, which StringEquals never matches.
+        converse(priorityOnly, "converse").statusCode(403);
+    }
+
+    @Test
     void converseIsCheckedOnTheModelItsModelIdNamesAndAProfileOnTheModelOfEachRegionItRoutesTo() {
         // The API reference: "To deny all inference access to resources that you specify in the modelId field, you
         // need to deny access to the bedrock:InvokeModel and bedrock:InvokeModelWithResponseStream actions."
@@ -361,6 +451,40 @@ class IamAuthorizedActionEnforcementIntegrationTest {
                 .body(body)
         .when()
                 .post("/")
+        .then();
+    }
+
+    /** A user allowed both inference actions only when the request's guardrail matches {@code value}. */
+    private String guardedBy(String operator, String value) {
+        return userWithPolicy("""
+                {"Version":"2012-10-17","Statement":[
+                  {"Effect":"Allow","Action":["bedrock:InvokeModel","bedrock:InvokeModelWithResponseStream"],
+                   "Resource":"*","Condition":{"%s":{"bedrock:GuardrailIdentifier":"%s"}}}
+                ]}""".formatted(operator, value));
+    }
+
+    private static String guardrailConfig(String guardrail, String version) {
+        return ", \"guardrailConfig\": {\"guardrailIdentifier\": \"%s\", \"guardrailVersion\": \"%s\"}"
+                .formatted(guardrail, version);
+    }
+
+    private static String serviceTier(String tier) {
+        return ", \"serviceTier\": {\"type\": \"%s\"}".formatted(tier);
+    }
+
+    private static ValidatableResponse invokeModel(String accessKeyId, String guardrail, String version) {
+        return invokeModel(accessKeyId, "anthropic.claude-3-haiku-20240307-v1:0", Map.of(
+                "X-Amzn-Bedrock-GuardrailIdentifier", guardrail, "X-Amzn-Bedrock-GuardrailVersion", version));
+    }
+
+    private static ValidatableResponse invokeModel(String accessKeyId, String model, Map<String, String> headers) {
+        return given()
+                .header("Authorization", auth(accessKeyId, "bedrock"))
+                .headers(headers)
+                .contentType("application/json")
+                .body("{\"inputText\": \"hi\"}")
+        .when()
+                .post("/model/" + model + "/invoke")
         .then();
     }
 

@@ -2,7 +2,7 @@
   "_source": {
     "generator": "tools/aws/regen_service_namespaces.py",
     "index": "https://servicereference.us-east-1.amazonaws.com/",
-    "retrieved": "2026-12-09",
+    "retrieved": "2026-12-10",
     "note": "make iam-namespaces-verify checks every entry still exists upstream."
   },
   "serviceNamespaces": [
@@ -105,6 +105,8 @@
     "cloudtrail",
     "cloudtrail-data",
     "cloudwatch",
+    "coda",
+    "coda-access",
     "codeartifact",
     "codebuild",
     "codecatalyst",

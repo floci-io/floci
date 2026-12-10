@@ -2235,6 +2235,9 @@ class ResourceArnBuilderTest {
      */
     @Test
     void sageMakerChecksTheResourceItsNameNames() {
+        // A JSON request is a POST to the root, which no SageMaker Runtime route takes.
+        when(ctx.getMethod()).thenReturn("POST");
+        request("/");
         setJsonBody("{\"ModelName\":\"churn\"}");
         assertEquals(List.of("arn:aws:sagemaker:us-east-1:000000000000:model/churn"),
                 builder.buildResources("sagemaker", "sagemaker:DescribeModel", ctx, "us-east-1", ACCOUNT, "aws"));
@@ -2612,9 +2615,11 @@ class ResourceArnBuilderTest {
         queryParams.putSingle("Arn", version);
         assertEquals(version, layerResource("GetLayerVersionByArn", "us-east-1", "GET", "/2018-10-31/layers"));
         queryParams.clear();
-        // Listing layers, a layer's versions or configs, and creating a config, name no resource.
+        // Listing a layer's versions names the layer, the type AWS gives ListLayerVersions.
+        assertEquals("arn:aws:lambda:us-east-1:000000000000:layer:my-layer",
+                layerResource("ListLayerVersions", "us-east-1", "GET", "/2018-10-31/layers/my-layer/versions"));
+        // Listing layers or configs, and creating a config, name no resource.
         assertEquals("*", layerResource("ListLayers", "us-east-1", "GET", "/2018-10-31/layers"));
-        assertEquals("*", layerResource("ListLayerVersions", "us-east-1", "GET", "/2018-10-31/layers/my-layer/versions"));
         assertEquals(List.of("*"), lambda("GET", "/2020-04-22/code-signing-configs", "ListCodeSigningConfigs"));
         assertEquals(List.of("*"), lambda("POST", "/2020-04-22/code-signing-configs", "CreateCodeSigningConfig"));
         // PublishLayerVersion makes a version of the layer, so it is checked against the layer.

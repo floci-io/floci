@@ -127,17 +127,21 @@ carrying tags also needs `bedrock:TagResource`, with `aws:RequestTag` and `aws:T
 from those tags. `Converse` and `StartAsyncInvoke` are checked as `bedrock:InvokeModel` and
 `ConverseStream` as `bedrock:InvokeModelWithResponseStream`, the actions their API reference
 pages say they require: none of them is an IAM action of its own, so a policy naming
-`bedrock:Converse` or `bedrock:StartAsyncInvoke` grants nothing. A `Converse` or
-`ConverseStream` is also checked on the project its `projectIdentifier` names, and one leaving
-it out on the account's default project, `project/default`, as those pages say. All three are
-checked on the foundation model or inference profile their `modelId` names, as those pages'
-notes say, and an inference profile on the foundation model of each Region it routes to as
-well, as the Bedrock guide says. They are not checked on the account's
+`bedrock:Converse` or `bedrock:StartAsyncInvoke` grants nothing. A `Converse`,
+`ConverseStream`, `InvokeModel` or `InvokeModelWithResponseStream` is also checked on the
+project it names, `Converse`'s in its `projectIdentifier` and `InvokeModel`'s in its
+`X-Amzn-Bedrock-ProjectIdentifier` header, and one leaving it out on the account's default
+project, `project/default`, as their pages say. The guardrail
+an `InvokeModel`, `InvokeModelWithResponseStream`, `Converse` or `ConverseStream` applies is its
+`bedrock:GuardrailIdentifier` condition key, its ARN followed by `:` and a numeric version or its
+ARN alone for `DRAFT`, so a policy can require a guardrail (see [IAM](iam.md)). Floci checks the
+key against the guardrail the request names; the runtime does not apply a guardrail to the prompt
+or the reply (see [Bedrock Runtime](bedrock-runtime.md#out-of-scope)). Each of them,
+and `StartAsyncInvoke`, is checked on the foundation model or inference profile its `modelId`
+names, as their pages' notes say, and an inference profile on the foundation model of each
+Region it routes to as well, as the Bedrock guide says. They are not checked on the account's
 `marketplace/model-endpoint/all-access`, which a request naming a model or a profile does not
-use, so a grant of the model and the project covers them. The tables do not read the model an
-`InvokeModel` or `InvokeModelWithResponseStream` request names, so those two actions are
-checked on the account's `marketplace/model-endpoint/all-access` resource, the one type of
-their actions that names no model.
+use, so a grant of the model and the project covers them.
 
 Guardrails are listed by the Resource Groups Tagging API (resource type `bedrock:guardrail`)
 and Resource Explorer with their own tags, and `TagResources` / `UntagResources` there change
