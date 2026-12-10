@@ -31,19 +31,26 @@ class ElbV2CreateLoadBalancerReplayIntegrationTest {
             List<String> subnets = twoDefaultSubnets(ec2);
             String name = "replay-" + UUID.randomUUID().toString().substring(0, 8);
             LoadBalancer first = elb.createLoadBalancer(r -> r.name(name).scheme("internal")
-                    .subnets(subnets)).loadBalancers().getFirst();
+                    .subnets(subnets).tags(t -> t.key("env").value("dev"))).loadBalancers().getFirst();
             try {
                 LoadBalancer again = elb.createLoadBalancer(r -> r.name(name).scheme("internal")
-                        .subnets(subnets.reversed())).loadBalancers().getFirst();
+                        .subnets(subnets.reversed()).tags(t -> t.key("env").value("dev")))
+                        .loadBalancers().getFirst();
                 assertEquals(first.loadBalancerArn(), again.loadBalancerArn());
                 assertEquals(first.dnsName(), again.dnsName());
                 assertEquals(1, elb.describeLoadBalancers(r -> r.names(name)).loadBalancers().size());
 
                 ElasticLoadBalancingV2Exception changed = assertThrows(ElasticLoadBalancingV2Exception.class,
                         () -> elb.createLoadBalancer(r -> r.name(name).scheme("internet-facing")
-                                .subnets(subnets)));
+                                .subnets(subnets).tags(t -> t.key("env").value("dev"))));
                 assertEquals("DuplicateLoadBalancerName", changed.awsErrorDetails().errorCode());
+                assertEquals("A load balancer with the same name '" + name + "' exists, but with different settings",
+                        changed.awsErrorDetails().errorMessage());
                 assertEquals(400, changed.statusCode());
+
+                ElasticLoadBalancingV2Exception untagged = assertThrows(ElasticLoadBalancingV2Exception.class,
+                        () -> elb.createLoadBalancer(r -> r.name(name).scheme("internal").subnets(subnets)));
+                assertEquals("DuplicateLoadBalancerName", untagged.awsErrorDetails().errorCode());
             } finally {
                 elb.deleteLoadBalancer(r -> r.loadBalancerArn(first.loadBalancerArn()));
             }

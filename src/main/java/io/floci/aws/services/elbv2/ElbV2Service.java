@@ -372,10 +372,10 @@ public class ElbV2Service implements ResourceProvider, ServerCertificateReferenc
 
     /**
      * CreateLoadBalancer as a client sends it. AWS documents the call as idempotent: a request
-     * naming an existing load balancer with the same type, scheme, IP address type, subnets and
-     * security groups succeeds and returns that load balancer, so an SDK or Terraform retry after a
-     * lost response does not fail. A request that changes any of them still gets
-     * DuplicateLoadBalancerName. Internal callers keep {@link #createLoadBalancer}, which always
+     * naming an existing load balancer with the same type, scheme, IP address type, subnets,
+     * security groups and tags succeeds and returns that load balancer, so an SDK or Terraform
+     * retry after a lost response does not fail. A request that changes any of them gets
+     * DuplicateLoadBalancerName with the message AWS gives for different settings. Internal callers keep {@link #createLoadBalancer}, which always
      * refuses a taken name, because CloudFormation tells a balancer it created from one it found
      * by that error.
      */
@@ -419,9 +419,13 @@ public class ElbV2Service implements ResourceProvider, ServerCertificateReferenc
                 .findFirst()
                 .orElse(null);
         if (existing != null) {
-            if (returnMatching && sameCreateSettings(existing, lbType, lbScheme, ipType, subnets, securityGroups)) {
-                existed.set(true);
-                return existing;
+            if (returnMatching) {
+                if (sameCreateSettings(existing, lbType, lbScheme, ipType, subnets, securityGroups, initialTags)) {
+                    existed.set(true);
+                    return existing;
+                }
+                throw new AwsException("DuplicateLoadBalancerName",
+                        "A load balancer with the same name '" + name + "' exists, but with different settings", 400);
             }
             throw new AwsException("DuplicateLoadBalancerName",
                     "A load balancer with name '" + name + "' already exists.", 400);
@@ -458,9 +462,9 @@ public class ElbV2Service implements ResourceProvider, ServerCertificateReferenc
         return lb;
     }
 
-    private static boolean sameCreateSettings(LoadBalancer existing, String type, String scheme,
-                                              String ipAddressType, List<String> subnets,
-                                              List<String> securityGroups) {
+    private boolean sameCreateSettings(LoadBalancer existing, String type, String scheme,
+                                       String ipAddressType, List<String> subnets,
+                                       List<String> securityGroups, Map<String, String> requestedTags) {
         Set<String> existingSubnets = existing.getAvailabilityZones() == null ? Set.of()
                 : existing.getAvailabilityZones().stream().map(AvailabilityZone::getSubnetId)
                         .collect(Collectors.toSet());
@@ -474,7 +478,9 @@ public class ElbV2Service implements ResourceProvider, ServerCertificateReferenc
                 && scheme.equals(existing.getScheme())
                 && ipAddressType.equals(existing.getIpAddressType())
                 && existingSubnets.equals(new HashSet<>(requestedSubnets))
-                && existingGroups.equals(securityGroups == null ? Set.of() : new HashSet<>(securityGroups));
+                && existingGroups.equals(securityGroups == null ? Set.of() : new HashSet<>(securityGroups))
+                && tags.getOrDefault(existing.getLoadBalancerArn(), Map.of())
+                        .equals(requestedTags == null ? Map.of() : requestedTags);
     }
 
     /**
