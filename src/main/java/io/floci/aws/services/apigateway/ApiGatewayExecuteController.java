@@ -717,10 +717,23 @@ public class ApiGatewayExecuteController {
         pathMap.putAll(extractPathParams(resource.getPath(), path));
         pathMap.putAll(greedyPathParam(resource.getPath(), path));
 
-        String rawPath = rawStagelessPath(path, rawRequestPath(uriInfo));
+        String rawPath = rawStagelessPath(path, restHttpProxyRequestPath(uriInfo));
         Map<String, String> rawPathMap = new LinkedHashMap<>();
         rawPathMap.putAll(extractPathParams(resource.getPath(), rawPath));
-        rawPathMap.putAll(greedyPathParam(resource.getPath(), rawPath));
+        Map<String, String> rawGreedyParams = greedyPathParam(resource.getPath(), rawPath);
+        rawPathMap.putAll(rawGreedyParams);
+        rawGreedyParams.forEach((name, rawValue) -> {
+            if (rawValue.contains("//")) {
+                String collapsed = collapseRepeatedSlashes(rawValue).replace("+", "%2B");
+                try {
+                    if (URLDecoder.decode(collapsed, StandardCharsets.UTF_8).equals(pathMap.get(name))) {
+                        pathMap.put(name, URLDecoder.decode(rawValue.replace("+", "%2B"), StandardCharsets.UTF_8));
+                    }
+                } catch (IllegalArgumentException ignored) {
+                    // A malformed escape cannot stand for the matched path parameter.
+                }
+            }
+        });
 
         HttpRequestParameters mapped = mapHttpRequestParameters(scope, integration, mappingContext,
                 pathMap, rawPathMap, multiValueHeaders, multiValueQuery);
@@ -4651,6 +4664,25 @@ public class ApiGatewayExecuteController {
     String rawRequestPath(UriInfo uriInfo) {
         String rewrittenPath = routeContext.rewrittenRequestPath();
         return rewrittenPath != null ? rewrittenPath : uriInfo.getRequestUri().getRawPath();
+    }
+
+    private String restHttpProxyRequestPath(UriInfo uriInfo) {
+        String routed = rawRequestPath(uriInfo);
+        String received = routeContext.receivedPath();
+        if (routed != null && received != null && received.contains("//")) {
+            // RESTEasy collapses repeated slashes before binding the route. Keep the verified
+            // route prefix (including the execute-api rewrite when present) and restore only
+            // the suffix whose spelling differs solely by those slashes.
+            String collapsed = collapseRepeatedSlashes(received);
+            if (routed.endsWith(collapsed)) {
+                return routed.substring(0, routed.length() - collapsed.length()) + received;
+            }
+        }
+        return routed;
+    }
+
+    private static String collapseRepeatedSlashes(String path) {
+        return path.replaceAll("/{2,}", "/");
     }
 
     private String proxyTargetPath(String normalizedPath, UriInfo uriInfo, String stageName) {
