@@ -5715,11 +5715,12 @@ public class AslExecutor {
                 if (parts.size() != 2) {
                     throw new FailStateException("States.Runtime", "States.MathAdd requires exactly 2 arguments");
                 }
+                // Resolve both arguments first, so a missing path is reported before a wrong type.
+                JsonNode first = resolveIntrinsicArg(parts.get(0).trim(), root, context);
+                JsonNode second = resolveIntrinsicArg(parts.get(1).trim(), root, context);
                 // AWS rounds a non-integer argument to the nearest integer rather than truncating it.
-                long a = intrinsicInteger(
-                        resolveIntrinsicArg(parts.get(0).trim(), root, context), "States.MathAdd", "first argument");
-                long b = intrinsicInteger(
-                        resolveIntrinsicArg(parts.get(1).trim(), root, context), "States.MathAdd", "second argument");
+                long a = intrinsicInteger(first, "States.MathAdd", "first argument");
+                long b = intrinsicInteger(second, "States.MathAdd", "second argument");
                 yield objectMapper.getNodeFactory().numberNode(a + b);
             }
             case "States.ArrayContains" -> {
