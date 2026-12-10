@@ -116,6 +116,8 @@ class ApiGatewayCustomDomainOwnerServiceTest {
         assertEquals(route, service.findDomainByHost(DOMAIN + ":4566"));
         assertEquals(route, service.findDomainByHost(DOMAIN.toUpperCase(Locale.ROOT)));
         assertEquals(route, service.findDomainByHost(DOMAIN + ".regional.local:443"));
+        assertEquals(route, service.findDomainByHost(DOMAIN + ".Regional.LOCAL"));
+        assertEquals(route, service.findDomainByRegionalHostname(DOMAIN + ".REGIONAL.local"));
         assertNull(service.findDomainByHost("other.example.test:4566"));
     }
 
@@ -137,6 +139,7 @@ class ApiGatewayCustomDomainOwnerServiceTest {
         assertNull(service.findDomainByName("other.example.test"));
         assertNull(service.findDomainByRegionalHostname("other.example.test.regional.local"));
         assertNull(service.findDomainByRegionalHostname(DOMAIN));
+        assertNull(service.findDomainByRegionalHostname(".regional.local"));
     }
 
     @Test

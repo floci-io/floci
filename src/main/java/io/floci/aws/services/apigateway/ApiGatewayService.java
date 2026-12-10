@@ -3810,11 +3810,7 @@ public class ApiGatewayService implements ResourceProvider, Resettable, PassedRo
      */
     public CustomDomainRoute findDomainByHost(String host) {
         String hostname = stripPort(host);
-        String regionalSuffix = ".regional.local";
-        int nameLength = hostname.length() - regionalSuffix.length();
-        CustomDomainRoute domain = nameLength > 0
-                && hostname.regionMatches(true, nameLength, regionalSuffix, 0, regionalSuffix.length())
-                ? findDomainByName(hostname.substring(0, nameLength)) : null;
+        CustomDomainRoute domain = findDomainByRegionalHostname(hostname);
         return domain != null ? domain : findDomainByName(hostname);
     }
 
@@ -3831,7 +3827,8 @@ public class ApiGatewayService implements ResourceProvider, Resettable, PassedRo
 
     /**
      * Resolves a custom domain by its regionalDomainName (e.g., "my-domain.regional.local").
-     * Derives the domain name from the regionalDomainName and performs a key-based lookup.
+     * Derives the domain name from the regionalDomainName and performs a key-based lookup,
+     * letter case ignored as {@link #findDomainByName} ignores it.
      *
      * @return the domain's routing scope if found, or null if no domain matches
      */
@@ -3891,10 +3888,12 @@ public class ApiGatewayService implements ResourceProvider, Resettable, PassedRo
     }
 
     private static String domainNameOfRegional(String regionalDomainName) {
-        if (!regionalDomainName.endsWith(".regional.local")) {
+        String suffix = ".regional.local";
+        int nameLength = regionalDomainName.length() - suffix.length();
+        if (nameLength <= 0 || !regionalDomainName.regionMatches(true, nameLength, suffix, 0, suffix.length())) {
             return null;
         }
-        return regionalDomainName.substring(0, regionalDomainName.length() - ".regional.local".length());
+        return regionalDomainName.substring(0, nameLength);
     }
 
     private List<AccountAwareStorageBackend.AccountEntry<CustomDomain>> domainEntries(Predicate<String> matchesKey) {
