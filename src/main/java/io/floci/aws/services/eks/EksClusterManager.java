@@ -4605,19 +4605,22 @@ public class EksClusterManager
     /**
      * Whether the cluster's node runs no user pods, as an EKS control plane runs none. The node stands in for the nodes
      * of an active managed node group, and for Auto Mode's nodes unless they run pods themselves, by the cluster's
-     * NodePools {@code pools} ({@link #autoModeNodesRunPods}). A cluster with neither runs user pods on its node
+     * NodePools {@code pools}. A cluster with neither runs user pods on its node
      * unless Floci is set to leave them {@code Pending}, as EKS does ({@code control-plane-runs-pods-without-nodes}).
      */
     boolean controlPlaneRefusesPods(Cluster cluster, List<EksAutoModeNodes.NodePool> pools) {
-        return controlPlaneRefusesPods(cluster, pools, new LinkedHashMap<>());
+        if (!computeOn(cluster) || !listActiveNodegroups(cluster).isEmpty()) {
+            return controlPlaneRefusesPods(cluster, pools, Map.of());
+        }
+        return controlPlaneRefusesPods(cluster, pools, autoModeWorkerImages(cluster));
     }
 
     private boolean controlPlaneRefusesPods(Cluster cluster, List<EksAutoModeNodes.NodePool> pools,
-                                            Map<String, Optional<CatalogImage>> workerImages) {
+                                            Map<String, CatalogImage> workerImages) {
         if (!listActiveNodegroups(cluster).isEmpty()) {
             return false;
         }
-        return computeOn(cluster) ? autoModeNodesRunPods(cluster, pools, workerImages)
+        return computeOn(cluster) ? autoModeNodesRunPods(pools, workerImages)
                 : !config.services().eks().controlPlaneRunsPodsWithoutNodes();
     }
 
@@ -4629,18 +4632,13 @@ public class EksClusterManager
      * {@code CriticalAddonsOnly}) takes no user pods, and a pool with no {@code kubernetes.io/arch} requirement can
      * launch either architecture.
      */
-    boolean autoModeNodesRunPods(Cluster cluster, List<EksAutoModeNodes.NodePool> pools) {
-        return autoModeNodesRunPods(cluster, pools, new LinkedHashMap<>());
-    }
-
-    private boolean autoModeNodesRunPods(Cluster cluster, List<EksAutoModeNodes.NodePool> pools,
-                                         Map<String, Optional<CatalogImage>> workerImages) {
+    private boolean autoModeNodesRunPods(List<EksAutoModeNodes.NodePool> pools,
+                                         Map<String, CatalogImage> workerImages) {
         for (String architecture : AUTO_MODE_AMI_TYPES.keySet()) {
             boolean launched = pools.stream().anyMatch(pool -> takesUserPods(pool)
                     && pool.requirements().stream().filter(r -> ARCHITECTURE_LABEL.equals(r.key()))
                             .allMatch(r -> r.matches(Map.of(ARCHITECTURE_LABEL, architecture))));
-            if (launched && workerImages.computeIfAbsent(architecture,
-                    arch -> autoModeWorkerImage(cluster, arch)).isEmpty()) {
+            if (launched && !workerImages.containsKey(architecture)) {
                 return false;
             }
         }
@@ -4649,9 +4647,30 @@ public class EksClusterManager
 
     /** The recommended Auto Mode image for {@code architecture}, only when it can register its own worker node. */
     Optional<CatalogImage> autoModeWorkerImage(Cluster cluster, String architecture) {
+        return autoModeWorkerImage(imageCatalog, cluster.getVersion(), architecture);
+    }
+
+    /** Keep the catalog lookup shared with Auto Mode's compute test fixture. */
+    static Optional<CatalogImage> autoModeWorkerImage(Ec2ImageCatalog catalog, String kubernetesVersion,
+                                                      String architecture) {
         return Optional.ofNullable(AUTO_MODE_AMI_TYPES.get(architecture))
-                .flatMap(type -> EksAmiReleaseVersions.recommendedImage(imageCatalog, cluster.getVersion(), type))
+                .flatMap(type -> EksAmiReleaseVersions.recommendedImage(catalog, kubernetesVersion, type))
                 .filter(image -> Boolean.TRUE.equals(image.kubeletRegistersNode));
+    }
+
+    /** Resolve both worker-capable architectures once for a reconciliation pass. */
+    Map<String, CatalogImage> autoModeWorkerImages(Cluster cluster) {
+        return autoModeWorkerImages(imageCatalog, cluster.getVersion());
+    }
+
+    /** Use the same worker image selection in the manager and its compute fixture. */
+    static Map<String, CatalogImage> autoModeWorkerImages(Ec2ImageCatalog catalog, String kubernetesVersion) {
+        Map<String, CatalogImage> images = new LinkedHashMap<>();
+        for (String architecture : AUTO_MODE_AMI_TYPES.keySet()) {
+            autoModeWorkerImage(catalog, kubernetesVersion, architecture)
+                    .ifPresent(image -> images.put(architecture, image));
+        }
+        return Map.copyOf(images);
     }
 
     private static boolean takesUserPods(EksAutoModeNodes.NodePool pool) {
@@ -4684,7 +4703,7 @@ public class EksClusterManager
      * node only when it registers, so a node group created or deleted on a running cluster, Auto Mode compute turned
      * off, or a node restored from before (when the cluster is finalized) is set here. While Auto Mode compute is on
      * and nothing else decides, the taint is left to Auto Mode's pass, which reads the NodePools
-     * ({@link #applyControlPlaneTaint(Cluster, String, List, Map)}).
+     * ({@link #applyControlPlaneTaint(Cluster, String, List, Map, Map)}).
      */
     void applyControlPlaneTaint(Cluster cluster, String containerId) {
         if (cluster == null || containerId == null
@@ -4722,13 +4741,8 @@ public class EksClusterManager
      * {@code nodesByName}, so the node is written only when its taint should change.
      */
     void applyControlPlaneTaint(Cluster cluster, String containerId, List<EksAutoModeNodes.NodePool> pools,
-                                Map<String, JsonNode> nodesByName) {
-        applyControlPlaneTaint(cluster, containerId, pools, nodesByName, new LinkedHashMap<>());
-    }
-
-    void applyControlPlaneTaint(Cluster cluster, String containerId, List<EksAutoModeNodes.NodePool> pools,
                                 Map<String, JsonNode> nodesByName,
-                                Map<String, Optional<CatalogImage>> workerImages) {
+                                Map<String, CatalogImage> workerImages) {
         synchronized (controlPlaneTaintLocks.lockFor(controlPlaneTaintKey(cluster))) {
             applyControlPlaneTaintNow(cluster, containerId, pools, nodesByName, workerImages);
         }
@@ -4736,7 +4750,7 @@ public class EksClusterManager
 
     private void applyControlPlaneTaintNow(Cluster cluster, String containerId, List<EksAutoModeNodes.NodePool> pools,
                                            Map<String, JsonNode> nodesByName,
-                                           Map<String, Optional<CatalogImage>> workerImages) {
+                                           Map<String, CatalogImage> workerImages) {
         try {
             String name = deriveClusterNodePrivateDnsName(cluster);
             JsonNode node = nodesByName.get(name);

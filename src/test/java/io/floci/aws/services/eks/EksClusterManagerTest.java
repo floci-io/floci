@@ -4028,10 +4028,15 @@ class EksClusterManagerTest {
             JsonNode untainted = node(name, "");
             JsonNode tainted = node(name, "{\"key\": \"node-role.kubernetes.io/control-plane\", \"effect\": \"NoSchedule\"}");
 
-            autoMode.applyControlPlaneTaint(cluster, "container-1", customPool("amd64"), Map.of(name, untainted));
-            autoMode.applyControlPlaneTaint(cluster, "container-1", customPool("amd64"), Map.of(name, tainted));
-            autoMode.applyControlPlaneTaint(cluster, "container-1", customPool("amd64 arm64"), Map.of(name, tainted));
-            autoMode.applyControlPlaneTaint(cluster, "container-1", customPool("amd64 arm64"), Map.of(name, untainted));
+            Map<String, Ec2ImageCatalog.CatalogImage> workerImages = autoMode.autoModeWorkerImages(cluster);
+            autoMode.applyControlPlaneTaint(cluster, "container-1", customPool("amd64"), Map.of(name, untainted),
+                    workerImages);
+            autoMode.applyControlPlaneTaint(cluster, "container-1", customPool("amd64"), Map.of(name, tainted),
+                    workerImages);
+            autoMode.applyControlPlaneTaint(cluster, "container-1", customPool("amd64 arm64"), Map.of(name, tainted),
+                    workerImages);
+            autoMode.applyControlPlaneTaint(cluster, "container-1", customPool("amd64 arm64"), Map.of(name, untainted),
+                    workerImages);
 
             InOrder order = Mockito.inOrder(autoMode);
             order.verify(autoMode).execInContainerForResult("container-1", new String[]{"kubectl", "taint", "node",

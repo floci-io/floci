@@ -105,9 +105,11 @@ class EksAutoModeComputeTest {
         when(clusterManager.autoModeWorkerImage(any(Cluster.class), anyString())).thenAnswer(inv -> {
             Cluster cluster = inv.getArgument(0);
             String architecture = inv.getArgument(1);
-            String amiType = "arm64".equals(architecture) ? "AL2023_ARM_64_STANDARD" : "AL2023_x86_64_STANDARD";
-            return EksAmiReleaseVersions.recommendedImage(imageCatalog, cluster.getVersion(), amiType)
-                    .filter(image -> Boolean.TRUE.equals(image.kubeletRegistersNode));
+            return EksClusterManager.autoModeWorkerImage(imageCatalog, cluster.getVersion(), architecture);
+        });
+        when(clusterManager.autoModeWorkerImages(any(Cluster.class))).thenAnswer(inv -> {
+            Cluster cluster = inv.getArgument(0);
+            return EksClusterManager.autoModeWorkerImages(imageCatalog, cluster.getVersion());
         });
         when(ec2.describeInstances(eq(REGION), anyList(), any())).thenReturn(List.of());
         when(eksService.runningClusters()).thenReturn(List.of(new AccountAwareStorageBackend.AccountEntry<>(
@@ -129,6 +131,14 @@ class EksAutoModeComputeTest {
         Reservation reservation = new Reservation();
         reservation.setInstances(List.of(launched));
         when(runInstancesWithAnyArguments(ec2, null)).thenReturn(reservation);
+    }
+
+    /** The compute fixture must not invent an image for an architecture the manager does not support. */
+    @Test
+    void workerImageStubRejectsUnknownArchitecture() {
+        Cluster cluster = cluster("prod");
+        assertTrue(clusterManager.autoModeWorkerImage(cluster, "unknown").isEmpty());
+        assertFalse(clusterManager.autoModeWorkerImages(cluster).containsKey("unknown"));
     }
 
     /**

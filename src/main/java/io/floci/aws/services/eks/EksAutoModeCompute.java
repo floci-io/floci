@@ -201,7 +201,7 @@ public class EksAutoModeCompute implements EksAutoModeCleanup {
         JsonNode poolList = read(cluster, "nodepools");
         updatePoolStatus(cluster, region, poolList, launched, nodesByName);
         // The cluster's node runs user pods only while Auto Mode's nodes can't, by the pools as they are now.
-        Map<String, Optional<CatalogImage>> workerImages = new HashMap<>();
+        Map<String, CatalogImage> workerImages = clusterManager.autoModeWorkerImages(cluster);
         clusterManager.applyControlPlaneTaint(cluster, cluster.getContainerId(), EksAutoModeNodes.nodePools(poolList),
                 nodesByName, workerImages);
         if (launched.isEmpty() && pods.isEmpty()) {
@@ -356,7 +356,7 @@ public class EksAutoModeCompute implements EksAutoModeCleanup {
         }
         Placing placing = placing(cluster, region);
         for (Launch launch : EksAutoModeNodes.plan(List.copyOf(pools.values()), withoutRoom,
-                workerCapableTypes(cluster, workerImages), placing.zonesByNodeClass(), daemons, region, poolUsed, zones)) {
+                workerCapableTypes(workerImages), placing.zonesByNodeClass(), daemons, region, poolUsed, zones)) {
             try {
                 launch(cluster, region, launch, claims, placing.nodeClasses().get(launch.pool().nodeClass()),
                         placing.subnetZones(), poolItems.getOrDefault(launch.pool().name(), MAPPER.createObjectNode()),
@@ -505,7 +505,7 @@ public class EksAutoModeCompute implements EksAutoModeCleanup {
                              List<EksAutoModeNodes.PoolNode> poolNodes, Set<String> readyIds,
                              Disruptions disruptions, Map<String, JsonNode> poolItems,
                              Map<String, EksAutoModeNodes.Capacity> poolUsed,
-                             Map<String, Optional<CatalogImage>> workerImages) {
+                             Map<String, CatalogImage> workerImages) {
         // A node the pass removed already is no candidate, and has no room for another's pods.
         candidates = candidates.stream()
                 .filter(candidate -> !disruptions.gone().contains(candidate.instance().getInstanceId())).toList();
@@ -567,7 +567,7 @@ public class EksAutoModeCompute implements EksAutoModeCleanup {
                 }
                 // Sized for its pods and the DaemonSet pods that would run there too, as a launch is.
                 List<Launch> launches = EksAutoModeNodes.plan(List.of(pool), candidate.pods(),
-                        workerCapableTypes(cluster, workerImages), placing.zonesByNodeClass(), daemons, region, poolUsed);
+                        workerCapableTypes(workerImages), placing.zonesByNodeClass(), daemons, region, poolUsed);
                 // The plan sizes a node for the largest pod it can't place elsewhere, and may group others with it
                 // that need another type: the replacement must have room for every one of them.
                 if (launches.size() != 1
@@ -722,22 +722,16 @@ public class EksAutoModeCompute implements EksAutoModeCleanup {
     }
 
     /** Only images whose own kubelet can register a worker can satisfy a pending pod or replace a node. */
-    private Optional<CatalogImage> workerImage(Cluster cluster, String architecture,
-                                               Map<String, Optional<CatalogImage>> workerImages) {
-        return workerImages.computeIfAbsent(architecture, arch -> clusterManager.autoModeWorkerImage(cluster, arch));
-    }
-
-    private List<CatalogInstanceType> workerCapableTypes(Cluster cluster,
-                                                         Map<String, Optional<CatalogImage>> workerImages) {
+    private List<CatalogInstanceType> workerCapableTypes(Map<String, CatalogImage> workerImages) {
         return instanceTypes.instanceTypes().stream()
-                .filter(type -> workerImage(cluster, EksAutoModeNodes.architecture(type), workerImages).isPresent())
+                .filter(type -> workerImages.containsKey(EksAutoModeNodes.architecture(type)))
                 .toList();
     }
 
     /** Launches a node; the instance ID launched, or {@code null} when the cluster was deleted meanwhile. */
     private String launch(Cluster cluster, String region, Launch launch, ClaimSync claims, JsonNode nodeClass,
                           Map<String, String> subnetZones, JsonNode poolItem,
-                          Map<String, Optional<CatalogImage>> workerImages) {
+                          Map<String, CatalogImage> workerImages) {
         if (nodeClass == null) {
             throw new IllegalStateException("its NodeClass " + launch.pool().nodeClass() + " isn't there");
         }
@@ -750,9 +744,11 @@ public class EksAutoModeCompute implements EksAutoModeCleanup {
                 .findFirst().orElseThrow(() -> new IllegalStateException("its NodeClass has no subnet in "
                         + launch.zone()));
         String architecture = EksAutoModeNodes.architecture(launch.instanceType());
-        CatalogImage image = workerImage(cluster, architecture, workerImages)
-                .orElseThrow(() -> new IllegalStateException("the image catalog has no worker-capable EKS optimized "
-                        + "Amazon Linux 2023 " + architecture + " image for Kubernetes " + cluster.getVersion()));
+        CatalogImage image = workerImages.get(architecture);
+        if (image == null) {
+            throw new IllegalStateException("the image catalog has no worker-capable EKS optimized "
+                    + "Amazon Linux 2023 " + architecture + " image for Kubernetes " + cluster.getVersion());
+        }
         String imageId = image.imageId;
         // A cluster deleted since the pass began keeps nothing this pass would make.
         if (!stillRunning(cluster)) {
