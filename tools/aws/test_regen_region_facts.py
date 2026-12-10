@@ -275,6 +275,23 @@ def test_cloudfront_zones_from_both_sources_agree():
     assert r.parse_cdk_cloudfront_zones(TS_CLOUDFRONT) == r.parse_go_cloudfront_zones(GO_CLIENT)
 
 
+def test_cloudfront_zones_accept_partition_switch_and_eusc():
+    source = """
+func (c *AWSClient) CloudFrontDistributionHostedZoneID(ctx context.Context) string {
+    switch c.Partition(ctx) {
+    case endpoints.AwsCnPartitionID:
+        return "Z3RFFRIM2A3IF5"
+    case endpoints.AwsEuscPartitionID:
+        return "Z02010231DDS20FNRTLEC"
+    default:
+        return "Z2FDTNDATAQYW2" // See https://docs.aws.amazon.com/Route53/latest/APIReference/API_AliasTarget.html
+    }
+}
+"""
+    assert r.parse_go_cloudfront_zones(source) == {
+        "aws": "Z2FDTNDATAQYW2", "aws-cn": "Z3RFFRIM2A3IF5", "aws-eusc": "Z02010231DDS20FNRTLEC"}
+
+
 def test_vpc_endpoint_exceptions_are_per_region_and_service():
     services, prefixes, cn_suffix = r.parse_vpc_endpoint_exceptions(TS_VPCE)
     assert services == {"cn-northwest-1": ["ecr.api", "s3", "sts"], "us-isof-south-1": ["ebs", "ecr.api"]}
@@ -368,6 +385,12 @@ def test_api_gateway_regional_zones_resolve_the_region_by_its_description():
     assert "(US-West)" in west_only and "(US-East)" not in west_only
     with pytest.raises(ValueError, match="no regional endpoint hosted zone for us-gov-east-1"):
         r.parse_apigateway_regional_zones(west_only, PARTITIONS)
+
+
+@pytest.mark.parametrize("ending", [" |", " |  ", " |\r\n", "\r\n"])
+def test_api_gateway_endpoint_table_accepts_markdown_row_endings(ending):
+    table = "| US East | us-east-1 | execute-api.us-east-1.amazonaws.com | HTTPS | Z1UJRXOUMOOFQ8" + ending
+    assert r.parse_apigateway_endpoint_zones(table) == {"us-east-1": "Z1UJRXOUMOOFQ8"}
 
 
 def test_api_gateway_endpoint_table_reads_the_data_plane_rows_only():
