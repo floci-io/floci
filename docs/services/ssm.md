@@ -125,6 +125,14 @@ without a label filter continue to return the latest version of each parameter.
 | `ModifyDocumentPermission` | Share a document with other accounts, or stop sharing it |
 | `DescribeDocumentPermission` | List the accounts a document is shared with |
 
+Floci also serves AWS-managed documents, which a client references without creating them. `DescribeDocument`
+and `GetDocument` answer them, `ListDocuments` lists them under `Owner` `Amazon`, and `CreateDocument` refuses
+their names with `InvalidDocumentName`.
+
+| AWS-managed document | Type | Behaviour |
+|---|---|---|
+| `AWS-UpdateSSMAgent` | `Command` | The document State Manager associates to update the agent. Floci has no agent to update, so the document is available and associable but never runs. |
+
 With IAM enforcement on, creating an Automation runbook whose content names its `assumeRole` as a role ARN also needs
 `iam:PassRole` on that role for `ssm.amazonaws.com`, as AWS checks it at creation. The content is read as JSON, or as
 YAML when `DocumentFormat` is `YAML`. A runbook
@@ -144,6 +152,10 @@ request is made in.
 | `UpdateAssociation` | Change an association's name, document version, targets, parameters or schedule, and raise its version |
 | `DeleteAssociation` | Delete an association by ID, or by document name and instance |
 | `ListAssociations` | List associations, filtered by `AssociationFilterList` |
+
+`CreateAssociation` resolves `Name` against the AWS-managed documents as well as the caller's own, so an
+association to `AWS-UpdateSSMAgent` needs no document of its own. Only a managed `Command` document takes that
+path; a managed session document still answers `InvalidDocument`.
 
 ### Service settings and maintenance windows
 

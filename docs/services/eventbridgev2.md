@@ -205,8 +205,10 @@ body with `EmptyValue`, and a topic with `InvalidParameter`.
   The codes of a queue or a topic are above. The message attributes are `BUS_ARN`, `SUBSCRIBER_ARN`,
   `TARGET_ARN`, `ERROR_CODE`, `ERROR_MESSAGE`, `EXHAUSTED_RETRY_CONDITION` and `RETRY_ATTEMPTS`. A standard
   queue gets the first event's group id as its message group id. A FIFO queue also gets the event id as its
-  deduplication id. An `EVENT` invocation that Lambda accepts counts as delivered. Pending retries are kept
-  in memory. A reset, a restart or deleting the subscriber drops them.
+  deduplication id. A dead-letter send that fails, because the queue is missing or the role is refused, is
+  retried five times with the same waits and then dropped. A `FIFO` subscriber's later events wait for it. An
+  `EVENT` invocation that Lambda accepts counts as delivered. Pending retries are kept in memory. A reset, a
+  restart or deleting the subscriber drops them.
 - The `OnFailureConfiguration` queue must be in the caller's Region and account, or `CreateSubscriber` and
   `UpdateSubscriber` answer `InvalidInputException`. A FIFO queue is accepted, and so is a queue that does not exist.
 - A `STOPPED` subscriber receives nothing. `StartingPosition` `POINT_IN_TIME` is stored but delivers
@@ -219,7 +221,7 @@ body with `EmptyValue`, and a topic with `InvalidParameter`.
   resource policy that allows only `events.amazonaws.com` does not let the role in. A refused delivery fails with
   `ACCESS_DENIED` and is retried. When the role is refused, a missing queue is still `RESOURCE_NOT_FOUND`, but a
   missing topic or function is `ACCESS_DENIED`. When the role is allowed, a missing target is `RESOURCE_NOT_FOUND`
-  as above. A refused dead-letter send is dropped at once, where AWS retries it for a few minutes.
+  as above.
 
 ### Updating a subscriber
 

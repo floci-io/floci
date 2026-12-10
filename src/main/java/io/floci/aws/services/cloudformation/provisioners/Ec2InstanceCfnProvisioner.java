@@ -4,6 +4,7 @@ import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.JsonNodes;
+import io.floci.aws.core.common.Sleeper;
 import io.floci.aws.services.cloudformation.CloudFormationTemplateEngine;
 import io.floci.aws.services.cloudformation.model.StackResource;
 import io.floci.aws.services.ec2.Ec2Service;
@@ -21,6 +22,7 @@ import tools.jackson.databind.ObjectMapper;
 import tools.jackson.databind.node.ObjectNode;
 
 import java.nio.charset.StandardCharsets;
+import java.time.Duration;
 import java.util.ArrayList;
 import java.util.Base64;
 import java.util.HashMap;
@@ -29,6 +31,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
+import java.util.function.LongSupplier;
 
 /**
  * CloudFormation provisioning for {@code AWS::EC2::Instance}. It delegates to {@link Ec2Service} so
@@ -67,14 +70,22 @@ public class Ec2InstanceCfnProvisioner implements CfnResourceProvisioner {
     private static final String DECLARED_PREFIX = "__FlociDeclared";
     private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
 
+    private static final Duration TERMINATE_TIMEOUT = Duration.ofSeconds(90);
+    private static final Duration TERMINATE_POLL = Duration.ofMillis(250);
+
     private final Ec2Service ec2Service;
-    /** How long {@link #delete} waits for a terminated instance; package-visible so tests can shorten it. */
-    long terminateTimeoutMillis = 90_000L;
-    long terminatePollMillis = 250L;
+    private final LongSupplier nanoTime;
+    private final Sleeper sleeper;
 
     @Inject
     public Ec2InstanceCfnProvisioner(Ec2Service ec2Service) {
+        this(ec2Service, System::nanoTime, Thread::sleep);
+    }
+
+    Ec2InstanceCfnProvisioner(Ec2Service ec2Service, LongSupplier nanoTime, Sleeper sleeper) {
         this.ec2Service = ec2Service;
+        this.nanoTime = nanoTime;
+        this.sleeper = sleeper;
     }
 
     @Override
@@ -663,17 +674,17 @@ public class Ec2InstanceCfnProvisioner implements CfnResourceProvisioner {
     }
 
     private void awaitTerminated(String region, String instanceId) {
-        long deadline = System.currentTimeMillis() + terminateTimeoutMillis;
+        long started = nanoTime.getAsLong();
         while (true) {
             if (isTerminatedOrGone(region, instanceId)) {
                 return;
             }
-            if (System.currentTimeMillis() >= deadline) {
+            if (nanoTime.getAsLong() - started >= TERMINATE_TIMEOUT.toNanos()) {
                 throw new AwsException("ValidationError", "Instance " + instanceId
-                        + " did not reach terminated within " + (terminateTimeoutMillis / 1000) + "s", 400);
+                        + " did not reach terminated within " + TERMINATE_TIMEOUT.toSeconds() + "s", 400);
             }
             try {
-                Thread.sleep(terminatePollMillis);
+                sleeper.sleep(TERMINATE_POLL);
             } catch (InterruptedException e) {
                 Thread.currentThread().interrupt();
                 throw new AwsException("ValidationError",

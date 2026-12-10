@@ -84,6 +84,12 @@ public class IamConditionContextResolver {
     private static final ObjectMapper DOCUMENT_MAPPER = JacksonConfig.jsonMapper();
     /** A member's place in a format of members the request condition key table gives ({@code {VPC.VPCId}}). */
     private static final Pattern MEMBER_PLACE = Pattern.compile("\\{([^}]+)}");
+    /** The variable in a key's name, which each value the table reads for it fills: {@code ${EncryptionContextKey}}. */
+    private static final Pattern KEY_VARIABLE = Pattern.compile("\\$\\{[^}]+}");
+    /** A step of a member of the table whose entry or element fills a key's variable ({@code *()}, {@code *(name)}). */
+    private static final String FILLING_STEP = "*(";
+    /** Reads no key holding a variable: a Query form, an XML body or a URL's parameters carry none. */
+    private static final Function<String, Map<String, List<String>>> NOTHING_FILLED = member -> Map.of();
 
     /** Set by {@code ResourceArnBuilder.readJsonBody}, which runs earlier in the same filter pass. */
     static final String BUFFERED_JSON_BODY = "floci.bufferedJsonBody";
@@ -393,7 +399,7 @@ public class IamConditionContextResolver {
             return null;
         }
         for (StoredResourceArns stored : storedResourceArns) {
-            if (stored.namespace().equals(namespace)) {
+            if (namespace.equals(stored.namespace())) {
                 return stored;
             }
         }
@@ -535,7 +541,8 @@ public class IamConditionContextResolver {
         Map<String, String> form = firstValues(params);
         Map<String, List<String>> withMembers = new HashMap<>(context);
         Map<String, List<String>> members = requestConditions(action,
-                member -> formValues(form, member.startsWith("?") ? member.substring(1) : member), null);
+                member -> formValues(form, member.startsWith("?") ? member.substring(1) : member),
+                NOTHING_FILLED, null);
         if (members != null) {
             withMembers.putAll(members);
         }
@@ -617,7 +624,7 @@ public class IamConditionContextResolver {
         return requestConditions(action, member -> {
             String value = parameter.apply(member.startsWith("?") ? member.substring(1) : member);
             return value == null ? List.of() : List.of(value);
-        }, null);
+        }, NOTHING_FILLED, null);
     }
 
     /**
@@ -629,7 +636,9 @@ public class IamConditionContextResolver {
      * it arrives in. A member left out, or given a JSON null, names nothing, so an update takes no value from what the
      * resource already has. A member of the query string ({@code ?name}) is read from it in any protocol, and one of
      * the URI's path ({@code /label}, EKS's DisassociateAccessPolicy {@code policyArn}) from the label of the route
-     * the request matches ({@link IamActionRegistry#pathLabels}), decoded.
+     * the request matches ({@link IamActionRegistry#pathLabels}), decoded. A key holding a variable is read from a JSON
+     * or CBOR body alone, under the name each entry or element its member steps through fills it with
+     * ({@link #filledValues}).
      */
     private Map<String, List<String>> requestMemberConditions(String credentialScope, String action,
                                                               ContainerRequestContext ctx) {
@@ -643,6 +652,7 @@ public class IamConditionContextResolver {
                 .flatMap(member -> placedMembers(member).stream())
                 .filter(member -> !member.startsWith("?") && !member.startsWith("/")).toList();
         Function<String, List<String>> body;
+        Function<String, Map<String, List<String>>> filled = NOTHING_FILLED;
         boolean cbor = "smithy-rpc-v2-cbor".equals(protocol);
         if ("query".equals(protocol) || "ec2".equals(protocol) || (cbor && IamActionRegistry.isQueryRequest(ctx))) {
             Map<String, String> form = formParameters(ctx);
@@ -662,6 +672,8 @@ public class IamConditionContextResolver {
             }
             body = member -> json == null ? List.of()
                     : memberValues(json, member, "boolean".equals(RequestConditionKeys.type(action, member)));
+            filled = member -> json == null ? Map.of()
+                    : filledValues(json, member, "boolean".equals(RequestConditionKeys.type(action, member)));
         } else {
             return null;
         }
@@ -673,7 +685,7 @@ public class IamConditionContextResolver {
                 ? (query == null ? List.of() : query.getOrDefault(member.substring(1), List.of()))
                 : member.startsWith("/") ? Optional.ofNullable(labels.get(member.substring(1))).map(List::of)
                 .orElse(List.of()) : body.apply(member);
-        return requestConditions(action, member -> formattedValues(member, values),
+        return requestConditions(action, member -> formattedValues(member, values), filled,
                 requestConditionSpelling(namespace));
     }
 
@@ -789,9 +801,13 @@ public class IamConditionContextResolver {
 
     /**
      * Every value {@code values} reads for each member the table names for each key {@code action} takes, spelled by
-     * {@code spelling} as the namespace's service spells the member's shape; null when there are none.
+     * {@code spelling} as the namespace's service spells the member's shape; null when there are none. A key holding a
+     * variable takes the values {@code filled} reads for its member under the name each fills its variable with
+     * ({@code kms:EncryptionContext:AppName} for an encryption context pair {@code AppName}), a blank one included: the
+     * pair is in the request, and its service acts on it as given.
      */
     private static Map<String, List<String>> requestConditions(String action, Function<String, List<String>> values,
+                                                               Function<String, Map<String, List<String>>> filled,
                                                                RequestConditionSpelling spelling) {
         Map<String, List<String>> conditions = new LinkedHashMap<>();
         for (String key : RequestConditionKeys.requestKeys(action)) {
@@ -799,15 +815,79 @@ public class IamConditionContextResolver {
             boolean arns = RequestConditionKeys.takesArns(key);
             for (String member : RequestConditionKeys.members(action, key)) {
                 String shape = RequestConditionKeys.shape(action, member);
-                for (String value : values.apply(member)) {
-                    if (value != null && !value.isBlank() && (!arns || AwsArnUtils.isArn(value))) {
-                        conditions.computeIfAbsent(key, ignored -> new ArrayList<>())
-                                .add(spelling == null ? value : spelling.spell(shape, value));
-                    }
+                if (!member.contains(FILLING_STEP)) {
+                    addConditions(conditions, key, values.apply(member), arns, shape, spelling, false);
+                    continue;
                 }
+                filled.apply(member).forEach((variable, found) -> addConditions(conditions,
+                        KEY_VARIABLE.matcher(key).replaceFirst(Matcher.quoteReplacement(variable)), found, arns,
+                        shape, spelling, true));
             }
         }
         return conditions.isEmpty() ? null : conditions;
+    }
+
+    private static void addConditions(Map<String, List<String>> conditions, String key, List<String> values,
+                                      boolean arns, String shape, RequestConditionSpelling spelling, boolean blanks) {
+        for (String value : values) {
+            if (value != null && (blanks || !value.isBlank()) && (!arns || AwsArnUtils.isArn(value))) {
+                conditions.computeIfAbsent(key, ignored -> new ArrayList<>())
+                        .add(spelling == null ? value : spelling.spell(shape, value));
+            }
+        }
+    }
+
+    /**
+     * The scalar values at a member of the table that fills a key's variable, by the name each fills it with: its step
+     * {@code *()} steps into each entry of a map, whose key fills it (KMS's {@code EncryptionContext.*()}), and
+     * {@code *(name)} into each element of a list, whose member {@code name} fills it (CodeBuild's
+     * {@code secondarySources.*(sourceIdentifier).location}); an element whose member holds no value, a JSON null or a
+     * blank one fills nothing. A later element of a name replaces an earlier one, as a map built from the list holds
+     * it: CodeBuild's build runs with the last of its environment variables of a name. The steps around it are read as
+     * {@link #jsonValues} reads them.
+     */
+    private static Map<String, List<String>> filledValues(JsonNode body, String member, boolean bool) {
+        Map<String, List<String>> found = new LinkedHashMap<>();
+        filledValues(body, member.split("\\."), 0, found, bool);
+        return found;
+    }
+
+    private static void filledValues(JsonNode node, String[] path, int step, Map<String, List<String>> found,
+                                     boolean bool) {
+        if (node == null || node.isNull() || node.isMissingNode() || step == path.length) {
+            return;
+        }
+        if ("*".equals(path[step])) {
+            node.forEach(element -> filledValues(element, path, step + 1, found, bool));
+            return;
+        }
+        if (!path[step].startsWith(FILLING_STEP)) {
+            filledValues(node.get(path[step]), path, step + 1, found, bool);
+            return;
+        }
+        String named = path[step].substring(FILLING_STEP.length(), path[step].length() - 1);
+        if (named.isEmpty()) {
+            node.properties().forEach(entry -> fill(found, entry.getKey(), entry.getValue(), path, step, bool));
+        } else if (node.isArray()) {
+            node.forEach(element -> {
+                JsonNode variable = element.get(named);
+                if (variable != null && variable.isValueNode() && !variable.isNull()) {
+                    fill(found, JsonNodes.asText(variable), element, path, step, bool);
+                }
+            });
+        }
+    }
+
+    private static void fill(Map<String, List<String>> found, String variable, JsonNode node, String[] path,
+                             int step, boolean bool) {
+        if (variable.isBlank()) {
+            return;
+        }
+        List<String> values = jsonValues(node, path, step + 1, new ArrayList<>(), bool);
+        found.remove(variable);
+        if (!values.isEmpty()) {
+            found.put(variable, values);
+        }
     }
 
     /** The registered spelling of the namespace's request members; null when there is none. */

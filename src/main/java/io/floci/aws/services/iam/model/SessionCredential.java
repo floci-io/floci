@@ -114,6 +114,22 @@ public class SessionCredential {
      * other session, and for one stored before Floci recorded it.
      */
     private String webIdentityProvider;
+    /**
+     * Whether the caller that assumed this role session authenticated with an MFA device, by
+     * presenting one to {@code AssumeRole} or by signing with a session opened with one. CloudTrail
+     * records it, while the session's own requests do not publish it as the MFA condition keys
+     * ({@link #mfaAuthenticatedAt}): "If the IAM user assumes an IAM role, CloudTrail will also log
+     * mfaAuthenticated: true in the sessionContext attributes for actions performed using the assumed
+     * role. However, CloudTrail logging is separate from what IAM requires when API calls are made
+     * with the assumed role's credentials."
+     */
+    private boolean assumedWithMfa;
+    /**
+     * The version of the instance metadata service that delivered an EC2 instance's role
+     * credentials, {@code 1.0} for IMDSv1 and {@code 2.0} for IMDSv2, as CloudTrail records it in
+     * {@code ec2RoleDelivery}. Null for every other session.
+     */
+    private String ec2RoleDelivery;
 
     public SessionCredential() {}
 
@@ -269,5 +285,21 @@ public class SessionCredential {
 
     public void setWebIdentityProvider(String webIdentityProvider) {
         this.webIdentityProvider = webIdentityProvider;
+    }
+
+    public boolean isAssumedWithMfa() {
+        return assumedWithMfa;
+    }
+
+    public void setAssumedWithMfa(boolean assumedWithMfa) {
+        this.assumedWithMfa = assumedWithMfa;
+    }
+
+    public String getEc2RoleDelivery() {
+        return ec2RoleDelivery;
+    }
+
+    public void setEc2RoleDelivery(String ec2RoleDelivery) {
+        this.ec2RoleDelivery = ec2RoleDelivery;
     }
 }

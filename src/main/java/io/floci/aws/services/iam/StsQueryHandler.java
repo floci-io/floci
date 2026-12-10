@@ -282,6 +282,9 @@ public class StsQueryHandler {
         List<String> transitiveKeys = new ArrayList<>(inheritedTags.keySet());
         transitiveKeys.addAll(transitiveTagKeys(params));
         iamService.recordSessionTags(accessKeyId, sessionTags, transitiveKeys);
+        if (mfa.authenticatedAt() != null) {
+            iamService.recordAssumedWithMfa(accessKeyId);
+        }
         // Its requests carry the source identity as the key the generated table gives it, which a session assumed
         // from this one carries on.
         if (sourceIdentity != null) {
@@ -630,7 +633,8 @@ public class StsQueryHandler {
      * itself: "the temporary credentials returned by AssumeRole do not include MFA information in
      * the context, so you cannot check individual API operations for MFA", and "once the user has
      * assumed the role, no further MFA checks are made". The device decides the assume and stops
-     * there.
+     * there, but for CloudTrail, which records the session as assumed with MFA
+     * ({@link IamService#recordAssumedWithMfa}).
      */
     private void recordIssuedSessionMfa(String sessionAccessKeyId, MfaOutcome mfa) {
         if (mfa.authenticatedAt() != null) {

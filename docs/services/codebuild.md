@@ -101,6 +101,10 @@ Floci parses the `buildspec.yml` embedded in the project or provided via `builds
 
 When `artifacts.type=S3`, collected files are uploaded to the configured S3 bucket. The bucket must exist (created via `CreateBucket`). File paths in S3 match the relative path from the artifact base directory.
 
+## IAM Condition Keys
+
+With `FLOCI_SERVICES_IAM_ENFORCEMENT_ENABLED=true`, the CodeBuild condition keys that name a path of request members are read from the member at that path, as the [user guide](https://docs.aws.amazon.com/codebuild/latest/userguide/action-context-keys.html) describes them: `codebuild:vpcConfig.vpcId` holds a `CreateProject` or `UpdateProject` request's `vpcConfig.vpcId`, and `codebuild:environment.environmentVariables.name` each of its environment variables' names. A key holding a variable is read under each identifier the request gives: `codebuild:secondarySources/mySecondSource.location` holds the location of the secondary source whose `sourceIdentifier` is `mySecondSource`, and the same goes for `secondaryArtifacts/${artifactIdentifier}`, `fileSystemLocations/${identifier}` and `environment.environmentVariables/${name}.value`. The buildspec keys, which the guide says check only that the field exists, and the keys of `StartBuild` and `StartBuildBatch`, which send `...Override` members, are not read yet.
+
 ## Configuration
 
 | Variable | Default | Description |

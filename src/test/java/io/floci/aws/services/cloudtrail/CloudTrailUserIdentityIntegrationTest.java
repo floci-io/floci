@@ -33,6 +33,7 @@ import java.security.KeyPair;
 import java.security.KeyPairGenerator;
 import java.security.Signature;
 import java.security.interfaces.RSAPublicKey;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Optional;
 import java.util.UUID;
@@ -262,6 +263,68 @@ class CloudTrailUserIdentityIntegrationTest {
         assertThat(rootSession.path("sessionContext").path("attributes").path("mfaAuthenticated").asString(),
                 equalTo("false"));
         assertThat(rootSession.path("sessionContext").path("attributes").has("creationDate"), equalTo(true));
+    }
+
+    /**
+     * A role session assumed by a user who authenticated with an MFA device is recorded with
+     * {@code mfaAuthenticated} true, whether the user presented the device to AssumeRole or signed
+     * the call with a GetSessionToken session opened with it: "If the IAM user assumes an IAM role,
+     * CloudTrail will also log mfaAuthenticated: true in the sessionContext attributes for actions
+     * performed using the assumed role"
+     * (https://docs.aws.amazon.com/IAM/latest/UserGuide/id_credentials_mfa_configure-api-require.html).
+     * A role assumed without MFA is recorded with false.
+     */
+    @Test
+    void aRoleAssumedWithMfaIsRecordedAsMfaAuthenticated() {
+        String suffix = UUID.randomUUID().toString().substring(0, 8);
+        String role = "ct-who-mfa-role-" + suffix;
+        String roleArn = EnforcementFixtures.createRole(cleanup, baseUri.getPort(), ACCOUNT, "/", role, """
+                {"Version":"2012-10-17","Statement":[{"Effect":"Allow",
+                  "Principal":{"AWS":"arn:aws:iam::%s:root"},"Action":"sts:AssumeRole"}]}""".formatted(ACCOUNT), """
+                {"Version":"2012-10-17","Statement":[{"Effect":"Allow","Action":"iam:ListRoles","Resource":"*"}]}""");
+        String presenting = "ct-who-mfa-" + suffix;
+        String presentingKey = mfaUser(presenting);
+        EnforcementFixtures.MfaDevice device = EnforcementFixtures.enableMfaDevice(baseUri.getPort(),
+                auth(ACCOUNT, "iam"), presenting);
+
+        JsonNode withCode = assumedRoleIdentity(presentingKey, null, roleArn, "SerialNumber", device.serialNumber(),
+                "TokenCode", device.codeNow());
+        assertThat(withCode.path("type").asString(), equalTo("AssumedRole"));
+        assertThat(withCode.path("sessionContext").path("attributes").path("mfaAuthenticated").asString(),
+                equalTo("true"));
+        JsonNode withoutCode = assumedRoleIdentity(presentingKey, null, roleArn);
+        assertThat(withoutCode.path("sessionContext").path("attributes").path("mfaAuthenticated").asString(),
+                equalTo("false"));
+
+        String signedIn = "ct-who-mfa-gst-" + suffix;
+        String signedInKey = mfaUser(signedIn);
+        EnforcementFixtures.MfaDevice signedInDevice = EnforcementFixtures.enableMfaDevice(baseUri.getPort(),
+                auth(ACCOUNT, "iam"), signedIn);
+        XmlPath mfaSession = sts(signedInKey, null, "GetSessionToken", "SerialNumber",
+                signedInDevice.serialNumber(), "TokenCode", signedInDevice.codeNow());
+        String base = "GetSessionTokenResponse.GetSessionTokenResult.Credentials.";
+        JsonNode fromMfaSession = assumedRoleIdentity(mfaSession.getString(base + "AccessKeyId"),
+                mfaSession.getString(base + "SessionToken"), roleArn);
+        assertThat(fromMfaSession.path("sessionContext").path("attributes").path("mfaAuthenticated").asString(),
+                equalTo("true"));
+    }
+
+    /** A user allowed to open sessions and assume roles, and its access key. */
+    private String mfaUser(String user) {
+        String key = EnforcementFixtures.createUser(cleanup, baseUri.getPort(), auth(ACCOUNT, "iam"), user)
+                .accessKeyId();
+        EnforcementFixtures.putUserPolicy(baseUri.getPort(), auth(ACCOUNT, "iam"), user, "assume", """
+                {"Version":"2012-10-17","Statement":[{"Effect":"Allow",
+                  "Action":["sts:AssumeRole","sts:GetSessionToken"],"Resource":"*"}]}""");
+        return key;
+    }
+
+    private JsonNode assumedRoleIdentity(String callerKey, String callerToken, String roleArn, String... mfa) {
+        List<String> params = new ArrayList<>(List.of("RoleArn", roleArn, "RoleSessionName", "mfa-session"));
+        params.addAll(List.of(mfa));
+        XmlPath assumed = sts(callerKey, callerToken, "AssumeRole", params.toArray(String[]::new));
+        String base = "AssumeRoleResponse.AssumeRoleResult.Credentials.";
+        return historyIdentity(assumed.getString(base + "AccessKeyId"), assumed.getString(base + "SessionToken"));
     }
 
     /**

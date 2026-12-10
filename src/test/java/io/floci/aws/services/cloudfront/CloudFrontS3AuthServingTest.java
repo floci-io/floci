@@ -6,6 +6,8 @@ import io.floci.aws.services.cloudfront.model.Distribution;
 import io.floci.aws.services.cloudfront.model.DistributionConfig;
 import io.floci.aws.services.cloudfront.model.Origin;
 import io.floci.aws.services.cloudfront.model.OriginAccessControl;
+import io.floci.aws.services.iam.IamService;
+import io.floci.aws.services.iam.model.IamUser;
 import io.floci.aws.services.s3.S3Service;
 import io.floci.aws.testing.S3EnforceAuthProfile;
 import io.quarkus.test.junit.QuarkusTest;
@@ -31,6 +33,9 @@ class CloudFrontS3AuthServingTest {
 
     @Inject
     S3Service s3Service;
+
+    @Inject
+    IamService iamService;
 
     @Test
     void enforcesAnonymousS3OriginReadAccess() {
@@ -121,6 +126,26 @@ class CloudFrontS3AuthServingTest {
                 .get("/index.html")
         .then()
                 .statusCode(403);
+    }
+
+    @Test
+    void oacNoOverrideSignedViewerIsDeniedAMissingObjectItsBucketPolicyKeepsItFromListing() {
+        String suffix = Long.toString(System.nanoTime(), 36);
+        String bucket = "cf-oac-viewer-missing-" + suffix;
+        Distribution distribution =
+                distribution(bucket, false, originAccessControl(suffix, "no-override").getId(), null);
+        IamUser user = iamService.createUser("cf-viewer-" + suffix, "/");
+        String accessKeyId = iamService.createAccessKey(user.getUserName()).getAccessKeyId();
+        s3Service.putBucketPolicy(bucket, """
+                {"Version":"2012-10-17","Statement":[{"Effect":"Deny","Principal":{"AWS":"%s"},
+                 "Action":"s3:ListBucket","Resource":"arn:aws:s3:::%s"}]}""".formatted(user.getArn(), bucket));
+
+        given().header("Host", distribution.getDomainName())
+                .header("Authorization", viewerAuthorization(accessKeyId))
+                .when().get("/index.html").then().statusCode(200);
+        given().header("Host", distribution.getDomainName())
+                .header("Authorization", viewerAuthorization(accessKeyId))
+                .when().get("/missing.html").then().statusCode(403);
     }
 
     @Test

@@ -94,6 +94,7 @@ class EventBridgeV2QueueRetryTest {
     private volatile CountDownLatch gate = new CountDownLatch(0);
     private volatile boolean waitOnScope;
     private volatile boolean targetExists = true;
+    private volatile int missingDeadLetterSends;
     private volatile CountDownLatch sendEntered;
     private volatile CountDownLatch sendRelease;
     private volatile Duration firstSend = Duration.ZERO;
@@ -1059,17 +1060,94 @@ class EventBridgeV2QueueRetryTest {
     }
 
     @Test
-    void refusedRole_forTheDeadLetterQueue_sendsNoDeadLetter() {
+    void refusedRole_forTheDeadLetterQueue_retriesTheSendFiveTimesWithTheDeliveryWaitsThenDropsIt() {
         refuse("target");
         when(role.mayCall(any(), eq("sqs:SendMessage"), eq(queueRequest("dead")))).thenReturn(false);
         subscribe(null, "{\"MaxRetryAttempts\":0}");
 
         put(entry("one", ""));
 
-        await().atMost(10, TimeUnit.SECONDS).untilAsserted(() -> verify(role)
+        await().atMost(10, TimeUnit.SECONDS).untilAsserted(() -> verify(role, times(6))
                 .mayCall(any(), eq("sqs:SendMessage"), eq(queueRequest("dead"))));
+        assertEquals(List.of(Duration.ofMillis(500), Duration.ofSeconds(2), Duration.ofSeconds(8),
+                Duration.ofSeconds(32), Duration.ofSeconds(128)), waits);
         assertEquals(List.of(), deadLetters);
         assertEquals(List.of(), delivered);
+    }
+
+    @Test
+    void refusedRole_forTheDeadLetterQueue_thenAllowedOnARetry_sendsTheRecord() {
+        refuse("target");
+        when(role.mayCall(any(), eq("sqs:SendMessage"), eq(queueRequest("dead")))).thenReturn(false, false, true);
+        SubscriberV2 subscriber = subscribe(null, "{\"MaxRetryAttempts\":0}");
+
+        put(entry("one", ""));
+
+        awaitDeadLetters(1);
+        assertRecord(record(0), subscriber, "ACCESS_DENIED", accessDenied("target"), "MaximumRetryAttempts", 0);
+        assertEquals(List.of(Duration.ofMillis(500), Duration.ofSeconds(2)), waits);
+    }
+
+    @Test
+    void missingDeadLetterQueue_createdDuringTheRetries_getsTheRecord() {
+        refusedMarkers.add("one");
+        missingDeadLetterSends = 3;
+        subscribe(null, "{\"MaxRetryAttempts\":0}");
+
+        put(entry("one", ""));
+
+        List<String> expected = List.of("attempt one", "dead-letter");
+        await().atMost(10, TimeUnit.SECONDS).untilAsserted(() -> assertEquals(expected, timeline));
+        assertEquals(List.of(Duration.ofMillis(500), Duration.ofSeconds(2), Duration.ofSeconds(8)), waits);
+    }
+
+    @Test
+    void fifo_laterPublishWaitsWhileTheDeadLetterSendRetries() {
+        refusedMarkers.add("one");
+        missingDeadLetterSends = 1;
+        gate = new CountDownLatch(1);
+        subscribe("FIFO", "{\"MaxRetryAttempts\":0}");
+
+        put(entry("one", ""));
+        await().atMost(10, TimeUnit.SECONDS).untilAsserted(() -> assertEquals(1, sleeping.get()));
+        put(entry("two", ""));
+
+        assertEquals(List.of("attempt one"), timeline);
+        gate.countDown();
+        List<String> expected = List.of("attempt one", "dead-letter", "attempt two");
+        await().atMost(10, TimeUnit.SECONDS).untilAsserted(() -> assertEquals(expected, timeline));
+    }
+
+    @Test
+    void unordered_laterPublishGoesOutWhileTheDeadLetterSendRetries() {
+        refusedMarkers.add("one");
+        missingDeadLetterSends = 1;
+        gate = new CountDownLatch(1);
+        subscribe("UNORDERED", "{\"MaxRetryAttempts\":0}");
+
+        put(entry("one", ""));
+        await().atMost(10, TimeUnit.SECONDS).untilAsserted(() -> assertEquals(1, sleeping.get()));
+        put(entry("two", ""));
+
+        await().atMost(10, TimeUnit.SECONDS).untilAsserted(() -> assertEquals(List.of("two"), deliveredMarkers()));
+        assertEquals(List.of(), deadLetters);
+        gate.countDown();
+        awaitDeadLetters(1);
+    }
+
+    @Test
+    void deleteSubscriber_whileADeadLetterSendWaitsToRetry_endsItWithoutSending() {
+        refusedMarkers.add("one");
+        missingDeadLetterSends = 1;
+        waitOnScope = true;
+        SubscriberV2 subscriber = subscribe(null, "{\"MaxRetryAttempts\":0}");
+        put(entry("one", ""));
+        await().atMost(10, TimeUnit.SECONDS).untilAsserted(() -> assertEquals(1, sleeping.get()));
+
+        service.deleteSubscriber(subscriber.getArn(), REGION);
+
+        await().atMost(10, TimeUnit.SECONDS).untilAsserted(() -> assertEquals(1, cancelledWaits.get()));
+        assertEquals(List.of(), deadLetters);
     }
 
     /** Refuses the batch a delivery sends to the queue. */
@@ -1166,6 +1244,11 @@ class EventBridgeV2QueueRetryTest {
         Sent sent = new Sent(queueUrl, call.getArgument(1), call.getArgument(2), call.getArgument(3),
                 call.getArgument(4), call.getArgument(5));
         if (queueUrl.startsWith(URL_PREFIX + "dead")) {
+            if (missingDeadLetterSends > 0) {
+                missingDeadLetterSends--;
+                throw new AwsException("AWS.SimpleQueueService.NonExistentQueue", "The specified queue does not exist.",
+                        400);
+            }
             deadLetters.add(sent);
             timeline.add("dead-letter");
             return null;
