@@ -13,15 +13,18 @@ import io.vertx.core.net.SelfSignedCertificate;
 import io.vertx.core.net.SocketAddress;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
 import org.junit.jupiter.api.parallel.ResourceLock;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
 
+import java.net.InetSocketAddress;
 import java.net.Socket;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.List;
 import java.util.concurrent.BlockingQueue;
 import java.util.concurrent.CompletableFuture;
@@ -127,16 +130,24 @@ class TlsProxyPeerAddressesTest {
             int port = startProxy(plain.actualPort(), secure.actualPort(), 0);
             NetSocket front = client.connect(port, "127.0.0.1").toCompletionStage().toCompletableFuture()
                     .get(5, TimeUnit.SECONDS);
+            String expected = "HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok";
             CompletableFuture<String> response = new CompletableFuture<>();
-            front.handler(bytes -> response.complete(bytes.toString()));
+            Buffer assembled = Buffer.buffer();
+            front.handler(bytes -> {
+                assembled.appendBuffer(bytes);
+                if (assembled.length() >= expected.length()) {
+                    response.complete(assembled.toString());
+                }
+            });
             String request = "GET / HTTP/1.1\r\nHost: localhost\r\nX-Forwarded-For: 192.0.2.99\r\n\r\n";
             front.write(request);
             Received first = takeBytes(request.length());
             assertEquals(tls ? secure.actualPort() : plain.actualPort(), first.socket().localAddress().port());
             assertEquals(front.localAddress(), first.peer());
             assertEquals(request, first.bytes().toString());
-            first.socket().write("HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok");
-            assertTrue(response.get(5, TimeUnit.SECONDS).endsWith("\r\n\r\nok"));
+            first.socket().write(expected.substring(0, 20));
+            first.socket().write(expected.substring(20));
+            assertEquals(expected, response.get(5, TimeUnit.SECONDS));
             front.close();
             await().atMost(5, TimeUnit.SECONDS).untilAsserted(() -> assertEquals(first.socket().remoteAddress(),
                     peers.resolve(first.socket().remoteAddress(), first.socket().localAddress())));
@@ -152,8 +163,10 @@ class TlsProxyPeerAddressesTest {
         NetServer plain = backend();
         NetServer secure = backend();
         NetServer routed = backend();
-        int extra = FreePorts.anyInterfacePort();
-        int port = startProxy(plain.actualPort(), secure.actualPort(), extra);
+        int[] ports = FreePorts.anyInterfacePorts(2);
+        int port = ports[0];
+        int extra = ports[1];
+        startProxy(plain.actualPort(), secure.actualPort(), port, extra);
         proxy.boundAwsHttpsPort().toCompletionStage().toCompletableFuture().get(5, TimeUnit.SECONDS);
         proxy.routeServerNames(p -> true, (p, name, aliases) ->
                 new TlsProxyServer.ServerNameTarget(routed.actualPort(), "route-one"));
@@ -193,6 +206,29 @@ class TlsProxyPeerAddressesTest {
         }
     }
 
+    @Test
+    void slowReceiverGetsTheWholeResponseWhenTheBackendCloses() throws Exception {
+        NetServer backend = backend();
+        int port = startProxy(backend.actualPort(), backend.actualPort(), 0);
+        byte[] response = new byte[4 * 1024 * 1024];
+        Arrays.fill(response, (byte) 'r');
+        try (Socket front = new Socket()) {
+            front.setReceiveBufferSize(16 * 1024);
+            front.connect(new InetSocketAddress("127.0.0.1", port));
+            front.setSoTimeout(5000);
+            front.getOutputStream().write('G');
+            Received first = take();
+            CompletableFuture<Void> closed = first.socket().write(Buffer.buffer(response))
+                    .compose(ignored -> first.socket().close()).toCompletionStage().toCompletableFuture();
+            // Let the proxy's write queue fill before this receiver begins draining it.
+            Thread.sleep(100);
+            assertArrayEquals(response, front.getInputStream().readAllBytes());
+            closed.get(5, TimeUnit.SECONDS);
+            await().atMost(5, TimeUnit.SECONDS).untilAsserted(() -> assertEquals(first.socket().remoteAddress(),
+                    peers.resolve(first.socket().remoteAddress(), first.socket().localAddress())));
+        }
+    }
+
     private NetServer backend() throws Exception {
         NetServer server = vertx.createNetServer().connectHandler(socket -> socket.handler(bytes ->
                 received.add(new Received(socket, peers.resolve(socket.remoteAddress(), socket.localAddress()), bytes))));
@@ -221,7 +257,10 @@ class TlsProxyPeerAddressesTest {
     }
 
     private int startProxy(int plain, int secure, int extra) throws Exception {
-        int port = FreePorts.anyInterfacePort();
+        return startProxy(plain, secure, FreePorts.anyInterfacePort(), extra);
+    }
+
+    private int startProxy(int plain, int secure, int port, int extra) {
         EmulatorConfig config = mock(EmulatorConfig.class, RETURNS_DEEP_STUBS);
         when(config.tls().enabled()).thenReturn(true);
         when(config.tls().awsHttpsPort()).thenReturn(extra);

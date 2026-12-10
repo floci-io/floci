@@ -64,8 +64,9 @@ With TLS enabled, the proxy that accepts HTTP and HTTPS on Floci's ports listens
 The proxy preserves the accepted client's socket address in an in-process connection registry
 before forwarding bytes to a loopback backend. Internal consumers can resolve it using the
 backend's exact remote and local address/port tuple. Unregistered connections retain their
-observed peer. Entries are removed when either socket closes, forwarding fails, or the proxy
-stops; delayed cleanup cannot remove a newer connection using the same tuple. Forwarding
+observed peer. On an ordinary close, entries remain until buffered traffic has drained through
+both pipes. Forwarding failures and proxy shutdown remove them immediately; delayed cleanup
+cannot remove a newer connection using the same tuple. Forwarding
 headers do not populate this registry. SNI pins hold only the selected route; the ELBv2
 data plane resolves the accepted client from this same registry for forwarding and access logs.
 This records transport metadata only and does not by itself change request authorization.

@@ -303,15 +303,7 @@ public class ElbV2DataPlane implements Resettable {
         this(new ConcurrentHashMap<>(), peerAddresses);
     }
 
-    public ElbV2DataPlane() {
-        this(new ProxyPeerAddresses());
-    }
-
-    ElbV2DataPlane(ConcurrentMap<String, ListenerBinding> listenerBindings) {
-        this(listenerBindings, new ProxyPeerAddresses());
-    }
-
-    private ElbV2DataPlane(ConcurrentMap<String, ListenerBinding> listenerBindings, ProxyPeerAddresses peerAddresses) {
+    ElbV2DataPlane(ConcurrentMap<String, ListenerBinding> listenerBindings, ProxyPeerAddresses peerAddresses) {
         this.peerAddresses = peerAddresses;
         this.listenerBindings = listenerBindings;
         for (int i = 0; i < DEDICATED_LOCK_STRIPES; i++) {

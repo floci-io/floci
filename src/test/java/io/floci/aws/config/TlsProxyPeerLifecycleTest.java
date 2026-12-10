@@ -124,8 +124,8 @@ class TlsProxyPeerLifecycleTest {
     }
 
     @ParameterizedTest
-    @ValueSource(strings = {"write", "frontPipe", "backPipe", "frontClose", "backClose"})
-    void failureOrEitherCloseRemovesIdentityAndClosesBothSocketsOnce(String reason) {
+    @ValueSource(strings = {"write", "frontPipe", "backPipe"})
+    void failureRemovesIdentityAndClosesBothSocketsOnce(String reason) {
         dispatch();
         connected.complete(back);
         assertEquals(original, peers.resolve(client, server));
@@ -133,14 +133,11 @@ class TlsProxyPeerLifecycleTest {
             case "write" -> initialWrite.fail("write failed");
             case "frontPipe" -> frontPipe.fail("front pipe failed");
             case "backPipe" -> backPipe.fail("back pipe failed");
-            case "frontClose" -> closeFront();
-            case "backClose" -> {
-                ArgumentCaptor<Handler<Void>> close = ArgumentCaptor.captor();
-                verify(back).closeHandler(close.capture());
-                close.getValue().handle(null);
-            }
             default -> throw new IllegalArgumentException(reason);
         }
+        assertEquals(client, peers.resolve(client, server));
+        verify(front, times(1)).close();
+        verify(back, times(1)).close();
         proxy.stop();
         closeFront();
         assertEquals(client, peers.resolve(client, server));
@@ -188,5 +185,33 @@ class TlsProxyPeerLifecycleTest {
         expired.getValue().run();
         verify(netClient, never()).connect(4511, "127.0.0.1");
         verify(front).close();
+    }
+
+    @Test
+    void stoppingWhileTheDeadlineIsBeingArmedCancelsTheReturnedTimer() {
+        when(deadline.arm(any())).thenAnswer(invocation -> {
+            proxy.stop();
+            return 42L;
+        });
+        ArgumentCaptor<Handler<Buffer>> data = ArgumentCaptor.captor();
+        verify(front).handler(data.capture());
+        data.getValue().handle(Buffer.buffer(new byte[]{TlsProxyServer.TLS_HANDSHAKE}));
+        verify(deadline).cancel(42L);
+        verify(netClient, never()).connect(4511, "127.0.0.1");
+    }
+
+    @Test
+    void aFrontCloseWaitsForBothPipesToDrainBeforeRemovingIdentity() {
+        dispatch();
+        connected.complete(back);
+        closeFront();
+        assertEquals(original, peers.resolve(client, server));
+        verify(back, never()).close();
+        frontPipe.complete();
+        assertEquals(original, peers.resolve(client, server));
+        backPipe.complete();
+        assertEquals(client, peers.resolve(client, server));
+        verify(front).close();
+        verify(back).close();
     }
 }
