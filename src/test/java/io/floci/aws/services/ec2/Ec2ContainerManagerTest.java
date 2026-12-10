@@ -3266,10 +3266,11 @@ class Ec2ContainerManagerTest {
 
         awaitUntil(() -> commandIndex(harness.executedCommands, "/usr/sbin/sshd") >= 0, Duration.ofSeconds(2));
 
-        int mkdirIndex = commandIndex(harness.executedCommands, "mkdir", "-p", "/run/sshd");
+        int mkdirIndex = commandIndex(harness.executedCommands,
+                "sh", "-c", "mkdir -p /run/sshd && chmod 0755 /run/sshd");
         int sshdIndex = commandIndex(harness.executedCommands, "/usr/sbin/sshd");
         assertTrue(mkdirIndex >= 0,
-                "sshd startup should create the /run/sshd privilege-separation directory");
+                "sshd startup should create the /run/sshd privilege-separation directory with mode 0755");
         assertTrue(mkdirIndex < sshdIndex,
                 "/run/sshd must be created before sshd starts, otherwise sshd exits with "
                         + "\"Missing privilege separation directory\"");

@@ -2576,10 +2576,14 @@ public class Ec2ContainerManager {
             }
             // Modern OpenSSH refuses to start without its privilege-separation directory, and /run
             // is a fresh tmpfs in most container images, so /run/sshd genuinely isn't there yet.
+            // It also refuses one that is group or world-writable, which is what mkdir alone leaves
+            // when the exec runs with a umask of 0 (seen with rootless Docker 29.9, whose containerd
+            // ran with that umask). chmod rather than mkdir -m, which would not repair a directory
+            // an earlier launch created that way.
             ContainerExec.Result mkdir = execInContainerForResult(containerId,
-                    new String[]{"mkdir", "-p", "/run/sshd"}, 5);
+                    new String[]{"sh", "-c", "mkdir -p /run/sshd && chmod 0755 /run/sshd"}, 5);
             if (mkdir.exitCode() != 0) {
-                LOG.warnv("Could not create /run/sshd for EC2 instance {0}: {1}",
+                LOG.warnv("Could not create /run/sshd with mode 0755 for EC2 instance {0}: {1}",
                         instanceId, mkdir.summary());
                 return;
             }
